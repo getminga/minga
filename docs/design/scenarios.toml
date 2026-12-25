@@ -2712,17 +2712,39 @@ exits = [
 [[scenario]]
 id = "minga.session_resume"
 journey = "minga"
-title = "SPC a h: resume a session"
+title = "SPC a a / SPC ': switch sessions"
 surfaces = ["picker"]
 states = []
 frontends = ["macos", "tui"]
-status = "existing-only"
+status = "designed"
+boards = { macos = "Chrome_Sessions_Sidebar.dc.html", tui = "Chrome_Sessions_Sidebar.dc.html" }
 transient = true
 list = true
 empty_state = "minga.tasks.empty"
 exits = [
   { key = "↩", click = "row", to = "edit.plain" },
   { key = "esc", click = "click outside", to = "edit.plain" },
+]
+
+[[scenario]]
+id = "minga.sessions_sidebar"
+journey = "minga"
+title = "SPC a l: Sessions sidebar"
+surfaces = ["sidebar"]
+states = ["needs_you", "working", "failed", "all_projects"]
+frontends = ["macos"]
+status = "designed"
+boards = { macos = "Chrome_Sessions_Sidebar.dc.html" }
+transient = false
+list = true
+empty_state = "minga.tasks.empty"
+exits = [
+  { key = "j/k", click = "", to = "minga.sessions_sidebar" },
+  { key = "Space", click = "row", to = "minga.conversation" },
+  { key = "↩", click = "row", to = "minga.conversation" },
+  { key = "F", click = "All projects button", to = "minga.sessions_sidebar" },
+  { key = "g.", click = "row actions / right-click", to = "minga.act_menu" },
+  { key = "q", click = "header close", to = "edit.plain" },
 ]
 
 [[scenario]]

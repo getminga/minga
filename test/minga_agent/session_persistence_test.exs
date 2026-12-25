@@ -333,6 +333,24 @@ defmodule MingaAgent.SessionPersistenceTest do
                SessionStore.save(
                  %{
                    original
+                   | id: "assistant-greeting-record",
+                     title: nil,
+                     messages: [
+                       {:assistant, "Hello. What would you like to work on?"},
+                       {:user, "Fix parser retry loop"}
+                     ],
+                     message_ids: [1, 2]
+                 },
+                 dir
+               )
+
+      assert :ok = Session.load_session(session, "assistant-greeting-record")
+      assert %{title: "Fix parser retry loop"} = Session.metadata(session)
+
+      assert :ok =
+               SessionStore.save(
+                 %{
+                   original
                    | id: "thinking-duration-record",
                      messages: [
                        {:user, "Check timings"},

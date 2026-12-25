@@ -1,0 +1,488 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Chrome_Sessions_Sidebar · Sessions Sidebar Acceptance Board (#6186 / #6187)</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;padding:28px;width:2484px;height:1660px;background:#292C3C;color:#C6D0F5;font:13px -apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+  h1{margin:0 0 4px;font-size:18px;font-weight:700;color:#C6D0F5}
+  p.lead{margin:0 0 22px;font-size:12px;line-height:18px;color:#949CBB;max-width:1180px}
+  .mono{font-family:'SF Mono','JetBrains Mono',Menlo,ui-monospace,monospace;font-variant-numeric:tabular-nums}
+  .serif{font-family:Georgia,'New York','Iowan Old Style','Times New Roman',serif;font-style:italic}
+  .grid{display:grid;grid-template-columns:1200px 1200px;gap:28px;align-items:start}
+  .tag{font-family:'SF Mono','JetBrains Mono',Menlo,ui-monospace,monospace;font-size:12px;font-weight:700;padding:2px 8px;border-radius:4px;background:rgba(140,170,238,0.16);color:#8CAAEE}
+  .cap{display:flex;align-items:center;gap:10px;margin:0 0 8px}
+  .cap-title{font-size:13px;font-weight:600;color:#C6D0F5}
+  .win{width:1200px;height:668px;display:flex;flex-direction:column;border-radius:12px;overflow:hidden;border:1px solid rgba(131,139,167,0.45)}
+  .tbar{height:30px;flex-shrink:0;display:flex;align-items:center;gap:12px;padding:0 14px;position:relative}
+  .dots{display:flex;align-items:center;gap:7px}
+  .dot{width:11px;height:11px;border-radius:6px;display:inline-block}
+  .mid{flex:1;min-width:0;display:flex;flex-direction:row}
+  .sb{width:288px;flex-shrink:0;display:flex;flex-direction:column;border-right:1px solid rgba(131,139,167,0.28)}
+  .hdr{height:32px;flex-shrink:0;display:flex;align-items:center;justify-content:space-between;position:relative;border-bottom:1px solid rgba(131,139,167,0.25)}
+  .sb-hdr{padding:0 6px 0 12px}
+  .pane-hdr{padding:0 16px}
+  .focus-bar{position:absolute;left:0;right:0;bottom:0;height:2px}
+  .hdr-btn{width:28px;height:28px;border-radius:4px;display:inline-flex;align-items:center;justify-content:center}
+  .subbar{height:28px;padding:0 12px;display:flex;align-items:center;gap:16px;font-size:12px;border-bottom:1px solid rgba(131,139,167,0.22);flex-shrink:0}
+  .tab{height:100%;display:inline-flex;align-items:center;gap:6px;border-bottom:1.5px solid transparent}
+  .list{flex:1;padding:8px 0;display:flex;flex-direction:column;gap:2px;overflow:hidden}
+  .row{margin:0 4px;padding:6px 8px;border-radius:6px;border:1px solid transparent;position:relative;overflow:hidden;display:flex;align-items:flex-start;gap:6px}
+  .edge{position:absolute;left:0;top:0;bottom:0;width:2.5px}
+  .edge-open{position:absolute;left:0;top:0;bottom:0;width:2px}
+  .slot{width:18px;height:19px;flex-shrink:0;display:flex;align-items:center;justify-content:center}
+  .rbody{flex:1;min-width:0}
+  .rtitle{font-size:13px;line-height:19px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .rmeta{margin-top:2px;font-size:11px;line-height:15px;display:flex;align-items:center;gap:6px;min-width:0}
+  .trunc{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+  .sec{height:24px;padding:0 12px;margin-top:6px;display:flex;align-items:center;gap:8px;font-size:11px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase}
+  .proj-sec{height:28px;padding:0 12px;margin-top:6px;display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600}
+  .hair{flex:1;height:1px}
+  .cmdbox{margin-top:6px;padding:6px 8px;border-radius:6px;font-size:11px;line-height:16px;word-break:break-word}
+  .btnrow{margin-top:8px;display:flex;align-items:center;gap:6px}
+  .abtn{height:24px;padding:0 8px;border-radius:6px;border:1px solid transparent;font-size:12px;font-weight:500;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+  .code{flex:1;min-width:0;display:flex;flex-direction:column;border-right:1px solid rgba(131,139,167,0.25)}
+  .chat{flex:1;min-width:0;display:flex;flex-direction:column;position:relative}
+  .ml{height:32px;flex-shrink:0;padding:0 16px;display:flex;align-items:center;justify-content:space-between;font-size:12px}
+  .pill{padding:2px 6px;border-radius:4px;font-size:12px;font-weight:600;line-height:1}
+  .act{position:absolute;right:22px;top:64px;width:400px;border-radius:8px;overflow:hidden;box-shadow:0 18px 40px rgba(0,0,0,0.42)}
+  .act-hdr{padding:10px 12px;border-bottom:1px solid rgba(131,139,167,0.42);display:flex;align-items:flex-start;gap:8px}
+  .act-row{padding:6px 12px;min-height:28px;display:flex;align-items:flex-start;gap:8px;position:relative}
+  .act-key{width:18px;height:19px;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:600}
+</style>
+</head>
+<body>
+<h1>Chrome_Sessions_Sidebar · Sessions Sidebar Acceptance Board (#6186 / #6187)</h1>
+<p class="lead">Standalone static acceptance board for the left Sessions sidebar rendered exclusively through the generic StructuredList (0xBB) sidebar surface, gui_sidebars (0x9F), gui_act_menu (0xB1), and surface_action (0x89 / 0x8A) with zero new protocol opcodes. Plain inline monospaced key glyphs (#6082 / #6104), unified 32 pt sidebar header with 2 pt focus underline, 288 pt default width with 8 pt draggable resize sash, neutral Act Menu without coloured outer left edge, and full contrast across Catppuccin Frappé, AstroDark, and Catppuccin Latte.</p>
+
+<div style="display:flex;flex-direction:column;gap:30px">
+
+<!-- ROW 1: Frappé (focused + expanded Needs you) | Frappé (All projects + read-only peek + neutral Act Menu) -->
+<div class="grid">
+  <!-- Panel 1: Frappé default focused -->
+  <div>
+    <div class="cap"><span class="tag">minga.sessions_sidebar.needs_you</span><span class="cap-title">Catppuccin Frappé · Focused sidebar · Selected Needs you expanded with plain inline keys</span></div>
+    <div class="win" style="background:#303446;color:#C6D0F5">
+      <div class="tbar" style="background:#292C3C;border-bottom:1px solid rgba(131,139,167,0.25)">
+        <div class="dots"><span class="dot" style="background:#ED6A5E"></span><span class="dot" style="background:#F4BF4F"></span><span class="dot" style="background:#61C554"></span></div>
+        <span class="serif" style="font-size:15px;color:#949CBB">minga</span>
+        <div style="position:absolute;left:0;right:0;top:0;bottom:0;display:flex;align-items:center;justify-content:center;gap:6px;font-size:12px;pointer-events:none"><b style="font-weight:600;color:#C6D0F5">rules.ex</b><span style="color:#949CBB">lib/minga/keymap</span></div>
+      </div>
+      <div class="mid">
+        <div class="sb" style="background:#292C3C">
+          <div class="hdr sb-hdr" style="background:#2C2F40">
+            <div class="focus-bar" style="background:#CA9EE6"></div>
+            <div style="display:flex;align-items:center;gap:6px;min-width:0">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="#8CAAEE" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.3 1.5H12.5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/></svg>
+              <span style="font-size:12px;font-weight:600;color:#C6D0F5">minga</span>
+              <span style="font-size:12px;color:#949CBB">· Sessions</span>
+            </div>
+            <div style="display:flex;align-items:center">
+              <span class="hdr-btn" style="color:#C6D0F5;opacity:0.55"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="7.2" cy="7.2" r="4.5"/><path d="M10.7 10.7 13.8 13.8"/></svg></span>
+              <span class="hdr-btn" style="color:#C6D0F5;opacity:0.55"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="5" height="5" rx="1"/><rect x="9" y="2.5" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg></span>
+              <span class="hdr-btn" style="color:#C6D0F5;opacity:0.65"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg></span>
+              <span class="hdr-btn" style="color:#C6D0F5;opacity:0.55"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8m0-8-8 8"/></svg></span>
+            </div>
+          </div>
+          <div class="subbar">
+            <span class="tab" style="color:#C6D0F5;font-weight:600;border-bottom-color:rgba(198,208,245,0.65)">All</span>
+            <span class="tab" style="color:#949CBB"><span>Active</span><span class="mono" style="font-size:11px;color:#EF9F76">3</span></span>
+            <span class="tab" style="color:#949CBB">Archived</span>
+          </div>
+          <div class="list">
+            <!-- Selected Needs you (expanded) -->
+            <div class="row" style="background:rgba(239,159,118,0.13);border-color:rgba(140,170,238,0.72)">
+              <span class="edge" style="background:#EF9F76"></span>
+              <div class="slot"><svg width="12" height="12" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="#EF9F76" fill-opacity="0.25"/><circle cx="8" cy="8" r="3.4" fill="#EF9F76"/></svg></div>
+              <div class="rbody">
+                <div class="rtitle" style="font-weight:500;color:#C6D0F5">Refactor picker query reconciliation loop</div>
+                <div class="rmeta"><span style="font-weight:600;color:#EF9F76">Needs you</span><span class="mono" style="margin-left:auto;color:#949CBB">now</span></div>
+                <div class="cmdbox mono" style="background:#232634;color:#C6D0F5">mix test --only integration test/minga_editor/ui/picker/</div>
+                <div class="btnrow">
+                  <span class="abtn" style="background:rgba(166,209,137,0.16);border-color:rgba(166,209,137,0.36);color:#A6D189"><span>Allow once</span><span class="mono" style="font-size:11px;font-weight:600;opacity:0.85">y</span></span>
+                  <span class="abtn" style="background:rgba(198,208,245,0.06);border-color:rgba(131,139,167,0.28);color:#C6D0F5"><span>Diff</span><span class="mono" style="font-size:11px;font-weight:600;color:#949CBB">=</span></span>
+                  <span class="abtn" style="margin-left:auto;background:rgba(248,173,176,0.08);border-color:rgba(248,173,176,0.28);color:#F8ADB0"><span>Deny</span><span class="mono" style="font-size:11px;font-weight:600;opacity:0.85">n</span></span>
+                </div>
+              </div>
+            </div>
+            <!-- Working row -->
+            <div class="row" style="background:rgba(202,158,230,0.065);border-color:rgba(202,158,230,0.24)">
+              <span class="edge" style="background:#CA9EE6"></span>
+              <div class="slot"><svg width="12" height="12" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="#CA9EE6" stroke-opacity="0.3" stroke-width="1.8"/><path d="M8 2.5 A5.5 5.5 0 0 1 13.5 8" fill="none" stroke="#CA9EE6" stroke-width="1.8" stroke-linecap="round"/><circle cx="13.5" cy="8" r="1.6" fill="#CA9EE6"/></svg></div>
+              <div class="rbody">
+                <div class="rtitle" style="font-weight:500;color:#C6D0F5">Audit Storyboard spacing on narrow splits</div>
+                <div class="rmeta"><span class="trunc" style="flex:1;color:#CA9EE6">Checking ListDrawerMetrics…</span><span class="mono" style="color:#CA9EE6">2</span><span class="mono" style="color:#949CBB">2m</span></div>
+              </div>
+            </div>
+            <!-- Failed row -->
+            <div class="row" style="background:rgba(248,173,176,0.07);border-color:rgba(248,173,176,0.26)">
+              <span class="edge" style="background:#F8ADB0"></span>
+              <div class="slot"><svg width="12" height="12" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="#F8ADB0" stroke-width="1.5"/><path d="M5.7 5.7l4.6 4.6m0-4.6l-4.6 4.6" stroke="#F8ADB0" stroke-width="1.5" stroke-linecap="round"/></svg></div>
+              <div class="rbody">
+                <div class="rtitle" style="font-weight:500;color:#C6D0F5">Open remote session on staging GPU</div>
+                <div class="rmeta"><span style="font-weight:600;color:#F8ADB0">Failed</span><span style="color:#949CBB">·</span><span class="trunc" style="flex:1;color:#949CBB">Codex auth expired</span><span class="mono" style="color:#949CBB">8m</span></div>
+              </div>
+            </div>
+            <!-- TODAY section -->
+            <div class="sec" style="color:#949CBB"><span>Today</span><div class="hair" style="background:rgba(131,139,167,0.22)"></div></div>
+            <!-- Open unfocused tick (focus blue, NOT minga!) -->
+            <div class="row" style="background:rgba(65,69,89,0.42)">
+              <span class="edge-open" style="background:#8CAAEE"></span>
+              <div class="slot"><svg width="10" height="10" viewBox="0 0 16 16"><circle cx="8" cy="8" r="4" fill="#A6D189"/></svg></div>
+              <div class="rbody">
+                <div class="rtitle" style="font-weight:500;color:#C6D0F5">Command-prefix parsing rules in keymap</div>
+                <div class="rmeta"><span class="mono"><span style="color:#A6D189">+84</span> <span style="color:#F8ADB0">−12</span></span><span class="trunc mono" style="flex:1;color:#949CBB">feat/keymap-rules</span><span class="mono" style="color:#949CBB">12m</span></div>
+              </div>
+            </div>
+            <!-- Remote idle row -->
+            <div class="row">
+              <div class="slot"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="#81C8BE" stroke-width="1.35"><rect x="2.5" y="2.5" width="11" height="4.2" rx="1"/><rect x="2.5" y="9.3" width="11" height="4.2" rx="1"/></svg></div>
+              <div class="rbody">
+                <div class="rtitle" style="color:rgba(198,208,245,0.85)">Benchmark tree-sitter incremental parse</div>
+                <div class="rmeta"><span style="color:#81C8BE">on basement</span><span class="mono"><span style="color:#A6D189">+31</span> <span style="color:#F8ADB0">−4</span></span><span class="mono" style="margin-left:auto;color:#949CBB">18m</span></div>
+              </div>
+            </div>
+            <!-- YESTERDAY -->
+            <div class="sec" style="color:#949CBB"><span>Yesterday</span><div class="hair" style="background:rgba(131,139,167,0.22)"></div></div>
+            <div class="row">
+              <div class="slot"><svg width="10" height="10" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3" fill="#949CBB"/></svg></div>
+              <div class="rbody">
+                <div class="rtitle" style="color:rgba(198,208,245,0.85)">Fix hosted CI flakes on picker encoder PR</div>
+                <div class="rmeta"><span style="color:#949CBB">Sonnet 4.6</span><span class="mono" style="margin-left:auto;color:#949CBB">1d</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <!-- Code pane -->
+        <div class="code" style="background:#303446">
+          <div class="hdr pane-hdr" style="background:#292C3C">
+            <span style="font-size:12px;color:#949CBB">lib/minga/keymap ›</span>
+            <span style="font-size:13px;color:#949CBB;margin-left:6px">rules.ex</span>
+          </div>
+          <div class="mono" style="padding:16px;font-size:13px;line-height:1.65;color:#C6D0F5">
+            <div><span style="color:#949CBB;margin-right:12px">1</span><span style="color:#CA9EE6">defmodule</span> <span style="color:#E5C890">Minga.Keymap.Rules</span> <span style="color:#CA9EE6">do</span></div>
+            <div><span style="color:#949CBB;margin-right:12px">2</span>  <span style="color:#8CAAEE">@spec</span> command_prefix?(binary()) :: boolean()</div>
+            <div><span style="color:#949CBB;margin-right:12px">3</span>  <span style="color:#CA9EE6">def</span> <span style="color:#8CAAEE">command_prefix?</span>(<span style="color:#A6D189">"SPC "</span> &lt;&gt; _), <span style="color:#CA9EE6">do</span>: <span style="color:#EF9F76">true</span></div>
+            <div><span style="color:#949CBB;margin-right:12px">4</span><span style="color:#CA9EE6">end</span></div>
+          </div>
+        </div>
+        <!-- Chat pane -->
+        <div class="chat" style="background:#303446">
+          <div class="hdr pane-hdr" style="background:#292C3C;justify-content:space-between">
+            <div style="display:flex;align-items:center;gap:8px;min-width:0">
+              <svg width="10" height="10" viewBox="0 0 16 16"><circle cx="8" cy="8" r="4" fill="#A6D189"/></svg>
+              <span class="trunc" style="font-size:13px;color:#949CBB">Command-prefix parsing rules in keymap</span>
+            </div>
+            <span class="mono" style="font-size:12px;color:#949CBB">12m</span>
+          </div>
+          <div style="padding:20px 24px;display:flex;flex-direction:column;gap:14px">
+            <div style="padding:12px 16px;border-radius:10px;background:rgba(65,69,89,0.48);border:1px solid rgba(131,139,167,0.24);font-size:13.5px;line-height:1.6">Check command-prefix parsing rules in keymap and confirm grammar tests pass.</div>
+            <div style="font-size:13.5px;line-height:1.65;color:rgba(198,208,245,0.85)">Updated <span class="mono" style="font-size:12px">rules.ex</span> and verified all 18 grammar tests pass without baseline additions.</div>
+            <div style="align-self:flex-start;padding:4px 10px;border-radius:6px;background:#292C3C;border:1px solid rgba(131,139,167,0.24);font-size:12px;color:#949CBB"><span class="mono"><span style="color:#A6D189">+84</span> <span style="color:#F8ADB0">−12</span></span> · 3 files · <span class="mono" style="color:#CA9EE6">SPC a r</span> review</div>
+          </div>
+        </div>
+      </div>
+      <div class="ml" style="background:#292C3C">
+        <div style="display:flex;align-items:center;gap:14px">
+          <span class="pill mono" style="background:rgba(140,170,238,0.2);color:#8CAAEE">NORMAL</span>
+          <b style="font-size:13px;color:#C6D0F5">rules.ex</b>
+          <span style="color:#EF9F76;font-weight:600">1 needs you</span>
+          <span style="color:#CA9EE6;font-weight:500">1 working</span>
+          <span style="color:#F8ADB0;font-weight:500">1 failed</span>
+        </div>
+        <span class="mono" style="color:#949CBB">minga · main</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Panel 2: Frappé All projects + Read-only peek + Neutral Act Menu (NO coloured outer left edge!) -->
+  <div>
+    <div class="cap"><span class="tag">minga.sessions_sidebar.all_projects</span><span class="cap-title">Catppuccin Frappé · All projects · Read-only peek + neutral Act Menu (no outer edge colour)</span></div>
+    <div class="win" style="background:#303446;color:#C6D0F5">
+      <div class="tbar" style="background:#292C3C;border-bottom:1px solid rgba(131,139,167,0.25)">
+        <div class="dots"><span class="dot" style="background:#ED6A5E"></span><span class="dot" style="background:#F4BF4F"></span><span class="dot" style="background:#61C554"></span></div>
+        <span class="serif" style="font-size:15px;color:#949CBB">minga</span>
+        <div style="position:absolute;left:0;right:0;top:0;bottom:0;display:flex;align-items:center;justify-content:center;gap:6px;font-size:12px;pointer-events:none"><b style="font-weight:600;color:#C6D0F5">rules.ex</b><span style="color:#949CBB">lib/minga/keymap</span></div>
+      </div>
+      <div class="mid">
+        <div class="sb" style="background:#292C3C">
+          <div class="hdr sb-hdr" style="background:#292C3C">
+            <div style="display:flex;align-items:center;gap:6px;min-width:0">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="#8CAAEE" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.3 1.5H12.5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/></svg>
+              <span style="font-size:12px;font-weight:600;color:#C6D0F5">All projects</span>
+              <span style="font-size:12px;color:#949CBB">· Sessions</span>
+            </div>
+            <div style="display:flex;align-items:center">
+              <span class="hdr-btn" style="color:#C6D0F5;opacity:0.55"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="7.2" cy="7.2" r="4.5"/><path d="M10.7 10.7 13.8 13.8"/></svg></span>
+              <span class="hdr-btn" style="color:#8CAAEE"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="5" height="5" rx="1"/><rect x="9" y="2.5" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg></span>
+              <span class="hdr-btn" style="color:#C6D0F5;opacity:0.65"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg></span>
+              <span class="hdr-btn" style="color:#C6D0F5;opacity:0.55"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8m0-8-8 8"/></svg></span>
+            </div>
+          </div>
+          <div class="subbar">
+            <span class="tab" style="color:#C6D0F5;font-weight:600;border-bottom-color:rgba(198,208,245,0.65)">All</span>
+            <span class="tab" style="color:#949CBB"><span>Active</span><span class="mono" style="font-size:11px;color:#EF9F76">3</span></span>
+            <span class="tab" style="color:#949CBB">Archived</span>
+          </div>
+          <div class="list">
+            <!-- Unselected Needs you (compact 2-line card, NO buttons) -->
+            <div class="row" style="background:rgba(239,159,118,0.065);border-color:rgba(239,159,118,0.38)">
+              <span class="edge" style="background:#EF9F76"></span>
+              <div class="slot"><svg width="12" height="12" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="#EF9F76" fill-opacity="0.25"/><circle cx="8" cy="8" r="3.4" fill="#EF9F76"/></svg></div>
+              <div class="rbody">
+                <div class="rtitle" style="font-weight:500;color:#C6D0F5">Refactor picker query reconciliation loop</div>
+                <div class="rmeta"><span style="font-weight:600;color:#EF9F76">Needs you</span><span style="color:#949CBB">·</span><span class="mono trunc" style="flex:1;color:#C6D0F5">mix test --only int…</span><span class="mono" style="color:#949CBB">now</span></div>
+              </div>
+            </div>
+            <!-- Project group: minga -->
+            <div class="proj-sec" style="color:#949CBB"><span>▾</span><span>minga</span><div class="hair" style="background:rgba(131,139,167,0.22)"></div><span class="mono" style="font-size:11px">2</span></div>
+            <div class="row">
+              <div class="slot"><svg width="10" height="10" viewBox="0 0 16 16"><circle cx="8" cy="8" r="4" fill="#A6D189"/></svg></div>
+              <div class="rbody">
+                <div class="rtitle" style="color:rgba(198,208,245,0.85)">Command-prefix parsing rules in keymap</div>
+                <div class="rmeta"><span class="mono"><span style="color:#A6D189">+84</span> <span style="color:#F8ADB0">−12</span></span><span class="mono" style="margin-left:auto;color:#949CBB">12m</span></div>
+              </div>
+            </div>
+            <!-- Project group: dfiles · peek -->
+            <div class="proj-sec" style="color:#949CBB"><span>▾</span><span>dfiles</span><span style="font-size:11px;font-weight:400">· peek</span><div class="hair" style="background:rgba(131,139,167,0.22)"></div><span class="mono" style="font-size:11px">1</span></div>
+            <div class="row" style="background:rgba(65,69,89,0.42)">
+              <span class="edge-open" style="background:#8CAAEE"></span>
+              <div class="slot"><svg width="10" height="10" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3" fill="#949CBB"/></svg></div>
+              <div class="rbody">
+                <div class="rtitle" style="font-weight:500;color:#C6D0F5">Sync Antigravity skills with syncai</div>
+                <div class="rmeta"><span style="color:#949CBB">GPT-5.6 Luna</span><span class="mono" style="margin-left:auto;color:#949CBB">11:18a</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <!-- Read-only peek Chat pane with neutral Act Menu overlaid -->
+        <div class="chat" style="background:#303446">
+          <div class="hdr pane-hdr" style="background:#2C2F40;justify-content:space-between">
+            <div class="focus-bar" style="background:rgba(131,139,167,0.5)"></div>
+            <div style="display:flex;align-items:center;gap:8px;min-width:0">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="#949CBB" stroke-width="1.4"><rect x="3" y="7" width="10" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>
+              <b style="font-size:13px;color:#C6D0F5">Sync Antigravity skills with syncai</b>
+            </div>
+            <span class="mono" style="font-size:12px;color:#949CBB">dfiles · read-only · 11:18a</span>
+          </div>
+          <div style="flex:1;padding:20px 24px">
+            <div style="padding:12px 16px;border-radius:10px;background:rgba(65,69,89,0.48);border:1px solid rgba(131,139,167,0.24);font-size:13.5px;line-height:1.6">Run make ai-sync and verify all generated copies match ai-source.</div>
+          </div>
+          <div style="padding:0 20px 16px">
+            <div style="padding:12px 16px;border-radius:10px;background:#292C3C;border:1px solid rgba(131,139,167,0.28);display:flex;align-items:center;justify-content:space-between;gap:12px">
+              <div>
+                <div style="font-size:13px;font-weight:600;color:#C6D0F5">Read-only peek · belongs to <span class="mono">dfiles</span></div>
+                <div style="font-size:12px;color:#949CBB;margin-top:2px">Your editor stays in <span class="mono">minga</span>. Switch project to continue this session.</div>
+              </div>
+              <span style="height:28px;padding:0 12px;border-radius:6px;background:rgba(140,170,238,0.14);border:1px solid rgba(140,170,238,0.34);color:#8CAAEE;font-size:12px;font-weight:500;display:inline-flex;align-items:center;white-space:nowrap">Switch to dfiles</span>
+            </div>
+          </div>
+          <!-- Neutral Act Menu: NO coloured outer left edge, treeBg 2-line header, plain inline keys -->
+          <div class="act" style="background:#414559;border:1px solid rgba(131,139,167,0.5)">
+            <div class="act-hdr" style="background:#292C3C">
+              <div class="slot" style="height:20px"><svg width="10" height="10" viewBox="0 0 16 16"><circle cx="8" cy="8" r="4" fill="#A6D189"/></svg></div>
+              <div style="flex:1;min-width:0">
+                <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px">
+                  <div style="font-size:14px;font-weight:600;line-height:20px;color:#C6D0F5">Command-prefix parsing rules in keymap</div>
+                  <span class="mono" style="font-size:11px;color:#949CBB;padding-top:2px;white-space:nowrap">› filter</span>
+                </div>
+                <div class="rmeta" style="color:#949CBB"><span class="mono"><span style="color:#A6D189">+84</span> <span style="color:#F8ADB0">−12</span></span><span>·</span><span>minga</span><span>·</span><span>3 files</span><span>·</span><span>Sonnet 4.6</span><span class="mono" style="margin-left:auto">12m</span></div>
+              </div>
+            </div>
+            <div style="padding:4px 0">
+              <div class="act-row" style="background:rgba(131,139,167,0.14)"><span class="edge-open" style="background:#8CAAEE"></span><span class="act-key mono" style="color:#949CBB">↩</span><span style="font-size:13px;font-weight:500;line-height:19px;color:#C6D0F5">Open session</span></div>
+              <div class="act-row"><span class="act-key mono" style="color:#949CBB">v</span><span style="font-size:13px;font-weight:500;line-height:19px;color:#C6D0F5">Open in split</span></div>
+              <div class="act-row"><span class="act-key mono" style="color:#949CBB">R</span><span style="font-size:13px;font-weight:500;line-height:19px;color:#C6D0F5">Review changes</span></div>
+              <div class="act-row"><span class="act-key mono" style="color:#949CBB">r</span><span style="font-size:13px;font-weight:500;line-height:19px;color:#C6D0F5">Rename</span></div>
+              <div class="act-row"><span class="act-key mono" style="color:#949CBB">A</span><span style="font-size:13px;font-weight:500;line-height:19px;color:#C6D0F5">Archive</span></div>
+              <div style="margin:4px 0;border-top:1px solid rgba(131,139,167,0.25)"></div>
+              <div class="act-row"><span class="act-key mono" style="color:#949CBB">d</span><div><div style="font-size:13px;font-weight:500;line-height:19px;color:#C6D0F5">Delete…</div><div style="font-size:12px;line-height:16px;color:#949CBB;margin-top:2px">Removes saved transcript</div></div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="ml" style="background:#292C3C">
+        <div style="display:flex;align-items:center;gap:14px">
+          <span class="pill mono" style="background:rgba(140,170,238,0.2);color:#8CAAEE">NORMAL</span>
+          <b style="font-size:13px;color:#C6D0F5">Sync Antigravity skills with syncai</b>
+          <span style="color:#EF9F76;font-weight:600">1 needs you</span>
+        </div>
+        <span class="mono" style="color:#949CBB">minga · main</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ROW 2: AstroDark | Catppuccin Latte -->
+<div class="grid">
+  <!-- Panel 3: AstroDark -->
+  <div>
+    <div class="cap"><span class="tag">astrodark</span><span class="cap-title">AstroDark · High-contrast dark palette · tree.bg #16181D · agent.code_bg #111317</span></div>
+    <div class="win" style="background:#1A1D23;color:#ADB0BB;border-color:rgba(105,108,118,0.45)">
+      <div class="tbar" style="background:#111317;border-bottom:1px solid rgba(105,108,118,0.28)">
+        <div class="dots"><span class="dot" style="background:#ED6A5E"></span><span class="dot" style="background:#F4BF4F"></span><span class="dot" style="background:#61C554"></span></div>
+        <span class="serif" style="font-size:15px;color:#858892">minga</span>
+        <div style="position:absolute;left:0;right:0;top:0;bottom:0;display:flex;align-items:center;justify-content:center;gap:6px;font-size:12px;pointer-events:none"><b style="font-weight:600;color:#ADB0BB">rules.ex</b><span style="color:#858892">lib/minga/keymap</span></div>
+      </div>
+      <div class="mid">
+        <div class="sb" style="background:#16181D;border-right-color:rgba(105,108,118,0.3)">
+          <div class="hdr sb-hdr" style="background:#15171C;border-bottom-color:rgba(105,108,118,0.25)">
+            <div class="focus-bar" style="background:#DD97F1"></div>
+            <div style="display:flex;align-items:center;gap:6px"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="#50A4E9" stroke-width="1.4"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.3 1.5H12.5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/></svg><span style="font-size:12px;font-weight:600;color:#ADB0BB">minga</span><span style="font-size:12px;color:#858892">· Sessions</span></div>
+            <div style="display:flex;align-items:center">
+              <span class="hdr-btn" style="color:#ADB0BB;opacity:0.55"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="7.2" cy="7.2" r="4.5"/><path d="M10.7 10.7 13.8 13.8"/></svg></span>
+              <span class="hdr-btn" style="color:#ADB0BB;opacity:0.55"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="5" height="5" rx="1"/><rect x="9" y="2.5" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg></span>
+              <span class="hdr-btn" style="color:#ADB0BB;opacity:0.65"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg></span>
+              <span class="hdr-btn" style="color:#ADB0BB;opacity:0.55"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8m0-8-8 8"/></svg></span>
+            </div>
+          </div>
+          <div class="subbar" style="border-bottom-color:rgba(105,108,118,0.22)">
+            <span class="tab" style="color:#ADB0BB;font-weight:600;border-bottom-color:rgba(173,176,187,0.65)">All</span>
+            <span class="tab" style="color:#858892"><span>Active</span><span class="mono" style="font-size:11px;color:#F5983A">3</span></span>
+            <span class="tab" style="color:#858892">Archived</span>
+          </div>
+          <div class="list">
+            <div class="row" style="background:rgba(245,152,58,0.13);border-color:rgba(80,164,233,0.72)">
+              <span class="edge" style="background:#F5983A"></span>
+              <div class="slot"><svg width="12" height="12" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="#F5983A" fill-opacity="0.25"/><circle cx="8" cy="8" r="3.4" fill="#F5983A"/></svg></div>
+              <div class="rbody">
+                <div class="rtitle" style="font-weight:500;color:#ADB0BB">Refactor picker query reconciliation loop</div>
+                <div class="rmeta"><span style="font-weight:600;color:#F5983A">Needs you</span><span class="mono" style="margin-left:auto;color:#858892">now</span></div>
+                <div class="cmdbox mono" style="background:#111317;color:#ADB0BB">mix test --only integration test/minga_editor/ui/picker/</div>
+                <div class="btnrow">
+                  <span class="abtn" style="background:rgba(117,173,71,0.16);border-color:rgba(117,173,71,0.36);color:#75AD47"><span>Allow once</span><span class="mono" style="font-size:11px;font-weight:600">y</span></span>
+                  <span class="abtn" style="background:rgba(173,176,187,0.06);border-color:rgba(105,108,118,0.3);color:#ADB0BB"><span>Diff</span><span class="mono" style="font-size:11px;font-weight:600;color:#858892">=</span></span>
+                  <span class="abtn" style="margin-left:auto;background:rgba(248,116,126,0.08);border-color:rgba(248,116,126,0.28);color:#F8747E"><span>Deny</span><span class="mono" style="font-size:11px;font-weight:600">n</span></span>
+                </div>
+              </div>
+            </div>
+            <div class="row" style="background:rgba(221,151,241,0.065);border-color:rgba(221,151,241,0.24)">
+              <span class="edge" style="background:#DD97F1"></span>
+              <div class="slot"><svg width="12" height="12" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="#DD97F1" stroke-opacity="0.3" stroke-width="1.8"/><path d="M8 2.5 A5.5 5.5 0 0 1 13.5 8" fill="none" stroke="#DD97F1" stroke-width="1.8" stroke-linecap="round"/><circle cx="13.5" cy="8" r="1.6" fill="#DD97F1"/></svg></div>
+              <div class="rbody">
+                <div class="rtitle" style="font-weight:500;color:#ADB0BB">Audit Storyboard spacing on narrow splits</div>
+                <div class="rmeta"><span class="trunc" style="flex:1;color:#DD97F1">Checking ListDrawerMetrics…</span><span class="mono" style="color:#858892">2m</span></div>
+              </div>
+            </div>
+            <div class="sec" style="color:#858892"><span>Today</span><div class="hair" style="background:rgba(105,108,118,0.25)"></div></div>
+            <div class="row" style="background:rgba(38,52,63,0.42)">
+              <span class="edge-open" style="background:#50A4E9"></span>
+              <div class="slot"><svg width="10" height="10" viewBox="0 0 16 16"><circle cx="8" cy="8" r="4" fill="#75AD47"/></svg></div>
+              <div class="rbody">
+                <div class="rtitle" style="font-weight:500;color:#ADB0BB">Command-prefix parsing rules in keymap</div>
+                <div class="rmeta"><span class="mono"><span style="color:#75AD47">+84</span> <span style="color:#F8747E">−12</span></span><span class="mono" style="margin-left:auto;color:#858892">12m</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="chat" style="background:#1A1D23">
+          <div class="hdr pane-hdr" style="background:#111317;border-bottom-color:rgba(105,108,118,0.25);justify-content:space-between">
+            <span style="font-size:13px;color:#858892">Command-prefix parsing rules in keymap</span>
+            <span class="mono" style="font-size:12px;color:#858892">12m</span>
+          </div>
+          <div style="padding:20px 24px">
+            <div style="padding:12px 16px;border-radius:10px;background:#14161B;border:1px solid rgba(105,108,118,0.28);font-size:13.5px;line-height:1.6">Check command-prefix parsing rules in keymap and confirm grammar tests pass.</div>
+          </div>
+        </div>
+      </div>
+      <div class="ml" style="background:#111317">
+        <div style="display:flex;align-items:center;gap:14px">
+          <span class="pill mono" style="background:rgba(80,164,233,0.2);color:#50A4E9">NORMAL</span>
+          <b style="font-size:13px;color:#ADB0BB">rules.ex</b>
+          <span style="color:#F5983A;font-weight:600">1 needs you</span>
+        </div>
+        <span class="mono" style="color:#858892">minga · main</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Panel 4: Catppuccin Latte (light) -->
+  <div>
+    <div class="cap"><span class="tag">catppuccin_latte</span><span class="cap-title">Catppuccin Latte · Light palette · Full WCAG AA textMuted #5C5F77 · crust #DCE0E8 inset</span></div>
+    <div class="win" style="background:#EFF1F5;color:#4C4F69;border-color:rgba(124,127,147,0.45)">
+      <div class="tbar" style="background:#E6E9EF;border-bottom:1px solid rgba(124,127,147,0.28)">
+        <div class="dots"><span class="dot" style="background:#ED6A5E"></span><span class="dot" style="background:#F4BF4F"></span><span class="dot" style="background:#61C554"></span></div>
+        <span class="serif" style="font-size:15px;color:#5C5F77">minga</span>
+        <div style="position:absolute;left:0;right:0;top:0;bottom:0;display:flex;align-items:center;justify-content:center;gap:6px;font-size:12px;pointer-events:none"><b style="font-weight:600;color:#4C4F69">rules.ex</b><span style="color:#5C5F77">lib/minga/keymap</span></div>
+      </div>
+      <div class="mid">
+        <div class="sb" style="background:#E6E9EF;border-right-color:rgba(124,127,147,0.3)">
+          <div class="hdr sb-hdr" style="background:#EAECEF;border-bottom-color:rgba(124,127,147,0.25)">
+            <div class="focus-bar" style="background:#8839EF"></div>
+            <div style="display:flex;align-items:center;gap:6px"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="#1E66F5" stroke-width="1.4"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.3 1.5H12.5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/></svg><span style="font-size:12px;font-weight:600;color:#4C4F69">minga</span><span style="font-size:12px;color:#5C5F77">· Sessions</span></div>
+            <div style="display:flex;align-items:center">
+              <span class="hdr-btn" style="color:#4C4F69;opacity:0.55"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="7.2" cy="7.2" r="4.5"/><path d="M10.7 10.7 13.8 13.8"/></svg></span>
+              <span class="hdr-btn" style="color:#4C4F69;opacity:0.55"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="5" height="5" rx="1"/><rect x="9" y="2.5" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg></span>
+              <span class="hdr-btn" style="color:#4C4F69;opacity:0.65"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg></span>
+              <span class="hdr-btn" style="color:#4C4F69;opacity:0.55"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8m0-8-8 8"/></svg></span>
+            </div>
+          </div>
+          <div class="subbar" style="border-bottom-color:rgba(124,127,147,0.25)">
+            <span class="tab" style="color:#4C4F69;font-weight:600;border-bottom-color:rgba(76,79,105,0.7)">All</span>
+            <span class="tab" style="color:#5C5F77"><span>Active</span><span class="mono" style="font-size:11px;color:#D35400">3</span></span>
+            <span class="tab" style="color:#5C5F77">Archived</span>
+          </div>
+          <div class="list">
+            <div class="row" style="background:rgba(211,84,0,0.12);border-color:rgba(30,102,245,0.72)">
+              <span class="edge" style="background:#D35400"></span>
+              <div class="slot"><svg width="12" height="12" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="#D35400" fill-opacity="0.22"/><circle cx="8" cy="8" r="3.4" fill="#D35400"/></svg></div>
+              <div class="rbody">
+                <div class="rtitle" style="font-weight:500;color:#4C4F69">Refactor picker query reconciliation loop</div>
+                <div class="rmeta"><span style="font-weight:600;color:#D35400">Needs you</span><span class="mono" style="margin-left:auto;color:#5C5F77">now</span></div>
+                <div class="cmdbox mono" style="background:#DCE0E8;color:#4C4F69">mix test --only integration test/minga_editor/ui/picker/</div>
+                <div class="btnrow">
+                  <span class="abtn" style="background:rgba(56,142,37,0.14);border-color:rgba(56,142,37,0.36);color:#388E25"><span>Allow once</span><span class="mono" style="font-size:11px;font-weight:600">y</span></span>
+                  <span class="abtn" style="background:rgba(76,79,105,0.06);border-color:rgba(124,127,147,0.3);color:#4C4F69"><span>Diff</span><span class="mono" style="font-size:11px;font-weight:600;color:#5C5F77">=</span></span>
+                  <span class="abtn" style="margin-left:auto;background:rgba(168,15,47,0.08);border-color:rgba(168,15,47,0.28);color:#A80F2F"><span>Deny</span><span class="mono" style="font-size:11px;font-weight:600">n</span></span>
+                </div>
+              </div>
+            </div>
+            <div class="row" style="background:rgba(136,57,239,0.06);border-color:rgba(136,57,239,0.24)">
+              <span class="edge" style="background:#8839EF"></span>
+              <div class="slot"><svg width="12" height="12" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="#8839EF" stroke-opacity="0.3" stroke-width="1.8"/><path d="M8 2.5 A5.5 5.5 0 0 1 13.5 8" fill="none" stroke="#8839EF" stroke-width="1.8" stroke-linecap="round"/><circle cx="13.5" cy="8" r="1.6" fill="#8839EF"/></svg></div>
+              <div class="rbody">
+                <div class="rtitle" style="font-weight:500;color:#4C4F69">Audit Storyboard spacing on narrow splits</div>
+                <div class="rmeta"><span class="trunc" style="flex:1;color:#8839EF">Checking ListDrawerMetrics…</span><span class="mono" style="color:#5C5F77">2m</span></div>
+              </div>
+            </div>
+            <div class="sec" style="color:#5C5F77"><span>Today</span><div class="hair" style="background:rgba(124,127,147,0.28)"></div></div>
+            <div class="row" style="background:rgba(204,208,218,0.42)">
+              <span class="edge-open" style="background:#1E66F5"></span>
+              <div class="slot"><svg width="10" height="10" viewBox="0 0 16 16"><circle cx="8" cy="8" r="4" fill="#388E25"/></svg></div>
+              <div class="rbody">
+                <div class="rtitle" style="font-weight:500;color:#4C4F69">Command-prefix parsing rules in keymap</div>
+                <div class="rmeta"><span class="mono"><span style="color:#388E25">+84</span> <span style="color:#A80F2F">−12</span></span><span class="mono" style="margin-left:auto;color:#5C5F77">12m</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="chat" style="background:#EFF1F5">
+          <div class="hdr pane-hdr" style="background:#E6E9EF;border-bottom-color:rgba(124,127,147,0.25);justify-content:space-between">
+            <span style="font-size:13px;color:#5C5F77">Command-prefix parsing rules in keymap</span>
+            <span class="mono" style="font-size:12px;color:#5C5F77">12m</span>
+          </div>
+          <div style="padding:20px 24px">
+            <div style="padding:12px 16px;border-radius:10px;background:rgba(204,208,218,0.5);border:1px solid rgba(124,127,147,0.28);font-size:13.5px;line-height:1.6">Check command-prefix parsing rules in keymap and confirm grammar tests pass.</div>
+          </div>
+        </div>
+      </div>
+      <div class="ml" style="background:#E6E9EF">
+        <div style="display:flex;align-items:center;gap:14px">
+          <span class="pill mono" style="background:rgba(22,80,192,0.14);color:#1650C0">NORMAL</span>
+          <b style="font-size:13px;color:#4C4F69">rules.ex</b>
+          <span style="color:#D35400;font-weight:600">1 needs you</span>
+        </div>
+        <span class="mono" style="color:#5C5F77">minga · main</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Token & contract summary strip -->
+<div style="padding:14px 18px;border-radius:10px;background:#303446;border:1px solid rgba(131,139,167,0.35);font-size:12px;line-height:18px;color:#949CBB">
+  <b style="color:#C6D0F5">Contract summary:</b> Unified 32 pt sidebar header (<span class="mono">SidebarSizing.headerHeight</span>) with 2 pt bottom focus underline (<span class="mono">minga</span> on agent/session sidebars, <span class="mono">focus</span> on File Tree / Git / Observatory) and 60/40 <span class="mono">surfaceBar</span>/<span class="mono">surface</span> focused blend · Default width 288 pt (<span class="mono">preferredWidth = 36</span>) with existing 8 pt draggable resize sash (180–560 pt) · Single 12 pt leading rail (<span class="mono">Spacing.xs</span> outer + <span class="mono">Spacing.md</span> inner, <span class="mono">Radius.md</span> 6 pt) · Fixed 18×19 pt centred icon slot · 13 pt (<span class="mono">emphasis</span>) titles wrapping up to 2 lines, 11 pt (<span class="mono">small</span>) full-opacity <span class="mono">textMuted</span> metadata · Plain inline monospaced key glyphs (#6082 / #6104) with zero bordered keycaps · Rendered via generic <span class="mono">gui_structured_list</span> (0xBB), <span class="mono">gui_sidebars</span> (0x9F), <span class="mono">gui_act_menu</span> (0xB1), and <span class="mono">surface_action</span> (0x89 / 0x8A).
+</div>
+</div>
+</body>
+</html>

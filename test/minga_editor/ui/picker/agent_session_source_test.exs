@@ -99,7 +99,8 @@ defmodule MingaEditor.UI.Picker.AgentSessionSourceTest do
       end)
 
     assert [%Item{id: {"legacy-remote", {:live, ^session}}, annotation: nil} = live] = copies
-    assert live.label == "\u{2022} Remote task"
+    assert live.label == "Remote task"
+    assert live.active == true
 
     archived = %{context | picker_ui: %{context: %{session_store_dir: dir, archive_view: true}}}
 
@@ -117,12 +118,12 @@ defmodule MingaEditor.UI.Picker.AgentSessionSourceTest do
     assert :ok = SessionStore.set_archived("archived-target", true, dir, [])
 
     recent = AgentSessionSource.candidates(picker_context(dir, false))
-    assert [%Item{label: "Recent task"}, %Item{label: "Browse archived agents"}] = recent
+    assert [%Item{label: "Recent task"}, %Item{label: "Browse archived sessions"}] = recent
 
     archived = AgentSessionSource.candidates(picker_context(dir, true))
 
     assert [
-             %Item{label: "Back to recent agents"},
+             %Item{label: "Back to recent sessions"},
              %Item{id: {"archived-target", {:disk, nil}}, label: "[Archived] Archived task"}
            ] = archived
 
@@ -132,6 +133,119 @@ defmodule MingaEditor.UI.Picker.AgentSessionSourceTest do
              Enum.map(AgentSessionSource.candidates(picker_context(dir, false)), & &1.label)
            ) ==
              ["Archived task", "Recent task"]
+  end
+
+  @tag :tmp_dir
+  test "picker title is Sessions and saved descriptions drop noisy slugs, costs, and file links",
+       %{
+         tmp_dir: dir
+       } do
+    assert AgentSessionSource.title() == "Sessions"
+
+    assert %{title: "No sessions yet."} =
+             AgentSessionSource.empty(%{total: 0, query: ""})
+
+    assert :ok =
+             SessionStore.save(
+               %{
+                 id: "clean-desc",
+                 timestamp: "2026-11-01T14:30:00Z",
+                 model_name: "ms2_qEu8niWKfN_ZPDoFxBrPYR4i8jLEyAqttZmTqs3XjBo",
+                 provider_name: "openai",
+                 messages: [
+                   {:user, "Inspect keymap rules"},
+                   {:assistant,
+                    "Updated [rules.ex](file:///Users/dev/minga/lib/rules.ex) cleanly."}
+                 ],
+                 usage: TurnUsage.new(),
+                 continuation: Continuation.new()
+               },
+               dir
+             )
+
+    assert [%Item{label: "Inspect keymap rules", description: desc}] =
+             AgentSessionSource.candidates(picker_context(dir, false))
+
+    refute desc =~ "lossless continuation"
+    refute desc =~ "ms2_"
+    refute desc =~ "$0.0"
+    refute desc =~ "file:///"
+    assert desc =~ "openai"
+    assert desc =~ "1 turn"
+  end
+
+  @tag :tmp_dir
+  test "live rows sort by urgency then recency and use Item.active instead of bullet prefixes", %{
+    tmp_dir: dir
+  } do
+    s_idle =
+      stub_session(%SessionMetadata{
+        id: "idle-new",
+        title: "Idle newest",
+        model_name: "Claude Sonnet 4.6",
+        provider_name: "anthropic",
+        created_at: ~U[2026-11-01 12:00:00Z],
+        last_message_at: ~U[2026-11-01 12:30:00Z],
+        status: :idle,
+        cost: 0.0
+      })
+
+    s_working =
+      stub_session(%SessionMetadata{
+        id: "working-mid",
+        title: "Working mid",
+        model_name: "Claude Sonnet 4.6",
+        provider_name: "anthropic",
+        created_at: ~U[2026-11-01 11:00:00Z],
+        last_message_at: ~U[2026-11-01 11:30:00Z],
+        status: :thinking,
+        cost: 0.0
+      })
+
+    s_needs =
+      stub_session(%SessionMetadata{
+        id: "needs-old",
+        title: "Needs approval",
+        model_name: "Claude Sonnet 4.6",
+        provider_name: "anthropic",
+        created_at: ~U[2026-11-01 10:00:00Z],
+        last_message_at: ~U[2026-11-01 10:30:00Z],
+        status: :needs_you,
+        cost: 0.0
+      })
+
+    conversations = %{
+      "idle-new" => Conversation.new("idle-new", UIState.new()) |> Conversation.attach(s_idle),
+      "working-mid" =>
+        Conversation.new("working-mid", UIState.new()) |> Conversation.attach(s_working),
+      "needs-old" => Conversation.new("needs-old", UIState.new()) |> Conversation.attach(s_needs)
+    }
+
+    context = %{
+      picker_context(dir, false)
+      | conversations: conversations,
+        agent_session: s_idle,
+        picker_ui: %{context: %{session_store_dir: dir}}
+    }
+
+    items = AgentSessionSource.candidates(context)
+
+    assert Enum.map(items, & &1.label) == ["Needs approval", "Working mid", "Idle newest"]
+    assert Enum.map(items, & &1.active) == [false, false, true]
+    assert Enum.map(items, & &1.annotation) == ["needs you", "working", nil]
+    refute Enum.any?(items, &String.contains?(&1.description, "$0.0"))
+  end
+
+  defp stub_session(metadata) do
+    start_supervised!(
+      {Task,
+       fn ->
+         receive do
+           {:"$gen_call", from, :metadata} -> GenServer.reply(from, metadata)
+         end
+       end},
+      id: {Task, metadata.id}
+    )
   end
 
   defp save_session(id, title, dir) do
