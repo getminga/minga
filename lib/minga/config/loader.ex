@@ -385,14 +385,15 @@ defmodule Minga.Config.Loader do
   def reload(server, project_root) when is_binary(project_root) or is_nil(project_root),
     do: reload_outcome(server, {:root, project_root}) |> result()
 
-  @doc "Runs a reload and reports whether the global config was evaluated."
-  @spec reload_outcome(GenServer.server(), :same | {:root, String.t() | nil}) :: reload_outcome()
-  def reload_outcome(server, target) do
+  @doc "Runs a reload and reports whether the global config was evaluated. When `expected_config_digest` is provided, rejects before resetting or evaluating if `config.exs` no longer matches that SHA-256 digest."
+  @spec reload_outcome(GenServer.server(), :same | {:root, String.t() | nil}, binary() | nil) ::
+          reload_outcome()
+  def reload_outcome(server, target, expected_config_digest \\ nil) do
     between_reloads(fn ->
       Writer.set_reloading(true)
 
       try do
-        do_reload(server, target)
+        do_reload(server, target, expected_config_digest)
       after
         Writer.set_reloading(false)
       end
@@ -520,9 +521,9 @@ defmodule Minga.Config.Loader do
 
   defp refusal_text(reason, name), do: Trust.explain(reason, name)
 
-  @spec do_reload(GenServer.server(), :same | {:root, String.t() | nil}) ::
+  @spec do_reload(GenServer.server(), :same | {:root, String.t() | nil}, binary() | nil) ::
           reload_outcome()
-  defp do_reload(server, target) do
+  defp do_reload(server, target, expected_config_digest) do
     %{report: report, inputs: inputs, startup_project: startup} = state = Agent.get(server, & &1)
     root = target_root(target, inputs.project_root)
 
@@ -531,7 +532,7 @@ defmodule Minga.Config.Loader do
          {:ok, project} <- admit_project(trusted_project(root), root, startup) do
       # The new root becomes the loader's project only now that the reload is admitted.
       admitted = %{state | inputs: %{inputs | project_root: root}}
-      reload_current_extension_generation(server, admitted, project)
+      reload_current_extension_generation(server, admitted, project, expected_config_digest)
     else
       message when is_binary(message) -> reject_reload(server, message)
     end
@@ -593,12 +594,17 @@ defmodule Minga.Config.Loader do
   defp project_plugin_names({:ok, %Sources{} = sources}), do: Sources.plugin_names(sources)
   defp project_plugin_names(_no_trusted_project), do: []
 
-  @spec reload_current_extension_generation(GenServer.server(), state(), trusted_project()) ::
+  @spec reload_current_extension_generation(
+          GenServer.server(),
+          state(),
+          trusted_project(),
+          binary() | nil
+        ) ::
           reload_outcome()
-  defp reload_current_extension_generation(server, state, project) do
+  defp reload_current_extension_generation(server, state, project, expected_config_digest) do
     case ExtSupervisor.pending_artifact_restarts(Minga.Extension.Registry) do
       [] ->
-        do_reload_unchanged_generation(server, state, project)
+        do_reload_unchanged_generation(server, state, project, expected_config_digest)
 
       changed ->
         names = Enum.map_join(changed, ", ", &Atom.to_string/1)
@@ -803,9 +809,57 @@ defmodule Minga.Config.Loader do
     {:rejected, message}
   end
 
-  @spec do_reload_unchanged_generation(GenServer.server(), state(), trusted_project()) ::
+  @spec do_reload_unchanged_generation(
+          GenServer.server(),
+          state(),
+          trusted_project(),
+          binary() | nil
+        ) ::
           reload_outcome()
-  defp do_reload_unchanged_generation(server, %{inputs: inputs, report: report}, project) do
+  defp do_reload_unchanged_generation(
+         server,
+         %{inputs: inputs, report: report},
+         project,
+         expected_config_digest
+       ) do
+    case read_verified_config(inputs.config_home, expected_config_digest) do
+      {:error, message} ->
+        reject_reload(server, message)
+
+      {:ok, verified_config} ->
+        reload_with_verified_config(server, inputs, report, project, verified_config)
+    end
+  end
+
+  @spec read_verified_config(String.t() | nil, binary() | nil) ::
+          {:ok, {String.t(), binary()} | nil} | {:error, String.t()}
+  defp read_verified_config(_config_home, nil), do: {:ok, nil}
+
+  defp read_verified_config(config_home, expected_digest) do
+    config_path = resolve_config_path(config_home)
+
+    case File.read(config_path) do
+      {:ok, bytes} ->
+        if :crypto.hash(:sha256, bytes) == expected_digest do
+          {:ok, {config_path, bytes}}
+        else
+          {:error,
+           "Config file #{config_path} changed on disk before reload; refusing to evaluate a different revision."}
+        end
+
+      {:error, reason} ->
+        {:error, "Could not read #{config_path} to verify reload revision: #{inspect(reason)}"}
+    end
+  end
+
+  @spec reload_with_verified_config(
+          GenServer.server(),
+          inputs(),
+          load_report(),
+          trusted_project(),
+          {String.t(), binary()} | nil
+        ) :: reload_outcome()
+  defp reload_with_verified_config(server, inputs, report, project, verified_config) do
     # Stop the running extensions first, except busy ones, which keep running and keep their code in use.
     # If one fails to stop, do not tear down registries or start a new load, because the old extension tree is still
     # partially live and a reset would orphan it. Start again the extensions that did stop, so none is left stopped.
@@ -830,7 +884,8 @@ defmodule Minga.Config.Loader do
               {:reuse, report.loaded_modules, report.modules_errors},
               project,
               report.config_eval_failure,
-              busy
+              busy,
+              verified_config
             )
           after
             maybe_publish_option_changes(inputs.options_server, options_baseline)
@@ -880,7 +935,8 @@ defmodule Minga.Config.Loader do
           user_module_mode(),
           trusted_project(),
           LoadFailure.t() | nil,
-          [busy_extension()]
+          [busy_extension()],
+          {String.t(), binary()} | nil
         ) ::
           load_report()
   defp load_all(
@@ -889,7 +945,8 @@ defmodule Minga.Config.Loader do
          user_module_mode,
          project,
          previous_failure \\ nil,
-         busy \\ []
+         busy \\ [],
+         verified_config \\ nil
        )
        when is_boolean(safe_mode?) do
     %{keymap_server: keymap_server, options_server: options_server} = inputs
@@ -930,7 +987,13 @@ defmodule Minga.Config.Loader do
         custom_config? = cli_config_file() != nil
 
         config_eval_failure =
-          eval_global_config_with_gateways(inputs, config_path, custom_config?, previous_failure)
+          eval_global_config_with_gateways(
+            inputs,
+            config_path,
+            custom_config?,
+            previous_failure,
+            verified_config
+          )
 
         load_error =
           if custom_config? and config_eval_failure == nil and
@@ -1825,13 +1888,25 @@ defmodule Minga.Config.Loader do
   defp install_model_gateways(%{gateway_registry: registry, config_home: home}, gateways),
     do: MingaAgent.ModelGateway.install(registry, gateways, config_dir: home)
 
-  @spec eval_global_config_with_gateways(inputs(), String.t(), boolean(), LoadFailure.t() | nil) ::
+  @spec eval_global_config_with_gateways(
+          inputs(),
+          String.t(),
+          boolean(),
+          LoadFailure.t() | nil,
+          {String.t(), binary()} | nil
+        ) ::
           LoadFailure.t() | nil
-  defp eval_global_config_with_gateways(inputs, path, custom?, previous_failure) do
+  defp eval_global_config_with_gateways(
+         inputs,
+         path,
+         custom?,
+         previous_failure,
+         verified_config
+       ) do
     previous = Process.put(:minga_config_model_gateways, %{})
 
     try do
-      failure = eval_global_config(path, custom?, previous_failure)
+      failure = eval_global_config(path, custom?, previous_failure, verified_config)
       gateways = if failure, do: [], else: Map.values(Process.get(:minga_config_model_gateways))
       :ok = install_model_gateways(inputs, gateways)
       failure
@@ -1840,8 +1915,18 @@ defmodule Minga.Config.Loader do
     end
   end
 
-  @spec eval_global_config(String.t(), boolean(), LoadFailure.t() | nil) :: LoadFailure.t() | nil
-  defp eval_global_config(path, custom?, previous_failure) do
+  @spec eval_global_config(
+          String.t(),
+          boolean(),
+          LoadFailure.t() | nil,
+          {String.t(), binary()} | nil
+        ) :: LoadFailure.t() | nil
+  defp eval_global_config(path, _custom?, _previous_failure, {path, bytes})
+       when is_binary(bytes) do
+    eval_config(path, fn -> Code.eval_string(bytes, [], file: path) end)
+  end
+
+  defp eval_global_config(path, custom?, previous_failure, _verified) do
     cond do
       File.exists?(path) ->
         eval_config_file(path)

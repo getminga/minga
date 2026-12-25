@@ -138,6 +138,7 @@ defmodule MingaEditor.State.Onboarding do
           finish_ref: reference() | nil,
           finish_monitor_ref: reference() | nil,
           config_saved?: boolean(),
+          loader_applied?: boolean(),
           gateway_saved?: boolean()
         }
 
@@ -214,6 +215,7 @@ defmodule MingaEditor.State.Onboarding do
             finish_ref: nil,
             finish_monitor_ref: nil,
             config_saved?: false,
+            loader_applied?: false,
             gateway_saved?: false
 
   @doc "Returns the ordered list of steps exposed on desktop platforms by default."
@@ -316,7 +318,7 @@ defmodule MingaEditor.State.Onboarding do
       end)
 
     {apple_selected?, apple_source_label} =
-      initial_apple_state(saved_wizard_agent_model, external_source)
+      initial_apple_state(saved_wizard_agent_model, external_source, pre_wizard_agent_model)
 
     existing_gateways =
       Keyword.get_lazy(opts, :existing_gateway_names, fn -> MapSet.new(hydrated.gateways) end)
@@ -1530,18 +1532,33 @@ defmodule MingaEditor.State.Onboarding do
 
   # ── Private helpers ────────────────────────────────────────────────────────
 
-  @spec initial_apple_state(String.t() | nil, {:ok, String.t() | nil, String.t()} | :none) ::
-          {boolean(), String.t()}
-  defp initial_apple_state(_saved, {:ok, @apple_model_id, label}),
+  @spec initial_apple_state(
+          String.t() | nil,
+          {:ok, String.t() | nil | :dynamic, String.t()} | :none,
+          String.t() | nil
+        ) :: {boolean(), String.t()}
+  defp initial_apple_state(_saved, {:ok, @apple_model_id, label}, _effective),
     do: {true, "Set in #{label}"}
 
-  defp initial_apple_state(_saved, {:ok, _other_model, label}),
+  defp initial_apple_state(_saved, {:ok, :dynamic, "config.exs"}, @apple_model_id),
+    do: {true, "Set in config.exs"}
+
+  defp initial_apple_state(_saved, {:ok, :dynamic, "config.exs"}, _effective),
+    do: {false, ""}
+
+  defp initial_apple_state(_saved, {:ok, :dynamic, label}, @apple_model_id),
+    do: {true, "Set in #{label}"}
+
+  defp initial_apple_state(_saved, {:ok, :dynamic, label}, _effective),
     do: {false, "Set in #{label}"}
 
-  defp initial_apple_state(@apple_model_id, :none),
+  defp initial_apple_state(_saved, {:ok, _other_model, label}, _effective),
+    do: {false, "Set in #{label}"}
+
+  defp initial_apple_state(@apple_model_id, :none, _effective),
     do: {true, ""}
 
-  defp initial_apple_state(_saved, _external),
+  defp initial_apple_state(_saved, _external, _effective),
     do: {false, ""}
 
   @spec normalize_gateway_url(String.t()) :: String.t()

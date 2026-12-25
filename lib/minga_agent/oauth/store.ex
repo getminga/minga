@@ -116,6 +116,24 @@ defmodule MingaAgent.OAuth.Store do
   end
 
   @spec replace(String.t(), map(), module(), keyword()) :: :ok | {:error, term()}
+  defp replace(target, entries, SystemFileSystem, _opts) do
+    contents = IO.iodata_to_binary(:json.format(entries))
+    parent = Path.dirname(target)
+    basename = Path.basename(target)
+    suffix = Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
+    stage_dir = Path.join(parent, ".#{basename}.minga-stage-#{suffix}")
+    stage_file = Path.join(stage_dir, "data")
+
+    with :ok <- create_private_stage_dir(stage_dir) do
+      try do
+        write_and_publish_private(stage_file, target, contents)
+      after
+        _ = File.rm(stage_file)
+        _ = File.rmdir(stage_dir)
+      end
+    end
+  end
+
   defp replace(target, entries, file_system, opts) do
     contents = IO.iodata_to_binary(:json.format(entries))
     suffix = Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
@@ -136,6 +154,54 @@ defmodule MingaAgent.OAuth.Store do
           file_system.remove(sibling, opts)
           error
       end
+    end
+  end
+
+  @spec create_private_stage_dir(String.t()) :: :ok | {:error, term()}
+  defp create_private_stage_dir(stage_dir) do
+    with :ok <- File.mkdir(stage_dir),
+         :ok <- File.chmod(stage_dir, 0o700),
+         :ok <- verify_private_mode(stage_dir) do
+      :ok
+    else
+      {:error, _reason} = error ->
+        _ = File.rmdir(stage_dir)
+        error
+    end
+  end
+
+  @spec verify_private_mode(String.t()) :: :ok | {:error, :insecure_stage_permissions | term()}
+  defp verify_private_mode(path) do
+    case File.stat(path) do
+      {:ok, %File.Stat{mode: mode}} ->
+        if Bitwise.band(mode, 0o077) == 0, do: :ok, else: {:error, :insecure_stage_permissions}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  @spec write_and_publish_private(String.t(), String.t(), binary()) :: :ok | {:error, term()}
+  defp write_and_publish_private(stage_file, target, contents) do
+    case :file.open(String.to_charlist(stage_file), [:write, :binary, :raw, :exclusive]) do
+      {:ok, io} ->
+        prepared =
+          with :ok <- File.chmod(stage_file, 0o600),
+               :ok <- verify_private_mode(stage_file),
+               :ok <- :file.write(io, contents) do
+            :file.sync(io)
+          end
+
+        closed = :file.close(io)
+
+        case {prepared, closed} do
+          {:ok, :ok} -> File.rename(stage_file, target)
+          {{:error, _reason} = error, _closed} -> error
+          {:ok, {:error, _reason} = error} -> error
+        end
+
+      {:error, _reason} = error ->
+        error
     end
   end
 

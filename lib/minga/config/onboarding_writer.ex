@@ -255,7 +255,7 @@ defmodule Minga.Config.OnboardingWriter do
   Load order is `config.exs` -> trusted `.minga.exs` -> `gui_settings.exs` -> `after.exs`. An assignment in `config.exs` before the managed block does not shadow a `:agent_model` directive written inside the managed block, so returning `:none` lets the user clear the wizard-owned choice.
   """
   @spec external_agent_model_source(String.t(), String.t(), String.t() | nil) ::
-          {:ok, String.t() | nil, String.t()} | :none
+          {:ok, String.t() | nil | :dynamic, String.t()} | :none
   def external_agent_model_source(config_path, gui_settings_path, project_config_path \\ nil)
       when is_binary(config_path) and is_binary(gui_settings_path) do
     after_path = Path.join(Path.dirname(config_path), "after.exs")
@@ -353,13 +353,28 @@ defmodule Minga.Config.OnboardingWriter do
   Builds the proposed updated `config.exs` source applying `changes` while preserving untouched declarations inside the managed block verbatim.
   """
   @spec plan_source(binary() | :missing, managed_changes()) ::
-          {:ok, String.t()} | {:error, :invalid_utf8 | :invalid_syntax}
+          {:ok, String.t()}
+          | {:error, :invalid_utf8 | :invalid_syntax | {:duplicate_gateway, String.t()}}
   def plan_source(:missing, changes) when is_map(changes) do
     {:ok, "use Minga.Config\n\n" <> build_managed_block([], changes) <> "\n"}
   end
 
   def plan_source(existing, changes) when is_binary(existing) and is_map(changes) do
-    merge_existing_source(existing, changes)
+    with :ok <- check_gateway_absent_in_source(existing, Map.get(changes, :new_gateway)) do
+      merge_existing_source(existing, changes)
+    end
+  end
+
+  @spec check_gateway_absent_in_source(binary(), ModelGateway.t() | nil) ::
+          :ok | {:error, {:duplicate_gateway, String.t()}}
+  defp check_gateway_absent_in_source(_existing, nil), do: :ok
+
+  defp check_gateway_absent_in_source(existing, %ModelGateway{name: name}) do
+    if MapSet.member?(declared_gateway_names_in_source(existing), name) do
+      {:error, {:duplicate_gateway, name}}
+    else
+      :ok
+    end
   end
 
   @doc "Captures whether `path` currently exists and its exact bytes so a failed follow-up write can roll back."
@@ -576,6 +591,9 @@ defmodule Minga.Config.OnboardingWriter do
   # ── Private helpers ────────────────────────────────────────────────────────
 
   @spec error_detail(term()) :: String.t()
+  defp error_detail({:duplicate_gateway, name}),
+    do: "gateway \"#{name}\" is already declared in config.exs"
+
   defp error_detail(:eacces), do: "permission denied"
   defp error_detail(:enospc), do: "no space left on device"
   defp error_detail(:erofs), do: "read-only filesystem"
@@ -952,7 +970,7 @@ defmodule Minga.Config.OnboardingWriter do
   end
 
   @spec external_agent_model_in_file(String.t(), :whole_file | :respect_managed_block) ::
-          {:ok, String.t() | nil} | :none
+          {:ok, String.t() | nil | :dynamic} | :none
   defp external_agent_model_in_file(path, :whole_file) do
     with {:ok, bytes} <- File.read(path),
          :ok <- check_utf8(bytes) do
@@ -971,7 +989,8 @@ defmodule Minga.Config.OnboardingWriter do
     end
   end
 
-  @spec find_external_agent_model_in_config(String.t()) :: {:ok, String.t() | nil} | :none
+  @spec find_external_agent_model_in_config(String.t()) ::
+          {:ok, String.t() | nil | :dynamic} | :none
   defp find_external_agent_model_in_config(source) do
     with {:ok, top_comments} <- parse_top_comments(source),
          {:ok, begin_line, end_line, _end_text} <- find_comment_block(top_comments) do
@@ -980,27 +999,37 @@ defmodule Minga.Config.OnboardingWriter do
       before_block = Enum.filter(assignments, fn {line, _val} -> line < begin_line end)
 
       cond do
-        after_block != [] -> last_assignment(after_block)
-        match?({:ok, "apple:system"}, last_assignment(before_block)) -> {:ok, "apple:system"}
-        true -> :none
+        after_block != [] ->
+          last_assignment(after_block)
+
+        match?({:ok, "apple:system"}, last_assignment(before_block)) ->
+          {:ok, "apple:system"}
+
+        match?({:ok, :dynamic}, last_assignment(before_block)) ->
+          {:ok, :dynamic}
+
+        true ->
+          :none
       end
     else
       _no_block ->
         # Without a managed block, the wizard appends after config.exs, so only an existing
-        # apple:system assignment locks the toggle (unchecking would not disable it).
+        # apple:system assignment (or a dynamic expression resolving to it) locks the toggle.
         case find_agent_model_in_source(source) do
           {:ok, "apple:system"} -> {:ok, "apple:system"}
+          {:ok, :dynamic} -> {:ok, :dynamic}
           _other -> :none
         end
     end
   end
 
-  @spec find_agent_model_in_source(String.t()) :: {:ok, String.t() | nil} | :none
+  @spec find_agent_model_in_source(String.t()) :: {:ok, String.t() | nil | :dynamic} | :none
   defp find_agent_model_in_source(source) do
     source |> agent_model_assignments() |> last_assignment()
   end
 
-  @spec last_assignment([{pos_integer(), String.t() | nil}]) :: {:ok, String.t() | nil} | :none
+  @spec last_assignment([{pos_integer(), String.t() | nil | :dynamic}]) ::
+          {:ok, String.t() | nil | :dynamic} | :none
   defp last_assignment([]), do: :none
 
   defp last_assignment(list) do
@@ -1008,7 +1037,7 @@ defmodule Minga.Config.OnboardingWriter do
     {:ok, val}
   end
 
-  @spec agent_model_assignments(String.t()) :: [{pos_integer(), String.t() | nil}]
+  @spec agent_model_assignments(String.t()) :: [{pos_integer(), String.t() | nil | :dynamic}]
   defp agent_model_assignments(source) do
     case Code.string_to_quoted(source, columns: true) do
       {:ok, ast} ->
@@ -1021,15 +1050,23 @@ defmodule Minga.Config.OnboardingWriter do
     end
   end
 
-  @spec extract_agent_model_expr(Macro.t()) :: [{pos_integer(), String.t() | nil}]
+  @spec extract_agent_model_expr(Macro.t()) :: [{pos_integer(), String.t() | nil | :dynamic}]
   defp extract_agent_model_expr({:set, meta, [:agent_model, value]})
        when is_binary(value) or is_nil(value) do
     [{Keyword.get(meta, :line, 1), value}]
   end
 
+  defp extract_agent_model_expr({:set, meta, [:agent_model, _dynamic]}) do
+    [{Keyword.get(meta, :line, 1), :dynamic}]
+  end
+
   defp extract_agent_model_expr({{:., _dot, [_recv, :set]}, meta, [:agent_model, value]})
        when is_binary(value) or is_nil(value) do
     [{Keyword.get(meta, :line, 1), value}]
+  end
+
+  defp extract_agent_model_expr({{:., _dot, [_recv, :set]}, meta, [:agent_model, _dynamic]}) do
+    [{Keyword.get(meta, :line, 1), :dynamic}]
   end
 
   defp extract_agent_model_expr(_expr), do: []

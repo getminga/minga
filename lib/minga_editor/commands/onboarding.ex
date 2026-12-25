@@ -483,6 +483,12 @@ defmodule MingaEditor.Commands.Onboarding do
 
       :ok ->
         put_onboarding(state, Onboarding.set_oauth_idle(onboarding))
+
+      :pending_cancel ->
+        put_onboarding(state, %{
+          onboarding
+          | oauth_error: "Cancelling sign-in; waiting for confirmation."
+        })
     end
   end
 
@@ -862,11 +868,21 @@ defmodule MingaEditor.Commands.Onboarding do
   end
 
   @spec reconcile_on_exit(state(), Onboarding.t()) :: state()
-  defp reconcile_on_exit(state, %Onboarding{
-         config_saved?: true,
-         finish: %FinishResult{apply_outcome: outcome}
-       })
-       when outcome in [:applied, :partially_applied] do
+  defp reconcile_on_exit(state, %Onboarding{config_saved?: true} = onboarding) do
+    if onboarding.loader_applied? or
+         onboarding.finish.apply_outcome in [:applied, :partially_applied] do
+      project_effective_options(state)
+    else
+      restore_snapshot(state, onboarding.rollback_snapshot)
+    end
+  end
+
+  defp reconcile_on_exit(state, %Onboarding{rollback_snapshot: snapshot}) do
+    restore_snapshot(state, snapshot)
+  end
+
+  @spec project_effective_options(state()) :: state()
+  defp project_effective_options(state) do
     opts = state.interaction.options_server
     effective_model = safe_option(opts, :editing_model, state.interaction.editing_model)
     effective_theme = safe_option(opts, :theme, nil)
@@ -877,24 +893,21 @@ defmodule MingaEditor.Commands.Onboarding do
         else: state
 
     state = put_font_size_override(state, nil)
-
-    state =
-      if is_atom(effective_theme) and effective_theme != nil do
-        case Theme.get(effective_theme) do
-          {:ok, %Theme{} = theme} -> apply_theme_live(state, theme)
-          :error -> state
-        end
-      else
-        state
-      end
-
+    state = apply_effective_theme(state, effective_theme)
     Startup.send_font_config(state)
     EditorState.reset_frontend_render_state(state)
   end
 
-  defp reconcile_on_exit(state, %Onboarding{rollback_snapshot: snapshot}) do
-    restore_snapshot(state, snapshot)
+  @spec apply_effective_theme(state(), atom() | nil) :: state()
+  defp apply_effective_theme(state, effective_theme)
+       when is_atom(effective_theme) and effective_theme != nil do
+    case Theme.get(effective_theme) do
+      {:ok, %Theme{} = theme} -> apply_theme_live(state, theme)
+      :error -> state
+    end
   end
+
+  defp apply_effective_theme(state, _effective_theme), do: state
 
   @doc """
   Cleans up an open onboarding wizard when another modal (such as an external file conflict) preempts it.
@@ -1247,7 +1260,10 @@ defmodule MingaEditor.Commands.Onboarding do
             reloaded?
           )
 
-        updated = mark_finish_saved(onboarding, result, gateway_saved_now?, updated_saved_attempt)
+        updated = %{
+          mark_finish_saved(onboarding, result, gateway_saved_now?, updated_saved_attempt)
+          | loader_applied?: true
+        }
 
         if hold_result? do
           put_onboarding(state, updated)
@@ -1276,8 +1292,18 @@ defmodule MingaEditor.Commands.Onboarding do
           |> Onboarding.set_save_error(message)
         )
 
+      {:error, %FinishResult{apply_outcome: :partially_applied} = result, _message} ->
+        # Saved on disk, and Loader partially applied settings: record sticky loader_applied?.
+        put_onboarding(
+          state,
+          %{
+            mark_finish_saved(onboarding, result, gateway_saved_now?, updated_saved_attempt)
+            | loader_applied?: true
+          }
+        )
+
       {:error, %FinishResult{} = result, _message} ->
-        # Saved on disk, but reload rejected or partially applied: stay open with FinishResult.
+        # Saved on disk, but reload rejected: stay open with FinishResult (preserving prior loader_applied?).
         put_onboarding(
           state,
           mark_finish_saved(onboarding, result, gateway_saved_now?, updated_saved_attempt)
@@ -1288,6 +1314,15 @@ defmodule MingaEditor.Commands.Onboarding do
   @spec resolve_attempt_snapshot(Onboarding.t(), FinishRunner.outcome(), binary() | nil) ::
           {OnboardingWriter.options_map(), [OnboardingWriter.managed_option_key()], boolean(),
            Onboarding.saved_attempt() | nil}
+  defp resolve_attempt_snapshot(
+         %Onboarding{saved_attempt: %{digest: digest} = saved},
+         _outcome,
+         digest
+       )
+       when is_binary(digest) do
+    {saved.options, saved.clear_options, saved.gateway_saved?, saved}
+  end
+
   defp resolve_attempt_snapshot(
          %Onboarding{saved_attempt: saved},
          _outcome,
@@ -1479,7 +1514,7 @@ defmodule MingaEditor.Commands.Onboarding do
     :exit, _reason -> :ok
   end
 
-  @spec cancel_pending_oauth(Onboarding.t()) :: :ok | :already_committed
+  @spec cancel_pending_oauth(Onboarding.t()) :: :ok | :already_committed | :pending_cancel
   defp cancel_pending_oauth(%Onboarding{
          oauth_worker_pid: worker,
          oauth_owner: owner,
@@ -1492,10 +1527,12 @@ defmodule MingaEditor.Commands.Onboarding do
 
   defp cancel_pending_oauth(_onboarding), do: :ok
 
-  @spec safe_oauth_cancel(GenServer.server(), reference()) :: :ok | :already_committed
+  @spec safe_oauth_cancel(GenServer.server(), reference()) ::
+          :ok | :already_committed | :pending_cancel
   defp safe_oauth_cancel(owner, ref) do
     OAuthOwner.cancel(owner, ref)
   catch
+    :exit, {:timeout, _call} -> :pending_cancel
     :exit, _reason -> :ok
   end
 

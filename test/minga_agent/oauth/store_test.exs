@@ -157,4 +157,16 @@ defmodule MingaAgent.OAuth.StoreTest do
   end
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
+
+  test "writes private 0o600 oauth file inside 0o755 directory with no leftover stage dirs" do
+    dir = Minga.Test.TempDir.create!()
+    parent = Path.join(dir, "shared_oauth")
+    File.mkdir_p!(parent)
+    File.chmod!(parent, 0o755)
+    path = Path.join(parent, "oauth.json")
+
+    assert :ok = Store.install(path, %{"openai-codex" => tokens("tok", nil)}, [])
+    assert Bitwise.band(File.stat!(path).mode, 0o777) == 0o600
+    refute Enum.any?(File.ls!(parent), &String.contains?(&1, "minga-stage"))
+  end
 end

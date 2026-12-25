@@ -2599,6 +2599,232 @@ defmodule MingaEditor.OnboardingStep3Test do
       assert current_onboarding(st_done).finish.phase == :completed
       assert File.read!(config_path) =~ "model_gateway"
     end
+
+    test "plan_source rejects duplicate model_gateway declaration in merge snapshot" do
+      {:ok, gw} = MingaAgent.ModelGateway.new("acme", base_url: "https://gw.example.com/v1")
+
+      existing = """
+      use Minga.Config
+      model_gateway(:acme, base_url: "https://old.example.com/v1")
+      """
+
+      assert {:error, {:duplicate_gateway, "acme"}} =
+               Minga.Config.OnboardingWriter.plan_source(existing, %{new_gateway: gw})
+    end
+
+    test "async Finish completion preserves submitted options from saved milestone over later draft edits" do
+      ctx = start_editor("")
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+
+      st =
+        open_step3(state(ctx),
+          config_path: config_path,
+          gui_settings_path: gui_path,
+          available_fonts: ["JetBrains Mono", "Fira Code"]
+        )
+        |> OnboardingCommands.set_font_family("JetBrains Mono")
+
+      ref = make_ref()
+      submitted = %{font_family: "JetBrains Mono"}
+      digest = :crypto.hash(:sha256, "saved-font-a")
+
+      saved_snapshot = %{
+        config_path: config_path,
+        digest: nil,
+        options: submitted,
+        clear_options: [],
+        changed_extensions: [],
+        added_extensions: [],
+        removed_extensions: [],
+        gateway_saved?: false
+      }
+
+      st_running = put_onboarding(st, Onboarding.set_finish_running(current_onboarding(st), ref))
+      st_saved = OnboardingCommands.handle_finish_saved(st_running, ref, digest, saved_snapshot)
+
+      # Mutate live draft after Save milestone arrived.
+      st_mutated = OnboardingCommands.set_font_family(st_saved, "Fira Code")
+
+      result = %Minga.RenderModel.UI.Onboarding.FinishResult{
+        phase: :completed,
+        apply_outcome: :applied,
+        status_text: "Setup saved",
+        recovery_text: "",
+        restart_summary: "",
+        can_retry?: false,
+        can_open_home?: true,
+        can_continue_to_home?: false
+      }
+
+      st_done =
+        OnboardingCommands.handle_finish_result(st_mutated, ref, {:ok, result}, [], digest)
+
+      assert current_onboarding(st_done).saved_attempt.options == %{font_family: "JetBrains Mono"}
+      assert current_onboarding(st_done).saved_attempt.digest == digest
+    end
+
+    test "Loader.reload_outcome/3 rejects when config.exs changed before reload evaluation" do
+      dir = tmp_dir()
+      minga_dir = Path.join(dir, "minga")
+      File.mkdir_p!(minga_dir)
+      config_path = Path.join(minga_dir, "config.exs")
+      File.write!(config_path, "use Minga.Config\nset :font_size, 16\n")
+      expected_digest = :crypto.hash(:sha256, File.read!(config_path))
+
+      opts = start_supervised!({Options, name: nil})
+      keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+
+      loader =
+        start_supervised!(
+          {Minga.Config.Loader,
+           name: nil, config_home: dir, options_server: opts, keymap_server: keymap}
+        )
+
+      assert Options.get(opts, :font_size) == 16
+      File.write!(config_path, "use Minga.Config\nset :font_size, 29\n")
+
+      assert {:rejected, msg} =
+               Minga.Config.Loader.reload_outcome(loader, :same, expected_digest)
+
+      assert msg =~ "changed on disk before reload"
+      assert Options.get(opts, :font_size) == 16
+    end
+
+    test "sticky loader_applied? preserves prior Apply effect across a rejected Retry and Continue to Home" do
+      dir = tmp_dir()
+      minga_dir = Path.join(dir, "minga")
+      File.mkdir_p!(minga_dir)
+      config_path = Path.join(minga_dir, "config.exs")
+      gui_path = Path.join(minga_dir, "gui_settings.exs")
+      after_path = Path.join(minga_dir, "after.exs")
+      File.write!(config_path, "use Minga.Config\nset :font_size, 22\n")
+
+      opts = start_supervised!({Options, name: nil})
+      keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+
+      loader =
+        start_supervised!(
+          {Minga.Config.Loader,
+           name: nil, config_home: dir, options_server: opts, keymap_server: keymap}
+        )
+
+      File.write!(after_path, "raise \"boom in after.exs\"\n")
+      ctx = start_editor("")
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st_partial =
+        open_step3(st, config_path: config_path, gui_settings_path: gui_path)
+        |> OnboardingCommands.set_font_size(18)
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: loader,
+          async?: false
+        )
+
+      assert current_onboarding(st_partial).loader_applied? == true
+      assert Options.get(opts, :font_size) == 18
+
+      File.write!(config_path, File.read!(config_path) <> "# edited\n")
+
+      st_retry =
+        OnboardingCommands.retry_failed(st_partial,
+          writer_server: writer,
+          loader_server: loader,
+          async?: false
+        )
+
+      assert current_onboarding(st_retry).finish.apply_outcome == :rejected
+      assert current_onboarding(st_retry).loader_applied? == true
+
+      st_home = OnboardingCommands.open_home(st_retry)
+      assert Options.get(opts, :font_size) == 18
+      assert st_home.appearance.font_size_override == nil
+    end
+
+    test "after.exs setting apple:system through a variable shows Apple Intelligence checked and locked" do
+      dir = tmp_dir()
+      minga_dir = Path.join(dir, "minga")
+      File.mkdir_p!(minga_dir)
+      config_path = Path.join(minga_dir, "config.exs")
+      gui_path = Path.join(minga_dir, "gui_settings.exs")
+      after_path = Path.join(minga_dir, "after.exs")
+      File.write!(config_path, "use Minga.Config\n")
+
+      File.write!(
+        after_path,
+        "use Minga.Config\nchosen = \"apple:system\"\nset :agent_model, chosen\n"
+      )
+
+      opts = start_supervised!({Options, name: nil})
+      keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+
+      _loader =
+        start_supervised!(
+          {Minga.Config.Loader,
+           name: nil, config_home: dir, options_server: opts, keymap_server: keymap}
+        )
+
+      assert Options.get(opts, :agent_model) == "apple:system"
+
+      ctx = start_editor("")
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st_open =
+        open_step3(st,
+          platform: :macos,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+
+      assert current_onboarding(st_open).apple_selected? == true
+      assert current_onboarding(st_open).apple_source_label == "Set in after.exs"
+      refute Onboarding.apple_can_toggle?(current_onboarding(st_open))
+    end
+
+    test "slow OAuthOwner commit keeps Cancel pending instead of flipping to :idle, and late commit shows :signed_in" do
+      ctx = start_editor("")
+      dir = tmp_dir()
+      oauth_path = Path.join(dir, "oauth.json")
+      parent = self()
+
+      {:ok, owner} =
+        OAuthOwner.start_link(
+          oauth_path: oauth_path,
+          write_fun: fn _secret, _path ->
+            send(parent, {:commit_entered, self()})
+
+            receive do
+              :release_commit -> :ok
+            end
+          end
+        )
+
+      st = open_step3(state(ctx), oauth_owner: owner)
+      {:ok, ref} = OAuthOwner.begin(owner)
+      st_waiting = put_onboarding(st, Onboarding.set_oauth_waiting(current_onboarding(st), ref))
+
+      commit_task =
+        Task.async(fn ->
+          OAuthOwner.commit_oauth(owner, ref, Secret.new(%{access: "slow-ok"}))
+        end)
+
+      assert_receive {:commit_entered, owner_pid}
+
+      # Cancel while OAuthOwner is blocked past GenServer.call timeout (5s) -> stays pending.
+      st_cancelling = OnboardingCommands.oauth_cancel(st_waiting)
+      assert current_onboarding(st_cancelling).oauth_status == :waiting
+      assert current_onboarding(st_cancelling).oauth_ref == ref
+      assert current_onboarding(st_cancelling).oauth_error =~ "Cancelling"
+
+      send(owner_pid, :release_commit)
+      assert :ok = Task.await(commit_task)
+
+      st_signed_in = OnboardingCommands.handle_oauth_result(st_cancelling, ref, :ok)
+      assert current_onboarding(st_signed_in).oauth_status == :signed_in
+    end
   end
 
   defp state(ctx), do: Minga.Test.Call.state(ctx.editor)

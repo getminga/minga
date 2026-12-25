@@ -913,23 +913,68 @@ defmodule MingaAgent.Credentials do
     not File.exists?(path) and not File.dir?(Path.dirname(path))
   end
 
+  @typep lock_pin :: %{
+           configured_path: String.t(),
+           target: String.t(),
+           dir_id: {integer(), integer()}
+         }
+
   @spec update_credentials(String.t(), (map() -> map())) :: :ok | {:error, term()}
   defp update_credentials(configured_path, update),
-    do: with_credentials_lock(configured_path, fn target -> merge_credentials(target, update) end)
+    do: with_credentials_lock(configured_path, &merge_credentials(&1, update))
 
   @spec with_credentials_lock(String.t(), (String.t() -> :ok | {:error, term()})) ::
           :ok | {:error, term()}
   defp with_credentials_lock(configured_path, write) do
     with :ok <- ensure_directory(Path.dirname(configured_path)),
          {:ok, target} <- credential_write_target(configured_path, 0),
-         :ok <- check_existing_target_dir(target) do
-      Minga.FileLock.with_lock(target, fn -> write.(target) end)
+         {:ok, dir_id} <- directory_identity(Path.dirname(target)) do
+      pin = %{configured_path: configured_path, target: target, dir_id: dir_id}
+
+      Minga.FileLock.with_lock(target, fn -> run_with_pin(pin, write) end)
     end
   end
 
-  @spec check_existing_target_dir(String.t()) :: :ok | {:error, :enoent}
-  defp check_existing_target_dir(target) do
-    if File.dir?(Path.dirname(target)), do: :ok, else: {:error, :enoent}
+  @spec run_with_pin(lock_pin(), (String.t() -> :ok | {:error, term()})) ::
+          :ok | {:error, term()}
+  defp run_with_pin(%{target: target} = pin, write) do
+    with :ok <- verify_pinned_target(pin) do
+      Process.put(:minga_credentials_pin, pin)
+
+      try do
+        write.(target)
+      after
+        Process.delete(:minga_credentials_pin)
+      end
+    end
+  end
+
+  @spec directory_identity(String.t()) ::
+          {:ok, {integer(), integer()}} | {:error, :enoent | term()}
+  defp directory_identity(dir) do
+    case File.stat(dir) do
+      {:ok, %File.Stat{type: :directory, major_device: dev, inode: ino}} -> {:ok, {dev, ino}}
+      {:ok, _other} -> {:error, :enotdir}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @spec verify_pinned_target(lock_pin()) :: :ok | {:error, :write_target_changed | term()}
+  defp verify_pinned_target(%{configured_path: configured_path, target: target, dir_id: dir_id}) do
+    with {:ok, current_target} <- credential_write_target(configured_path, 0),
+         {:ok, current_dir_id} <- directory_identity(Path.dirname(current_target)) do
+      if current_target == target and current_dir_id == dir_id,
+        do: :ok,
+        else: {:error, :write_target_changed}
+    end
+  end
+
+  @spec verify_active_pin(String.t()) :: :ok | {:error, :write_target_changed | term()}
+  defp verify_active_pin(path) do
+    case Process.get(:minga_credentials_pin) do
+      %{target: ^path} = pin -> verify_pinned_target(pin)
+      _other -> :ok
+    end
   end
 
   @spec merge_credentials(String.t(), (map() -> map())) :: :ok | {:error, term()}
@@ -941,26 +986,60 @@ defmodule MingaAgent.Credentials do
 
   @spec replace_credentials_file(String.t(), iodata()) :: :ok | {:error, term()}
   defp replace_credentials_file(path, contents) do
-    temporary = path <> ".#{System.unique_integer([:positive, :monotonic])}.tmp"
+    parent = Path.dirname(path)
+    basename = Path.basename(path)
+    suffix = Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
+    stage_dir = Path.join(parent, ".#{basename}.minga-stage-#{suffix}")
+    stage_file = Path.join(stage_dir, "data")
 
-    case :file.open(String.to_charlist(temporary), [:write, :binary, :raw, :exclusive]) do
+    with :ok <- create_private_stage_dir(stage_dir) do
+      try do
+        write_and_publish_staged_credentials(stage_file, path, contents)
+      after
+        _ = File.rm(stage_file)
+        _ = File.rmdir(stage_dir)
+      end
+    end
+  end
+
+  @spec create_private_stage_dir(String.t()) :: :ok | {:error, term()}
+  defp create_private_stage_dir(stage_dir) do
+    with :ok <- File.mkdir(stage_dir),
+         :ok <- File.chmod(stage_dir, 0o700),
+         :ok <- verify_private_mode(stage_dir) do
+      :ok
+    else
+      {:error, _reason} = error ->
+        _ = File.rmdir(stage_dir)
+        error
+    end
+  end
+
+  @spec verify_private_mode(String.t()) :: :ok | {:error, :insecure_stage_permissions | term()}
+  defp verify_private_mode(path) do
+    case File.stat(path) do
+      {:ok, %File.Stat{mode: mode}} ->
+        if Bitwise.band(mode, 0o077) == 0, do: :ok, else: {:error, :insecure_stage_permissions}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  @spec write_and_publish_staged_credentials(String.t(), String.t(), iodata()) ::
+          :ok | {:error, term()}
+  defp write_and_publish_staged_credentials(stage_file, path, contents) do
+    case :file.open(String.to_charlist(stage_file), [:write, :binary, :raw, :exclusive]) do
       {:ok, io} ->
         result =
-          with :ok <- File.chmod(temporary, 0o600),
+          with :ok <- File.chmod(stage_file, 0o600),
+               :ok <- verify_private_mode(stage_file),
                :ok <- :file.write(io, contents) do
             :file.sync(io)
           end
 
         closed = :file.close(io)
-
-        case publish_credentials_file(result, closed, temporary, path) do
-          :ok ->
-            :ok
-
-          {:error, _reason} = error ->
-            File.rm(temporary)
-            error
-        end
+        publish_credentials_file(result, closed, stage_file, path)
 
       {:error, _reason} = error ->
         error
@@ -974,13 +1053,18 @@ defmodule MingaAgent.Credentials do
           String.t()
         ) ::
           :ok | {:error, term()}
-  defp publish_credentials_file(:ok, :ok, temporary, path), do: File.rename(temporary, path)
+  defp publish_credentials_file(:ok, :ok, temporary, path) do
+    with :ok <- verify_active_pin(path) do
+      File.rename(temporary, path)
+    end
+  end
+
   defp publish_credentials_file({:error, _reason} = error, _closed, _temporary, _path), do: error
   defp publish_credentials_file(:ok, {:error, _reason} = error, _temporary, _path), do: error
 
   @spec ensure_directory(String.t()) :: :ok | {:error, term()}
   defp ensure_directory(dir) do
-    File.mkdir_p(dir)
+    if File.dir?(dir), do: :ok, else: File.mkdir_p(dir)
   end
 
   @doc "Returns the configured API-key file path, without reading its contents."

@@ -70,7 +70,8 @@ defmodule Minga.Config.Writer do
         timeout \\ @lock_call_timeout_ms
       )
       when is_list(names) do
-    GenServer.call(server, {:clear_options_with_compensation, names}, timeout)
+    deadline_ms = deadline_from_timeout(timeout)
+    GenServer.call(server, {:clear_options_with_compensation, names, deadline_ms}, :infinity)
   catch
     :exit, reason -> {:error, reason}
   end
@@ -79,10 +80,17 @@ defmodule Minga.Config.Writer do
   @spec compensate_overlay(GenServer.server(), overlay_compensation(), timeout()) ::
           :ok | {:error, term()}
   def compensate_overlay(server \\ __MODULE__, compensation, timeout \\ @lock_call_timeout_ms) do
-    GenServer.call(server, {:compensate_overlay, compensation}, timeout)
+    deadline_ms = deadline_from_timeout(timeout)
+    GenServer.call(server, {:compensate_overlay, compensation, deadline_ms}, :infinity)
   catch
     :exit, reason -> {:error, reason}
   end
+
+  @spec deadline_from_timeout(timeout()) :: integer() | :infinity
+  defp deadline_from_timeout(:infinity), do: :infinity
+
+  defp deadline_from_timeout(timeout) when is_integer(timeout),
+    do: System.monotonic_time(:millisecond) + timeout
 
   @doc "Removes the given option keys from `gui_settings.exs` and flushes synchronously to disk."
   @spec clear_options([option_name()]) :: :ok | {:error, term()}
@@ -192,10 +200,10 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  def handle_call({:clear_options_with_compensation, names}, _from, state) do
+  def handle_call({:clear_options_with_compensation, names, deadline_ms}, _from, state) do
     state = cancel_timer(state)
 
-    case clear_with_compensation_locked(state, names) do
+    case clear_with_compensation_locked(state, names, deadline_ms) do
       {:ok, compensation, remaining} ->
         {:reply, {:ok, compensation},
          %{state | values: remaining, dirty_keys: MapSet.new(), dirty?: false}}
@@ -212,11 +220,11 @@ defmodule Minga.Config.Writer do
 
   def handle_call(
         {:compensate_overlay,
-         %{path: path, keys: keys, prior_values: prior_values, existed?: existed?}},
+         %{path: path, keys: keys, prior_values: prior_values, existed?: existed?}, deadline_ms},
         _from,
         state
       ) do
-    case compensate_overlay_locked(state, path, keys, prior_values, existed?) do
+    case compensate_overlay_locked(state, path, keys, prior_values, existed?, deadline_ms) do
       {:ok, reconciled} ->
         {:reply, :ok,
          %{cancel_timer(state) | values: reconciled, dirty_keys: MapSet.new(), dirty?: false}}
@@ -341,15 +349,15 @@ defmodule Minga.Config.Writer do
   @spec clear_options_locked(state(), [option_name()]) ::
           {:ok, %{option_name() => term()}} | {:error, term()}
   defp clear_options_locked(state, names) do
-    case clear_with_compensation_locked(state, names) do
+    case clear_with_compensation_locked(state, names, :infinity) do
       {:ok, _comp, remaining} -> {:ok, remaining}
       {:error, _reason} = error -> error
     end
   end
 
-  @spec clear_with_compensation_locked(state(), [option_name()]) ::
+  @spec clear_with_compensation_locked(state(), [option_name()], integer() | :infinity) ::
           {:ok, overlay_compensation(), %{option_name() => term()}} | {:error, term()}
-  defp clear_with_compensation_locked(state, names) do
+  defp clear_with_compensation_locked(state, names, deadline_ms) do
     if not File.exists?(state.path) and not state.dirty? and parent_dir_or_missing?(state.path) do
       comp = %{
         path: state.path,
@@ -360,7 +368,7 @@ defmodule Minga.Config.Writer do
 
       {:ok, comp, Map.drop(state.values, names)}
     else
-      with_locked_write(state.path, fn ->
+      with_locked_write(state.path, deadline_ms, fn ->
         clear_with_compensation_unlocked(state, names)
       end)
     end
@@ -402,15 +410,16 @@ defmodule Minga.Config.Writer do
           String.t(),
           [option_name()],
           %{option_name() => {:present, term()} | :absent},
-          boolean()
+          boolean(),
+          integer() | :infinity
         ) :: {:ok, %{option_name() => term()}} | {:error, term(), %{option_name() => term()}}
-  defp compensate_overlay_locked(state, path, keys, prior_values, existed?) do
+  defp compensate_overlay_locked(state, path, keys, prior_values, existed?, deadline_ms) do
     pending = Map.take(state.values, MapSet.to_list(state.dirty_keys))
 
     fallback = reconcile_values(Map.merge(state.values, pending), keys, prior_values)
 
     result =
-      with_locked_write(path, fn ->
+      with_locked_write(path, deadline_ms, fn ->
         reconciled =
           path
           |> read_existing_values()
@@ -464,13 +473,51 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  @spec with_locked_write(String.t(), (-> result)) :: result | {:error, term()}
+  @spec with_locked_write(String.t(), integer() | :infinity, (-> result)) ::
+          result | {:error, term()}
         when result: term()
-  defp with_locked_write(path, fun) do
-    with :ok <- File.mkdir_p(Path.dirname(path)) do
-      FileLock.with_lock(path, fun)
+  defp with_locked_write(path, deadline_ms \\ :infinity, fun) do
+    case remaining_lock_timeout(deadline_ms) do
+      {:error, :timeout} = error ->
+        error
+
+      lock_timeout ->
+        run_locked_before_deadline(path, lock_timeout, deadline_ms, fun)
     end
   end
+
+  @spec run_locked_before_deadline(
+          String.t(),
+          pos_integer(),
+          integer() | :infinity,
+          (-> result)
+        ) :: result | {:error, term()}
+        when result: term()
+  defp run_locked_before_deadline(path, lock_timeout, deadline_ms, fun) do
+    with :ok <- File.mkdir_p(Path.dirname(path)) do
+      FileLock.with_lock(path, fn -> run_if_not_expired(deadline_ms, fun) end,
+        timeout: lock_timeout
+      )
+    end
+  end
+
+  @spec run_if_not_expired(integer() | :infinity, (-> result)) :: result | {:error, :timeout}
+        when result: term()
+  defp run_if_not_expired(deadline_ms, fun) do
+    if deadline_expired?(deadline_ms), do: {:error, :timeout}, else: fun.()
+  end
+
+  @spec remaining_lock_timeout(integer() | :infinity) :: pos_integer() | {:error, :timeout}
+  defp remaining_lock_timeout(:infinity), do: 10_000
+
+  defp remaining_lock_timeout(deadline_ms) do
+    remaining = deadline_ms - System.monotonic_time(:millisecond)
+    if remaining <= 0, do: {:error, :timeout}, else: remaining
+  end
+
+  @spec deadline_expired?(integer() | :infinity) :: boolean()
+  defp deadline_expired?(:infinity), do: false
+  defp deadline_expired?(deadline_ms), do: System.monotonic_time(:millisecond) >= deadline_ms
 
   @spec write_values_unlocked(String.t(), %{option_name() => term()}) :: :ok | {:error, term()}
   defp write_values_unlocked(path, values) do

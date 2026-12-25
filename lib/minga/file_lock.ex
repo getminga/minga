@@ -15,17 +15,50 @@ defmodule Minga.FileLock do
   def with_lock(target_path, fun, opts \\ [])
       when is_binary(target_path) and is_function(fun, 0) do
     timeout = Keyword.get(opts, :timeout, @default_timeout_ms)
+    deadline_ms = System.monotonic_time(:millisecond) + timeout
     lock_target = absolute_target(target_path)
     lock_path = lock_target <> ".lock"
-    lock_key = global_lock_key(lock_target)
+    lock_key = {{__MODULE__, global_lock_key(lock_target)}, self()}
 
-    :global.trans(
-      {{__MODULE__, lock_key}, self()},
-      fn -> with_os_lock(lock_path, fun, timeout) end,
-      [node()],
-      :infinity
-    )
-    |> normalize_trans_result()
+    with :ok <- acquire_local_lock(lock_key, deadline_ms) do
+      try do
+        run_os_lock_until(lock_path, fun, deadline_ms)
+      after
+        :global.del_lock(lock_key, [node()])
+      end
+    end
+  end
+
+  @spec run_os_lock_until(String.t(), (-> result), integer()) :: result | {:error, term()}
+        when result: term()
+  defp run_os_lock_until(lock_path, fun, deadline_ms) do
+    remaining = max(deadline_ms - System.monotonic_time(:millisecond), 0)
+    if remaining == 0, do: {:error, :timeout}, else: with_os_lock(lock_path, fun, remaining)
+  end
+
+  @spec acquire_local_lock({{module(), term()}, pid()}, integer()) :: :ok | {:error, :timeout}
+  defp acquire_local_lock(lock_key, deadline_ms) do
+    if :global.set_lock(lock_key, [node()], 0) do
+      :ok
+    else
+      retry_local_lock(lock_key, deadline_ms)
+    end
+  end
+
+  @spec retry_local_lock({{module(), term()}, pid()}, integer()) :: :ok | {:error, :timeout}
+  defp retry_local_lock(lock_key, deadline_ms) do
+    remaining = deadline_ms - System.monotonic_time(:millisecond)
+
+    if remaining <= 0 do
+      {:error, :timeout}
+    else
+      wait = min(remaining, 10)
+
+      receive do
+      after
+        wait -> acquire_local_lock(lock_key, deadline_ms)
+      end
+    end
   end
 
   # Preserve symlinked parent + `..` traversal verbatim (never call Path.expand/1)
@@ -44,10 +77,6 @@ defmodule Minga.FileLock do
         target_path
     end
   end
-
-  @spec normalize_trans_result(term()) :: term()
-  defp normalize_trans_result(:aborted), do: {:error, :file_lock_aborted}
-  defp normalize_trans_result(result), do: result
 
   @spec with_os_lock(String.t(), (-> result), pos_integer()) :: result | {:error, term()}
         when result: term()
@@ -82,6 +111,7 @@ defmodule Minga.FileLock do
         {:error, {:file_lock_worker_exit, reason}}
     after
       timeout ->
+        Process.exit(worker, :kill)
         {:error, :file_lock_timeout}
     end
   end

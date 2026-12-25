@@ -313,5 +313,90 @@ defmodule MingaAgent.CredentialsTest do
       assert after_rollback["openai"] == "sk-openai-other"
       refute Map.has_key?(after_rollback, "routes")
     end
+
+    test "stages credential files privately inside 0o755 parent with no leftover stage dirs", %{
+      dir: dir
+    } do
+      minga_dir = Path.join(dir, "minga")
+      File.mkdir_p!(minga_dir)
+      File.chmod!(minga_dir, 0o755)
+      path = Path.join(minga_dir, "credentials.json")
+
+      assert :ok = Credentials.store("anthropic", "sk-secret", config_dir: dir, env: @nil_env)
+      assert Bitwise.band(File.stat!(path).mode, 0o777) == 0o600
+      entries = File.ls!(minga_dir)
+      refute Enum.any?(entries, &String.contains?(&1, "minga-stage"))
+    end
+
+    test "rejects write when parent symlink swaps while waiting for the directory lock", %{
+      dir: dir
+    } do
+      dir_a = Path.join(dir, "dir_a")
+      dir_b = Path.join(dir, "dir_b")
+      File.mkdir_p!(dir_a)
+      File.mkdir_p!(dir_b)
+      target_a = Path.join(dir_a, "credentials.json")
+      target_b = Path.join(dir_b, "credentials.json")
+      File.write!(target_a, JSON.encode!(%{"anthropic" => "from-a"}))
+      File.write!(target_b, JSON.encode!(%{"anthropic" => "from-b"}))
+
+      cfg_dir = Path.join(dir, "cfg")
+      File.mkdir_p!(cfg_dir)
+      link = Path.join(cfg_dir, "minga")
+      File.ln_s!(Path.expand(dir_a), link)
+
+      parent = self()
+
+      holder =
+        Task.async(fn ->
+          Minga.FileLock.with_lock(target_a, fn ->
+            send(parent, :holding_a)
+
+            receive do
+              :release_a -> :ok
+            end
+          end)
+        end)
+
+      assert_receive :holding_a
+
+      writer =
+        Task.async(fn ->
+          Credentials.store("openai", "new-key", config_dir: cfg_dir, env: @nil_env)
+        end)
+
+      # Wait until writer has pinned dir_a and entered FileLock, then swap link -> dir_b.
+      wait_until_blocked_on_lock(writer.pid, 200)
+      File.rm!(link)
+      File.ln_s!(Path.expand(dir_b), link)
+      send(holder.pid, :release_a)
+      assert :ok = Task.await(holder)
+
+      assert {:error, :write_target_changed} = Task.await(writer)
+      assert JSON.decode!(File.read!(target_b)) == %{"anthropic" => "from-b"}
+    end
+  end
+
+  defp wait_until_blocked_on_lock(_pid, 0), do: :ok
+
+  defp wait_until_blocked_on_lock(pid, attempts) do
+    if blocked_on_file_lock?(pid) do
+      :ok
+    else
+      receive do
+      after
+        5 -> wait_until_blocked_on_lock(pid, attempts - 1)
+      end
+    end
+  end
+
+  defp blocked_on_file_lock?(pid) do
+    case Process.info(pid, :current_stacktrace) do
+      {:current_stacktrace, stack} ->
+        Enum.any?(stack, fn {mod, _fun, _arity, _loc} -> mod == Minga.FileLock end)
+
+      nil ->
+        true
+    end
   end
 end

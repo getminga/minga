@@ -267,6 +267,36 @@ defmodule Minga.Config.WriterTest do
       assert {:ok, _comp} = Task.await(clear_task, 10_000)
       refute File.read!(path) =~ "set :theme"
     end
+
+    test "clear_options_with_compensation aborts on deadline without mutating after lock release" do
+      path = tmp_path("deadline_gui_settings.exs")
+      File.mkdir_p!(Path.dirname(path))
+      {:ok, writer} = start_supervised({Writer, name: nil, path: path, debounce_ms: 10_000})
+
+      assert :ok = Writer.persist(writer, :theme, :astrodark)
+      assert :ok = Writer.flush(writer)
+
+      parent = self()
+
+      holder =
+        Task.async(fn ->
+          Minga.FileLock.with_lock(path, fn ->
+            send(parent, :lock_held)
+
+            receive do
+              :release -> :released
+            end
+          end)
+        end)
+
+      assert_receive :lock_held
+
+      assert {:error, _reason} = Writer.clear_options_with_compensation(writer, [:theme], 100)
+
+      send(holder.pid, :release)
+      assert :released = Task.await(holder)
+      assert File.read!(path) =~ "set :theme, :astrodark"
+    end
   end
 
   defp tmp_path(name) do

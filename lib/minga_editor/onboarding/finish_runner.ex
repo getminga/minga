@@ -119,7 +119,8 @@ defmodule MingaEditor.Onboarding.FinishRunner do
           removed_extensions,
           loader_server,
           reload_fun,
-          restart_reason_fun
+          restart_reason_fun,
+          nil
         )
 
       {outcome, saved_digest}
@@ -166,7 +167,8 @@ defmodule MingaEditor.Onboarding.FinishRunner do
           removed_extensions,
           loader_server,
           reload_fun,
-          restart_reason_fun
+          restart_reason_fun,
+          expected_digest
         )
 
       {:error, message} ->
@@ -478,7 +480,8 @@ defmodule MingaEditor.Onboarding.FinishRunner do
           [OnboardingExtensions.extension_id()],
           GenServer.server() | nil,
           (-> Loader.reload_outcome()) | nil,
-          (String.t() -> String.t() | nil) | nil
+          (String.t() -> String.t() | nil) | nil,
+          binary() | nil
         ) :: outcome()
   defp apply_after_save(
          proposed_source,
@@ -486,7 +489,8 @@ defmodule MingaEditor.Onboarding.FinishRunner do
          removed_extensions,
          loader_server,
          reload_fun,
-         restart_reason_fun
+         restart_reason_fun,
+         expected_digest
        ) do
     reason =
       check_restart_reason(proposed_source, loader_server, restart_reason_fun)
@@ -494,7 +498,13 @@ defmodule MingaEditor.Onboarding.FinishRunner do
     if is_binary(reason) do
       {:ok, saved_for_next_launch_result(reason, added_extensions, removed_extensions)}
     else
-      execute_reload(loader_server, reload_fun, added_extensions, removed_extensions)
+      execute_reload(
+        loader_server,
+        reload_fun,
+        added_extensions,
+        removed_extensions,
+        expected_digest
+      )
     end
   end
 
@@ -516,9 +526,10 @@ defmodule MingaEditor.Onboarding.FinishRunner do
           GenServer.server() | nil,
           (-> Loader.reload_outcome()) | nil,
           [OnboardingExtensions.extension_id()],
-          [OnboardingExtensions.extension_id()]
+          [OnboardingExtensions.extension_id()],
+          binary() | nil
         ) :: outcome()
-  defp execute_reload(nil, nil, _added_extensions, _removed_extensions) do
+  defp execute_reload(nil, nil, _added_extensions, _removed_extensions, _expected_digest) do
     {:ok,
      %FinishResult{
        phase: :completed,
@@ -532,20 +543,26 @@ defmodule MingaEditor.Onboarding.FinishRunner do
      }}
   end
 
-  defp execute_reload(loader_server, reload_fun, added_extensions, removed_extensions) do
+  defp execute_reload(
+         loader_server,
+         reload_fun,
+         added_extensions,
+         removed_extensions,
+         expected_digest
+       ) do
     outcome =
       cond do
         is_function(reload_fun, 0) -> reload_fun.()
-        loader_server != nil -> safe_reload_outcome(loader_server)
+        loader_server != nil -> safe_reload_outcome(loader_server, expected_digest)
         true -> {:evaluated, :ok, nil, nil}
       end
 
     classify_reload_outcome(outcome, added_extensions, removed_extensions)
   end
 
-  @spec safe_reload_outcome(GenServer.server()) :: Loader.reload_outcome()
-  defp safe_reload_outcome(loader_server) do
-    Loader.reload_outcome(loader_server, :same)
+  @spec safe_reload_outcome(GenServer.server(), binary() | nil) :: Loader.reload_outcome()
+  defp safe_reload_outcome(loader_server, expected_digest) do
+    Loader.reload_outcome(loader_server, :same, expected_digest)
   catch
     :exit, reason -> {:rejected, "Config loader unavailable: #{inspect(reason)}"}
   end
