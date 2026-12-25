@@ -58,7 +58,7 @@ fn main() {
         .env("LIBGL_ALWAYS_SOFTWARE", "1")
         .env("GSETTINGS_BACKEND", "memory")
         .env("GTK_THEME", "Adwaita")
-        .env_remove("GTK_A11Y")
+        .env("GTK_A11Y", "test")
         .env_remove("WAYLAND_DISPLAY");
     let output = cmd.output().expect("the child runs");
     print!("{}", String::from_utf8_lossy(&output.stdout));
@@ -370,6 +370,145 @@ fn find_dropdown(root: &gtk::Widget) -> gtk::DropDown {
         .filter_map(|w| w.downcast::<gtk::DropDown>().ok())
         .next()
         .expect("missing font DropDown")
+}
+
+fn find_buttons_by_class(root: &gtk::Widget, class: &str) -> Vec<gtk::Button> {
+    all_widgets(root)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .filter(|b| b.has_css_class(class))
+        .collect()
+}
+
+fn button_has_text(btn: &gtk::Button, needle: &str) -> bool {
+    all_widgets(btn.upcast_ref())
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Label>().ok())
+        .any(|l| l.text().as_str() == needle)
+}
+
+fn find_box_by_role(root: &gtk::Widget, role: gtk::AccessibleRole) -> gtk::Box {
+    all_widgets(root)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Box>().ok())
+        .find(|b| b.accessible_role() == role)
+        .unwrap_or_else(|| panic!("missing gtk::Box with accessible role {role:?}"))
+}
+
+fn window_focus_inside(window: &gtk::Window, target: &impl IsA<gtk::Widget>) -> bool {
+    RootExt::focus(window).is_some_and(|w| {
+        let target_w: &gtk::Widget = target.upcast_ref();
+        w == *target_w || w.is_ancestor(target)
+    })
+}
+
+fn wait_until(label: &str, mut predicate: impl FnMut() -> bool) {
+    let context = glib::MainContext::default();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let wake = glib::timeout_add_local(Duration::from_millis(10), || glib::ControlFlow::Continue);
+    while !predicate() {
+        assert!(Instant::now() < deadline, "timed out waiting for {label}");
+        context.iteration(true);
+    }
+    wake.remove();
+    while context.iteration(false) {}
+}
+
+fn wait_for_action(sent_actions: &Rc<RefCell<Vec<GuiAction>>>, expected: &GuiAction) {
+    wait_until("outbound GuiAction", || {
+        sent_actions.borrow().contains(expected)
+    });
+}
+
+fn surface_action(action_id: &[u8], row_id: u64) -> GuiAction {
+    GuiAction::SurfaceAction {
+        surface_id: SURFACE_ONBOARDING,
+        offer: SINGLETON_OFFER,
+        action_id: action_id.to_vec(),
+        row_id,
+    }
+}
+
+fn surface_payload(action_id: &[u8], aux_id: u64, payload: &[u8]) -> GuiAction {
+    GuiAction::SurfaceActionPayload {
+        surface_id: SURFACE_ONBOARDING,
+        offer: SINGLETON_OFFER,
+        action_id: action_id.to_vec(),
+        row_id: 0,
+        aux_id,
+        payload: payload.to_vec(),
+    }
+}
+
+fn font_selection_seqs(
+    sent_actions: &Rc<RefCell<Vec<GuiAction>>>,
+    expected_family: &[u8],
+) -> Vec<u32> {
+    sent_actions
+        .borrow()
+        .iter()
+        .filter_map(|action| match action {
+            GuiAction::SurfaceActionPayload {
+                surface_id,
+                offer,
+                action_id,
+                row_id,
+                aux_id,
+                payload,
+            } if *surface_id == SURFACE_ONBOARDING
+                && *offer == SINGLETON_OFFER
+                && action_id == b"set_font_family"
+                && *row_id == 0
+                && payload == expected_family =>
+            {
+                assert!(
+                    *aux_id > 0,
+                    "set_font_family must carry a positive aux_id sequence"
+                );
+                Some(*aux_id as u32)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn last_font_selection_seq(
+    sent_actions: &Rc<RefCell<Vec<GuiAction>>>,
+    expected_family: &[u8],
+) -> u32 {
+    *font_selection_seqs(sent_actions, expected_family)
+        .last()
+        .unwrap_or_else(|| {
+            panic!(
+                "missing set_font_family action for {:?} in {:?}",
+                String::from_utf8_lossy(expected_family),
+                sent_actions.borrow()
+            )
+        })
+}
+
+fn activate_dropdown_row(dropdown: &gtk::DropDown, row_idx: u32) {
+    let popover = all_widgets(dropdown.upcast_ref())
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Popover>().ok())
+        .next()
+        .expect("DropDown owns a Popover");
+    dropdown.emit_activate();
+    wait_until("DropDown popover to open", || popover.is_visible());
+
+    let list_view = all_widgets(popover.upcast_ref())
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::ListView>().ok())
+        .next()
+        .expect("DropDown Popover contains a ListView");
+    let selection = list_view
+        .model()
+        .expect("ListView has selection model")
+        .downcast::<gtk::SingleSelection>()
+        .expect("DropDown ListView model is SingleSelection");
+    selection.set_selected(row_idx);
+    list_view.emit_by_name::<()>("activate", &[&row_idx]);
+    wait_until("DropDown popover to close", || !popover.is_visible());
 }
 
 fn dropdown_labels(dropdown: &gtk::DropDown) -> Vec<String> {
@@ -840,23 +979,11 @@ fn child() {
     assert_eq!(selected_dropdown_label(&dropdown), "Custom font…");
     assert!(WidgetExt::is_visible(&custom_entry));
 
-    // Selecting the first real font from Custom font… must emit surface_action_payload "set_font_family".
+    // Selecting the first real font from Custom font… must emit surface_action_payload "set_font_family" with a monotonic sequence.
     sent_actions.borrow_mut().clear();
     dropdown.set_selected(0);
     flush_events();
-    assert!(
-        sent_actions
-            .borrow()
-            .contains(&GuiAction::SurfaceActionPayload {
-                surface_id: SURFACE_ONBOARDING,
-                offer: SINGLETON_OFFER,
-                action_id: b"set_font_family".to_vec(),
-                row_id: 0,
-                aux_id: 0,
-                payload: b"DejaVu Sans Mono".to_vec(),
-            }),
-        "selecting first available font must emit set_font_family"
-    );
+    let seq_dejavu = last_font_selection_seq(&sent_actions, b"DejaVu Sans Mono");
 
     // 6. Reconciled first-run Linux snapshot selects the available font and marks no unbundled font as Bundled.
     let mut reconciled_first_run =
@@ -876,13 +1003,9 @@ fn child() {
             selected: 0,
         },
     ];
-    let chrome = stage_chrome(
-        &mut model,
-        &chrome,
-        6,
-        &frappe.roles,
-        build_payload(1, b"", reconciled_first_run),
-    );
+    let mut reconciled_payload = build_payload(1, b"", reconciled_first_run);
+    reconciled_payload.font_selection_seq = seq_dejavu;
+    let chrome = stage_chrome(&mut model, &chrome, 6, &frappe.roles, reconciled_payload);
     surface.present(&chrome);
     flush_events();
 
@@ -976,21 +1099,19 @@ fn child() {
     sent_actions.borrow_mut().clear();
     dropdown.set_selected(1);
     flush_events();
-    assert!(
-        sent_actions
-            .borrow()
-            .contains(&GuiAction::SurfaceActionPayload {
-                surface_id: SURFACE_ONBOARDING,
-                offer: SINGLETON_OFFER,
-                action_id: b"set_font_family".to_vec(),
-                row_id: 0,
-                aux_id: 0,
-                payload: Vec::new(),
-            }),
-        "Custom font… at index 1 must remain selectable from zero-font fallback"
-    );
+    let _seq_zero_custom = last_font_selection_seq(&sent_actions, b"");
 
     // 9. Reopened setup with non-ASCII Unicode casing keeps the BEAM-selected canonical option in both dropdown and preview.
+    let mut reopen_hide = build_payload(
+        1,
+        b"",
+        sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b""),
+    );
+    reopen_hide.visible = 0;
+    let chrome = stage_chrome(&mut model, &chrome, 9, &frappe.roles, reopen_hide);
+    surface.present(&chrome);
+    flush_events();
+
     let mut non_ascii_reopen =
         sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b"");
     non_ascii_reopen.font_family = "büro mono".as_bytes().to_vec();
@@ -1011,7 +1132,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        9,
+        10,
         &frappe.roles,
         build_payload(1, b"", non_ascii_reopen.clone()),
     );
@@ -1026,13 +1147,979 @@ fn child() {
         "Büro Mono"
     );
 
+    // 10. AC 1 & AC 2: Editing model cards stay stable across BEAM updates, preserve keyboard focus, and expose native Radio/Checked state.
+    let step1_cua = build_payload(
+        0,
+        b"",
+        sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b""),
+    );
+    let chrome = stage_chrome(&mut model, &chrome, 11, &frappe.roles, step1_cua);
+    surface.present(&chrome);
+    settle(&window);
+
+    let radio_groups: Vec<gtk::Box> = all_widgets(&root)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Box>().ok())
+        .filter(|b| b.accessible_role() == gtk::AccessibleRole::RadioGroup)
+        .collect();
+    assert!(
+        radio_groups.iter().any(|b| b.is_visible()),
+        "editing model group must expose RadioGroup role"
+    );
+
+    let choice_btns = find_buttons_by_class(&root, "minga-onboarding-choice-card");
+    assert_eq!(choice_btns.len(), 2);
+    for btn in &choice_btns {
+        assert_eq!(btn.accessible_role(), gtk::AccessibleRole::Radio);
+        assert_eq!(
+            btn.at_context().accessible_role(),
+            gtk::AccessibleRole::Radio
+        );
+        assert!(gtk::test_accessible_has_state(
+            btn,
+            gtk::AccessibleState::Checked
+        ));
+        assert!(gtk::test_accessible_has_property(
+            btn,
+            gtk::AccessibleProperty::Label
+        ));
+        assert!(gtk::test_accessible_has_property(
+            btn,
+            gtk::AccessibleProperty::Description
+        ));
+        assert!(gtk::test_accessible_has_relation(
+            btn,
+            gtk::AccessibleRelation::PosInSet
+        ));
+        assert!(gtk::test_accessible_has_relation(
+            btn,
+            gtk::AccessibleRelation::SetSize
+        ));
+    }
+
+    let vim_btn = choice_btns
+        .iter()
+        .find(|b| button_has_text(b, "Vim and Doom leader"))
+        .expect("Vim choice card")
+        .clone();
+    let cua_btn = choice_btns
+        .iter()
+        .find(|b| button_has_text(b, "CUA (standard desktop)"))
+        .expect("CUA choice card")
+        .clone();
+    assert!(!vim_btn.has_css_class("minga-onboarding-choice-selected"));
+    assert!(cua_btn.has_css_class("minga-onboarding-choice-selected"));
+
+    vim_btn.grab_focus();
+    flush_events();
+    assert!(window_focus_inside(&window, &vim_btn));
+    assert_eq!(
+        surface.route_key_press(gdk::Key::space, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Proceed),
+        "Space on focused editing model card must propagate to button activation"
+    );
+
+    sent_actions.borrow_mut().clear();
+    assert!(vim_btn.activate());
+    wait_for_action(&sent_actions, &surface_action(b"set_editing_model", 0));
+
+    let mut step1_vim = build_payload(
+        0,
+        b"",
+        sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b""),
+    );
+    step1_vim.keys.editing_model = OnboardingEditingModel::Vim;
+    step1_vim.keys.options[0].selected = 1;
+    step1_vim.keys.options[1].selected = 0;
+    step1_vim.keys.preview_badge = b"Vim".to_vec();
+    let chrome = stage_chrome(&mut model, &chrome, 12, &frappe.roles, step1_vim);
+    surface.present(&chrome);
+    settle(&window);
+
+    assert!(
+        window_focus_inside(&window, &vim_btn),
+        "activating Vim card must keep focus on the same button across the next editor update"
+    );
+    assert!(vim_btn.has_css_class("minga-onboarding-choice-selected"));
+    assert!(!cua_btn.has_css_class("minga-onboarding-choice-selected"));
+
+    // 11. AC 1: Activating a step button keeps focus on that step button across the step transition update.
+    let step_bar = find_box_by_role(&root, gtk::AccessibleRole::TabList);
+    assert_eq!(
+        step_bar.at_context().accessible_role(),
+        gtk::AccessibleRole::TabList
+    );
+    let step_btns = find_buttons_by_class(&root, "minga-onboarding-step-card");
+    assert_eq!(step_btns.len(), 2);
+    for btn in &step_btns {
+        assert_eq!(btn.accessible_role(), gtk::AccessibleRole::Tab);
+        assert!(gtk::test_accessible_has_state(
+            btn,
+            gtk::AccessibleState::Selected
+        ));
+        assert!(gtk::test_accessible_has_property(
+            btn,
+            gtk::AccessibleProperty::Label
+        ));
+        assert!(gtk::test_accessible_has_relation(
+            btn,
+            gtk::AccessibleRelation::PosInSet
+        ));
+        assert!(gtk::test_accessible_has_relation(
+            btn,
+            gtk::AccessibleRelation::SetSize
+        ));
+    }
+
+    let appearance_step_btn = step_btns
+        .iter()
+        .find(|b| button_has_text(b, "Appearance"))
+        .expect("Appearance step card")
+        .clone();
+    appearance_step_btn.grab_focus();
+    flush_events();
+    assert!(window_focus_inside(&window, &appearance_step_btn));
+
+    sent_actions.borrow_mut().clear();
+    assert!(appearance_step_btn.activate());
+    wait_for_action(
+        &sent_actions,
+        &surface_payload(b"select_step", 0, b"appearance"),
+    );
+
+    let step2_frappe = build_payload(
+        1,
+        b"",
+        sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b""),
+    );
+    let chrome = stage_chrome(&mut model, &chrome, 13, &frappe.roles, step2_frappe);
+    surface.present(&chrome);
+    settle(&window);
+
+    assert!(
+        window_focus_inside(&window, &appearance_step_btn),
+        "activating Appearance step must keep focus on the step button across the update"
+    );
+    assert!(appearance_step_btn.has_css_class("minga-onboarding-step-current"));
+
+    // 12. AC 1 & AC 2: Theme cards stay stable by ID, preserve focus across updates, and expose Radio/Checked state.
+    let theme_btns = find_buttons_by_class(&root, "minga-onboarding-theme-card");
+    assert_eq!(theme_btns.len(), 3);
+    for btn in &theme_btns {
+        assert_eq!(btn.accessible_role(), gtk::AccessibleRole::Radio);
+        assert_eq!(
+            btn.at_context().accessible_role(),
+            gtk::AccessibleRole::Radio
+        );
+        assert!(gtk::test_accessible_has_state(
+            btn,
+            gtk::AccessibleState::Checked
+        ));
+        assert!(gtk::test_accessible_has_property(
+            btn,
+            gtk::AccessibleProperty::Label
+        ));
+        assert!(gtk::test_accessible_has_property(
+            btn,
+            gtk::AccessibleProperty::Description
+        ));
+        assert!(gtk::test_accessible_has_relation(
+            btn,
+            gtk::AccessibleRelation::PosInSet
+        ));
+        assert!(gtk::test_accessible_has_relation(
+            btn,
+            gtk::AccessibleRelation::SetSize
+        ));
+    }
+
+    let frappe_btn = theme_btns
+        .iter()
+        .find(|b| button_has_text(b, "Catppuccin Frappe"))
+        .expect("Catppuccin Frappe theme card")
+        .clone();
+    let latte_btn = theme_btns
+        .iter()
+        .find(|b| button_has_text(b, "Catppuccin Latte"))
+        .expect("Catppuccin Latte theme card")
+        .clone();
+    assert!(frappe_btn.has_css_class("minga-onboarding-theme-selected"));
+    assert!(!latte_btn.has_css_class("minga-onboarding-theme-selected"));
+
+    latte_btn.grab_focus();
+    flush_events();
+    assert!(window_focus_inside(&window, &latte_btn));
+
+    sent_actions.borrow_mut().clear();
+    assert!(latte_btn.activate());
+    wait_for_action(
+        &sent_actions,
+        &surface_payload(b"set_theme", 0, b"catppuccin_latte"),
+    );
+
+    let mut latte_appearance =
+        sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b"");
+    latte_appearance.theme = b"catppuccin_latte".to_vec();
+    latte_appearance.theme_options[0].selected = 0;
+    latte_appearance.theme_options[1].selected = 1;
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        14,
+        &latte.roles,
+        build_payload(1, b"", latte_appearance),
+    );
+    surface.present(&chrome);
+    settle(&window);
+
+    assert!(
+        window_focus_inside(&window, &latte_btn),
+        "activating Latte theme card must keep focus on the same button across the editor update"
+    );
+    assert!(latte_btn.has_css_class("minga-onboarding-theme-selected"));
+    assert!(!frappe_btn.has_css_class("minga-onboarding-theme-selected"));
+    assert!(root.has_css_class("minga-light-theme"));
+
+    // 13. AC 3: Real DropDown interaction choosing Custom font… focuses the entry immediately, correlates replies via font_selection_seq across out-of-order, coalesced, and blur frames, and leaving returns to a usable tab position.
+    let mut multi_font_latte =
+        sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b"");
+    multi_font_latte.theme = b"catppuccin_latte".to_vec();
+    multi_font_latte.theme_options[0].selected = 0;
+    multi_font_latte.theme_options[1].selected = 1;
+    multi_font_latte.font_options = vec![
+        OnboardingFontOption {
+            name: b"JetBrains Mono".to_vec(),
+            bundled: 0,
+            installed: 1,
+            selected: 1,
+        },
+        OnboardingFontOption {
+            name: b"Fira Code".to_vec(),
+            bundled: 0,
+            installed: 1,
+            selected: 0,
+        },
+    ];
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        15,
+        &latte.roles,
+        build_payload(1, b"", multi_font_latte),
+    );
+    surface.present(&chrome);
+    flush_events();
+
+    dropdown.grab_focus();
+    flush_events();
+    assert!(window_focus_inside(&window, &dropdown));
+
+    // Select an installed font ("Fira Code"), then select Custom font… before the installed-font frame arrives.
+    sent_actions.borrow_mut().clear();
+    activate_dropdown_row(&dropdown, 1);
+    let seq_fira = last_font_selection_seq(&sent_actions, b"Fira Code");
+
+    sent_actions.borrow_mut().clear();
+    let custom_idx = dropdown_labels(&dropdown)
+        .iter()
+        .position(|l| l == "Custom font…")
+        .expect("Custom font… item in dropdown") as u32;
+    activate_dropdown_row(&dropdown, custom_idx);
+
+    assert!(
+        WidgetExt::is_visible(&custom_entry),
+        "choosing Custom font… reveals custom_font_entry"
+    );
+    assert!(
+        window_focus_inside(&window, &custom_entry),
+        "choosing Custom font… from the dropdown must move focus to custom_font_entry immediately"
+    );
+    let custom_seqs = font_selection_seqs(&sent_actions, b"");
+    assert_eq!(
+        custom_seqs.len(),
+        1,
+        "initial Custom font… popup selection must emit set_font_family([]) exactly once"
+    );
+    let seq_custom = custom_seqs[0];
+    assert!(seq_custom > seq_fira);
+    assert!(
+        sent_actions
+            .borrow()
+            .contains(&surface_action(b"custom_font_focus", 1))
+    );
+
+    // Delayed installed-font frame ("Fira Code", seq_fira) arriving after Custom font… was focused must not hide custom_entry or drop focus.
+    sent_actions.borrow_mut().clear();
+    let mut delayed_installed_font =
+        sample_appearance(15, 1, 0, b"", OnboardingCustomFontStatus::Empty, b"");
+    delayed_installed_font.theme = b"catppuccin_latte".to_vec();
+    delayed_installed_font.theme_options[0].selected = 0;
+    delayed_installed_font.theme_options[1].selected = 1;
+    delayed_installed_font.font_family = b"Fira Code".to_vec();
+    delayed_installed_font.font_options = vec![
+        OnboardingFontOption {
+            name: b"JetBrains Mono".to_vec(),
+            bundled: 0,
+            installed: 1,
+            selected: 0,
+        },
+        OnboardingFontOption {
+            name: b"Fira Code".to_vec(),
+            bundled: 0,
+            installed: 1,
+            selected: 1,
+        },
+    ];
+    let mut delayed_payload = build_payload(1, b"", delayed_installed_font);
+    delayed_payload.font_selection_seq = seq_fira;
+    let chrome = stage_chrome(&mut model, &chrome, 16, &latte.roles, delayed_payload);
+    surface.present(&chrome);
+    flush_events();
+    assert!(
+        WidgetExt::is_visible(&custom_entry),
+        "delayed installed-font frame in flight must not hide custom_font_entry"
+    );
+    assert!(
+        window_focus_inside(&window, &custom_entry),
+        "delayed installed-font frame in flight must not drop focus from custom_font_entry"
+    );
+    assert_eq!(dropdown.selected(), custom_idx);
+    assert!(
+        !sent_actions
+            .borrow()
+            .contains(&surface_action(b"custom_font_focus", 0)),
+        "delayed installed-font frame must not trigger a blur action"
+    );
+
+    // Font-discovery update arriving with an expanded non-Custom list while Custom is pending (still seq_fira) must keep Custom selected and custom_entry focused.
+    let mut discovery_update =
+        sample_appearance(15, 1, 0, b"", OnboardingCustomFontStatus::Empty, b"");
+    discovery_update.theme = b"catppuccin_latte".to_vec();
+    discovery_update.theme_options[0].selected = 0;
+    discovery_update.theme_options[1].selected = 1;
+    discovery_update.font_family = b"Fira Code".to_vec();
+    discovery_update.font_options = vec![
+        OnboardingFontOption {
+            name: b"JetBrains Mono".to_vec(),
+            bundled: 0,
+            installed: 1,
+            selected: 0,
+        },
+        OnboardingFontOption {
+            name: b"Fira Code".to_vec(),
+            bundled: 0,
+            installed: 1,
+            selected: 1,
+        },
+        OnboardingFontOption {
+            name: b"Source Code Pro".to_vec(),
+            bundled: 0,
+            installed: 1,
+            selected: 0,
+        },
+    ];
+    let mut discovery_payload = build_payload(1, b"", discovery_update);
+    discovery_payload.font_selection_seq = seq_fira;
+    let chrome = stage_chrome(&mut model, &chrome, 17, &latte.roles, discovery_payload);
+    surface.present(&chrome);
+    flush_events();
+    assert!(
+        WidgetExt::is_visible(&custom_entry),
+        "font-discovery frame while Custom is pending must not hide custom_font_entry"
+    );
+    assert!(
+        window_focus_inside(&window, &custom_entry),
+        "font-discovery frame while Custom is pending must not drop focus from custom_font_entry"
+    );
+    assert_eq!(dropdown.selected(), 3);
+    assert!(
+        !sent_actions
+            .borrow()
+            .contains(&surface_action(b"custom_font_focus", 0)),
+        "font-discovery frame must not trigger a blur action"
+    );
+
+    // BEAM reply acknowledging seq_custom arrives with custom_font_selected=1, custom_font_focused=0: clears pending state and keeps focus.
+    let mut beam_custom_echo = build_payload(
+        1,
+        b"",
+        sample_appearance(13, 1, 1, b"", OnboardingCustomFontStatus::Empty, b""),
+    );
+    beam_custom_echo.font_selection_seq = seq_custom;
+    let chrome = stage_chrome(&mut model, &chrome, 18, &latte.roles, beam_custom_echo);
+    surface.present(&chrome);
+    flush_events();
+    assert!(
+        window_focus_inside(&window, &custom_entry),
+        "initial BEAM custom_font_selected echo must not drop focus from custom_font_entry"
+    );
+
+    // Repeated Custom selection: Custom -> named font ("Fira Code") -> Custom before any reply renders, with all three frames arriving in order.
+    let mut repeat_base = sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b"");
+    repeat_base.theme = b"catppuccin_latte".to_vec();
+    repeat_base.theme_options[0].selected = 0;
+    repeat_base.theme_options[1].selected = 1;
+    repeat_base.font_options = vec![
+        OnboardingFontOption {
+            name: b"JetBrains Mono".to_vec(),
+            bundled: 0,
+            installed: 1,
+            selected: 1,
+        },
+        OnboardingFontOption {
+            name: b"Fira Code".to_vec(),
+            bundled: 0,
+            installed: 1,
+            selected: 0,
+        },
+    ];
+    let mut repeat_init = build_payload(1, b"", repeat_base.clone());
+    repeat_init.font_selection_seq = seq_custom;
+    let chrome = stage_chrome(&mut model, &chrome, 19, &latte.roles, repeat_init);
+    surface.present(&chrome);
+    flush_events();
+    assert!(!WidgetExt::is_visible(&custom_entry));
+
+    sent_actions.borrow_mut().clear();
+    activate_dropdown_row(&dropdown, 2);
+    let seq_r1 = last_font_selection_seq(&sent_actions, b"");
+    activate_dropdown_row(&dropdown, 1);
+    let seq_r2 = last_font_selection_seq(&sent_actions, b"Fira Code");
+    activate_dropdown_row(&dropdown, 2);
+    let seq_r3 = last_font_selection_seq(&sent_actions, b"");
+    assert!(WidgetExt::is_visible(&custom_entry));
+    assert!(window_focus_inside(&window, &custom_entry));
+
+    sent_actions.borrow_mut().clear();
+    // Frame 1 (seq_r1 < seq_r3): first Custom acknowledgment must not clear pending seq_r3 or allow Frame 2 to hide custom_entry.
+    let mut repeat_frame1_custom = repeat_base.clone();
+    repeat_frame1_custom.custom_font_selected = 1;
+    repeat_frame1_custom.font_options[0].selected = 0;
+    let mut repeat_p1 = build_payload(1, b"", repeat_frame1_custom);
+    repeat_p1.font_selection_seq = seq_r1;
+    let chrome = stage_chrome(&mut model, &chrome, 20, &latte.roles, repeat_p1);
+    surface.present(&chrome);
+    flush_events();
+    assert!(WidgetExt::is_visible(&custom_entry));
+    assert!(window_focus_inside(&window, &custom_entry));
+    assert_eq!(dropdown.selected(), 2);
+
+    // Frame 2 (seq_r2 < seq_r3): named-font ("Fira Code") acknowledgment must keep Custom selected and custom_entry visible and focused.
+    let mut repeat_frame2_named = repeat_base.clone();
+    repeat_frame2_named.font_family = b"Fira Code".to_vec();
+    repeat_frame2_named.font_options[0].selected = 0;
+    repeat_frame2_named.font_options[1].selected = 1;
+    let mut repeat_p2 = build_payload(1, b"", repeat_frame2_named);
+    repeat_p2.font_selection_seq = seq_r2;
+    let chrome = stage_chrome(&mut model, &chrome, 21, &latte.roles, repeat_p2);
+    surface.present(&chrome);
+    flush_events();
+    assert!(
+        WidgetExt::is_visible(&custom_entry),
+        "intervening named-font frame before final Custom reply must not hide custom_font_entry"
+    );
+    assert!(
+        window_focus_inside(&window, &custom_entry),
+        "intervening named-font frame before final Custom reply must not drop focus from custom_font_entry"
+    );
+    assert_eq!(dropdown.selected(), 2);
+    assert!(
+        !sent_actions
+            .borrow()
+            .contains(&surface_action(b"custom_font_focus", 0)),
+        "intervening named-font frame must not emit a blur action"
+    );
+
+    // Frame 3 (seq_r3): final Custom acknowledgment clears pending state and keeps custom_entry visible and focused.
+    let mut repeat_frame3_custom = repeat_base.clone();
+    repeat_frame3_custom.font_family = b"Fira Code".to_vec();
+    repeat_frame3_custom.custom_font_selected = 1;
+    repeat_frame3_custom.font_options[0].selected = 0;
+    let mut repeat_p3 = build_payload(1, b"", repeat_frame3_custom);
+    repeat_p3.font_selection_seq = seq_r3;
+    let chrome = stage_chrome(&mut model, &chrome, 22, &latte.roles, repeat_p3);
+    surface.present(&chrome);
+    flush_events();
+    assert!(WidgetExt::is_visible(&custom_entry));
+    assert!(window_focus_inside(&window, &custom_entry));
+    assert_eq!(dropdown.selected(), 2);
+
+    // Coalesced BEAM frames: choose Fira Code then Custom before a frame renders, and receive ONLY the coalesced Custom frame (seq_coal2).
+    // Pending state must clear without wedging a subsequent Fira Code selection.
+    sent_actions.borrow_mut().clear();
+    activate_dropdown_row(&dropdown, 1);
+    let seq_coal1 = last_font_selection_seq(&sent_actions, b"Fira Code");
+    activate_dropdown_row(&dropdown, 2);
+    let seq_coal2 = last_font_selection_seq(&sent_actions, b"");
+    assert!(seq_coal2 > seq_coal1);
+
+    let mut coalesced_custom = repeat_base.clone();
+    coalesced_custom.custom_font_selected = 1;
+    coalesced_custom.font_options[0].selected = 0;
+    let mut coalesced_payload = build_payload(1, b"", coalesced_custom);
+    coalesced_payload.font_selection_seq = seq_coal2;
+    let chrome = stage_chrome(&mut model, &chrome, 23, &latte.roles, coalesced_payload);
+    surface.present(&chrome);
+    flush_events();
+    assert!(WidgetExt::is_visible(&custom_entry));
+    assert!(window_focus_inside(&window, &custom_entry));
+
+    // Selecting Fira Code next works cleanly and a subsequent non-Custom frame without the new seq still keeps Fira Code selected locally.
+    sent_actions.borrow_mut().clear();
+    activate_dropdown_row(&dropdown, 1);
+    let seq_after_coal = last_font_selection_seq(&sent_actions, b"Fira Code");
+    assert_eq!(dropdown.selected(), 1);
+    let mut post_coal_reply = repeat_base.clone();
+    post_coal_reply.font_family = b"Fira Code".to_vec();
+    post_coal_reply.font_options[0].selected = 0;
+    post_coal_reply.font_options[1].selected = 1;
+    let mut post_coal_payload = build_payload(1, b"", post_coal_reply);
+    post_coal_payload.font_selection_seq = seq_after_coal;
+    let chrome = stage_chrome(&mut model, &chrome, 24, &latte.roles, post_coal_payload);
+    surface.present(&chrome);
+    flush_events();
+    assert_eq!(dropdown.selected(), 1);
+
+    // Unrelated Custom blur frame before [Fira Code, Custom]: return to Custom (seq_c_base), Tab out, then select Fira Code and Custom before the blur frame arrives.
+    sent_actions.borrow_mut().clear();
+    activate_dropdown_row(&dropdown, 2);
+    let seq_c_base = last_font_selection_seq(&sent_actions, b"");
+    let mut custom_settled = repeat_base.clone();
+    custom_settled.custom_font_selected = 1;
+    custom_settled.custom_font_focused = 1;
+    custom_settled.font_options[0].selected = 0;
+    let mut custom_settled_payload = build_payload(1, b"", custom_settled);
+    custom_settled_payload.font_selection_seq = seq_c_base;
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        25,
+        &latte.roles,
+        custom_settled_payload,
+    );
+    surface.present(&chrome);
+    flush_events();
+    assert!(window_focus_inside(&window, &custom_entry));
+
+    sent_actions.borrow_mut().clear();
+    assert_eq!(
+        surface.route_key_press(gdk::Key::Tab, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Proceed)
+    );
+    assert!(window.child_focus(gtk::DirectionType::TabForward));
+    flush_events();
+    assert!(
+        sent_actions
+            .borrow()
+            .contains(&surface_action(b"custom_font_focus", 0)),
+        "TabForward out of custom_entry must emit blur before selection changes"
+    );
+
+    sent_actions.borrow_mut().clear();
+    activate_dropdown_row(&dropdown, 1);
+    let seq_b1 = last_font_selection_seq(&sent_actions, b"Fira Code");
+    activate_dropdown_row(&dropdown, 2);
+    let seq_b2 = last_font_selection_seq(&sent_actions, b"");
+    assert!(WidgetExt::is_visible(&custom_entry));
+    assert!(window_focus_inside(&window, &custom_entry));
+
+    sent_actions.borrow_mut().clear();
+    // Unrelated blur frame (still showing Custom at seq_c_base < seq_b2): must NOT clear pending seq_b2.
+    let mut earlier_blur_frame = repeat_base.clone();
+    earlier_blur_frame.custom_font_selected = 1;
+    earlier_blur_frame.custom_font_focused = 0;
+    earlier_blur_frame.font_options[0].selected = 0;
+    let mut earlier_blur_payload = build_payload(1, b"", earlier_blur_frame);
+    earlier_blur_payload.font_selection_seq = seq_c_base;
+    let chrome = stage_chrome(&mut model, &chrome, 26, &latte.roles, earlier_blur_payload);
+    surface.present(&chrome);
+    flush_events();
+    assert!(WidgetExt::is_visible(&custom_entry));
+    assert!(window_focus_inside(&window, &custom_entry));
+    assert_eq!(dropdown.selected(), 2);
+
+    // Delayed Fira Code reply (seq_b1 < seq_b2) arrives next: must keep Custom visible and focused.
+    let mut delayed_named_reply = repeat_base.clone();
+    delayed_named_reply.font_family = b"Fira Code".to_vec();
+    delayed_named_reply.font_options[0].selected = 0;
+    delayed_named_reply.font_options[1].selected = 1;
+    let mut delayed_named_payload = build_payload(1, b"", delayed_named_reply);
+    delayed_named_payload.font_selection_seq = seq_b1;
+    let chrome = stage_chrome(&mut model, &chrome, 27, &latte.roles, delayed_named_payload);
+    surface.present(&chrome);
+    flush_events();
+    assert!(
+        WidgetExt::is_visible(&custom_entry),
+        "named-font reply after unrelated Custom blur frame must keep custom_entry visible"
+    );
+    assert!(
+        window_focus_inside(&window, &custom_entry),
+        "named-font reply after unrelated Custom blur frame must keep custom_entry focused"
+    );
+    assert_eq!(dropdown.selected(), 2);
+    assert!(
+        !sent_actions
+            .borrow()
+            .contains(&surface_action(b"custom_font_focus", 0)),
+        "named-font reply must not emit a blur action"
+    );
+
+    // Final Custom reply (seq_b2) arrives and clears pending state cleanly.
+    let mut final_custom_reply = repeat_base;
+    final_custom_reply.font_family = b"Fira Code".to_vec();
+    final_custom_reply.custom_font_selected = 1;
+    final_custom_reply.font_options[0].selected = 0;
+    let mut final_custom_payload = build_payload(1, b"", final_custom_reply);
+    final_custom_payload.font_selection_seq = seq_b2;
+    let chrome = stage_chrome(&mut model, &chrome, 28, &latte.roles, final_custom_payload);
+    surface.present(&chrome);
+    flush_events();
+    assert!(WidgetExt::is_visible(&custom_entry));
+    assert!(window_focus_inside(&window, &custom_entry));
+    assert_eq!(dropdown.selected(), 2);
+
+    // Leaving via Escape returns focus to font_dropdown (a usable tab position).
+    sent_actions.borrow_mut().clear();
+    let esc_prop = surface.route_key_press(gdk::Key::Escape, gdk::ModifierType::empty());
+    assert_eq!(esc_prop, Some(glib::Propagation::Stop));
+    flush_events();
+    assert!(
+        sent_actions
+            .borrow()
+            .contains(&surface_action(b"custom_font_focus", 0))
+    );
+    assert!(!window_focus_inside(&window, &custom_entry));
+    assert!(surface.focus_inside());
+    assert!(
+        window_focus_inside(&window, &dropdown),
+        "leaving custom_font_entry via Escape must return focus to font_dropdown"
+    );
+
+    // Re-activating the already-selected Custom font… row in the popup must still focus custom_font_entry and emit set_font_family([]) once.
+    sent_actions.borrow_mut().clear();
+    let custom_idx = dropdown_labels(&dropdown)
+        .iter()
+        .position(|l| l == "Custom font…")
+        .expect("Custom font… item in dropdown") as u32;
+    activate_dropdown_row(&dropdown, custom_idx);
+    assert!(
+        window_focus_inside(&window, &custom_entry),
+        "re-activating already-selected Custom font… row must move focus back into custom_font_entry"
+    );
+    assert_eq!(
+        font_selection_seqs(&sent_actions, b"").len(),
+        1,
+        "re-selecting already-selected Custom font… must emit set_font_family([]) exactly once"
+    );
+    let seq_reselect = last_font_selection_seq(&sent_actions, b"");
+    assert!(
+        sent_actions
+            .borrow()
+            .contains(&surface_action(b"custom_font_focus", 1))
+    );
+
+    // Leave via Escape again and verify TabForward traversal from font_dropdown.
+    assert_eq!(
+        surface.route_key_press(gdk::Key::Escape, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Stop)
+    );
+    flush_events();
+    assert!(window_focus_inside(&window, &dropdown));
+    assert!(window.child_focus(gtk::DirectionType::TabForward));
+    flush_events();
+    assert!(
+        window_focus_inside(&window, &minus_btn),
+        "TabForward after leaving custom_font_entry must reach the next control (font size −)"
+    );
+
+    // Leaving via Return (activate) also returns focus to font_dropdown and preserves Tab traversal.
+    custom_entry.grab_focus();
+    flush_events();
+    assert!(window_focus_inside(&window, &custom_entry));
+    sent_actions.borrow_mut().clear();
+    custom_entry.emit_activate();
+    flush_events();
+    assert!(
+        sent_actions
+            .borrow()
+            .contains(&surface_action(b"custom_font_focus", 0))
+    );
+    assert!(!window_focus_inside(&window, &custom_entry));
+    assert!(surface.focus_inside());
+    assert!(
+        window_focus_inside(&window, &dropdown),
+        "leaving custom_font_entry via Return must return focus to font_dropdown"
+    );
+    assert!(window.child_focus(gtk::DirectionType::TabForward));
+    flush_events();
+    assert!(window_focus_inside(&window, &minus_btn));
+
+    // Leaving via Tab directly from custom_font_entry moves to the actual next Tab target (sample preview ScrolledWindow or Copy), and retained widgets + focus survive subsequent frames.
+    custom_entry.grab_focus();
+    flush_events();
+    assert_eq!(
+        surface.route_key_press(gdk::Key::Tab, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Proceed)
+    );
+    assert!(window.child_focus(gtk::DirectionType::TabForward));
+    flush_events();
+    let sample_scroller = all_widgets(&root)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::ScrolledWindow>().ok())
+        .find(|s| {
+            all_widgets(s.upcast_ref())
+                .iter()
+                .any(|w| w.has_css_class("minga-onboarding-code-body"))
+        })
+        .expect("sample preview ScrolledWindow");
+    let copy_btn = find_button_by_label(&root, "Copy");
+    let next_tab_target = RootExt::focus(&window).expect("TabForward moved focus");
+    assert!(!window_focus_inside(&window, &custom_entry));
+    assert!(surface.focus_inside());
+    assert!(
+        window_focus_inside(&window, &sample_scroller) || window_focus_inside(&window, &copy_btn),
+        "TabForward from custom_font_entry must advance to the sample preview scroller or Copy button, got {next_tab_target:?}"
+    );
+
+    let mut selection_only_frame = build_payload(
+        1,
+        b"",
+        sample_appearance(14, 1, 1, b"", OnboardingCustomFontStatus::Empty, b""),
+    );
+    selection_only_frame.font_selection_seq = seq_reselect;
+    let chrome = stage_chrome(&mut model, &chrome, 29, &latte.roles, selection_only_frame);
+    surface.present(&chrome);
+    flush_events();
+    assert_eq!(
+        RootExt::focus(&window).as_ref(),
+        Some(&next_tab_target),
+        "selection-only custom_font_focused=0 frame after Tab must keep focus on the exact next Tab target"
+    );
+
+    let mut late_focus_echo = build_payload(
+        1,
+        b"",
+        sample_appearance(13, 1, 1, b"", OnboardingCustomFontStatus::Empty, b""),
+    );
+    late_focus_echo.font_selection_seq = seq_reselect;
+    late_focus_echo.appearance.custom_font_focused = 1;
+    let chrome = stage_chrome(&mut model, &chrome, 30, &latte.roles, late_focus_echo);
+    surface.present(&chrome);
+    flush_events();
+    assert_eq!(
+        RootExt::focus(&window).as_ref(),
+        Some(&next_tab_target),
+        "late custom_font_focused=1 echo after selection-only frame must not pull focus back into custom_font_entry"
+    );
+
+    let mut late_blur_echo = build_payload(
+        1,
+        b"",
+        sample_appearance(13, 1, 1, b"", OnboardingCustomFontStatus::Empty, b""),
+    );
+    late_blur_echo.font_selection_seq = seq_reselect;
+    let chrome = stage_chrome(&mut model, &chrome, 31, &latte.roles, late_blur_echo);
+    surface.present(&chrome);
+    flush_events();
+    assert_eq!(
+        RootExt::focus(&window).as_ref(),
+        Some(&next_tab_target),
+        "following custom_font_focused=0 echo after Tab must keep focus on the exact next Tab target"
+    );
+
+    if next_tab_target != copy_btn.clone().upcast::<gtk::Widget>() {
+        assert!(window.child_focus(gtk::DirectionType::TabForward));
+        flush_events();
+        assert!(
+            window_focus_inside(&window, &copy_btn),
+            "continuing TabForward from the sample preview scroller must reach the Copy button"
+        );
+    }
+
+    // Focus -> blur (TabForward) -> refocus custom_font_entry before replies arrive: older true/false replies must not undo the newest refocus.
+    custom_entry.grab_focus();
+    flush_events();
+    assert!(window_focus_inside(&window, &custom_entry));
+    assert!(window.child_focus(gtk::DirectionType::TabForward));
+    flush_events();
+    assert!(!window_focus_inside(&window, &custom_entry));
+    custom_entry.grab_focus();
+    flush_events();
+    assert!(window_focus_inside(&window, &custom_entry));
+
+    for (seq_offset, (size_pt, focused_byte)) in [(14, 0u8), (13, 1u8), (13, 0u8), (13, 1u8)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut replay = build_payload(
+            1,
+            b"",
+            sample_appearance(size_pt, 1, 1, b"", OnboardingCustomFontStatus::Empty, b""),
+        );
+        replay.appearance.custom_font_focused = focused_byte;
+        let chrome = stage_chrome(
+            &mut model,
+            &chrome,
+            32 + seq_offset as u32,
+            &latte.roles,
+            replay,
+        );
+        surface.present(&chrome);
+        flush_events();
+        assert!(
+            window_focus_inside(&window, &custom_entry),
+            "older focus/blur echoes at step {seq_offset} must not drop focus after refocusing custom_font_entry"
+        );
+    }
+
+    // Activating the sole Custom font… row when no font options were discovered must reveal and focus custom_font_entry.
+    let mut no_fonts_appearance =
+        sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b"");
+    no_fonts_appearance.font_family = b"Menlo".to_vec();
+    no_fonts_appearance.font_options = Vec::new();
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        32,
+        &latte.roles,
+        build_payload(1, b"", no_fonts_appearance),
+    );
+    surface.present(&chrome);
+    flush_events();
+    assert_eq!(dropdown_labels(&dropdown), vec!["Custom font…"]);
+    assert!(!WidgetExt::is_visible(&custom_entry));
+
+    sent_actions.borrow_mut().clear();
+    activate_dropdown_row(&dropdown, 0);
+    assert!(
+        WidgetExt::is_visible(&custom_entry),
+        "activating sole Custom font… row must reveal custom_font_entry"
+    );
+    assert!(
+        window_focus_inside(&window, &custom_entry),
+        "activating sole Custom font… row must focus custom_font_entry"
+    );
+    assert_eq!(
+        font_selection_seqs(&sent_actions, b"").len(),
+        1,
+        "activating sole Custom font… row must emit set_font_family([]) exactly once"
+    );
+    assert!(
+        sent_actions
+            .borrow()
+            .contains(&surface_action(b"custom_font_focus", 1))
+    );
+
+    // 14. Regression: hiding onboarding while font_size_entry holds uncommitted text must not emit set_font_size or custom_font_focus.
+    let size_entry = find_entry_by_class(&root, "minga-onboarding-stepper-entry");
+    size_entry.grab_focus();
+    flush_events();
+    assert!(window_focus_inside(&window, &size_entry));
+    EditableExt::set_text(&size_entry, "99");
+    flush_events();
+
+    sent_actions.borrow_mut().clear();
+    let mut hidden_payload = build_payload(
+        1,
+        b"",
+        sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b""),
+    );
+    hidden_payload.visible = 0;
+    let chrome = stage_chrome(&mut model, &chrome, 33, &latte.roles, hidden_payload);
+    surface.present(&chrome);
+    flush_events();
+
+    assert!(!surface.owns_input());
+    assert!(!surface.focus_inside());
+    assert!(
+        sent_actions.borrow().iter().all(|a| !matches!(
+            a,
+            GuiAction::SurfaceAction { action_id, .. }
+                if action_id == b"set_font_size" || action_id == b"custom_font_focus"
+        )),
+        "hiding onboarding must not commit uncommitted font size or emit focus-leave actions: {:?}",
+        sent_actions.borrow()
+    );
+
+    // 15. Regression: cancelling a custom font draft and reopening on a named font must not reveal the old draft text when choosing Custom font….
+    let reopen_custom = build_payload(
+        1,
+        b"",
+        sample_appearance(13, 1, 1, b"", OnboardingCustomFontStatus::Empty, b""),
+    );
+    let chrome = stage_chrome(&mut model, &chrome, 34, &latte.roles, reopen_custom);
+    surface.present(&chrome);
+    flush_events();
+    custom_entry.grab_focus();
+    flush_events();
+    assert!(window_focus_inside(&window, &custom_entry));
+    EditableExt::set_text(&custom_entry, "Old Cancelled Font");
+    flush_events();
+    assert_eq!(custom_entry.text().as_str(), "Old Cancelled Font");
+
+    let mut cancel_hide = build_payload(
+        1,
+        b"",
+        sample_appearance(
+            13,
+            1,
+            1,
+            b"Old Cancelled Font",
+            OnboardingCustomFontStatus::Empty,
+            b"",
+        ),
+    );
+    cancel_hide.visible = 0;
+    let chrome = stage_chrome(&mut model, &chrome, 35, &latte.roles, cancel_hide);
+    surface.present(&chrome);
+    flush_events();
+    assert!(!surface.owns_input());
+
+    let named_reopen = build_payload(
+        1,
+        b"",
+        sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b""),
+    );
+    let chrome = stage_chrome(&mut model, &chrome, 36, &latte.roles, named_reopen);
+    surface.present(&chrome);
+    flush_events();
+    assert!(!WidgetExt::is_visible(&custom_entry));
+    assert_eq!(dropdown.selected(), 0);
+
+    sent_actions.borrow_mut().clear();
+    let custom_idx = dropdown_labels(&dropdown)
+        .iter()
+        .position(|l| l == "Custom font…")
+        .expect("Custom font… item in dropdown") as u32;
+    activate_dropdown_row(&dropdown, custom_idx);
+    let seq_reopen_custom = last_font_selection_seq(&sent_actions, b"");
+    assert!(WidgetExt::is_visible(&custom_entry));
+    assert!(window_focus_inside(&window, &custom_entry));
+    assert_eq!(
+        custom_entry.text().as_str(),
+        "",
+        "reopening on a named font and choosing Custom must seed empty text instead of the cancelled draft"
+    );
+
+    let mut fresh_custom_reply = build_payload(
+        1,
+        b"",
+        sample_appearance(13, 1, 1, b"", OnboardingCustomFontStatus::Empty, b""),
+    );
+    fresh_custom_reply.font_selection_seq = seq_reopen_custom;
+    let chrome = stage_chrome(&mut model, &chrome, 37, &latte.roles, fresh_custom_reply);
+    surface.present(&chrome);
+    flush_events();
+    assert_eq!(custom_entry.text().as_str(), "");
+    assert!(window_focus_inside(&window, &custom_entry));
+
     // 10. Step 3 AI and models: Apple Intelligence omitted, plugins/restart hint, OAuth waiting,
     //     Save key disabled while empty, gateway collapsed with existing guidance, truthful footnote.
     let ai_waiting = sample_ai_section();
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        10,
+        38,
         &frappe.roles,
         build_step3_payload(ai_waiting, OnboardingFinishResult::default()),
     );
@@ -1159,6 +2246,75 @@ fn child() {
         Some(glib::Propagation::Proceed)
     );
 
+    // OAuth action button preserves keyboard focus across Sign in -> Waiting (Cancel) -> Failed (Retry sign-in).
+    let mut ai_oauth_idle = sample_ai_section();
+    ai_oauth_idle.oauth = OnboardingOauthState {
+        status: OnboardingOauthStatus::Idle,
+        error: Vec::new(),
+        status_label: b"Not connected".to_vec(),
+        action_label: b"Sign in".to_vec(),
+    };
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        39,
+        &frappe.roles,
+        build_step3_payload(ai_oauth_idle.clone(), OnboardingFinishResult::default()),
+    );
+    surface.present(&chrome);
+    settle(&window);
+    let sign_in_btn = find_button_by_label(&root, "Sign in");
+    sign_in_btn.grab_focus();
+    flush_events();
+    assert!(window_focus_inside(&window, &sign_in_btn));
+    sent_actions.borrow_mut().clear();
+    assert!(sign_in_btn.activate());
+    wait_for_action(&sent_actions, &GuiAction::OnboardingOauthStart);
+
+    let mut ai_oauth_waiting = ai_oauth_idle.clone();
+    ai_oauth_waiting.oauth = OnboardingOauthState {
+        status: OnboardingOauthStatus::Waiting,
+        error: Vec::new(),
+        status_label: b"Waiting for browser sign-in\xe2\x80\xa6".to_vec(),
+        action_label: b"Cancel".to_vec(),
+    };
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        40,
+        &frappe.roles,
+        build_step3_payload(ai_oauth_waiting, OnboardingFinishResult::default()),
+    );
+    surface.present(&chrome);
+    flush_events();
+    let cancel_oauth_btn = find_button_by_label(&root, "Cancel");
+    assert!(
+        window_focus_inside(&window, &cancel_oauth_btn),
+        "activating Sign in must keep focus on Cancel in Waiting state"
+    );
+
+    let mut ai_oauth_failed = ai_oauth_idle;
+    ai_oauth_failed.oauth = OnboardingOauthState {
+        status: OnboardingOauthStatus::Failed,
+        error: b"Browser sign-in timed out. Try again.".to_vec(),
+        status_label: b"Sign-in failed".to_vec(),
+        action_label: b"Retry sign-in".to_vec(),
+    };
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        41,
+        &frappe.roles,
+        build_step3_payload(ai_oauth_failed, OnboardingFinishResult::default()),
+    );
+    surface.present(&chrome);
+    flush_events();
+    let retry_oauth_focus_btn = find_button_by_label(&root, "Retry sign-in");
+    assert!(
+        window_focus_inside(&window, &retry_oauth_focus_btn),
+        "transitioning Waiting -> Failed must keep focus on Retry sign-in"
+    );
+
     // 11. OAuth failed banner + Retry sign-in; Gateway verifying & failed + local token submission.
     let mut ai_failed = sample_ai_section();
     ai_failed.oauth = OnboardingOauthState {
@@ -1176,7 +2332,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        11,
+        42,
         &frappe.roles,
         build_step3_payload(ai_failed.clone(), OnboardingFinishResult::default()),
     );
@@ -1225,7 +2381,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        12,
+        43,
         &frappe.roles,
         build_step3_payload(ai_failed.clone(), OnboardingFinishResult::default()),
     );
@@ -1310,7 +2466,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        13,
+        44,
         &frappe.roles,
         build_step3_payload(ai_verified.clone(), OnboardingFinishResult::default()),
     );
@@ -1343,7 +2499,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        14,
+        45,
         &frappe.roles,
         build_step3_payload(ai_plugin_toggled, OnboardingFinishResult::default()),
     );
@@ -1386,7 +2542,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        15,
+        46,
         &frappe.roles,
         build_step3_payload(ai_model_toggled, OnboardingFinishResult::default()),
     );
@@ -1432,7 +2588,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        16,
+        47,
         &frappe.roles,
         build_step3_payload(ai_failed.clone(), finish_restart),
     );
@@ -1459,7 +2615,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        17,
+        48,
         &frappe.roles,
         build_step3_payload(ai_failed.clone(), finish_failed),
     );
@@ -1496,13 +2652,13 @@ fn child() {
         visible: 0,
         ..GuiOnboarding::default()
     };
-    let chrome = stage_chrome(&mut model, &chrome, 18, &frappe.roles, hidden_payload);
+    let chrome = stage_chrome(&mut model, &chrome, 49, &frappe.roles, hidden_payload);
     surface.present(&chrome);
     flush_events();
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        19,
+        50,
         &frappe.roles,
         build_step3_payload(ai_failed, OnboardingFinishResult::default()),
     );

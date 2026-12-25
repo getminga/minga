@@ -2422,8 +2422,13 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
         ) :: state()
   defp dispatch_extension_sidebar_action(state, offer, "close", 0, _extra) do
     table = Sidebar.table_for(state)
-    _ = Sidebar.close_by_offer(table, offer)
-    state
+
+    with %{} = entry <- Sidebar.find_by_offer(table, offer),
+         :ok <- Sidebar.close_by_offer(table, offer) do
+      notify_sidebar_closed(state, entry)
+    else
+      _ -> state
+    end
   end
 
   defp dispatch_extension_sidebar_action(state, offer, action_id, row_id, extra) do
@@ -2442,6 +2447,14 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
         Sidebar.dispatch_action_for_entry(state, entry, action_id, context)
     end
   end
+
+  @spec notify_sidebar_closed(state(), Sidebar.entry()) :: state()
+  defp notify_sidebar_closed(state, %{action_handler: nil}), do: state
+
+  defp notify_sidebar_closed(state, %{notify_on_close?: true} = entry),
+    do: Sidebar.dispatch_action_for_entry(state, entry, "close", %{row_id: 0})
+
+  defp notify_sidebar_closed(state, _entry), do: state
 
   @spec put_extension_sidebar_row_key(
           map(),

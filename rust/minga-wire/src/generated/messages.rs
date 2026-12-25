@@ -1761,6 +1761,8 @@ pub struct GuiNewProjectModal {
     pub cancel_label: Vec<u8>,
     pub cancel_key: Vec<u8>,
     pub steps: Vec<NewProjectStep>,
+    pub generation: u32,
+    pub acknowledged_edit_seq: u32,
 }
 
 /// The `gui_onboarding` command.

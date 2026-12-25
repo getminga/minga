@@ -156,13 +156,17 @@ defmodule MingaEditor.Extension.AsyncJobTest do
       assert {:error, :invalid_options} =
                AsyncJob.propose(ctx.state, TestWorker, %{ok: true}, busy_message: :not_binary)
 
+      assert {:error, :invalid_options} =
+               AsyncJob.propose(ctx.state, TestWorker, %{ok: true}, activity: "not_an_atom")
+
       assert {:ok, _} =
                AsyncJob.propose(ctx.state, TestWorker, %{ok: true},
                  key: {:k, 1},
                  policy: {:fifo, 2},
                  scope: :workspace,
                  timeout_ms: 10_000,
-                 busy_message: "Busy"
+                 busy_message: "Busy",
+                 activity: :git_syncing
                )
 
       assert {:ok, _} =
@@ -326,6 +330,36 @@ defmodule MingaEditor.Extension.AsyncJobTest do
     assert_receive {:effect_terminal,
                     %Outcome{
                       request: %{handler: AsyncJob},
+                      value: {:canceled, :resource_canceled}
+                    }}
+  end
+
+  test "propose/4 forwards :activity to Effect.Request and EffectScheduler.active_activity?/2",
+       ctx do
+    args = %{notify: ctx.notify, tag: :activity_job, block?: true}
+
+    {:ok, job} =
+      InvocationContext.with_source(ctx.source, fn ->
+        AsyncJob.propose(ctx.state, TestWorker, args,
+          key: :activity_key,
+          scope: :none,
+          activity: :git_syncing
+        )
+      end)
+
+    state = AsyncJob.submit(ctx.state, ctx.source, job)
+    assert_receive {:async_job_ran, :activity_job, _worker}
+    assert EffectScheduler.active_activity?(ctx.scheduler, :git_syncing)
+    refute EffectScheduler.active_activity?(ctx.scheduler, :other_activity)
+
+    assert :ok =
+             InvocationContext.with_source(ctx.source, fn ->
+               AsyncJob.cancel(state, :activity_key)
+             end)
+
+    assert_receive {:effect_terminal,
+                    %Outcome{
+                      request: %{handler: AsyncJob, activity: :git_syncing},
                       value: {:canceled, :resource_canceled}
                     }}
   end

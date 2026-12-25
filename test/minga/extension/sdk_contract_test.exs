@@ -107,6 +107,9 @@ defmodule Minga.Extension.SdkContractTest do
       {:publish_snapshot, 4} => :injected_server,
       {:set_visible, 4} => :injected_server,
       {:set_focused, 4} => :injected_server,
+      {:state, 3} => :injected_server,
+      {:focus, 3} => :injected_server,
+      {:set_badge_count, 4} => :injected_server,
       {:all, 0} => :render_read,
       {:all, 1} => :render_read,
       {:get, 1} => :render_read,
@@ -125,8 +128,6 @@ defmodule Minga.Extension.SdkContractTest do
       {:focus_left, 2} => :host_dispatch
     },
     MingaEditor.Extension.Sidebar.Snapshot => %{
-      {:new, 0} => :host_construction,
-      {:new, 1} => :host_construction,
       {:control, 1} => :host_construction,
       {:same_structure?, 2} => :render_read,
       {:selection_only_change?, 2} => :render_read

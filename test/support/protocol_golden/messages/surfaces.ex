@@ -2088,7 +2088,9 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
              submit_key: "",
              cancel_label: "",
              cancel_key: "",
-             steps: []
+             steps: [],
+             generation: 0,
+             acknowledged_edit_seq: 0
            }},
           {"valid_path",
            %{
@@ -2106,7 +2108,29 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
              submit_key: "↩",
              cancel_label: "Cancel",
              cancel_key: "esc",
-             steps: steps
+             steps: steps,
+             generation: 0,
+             acknowledged_edit_seq: 0
+           }},
+          {"valid_path_with_edit_seq",
+           %{
+             visible: 1,
+             is_existing_git: 0,
+             submitting: 0,
+             can_submit: 1,
+             title: "New project",
+             path_text: "~/code/pulse-cli",
+             resolved_path: "~/code/pulse-cli",
+             error: "",
+             status_text: "Creates ~/code/pulse-cli",
+             create_hint: "",
+             submit_label: "Create project",
+             submit_key: "↩",
+             cancel_label: "Cancel",
+             cancel_key: "esc",
+             steps: steps,
+             generation: 2,
+             acknowledged_edit_seq: 5
            }},
           {"existing_git",
            %{
@@ -2125,7 +2149,9 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
              submit_key: "↩",
              cancel_label: "Cancel",
              cancel_key: "esc",
-             steps: []
+             steps: [],
+             generation: 0,
+             acknowledged_edit_seq: 0
            }},
           {"submitting",
            %{
@@ -2143,7 +2169,9 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
              submit_key: "",
              cancel_label: "Cancel",
              cancel_key: "esc",
-             steps: []
+             steps: [],
+             generation: 0,
+             acknowledged_edit_seq: 0
            }},
           {"error",
            %{
@@ -2161,7 +2189,29 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
              submit_key: "↩",
              cancel_label: "Cancel",
              cancel_key: "esc",
-             steps: []
+             steps: [],
+             generation: 0,
+             acknowledged_edit_seq: 0
+           }},
+          {"error_after_submit",
+           %{
+             visible: 1,
+             is_existing_git: 0,
+             submitting: 0,
+             can_submit: 0,
+             title: "New project",
+             path_text: "~/code/pulse-cli",
+             resolved_path: "",
+             error: "Could not create ~/code/pulse-cli.",
+             status_text: "",
+             create_hint: "",
+             submit_label: "Create project",
+             submit_key: "↩",
+             cancel_label: "Cancel",
+             cancel_key: "esc",
+             steps: [],
+             generation: 3,
+             acknowledged_edit_seq: 5
            }}
         ] do
       Messages.documented_inbound(

@@ -22,8 +22,9 @@ use minga_wire::generated::messages::{
     GuiOnboarding, OnboardingAiPlugin, OnboardingAiSection, OnboardingApiKeyProvider,
     OnboardingAppearanceSection, OnboardingAppleIntelligence, OnboardingConfigPreviewLine,
     OnboardingEditingModelOption, OnboardingFinishResult, OnboardingFontOption, OnboardingGateway,
-    OnboardingGatewayModel, OnboardingHeader, OnboardingKeysSection, OnboardingNav,
-    OnboardingOauthState, OnboardingSavedApiKey, OnboardingStep, OnboardingThemeOption,
+    OnboardingGatewayModel, OnboardingHeader, OnboardingKeyHint, OnboardingKeysSection,
+    OnboardingNav, OnboardingOauthState, OnboardingSavedApiKey, OnboardingStep,
+    OnboardingThemeOption,
 };
 use minga_wire::outbound::{
     GuiAction, OnboardingGatewayUpdate, SINGLETON_OFFER, SURFACE_ONBOARDING,
@@ -396,7 +397,19 @@ pub fn set_theme_action(theme_id: impl Into<Vec<u8>>) -> GuiAction {
 
 /// Select a font family (or empty slice to enter `Custom font…` mode).
 pub fn set_font_family_action(font_family: impl Into<Vec<u8>>) -> GuiAction {
-    onboarding_surface_action_payload(b"set_font_family", font_family.into())
+    set_font_family_action_seq(font_family, 0)
+}
+
+/// Select a font family (or empty slice to enter `Custom font…` mode) with a correlation sequence.
+pub fn set_font_family_action_seq(font_family: impl Into<Vec<u8>>, seq: u32) -> GuiAction {
+    GuiAction::SurfaceActionPayload {
+        surface_id: SURFACE_ONBOARDING,
+        offer: SINGLETON_OFFER,
+        action_id: b"set_font_family".to_vec(),
+        row_id: 0,
+        aux_id: u64::from(seq),
+        payload: font_family.into(),
+    }
 }
 
 /// Report custom font entry focus change.
@@ -954,6 +967,58 @@ pub struct OnboardingSurface {
     inner: Rc<OnboardingInner>,
 }
 
+struct StepCardWidgets {
+    id: Vec<u8>,
+    button: gtk::Button,
+    badge: gtk::Box,
+    number_label: gtk::Label,
+    check_icon: gtk::DrawingArea,
+    label: gtk::Label,
+    subtitle: gtk::Label,
+}
+
+struct EditingModelCardWidgets {
+    id: OnboardingEditingModel,
+    button: gtk::Button,
+    radio: gtk::Box,
+    radio_dot: gtk::Box,
+    title_label: gtk::Label,
+    pill_label: gtk::Label,
+    desc_label: gtk::Label,
+    hints_row: gtk::Box,
+    last_hints: Vec<OnboardingKeyHint>,
+    last_selected: Option<bool>,
+}
+
+struct ThemeCardWidgets {
+    id: Vec<u8>,
+    button: gtk::Button,
+    title_label: gtk::Label,
+    desc_label: gtk::Label,
+}
+
+struct SampleCardWidgets {
+    code_body: gtk::Box,
+    specimen_label: gtk::Label,
+    lig_pill: gtk::Label,
+}
+
+struct ConfigCardWidgets {
+    path_label: gtk::Label,
+    copy_plain_text: Rc<RefCell<String>>,
+    code_body: gtk::Box,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PendingFontSelection {
+    Named(String),
+    Custom,
+}
+
+fn font_selection_seq_acknowledged(frame_seq: u32, req_seq: u32) -> bool {
+    frame_seq != 0 && frame_seq.wrapping_sub(req_seq) < 0x8000_0000
+}
+
 struct OnboardingInner {
     sink: IntentSink,
     root: gtk::Overlay,
@@ -970,9 +1035,12 @@ struct OnboardingInner {
     skip_btn: gtk::Button,
     skip_box: gtk::Box,
     step_bar: gtk::Box,
+    step_cards: RefCell<Vec<StepCardWidgets>>,
     // Middle scrollable zone
     keys_grid: gtk::Grid,
     keys_left: gtk::Box,
+    keys_choices_box: gtk::Box,
+    editing_model_cards: RefCell<Vec<EditingModelCardWidgets>>,
     keys_right: gtk::Box,
     appearance_grid: gtk::Grid,
     appearance_left: gtk::Box,
@@ -980,6 +1048,7 @@ struct OnboardingInner {
     fallback_step_box: gtk::Box,
     // Persistent Appearance controls (never recreated across frames so focus/IME stay intact)
     theme_row: gtk::Box,
+    theme_cards: RefCell<Vec<ThemeCardWidgets>>,
     font_subtitle_box: gtk::Box,
     ligatures_btn: gtk::Button,
     font_dropdown: gtk::DropDown,
@@ -989,8 +1058,9 @@ struct OnboardingInner {
     custom_font_row: gtk::Box,
     custom_font_entry: gtk::Entry,
     custom_font_status_label: gtk::Label,
-    sample_card_host: gtk::Box,
+    sample_card: SampleCardWidgets,
     config_card_host: gtk::Box,
+    config_card: ConfigCardWidgets,
     // Step 3: AI and models persistent controls
     ai_grid: gtk::Grid,
     ai_left: gtk::Box,
@@ -998,6 +1068,7 @@ struct OnboardingInner {
     ai_plugins_box: gtk::Box,
     ai_apple_host: gtk::Box,
     ai_oauth_host: gtk::Box,
+    ai_oauth_button: RefCell<Option<gtk::Button>>,
     ai_api_keys_summary_label: gtk::Label,
     ai_api_key_provider_dropdown: gtk::DropDown,
     ai_api_key_password_entry: gtk::PasswordEntry,
@@ -1039,6 +1110,12 @@ struct OnboardingInner {
     pane_width: Cell<i32>,
     collapsed: Cell<bool>,
     applying_focus: Cell<bool>,
+    pending_custom_font_focus: Cell<bool>,
+    next_font_selection_seq: Cell<u32>,
+    pending_font_selection: RefCell<Option<(u32, PendingFontSelection)>>,
+    popup_session_active: Cell<bool>,
+    popup_epoch: Cell<u64>,
+    custom_activated_in_popup: Cell<bool>,
     applying_custom_text: Cell<bool>,
     applying_font_size: Cell<bool>,
     applying_fonts: Cell<bool>,
@@ -1071,6 +1148,7 @@ impl OnboardingSurface {
             .halign(gtk::Align::Fill)
             .valign(gtk::Align::Fill)
             .focusable(true)
+            .accessible_role(gtk::AccessibleRole::Dialog)
             .css_classes(["minga-onboarding-root"])
             .visible(false)
             .build();
@@ -1205,7 +1283,9 @@ impl OnboardingSurface {
             .spacing(metrics::spacing::MD as i32)
             .homogeneous(true)
             .hexpand(true)
+            .accessible_role(gtk::AccessibleRole::TabList)
             .build();
+        step_bar.update_property(&[gtk::accessible::Property::Label("Setup steps")]);
         header_inner.append(&step_bar);
         header_outer.append(&header_inner);
 
@@ -1243,6 +1323,34 @@ impl OnboardingSurface {
             .spacing(14)
             .hexpand(true)
             .build();
+        let keys_head = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .build();
+        keys_head.append(
+            &gtk::Label::builder()
+                .label("How do you like to edit?")
+                .xalign(0.0)
+                .wrap(true)
+                .css_classes(["minga-onboarding-heading"])
+                .build(),
+        );
+        keys_head.append(
+            &gtk::Label::builder()
+                .label("Minga is keyboard-first either way. Every action also has a click, and every click teaches its key.")
+                .xalign(0.0)
+                .wrap(true)
+                .css_classes(["minga-onboarding-lead"])
+                .build(),
+        );
+        keys_left.append(&keys_head);
+        let keys_choices_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(10)
+            .accessible_role(gtk::AccessibleRole::RadioGroup)
+            .build();
+        keys_choices_box.update_property(&[gtk::accessible::Property::Label("Editing model")]);
+        keys_left.append(&keys_choices_box);
         let keys_right = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(metrics::spacing::LG as i32)
@@ -1295,7 +1403,9 @@ impl OnboardingSurface {
             .spacing(10)
             .homogeneous(true)
             .hexpand(true)
+            .accessible_role(gtk::AccessibleRole::RadioGroup)
             .build();
+        theme_row.update_property(&[gtk::accessible::Property::Label("Theme")]);
         appearance_left.append(&theme_row);
 
         // Persistent Editor font card
@@ -1329,6 +1439,7 @@ impl OnboardingSurface {
 
         let ligatures_btn = gtk::Button::builder()
             .label("Ligatures")
+            .accessible_role(gtk::AccessibleRole::ToggleButton)
             .css_classes(["minga-onboarding-compact-toggle"])
             .valign(gtk::Align::Center)
             .build();
@@ -1418,10 +1529,50 @@ impl OnboardingSurface {
             .orientation(gtk::Orientation::Vertical)
             .spacing(10)
             .build();
+        let sample_card = build_sample_card_widgets(&sample_card_host);
         let config_card_host = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(0)
+            .visible(false)
             .build();
+        let config_card_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .css_classes(["minga-onboarding-card"])
+            .build();
+        let config_hdr = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-onboarding-card-header"])
+            .build();
+        let config_path_label = gtk::Label::builder()
+            .label("config.exs")
+            .xalign(0.0)
+            .hexpand(true)
+            .single_line_mode(true)
+            .ellipsize(pango::EllipsizeMode::End)
+            .css_classes(["minga-onboarding-card-meta", "minga-onboarding-mono"])
+            .build();
+        let config_copy_btn = gtk::Button::builder()
+            .label("Copy")
+            .css_classes(["minga-onboarding-copy-btn"])
+            .build();
+        config_copy_btn
+            .update_property(&[gtk::accessible::Property::Label("Copy config.exs preview")]);
+        config_hdr.append(&config_path_label);
+        config_hdr.append(&config_copy_btn);
+        config_card_box.append(&config_hdr);
+        let config_code_body = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .css_classes(["minga-onboarding-config-body"])
+            .build();
+        config_card_box.append(&horizontal_code_scroller(&config_code_body));
+        config_card_host.append(&config_card_box);
+        let config_card = ConfigCardWidgets {
+            path_label: config_path_label,
+            copy_plain_text: Rc::new(RefCell::new(String::new())),
+            code_body: config_code_body,
+        };
         appearance_right.append(&sample_card_host);
         appearance_right.append(&config_card_host);
 
@@ -1946,14 +2097,18 @@ impl OnboardingSurface {
             skip_btn,
             skip_box,
             step_bar,
+            step_cards: RefCell::new(Vec::new()),
             keys_grid,
             keys_left,
+            keys_choices_box,
+            editing_model_cards: RefCell::new(Vec::new()),
             keys_right,
             appearance_grid,
             appearance_left,
             appearance_right,
             fallback_step_box,
             theme_row,
+            theme_cards: RefCell::new(Vec::new()),
             font_subtitle_box,
             ligatures_btn,
             font_dropdown,
@@ -1963,14 +2118,16 @@ impl OnboardingSurface {
             custom_font_row,
             custom_font_entry,
             custom_font_status_label,
-            sample_card_host,
+            sample_card,
             config_card_host,
+            config_card,
             ai_grid,
             ai_left,
             ai_right,
             ai_plugins_box,
             ai_apple_host,
             ai_oauth_host,
+            ai_oauth_button: RefCell::new(None),
             ai_api_keys_summary_label,
             ai_api_key_provider_dropdown,
             ai_api_key_password_entry,
@@ -2010,6 +2167,12 @@ impl OnboardingSurface {
             pane_width: Cell::new(0),
             collapsed: Cell::new(false),
             applying_focus: Cell::new(false),
+            pending_custom_font_focus: Cell::new(false),
+            next_font_selection_seq: Cell::new(0),
+            pending_font_selection: RefCell::new(None),
+            popup_session_active: Cell::new(false),
+            popup_epoch: Cell::new(0),
+            custom_activated_in_popup: Cell::new(false),
             applying_custom_text: Cell::new(false),
             applying_font_size: Cell::new(false),
             applying_fonts: Cell::new(false),
@@ -2033,6 +2196,22 @@ impl OnboardingSurface {
             last_payload: RefCell::new(None),
         });
 
+        inner
+            .copy_buttons
+            .borrow_mut()
+            .push(config_copy_btn.downgrade());
+        {
+            let plain = Rc::clone(&inner.config_card.copy_plain_text);
+            let weak = Rc::downgrade(&inner);
+            config_copy_btn.connect_clicked(move |btn| {
+                let text = plain.borrow().clone();
+                btn.clipboard().set_text(&text);
+                if let Some(inner) = weak.upgrade() {
+                    inner.sink.action(copy_config_preview_action());
+                    inner.trigger_copy_feedback();
+                }
+            });
+        }
         inner.connect_signals(&header_inner, &body_inner, &footer_inner, &sizer);
         OnboardingSurface { inner }
     }
@@ -2098,6 +2277,91 @@ impl OnboardingSurface {
             self.inner.applying_focus.set(false);
         }
     }
+}
+
+fn toggle_css_class(widget: &impl IsA<gtk::Widget>, class: &str, active: bool) {
+    if active {
+        widget.add_css_class(class);
+    } else {
+        widget.remove_css_class(class);
+    }
+}
+
+fn set_label_if_changed(label: &gtk::Label, text: &str) {
+    if label.label().as_str() != text {
+        label.set_label(text);
+    }
+}
+
+fn update_accessible_label_and_description(button: &gtk::Button, label: &str, desc: &str) {
+    button.update_property(&[gtk::accessible::Property::Label(label)]);
+    if desc.is_empty() {
+        button.reset_property(gtk::AccessibleProperty::Description);
+    } else {
+        button.update_property(&[gtk::accessible::Property::Description(desc)]);
+    }
+}
+
+/// Maps a boolean selection/pressed flag to GTK4's accessible tristate.
+pub fn accessible_tristate(active: bool) -> gtk::AccessibleTristate {
+    if active {
+        gtk::AccessibleTristate::True
+    } else {
+        gtk::AccessibleTristate::False
+    }
+}
+
+fn reconcile_cards<T, K: PartialEq>(
+    container: &gtk::Box,
+    cards: &mut Vec<T>,
+    desired_keys: Vec<K>,
+    key_of: impl Fn(&T) -> &K,
+    widget_of: impl Fn(&T) -> &gtk::Button,
+    mut build: impl FnMut(&K) -> T,
+) {
+    if cards.len() == desired_keys.len()
+        && cards.iter().zip(&desired_keys).all(|(c, k)| key_of(c) == k)
+    {
+        return;
+    }
+
+    let mut existing = std::mem::take(cards);
+    let mut kept = Vec::with_capacity(desired_keys.len());
+    for key in &desired_keys {
+        if let Some(pos) = existing.iter().position(|c| key_of(c) == key) {
+            kept.push(existing.swap_remove(pos));
+        } else {
+            let card = build(key);
+            container.append(widget_of(&card));
+            kept.push(card);
+        }
+    }
+    for obsolete in existing {
+        container.remove(widget_of(&obsolete));
+    }
+
+    let mut prev: Option<gtk::Widget> = None;
+    for card in &kept {
+        let btn_widget: gtk::Widget = widget_of(card).clone().upcast();
+        container.reorder_child_after(&btn_widget, prev.as_ref());
+        prev = Some(btn_widget);
+    }
+    *cards = kept;
+}
+
+fn find_descendant_of_type<W: IsA<gtk::Widget>>(root: &impl IsA<gtk::Widget>) -> Option<W> {
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        let next = widget.next_sibling();
+        if widget.is::<W>() {
+            return widget.downcast::<W>().ok();
+        }
+        if let Some(found) = find_descendant_of_type::<W>(&widget) {
+            return Some(found);
+        }
+        child = next;
+    }
+    None
 }
 
 fn entry_has_focus(entry: &gtk::Entry) -> bool {
@@ -2262,6 +2526,162 @@ fn horizontal_code_scroller(child: &gtk::Box) -> gtk::ScrolledWindow {
     scroller
 }
 
+fn build_sample_card_widgets(host: &gtk::Box) -> SampleCardWidgets {
+    let card = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .css_classes(["minga-onboarding-card"])
+        .build();
+    let hdr = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(metrics::spacing::MD as i32)
+        .valign(gtk::Align::Center)
+        .css_classes(["minga-onboarding-card-header"])
+        .build();
+    hdr.append(
+        &gtk::Label::builder()
+            .label(ELIXIR_ICON_GLYPH)
+            .single_line_mode(true)
+            .css_classes(["minga-onboarding-nerd-glyph"])
+            .build(),
+    );
+    hdr.append(
+        &gtk::Label::builder()
+            .label("retry.ex")
+            .single_line_mode(true)
+            .css_classes(["minga-onboarding-card-title"])
+            .build(),
+    );
+    hdr.append(
+        &gtk::Label::builder()
+            .label("lib/minga_agent")
+            .xalign(0.0)
+            .hexpand(true)
+            .single_line_mode(true)
+            .ellipsize(pango::EllipsizeMode::End)
+            .css_classes(["minga-onboarding-card-meta"])
+            .build(),
+    );
+    hdr.append(
+        &gtk::Label::builder()
+            .label("Minga's edit 1 of 2")
+            .single_line_mode(true)
+            .css_classes(["minga-onboarding-code-badge"])
+            .build(),
+    );
+    card.append(&hdr);
+
+    let code_body = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .css_classes(["minga-onboarding-code-body"])
+        .build();
+    let code_scroller = horizontal_code_scroller(&code_body);
+    code_scroller.update_property(&[gtk::accessible::Property::Label("Sample code preview")]);
+    card.append(&code_scroller);
+
+    let lig_strip = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(10)
+        .valign(gtk::Align::Center)
+        .css_classes(["minga-onboarding-ligature-strip"])
+        .build();
+    lig_strip.append(
+        &gtk::Label::builder()
+            .label("Ligatures")
+            .single_line_mode(true)
+            .css_classes(["minga-onboarding-card-meta"])
+            .build(),
+    );
+    let specimen_label = gtk::Label::builder()
+        .xalign(0.0)
+        .hexpand(true)
+        .single_line_mode(true)
+        .ellipsize(pango::EllipsizeMode::End)
+        .build();
+    lig_strip.append(&specimen_label);
+    let lig_pill = gtk::Label::builder()
+        .single_line_mode(true)
+        .css_classes(["minga-onboarding-pill"])
+        .build();
+    lig_strip.append(&lig_pill);
+    card.append(&lig_strip);
+
+    let footer = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(metrics::spacing::MD as i32)
+        .valign(gtk::Align::Center)
+        .css_classes(["minga-onboarding-sample-footer"])
+        .build();
+    footer.append(
+        &gtk::Label::builder()
+            .label("The twist marks lines Minga wrote.")
+            .xalign(0.0)
+            .hexpand(true)
+            .single_line_mode(true)
+            .ellipsize(pango::EllipsizeMode::End)
+            .css_classes(["minga-onboarding-card-meta"])
+            .build(),
+    );
+    for (label, key, cls) in [
+        ("Keep", "y", "minga-onboarding-sample-action-keep"),
+        ("Reject", "n", "minga-onboarding-sample-action-reject"),
+    ] {
+        let chip = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::SM as i32)
+            .valign(gtk::Align::Center)
+            .can_target(false)
+            .focusable(false)
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .css_classes(["minga-onboarding-sample-action", cls])
+            .build();
+        chip.append(
+            &gtk::Label::builder()
+                .label(label)
+                .single_line_mode(true)
+                .build(),
+        );
+        chip.append(
+            &gtk::Label::builder()
+                .label(key)
+                .single_line_mode(true)
+                .css_classes(["minga-onboarding-key"])
+                .build(),
+        );
+        footer.append(&chip);
+    }
+    card.append(&footer);
+    host.append(&card);
+
+    let nerd_note = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(metrics::spacing::SM as i32)
+        .valign(gtk::Align::Center)
+        .build();
+    nerd_note.append(
+        &gtk::Label::builder()
+            .label(NERD_FONT_NOTE_GLYPH)
+            .single_line_mode(true)
+            .css_classes(["minga-onboarding-nerd-glyph"])
+            .build(),
+    );
+    nerd_note.append(
+        &gtk::Label::builder()
+            .label("Minga bundles Symbols Nerd Font Mono for file and git icons, so any coding font works without patching.")
+            .xalign(0.0)
+            .wrap(true)
+            .hexpand(true)
+            .css_classes(["minga-onboarding-nerd-note"])
+            .build(),
+    );
+    host.append(&nerd_note);
+
+    SampleCardWidgets {
+        code_body,
+        specimen_label,
+        lig_pill,
+    }
+}
+
 impl OnboardingInner {
     fn clear_local_secrets(&self) {
         self.applying_ai_text.set(true);
@@ -2278,13 +2698,31 @@ impl OnboardingInner {
     }
 
     fn hide(&self) {
+        self.pending_custom_font_focus.set(false);
+        *self.pending_font_selection.borrow_mut() = None;
+        self.popup_session_active.set(false);
+        self.custom_activated_in_popup.set(false);
         if self.root.is_visible() {
-            self.release_entry_focus();
+            let had_focus = self.focus_inside();
+            self.applying_focus.set(true);
+            if had_focus && let Some(root) = self.root.root() {
+                root.set_focus(None::<&gtk::Widget>);
+            }
             self.root.set_visible(false);
+            self.applying_focus.set(false);
         }
         self.clear_local_secrets();
+        self.ai_oauth_button.borrow_mut().take();
         self.ai_plugin_buttons.borrow_mut().clear();
         self.ai_gateway_model_buttons.borrow_mut().clear();
+        self.custom_font_row.set_visible(false);
+        if !self.custom_font_entry.text().is_empty() {
+            self.applying_custom_text.set(true);
+            set_entry_text_preserving_end(&self.custom_font_entry, "");
+            self.applying_custom_text.set(false);
+        }
+        self.custom_font_status_label.set_label("");
+        self.custom_font_status_label.set_visible(false);
         self.last_payload.borrow_mut().take();
     }
 
@@ -2356,14 +2794,103 @@ impl OnboardingInner {
             .is_some_and(|w| w == root_widget || w.is_ancestor(&self.root))
     }
 
-    fn release_entry_focus(&self) {
-        if self.any_editable_has_focus()
-            && let Some(root) = self.root.root()
+    fn allocate_font_selection_seq(&self) -> u32 {
+        let next = self.next_font_selection_seq.get().wrapping_add(1);
+        let seq = if next == 0 { 1 } else { next };
+        self.next_font_selection_seq.set(seq);
+        seq
+    }
+
+    fn focus_custom_font_entry(&self) {
+        self.pending_custom_font_focus.set(false);
+        if self.root.is_visible()
+            && self.appearance_grid.is_visible()
+            && self.custom_font_row.is_visible()
         {
-            self.applying_focus.set(true);
-            root.set_focus(None::<&gtk::Widget>);
-            self.applying_focus.set(false);
+            self.custom_font_entry.grab_focus();
         }
+    }
+
+    fn seed_custom_font_from_payload(&self, appearance: &OnboardingAppearanceSection) {
+        let text = decode_utf8(&appearance.custom_font_text);
+        if self.custom_font_entry.text().as_str() != text {
+            self.applying_custom_text.set(true);
+            set_entry_text_preserving_end(&self.custom_font_entry, &text);
+            self.applying_custom_text.set(false);
+        }
+        let status_text = decode_utf8(&appearance.custom_font_status_text);
+        if status_text.is_empty() {
+            self.custom_font_status_label.set_label("");
+            self.custom_font_status_label.set_visible(false);
+        } else {
+            self.custom_font_status_label.set_label(&status_text);
+            self.custom_font_status_label.set_visible(true);
+        }
+    }
+
+    fn activate_custom_font_option(self: &Rc<Self>) {
+        let seq = self.allocate_font_selection_seq();
+        *self.pending_font_selection.borrow_mut() = Some((seq, PendingFontSelection::Custom));
+        if !self.custom_font_row.is_visible() {
+            let appearance = self
+                .last_payload
+                .borrow()
+                .as_ref()
+                .map(|p| p.appearance.clone());
+            if let Some(appearance) = appearance {
+                self.seed_custom_font_from_payload(&appearance);
+            }
+        }
+        self.custom_font_row.set_visible(true);
+        self.pending_custom_font_focus.set(true);
+        self.sink
+            .action(set_font_family_action_seq(Vec::new(), seq));
+        if !self.dropdown_popover_open() {
+            self.focus_custom_font_entry();
+        } else {
+            let weak_idle = Rc::downgrade(self);
+            glib::idle_add_local_once(move || {
+                if let Some(inner) = weak_idle.upgrade()
+                    && inner.pending_custom_font_focus.get()
+                    && !inner.dropdown_popover_open()
+                {
+                    inner.focus_custom_font_entry();
+                }
+            });
+        }
+    }
+
+    fn release_entry_focus(&self) {
+        let custom_focused = entry_has_focus(&self.custom_font_entry);
+        let size_focused = entry_has_focus(&self.font_size_entry);
+        let ai_focused = self.any_ai_editable_has_focus();
+        let any_focused =
+            custom_focused || size_focused || ai_focused || self.any_editable_has_focus();
+        if !any_focused {
+            return;
+        }
+        self.applying_focus.set(true);
+        if self.root.is_visible()
+            && self.appearance_grid.is_visible()
+            && (custom_focused || size_focused)
+        {
+            if custom_focused && self.font_dropdown.is_visible() {
+                self.font_dropdown.grab_focus();
+            } else if size_focused && self.font_size_plus.is_sensitive() {
+                self.font_size_plus.grab_focus();
+            } else if size_focused && self.font_size_minus.is_sensitive() {
+                self.font_size_minus.grab_focus();
+            } else if self.font_dropdown.is_visible() {
+                self.font_dropdown.grab_focus();
+            } else {
+                self.root.grab_focus();
+            }
+        } else if self.root.is_visible() {
+            self.root.grab_focus();
+        } else if let Some(root) = self.root.root() {
+            root.set_focus(None::<&gtk::Widget>);
+        }
+        self.applying_focus.set(false);
     }
 
     fn send_discovered_fonts(&self) {
@@ -2474,7 +3001,62 @@ impl OnboardingInner {
             }
         });
 
-        // Font dropdown selection
+        // Font dropdown selection + explicit popup row activation routed through one action path
+        if let Some(popover) = find_descendant_of_type::<gtk::Popover>(&self.font_dropdown) {
+            let weak = Rc::downgrade(self);
+            popover.connect_visible_notify(move |p| {
+                if p.is_visible()
+                    && let Some(inner) = weak.upgrade()
+                {
+                    inner
+                        .popup_epoch
+                        .set(inner.popup_epoch.get().wrapping_add(1));
+                    inner.popup_session_active.set(true);
+                    inner.custom_activated_in_popup.set(false);
+                }
+            });
+            let weak = Rc::downgrade(self);
+            popover.connect_closed(move |_| {
+                if let Some(inner) = weak.upgrade() {
+                    if inner.pending_custom_font_focus.get() {
+                        inner.focus_custom_font_entry();
+                    }
+                    let epoch = inner.popup_epoch.get();
+                    let weak_idle = Rc::downgrade(&inner);
+                    glib::idle_add_local_once(move || {
+                        if let Some(inner) = weak_idle.upgrade()
+                            && inner.popup_epoch.get() == epoch
+                        {
+                            inner.popup_session_active.set(false);
+                            inner.custom_activated_in_popup.set(false);
+                        }
+                    });
+                }
+            });
+            if let Some(list_view) = find_descendant_of_type::<gtk::ListView>(&popover) {
+                let weak = Rc::downgrade(self);
+                list_view.connect_activate(move |lv, pos| {
+                    let Some(inner) = weak.upgrade() else {
+                        return;
+                    };
+                    if inner.applying_fonts.get() {
+                        return;
+                    }
+                    if inner.custom_activated_in_popup.replace(false) {
+                        return;
+                    }
+                    let selected_pos = lv
+                        .model()
+                        .and_then(|m| m.downcast::<gtk::SingleSelection>().ok())
+                        .map_or(pos, |s| s.selected());
+                    let is_custom =
+                        (selected_pos as usize) >= inner.last_font_values.borrow().len();
+                    if is_custom {
+                        inner.activate_custom_font_option();
+                    }
+                });
+            }
+        }
         let weak = Rc::downgrade(self);
         self.font_dropdown.connect_selected_notify(move |dd| {
             let Some(inner) = weak.upgrade() else {
@@ -2484,13 +3066,24 @@ impl OnboardingInner {
                 return;
             }
             let idx = dd.selected() as usize;
-            let values = inner.last_font_values.borrow();
-            if let Some(name) = values.get(idx) {
+            let selected_name = {
+                let values = inner.last_font_values.borrow();
+                values.get(idx).cloned()
+            };
+            if let Some(name) = selected_name {
+                inner.pending_custom_font_focus.set(false);
+                let seq = inner.allocate_font_selection_seq();
+                *inner.pending_font_selection.borrow_mut() =
+                    Some((seq, PendingFontSelection::Named(name.clone())));
+                inner.custom_activated_in_popup.set(false);
                 inner
                     .sink
-                    .action(set_font_family_action(name.as_bytes().to_vec()));
+                    .action(set_font_family_action_seq(name.as_bytes().to_vec(), seq));
             } else {
-                inner.sink.action(set_font_family_action(Vec::new()));
+                if inner.popup_session_active.get() {
+                    inner.custom_activated_in_popup.set(true);
+                }
+                inner.activate_custom_font_option();
             }
         });
 
@@ -2553,10 +3146,11 @@ impl OnboardingInner {
         let custom_focus = gtk::EventControllerFocus::new();
         let weak = Rc::downgrade(self);
         custom_focus.connect_enter(move |_| {
-            if let Some(inner) = weak.upgrade()
-                && !inner.applying_focus.get()
-            {
-                inner.sink.action(custom_font_focus_action(true));
+            if let Some(inner) = weak.upgrade() {
+                inner.pending_custom_font_focus.set(false);
+                if !inner.applying_focus.get() {
+                    inner.sink.action(custom_font_focus_action(true));
+                }
             }
         });
         let weak = Rc::downgrade(self);
@@ -3077,10 +3671,21 @@ impl OnboardingInner {
     }
 
     fn render(self: &Rc<Self>, onboarding: &GuiOnboarding) {
+        let is_initial_render = self.last_payload.borrow().is_none();
+
         self.render_header(&onboarding.header, &onboarding.nav, &onboarding.finish);
         self.render_step_bar(&onboarding.steps, usize::from(onboarding.step_index));
 
         let step_id = active_step_id(onboarding);
+        if step_id != "appearance" {
+            self.pending_custom_font_focus.set(false);
+            *self.pending_font_selection.borrow_mut() = None;
+            if entry_has_focus(&self.custom_font_entry) || entry_has_focus(&self.font_size_entry) {
+                self.applying_focus.set(true);
+                self.root.grab_focus();
+                self.applying_focus.set(false);
+            }
+        }
         self.keys_grid.set_visible(step_id == "keys");
         self.appearance_grid.set_visible(step_id == "appearance");
         self.ai_grid.set_visible(step_id == "ai");
@@ -3089,7 +3694,6 @@ impl OnboardingInner {
 
         match step_id.as_str() {
             "keys" => {
-                self.release_entry_focus();
                 self.render_keys_step(&onboarding.keys);
             }
             "appearance" => {
@@ -3098,8 +3702,10 @@ impl OnboardingInner {
                 }
                 self.render_appearance_step(
                     &onboarding.appearance,
+                    onboarding.font_selection_seq,
                     &onboarding.header,
                     &onboarding.config_preview_lines,
+                    is_initial_render,
                 );
             }
             "ai" => {
@@ -3111,7 +3717,6 @@ impl OnboardingInner {
                 self.render_ai_step(onboarding);
             }
             _ => {
-                self.release_entry_focus();
                 clear_box(&self.fallback_step_box);
                 let step_label = onboarding
                     .steps
@@ -3218,6 +3823,8 @@ impl OnboardingInner {
             }
         };
         let skip_key = decode_utf8(&nav.skip_key);
+        self.skip_btn
+            .update_property(&[gtk::accessible::Property::Label(&skip_label)]);
         self.skip_box.append(
             &gtk::Label::builder()
                 .label(&skip_label)
@@ -3235,128 +3842,156 @@ impl OnboardingInner {
         }
     }
 
+    fn build_step_card(self: &Rc<Self>, step_id: &[u8]) -> StepCardWidgets {
+        let button = gtk::Button::builder()
+            .accessible_role(gtk::AccessibleRole::Tab)
+            .css_classes(["minga-onboarding-step-card"])
+            .build();
+        let row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(10)
+            .valign(gtk::Align::Center)
+            .build();
+        let badge = gtk::Box::builder()
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .width_request(metrics::onboarding::STEP_BADGE_SIZE_PX as i32)
+            .height_request(metrics::onboarding::STEP_BADGE_SIZE_PX as i32)
+            .css_classes(["minga-onboarding-step-badge"])
+            .build();
+        let number_label = gtk::Label::builder()
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .build();
+        let check_icon = build_step_check_icon();
+        check_icon.set_visible(false);
+        badge.append(&number_label);
+        badge.append(&check_icon);
+
+        let text_col = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(1)
+            .hexpand(true)
+            .build();
+        let label = gtk::Label::builder()
+            .xalign(0.0)
+            .single_line_mode(true)
+            .ellipsize(pango::EllipsizeMode::End)
+            .css_classes(["minga-onboarding-step-label"])
+            .build();
+        let subtitle = gtk::Label::builder()
+            .xalign(0.0)
+            .single_line_mode(true)
+            .ellipsize(pango::EllipsizeMode::End)
+            .css_classes(["minga-onboarding-step-subtitle"])
+            .build();
+        text_col.append(&label);
+        text_col.append(&subtitle);
+        row.append(&badge);
+        row.append(&text_col);
+        button.set_child(Some(&row));
+
+        let id_bytes = step_id.to_vec();
+        let weak = Rc::downgrade(self);
+        button.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.sink.action(select_step_action(id_bytes.clone()));
+            }
+        });
+
+        StepCardWidgets {
+            id: step_id.to_vec(),
+            button,
+            badge,
+            number_label,
+            check_icon,
+            label,
+            subtitle,
+        }
+    }
+
     fn render_step_bar(self: &Rc<Self>, steps: &[OnboardingStep], active_index: usize) {
-        clear_box(&self.step_bar);
-        for (idx, step) in steps.iter().enumerate() {
+        let mut cards = self.step_cards.borrow_mut();
+        let desired_ids: Vec<Vec<u8>> = steps.iter().map(|s| s.id.clone()).collect();
+        reconcile_cards(
+            &self.step_bar,
+            &mut cards,
+            desired_ids,
+            |c| &c.id,
+            |c| &c.button,
+            |id| self.build_step_card(id),
+        );
+
+        let total = steps.len() as i32;
+        for (idx, (card, step)) in cards.iter().zip(steps.iter()).enumerate() {
             let is_current = idx == active_index;
             let is_completed = step.completed != 0 && !is_current;
-            let btn = gtk::Button::builder()
-                .css_classes(["minga-onboarding-step-card"])
-                .build();
-            if is_current {
-                btn.add_css_class("minga-onboarding-step-current");
-            } else if is_completed {
-                btn.add_css_class("minga-onboarding-step-completed");
-            } else {
-                btn.add_css_class("minga-onboarding-step-future");
-            }
-            let row = gtk::Box::builder()
-                .orientation(gtk::Orientation::Horizontal)
-                .spacing(10)
-                .valign(gtk::Align::Center)
-                .build();
-            let badge = gtk::Box::builder()
-                .halign(gtk::Align::Center)
-                .valign(gtk::Align::Center)
-                .width_request(metrics::onboarding::STEP_BADGE_SIZE_PX as i32)
-                .height_request(metrics::onboarding::STEP_BADGE_SIZE_PX as i32)
-                .css_classes(["minga-onboarding-step-badge"])
-                .build();
-            if is_current {
-                badge.add_css_class("minga-onboarding-step-badge-current");
-                badge.append(
-                    &gtk::Label::builder()
-                        .label((idx + 1).to_string())
-                        .halign(gtk::Align::Center)
-                        .valign(gtk::Align::Center)
-                        .build(),
-                );
-            } else if is_completed {
-                badge.add_css_class("minga-onboarding-step-badge-done");
-                badge.append(&build_step_check_icon());
-            } else {
-                badge.append(
-                    &gtk::Label::builder()
-                        .label((idx + 1).to_string())
-                        .halign(gtk::Align::Center)
-                        .valign(gtk::Align::Center)
-                        .build(),
-                );
-            }
-            let text_col = gtk::Box::builder()
-                .orientation(gtk::Orientation::Vertical)
-                .spacing(1)
-                .hexpand(true)
-                .build();
+            toggle_css_class(&card.button, "minga-onboarding-step-current", is_current);
+            toggle_css_class(
+                &card.button,
+                "minga-onboarding-step-completed",
+                is_completed,
+            );
+            toggle_css_class(
+                &card.button,
+                "minga-onboarding-step-future",
+                !is_current && !is_completed,
+            );
+            toggle_css_class(
+                &card.badge,
+                "minga-onboarding-step-badge-current",
+                is_current,
+            );
+            toggle_css_class(
+                &card.badge,
+                "minga-onboarding-step-badge-done",
+                is_completed,
+            );
+            set_label_if_changed(&card.number_label, &(idx + 1).to_string());
+            card.number_label.set_visible(!is_completed);
+            card.check_icon.set_visible(is_completed);
+
             let label = decode_utf8(&step.label);
             let sub = decode_utf8(&step.subtitle);
-            text_col.append(
-                &gtk::Label::builder()
-                    .label(&label)
-                    .xalign(0.0)
-                    .single_line_mode(true)
-                    .ellipsize(pango::EllipsizeMode::End)
-                    .css_classes(["minga-onboarding-step-label"])
-                    .build(),
-            );
-            text_col.append(
-                &gtk::Label::builder()
-                    .label(&sub)
-                    .xalign(0.0)
-                    .single_line_mode(true)
-                    .ellipsize(pango::EllipsizeMode::End)
-                    .css_classes(["minga-onboarding-step-subtitle"])
-                    .build(),
-            );
-            row.append(&badge);
-            row.append(&text_col);
-            btn.set_child(Some(&row));
+            set_label_if_changed(&card.label, &label);
+            set_label_if_changed(&card.subtitle, &sub);
 
-            let step_id = step.id.clone();
-            let weak = Rc::downgrade(self);
-            btn.connect_clicked(move |_| {
-                if let Some(inner) = weak.upgrade() {
-                    inner.sink.action(select_step_action(step_id.clone()));
-                }
-            });
-            self.step_bar.append(&btn);
+            let a11y_label = if sub.is_empty() {
+                label
+            } else {
+                format!("{label}, {sub}")
+            };
+            let a11y_desc = if is_completed { "completed" } else { "" };
+            update_accessible_label_and_description(&card.button, &a11y_label, a11y_desc);
+            card.button
+                .update_state(&[gtk::accessible::State::Selected(Some(is_current))]);
+            card.button.update_relation(&[
+                gtk::accessible::Relation::PosInSet((idx + 1) as i32),
+                gtk::accessible::Relation::SetSize(total),
+            ]);
         }
     }
 
     fn render_keys_step(self: &Rc<Self>, keys: &OnboardingKeysSection) {
-        clear_box(&self.keys_left);
-        clear_box(&self.keys_right);
-
-        let head = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(2)
-            .build();
-        head.append(
-            &gtk::Label::builder()
-                .label("How do you like to edit?")
-                .xalign(0.0)
-                .wrap(true)
-                .css_classes(["minga-onboarding-heading"])
-                .build(),
-        );
-        head.append(
-            &gtk::Label::builder()
-                .label("Minga is keyboard-first either way. Every action also has a click, and every click teaches its key.")
-                .xalign(0.0)
-                .wrap(true)
-                .css_classes(["minga-onboarding-lead"])
-                .build(),
-        );
-        self.keys_left.append(&head);
-
-        let choices_box = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(10)
-            .build();
-        for opt in &keys.options {
-            choices_box.append(&self.build_editing_model_card(opt));
+        {
+            let mut cards = self.editing_model_cards.borrow_mut();
+            let desired_ids: Vec<OnboardingEditingModel> =
+                keys.options.iter().map(|o| o.id).collect();
+            reconcile_cards(
+                &self.keys_choices_box,
+                &mut cards,
+                desired_ids,
+                |c| &c.id,
+                |c| &c.button,
+                |model| self.build_editing_model_card(*model),
+            );
+            let total = keys.options.len() as i32;
+            for (idx, (card, opt)) in cards.iter_mut().zip(keys.options.iter()).enumerate() {
+                Self::update_editing_model_card(card, opt, idx, total);
+            }
         }
-        self.keys_left.append(&choices_box);
+
+        clear_box(&self.keys_right);
 
         // Right column: Live workflow preview card
         let preview_card = gtk::Box::builder()
@@ -3491,17 +4126,12 @@ impl OnboardingInner {
 
     fn build_editing_model_card(
         self: &Rc<Self>,
-        opt: &OnboardingEditingModelOption,
-    ) -> gtk::Button {
-        let selected = opt.selected != 0;
-        let btn = gtk::Button::builder()
+        model: OnboardingEditingModel,
+    ) -> EditingModelCardWidgets {
+        let button = gtk::Button::builder()
+            .accessible_role(gtk::AccessibleRole::Radio)
             .css_classes(["minga-onboarding-choice-card"])
             .build();
-        if selected {
-            btn.add_css_class("minga-onboarding-choice-selected");
-        } else {
-            btn.add_css_class("minga-onboarding-choice-unselected");
-        }
         let col = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(10)
@@ -3518,101 +4148,189 @@ impl OnboardingInner {
             .height_request(metrics::onboarding::RADIO_SIZE_PX as i32)
             .css_classes(["minga-onboarding-radio"])
             .build();
-        if selected {
-            radio.add_css_class("minga-onboarding-radio-selected");
-            let dot = gtk::Box::builder()
-                .halign(gtk::Align::Center)
-                .valign(gtk::Align::Center)
-                .width_request(metrics::onboarding::RADIO_DOT_SIZE_PX as i32)
-                .height_request(metrics::onboarding::RADIO_DOT_SIZE_PX as i32)
-                .css_classes(["minga-onboarding-radio-dot"])
-                .build();
-            radio.append(&dot);
-        }
+        let radio_dot = gtk::Box::builder()
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .width_request(metrics::onboarding::RADIO_DOT_SIZE_PX as i32)
+            .height_request(metrics::onboarding::RADIO_DOT_SIZE_PX as i32)
+            .css_classes(["minga-onboarding-radio-dot"])
+            .visible(false)
+            .build();
+        radio.append(&radio_dot);
         top.append(&radio);
-        top.append(
-            &gtk::Label::builder()
-                .label(decode_utf8(&opt.title))
-                .xalign(0.0)
-                .hexpand(true)
-                .single_line_mode(true)
-                .css_classes(["minga-onboarding-choice-title"])
-                .build(),
-        );
-        let badge = decode_utf8(&opt.badge);
-        if !badge.is_empty() {
-            let pill = gtk::Label::builder()
-                .label(&badge)
-                .single_line_mode(true)
-                .css_classes(["minga-onboarding-pill"])
-                .build();
-            if selected {
-                pill.add_css_class("minga-onboarding-pill-accent");
-            }
-            top.append(&pill);
-        }
+
+        let title_label = gtk::Label::builder()
+            .xalign(0.0)
+            .hexpand(true)
+            .single_line_mode(true)
+            .css_classes(["minga-onboarding-choice-title"])
+            .build();
+        top.append(&title_label);
+
+        let pill_label = gtk::Label::builder()
+            .single_line_mode(true)
+            .css_classes(["minga-onboarding-pill"])
+            .visible(false)
+            .build();
+        top.append(&pill_label);
         col.append(&top);
 
-        col.append(
-            &gtk::Label::builder()
-                .label(decode_utf8(&opt.description))
-                .xalign(0.0)
-                .wrap(true)
-                .css_classes(["minga-onboarding-choice-desc"])
-                .build(),
-        );
+        let desc_label = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["minga-onboarding-choice-desc"])
+            .build();
+        col.append(&desc_label);
 
         let hints_row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(14)
             .build();
-        for hint in &opt.hints {
-            let pair = gtk::Box::builder()
-                .orientation(gtk::Orientation::Horizontal)
-                .spacing(metrics::spacing::SM as i32)
-                .valign(gtk::Align::Center)
-                .build();
-            let key_text = decode_utf8(&hint.key);
-            if !key_text.is_empty() {
-                let role_cls = if selected || hint.tone == OnboardingTone::Accent {
-                    "minga-onboarding-key-accent"
-                } else {
-                    "minga-onboarding-key"
-                };
-                pair.append(&build_shortcut_box(&key_text, role_cls));
-            }
-            pair.append(
-                &gtk::Label::builder()
-                    .label(decode_utf8(&hint.label))
-                    .single_line_mode(true)
-                    .css_classes(["minga-onboarding-hint-label"])
-                    .build(),
-            );
-            hints_row.append(&pair);
-        }
         col.append(&hints_row);
-        btn.set_child(Some(&col));
+        button.set_child(Some(&col));
 
-        let model = opt.id;
         let weak = Rc::downgrade(self);
-        btn.connect_clicked(move |_| {
+        button.connect_clicked(move |_| {
             if let Some(inner) = weak.upgrade() {
                 inner.sink.action(set_editing_model_action(model));
             }
         });
-        btn
+
+        EditingModelCardWidgets {
+            id: model,
+            button,
+            radio,
+            radio_dot,
+            title_label,
+            pill_label,
+            desc_label,
+            hints_row,
+            last_hints: Vec::new(),
+            last_selected: None,
+        }
+    }
+
+    fn update_editing_model_card(
+        card: &mut EditingModelCardWidgets,
+        opt: &OnboardingEditingModelOption,
+        idx: usize,
+        total: i32,
+    ) {
+        let selected = opt.selected != 0;
+        toggle_css_class(&card.button, "minga-onboarding-choice-selected", selected);
+        toggle_css_class(
+            &card.button,
+            "minga-onboarding-choice-unselected",
+            !selected,
+        );
+        toggle_css_class(&card.radio, "minga-onboarding-radio-selected", selected);
+        card.radio_dot.set_visible(selected);
+
+        let title = decode_utf8(&opt.title);
+        let badge = decode_utf8(&opt.badge);
+        let desc = decode_utf8(&opt.description);
+        set_label_if_changed(&card.title_label, &title);
+        if badge.is_empty() {
+            card.pill_label.set_visible(false);
+        } else {
+            set_label_if_changed(&card.pill_label, &badge);
+            card.pill_label.set_visible(true);
+            toggle_css_class(&card.pill_label, "minga-onboarding-pill-accent", selected);
+        }
+        set_label_if_changed(&card.desc_label, &desc);
+
+        if card.last_selected != Some(selected) || card.last_hints != opt.hints {
+            clear_box(&card.hints_row);
+            for hint in &opt.hints {
+                let pair = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Horizontal)
+                    .spacing(metrics::spacing::SM as i32)
+                    .valign(gtk::Align::Center)
+                    .build();
+                let key_text = decode_utf8(&hint.key);
+                if !key_text.is_empty() {
+                    let role_cls = if selected || hint.tone == OnboardingTone::Accent {
+                        "minga-onboarding-key-accent"
+                    } else {
+                        "minga-onboarding-key"
+                    };
+                    pair.append(&build_shortcut_box(&key_text, role_cls));
+                }
+                pair.append(
+                    &gtk::Label::builder()
+                        .label(decode_utf8(&hint.label))
+                        .single_line_mode(true)
+                        .css_classes(["minga-onboarding-hint-label"])
+                        .build(),
+                );
+                card.hints_row.append(&pair);
+            }
+            card.last_hints = opt.hints.clone();
+            card.last_selected = Some(selected);
+        }
+
+        let a11y_label = if badge.is_empty() {
+            title
+        } else {
+            format!("{title}, {badge}")
+        };
+        update_accessible_label_and_description(&card.button, &a11y_label, &desc);
+        card.button
+            .update_state(&[gtk::accessible::State::Checked(accessible_tristate(
+                selected,
+            ))]);
+        card.button.update_relation(&[
+            gtk::accessible::Relation::PosInSet((idx + 1) as i32),
+            gtk::accessible::Relation::SetSize(total),
+        ]);
     }
 
     fn render_appearance_step(
         self: &Rc<Self>,
         appearance: &OnboardingAppearanceSection,
+        font_selection_seq: u32,
         header: &OnboardingHeader,
         config_lines: &[OnboardingConfigPreviewLine],
+        is_initial_render: bool,
     ) {
-        // Theme cards
-        clear_box(&self.theme_row);
-        for opt in &appearance.theme_options {
-            self.theme_row.append(&self.build_theme_card(opt));
+        // Theme cards (reconciled in place by option ID so focus survives updates)
+        {
+            let mut cards = self.theme_cards.borrow_mut();
+            let desired_ids: Vec<Vec<u8>> = appearance
+                .theme_options
+                .iter()
+                .map(|o| o.id.clone())
+                .collect();
+            reconcile_cards(
+                &self.theme_row,
+                &mut cards,
+                desired_ids,
+                |c| &c.id,
+                |c| &c.button,
+                |id| self.build_theme_card(id),
+            );
+            let total = appearance.theme_options.len() as i32;
+            for (idx, (card, opt)) in cards
+                .iter()
+                .zip(appearance.theme_options.iter())
+                .enumerate()
+            {
+                let selected = opt.selected != 0;
+                toggle_css_class(&card.button, "minga-onboarding-theme-selected", selected);
+                let label = decode_utf8(&opt.label);
+                let desc = decode_utf8(&opt.description);
+                set_label_if_changed(&card.title_label, &label);
+                set_label_if_changed(&card.desc_label, &desc);
+                update_accessible_label_and_description(&card.button, &label, &desc);
+                card.button
+                    .update_state(&[gtk::accessible::State::Checked(accessible_tristate(
+                        selected,
+                    ))]);
+                card.button.update_relation(&[
+                    gtk::accessible::Relation::PosInSet((idx + 1) as i32),
+                    gtk::accessible::Relation::SetSize(total),
+                ]);
+            }
         }
 
         // Editor font subtitle: omit zoom hint separator and label entirely when empty on Linux.
@@ -3637,21 +4355,48 @@ impl OnboardingInner {
         // Ligatures compact toggle
         let lig_enabled = appearance.font_ligatures != 0;
         self.last_ligatures.set(lig_enabled);
-        if lig_enabled {
-            self.ligatures_btn
-                .add_css_class("minga-onboarding-toggle-active");
-        } else {
-            self.ligatures_btn
-                .remove_css_class("minga-onboarding-toggle-active");
-        }
+        toggle_css_class(
+            &self.ligatures_btn,
+            "minga-onboarding-toggle-active",
+            lig_enabled,
+        );
+        self.ligatures_btn
+            .update_state(&[gtk::accessible::State::Pressed(accessible_tristate(
+                lig_enabled,
+            ))]);
 
         // Font dropdown (only replace StringList model when labels actually change)
-        let (labels, selected_index, custom_selected) = font_dropdown_items(appearance);
+        let (labels, beam_selected_index, beam_custom_selected) = font_dropdown_items(appearance);
         let values: Vec<String> = appearance
             .font_options
             .iter()
             .map(|o| decode_utf8(&o.name))
             .collect();
+        let custom_index = labels.len().saturating_sub(1) as u32;
+        let (selected_index, custom_selected) = {
+            let mut pending = self.pending_font_selection.borrow_mut();
+            if pending.as_ref().is_some_and(|(req_seq, _)| {
+                font_selection_seq_acknowledged(font_selection_seq, *req_seq)
+            }) {
+                *pending = None;
+            }
+            match pending.as_ref().map(|(_, req)| req) {
+                Some(PendingFontSelection::Custom) => (custom_index, true),
+                Some(PendingFontSelection::Named(target)) => {
+                    let target_lower = target.trim().to_lowercase();
+                    if let Some(target_idx) = values
+                        .iter()
+                        .position(|v| v.trim().to_lowercase() == target_lower)
+                    {
+                        (target_idx as u32, false)
+                    } else {
+                        *pending = None;
+                        (beam_selected_index, beam_custom_selected)
+                    }
+                }
+                None => (beam_selected_index, beam_custom_selected),
+            }
+        };
         self.applying_fonts.set(true);
         if *self.last_font_labels.borrow() != labels {
             let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
@@ -3660,7 +4405,9 @@ impl OnboardingInner {
             *self.last_font_labels.borrow_mut() = labels;
         }
         *self.last_font_values.borrow_mut() = values;
-        self.font_dropdown.set_selected(selected_index);
+        if self.font_dropdown.selected() != selected_index {
+            self.font_dropdown.set_selected(selected_index);
+        }
         self.applying_fonts.set(false);
 
         // Editable 6..72 font-size stepper
@@ -3695,185 +4442,91 @@ impl OnboardingInner {
                 self.custom_font_status_label.set_label(&status_text);
                 self.custom_font_status_label.set_visible(true);
             }
-            let want_focus = appearance.custom_font_focused != 0;
-            if want_focus && !custom_focused {
+            // Apply initial BEAM focus only when the surface opens with custom_font_focused set;
+            // once open, GTK owns focus within custom_font_entry for the lifetime of the local interaction.
+            if is_initial_render && appearance.custom_font_focused != 0 && !custom_focused {
                 self.applying_focus.set(true);
                 self.custom_font_entry.grab_focus();
                 self.applying_focus.set(false);
-            } else if !want_focus && custom_focused {
+            }
+        } else {
+            self.pending_custom_font_focus.set(false);
+            if custom_focused {
                 self.release_entry_focus();
             }
-        } else if custom_focused {
-            self.release_entry_focus();
         }
 
-        // Right column: live retry.ex sample preview card + bundled Nerd Font note
+        // Right column: live retry.ex sample preview card (persistent widgets so ScrolledWindow focus survives updates)
         let effective_family = effective_preview_font_family(appearance);
         let family_list = code_font_family_list(&effective_family);
-        clear_box(&self.sample_card_host);
-        self.sample_card_host.append(&self.build_sample_code_card(
-            appearance,
-            &family_list,
-            size,
-            lig_enabled,
-        ));
-        let nerd_note = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::spacing::SM as i32)
-            .valign(gtk::Align::Center)
-            .build();
-        nerd_note.append(
-            &gtk::Label::builder()
-                .label(NERD_FONT_NOTE_GLYPH)
-                .single_line_mode(true)
-                .css_classes(["minga-onboarding-nerd-glyph"])
-                .build(),
-        );
-        nerd_note.append(
-            &gtk::Label::builder()
-                .label("Minga bundles Symbols Nerd Font Mono for file and git icons, so any coding font works without patching.")
-                .xalign(0.0)
-                .wrap(true)
-                .hexpand(true)
-                .css_classes(["minga-onboarding-nerd-note"])
-                .build(),
-        );
-        self.sample_card_host.append(&nerd_note);
+        self.update_sample_code_card(appearance, &family_list, size, lig_enabled);
 
-        // Right column: config.exs preview pane
-        clear_box(&self.config_card_host);
-        if !config_lines.is_empty() {
-            self.config_card_host
-                .append(&self.build_config_preview_card(
-                    header,
-                    config_lines,
-                    &family_list,
-                    size,
-                    lig_enabled,
-                ));
+        // Right column: config.exs preview pane (persistent header/copy button)
+        if config_lines.is_empty() {
+            self.config_card_host.set_visible(false);
+        } else {
+            self.config_card_host.set_visible(true);
+            self.update_config_preview_card(header, config_lines, &family_list, size, lig_enabled);
         }
     }
 
-    fn build_theme_card(self: &Rc<Self>, opt: &OnboardingThemeOption) -> gtk::Button {
-        let selected = opt.selected != 0;
-        let theme_id = decode_utf8(&opt.id);
-        let btn = gtk::Button::builder()
+    fn build_theme_card(self: &Rc<Self>, theme_id_bytes: &[u8]) -> ThemeCardWidgets {
+        let theme_id = decode_utf8(theme_id_bytes);
+        let button = gtk::Button::builder()
+            .accessible_role(gtk::AccessibleRole::Radio)
             .css_classes(["minga-onboarding-theme-card"])
             .build();
-        if selected {
-            btn.add_css_class("minga-onboarding-theme-selected");
-        }
         let col = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(metrics::spacing::MD as i32)
             .build();
         col.append(&build_theme_swatch(&theme_id));
-        col.append(
-            &gtk::Label::builder()
-                .label(decode_utf8(&opt.label))
-                .xalign(0.0)
-                .single_line_mode(true)
-                .ellipsize(pango::EllipsizeMode::End)
-                .css_classes(["minga-onboarding-theme-title"])
-                .build(),
-        );
-        col.append(
-            &gtk::Label::builder()
-                .label(decode_utf8(&opt.description))
-                .xalign(0.0)
-                .wrap(true)
-                .css_classes(["minga-onboarding-theme-desc"])
-                .build(),
-        );
-        btn.set_child(Some(&col));
+        let title_label = gtk::Label::builder()
+            .xalign(0.0)
+            .single_line_mode(true)
+            .ellipsize(pango::EllipsizeMode::End)
+            .css_classes(["minga-onboarding-theme-title"])
+            .build();
+        col.append(&title_label);
+        let desc_label = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["minga-onboarding-theme-desc"])
+            .build();
+        col.append(&desc_label);
+        button.set_child(Some(&col));
 
-        let id_bytes = opt.id.clone();
+        let id_bytes = theme_id_bytes.to_vec();
         let weak = Rc::downgrade(self);
-        btn.connect_clicked(move |_| {
+        button.connect_clicked(move |_| {
             if let Some(inner) = weak.upgrade() {
                 inner.sink.action(set_theme_action(id_bytes.clone()));
             }
         });
-        btn
+
+        ThemeCardWidgets {
+            id: theme_id_bytes.to_vec(),
+            button,
+            title_label,
+            desc_label,
+        }
     }
 
-    fn build_sample_code_card(
+    fn update_sample_code_card(
         &self,
         appearance: &OnboardingAppearanceSection,
         family_list: &str,
         font_size_pt: u8,
         ligatures_enabled: bool,
-    ) -> gtk::Box {
-        let card = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .css_classes(["minga-onboarding-card"])
-            .build();
-        let hdr = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::spacing::MD as i32)
-            .valign(gtk::Align::Center)
-            .css_classes(["minga-onboarding-card-header"])
-            .build();
-        hdr.append(
-            &gtk::Label::builder()
-                .label(ELIXIR_ICON_GLYPH)
-                .single_line_mode(true)
-                .css_classes(["minga-onboarding-nerd-glyph"])
-                .build(),
-        );
-        hdr.append(
-            &gtk::Label::builder()
-                .label("retry.ex")
-                .single_line_mode(true)
-                .css_classes(["minga-onboarding-card-title"])
-                .build(),
-        );
-        hdr.append(
-            &gtk::Label::builder()
-                .label("lib/minga_agent")
-                .xalign(0.0)
-                .hexpand(true)
-                .single_line_mode(true)
-                .ellipsize(pango::EllipsizeMode::End)
-                .css_classes(["minga-onboarding-card-meta"])
-                .build(),
-        );
-        hdr.append(
-            &gtk::Label::builder()
-                .label("Minga's edit 1 of 2")
-                .single_line_mode(true)
-                .css_classes(["minga-onboarding-code-badge"])
-                .build(),
-        );
-        card.append(&hdr);
-
-        let code_body = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .css_classes(["minga-onboarding-code-body"])
-            .build();
-        code_body.append(&build_code_lines_box(
+    ) {
+        clear_box(&self.sample_card.code_body);
+        self.sample_card.code_body.append(&build_code_lines_box(
             &appearance.sample_lines,
             family_list,
             font_size_pt,
             ligatures_enabled,
             false,
         ));
-        card.append(&horizontal_code_scroller(&code_body));
-
-        // Ligature specimen strip
-        let lig_strip = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(10)
-            .valign(gtk::Align::Center)
-            .css_classes(["minga-onboarding-ligature-strip"])
-            .build();
-        lig_strip.append(
-            &gtk::Label::builder()
-                .label("Ligatures")
-                .single_line_mode(true)
-                .css_classes(["minga-onboarding-card-meta"])
-                .build(),
-        );
         let specimen_text = {
             let s = decode_utf8(&appearance.ligature_sample);
             if s.is_empty() {
@@ -3882,74 +4535,27 @@ impl OnboardingInner {
                 s
             }
         };
-        let specimen = gtk::Label::builder()
-            .label(&specimen_text)
-            .xalign(0.0)
-            .hexpand(true)
-            .single_line_mode(true)
-            .ellipsize(pango::EllipsizeMode::End)
-            .css_classes([ligature_css_class(ligatures_enabled)])
-            .build();
-        apply_code_font(&specimen, family_list, font_size_pt);
-        lig_strip.append(&specimen);
-        let lig_pill = gtk::Label::builder()
-            .label(if ligatures_enabled { "On" } else { "Off" })
-            .single_line_mode(true)
-            .css_classes(["minga-onboarding-pill"])
-            .build();
-        if ligatures_enabled {
-            lig_pill.add_css_class("minga-onboarding-pill-done");
-        }
-        lig_strip.append(&lig_pill);
-        card.append(&lig_strip);
-
-        // Illustration footer: non-interactive Keep / Reject preview chips
-        let footer = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::spacing::MD as i32)
-            .valign(gtk::Align::Center)
-            .css_classes(["minga-onboarding-sample-footer"])
-            .build();
-        footer.append(
-            &gtk::Label::builder()
-                .label("The twist marks lines Minga wrote.")
-                .xalign(0.0)
-                .hexpand(true)
-                .single_line_mode(true)
-                .ellipsize(pango::EllipsizeMode::End)
-                .css_classes(["minga-onboarding-card-meta"])
-                .build(),
+        set_label_if_changed(&self.sample_card.specimen_label, &specimen_text);
+        toggle_css_class(
+            &self.sample_card.specimen_label,
+            "minga-onboarding-ligatures-on",
+            ligatures_enabled,
         );
-        for (label, key, cls) in [
-            ("Keep", "y", "minga-onboarding-sample-action-keep"),
-            ("Reject", "n", "minga-onboarding-sample-action-reject"),
-        ] {
-            let chip = gtk::Box::builder()
-                .orientation(gtk::Orientation::Horizontal)
-                .spacing(metrics::spacing::SM as i32)
-                .valign(gtk::Align::Center)
-                .can_target(false)
-                .focusable(false)
-                .accessible_role(gtk::AccessibleRole::Presentation)
-                .css_classes(["minga-onboarding-sample-action", cls])
-                .build();
-            chip.append(
-                &gtk::Label::builder()
-                    .label(label)
-                    .single_line_mode(true)
-                    .build(),
-            );
-            chip.append(
-                &gtk::Label::builder()
-                    .label(key)
-                    .single_line_mode(true)
-                    .css_classes(["minga-onboarding-key"])
-                    .build(),
-            );
-            footer.append(&chip);
-        }
-        card.append(&footer);
-        card
+        toggle_css_class(
+            &self.sample_card.specimen_label,
+            "minga-onboarding-ligatures-off",
+            !ligatures_enabled,
+        );
+        apply_code_font(&self.sample_card.specimen_label, family_list, font_size_pt);
+        set_label_if_changed(
+            &self.sample_card.lig_pill,
+            if ligatures_enabled { "On" } else { "Off" },
+        );
+        toggle_css_class(
+            &self.sample_card.lig_pill,
+            "minga-onboarding-pill-done",
+            ligatures_enabled,
+        );
     }
 
     fn render_ai_step(self: &Rc<Self>, onboarding: &GuiOnboarding) {
@@ -3992,10 +4598,21 @@ impl OnboardingInner {
             self.ai_apple_host.set_visible(false);
         }
 
-        // 3. ChatGPT OAuth
+        // 3. ChatGPT OAuth (preserving keyboard focus across Sign in -> Cancel -> Retry sign-in -> Sign out)
+        let oauth_had_focus = self
+            .ai_oauth_button
+            .borrow()
+            .as_ref()
+            .is_some_and(|btn| btn.has_focus() || btn.is_focus());
         clear_box(&self.ai_oauth_host);
-        self.ai_oauth_host
-            .append(&self.build_ai_oauth_row(&ai.oauth, running));
+        let (oauth_card, oauth_btn) = self.build_ai_oauth_row(&ai.oauth, running);
+        *self.ai_oauth_button.borrow_mut() = Some(oauth_btn.clone());
+        self.ai_oauth_host.append(&oauth_card);
+        if oauth_had_focus {
+            self.applying_focus.set(true);
+            oauth_btn.grab_focus();
+            self.applying_focus.set(false);
+        }
 
         // 4. Direct API keys (persistent provider dropdown + PasswordEntry + Save key)
         self.render_ai_api_keys(
@@ -4291,7 +4908,7 @@ impl OnboardingInner {
         self: &Rc<Self>,
         oauth: &OnboardingOauthState,
         running: bool,
-    ) -> gtk::Box {
+    ) -> (gtk::Box, gtk::Button) {
         let card = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(metrics::spacing::MD as i32)
@@ -4454,7 +5071,7 @@ impl OnboardingInner {
             card.append(&banner);
         }
 
-        card
+        (card, action_btn)
     }
 
     fn render_ai_api_keys(
@@ -5009,6 +5626,34 @@ impl OnboardingInner {
         card
     }
 
+    fn update_config_preview_card(
+        &self,
+        header: &OnboardingHeader,
+        lines: &[OnboardingConfigPreviewLine],
+        family_list: &str,
+        font_size_pt: u8,
+        ligatures_enabled: bool,
+    ) {
+        let path_text = {
+            let s = decode_utf8(&header.config_path_display);
+            if s.is_empty() {
+                "config.exs".to_owned()
+            } else {
+                s
+            }
+        };
+        set_label_if_changed(&self.config_card.path_label, &path_text);
+        *self.config_card.copy_plain_text.borrow_mut() = config_preview_plain_text(lines);
+        clear_box(&self.config_card.code_body);
+        self.config_card.code_body.append(&build_code_lines_box(
+            lines,
+            family_list,
+            font_size_pt,
+            ligatures_enabled,
+            true,
+        ));
+    }
+
     fn trigger_copy_feedback(self: &Rc<Self>) {
         let next_gen = self.copy_feedback_gen.get().wrapping_add(1);
         self.copy_feedback_gen.set(next_gen);
@@ -5103,6 +5748,8 @@ impl OnboardingInner {
                 let s = decode_utf8(&nav.back_label);
                 if s.is_empty() { "Back".to_owned() } else { s }
             };
+            self.back_btn
+                .update_property(&[gtk::accessible::Property::Label(&label)]);
             self.back_box.append(
                 &gtk::Label::builder()
                     .label(&label)
@@ -5121,6 +5768,8 @@ impl OnboardingInner {
             let s = decode_utf8(&nav.next_label);
             if s.is_empty() { "Next".to_owned() } else { s }
         };
+        self.next_btn
+            .update_property(&[gtk::accessible::Property::Label(&next_label)]);
         self.next_box.append(
             &gtk::Label::builder()
                 .label(&next_label)
@@ -5453,6 +6102,17 @@ mod tests {
             payload(b"set_font_family", b"Fira Code")
         );
         assert_eq!(
+            set_font_family_action_seq("Fira Code", 7),
+            GuiAction::SurfaceActionPayload {
+                surface_id: SURFACE_ONBOARDING,
+                offer: SINGLETON_OFFER,
+                action_id: b"set_font_family".to_vec(),
+                row_id: 0,
+                aux_id: 7,
+                payload: b"Fira Code".to_vec(),
+            }
+        );
+        assert_eq!(
             custom_font_focus_action(true),
             unit(b"custom_font_focus", 1)
         );
@@ -5473,6 +6133,22 @@ mod tests {
             set_available_fonts_action(&["Fira Code".to_owned(), "Hack".to_owned()]),
             payload(b"set_available_fonts", b"Fira Code\nHack")
         );
+    }
+
+    #[test]
+    fn accessible_tristate_maps_selection_booleans() {
+        assert_eq!(accessible_tristate(true), gtk::AccessibleTristate::True);
+        assert_eq!(accessible_tristate(false), gtk::AccessibleTristate::False);
+    }
+
+    #[test]
+    fn font_selection_seq_acknowledged_handles_zero_ordering_and_wrap() {
+        assert!(!font_selection_seq_acknowledged(0, 1));
+        assert!(!font_selection_seq_acknowledged(1, 2));
+        assert!(font_selection_seq_acknowledged(2, 2));
+        assert!(font_selection_seq_acknowledged(5, 2));
+        assert!(!font_selection_seq_acknowledged(u32::MAX, 1));
+        assert!(font_selection_seq_acknowledged(1, u32::MAX));
     }
 
     #[test]

@@ -278,7 +278,6 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case configUpdate(key: String, value: SettingValue)
     case notificationDismiss(id: String)
     case notificationAction(id: String, actionID: String)
-    case observatoryInspect(pid: String)
     case fontSizeAdjust(direction: UInt8)
     case searchFocus(replaceMode: Bool)
     case searchQuery(sessionID: UInt32, editSequence: UInt32, query: String, flags: UInt8)
