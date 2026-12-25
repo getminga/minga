@@ -18629,6 +18629,9 @@ defmodule MingaAgent.Session do
          {:ok, persisted} <- persist_session_transition(ctx.candidate) do
       verify_persisted_folder_commit(ctx, persisted)
     else
+      {:error, {:snapshot_commit_uncertain, _sync_reason} = uncertain_reason} ->
+        handle_uncertain_folder_commit(ctx, uncertain_reason)
+
       {:error, reason} ->
         rollback_reason = rollback_with_transfer(ctx.transfer_rollback, reason)
 
@@ -18636,6 +18639,66 @@ defmodule MingaAgent.Session do
           rollback_working_folder_change(ctx.restarted, ctx.previous, ctx.previous_running?)
 
         reply_folder_change_failure(restored, rollback_reason)
+    end
+  end
+
+  @spec handle_uncertain_folder_commit(
+          %{
+            previous: state(),
+            restarted: state(),
+            candidate: state(),
+            previous_running?: boolean(),
+            new_folder: MingaAgent.WorkingFolder.t(),
+            transfer_rollback: (-> :ok | :retain_target | {:error, term()}) | nil,
+            opts: keyword()
+          },
+          {:snapshot_commit_uncertain, term()}
+        ) :: {:reply, {:error, term()}, state()}
+  defp handle_uncertain_folder_commit(ctx, uncertain_reason) do
+    rollback_reason = rollback_with_transfer(ctx.transfer_rollback, uncertain_reason)
+    previous_folder = previous_stored_folder(ctx.previous)
+
+    loaded =
+      SessionStore.load_recoverable(
+        ctx.candidate.session_id,
+        ctx.candidate.session_store_dir,
+        artifact_store_opts(ctx.candidate)
+      )
+
+    case loaded do
+      {:error, :enoent} ->
+        restored =
+          rollback_working_folder_change(ctx.restarted, ctx.previous, ctx.previous_running?)
+
+        reply_folder_change_failure(restored, rollback_reason)
+
+      {:ok, %{stored_working_folder: disk_folder}} when disk_folder == previous_folder ->
+        restored =
+          rollback_working_folder_change(ctx.restarted, ctx.previous, ctx.previous_running?)
+
+        reply_folder_change_failure(restored, rollback_reason)
+
+      _candidate_or_uncertain ->
+        rollback_persisted_folder_change(
+          ctx.restarted,
+          ctx.previous,
+          ctx.previous_running?,
+          rollback_reason
+        )
+    end
+  end
+
+  @spec previous_stored_folder(state()) :: MingaAgent.WorkingFolder.stored() | nil
+  defp previous_stored_folder(previous) do
+    case previous.stored_working_folder do
+      nil ->
+        case previous.working_folder || Keyword.get(previous.provider.opts, :working_folder) do
+          nil -> nil
+          folder -> MingaAgent.WorkingFolder.stored(folder)
+        end
+
+      stored ->
+        stored
     end
   end
 
@@ -18743,6 +18806,11 @@ defmodule MingaAgent.Session do
   @spec reply_folder_change_failure(state(), term()) :: {:reply, {:error, term()}, state()}
   defp reply_folder_change_failure(restored, :move_target_changed),
     do: {:reply, {:error, :move_target_changed}, append_stale_move_notice(restored)}
+
+  defp reply_folder_change_failure(restored, {:retain_target_failure, :move_target_changed}),
+    do:
+      {:reply, {:error, {:retain_target_failure, :move_target_changed}},
+       append_stale_move_notice(restored)}
 
   defp reply_folder_change_failure(restored, reason), do: {:reply, {:error, reason}, restored}
 

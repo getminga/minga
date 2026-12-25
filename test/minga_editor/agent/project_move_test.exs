@@ -2523,5 +2523,180 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert {:ok, final_stored} = SessionStore.load(session_id, store_dir)
       assert final_stored.stored_working_folder == WorkingFolder.stored(scratch)
     end
+
+    test "reconciles :snapshot_commit_uncertain (:after_rename) failure and surfaces rollback persistence errors",
+         %{tmp_dir: dir} do
+      # Case 1: :after_rename sync fails after replacing record with destination; Session reconciles and restores scratch.
+      session_id = "session-uncertain-reconcile-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      store_dir = Path.join(dir, "store-uncertain-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(store_dir)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+      File.write!(Path.join(scratch_dir, "notes.txt"), "uncertain keep")
+
+      arm_uncertain? = :atomics.new(1, [])
+
+      injector = fn
+        :after_session_snapshot_rename ->
+          if :atomics.compare_exchange(arm_uncertain?, 1, 1, 2) == :ok do
+            {:error, :post_rename_sync_failed}
+          else
+            :ok
+          end
+
+        _other ->
+          :ok
+      end
+
+      session =
+        start_native_scratch_session(dir, store_dir,
+          session_id: session_id,
+          session_store_fault_injector: injector,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      Session.subscribe(session)
+      assert :ok = Session.send_prompt(session, "Initial turn before uncertain commit")
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+
+      :atomics.put(arm_uncertain?, 1, 1)
+      target = Path.join(dir, "uncertain-target")
+      {:ok, binding} = MoveBinding.pin(target)
+      canon_target = binding.canonical_path
+
+      assert {:error, {:snapshot_commit_uncertain, :post_rename_sync_failed}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 binding.target,
+                 true,
+                 move_binding: binding,
+                 session_id: session_id
+               )
+
+      assert Session.working_folder(session) == scratch
+      assert File.read!(Path.join(scratch_dir, "notes.txt")) == "uncertain keep"
+      refute File.exists?(canon_target)
+      assert {:ok, reconciled} = SessionStore.load_recoverable(session_id, store_dir)
+      assert reconciled.stored_working_folder == WorkingFolder.stored(scratch)
+
+      # Case 2: :after_rename replaces record AND rollback save also fails; explicit {:rollback_persist_failed, ...} surfaces.
+      session_id_fail = "session-uncertain-rollback-fail-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_fail} = scratch_fail_folder = WorkingFolder.scratch(session_id_fail)
+      on_exit(fn -> File.rm_rf(scratch_fail) end)
+      File.write!(Path.join(scratch_fail, "notes.txt"), "fail rollback save")
+
+      arm_fail_uncertain? = :atomics.new(1, [])
+      fail_rollback? = :atomics.new(1, [])
+
+      fail_injector = fn
+        :after_session_snapshot_rename ->
+          if :atomics.compare_exchange(arm_fail_uncertain?, 1, 1, 2) == :ok do
+            :atomics.put(fail_rollback?, 1, 1)
+            {:error, :post_rename_sync_failed}
+          else
+            :ok
+          end
+
+        :before_session_snapshot_rename ->
+          if :atomics.get(fail_rollback?, 1) == 1 do
+            {:error, :rollback_save_failed}
+          else
+            :ok
+          end
+
+        _other ->
+          :ok
+      end
+
+      session_fail =
+        start_native_scratch_session(dir, store_dir,
+          session_id: session_id_fail,
+          session_store_fault_injector: fail_injector,
+          provider_opts: [working_folder: scratch_fail_folder, project_root: scratch_fail]
+        )
+
+      Session.subscribe(session_fail)
+
+      assert :ok =
+               Session.send_prompt(session_fail, "Initial turn before uncertain rollback failure")
+
+      assert_receive {:agent_event, ^session_fail, {:status_changed, :idle}}
+
+      :atomics.put(arm_fail_uncertain?, 1, 1)
+      target_fail = Path.join(dir, "uncertain-rollback-fail-target")
+      {:ok, binding_fail} = MoveBinding.pin(target_fail)
+
+      assert {:error,
+              {:rollback_persist_failed, {:snapshot_commit_uncertain, :post_rename_sync_failed},
+               :rollback_save_failed}} =
+               ProjectMove.execute_move_io(
+                 session_fail,
+                 scratch_fail_folder,
+                 binding_fail.target,
+                 true,
+                 move_binding: binding_fail,
+                 session_id: session_id_fail
+               )
+
+      assert Session.working_folder(session_fail) == scratch_fail_folder
+      assert File.read!(Path.join(scratch_fail, "notes.txt")) == "fail rollback save"
+    end
+
+    test "destination swap after transfer preserves {:retain_target_failure, ...} and surfaces retained path",
+         %{tmp_dir: dir} do
+      session_id = "session-retain-target-notice-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      aside = Path.join(dir, "dest-swapped-aside")
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+      on_exit(fn -> File.rm_rf(aside) end)
+      File.write!(Path.join(scratch_dir, "keep-me.txt"), "transferred payload")
+
+      dest = Path.join(dir, "retain-dest")
+      File.mkdir_p!(Path.join(dest, ".git"))
+      {:ok, binding} = MoveBinding.pin(dest)
+      canon_dest = binding.canonical_path
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      replace_dest_after_move = fn src, dst ->
+        res = File.rename(src, dst)
+        File.rename!(canon_dest, aside)
+        File.mkdir_p!(Path.join(canon_dest, ".git"))
+        res
+      end
+
+      result =
+        ProjectMove.execute_move_io(
+          session,
+          scratch,
+          binding.target,
+          true,
+          move_binding: binding,
+          session_id: session_id,
+          move_fn: replace_dest_after_move
+        )
+
+      assert {:error, {:retain_target_failure, :move_target_changed, ^canon_dest}} = result
+
+      collapsed = Minga.Project.collapse_home(canon_dest)
+      formatted = ProjectMove.format_error(elem(result, 1))
+      assert formatted =~ collapsed
+      assert formatted =~ "remain in #{collapsed}"
+
+      notified =
+        make_state(dir)
+        |> ProjectMove.receive_event({:moved, session_id, binding, :tool, result})
+
+      assert notified.shell_runtime.state.notice.message =~ collapsed
+      assert notified.shell_runtime.state.notice.message =~ "remain in #{collapsed}"
+      assert File.read!(Path.join(aside, "keep-me.txt")) == "transferred payload"
+      assert File.ls!(canon_dest) == [".git"]
+      assert Session.working_folder(session) == scratch
+    end
   end
 end

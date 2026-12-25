@@ -504,8 +504,22 @@ defmodule MingaEditor.Agent.ProjectMove do
           execute_result()
   defp execute_unbound_move_io(session, source, target, move_files?, ops, call_opts) do
     with :ok <- preflight_scratch_collision(source, target, move_files?),
-         {:ok, canonical, created?} <- ensure_project_dir(target),
-         new_folder <- WorkingFolder.at(canonical),
+         {:ok, canonical, created?} <- ensure_project_dir(target) do
+      perform_unbound_move(session, source, canonical, created?, move_files?, ops, call_opts)
+    end
+  end
+
+  @spec perform_unbound_move(
+          pid(),
+          WorkingFolder.t(),
+          String.t(),
+          boolean(),
+          boolean(),
+          transfer_ops(),
+          keyword()
+        ) :: execute_result()
+  defp perform_unbound_move(session, source, canonical, created?, move_files?, ops, call_opts) do
+    with new_folder <- WorkingFolder.at(canonical),
          :ok <- ensure_movable_destination(new_folder),
          :ok <-
            call_change_working_folder(
@@ -518,8 +532,15 @@ defmodule MingaEditor.Agent.ProjectMove do
       _ = cleanup_scratch_after_commit(source)
       {:ok, canonical, created?, move_files?}
     else
-      {:error, {:retain_target_failure, reason}} -> {:error, reason}
-      {:error, _reason} = err -> err
+      {:error, {:retain_target_failure, reason}} ->
+        {:error, {:retain_target_failure, reason, canonical}}
+
+      {:error, {:rollback_persist_failed, {:retain_target_failure, reason}, persist_reason}} ->
+        {:error,
+         {:rollback_persist_failed, {:retain_target_failure, reason, canonical}, persist_reason}}
+
+      {:error, _reason} = err ->
+        err
     end
   end
 
@@ -635,10 +656,22 @@ defmodule MingaEditor.Agent.ProjectMove do
     else
       {:error, {:retain_target_failure, :move_target_changed}} ->
         notify_stale_move(session, session_id, canonical)
-        {:error, :move_target_changed}
+        {:error, {:retain_target_failure, :move_target_changed, canonical}}
 
       {:error, {:retain_target_failure, reason}} ->
-        {:error, reason}
+        {:error, {:retain_target_failure, reason, canonical}}
+
+      {:error,
+       {:rollback_persist_failed, {:retain_target_failure, :move_target_changed}, persist_reason}} ->
+        notify_stale_move(session, session_id, canonical)
+
+        {:error,
+         {:rollback_persist_failed, {:retain_target_failure, :move_target_changed, canonical},
+          persist_reason}}
+
+      {:error, {:rollback_persist_failed, {:retain_target_failure, reason}, persist_reason}} ->
+        {:error,
+         {:rollback_persist_failed, {:retain_target_failure, reason, canonical}, persist_reason}}
 
       {:error, {:rollback_persist_failed, :move_target_changed, _} = err} ->
         if created?,
@@ -775,6 +808,10 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   def format_error({:file_move_failed, path, reason}),
     do: "Could not move files from #{Project.collapse_home(path)}: #{inspect(reason)}"
+
+  def format_error({:retain_target_failure, reason, target_dir}),
+    do:
+      "#{format_error(reason)} Moved files could not be safely restored to scratch and remain in #{Project.collapse_home(target_dir)}."
 
   def format_error({:rollback_persist_failed, reason, persist_reason}),
     do:
