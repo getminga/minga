@@ -1622,6 +1622,141 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
     send(counter_pid, :count)
   end
 
+  test "accepted-send crash in the open chat publishes the failure notice alongside agent.error and restored draft, and arrival while recovering still publishes the notice",
+       %{state: base} do
+    {:ok, ingest} = start_supervised({MingaEditor.Agent.Ingest, editor: self()})
+    supervisor = start_supervised!({DynamicSupervisor, strategy: :one_for_one}, id: :fg_crash_sup)
+
+    manager =
+      start_supervised!(
+        {MingaAgent.SessionManager,
+         name: :"fg_crash_mgr_#{System.unique_integer([:positive])}",
+         session_supervisor: supervisor,
+         events: Minga.Events.default_registry()},
+        id: :fg_crash_mgr
+      )
+
+    state = %{
+      base
+      | agent_connection: %{
+          base.agent_connection
+          | session_manager: manager,
+            agent_ingest: ingest
+        }
+    }
+
+    id_a = unique_id("home-fg-crash-a")
+    id_b = unique_id("home-fg-crash-b")
+
+    {:ok, ^id_a, session_a} =
+      MingaAgent.SessionManager.start_session(manager,
+        session_id: id_a,
+        provider: HoldingTurnProvider,
+        provider_opts: [model: "mock-model"],
+        persist?: false,
+        restart_backoff_base_ms: 5_000
+      )
+
+    {:ok, ^id_b, session_b} =
+      MingaAgent.SessionManager.start_session(manager,
+        session_id: id_b,
+        provider: HoldingTurnProvider,
+        provider_opts: [model: "mock-model"],
+        persist?: false
+      )
+
+    :ok = Session.subscribe(session_a, ingest)
+    :ok = Session.subscribe(session_b, ingest)
+
+    conv_a =
+      Conversation.attach(
+        Conversation.new(id_a, UIState.set_model_name(UIState.new(), "mock-model")),
+        session_a
+      )
+
+    conv_b =
+      Conversation.attach(
+        Conversation.new(id_b, UIState.set_model_name(UIState.new(), "mock-model")),
+        session_b
+      )
+
+    sent_a =
+      state
+      |> Conversations.open(conv_a)
+      |> Conversations.open(conv_b)
+      |> Conversations.open_in_split(id_a)
+      |> MingaEditor.Agent.SessionFollowUp.run(
+        id_a,
+        session_a,
+        {:home_prompt, "Open chat draft"}
+      )
+      |> settle_through_editor()
+
+    provider_a =
+      Enum.reduce_while(1..20, nil, fn _attempt, _acc ->
+        case Session.get_provider(session_a) do
+          pid when is_pid(pid) ->
+            {:halt, pid}
+
+          nil ->
+            Process.sleep(5)
+            {:cont, nil}
+        end
+      end)
+
+    assert is_pid(provider_a)
+    Process.exit(provider_a, :kill)
+
+    assert_receive {:agent_event, ^session_a, {:error, crash_message}} = crash_event
+    assert crash_message =~ "Agent provider crashed"
+
+    {:noreply, after_fg_crash} = MingaEditor.handle_info(crash_event, sent_a)
+
+    assert PromptBuffer.prompt_text(after_fg_crash.workspace.agent_ui) == "Open chat draft"
+
+    assert MingaEditor.Shell.Traditional.State.agent(after_fg_crash.shell_runtime.state).error ==
+             crash_message
+
+    assert after_fg_crash.shell_runtime.state.notice.message == crash_message
+
+    # An unrelated SessionEventWorkflow.error when pending_home_draft is nil does not publish a notice.
+    dismissed_b =
+      after_fg_crash
+      |> MingaEditor.Agent.ConversationWorkflow.open(id_b)
+      |> MingaEditor.Shell.Traditional.NoticeWorkflow.dismiss()
+
+    {:noreply, after_unrelated} =
+      MingaEditor.handle_info({:agent_event, session_b, {:error, "Turn error on B"}}, dismissed_b)
+
+    assert after_unrelated.shell_runtime.state.notice.message == nil
+
+    # Returning to chat A while snapshot.error is still non-nil (provider recovering) still publishes the notice.
+    assert %{error: recovering_error} = Session.editor_snapshot(session_a)
+    assert is_binary(recovering_error)
+
+    returning = MingaEditor.Agent.ConversationWorkflow.open(after_unrelated, id_a)
+
+    returned =
+      case returning.agent_connection.arrival do
+        nil ->
+          returning
+
+        %{session: ^session_a, token: token} ->
+          assert_receive {:agent_event, ^session_a, {:editor_arrival_ready, ^token, _capture}} =
+                           arrival_msg
+
+          {:noreply, arrived} = MingaEditor.handle_info(arrival_msg, returning)
+          arrived
+      end
+
+    assert PromptBuffer.prompt_text(returned.workspace.agent_ui) == "Open chat draft"
+
+    assert MingaEditor.Shell.Traditional.State.agent(returned.shell_runtime.state).error ==
+             recovering_error
+
+    assert returned.shell_runtime.state.notice.message == recovering_error
+  end
+
   @tag :tmp_dir
   test "aborting a pre-send admission before it settles does not emit :turn_aborted and preserves draft recovery",
        %{state: state, tmp_dir: dir} do

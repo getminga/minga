@@ -374,10 +374,29 @@ defmodule MingaEditor.Commands.AgentSession do
 
   @doc "Restores a pending Home draft and preserves a non-empty failure reason on the originating conversation."
   @spec restore_pending_home_draft_with_error(state(), pid() | nil, term()) :: state()
-  def restore_pending_home_draft_with_error(state, session, message) when is_pid(session),
-    do: restore_pending_home_draft(state, session, normalize_home_draft_error(message))
+  def restore_pending_home_draft_with_error(state, session, message) do
+    case restore_pending_home_draft_with_error_result(state, session, message) do
+      {:restored, _reason, restored} -> restored
+      :unchanged -> state
+    end
+  end
 
-  def restore_pending_home_draft_with_error(state, _session, _message), do: state
+  @doc "Restores a pending Home draft with a non-empty failure reason and reports `{:restored, reason, state}` when a matching draft was armed."
+  @spec restore_pending_home_draft_with_error_result(state(), pid() | nil, term()) ::
+          {:restored, String.t(), state()} | :unchanged
+  def restore_pending_home_draft_with_error_result(state, session, message)
+      when is_pid(session) do
+    case pending_home_draft_for_session(state, session) do
+      {id, draft} ->
+        reason = normalize_home_draft_error(message)
+        {:restored, reason, apply_pending_home_draft_restore(state, id, session, draft, reason)}
+
+      nil ->
+        :unchanged
+    end
+  end
+
+  def restore_pending_home_draft_with_error_result(_state, _session, _message), do: :unchanged
 
   @spec maybe_record_restored_home_draft_error(Conversation.t(), String.t() | nil) ::
           Conversation.t()

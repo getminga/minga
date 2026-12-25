@@ -12,6 +12,7 @@ defmodule MingaEditor.Agent.SessionEventWorkflow do
   alias MingaEditor.Agent.UIState
   alias MingaEditor.AgentLifecycle
   alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.Shell.Traditional.Workflow, as: TraditionalWorkflow
   alias MingaEditor.State, as: EditorState
@@ -115,13 +116,23 @@ defmodule MingaEditor.Agent.SessionEventWorkflow do
       when (is_pid(session_pid) or is_nil(session_pid)) and is_binary(message) and
              mode in [:regular, :arrival] do
     state
-    |> MingaEditor.Commands.AgentSession.restore_pending_home_draft_with_error(
-      session_pid,
-      message
-    )
+    |> restore_pending_home_draft_and_publish_notice(session_pid, message)
     |> restore_queued_prompts_after_error(mode)
     |> TraditionalWorkflow.install_agent_error(message)
     |> MingaEditor.schedule_render(16)
+  end
+
+  @spec restore_pending_home_draft_and_publish_notice(EditorState.t(), pid() | nil, String.t()) ::
+          EditorState.t()
+  defp restore_pending_home_draft_and_publish_notice(state, session_pid, message) do
+    case MingaEditor.Commands.AgentSession.restore_pending_home_draft_with_error_result(
+           state,
+           session_pid,
+           message
+         ) do
+      {:restored, reason, restored} -> NoticeWorkflow.publish(restored, reason)
+      :unchanged -> state
+    end
   end
 
   @doc "Installs the originating Session's canonical connection facts without moving focus."

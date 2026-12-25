@@ -247,13 +247,21 @@ defmodule MingaEditor.Agent.Arrival do
           Session.editor_snapshot()
         ) :: EditorState.t()
   defp maybe_publish_restored_home_draft_error(state, id, session, snapshot) do
-    if is_nil(Map.get(snapshot, :error)) do
-      case Conversations.restored_home_draft_error(state, id, session) do
-        reason when is_binary(reason) and reason != "" -> NoticeWorkflow.publish(state, reason)
-        nil -> state
-      end
-    else
-      state
+    case Conversations.restored_home_draft_error(state, id, session) do
+      restored_reason when is_binary(restored_reason) and restored_reason != "" ->
+        reason =
+          case Map.get(snapshot, :error) do
+            snapshot_error when is_binary(snapshot_error) and snapshot_error != "" ->
+              snapshot_error
+
+            _none ->
+              restored_reason
+          end
+
+        NoticeWorkflow.publish(state, reason)
+
+      nil ->
+        state
     end
   end
 
