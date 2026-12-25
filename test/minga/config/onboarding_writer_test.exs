@@ -331,6 +331,32 @@ defmodule Minga.Config.OnboardingWriterTest do
         assert {:ok, _ast} = Code.string_to_quoted(merged)
       end
     end
+
+    test "ignores marker comments inside parenthesized dotted-call receivers" do
+      for receiver_expr <- [
+            "(\n# BEGIN minga onboarding\n%{width: 6}\n# END minga onboarding\n).width\n",
+            "(\n# BEGIN minga onboarding\nfn -> 6 end\n# END minga onboarding\n).()\n"
+          ] do
+        existing =
+          "tab_width = " <>
+            receiver_expr <>
+            "Elixir.Minga.Config.set(:tab_width, tab_width)\n\n" <>
+            "# BEGIN minga onboarding (managed by :setup)\nset :theme, :old_theme\n# END minga onboarding\n"
+
+        merged =
+          OnboardingWriter.merge_existing(existing, %{
+            editing_model: :cua,
+            theme: :astrodark
+          })
+
+        assert merged =~ receiver_expr
+        assert merged =~ "Elixir.Minga.Config.set(:tab_width, tab_width)"
+        refute merged =~ "set :theme, :old_theme"
+        assert merged =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+        assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+        assert {:ok, _ast} = Code.string_to_quoted(merged)
+      end
+    end
   end
 
   describe "snapshot/1, write/2, and restore/2" do

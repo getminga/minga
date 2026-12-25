@@ -3637,6 +3637,52 @@ defmodule Minga.Config.LoaderTest do
       assert Options.get(test_options_server(), :theme) == :catppuccin_latte
       assert Options.get(test_options_server(), :font_size) == 14
     end
+
+    test "preserves parenthesized dotted-call receiver containing marker comments, replaces the real block, and loads cleanly" do
+      initial = """
+      custom = (
+      # BEGIN minga onboarding (managed by :setup)
+      %{tab_width: 6}
+      # END minga onboarding
+      ).tab_width
+
+      Minga.Config.set(:tab_width, custom)
+
+      # BEGIN minga onboarding (managed by :setup)
+      set :editing_model, :vim
+      set :font_size, 12
+      # END minga onboarding
+      """
+
+      {minga_dir, config_home, cleanup} = make_config_dir(initial)
+      on_exit(cleanup)
+      config_path = Path.join(minga_dir, "config.exs")
+
+      choices = %{
+        editing_model: :cua,
+        theme: :astrodark,
+        font_size: 16
+      }
+
+      assert :ok = OnboardingWriter.write(choices, path: config_path, mode: :managed)
+
+      written = File.read!(config_path)
+      assert written =~ "%{tab_width: 6}"
+      assert written =~ ").tab_width"
+      refute written =~ "set :editing_model, :vim"
+      refute written =~ "set :font_size, 12"
+      assert written =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      assert written =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert written =~ "Elixir.Minga.Config.set(:font_size, 16)"
+
+      loader = start_supervised_loader(name: nil, config_home: config_home)
+      assert Loader.load_error(loader) == nil
+      assert Loader.config_eval_failure(loader) == nil
+      assert Options.get(test_options_server(), :tab_width) == 6
+      assert Options.get(test_options_server(), :editing_model) == :cua
+      assert Options.get(test_options_server(), :theme) == :astrodark
+      assert Options.get(test_options_server(), :font_size) == 16
+    end
   end
 
   # ── Helpers ─────────────────────────────────────────────────────────────────

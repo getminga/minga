@@ -237,8 +237,9 @@ defmodule Minga.Config.OnboardingWriter do
   end
 
   @spec collect_ast_lines(term(), [pos_integer()]) :: [pos_integer()]
-  defp collect_ast_lines({_form, meta, args}, acc) when is_list(meta) do
+  defp collect_ast_lines({form, meta, args}, acc) when is_list(meta) do
     acc = collect_meta_lines(meta, acc)
+    acc = collect_ast_lines(form, acc)
     collect_ast_lines(args, acc)
   end
 
