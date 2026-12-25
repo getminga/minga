@@ -143,7 +143,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
           Model.open?(model, :empty_state) and Model.open?(model, :picker) and
             model.picker_title == "Models and connections"
         end,
-        click_reach: [{:gui_action, :empty_state_pick_model}],
+        click_reach: [{:gui_action, {:surface_action, 192, 1, "pick_model", 0}}],
         checks: [
           Check.new(
             "Home model picker opens over Checking models… and lists grouped models",

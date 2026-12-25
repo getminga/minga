@@ -1636,7 +1636,9 @@ defmodule Minga.Test.Storyboard.Session do
     Call.replace_state(ctx.editor, fn state ->
       state
       |> MingaEditor.Commands.Project.execute(:project_new)
-      |> MingaEditor.Commands.Launchpad.new_project_modal_change(target)
+      |> MingaEditor.Handlers.GuiActionHandler.dispatch(
+        {:surface_action_payload, 193, 1, "change", 0, 0, target}
+      )
       |> MingaEditor.Renderer.render()
     end)
 

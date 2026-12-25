@@ -1,6 +1,6 @@
 //! The `*home*` workspace launch hub (`gui_empty_state`, `0xA5` v3; `Chrome_Home.dc.html`; `docs/design/anatomy.md`).
 //!
-//! Renders Outside Home (`place == 0`), Project Home (`place == 1`), and plain folder Home (`place == 2`) using the BEAM's semantic model as the single source of truth. Every click and composer action emits a typed `GuiAction` (`0x5B`, `0x8B..=0x90`) through `IntentSink` with zero local state mutation.
+//! Renders Outside Home (`place == 0`), Project Home (`place == 1`), and plain folder Home (`place == 2`) using the BEAM's semantic model as the single source of truth. Every click and composer action emits a typed `GuiAction` (`0x5B`, `surface_action` `0x89`, or `surface_action_payload` `0x8A` with `SURFACE_EMPTY_STATE = 192` and `SINGLETON_OFFER = 1`) through `IntentSink` with zero local state mutation.
 //!
 //! Responsive thresholds measure the **Home pane width** (not window width): at `840 px` and above the hub renders a `7:5` two-column grid with `20 px` gap (wrapping the 4-button Project Home strip cleanly onto two lines); below `840 px` it collapses into a single vertical stack while keeping `All sessions` pinned in the `36 px` footer of `Recent chats`.
 //!
@@ -17,7 +17,7 @@ use minga_model::design_tokens::ColorRole;
 use minga_wire::hand::gui_empty_state::{
     EmptyStateHome, EmptyStateItem, EmptyStateSection, GuiEmptyState, ItemKind, SectionId,
 };
-use minga_wire::outbound::GuiAction;
+use minga_wire::outbound::{GuiAction, SINGLETON_OFFER, SURFACE_EMPTY_STATE};
 
 use super::which_key::is_light_rgb;
 use super::{IntentSink, Presented, Surface, SurfaceKind};
@@ -211,11 +211,11 @@ pub fn composer_height_for_lines(line_count: usize) -> i32 {
 /// Provider bar display state derived strictly from BEAM fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProviderDisplay {
-    /// `provider_status == 0`: clickable `"Connect provider ›"` emitting `EmptyStatePickModel`.
+    /// `provider_status == 0`: clickable `"Connect provider ›"` emitting `pick_model`.
     ConnectProvider(String),
-    /// `provider_status == 1`: clickable `"● Model · Thinking ▾"` emitting `EmptyStatePickModel`.
+    /// `provider_status == 1`: clickable `"● Model · Thinking ▾"` emitting `pick_model`.
     Connected(String),
-    /// `provider_status == 2`: clickable loading or extension install status with orbit ring emitting `EmptyStatePickModel`.
+    /// `provider_status == 2`: clickable loading or extension install status with orbit ring emitting `pick_model`.
     Installing(String),
 }
 
@@ -376,14 +376,23 @@ pub fn activate_action(item_id: impl Into<Vec<u8>>) -> GuiAction {
     }
 }
 
+fn home_surface_action(action_id: &[u8], row_id: u64) -> GuiAction {
+    GuiAction::SurfaceAction {
+        surface_id: SURFACE_EMPTY_STATE,
+        offer: SINGLETON_OFFER,
+        action_id: action_id.to_vec(),
+        row_id,
+    }
+}
+
 /// Returns the outbound `GuiAction` for clicking the model selector or `Connect provider ›`.
 pub fn pick_model_action() -> GuiAction {
-    GuiAction::EmptyStatePickModel
+    home_surface_action(b"pick_model", 0)
 }
 
 /// Returns the outbound `GuiAction` for clicking `Review N files`.
 pub fn review_action() -> GuiAction {
-    GuiAction::EmptyStateReview
+    home_surface_action(b"review", 0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -843,7 +852,7 @@ impl HomeInner {
                 });
         }
 
-        // Composer text changes -> EmptyStateComposerChange (coalesced per GTK user action so a replacement paste does not emit its intermediate deletion before the oversized insert)
+        // Composer text changes -> surface_action_payload "composer_change" (coalesced per GTK user action so a replacement paste does not emit its intermediate deletion before the oversized insert)
         let buf = self.composer_view.buffer();
         let weak = Rc::downgrade(self);
         buf.connect_begin_user_action(move |_| {
@@ -900,7 +909,7 @@ impl HomeInner {
             }
         });
 
-        // Composer focus enter -> EmptyStateComposerFocus(true)
+        // Composer focus enter -> surface_action "composer_focus" (1)
         let focus_ctrl = gtk::EventControllerFocus::new();
         let weak = Rc::downgrade(self);
         focus_ctrl.connect_enter(move |_| {
@@ -908,9 +917,7 @@ impl HomeInner {
                 return;
             };
             if !inner.applying_focus.get() && !inner.composer_focused.get() {
-                inner
-                    .sink
-                    .action(GuiAction::EmptyStateComposerFocus { focused: true });
+                inner.sink.action(home_surface_action(b"composer_focus", 1));
             }
         });
         self.composer_view.add_controller(focus_ctrl);
@@ -926,22 +933,22 @@ impl HomeInner {
             let is_return = matches!(keyval, gdk::Key::Return | gdk::Key::KP_Enter);
             let is_tab = matches!(keyval, gdk::Key::Tab | gdk::Key::ISO_Left_Tab);
             if keyval == gdk::Key::Escape || is_tab {
-                inner
-                    .sink
-                    .action(GuiAction::EmptyStateComposerFocus { focused: false });
+                inner.sink.action(home_surface_action(b"composer_focus", 0));
                 return glib::Propagation::Stop;
             }
             if is_return {
                 if state.intersects(gdk::ModifierType::ALT_MASK | gdk::ModifierType::SHIFT_MASK) {
                     inner
                         .sink
-                        .action(GuiAction::EmptyStateComposerInsertNewline);
+                        .action(home_surface_action(b"composer_insert_newline", 0));
                     return glib::Propagation::Stop;
                 }
                 if !state
                     .intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SUPER_MASK)
                 {
-                    inner.sink.action(GuiAction::EmptyStateComposerSubmit);
+                    inner
+                        .sink
+                        .action(home_surface_action(b"composer_submit", 0));
                     return glib::Propagation::Stop;
                 }
             }
@@ -953,8 +960,14 @@ impl HomeInner {
     fn publish_composer_change(&self, text: &str) {
         let (payload, over_limit) = outbound_composer_change_bytes(text);
         self.composer_over_limit.set(over_limit);
-        self.sink
-            .action(GuiAction::EmptyStateComposerChange { text: payload });
+        self.sink.action(GuiAction::SurfaceActionPayload {
+            surface_id: SURFACE_EMPTY_STATE,
+            offer: SINGLETON_OFFER,
+            action_id: b"composer_change".to_vec(),
+            row_id: 0,
+            aux_id: 0,
+            payload,
+        });
     }
 
     fn apply_pane_width(&self, width: i32) {
@@ -1500,7 +1513,7 @@ impl HomeInner {
         send_btn.set_child(Some(&build_send_icon()));
         let sink = self.sink.clone();
         send_btn.connect_clicked(move |_| {
-            sink.action(GuiAction::EmptyStateComposerSubmit);
+            sink.action(home_surface_action(b"composer_submit", 0));
         });
         self.composer_controls_box.append(&send_btn);
 
@@ -2751,7 +2764,15 @@ mod tests {
             provider_display(&none_home),
             ProviderDisplay::ConnectProvider("Connect provider ›".to_string())
         );
-        assert_eq!(pick_model_action(), GuiAction::EmptyStatePickModel);
+        assert_eq!(
+            pick_model_action(),
+            GuiAction::SurfaceAction {
+                surface_id: SURFACE_EMPTY_STATE,
+                offer: SINGLETON_OFFER,
+                action_id: b"pick_model".to_vec(),
+                row_id: 0,
+            }
+        );
 
         let connected_home = EmptyStateHome {
             provider_status: PROVIDER_CONNECTED,
@@ -2902,8 +2923,24 @@ mod tests {
                 item_id: ALL_SESSIONS_ITEM_ID.as_bytes().to_vec(),
             }
         );
-        assert_eq!(review_action(), GuiAction::EmptyStateReview);
-        assert_eq!(pick_model_action(), GuiAction::EmptyStatePickModel);
+        assert_eq!(
+            review_action(),
+            GuiAction::SurfaceAction {
+                surface_id: SURFACE_EMPTY_STATE,
+                offer: SINGLETON_OFFER,
+                action_id: b"review".to_vec(),
+                row_id: 0,
+            }
+        );
+        assert_eq!(
+            pick_model_action(),
+            GuiAction::SurfaceAction {
+                surface_id: SURFACE_EMPTY_STATE,
+                offer: SINGLETON_OFFER,
+                action_id: b"pick_model".to_vec(),
+                row_id: 0,
+            }
+        );
     }
 
     #[test]

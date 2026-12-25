@@ -67,17 +67,44 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
        when is_atom(command) and is_binary(label) and is_binary(key),
        do: %EmptyList.Action{id: Atom.to_string(command), key: key, label: label}
 
+  @doc """
+  Returns true when the Home surface is currently displayed as the active window.
+
+  Supports both render `Context.t()` and `EditorState.t()` so outbound action gates match the exact condition used to render Home.
+  """
+  @spec home_displayed?(Context.t() | EditorState.t()) :: boolean()
+  def home_displayed?(%Context{workspace: %{launchpad: %Launchpad{}}, windows: %Windows{} = ws}),
+    do: active_home_window?(ws)
+
+  def home_displayed?(%{workspace: %{launchpad: %Launchpad{}, windows: %Windows{} = ws}}),
+    do: active_home_window?(ws)
+
+  def home_displayed?(_other), do: false
+
+  @doc """
+  Returns true when Home is both the active displayed window and not covered by a modal (such as `:onboarding` or `:new_project`).
+  """
+  @spec home_actionable?(Context.t() | EditorState.t()) :: boolean()
+  def home_actionable?(state), do: home_displayed?(state) and no_covering_modal?(state)
+
+  @spec no_covering_modal?(map()) :: boolean()
+  defp no_covering_modal?(%{shell_runtime: %{state: %{modal: :none}}}), do: true
+  defp no_covering_modal?(%{shell_runtime: %{state: %{modal: _modal}}}), do: false
+  defp no_covering_modal?(_state), do: true
+
+  @spec active_home_window?(Windows.t()) :: boolean()
+  defp active_home_window?(windows),
+    do: match?(%{content: {:empty, :semantic}}, Windows.active_struct(windows))
+
   @spec build(Context.t()) :: EmptyState.t()
   def build(
         %Context{workspace: %{launchpad: %Launchpad{} = home}, windows: %Windows{} = windows} =
           ctx
       ) do
-    case Windows.active_struct(windows) do
-      %{content: {:empty, :semantic}} ->
-        build_visible(ctx, home)
-
-      _other ->
-        %EmptyState{visible?: false}
+    if active_home_window?(windows) do
+      build_visible(ctx, home)
+    else
+      %EmptyState{visible?: false}
     end
   end
 

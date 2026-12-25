@@ -28,6 +28,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
   alias MingaEditor.Commands.Launchpad
   alias MingaEditor.Commands.Project, as: ProjectCommands
   alias MingaEditor.Handlers.EventDispatcher
+  alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Input.NewProjectModal
   alias MingaEditor.Input.Router
   alias MingaEditor.PromptUI
@@ -325,8 +326,8 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       done =
         opened
-        |> Launchpad.new_project_modal_change(new_path)
-        |> Launchpad.new_project_modal_submit()
+        |> GuiActionHandler.dispatch({:surface_action_payload, 193, 1, "change", 0, 0, new_path})
+        |> GuiActionHandler.dispatch({:surface_action, 193, 1, "submit", 0})
         |> await_event()
 
       assert File.dir?(Path.join(new_path, ".git"))

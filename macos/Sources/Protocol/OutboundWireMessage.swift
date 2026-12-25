@@ -109,54 +109,6 @@ extension OutboundAction {
             return MingaOutboundMessage(opcode: OP_LOG_MESSAGE, u8s: [level], bytes: [Data(message.utf8)])
         case .emptyStateActivate(let id):
             return .guiAction(GUI_ACTION_EMPTY_STATE_ACTIVATE, bytes: [Data(id.utf8)])
-        case .emptyStateComposerFocus(let focused):
-            return .guiAction(GUI_ACTION_EMPTY_STATE_COMPOSER_FOCUS, u32s: [focused ? 1 : 0])
-        case .emptyStateComposerChange(let text):
-            return .guiAction(GUI_ACTION_EMPTY_STATE_COMPOSER_CHANGE, bytes: [Data(text.utf8)])
-        case .emptyStateComposerSubmit:
-            return .guiAction(GUI_ACTION_EMPTY_STATE_COMPOSER_SUBMIT)
-        case .emptyStateComposerInsertNewline:
-            return .guiAction(GUI_ACTION_EMPTY_STATE_COMPOSER_INSERT_NEWLINE)
-        case .emptyStatePickModel:
-            return .guiAction(GUI_ACTION_EMPTY_STATE_PICK_MODEL)
-        case .emptyStateReview:
-            return .guiAction(GUI_ACTION_EMPTY_STATE_REVIEW)
-        case .newProjectModalChange(let pathText):
-            return .guiAction(GUI_ACTION_NEW_PROJECT_MODAL_CHANGE, bytes: [Data(pathText.utf8)])
-        case .newProjectModalSubmit:
-            return .guiAction(GUI_ACTION_NEW_PROJECT_MODAL_SUBMIT)
-        case .newProjectModalCancel:
-            return .guiAction(GUI_ACTION_NEW_PROJECT_MODAL_CANCEL)
-        case .onboardingSelectStep(let stepID):
-            return .guiAction(GUI_ACTION_ONBOARDING_SELECT_STEP, bytes: [Data(stepID.utf8)])
-        case .onboardingNext:
-            return .guiAction(GUI_ACTION_ONBOARDING_NEXT)
-        case .onboardingBack:
-            return .guiAction(GUI_ACTION_ONBOARDING_BACK)
-        case .onboardingFinish:
-            return .guiAction(GUI_ACTION_ONBOARDING_FINISH)
-        case .onboardingSkip:
-            return .guiAction(GUI_ACTION_ONBOARDING_SKIP)
-        case .onboardingCancel:
-            return .guiAction(GUI_ACTION_ONBOARDING_CANCEL)
-        case .onboardingSetEditingModel(let editingModel):
-            return .guiAction(GUI_ACTION_ONBOARDING_SET_EDITING_MODEL, u8s: [editingModel])
-        case .onboardingSetTheme(let themeID):
-            return .guiAction(GUI_ACTION_ONBOARDING_SET_THEME, bytes: [Data(themeID.utf8)])
-        case .onboardingSetFontFamily(let fontFamily):
-            return .guiAction(GUI_ACTION_ONBOARDING_SET_FONT_FAMILY, bytes: [Data(fontFamily.utf8)])
-        case .onboardingCustomFontFocus(let focused):
-            return .guiAction(GUI_ACTION_ONBOARDING_CUSTOM_FONT_FOCUS, u8s: [focused ? 1 : 0])
-        case .onboardingCustomFontChange(let text):
-            return .guiAction(GUI_ACTION_ONBOARDING_CUSTOM_FONT_CHANGE, bytes: [Data(text.utf8)])
-        case .onboardingSetFontSize(let fontSize):
-            return .guiAction(GUI_ACTION_ONBOARDING_SET_FONT_SIZE, u8s: [fontSize])
-        case .onboardingSetFontLigatures(let enabled):
-            return .guiAction(GUI_ACTION_ONBOARDING_SET_FONT_LIGATURES, u8s: [enabled ? 1 : 0])
-        case .onboardingCopyConfigPreview:
-            return .guiAction(GUI_ACTION_ONBOARDING_COPY_CONFIG_PREVIEW)
-        case .onboardingSetAvailableFonts(let families):
-            return .guiAction(GUI_ACTION_ONBOARDING_SET_AVAILABLE_FONTS, bytes: [Data(families.utf8)])
         case .tasksDrawerAction(let rowID, let action, let offer, let targetVisible):
             return .guiAction(GUI_ACTION_TASKS_DRAWER_ACTION, kind: 0, flags: [targetVisible], u64s: [offer], bytes: [Data(rowID.utf8), Data(action.utf8)])
         case .tasksDrawerKey(let codepoint, let modifiers, let offer, let targetVisible):
