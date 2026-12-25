@@ -49,14 +49,6 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     {"x", "stop"},
     {"q", "close"}
   ]
-  @diff_hints [
-    {"y", "once"},
-    {"a", "always"},
-    {"t", "this turn"},
-    {"n", "deny"},
-    {"]h", "next"},
-    {"esc", "back"}
-  ]
 
   # The empty state (docs/design/surfaces.md, "Agents"; board Batch1_minga_tasks_empty): what happened, why, next steps.
   @empty_title "No one's at the table yet."
@@ -611,7 +603,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
 
   defp hints(:list, %EmptyList{}, ""), do: [{"/", "Filter"} | @empty_hints]
   defp hints(:list, nil, ""), do: @list_hints
-  defp hints({:diff, _row, _offer}, _empty, _query), do: @diff_hints
+  defp hints({:diff, _row, _offer}, _empty, _query), do: []
   defp hints({:output, _row}, _empty, _query), do: []
 
   @spec list_empty([Tasks.node_t()], Drawers.t()) :: EmptyList.t() | nil
@@ -659,12 +651,14 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   defp with_view(drawer, tasks, {:diff, row, offer}, {offset, _}, _now, _opts, _retries) do
     entry = entry_for(tasks, row)
     {numbers, lines} = entry |> diff_rows() |> Enum.unzip()
+    hints = if drawer.focused?, do: diff_hints(entry), else: []
 
     %{
       drawer
       | name: TasksDrawer.approval_buffer_name(),
         title: fit(Entry.title(entry)),
         counts: [{:needs_you, 1}],
+        hints: hints,
         view: :diff,
         view_title: approval_header(entry),
         view_lines: lines,
@@ -729,6 +723,19 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   end
 
   defp with_view(drawer, _tasks, :list, _position, _now, _opts, _retries), do: drawer
+
+  @spec diff_hints(Entry.t()) :: [TasksDrawer.hint()]
+  defp diff_hints(%Entry{approval: %PendingApproval{approval: %{offer: offer}}}) do
+    Enum.map(offer.actions, &diff_action_hint/1) ++ [{"]h", "next"}, {"esc", "back"}]
+  end
+
+  @spec diff_action_hint(MingaAgent.ToolApproval.Offer.action()) :: TasksDrawer.hint()
+  defp diff_action_hint(%{key: key, decision: :approve}), do: {key, "once"}
+  defp diff_action_hint(%{key: key, decision: :approve_session}), do: {key, "always"}
+  defp diff_action_hint(%{key: key, decision: :approve_turn}), do: {key, "this turn"}
+  defp diff_action_hint(%{key: key, decision: :approve_rule_session}), do: {key, "trust"}
+  defp diff_action_hint(%{key: key, decision: :approve_rule_project}), do: {key, "always"}
+  defp diff_action_hint(%{key: key, decision: :reject}), do: {key, "deny"}
 
   @spec with_key_offer(TasksDrawer.t(), Drawers.pending_stop() | nil) :: TasksDrawer.t()
   defp with_key_offer(%TasksDrawer{view: :output} = drawer, _pending), do: drawer

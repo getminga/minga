@@ -1565,6 +1565,87 @@ defmodule MingaEditor.FilesystemFindFileTest do
       assert Conversations.focused_id(refused) == nil
     end
 
+    test "ConversationRestore opens an interrupted folder transfer read-only showing source and destination",
+         %{tmp_dir: dir} do
+      home = project_home(dir)
+      manager = start_conversation_manager()
+
+      store_dir =
+        Path.join(dir, "interrupted-restore-store-#{System.unique_integer([:positive])}")
+
+      scratch_dir = Path.join(dir, "interrupted-scratch")
+      target_dir = Path.join(dir, "interrupted-target")
+      File.mkdir_p!(store_dir)
+      File.mkdir_p!(scratch_dir)
+      File.mkdir_p!(Path.join(target_dir, ".git"))
+      on_exit(fn -> File.rm_rf(store_dir) end)
+
+      id = "interrupted-editor-restore"
+
+      {:ok, _req, cont} =
+        Continuation.begin_request(Continuation.new(), "req-#{id}", 1, [
+          ReqLLM.Context.user("saved before interrupted transfer")
+        ])
+
+      assert :ok =
+               SessionStore.save(
+                 %{
+                   id: id,
+                   timestamp: DateTime.to_iso8601(DateTime.utc_now()),
+                   model_name: "test-model",
+                   provider_name: "stub",
+                   working_folder: {:scratch, scratch_dir},
+                   messages: [{:user, "saved before interrupted transfer"}],
+                   continuation: cont,
+                   usage: MingaAgent.TurnUsage.new()
+                 },
+                 store_dir
+               )
+
+      assert {:ok, {:staged, _token}} =
+               SessionStore.stage_folder_rollback(id, store_dir,
+                 transfer_manifest: %{
+                   source_dir: scratch_dir,
+                   target_dir: target_dir,
+                   entries: ["half.txt"]
+                 }
+               )
+
+      base_context = ConversationRestore.context(home)
+
+      restore_context = %{
+        base_context
+        | manager: manager,
+          opts: [
+            provider: Minga.Test.SessionMockProvider,
+            provider_opts: [],
+            session_store_dir: store_dir,
+            hooks_enabled?: false,
+            persist?: true
+          ]
+      }
+
+      assert {:ok, {%Conversation{id: ^id, session: session}, {:local, _title}} = attachment} =
+               ConversationRestore.acquire(restore_context, {id, nil})
+
+      active = active_window(home)
+      origin = {active.id, active.content}
+      effect = %ConversationRestore{context: restore_context, key: {id, nil}, origin: origin}
+      request = Request.new(effect, :open_conversation, Policy.latest_wins())
+      {opened, _outcome} = ConversationRestore.apply(home, Outcome.completed(request, attachment))
+
+      assert Conversations.focused_id(opened) == id
+
+      assert Session.working_folder(session) ==
+               {:unavailable, {:interrupted_move, scratch_dir, target_dir}}
+
+      assert MingaAgent.WorkingFolder.read_only?(Session.working_folder(session))
+      assert {:error, {:conversation_read_only, line}} = Session.send_prompt(session, "Blocked")
+      assert line =~ Minga.Project.collapse_home(scratch_dir)
+      assert line =~ Minga.Project.collapse_home(target_dir)
+      assert {:user, "saved before interrupted transfer"} in Session.messages(session)
+    end
+
     test "a picker preview from a conversation stays in the conversation", %{tmp_dir: dir} do
       path = project_file!(dir, "preview.txt", "preview")
       {state, b, _draft} = dir |> project_home() |> add_conversation("Still here")

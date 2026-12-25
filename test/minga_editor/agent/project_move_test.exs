@@ -2280,7 +2280,9 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       refute_receive {:rm_rf_called, _}
       assert File.read!(Path.join(scratch_dir, "a-first.txt")) == "first"
       assert File.read!(Path.join(scratch_dir, "z-second.txt")) == "second"
-      assert Session.working_folder(session) == scratch
+
+      assert Session.working_folder(session) ==
+               {:unavailable, {:interrupted_move, scratch_dir, canon_existing}}
     end
 
     test "partially deleted source directory on :exdev cleanup restores deleted children from staged copy",
@@ -2847,7 +2849,15 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert File.read!(Path.join(aside, "keep-me.txt")) == "transferred payload"
       assert File.ls!(canon_dest) == [".git"]
-      assert Session.working_folder(session) == scratch
+
+      assert Session.working_folder(session) ==
+               {:unavailable, {:interrupted_move, scratch_dir, canon_dest}}
+
+      assert WorkingFolder.read_only?(Session.working_folder(session))
+      refusal = WorkingFolder.refusal(Session.working_folder(session))
+      assert refusal =~ Minga.Project.collapse_home(scratch_dir)
+      assert refusal =~ collapsed
+      assert {:error, :read_only} = Session.change_working_folder(session, {:project, canon_dest})
     end
 
     test "propagates :retain_target from early transfer error and cross-volume cleanup swap", %{
@@ -2893,7 +2903,9 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert File.read!(Path.join(aside_a, "a.txt")) == "first payload"
       assert File.read!(Path.join(scratch_a, "b.txt")) == "second payload"
-      assert Session.working_folder(session_a) == scratch_a_folder
+
+      assert Session.working_folder(session_a) ==
+               {:unavailable, {:interrupted_move, scratch_a, canon_a}}
 
       # Case B: cross-volume (:exdev) cleanup swap in do_delete_exdev_sources after a renamed entry.
       session_id_b = "session-exdev-cleanup-retain-#{System.unique_integer([:positive])}"
@@ -2950,7 +2962,9 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert File.read!(Path.join(aside_b, "a.txt")) == "renamed payload"
       assert File.read!(Path.join(scratch_b, "c.txt")) == "second exdev payload"
-      assert Session.working_folder(session_b) == scratch_b_folder
+
+      assert Session.working_folder(session_b) ==
+               {:unavailable, {:interrupted_move, scratch_b, canon_b}}
     end
 
     test "committed folder move durably supersedes surviving rollback checkpoint when checkpoint removal fails",
@@ -3076,7 +3090,9 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                )
 
       assert File.read!(Path.join(aside_id, "a.txt")) == "copy payload"
-      assert Session.working_folder(session_id_proc) == scratch_id_folder
+
+      assert Session.working_folder(session_id_proc) ==
+               {:unavailable, {:interrupted_move, scratch_id, canon_id}}
 
       # Case 2: :delete_failed entry has src already deleted (:enoent) and restoring dst -> src fails.
       session_id_enoent = "session-delete-failed-enoent-#{System.unique_integer([:positive])}"
@@ -3123,7 +3139,9 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert File.read!(Path.join(canon_enoent, "only-copy.txt")) == "precious payload"
       refute File.exists?(Path.join(scratch_enoent, "only-copy.txt"))
-      assert Session.working_folder(session_enoent) == scratch_enoent_folder
+
+      assert Session.working_folder(session_enoent) ==
+               {:unavailable, {:interrupted_move, scratch_enoent, canon_enoent}}
     end
 
     test "surviving stale rollback checkpoint never masks corrupted primary record on reopen, save, or staging",
@@ -3435,7 +3453,9 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert File.read!(Path.join(canon_rm, "a.txt")) == "copied payload"
       assert File.read!(Path.join(scratch_rm, "a.txt")) == "copied payload"
-      assert Session.working_folder(session_rm) == scratch_rm_folder
+
+      assert Session.working_folder(session_rm) ==
+               {:unavailable, {:interrupted_move, scratch_rm, canon_rm}}
 
       # Case 2: {:copied, ...} entry cannot verify source (src vanished) during rollback.
       session_id_missing = "session-copied-missing-src-#{System.unique_integer([:positive])}"
@@ -3482,7 +3502,9 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                )
 
       assert File.read!(Path.join(canon_missing, "a.txt")) == "copied payload"
-      assert Session.working_folder(session_missing) == scratch_missing_folder
+
+      assert Session.working_folder(session_missing) ==
+               {:unavailable, {:interrupted_move, scratch_missing, canon_missing}}
 
       # Case 3: restore_existing_dst gets {:error, :enoent} from restore_renamed_entry and must
       # return :retain_target rather than collapsing :enoent to :ok.
@@ -3526,7 +3548,9 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                )
 
       assert File.read!(Path.join(canon_enoent, "a.txt")) == "renamed payload"
-      assert Session.working_folder(session_enoent) == scratch_enoent_folder
+
+      assert Session.working_folder(session_enoent) ==
+               {:unavailable, {:interrupted_move, scratch_enoent, canon_enoent}}
     end
 
     test "persists transfer_pending checkpoint before moving files and detects interrupted mid-transfer reopen",
@@ -3592,7 +3616,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
           )
         end)
 
-      assert_receive :moved_first_entry, 2_000
+      assert_receive :moved_first_entry
 
       # Simulate process crash/kill mid-transfer after a.txt moved and b.txt stayed in scratch.
       Process.exit(mover, :kill)
@@ -3609,11 +3633,20 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         entries: ["a.txt", "b.txt"]
       }
 
-      assert {:error, {:interrupted_folder_transfer, ^expected_info}} =
-               SessionStore.load_recoverable(session_id, store_dir)
+      assert {:ok, record} = SessionStore.load_recoverable(session_id, store_dir)
+
+      assert record.stored_working_folder == %{
+               "kind" => "interrupted_move",
+               "root" => scratch_dir,
+               "target" => canon_target
+             }
+
+      assert [%{id: ^session_id}] = SessionStore.list(store_dir)
+      assert [{:conversation, %{id: ^session_id}}] = SessionStore.list_recoverable(store_dir)
+      assert {:ok, :resumable} = SessionStore.scratch_cleanup_status(scratch_dir, store_dir)
 
       assert {:error, {:interrupted_folder_transfer, ^expected_info}} =
-               SessionStore.scratch_cleanup_status(scratch_dir, store_dir)
+               SessionStore.save(record, store_dir)
 
       assert ProjectMove.format_error({:interrupted_folder_transfer, expected_info}) =~
                Minga.Project.collapse_home(canon_target)
@@ -3623,8 +3656,18 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
           provider_opts: [working_folder: {:project, dir}, project_root: dir]
         )
 
-      assert {:error, {:interrupted_folder_transfer, ^expected_info}} =
-               Session.load_session(reopened, session_id)
+      assert :ok = Session.load_session(reopened, session_id)
+
+      assert Session.working_folder(reopened) ==
+               {:unavailable, {:interrupted_move, scratch_dir, canon_target}}
+
+      assert WorkingFolder.read_only?(Session.working_folder(reopened))
+
+      assert {:error, {:conversation_read_only, refusal}} =
+               Session.send_prompt(reopened, "Blocked")
+
+      assert refusal =~ Minga.Project.collapse_home(scratch_dir)
+      assert refusal =~ Minga.Project.collapse_home(canon_target)
     end
 
     test "propagates :retain_target from non-dir :delete_failed rm_rf error and staged copy cleanup failure",
@@ -3674,7 +3717,9 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert File.read!(Path.join(canon_nd, "file.txt")) == "payload"
       assert File.read!(Path.join(scratch_nd, "file.txt")) == "payload"
-      assert Session.working_folder(session_nd) == scratch_nd_folder
+
+      assert Session.working_folder(session_nd) ==
+               {:unavailable, {:interrupted_move, scratch_nd, canon_nd}}
 
       # Case 2: staged :exdev copy fails after cp_r and rm_rf_fn fails removing the staged directory/file.
       session_id_stage = "session-stage-cleanup-fail-#{System.unique_integer([:positive])}"
@@ -3729,14 +3774,15 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert ProjectMove.format_error(elem(result_st, 1)) =~
                Minga.Project.collapse_home(stage_path)
 
-      assert Session.working_folder(session_st) == scratch_st_folder
+      assert Session.working_folder(session_st) ==
+               {:unavailable, {:interrupted_move, scratch_st, canon_st}}
     end
 
     test "retaining files on :retain_target rollback keeps transfer_pending checkpoint across successful compensating saves",
          %{tmp_dir: dir} do
       # Case 1: verify_persisted_folder_commit rejects late swap after candidate write,
       # rollback_with_transfer hits :retain_target, and compensating save succeeds (:ok);
-      # reopen must still surface {:interrupted_folder_transfer, ...} rather than scratch.
+      # live session locks into :interrupted_move and reopen preserves read-only recovery state.
       session_id_a = "session-retain-keeps-tp-#{System.unique_integer([:positive])}"
       {:scratch, scratch_a} = scratch_a_folder = WorkingFolder.scratch(session_id_a)
       store_dir = Path.join(dir, "store-retain-keeps-tp-#{System.unique_integer([:positive])}")
@@ -3794,13 +3840,18 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                  move_fn: move_arm_swap
                )
 
-      assert Session.working_folder(session_a) == scratch_a_folder
+      assert Session.working_folder(session_a) ==
+               {:unavailable, {:interrupted_move, scratch_a, canon_a}}
+
       stop_and_wait(session_a)
 
-      assert {:error,
-              {:interrupted_folder_transfer,
-               %{source_dir: ^scratch_a, target_dir: ^canon_a, entries: ["payload.txt"]}}} =
-               SessionStore.load_recoverable(session_id_a, store_dir)
+      assert {:ok, record_a} = SessionStore.load_recoverable(session_id_a, store_dir)
+
+      assert record_a.stored_working_folder == %{
+               "kind" => "interrupted_move",
+               "root" => scratch_a,
+               "target" => canon_a
+             }
 
       # Case 2: compensate_unreadable_final_commit saves restored (:ok) BEFORE rollback_with_transfer,
       # then rollback_with_transfer hits :retain_target; checkpoint with transfer_pending must survive.
@@ -3874,10 +3925,259 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       stop_and_wait(session_b)
 
+      assert {:ok, record_b} = SessionStore.load_recoverable(session_id_b, store_dir)
+
+      assert record_b.stored_working_folder == %{
+               "kind" => "interrupted_move",
+               "root" => scratch_b,
+               "target" => canon_b
+             }
+    end
+
+    test "newly created empty project is kept on :folder_commit_uncertain and :session_outcome_lost",
+         %{tmp_dir: dir} do
+      # Case 1: empty newly created destination on :folder_commit_uncertain keeps canonical/.git.
+      session_id_a = "session-empty-uncertain-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_a} = scratch_a_folder = WorkingFolder.scratch(session_id_a)
+      store_dir = Path.join(dir, "store-empty-uncertain-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(store_dir)
+      on_exit(fn -> File.rm_rf(scratch_a) end)
+
+      target_a = Path.join(dir, "empty-uncertain-project")
+      {:ok, binding_a} = MoveBinding.pin(target_a)
+      canon_a = binding_a.canonical_path
+
+      arm_final_a? = :atomics.new(1, [])
+      block_recovery_a? = :atomics.new(1, [])
+      rename_count_a = :atomics.new(1, [])
+
+      injector_a = fn
+        :before_session_snapshot_rename ->
+          if :atomics.compare_exchange(block_recovery_a?, 1, 2, 0) == :ok do
+            {:error, :compensating_save_failed}
+          else
+            :ok
+          end
+
+        :after_session_snapshot_rename ->
+          if :atomics.get(arm_final_a?, 1) == 1 do
+            if :atomics.add_get(rename_count_a, 1, 1) == 2 do
+              :atomics.put(block_recovery_a?, 1, 1)
+              {:error, :final_post_rename_fault}
+            else
+              :ok
+            end
+          else
+            :ok
+          end
+
+        :before_session_snapshot_recovery_sync ->
+          if :atomics.compare_exchange(block_recovery_a?, 1, 1, 2) == :ok do
+            {:error, :recovery_sync_unavailable}
+          else
+            :ok
+          end
+
+        _other ->
+          :ok
+      end
+
+      session_a =
+        start_native_scratch_session(dir, store_dir,
+          session_id: session_id_a,
+          session_store_fault_injector: injector_a,
+          provider_opts: [working_folder: scratch_a_folder, project_root: scratch_a]
+        )
+
+      Session.subscribe(session_a)
+      assert :ok = Session.send_prompt(session_a, "Initial empty turn")
+      assert_receive {:agent_event, ^session_a, {:status_changed, :idle}}
+
+      :atomics.put(arm_final_a?, 1, 1)
+
       assert {:error,
-              {:interrupted_folder_transfer,
-               %{source_dir: ^scratch_b, target_dir: ^canon_b, entries: ["payload-b.txt"]}}} =
-               SessionStore.load_recoverable(session_id_b, store_dir)
+              {:folder_commit_uncertain, ^canon_a,
+               {:snapshot_commit_uncertain, :final_post_rename_fault}, :compensating_save_failed}} =
+               ProjectMove.execute_move_io(
+                 session_a,
+                 scratch_a_folder,
+                 binding_a.target,
+                 true,
+                 move_binding: binding_a,
+                 session_id: session_id_a
+               )
+
+      assert File.dir?(canon_a)
+      assert File.dir?(Path.join(canon_a, ".git"))
+      assert Session.working_folder(session_a) == {:unavailable, {:uncertain_move, canon_a}}
+      stop_and_wait(session_a)
+
+      # Case 2: empty newly created destination when session dies mid-commit keeps canonical/.git.
+      session_id_b = "session-empty-lost-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_b} = scratch_b_folder = WorkingFolder.scratch(session_id_b)
+      on_exit(fn -> File.rm_rf(scratch_b) end)
+
+      target_b = Path.join(dir, "empty-lost-project")
+      {:ok, binding_b} = MoveBinding.pin(target_b)
+      canon_b = binding_b.canonical_path
+
+      kill_on_commit? = :atomics.new(1, [])
+
+      injector_b = fn
+        :before_session_snapshot_rename ->
+          if :atomics.compare_exchange(kill_on_commit?, 1, 1, 2) == :ok do
+            Process.exit(self(), :kill)
+          end
+
+          :ok
+
+        _other ->
+          :ok
+      end
+
+      session_b =
+        start_native_scratch_session(dir, store_dir,
+          session_id: session_id_b,
+          session_store_fault_injector: injector_b,
+          provider_opts: [working_folder: scratch_b_folder, project_root: scratch_b]
+        )
+
+      Session.subscribe(session_b)
+      assert :ok = Session.send_prompt(session_b, "Initial turn before crash")
+      assert_receive {:agent_event, ^session_b, {:status_changed, :idle}}
+
+      :atomics.put(kill_on_commit?, 1, 1)
+
+      assert {:error, {:session_outcome_lost, ^canon_b, {:killed, _}}} =
+               result_b =
+               ProjectMove.execute_move_io(
+                 session_b,
+                 scratch_b_folder,
+                 binding_b.target,
+                 true,
+                 move_binding: binding_b,
+                 session_id: session_id_b
+               )
+
+      assert ProjectMove.format_error(elem(result_b, 1)) =~ Minga.Project.collapse_home(canon_b)
+      assert File.ls!(canon_b) == [".git"]
+    end
+
+    test "frozen scratch manifest rejects unexpected new files and unreadable scratch directories cleanly",
+         %{tmp_dir: dir} do
+      # Case 1: unexpected file created in scratch_dir after manifest freeze rolls back frozen entry.
+      session_id_a = "session-frozen-unexpected-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_a} = scratch_a_folder = WorkingFolder.scratch(session_id_a)
+      on_exit(fn -> File.rm_rf(scratch_a) end)
+      File.write!(Path.join(scratch_a, "first.txt"), "frozen entry")
+
+      dest_a = Path.join(dir, "frozen-unexpected-dest")
+      File.mkdir_p!(Path.join(dest_a, ".git"))
+      {:ok, binding_a} = MoveBinding.pin(dest_a)
+      canon_a = binding_a.canonical_path
+
+      session_a =
+        start_session(
+          session_id: session_id_a,
+          provider_opts: [working_folder: scratch_a_folder, project_root: scratch_a]
+        )
+
+      spawn_late_file = fn src, dst ->
+        with :ok <- File.rename(src, dst) do
+          File.write!(Path.join(scratch_a, "late-comer.txt"), "appeared after freeze")
+        end
+      end
+
+      assert {:error, {:file_move_failed, ^scratch_a, {:unexpected_entries, ["late-comer.txt"]}}} =
+               ProjectMove.execute_move_io(
+                 session_a,
+                 scratch_a_folder,
+                 binding_a.target,
+                 true,
+                 move_binding: binding_a,
+                 session_id: session_id_a,
+                 move_fn: spawn_late_file
+               )
+
+      assert File.read!(Path.join(scratch_a, "first.txt")) == "frozen entry"
+      assert File.read!(Path.join(scratch_a, "late-comer.txt")) == "appeared after freeze"
+      refute File.exists?(Path.join(canon_a, "first.txt"))
+      assert Session.working_folder(session_a) == scratch_a_folder
+
+      # Case 2: :exdev copy syncs nested subdirectories, regular files, and symlinks before deleting src.
+      session_id_b = "session-exdev-sync-tree-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_b} = scratch_b_folder = WorkingFolder.scratch(session_id_b)
+      on_exit(fn -> File.rm_rf(scratch_b) end)
+
+      nested = Path.join(scratch_b, "sub/deep")
+      File.mkdir_p!(nested)
+      File.write!(Path.join(nested, "data.txt"), "synced payload")
+      File.ln_s!("data.txt", Path.join(nested, "link.txt"))
+
+      dest_b = Path.join(dir, "exdev-sync-dest")
+      File.mkdir_p!(Path.join(dest_b, ".git"))
+      {:ok, binding_b} = MoveBinding.pin(dest_b)
+      canon_b = binding_b.canonical_path
+
+      session_b =
+        start_session(
+          session_id: session_id_b,
+          provider_opts: [working_folder: scratch_b_folder, project_root: scratch_b]
+        )
+
+      assert {:ok, ^canon_b, false, true} =
+               ProjectMove.execute_move_io(
+                 session_b,
+                 scratch_b_folder,
+                 binding_b.target,
+                 true,
+                 move_binding: binding_b,
+                 session_id: session_id_b,
+                 move_fn: fn _src, _dst -> {:error, :exdev} end,
+                 cp_r_fn: &File.cp_r/2,
+                 rm_rf_fn: &File.rm_rf/1
+               )
+
+      assert File.read!(Path.join(canon_b, "sub/deep/data.txt")) == "synced payload"
+      assert File.read_link!(Path.join(canon_b, "sub/deep/link.txt")) == "data.txt"
+      refute File.exists?(scratch_b)
+      assert Session.working_folder(session_b) == {:project, canon_b}
+
+      # Case 3: unreadable scratch_dir surfaces {:file_move_failed, dir, reason} instead of collapsing to nil.
+      session_id_c = "session-frozen-unreadable-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_c} = scratch_c_folder = WorkingFolder.scratch(session_id_c)
+
+      on_exit(fn ->
+        _ = File.chmod(scratch_c, 0o700)
+        File.rm_rf(scratch_c)
+      end)
+
+      dest_c = Path.join(dir, "frozen-unreadable-dest")
+      {:ok, binding_c} = MoveBinding.pin(dest_c)
+      canon_c = binding_c.canonical_path
+
+      session_c =
+        start_session(
+          session_id: session_id_c,
+          provider_opts: [working_folder: scratch_c_folder, project_root: scratch_c]
+        )
+
+      File.chmod!(scratch_c, 0o000)
+
+      if match?({:error, :eacces}, File.ls(scratch_c)) do
+        assert {:error, {:file_move_failed, ^scratch_c, :eacces}} =
+                 ProjectMove.execute_move_io(
+                   session_c,
+                   scratch_c_folder,
+                   binding_c.target,
+                   true,
+                   move_binding: binding_c,
+                   session_id: session_id_c
+                 )
+
+        refute File.exists?(canon_c)
+        assert Session.working_folder(session_c) == scratch_c_folder
+      end
     end
   end
 end

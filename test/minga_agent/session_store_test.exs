@@ -3343,6 +3343,53 @@ defmodule MingaAgent.SessionStoreTest do
     end
   end
 
+  describe "folder rollback checkpoint" do
+    test "interrupted transfer stays visible in list, list_recoverable, and scratch_cleanup_status while blocking saves",
+         %{tmp_dir: dir} do
+      scratch_dir = Path.join(dir, "scratch-source")
+      target_dir = Path.join(dir, "target-project")
+      File.mkdir_p!(scratch_dir)
+      File.mkdir_p!(target_dir)
+
+      id = "interrupted-transfer-store"
+
+      data =
+        sample_data(id)
+        |> Map.put(:working_folder, {:scratch, scratch_dir})
+
+      assert :ok = SessionStore.save(data, dir)
+
+      assert {:ok, {:staged, _token}} =
+               SessionStore.stage_folder_rollback(id, dir,
+                 transfer_manifest: %{
+                   source_dir: scratch_dir,
+                   target_dir: target_dir,
+                   entries: ["note.txt"]
+                 }
+               )
+
+      assert File.dir?(Path.join(SessionStore.sessions_dir(dir), ".folder_rollback"))
+
+      assert [%{id: ^id}] = SessionStore.list(dir)
+      assert [{:conversation, %{id: ^id}}] = SessionStore.list_recoverable(dir)
+      assert SessionStore.stored_title(id, dir) == "Hello, how are you?"
+      assert {:ok, :resumable} = SessionStore.scratch_cleanup_status(scratch_dir, dir)
+
+      assert {:ok, loaded} = SessionStore.load_recoverable(id, dir)
+
+      assert loaded.stored_working_folder == %{
+               "kind" => "interrupted_move",
+               "root" => scratch_dir,
+               "target" => target_dir
+             }
+
+      assert {:error,
+              {:interrupted_folder_transfer,
+               %{source_dir: ^scratch_dir, target_dir: ^target_dir, entries: ["note.txt"]}}} =
+               SessionStore.save(data, dir)
+    end
+  end
+
   @spec start_faulted_store(
           MingaAgent.ArtifactStores.Runtime.t(),
           String.t(),

@@ -18656,7 +18656,11 @@ defmodule MingaAgent.Session do
           clear_newly_staged_folder_rollback(restarted, stage_result)
         end
 
-        restored = rollback_working_folder_change(restarted, previous, previous_running?)
+        restored =
+          restarted
+          |> rollback_working_folder_change(previous, previous_running?)
+          |> maybe_lock_interrupted_move(previous, new_root, reason)
+
         reply_folder_change_failure(restored, reason)
     end
   end
@@ -18693,7 +18697,9 @@ defmodule MingaAgent.Session do
         end
 
         restored =
-          rollback_working_folder_change(ctx.restarted, ctx.previous, ctx.previous_running?)
+          ctx.restarted
+          |> rollback_working_folder_change(ctx.previous, ctx.previous_running?)
+          |> maybe_lock_interrupted_move(ctx.previous, ctx.new_root, rollback_reason)
 
         reply_folder_change_failure(restored, rollback_reason)
     end
@@ -18731,7 +18737,9 @@ defmodule MingaAgent.Session do
         end
 
         restored =
-          rollback_working_folder_change(ctx.restarted, ctx.previous, ctx.previous_running?)
+          ctx.restarted
+          |> rollback_working_folder_change(ctx.previous, ctx.previous_running?)
+          |> maybe_lock_interrupted_move(ctx.previous, ctx.new_root, rollback_reason)
 
         reply_folder_change_failure(restored, rollback_reason)
     end
@@ -18844,7 +18852,9 @@ defmodule MingaAgent.Session do
         end
 
         restored =
-          rollback_working_folder_change(ctx.restarted, ctx.previous, ctx.previous_running?)
+          ctx.restarted
+          |> rollback_working_folder_change(ctx.previous, ctx.previous_running?)
+          |> maybe_lock_interrupted_move(ctx.previous, ctx.new_root, rollback_reason)
 
         reply_folder_change_failure(restored, rollback_reason)
 
@@ -18855,7 +18865,9 @@ defmodule MingaAgent.Session do
         end
 
         restored =
-          rollback_working_folder_change(ctx.restarted, ctx.previous, ctx.previous_running?)
+          ctx.restarted
+          |> rollback_working_folder_change(ctx.previous, ctx.previous_running?)
+          |> maybe_lock_interrupted_move(ctx.previous, ctx.new_root, rollback_reason)
 
         reply_folder_change_failure(restored, rollback_reason)
 
@@ -18869,7 +18881,8 @@ defmodule MingaAgent.Session do
           ctx.previous,
           ctx.previous_running?,
           rollback_reason,
-          stage_result
+          stage_result,
+          ctx.new_root
         )
     end
   end
@@ -18925,7 +18938,8 @@ defmodule MingaAgent.Session do
           ctx.previous,
           ctx.previous_running?,
           rollback_reason,
-          stage_result
+          stage_result,
+          ctx.new_root
         )
     end
   end
@@ -18986,7 +19000,9 @@ defmodule MingaAgent.Session do
         end
 
         restored =
-          rollback_working_folder_change(ctx.restarted, ctx.previous, ctx.previous_running?)
+          ctx.restarted
+          |> rollback_working_folder_change(ctx.previous, ctx.previous_running?)
+          |> maybe_lock_interrupted_move(ctx.previous, ctx.new_root, rollback_reason)
 
         reply_folder_change_failure(restored, rollback_reason)
 
@@ -19002,7 +19018,8 @@ defmodule MingaAgent.Session do
           ctx.previous,
           ctx.previous_running?,
           rollback_reason,
-          stage_result
+          stage_result,
+          ctx.new_root
         )
 
       _unreadable_or_other ->
@@ -19039,7 +19056,8 @@ defmodule MingaAgent.Session do
           clear_persisted_folder_rollback(ctx.candidate)
         end
 
-        reply_folder_change_failure(saved, rollback_reason)
+        locked = maybe_lock_interrupted_move(saved, ctx.previous, ctx.new_root, rollback_reason)
+        reply_folder_change_failure(locked, rollback_reason)
 
       {:error, persist_reason} ->
         # Primary on disk may already hold the non-pending `noticed` record, so keep any
@@ -19061,14 +19079,16 @@ defmodule MingaAgent.Session do
           state(),
           boolean(),
           term(),
-          {:staged | :already_staged, String.t()} | :disabled
+          {:staged | :already_staged, String.t()} | :disabled,
+          String.t()
         ) :: {:reply, {:error, term()}, state()}
   defp rollback_persisted_folder_change(
          restarted,
          previous,
          previous_running?,
          reason,
-         stage_result
+         stage_result,
+         new_root
        ) do
     restored = rollback_working_folder_change(restarted, previous, previous_running?)
 
@@ -19079,13 +19099,39 @@ defmodule MingaAgent.Session do
 
     case persist_session_transition(restored, save_opts) do
       {:ok, saved} ->
-        reply_folder_change_failure(saved, reason)
+        locked = maybe_lock_interrupted_move(saved, previous, new_root, reason)
+        reply_folder_change_failure(locked, reason)
 
       {:error, persist_reason} ->
-        reported = report_session_transition_failure(restored, persist_reason)
+        reported =
+          restored
+          |> maybe_lock_interrupted_move(previous, new_root, reason)
+          |> report_session_transition_failure(persist_reason)
+
         {:reply, {:error, {:rollback_persist_failed, reason, persist_reason}}, reported}
     end
   end
+
+  @spec maybe_lock_interrupted_move(state(), state(), String.t(), term()) :: state()
+  defp maybe_lock_interrupted_move(state, previous, target_dir, reason) do
+    if retained_target_error?(reason) do
+      source_dir =
+        folder_root(previous.working_folder) ||
+          folder_root(Keyword.get(previous.provider.opts, :working_folder)) ||
+          previous.workdir
+
+      state
+      |> stop_provider_lifecycle()
+      |> Map.put(:working_folder, {:unavailable, {:interrupted_move, source_dir, target_dir}})
+      |> say_read_only_line()
+    else
+      state
+    end
+  end
+
+  @spec folder_root(MingaAgent.WorkingFolder.t() | nil) :: String.t() | nil
+  defp folder_root(nil), do: nil
+  defp folder_root(folder), do: MingaAgent.WorkingFolder.root(folder)
 
   @spec run_before_commit(keyword()) ::
           {:ok, (-> :ok | :retain_target | {:error, term()}) | nil} | {:error, term()}

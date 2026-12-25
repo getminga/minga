@@ -262,6 +262,15 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
 
       assert diff.view_title =~ "wants to write " <> path <> "\n"
       assert diff.prompt == "Write #{path}?"
+
+      assert diff.hints == [
+               {"y", "once"},
+               {"a", "always"},
+               {"t", "this turn"},
+               {"n", "deny"},
+               {"]h", "next"},
+               {"esc", "back"}
+             ]
     end
   end
 
@@ -627,6 +636,13 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
     assert diff.view_title =~ dest
     assert diff.view_title =~ "creates directory and initializes with git init"
     assert diff.prompt == "Create #{dest} and move chat?"
+
+    assert diff.hints == [
+             {"y", "once"},
+             {"n", "deny"},
+             {"]h", "next"},
+             {"esc", "back"}
+           ]
   end
 
   test "move_to_project existing directory named with creation phrases still reports as existing and refused reports as unavailable" do

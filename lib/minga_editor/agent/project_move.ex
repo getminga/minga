@@ -49,6 +49,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           | {:mkdir_failed, String.t(), term()}
           | {:git_init_failed, String.t(), String.t()}
           | {:file_move_failed, String.t(), term()}
+          | {:session_outcome_lost, String.t(), term()}
           | term()
 
   @typedoc "A validated target waiting for scratch-file confirmation."
@@ -521,9 +522,8 @@ defmodule MingaEditor.Agent.ProjectMove do
           keyword()
         ) :: execute_result()
   defp perform_unbound_move(session, source, canonical, created?, move_files?, ops, call_opts) do
-    manifest = build_transfer_manifest(source, canonical, move_files?)
-
-    with new_folder <- WorkingFolder.at(canonical),
+    with {:ok, manifest} <- freeze_transfer_manifest(source, canonical, move_files?),
+         new_folder <- WorkingFolder.at(canonical),
          :ok <- ensure_movable_destination(new_folder),
          :ok <-
            call_change_working_folder(
@@ -532,13 +532,16 @@ defmodule MingaEditor.Agent.ProjectMove do
              Keyword.merge(call_opts,
                transfer_manifest: manifest,
                before_commit: fn ->
-                 finalize_scratch_after_move(source, canonical, move_files?, ops)
+                 finalize_scratch_after_move(source, canonical, move_files?, manifest, ops)
                end
              )
            ) do
       _ = cleanup_scratch_after_commit(source)
       {:ok, canonical, created?, move_files?}
     else
+      {:error, {:session_outcome_lost, reason}} ->
+        {:error, {:session_outcome_lost, canonical, reason}}
+
       {:error, {:retain_target_failure, reason}} ->
         {:error, {:retain_target_failure, reason, canonical}}
 
@@ -634,9 +637,9 @@ defmodule MingaEditor.Agent.ProjectMove do
          }
        ) do
     target_identity = created_identity || binding.identity
-    manifest = build_transfer_manifest(source, canonical, move_files?)
 
     with :ok <- verify_directory_identity(canonical, target_identity),
+         {:ok, manifest} <- freeze_transfer_manifest(source, canonical, move_files?),
          new_folder <- WorkingFolder.at(canonical),
          :ok <- ensure_movable_destination(new_folder),
          :ok <- verify_directory_identity(canonical, target_identity),
@@ -655,6 +658,7 @@ defmodule MingaEditor.Agent.ProjectMove do
                    canonical,
                    target_identity,
                    move_files?,
+                   manifest,
                    ops
                  )
                end
@@ -663,6 +667,12 @@ defmodule MingaEditor.Agent.ProjectMove do
       _ = cleanup_scratch_after_commit(source)
       {:ok, canonical, created?, move_files?}
     else
+      {:error, {:folder_commit_uncertain, _target, _uncertain_reason, _persist_reason}} = err ->
+        err
+
+      {:error, {:session_outcome_lost, reason}} ->
+        {:error, {:session_outcome_lost, canonical, reason}}
+
       {:error,
        {:retain_target_failure, {:staged_cleanup_failed, _stage, :move_target_changed}} =
            retain} ->
@@ -765,15 +775,31 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec move_scratch_files(String.t(), String.t(), transfer_ops()) :: :ok | {:error, move_error()}
   defp move_scratch_files(scratch_dir, target_dir, ops) do
-    with {:ok, _rollback} <- move_scratch_entries(scratch_dir, target_dir, ops) do
-      _ = WorkingFolder.cleanup_if_empty({:scratch, scratch_dir})
+    with {:ok, manifest} <- freeze_transfer_manifest({:scratch, scratch_dir}, target_dir, true),
+         :ok <- finalize_frozen_scratch_entries(scratch_dir, target_dir, manifest, ops) do
+      _ = cleanup_scratch_after_commit({:scratch, scratch_dir})
       :ok
     end
   end
 
-  @spec move_scratch_entries(String.t(), String.t(), transfer_ops()) ::
+  @spec finalize_frozen_scratch_entries(
+          String.t(),
+          String.t(),
+          %{source_dir: String.t(), target_dir: String.t(), entries: [String.t()]} | nil,
+          transfer_ops()
+        ) :: :ok | {:error, move_error()}
+  defp finalize_frozen_scratch_entries(scratch_dir, _target_dir, nil, _ops),
+    do: verify_scratch_drained(scratch_dir)
+
+  defp finalize_frozen_scratch_entries(scratch_dir, target_dir, %{entries: entries}, ops) do
+    with {:ok, _rollback} <- move_scratch_entries(scratch_dir, target_dir, entries, ops) do
+      :ok
+    end
+  end
+
+  @spec move_scratch_entries(String.t(), String.t(), [String.t()], transfer_ops()) ::
           {:ok, (-> :ok | :retain_target)} | {:error, move_error()}
-  defp move_scratch_entries(scratch_dir, target_dir, ops) do
+  defp move_scratch_entries(scratch_dir, target_dir, entries, ops) do
     ctx = %{
       scratch_dir: scratch_dir,
       source_identity: nil,
@@ -782,8 +808,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       ops: ops
     }
 
-    with {:ok, entries} <- File.ls(scratch_dir),
-         :ok <- check_scratch_collisions(scratch_dir, target_dir),
+    with :ok <- find_collision(entries, target_dir),
          {:ok, moved} <- transfer_entries(entries, ctx) do
       {:ok, fn -> rollback_transfer(moved, ctx) end}
     else
@@ -832,6 +857,10 @@ defmodule MingaEditor.Agent.ProjectMove do
   def format_error({:folder_commit_uncertain, target_dir, _uncertain_reason, _persist_reason}),
     do:
       "Move could not be confirmed on disk; any transferred files were left at #{Project.collapse_home(target_dir)}. Reopen the conversation before continuing."
+
+  def format_error({:session_outcome_lost, target_dir, _reason}),
+    do:
+      "Move could not be confirmed because the session stopped before replying; any created directory or files were left at #{Project.collapse_home(target_dir)}. Reopen the conversation before continuing."
 
   def format_error({:interrupted_folder_transfer, %{source_dir: src, target_dir: dst}}),
     do:
@@ -1070,19 +1099,27 @@ defmodule MingaEditor.Agent.ProjectMove do
           WorkingFolder.t(),
           String.t(),
           boolean(),
+          %{source_dir: String.t(), target_dir: String.t(), entries: [String.t()]} | nil,
           transfer_ops()
         ) ::
           :ok | {:ok, (-> :ok | :retain_target)} | {:error, move_error()}
-  defp finalize_scratch_after_move({:scratch, dir}, canonical, true, ops),
-    do: move_scratch_entries(dir, canonical, ops)
+  defp finalize_scratch_after_move({:scratch, dir}, _canonical, true, nil, _ops),
+    do: verify_scratch_drained(dir)
 
-  defp finalize_scratch_after_move({:scratch, _dir}, _canonical, false, _ops), do: :ok
+  defp finalize_scratch_after_move({:scratch, dir}, canonical, true, %{entries: entries}, ops),
+    do: move_scratch_entries(dir, canonical, entries, ops)
 
-  defp finalize_scratch_after_move(_other, _canonical, _move_files?, _ops), do: :ok
+  defp finalize_scratch_after_move({:scratch, _dir}, _canonical, false, _manifest, _ops), do: :ok
+
+  defp finalize_scratch_after_move(_other, _canonical, _move_files?, _manifest, _ops), do: :ok
 
   @spec cleanup_scratch_after_commit(WorkingFolder.t()) :: :ok
-  defp cleanup_scratch_after_commit({:scratch, _dir} = scratch) do
-    _ = WorkingFolder.cleanup_if_empty(scratch)
+  defp cleanup_scratch_after_commit({:scratch, dir} = scratch) do
+    case WorkingFolder.cleanup_if_empty(scratch) do
+      :ok -> _ = sync_directory(Path.dirname(dir))
+      _other -> :ok
+    end
+
     :ok
   end
 
@@ -1117,6 +1154,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           String.t(),
           FileIdentity.t() | nil,
           boolean(),
+          %{source_dir: String.t(), target_dir: String.t(), entries: [String.t()]} | nil,
           transfer_ops()
         ) :: :ok | {:ok, (-> :ok | :retain_target)} | {:error, move_error()}
   defp finalize_bound_scratch_after_move(
@@ -1125,10 +1163,26 @@ defmodule MingaEditor.Agent.ProjectMove do
          canonical,
          target_identity,
          true,
+         %{entries: entries},
          ops
        )
        when is_tuple(source_identity) and is_tuple(target_identity) do
-    move_bound_scratch_entries(dir, source_identity, canonical, target_identity, ops)
+    move_bound_scratch_entries(dir, source_identity, canonical, target_identity, entries, ops)
+  end
+
+  defp finalize_bound_scratch_after_move(
+         {:scratch, dir},
+         source_identity,
+         _canonical,
+         _dst_id,
+         true,
+         nil,
+         _ops
+       )
+       when is_tuple(source_identity) do
+    with :ok <- verify_directory_identity(dir, source_identity) do
+      verify_scratch_drained(dir)
+    end
   end
 
   defp finalize_bound_scratch_after_move(
@@ -1137,15 +1191,17 @@ defmodule MingaEditor.Agent.ProjectMove do
          canonical,
          _dst_id,
          move_files?,
+         manifest,
          ops
        ),
-       do: finalize_scratch_after_move(source, canonical, move_files?, ops)
+       do: finalize_scratch_after_move(source, canonical, move_files?, manifest, ops)
 
   @spec move_bound_scratch_entries(
           String.t(),
           FileIdentity.t(),
           String.t(),
           FileIdentity.t(),
+          [String.t()],
           transfer_ops()
         ) :: {:ok, (-> :ok | :retain_target)} | {:error, move_error()}
   defp move_bound_scratch_entries(
@@ -1153,6 +1209,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          source_identity,
          target_dir,
          target_identity,
+         entries,
          ops
        ) do
     ctx = %{
@@ -1166,8 +1223,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     with :ok <- verify_directory_identity(scratch_dir, source_identity),
          {:ok, ^target_dir} <- Root.canonical_path(target_dir),
          :ok <- verify_directory_identity(target_dir, target_identity),
-         {:ok, entries} <- File.ls(scratch_dir),
-         :ok <- check_scratch_collisions(scratch_dir, target_dir),
+         :ok <- find_collision(entries, target_dir),
          {:ok, moved} <- transfer_entries(entries, ctx) do
       {:ok, fn -> rollback_transfer(moved, ctx) end}
     else
@@ -1210,24 +1266,176 @@ defmodule MingaEditor.Agent.ProjectMove do
       transfer_single_entry(name, moved, ctx)
     end)
     |> case do
-      {:ok, moved} -> delete_exdev_sources(Enum.reverse(moved), ctx)
+      {:ok, moved} -> finish_transfer_entries(Enum.reverse(moved), ctx)
       {:error, _reason} = err -> err
     end
   end
 
-  @spec build_transfer_manifest(WorkingFolder.t(), String.t(), boolean()) ::
-          %{source_dir: String.t(), target_dir: String.t(), entries: [String.t()]} | nil
-  defp build_transfer_manifest({:scratch, dir}, canonical, true) do
-    case File.ls(dir) do
-      {:ok, [_ | _] = entries} ->
-        %{source_dir: dir, target_dir: canonical, entries: Enum.sort(entries)}
-
-      _empty_or_error ->
-        nil
+  @spec finish_transfer_entries([moved_entry()], transfer_ctx()) ::
+          {:ok, [moved_entry()]} | {:error, move_error()}
+  defp finish_transfer_entries(moved, ctx) do
+    with :ok <- sync_copied_destinations(moved, ctx),
+         {:ok, done} <- delete_exdev_sources(moved, ctx),
+         :ok <- finish_transfer_durability(done, ctx) do
+      {:ok, done}
     end
   end
 
-  defp build_transfer_manifest(_source, _canonical, _move_files?), do: nil
+  @spec finish_transfer_durability([moved_entry()], transfer_ctx()) ::
+          :ok | {:error, move_error()}
+  defp finish_transfer_durability(done, ctx) do
+    with :ok <- verify_scratch_drained(ctx.scratch_dir),
+         :ok <- sync_transfer_directories(ctx) do
+      :ok
+    else
+      {:error, reason} ->
+        case rollback_transfer(done, ctx) do
+          :ok -> {:error, reason}
+          :retain_target -> {:error, {:retain_target_failure, reason}}
+        end
+    end
+  end
+
+  @spec sync_copied_destinations([moved_entry()], transfer_ctx()) ::
+          :ok | {:error, move_error()}
+  defp sync_copied_destinations(moved, ctx) do
+    result =
+      Enum.reduce_while(moved, :ok, fn
+        {:copied, _src, dst}, :ok ->
+          case sync_transferred_tree(dst) do
+            :ok -> {:cont, :ok}
+            {:error, reason} -> {:halt, {:error, {:file_move_failed, dst, reason}}}
+          end
+
+        {:renamed, _src, _dst}, :ok ->
+          {:cont, :ok}
+      end)
+
+    case result do
+      :ok ->
+        case sync_directory(ctx.target_dir) do
+          :ok ->
+            :ok
+
+          {:error, reason} ->
+            rollback_sync_failure(moved, ctx, {:file_move_failed, ctx.target_dir, reason})
+        end
+
+      {:error, failure} ->
+        rollback_sync_failure(moved, ctx, failure)
+    end
+  end
+
+  @spec rollback_sync_failure([moved_entry()], transfer_ctx(), move_error()) ::
+          {:error, move_error()}
+  defp rollback_sync_failure(moved, ctx, failure) do
+    case rollback_transfer(moved, ctx) do
+      :ok -> {:error, failure}
+      :retain_target -> {:error, {:retain_target_failure, failure}}
+    end
+  end
+
+  @spec sync_transfer_directories(transfer_ctx()) :: :ok | {:error, move_error()}
+  defp sync_transfer_directories(ctx) do
+    with :ok <- sync_dir_result(ctx.target_dir) do
+      sync_dir_result(ctx.scratch_dir)
+    end
+  end
+
+  @spec sync_dir_result(String.t()) :: :ok | {:error, {:file_move_failed, String.t(), term()}}
+  defp sync_dir_result(dir) do
+    case sync_directory(dir) do
+      :ok -> :ok
+      {:error, reason} -> {:error, {:file_move_failed, dir, reason}}
+    end
+  end
+
+  @spec sync_transferred_tree(String.t()) :: :ok | {:error, term()}
+  defp sync_transferred_tree(path) do
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :regular}} -> sync_regular_file(path)
+      {:ok, %File.Stat{type: :directory}} -> sync_directory_tree(path)
+      {:ok, %File.Stat{type: :symlink}} -> :ok
+      {:ok, _other} -> :ok
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @spec sync_directory_tree(String.t()) :: :ok | {:error, term()}
+  defp sync_directory_tree(dir) do
+    with {:ok, children} <- File.ls(dir),
+         :ok <- sync_directory_children(dir, children) do
+      sync_directory(dir)
+    end
+  end
+
+  @spec sync_directory_children(String.t(), [String.t()]) :: :ok | {:error, term()}
+  defp sync_directory_children(dir, children) do
+    Enum.reduce_while(children, :ok, fn name, :ok ->
+      case sync_transferred_tree(Path.join(dir, name)) do
+        :ok -> {:cont, :ok}
+        {:error, _reason} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  @spec sync_regular_file(String.t()) :: :ok | {:error, term()}
+  defp sync_regular_file(path) do
+    case :file.open(String.to_charlist(path), [:read, :raw]) do
+      {:ok, io} ->
+        result = :file.sync(io)
+        _closed = :file.close(io)
+        result
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  @spec sync_directory(String.t()) :: :ok | {:error, term()}
+  defp sync_directory(dir) do
+    case :file.open(String.to_charlist(dir), [:read, :raw, :directory]) do
+      {:ok, io} ->
+        result = :file.sync(io)
+        _closed = :file.close(io)
+        result
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  @spec verify_scratch_drained(String.t()) :: :ok | {:error, move_error()}
+  defp verify_scratch_drained(scratch_dir) do
+    case File.ls(scratch_dir) do
+      {:ok, []} ->
+        :ok
+
+      {:ok, remaining} ->
+        {:error, {:file_move_failed, scratch_dir, {:unexpected_entries, Enum.sort(remaining)}}}
+
+      {:error, reason} ->
+        {:error, {:file_move_failed, scratch_dir, reason}}
+    end
+  end
+
+  @spec freeze_transfer_manifest(WorkingFolder.t(), String.t(), boolean()) ::
+          {:ok, %{source_dir: String.t(), target_dir: String.t(), entries: [String.t()]} | nil}
+          | {:error, move_error()}
+  defp freeze_transfer_manifest({:scratch, dir}, canonical, true) do
+    case File.ls(dir) do
+      {:ok, []} ->
+        {:ok, nil}
+
+      {:ok, entries} ->
+        {:ok, %{source_dir: dir, target_dir: canonical, entries: Enum.sort(entries)}}
+
+      {:error, reason} ->
+        {:error, {:file_move_failed, dir, reason}}
+    end
+  end
+
+  defp freeze_transfer_manifest(_source, _canonical, _move_files?), do: {:ok, nil}
 
   @spec put_elem_target({:retain_target_failure, term()}, String.t()) ::
           {:retain_target_failure, term(), String.t()}
@@ -1575,8 +1783,11 @@ defmodule MingaEditor.Agent.ProjectMove do
         :exit, {:timeout, _} ->
           await_folder_change_outcome(monitor_ref, outcome_ref)
 
+        :exit, {:noproc, _} ->
+          {:error, :no_session}
+
         :exit, reason ->
-          {:error, reason}
+          {:error, {:session_outcome_lost, reason}}
       end
 
     Process.demonitor(monitor_ref, [:flush])
@@ -1591,7 +1802,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         reply
 
       {:DOWN, ^monitor_ref, :process, _pid, reason} ->
-        {:error, reason}
+        {:error, {:session_outcome_lost, reason}}
     end
   end
 

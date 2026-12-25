@@ -27,6 +27,7 @@ defmodule MingaAgent.WorkingFolder do
           | {:gone, :project | :folder | :scratch, String.t()}
           | {:refused, String.t()}
           | {:uncertain_move, String.t()}
+          | {:interrupted_move, String.t(), String.t()}
           | :not_recorded
 
   @typedoc "A folder as a saved conversation records it. `nil` is a record without a folder entry."
@@ -326,6 +327,9 @@ defmodule MingaAgent.WorkingFolder do
   def stored({:unavailable, {:uncertain_move, path}}),
     do: %{"kind" => "uncertain_move", "root" => path}
 
+  def stored({:unavailable, {:interrupted_move, source_dir, target_dir}}),
+    do: %{"kind" => "interrupted_move", "root" => source_dir, "target" => target_dir}
+
   # A conversation shown somewhere else keeps the folder its record names, never this session's.
   def stored({:unavailable, {:elsewhere, recorded}}), do: stored(recorded)
   def stored({:unavailable, :not_recorded}), do: nil
@@ -355,6 +359,16 @@ defmodule MingaAgent.WorkingFolder do
   @spec restored(stored() | term(), evidence()) :: t()
   def restored(entry, evidence \\ &project_evidence/1)
   def restored(%{"kind" => "none"}, _evidence), do: {:unavailable, :none}
+
+  def restored(
+        %{"kind" => "interrupted_move", "root" => source_dir, "target" => target_dir},
+        _evidence
+      )
+      when is_binary(source_dir) and is_binary(target_dir) do
+    if printable_path?(source_dir) and printable_path?(target_dir),
+      do: {:unavailable, {:interrupted_move, source_dir, target_dir}},
+      else: {:unavailable, :not_recorded}
+  end
 
   def restored(%{"kind" => kind, "root" => root}, evidence) when is_binary(root) do
     if printable_path?(root),
@@ -472,6 +486,7 @@ defmodule MingaAgent.WorkingFolder do
   def read_only?({:unavailable, {:gone, _kind, _path}}), do: true
   def read_only?({:unavailable, {:refused, _path}}), do: true
   def read_only?({:unavailable, {:uncertain_move, _path}}), do: true
+  def read_only?({:unavailable, {:interrupted_move, _source_dir, _target_dir}}), do: true
   def read_only?({:unavailable, :not_recorded}), do: true
   def read_only?(_folder_or_new_without), do: false
 
@@ -604,6 +619,10 @@ defmodule MingaAgent.WorkingFolder do
 
   def refusal({:unavailable, {:uncertain_move, path}}) do
     "This conversation can only be read: the last folder move could not be confirmed on disk, and transferred files may remain at #{Project.collapse_home(path)}. Reopen the conversation before continuing."
+  end
+
+  def refusal({:unavailable, {:interrupted_move, source_dir, target_dir}}) do
+    "This conversation can only be read: a folder move from #{Project.collapse_home(source_dir)} to #{Project.collapse_home(target_dir)} left files unresolved. Reconcile those folders before starting a new conversation."
   end
 
   def refusal({:unavailable, :not_recorded}) do
