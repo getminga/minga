@@ -356,26 +356,72 @@ defmodule MingaEditor.Agent.ProjectMove do
     {{pending_move, retained_confirm}, state} =
       EditorState.clear_pending_project_move(state, session_id)
 
+    remaining_watches = reject_resync_watch(pending_watches, resync_entry)
+
     state
     |> retire_unresolved_early_failure(session_id, early_entry)
     |> retire_unresolved_resync_failure(session_id, resync_entry)
-    |> publish_early_exit_stop_notice(early_entry)
+    |> publish_early_exit_stop_notice(early_entry, resync_entry)
+    |> publish_resync_stop_notice(early_entry, resync_entry)
     |> publish_stopped_notice(
       open_confirm || retained_confirm,
       pending_move || preparing_input,
       restart_entry,
       stop_in_flight,
-      pending_watches
+      remaining_watches
     )
   end
 
+  @spec reject_resync_watch(
+          [{reference(), reference() | nil, WorkingFolder.t(), String.t(), :pending}],
+          term()
+        ) :: [{reference(), reference() | nil, WorkingFolder.t(), String.t(), :pending}]
+  defp reject_resync_watch(watches, {:retired_executing, retired_ref, _target, _mf?}) do
+    Enum.reject(watches, fn {ref, _mon, _src, _target, _st} -> ref == retired_ref end)
+  end
+
+  defp reject_resync_watch(watches, _resync_entry), do: watches
+
   @spec publish_early_exit_stop_notice(
           EditorState.t(),
-          {reference(), String.t(), :unmoved | :unconfirmed} | nil
+          {reference(), String.t(), :unmoved | :unconfirmed} | nil,
+          term()
         ) :: EditorState.t()
-  defp publish_early_exit_stop_notice(state, nil), do: state
+  defp publish_early_exit_stop_notice(state, nil, _resync_entry), do: state
 
-  defp publish_early_exit_stop_notice(state, {_ref, early_target, :unmoved}) do
+  defp publish_early_exit_stop_notice(
+         state,
+         {early_ref, early_target, :unmoved},
+         {:retired_executing, early_ref, _target_path, _mf?}
+       ) do
+    display = Project.collapse_home(early_target)
+
+    message =
+      "Could not confirm whether chat moved to #{display} before the chat session ended; scratch files were not moved and remain in Scratch."
+
+    state
+    |> NoticeWorkflow.publish(message)
+    |> NoticeWorkflow.publish_failure(message)
+    |> MingaEditor.schedule_render(16)
+  end
+
+  defp publish_early_exit_stop_notice(
+         state,
+         {early_ref, early_target, :unconfirmed},
+         {:retired_executing, early_ref, _target_path, _mf?}
+       ) do
+    display = Project.collapse_home(early_target)
+
+    message =
+      "Could not confirm whether chat or scratch files moved to #{display} before the chat session ended."
+
+    state
+    |> NoticeWorkflow.publish(message)
+    |> NoticeWorkflow.publish_failure(message)
+    |> MingaEditor.schedule_render(16)
+  end
+
+  defp publish_early_exit_stop_notice(state, {_ref, early_target, :unmoved}, _resync_entry) do
     display = Project.collapse_home(early_target)
 
     message =
@@ -384,9 +430,10 @@ defmodule MingaEditor.Agent.ProjectMove do
     state
     |> NoticeWorkflow.publish(message)
     |> NoticeWorkflow.publish_failure(message)
+    |> MingaEditor.schedule_render(16)
   end
 
-  defp publish_early_exit_stop_notice(state, {_ref, early_target, :unconfirmed}) do
+  defp publish_early_exit_stop_notice(state, {_ref, early_target, :unconfirmed}, _resync_entry) do
     display = Project.collapse_home(early_target)
 
     message =
@@ -395,7 +442,55 @@ defmodule MingaEditor.Agent.ProjectMove do
     state
     |> NoticeWorkflow.publish(message)
     |> NoticeWorkflow.publish_failure(message)
+    |> MingaEditor.schedule_render(16)
   end
+
+  @spec publish_resync_stop_notice(
+          EditorState.t(),
+          {reference(), String.t(), :unmoved | :unconfirmed} | nil,
+          term()
+        ) :: EditorState.t()
+  defp publish_resync_stop_notice(
+         state,
+         {early_ref, _early_target, _kind},
+         {:retired_executing, early_ref, _target_path, _move_files?}
+       ) do
+    state
+  end
+
+  defp publish_resync_stop_notice(
+         state,
+         _early_entry,
+         {:retired_executing, _retired_ref, target_path, true}
+       ) do
+    display = Project.collapse_home(target_path)
+
+    message =
+      "Could not confirm whether chat or scratch files moved to #{display} before the chat session ended."
+
+    state
+    |> NoticeWorkflow.publish(message)
+    |> NoticeWorkflow.publish_failure(message)
+    |> MingaEditor.schedule_render(16)
+  end
+
+  defp publish_resync_stop_notice(
+         state,
+         _early_entry,
+         {:retired_executing, _retired_ref, target_path, false}
+       ) do
+    display = Project.collapse_home(target_path)
+
+    message =
+      "Could not confirm whether chat moved to #{display} before the chat session ended."
+
+    state
+    |> NoticeWorkflow.publish(message)
+    |> NoticeWorkflow.publish_failure(message)
+    |> MingaEditor.schedule_render(16)
+  end
+
+  defp publish_resync_stop_notice(state, _early_entry, _resync_entry), do: state
 
   @spec pending_watches_for_session(EditorState.t(), String.t()) :: [
           {reference(), reference() | nil, WorkingFolder.t(), String.t(), :pending}
@@ -513,11 +608,12 @@ defmodule MingaEditor.Agent.ProjectMove do
          {_ref, _mon, _src, target_path, :pending} | _
        ]) do
     display = Project.collapse_home(target_path)
+    message = "Could not confirm scratch file transfer for #{display}: the chat session ended."
 
-    NoticeWorkflow.publish(
-      state,
-      "Could not confirm scratch file transfer for #{display}: the chat session ended."
-    )
+    state
+    |> NoticeWorkflow.publish(message)
+    |> NoticeWorkflow.publish_failure(message)
+    |> MingaEditor.schedule_render(16)
   end
 
   defp publish_stopped_notice(state, nil, nil, nil, nil, _watches), do: state
@@ -1069,7 +1165,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         state
         |> EditorState.finish_project_move(session_id, ref)
         |> retire_unresolved_failure(session_id, ref)
-        |> EditorState.clear_pending_folder_resync(session_id)
+        |> clear_resync_and_retire_unresolved(session_id)
         |> maybe_clear_stale_early_exit_scratch_check(session_id, ref, canonical, move_files?)
         |> EditorState.note_conversation_folder_event(session_id)
         |> Conversations.update(session_id, &Conversation.in_project(&1, canonical))
@@ -1081,7 +1177,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         state
         |> EditorState.finish_project_move(session_id, ref)
         |> retire_unresolved_failure(session_id, ref)
-        |> EditorState.clear_pending_folder_resync(session_id)
+        |> clear_resync_and_retire_unresolved(session_id)
         |> EditorState.note_conversation_folder_event(session_id)
         |> reconcile_committed_folder(session_id, WorkingFolder.at(canonical),
           activate_if_active?: true
@@ -1311,7 +1407,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          {:ok, canonical, _created?, move_files?}
        ) do
     state
-    |> EditorState.clear_pending_folder_resync(session_id)
+    |> clear_resync_and_retire_unresolved(session_id)
     |> maybe_clear_stale_early_exit_scratch_check(session_id, nil, canonical, move_files?)
     |> EditorState.note_conversation_folder_event(session_id)
     |> Conversations.update(session_id, &Conversation.in_project(&1, canonical))
@@ -1329,7 +1425,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     message = format_post_commit_error(canonical, reason)
 
     state
-    |> EditorState.clear_pending_folder_resync(session_id)
+    |> clear_resync_and_retire_unresolved(session_id)
     |> EditorState.note_conversation_folder_event(session_id)
     |> reconcile_committed_folder(session_id, WorkingFolder.at(canonical),
       activate_if_active?: false
@@ -1733,6 +1829,8 @@ defmodule MingaEditor.Agent.ProjectMove do
          session_id,
          {:retired_executing, retired_ref, source, target_path, move_files?}
        ) do
+    state = clear_resync_and_retire_unresolved(state, session_id)
+
     case pop_resolved_watch(state, retired_ref) do
       {{:resolved, watch_result, published?}, state} ->
         state =
@@ -1760,6 +1858,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     display = Project.collapse_home(target_path)
 
     state
+    |> clear_resync_and_retire_unresolved(session_id)
     |> EditorState.put_pending_folder_resync(session_id, :folder_only)
     |> NoticeWorkflow.publish(
       "Move to #{display} was interrupted when the chat session restarted."
@@ -1851,6 +1950,12 @@ defmodule MingaEditor.Agent.ProjectMove do
        do: retire_unresolved_failure(state, session_id, ref)
 
   defp retire_unresolved_restart_failure(state, _session_id, _other), do: state
+
+  @spec clear_resync_and_retire_unresolved(EditorState.t(), String.t()) :: EditorState.t()
+  defp clear_resync_and_retire_unresolved(state, session_id) do
+    {displaced, state} = EditorState.pop_pending_folder_resync(state, session_id)
+    retire_unresolved_resync_failure(state, session_id, displaced)
+  end
 
   @spec resolve_unresolved_queued_move(
           EditorState.t(),

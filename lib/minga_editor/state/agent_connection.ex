@@ -843,8 +843,7 @@ defmodule MingaEditor.State.AgentConnection do
             {:retired_executing, ref, source, target_path, move_files?}
           ),
         early_exit_scratch_checks: early_checks,
-        restart_reconcile_tokens: Map.delete(connection.restart_reconcile_tokens, session_id),
-        pending_folder_resyncs: Map.delete(connection.pending_folder_resyncs, session_id)
+        restart_reconcile_tokens: Map.delete(connection.restart_reconcile_tokens, session_id)
     }
   end
 
@@ -1036,7 +1035,6 @@ defmodule MingaEditor.State.AgentConnection do
     remaining_restart = Map.delete(connection.restart_pending_project_moves, session_id)
     remaining_retries = Map.delete(connection.restart_reconcile_retries, session_id)
     remaining_tokens = Map.delete(connection.restart_reconcile_tokens, session_id)
-    remaining_resyncs = Map.delete(connection.pending_folder_resyncs, session_id)
 
     {{move, confirm},
      %{
@@ -1048,8 +1046,7 @@ defmodule MingaEditor.State.AgentConnection do
          preparing_project_moves: remaining_preparing,
          restart_pending_project_moves: remaining_restart,
          restart_reconcile_retries: remaining_retries,
-         restart_reconcile_tokens: remaining_tokens,
-         pending_folder_resyncs: remaining_resyncs
+         restart_reconcile_tokens: remaining_tokens
      }}
   end
 
@@ -1162,9 +1159,7 @@ defmodule MingaEditor.State.AgentConnection do
              restart_pending_project_moves: restart_pending,
              scratch_transfer_watches: watches,
              early_exit_scratch_checks: early_checks,
-             restart_reconcile_tokens:
-               Map.delete(connection.restart_reconcile_tokens, session_id),
-             pending_folder_resyncs: Map.delete(connection.pending_folder_resyncs, session_id)
+             restart_reconcile_tokens: Map.delete(connection.restart_reconcile_tokens, session_id)
          }}
 
       _other ->
