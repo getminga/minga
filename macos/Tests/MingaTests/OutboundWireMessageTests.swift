@@ -34,7 +34,7 @@ struct OutboundWireMessageTests {
         case gitOpenFile, gitOpenDiff, gitPush, gitPull, gitFetch, gitCommitAmend, gitPullAndRetry, spaceLeaderGesture, whichKeyPress
         case whichKeyBack, findPasteboardSearch, chatScrolledAwayFromBottom, chatReturnedToBottom, chatVisibleAnchor, scrollToLine, scrollToVisualRank
         case foldToggleAtLine, focusWindow, paneRowFit, configQuery, configUpdate, notificationDismiss, notificationAction
-        case observatoryInspect, fontSizeAdjust, searchFocus, searchQuery, searchNext, searchPrevious, searchReplace, searchReplaceAll
+        case fontSizeAdjust, searchFocus, searchQuery, searchNext, searchPrevious, searchReplace, searchReplaceAll
         case searchDismiss
 
         // swiftlint:disable:next cyclomatic_complexity function_body_length
@@ -140,7 +140,6 @@ struct OutboundWireMessageTests {
             case .configUpdate: self = .configUpdate
             case .notificationDismiss: self = .notificationDismiss
             case .notificationAction: self = .notificationAction
-            case .observatoryInspect: self = .observatoryInspect
             case .fontSizeAdjust: self = .fontSizeAdjust
             case .searchFocus: self = .searchFocus
             case .searchQuery: self = .searchQuery
@@ -369,7 +368,6 @@ struct OutboundWireMessageTests {
         (.configUpdate(key: "font_size", value: .float(13.5)), .fixture("gui_action.config_update.font_size_5")),
         (.notificationDismiss(id: "n-1"), .fixture("gui_action.notification_dismiss.typical")),
         (.notificationAction(id: "n-1", actionID: "retry λ"), .fixture("gui_action.notification_action.typical")),
-        (.observatoryInspect(pid: "<0.123.0>"), .fixture("gui_action.observatory_inspect.typical")),
         (.fontSizeAdjust(direction: 1), .fixture("gui_action.font_size_adjust.increase")),
         (.searchFocus(replaceMode: false), .fixture("gui_action.search_focus.find")),
         (.searchFocus(replaceMode: true), .fixture("gui_action.search_focus.replace")),

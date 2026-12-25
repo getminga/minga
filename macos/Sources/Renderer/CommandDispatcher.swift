@@ -2210,25 +2210,6 @@ struct GitStatusProjection: Sendable {
     }
 }
 
-/// The sidebar host a chrome snapshot holds, as `SidebarHostState` takes it.
-struct SidebarHostProjection: Sendable {
-    let activeID: String
-    let sidebars: [Wire.SidebarMetadata]
-
-    /// The host `chrome` holds, or an empty host when no frame sent one.
-    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> SidebarHostProjection {
-        let host = chrome.sidebars
-        return SidebarHostProjection(activeID: host?.activeID ?? "", sidebars: (host?.sidebars ?? []).map(Wire.SidebarMetadata.init))
-    }
-}
-
-extension Wire.ObservatoryNode {
-    /// The processes of the visible Observatory `chrome` holds, or nil while it is hidden.
-    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> [Wire.ObservatoryNode]? {
-        chrome.observatory?.map(Wire.ObservatoryNode.init)
-    }
-}
-
 private extension Wire.FileTreeEntry {
     /// The row as Swift's retired `gui_file_tree` decoder handed it over: its flag bits split out, any non-zero guide drawn, and its icon colour split into channels.
     init(_ row: MingaFileTreeRow) {
@@ -2245,28 +2226,6 @@ private extension Wire.FileTreeEntry {
             name: row.name, relPath: row.relPath, editingType: row.editingType, editingText: row.editingText,
             editingTextIsLossy: row.editingTextIsLossy, pathIsLossy: row.pathIsLossy,
             editingToken: row.editingToken, heatLevel: row.heatLevel
-        )
-    }
-}
-
-private extension Wire.SidebarMetadata {
-    /// The sidebar as Swift's retired `gui_sidebars` decoder handed it over: flag bit 0 is visible, bit 1 focused, and badge 0xFFFF means no badge.
-    init(_ sidebar: MingaSidebar) {
-        self.init(
-            id: sidebar.id, displayName: sidebar.displayName, semanticKind: sidebar.semanticKind, icon: sidebar.icon, order: sidebar.order,
-            visible: sidebar.flags & 0x01 != 0, focused: sidebar.flags & 0x02 != 0, preferredWidth: sidebar.preferredWidth,
-            badgeCount: sidebar.badgeCount == .max ? nil : sidebar.badgeCount
-        )
-    }
-}
-
-private extension Wire.ObservatoryNode {
-    /// The node as Swift's retired `gui_observatory` decoder handed it over, with its sparkline samples scaled to 0...1.
-    init(_ node: MingaObservatoryNode) {
-        self.init(
-            pid: node.pid, parentPid: node.parentPID, name: node.name, processClass: node.processClass, depth: node.depth,
-            memory: node.memory, messageQueueLen: node.messageQueueLength, reductions: node.reductions,
-            sparkline: node.samples.map { Float($0) / 65535.0 }
         )
     }
 }
@@ -2490,32 +2449,6 @@ extension Wire.EditorNotification {
     /// The notification cards `chrome` holds, or none when a keyframe left them out.
     nonisolated static func projected(from chrome: MingaChromeSnapshot) -> [Wire.EditorNotification] {
         (chrome.notifications ?? []).map(Wire.EditorNotification.init)
-    }
-}
-
-/// The edit timeline a chrome snapshot holds, as `EditTimelineState` takes it.
-struct EditTimelineProjection: Sendable {
-    let visible: Bool
-    let viewingIndex: UInt16
-    let entries: [Wire.TimelineEntry]
-    let files: [Wire.TimelineFile]
-    let generation: UInt32
-
-    /// The timeline `chrome` holds, or the hidden timeline when a keyframe left it out.
-    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> EditTimelineProjection {
-        guard let timeline = chrome.editTimeline else {
-            return EditTimelineProjection(visible: false, viewingIndex: 0xFFFF, entries: [], files: [], generation: 0)
-        }
-        return EditTimelineProjection(
-            visible: timeline.visible, viewingIndex: timeline.viewingIndex,
-            entries: timeline.entries.map {
-                Wire.TimelineEntry(entryID: $0.entryID, index: $0.index, toolName: $0.toolName, timestampDelta: $0.timestampDelta)
-            },
-            files: timeline.files.map {
-                Wire.TimelineFile(path: $0.path, entryCount: $0.entryCount, linesAdded: $0.linesAdded, linesRemoved: $0.linesRemoved, reviewStatus: $0.reviewStatus)
-            },
-            generation: timeline.generation
-        )
     }
 }
 

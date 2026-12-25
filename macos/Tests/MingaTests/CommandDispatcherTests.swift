@@ -686,10 +686,6 @@ struct CommandDispatcherRoutingTests {
     @MainActor func canonicalChromeCompatibilityParity() {
         let feed = StatusBarFeed()
         let gui = feed.gui
-        let sidebar = Wire.SidebarMetadata(
-            id: "file_tree", displayName: "File Tree", semanticKind: "file_tree", icon: "folder", order: 10,
-            visible: true, focused: true, preferredWidth: 30, badgeCount: nil
-        )
         let status = StatusBarUpdate(
             contentKind: 0, mode: 0, cursorLine: 1, cursorCol: 1, lineCount: 1,
             flags: 0x02, lspStatus: 0, gitBranch: "feature/publication",
@@ -701,8 +697,7 @@ struct CommandDispatcherRoutingTests {
             backgroundSubagentCount: 0,
             backgroundSubagentLabel: ""
         )
-        feed.send(chrome: CoreFrameHarness.sidebars(activeId: "file_tree", sidebars: [sidebar])
-            + CoreFrameHarness.fileTree(treeState: FileTreeVisibilityState.ready.rawValue, rootPath: "/tmp")
+        feed.send(chrome: CoreFrameHarness.fileTree(treeState: FileTreeVisibilityState.ready.rawValue, rootPath: "/tmp")
             + CoreFrameHarness.statusBar(status)
             + CoreFrameHarness.gitStatus(branchName: "feature/publication", entryBasePath: "/tmp", panelID: 1, commitTargetID: 101))
 
@@ -752,15 +747,8 @@ struct CommandDispatcherRoutingTests {
     @Test("a keyframe that sends none of the sidebar surfaces hides each one")
     @MainActor func sidebarSurfacesHideWhenAKeyframeSendsNone() throws {
         let (harness, dispatcher, gui) = makeCoreDispatcher()
-        let sidebar = Wire.SidebarMetadata(
-            id: "git_status", displayName: "Git", semanticKind: "git_status", icon: "", order: 0,
-            visible: true, focused: false, preferredWidth: 30, badgeCount: 3
-        )
-        let node = Wire.ObservatoryNode(pid: "<0.1.0>", parentPid: "", name: "Root", processClass: 0, depth: 0, memory: 1, messageQueueLen: 0, reductions: 1, sparkline: [])
         harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.fileTree(rootPath: "/project")
-            + CoreFrameHarness.gitStatus(branchName: "main", panelID: 41, commitTargetID: 101)
-            + CoreFrameHarness.sidebars(activeId: "git_status", sidebars: [sidebar])
-            + CoreFrameHarness.observatory(nodes: [node]))
+            + CoreFrameHarness.gitStatus(branchName: "main", panelID: 41, commitTargetID: 101))
         #expect(gui.fileTreeState.visible && gui.gitStatusState.snapshot.visible)
 
         // A delta that sends none keeps every surface as it was.
@@ -2873,12 +2861,7 @@ struct CommandDispatcherStagingTests {
         harness.send([.registerFont(id: 7, family: "Menlo")], to: dispatcher, connectionID: 1)
         harness.send(CoreFrameHarness.keyframe(frameSeq: 90, generation: 40, [
             .guiWindowContent(data: try windowContent()),
-        ]), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["old.ex"]) + CoreFrameHarness.editTimeline(
-            visible: true,
-            viewingIndex: 0,
-            entries: [Wire.TimelineEntry(entryID: "old-entry", index: 0, toolName: "edit", timestampDelta: 0)],
-            generation: 41
-        ), connectionID: 1)
+        ]), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["old.ex"]), connectionID: 1)
         harness.send([.protocolError(message: "old handshake failed")], to: dispatcher, connectionID: 1)
         #expect(gui.protocolErrorState.isPresented)
         let oldSnapshot = try #require(dispatcher.committedEditorSnapshot)

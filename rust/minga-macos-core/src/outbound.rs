@@ -467,8 +467,6 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
             low_power: s.flags[0],
             thermal_state: s.u8s[0],
         },
-        // observatory_inspect: bytes[0] pid.
-        op::GUI_ACTION_OBSERVATORY_INSPECT => GuiAction::ObservatoryInspect { pid: s.bytes(0) },
         // font_size_adjust: kind adjustment (0 decrease, 1 increase, 2 reset).
         op::GUI_ACTION_FONT_SIZE_ADJUST => GuiAction::FontSizeAdjust {
             adjustment: match s.kind {

@@ -2379,22 +2379,6 @@ mod ffi_tests {
         )
         .unwrap();
 
-        // gui_edit_timeline: visible, viewing index 1, one entry, one file, generation 5 and the entry's id.
-        let mut timeline = vec![1];
-        write_u16(&mut timeline, 1);
-        timeline.extend_from_slice(&[1, 0, 9]);
-        timeline.extend_from_slice(b"edit_file");
-        write_u32(&mut timeline, 1200);
-        timeline.push(1);
-        s16(&mut timeline, b"lib/a.ex");
-        timeline.push(1);
-        write_u32(&mut timeline, 4);
-        write_u32(&mut timeline, 2);
-        timeline.push(1);
-        write_u32(&mut timeline, 5);
-        s16(&mut timeline, b"e-1");
-        frame_commands.extend(len16(opcodes::GUI_EDIT_TIMELINE, &timeline));
-
         // gui_empty_state version 2: the header, one "next actions" section with one action.
         let mut home = vec![2];
         for text in [&b"minga"[..], b"~/src/minga", b"main", b""] {
@@ -2562,46 +2546,6 @@ mod ffi_tests {
                 &mut action
             ));
 
-            let mut timeline = MingaEditTimeline::default();
-            assert!(minga_chrome_snapshot_edit_timeline(first, &mut timeline));
-            assert_eq!(
-                (
-                    timeline.visible,
-                    timeline.viewing_index,
-                    timeline.generation,
-                    timeline.entry_count,
-                    timeline.file_count
-                ),
-                (1, 1, 5, 1, 1)
-            );
-            let mut entry = MingaEditTimelineEntry::default();
-            assert!(minga_chrome_snapshot_edit_timeline_entry(
-                first, 0, &mut entry
-            ));
-            assert_eq!(
-                (
-                    entry.index,
-                    text(entry.tool_name),
-                    entry.timestamp_delta,
-                    text(entry.entry_id)
-                ),
-                (0, b"edit_file".to_vec(), 1200, b"e-1".to_vec())
-            );
-            let mut file = MingaEditTimelineFile::default();
-            assert!(minga_chrome_snapshot_edit_timeline_file(
-                first, 0, &mut file
-            ));
-            assert_eq!(
-                (
-                    text(file.path),
-                    file.entry_count,
-                    file.lines_added,
-                    file.lines_removed,
-                    file.review_status
-                ),
-                (b"lib/a.ex".to_vec(), 1, 4, 2, 1)
-            );
-
             let mut home = MingaEmptyState::default();
             assert!(minga_chrome_snapshot_empty_state(first, &mut home));
             assert_eq!(
@@ -2754,7 +2698,6 @@ mod ffi_tests {
 
             for same in [
                 minga_chrome_snapshot_same_notifications,
-                minga_chrome_snapshot_same_edit_timeline,
                 minga_chrome_snapshot_same_empty_state,
                 minga_chrome_snapshot_same_config_state,
                 minga_chrome_snapshot_same_menu_bar,
@@ -2767,7 +2710,6 @@ mod ffi_tests {
             assert!(!minga_chrome_snapshot_same_empty_state(second, first));
             for same in [
                 minga_chrome_snapshot_same_notifications,
-                minga_chrome_snapshot_same_edit_timeline,
                 minga_chrome_snapshot_same_config_state,
                 minga_chrome_snapshot_same_menu_bar,
                 minga_chrome_snapshot_same_theme,
@@ -3163,44 +3105,6 @@ mod ffi_tests {
                 out
             }),
         );
-        // gui_sidebars v1: one visible git sidebar with no badge.
-        let mut sidebars = vec![1];
-        write_u16(&mut sidebars, 1);
-        write_string16(&mut sidebars, b"git").unwrap();
-        for text in [&b"git"[..], b"Git", b"git_status", b"G"] {
-            write_string16(&mut sidebars, text).unwrap();
-        }
-        write_u16(&mut sidebars, 2);
-        sidebars.push(0x01);
-        write_u16(&mut sidebars, 40);
-        write_u16(&mut sidebars, 0xFFFF);
-        frame.extend(len32(opcodes::GUI_SIDEBARS, sidebars));
-        // gui_observatory: a visible header, one node, and two sparklines for it of which the last wins.
-        let mut observatory = vec![0x01];
-        write_u16(&mut observatory, 3);
-        observatory.push(1);
-        write_u16(&mut observatory, 1);
-        let mut node = Vec::new();
-        write_string8(&mut node, b"<0.1.0>").unwrap();
-        write_string8(&mut node, b"").unwrap();
-        write_string16(&mut node, b"root").unwrap();
-        node.extend_from_slice(&[0, 0]);
-        write_u32(&mut node, 1024);
-        write_u16(&mut node, 3);
-        write_u32(&mut node, 77);
-        observatory.push(0x02);
-        write_u16(&mut observatory, node.len() as u16);
-        observatory.extend(node);
-        let mut sparklines = Vec::new();
-        for sample in [1u16, 65535] {
-            write_string8(&mut sparklines, b"<0.1.0>").unwrap();
-            sparklines.push(1);
-            write_u16(&mut sparklines, sample);
-        }
-        observatory.push(0x03);
-        write_u16(&mut observatory, sparklines.len() as u16);
-        observatory.extend(sparklines);
-        frame.extend(len32(opcodes::GUI_OBSERVATORY, observatory));
         frame.extend_from_slice(&keyframe[keyframe.len() - 9..]);
 
         // A delta that selects row b and drops focus.
@@ -3416,71 +3320,10 @@ mod ffi_tests {
             ));
             assert_eq!(text(action.key), b"P".to_vec());
 
-            let mut host = MingaSidebars::default();
-            assert!(minga_chrome_snapshot_sidebars(selected, &mut host));
-            assert_eq!(
-                (text(host.active_id), host.sidebar_count),
-                (b"git".to_vec(), 1)
-            );
-            let mut sidebar = MingaSidebar::default();
-            assert!(minga_chrome_snapshot_sidebar(selected, 0, &mut sidebar));
-            assert_eq!(
-                (
-                    text(sidebar.id),
-                    text(sidebar.display_name),
-                    text(sidebar.semantic_kind),
-                    text(sidebar.icon),
-                    sidebar.order,
-                    sidebar.flags,
-                    sidebar.preferred_width,
-                    sidebar.badge_count
-                ),
-                (
-                    b"git".to_vec(),
-                    b"Git".to_vec(),
-                    b"git_status".to_vec(),
-                    b"G".to_vec(),
-                    2,
-                    1,
-                    40,
-                    0xFFFF
-                )
-            );
-
-            let mut count = 0usize;
-            assert!(minga_chrome_snapshot_observatory(selected, &mut count));
-            assert_eq!(count, 1);
-            let mut node = MingaObservatoryNode::default();
-            assert!(minga_chrome_snapshot_observatory_node(
-                selected, 0, &mut node
-            ));
-            assert_eq!(
-                (
-                    text(node.pid),
-                    text(node.name),
-                    node.process_class,
-                    node.memory,
-                    node.message_queue_len,
-                    node.reductions,
-                    slice::from_raw_parts(node.samples, node.sample_count).to_vec()
-                ),
-                (
-                    b"<0.1.0>".to_vec(),
-                    b"root".to_vec(),
-                    0,
-                    1024,
-                    3,
-                    77,
-                    vec![65535]
-                )
-            );
-
             for same in [
                 minga_chrome_snapshot_same_file_tree,
                 minga_chrome_snapshot_same_file_tree_selection,
                 minga_chrome_snapshot_same_git_status,
-                minga_chrome_snapshot_same_sidebars,
-                minga_chrome_snapshot_same_observatory,
             ] {
                 assert!(same(selected, selected) && !same(selected, empty));
             }
@@ -3491,7 +3334,6 @@ mod ffi_tests {
                 selected, first
             ));
             assert!(minga_chrome_snapshot_same_git_status(selected, first));
-            assert!(minga_chrome_snapshot_same_observatory(selected, first));
 
             minga_chrome_snapshot_free(first);
             minga_chrome_snapshot_free(selected);

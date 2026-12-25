@@ -1,9 +1,9 @@
 import CMingaMacosCore
 import Foundation
 
-// The sidebar chrome of a chrome snapshot: the file tree (0x93) with its selection (0x94), git status (0x85), the sidebar host (0x9F) and the Observatory (0x9A).
+// The sidebar chrome of a chrome snapshot: the file tree (0x93) with its selection (0x94) and git status (0x85).
 //
-// Identifiers the BEAM makes (the close hint's id, the sidebar ids and the Observatory pids) are refused by the core unless they are UTF-8, so they read exactly. Filesystem paths (the file tree's root and selected id, each row's id, path and relative path, a selection's id, and git status's entry paths and base path) are held as the filesystem's bytes, because refusing them would make the BEAM resend a keyframe the core refuses again; they read through `MingaText.string` and so stay "" when they are not UTF-8, as Swift's file tree decoder read them before the core owned these commands (its git status decoder refused the whole frame instead). Display text (row names, icons and rename text, the error reason, the close hint's key and label, sidebar names and icons, process names, and git status's branch, last commit message and toast) reads through `MingaText.display`, which shows each invalid byte as U+FFFD.
+// Identifiers the BEAM makes (the close hint's id) are refused by the core unless they are UTF-8, so they read exactly. Filesystem paths (the file tree's root and selected id, each row's id, path and relative path, a selection's id, and git status's entry paths and base path) are held as the filesystem's bytes, because refusing them would make the BEAM resend a keyframe the core refuses again; they read through `MingaText.string` and so stay "" when they are not UTF-8, as Swift's file tree decoder read them before the core owned these commands (its git status decoder refused the whole frame instead). Display text (row names, icons and rename text, the error reason, the close hint's key and label, and git status's branch, last commit message and toast) reads through `MingaText.display`, which shows each invalid byte as U+FFFD.
 //
 // Each property copies the committed command out of the snapshot into Swift values through the core's indexed child accessors, and is `nil` when no frame since the last keyframe sent it (the Observatory also while it is hidden). The file tree and git status are held hidden too: a hidden tree keeps its project root, and a git status with `panelID` 0 hides the panel while its toast and syncing state still apply. `hasSame…(as:)` says whether this snapshot holds the very command `previous` holds, so no frame between them sent it again; the shell applies a surface only when it does not. A file tree selection merges into the tree of its generation without making a new tree command, and `hasSameFileTreeSelection(as:)` says whether both hold the very selection one frame sent, so the shell reconciles its local navigation preview with each selection once. `nil` for `previous` stands for the empty chrome before any frame.
 
@@ -99,52 +99,6 @@ extension MingaChromeSnapshot {
     public func hasSameGitStatus(as previous: MingaChromeSnapshot?) -> Bool {
         minga_chrome_snapshot_same_git_status(handle, previous?.handle)
     }
-
-    // MARK: Sidebar host
-
-    /// The last sidebar host command, or `nil` when no frame since the last keyframe sent one.
-    public var sidebars: MingaSidebars? {
-        var raw = CMingaMacosCore.MingaSidebars()
-        guard minga_chrome_snapshot_sidebars(handle, &raw) else { return nil }
-        let sidebars = (0..<raw.sidebar_count).compactMap { index -> MingaSidebar? in
-            var sidebar = CMingaMacosCore.MingaSidebar()
-            guard minga_chrome_snapshot_sidebar(handle, index, &sidebar) else { return nil }
-            return MingaSidebar(
-                id: MingaText.string(sidebar.id), displayName: MingaText.display(sidebar.display_name),
-                semanticKind: MingaText.string(sidebar.semantic_kind), icon: MingaText.display(sidebar.icon),
-                order: sidebar.order, flags: sidebar.flags, preferredWidth: sidebar.preferred_width, badgeCount: sidebar.badge_count
-            )
-        }
-        return MingaSidebars(activeID: MingaText.string(raw.active_id), sidebars: sidebars)
-    }
-
-    /// Whether this snapshot holds the very sidebar host command `previous` holds.
-    public func hasSameSidebars(as previous: MingaChromeSnapshot?) -> Bool {
-        minga_chrome_snapshot_same_sidebars(handle, previous?.handle)
-    }
-
-    // MARK: Observatory
-
-    /// The processes of the visible Observatory, each with its sparkline, or `nil` while it is hidden.
-    public var observatory: [MingaObservatoryNode]? {
-        var count = 0
-        guard minga_chrome_snapshot_observatory(handle, &count) else { return nil }
-        return (0..<count).compactMap { index in
-            var node = CMingaMacosCore.MingaObservatoryNode()
-            guard minga_chrome_snapshot_observatory_node(handle, index, &node) else { return nil }
-            return MingaObservatoryNode(
-                pid: MingaText.string(node.pid), parentPID: MingaText.string(node.parent_pid), name: MingaText.display(node.name),
-                processClass: node.process_class, depth: node.depth, memory: node.memory,
-                messageQueueLength: node.message_queue_len, reductions: node.reductions,
-                samples: MingaText.positions(node.samples, node.sample_count)
-            )
-        }
-    }
-
-    /// Whether this snapshot holds the very Observatory command `previous` holds.
-    public func hasSameObservatory(as previous: MingaChromeSnapshot?) -> Bool {
-        minga_chrome_snapshot_same_observatory(handle, previous?.handle)
-    }
 }
 
 /// One file tree row. `rowFlags` bit 0 is a directory, 1 expanded, 2 selected, 3 focused, 4 active, 5 dirty, 6 editing, 7 last child; `gitStatus` and `editingType` are the wire bytes; `guides` holds one byte per ancestor level, nonzero where a guide line continues; `iconColor` is 24-bit RGB.
@@ -237,35 +191,4 @@ public struct MingaGitStatus: Sendable, Equatable {
     /// The clean-tree list, which is empty when its title is.
     public let empty: MingaEmptyList
     public let warnings: [String]
-}
-
-/// One hosted sidebar. `flags` bit 0 is visible, bit 1 focused; `badgeCount` is 0xFFFF for no badge.
-public struct MingaSidebar: Sendable, Equatable {
-    public let id: String
-    public let displayName: String
-    public let semanticKind: String
-    public let icon: String
-    public let order: UInt16
-    public let flags: UInt8
-    public let preferredWidth: UInt16
-    public let badgeCount: UInt16
-}
-
-/// The last sidebar host command.
-public struct MingaSidebars: Sendable, Equatable {
-    public let activeID: String
-    public let sidebars: [MingaSidebar]
-}
-
-/// One Observatory process. `processClass` is the wire byte; `samples` is its sparkline, normalized to [0, 65535].
-public struct MingaObservatoryNode: Sendable, Equatable {
-    public let pid: String
-    public let parentPID: String
-    public let name: String
-    public let processClass: UInt8
-    public let depth: UInt8
-    public let memory: UInt32
-    public let messageQueueLength: UInt16
-    public let reductions: UInt32
-    public let samples: [UInt16]
 }

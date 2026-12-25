@@ -400,8 +400,6 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
             return firstOversizedString(in: [id, actionID], limit: Int(UInt16.max))
         case .semanticItemActivate(_, _, _, let itemID):
             return itemID.count > Int(UInt16.max) ? .payloadTooLarge(limitBytes: Int(UInt16.max), attemptedBytes: itemID.count) : nil
-        case .observatoryInspect(let pid):
-            return oversizedString(pid, limit: Int(UInt16.max))
         case .searchQuery(_, _, let query, _):
             return oversizedString(query, limit: Int(UInt16.max))
         case .searchReplace(let replacement), .searchReplaceAll(let replacement):

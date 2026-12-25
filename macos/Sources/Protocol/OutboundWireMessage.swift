@@ -359,8 +359,6 @@ extension OutboundAction {
             return .guiAction(GUI_ACTION_NOTIFICATION_DISMISS, bytes: [Data(id.utf8)])
         case .notificationAction(let id, let actionID):
             return .guiAction(GUI_ACTION_NOTIFICATION_ACTION, bytes: [Data(id.utf8), Data(actionID.utf8)])
-        case .observatoryInspect(let pid):
-            return .guiAction(GUI_ACTION_OBSERVATORY_INSPECT, bytes: [Data(pid.utf8)])
         case .fontSizeAdjust(let direction):
             return .guiAction(GUI_ACTION_FONT_SIZE_ADJUST, kind: direction)
         case .searchFocus(let replaceMode):

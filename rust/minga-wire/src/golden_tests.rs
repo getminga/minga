@@ -51,6 +51,7 @@ const NOT_ENCODED_YET: &[&str] = &[
     "gui_action.new_project_modal_change.empty",
     "gui_action.new_project_modal_change.typical",
     "gui_action.new_project_modal_submit.empty",
+    "gui_action.observatory_inspect.typical",
     "gui_action.onboarding_ai_input_focus.blur",
     "gui_action.onboarding_ai_input_focus.focus",
     "gui_action.onboarding_api_key_delete.typical",
