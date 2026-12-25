@@ -571,11 +571,16 @@ pub fn is_save_key_enabled(api_key_text: &str, finish_running: bool) -> bool {
     !finish_running && !api_key_text.trim().is_empty()
 }
 
-/// Returns true when the `Verify /models` button should be enabled.
-pub fn is_gateway_verify_enabled(gateway: &OnboardingGateway, finish_running: bool) -> bool {
+/// Returns true when the `Verify /models` button should be enabled and submission should proceed.
+pub fn is_gateway_verify_enabled(
+    gateway: &OnboardingGateway,
+    local_token: &str,
+    finish_running: bool,
+) -> bool {
     !finish_running
         && gateway.verify_status != OnboardingGatewayVerifyStatus::Verifying
         && gateway.can_verify != 0
+        && (!local_token.trim().is_empty() || gateway.has_token != 0)
 }
 
 /// Returns the target scroll offset for the first active Twist line inside `lines`, if any.
@@ -1046,6 +1051,9 @@ struct OnboardingInner {
     last_ai_provider_ids: RefCell<Vec<String>>,
     last_ai_provider_labels: RefCell<Vec<String>>,
     last_ai_twist_key: RefCell<String>,
+    last_gateway_url: RefCell<String>,
+    ai_plugin_buttons: RefCell<Vec<(Vec<u8>, gtk::Button)>>,
+    ai_gateway_model_buttons: RefCell<Vec<(Vec<u8>, gtk::Button)>>,
     last_font_labels: RefCell<Vec<String>>,
     last_font_values: RefCell<Vec<String>>,
     last_font_size: Cell<u8>,
@@ -2014,6 +2022,9 @@ impl OnboardingSurface {
             last_ai_provider_ids: RefCell::new(Vec::new()),
             last_ai_provider_labels: RefCell::new(Vec::new()),
             last_ai_twist_key: RefCell::new(String::new()),
+            last_gateway_url: RefCell::new(String::new()),
+            ai_plugin_buttons: RefCell::new(Vec::new()),
+            ai_gateway_model_buttons: RefCell::new(Vec::new()),
             last_font_labels: RefCell::new(Vec::new()),
             last_font_values: RefCell::new(Vec::new()),
             last_font_size: Cell::new(13),
@@ -2252,11 +2263,28 @@ fn horizontal_code_scroller(child: &gtk::Box) -> gtk::ScrolledWindow {
 }
 
 impl OnboardingInner {
+    fn clear_local_secrets(&self) {
+        self.applying_ai_text.set(true);
+        EditableExt::set_text(&self.ai_api_key_password_entry, "");
+        EditableExt::set_text(&self.ai_gateway_token_entry, "");
+        EditableExt::set_text(&self.ai_gateway_manual_id_entry, "");
+        EditableExt::set_text(&self.ai_gateway_manual_ctx_entry, "");
+        EditableExt::set_text(&self.ai_gateway_manual_out_entry, "");
+        self.applying_ai_text.set(false);
+        self.last_gateway_url.borrow_mut().clear();
+        self.ai_api_key_save_btn.set_sensitive(false);
+        self.ai_gateway_verify_btn.set_sensitive(false);
+        self.ai_gateway_discard_btn.set_visible(false);
+    }
+
     fn hide(&self) {
         if self.root.is_visible() {
             self.release_entry_focus();
             self.root.set_visible(false);
         }
+        self.clear_local_secrets();
+        self.ai_plugin_buttons.borrow_mut().clear();
+        self.ai_gateway_model_buttons.borrow_mut().clear();
         self.last_payload.borrow_mut().take();
     }
 
@@ -2659,23 +2687,43 @@ impl OnboardingInner {
             if inner.applying_ai_text.get() {
                 return;
             }
-            inner.sink.action(gateway_set_base_url_action(
-                entry.text().as_bytes().to_vec(),
-            ));
+            let new_url = entry.text().to_string();
+            let url_changed = {
+                let mut prev = inner.last_gateway_url.borrow_mut();
+                if *prev != new_url {
+                    *prev = new_url.clone();
+                    true
+                } else {
+                    false
+                }
+            };
+            if url_changed && !inner.ai_gateway_token_entry.text().is_empty() {
+                EditableExt::set_text(&inner.ai_gateway_token_entry, "");
+            }
+            inner
+                .sink
+                .action(gateway_set_base_url_action(new_url.into_bytes()));
         });
 
         // Gateway token PasswordEntry stays purely local until Verify /models (never sent per keystroke or blur).
         let weak = Rc::downgrade(self);
-        self.ai_gateway_token_entry.connect_changed(move |_| {
+        self.ai_gateway_token_entry.connect_changed(move |entry| {
             if let Some(inner) = weak.upgrade() {
-                let has_local = !inner.ai_gateway_token_entry.text().is_empty();
-                let show_discard = has_local
-                    || inner
-                        .last_payload
-                        .borrow()
-                        .as_ref()
-                        .is_some_and(|p| p.ai.gateway.has_draft != 0);
+                let token_text = entry.text();
+                let (show_discard, verify_enabled) = inner
+                    .last_payload
+                    .borrow()
+                    .as_ref()
+                    .map(|p| {
+                        let running = p.finish.phase == OnboardingFinishPhase::Running;
+                        let show_discard = !token_text.is_empty() || p.ai.gateway.has_draft != 0;
+                        let verify_enabled =
+                            is_gateway_verify_enabled(&p.ai.gateway, token_text.as_str(), running);
+                        (show_discard, verify_enabled)
+                    })
+                    .unwrap_or((!token_text.is_empty(), false));
                 inner.ai_gateway_discard_btn.set_visible(show_discard);
+                inner.ai_gateway_verify_btn.set_sensitive(verify_enabled);
             }
         });
         let weak = Rc::downgrade(self);
@@ -2763,16 +2811,17 @@ impl OnboardingInner {
     }
 
     fn submit_gateway_verify(&self) {
+        let local_token = self.ai_gateway_token_entry.text();
         let can_run = self.last_payload.borrow().as_ref().is_some_and(|p| {
             is_gateway_verify_enabled(
                 &p.ai.gateway,
+                local_token.as_str(),
                 p.finish.phase == OnboardingFinishPhase::Running,
             )
         });
         if !can_run {
             return;
         }
-        let local_token = self.ai_gateway_token_entry.text();
         let actions = gateway_verify_actions(local_token.as_str());
         if !local_token.is_empty() {
             EditableExt::set_text(&self.ai_gateway_token_entry, "");
@@ -3907,11 +3956,30 @@ impl OnboardingInner {
         let ai: &OnboardingAiSection = &onboarding.ai;
         let running = onboarding.finish.phase == OnboardingFinishPhase::Running;
 
-        // 1. Official plugins (`Claude Code`, `Antigravity`)
+        // 1. Official plugins (`Claude Code`, `Antigravity`), preserving keyboard focus across frame updates.
+        let focused_plugin_id = self
+            .ai_plugin_buttons
+            .borrow()
+            .iter()
+            .find(|(_, btn)| btn.has_focus() || btn.is_focus())
+            .map(|(id, _)| id.clone());
+        self.ai_plugin_buttons.borrow_mut().clear();
         clear_box(&self.ai_plugins_box);
+        let mut focus_plugin_btn: Option<gtk::Button> = None;
         for plugin in &ai.plugins {
-            self.ai_plugins_box
-                .append(&self.build_ai_plugin_card(plugin, running));
+            let (card, toggle_btn) = self.build_ai_plugin_card(plugin, running);
+            self.ai_plugin_buttons
+                .borrow_mut()
+                .push((plugin.id.clone(), toggle_btn.clone()));
+            if focused_plugin_id.as_deref() == Some(plugin.id.as_slice()) {
+                focus_plugin_btn = Some(toggle_btn);
+            }
+            self.ai_plugins_box.append(&card);
+        }
+        if let Some(btn) = focus_plugin_btn {
+            self.applying_focus.set(true);
+            btn.grab_focus();
+            self.applying_focus.set(false);
         }
 
         // 2. Apple Intelligence (completely omitted when `visible == 0`, always false on Linux)
@@ -3991,7 +4059,7 @@ impl OnboardingInner {
         self: &Rc<Self>,
         plugin: &OnboardingAiPlugin,
         running: bool,
-    ) -> gtk::Box {
+    ) -> (gtk::Box, gtk::Button) {
         let selected = plugin.selected != 0;
         let card = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -4123,7 +4191,7 @@ impl OnboardingInner {
             );
         }
 
-        card
+        (card, toggle_btn)
     }
 
     fn build_ai_apple_row(
@@ -4555,6 +4623,18 @@ impl OnboardingInner {
             self.applying_ai_text.set(false);
         }
         let base_url = decode_utf8(&gw.base_url);
+        let url_changed = {
+            let mut prev = self.last_gateway_url.borrow_mut();
+            if *prev != base_url {
+                *prev = base_url.clone();
+                true
+            } else {
+                false
+            }
+        };
+        if url_changed && !self.ai_gateway_token_entry.text().is_empty() {
+            EditableExt::set_text(&self.ai_gateway_token_entry, "");
+        }
         if !entry_has_focus(&self.ai_gateway_url_entry)
             && self.ai_gateway_url_entry.text().as_str() != base_url
         {
@@ -4592,9 +4672,10 @@ impl OnboardingInner {
             .set_visible(gw.has_draft != 0 || has_local_token);
         self.ai_gateway_discard_btn.set_sensitive(!running);
 
-        // Verify /models button state
+        // Verify /models button state (single helper shared with token connect_changed and submit_gateway_verify)
+        let local_token = self.ai_gateway_token_entry.text();
         self.ai_gateway_verify_btn
-            .set_sensitive(is_gateway_verify_enabled(gw, running));
+            .set_sensitive(is_gateway_verify_enabled(gw, local_token.as_str(), running));
         self.ai_gateway_verify_btn
             .remove_css_class("minga-onboarding-ai-action-verified");
         clear_box(&self.ai_gateway_verify_box);
@@ -4688,7 +4769,14 @@ impl OnboardingInner {
             }
         }
 
-        // Discovered models
+        // Discovered models (preserving keyboard focus across frame updates)
+        let focused_model_id = self
+            .ai_gateway_model_buttons
+            .borrow()
+            .iter()
+            .find(|(_, btn)| btn.has_focus() || btn.is_focus())
+            .map(|(id, _)| id.clone());
+        self.ai_gateway_model_buttons.borrow_mut().clear();
         clear_box(&self.ai_gateway_models_host);
         if !gw.discovered_models.is_empty() {
             self.ai_gateway_models_host.append(
@@ -4698,11 +4786,23 @@ impl OnboardingInner {
                     .css_classes(["minga-onboarding-ai-meta"])
                     .build(),
             );
+            let mut focus_model_btn: Option<gtk::Button> = None;
             for model in &gw.discovered_models {
-                self.ai_gateway_models_host
-                    .append(&self.build_gateway_model_row(model, running));
+                let btn = self.build_gateway_model_row(model, running);
+                self.ai_gateway_model_buttons
+                    .borrow_mut()
+                    .push((model.id.clone(), btn.clone()));
+                if focused_model_id.as_deref() == Some(model.id.as_slice()) {
+                    focus_model_btn = Some(btn.clone());
+                }
+                self.ai_gateway_models_host.append(&btn);
             }
             self.ai_gateway_models_host.set_visible(true);
+            if let Some(btn) = focus_model_btn {
+                self.applying_focus.set(true);
+                btn.grab_focus();
+                self.applying_focus.set(false);
+            }
         } else {
             self.ai_gateway_models_host.set_visible(false);
         }
@@ -5504,13 +5604,19 @@ mod tests {
 
         let mut gw = OnboardingGateway {
             can_verify: 1,
+            has_token: 0,
             verify_status: OnboardingGatewayVerifyStatus::Idle,
             ..Default::default()
         };
-        assert!(is_gateway_verify_enabled(&gw, false));
-        assert!(!is_gateway_verify_enabled(&gw, true));
+        assert!(!is_gateway_verify_enabled(&gw, "", false));
+        assert!(!is_gateway_verify_enabled(&gw, "   ", false));
+        assert!(is_gateway_verify_enabled(&gw, "tok-123", false));
+        assert!(!is_gateway_verify_enabled(&gw, "tok-123", true));
+        gw.has_token = 1;
+        assert!(is_gateway_verify_enabled(&gw, "", false));
+        assert!(!is_gateway_verify_enabled(&gw, "", true));
         gw.verify_status = OnboardingGatewayVerifyStatus::Verifying;
-        assert!(!is_gateway_verify_enabled(&gw, false));
+        assert!(!is_gateway_verify_enabled(&gw, "tok-123", false));
 
         assert_eq!(format_token_count(200_000), "200k");
         assert_eq!(format_token_count(1_000_000), "1M");

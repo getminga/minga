@@ -1239,7 +1239,6 @@ fn child() {
         "gateway failure error banner must render"
     );
     let gw_token_pw = find_password_entry_by_placeholder(&root, "Bearer token");
-    EditableExt::set_text(&gw_token_pw, "draft-bearer-tok");
     let retry_verify_btn = all_widgets(&root)
         .into_iter()
         .filter_map(|w| w.downcast::<gtk::Button>().ok())
@@ -1251,6 +1250,18 @@ fn child() {
             })
         })
         .expect("Retry verify button exists");
+    // Verify button starts disabled with empty token + has_token == 0, enables on paste, and submits cleanly.
+    assert!(
+        !retry_verify_btn.is_sensitive(),
+        "Verify must stay disabled when local token is empty and has_token == 0"
+    );
+    EditableExt::set_text(&gw_token_pw, "draft-bearer-tok");
+    flush_events();
+    assert!(
+        retry_verify_btn.is_sensitive(),
+        "Verify must enable immediately when a local token is entered"
+    );
+
     sent_actions.borrow_mut().clear();
     retry_verify_btn.emit_clicked();
     assert_eq!(
@@ -1265,8 +1276,21 @@ fn child() {
     );
     assert!(gw_token_pw.text().is_empty());
 
-    // 12. Gateway verified state shows discovered model toggle & manual model settings.
+    // Editing gateway URL clears any staged local bearer token.
+    EditableExt::set_text(&gw_token_pw, "stale-url-token");
+    flush_events();
+    let gw_url_entry = find_entry_by_placeholder(&root, "https://");
+    EditableExt::set_text(&gw_url_entry, "https://other.acme.internal/v1");
+    flush_events();
+    assert!(
+        gw_token_pw.text().is_empty(),
+        "changing gateway URL must clear staged local bearer token"
+    );
+
+    // 12. Gateway verified state shows discovered model toggle & manual model settings,
+    //     and preserves keyboard focus across plugin and model toggle frame updates.
     let mut ai_verified = ai_failed.clone();
+    ai_verified.gateway.base_url = b"https://other.acme.internal/v1".to_vec();
     ai_verified.gateway.verify_status = OnboardingGatewayVerifyStatus::Verified;
     ai_verified.gateway.verify_error = Vec::new();
     ai_verified.gateway.discovered_models = vec![OnboardingGatewayModel {
@@ -1288,7 +1312,7 @@ fn child() {
         &chrome,
         13,
         &frappe.roles,
-        build_step3_payload(ai_verified, OnboardingFinishResult::default()),
+        build_step3_payload(ai_verified.clone(), OnboardingFinishResult::default()),
     );
     surface.present(&chrome);
     settle(&window);
@@ -1304,6 +1328,78 @@ fn child() {
             .iter()
             .any(|l| l.label().as_str().contains("custom-coder")),
         "manual gateway model must render"
+    );
+
+    // Focus preservation on plugin toggle (Space -> BEAM confirms frame update -> focus stays -> Tab proceeds).
+    let claude_btn = find_button_by_label(&root, "Added");
+    claude_btn.grab_focus();
+    flush_events();
+    assert_eq!(
+        surface.route_key_press(gdk::Key::space, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Proceed)
+    );
+    let mut ai_plugin_toggled = ai_verified.clone();
+    ai_plugin_toggled.plugins[0].selected = 0;
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        14,
+        &frappe.roles,
+        build_step3_payload(ai_plugin_toggled, OnboardingFinishResult::default()),
+    );
+    surface.present(&chrome);
+    flush_events();
+    let claude_btn_after = find_button_by_label(&root, "+ Add");
+    assert!(
+        claude_btn_after.has_focus() || claude_btn_after.is_focus(),
+        "focus must remain on plugin toggle button after BEAM confirms update"
+    );
+    assert_eq!(
+        surface.route_key_press(gdk::Key::Tab, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Proceed)
+    );
+
+    // Focus preservation on discovered-model toggle (Space -> BEAM confirms frame update -> focus stays -> Tab proceeds).
+    let find_model_btn = || {
+        all_widgets(&root)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|btn| {
+                btn.has_css_class("minga-onboarding-ai-model-row")
+                    && btn.child().is_some_and(|c| {
+                        visible_labels(&c)
+                            .iter()
+                            .any(|l| l.label().as_str() == "llama-3.3-70b")
+                    })
+            })
+            .expect("llama-3.3-70b model button exists")
+    };
+    let model_btn = find_model_btn();
+    model_btn.grab_focus();
+    flush_events();
+    assert_eq!(
+        surface.route_key_press(gdk::Key::space, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Proceed)
+    );
+    let mut ai_model_toggled = ai_verified;
+    ai_model_toggled.gateway.discovered_models[0].selected = 0;
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        15,
+        &frappe.roles,
+        build_step3_payload(ai_model_toggled, OnboardingFinishResult::default()),
+    );
+    surface.present(&chrome);
+    flush_events();
+    let model_btn_after = find_model_btn();
+    assert!(
+        model_btn_after.has_focus() || model_btn_after.is_focus(),
+        "focus must remain on discovered-model toggle button after BEAM confirms update"
+    );
+    assert_eq!(
+        surface.route_key_press(gdk::Key::Tab, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Proceed)
     );
 
     // 13. Copy button swaps to `Copied ✓` in `done` green class and reverts after 1.5 s.
@@ -1336,7 +1432,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        14,
+        16,
         &frappe.roles,
         build_step3_payload(ai_failed.clone(), finish_restart),
     );
@@ -1363,9 +1459,9 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        15,
+        17,
         &frappe.roles,
-        build_step3_payload(ai_failed, finish_failed),
+        build_step3_payload(ai_failed.clone(), finish_failed),
     );
     surface.present(&chrome);
     settle(&window);
@@ -1390,5 +1486,34 @@ fn child() {
     assert!(
         !find_button_by_label(&root, "Open Home").is_visible(),
         "Open Home must remain hidden when save failed"
+    );
+
+    // 15. Closing/hiding onboarding clears both unsubmitted password entries before reopen.
+    EditableExt::set_text(&api_pw, "unsubmitted-api-key");
+    EditableExt::set_text(&gw_token_pw, "unsubmitted-gw-token");
+    flush_events();
+    let hidden_payload = GuiOnboarding {
+        visible: 0,
+        ..GuiOnboarding::default()
+    };
+    let chrome = stage_chrome(&mut model, &chrome, 18, &frappe.roles, hidden_payload);
+    surface.present(&chrome);
+    flush_events();
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        19,
+        &frappe.roles,
+        build_step3_payload(ai_failed, OnboardingFinishResult::default()),
+    );
+    surface.present(&chrome);
+    flush_events();
+    assert!(
+        api_pw.text().is_empty(),
+        "closing and reopening onboarding must clear unsubmitted API key"
+    );
+    assert!(
+        gw_token_pw.text().is_empty(),
+        "closing and reopening onboarding must clear unsubmitted gateway bearer token"
     );
 }

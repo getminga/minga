@@ -13,6 +13,7 @@ defmodule Minga.Storyboard.RenderTest do
 
   alias Minga.Test.Call
   alias Minga.Test.EditorCase
+  alias Minga.Test.Storyboard.Check
   alias Minga.Test.Storyboard.Inventory
   alias Minga.Test.Storyboard.Model
   alias Minga.Test.Storyboard.QuestionProvider
@@ -399,6 +400,11 @@ defmodule Minga.Storyboard.RenderTest do
         assert gtk4_model.ui.onboarding.appearance.font_zoom_hint == ""
         assert Enum.any?(gtk4_packets, &(:binary.match(&1, "⌃") != :nomatch))
         assert Enum.all?(gtk4_packets, &(:binary.match(&1, "⌘") == :nomatch))
+
+        for check <- Registry.fetch!(scenario).checks do
+          assert :ok == Check.run(check, gtk4_model),
+                 "#{scenario} check #{check.name} failed on :gtk4"
+        end
       after
         Session.stop(gtk4_session)
       end
