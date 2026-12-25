@@ -962,12 +962,15 @@ defmodule MingaEditor.Effects.OnboardingSave do
   defp compensate_overlay_target(ctx, %{target_path: target_path} = clear_receipt) do
     direct_receipt = %{clear_receipt | requested_path: target_path, symlink?: false}
     restore_token = make_ref()
+    history_opts = Keyword.take(ctx.config_write_opts, [:history_ledger])
+
+    restore_opts = Keyword.put(history_opts, :commit_observer, {self(), restore_token})
 
     restore_result =
       Writer.restore_cleared_overlay(
         ctx.writer_server,
         clear_receipt,
-        commit_observer: {self(), restore_token}
+        restore_opts
       )
 
     case restore_result do
@@ -981,7 +984,8 @@ defmodule MingaEditor.Effects.OnboardingSave do
           restore_token,
           reason,
           clear_receipt,
-          direct_receipt
+          direct_receipt,
+          history_opts
         )
 
       other ->
@@ -1001,24 +1005,27 @@ defmodule MingaEditor.Effects.OnboardingSave do
           reference(),
           term(),
           Writer.clear_receipt(),
-          Writer.clear_receipt()
+          Writer.clear_receipt(),
+          keyword()
         ) :: OnboardingWriter.pair_gui_comp()
   defp handle_writer_unavailable_overlay_restore(
          writer_server,
          restore_token,
          reason,
          %{target_path: target_path} = clear_receipt,
-         direct_receipt
+         direct_receipt,
+         history_opts
        ) do
     case take_commit_participant(restore_token) do
       nil ->
         drain_commit_observer(restore_token)
         direct_token = make_ref()
+        direct_opts = Keyword.put(history_opts, :commit_observer, {self(), direct_token})
 
         direct_result =
           Writer.restore_cleared_overlay_target(
             clear_receipt,
-            commit_observer: {self(), direct_token}
+            direct_opts
           )
 
         reconcile_overlay_target_restore_result(

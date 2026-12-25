@@ -1973,7 +1973,10 @@ defmodule Minga.Config.Writer do
   @spec handle_overlay_restore_call(clear_receipt(), keyword(), boolean(), state()) ::
           {:reply, :ok | {:error, term()}, state()}
   defp handle_overlay_restore_call(clear_receipt, opts, same_target?, state) do
-    disk_opts = Keyword.put_new(opts, :history_ledger, state.history_ledger)
+    disk_opts =
+      opts
+      |> Keyword.put_new(:history_ledger, state.history_ledger)
+      |> Keyword.put(:record_restored_snapshot?, same_target?)
 
     case restore_cleared_overlay_on_disk(clear_receipt, disk_opts) do
       :ok ->
@@ -2172,13 +2175,17 @@ defmodule Minga.Config.Writer do
 
   @spec record_restored_snapshot(clear_receipt(), %{option_name() => term()}, keyword()) :: :ok
   defp record_restored_snapshot(%{target_path: target_path} = clear_receipt, values, opts) do
-    case Map.get(clear_receipt, :history_scope) do
-      nil ->
-        :ok
+    if Keyword.get(opts, :record_restored_snapshot?, true) do
+      case Map.get(clear_receipt, :history_scope) do
+        nil ->
+          :ok
 
-      scope ->
-        ledger = Keyword.get(opts, :history_ledger, WriterHistory.default_ledger())
-        WriterHistory.record_snapshot(ledger, scope, target_path, values)
+        scope ->
+          ledger = Keyword.get(opts, :history_ledger, WriterHistory.default_ledger())
+          WriterHistory.record_snapshot_if_target(ledger, scope, target_path, values)
+      end
+    else
+      :ok
     end
   end
 

@@ -125,6 +125,31 @@ defmodule Minga.Config.WriterHistory do
     :ok
   end
 
+  @doc "Records `{target_path, values}` for `scope` only if `scope` currently has no snapshot or already tracks `target_path`."
+  @spec record_snapshot_if_target(ledger(), scope(), String.t(), %{option_name() => term()}) ::
+          :ok
+  def record_snapshot_if_target(ledger, scope, target_path, values)
+      when is_binary(target_path) and is_map(values) do
+    if table_alive?(ledger) do
+      try do
+        case :ets.lookup(ledger, {:loaded_snapshot, scope}) do
+          [] ->
+            :ets.insert(ledger, {{:loaded_snapshot, scope}, {target_path, values}})
+
+          [{{:loaded_snapshot, ^scope}, {^target_path, _prev}}] ->
+            :ets.insert(ledger, {{:loaded_snapshot, scope}, {target_path, values}})
+
+          _other_target ->
+            :ok
+        end
+      rescue
+        ArgumentError -> :ok
+      end
+    end
+
+    :ok
+  end
+
   @doc "Reconciles startup disk state against the prior snapshot on the same target path and bumps changed or removed keys."
   @spec reconcile_startup_snapshot(
           ledger(),

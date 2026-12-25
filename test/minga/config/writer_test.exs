@@ -1805,6 +1805,53 @@ defmodule Minga.Config.WriterTest do
       assert Writer.pending?(writer16)
       assert :ok = Writer.flush(writer16)
       assert File.read!(gui16_b) =~ "set :wrap, true"
+
+      # Restoring gui_a after writer_b loaded gui_b must not clobber gui_b's loaded snapshot in
+      # WriterHistory: a subsequent external deletion of :wrap on gui_b + restart into writer_c
+      # still bumps :wrap and preserves unreplaced font_size: 15 without resurrecting wrap: true.
+      gui17_a = Path.join(root, "gui17_a.exs")
+      gui17_b = Path.join(root, "gui17_b.exs")
+      gui17_link = Path.join(root, "gui17.exs")
+
+      File.write!(gui17_a, original7_a)
+      File.write!(gui17_b, "use Minga.Config\n\nset :tab_width, 4\nset :wrap, false\n")
+      File.chmod!(gui17_a, 0o600)
+      File.chmod!(gui17_b, 0o600)
+      File.ln_s!(gui17_a, gui17_link)
+
+      writer17_a =
+        start_supervised!({Writer, name: nil, path: gui17_link, debounce_ms: 10_000}, id: :w_p17a)
+
+      assert :ok = Writer.persist(writer17_a, :wrap, true)
+      assert :ok = Writer.persist(writer17_a, :font_size, 15)
+      token17 = make_ref()
+      assert :ok = Writer.clear_options(writer17_a, [:theme], commit_observer: {self(), token17})
+      assert_receive {:clear_receipt, ^token17, receipt17}
+
+      File.rm!(gui17_link)
+      File.ln_s!(gui17_b, gui17_link)
+      :ok = stop_supervised(:w_p17a)
+
+      _writer17_b =
+        start_supervised!({Writer, name: nil, path: gui17_link, debounce_ms: 10_000}, id: :w_p17b)
+
+      :ok = stop_supervised(:w_p17b)
+      assert :ok = Writer.restore_cleared_overlay_target(receipt17)
+      assert File.read!(gui17_a) == original7_a
+
+      # Externally delete :wrap from gui17_b before writer17_c starts.
+      File.write!(gui17_b, "use Minga.Config\n\nset :tab_width, 4\n")
+
+      writer17_c =
+        start_supervised!({Writer, name: nil, path: gui17_link, debounce_ms: 10_000}, id: :w_p17c)
+
+      assert :ok = Writer.sync_restored_overlay(writer17_c, receipt17, verified_restored?: true)
+      assert Writer.pending?(writer17_c)
+      assert :ok = Writer.flush(writer17_c)
+      flushed17_b = File.read!(gui17_b)
+      assert flushed17_b =~ "set :tab_width, 4"
+      assert flushed17_b =~ "set :font_size, 15"
+      refute flushed17_b =~ "set :wrap"
     end
   end
 
