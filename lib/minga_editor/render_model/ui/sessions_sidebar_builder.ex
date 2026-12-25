@@ -524,7 +524,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
           key: key,
           kind: :session,
           row_id: 1,
-          title: entry_title(entry, conv),
+          title: entry_title(entry, conv, saved_meta),
           project: entry_project_name,
           project_path: entry_project_path,
           cross_project?: cross?,
@@ -882,9 +882,16 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     end
   end
 
-  @spec entry_title(Entry.t(), Conversation.t() | nil) :: String.t()
-  defp entry_title(%Entry{title: title}, _conv) when is_binary(title) and title != "", do: title
-  defp entry_title(_entry, _conv), do: "New session"
+  @spec entry_title(Entry.t(), Conversation.t() | nil, map() | nil) :: String.t()
+  defp entry_title(_entry, _conv, %{custom_title: title})
+       when is_binary(title) and title != "",
+       do: title
+
+  defp entry_title(%Entry{title: title}, _conv, _saved_meta)
+       when is_binary(title) and title != "",
+       do: title
+
+  defp entry_title(_entry, _conv, _saved_meta), do: "New session"
 
   @spec entry_subtitle(Entry.t(), state_kind(), boolean(), String.t()) :: String.t()
   defp entry_subtitle(%Entry{} = _entry, :needs_you, _cross?, _proj), do: "Needs you"

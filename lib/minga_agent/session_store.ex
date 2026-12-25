@@ -60,6 +60,7 @@ defmodule MingaAgent.SessionStore do
           timestamp: String.t(),
           last_message_at: String.t(),
           title: String.t(),
+          custom_title: String.t() | nil,
           model_name: String.t(),
           provider_name: String.t(),
           preview: String.t(),
@@ -3469,6 +3470,7 @@ defmodule MingaAgent.SessionStore do
             if(preview != "(empty)", do: preview, else: nil) ||
             data["title"] ||
             preview,
+        custom_title: stored_custom_title(data),
         archived?: data["archived"] == true,
         project_path: stored_working_folder_root(data["working_folder"]),
         model_name: data["model_name"] || "unknown",

@@ -2005,6 +2005,13 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     after_stop = MingaEditor.Commands.Agent.stop_displayed_turn(peeked_wired, stop_target)
     assert after_stop.shell_runtime.state.notice.message =~ "Read-only peek"
 
+    # Keyboard abort_agent and Ctrl+C paths are guarded as well.
+    after_abort = MingaEditor.Commands.Agent.abort_agent(peeked_wired)
+    assert after_abort.shell_runtime.state.notice.message =~ "Read-only peek"
+
+    after_ctrl_c = MingaEditor.Commands.Agent.scope_ctrl_c(peeked_wired)
+    assert after_ctrl_c.shell_runtime.state.notice.message =~ "Read-only peek"
+
     # Full GUI dispatcher route for Stop button is guarded as well.
     after_gui_stop =
       MingaEditor.Handlers.GuiActionHandler.dispatch(
@@ -2160,5 +2167,120 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       )
 
     assert SessionsSidebarWorkflow.state(fresh_click).selected_key == "session:#{id2}"
+  end
+
+  @tag :tmp_dir
+  test "renaming a live background saved session updates its row title, filter match, and offer",
+       %{tmp_dir: dir} = ctx do
+    now = System.os_time(:millisecond)
+    project_root = Path.join(dir, "minga")
+    File.mkdir_p!(project_root)
+    {:ok, canonical_root} = Minga.Project.Root.directory(project_root)
+    id = "live-bg-rename-1"
+
+    assert :ok =
+             MingaAgent.SessionStore.save(
+               %{
+                 id: id,
+                 timestamp: "2026-11-02T12:00:00Z",
+                 model_name: "test:test-model",
+                 working_folder: {:project, canonical_root.path},
+                 messages: [{:user, "Old live title"}],
+                 usage: MingaAgent.TurnUsage.new(),
+                 continuation: MingaAgent.Session.Continuation.new()
+               },
+               dir
+             )
+
+    live_pid = spawn_link(fn -> Process.sleep(:infinity) end)
+    base = editor_state(ctx)
+    ft = %{base.workspace.file_tree | project_root: canonical_root.path}
+
+    state0 =
+      %{base | workspace: %{base.workspace | file_tree: ft}}
+      |> put_in([Access.key!(:agent_connection), Access.key!(:tasks), Access.key!(:entries)], %{
+        live_pid => %Entry{
+          pid: live_pid,
+          seq: 1,
+          task_id: id,
+          title: "Old live title",
+          started_at: now - 5_000,
+          changed_at: now - 1_000,
+          status: :thinking
+        }
+      })
+      |> SessionsSidebarWorkflow.open(now: now, config_dir: dir)
+
+    offer0 = SessionsSidebarWorkflow.state(state0).offer
+
+    filtered =
+      SessionsSidebarWorkflow.handle_surface_action_payload(
+        state0,
+        offer0,
+        "set_query",
+        0,
+        0,
+        "old",
+        config_dir: dir
+      )
+      |> SessionsSidebarWorkflow.refresh_after_session_change(config_dir: dir)
+
+    list_before =
+      SessionsSidebarBuilder.build_for_editor(filtered, true, now: now, config_dir: dir)
+
+    old_offer = list_before.offer
+
+    old_rows =
+      Enum.reject(list_before.rows, &(&1.title == "Needs attention" or &1.title == "Open"))
+
+    assert Enum.map(old_rows, & &1.title) == ["Old live title"]
+
+    renamed =
+      MingaEditor.UI.Prompt.AgentSessionRename.on_submit(
+        "Renamed live background",
+        filtered,
+        {:saved, id, dir}
+      )
+
+    new_offer = SessionsSidebarWorkflow.state(renamed).offer
+    assert new_offer > old_offer
+
+    # Filtering by "old" no longer shows the renamed live row.
+    list_old_query =
+      SessionsSidebarBuilder.build_for_editor(renamed, true, now: now, config_dir: dir)
+
+    refute Enum.any?(list_old_query.rows, &(&1.title == "Old live title"))
+
+    # Filtering by "renamed" shows the live row under its new saved custom title.
+    renamed_query =
+      SessionsSidebarWorkflow.handle_surface_action_payload(
+        renamed,
+        new_offer,
+        "set_query",
+        0,
+        0,
+        "renamed",
+        config_dir: dir
+      )
+      |> SessionsSidebarWorkflow.refresh_after_session_change(config_dir: dir)
+
+    list_new_query =
+      SessionsSidebarBuilder.build_for_editor(renamed_query, true, now: now, config_dir: dir)
+
+    assert Enum.any?(list_new_query.rows, &(&1.title == "Renamed live background"))
+    target_row = Enum.find(list_new_query.rows, &(&1.title == "Renamed live background"))
+
+    # Clicking with the stale pre-rename offer is rejected.
+    stale_click =
+      SessionsSidebarWorkflow.handle_surface_action(
+        renamed_query,
+        old_offer,
+        "visit",
+        target_row.id,
+        now: now,
+        config_dir: dir
+      )
+
+    assert stale_click == renamed_query
   end
 end

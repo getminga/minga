@@ -1343,7 +1343,10 @@ defmodule MingaEditor.Commands.Agent do
   The queue is kept: queued messages stay in `*minga-queue*` and are sent after the next turn. The composer keeps its draft, and the Session reports the status `:stopped`, which the modeline speaks as "Minga stopped".
   """
   @spec abort_agent(state()) :: state()
-  def abort_agent(state) do
+  def abort_agent(state), do: guard_read_only_peek(state, &do_abort_agent/1)
+
+  @spec do_abort_agent(state()) :: state()
+  defp do_abort_agent(state) do
     case turn_to_stop(state) do
       {session, target} -> TurnRequest.stop(state, session, target)
       :several -> NoticeWorkflow.publish(state, several_working_status())
@@ -1414,7 +1417,11 @@ defmodule MingaEditor.Commands.Agent do
 
   @doc "Retries the current agent provider after a startup or crash error."
   @spec restart_agent_provider(state()) :: state()
-  def restart_agent_provider(state) do
+  def restart_agent_provider(state),
+    do: guard_read_only_peek(state, &maybe_restart_agent_provider/1)
+
+  @spec maybe_restart_agent_provider(state()) :: state()
+  defp maybe_restart_agent_provider(state) do
     case MingaEditor.State.Conversations.session(state) do
       nil ->
         NoticeWorkflow.publish(state, "No agent session to restart")
