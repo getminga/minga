@@ -400,6 +400,34 @@ defmodule Minga.Config.Loader do
   end
 
   @doc """
+  Checks whether evaluating `proposed_config_source` (or the current on-disk config when `nil`) would require restarting the running VM before a config reload.
+
+  Compares against the running VM's admitted user modules, global extension declarations, startup project declarations, and pending artifact restarts without mutating loader state.
+  """
+  @spec pending_restart_reason(GenServer.server(), String.t() | nil) :: String.t() | nil
+  def pending_restart_reason(server \\ __MODULE__, proposed_config_source \\ nil) do
+    %{report: report, inputs: inputs, startup_project: startup} = Agent.get(server, & &1)
+
+    with nil <- user_module_restart_required(report),
+         nil <- global_declaration_restart_required(report, proposed_config_source),
+         {:ok, _project} <-
+           admit_project(trusted_project(inputs.project_root), inputs.project_root, startup) do
+      case ExtSupervisor.pending_artifact_restarts(Minga.Extension.Registry) do
+        [] ->
+          nil
+
+        changed ->
+          names = Enum.map_join(changed, ", ", &Atom.to_string/1)
+          "Extension restart required before config reload: #{names}"
+      end
+    else
+      message when is_binary(message) -> message
+    end
+  catch
+    :exit, _reason -> nil
+  end
+
+  @doc """
   Runs `fun` when no config reload is in progress, and holds the next reload off until it returns.
 
   A reload stops, forgets and declares again every extension, so anything that starts an extension on its own, such as `Minga.Extension.BackgroundInstall` when an install finishes, runs through here. Reloads themselves take the same lock, so they never overlap either.
@@ -592,15 +620,20 @@ defmodule Minga.Config.Loader do
     end
   end
 
-  @spec global_declaration_restart_required(load_report()) :: String.t() | nil
-  defp global_declaration_restart_required(%{
-         config_path: config_path,
-         gui_settings_path: gui_settings_path,
-         config_eval_failure: failure,
-         extension_declarations_fingerprints: {admitted, after_syntax_repair}
-       }) do
+  @spec global_declaration_restart_required(load_report(), String.t() | nil) :: String.t() | nil
+  defp global_declaration_restart_required(report, proposed_config_source \\ nil)
+
+  defp global_declaration_restart_required(
+         %{
+           config_path: config_path,
+           gui_settings_path: gui_settings_path,
+           config_eval_failure: failure,
+           extension_declarations_fingerprints: {admitted, after_syntax_repair}
+         },
+         proposed_config_source
+       ) do
     {current, current_syntax_repair} =
-      extension_declarations_fingerprints(config_path, gui_settings_path)
+      extension_declarations_fingerprints(config_path, gui_settings_path, proposed_config_source)
 
     repair? =
       failure != nil and after_syntax_repair != nil and
@@ -615,10 +648,22 @@ defmodule Minga.Config.Loader do
 
   # A failed startup parse cannot register anything. Allow repairing that file without changing any declarations in the
   # remaining sources. A newly broken file, a new declaration, and changes to GUI settings or after.exs retain their fence.
-  @spec extension_declarations_fingerprints(String.t(), String.t()) :: declaration_fingerprints()
-  defp extension_declarations_fingerprints(config_path, gui_settings_path) do
+  @spec extension_declarations_fingerprints(String.t(), String.t(), String.t() | nil) ::
+          declaration_fingerprints()
+  defp extension_declarations_fingerprints(
+         config_path,
+         gui_settings_path,
+         proposed_config_source \\ nil
+       ) do
     after_path = Path.join(Path.dirname(config_path), "after.exs")
-    config = extension_declarations(config_path)
+
+    config =
+      if is_binary(proposed_config_source) do
+        extension_declarations(config_path, proposed_config_source)
+      else
+        extension_declarations(config_path)
+      end
+
     other = extension_declarations(gui_settings_path) ++ extension_declarations(after_path)
     fingerprint = declarations_fingerprint(config ++ other)
 

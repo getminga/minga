@@ -1,28 +1,34 @@
 defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
   @moduledoc """
-  Builds the semantic `Minga.RenderModel.UI.Onboarding` render model from `ModalOverlay` state (#6085).
+  Builds the semantic `Minga.RenderModel.UI.Onboarding` render model from `ModalOverlay` state (#6085, #6172).
 
-  Resolves all displayed shortcuts exclusively through `Minga.Keymap.ShortcutDisplay` with the live leader trie so user-remapped leader keys are reflected accurately and non-macOS platforms receive `⌃` chords with zero `⌘` glyphs. Emits `font_zoom_hint` only when `platform == :macos`.
+  Resolves all displayed shortcuts exclusively through `Minga.Keymap.ShortcutDisplay` with the live leader trie so user-remapped leader keys are reflected accurately and non-macOS platforms receive `⌃` chords with zero `⌘` glyphs. Emits `font_zoom_hint` only when `platform == :macos`. Zero raw secrets ever enter the model.
   """
 
+  alias Minga.Config.OnboardingExtensions
   alias Minga.Config.OnboardingWriter
   alias Minga.Keymap.Active
   alias Minga.Keymap.Bindings
   alias Minga.Keymap.Scope.Editor, as: EditorScope
   alias Minga.Keymap.ShortcutDisplay
-  alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias Minga.RenderModel.UI.Onboarding, as: OnboardingModel
+  alias Minga.RenderModel.UI.Onboarding.AiPlugin
+  alias Minga.RenderModel.UI.Onboarding.AiSection
   alias Minga.RenderModel.UI.Onboarding.AppearanceSection
+  alias Minga.RenderModel.UI.Onboarding.AppleIntelligence
   alias Minga.RenderModel.UI.Onboarding.EditingModelOption
+  alias Minga.RenderModel.UI.Onboarding.Gateway
   alias Minga.RenderModel.UI.Onboarding.Header
   alias Minga.RenderModel.UI.Onboarding.KeyHint
   alias Minga.RenderModel.UI.Onboarding.KeysSection
   alias Minga.RenderModel.UI.Onboarding.Nav
+  alias Minga.RenderModel.UI.Onboarding.OAuthState
   alias Minga.RenderModel.UI.Onboarding.PaletteItem
   alias Minga.RenderModel.UI.Onboarding.PreviewRow
   alias Minga.RenderModel.UI.Onboarding.Step
   alias Minga.RenderModel.UI.Onboarding.ThemeOption
   alias MingaEditor.Frontend.Emit.Context
+  alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State.Onboarding
 
@@ -34,6 +40,9 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
 
   @macos_font_zoom_hint "⌘+ and ⌘- zoom live anytime"
   @ligature_sample "|> -> != <= >= =>"
+  @existing_gateway_guidance "Edit or remove existing gateways in config.exs. Rotate tokens or reconnect in /model."
+  @credentials_note "Saved API keys and completed OAuth sign-ins survive Cancel."
+  @config_preview_footnote "API keys and gateway tokens live in credentials.json. OAuth lives in oauth.json. Immediate saves survive Cancel."
 
   @doc "Builds the onboarding render model for the current frame context."
   @spec build(Context.t()) :: OnboardingModel.t()
@@ -76,6 +85,8 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
       cua_overrides: Keyword.get(opts, :cua_overrides)
     ]
 
+    changes = Onboarding.draft_changes(onboarding)
+
     %OnboardingModel{
       visible?: true,
       step_index: step_index,
@@ -85,10 +96,13 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
       appearance: build_appearance(onboarding, platform),
       config_preview_lines:
         OnboardingWriter.preview_lines(
-          Onboarding.draft_options(onboarding),
-          onboarding.active_step
+          changes.options,
+          onboarding.active_step,
+          changes: changes
         ),
-      nav: build_nav(onboarding, step_index)
+      nav: build_nav(onboarding, step_index),
+      ai: build_ai(onboarding),
+      finish: onboarding.finish
     }
   end
 
@@ -107,19 +121,11 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
   @spec step_label(Onboarding.step_id()) :: String.t()
   defp step_label(:keys), do: "Keys"
   defp step_label(:appearance), do: "Appearance"
+  defp step_label(:ai), do: "AI and models"
 
   @spec step_subtitle(Onboarding.t(), Onboarding.step_id()) :: String.t()
-  defp step_subtitle(%Onboarding{active_step: :keys, editing_model: :vim}, :keys),
-    do: "Vim · SPC"
-
-  defp step_subtitle(%Onboarding{active_step: :keys, editing_model: :cua}, :keys),
-    do: "CUA"
-
-  defp step_subtitle(%Onboarding{editing_model: :vim}, :keys),
-    do: "Vim · SPC"
-
-  defp step_subtitle(%Onboarding{editing_model: :cua}, :keys),
-    do: "CUA"
+  defp step_subtitle(%Onboarding{editing_model: :vim}, :keys), do: "Vim · SPC"
+  defp step_subtitle(%Onboarding{editing_model: :cua}, :keys), do: "CUA"
 
   defp step_subtitle(%Onboarding{active_step: :appearance} = onboarding, :appearance) do
     short_theme = short_theme_label(onboarding.theme)
@@ -136,6 +142,41 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
       "Up next"
     end
   end
+
+  defp step_subtitle(%Onboarding{active_step: :ai} = onboarding, :ai),
+    do: ai_subtitle(onboarding)
+
+  defp step_subtitle(%Onboarding{completed_steps: completed} = onboarding, :ai) do
+    if MapSet.member?(completed, :ai) do
+      ai_subtitle(onboarding)
+    else
+      "Up next"
+    end
+  end
+
+  @spec ai_subtitle(Onboarding.t()) :: String.t()
+  defp ai_subtitle(%Onboarding{} = onboarding) do
+    parts =
+      []
+      |> maybe_append(onboarding.gateway_verify_status == :verified, "Gateway")
+      |> maybe_append(onboarding.saved_api_keys != [], "API key")
+      |> maybe_append(onboarding.oauth_status == :signed_in, "ChatGPT")
+      |> maybe_append(onboarding.apple_selected?, "Apple")
+      |> maybe_append(
+        MapSet.member?(onboarding.selected_plugins, :minga_antigravity),
+        "Antigravity"
+      )
+      |> maybe_append(MapSet.member?(onboarding.selected_plugins, :claude_bridge), "Claude")
+
+    case parts do
+      [] -> "Optional"
+      items -> items |> Enum.take(2) |> Enum.join(" · ")
+    end
+  end
+
+  @spec maybe_append([String.t()], boolean(), String.t()) :: [String.t()]
+  defp maybe_append(list, true, item), do: [item | list]
+  defp maybe_append(list, false, _item), do: list
 
   @spec short_theme_label(atom()) :: String.t()
   defp short_theme_label(:catppuccin_frappe), do: "Frappé"
@@ -306,26 +347,121 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
     }
   end
 
+  @spec build_ai(Onboarding.t()) :: AiSection.t()
+  defp build_ai(%Onboarding{} = onboarding) do
+    changed = MapSet.new(Onboarding.changed_extensions(onboarding))
+
+    plugins =
+      Enum.map(OnboardingExtensions.all(), fn entry ->
+        cli_status = Map.get(onboarding.plugin_cli_statuses, entry.id, :unknown)
+        selected? = MapSet.member?(onboarding.selected_plugins, entry.id)
+
+        %AiPlugin{
+          id: entry.wire_id,
+          name: entry.name,
+          description: entry.description,
+          cli_name: entry.cli_name,
+          cli_status: cli_status,
+          cli_status_text: cli_status_text(entry.cli_name, cli_status),
+          install_guidance: if(cli_status == :missing, do: entry.install_guidance, else: ""),
+          selected?: selected?,
+          restart_hint:
+            if(MapSet.member?(changed, entry.id),
+              do: OnboardingExtensions.restart_hint(),
+              else: ""
+            )
+        }
+      end)
+
+    apple = %AppleIntelligence{
+      visible?: onboarding.apple_visible?,
+      status: onboarding.apple_status,
+      reason: onboarding.apple_reason,
+      selected?: onboarding.apple_selected?,
+      can_toggle?: Onboarding.apple_can_toggle?(onboarding),
+      source_label: onboarding.apple_source_label,
+      label: "Use Apple Intelligence as default"
+    }
+
+    oauth = %OAuthState{
+      status: onboarding.oauth_status,
+      error: onboarding.oauth_error,
+      status_label: oauth_status_label(onboarding.oauth_status),
+      action_label: oauth_action_label(onboarding.oauth_status)
+    }
+
+    gateway = %Gateway{
+      expanded?: onboarding.gateway_expanded?,
+      has_existing?: onboarding.gateway_has_existing?,
+      existing_guidance:
+        if(onboarding.gateway_has_existing?, do: @existing_gateway_guidance, else: ""),
+      name: onboarding.gateway_name,
+      base_url: onboarding.gateway_base_url,
+      has_token?: is_binary(onboarding.gateway_token) and onboarding.gateway_token != "",
+      verify_status: onboarding.gateway_verify_status,
+      verify_error: onboarding.gateway_verify_error,
+      validation_error: onboarding.gateway_validation_error,
+      discovered_models: onboarding.gateway_discovered_models,
+      manual_models: onboarding.gateway_manual_models,
+      can_verify?: Onboarding.gateway_can_verify?(onboarding),
+      has_draft?: Onboarding.gateway_has_draft?(onboarding)
+    }
+
+    %AiSection{
+      plugins: plugins,
+      apple_intelligence: apple,
+      oauth: oauth,
+      api_key_providers: Onboarding.api_key_providers(),
+      saved_api_keys: onboarding.saved_api_keys,
+      gateway: gateway,
+      credentials_note: @credentials_note,
+      config_preview_footnote: @config_preview_footnote
+    }
+  end
+
+  @spec cli_status_text(String.t(), AiPlugin.cli_status()) :: String.t()
+  defp cli_status_text(cli, :unknown), do: "Checking #{cli}…"
+  defp cli_status_text(cli, :detected), do: "#{cli} detected"
+  defp cli_status_text(cli, :missing), do: "#{cli} not found"
+
+  @spec oauth_status_label(OAuthState.status()) :: String.t()
+  defp oauth_status_label(:idle), do: "Not connected"
+  defp oauth_status_label(:waiting), do: "Waiting for browser…"
+  defp oauth_status_label(:signed_in), do: "Signed in"
+  defp oauth_status_label(:failed), do: "Sign-in failed"
+
+  @spec oauth_action_label(OAuthState.status()) :: String.t()
+  defp oauth_action_label(:idle), do: "Sign in"
+  defp oauth_action_label(:waiting), do: "Cancel"
+  defp oauth_action_label(:signed_in), do: "Sign out"
+  defp oauth_action_label(:failed), do: "Retry sign-in"
+
   @spec build_nav(Onboarding.t(), non_neg_integer()) :: Nav.t()
   defp build_nav(%Onboarding{} = onboarding, step_index) do
+    running? = Onboarding.finish_running?(onboarding)
     final? = Onboarding.final_step?(onboarding)
-    can_back? = step_index > 0
+    can_back? = step_index > 0 and not running?
 
     next_label =
-      if final? do
-        "Finish"
-      else
-        next_step = Enum.at(onboarding.steps, step_index + 1)
-        "Next: #{step_label(next_step)}"
+      cond do
+        running? ->
+          "Saving…"
+
+        final? ->
+          "Finish"
+
+        true ->
+          next_step = Enum.at(onboarding.steps, step_index + 1)
+          "Next: #{step_label(next_step)}"
       end
 
     footer_move_key = if onboarding.editing_model == :cua, do: "↑↓", else: "j/k"
 
     %Nav{
       can_back?: can_back?,
-      can_next?: true,
+      can_next?: not running?,
       next_label: next_label,
-      next_key: "↩",
+      next_key: if(running?, do: "", else: "↩"),
       back_label: if(can_back?, do: "Back", else: ""),
       back_key: if(can_back?, do: "⌫", else: ""),
       skip_label: if(onboarding.origin == :first_run, do: "Skip with defaults", else: "Cancel"),

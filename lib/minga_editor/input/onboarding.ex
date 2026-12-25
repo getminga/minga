@@ -41,10 +41,18 @@ defmodule MingaEditor.Input.Onboarding do
         cp,
         mods
       ) do
-    if Onboarding.text_input_focused?(onboarding) do
-      {:handled, route_text_input_key(state, onboarding, cp, mods)}
-    else
-      {:handled, route_wizard_key(state, onboarding, cp, mods)}
+    cond do
+      Onboarding.finish_running?(onboarding) ->
+        {:handled, state}
+
+      onboarding.ai_input_focused? ->
+        {:handled, route_ai_input_key(state, cp)}
+
+      onboarding.custom_font_focused? ->
+        {:handled, route_text_input_key(state, onboarding, cp, mods)}
+
+      true ->
+        {:handled, route_wizard_key(state, onboarding, cp, mods)}
     end
   end
 
@@ -74,6 +82,11 @@ defmodule MingaEditor.Input.Onboarding do
       do: {:handled, state}
 
   def handle_paste(state, _text), do: {:passthrough, state}
+
+  @spec route_ai_input_key(state(), non_neg_integer()) :: state()
+  defp route_ai_input_key(state, @escape), do: OnboardingCommands.set_ai_input_focus(state, false)
+  defp route_ai_input_key(state, @enter), do: OnboardingCommands.set_ai_input_focus(state, false)
+  defp route_ai_input_key(state, _cp), do: state
 
   @spec route_text_input_key(state(), Onboarding.t(), non_neg_integer(), non_neg_integer()) ::
           state()

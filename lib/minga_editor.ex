@@ -1668,6 +1668,35 @@ defmodule MingaEditor do
     {:noreply, Renderer.render_or_async(new_state)}
   end
 
+  # ── Onboarding Step 3 async results (#6172) ─────────────────────────────
+
+  def handle_info({:onboarding_cli_probe, ref, statuses}, state) do
+    new_state = Commands.Onboarding.handle_cli_probe(state, ref, statuses)
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
+  def handle_info({:onboarding_apple_probe, ref, result}, state) do
+    new_state = Commands.Onboarding.handle_apple_probe(state, ref, result)
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
+  def handle_info({:onboarding_oauth_result, ref, result}, state) do
+    new_state = Commands.Onboarding.handle_oauth_result(state, ref, result)
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
+  def handle_info({:onboarding_gateway_verify_result, ref, fingerprint, result}, state) do
+    new_state =
+      Commands.Onboarding.handle_gateway_verify_result(state, ref, fingerprint, result)
+
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
+  def handle_info({:onboarding_finish_result, ref, outcome}, state) do
+    new_state = Commands.Onboarding.handle_finish_result(state, ref, outcome)
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
   # ── GUI action events (semantic commands from SwiftUI chrome) ────────────
 
   def handle_info({:minga_input, {:application_quit_request, request_id}}, state) do

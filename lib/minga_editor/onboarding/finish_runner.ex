@@ -1,0 +1,513 @@
+defmodule MingaEditor.Onboarding.FinishRunner do
+  @moduledoc """
+  Shared save, rollback, reload, and restart-honesty runner for the `Servus.` onboarding wizard (#6172).
+
+  Reused by Slice 2 (`#6172`), Slice 3 (`#6174`), and Slice 4 (`#6177`). Keeps strict separation between:
+  - **Save failures** (`phase: :failed`, `apply_outcome: :pending`, `can_open_home: false`, `can_continue_to_home: false`), restoring `config.exs`, `gui_settings.exs`, and only the newly claimed gateway credential written by this attempt.
+  - **Saved for next launch** (`phase: :completed`, `apply_outcome: :saved_for_next_launch`, `can_open_home: true`), reserved strictly for recognized restart requirements (ADR-0003 extension declarations, user modules, or pending artifact restarts) including extension changes saved in an earlier Finish.
+  - **Rejected / partially applied reloads** after a successful Save, reporting honestly what was saved vs what took effect and allowing `Continue to Home` and `Retry failed`.
+  """
+
+  alias Minga.Config.Loader
+  alias Minga.Config.OnboardingExtensions
+  alias Minga.Config.OnboardingWriter
+  alias Minga.Config.Writer
+  alias Minga.RenderModel.UI.Onboarding.FinishResult
+  alias MingaAgent.Credentials
+  alias MingaAgent.InferenceRouteRegistry
+  alias MingaAgent.ModelGateway
+
+  @type gateway_commit :: %{
+          gateway: ModelGateway.t(),
+          token: String.t(),
+          discovered_ids: [String.t()]
+        }
+
+  @type request :: %{
+          required(:config_path) => String.t(),
+          required(:gui_settings_path) => String.t(),
+          required(:changes) => OnboardingWriter.managed_changes(),
+          required(:overlay_keys) => [OnboardingWriter.managed_option_key()],
+          optional(:gateway_commit) => gateway_commit() | nil,
+          optional(:changed_extensions) => [OnboardingExtensions.extension_id()]
+        }
+
+  @type outcome ::
+          {:ok, FinishResult.t()}
+          | {:error, FinishResult.t(), String.t()}
+
+  @doc "Runs the shared save/rollback/reload/restart sequence and returns the resulting `FinishResult`."
+  @spec run(request(), keyword()) :: outcome()
+  def run(request, opts \\ []) when is_map(request) do
+    writer_server = Keyword.get(opts, :writer_server, Writer)
+    loader_server = Keyword.get(opts, :loader_server, Loader)
+    route_registry = Keyword.get(opts, :route_registry, InferenceRouteRegistry)
+    cred_opts = Keyword.get(opts, :credential_opts, [])
+    after_credential_hook = Keyword.get(opts, :after_credential_hook)
+    reload_fun = Keyword.get(opts, :reload_fun)
+    restart_reason_fun = Keyword.get(opts, :restart_reason_fun)
+
+    config_path = request.config_path
+    gui_settings_path = request.gui_settings_path
+    changes = request.changes
+    overlay_keys = request.overlay_keys
+    gateway_commit = Map.get(request, :gateway_commit)
+    changed_extensions = Map.get(request, :changed_extensions, [])
+
+    gw_opts = [
+      config_path: config_path,
+      gui_settings_path: gui_settings_path,
+      route_registry: route_registry,
+      credential_opts: cred_opts
+    ]
+
+    with :ok <- recheck_gateway_name(gateway_commit, gw_opts),
+         {:ok, config_snap} <- snapshot_config(config_path),
+         {:ok, writer_snap} <- snapshot_writer(writer_server, gui_settings_path),
+         {:ok, proposed_source} <- compute_proposed_source(config_snap, changes),
+         :ok <- write_config(config_path, proposed_source),
+         :ok <-
+           clear_overlay_or_rollback(
+             overlay_keys,
+             writer_server,
+             config_path,
+             config_snap,
+             gui_settings_path
+           ),
+         {:ok, claimed_conn_id} <-
+           claim_gateway_or_rollback(
+             gateway_commit,
+             cred_opts,
+             writer_server,
+             writer_snap,
+             config_path,
+             config_snap
+           ),
+         :ok <-
+           run_post_save_hook_or_rollback(
+             after_credential_hook,
+             gateway_commit,
+             claimed_conn_id,
+             cred_opts,
+             writer_server,
+             writer_snap,
+             config_path,
+             config_snap
+           ) do
+      apply_after_save(
+        proposed_source,
+        changed_extensions,
+        loader_server,
+        reload_fun,
+        restart_reason_fun
+      )
+    else
+      {:error, message} ->
+        result = save_failed_result(message)
+        {:error, result, message}
+    end
+  end
+
+  # ── Save phase helpers ────────────────────────────────────────────────────
+
+  @spec recheck_gateway_name(gateway_commit() | nil, keyword()) :: :ok | {:error, String.t()}
+  defp recheck_gateway_name(nil, _gw_opts), do: :ok
+
+  defp recheck_gateway_name(%{gateway: %ModelGateway{name: name}}, gw_opts) do
+    OnboardingWriter.validate_new_gateway_name(name, gw_opts)
+  end
+
+  @spec snapshot_config(String.t()) :: {:ok, OnboardingWriter.snapshot()} | {:error, String.t()}
+  defp snapshot_config(config_path) do
+    case OnboardingWriter.snapshot(config_path) do
+      {:ok, snap} -> {:ok, snap}
+      {:error, reason} -> {:error, OnboardingWriter.format_error(config_path, reason)}
+    end
+  end
+
+  @spec snapshot_writer(GenServer.server(), String.t()) ::
+          {:ok, Writer.snapshot()} | {:error, String.t()}
+  defp snapshot_writer(writer_server, gui_settings_path) do
+    case Writer.snapshot(writer_server) do
+      {:ok, snap} -> {:ok, snap}
+      {:error, reason} -> {:error, OnboardingWriter.format_error(gui_settings_path, reason)}
+    end
+  end
+
+  @spec compute_proposed_source(OnboardingWriter.snapshot(), OnboardingWriter.managed_changes()) ::
+          {:ok, String.t()} | {:error, String.t()}
+  defp compute_proposed_source(:missing, changes) do
+    OnboardingWriter.plan_source(:missing, changes)
+  end
+
+  defp compute_proposed_source({:existing, bytes}, changes) do
+    case OnboardingWriter.plan_source(bytes, changes) do
+      {:ok, source} -> {:ok, source}
+      {:error, reason} -> {:error, OnboardingWriter.format_error("config.exs", reason)}
+    end
+  end
+
+  @spec write_config(String.t(), String.t()) :: :ok | {:error, String.t()}
+  defp write_config(config_path, source) do
+    tmp_path = "#{config_path}.#{System.unique_integer([:positive])}.tmp"
+
+    with :ok <- File.mkdir_p(Path.dirname(config_path)),
+         :ok <- File.write(tmp_path, source),
+         :ok <- File.rename(tmp_path, config_path) do
+      :ok
+    else
+      {:error, reason} ->
+        _ = File.rm(tmp_path)
+        {:error, OnboardingWriter.format_error(config_path, reason)}
+    end
+  end
+
+  @spec clear_overlay_or_rollback(
+          [OnboardingWriter.managed_option_key()],
+          GenServer.server(),
+          String.t(),
+          OnboardingWriter.snapshot(),
+          String.t()
+        ) :: :ok | {:error, String.t()}
+  defp clear_overlay_or_rollback([], _writer_server, _config_path, _config_snap, _gui_path),
+    do: :ok
+
+  defp clear_overlay_or_rollback(
+         overlay_keys,
+         writer_server,
+         config_path,
+         config_snap,
+         gui_settings_path
+       ) do
+    case Writer.clear_options(writer_server, overlay_keys) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        rollback_config(config_path, config_snap)
+        {:error, OnboardingWriter.format_error(gui_settings_path, reason)}
+    end
+  end
+
+  @spec claim_gateway_or_rollback(
+          gateway_commit() | nil,
+          keyword(),
+          GenServer.server(),
+          Writer.snapshot(),
+          String.t(),
+          OnboardingWriter.snapshot()
+        ) :: {:ok, String.t() | nil} | {:error, String.t()}
+  defp claim_gateway_or_rollback(
+         nil,
+         _cred_opts,
+         _writer_server,
+         _writer_snap,
+         _config_path,
+         _config_snap
+       ),
+       do: {:ok, nil}
+
+  defp claim_gateway_or_rollback(
+         %{gateway: gateway, token: token, discovered_ids: ids},
+         cred_opts,
+         writer_server,
+         writer_snap,
+         config_path,
+         config_snap
+       ) do
+    case Credentials.claim_new_gateway(gateway, token, ids, cred_opts) do
+      {:ok, connection_id} ->
+        {:ok, connection_id}
+
+      {:error, :already_exists} ->
+        rollback_writer(writer_server, writer_snap)
+        rollback_config(config_path, config_snap)
+
+        {:error,
+         "Gateway \"#{gateway.name}\" already has a saved credential. Choose an unused name or rotate its token in /model."}
+
+      {:error, reason} ->
+        rollback_writer(writer_server, writer_snap)
+        rollback_config(config_path, config_snap)
+        {:error, "Could not save gateway credential: #{inspect(reason)}"}
+    end
+  end
+
+  @spec run_post_save_hook_or_rollback(
+          (-> :ok | {:error, term()}) | nil,
+          gateway_commit() | nil,
+          String.t() | nil,
+          keyword(),
+          GenServer.server(),
+          Writer.snapshot(),
+          String.t(),
+          OnboardingWriter.snapshot()
+        ) :: :ok | {:error, String.t()}
+  defp run_post_save_hook_or_rollback(
+         nil,
+         _gateway_commit,
+         _connection_id,
+         _cred_opts,
+         _writer_server,
+         _writer_snap,
+         _config_path,
+         _config_snap
+       ),
+       do: :ok
+
+  defp run_post_save_hook_or_rollback(
+         hook,
+         gateway_commit,
+         connection_id,
+         cred_opts,
+         writer_server,
+         writer_snap,
+         config_path,
+         config_snap
+       )
+       when is_function(hook, 0) do
+    case hook.() do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        rollback_gateway(gateway_commit, connection_id, cred_opts)
+        rollback_writer(writer_server, writer_snap)
+        rollback_config(config_path, config_snap)
+        {:error, "Could not finish saving setup: #{inspect(reason)}"}
+    end
+  end
+
+  @spec rollback_config(String.t(), OnboardingWriter.snapshot()) :: :ok
+  defp rollback_config(config_path, config_snap) do
+    case OnboardingWriter.restore(config_path, config_snap) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Minga.Log.warning(
+          :config,
+          "Failed to roll back #{config_path} after save failure: #{inspect(reason)}"
+        )
+
+        :ok
+    end
+  end
+
+  @spec rollback_writer(GenServer.server(), Writer.snapshot()) :: :ok
+  defp rollback_writer(writer_server, writer_snap) do
+    case Writer.restore(writer_server, writer_snap) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Minga.Log.warning(
+          :config,
+          "Failed to roll back gui_settings overlay after save failure: #{inspect(reason)}"
+        )
+
+        :ok
+    end
+  end
+
+  @spec rollback_gateway(gateway_commit() | nil, String.t() | nil, keyword()) :: :ok
+  defp rollback_gateway(%{gateway: gateway}, connection_id, cred_opts)
+       when is_binary(connection_id) do
+    case Credentials.rollback_new_gateway(gateway, connection_id, cred_opts) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Minga.Log.warning(
+          :config,
+          "Failed to roll back new gateway credential #{gateway.name}: #{inspect(reason)}"
+        )
+
+        :ok
+    end
+  end
+
+  defp rollback_gateway(_gateway_commit, _connection_id, _cred_opts), do: :ok
+
+  # ── Apply phase helpers ───────────────────────────────────────────────────
+
+  @spec apply_after_save(
+          String.t(),
+          [OnboardingExtensions.extension_id()],
+          GenServer.server() | nil,
+          (-> Loader.reload_outcome()) | nil,
+          (String.t() -> String.t() | nil) | nil
+        ) :: outcome()
+  defp apply_after_save(
+         proposed_source,
+         changed_extensions,
+         loader_server,
+         reload_fun,
+         restart_reason_fun
+       ) do
+    reason =
+      check_restart_reason(proposed_source, loader_server, restart_reason_fun)
+
+    if is_binary(reason) do
+      {:ok, saved_for_next_launch_result(reason, changed_extensions)}
+    else
+      execute_reload(loader_server, reload_fun, changed_extensions)
+    end
+  end
+
+  @spec check_restart_reason(
+          String.t(),
+          GenServer.server() | nil,
+          (String.t() -> String.t() | nil) | nil
+        ) :: String.t() | nil
+  defp check_restart_reason(proposed_source, _loader_server, fun) when is_function(fun, 1),
+    do: fun.(proposed_source)
+
+  defp check_restart_reason(_proposed_source, nil, _fun), do: nil
+
+  defp check_restart_reason(proposed_source, loader_server, _fun) do
+    Loader.pending_restart_reason(loader_server, proposed_source)
+  end
+
+  @spec execute_reload(
+          GenServer.server() | nil,
+          (-> Loader.reload_outcome()) | nil,
+          [OnboardingExtensions.extension_id()]
+        ) :: outcome()
+  defp execute_reload(nil, nil, _changed_extensions) do
+    {:ok,
+     %FinishResult{
+       phase: :completed,
+       apply_outcome: :applied,
+       status_text: "Setup saved",
+       recovery_text: "",
+       restart_summary: "",
+       can_retry?: false,
+       can_open_home?: true,
+       can_continue_to_home?: false
+     }}
+  end
+
+  defp execute_reload(loader_server, reload_fun, changed_extensions) do
+    outcome =
+      cond do
+        is_function(reload_fun, 0) -> reload_fun.()
+        loader_server != nil -> safe_reload_outcome(loader_server)
+        true -> {:evaluated, :ok, nil, nil}
+      end
+
+    classify_reload_outcome(outcome, changed_extensions)
+  end
+
+  @spec safe_reload_outcome(GenServer.server()) :: Loader.reload_outcome()
+  defp safe_reload_outcome(loader_server) do
+    Loader.reload_outcome(loader_server, :same)
+  catch
+    :exit, reason -> {:rejected, "Config loader unavailable: #{inspect(reason)}"}
+  end
+
+  @spec classify_reload_outcome(Loader.reload_outcome(), [OnboardingExtensions.extension_id()]) ::
+          outcome()
+  defp classify_reload_outcome({:evaluated, :ok, nil, _project_msg}, _changed_extensions) do
+    {:ok,
+     %FinishResult{
+       phase: :completed,
+       apply_outcome: :applied,
+       status_text: "Setup saved",
+       recovery_text: "",
+       restart_summary: "",
+       can_retry?: false,
+       can_open_home?: true,
+       can_continue_to_home?: false
+     }}
+  end
+
+  defp classify_reload_outcome(
+         {:evaluated, {:error, err}, eval_failure, _project_msg},
+         _changed_extensions
+       ) do
+    recovery =
+      if eval_failure != nil do
+        "Your config.exs changes were saved, but reloading hit an evaluation error that may affect routes even though their files were preserved: #{err}"
+      else
+        "Your config.exs changes were saved, but only part of the reload applied: #{err}"
+      end
+
+    {:error,
+     %FinishResult{
+       phase: :failed,
+       apply_outcome: :partially_applied,
+       status_text: "Setup saved; apply partially failed",
+       recovery_text: recovery,
+       restart_summary: "",
+       can_retry?: true,
+       can_open_home?: false,
+       can_continue_to_home?: true
+     }, recovery}
+  end
+
+  defp classify_reload_outcome({:rejected, message}, changed_extensions) do
+    if recognized_restart_message?(message) do
+      {:ok, saved_for_next_launch_result(message, changed_extensions)}
+    else
+      recovery =
+        "Your config.exs changes were saved on disk, but live reload was rejected: #{message}"
+
+      {:error,
+       %FinishResult{
+         phase: :failed,
+         apply_outcome: :rejected,
+         status_text: "Setup saved; reload rejected",
+         recovery_text: recovery,
+         restart_summary: "",
+         can_retry?: true,
+         can_open_home?: false,
+         can_continue_to_home?: true
+       }, recovery}
+    end
+  end
+
+  @spec recognized_restart_message?(String.t()) :: boolean()
+  defp recognized_restart_message?(message) when is_binary(message) do
+    String.contains?(message, "Extension declarations changed; restart Minga") or
+      String.contains?(message, "Extension restart required before config reload") or
+      String.contains?(message, "User module restart required before config reload")
+  end
+
+  @spec saved_for_next_launch_result(String.t(), [OnboardingExtensions.extension_id()]) ::
+          FinishResult.t()
+  defp saved_for_next_launch_result(reason, changed_extensions) do
+    restart_summary =
+      case changed_extensions do
+        [] -> reason
+        ids -> OnboardingExtensions.restart_summary(ids)
+      end
+
+    %FinishResult{
+      phase: :completed,
+      apply_outcome: :saved_for_next_launch,
+      status_text: "Saved for next launch",
+      recovery_text:
+        "Your config.exs changes were saved. Restart Minga to apply pending changes.",
+      restart_summary: restart_summary,
+      can_retry?: false,
+      can_open_home?: true,
+      can_continue_to_home?: false
+    }
+  end
+
+  @spec save_failed_result(String.t()) :: FinishResult.t()
+  defp save_failed_result(message) do
+    %FinishResult{
+      phase: :failed,
+      apply_outcome: :pending,
+      status_text: "Could not save configuration",
+      recovery_text:
+        "#{message} Your previous config.exs and gui_settings.exs were preserved. Retry or cancel.",
+      restart_summary: "",
+      can_retry?: true,
+      can_open_home?: false,
+      can_continue_to_home?: false
+    }
+  end
+end

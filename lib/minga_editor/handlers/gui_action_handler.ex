@@ -812,6 +812,48 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp dispatch_action(state, {:onboarding_set_available_fonts, families}),
     do: Commands.Onboarding.set_available_fonts(state, families)
 
+  defp dispatch_action(state, {:onboarding_toggle_ai_plugin, plugin_id, selected?}),
+    do: Commands.Onboarding.toggle_ai_plugin(state, plugin_id, selected?)
+
+  defp dispatch_action(state, {:onboarding_set_apple_intelligence, selected?}),
+    do: Commands.Onboarding.set_apple_intelligence(state, selected?)
+
+  defp dispatch_action(state, :onboarding_oauth_start),
+    do: Commands.Onboarding.oauth_start(state)
+
+  defp dispatch_action(state, :onboarding_oauth_cancel),
+    do: Commands.Onboarding.oauth_cancel(state)
+
+  defp dispatch_action(state, :onboarding_oauth_sign_out),
+    do: Commands.Onboarding.oauth_sign_out(state)
+
+  defp dispatch_action(state, {:onboarding_api_key_save, provider_id, api_key}),
+    do: Commands.Onboarding.api_key_save(state, provider_id, api_key)
+
+  defp dispatch_action(state, {:onboarding_api_key_delete, provider_id}),
+    do: Commands.Onboarding.api_key_delete(state, provider_id)
+
+  defp dispatch_action(state, {:onboarding_gateway_toggle, expanded?}),
+    do: Commands.Onboarding.gateway_toggle(state, expanded?)
+
+  defp dispatch_action(state, {:onboarding_gateway_update, update}),
+    do: Commands.Onboarding.gateway_update(state, update)
+
+  defp dispatch_action(state, :onboarding_gateway_verify),
+    do: Commands.Onboarding.gateway_verify(state)
+
+  defp dispatch_action(state, :onboarding_gateway_discard_draft),
+    do: Commands.Onboarding.gateway_discard_draft(state)
+
+  defp dispatch_action(state, {:onboarding_ai_input_focus, focused?}),
+    do: Commands.Onboarding.set_ai_input_focus(state, focused?)
+
+  defp dispatch_action(state, :onboarding_retry_failed),
+    do: Commands.Onboarding.retry_failed(state)
+
+  defp dispatch_action(state, :onboarding_open_home),
+    do: Commands.Onboarding.open_home(state)
+
   defp dispatch_action(state, %Target{intent: intent} = target) do
     with_target(state, target, fn resolved ->
       apply_semantic_target(state, target, intent, resolved)

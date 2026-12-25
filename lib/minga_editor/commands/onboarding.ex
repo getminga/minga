@@ -1,17 +1,28 @@
 defmodule MingaEditor.Commands.Onboarding do
   @moduledoc """
-  Orchestrates the `Servus.` onboarding wizard lifecycle (#6085).
+  Orchestrates the `Servus.` onboarding wizard lifecycle (#6085, #6172).
 
-  Handles strict first-run gating, `:setup` opening with pre-wizard rollback snapshots, live in-memory previews, atomic `config.exs` writes with synchronous `gui_settings.exs` key clearing and rollback on failure, first-run minimal-default skip writes, cancel rollback, and clipboard copy of the config preview.
+  Handles strict first-run gating, `:setup` opening with managed-block hydration and pre-wizard rollback snapshots, live in-memory previews, Step 3 AI plugins/CLI detection, Apple Intelligence default-model preference, serialized ChatGPT OAuth via `OAuthOwner`, immediate Direct API key saves/removals (`credentials.json`), new-name-only company gateway verification without premature credential storage, and Finish execution through `MingaEditor.Onboarding.FinishRunner`.
   """
 
   alias Minga.Config.Loader
+  alias Minga.Config.OnboardingExtensions
   alias Minga.Config.OnboardingWriter
   alias Minga.Config.Options
-  alias Minga.Config.Writer
   alias Minga.Project
+  alias Minga.RenderModel.UI.Onboarding.FinishResult
+  alias MingaAgent.Credentials
+  alias MingaAgent.Credentials.Secret
+  alias MingaAgent.InferenceRouteRegistry
+  alias MingaAgent.ModelGateway
+  alias MingaAgent.OAuth
+  alias MingaAgent.OAuth.Flow, as: OAuthFlow
+  alias MingaAgent.OAuth.PendingFlow
+  alias MingaAgent.Providers.Apple
   alias MingaEditor.AgentLifecycle
   alias MingaEditor.Frontend.Capabilities
+  alias MingaEditor.Onboarding.FinishRunner
+  alias MingaEditor.Onboarding.OAuthOwner
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.Shell.Traditional.State, as: ShellState
@@ -27,25 +38,70 @@ defmodule MingaEditor.Commands.Onboarding do
   @spec open(state(), keyword()) :: state()
   def open(%EditorState{} = state, opts \\ []) do
     origin = Keyword.get(opts, :origin, :setup)
+    platform = Keyword.get(opts, :platform, state.frontend.capabilities.platform)
     config_path = Keyword.get_lazy(opts, :config_path, &resolved_config_path/0)
     gui_settings_path = Keyword.get_lazy(opts, :gui_settings_path, &resolved_gui_settings_path/0)
     available_fonts = Keyword.get(opts, :available_fonts, [])
+    cred_opts = Keyword.get(opts, :credential_opts, [])
+    route_registry = Keyword.get(opts, :route_registry, InferenceRouteRegistry)
+    oauth_path = Keyword.get_lazy(opts, :oauth_path, &Credentials.oauth_path/0)
+    oauth_owner = Keyword.get(opts, :oauth_owner)
 
     snapshot = capture_snapshot(state)
+    hydrated = OnboardingWriter.hydrate_file(config_path)
 
-    onboarding =
-      Onboarding.new(
+    existing_gateways =
+      OnboardingWriter.occupied_gateway_names(
+        config_path: config_path,
+        gui_settings_path: gui_settings_path,
+        route_registry: route_registry,
+        credential_opts: cred_opts
+      )
+
+    saved_api_keys =
+      Credentials.saved_api_key_summaries(cred_opts)
+      |> Enum.map(fn {provider_id, masked} ->
+        %Minga.RenderModel.UI.Onboarding.SavedApiKey{
+          provider_id: provider_id,
+          provider_label: api_key_provider_label(provider_id),
+          masked_value: masked
+        }
+      end)
+
+    oauth_signed_in? = oauth_signed_in?(oauth_path)
+
+    onboarding_opts =
+      [
         origin: origin,
+        platform: platform,
         config_path: config_path,
         gui_settings_path: gui_settings_path,
         rollback_snapshot: snapshot,
-        available_fonts: available_fonts
-      )
+        available_fonts: available_fonts,
+        hydrated: hydrated,
+        existing_gateway_names: existing_gateways,
+        saved_api_keys: saved_api_keys,
+        oauth_signed_in?: oauth_signed_in?,
+        oauth_owner: oauth_owner
+      ]
+      |> maybe_put_opt(opts, :steps)
+      |> maybe_put_opt(opts, :external_agent_model)
+
+    onboarding = Onboarding.new(onboarding_opts)
 
     state = ModalWorkflow.open(state, {:onboarding, onboarding})
 
-    if onboarding.font_family != snapshot.font_family or onboarding.custom_font_selected? do
-      preview_font(state, onboarding)
+    state =
+      if onboarding.font_family != snapshot.font_family or onboarding.custom_font_selected? do
+        preview_font(state, onboarding)
+      else
+        state
+      end
+
+    if Keyword.get(opts, :probe_async?, false) and :ai in onboarding.steps do
+      state
+      |> start_cli_probe(opts)
+      |> start_apple_probe(opts)
     else
       state
     end
@@ -143,11 +199,15 @@ defmodule MingaEditor.Commands.Onboarding do
   @spec set_editing_model(state(), :vim | :cua) :: state()
   def set_editing_model(state, model) when model in [:vim, :cua] do
     with_onboarding(state, fn onboarding ->
-      updated = Onboarding.set_editing_model(onboarding, model)
+      if Onboarding.finish_running?(onboarding) do
+        state
+      else
+        updated = Onboarding.set_editing_model(onboarding, model)
 
-      state
-      |> put_onboarding(updated)
-      |> preview_editing_model(model)
+        state
+        |> put_onboarding(updated)
+        |> preview_editing_model(model)
+      end
     end)
   end
 
@@ -161,7 +221,14 @@ defmodule MingaEditor.Commands.Onboarding do
   end
 
   def set_theme(state, theme_atom) when is_atom(theme_atom) do
-    with_onboarding(state, fn onboarding ->
+    with_onboarding(state, &apply_theme_draft(state, &1, theme_atom))
+  end
+
+  @spec apply_theme_draft(state(), Onboarding.t(), atom()) :: state()
+  defp apply_theme_draft(state, onboarding, theme_atom) do
+    if Onboarding.finish_running?(onboarding) do
+      state
+    else
       case Theme.get(theme_atom) do
         {:ok, %Theme{} = theme} ->
           updated = Onboarding.set_theme(onboarding, theme_atom)
@@ -173,18 +240,22 @@ defmodule MingaEditor.Commands.Onboarding do
         :error ->
           state
       end
-    end)
+    end
   end
 
   @doc "Selects an installed/bundled font family, or `\"\"` for custom font mode, and previews live."
   @spec set_font_family(state(), String.t()) :: state()
   def set_font_family(state, family) when is_binary(family) do
     with_onboarding(state, fn onboarding ->
-      updated = Onboarding.set_font_family(onboarding, family)
+      if Onboarding.finish_running?(onboarding) do
+        state
+      else
+        updated = Onboarding.set_font_family(onboarding, family)
 
-      state
-      |> put_onboarding(updated)
-      |> preview_font(updated)
+        state
+        |> put_onboarding(updated)
+        |> preview_font(updated)
+      end
     end)
   end
 
@@ -194,15 +265,25 @@ defmodule MingaEditor.Commands.Onboarding do
     update_onboarding(state, &Onboarding.set_custom_font_focus(&1, focused?))
   end
 
+  @doc "Focuses or blurs a Step 3 text/password input so wizard shortcuts pause while typing."
+  @spec set_ai_input_focus(state(), boolean()) :: state()
+  def set_ai_input_focus(state, focused?) when is_boolean(focused?) do
+    update_onboarding(state, &Onboarding.set_ai_input_focus(&1, focused?))
+  end
+
   @doc "Updates the custom font text input and previews matching font or monospace fallback live."
   @spec set_custom_font_change(state(), String.t()) :: state()
   def set_custom_font_change(state, text) when is_binary(text) do
     with_onboarding(state, fn onboarding ->
-      updated = Onboarding.set_custom_font_text(onboarding, text)
+      if Onboarding.finish_running?(onboarding) do
+        state
+      else
+        updated = Onboarding.set_custom_font_text(onboarding, text)
 
-      state
-      |> put_onboarding(updated)
-      |> preview_font(updated)
+        state
+        |> put_onboarding(updated)
+        |> preview_font(updated)
+      end
     end)
   end
 
@@ -210,11 +291,15 @@ defmodule MingaEditor.Commands.Onboarding do
   @spec set_font_size(state(), integer()) :: state()
   def set_font_size(state, size) when is_integer(size) do
     with_onboarding(state, fn onboarding ->
-      updated = Onboarding.set_font_size(onboarding, size)
+      if Onboarding.finish_running?(onboarding) do
+        state
+      else
+        updated = Onboarding.set_font_size(onboarding, size)
 
-      state
-      |> put_onboarding(updated)
-      |> preview_font(updated)
+        state
+        |> put_onboarding(updated)
+        |> preview_font(updated)
+      end
     end)
   end
 
@@ -222,11 +307,15 @@ defmodule MingaEditor.Commands.Onboarding do
   @spec set_font_ligatures(state(), boolean()) :: state()
   def set_font_ligatures(state, enabled?) when is_boolean(enabled?) do
     with_onboarding(state, fn onboarding ->
-      updated = Onboarding.set_font_ligatures(onboarding, enabled?)
+      if Onboarding.finish_running?(onboarding) do
+        state
+      else
+        updated = Onboarding.set_font_ligatures(onboarding, enabled?)
 
-      state
-      |> put_onboarding(updated)
-      |> preview_font(updated)
+        state
+        |> put_onboarding(updated)
+        |> preview_font(updated)
+      end
     end)
   end
 
@@ -242,11 +331,277 @@ defmodule MingaEditor.Commands.Onboarding do
     end)
   end
 
+  # ── Step 3: Official plugins & async CLI detection ─────────────────────────
+
+  @doc "Selects or deselects a curated official AI plugin extension on Step 3."
+  @spec toggle_ai_plugin(state(), String.t() | OnboardingExtensions.extension_id(), boolean()) ::
+          state()
+  def toggle_ai_plugin(state, plugin_id, selected?) when is_boolean(selected?) do
+    update_onboarding(state, &Onboarding.toggle_ai_plugin(&1, plugin_id, selected?))
+  end
+
+  @doc "Starts async `PATH` detection for curated AI plugin CLIs off the Editor GenServer."
+  @spec start_cli_probe(state(), keyword()) :: state()
+  def start_cli_probe(state, opts \\ []) do
+    with_onboarding(state, fn onboarding ->
+      ref = make_ref()
+      caller = Keyword.get(opts, :notify_pid, self())
+      finder = Keyword.get(opts, :cli_finder, &System.find_executable/1)
+
+      _ =
+        Task.start(fn ->
+          statuses = OnboardingExtensions.detect_clis(finder)
+          send(caller, {:onboarding_cli_probe, ref, statuses})
+        end)
+
+      put_onboarding(state, %{onboarding | cli_probe_ref: ref})
+    end)
+  end
+
+  @doc "Applies an async CLI detection result message."
+  @spec handle_cli_probe(state(), reference(), map()) :: state()
+  def handle_cli_probe(state, ref, statuses) do
+    update_onboarding(state, &Onboarding.apply_cli_probe(&1, ref, statuses))
+  end
+
+  # ── Step 3: Apple Intelligence default-model choice ────────────────────────
+
+  @doc "Drafts or clears Apple Intelligence (`apple:system`) as the new-conversation default on macOS."
+  @spec set_apple_intelligence(state(), boolean()) :: state()
+  def set_apple_intelligence(state, selected?) when is_boolean(selected?) do
+    update_onboarding(state, &Onboarding.set_apple_intelligence(&1, selected?))
+  end
+
+  @doc "Starts an async Apple Intelligence availability probe off the Editor GenServer (macOS only)."
+  @spec start_apple_probe(state(), keyword()) :: state()
+  def start_apple_probe(state, opts \\ []) do
+    with_onboarding(state, fn onboarding ->
+      if onboarding.apple_visible?,
+        do: spawn_apple_probe(state, onboarding, opts),
+        else: state
+    end)
+  end
+
+  @spec spawn_apple_probe(state(), Onboarding.t(), keyword()) :: state()
+  defp spawn_apple_probe(state, onboarding, opts) do
+    ref = make_ref()
+    caller = Keyword.get(opts, :notify_pid, self())
+    probe_fun = Keyword.get(opts, :apple_probe_fun, &Apple.availability/0)
+
+    _ =
+      Task.start(fn ->
+        result = probe_fun.()
+        send(caller, {:onboarding_apple_probe, ref, result})
+      end)
+
+    put_onboarding(state, %{onboarding | apple_probe_ref: ref, apple_status: :checking})
+  end
+
+  @doc "Applies an async Apple Intelligence availability probe result."
+  @spec handle_apple_probe(state(), reference(), {:ok, pos_integer()} | {:error, atom()}) ::
+          state()
+  def handle_apple_probe(state, ref, result) do
+    update_onboarding(state, &Onboarding.apply_apple_probe(&1, ref, result))
+  end
+
+  # ── Step 3: Serialized ChatGPT OAuth (oauth.json) ──────────────────────────
+
+  @doc "Starts or retries a fresh ChatGPT OAuth browser sign-in through the single serialized `OAuthOwner`."
+  @spec oauth_start(state(), keyword()) :: state()
+  def oauth_start(state, opts \\ []) do
+    with_onboarding(state, fn onboarding ->
+      if Onboarding.finish_running?(onboarding),
+        do: state,
+        else: spawn_oauth_start(state, onboarding, opts)
+    end)
+  end
+
+  @spec spawn_oauth_start(state(), Onboarding.t(), keyword()) :: state()
+  defp spawn_oauth_start(state, onboarding, opts) do
+    {owner, state} = ensure_oauth_owner(state, onboarding, opts)
+    {:ok, ref} = OAuthOwner.begin(owner)
+    caller = Keyword.get(opts, :notify_pid, self())
+    flow_fun = Keyword.get(opts, :oauth_flow_fun, fn -> OAuthFlow.run() end)
+    expire_fun = Keyword.get(opts, :expire_manual_fun, &PendingFlow.expire/1)
+
+    _ =
+      Task.start(fn ->
+        run_oauth_worker(owner, ref, caller, flow_fun, expire_fun)
+      end)
+
+    current = current_onboarding(state) || onboarding
+    put_onboarding(state, Onboarding.set_oauth_waiting(current, ref))
+  end
+
+  @doc "Cancels the active waiting ChatGPT OAuth attempt through the serialized `OAuthOwner`."
+  @spec oauth_cancel(state()) :: state()
+  def oauth_cancel(state) do
+    with_onboarding(state, fn onboarding ->
+      if onboarding.oauth_owner != nil and is_reference(onboarding.oauth_ref) do
+        safe_oauth_cancel(onboarding.oauth_owner, onboarding.oauth_ref)
+      end
+
+      put_onboarding(state, Onboarding.set_oauth_idle(onboarding))
+    end)
+  end
+
+  @doc "Signs out of ChatGPT OAuth and revokes the stored `oauth.json` credential."
+  @spec oauth_sign_out(state(), keyword()) :: state()
+  def oauth_sign_out(state, opts \\ []) do
+    with_onboarding(state, fn onboarding ->
+      {owner, state} = ensure_oauth_owner(state, onboarding, opts)
+      _ = OAuthOwner.sign_out(owner)
+      current = current_onboarding(state) || onboarding
+      put_onboarding(state, Onboarding.set_oauth_idle(current))
+    end)
+  end
+
+  @doc "Applies an async OAuth completion result message."
+  @spec handle_oauth_result(state(), reference(), :ok | {:error, term()}) :: state()
+  def handle_oauth_result(state, ref, result) do
+    update_onboarding(state, &Onboarding.apply_oauth_result(&1, ref, result))
+  end
+
+  # ── Step 3: Direct API keys (credentials.json) ─────────────────────────────
+
+  @doc "Immediately stores a Direct API key in `credentials.json` and refreshes masked summaries."
+  @spec api_key_save(state(), String.t(), String.t(), keyword()) :: state()
+  def api_key_save(state, provider_id, api_key, opts \\ [])
+      when is_binary(provider_id) and is_binary(api_key) do
+    with_onboarding(state, &store_api_key(state, &1, provider_id, String.trim(api_key), opts))
+  end
+
+  @spec store_api_key(state(), Onboarding.t(), String.t(), String.t(), keyword()) :: state()
+  defp store_api_key(state, _onboarding, _provider_id, "", _opts), do: state
+
+  defp store_api_key(state, onboarding, provider_id, trimmed, opts) do
+    cred_opts = Keyword.get(opts, :credential_opts, [])
+
+    if Credentials.env_var_for(provider_id) == nil do
+      state
+    else
+      case Credentials.store(provider_id, trimmed, cred_opts) do
+        :ok ->
+          summaries = Credentials.saved_api_key_summaries(cred_opts)
+          put_onboarding(state, Onboarding.set_saved_api_keys(onboarding, summaries))
+
+        {:error, reason} ->
+          put_onboarding(
+            state,
+            Onboarding.set_save_error(
+              onboarding,
+              "Could not save #{provider_id} API key: #{inspect(reason)}"
+            )
+          )
+      end
+    end
+  end
+
+  @doc "Immediately revokes a Direct API key from `credentials.json` and refreshes masked summaries."
+  @spec api_key_delete(state(), String.t(), keyword()) :: state()
+  def api_key_delete(state, provider_id, opts \\ []) when is_binary(provider_id) do
+    with_onboarding(state, fn onboarding ->
+      cred_opts = Keyword.get(opts, :credential_opts, [])
+
+      case Credentials.revoke(provider_id, cred_opts) do
+        :ok ->
+          summaries = Credentials.saved_api_key_summaries(cred_opts)
+          put_onboarding(state, Onboarding.set_saved_api_keys(onboarding, summaries))
+
+        {:error, reason} ->
+          put_onboarding(
+            state,
+            Onboarding.set_save_error(
+              onboarding,
+              "Could not remove #{provider_id} API key: #{inspect(reason)}"
+            )
+          )
+      end
+    end)
+  end
+
+  # ── Step 3: Company gateway (new-name-only draft & /models verification) ──
+
+  @doc "Expands or collapses the company gateway card without altering saved gateways."
+  @spec gateway_toggle(state(), boolean()) :: state()
+  def gateway_toggle(state, expanded?) when is_boolean(expanded?) do
+    update_onboarding(state, &Onboarding.toggle_gateway(&1, expanded?))
+  end
+
+  @doc "Updates one field or model entry on the unsaved new-gateway draft."
+  @spec gateway_update(state(), term()) :: state()
+  def gateway_update(state, {:set_name, name}) when is_binary(name) do
+    update_onboarding(state, &Onboarding.set_gateway_name(&1, name))
+  end
+
+  def gateway_update(state, {:set_base_url, base_url}) when is_binary(base_url) do
+    update_onboarding(state, &Onboarding.set_gateway_base_url(&1, base_url))
+  end
+
+  def gateway_update(state, {:set_token, token}) when is_binary(token) do
+    update_onboarding(state, &Onboarding.set_gateway_token(&1, token))
+  end
+
+  def gateway_update(state, {:toggle_model, model_id, selected?})
+      when is_binary(model_id) and is_boolean(selected?) do
+    update_onboarding(state, &Onboarding.toggle_gateway_model(&1, model_id, selected?))
+  end
+
+  def gateway_update(state, {:upsert_manual_model, model_id, tools?, ctx, max_out}) do
+    update_onboarding(
+      state,
+      &Onboarding.upsert_gateway_manual_model(&1, model_id, tools?, ctx, max_out)
+    )
+  end
+
+  def gateway_update(state, {:remove_manual_model, model_id}) when is_binary(model_id) do
+    update_onboarding(state, &Onboarding.remove_gateway_manual_model(&1, model_id))
+  end
+
+  @doc "Verifies the new-gateway draft against `/models` off the Editor GenServer without storing credentials."
+  @spec gateway_verify(state(), keyword()) :: state()
+  def gateway_verify(state, opts \\ []) do
+    with_onboarding(state, fn onboarding ->
+      if Onboarding.finish_running?(onboarding) do
+        state
+      else
+        run_gateway_verify(state, onboarding, opts)
+      end
+    end)
+  end
+
+  @doc "Applies an async `/models` verification result (discarding stale ref or changed fingerprint)."
+  @spec handle_gateway_verify_result(
+          state(),
+          reference(),
+          integer(),
+          {:ok, [String.t()]} | {:error, term()}
+        ) :: state()
+  def handle_gateway_verify_result(state, ref, fingerprint, result) do
+    update_onboarding(
+      state,
+      &Onboarding.apply_gateway_verify_result(&1, ref, fingerprint, result)
+    )
+  end
+
+  @doc "Discards the unsaved new-gateway draft without touching any existing saved gateway."
+  @spec gateway_discard_draft(state()) :: state()
+  def gateway_discard_draft(state) do
+    update_onboarding(state, &Onboarding.discard_gateway_draft/1)
+  end
+
+  # ── Copy / Cancel / Skip / Finish / Retry / Open Home ──────────────────────
+
   @doc "Copies the generated `config.exs` preview text to the clipboard."
   @spec copy_config_preview(state()) :: state()
   def copy_config_preview(state) do
     with_onboarding(state, fn onboarding ->
-      text = OnboardingWriter.preview_text(Onboarding.draft_options(onboarding))
+      text =
+        OnboardingWriter.preview_text(
+          Onboarding.draft_options(onboarding),
+          changes: Onboarding.draft_changes(onboarding)
+        )
+
       Minga.Clipboard.write(text, state.interaction.clipboard_server)
       state
     end)
@@ -257,128 +612,335 @@ defmodule MingaEditor.Commands.Onboarding do
   @doc """
   Cancels onboarding.
 
-  On `:setup`, immediately restores all pre-wizard options in memory and leaves `config.exs` and `gui_settings.exs` untouched on disk.
-  On `:first_run`, writes the minimal default `config.exs` via `skip/1` so subsequent launches never loop back into onboarding.
+  Locked while Finish is actively running. On `:setup`, immediately restores pre-wizard options in memory and leaves `config.exs` and `gui_settings.exs` untouched on disk (while immediate API key saves and completed OAuth sign-ins survive).
+  On `:first_run`, writes the minimal default `config.exs` via `skip/2` so subsequent launches never loop back into onboarding.
   """
   @spec cancel(state(), keyword()) :: state()
   def cancel(state, opts \\ []) do
-    with_onboarding(state, fn
-      %Onboarding{origin: :first_run} ->
-        skip(state, opts)
+    with_onboarding(state, fn onboarding ->
+      cond do
+        Onboarding.finish_running?(onboarding) ->
+          state
 
-      %Onboarding{origin: :setup} = onboarding ->
-        state
-        |> restore_snapshot(onboarding.rollback_snapshot)
-        |> ModalWorkflow.close()
+        onboarding.origin == :first_run ->
+          skip(state, opts)
+
+        true ->
+          cancel_pending_oauth(onboarding)
+
+          state
+          |> restore_snapshot(onboarding.rollback_snapshot)
+          |> ModalWorkflow.close()
+      end
     end)
   end
 
   @doc """
   Skips onboarding with defaults.
 
-  On `:first_run`, writes a clean minimal default `config.exs` before entering `*home*`.
+  Locked while Finish is running. On `:first_run`, writes a clean minimal default `config.exs` before entering `*home*`.
   If writing fails, keeps the wizard open with an inline `save_error`.
   On `:setup`, behaves as `cancel/2` without touching disk.
   """
   @spec skip(state(), keyword()) :: state()
   def skip(state, _opts \\ []) do
-    with_onboarding(state, fn
-      %Onboarding{origin: :setup} = onboarding ->
-        state
-        |> restore_snapshot(onboarding.rollback_snapshot)
-        |> ModalWorkflow.close()
-
-      %Onboarding{origin: :first_run} = onboarding ->
-        case OnboardingWriter.write(%{}, path: onboarding.config_path, mode: :minimal) do
-          :ok ->
-            state
-            |> restore_snapshot(onboarding.rollback_snapshot)
-            |> ModalWorkflow.close()
-
-          {:error, reason} ->
-            error = OnboardingWriter.format_error(onboarding.config_path, reason)
-            put_onboarding(state, Onboarding.set_save_error(onboarding, error))
-        end
-    end)
-  end
-
-  @doc """
-  Persists onboarding choices atomically to `config.exs` and clears overlapping keys from `gui_settings.exs` synchronously.
-
-  Snapshots prior `config.exs` existence and bytes before writing. If `Minga.Config.Writer.clear_options/2` fails after `config.exs` succeeds, rolls back `config.exs` (restoring prior bytes or deleting a newly created file) and keeps the wizard open with an inline `save_error`.
-  """
-  @spec finish(state(), keyword()) :: state()
-  def finish(state, opts \\ []) do
-    writer_server = Keyword.get(opts, :writer_server, Writer)
-
     with_onboarding(state, fn onboarding ->
-      path = onboarding.config_path
-      draft = Onboarding.draft_options(onboarding)
-
-      case persist_with_rollback(path, draft, writer_server, onboarding.gui_settings_path) do
-        :ok ->
+      cond do
+        Onboarding.finish_running?(onboarding) ->
           state
-          |> apply_committed_draft(draft)
-          |> put_onboarding(Onboarding.clear_save_error(onboarding))
+
+        onboarding.origin == :setup ->
+          cancel_pending_oauth(onboarding)
+
+          state
+          |> restore_snapshot(onboarding.rollback_snapshot)
           |> ModalWorkflow.close()
 
-        {:error, message} ->
-          put_onboarding(state, Onboarding.set_save_error(onboarding, message))
+        true ->
+          skip_first_run(state, onboarding)
       end
     end)
   end
 
-  # ── Persistence helper ────────────────────────────────────────────────────
+  @spec skip_first_run(state(), Onboarding.t()) :: state()
+  defp skip_first_run(state, onboarding) do
+    case OnboardingWriter.write(%{}, path: onboarding.config_path, mode: :minimal) do
+      :ok ->
+        cancel_pending_oauth(onboarding)
 
-  @spec persist_with_rollback(String.t(), map(), GenServer.server(), String.t()) ::
-          :ok | {:error, String.t()}
-  defp persist_with_rollback(config_path, draft, writer_server, gui_settings_path) do
-    case OnboardingWriter.snapshot(config_path) do
+        state
+        |> restore_snapshot(onboarding.rollback_snapshot)
+        |> ModalWorkflow.close()
+
       {:error, reason} ->
-        {:error, OnboardingWriter.format_error(config_path, reason)}
-
-      {:ok, snapshot} ->
-        case OnboardingWriter.write(draft, path: config_path, mode: :managed) do
-          {:error, reason} ->
-            {:error, OnboardingWriter.format_error(config_path, reason)}
-
-          :ok ->
-            clear_settings_or_rollback(
-              config_path,
-              snapshot,
-              writer_server,
-              gui_settings_path
-            )
-        end
+        error = OnboardingWriter.format_error(onboarding.config_path, reason)
+        put_onboarding(state, Onboarding.set_save_error(onboarding, error))
     end
   end
 
-  @spec clear_settings_or_rollback(
-          String.t(),
-          OnboardingWriter.snapshot(),
-          GenServer.server(),
-          String.t()
-        ) :: :ok | {:error, String.t()}
-  defp clear_settings_or_rollback(config_path, snapshot, writer_server, gui_settings_path) do
-    case Writer.clear_options(writer_server, OnboardingWriter.managed_keys()) do
-      :ok ->
-        :ok
+  @doc """
+  Runs the shared Finish save/rollback/reload/restart engine.
 
-      {:error, reason} ->
-        rollback_result = OnboardingWriter.restore(config_path, snapshot)
+  For the 2-step Slice 1 shell (`:ai` not in `steps`), a clean `:applied` result closes the wizard immediately (matching Slice 1 behavior). When `:ai` is enabled (or `hold_finish_result?: true`), holds on the `FinishResult` until `open_home/1`. On save failure or rejected/partial reload, always stays open with actionable recovery state.
+  """
+  @spec finish(state(), keyword()) :: state()
+  def finish(state, opts \\ []) do
+    with_onboarding(state, fn onboarding ->
+      if Onboarding.finish_running?(onboarding) do
+        state
+      else
+        run_finish(state, onboarding, opts)
+      end
+    end)
+  end
 
-        if rollback_result != :ok do
-          Minga.Log.warning(
-            :config,
-            "Failed to roll back #{config_path} after gui_settings clear failure: #{inspect(rollback_result)}"
+  @doc "Retries a failed Finish when `finish.can_retry?` is true."
+  @spec retry_failed(state(), keyword()) :: state()
+  def retry_failed(state, opts \\ []) do
+    with_onboarding(state, fn onboarding ->
+      if onboarding.finish.can_retry? and not Onboarding.finish_running?(onboarding) do
+        run_finish(state, onboarding, opts)
+      else
+        state
+      end
+    end)
+  end
+
+  @doc "Closes the wizard to Home when Finish permits (`can_open_home?` or `can_continue_to_home?`)."
+  @spec open_home(state()) :: state()
+  def open_home(state) do
+    with_onboarding(state, fn onboarding ->
+      if onboarding.finish.can_open_home? or onboarding.finish.can_continue_to_home? do
+        ModalWorkflow.close(state)
+      else
+        state
+      end
+    end)
+  end
+
+  @doc "Applies an async Finish result message."
+  @spec handle_finish_result(state(), reference(), FinishRunner.outcome(), keyword()) :: state()
+  def handle_finish_result(state, ref, outcome, opts \\ []) do
+    with_onboarding(state, fn onboarding ->
+      if onboarding.finish_ref == ref do
+        apply_finish_outcome(state, onboarding, outcome, opts)
+      else
+        state
+      end
+    end)
+  end
+
+  # ── Internal Finish helpers ───────────────────────────────────────────────
+
+  @spec run_finish(state(), Onboarding.t(), keyword()) :: state()
+  defp run_finish(state, onboarding, opts) do
+    request = %{
+      config_path: onboarding.config_path,
+      gui_settings_path: onboarding.gui_settings_path,
+      changes: Onboarding.draft_changes(onboarding),
+      overlay_keys: Onboarding.overlay_keys_to_clear(onboarding),
+      gateway_commit: Onboarding.gateway_commit(onboarding),
+      changed_extensions: Onboarding.changed_extensions(onboarding)
+    }
+
+    if Keyword.get(opts, :async?, false) do
+      ref = make_ref()
+      caller = Keyword.get(opts, :notify_pid, self())
+
+      _ =
+        Task.start(fn ->
+          outcome = FinishRunner.run(request, opts)
+          send(caller, {:onboarding_finish_result, ref, outcome})
+        end)
+
+      put_onboarding(state, Onboarding.set_finish_running(onboarding, ref))
+    else
+      outcome = FinishRunner.run(request, opts)
+      apply_finish_outcome(state, onboarding, outcome, opts)
+    end
+  end
+
+  @spec apply_finish_outcome(state(), Onboarding.t(), FinishRunner.outcome(), keyword()) ::
+          state()
+  defp apply_finish_outcome(state, onboarding, outcome, opts) do
+    hold_result? = Keyword.get(opts, :hold_finish_result?, :ai in onboarding.steps)
+    changes = Onboarding.draft_changes(onboarding)
+
+    case outcome do
+      {:ok, %FinishResult{apply_outcome: :applied} = result} ->
+        state = apply_committed_draft(state, changes.options)
+
+        if hold_result? do
+          put_onboarding(state, Onboarding.set_finish_result(onboarding, result))
+        else
+          state
+          |> put_onboarding(
+            onboarding
+            |> Onboarding.clear_save_error()
+            |> Onboarding.set_finish_result(result)
           )
+          |> ModalWorkflow.close()
         end
 
-        {:error, OnboardingWriter.format_error(gui_settings_path, reason)}
+      {:ok, %FinishResult{} = result} ->
+        # Saved for next launch: keep in-memory preview options applied and hold on FinishResult.
+        state
+        |> apply_committed_draft(changes.options)
+        |> put_onboarding(Onboarding.set_finish_result(onboarding, result))
+
+      {:error, %FinishResult{apply_outcome: :pending} = result, message} ->
+        # Save failed: Apply never ran; keep wizard open with inline save_error and Home disabled.
+        put_onboarding(
+          state,
+          onboarding
+          |> Onboarding.set_finish_result(result)
+          |> Onboarding.set_save_error(message)
+        )
+
+      {:error, %FinishResult{} = result, _message} ->
+        # Saved on disk, but reload rejected or partially applied: stay open with FinishResult.
+        put_onboarding(state, Onboarding.set_finish_result(onboarding, result))
     end
+  end
+
+  # ── Internal Step 3 helpers ───────────────────────────────────────────────
+
+  @spec ensure_oauth_owner(state(), Onboarding.t(), keyword()) :: {GenServer.server(), state()}
+  defp ensure_oauth_owner(state, %Onboarding{oauth_owner: nil} = onboarding, opts) do
+    oauth_path = Keyword.get_lazy(opts, :oauth_path, &Credentials.oauth_path/0)
+    {:ok, pid} = OAuthOwner.start_link(oauth_path: oauth_path)
+    {pid, put_onboarding(state, %{onboarding | oauth_owner: pid})}
+  end
+
+  defp ensure_oauth_owner(state, %Onboarding{oauth_owner: owner}, _opts), do: {owner, state}
+
+  @spec run_oauth_worker(
+          GenServer.server(),
+          reference(),
+          pid(),
+          (-> term()),
+          (String.t() -> term())
+        ) :: :ok
+  defp run_oauth_worker(owner, ref, caller, flow_fun, expire_fun) do
+    case flow_fun.() do
+      {:ok, %Secret{} = secret} ->
+        result = OAuthOwner.commit_oauth(owner, ref, secret)
+        send(caller, {:onboarding_oauth_result, ref, result})
+
+      {:manual_required, _url, flow_ref} when is_binary(flow_ref) ->
+        _ = expire_fun.(flow_ref)
+        _ = OAuthOwner.fail(owner, ref)
+        send(caller, {:onboarding_oauth_result, ref, {:error, :browser_launch_failed}})
+
+      {:manual_required, _url, _flow_ref} ->
+        _ = OAuthOwner.fail(owner, ref)
+        send(caller, {:onboarding_oauth_result, ref, {:error, :browser_launch_failed}})
+
+      {:error, reason} ->
+        _ = OAuthOwner.fail(owner, ref)
+        send(caller, {:onboarding_oauth_result, ref, {:error, reason}})
+    end
+
+    :ok
+  end
+
+  @spec cancel_pending_oauth(Onboarding.t()) :: :ok
+  defp cancel_pending_oauth(%Onboarding{oauth_owner: owner, oauth_ref: ref})
+       when owner != nil and is_reference(ref) do
+    safe_oauth_cancel(owner, ref)
+  end
+
+  defp cancel_pending_oauth(_onboarding), do: :ok
+
+  @spec safe_oauth_cancel(GenServer.server(), reference()) :: :ok
+  defp safe_oauth_cancel(owner, ref) do
+    OAuthOwner.cancel(owner, ref)
+  catch
+    :exit, _reason -> :ok
+  end
+
+  @spec run_gateway_verify(state(), Onboarding.t(), keyword()) :: state()
+  defp run_gateway_verify(state, onboarding, opts) do
+    cred_opts = Keyword.get(opts, :credential_opts, [])
+    route_registry = Keyword.get(opts, :route_registry, InferenceRouteRegistry)
+    verify_fun = Keyword.get(opts, :verify_fun, &ModelGateway.fetch_catalog/2)
+    caller = Keyword.get(opts, :notify_pid, self())
+
+    token = onboarding.gateway_token
+
+    draft = %{
+      name: onboarding.gateway_name,
+      base_url: onboarding.gateway_base_url,
+      manual_models: onboarding.gateway_manual_models
+    }
+
+    with {:ok, token} <- require_gateway_token(token),
+         {:ok, %ModelGateway{} = gateway} <-
+           OnboardingWriter.build_gateway(draft,
+             config_path: onboarding.config_path,
+             gui_settings_path: onboarding.gui_settings_path,
+             route_registry: route_registry,
+             credential_opts: cred_opts
+           ) do
+      ref = make_ref()
+      fp = Onboarding.gateway_draft_fingerprint(onboarding)
+
+      _ =
+        Task.start(fn ->
+          result = verify_fun.(gateway, token)
+          send(caller, {:onboarding_gateway_verify_result, ref, fp, result})
+        end)
+
+      put_onboarding(state, Onboarding.start_gateway_verify(onboarding, ref))
+    else
+      {:error, reason} ->
+        put_onboarding(state, %{onboarding | gateway_validation_error: reason})
+    end
+  end
+
+  @spec require_gateway_token(String.t() | nil) :: {:ok, String.t()} | {:error, String.t()}
+  defp require_gateway_token(token) when is_binary(token) and token != "", do: {:ok, token}
+  defp require_gateway_token(_empty), do: {:error, "Enter a bearer token to verify /models."}
+
+  @spec oauth_signed_in?(String.t()) :: boolean()
+  defp oauth_signed_in?(path) do
+    provider_key = OAuth.provider_key()
+
+    with {:ok, bytes} when bytes != "" <- File.read(path),
+         {:ok, map} when is_map(map) <- JSON.decode(bytes),
+         entry when is_map(entry) <- Map.get(map, provider_key),
+         access when is_binary(access) and access != "" <-
+           Map.get(entry, "access") || Map.get(entry, "access_token") do
+      true
+    else
+      _absent -> false
+    end
+  end
+
+  @spec api_key_provider_label(String.t()) :: String.t()
+  defp api_key_provider_label(id) do
+    case Enum.find(Onboarding.api_key_providers(), &(&1.id == id)) do
+      %{label: label} -> label
+      nil -> String.capitalize(id)
+    end
+  end
+
+  @spec maybe_put_opt(keyword(), keyword(), atom()) :: keyword()
+  defp maybe_put_opt(target, source, key) do
+    if Keyword.has_key?(source, key),
+      do: Keyword.put(target, key, Keyword.fetch!(source, key)),
+      else: target
   end
 
   # ── State helpers ─────────────────────────────────────────────────────────
+
+  @spec current_onboarding(state()) :: Onboarding.t() | nil
+  defp current_onboarding(%EditorState{
+         shell_runtime: %Runtime{state: %ShellState{modal: {:onboarding, %Onboarding{} = onb}}}
+       }),
+       do: onb
+
+  defp current_onboarding(_state), do: nil
 
   @spec with_onboarding(state(), (Onboarding.t() -> state())) :: state()
   defp with_onboarding(
@@ -414,7 +976,8 @@ defmodule MingaEditor.Commands.Onboarding do
       font_family: safe_option(opts, :font_family, "Menlo"),
       font_size: safe_option(opts, :font_size, 13),
       font_ligatures: safe_option(opts, :font_ligatures, true),
-      font_size_override: state.appearance.font_size_override
+      font_size_override: state.appearance.font_size_override,
+      agent_model: safe_option(opts, :agent_model, nil)
     }
   end
 
@@ -486,6 +1049,10 @@ defmodule MingaEditor.Commands.Onboarding do
     safe_set(opts, :font_family, draft.font_family)
     safe_set(opts, :font_size, draft.font_size)
     safe_set(opts, :font_ligatures, draft.font_ligatures)
+
+    if Map.has_key?(draft, :agent_model) do
+      safe_set(opts, :agent_model, Map.fetch!(draft, :agent_model))
+    end
 
     state =
       state
