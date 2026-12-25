@@ -1669,15 +1669,14 @@ defmodule MingaEditor.ProjectHomeTest do
 
       assert edited_path == String.slice(bad_path, 0..-2//1)
 
-      # Submitting a valid new project ignores a late GUI edit and opens Home.
+      # Submitting an existing folder ignores a late GUI edit and opens Home without spawning git init.
       outside =
         Path.join(System.tmp_dir!(), "minga-live-new-proj-#{System.unique_integer([:positive])}")
 
-      File.mkdir_p!(outside)
-      on_exit(fn -> File.rm_rf!(outside) end)
-      {:ok, canon_outside} = Minga.Project.Root.canonical_path(outside)
       good_path = Path.join(outside, "live-home-app")
-      canonical = Path.join(canon_outside, "live-home-app")
+      File.mkdir_p!(good_path)
+      on_exit(fn -> File.rm_rf!(outside) end)
+      {:ok, canonical} = Minga.Project.Root.canonical_path(good_path)
 
       send_gui_action_sync(editor, {:new_project_modal_change, good_path})
       send_gui_action_sync(editor, :new_project_modal_submit)
@@ -1686,7 +1685,7 @@ defmodule MingaEditor.ProjectHomeTest do
       opened_home =
         wait_until(editor, fn state ->
           state.shell_runtime.state.modal == :none and
-            match?(%{place: :project, root: ^canonical}, state.workspace.launchpad)
+            match?(%{place: :folder, root: ^canonical}, state.workspace.launchpad)
         end)
 
       assert opened_home.workspace.buffers.active == nil

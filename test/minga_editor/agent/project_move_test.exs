@@ -16,6 +16,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
   alias MingaEditor.Input.NewProjectModal
   alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.Session.State, as: SessionState
+  alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.Conversation
   alias MingaEditor.State.Conversations
@@ -201,6 +202,16 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert done.shell_runtime.state.modal == :none
     end
 
+    defp enter_submitting(state, path) do
+      changed =
+        state
+        |> ProjectCommands.execute(:project_new)
+        |> Launchpad.new_project_modal_change(path)
+
+      {:new_project, %NewProjectPayload{} = payload} = changed.shell_runtime.state.modal
+      ModalWorkflow.transition(changed, {:new_project, NewProjectPayload.submitting(payload)})
+    end
+
     test "successful creation registers the project, updates the file tree, and opens Home", %{
       tmp_dir: dir
     } do
@@ -209,20 +220,22 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       on_exit(fn -> File.rm_rf!(outside) end)
       new_path = Path.join(outside, "fresh-home-app")
+      File.mkdir_p!(Path.join(new_path, ".git"))
+      {:ok, canonical} = Minga.Project.Root.canonical_path(new_path)
 
       state = make_state(dir)
       # Start from a buffer tab so opening Home has to leave the buffer and enter Launchpad.
       assert is_pid(state.workspace.buffers.active)
       assert state.workspace.launchpad == nil
 
-      done =
-        state
-        |> ProjectCommands.execute(:project_new)
-        |> Launchpad.new_project_modal_change(new_path)
-        |> Launchpad.new_project_modal_submit()
-        |> await_event()
+      submitting = enter_submitting(state, new_path)
+      {:new_project, %NewProjectPayload{attempt: attempt}} = submitting.shell_runtime.state.modal
 
-      {:ok, canonical} = Minga.Project.Root.canonical_path(new_path)
+      done =
+        ProjectMove.receive_event(
+          submitting,
+          {:project_created, {:modal, attempt}, {:ok, canonical, true}}
+        )
 
       assert done.shell_runtime.state.modal == :none
       assert canonical in Project.known_projects(state.interaction.project_server)
@@ -269,24 +282,25 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       on_exit(fn -> File.rm_rf!(outside) end)
       new_path = Path.join(outside, "broken-activate-app")
+      File.mkdir_p!(Path.join(new_path, ".git"))
+      {:ok, canonical} = Minga.Project.Root.canonical_path(new_path)
 
       state = make_state(dir)
       project_server = state.interaction.project_server
 
-      submitting =
-        state
-        |> ProjectCommands.execute(:project_new)
-        |> Launchpad.new_project_modal_change(new_path)
-        |> Launchpad.new_project_modal_submit()
-
-      assert_receive {:project_move_event,
-                      {:project_created, _attempt, {:ok, canonical, true}} = event}
+      submitting = enter_submitting(state, new_path)
+      {:new_project, %NewProjectPayload{attempt: attempt}} = submitting.shell_runtime.state.modal
 
       # Simulate project service unavailability when activating the newly created folder.
       GenServer.stop(project_server)
 
       gui_state = %{submitting | frontend: %{submitting.frontend | backend: :gui}}
-      failed = ProjectMove.receive_event(gui_state, event)
+
+      failed =
+        ProjectMove.receive_event(
+          gui_state,
+          {:project_created, {:modal, attempt}, {:ok, canonical, true}}
+        )
 
       assert RenderCorrelation.scheduled?(failed.render.render_correlation)
       assert_receive {:debounced_render, _identity}
@@ -356,19 +370,12 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       base = make_state(dir)
       state = %{base | frontend: %{base.frontend | backend: :gui}}
 
-      submitting =
-        state
-        |> ProjectCommands.execute(:project_new)
-        |> Launchpad.new_project_modal_change(new_path)
-        |> Launchpad.new_project_modal_submit()
+      submitting = enter_submitting(state, new_path)
 
       {:new_project, %NewProjectPayload{attempt: attempt, submitting?: true}} =
         submitting.shell_runtime.state.modal
 
       assert is_reference(attempt)
-
-      # Drain the real task started by submit before injecting the git_init_failed result.
-      assert_receive {:project_move_event, {:project_created, {:modal, ^attempt}, _real_result}}
 
       failed =
         ProjectMove.receive_event(
@@ -403,16 +410,17 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       on_exit(fn -> File.rm_rf!(outside) end)
       first_path = Path.join(outside, "first-app")
+      File.mkdir_p!(Path.join(first_path, ".git"))
+      {:ok, canon_first} = Minga.Project.Root.canonical_path(first_path)
       second_path = Path.join(outside, "second-draft-app")
 
       state = make_state(dir)
 
       # Start first attempt, cancel it, then reopen with an unrelated draft.
-      first_submitting =
-        state
-        |> ProjectCommands.execute(:project_new)
-        |> Launchpad.new_project_modal_change(first_path)
-        |> Launchpad.new_project_modal_submit()
+      first_submitting = enter_submitting(state, first_path)
+
+      {:new_project, %NewProjectPayload{attempt: first_attempt}} =
+        first_submitting.shell_runtime.state.modal
 
       reopened =
         first_submitting
@@ -420,9 +428,11 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         |> ProjectCommands.execute(:project_new)
         |> Launchpad.new_project_modal_change(second_path)
 
-      after_old_complete = await_event(reopened)
-
-      {:ok, canon_first} = Minga.Project.Root.canonical_path(first_path)
+      after_old_complete =
+        ProjectMove.receive_event(
+          reopened,
+          {:project_created, {:modal, first_attempt}, {:ok, canon_first, true}}
+        )
 
       # New dialog and its draft remain intact; it was neither closed nor switched to Home.
       assert {:new_project,
@@ -447,19 +457,14 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
     } do
       first_path = Path.join(dir, "cancelled-fail")
       second_path = Path.join(dir, "active-second")
+      File.mkdir_p!(Path.join(second_path, ".git"))
 
       state = make_state(dir)
 
-      first_submitting =
-        state
-        |> ProjectCommands.execute(:project_new)
-        |> Launchpad.new_project_modal_change(first_path)
-        |> Launchpad.new_project_modal_submit()
+      first_submitting = enter_submitting(state, first_path)
 
       {:new_project, %NewProjectPayload{attempt: first_attempt}} =
         first_submitting.shell_runtime.state.modal
-
-      assert_receive {:project_move_event, {:project_created, {:modal, ^first_attempt}, _}}
 
       second_submitting =
         first_submitting
@@ -502,14 +507,12 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       on_exit(fn -> File.rm_rf!(outside) end)
       submitted_path = Path.join(outside, "submitted-app")
+      File.mkdir_p!(Path.join(submitted_path, ".git"))
+      {:ok, canonical} = Minga.Project.Root.canonical_path(submitted_path)
 
       state = make_state(dir)
 
-      submitting =
-        state
-        |> ProjectCommands.execute(:project_new)
-        |> Launchpad.new_project_modal_change(submitted_path)
-        |> Launchpad.new_project_modal_submit()
+      submitting = enter_submitting(state, submitted_path)
 
       {:new_project, %NewProjectPayload{attempt: attempt, submitting?: true}} =
         submitting.shell_runtime.state.modal
@@ -524,8 +527,11 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                 path_text: ^submitted_path
               }} = after_late_edit.shell_runtime.state.modal
 
-      done = await_event(after_late_edit)
-      {:ok, canonical} = Minga.Project.Root.canonical_path(submitted_path)
+      done =
+        ProjectMove.receive_event(
+          after_late_edit,
+          {:project_created, {:modal, attempt}, {:ok, canonical, true}}
+        )
 
       assert done.shell_runtime.state.modal == :none
       assert canonical in Project.known_projects(state.interaction.project_server)
