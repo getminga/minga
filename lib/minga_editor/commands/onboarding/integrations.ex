@@ -249,23 +249,8 @@ defmodule MingaEditor.Commands.Onboarding.Integrations do
     {reduction_failed_outcome(base_outcome, ctx.saved_mcp_mode, error), held_meta}
   end
 
-  def run_post_save_integrations(base_outcome, ctx, {:ok, confirmed_mode}) do
-    saved_mode = ctx.saved_mcp_mode
-    restart_pending? = restart_pending_outcome?(base_outcome)
-    targets = resolve_targets(ctx, saved_mode)
-
-    maybe_register_harnesses(
-      base_outcome,
-      ctx,
-      confirmed_mode,
-      saved_mode,
-      targets,
-      restart_pending?
-    )
-  end
-
-  def run_post_save_integrations(base_outcome, ctx, :not_needed) do
-    live_mode = safe_live_mode(ctx.live_mcp_mode_fun)
+  def run_post_save_integrations(base_outcome, ctx, pre_apply_reduction) do
+    live_mode = resolve_post_save_live_mode(ctx, pre_apply_reduction)
     applied? = match?({:ok, %FinishResult{apply_outcome: :applied}}, base_outcome)
     target_mode = effective_target_mode(ctx, applied?)
     targets = resolve_targets(ctx, target_mode)
@@ -286,6 +271,12 @@ defmodule MingaEditor.Commands.Onboarding.Integrations do
 
     dispatch_post_save(base_outcome, ctx, flags)
   end
+
+  @spec resolve_post_save_live_mode(post_save_ctx(), pre_apply_reduction()) ::
+          IntegrationsState.mcp_mode()
+  defp resolve_post_save_live_mode(_ctx, {:ok, confirmed_mode}), do: confirmed_mode
+
+  defp resolve_post_save_live_mode(ctx, :not_needed), do: safe_live_mode(ctx.live_mcp_mode_fun)
 
   @spec dispatch_post_save(FinishRunner.outcome(), post_save_ctx(), map()) ::
           {FinishRunner.outcome(), mcp_step_meta()}

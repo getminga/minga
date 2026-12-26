@@ -1047,7 +1047,8 @@ defmodule MingaEditor.Commands.Onboarding do
         monitor_ref: onboarding.finish_monitor_ref,
         config_path_display: onboarding.config_path_display,
         config_saved?: onboarding.config_saved?,
-        gateway_saved?: onboarding.gateway_saved?
+        gateway_saved?: onboarding.gateway_saved?,
+        owns_step4_mcp?: :integrations in onboarding.steps
       }
 
       %{

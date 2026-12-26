@@ -323,6 +323,9 @@ defmodule MingaEditor.OnboardingStep4Test do
       st = put_in(st.shell_runtime.state.modal, :none)
       st_with_sched = %{st | effect_scheduler: self()}
 
+      assert st.interaction.pending_onboarding_finish.owns_step4_mcp? == true
+      assert MingaEditor.step4_finish_owns_mcp?(st_with_sched)
+
       assert MingaEditor.apply_runtime_config_option(st_with_sched, :mcp_server, :off) ==
                st_with_sched
 
@@ -330,6 +333,30 @@ defmodule MingaEditor.OnboardingStep4Test do
                st_with_sched
 
       refute_receive _, 50
+    end
+
+    test "runtime :mcp_server broadcast is NOT suppressed when a 3-step wizard is preempted" do
+      ctx = start_editor("")
+      dir = tmp_dir()
+
+      st =
+        OnboardingCommands.open(state(ctx),
+          origin: :setup,
+          platform: :macos,
+          steps: [:keys, :appearance, :ai],
+          config_path: Path.join(dir, "config.exs"),
+          gui_settings_path: Path.join(dir, "gui_settings.exs"),
+          loader_server: nil,
+          probe_async?: false
+        )
+
+      onb = Onboarding.set_finish_running(current_onboarding(st), make_ref(), nil)
+      st = put_in(st.shell_runtime.state.modal, {:onboarding, onb})
+      st = OnboardingCommands.teardown_for_preemption(st, onb)
+      st = put_in(st.shell_runtime.state.modal, :none)
+
+      assert st.interaction.pending_onboarding_finish.owns_step4_mcp? == false
+      refute MingaEditor.step4_finish_owns_mcp?(st)
     end
 
     test "held increase Retry with partial reload stays held and does not open or register" do
@@ -917,6 +944,55 @@ defmodule MingaEditor.OnboardingStep4Test do
       assert finish.apply_outcome == :applied
       assert finish.recovery_text =~ "Effective MCP server mode is off"
       assert finish.recovery_text =~ "sessions"
+    end
+
+    test "pre-apply reduction to :read_only followed by :applied :off override reduces to :off without registering" do
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      {:ok, _} = Options.set(opts, :mcp_server, :sessions)
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+      live_mode = Agent.start_link(fn -> :sessions end) |> elem(1)
+      reconfigures = Agent.start_link(fn -> [] end) |> elem(1)
+      test_pid = self()
+
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st =
+        open_step4(st,
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_mcp_server(:read_only)
+        |> OnboardingCommands.toggle_mcp_harness("cursor")
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: nil,
+          async?: false,
+          reload_fun: fn -> {:evaluated, :ok, nil, nil} end,
+          effective_mcp_mode_fun: fn -> :off end,
+          live_mcp_mode_fun: fn -> Agent.get(live_mode, & &1) end,
+          reconfigure_mcp_fun: fn mode ->
+            Agent.update(reconfigures, &[mode | &1])
+            Agent.update(live_mode, fn _ -> mode end)
+            {:ok, mode}
+          end,
+          mcp_apply_fun: fn targets, _opts ->
+            send(test_pid, {:unexpected_register, targets})
+            {:ok, %{"harnesses" => []}}
+          end
+        )
+
+      assert Enum.reverse(Agent.get(reconfigures, & &1)) == [:read_only, :off]
+      assert Agent.get(live_mode, & &1) == :off
+      refute_receive {:unexpected_register, _}
+      finish = current_onboarding(st).finish
+      assert finish.phase == :completed
+      assert finish.apply_outcome == :applied
+      assert finish.recovery_text =~ "Effective MCP server mode is off"
     end
   end
 

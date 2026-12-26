@@ -2955,7 +2955,7 @@ defmodule MingaEditor do
 
   def apply_runtime_config_option(state, :mcp_server, mode)
       when mode in [:off, :read_only, :sessions] do
-    if onboarding_finish_in_flight?(state) do
+    if step4_finish_owns_mcp?(state) do
       state
     else
       MingaEditor.Effects.McpServerReconfigure.schedule(state)
@@ -2964,22 +2964,32 @@ defmodule MingaEditor do
 
   def apply_runtime_config_option(state, _name, _value), do: state
 
-  @spec onboarding_finish_in_flight?(EditorState.t()) :: boolean()
-  defp onboarding_finish_in_flight?(%EditorState{
-         interaction: interaction,
-         shell_runtime: %MingaEditor.Shell.Runtime{
-           state: %MingaEditor.Shell.Traditional.State{
-             modal: {:onboarding, %MingaEditor.State.Onboarding{steps: steps} = onb}
-           }
-         }
-       }) do
+  @doc false
+  @spec step4_finish_owns_mcp?(EditorState.t()) :: boolean()
+  def step4_finish_owns_mcp?(%EditorState{
+        interaction: interaction,
+        shell_runtime: %MingaEditor.Shell.Runtime{
+          state: %MingaEditor.Shell.Traditional.State{
+            modal: {:onboarding, %MingaEditor.State.Onboarding{steps: steps} = onb}
+          }
+        }
+      }) do
     (:integrations in steps and MingaEditor.State.Onboarding.finish_running?(onb)) or
-      MingaEditor.State.Interaction.onboarding_save?(interaction)
+      pending_step4_mcp_finish?(interaction)
   end
 
-  defp onboarding_finish_in_flight?(%EditorState{interaction: interaction}) do
-    MingaEditor.State.Interaction.onboarding_save?(interaction)
+  def step4_finish_owns_mcp?(%EditorState{interaction: interaction}) do
+    pending_step4_mcp_finish?(interaction)
   end
+
+  @spec pending_step4_mcp_finish?(MingaEditor.State.Interaction.t()) :: boolean()
+  defp pending_step4_mcp_finish?(%{
+         pending_onboarding_finish: %{ref: ref, owns_step4_mcp?: true}
+       })
+       when is_reference(ref),
+       do: true
+
+  defp pending_step4_mcp_finish?(_interaction), do: false
 
   @spec runtime_config_buffers(EditorState.t()) :: [pid()]
   defp runtime_config_buffers(state) do
