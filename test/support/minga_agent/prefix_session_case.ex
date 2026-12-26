@@ -109,10 +109,15 @@ defmodule MingaAgent.Test.PrefixSessionCase do
     )
   end
 
+  defp journal_for_case(%{private_journal: true}, dir, suffix),
+    do: start_null_journal(dir, suffix)
+
   defp journal_for_case(%{shared_journal: journal}, _dir, _suffix) when not is_nil(journal),
     do: journal
 
-  defp journal_for_case(_context, dir, suffix) do
+  defp journal_for_case(_context, dir, suffix), do: start_null_journal(dir, suffix)
+
+  defp start_null_journal(dir, suffix) do
     start_journal(unique_name("Journal", suffix), Path.join(dir, "events"),
       store_backend: NullEventLogBackend
     )

@@ -20,6 +20,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
   alias ReqLLM.StreamChunk
 
   @moduletag :share_null_journal
+  @moduletag :share_artifact_runtime
 
   # Exercise each wire encoder once. PrefixTest covers both Responses Lite model identities.
   for model_id <- ["gpt-6.1-sol", "gpt-5.6-luna"] do

@@ -13,6 +13,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
   alias MingaAgent.Test.ModelSelectionFixture
 
   @moduletag :share_null_journal
+  @moduletag :share_artifact_runtime
 
   test "a switch mid-stream lets the request in flight finish on its model, then the task continues on the new model with nothing added",
        context do

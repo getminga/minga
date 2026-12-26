@@ -7,6 +7,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
   alias MingaAgent.SessionStore
 
   @moduletag :share_null_journal
+  @moduletag :share_artifact_runtime
 
   for {response, outcome} <- [
         {{:choice, 1}, %{"status" => "answered", "answer" => "Keep existing output"}},
