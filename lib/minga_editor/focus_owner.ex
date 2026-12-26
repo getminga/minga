@@ -297,6 +297,7 @@ defmodule MingaEditor.FocusOwner do
         :output
       ] ->
         kind = Drawers.top(drawers)
+
         if Drawers.focused?(drawers, kind) and
              (kind != :diagnostics or MingaEditor.Layout.GUI.diagnostics_available?(state)),
            do: drawer_owner(state, kind),
