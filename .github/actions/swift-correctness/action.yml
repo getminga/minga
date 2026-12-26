@@ -24,44 +24,28 @@ runs:
         macos-build: ${{ inputs.macos-build }}
         macos-core-sources: ${{ inputs.macos-core-sources }}
 
-    - name: Restore BEAM test build cache
-      id: beam-test-cache
-      uses: actions/cache/restore@v6
-      with:
-        path: |
-          deps
-          _build/test
-        key: swift-beam-test-v1-${{ runner.arch }}-${{ inputs.macos-build }}-${{ hashFiles('.tool-versions', 'mix.exs', 'mix.lock', 'config/**') }}
-        restore-keys: swift-beam-test-v1-${{ runner.arch }}-${{ inputs.macos-build }}-
-
     - name: Download compiled BEAM modules from Linux conformance
       uses: actions/download-artifact@v4
       with:
         name: minga-test-ebin-${{ github.sha }}
         path: ${{ runner.temp }}
 
-    - name: Prepare BEAM for native helper tests
+    - name: Install qualified BEAM modules for native helper tests
       id: native-helper-beam
       shell: bash
       run: |
         set -euo pipefail
-        TIMEFORMAT='[timing] Native helper BEAM setup: %3Rs'
-        time bash -c '
-          set -euo pipefail
-          mix deps.get
-          MIX_ENV=test mix deps.loadpaths
-          rm -rf _build/test/lib/minga
-          tar -xf "$RUNNER_TEMP/minga-test-ebin.tar"
-        '
-
-    - name: Save BEAM test build cache
-      if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.beam-test-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v6
-      with:
-        path: |
-          deps
-          _build/test
-        key: ${{ steps.beam-test-cache.outputs.cache-primary-key }}
+        archive="$RUNNER_TEMP/minga-test-ebin.tar"
+        upload="minga-test-ebin-${GITHUB_SHA:?}"
+        if [[ ! -s "$archive" ]]; then
+          echo "::error::Missing minga-test-ebin.tar from the Linux conformance upload $upload"
+          exit 1
+        fi
+        rm -rf _build/test/lib/minga
+        if ! tar -xf "$archive" || [[ ! -s _build/test/lib/minga/ebin/minga.app ]]; then
+          echo "::error::Linux conformance upload $upload did not install a usable _build/test/lib/minga/ebin/minga.app"
+          exit 1
+        fi
 
     - name: Restore built Rust helpers
       id: rust-helpers
@@ -148,7 +132,8 @@ runs:
       shell: bash
       run: |
         codesign --force --sign - --identifier minga-hook-runner priv/minga-hook-runner
-        mix test --no-compile --warnings-as-errors --trace test/minga/clipboard/system_test.exs --only native_clipboard_contract
+        elixir -pa _build/test/lib/minga/ebin test/macos/run_native_helper_tests.exs \
+          test/minga/clipboard/system_test.exs --only native_clipboard_contract
 
     - name: Upload native unit test summary and logs
       if: ${{ success() }}
@@ -198,9 +183,8 @@ runs:
         "$HELPER" nonce | grep -E '^[0-9a-f-]{36}$'
         export MINGA_IPC_HELPER="$HELPER"
         TIMEFORMAT='[timing] Packaged IPC execution: %3Rs'
-        time env MIX_ENV=test mix test --no-compile \
-          test/macos/native_ipc_helper_integration_test.exs \
-          --include macos_ipc_helper || exit $?
+        time elixir -pa _build/test/lib/minga/ebin test/macos/run_native_helper_tests.exs \
+          test/macos/native_ipc_helper_integration_test.exs || exit $?
 
     - name: Download recovery producer evidence from Linux conformance
       if: inputs.recovery == 'true'
