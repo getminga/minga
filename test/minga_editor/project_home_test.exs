@@ -2037,19 +2037,7 @@ defmodule MingaEditor.ProjectHomeTest do
         retry_id = Keyword.fetch!(retry_opts, :session_id)
 
         session =
-          start_supervised!(
-            {Task,
-             fn ->
-               receive do
-                 {:"$gen_call", call_from, {:send_prompt, text}} ->
-                   send(test_pid, {:unexpected_retry_send, text})
-                   GenServer.reply(call_from, :ok)
-               after
-                 200 -> :ok
-               end
-             end},
-            id: :"retry_stand_in_#{action}_#{System.unique_integer([:positive])}"
-          )
+          start_supervised!({Task, fn -> retry_session_loop(test_pid) end}, id: make_ref())
 
         GenServer.reply(retry_from, {:ok, retry_id, session})
 
@@ -2057,7 +2045,15 @@ defmodule MingaEditor.ProjectHomeTest do
           Conversations.session(st) == session
         end)
 
-        refute_receive {:unexpected_retry_send, _}, 100
+        fence = make_ref()
+
+        Call.replace_state(editor.editor, fn state ->
+          send(session, {:retry_fence, fence})
+          state
+        end)
+
+        assert_receive {:retry_fence_passed, ^fence}
+        refute_received {:unexpected_retry_send, _}
 
         assert MingaEditor.Agent.PromptBuffer.prompt_text(editor_state(editor).workspace.agent_ui) ==
                  expected_text
@@ -2903,6 +2899,19 @@ defmodule MingaEditor.ProjectHomeTest do
   end
 
   defp registry_or_name(name), do: name
+
+  defp retry_session_loop(test_pid) do
+    receive do
+      {:"$gen_call", from, {:composer_send, :prompt, text, _authored}} ->
+        send(test_pid, {:unexpected_retry_send, text})
+        GenServer.reply(from, :ok)
+        retry_session_loop(test_pid)
+
+      {:retry_fence, fence} ->
+        send(test_pid, {:retry_fence_passed, fence})
+        retry_session_loop(test_pid)
+    end
+  end
 
   defp reject_loop(test_pid) do
     receive do

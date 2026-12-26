@@ -1299,7 +1299,7 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
           provider: HoldingTurnProvider,
           provider_opts: [model: "mock-model"],
           persist?: false,
-          restart_backoff_base_ms: 10
+          provider_restart_backoff_base_ms: 10
         )
 
       {:ok, ^id_b, session_b} =
@@ -1312,6 +1312,12 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
 
       :ok = Session.subscribe(session_a, ingest)
       :ok = Session.subscribe(session_b, ingest)
+
+      assert_receive {:agent_event, ^session_a,
+                      {:connection_changed, %{provider_phase: :running}}}
+
+      provider_a = Session.get_provider(session_a)
+      assert is_pid(provider_a)
 
       conv_a =
         Conversation.attach(
@@ -1354,20 +1360,6 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
 
       assert {:ok, %{restored_home_draft_error: nil}} = Conversations.fetch(unrelated_error, id_b)
 
-      # Wait until session A's initial provider process is running, then kill it.
-      provider_a =
-        Enum.reduce_while(1..20, nil, fn _attempt, _acc ->
-          case Session.get_provider(session_a) do
-            pid when is_pid(pid) ->
-              {:halt, pid}
-
-            nil ->
-              Process.sleep(5)
-              {:cont, nil}
-          end
-        end)
-
-      assert is_pid(provider_a)
       Process.exit(provider_a, :kill)
 
       assert_receive {:agent_event, ^session_a, {:error, crash_message}} = crash_event
@@ -1385,26 +1377,16 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
 
       assert PromptBuffer.prompt_text(crashed_ui_a) == "Home draft before crash"
 
-      # Let session A's provider restart cleanly while chat B stays open.
-      after_bg_recovery =
-        receive do
-          {:agent_event, ^session_a, {:connection_changed, %{provider_phase: :running}}} =
-              recovered_conn ->
-            {:noreply, next} = MingaEditor.handle_info(recovered_conn, after_bg_crash)
+      # Use the replacement connection, not a :running event left from initial startup.
+      assert_receive {:agent_event, ^session_a,
+                      {:connection_changed, %{provider_phase: :running}}} =
+                       recovered_conn
 
-            receive do
-              {:agent_event, ^session_a, {:display_status_changed, :idle}} = recovered_idle ->
-                {:noreply, idle_state} = MingaEditor.handle_info(recovered_idle, next)
-                idle_state
-            after
-              wait_timeout() -> next
-            end
-        after
-          wait_timeout() -> flunk("expected session A provider to recover")
-        end
-
-      # Verify session A's snapshot itself has already cleared its error on recovery.
+      recovered_provider = Session.get_provider(session_a)
+      assert is_pid(recovered_provider) and recovered_provider != provider_a
       assert %{error: nil, display_status: :idle} = Session.editor_snapshot(session_a)
+
+      {:noreply, after_bg_recovery} = MingaEditor.handle_info(recovered_conn, after_bg_crash)
 
       # Switch back to chat A and complete its arrival.
       returning = MingaEditor.Agent.ConversationWorkflow.open(after_bg_recovery, id_a)
