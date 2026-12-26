@@ -40,6 +40,7 @@ struct BEAMLaunchConfigurationTests {
                 "MINGA_RANDOM_RELEASE_COOKIE": "1",
                 // No terminal started the app, so the BEAM reads the login shell's program search path.
                 "MINGA_READ_LOGIN_SHELL_PATH": "1",
+                "MINGA_RESTART_SUPPORTED": "1",
                 "PWD": "/Users/alice/code/minga",
                 "RELEASE_COOKIE": "cookie-1",
                 "RELEASE_DISTRIBUTION": "none"
