@@ -18,6 +18,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   alias Minga.Buffer.Lines
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Buffer.TextSnapshot
+  alias Minga.Session.RestartTarget
   alias Minga.Project.FileRef, as: ProjectFileRef
   alias Minga.Config
 
@@ -2980,6 +2981,21 @@ defmodule MingaEditor.Commands.BufferManagement do
     # The next `minga .` in this project picks up exactly where this quit left off.
     :ok = MingaEditor.Handlers.SessionHandler.save_now(state)
     exit_status = release_swap_exit_status(state, requested_status)
+
+    if exit_status == @restart_exit_code and SessionState.project_session?(state.session) do
+      project_root = MingaEditor.Session.State.project_root(state.workspace)
+
+      case RestartTarget.write(project_root, SessionState.session_opts(state.session)) do
+        :ok ->
+          :ok
+
+        {:error, reason} ->
+          Minga.Log.warning(
+            :editor,
+            "Restart could not record active project #{inspect(project_root)}: #{inspect(reason)}"
+          )
+      end
+    end
 
     if any_buffer_dirty?(state) do
       :ok = WaitRequests.cancel_all("editor closed with unsaved changes")

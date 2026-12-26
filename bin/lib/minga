@@ -60,7 +60,7 @@ fi
 
 enter_source_tree
 
-unset MINGA_LAUNCH_BACKEND MINGA_RESTART_SUPPORTED
+unset MINGA_LAUNCH_BACKEND MINGA_RESTART_SUPPORTED MINGA_RESTART_INSTANCE_ID
 if [ "$purpose" = cli ]; then
   exec mix minga -- "$@"
 fi
@@ -93,6 +93,7 @@ fi
 source "$PROJECT_DIR/bin/lib/erl-flags.sh"
 
 export MINGA_RESTART_SUPPORTED=1
+export MINGA_RESTART_INSTANCE_ID="pid-$$"
 while true; do
   status=0
   mix minga -- "$@" || status=$?

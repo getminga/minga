@@ -173,7 +173,10 @@ final_file = pathlib.Path({str(final_code_file)!r})
 count = int(count_file.read_text()) if count_file.exists() else 0
 count += 1
 count_file.write_text(str(count))
-print(f"{{count}}:{{os.environ.get('MINGA_RESTART_SUPPORTED', 'unset')}}", flush=True)
+print(
+    f"{{count}}:{{os.environ.get('MINGA_RESTART_SUPPORTED', 'unset')}}:{{os.environ.get('MINGA_RESTART_INSTANCE_ID', 'unset')}}",
+    flush=True,
+)
 if count == 1:
     sys.exit(75)
 sys.exit(int(final_file.read_text()) if final_file.exists() else 0)
@@ -187,18 +190,33 @@ sys.exit(int(final_file.read_text()) if final_file.exists() else 0)
             final_code_file.write_text("0")
             result = self.run_launcher(command, FILE, WAYLAND_DISPLAY="wayland-1")
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.splitlines(), ["1:1", "2:1"])
+            lines = result.stdout.splitlines()
+            self.assertEqual(len(lines), 2, lines)
+            c1, s1, id1 = lines[0].split(":")
+            c2, s2, id2 = lines[1].split(":")
+            self.assertEqual((c1, s1, c2, s2), ("1", "1", "2", "1"))
+            self.assertTrue(id1.startswith("pid-"), lines)
+            self.assertEqual(id1, id2)
 
             state_file.unlink()
             final_code_file.write_text("1")
             failure = self.run_launcher(command, FILE, WAYLAND_DISPLAY="wayland-1")
             self.assertEqual(failure.returncode, 1)
-            self.assertEqual(failure.stdout.splitlines(), ["1:1", "2:1"])
+            lines = failure.stdout.splitlines()
+            self.assertEqual(len(lines), 2, lines)
+            self.assertEqual(lines[0].split(":")[1], "1")
+            self.assertEqual(lines[1].split(":")[1], "1")
+            self.assertEqual(lines[0].split(":")[2], lines[1].split(":")[2])
 
         state_file.unlink()
-        headless = self.run_launcher(self.bin / "minga", "--headless")
+        headless = self.run_launcher(
+            self.bin / "minga",
+            "--headless",
+            MINGA_RESTART_SUPPORTED="1",
+            MINGA_RESTART_INSTANCE_ID="pid-999",
+        )
         self.assertEqual(headless.returncode, 75, headless.stderr)
-        self.assertEqual(headless.stdout.splitlines(), ["1:unset"])
+        self.assertEqual(headless.stdout.splitlines(), ["1:unset:unset"])
 
 
 if __name__ == "__main__":

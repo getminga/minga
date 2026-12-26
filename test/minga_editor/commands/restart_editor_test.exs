@@ -5,11 +5,15 @@ defmodule MingaEditor.Commands.RestartEditorTest do
   use Minga.Test.EditorCase, async: false, rendering: :disabled
 
   alias Minga.Buffer
+  alias Minga.CLI
   alias Minga.Command.Parser
   alias Minga.Keymap.Defaults
+  alias Minga.Session.RestartTarget
   alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.MinibufferData
+  alias MingaEditor.State.FileTree, as: FileTreeState
   alias MingaEditor.State.QuitPrompt
+  alias MingaEditor.State.Session, as: EditorSessionState
 
   @moduletag :tmp_dir
 
@@ -155,6 +159,126 @@ defmodule MingaEditor.Commands.RestartEditorTest do
 
     assert_receive_no_shutdown()
     assert status_message(failed) == "Restart cancelled: conflict.txt: file changed outside Minga"
+  end
+
+  test "Dock launch opening a project from Home restores that project on restart", %{
+    tmp_dir: root
+  } do
+    project_b = Path.join(root, "project_b")
+    File.mkdir_p!(Path.join(project_b, ".git"))
+    file_b = Path.join(project_b, "hello.txt")
+    File.write!(file_b, "hello project b\n")
+
+    session_dir = setup_restart_env!(root, "dock-restart-test")
+    ctx = start_editor("hello project b\n", file_path: file_b)
+    state = put_project_session(editor_state(ctx), session_dir, project_b)
+
+    _after_restart = BufferManagement.execute(state, :restart_editor)
+    assert_received {:shutdown, 75}
+
+    assert {:ok, snapshot} =
+             Minga.Session.load(session_dir: session_dir, project_root: project_b)
+
+    assert Enum.any?(snapshot.buffers, &(&1.file == file_b))
+
+    # Simulate the fresh Dock launch restarting with empty args.
+    CLI.prepare_startup([], :app)
+    assert CLI.startup_directory() == project_b
+    assert CLI.startup_project_root() == project_b
+    assert CLI.startup_file() == nil
+    assert CLI.argv_startup_project_root() == project_b
+    assert :none = RestartTarget.take(session_dir: session_dir)
+  end
+
+  test "switching from project A to project B reopens project B on restart", %{tmp_dir: root} do
+    project_a = Path.join(root, "project_a")
+    project_b = Path.join(root, "project_b")
+    File.mkdir_p!(Path.join(project_a, ".git"))
+    File.mkdir_p!(Path.join(project_b, ".git"))
+    file_b = Path.join(project_b, "b.txt")
+    File.write!(file_b, "b\n")
+
+    session_dir = setup_restart_env!(root, "switch-restart-test")
+    ctx = start_editor("b\n", file_path: file_b)
+    state = put_project_session(editor_state(ctx), session_dir, project_b)
+
+    _after_restart = BufferManagement.execute(state, :restart_editor)
+    assert_received {:shutdown, 75}
+
+    CLI.prepare_startup([project_a], {:terminal, project_a})
+    assert CLI.startup_directory() == project_b
+    assert CLI.startup_project_root() == project_b
+    assert CLI.argv_startup_project_root() == project_b
+  end
+
+  test "restarting from projectless Home clears original CLI project root", %{tmp_dir: root} do
+    project_a = Path.join(root, "project_a")
+    File.mkdir_p!(Path.join(project_a, ".git"))
+
+    session_dir = setup_restart_env!(root, "home-restart-test")
+    ctx = start_editor("")
+    state = put_project_session(editor_state(ctx), session_dir, nil)
+
+    _after_restart = BufferManagement.execute(state, :restart_editor)
+    assert_received {:shutdown, 75}
+
+    CLI.prepare_startup([project_a], {:terminal, project_a})
+    assert CLI.startup_directory() == nil
+    assert CLI.startup_project_root() == nil
+    assert CLI.startup_file() == nil
+    assert CLI.argv_startup_project_root() == nil
+  end
+
+  defp setup_restart_env!(root, instance_id) do
+    data_home = Path.join(root, "xdg_data")
+    session_dir = Path.join(data_home, "minga/sessions")
+    xdg_before = System.get_env("XDG_DATA_HOME")
+    instance_before = System.get_env("MINGA_RESTART_INSTANCE_ID")
+    # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
+    System.put_env("XDG_DATA_HOME", data_home)
+    # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
+    System.put_env("MINGA_RESTART_INSTANCE_ID", instance_id)
+
+    cli_keys =
+      ~w(cli_launch cli_restart_override cli_startup_directory cli_startup_file cli_startup_project_root)a
+
+    saved_cli = Map.new(cli_keys, &{&1, Application.fetch_env(:minga, &1)})
+
+    on_exit(fn ->
+      restore_env("XDG_DATA_HOME", xdg_before)
+      restore_env("MINGA_RESTART_INSTANCE_ID", instance_before)
+      restore_app_env(saved_cli)
+    end)
+
+    session_dir
+  end
+
+  defp put_project_session(state, session_dir, project_root) do
+    %FileTreeState{} = current_tree = state.workspace.file_tree
+    %EditorSessionState{} = current_session = state.session
+    file_tree = %FileTreeState{current_tree | project_root: project_root}
+
+    session = %EditorSessionState{
+      current_session
+      | session_dir: session_dir,
+        project_session?: true
+    }
+
+    %{state | session: session, workspace: %{state.workspace | file_tree: file_tree}}
+  end
+
+  # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
+  defp restore_env(key, nil), do: System.delete_env(key)
+  # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
+  defp restore_env(key, value), do: System.put_env(key, value)
+
+  defp restore_app_env(saved) do
+    Enum.each(saved, fn
+      # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
+      {key, :error} -> Application.delete_env(:minga, key)
+      # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
+      {key, {:ok, value}} -> Application.put_env(:minga, key, value)
+    end)
   end
 
   defp assert_receive_no_shutdown do

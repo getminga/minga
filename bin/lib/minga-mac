@@ -18,7 +18,7 @@ if [ "$purpose" = mcp ]; then
   exec "$PROJECT_DIR/bin/lib/minga" "$@"
 fi
 enter_source_tree
-unset MINGA_RESTART_SUPPORTED
+unset MINGA_RESTART_SUPPORTED MINGA_RESTART_INSTANCE_ID
 if [ "$purpose" = cli ]; then
   exec mix minga -- "$@"
 fi
@@ -41,6 +41,7 @@ if [ "$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$info_plist")" != 
 fi
 
 export MINGA_RESTART_SUPPORTED=1
+export MINGA_RESTART_INSTANCE_ID="pid-$$"
 while true; do
   status=0
   mix minga -- "$@" || status=$?

@@ -74,7 +74,7 @@ defmodule Minga.CLI do
   def main(args) do
     case parse_args(args) do
       {:open, path, flags} ->
-        target = classify_target(path)
+        target = open_target_for_main(path)
         store_startup_flags(flags, target)
 
         with :ok <- maybe_start_debug_log(flags),
@@ -196,17 +196,63 @@ defmodule Minga.CLI do
   @spec prepare_startup([String.t()], launch()) :: :ok
   def prepare_startup(args, launch) do
     Application.put_env(:minga, :cli_launch, launch)
+    Application.delete_env(:minga, :cli_restart_override)
 
     case parse_args(args) do
-      {:open, path, flags} -> store_startup_flags(flags, classify_target(path))
-      {:attach, _url, flags} -> store_startup_flags(flags, nil)
-      {:sessions, _url, flags} -> store_startup_flags(flags, nil)
-      {:detach, flags} -> store_startup_flags(flags, nil)
-      {:kill_session, _url, flags} -> store_startup_flags(flags, nil)
-      {:login, flags} -> store_startup_flags(flags, nil)
-      {:mcp, _mcp_args} -> :ok
-      {:remote, _action, flags} -> store_startup_flags(flags, nil)
-      {:error, _message} -> :ok
+      {:open, path, flags} ->
+        target = resolve_open_startup_target(path, flags)
+        store_startup_flags(flags, target)
+
+      {:attach, _url, flags} ->
+        store_startup_flags(flags, nil)
+
+      {:sessions, _url, flags} ->
+        store_startup_flags(flags, nil)
+
+      {:detach, flags} ->
+        store_startup_flags(flags, nil)
+
+      {:kill_session, _url, flags} ->
+        store_startup_flags(flags, nil)
+
+      {:login, flags} ->
+        store_startup_flags(flags, nil)
+
+      {:mcp, _mcp_args} ->
+        :ok
+
+      {:remote, _action, flags} ->
+        store_startup_flags(flags, nil)
+
+      {:error, _message} ->
+        :ok
+    end
+  end
+
+  @spec resolve_open_startup_target(String.t() | nil, flags()) :: startup_target()
+  defp resolve_open_startup_target(path, %{headless: true}), do: classify_target(path)
+
+  defp resolve_open_startup_target(path, _flags) do
+    case Minga.Session.RestartTarget.take() do
+      {:ok, root} when is_binary(root) ->
+        override = {:directory, root}
+        Application.put_env(:minga, :cli_restart_override, override)
+        override
+
+      {:ok, nil} ->
+        Application.put_env(:minga, :cli_restart_override, nil)
+        nil
+
+      :none ->
+        classify_target(path)
+    end
+  end
+
+  @spec open_target_for_main(String.t() | nil) :: startup_target()
+  defp open_target_for_main(path) do
+    case Application.fetch_env(:minga, :cli_restart_override) do
+      {:ok, override} -> override
+      :error -> classify_target(path)
     end
   end
 
@@ -462,7 +508,10 @@ defmodule Minga.CLI do
   @doc "Returns the project root inferred from the current CLI argv before startup flags are stored."
   @spec argv_startup_project_root() :: String.t() | nil
   def argv_startup_project_root do
-    argv_startup_project_root(&argv/0)
+    case Application.fetch_env(:minga, :cli_restart_override) do
+      {:ok, _override} -> startup_project_root()
+      :error -> argv_startup_project_root(&argv/0)
+    end
   end
 
   @spec argv_startup_project_root((-> [String.t()])) :: String.t() | nil
@@ -1518,9 +1567,10 @@ defmodule Minga.CLI do
   @spec store_startup_project_root(startup_target()) :: :ok
   defp store_startup_project_root(target) do
     root =
-      case target do
-        nil -> launch_startup_project_root(launch())
-        explicit -> detect_startup_project_root(explicit)
+      case {target, Application.fetch_env(:minga, :cli_restart_override)} do
+        {nil, {:ok, nil}} -> nil
+        {nil, _other} -> launch_startup_project_root(launch())
+        {explicit, _other} -> detect_startup_project_root(explicit)
       end
 
     case root do

@@ -268,9 +268,10 @@ else
   export MINGA_RANDOM_RELEASE_COOKIE=1
 fi
 
-unset MINGA_RESTART_SUPPORTED
+unset MINGA_RESTART_SUPPORTED MINGA_RESTART_INSTANCE_ID
 if [ "$start_editor" = 1 ]; then
   export MINGA_RESTART_SUPPORTED=1
+  export MINGA_RESTART_INSTANCE_ID="pid-$$"
   while true; do
     status=0
     "$release_bin" start || status=$?
