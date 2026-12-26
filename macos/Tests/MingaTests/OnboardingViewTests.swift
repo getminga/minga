@@ -1298,4 +1298,84 @@ struct OnboardingViewTests {
         #expect(!controller.orderedControls().contains(.retryFailed))
         #expect(controller.orderedControls().contains(.openHome))
     }
+
+    @Test("OnboardingTextField disables editing and resigns focus while Finish is running, and blur request clears active draft")
+    func remoteHostTextFieldRunningDisableAndAddBlur() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 200),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let contentView = try #require(window.contentView)
+        let editorView = NSView(frame: contentView.bounds)
+        contentView.addSubview(editorView)
+        let policy = EditorFocusPolicy(editorView: editorView, focusOwnerState: FocusOwnerState())
+        policy.attach(to: window)
+        policy.focusOwnerDidChange(Wire.FocusOwner(responder: Wire.FocusOwner.Responder.editorView.rawValue, surface: 0, windowID: 0, generation: 0))
+
+        var draft = "ops@build.tailnet"
+        let field = OnboardingNSTextField(frame: NSRect(x: 10, y: 10, width: 200, height: 20))
+        field.isEditable = true
+        field.isEnabled = true
+        field.stringValue = draft
+        let coordinator = OnboardingTextField.Coordinator(
+            text: Binding(get: { draft }, set: { draft = $0 }),
+            onFocusChange: nil,
+            onTextChange: nil,
+            onSubmit: nil,
+            onCancel: nil,
+            onTab: nil
+        )
+        field.delegate = coordinator
+        field.focusCoordinator = coordinator
+        contentView.addSubview(field)
+
+        // Focus field and simulate active editing (as when clicking + Add server without resigning first responder).
+        coordinator.reconcileFocusPolicy(policy, field: field, wantsFocus: true, focusRequestID: 1)
+        coordinator.controlTextDidBeginEditing(Notification(name: NSControl.textDidBeginEditingNotification, object: field))
+        #expect(coordinator.isEditing)
+        #expect(window.firstResponder === field || window.firstResponder === field.currentEditor())
+
+        // Clicking + Add server bumps blurRequestID and BEAM resets remoteDraft to "".
+        // Blur runs before reconcileTextIfIdle so field.stringValue clears immediately.
+        draft = ""
+        coordinator.reconcileBlurRequest(field: field, blurRequestID: 1)
+        coordinator.reconcileTextIfIdle(field: field, nextText: draft)
+        #expect(!coordinator.isEditing)
+        #expect(field.stringValue == "")
+        #expect(field.currentEditor() == nil)
+
+        // Re-focus, then simulate finish.phase == 1 (isEnabled: false).
+        draft = "dev@box:2222"
+        field.stringValue = draft
+        coordinator.reconcileFocusPolicy(policy, field: field, wantsFocus: true, focusRequestID: 2)
+        coordinator.controlTextDidBeginEditing(Notification(name: NSControl.textDidBeginEditingNotification, object: field))
+        #expect(coordinator.isEditing)
+
+        coordinator.reconcileEnabledState(field: field, isEnabled: false)
+        coordinator.reconcileFocusPolicy(policy, field: field, wantsFocus: false, focusRequestID: 2)
+        #expect(!field.isEnabled)
+        #expect(!field.isEditable)
+        #expect(!coordinator.isEditing)
+        #expect(field.currentEditor() == nil)
+
+        // Re-enabling after finish ends restores native editability.
+        coordinator.reconcileEnabledState(field: field, isEnabled: true)
+        #expect(field.isEnabled)
+        #expect(field.isEditable)
+
+        // Step 4 with finish.phase == 1 yields an empty modal keyboard loop.
+        let runningState = OnboardingState()
+        runningState.update(snapshot: PreviewFixtures.onboardingIntegrationsSnapshot(
+            finish: OnboardingFinishResult(phase: 1, applyOutcome: 0, statusText: "Saving setup…")
+        ))
+        let runningView = host(OnboardingView(state: runningState, sendAction: nil), size: CGSize(width: 1160, height: 820))
+        #expect(runningView.bounds.width == 1160)
+        let runningController = OnboardingKeyboardController()
+        runningController.sync(state: runningState, sendAction: nil)
+        #expect(runningController.orderedControls().isEmpty)
+
+        policy.detach()
+    }
 }

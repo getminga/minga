@@ -13,12 +13,14 @@ struct OnboardingIntegrationsStepView: View {
     let configPreviewLines: [OnboardingConfigPreviewLine]
     let contentWidth: CGFloat
     let isNarrow: Bool
+    var isFinishRunning: Bool = false
     let keyboard: OnboardingKeyboardController
     let sendAction: ViewActionHandler<OnboardingView.Action>?
 
     @Environment(\.themeColors) private var theme
     @State private var remoteDraft: String = ""
     @State private var isRemoteEditing: Bool = false
+    @State private var remoteBlurRequestID: Int = 0
 
     private static let mcpModes: [(mode: UInt8, label: String)] = [
         (0, "Off"),
@@ -69,6 +71,7 @@ struct OnboardingIntegrationsStepView: View {
             localMcpCard
             remoteServersCard
         }
+        .opacity(isFinishRunning ? OnboardingMetrics.choiceOpacityUnselected : 1.0)
         .anatomyPart("onboarding.integrationsForm")
     }
 
@@ -147,7 +150,8 @@ struct OnboardingIntegrationsStepView: View {
                         .contentShape(segmentShape)
                 }
                 .buttonStyle(.plain)
-                .pointingHandCursor(isEnabled: true)
+                .disabled(isFinishRunning)
+                .pointingHandCursor(isEnabled: !isFinishRunning)
                 .id(OnboardingKeyboardController.Control.mcpMode(item.mode))
                 .onboardingFocusRing(
                     active: keyboard.focusedControl == .mcpMode(item.mode),
@@ -258,7 +262,8 @@ struct OnboardingIntegrationsStepView: View {
             .contentShape(RoundedRectangle(cornerRadius: Radius.md))
         }
         .buttonStyle(.plain)
-        .pointingHandCursor(isEnabled: true)
+        .disabled(isFinishRunning)
+        .pointingHandCursor(isEnabled: !isFinishRunning)
         .id(OnboardingKeyboardController.Control.mcpHarness(harness.id))
         .onboardingFocusRing(
             active: keyboard.focusedControl == .mcpHarness(harness.id),
@@ -389,8 +394,10 @@ struct OnboardingIntegrationsStepView: View {
                     textColor: NSColor(theme.roleColor(.text)),
                     placeholderColor: NSColor(theme.roleColor(.textMuted)),
                     alignment: .left,
-                    wantsFocus: keyboard.focusedControl == .remoteHostField,
+                    wantsFocus: !isFinishRunning && keyboard.focusedControl == .remoteHostField,
                     focusRequestID: keyboard.remoteHostFocusRequestID,
+                    isEnabled: !isFinishRunning,
+                    blurRequestID: remoteBlurRequestID,
                     accessibilityLabel: "SSH remote server target",
                     accessibilityIdentifier: "onboarding.remoteHostField",
                     onFocusChange: { editing in
@@ -454,9 +461,9 @@ struct OnboardingIntegrationsStepView: View {
                         .contentShape(RoundedRectangle(cornerRadius: Radius.md))
                 }
                 .buttonStyle(.plain)
-                .disabled(!integrations.canAddRemote)
-                .opacity(integrations.canAddRemote ? 1.0 : OnboardingMetrics.choiceOpacityUnselected)
-                .pointingHandCursor(isEnabled: integrations.canAddRemote)
+                .disabled(!integrations.canAddRemote || isFinishRunning)
+                .opacity(integrations.canAddRemote && !isFinishRunning ? 1.0 : OnboardingMetrics.choiceOpacityUnselected)
+                .pointingHandCursor(isEnabled: integrations.canAddRemote && !isFinishRunning)
                 .fixedSize(horizontal: true, vertical: false)
                 .id(OnboardingKeyboardController.Control.remoteHostAdd)
                 .onboardingFocusRing(
@@ -507,7 +514,8 @@ struct OnboardingIntegrationsStepView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .pointingHandCursor(isEnabled: true)
+            .disabled(isFinishRunning)
+            .pointingHandCursor(isEnabled: !isFinishRunning)
             .id(OnboardingKeyboardController.Control.remoteHostRemove(host.id))
             .onboardingFocusRing(
                 active: keyboard.focusedControl == .remoteHostRemove(host.id),
@@ -527,11 +535,11 @@ struct OnboardingIntegrationsStepView: View {
     }
 
     private func addRemoteHost() {
-        guard integrations.canAddRemote else { return }
-        if isRemoteEditing {
-            isRemoteEditing = false
-            sendAction?(.remoteHostFocus(false))
-        }
+        guard integrations.canAddRemote && !isFinishRunning else { return }
+        isRemoteEditing = false
+        keyboard.focusedControl = nil
+        remoteBlurRequestID &+= 1
+        sendAction?(.remoteHostFocus(false))
         sendAction?(.remoteHostAdd)
     }
 

@@ -202,6 +202,7 @@ public struct OnboardingView: View {
                                             configPreviewLines: state.configPreviewLines,
                                             contentWidth: contentWidth,
                                             isNarrow: isNarrow,
+                                            isFinishRunning: state.finish?.phase == 1,
                                             keyboard: keyboard,
                                             sendAction: sendAction
                                         )
@@ -330,6 +331,12 @@ public struct OnboardingView: View {
                 sendAction?(.remoteHostFocus(false))
             }
         }
+        .onChange(of: state.finish?.phase == 1) { _, isRunning in
+            if isRunning && activeStepID == "integrations" {
+                keyboard.focusedControl = nil
+                sendAction?(.remoteHostFocus(false))
+            }
+        }
         .onDisappear {
             keyboard.unregister(from: focusPolicy)
         }
@@ -340,6 +347,9 @@ public struct OnboardingView: View {
             keyboard.register(on: focusPolicy, accessibilityTarget: accessibilityAnchorBox.view)
             reportAvailableFontsIfNeeded()
         } else {
+            if activeStepID == "integrations" {
+                sendAction?(.remoteHostFocus(false))
+            }
             didReportFonts = false
             showOverflowWarnings = false
             keyboard.focusedControl = nil
@@ -2361,6 +2371,8 @@ struct OnboardingTextField: NSViewRepresentable {
     let alignment: NSTextAlignment
     let wantsFocus: Bool
     var focusRequestID: Int = 0
+    var isEnabled: Bool = true
+    var blurRequestID: Int = 0
     var accessibilityLabel: String = ""
     var accessibilityIdentifier: String = ""
     var onFocusChange: ((Bool) -> Void)?
@@ -2407,7 +2419,9 @@ struct OnboardingTextField: NSViewRepresentable {
         )
         field.stringValue = text
         context.coordinator.seedLastSentText(text)
-        context.coordinator.reconcileFocusPolicy(focusPolicy, field: field, wantsFocus: wantsFocus, focusRequestID: focusRequestID)
+        context.coordinator.reconcileEnabledState(field: field, isEnabled: isEnabled)
+        context.coordinator.reconcileBlurRequest(field: field, blurRequestID: blurRequestID)
+        context.coordinator.reconcileFocusPolicy(focusPolicy, field: field, wantsFocus: isEnabled && wantsFocus, focusRequestID: focusRequestID)
         return field
     }
 
@@ -2432,8 +2446,10 @@ struct OnboardingTextField: NSViewRepresentable {
             placeholderColor: placeholderColor,
             alignment: alignment
         )
+        coordinator.reconcileEnabledState(field: field, isEnabled: isEnabled)
+        coordinator.reconcileBlurRequest(field: field, blurRequestID: blurRequestID)
         coordinator.reconcileTextIfIdle(field: field, nextText: text)
-        coordinator.reconcileFocusPolicy(focusPolicy, field: field, wantsFocus: wantsFocus, focusRequestID: focusRequestID)
+        coordinator.reconcileFocusPolicy(focusPolicy, field: field, wantsFocus: isEnabled && wantsFocus, focusRequestID: focusRequestID)
     }
 
     static func dismantleNSView(_ field: OnboardingNSTextField, coordinator: Coordinator) {
@@ -2458,6 +2474,7 @@ struct OnboardingTextField: NSViewRepresentable {
         private(set) var lastSentText: String?
         private var lastWantsFocus = false
         private var lastFocusRequestID = 0
+        private var lastBlurRequestID = 0
         private var retired = false
         private var suppressEndEditingCallbacks = false
         private var appliedPlaceholder: String?
@@ -2552,6 +2569,37 @@ struct OnboardingTextField: NSViewRepresentable {
                 appliedPlaceholder = placeholder
                 appliedPlaceholderColor = placeholderColor
             }
+        }
+
+        func reconcileEnabledState(field: NSTextField, isEnabled: Bool) {
+            if field.isEnabled != isEnabled {
+                field.isEnabled = isEnabled
+            }
+            if field.isEditable != isEnabled {
+                field.isEditable = isEnabled
+            }
+            if !isEnabled {
+                endEditingIfActive(field: field, notifyPolicy: true)
+            }
+        }
+
+        func reconcileBlurRequest(field: NSTextField, blurRequestID: Int) {
+            guard blurRequestID != lastBlurRequestID else { return }
+            lastBlurRequestID = blurRequestID
+            endEditingIfActive(field: field, notifyPolicy: true)
+        }
+
+        func endEditingIfActive(field: NSTextField, notifyPolicy: Bool = true) {
+            let wasEditing = isEditing || field.currentEditor() != nil
+            guard wasEditing else { return }
+            isEditing = false
+            suppressEndEditingCallbacks = true
+            focusPolicy?.unregisterLocalTextField(field)
+            field.window?.endEditing(for: field)
+            if notifyPolicy {
+                focusPolicy?.nativeTextEditingDidEnd()
+            }
+            suppressEndEditingCallbacks = false
         }
 
         func reconcileTextIfIdle(field: NSTextField, nextText: String) {
