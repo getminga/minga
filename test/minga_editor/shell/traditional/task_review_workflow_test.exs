@@ -19,6 +19,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
   alias MingaEditor.Agent.{TaskReview, UIState}
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.EffectScheduler
+  alias MingaEditor.Extension.Sidebar
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Input.Router
@@ -84,19 +85,33 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
   @first "FIRST\nsecond\nthird"
   @both "FIRST\nsecond\nTHIRD"
 
-  setup tags do
+  setup_all do
+    events = __MODULE__.Events
+    options = __MODULE__.Options
+    sidebar = __MODULE__.Sidebar
+    start_supervised!({Events, name: events})
+    start_supervised!({Options, name: options})
+    start_supervised!({Sidebar, name: sidebar, notify: false})
+    %{events: events, options: options, sidebar: sidebar}
+  end
+
+  setup %{events: events, options: options, sidebar: sidebar} = tags do
     dir = Minga.Test.TempDir.create!()
     swap_dir = if tags[:working_copy], do: nil, else: Path.join(dir, "swap")
-    events = :"review_workflow_events_#{System.unique_integer([:positive])}"
-    start_supervised!({Events, name: events})
-    options = start_supervised!({Options, name: nil})
     tasks = start_supervised!({Task.Supervisor, []})
     scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
     assert :ok = EffectScheduler.attach(scheduler, self())
 
     ctx = %{dir: dir, swap_dir: swap_dir, events: events, options: options}
-    buffer = file_buffer(ctx, "review.ex", @original)
-    state = base_state(buffer: buffer, effect_scheduler: scheduler, events_registry: events)
+    buffer = file_buffer(ctx, "review.ex", Map.get(tags, :initial_source, @original))
+
+    state =
+      base_state(
+        buffer: buffer,
+        effect_scheduler: scheduler,
+        events_registry: events,
+        sidebar_registry: sidebar
+      )
 
     shell =
       TraditionalState.install_tab_bar(
@@ -391,8 +406,9 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
 
   test "painted selection and fresh actions decide only the offered unit, ignoring stale or blank fields",
        %{state: state, buffer: buffer} do
-    change(buffer, @first, "a")
-    change(buffer, @both, "b")
+    edit(buffer, @first, "a")
+    edit(buffer, @both, "b")
+    assert :ok = Buffer.save(buffer)
     {state, review, window, _} = open_review(state)
     old_reject = semantic_target(state, :task_review_reject)
     {model, _} = TaskReviewWorkflow.focused(state)
@@ -586,7 +602,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
        %{state: state, buffer: buffer} = ctx do
     second = file_buffer(ctx, "second.ex", "background")
     state = add_background(state, second)
-    change(buffer, @first, "first")
+    edit(buffer, @first, "first")
     change(second, "SECOND", "second")
     path = Buffer.file_path(second)
     state = state |> TaskReviewWorkflow.open_file(path) |> finish(:open_file) |> settle()
@@ -714,9 +730,10 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
 
   test "quickfix Reject retires exact listed units, preserving another task's same-line change",
        %{state: state, buffer: buffer} do
-    change(buffer, "First\nsecond\nthird", "a")
-    change(buffer, "FirsT\nsecond\nthird", "other", "independent")
-    change(buffer, "FirsT\nsecond\nTHIRD", "b")
+    edit(buffer, "First\nsecond\nthird", "a")
+    edit(buffer, "FirsT\nsecond\nthird", "other", "independent")
+    edit(buffer, "FirsT\nsecond\nTHIRD", "b")
+    assert :ok = Buffer.save(buffer)
 
     state =
       state
@@ -892,8 +909,8 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
 
   test "quickfix Reject reports a blocked unit and still writes the independent reversal",
        %{state: state, buffer: buffer} do
-    change(buffer, @first, "first")
-    change(buffer, @both, "third")
+    edit(buffer, @first, "first")
+    edit(buffer, @both, "third")
 
     assert {:ok, _} =
              Buffer.replace_byte_range_if_version(buffer, Buffer.version(buffer), {0, 1}, 1, "!")
@@ -928,8 +945,8 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     dirty = file_buffer(ctx, "z-dirty.ex", "original")
     change(dirty, "MINGA", "dirty")
     assert :ok = Buffer.insert_text(dirty, "unsaved ")
-    change(buffer, @first, "first")
-    change(buffer, @both, "third")
+    edit(buffer, @first, "first")
+    edit(buffer, @both, "third")
 
     for row <- [0, 2] do
       assert {:ok, _} =
@@ -979,8 +996,9 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
 
   test "quickfix Reject refuses a stale batch even when all listed units still exist",
        %{state: state, buffer: buffer} do
-    change(buffer, @first, "first")
-    change(buffer, @both, "third")
+    edit(buffer, @first, "first")
+    edit(buffer, @both, "third")
+    assert :ok = Buffer.save(buffer)
 
     state =
       state
@@ -1037,11 +1055,12 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     assert Buffer.content(other) == "IFFERENT"
   end
 
+  @tag :working_copy
   test "force-kill closes Review instead of discarding its dirty source file", %{
     state: state,
     buffer: buffer
   } do
-    change(buffer, @first, "a")
+    edit(buffer, @first, "a")
     assert :ok = Buffer.move_to(buffer, {2, 5})
     assert :ok = Buffer.insert_text(buffer, "!")
     {state, _, _, _} = open_review(state)
@@ -1256,10 +1275,11 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     refute TaskReviewWorkflow.pending?(refused)
   end
 
+  @tag :working_copy
   test "a Review source without a pane opens its exact file-backed buffer and preserves its draft",
        %{state: state, buffer: buffer, dir: dir} do
     {state, prompt} = conversation(state, "Back to this draft")
-    change(buffer, "first\nsecond\nTHIRD", "source")
+    edit(buffer, "first\nsecond\nTHIRD", "source")
     {state, review, review_window, source} = open_review(state)
     other = scratch_buffer(state, :ordinary, "already open")
     {:ok, pane} = Windows.fetch(state.workspace.windows, source)
@@ -1372,11 +1392,10 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     assert Buffer.content(other_prompt) == "Not this draft"
   end
 
+  @tag :working_copy
+  @tag initial_source: "first\nsecond\nthird\nfourth\nfifth\nsixth"
   test "Go to reveals nested folds in both views while preserving the sibling's own folds and cursor",
        %{state: state, buffer: buffer} do
-    assert :ok = Buffer.move_to(buffer, {2, 5})
-    assert :ok = Buffer.insert_text(buffer, "\nfourth\nfifth\nsixth")
-    assert :ok = Buffer.save(buffer)
     {state, _prompt} = conversation(state, "Review the folds")
     {state, sibling} = split_source(state, buffer)
 
@@ -1388,7 +1407,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
       )
 
     state = %{state | workspace: workspace}
-    change(buffer, "first\nsecond\nTHIRD\nfourth\nfifth\nsixth", "folds")
+    edit(buffer, "first\nsecond\nTHIRD\nfourth\nfifth\nsixth", "folds")
     {state, review, _, source} = open_review(state)
     assert Buffer.content(review) =~ "L3:1"
 
@@ -1652,15 +1671,14 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     %{state | workspace: SessionState.set_buffers(state.workspace, buffers)}
   end
 
-  # Inventory and presentation only read the current attributed working copy.
-  # The tests of persisted decisions use change/4 instead.
-  defp edit(buffer, text, step) do
+  # Seed attributed edits in the working copy. Use change/4 when a test needs to commit one edit atomically.
+  defp edit(buffer, text, step, task \\ @task) do
     assert {:ok, _} =
              Buffer.replace_content_if_version(
                buffer,
                Buffer.version(buffer),
                text,
-               {:minga, @task, step}
+               {:minga, task, step}
              )
   end
 
@@ -1855,8 +1873,9 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
 
   test "j/k step through selectable tree rows, C/E collapse settled and expand all, and N confirms reject remaining",
        %{state: state, buffer: buffer} do
-    change(buffer, @first, "one")
-    change(buffer, @both, "two")
+    edit(buffer, @first, "one")
+    edit(buffer, @both, "two")
+    assert :ok = Buffer.save(buffer)
     {opened, review, _win, _view} = open_review(state)
 
     {_task_review, {_buf, win_id, _, _, _}, _ver, view, _source} =
