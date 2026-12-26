@@ -1,5 +1,7 @@
 defmodule MingaEditor.FilesystemFindFileTest do
-  use ExUnit.Case, async: true
+  use Minga.Test.SessionCase, async: true
+
+  @moduletag :share_session_artifacts
 
   @moduletag :tmp_dir
 
