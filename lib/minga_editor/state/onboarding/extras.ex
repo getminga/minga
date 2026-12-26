@@ -598,10 +598,10 @@ defmodule MingaEditor.State.Onboarding.Extras do
           "#{base_result.recovery_text} CLI install failed: #{cli_err}"
 
         base_result.recovery_text != "" ->
-          "#{base_result.recovery_text} CLI install failed: #{cli_err} Retry failed or continue to Home."
+          "#{base_result.recovery_text} CLI install failed: #{cli_err} Choose Retry failed or continue to Home."
 
         true ->
-          "#{cli_err} Retry failed or continue to Home."
+          "#{cli_err} Choose Retry failed or continue to Home."
       end
 
     status =
