@@ -247,6 +247,48 @@ defmodule MingaAgent.SessionManagerTest do
     end
   end
 
+  test "drain refuses new sessions and prompts while letting an active turn settle before stopping",
+       %{manager: manager} do
+    assert {:ok, busy_id, busy_pid} =
+             SessionManager.start_session(manager,
+               provider: Minga.Test.SessionSlowMockProvider,
+               persist?: false
+             )
+
+    assert {:ok, idle_id, idle_pid} =
+             SessionManager.start_session(manager,
+               provider: Minga.Test.StubProvider,
+               persist?: false
+             )
+
+    assert :ok = Session.send_prompt(busy_pid, "In-flight prompt")
+    owner = self()
+    :erlang.trace(manager, true, [:receive])
+
+    try do
+      assert {:ok, %{draining?: true, mode: :settle}} =
+               SessionManager.drain(manager,
+                 now?: false,
+                 stop_fun: fn -> send(owner, :drain_stopped) end
+               )
+
+      assert_receive {:trace, ^manager, :receive, {:session_drain_state, ^busy_id, true}}
+      assert_receive {:trace, ^manager, :receive, {:session_drain_state, ^idle_id, false}}
+
+      assert %{drain: %{pending: pending, stopped?: false}} = Call.state(manager)
+      assert pending == MapSet.new([busy_id])
+      assert %{draining?: true, active_tasks: 1} = SessionManager.status(manager)
+      assert {:error, :draining} = SessionManager.start_session(manager, [])
+      assert {:error, :draining} = SessionManager.start_or_get_session(manager, "new", [])
+      assert {:error, :draining} = Session.send_prompt(idle_pid, "Should be rejected")
+
+      assert :ok = Minga.Test.SessionSlowMockProvider.proceed(Session.get_provider(busy_pid))
+      assert_receive :drain_stopped
+    after
+      :erlang.trace(manager, false, [:receive])
+    end
+  end
+
   describe "stop_session/2" do
     test "stops an existing session", %{manager: manager} do
       {:ok, session_id, pid} = SessionManager.start_session(manager, [])
@@ -579,8 +621,8 @@ defmodule MingaAgent.SessionManagerTest do
                  provider: RecordingProvider,
                  provider_opts: [],
                  persist?: false,
-                 restart_backoff_base_ms: 100,
-                 restart_backoff_max_ms: 100
+                 restart_backoff_base_ms: 120_000,
+                 restart_backoff_max_ms: 120_000
                )
 
       provider_pid = Session.get_provider(session_pid)
@@ -606,8 +648,9 @@ defmodule MingaAgent.SessionManagerTest do
         end)
 
       worker_ref = Process.monitor(worker_pid)
+      assert :ok = observe_restart_timer(manager, session_id, self())
       crash_session(manager, session_pid)
-      Call.state(manager)
+      assert_receive {:restart_timer, ^session_id, original_token}
 
       assert :ok =
                SessionManager.register_effect_workers(
@@ -619,15 +662,21 @@ defmodule MingaAgent.SessionManagerTest do
 
       assert is_nil(Call.state(manager).sessions[session_id].restart_state.timer_token)
 
+      # A timeout already enqueued before cancellation must not start a replacement.
+      send(manager, {:restart_session, session_id, original_token})
+
       assert {:error, :restart_pending} =
                SessionManager.start_session(manager, session_id: session_id)
 
-      refute_receive {:minga_event, :agent_session_restarted,
-                      %SessionRestartedEvent{session_id: ^session_id}},
-                     20
+      refute_received {:minga_event, :agent_session_restarted,
+                       %SessionRestartedEvent{session_id: ^session_id}}
 
+      assert :ok = observe_restart_timer(manager, session_id, self())
       send(worker_pid, :stop)
       assert_receive {:DOWN, ^worker_ref, :process, ^worker_pid, :normal}
+      assert_receive {:restart_timer, ^session_id, next_token}
+      refute next_token == original_token
+      send(manager, {:restart_session, session_id, next_token})
 
       assert_receive {
         :minga_event,
@@ -1738,7 +1787,8 @@ defmodule MingaAgent.SessionManagerTest do
 
     stop_task = Task.async(fn -> SessionManager.stop_session_by_pid(manager, pid) end)
 
-    refute_receive {:minga_event, :agent_session_stopped, %SessionStoppedEvent{pid: ^pid}}, 100
+    assert await_pending_stop(manager, pid, stop_task.pid)
+    refute_received {:minga_event, :agent_session_stopped, %SessionStoppedEvent{pid: ^pid}}
     assert Process.alive?(pid)
 
     send(writer_pid, {:release_staged_write, :ok})
@@ -1795,8 +1845,8 @@ defmodule MingaAgent.SessionManagerTest do
     assert_receive {:crash_write_paused, _crash_writer_pid}
     crash_stop_task = Task.async(fn -> SessionManager.stop_session(manager, crash_source_id) end)
 
-    refute_receive {:minga_event, :agent_session_stopped, %SessionStoppedEvent{pid: ^crash_pid}},
-                   100
+    assert await_pending_stop(manager, crash_pid, crash_stop_task.pid)
+    refute_received {:minga_event, :agent_session_stopped, %SessionStoppedEvent{pid: ^crash_pid}}
 
     Process.exit(crash_pid, :kill)
 
@@ -1810,13 +1860,22 @@ defmodule MingaAgent.SessionManagerTest do
                       reason: :killed
                     }}
 
-    refute_receive {:minga_event, :agent_session_restarted,
-                    %SessionRestartedEvent{session_id: ^crash_source_id}},
-                   100
+    assert HandledObserver.await(manager, &(not Map.has_key?(&1.sessions, crash_source_id)))
+
+    refute_received {:minga_event, :agent_session_restarted,
+                     %SessionRestartedEvent{session_id: ^crash_source_id}}
 
     assert {:ok, ^crash_target_id, claimed_pid} =
              SessionManager.start_session(manager, session_id: crash_target_id, persist?: false)
 
     assert is_pid(claimed_pid)
+  end
+
+  defp await_pending_stop(manager, session, caller) do
+    HandledObserver.await(manager, fn state ->
+      state.pending_stops
+      |> Map.get(session, [])
+      |> Enum.any?(&(&1.caller_pid == caller))
+    end)
   end
 end
