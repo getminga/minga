@@ -21,7 +21,8 @@ use minga_wire::generated::enums::{
     StructuredListTone,
 };
 use minga_wire::generated::messages::{
-    GuiStructuredList, StructuredListControl, StructuredListHint, StructuredListRow,
+    GuiStructuredList, StructuredListBanner, StructuredListControl, StructuredListHint,
+    StructuredListRow,
 };
 use minga_wire::outbound::GuiAction;
 
@@ -206,6 +207,7 @@ struct RowViewState {
     allows_hits: bool,
     is_output: bool,
     is_install_output: bool,
+    is_extension_sidebar: bool,
 }
 
 impl RowViewState {
@@ -229,6 +231,7 @@ impl RowViewState {
             allows_hits,
             is_output: drawer.surface_id == StructuredListSurface::Output,
             is_install_output: drawer.surface_id == StructuredListSurface::InstallOutput,
+            is_extension_sidebar: drawer.surface_id == StructuredListSurface::ExtensionSidebar,
         }
     }
 }
@@ -721,7 +724,14 @@ impl RowWidgets {
                 pango::EllipsizeMode::End
             };
             self.title.set_label(raw_title.as_ref());
-            self.title.set_wrap(false);
+            if state.is_extension_sidebar {
+                self.title.set_wrap(true);
+                self.title.set_wrap_mode(pango::WrapMode::WordChar);
+                self.title.set_lines(2);
+            } else {
+                self.title.set_wrap(false);
+                self.title.set_lines(-1);
+            }
             self.title.set_ellipsize(ellipsize);
             self.title.remove_css_class("minga-structured-list-mono");
             self.title.set_hexpand(false);
@@ -762,13 +772,28 @@ impl RowWidgets {
                 };
                 let disabled = control.flags & CONTROL_DISABLED != 0;
                 let btn = gtk::Button::builder()
-                    .label(btn_label.as_ref())
                     .valign(gtk::Align::Center)
                     .focus_on_click(false)
                     .sensitive(state.allows_hits && !disabled)
                     .tooltip_text(&a11y)
                     .css_classes(["minga-structured-list-row-action"])
                     .build();
+                if control.key.is_empty() {
+                    btn.set_label(btn_label.as_ref());
+                } else {
+                    let inner = gtk::Box::new(gtk::Orientation::Horizontal, spacing::XS as i32);
+                    inner.append(&gtk::Label::builder().label(btn_label.as_ref()).build());
+                    let key_lbl = gtk::Label::builder()
+                        .label(safe_text(&control.key).as_ref())
+                        .css_classes(["minga-structured-list-inline-key"])
+                        .build();
+                    key_lbl.set_accessible_role(gtk::AccessibleRole::Presentation);
+                    inner.append(&key_lbl);
+                    btn.set_child(Some(&inner));
+                }
+                if state.is_extension_sidebar {
+                    btn.add_css_class(tone_class(control.tone));
+                }
                 btn.update_property(&[gtk::accessible::Property::Label(&a11y)]);
                 let s = Rc::clone(slot);
                 let a = Rc::clone(actions);
@@ -829,8 +854,14 @@ impl RowWidgets {
         if row.badge.is_empty() {
             self.badge.set_visible(false);
             self.badge.set_label("");
+            self.badge.remove_css_class("minga-structured-list-codebox");
         } else {
             self.badge.set_label(safe_text(&row.badge).as_ref());
+            toggle_class(
+                &self.badge,
+                "minga-structured-list-codebox",
+                state.is_extension_sidebar && (row.flags & ROW_TINTED != 0),
+            );
             self.badge.set_visible(true);
         }
 
@@ -1079,6 +1110,16 @@ pub struct StructuredListDrawer {
     toolbar_box: gtk::Box,
     hints_box: gtk::Box,
     header_fit: Rc<HeaderFit>,
+    query_wrap: gtk::Box,
+    query_entry: gtk::Entry,
+    suppress_query: Rc<Cell<bool>>,
+    pending_query: Rc<RefCell<Option<String>>>,
+    last_sent_query_offer: Rc<Cell<u64>>,
+    banner_btn: gtk::Button,
+    banner_label: gtk::Label,
+    banner_action: gtk::Label,
+    banner_id: Rc<Cell<u64>>,
+    banner_action_id: Rc<RefCell<Vec<u8>>>,
     scroller: gtk::ScrolledWindow,
     list_view: gtk::ListView,
     empty_scroller: gtk::ScrolledWindow,
@@ -1433,11 +1474,105 @@ impl StructuredListDrawer {
         footer_row.append(&footer_caption);
         footer_row.append(&footer_controls);
 
+        let suppress_query = Rc::new(Cell::new(false));
+        let pending_query: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let last_sent_query_offer = Rc::new(Cell::new(0));
+        let query_entry = gtk::Entry::builder()
+            .hexpand(true)
+            .placeholder_text("Filter...")
+            .css_classes(["minga-structured-list-query-entry"])
+            .build();
+        {
+            let actions_send = Rc::clone(&actions);
+            let suppress = Rc::clone(&suppress_query);
+            let pending = Rc::clone(&pending_query);
+            let last_offer = Rc::clone(&last_sent_query_offer);
+            query_entry.connect_changed(move |entry| {
+                if suppress.get() {
+                    return;
+                }
+                let text = entry.text().to_string();
+                let offer = actions_send.offer.get();
+                *pending.borrow_mut() = Some(text.clone());
+                last_offer.set(offer);
+                actions_send.send_payload_for_offer(
+                    offer,
+                    b"set_query".to_vec(),
+                    0,
+                    0,
+                    text.into_bytes(),
+                );
+            });
+        }
+        let query_clear = gtk::Button::builder()
+            .label("×")
+            .focus_on_click(false)
+            .css_classes(["minga-structured-list-pill"])
+            .build();
+        {
+            let actions_send = Rc::clone(&actions);
+            let entry = query_entry.clone();
+            let suppress = Rc::clone(&suppress_query);
+            let pending = Rc::clone(&pending_query);
+            let last_offer = Rc::clone(&last_sent_query_offer);
+            query_clear.connect_clicked(move |_| {
+                *pending.borrow_mut() = None;
+                last_offer.set(0);
+                suppress.set(true);
+                entry.set_text("");
+                suppress.set(false);
+                actions_send.send_for_offer(actions_send.offer.get(), b"clear_filter".to_vec(), 0);
+            });
+        }
+        let query_wrap = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(spacing::XS as i32)
+            .visible(false)
+            .css_classes(["minga-structured-list-query"])
+            .build();
+        query_wrap.append(&query_entry);
+        query_wrap.append(&query_clear);
+
+        let banner_label = gtk::Label::builder()
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(pango::EllipsizeMode::End)
+            .build();
+        let banner_action = gtk::Label::builder()
+            .css_classes(["minga-structured-list-banner-action"])
+            .build();
+        let banner_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(spacing::SM as i32)
+            .build();
+        banner_row.append(&banner_label);
+        banner_row.append(&banner_action);
+        let banner_btn = gtk::Button::builder()
+            .child(&banner_row)
+            .visible(false)
+            .focus_on_click(false)
+            .css_classes(["minga-structured-list-banner"])
+            .build();
+        let banner_id = Rc::new(Cell::new(0u64));
+        let banner_action_id = Rc::new(RefCell::new(Vec::<u8>::new()));
+        {
+            let actions_send = Rc::clone(&actions);
+            let act_ref = Rc::clone(&banner_action_id);
+            banner_btn.connect_clicked(move |_| {
+                let act = act_ref.borrow().clone();
+                if !act.is_empty() {
+                    actions_send.send_for_offer(actions_send.offer.get(), act, 0);
+                }
+            });
+        }
+
         let column = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .hexpand(true)
             .build();
         column.append(&header);
+        column.append(&query_wrap);
+        column.append(&banner_btn);
         column.append(&scroller);
         column.append(&empty_scroller);
         column.append(&output_empty);
@@ -1533,6 +1668,16 @@ impl StructuredListDrawer {
             toolbar_box,
             hints_box,
             header_fit,
+            query_wrap,
+            query_entry,
+            suppress_query,
+            pending_query,
+            last_sent_query_offer,
+            banner_btn,
+            banner_label,
+            banner_action,
+            banner_id,
+            banner_action_id,
             scroller,
             list_view,
             empty_scroller,
@@ -1578,6 +1723,11 @@ impl StructuredListDrawer {
     /// Returns true while a refreshed row is waiting for `ListView` bind to restore keyboard focus.
     pub fn has_pending_focus(&self) -> bool {
         self.pending_focus.borrow().is_some()
+    }
+
+    /// Returns true while this view's inline filter entry owns GTK keyboard focus.
+    pub fn query_entry_focused(&self) -> bool {
+        self.query_wrap.is_visible() && widget_has_focus(self.query_entry.upcast_ref())
     }
 
     /// Cancels any deferred row focus restoration (for example when focus moves out of the sidebar).
@@ -1694,6 +1844,12 @@ impl StructuredListDrawer {
             self.clear_controls();
             self.subtitle.set_visible(false);
             self.subtitle.set_label("");
+            self.query_wrap.set_visible(false);
+            *self.pending_query.borrow_mut() = None;
+            self.last_sent_query_offer.set(0);
+            self.banner_btn.set_visible(false);
+            self.banner_id.set(0);
+            self.banner_action_id.borrow_mut().clear();
             self.frame.set_can_target(false);
             self.frame.set_visible(false);
             return;
@@ -1781,6 +1937,7 @@ impl StructuredListDrawer {
         }
 
         self.present_header(drawer, next_state.allows_hits);
+        self.present_query_and_banner(drawer);
         self.present_footer(drawer, next_state.allows_hits);
         toggle_class(
             &self.frame,
@@ -2088,6 +2245,7 @@ impl StructuredListDrawer {
             let mut pills = Vec::new();
             for control in &drawer.controls {
                 match control.kind {
+                    StructuredListControlKind::Filter if control.action_id == b"set_query" => {}
                     StructuredListControlKind::Filter => {
                         let pill =
                             build_control_pill(control, &self.actions, allows_hits, drawer.offer);
@@ -2120,6 +2278,77 @@ impl StructuredListDrawer {
             *self.header_fit.pills.borrow_mut() = pills;
             self.header_fit.measure_full();
         }
+    }
+
+    fn present_query_and_banner(&self, drawer: &GuiStructuredList) {
+        let query_ctrl = drawer
+            .controls
+            .iter()
+            .find(|c| c.kind == StructuredListControlKind::Filter && c.action_id == b"set_query");
+        if let Some(qc) = query_ctrl {
+            let show = (qc.flags & CONTROL_ACTIVE != 0) || !qc.value.is_empty();
+            self.query_wrap.set_visible(show);
+            if !show {
+                *self.pending_query.borrow_mut() = None;
+                self.last_sent_query_offer.set(0);
+            } else {
+                let next_val = safe_text(&qc.value);
+                let resend_draft = {
+                    let mut pending = self.pending_query.borrow_mut();
+                    if let Some(draft) = pending.as_deref() {
+                        if draft == next_val.as_ref() {
+                            *pending = None;
+                            self.last_sent_query_offer.set(0);
+                            None
+                        } else if drawer.offer != 0
+                            && drawer.offer != self.last_sent_query_offer.get()
+                        {
+                            self.last_sent_query_offer.set(drawer.offer);
+                            Some(draft.to_string())
+                        } else {
+                            None
+                        }
+                    } else {
+                        if self.query_entry.text().as_str() != next_val.as_ref() {
+                            self.suppress_query.set(true);
+                            self.query_entry.set_text(next_val.as_ref());
+                            self.suppress_query.set(false);
+                        }
+                        None
+                    }
+                };
+                if let Some(draft) = resend_draft {
+                    self.actions.send_payload_for_offer(
+                        drawer.offer,
+                        b"set_query".to_vec(),
+                        0,
+                        0,
+                        draft.into_bytes(),
+                    );
+                }
+            }
+        } else {
+            self.query_wrap.set_visible(false);
+            *self.pending_query.borrow_mut() = None;
+            self.last_sent_query_offer.set(0);
+        }
+        self.present_banner(&drawer.banner);
+    }
+
+    fn present_banner(&self, banner: &StructuredListBanner) {
+        if banner.id == 0 {
+            self.banner_btn.set_visible(false);
+            self.banner_id.set(0);
+            self.banner_action_id.borrow_mut().clear();
+            return;
+        }
+        self.banner_id.set(banner.id);
+        *self.banner_action_id.borrow_mut() = banner.action_id.clone();
+        self.banner_label
+            .set_label(safe_text(&banner.message).as_ref());
+        self.banner_action
+            .set_label(safe_text(&banner.action_label).as_ref());
+        self.banner_btn.set_visible(true);
     }
 
     fn present_footer(&self, drawer: &GuiStructuredList, _allows_hits: bool) {

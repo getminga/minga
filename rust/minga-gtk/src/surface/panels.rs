@@ -97,13 +97,18 @@ pub fn route_panel_key_press(
         }
         return None;
     }
+    let entry_focused = sidebar.is_some_and(Panel::text_entry_focused);
     let has_non_shift_mod = state.intersects(
         gdk::ModifierType::CONTROL_MASK
             | gdk::ModifierType::ALT_MASK
             | gdk::ModifierType::SUPER_MASK,
     );
     if has_non_shift_mod {
-        return None;
+        return if entry_focused {
+            Some(glib::Propagation::Proceed)
+        } else {
+            None
+        };
     }
     let sidebar_focused = sidebar.is_some_and(Panel::focus_inside);
     let timeline_focused = edit_timeline.is_some_and(Panel::focus_inside);
@@ -168,6 +173,9 @@ pub fn route_panel_key_press(
         }
         restore_editor_focus();
         return Some(glib::Propagation::Stop);
+    }
+    if entry_focused {
+        return Some(glib::Propagation::Proceed);
     }
     if sidebar_focused
         && !state.contains(gdk::ModifierType::SHIFT_MASK)
@@ -355,6 +363,18 @@ impl SidebarStructuredListView {
 
     fn focus_inside(&self) -> bool {
         self.root.is_visible() && widget_has_focus(self.root.upcast_ref())
+    }
+
+    fn text_entry_focused(&self) -> bool {
+        if !self.root.is_visible() {
+            return false;
+        }
+        self.observatory.query_entry_focused()
+            || self
+                .extensions
+                .borrow()
+                .values()
+                .any(|drawer| drawer.query_entry_focused())
     }
 
     fn has_pending_focus(&self) -> bool {
@@ -896,6 +916,17 @@ impl Panel {
     pub fn dispatch_hint_key(&self, key_char: char) -> bool {
         match &self.inner {
             PanelInner::Sidebar(view) => view.dispatch_hint_key(key_char),
+            PanelInner::Home(_)
+            | PanelInner::EditTimeline(_)
+            | PanelInner::ExtensionCards(_)
+            | PanelInner::Placeholder(_) => false,
+        }
+    }
+
+    /// Returns true while a sidebar inline filter entry owns GTK keyboard focus.
+    pub fn text_entry_focused(&self) -> bool {
+        match &self.inner {
+            PanelInner::Sidebar(view) => view.text_entry_focused(),
             PanelInner::Home(_)
             | PanelInner::EditTimeline(_)
             | PanelInner::ExtensionCards(_)
