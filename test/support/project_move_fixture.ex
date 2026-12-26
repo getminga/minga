@@ -95,6 +95,7 @@ defmodule Minga.Test.ProjectMoveFixture do
       hooks_enabled?: false,
       session_start_hook_enabled?: false,
       recover_interrupted_work?: false,
+      start_job_owner?: false,
       model_name: "anthropic/claude-sonnet-4",
       credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end
     ]
