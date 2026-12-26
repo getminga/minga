@@ -533,7 +533,7 @@ On macOS the documentation is one selectable native text area. A selection can c
 
 ## The layout audit
 
-`design/tools/storyboard/audit.py` measures every rendered storyboard scenario against this file. [The local Storyboard check](storyboard.md#run-storyboard-on-a-mac) fails when the audit finds a violation without an exception. The audit reads shared native measurements from [`docs/design_tokens.toml`](../design_tokens.toml), macOS-only measurements from Swift, and the minimum clickable row pitch from this file.
+`design/tools/storyboard/audit.py` measures every rendered storyboard scenario against this file. [The local Storyboard check](storyboard.md#run-storyboard-on-a-mac) fails when the audit finds a violation without an exception. The audit reads shared native measurements from `docs/design_tokens.toml`, macOS-only measurements from Swift, and the minimum clickable row pitch from this file.
 
 What it measures, per frontend, theme and size:
 
@@ -553,5 +553,5 @@ Parts measured today: the which-key panel and its entries, and the modeline with
 ## Changing a measurement
 
 1. Change the token or the part here first, with the intent.
-2. For a shared native measurement, edit [`docs/design_tokens.toml`](../design_tokens.toml) and run `mix codegen` to refresh the Swift and GTK declarations. Keep measurements specific to one frontend in that frontend.
+2. For a shared native measurement, edit `docs/design_tokens.toml` and run `mix codegen` to refresh the Swift and GTK declarations. Keep measurements specific to one frontend in that frontend.
 3. Run `scripts/check_storyboard` on a Mac. Inspect the affected frames and include the audit result and visible changes in the pull request.
