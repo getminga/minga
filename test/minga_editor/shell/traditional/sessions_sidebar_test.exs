@@ -11,6 +11,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
   alias Minga.RenderModel.UI.StructuredList
   alias Minga.Test.Storyboard.Session, as: StoryboardSession
+  alias Minga.Test.StubServer
   alias MingaAgent.ToolApproval.{Offer, Preview, Public, Target}
   alias MingaEditor.Agent.Tasks.Entry
   alias MingaEditor.Extension.Sidebar
@@ -37,6 +38,10 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
   defp session(%{ctx: ctx}),
     do: %StoryboardSession{ctx: ctx, root: "", file: "", home_window: 0, child_id: make_ref()}
+
+  defp start_sidebar_session do
+    start_supervised!(StubServer, id: make_ref())
+  end
 
   defp sessions_model(ctx) do
     model = StoryboardSession.model(session(ctx))
@@ -2311,12 +2316,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
     parent_id = "cross-parent-session-1"
     child_id = "cross-child-subagent-1"
-    parent_pid = spawn(fn -> Process.sleep(:infinity) end)
-    child_pid = spawn(fn -> Process.sleep(:infinity) end)
-
-    on_exit(fn ->
-      for pid <- [parent_pid, child_pid], Process.alive?(pid), do: Process.exit(pid, :kill)
-    end)
+    parent_pid = start_sidebar_session()
+    child_pid = start_sidebar_session()
 
     base = editor_state(ctx)
     ft = %{base.workspace.file_tree | project_root: current_project}
@@ -2669,13 +2670,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     id_a = "peek-history-a"
     id_b = "peek-history-b"
     id_c = "same-project-c"
-    pid_a = spawn(fn -> Process.sleep(:infinity) end)
-    pid_b = spawn(fn -> Process.sleep(:infinity) end)
-    pid_c = spawn(fn -> Process.sleep(:infinity) end)
-
-    on_exit(fn ->
-      for pid <- [pid_a, pid_b, pid_c], Process.alive?(pid), do: Process.exit(pid, :kill)
-    end)
+    pid_a = start_sidebar_session()
+    pid_b = start_sidebar_session()
+    pid_c = start_sidebar_session()
 
     base = editor_state(ctx)
     ft = %{base.workspace.file_tree | project_root: current_project}
@@ -3013,12 +3010,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     now = System.os_time(:millisecond)
     id1 = "stopping-task-1"
     id2 = "surviving-task-2"
-    pid1 = spawn(fn -> Process.sleep(:infinity) end)
-    pid2 = spawn(fn -> Process.sleep(:infinity) end)
-
-    on_exit(fn ->
-      for pid <- [pid1, pid2], Process.alive?(pid), do: Process.exit(pid, :kill)
-    end)
+    pid1 = start_sidebar_session()
+    pid2 = start_sidebar_session()
 
     base = editor_state(ctx)
     root = base.workspace.file_tree.project_root
@@ -3101,12 +3094,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     now = System.os_time(:millisecond)
     id1 = "crashing-task-1"
     id2 = "completed-task-2"
-    pid1 = spawn(fn -> Process.sleep(:infinity) end)
-    pid2 = spawn(fn -> Process.sleep(:infinity) end)
-
-    on_exit(fn ->
-      for pid <- [pid1, pid2], Process.alive?(pid), do: Process.exit(pid, :kill)
-    end)
+    pid1 = start_sidebar_session()
+    pid2 = start_sidebar_session()
 
     base = editor_state(ctx)
     root = base.workspace.file_tree.project_root
@@ -3188,7 +3177,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
   test "completed session stays clickable after pressing c fails before attaching", ctx do
     now = System.os_time(:millisecond)
     id1 = "completed-before-rejected-new"
-    pid1 = spawn(fn -> Process.sleep(:infinity) end)
+    pid1 = start_sidebar_session()
 
     rejecting_manager =
       spawn(fn ->
@@ -3198,9 +3187,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
         end
       end)
 
-    on_exit(fn ->
-      for pid <- [pid1, rejecting_manager], Process.alive?(pid), do: Process.exit(pid, :kill)
-    end)
+    on_exit(fn -> Process.exit(rejecting_manager, :kill) end)
 
     base = editor_state(ctx)
     root = base.workspace.file_tree.project_root
