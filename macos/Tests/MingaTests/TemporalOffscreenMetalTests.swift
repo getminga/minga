@@ -857,11 +857,13 @@ struct TemporalOffscreenMetalTests {
         else { return }
         // Only the closed fold has a capsule, so the committed frame reports one after a close and none after an open.
         #expect(after.foldSummaries.count == (opening ? 0 : 1))
+        let motionDrawer = try makeFoldStripDrawer()
         var frames: [ReadbackImage] = []
         for progress in [0.0, 0.25, 0.5, 0.75, 1.0] {
             guard let frame = try await renderFoldStripFrame(
                 name: "macos-fold-\(direction)-\(Int(progress * 100))", content: next,
-                gutter: try foldStripGutter(closed: !opening), motion: transition.frame(at: progress * FoldTransition.duration)
+                gutter: try foldStripGutter(closed: !opening), motion: transition.frame(at: progress * FoldTransition.duration),
+                drawer: motionDrawer
             ) else { return }
             frames.append(frame.image)
             // The storyboard audit reads the committed frame's capsule at every point of the motion.
@@ -906,12 +908,13 @@ struct TemporalOffscreenMetalTests {
                   name: "macos-fold-\(direction)-marks-after", content: next, gutter: try foldStripGutter(closed: !opening),
                   motion: nil, semantics: semanticAfter)
         else { return }
+        let markedDrawer = try makeFoldStripDrawer()
         var marked: [ReadbackImage] = []
         for progress in [0.0, 0.5, 1.0] {
             guard let frame = try await renderFoldStripFrame(
                 name: "macos-fold-\(direction)-marks-\(Int(progress * 100))", content: next,
                 gutter: try foldStripGutter(closed: !opening), motion: marksTransition.frame(at: progress * FoldTransition.duration),
-                semantics: semanticAfter
+                semantics: semanticAfter, drawer: markedDrawer
             ) else { return }
             marked.append(frame.image)
         }
@@ -988,12 +991,13 @@ struct TemporalOffscreenMetalTests {
         #expect(transition.bodyRows == 7)
         let direction = opening ? "open" : "close"
         let nextGutter = opening ? openGutter : closedGutter
+        let motionDrawer = try makeFoldStripDrawer()
         var frames: [ReadbackImage] = []
         for ms in [0, 40, 80, 120, 160] {
             let motion = transition.frame(at: Double(ms) / 1000)
             guard let frame = try await renderFoldStripFrame(
                 name: "mockup-\(direction)-\(String(format: "%03d", ms))ms", content: next, gutter: nextGutter, motion: motion,
-                capsuleHover: CGPoint(x: capsule.midX, y: capsule.midY), cols: cols
+                drawer: motionDrawer, capsuleHover: CGPoint(x: capsule.midX, y: capsule.midY), cols: cols
             ) else { return }
             frames.append(frame.image)
             // A slide drops hover: the frame reports no capsule to hover, and the moving capsule keeps its resting tint.
@@ -1561,7 +1565,7 @@ struct TemporalOffscreenMetalTests {
                 cold.setupRenderers(fontManager: font)
                 reference = try await draw(offset, using: cold)
             }
-            #expect(image.bytes == reference.bytes, "Moved gutter differs from cold rendering at \(offset)")
+            #expect(image.hasSameBytes(as: reference), "Moved gutter differs from cold rendering at \(offset)")
         }
         #expect(evictions > 0)
 
@@ -1582,7 +1586,7 @@ struct TemporalOffscreenMetalTests {
         #expect(renderer.lastCompletedPresentationGeneration == goodGeneration)
         for _ in 0..<generations {
             let recovered = try await draw(0, using: renderer)
-            #expect(recovered.bytes == original.bytes)
+            #expect(recovered.hasSameBytes(as: original))
         }
 
         let changed = [signs[0], Wire.GutterEntry(bufLine: 107, displayType: .normal, signType: .annotation,
@@ -1601,8 +1605,8 @@ struct TemporalOffscreenMetalTests {
             }
             cold.setupRenderers(fontManager: font)
             let reference = try await draw(0, using: cold)
-            #expect(image.bytes == reference.bytes, "Stale cursor, number or sign after switching to \(style)")
-            #expect(image.bytes != original.bytes)
+            #expect(image.hasSameBytes(as: reference), "Stale cursor, number or sign after switching to \(style)")
+            #expect(!image.hasSameBytes(as: original))
         }
     }
 
