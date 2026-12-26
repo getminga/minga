@@ -1,0 +1,12 @@
+# Case name<TAB>graphemes in order, each as hex scalars joined by +, then :BEAM width.
+# Spaces mark expected grapheme boundaries, not literal characters. Width is from the first scalar.
+cjk_bmp_boundaries	33FF:2 3400:2 4DBF:2 4DC0:1 4DFF:1 4E00:2 9FFF:2 A000:1
+cjk_extension_b_gap	1FFFF:1 20000:2 2A6DF:2 2A6E0:1 2A6FF:1 2A700:2
+cjk_adjacent_extensions	2B73F:2 2B740:2 2B81F:2 2B820:2 2CEAF:2 2CEB0:2 2EBEF:2 2EBF0:1
+cjk_compatibility_and_extension_g	2F7FF:1 2F800:2 2FA1F:2 2FA20:1 2FFFF:1 30000:2 3134F:2 31350:1
+fullwidth_and_halfwidth	FF00:1 FF01:2 FF60:2 FF61:1 FFDF:1 FFE0:2 FFE6:2 FFE7:1
+combining_clusters	0301+0302:0 0065+0301:1 4F60+0301:2 0078:1
+variation_selectors	FE0F:0 2764+FE0F:1 79B0+E0100:2 0078:1
+zero_width_format_characters	200B:0 200C:0 FEFF:0 200D:0 0061:1 200B:0
+controls	0061:1 000D+000A:0 0009:0 007F:0 0062:1
+wide_emoji	1F44D+1F3FD:2 1F469+200D+1F469+200D+1F467:2 1F1EB+1F1F7:2 0021:1

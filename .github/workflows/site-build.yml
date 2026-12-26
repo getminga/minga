@@ -19,7 +19,7 @@ on:
       - "lib/minga/keymap/**"
       - "lib/minga/command/parser.ex"
       - "lib/minga_editor/agent/slash_command.ex"
-      - ".github/workflows/site.yml"
+      - ".github/workflows/site-*.yml"
   push:
     branches: [main]
     paths:
@@ -39,21 +39,56 @@ on:
       - "lib/minga/keymap/**"
       - "lib/minga/command/parser.ex"
       - "lib/minga_editor/agent/slash_command.ex"
-      - ".github/workflows/site.yml"
+      - ".github/workflows/site-*.yml"
   workflow_dispatch:
 
 concurrency:
-  group: site-${{ github.event.pull_request.number || github.ref }}
+  group: site-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
-  deployments: write
 
 jobs:
+  freshness:
+    name: Retire superseded site builds
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    outputs:
+      superseded: ${{ steps.builds.outputs.superseded }}
+    steps:
+      - id: builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          runs="$repo/actions/workflows/site-build.yml/runs"
+          latest=$(gh api "$runs?branch=main&event=push&per_page=1" --jq '.workflow_runs[0].run_number')
+          if (( latest > GITHUB_RUN_NUMBER )); then
+            echo "A newer site build ($latest) supersedes this run."
+            echo "superseded=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          for state in queued in_progress pending requested waiting; do
+            older=$(gh api --paginate "$runs?branch=main&event=push&status=$state&per_page=100" \
+              --jq ".workflow_runs[] | select(.run_number < $GITHUB_RUN_NUMBER and .run_attempt == 1) | .id")
+            for run in $older; do
+              if ! gh api --method POST "$repo/actions/runs/$run/cancel" --silent; then
+                echo "::warning::GitHub did not accept a cancellation request for older site build $run."
+              fi
+            done
+          done
+
   build-and-preview:
     name: Build & Preview Site
+    needs: freshness
+    if: ${{ !cancelled() && (needs.freshness.result == 'skipped' || (needs.freshness.result == 'success' && needs.freshness.outputs.superseded != 'true')) }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      deployments: write
     steps:
       - uses: actions/checkout@v7
 
@@ -142,23 +177,25 @@ jobs:
           command: preview --name ${{ steps.target.outputs.preview_name }}
           gitHubToken: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Deploy Worker staging production (main)
-        id: deploy
-        if: steps.target.outputs.should_deploy == 'true' && steps.target.outputs.mode == 'deploy'
-        uses: cloudflare/wrangler-action@v4
+      - name: Upload site for staging deployment
+        if: >-
+          github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+          && steps.target.outputs.should_deploy == 'true' && steps.target.outputs.mode == 'deploy'
+        uses: actions/upload-artifact@v4
         with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          wranglerVersion: "4.136.3"
-          command: deploy
-          gitHubToken: ${{ secrets.GITHUB_TOKEN }}
+          name: site-production-${{ github.run_attempt }}
+          path: |
+            _site/
+            wrangler.jsonc
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
 
-      - name: Record deployment URLs in workflow summary
-        if: steps.target.outputs.should_deploy == 'true'
+      - name: Record preview URLs in workflow summary
+        if: steps.preview.outcome == 'success'
         env:
           PREVIEW_URL: ${{ steps.preview.outputs.preview-url }}
           PREVIEW_IMMUTABLE_URL: ${{ steps.preview.outputs.preview-deployment-url }}
-          DEPLOY_URL: ${{ steps.deploy.outputs.deployment-url }}
         run: |
           {
             echo "### Cloudflare Workers Static Assets"
@@ -168,7 +205,5 @@ jobs:
             if [[ -n "$PREVIEW_IMMUTABLE_URL" ]]; then
               echo "- Immutable preview deployment: ${PREVIEW_IMMUTABLE_URL}"
             fi
-            if [[ -n "$DEPLOY_URL" ]]; then
-              echo "- Staging URL: ${DEPLOY_URL}"
-            fi
           } >> "$GITHUB_STEP_SUMMARY"
+

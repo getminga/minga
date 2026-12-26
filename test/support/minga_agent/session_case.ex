@@ -4,13 +4,27 @@ defmodule Minga.Test.SessionCase do
   use ExUnit.CaseTemplate
 
   alias Minga.Test.Call
+  alias MingaAgent.ArtifactRuntimeCase
 
   @provider_startup_timeout 30_000
+  @artifact_runtime_key {__MODULE__, :artifact_runtime}
 
-  setup_all do
+  setup_all context do
     # Native stream fixtures and cost calculation use the real catalog before tool events arrive.
     # Load it before tests start their event deadlines.
     if LLMDB.epoch() == 0, do: assert([_ | _] = LLMDB.models())
+
+    if context[:share_session_artifacts] do
+      %{shared_session_artifacts: ArtifactRuntimeCase.start_temporary_artifact_runtime()}
+    else
+      :ok
+    end
+  end
+
+  setup context do
+    if runtime = context[:shared_session_artifacts],
+      do: Process.put(@artifact_runtime_key, runtime)
+
     :ok
   end
 
@@ -56,15 +70,18 @@ defmodule Minga.Test.SessionCase do
 
   @spec start_test_session(keyword()) :: pid()
   def start_test_session(opts) do
-    opts = Keyword.put_new(opts, :persist?, false)
+    # New sessions do not need to scan the application's journal. Recovery tests can opt in.
+    opts =
+      opts
+      |> Keyword.put_new(:persist?, false)
+      |> Keyword.put_new(:recover_interrupted_work?, false)
 
     # A session keeps images and tool output in an artifact store; the application-wide one admits a fixed number of records.
     opts =
-      Keyword.put_new_lazy(
-        opts,
-        :artifact_runtime,
-        &MingaAgent.ArtifactRuntimeCase.start_temporary_artifact_runtime/0
-      )
+      Keyword.put_new_lazy(opts, :artifact_runtime, fn ->
+        Process.get(@artifact_runtime_key) ||
+          ArtifactRuntimeCase.start_temporary_artifact_runtime()
+      end)
 
     opts = native_session_credentials(opts)
     child_id = {:session, System.unique_integer([:positive, :monotonic])}

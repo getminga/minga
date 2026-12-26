@@ -1,5 +1,5 @@
 defmodule MingaEditor.Input.PickerFocusTest do
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   test "the first g after closing the picker starts a new sequence" do
     ctx = start_editor("first\nsecond\nx")
@@ -91,7 +91,7 @@ defmodule MingaEditor.Input.PickerFocusTest do
 
     open_buffer_picker(ctx)
     %{picker_ui: %{query_generation: generation}} = modal_picker!(ctx)
-    send_gui_action(ctx, {:picker_query_changed, generation, 1, "note"})
+    send_gui_action_sync(ctx, {:picker_query_changed, generation, 1, "note"})
     assert picker_state(ctx).query == "note"
     assert buffer_content(ctx) == "first!"
 
@@ -100,7 +100,7 @@ defmodule MingaEditor.Input.PickerFocusTest do
   end
 
   defp open_buffer_picker(ctx) do
-    send_gui_action(ctx, {:execute_command, "buffer_list"})
+    send_gui_action_sync(ctx, {:execute_command, "buffer_list"})
     assert picker_open?(ctx)
   end
 end

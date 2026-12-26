@@ -14,7 +14,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
   alias Minga.Frontend.Adapter.GUI.Caches
   alias Minga.Frontend.Adapter.GUI.CompletionEncoder
   alias Minga.Frontend.Adapter.GUI.FocusOwnerEncoder
-  alias Minga.Frontend.Adapter.GUI.GitStatusEncoder
   alias Minga.Frontend.Adapter.GUI.GutterSeparatorEncoder
   alias Minga.Frontend.Adapter.GUI.PickerEncoder
   alias Minga.Frontend.Adapter.GUI.SearchStateEncoder
@@ -41,7 +40,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
   alias Minga.RenderModel.Window.GutterEntry
   alias Minga.Test.ProtocolGolden.Messages
   alias Minga.Test.ProtocolGolden.Schema
-  alias MingaEditor.RenderModel.UI.GitStatusBuilder
 
   @invalid_utf8 <<"bad ", 0xFF, 0xFE, " text ", 0xC0>>
 
@@ -57,7 +55,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
       picker_fixtures() ++
       gutter_separator_fixtures() ++
       gutter_fixtures() ++
-      git_status_fixtures() ++
       search_state_fixtures() ++
       surface_layout_fixtures() ++
       focus_owner_fixtures() ++
@@ -606,67 +603,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         )
       )
     ]
-  end
-
-  # ── gui_git_status ────────────────────────────────────────────────────────
-
-  defp git_status_fixtures do
-    entries = [
-      %{path: "lib/a.ex", status: :modified, staged: true},
-      %{path: "lib/λ.ex", status: :untracked, staged: false},
-      %{path: "lib/c.ex", status: :conflict, staged: false},
-      %{path: "lib/d.ex", status: :added, staged: false}
-    ]
-
-    normal =
-      GitStatusBuilder.build(
-        %{
-          id: 0x2_0000_002A,
-          commit_target_id: 0x3_0000_002A,
-          repo_state: :normal,
-          branch: "main",
-          ahead: 2,
-          behind: 1,
-          entries: entries,
-          entry_base_path: "/repo",
-          last_commit_message: "fix: λ café→",
-          stash_count: 5
-        },
-        true,
-        %{message: "Pull failed", level: :error, action: :pull_and_retry, id: 0x1_0000_002A}
-      )
-      |> then(&%{&1 | terminal_cursor: 3, terminal_collapsed: 8})
-
-    hash = &:erlang.phash2(&1, 0xFFFFFFFF)
-
-    Messages.inbound(
-      "gui_git_status",
-      "entries_and_toast",
-      encoded(GitStatusEncoder.encode(normal, Caches.new())),
-      Schema.command_fields("gui_git_status", %{
-        repo_state: 0,
-        syncing: 1,
-        ahead: 2,
-        behind: 1,
-        branch: "main",
-        entries: [
-          %{path_hash: hash.("lib/a.ex"), section: 0, status: 1, path: "lib/a.ex"},
-          %{path_hash: hash.("lib/λ.ex"), section: 2, status: 6, path: "lib/λ.ex"},
-          %{path_hash: hash.("lib/c.ex"), section: 3, status: 7, path: "lib/c.ex"},
-          %{path_hash: hash.("lib/d.ex"), section: 1, status: 2, path: "lib/d.ex"}
-        ],
-        toast: %{present: 1, level: 1, action: 1, message: "Pull failed", id: 0x1_0000_002A},
-        entry_base_path: "/repo",
-        last_commit_message: "fix: λ café→",
-        stash_count: 5,
-        terminal_cursor: 3,
-        terminal_collapsed: 8,
-        panel_id: 0x2_0000_002A,
-        commit_target_id: 0x3_0000_002A,
-        empty: blank_empty()
-      })
-    )
-    |> List.wrap()
   end
 
   # ── gui_search_state ──────────────────────────────────────────────────────

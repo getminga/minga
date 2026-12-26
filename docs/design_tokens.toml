@@ -3,11 +3,12 @@
 # `mix codegen` reads this file and writes:
 #   - generated/elixir/design_tokens.ex                  (Minga.Design.Tokens)
 #   - macos/Packages/MingaProtocol/Sources/MingaProtocol/DesignTokens.generated.swift (MingaProtocol)
-#   - go/internal/generated/design_tokens.go          (package generated)
 #   - rust/minga-model/src/generated/design_tokens.rs (minga_model::design_tokens)
+#   - macos/Sources/Views/Shared/ChromeMetrics.generated.swift
+#   - rust/minga-gtk/src/generated/chrome_metrics.rs
 #
-# Tokens name roles, never colour values. Themes supply the values (see docs/design/themes.md).
-# Spacing, radius and text steps are not here: macOS has ChromeTokens.swift, which rust/minga-gtk/src/style/metrics.rs carries by hand, and the TUI scale is its own ticket.
+# Themes supply colour values (see docs/design/themes.md). Chrome measurements below
+# are in macOS points / GTK CSS pixels at scale 1, not editor cells or native font metrics.
 
 # Colour roles.
 #
@@ -290,3 +291,163 @@ shade = "you_shade"
 welcome = "Servus."
 done = "Passt."
 farewell = "Ciao."
+
+# Minga's shared native chrome scale. Order the type steps from smallest to largest.
+[chrome_metrics]
+type_steps = [
+  { id = "tiny", points = 7 },
+  { id = "symbol", points = 8 },
+  { id = "micro", points = 9 },
+  { id = "caption", points = 10 },
+  { id = "small", points = 11 },
+  { id = "body", points = 12 },
+  { id = "emphasis", points = 13 },
+  { id = "title", points = 14 },
+  { id = "toolbar", points = 15 },
+  { id = "heading", points = 16 },
+  { id = "illustration", points = 20 },
+  { id = "completion", points = 22 },
+  { id = "action", points = 24 },
+]
+
+[chrome_metrics.spacing]
+pixel = 1    # Optical separation for compact badges and rules.
+hairline = 2 # Badge internals and tight vertical rhythm.
+xs = 4       # Tight inline groups and small control insets.
+sm = 6       # Compact row gaps and vertical control padding.
+md = 8       # Default control gaps and insets.
+lg = 12      # Comfortable rows and panel insets.
+xl = 16      # Separation between groups.
+xxl = 20     # Section padding.
+panel = 24   # Spacious empty-state and dialog insets.
+section = 32 # Major section breaks.
+
+[chrome_metrics.radius]
+accent = 1 # Narrow active-row accent, not a card.
+sm = 4     # Compact rows, badges and fields.
+md = 6     # Small panels and controls.
+lg = 8     # Overlays and cards.
+xl = 12    # Large cards and prompt capsules.
+
+# Plain numbers and references denote points. Reuse a scale step only when the
+# relationship is intentional; independently sized parts can have the same value.
+[chrome_metrics.empty_state]
+action_pitch = 24
+
+[chrome_metrics.list_drawer]
+header_height = 42
+header_gap = "spacing.md + spacing.hairline"
+side_inset = "spacing.xl"
+pill_height = 24
+pill_side = "spacing.md + spacing.hairline"
+row_height = 32
+row_gap = "spacing.hairline"
+selection_edge_width = 3
+icon_width = "type_steps.title"
+chip_side = "spacing.md - spacing.pixel"
+mono_line_height = 18
+divider_hit_height = 5
+minimum_height = 96
+default_share = { fraction = 0.4 }
+minimum_share = { fraction = 0.15 }
+maximum_share = { fraction = 0.7 }
+
+[chrome_metrics.list_drawer_fill]
+row = { opacity = 0.035 }
+header = { opacity = 0.045 }
+chip = { opacity = 0.08 }
+tint = { opacity = 0.12 }
+selected = { opacity = 0.45 }
+
+[chrome_metrics.pane_header]
+height = "spacing.section"
+rail_padding_h = "spacing.xl"
+icon_size = "type_steps.title"
+breadcrumb_icon_size = "type_steps.body"
+breadcrumb_chevron_size = "type_steps.caption"
+breadcrumb_gap = "spacing.xs"
+icon_to_title_gap = "spacing.md"
+secondary_to_meta_gap = "spacing.md"
+modified_dot_size = 5
+hairline_height = "spacing.pixel"
+focus_underline_height = "spacing.hairline"
+focused_surface_bar_tint_opacity = { opacity = 0.60 }
+unfocused_review_opacity = { opacity = 0.75 }
+unfocused_hairline_opacity = { opacity = 0.35 }
+breadcrumb_chevron_opacity = { opacity = 0.55 }
+
+[chrome_metrics.task_review]
+header_padding_h = "pane_header.rail_padding_h"
+card_outer_margin_h = "spacing.lg"
+card_outer_margin_top = "spacing.md + spacing.hairline"
+card_padding_h = "spacing.lg"
+card_padding_v = "spacing.md + spacing.hairline"
+card_radius = "radius.lg"
+progress_bar_height = 3
+pill_height = 25
+pill_padding_h = "spacing.md"
+pill_gap = "spacing.sm"
+overflow_button_size = 22
+key_column_min_width = 17
+pending_dot_size = "pane_header.modified_dot_size"
+hunk_leading = "spacing.section"
+diff_container_radius = "radius.md"
+diff_line_height = 20
+pill_bar_margin_bottom = "spacing.md + spacing.hairline"
+estimated_pinned_height = 172
+
+[chrome_metrics.task_review_fit]
+row_pitch = 28
+
+[chrome_metrics.conversation]
+reading_max_width = 760
+card_radius = "spacing.md + spacing.hairline"
+prose_font_size = { css_px = 13.5 }
+prose_line_height = { css_px = 21.5 }
+prose_opacity = { opacity = 0.78 }
+paragraph_gap = "spacing.lg"
+list_item_gap = "spacing.sm"
+list_before_gap = "spacing.md + spacing.hairline"
+list_after_gap = "spacing.lg + spacing.hairline"
+heading_before_gap = "spacing.xl"
+heading_after_gap = "spacing.md"
+list_indent_step = "spacing.xl"
+list_marker_opacity = { opacity = 0.35 }
+user_card_fill_opacity = { opacity = 0.52 }
+user_card_fill_opacity_light = { opacity = 0.28 }
+user_card_border_opacity = { opacity = 0.18 }
+user_card_border_opacity_light = { opacity = 0.24 }
+approval_edge_width = { css_px = 2.5 }
+approval_focused_tint_opacity = { opacity = 0.065 }
+approval_border_opacity = { opacity = 0.38 }
+approval_unfocused_border_opacity = { opacity = 0.45 }
+question_option_font_size = { css_px = 12.5 }
+rail_max_height = 240
+rail_rule_width = { css_px = 1.5 }
+rail_header_padding_v = "spacing.xs"
+rail_body_padding_top = "spacing.sm"
+rail_body_padding_bottom = "spacing.sm"
+rail_row_min_height = 24
+sticky_bar_padding_v = "spacing.sm"
+sticky_bar_padding_h = "spacing.lg"
+milestone_max_length = { count = 72 }
+divider_rule_opacity = { opacity = 0.11 }
+hover_meta_pill_opacity = { opacity = 0.92 }
+hover_meta_border_opacity = { opacity = 0.35 }
+focus_bar_width = { css_px = 2.5 }
+focus_wash_opacity = { opacity = 0.06 }
+focus_rail_wash_opacity = { opacity = 0.06 }
+focus_border_opacity = { opacity = 0.65 }
+
+[chrome_metrics.act_menu]
+max_width = 420
+window_inset = "spacing.md"
+anchor_gap = "spacing.xs"
+edge_width = "spacing.hairline + spacing.pixel"
+decision_min_height = 48
+row_min_height = 28
+decision_key_width = "task_review.key_column_min_width"
+row_key_width = "spacing.panel"
+decision_detail_indent = "task_review.key_column_min_width + spacing.md"
+row_stripe_width = "spacing.hairline"
+row_stripe_inset = "spacing.xs"

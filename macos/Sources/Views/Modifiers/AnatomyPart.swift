@@ -3,10 +3,7 @@ import SwiftUI
 
 /// Names a view after its part in `docs/design/anatomy.md`, so the storyboard renderer can measure it.
 ///
-/// In the app the modifier changes nothing. While `AnatomyPartRecorder.shared` is set (only in PreviewHost's
-/// storyboard mode), the view takes the part name as its accessibility identifier and reports its frame in window
-/// points, its text and, for a text part, its first baseline. The storyboard renderer writes those facts next to each
-/// macOS render: they are the macOS baseline and what the layout audit measures (#4036).
+/// Without a recorder in the view's environment the modifier changes nothing. Storyboard and driven windows supply their own recorder. The view then uses the part name as its accessibility identifier and reports its frame in window points, its text and, for a text part, its first baseline.
 ///
 /// Name parts `<surface>.<part>` with the anatomy's words, for example `whichKey.entryKey` or `modeline.segment`.
 extension View {
@@ -27,12 +24,20 @@ public struct AnatomyPartFrame: Sendable, Equatable {
     public let baseline: CGFloat?
 }
 
-/// Collects part frames while the storyboard renderer draws one window.
+private struct AnatomyPartRecorderKey: EnvironmentKey {
+    static let defaultValue: AnatomyPartRecorder? = nil
+}
+
+package extension EnvironmentValues {
+    var anatomyPartRecorder: AnatomyPartRecorder? {
+        get { self[AnatomyPartRecorderKey.self] }
+        set { self[AnatomyPartRecorderKey.self] = newValue }
+    }
+}
+
+/// Collects part frames for one mounted view hierarchy.
 @MainActor
 public final class AnatomyPartRecorder {
-    /// Set by the storyboard renderer before it builds a window; nil in the app, so tagged views record nothing.
-    public static var shared: AnatomyPartRecorder?
-
     private var parts: [UUID: AnatomyPartFrame] = [:]
 
     public init() {}
@@ -60,6 +65,7 @@ private struct AnatomyPartModifier: ViewModifier {
     let font: Typography.Step?
     let monospaced: Bool
     let enabled: Bool
+    @Environment(\.anatomyPartRecorder) private var recorder
     @State private var id = UUID()
 
     /// A single-line Text frame starts at the line top, so its first baseline sits one ascender below it.
@@ -72,7 +78,7 @@ private struct AnatomyPartModifier: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        if enabled, let recorder = AnatomyPartRecorder.shared {
+        if enabled, let recorder {
             content
                 .accessibilityIdentifier(name)
                 .onGeometryChange(for: CGRect.self) { proxy in

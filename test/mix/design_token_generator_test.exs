@@ -11,7 +11,7 @@ defmodule Minga.Mix.DesignTokenGeneratorTest do
     %{raw: raw, tokens: DesignTokenGenerator.parse!(raw)}
   end
 
-  test "checked-in Elixir, Swift and Go sources match the token file", %{tokens: tokens} do
+  test "checked-in sources match the token file", %{tokens: tokens} do
     for {path, expected} <- DesignTokenGenerator.outputs(tokens) do
       assert File.read!(path) == expected, "#{path} is stale; run `mix codegen`"
     end
@@ -51,13 +51,39 @@ defmodule Minga.Mix.DesignTokenGeneratorTest do
     assert Tokens.voice(:farewell) == "Ciao."
   end
 
-  test "every frontend output names each state's word and glyph", %{tokens: tokens} do
-    outputs = Map.new(DesignTokenGenerator.outputs(tokens))
+  test "every frontend's state vocabulary names each state's word and glyph", %{tokens: tokens} do
+    outputs =
+      Enum.filter(DesignTokenGenerator.outputs(tokens), fn {path, _source} ->
+        String.starts_with?(Path.basename(path), ["DesignTokens.", "design_tokens."])
+      end)
 
     for {path, source} <- outputs, state <- tokens.states do
       assert source =~ ~s("#{state.word}"), "#{path} is missing #{state.word}"
       assert source =~ ~s("#{state.tui_glyph}"), "#{path} is missing #{state.tui_glyph}"
     end
+  end
+
+  test "changing a shared metric makes both native declarations stale", %{
+    raw: raw,
+    tokens: tokens
+  } do
+    {before, original_outputs} =
+      {tokens.chrome_metrics["pane_header"]["modified_dot_size"],
+       Map.new(DesignTokenGenerator.outputs(tokens))}
+
+    changed = put_in(raw, ["chrome_metrics", "pane_header", "modified_dot_size"], before + 1)
+
+    stale =
+      changed
+      |> DesignTokenGenerator.parse!()
+      |> DesignTokenGenerator.outputs()
+      |> Enum.reject(fn {path, source} -> Map.fetch!(original_outputs, path) == source end)
+
+    assert [{swift_path, swift}, {rust_path, rust}] = stale
+    assert Path.basename(swift_path) == "ChromeMetrics.generated.swift"
+    assert Path.basename(rust_path) == "chrome_metrics.rs"
+    assert swift =~ "let modifiedDotSize: CGFloat = #{before + 1}"
+    assert rust =~ "const MODIFIED_DOT_SIZE_PX: u32 = #{before + 1};"
   end
 
   test "rejects a slot shared by two roles", %{raw: raw} do

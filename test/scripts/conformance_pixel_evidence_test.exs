@@ -4,6 +4,67 @@ defmodule Minga.ConformancePixelEvidenceTest do
 
   @script Path.expand("../../scripts/check_conformance_pixels", __DIR__)
 
+  test "warm proof requires both named tests in their own bundles" do
+    python = ~S"""
+    import copy, runpy, sys
+    clean = runpy.run_path(sys.argv[1])["clean_warm_run"]
+    def bundle(name, case):
+        return {"nodeType": "Unit test bundle", "name": name, "result": "Passed", "children": [
+            {"nodeType": "Test Case", "nodeIdentifier": case, "result": "Passed"}]}
+    bundles = [
+        bundle("MingaTests", "ConformanceTranscriptTests/corpusIsPopulated()"),
+        bundle("MingaHostedTests", "EditorFocusPolicyTests/lifecycleAppliesOnlyDecodedOwner()"),
+    ]
+    run = {"exit_code": 0, "summary": {"passedTests": 2, "totalTestCount": 2, "failedTests": 0, "result": "Passed"},
+           "tests": {"testNodes": bundles}}
+    assert clean(run)
+    extra = {"nodeType": "Unit test bundle", "name": "MingaTests", "children": []}
+    for change in ([], [bundles[0]], [bundles[0], bundles[0]], bundles + [extra],
+                   [bundles[0], bundle("MingaTests", bundles[1]["children"][0]["nodeIdentifier"])]):
+        invalid = copy.deepcopy(run)
+        invalid["tests"]["testNodes"] = change
+        assert not clean(invalid)
+    for key, value in (("testFailures", [{"failureText": "AppKit failed"}]), ("skippedTests", 1), ("expectedFailures", 1)):
+        invalid = copy.deepcopy(run)
+        invalid["summary"][key] = value
+        assert not clean(invalid)
+    bundles[1]["children"][0]["result"] = "Skipped"
+    assert not clean(run)
+    """
+
+    {output, status} = System.cmd("python3", ["-c", python, @script], stderr_to_stdout: true)
+    assert status == 0, output
+  end
+
+  test "each fixture is restored before the next build, including when execution raises" do
+    python = ~S"""
+    from pathlib import Path
+    import runpy, sys, tempfile
+    evidence = runpy.run_path(sys.argv[1])
+    paths = evidence["MUTATION_PATHS"]
+    originals = {path: (evidence["ROOT"] / path).read_bytes() for path in paths.values()}
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        for path, original in originals.items():
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_bytes(original)
+        def changed():
+            return [path for path, original in originals.items() if (root / path).read_bytes() != original]
+        for kind, path in paths.items():
+            try:
+                with evidence["apply_mutation"](root, kind):
+                    assert changed() == [path]
+                    if kind == "spacing":
+                        raise RuntimeError("build exited unexpectedly")
+            except RuntimeError as error:
+                assert str(error) == "build exited unexpectedly"
+            assert not changed()
+    """
+
+    {output, status} = System.cmd("python3", ["-c", python, @script], stderr_to_stdout: true)
+    assert status == 0, output
+  end
+
   test "pixel timing counts parameter executions on the same native destination" do
     python = ~S"""
     import copy, runpy, sys
@@ -42,8 +103,8 @@ defmodule Minga.ConformancePixelEvidenceTest do
     classify = evidence["native_behavioral_failure"]
     geometry = ("Expectation failed: (abs(rect.minY - 4 * spacedHeight) → 12.8) < 0.001\n"
                 "[pixels3520.spacing.ime-row]")
-    scroll = ("Expectation failed: (draw.unconfirmedLines → 2) == 1\n"
-              "[pixels3520.scroll.acknowledged-lines]")
+    scroll = ("Expectation failed: (firstDraw.presentation?.offset.y → nil) == (firstDraw.cellHeight → 18.0)\n"
+              "[pixels3520.scroll.captured-thumb-offset]")
     def tree(case, result):
         return {"testNodes": [{"nodeType": "Test Plan", "name": "Minga", "result": result, "children": [
             {"nodeType": "Unit test bundle", "name": "MingaTests", "result": result, "children": [

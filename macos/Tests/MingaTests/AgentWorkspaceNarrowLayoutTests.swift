@@ -110,14 +110,13 @@ struct AgentWorkspaceNarrowLayoutTests {
         }
 
         let recorder = AnatomyPartRecorder()
-        AnatomyPartRecorder.shared = recorder
-        defer { AnatomyPartRecorder.shared = nil }
         let root = ContentView(
             gui: gui, encoder: { nil }, editorGeometry: { .preview },
             chrome: .preview, onAgentChatVisibleChange: { _ in }
         ) {
             Color.clear.anatomyPart("test.editor")
         }
+        .environment(\.anatomyPartRecorder, recorder)
         .environment(\.agentPromptSurface, AgentPromptSurface { _ in AnyView(Color.clear.frame(height: pitch)) })
         .environment(\.themeColors, PreviewFixtures.theme())
         .environment(\.displayScale, 2)

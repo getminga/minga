@@ -1,6 +1,5 @@
 defmodule MingaEditor.LspActions.CodeActionTest do
-  # Registers fake clients in the singleton LSP SyncServer table.
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   alias Minga.Buffer
   alias Minga.LSP.SyncServer
@@ -18,9 +17,17 @@ defmodule MingaEditor.LspActions.CodeActionTest do
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Buffers
+  alias MingaEditor.State.LSP, as: LSPState
   alias MingaEditor.UI.Picker.CodeActionSource
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.VimState
+
+  @sync __MODULE__.Sync
+  @sync_table __MODULE__.SyncTable
+
+  setup_all do
+    WorkspaceLsp.start_private!(__MODULE__, @sync, @sync_table)
+  end
 
   defp stub_state do
     %EditorState{
@@ -44,6 +51,7 @@ defmodule MingaEditor.LspActions.CodeActionTest do
 
       :ok =
         WorkspaceLsp.attach(
+          @sync_table,
           buffer,
           Map.get(tags, :encoding, :utf16),
           Map.get(tags, :capabilities, %{})
@@ -51,7 +59,8 @@ defmodule MingaEditor.LspActions.CodeActionTest do
 
       state = stub_state()
       workspace = %{state.workspace | buffers: %Buffers{active: buffer, list: [buffer]}}
-      %{state: %{state | workspace: workspace}, buffer: buffer, path: path}
+      lsp = LSPState.new(sync_server: @sync, sync_table: @sync_table)
+      %{state: %{state | workspace: workspace, lsp: lsp}, buffer: buffer, path: path}
     end
 
     test "sends the encoded cursor as a point range outside visual mode", ctx do

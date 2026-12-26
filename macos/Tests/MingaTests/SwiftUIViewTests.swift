@@ -524,10 +524,9 @@ struct SemanticPopupViewTests {
         #expect(try inspected.find(text: "q/Esc").attributes().font() == Typography.font(.body, design: .monospaced))
 
         let recorder = AnatomyPartRecorder()
-        AnatomyPartRecorder.shared = recorder
-        defer { AnatomyPartRecorder.shared = nil }
         let host = NSHostingView(rootView: PopoverCardView(card: card, sendAction: nil)
-            .environment(\.themeColors, ThemeColors()))
+            .environment(\.themeColors, ThemeColors())
+            .environment(\.anatomyPartRecorder, recorder))
         host.frame = CGRect(x: 0, y: 0, width: 420, height: 180)
         host.layoutSubtreeIfNeeded()
         for pair in [("hover.copyAction", "hover.copyActionKey"), ("hover.closeAction", "hover.closeActionKey")] {
@@ -704,8 +703,6 @@ struct WhichKeyOverlayViewTests {
                                  breadcrumb: [.init(key: "Picker", label: "Commands", path: "Picker")],
                                  hints: [.init(key: "esc", label: "close")], entries: entries)
         let recorder = AnatomyPartRecorder()
-        AnatomyPartRecorder.shared = recorder
-        defer { AnatomyPartRecorder.shared = nil }
         let root = ContentView(gui: gui, encoder: { nil }, editorGeometry: { .preview },
                                chrome: WindowChrome(isFullScreen: true, title: "Minga", backgroundIsDark: true),
                                onAgentChatVisibleChange: { _ in }) {
@@ -713,6 +710,7 @@ struct WhichKeyOverlayViewTests {
         }
         .environment(\.themeColors, PreviewFixtures.theme())
         .environment(\.displayScale, 2)
+        .environment(\.anatomyPartRecorder, recorder)
         let host = NSHostingView(rootView: root)
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 650),
                               styleMask: [.borderless], backing: .buffered, defer: false)
@@ -813,11 +811,10 @@ struct WhichKeyOverlayViewTests {
             breadcrumb: [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Agent", path: "SPC a")],
             hints: [.init(key: "⌫", label: "back"), .init(key: "esc", label: "close")], entries: entries))
         let recorder = AnatomyPartRecorder()
-        AnatomyPartRecorder.shared = recorder
-        defer { AnatomyPartRecorder.shared = nil }
         let host = NSHostingView(rootView: WhichKeyOverlay(state: state)
             .environment(\.themeColors, PreviewFixtures.theme())
-            .environment(\.displayScale, 2))
+            .environment(\.displayScale, 2)
+            .environment(\.anatomyPartRecorder, recorder))
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 144, height: 240),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -1981,8 +1978,6 @@ struct AgentChatViewTests {
             filename: filename, diffCounts: .init(added: 18, removed: 2)
         )
         let recorder = AnatomyPartRecorder()
-        AnatomyPartRecorder.shared = recorder
-        defer { AnatomyPartRecorder.shared = nil }
 
         let card = AgentApprovalCard(
             name: "edit_file", summary: summary, toolCallId: "call-1", sessionId: "session-a", requestId: "request-a",
@@ -1990,7 +1985,7 @@ struct AgentChatViewTests {
         )
         .environment(\.themeColors, ThemeColors())
         .frame(width: width)
-        let host = NSHostingView(rootView: card)
+        let host = NSHostingView(rootView: card.environment(\.anatomyPartRecorder, recorder))
         host.frame = CGRect(x: 0, y: 0, width: width, height: host.fittingSize.height)
         host.layoutSubtreeIfNeeded()
 
@@ -4083,12 +4078,11 @@ struct HomeHubViewTests {
             let state = EmptyStateState()
             state.update(snapshot: PreviewFixtures.emptyStateOutsideSnapshot())
             let recorder = AnatomyPartRecorder()
-            AnatomyPartRecorder.shared = recorder
-            defer { AnatomyPartRecorder.shared = nil }
 
             let root = EmptyStateView(state: state, sendAction: nil)
                 .environment(\.themeColors, ThemeColors())
                 .environment(\.displayScale, 2)
+                .environment(\.anatomyPartRecorder, recorder)
             let host = NSHostingView(rootView: root)
             host.frame = CGRect(x: 0, y: 0, width: width, height: 900)
             host.layoutSubtreeIfNeeded()
@@ -4312,13 +4306,12 @@ struct HomeHubViewTests {
         ))
 
         let recorder = AnatomyPartRecorder()
-        AnatomyPartRecorder.shared = recorder
-        defer { AnatomyPartRecorder.shared = nil }
 
         let host = NSHostingView(
             rootView: EmptyStateView(state: state, sendAction: nil)
                 .environment(\.themeColors, PreviewFixtures.theme())
                 .environment(\.displayScale, 2)
+                .environment(\.anatomyPartRecorder, recorder)
         )
         let window = NSWindow(
             contentRect: CGRect(x: 0, y: 0, width: 1000, height: 640),
@@ -4466,13 +4459,12 @@ struct HomeHubViewTests {
         ))
 
         let recorder = AnatomyPartRecorder()
-        AnatomyPartRecorder.shared = recorder
-        defer { AnatomyPartRecorder.shared = nil }
 
         let host = NSHostingView(
             rootView: EmptyStateView(state: state, sendAction: nil)
                 .environment(\.themeColors, PreviewFixtures.theme())
                 .environment(\.displayScale, 2)
+                .environment(\.anatomyPartRecorder, recorder)
         )
         let window = NSWindow(
             contentRect: CGRect(x: 0, y: 0, width: 430, height: 440),
