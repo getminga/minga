@@ -69,6 +69,8 @@ defmodule MingaEditor.State.Onboarding.Extras do
           background_task_ids: MapSet.t(String.t()),
           saved_launch_task_ids: MapSet.t(String.t()),
           last_apply_done?: boolean(),
+          last_apply_detail: String.t(),
+          last_apply_override_note: String.t(),
           last_restart_pending?: boolean(),
           last_restart_summary: String.t(),
           last_save_detail: String.t()
@@ -104,6 +106,8 @@ defmodule MingaEditor.State.Onboarding.Extras do
             background_task_ids: MapSet.new(),
             saved_launch_task_ids: MapSet.new(),
             last_apply_done?: false,
+            last_apply_detail: "",
+            last_apply_override_note: "",
             last_restart_pending?: false,
             last_restart_summary: "",
             last_save_detail: ""
@@ -326,16 +330,23 @@ defmodule MingaEditor.State.Onboarding.Extras do
   def apply_checklist_outcome(%__MODULE__{} = state, plan, outcome_info) do
     save_ok? = Map.fetch!(outcome_info, :save_ok?)
     apply_status = Map.fetch!(outcome_info, :apply_status)
+    apply_detail = Map.get(outcome_info, :apply_detail, "")
+    apply_override_note = Map.get(outcome_info, :apply_override_note, "")
     restart_pending? = Map.get(outcome_info, :restart_pending?, false)
     restart_summary = Map.get(outcome_info, :restart_summary, "")
     save_detail = Map.get(outcome_info, :save_detail, "")
+
+    apply_already_done? =
+      MapSet.member?(state.completed_task_ids, "apply_config") or
+        MapSet.member?(state.saved_launch_task_ids, "apply_config")
 
     initial_mem = %{
       done: state.completed_task_ids,
       bg: state.background_task_ids,
       sl: state.saved_launch_task_ids,
       cli_done: state.cli_completed?,
-      cli_err: nil
+      cli_err: nil,
+      apply_detail: state.last_apply_detail
     }
 
     {final_mem, rows} =
@@ -350,7 +361,8 @@ defmodule MingaEditor.State.Onboarding.Extras do
           bg: bg_acc,
           sl: sl_acc,
           cli_done: next_cli_done,
-          cli_err: next_cli_err
+          cli_err: next_cli_err,
+          apply_detail: mem.apply_detail
         }
 
         row = %FinishTask{id: id, label: label, status: status, detail: detail}
@@ -362,6 +374,18 @@ defmodule MingaEditor.State.Onboarding.Extras do
         MapSet.member?(final_mem.done, "apply_config") or
         MapSet.member?(final_mem.sl, "apply_config")
 
+    {next_apply_detail, next_override_note} =
+      cond do
+        apply_already_done? ->
+          {state.last_apply_detail, state.last_apply_override_note}
+
+        apply_status in [:done, :saved_for_next_launch] ->
+          {apply_detail, apply_override_note}
+
+        true ->
+          {"", ""}
+      end
+
     %{
       state
       | frozen_plan: plan,
@@ -372,6 +396,8 @@ defmodule MingaEditor.State.Onboarding.Extras do
         cli_completed?: final_mem.cli_done,
         cli_last_error: final_mem.cli_err,
         last_apply_done?: apply_done?,
+        last_apply_detail: next_apply_detail,
+        last_apply_override_note: next_override_note,
         last_restart_pending?: state.last_restart_pending? or restart_pending?,
         last_restart_summary:
           if(restart_summary != "", do: restart_summary, else: state.last_restart_summary),
@@ -545,10 +571,15 @@ defmodule MingaEditor.State.Onboarding.Extras do
 
   def combine_finish_result(%FinishResult{} = base_result, _state, {:error, cli_err}) do
     recovery =
-      if base_result.phase == :failed and base_result.recovery_text != "" do
-        "#{base_result.recovery_text} CLI install failed: #{cli_err}"
-      else
-        "#{cli_err} Retry failed or continue to Home."
+      cond do
+        base_result.phase == :failed and base_result.recovery_text != "" ->
+          "#{base_result.recovery_text} CLI install failed: #{cli_err}"
+
+        base_result.recovery_text != "" ->
+          "#{base_result.recovery_text} CLI install failed: #{cli_err} Retry failed or continue to Home."
+
+        true ->
+          "#{cli_err} Retry failed or continue to Home."
       end
 
     status =
@@ -593,18 +624,24 @@ defmodule MingaEditor.State.Onboarding.Extras do
   defp resolve_task_row("apply_config", info, _plan, mem) do
     cond do
       MapSet.member?(mem.done, "apply_config") ->
-        {:done, "Applied live", mem.cli_done, nil}
+        detail = if mem.apply_detail == "", do: "Applied live", else: mem.apply_detail
+        {:done, detail, mem.cli_done, nil}
 
       MapSet.member?(mem.sl, "apply_config") ->
-        {:saved_for_next_launch, "Saved for next launch", mem.cli_done, nil}
+        detail = if mem.apply_detail == "", do: "Saved for next launch", else: mem.apply_detail
+        {:saved_for_next_launch, detail, mem.cli_done, nil}
 
       true ->
         {Map.fetch!(info, :apply_status), Map.get(info, :apply_detail, ""), mem.cli_done, nil}
     end
   end
 
-  defp resolve_task_row("extensions", _info, _plan, mem) do
-    {:saved_for_next_launch, "Saved for next launch", mem.cli_done, nil}
+  defp resolve_task_row("extensions", info, _plan, mem) do
+    if apply_failed?(info, mem) do
+      {:blocked, "Waiting for Apply settings", mem.cli_done, nil}
+    else
+      {:saved_for_next_launch, "Saved for next launch", mem.cli_done, nil}
+    end
   end
 
   defp resolve_task_row("mcp_harnesses", info, _plan, mem) do
@@ -613,6 +650,9 @@ defmodule MingaEditor.State.Onboarding.Extras do
     cond do
       MapSet.member?(mem.done, "mcp_harnesses") ->
         {:done, "Configured", mem.cli_done, nil}
+
+      mcp_status == :skipped and apply_failed?(info, mem) ->
+        {:blocked, "Waiting for Apply settings", mem.cli_done, nil}
 
       mcp_status == :skipped ->
         {:blocked, "Waiting for MCP mode confirmation", mem.cli_done, nil}
@@ -623,39 +663,61 @@ defmodule MingaEditor.State.Onboarding.Extras do
   end
 
   defp resolve_task_row("ssh_bootstrap", info, _plan, mem) do
-    if Map.get(info, :ssh_dispatched?, false) or MapSet.member?(mem.bg, "ssh_bootstrap") do
-      {:background, "Continuing in background", mem.cli_done, nil}
-    else
-      {:pending, "Starts when you open Home", mem.cli_done, nil}
+    cond do
+      Map.get(info, :ssh_dispatched?, false) or MapSet.member?(mem.bg, "ssh_bootstrap") ->
+        {:background, "Continuing in background", mem.cli_done, nil}
+
+      apply_failed?(info, mem) ->
+        {:blocked, "Waiting for Apply settings", mem.cli_done, nil}
+
+      true ->
+        {:pending, "Starts when you open Home", mem.cli_done, nil}
     end
   end
 
   defp resolve_task_row("cli_launcher", info, plan, mem) do
-    resolve_cli_row(Map.get(info, :cli_result, :skipped), mem.cli_done, plan, mem.done)
+    resolve_cli_row(
+      Map.get(info, :cli_result, :skipped),
+      mem.cli_done,
+      plan,
+      mem.done,
+      apply_failed?(info, mem)
+    )
+  end
+
+  @spec apply_failed?(map(), map()) :: boolean()
+  defp apply_failed?(info, mem) do
+    not MapSet.member?(mem.done, "apply_config") and
+      not MapSet.member?(mem.sl, "apply_config") and
+      Map.fetch!(info, :apply_status) not in [:done, :saved_for_next_launch]
   end
 
   @spec resolve_cli_row(
           {:ok, String.t()} | {:error, String.t()} | :skipped,
           boolean(),
           frozen_plan(),
-          MapSet.t(String.t())
+          MapSet.t(String.t()),
+          boolean()
         ) :: {FinishTask.status(), String.t(), boolean(), String.t() | nil}
-  defp resolve_cli_row(_cli_result, true, _plan, _done_acc),
+  defp resolve_cli_row(_cli_result, true, _plan, _done_acc, _apply_failed?),
     do: {:done, "Already completed", true, nil}
 
-  defp resolve_cli_row({:ok, detail}, _cli_done, _plan, _done_acc),
+  defp resolve_cli_row({:ok, detail}, _cli_done, _plan, _done_acc, _apply_failed?),
     do: {:done, detail, true, nil}
 
-  defp resolve_cli_row({:error, message}, _cli_done, _plan, _done_acc),
+  defp resolve_cli_row({:error, message}, _cli_done, _plan, _done_acc, _apply_failed?),
     do: {:failed, message, false, message}
 
-  defp resolve_cli_row(:skipped, _cli_done, plan, done_acc) do
+  defp resolve_cli_row(:skipped, _cli_done, plan, done_acc, apply_failed?) do
     cond do
       MapSet.member?(done_acc, "cli_launcher") ->
         {:done, "Already completed", true, nil}
 
       plan.cli_already_installed? ->
         {:done, plan.cli_status_note, true, nil}
+
+      apply_failed? ->
+        {:blocked, "Waiting for Apply settings", false, nil}
 
       true ->
         {:pending, "Ready to link minga CLI", false, nil}

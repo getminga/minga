@@ -207,6 +207,8 @@ defmodule MingaEditor.Commands.Onboarding.Extras do
             cli_completed?: false,
             cli_last_error: nil,
             last_apply_done?: false,
+            last_apply_detail: "",
+            last_apply_override_note: "",
             last_restart_pending?: false,
             last_restart_summary: ""
         }
@@ -302,7 +304,7 @@ defmodule MingaEditor.Commands.Onboarding.Extras do
      _ignored_sum} =
       decompose_outcome(apply_source, plan, onboarding.extras)
 
-    {base_result, apply_detail} =
+    {base_result, apply_detail, apply_override_note} =
       maybe_note_safety_overrides(base_result, apply_status, apply_detail, onboarding, opts)
 
     restart_summary =
@@ -317,6 +319,7 @@ defmodule MingaEditor.Commands.Onboarding.Extras do
         save_detail: save_detail,
         apply_status: apply_status,
         apply_detail: apply_detail,
+        apply_override_note: apply_override_note,
         cli_result: cli_result,
         mcp_status: mcp_status,
         mcp_detail: mcp_detail,
@@ -347,6 +350,21 @@ defmodule MingaEditor.Commands.Onboarding.Extras do
        status_text: "Saved for next launch",
        recovery_text:
          "Your config.exs changes were saved. Restart Minga to apply pending changes.",
+       restart_summary: extras.last_restart_summary,
+       can_retry?: false,
+       can_open_home?: true,
+       can_continue_to_home?: false
+     }}
+  end
+
+  def synthetic_outcome_from_previous(%ExtrasState{last_apply_override_note: note} = extras)
+      when note != "" do
+    {:ok,
+     %FinishResult{
+       phase: :completed,
+       apply_outcome: :applied,
+       status_text: "Setup saved (config override active)",
+       recovery_text: note,
        restart_summary: extras.last_restart_summary,
        can_retry?: false,
        can_open_home?: true,
@@ -504,21 +522,21 @@ defmodule MingaEditor.Commands.Onboarding.Extras do
           String.t(),
           Onboarding.t(),
           keyword()
-        ) :: {FinishResult.t(), String.t()}
+        ) :: {FinishResult.t(), String.t(), String.t()}
   defp maybe_note_safety_overrides(result, :done, apply_detail, onboarding, opts) do
     case safety_override_notes(onboarding, opts) do
       [] ->
-        {result, apply_detail}
+        {result, apply_detail, ""}
 
       notes ->
         summary = Enum.join(notes, " ")
         updated_result = apply_safety_override_to_result(result, summary)
-        {updated_result, "Applied with config override: #{summary}"}
+        {updated_result, "Applied with config override: #{summary}", summary}
     end
   end
 
   defp maybe_note_safety_overrides(result, _status, apply_detail, _onboarding, _opts),
-    do: {result, apply_detail}
+    do: {result, apply_detail, ""}
 
   @spec apply_safety_override_to_result(FinishResult.t(), String.t()) :: FinishResult.t()
   defp apply_safety_override_to_result(%FinishResult{phase: :completed} = result, summary) do

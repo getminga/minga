@@ -1667,8 +1667,7 @@ defmodule MingaEditor.Commands.Onboarding do
   defp retry_needs_apply?(_onboarding, nil), do: true
 
   defp retry_needs_apply?(onboarding, _frozen_plan) do
-    not onboarding.loader_applied? and
-      MingaEditor.State.Onboarding.Extras.retry_needs_apply?(onboarding.extras, false)
+    MingaEditor.State.Onboarding.Extras.retry_needs_apply?(onboarding.extras, false)
   end
 
   @spec build_retry_step4_ctx(state(), Onboarding.t(), boolean(), keyword()) ::

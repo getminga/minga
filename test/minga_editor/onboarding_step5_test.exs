@@ -695,7 +695,7 @@ defmodule MingaEditor.OnboardingStep5Test do
       assert find_task(onb_rec, "cli_launcher").status == :done
     end
 
-    test "partial Apply preserves already-succeeded CLI link on Retry failed" do
+    test "partial Apply re-runs loader, keeps dependent tasks :blocked, and preserves succeeded CLI link on Retry failed" do
       ctx = start_editor("")
       opts = start_supervised!({Options, name: nil})
       dir = TempDir.create!()
@@ -713,9 +713,10 @@ defmodule MingaEditor.OnboardingStep5Test do
           gui_settings_path: gui_path
         )
         |> OnboardingCommands.set_install_cli(true)
+        |> OnboardingCommands.toggle_extension("git_extended")
         |> OnboardingCommands.finish(
           writer_server: writer,
-          loader_server: opts,
+          loader_server: nil,
           async?: false,
           reload_fun: fn -> {:evaluated, {:error, "boom"}, nil, nil} end,
           cli_install_fun: fn _opts ->
@@ -726,31 +727,64 @@ defmodule MingaEditor.OnboardingStep5Test do
 
       assert_received :cli_ran
       onb = current_onboarding(st)
+      assert onb.loader_applied?
       assert find_task(onb, "save_config").status == :done
       assert find_task(onb, "apply_config").status == :failed
+      assert find_task(onb, "extensions").status == :blocked
       assert find_task(onb, "cli_launcher").status == :done
       assert onb.finish.can_retry?
       assert onb.finish.can_continue_to_home?
 
+      # Retry while Apply still fails: reload_fun MUST run again despite loader_applied?,
+      # dependent tasks stay :blocked, and already-succeeded CLI link is not re-run.
       st2 =
         OnboardingCommands.retry_failed(st,
           writer_server: writer,
-          loader_server: opts,
+          loader_server: nil,
           async?: false,
-          reload_fun: fn -> {:evaluated, :ok, nil, nil} end,
+          reload_fun: fn ->
+            send(test_pid, :reload_attempt_2)
+            {:evaluated, {:error, "still broken"}, nil, nil}
+          end,
           cli_install_fun: fn _opts ->
             send(test_pid, :cli_ran_twice)
             {:ok, {:installed, "/home/dev/.local/bin/minga", "/app/minga"}}
           end
         )
 
+      assert_received :reload_attempt_2
       refute_received :cli_ran_twice
       onb2 = current_onboarding(st2)
-      assert onb2.finish.phase == :completed
-      assert onb2.finish.status_text == "Setup saved"
-      assert onb2.finish.can_open_home?
-      assert find_task(onb2, "apply_config").status == :done
+      assert find_task(onb2, "apply_config").status == :failed
+      assert find_task(onb2, "extensions").status == :blocked
       assert find_task(onb2, "cli_launcher").status == :done
+      assert onb2.finish.can_retry?
+
+      # Retry succeeds on Apply: loader runs again, dependent extension row unblocks, CLI is preserved.
+      st3 =
+        OnboardingCommands.retry_failed(st2,
+          writer_server: writer,
+          loader_server: nil,
+          async?: false,
+          reload_fun: fn ->
+            send(test_pid, :reload_attempt_3)
+            {:evaluated, :ok, nil, nil}
+          end,
+          cli_install_fun: fn _opts ->
+            send(test_pid, :cli_ran_twice)
+            {:ok, {:installed, "/home/dev/.local/bin/minga", "/app/minga"}}
+          end
+        )
+
+      assert_received :reload_attempt_3
+      refute_received :cli_ran_twice
+      onb3 = current_onboarding(st3)
+      assert onb3.finish.phase == :completed
+      assert onb3.finish.status_text == "Setup saved"
+      assert onb3.finish.can_open_home?
+      assert find_task(onb3, "apply_config").status == :done
+      assert find_task(onb3, "extensions").status == :saved_for_next_launch
+      assert find_task(onb3, "cli_launcher").status == :done
     end
 
     test "partial MCP harness failure preserves already-dispatched SSH bootstrap (:background) on Retry" do
@@ -876,6 +910,80 @@ defmodule MingaEditor.OnboardingStep5Test do
       assert onb.finish.status_text =~ "override"
       assert onb.finish.recovery_text =~ "agent_tool_approval"
       assert onb.finish.recovery_text =~ "agent_sandbox_enabled"
+    end
+
+    test "preserves apply_config override detail and FinishResult warning when retrying a failed CLI install" do
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      dir = TempDir.create!()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+      test_pid = self()
+
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st =
+        open_step5(st,
+          origin: :first_run,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_agent_approval(:destructive)
+        |> OnboardingCommands.set_sandbox_enabled(true)
+        |> OnboardingCommands.set_install_cli(true)
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: opts,
+          async?: false,
+          reload_fun: fn -> {:evaluated, :ok, nil, nil} end,
+          effective_safety_fun: fn ->
+            %{agent_tool_approval: :none, agent_sandbox_enabled: false}
+          end,
+          cli_install_fun: fn _opts ->
+            send(test_pid, :cli_install_attempt_1)
+            {:error, {:permission_denied, "/usr/local/bin/minga", :eacces}}
+          end
+        )
+
+      assert_received :cli_install_attempt_1
+      onb = current_onboarding(st)
+      apply_task = find_task(onb, "apply_config")
+      assert apply_task.status == :done
+      assert apply_task.detail =~ "Applied with config override:"
+      assert apply_task.detail =~ "agent_tool_approval"
+      assert apply_task.detail =~ "agent_sandbox_enabled"
+      assert find_task(onb, "cli_launcher").status == :failed
+      assert onb.finish.recovery_text =~ "agent_tool_approval"
+      assert onb.finish.recovery_text =~ "agent_sandbox_enabled"
+
+      st2 =
+        OnboardingCommands.retry_failed(st,
+          writer_server: writer,
+          loader_server: opts,
+          async?: false,
+          reload_fun: fn ->
+            flunk("reload_fun must not run again when only retrying a failed CLI install")
+          end,
+          cli_install_fun: fn _opts ->
+            send(test_pid, :cli_install_attempt_2)
+            {:ok, {:installed, "/home/dev/.local/bin/minga", "/app/minga"}}
+          end
+        )
+
+      assert_received :cli_install_attempt_2
+      onb2 = current_onboarding(st2)
+      apply_task2 = find_task(onb2, "apply_config")
+      assert apply_task2.status == :done
+      refute apply_task2.detail == "Applied live"
+      assert apply_task2.detail =~ "Applied with config override:"
+      assert apply_task2.detail =~ "agent_tool_approval"
+      assert apply_task2.detail =~ "agent_sandbox_enabled"
+      assert find_task(onb2, "cli_launcher").status == :done
+      assert onb2.finish.phase == :completed
+      assert onb2.finish.status_text =~ "override"
+      assert onb2.finish.recovery_text =~ "agent_tool_approval"
+      assert onb2.finish.recovery_text =~ "agent_sandbox_enabled"
     end
 
     test "advances save_config to :done, apply_config to :running, and keeps downstream rows :blocked at the Save milestone" do
