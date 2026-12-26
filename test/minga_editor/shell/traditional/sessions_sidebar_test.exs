@@ -1300,7 +1300,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
     list = SessionsSidebarBuilder.build_for_editor(typed, true, now: now, saved_sessions: [])
 
-    # Native Enter / blur emits finish_filter: exits filter editing, retains query, and the next key routes as a shortcut.
+    # Native Enter / blur emits finish_filter: exits filter editing and keeps the query.
     finished =
       SessionsSidebarWorkflow.handle_surface_action(
         typed,
@@ -1503,8 +1503,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
                       request: %{
                         effect: %MingaEditor.Shell.Traditional.TaskReviewWorkflow{action: :open}
                       }
-                    } = outcome},
-                   1_000
+                    } = outcome}
 
     {reviewed, _} = MingaEditor.Shell.Traditional.TaskReviewWorkflow.apply(attached, outcome)
     assert {review_model, _} = MingaEditor.Shell.Traditional.TaskReviewWorkflow.focused(reviewed)
@@ -2926,12 +2925,27 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
        ctx do
     now = System.os_time(:millisecond)
     ref = make_ref()
-    state0 = editor_state(ctx)
+    other_pid = spawn(fn -> Process.sleep(:infinity) end)
+    on_exit(fn -> if Process.alive?(other_pid), do: Process.exit(other_pid, :kill) end)
+
+    state0 =
+      editor_state(ctx)
+      |> put_in([Access.key!(:agent_connection), Access.key!(:tasks), Access.key!(:entries)], %{
+        other_pid => %Entry{
+          pid: other_pid,
+          seq: 1,
+          task_id: "older-working-task",
+          title: "Older working task",
+          started_at: now - 10_000,
+          changed_at: now - 10_000,
+          status: :thinking
+        }
+      })
 
     {started, _seq} =
-      MingaEditor.State.start_agent_task(state0, ref, "Build release", now - 5_000)
+      MingaEditor.State.start_agent_task(state0, ref, "Build release", now - 1_000)
 
-    opened = SessionsSidebarWorkflow.open(started, now: now, saved_sessions: [])
+    opened = SessionsSidebarWorkflow.open(started, now: now)
     old_offer = SessionsSidebarWorkflow.state(opened).offer
 
     failed =
@@ -3161,6 +3175,10 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
         [Access.key!(:agent_connection), Access.key!(:session_manager)],
         rejecting_manager
       )
+      |> put_in(
+        [Access.key!(:agent_connection), Access.key!(:agent_provider_module)],
+        Minga.Test.StubProvider
+      )
       |> put_in([Access.key!(:agent_connection), Access.key!(:tasks), Access.key!(:entries)], %{
         pid1 => %Entry{
           pid: pid1,
@@ -3185,14 +3203,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
         do: started,
         else: SessionsSidebarWorkflow.open(started, now: now)
 
-    reply =
-      receive do
-        msg -> msg
-      after
-        2_000 -> flunk("expected start rejection reply from mock session_manager")
-      end
-
-    assert {:handled, after_fail} = MingaEditor.Agent.SessionStart.response(started, reply)
+    assert map_size(started.agent_connection.session_starts) == 1
+    after_fail = Minga.Test.AgentSessionStart.settle(started)
     assert SessionsSidebarWorkflow.state(after_fail).offer > old_offer
 
     list_after = SessionsSidebarBuilder.build_for_editor(after_fail, true, now: now)
