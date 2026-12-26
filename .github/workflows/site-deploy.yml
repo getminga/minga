@@ -1,0 +1,91 @@
+name: Publish Site & Docs
+run-name: Publish site build ${{ github.event.workflow_run.run_number }}
+
+on:
+  workflow_run:
+    workflows: [Site & Docs Preview]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  actions: read
+  contents: read
+  deployments: write
+
+jobs:
+  deploy:
+    name: Deploy site to staging
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.path == '.github/workflows/site-build.yml' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.id == github.repository_id &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    concurrency:
+      # Keep the previous main group so deployments already in flight also have the lock.
+      group: site-refs/heads/main
+      queue: max
+    steps:
+      - name: Select the site artifact if no newer build deployed
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ github.event.workflow_run.id }}
+          SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          SOURCE_NUMBER: ${{ github.event.workflow_run.run_number }}
+          SOURCE_CREATED: ${{ github.event.workflow_run.created_at }}
+          PUBLISH_REPO_ID: ${{ github.repository_id }}
+        run: |
+          artifact() {
+            gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$1/artifacts" \
+              -f "name=site-production-$2" --jq '.artifacts[] | select(.expired == false) | .id'
+          }
+          artifact_id=$(artifact "$SOURCE_RUN" "$SOURCE_ATTEMPT")
+          if [[ -z "$artifact_id" ]]; then
+            echo "No staging artifact was produced for this run."
+            exit 0
+          fi
+          publish_runs=$(gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/site-deploy.yml/runs" \
+            -f branch=main -f event=workflow_run -f "created=>=$SOURCE_CREATED" -f per_page=100 \
+            --jq ".workflow_runs[] | select(.head_repository.id == $PUBLISH_REPO_ID) | select((.display_title | capture(\"^Publish site build (?<number>[0-9]+)$\").number | tonumber) > $SOURCE_NUMBER) | .id")
+          for run in $publish_runs; do
+            deployed=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?filter=all&per_page=100" \
+              --jq '.jobs[] | .steps[]? | select(.name == "Deploy Worker staging production (main)" and .conclusion == "success") | .name')
+            if [[ -n "$deployed" ]]; then
+              echo "Skipping staging deploy: publish run $run already deployed a newer site build."
+              exit 0
+            fi
+          done
+          echo "artifact=$artifact_id" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v4
+        if: steps.source.outputs.artifact != ''
+        with:
+          artifact-ids: ${{ steps.source.outputs.artifact }}
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+          merge-multiple: true
+
+      - name: Deploy Worker staging production (main)
+        id: deploy
+        if: steps.source.outputs.artifact != ''
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: "4.136.3"
+          command: deploy
+          gitHubToken: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Record staging URL in workflow summary
+        if: steps.deploy.outcome == 'success'
+        env:
+          DEPLOY_URL: ${{ steps.deploy.outputs.deployment-url }}
+        run: |
+          {
+            echo "### Cloudflare Workers Static Assets"
+            if [[ -n "$DEPLOY_URL" ]]; then
+              echo "- Staging URL: ${DEPLOY_URL}"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

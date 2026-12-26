@@ -9,15 +9,54 @@ permissions:
   contents: read
 
 concurrency:
-  group: swift-evidence-${{ github.ref }}
+  group: swift-evidence-${{ github.event_name == 'schedule' && github.ref || github.run_id }}
   cancel-in-progress: false
 
 env:
   MIX_ENV: test
 
 jobs:
+  freshness:
+    name: Check for newer Swift acceptance evidence
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      should_run: ${{ steps.coverage.outputs.should_run }}
+    steps:
+      - id: coverage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          has_newer_evidence() {
+            local sha="$1" runs run attempt evidence
+            runs=$(gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/swift-evidence.yml/runs" \
+              -f branch=main -f status=success -f head_sha="$sha" -f per_page=100 \
+              --jq ".workflow_runs[] | select(.run_number > $GITHUB_RUN_NUMBER) | [.id, .run_attempt] | @tsv") || exit 1
+            while read -r run attempt; do
+              [[ -n "$run" ]] || continue
+              evidence=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/attempts/$attempt/jobs" \
+                --jq '.jobs[] | select(.name == "Pixel timing, mutations, and warm unit evidence" and .conclusion == "success") | .name') || exit 1
+              if [[ -n "$evidence" ]]; then
+                echo "Skipping scheduled evidence: run $run already recorded evidence for main at $sha."
+                return 0
+              fi
+            done <<< "$runs"
+            return 1
+          }
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)
+          if has_newer_evidence "$GITHUB_SHA" || { [[ "$main_sha" != "$GITHUB_SHA" ]] && has_newer_evidence "$main_sha"; }; then
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          fi
+
   evidence:
     name: Pixel timing, mutations, and warm unit evidence
+    needs: freshness
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.freshness.outputs.should_run == 'true') }}
     runs-on: xcode-27
     timeout-minutes: 60
     env:
