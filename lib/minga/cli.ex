@@ -1573,6 +1573,7 @@ defmodule Minga.CLI do
     root =
       case {target, Application.fetch_env(:minga, :cli_restart_override)} do
         {nil, {:ok, {:override, nil}}} -> nil
+        {{:directory, path}, {:ok, {:override, {:directory, path}}}} -> path
         {nil, _other} -> launch_startup_project_root(launch())
         {explicit, _other} -> detect_startup_project_root(explicit)
       end

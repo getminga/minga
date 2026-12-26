@@ -335,6 +335,57 @@ defmodule MingaEditor.Commands.RestartEditorTest do
     assert :none = RestartTarget.take(session_dir: session_dir)
   end
 
+  test "restarting an adopted subfolder inside a Git checkout preserves the subfolder root", %{
+    tmp_dir: root
+  } do
+    repo = Path.join(root, "repo")
+    notes = Path.join(repo, "notes")
+    File.mkdir_p!(Path.join(repo, ".git"))
+    File.mkdir_p!(notes)
+    note_file = Path.join(notes, "index.md")
+    File.write!(note_file, "notes\n")
+
+    session_dir = setup_restart_env!(root, "subfolder-restart-test")
+    # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
+    System.put_env("MINGA_LAUNCH_DIR", repo)
+
+    ctx = start_editor("notes\n", file_path: note_file)
+    state = put_project_session(editor_state(ctx), session_dir, notes)
+
+    _after_restart = BufferManagement.execute(state, :restart_editor)
+    assert_received {:shutdown, 75}
+
+    assert {:ok, snapshot} =
+             Minga.Session.load(session_dir: session_dir, project_root: notes)
+
+    assert Enum.any?(snapshot.buffers, &(&1.file == note_file))
+
+    test_pid = self()
+
+    assert :ok =
+             Mix.Tasks.Minga.run(["+gui", repo],
+               app_start: fn ->
+                 send(
+                   test_pid,
+                   {:before_app_start, CLI.startup_directory(), CLI.startup_project_root(),
+                    CLI.argv_startup_project_root()}
+                 )
+               end,
+               main: &CLI.main/1,
+               wait: fn -> :ok end
+             )
+
+    assert_received {:before_app_start, ^notes, ^notes, ^notes}
+    assert CLI.startup_directory() == notes
+    assert CLI.startup_project_root() == notes
+    assert CLI.argv_startup_project_root() == notes
+
+    # Ordinary launches without a restart override still detect the enclosing Git root.
+    assert :ok = CLI.prepare_startup([notes], {:terminal, repo})
+    assert CLI.startup_directory() == notes
+    assert CLI.startup_project_root() == repo
+  end
+
   defp setup_restart_env!(root, instance_id) do
     data_home = Path.join(root, "xdg_data")
     config_home = Path.join(root, "xdg_config")
