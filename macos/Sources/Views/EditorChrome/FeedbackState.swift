@@ -2,18 +2,27 @@ import SwiftUI
 
 @Observable
 public final class FeedbackState {
-    public init(showTask: Task<Void, Never>? = nil, holdTask: Task<Void, Never>? = nil, spinnerOnTime: ContinuousClock.Instant? = nil) {
-        self.showTask = showTask
-        self.holdTask = holdTask
-        self.spinnerOnTime = spinnerOnTime
+    /// Starts with no feedback, using monotonic time for spinner deadlines.
+    public convenience init() {
+        self.init(clock: ContinuousClock())
     }
+
+    /// Uses the supplied clock for both the delay and the minimum time on screen.
+    package init<C: Clock<Duration>>(clock: C) {
+        let origin = clock.now
+        elapsed = { origin.duration(to: clock.now) }
+        sleepUntil = { try await clock.sleep(until: origin.advanced(by: $0), tolerance: nil) }
+    }
+
     public private(set) var isPending = false
     public private(set) var showingSpinner = false
 
     @ObservationIgnored private var showTask: Task<Void, Never>?
     @ObservationIgnored private var holdTask: Task<Void, Never>?
-    @ObservationIgnored private var spinnerOnTime: ContinuousClock.Instant?
+    @ObservationIgnored private var spinnerOnTime: Duration?
     @ObservationIgnored private var lastMessage = ""
+    private let elapsed: () -> Duration
+    private let sleepUntil: @Sendable (Duration) async throws -> Void
 
     nonisolated static let spinnerDelay: Duration = .milliseconds(100)
     nonisolated static let spinnerHold: Duration = .milliseconds(500)
@@ -30,11 +39,12 @@ public final class FeedbackState {
             holdTask?.cancel()
             holdTask = nil
             showTask?.cancel()
+            let deadline = elapsed() + Self.spinnerDelay
             showTask = Task {
-                try? await Task.sleep(for: Self.spinnerDelay)
+                try? await sleepUntil(deadline)
                 guard !Task.isCancelled, isPending else { return }
                 showingSpinner = true
-                spinnerOnTime = .now
+                spinnerOnTime = elapsed()
             }
         } else {
             let wasSpinning = showingSpinner
@@ -43,12 +53,11 @@ public final class FeedbackState {
             showTask = nil
 
             if wasSpinning {
-                let elapsed = spinnerOnTime.map { ContinuousClock.now - $0 } ?? .zero
-                let remaining = Self.spinnerHold - elapsed
-                if remaining > .zero {
+                let deadline = (spinnerOnTime ?? elapsed()) + Self.spinnerHold
+                if deadline > elapsed() {
                     holdTask?.cancel()
                     holdTask = Task {
-                        try? await Task.sleep(for: remaining)
+                        try? await sleepUntil(deadline)
                         guard !Task.isCancelled else { return }
                         showingSpinner = false
                         spinnerOnTime = nil

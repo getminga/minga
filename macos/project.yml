@@ -77,7 +77,7 @@ aggregateTargets:
             exit 1
           fi
           if ! command -v cargo >/dev/null 2>&1; then
-            if [ -s "rust/target/release/libminga_macos_core.a" ] || [ -s "rust/target/debug/libminga_macos_core.a" ]; then
+            if [ "${MINGA_REQUIRE_FRESH_RUST_CORE:-0}" != "1" ] && { [ -s "rust/target/release/libminga_macos_core.a" ] || [ -s "rust/target/debug/libminga_macos_core.a" ]; }; then
               echo "warning: cargo not found; reusing existing libminga_macos_core.a"
               exit 0
             fi
@@ -85,7 +85,10 @@ aggregateTargets:
             exit 1
           fi
           (cd rust && cargo build --locked --release -p minga-macos-core)
+        # Let Xcode order the link after Cargo has updated the archive used by the package.
         basedOnDependencyAnalysis: false
+        outputFiles:
+          - $(SRCROOT)/../rust/target/release/libminga_macos_core.a
 
 targets:
 
@@ -363,6 +366,9 @@ targets:
           - "NativePerformance/**"
           - "MingaAccessibilityTests/**"
           - "MingaHostedTests/**"
+      # Reuse the app's compiled packages. Both packages still support standalone swift test.
+      - path: Packages/MingaProtocol/Tests/MingaProtocolTests
+      - path: Packages/MingaRustCore/Tests/MingaRustCoreTests
       - path: Sources/PreviewRegistry+StoryboardPixels.swift
         type: file
       - path: Sources/PreviewSnapshotPolicy.swift

@@ -319,6 +319,18 @@ class MacOSUnitResultsTest(unittest.TestCase):
         errors, _ = native.validate_action("focus-replay", summary(), tests, log(), 0)
         self.assertTrue(any("Failed test or suite" in error for error in errors))
 
+    def test_ordinary_result_requires_both_packages_to_execute(self):
+        suites = [
+            {**tree(suite, [case("example()")])["testNodes"][0], "name": suite}
+            for suite in sorted(native.PACKAGE_TEST_SUITES)
+        ]
+        results = {"testNodes": suites}
+        errors, _ = native.validate_action("ordinary", summary(len(suites)), results, "", 0)
+        self.assertEqual(errors, [])
+        next(node for node in suites if node["name"] == "Core committed state")["children"] = []
+        errors, _ = native.validate_action("ordinary", summary(len(suites) - 1), results, "", 0)
+        self.assertIn("Missing passed Swift package suites: ['Core committed state']", errors)
+
     def test_ordinary_result_must_not_contain_either_focus_suite(self):
         for suite in (native.POLICY, native.REPLAY):
             tests = tree(suite, [case("example()")])
@@ -327,8 +339,6 @@ class MacOSUnitResultsTest(unittest.TestCase):
         hosted_tests = tree("MingaHostedTests", [case("example()")])
         errors, _ = native.validate_action("ordinary", summary(1), hosted_tests, "", 0)
         self.assertIn("Ordinary action included MingaHostedTests", errors)
-        errors, _ = native.validate_action("ordinary", summary(1), tree("RenderingTests", [case("caret()")]), "", 0)
-        self.assertEqual(errors, [])
 
     def test_policy_requires_every_own_function_not_passing_ancestors(self):
         tests = policy_tree()
@@ -539,121 +549,9 @@ class MacOSUnitResultsTest(unittest.TestCase):
             self.assertIsNone(probe["exit_code"])
             self.assertIn("Could not execute", probe["error"])
 
-    def test_swift_package_validation_requires_generated_files_and_real_counts(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            missing = native.verify_generated_protocol_files(root)
-            self.assertEqual(len(missing), len(native.GENERATED_PROTOCOL_FILES))
-            package_sources = root / native.SWIFT_PACKAGE_DIR / "Sources/MingaProtocol"
-            package_sources.mkdir(parents=True)
-            for filename in native.GENERATED_PROTOCOL_FILES:
-                (package_sources / filename).write_text("// generated\n")
-            self.assertEqual(native.verify_generated_protocol_files(root), [])
-
-        passed_log = (
-            "Test run with 417 tests in 46 suites passed after 0.312 seconds.\n"
-            "Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds\n"
-        )
-        passed_summary, errors = native.validate_swift_package_action(passed_log, 0)
-        self.assertEqual(errors, [])
-        self.assertEqual(passed_summary, {"totalTestCount": 417, "passedTests": 417, "failedTests": 0, "result": "Passed"})
-
-        failed_log = (
-            "✘ Test foo() failed after 0.001 seconds.\n"
-            "Test run with 417 tests in 46 suites failed after 0.312 seconds with 1 issue.\n"
-        )
-        failed_summary, errors = native.validate_swift_package_action(failed_log, 1)
-        self.assertIn("Native action exited 1", errors)
-        self.assertIn("swift test reported failed tests", errors)
-        self.assertEqual(failed_summary["failedTests"], 1)
-        self.assertEqual(failed_summary["passedTests"], 416)
-
-        skipped_log = (
-            "◇ Test skippedThing() skipped.\n"
-            "Test run with 417 tests in 46 suites passed after 0.312 seconds.\n"
-        )
-        _, errors = native.validate_swift_package_action(skipped_log, 0)
-        self.assertIn("Skipped tests in swift test execution", errors)
-
-        started_named_skipped = (
-            '◇ Test "Unknown sections are skipped (forward compatibility)" started.\n'
-            "Test run with 417 tests in 46 suites passed after 0.312 seconds.\n"
-        )
-        _, errors = native.validate_swift_package_action(started_named_skipped, 0)
-        self.assertNotIn("Skipped tests in swift test execution", errors)
-
-        _, errors = native.validate_swift_package_action("no summary", 0)
-        self.assertIn("No swift test summary found in log", errors)
-
-    def test_rust_core_inputs_require_generated_protocol_and_prebuilt_staticlib(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            errors = native.verify_rust_core_inputs(root)
-            self.assertEqual(len(errors), len(native.GENERATED_PROTOCOL_FILES) + 1)
-            package_sources = root / native.SWIFT_PACKAGE_DIR / "Sources/MingaProtocol"
-            package_sources.mkdir(parents=True)
-            for filename in native.GENERATED_PROTOCOL_FILES:
-                (package_sources / filename).write_text("// generated\n")
-            self.assertEqual(len(native.verify_rust_core_inputs(root)), 1)
-            release_lib = root / "rust/target/release/libminga_macos_core.a"
-            release_lib.parent.mkdir(parents=True)
-            release_lib.write_bytes(b"")
-            self.assertEqual(len(native.verify_rust_core_inputs(root)), 1)
-            release_lib.write_bytes(b"!<arch>\n")
-            self.assertEqual(native.verify_rust_core_inputs(root), [])
-
-    def test_a_local_run_builds_the_rust_core_from_the_pinned_toolchain_directory_first(self):
-        calls = []
-
-        def cargo(command, cwd, **_):
-            calls.append((command, cwd))
-            return SimpleNamespace(returncode=0)
-
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=False), patch.object(native.subprocess, "run", cargo):
-            os.environ.pop("MINGA_RUST_CORE_PREBUILT", None)
-            root = Path(directory)
-            self.assertEqual(native.build_rust_core(root, root), [])
-            self.assertEqual(calls, [(native.RUST_CORE_BUILD, root / "rust")])
-
-    def test_a_failed_or_impossible_rust_core_build_is_reported_before_the_package_suite(self):
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("MINGA_RUST_CORE_PREBUILT", None)
-            root = Path(directory)
-            with patch.object(native.subprocess, "run", return_value=SimpleNamespace(returncode=101)):
-                [error] = native.build_rust_core(root, root)
-                self.assertIn("Rust core build failed (exit 101)", error)
-            with patch.object(native.subprocess, "run", side_effect=FileNotFoundError("cargo")):
-                [error] = native.build_rust_core(root, root)
-                self.assertIn("(cd rust && cargo build --locked --release -p minga-macos-core)", error)
-
-    def test_restored_rust_core_test_links_are_discarded_and_compiled_objects_kept(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            build = root / native.RUST_CORE_PACKAGE_DIR / ".build"
-            bundles = [
-                build / "out/Products/Debug/MingaRustCoreTests.xctest/Contents/MacOS/MingaRustCoreTests",
-                build / "arm64-apple-macosx/debug/MingaRustCorePackageTests.xctest/Contents/MacOS/MingaRustCorePackageTests",
-            ]
-            kept = build / "out/Intermediates.noindex/MingaRustCore.build/Debug/MingaCoreSession.o"
-            for path in [*bundles, kept]:
-                path.parent.mkdir(parents=True)
-                path.write_bytes(b"linked")
-            native.discard_rust_core_test_links(root)
-            for path in bundles:
-                self.assertFalse(path.exists(), path)
-            self.assertTrue(kept.exists())
-            native.discard_rust_core_test_links(Path(directory) / "missing")
-
-    def test_a_prebuilt_rust_core_is_only_verified(self):
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"MINGA_RUST_CORE_PREBUILT": "1"}), patch.object(native.subprocess, "run", side_effect=AssertionError("cargo ran")):
-            root = Path(directory)
-            self.assertEqual(native.build_rust_core(root, root), [])
-
     def test_manifest_preserves_actual_results_and_aggregates_only_actual_counts(self):
         actions = [
-            {"name": "swift-package", "summary": summary(400), "tests": None, "success": True},
-            {"name": "rust-core-package", "summary": summary(10), "tests": None, "success": True},
-            {"name": "ordinary", "summary": summary(100), "tests": tree("RenderingTests", [case("caret()")]), "success": True},
+            {"name": "ordinary", "summary": summary(510), "tests": tree("RenderingTests", [case("caret()")]), "success": True},
             {"name": "focus-policy", "summary": summary(12), "tests": tree(native.POLICY, [case("lifecycleAppliesOnlyDecodedOwner()")]), "success": True},
             {"name": "focus-replay", "summary": summary(), "tests": replay_tree(), "success": True},
             {"name": "approval-geometry", "summary": None, "tests": None, "success": True, **{key: list(native.GEOMETRY_WIDTHS) for key in ("attempted_widths", "observed_widths", "captured_widths", "passed_widths")}},
@@ -668,20 +566,20 @@ class MacOSUnitResultsTest(unittest.TestCase):
             self.assertEqual(json.loads((output / "results.json").read_text())["actions"], original)
             for key in ("attempted_widths", "observed_widths", "captured_widths", "passed_widths"):
                 incomplete = copy.deepcopy(original)
-                incomplete[5][key].pop()
+                incomplete[3][key].pop()
                 self.assertFalse(native.save_results(output, incomplete, time.monotonic())["success"])
             invented = copy.deepcopy(original)
-            invented[5]["summary"] = summary(3)
+            invented[3]["summary"] = summary(3)
             result = native.save_results(output, invented, time.monotonic())
             self.assertFalse(result["success"])
             self.assertEqual(result["total_passed_tests"], 524)
-            actions[4]["summary"] = None
-            actions[4]["success"] = False
+            actions[2]["summary"] = None
+            actions[2]["success"] = False
             result = native.save_results(output, actions, time.monotonic())
             self.assertFalse(result["success"])
             self.assertEqual(result["total_passed_tests"], 522)
             self.assertFalse(native.save_results(output, actions[:2], time.monotonic())["success"])
-            self.assertFalse(native.save_results(output, original[:5], time.monotonic())["success"])
+            self.assertFalse(native.save_results(output, original[:3], time.monotonic())["success"])
 
 
 if __name__ == "__main__":
