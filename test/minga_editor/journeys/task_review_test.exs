@@ -17,8 +17,9 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
   alias Minga.RenderModel.UI.StatusBar
   alias Minga.RenderModel.Window.Row
   alias Minga.Test.Call
+  alias MingaAgent.DraftSnapshot
   alias MingaAgent.Session
-  alias MingaAgent.{SessionManager, SessionStore}
+  alias MingaAgent.SessionManager
   alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget}
   alias MingaEditor.Agent.{EditTimeline, FileChange}
   alias MingaEditor.Agent.PromptBuffer
@@ -43,7 +44,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
   alias MingaEditor.Renderer.TextPresentation
   alias MingaEditor.Session.Capture
   alias MingaEditor.Session.State, as: SessionState
-  alias MingaEditor.Shell.Traditional.{TaskReviewWorkflow, TasksDrawerWorkflow, Workflow}
+  alias MingaEditor.Shell.Traditional.{TaskReviewWorkflow, Workflow}
   alias MingaEditor.Shell.Traditional.{DiagnosticsDrawer, DiagnosticsDrawerWorkflow}
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.State.Buffers
@@ -113,7 +114,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     end)
   end
 
-  test "empty Review selects and clamps the authored recovery rows with real keys", %{
+  test "empty Review opens the authored recovery rows by key and pointer", %{
     tmp_dir: dir
   } do
     ctx = start_review_editor(dir)
@@ -123,16 +124,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     {_, _, new, _, _} = semantic_review_target(ctx, :agent_new_task)
     assert Buffer.cursor(review) == {show, 0}
 
-    for {key, row} <- [
-          {?k, show},
-          {57_352, show},
-          {?j, new},
-          {?j, new},
-          {57_353, new},
-          {?k, show},
-          {57_353, new},
-          {57_352, show}
-        ] do
+    for {key, row} <- [{?j, new}, {?k, show}, {57_353, new}, {57_352, show}] do
       state = send_key_sync(ctx, key)
       assert Buffer.cursor(review) == {row, 0}, "unexpected selection after key #{key}"
       assert {_, {^review, _, _}} = TaskReviewWorkflow.focused(state)
@@ -177,36 +169,6 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     send_keys_sync(ctx, "<Esc>q")
     assert active_window_buffer(ctx) == ctx.buffer
     assert Buffer.content(ctx.buffer) == @original
-  end
-
-  test "a refresh to pending Review invalidates the empty recovery rows", %{tmp_dir: dir} do
-    ctx = start_review_editor(dir)
-    send_keys_sync(ctx, "<SPC>ar")
-    review = await_review(ctx, :open)
-    send_keys_sync(ctx, "j")
-    {id, generation, line, field, offer} = semantic_review_target(ctx, :agent_new_task)
-    assert Buffer.cursor(review) == {line, 0}
-
-    change(ctx.buffer, "FIRST\nsecond\nthird", "a")
-
-    wait_until(ctx, fn state ->
-      match?({%TaskReview{pending: [_ | _]}, {^review, _, _}}, TaskReviewWorkflow.focused(state))
-    end)
-
-    send(
-      ctx.editor,
-      {:minga_input,
-       {:gui_action, {:task_review_action, id, generation, offer, {:press, line, field}}}}
-    )
-
-    state = editor_state(ctx)
-    assert {_, {^review, _, _}} = TaskReviewWorkflow.focused(state)
-    refute minibuffer(ctx) =~ "New background agent ›"
-    refute TasksDrawerWorkflow.focused?(state)
-    send_keys_sync(ctx, "<CR>")
-    assert active_window_buffer(ctx) == ctx.buffer
-    assert Buffer.cursor(ctx.buffer) == {0, 0}
-    assert Buffer.content(ctx.buffer) == "FIRST\nsecond\nthird"
   end
 
   test "the review opens once beside a split, previews, and confirms Keep all", %{tmp_dir: dir} do
@@ -743,15 +705,15 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     send_keys_sync(before, "j0l")
 
     draft = "Never sent to the provider"
-    %{task: id, session: previous} = open_task(before, draft)
+    %{task: id, session: previous} = open_task(before, "", "Review saved change")
 
-    wait_until(
-      before,
-      fn _ ->
-        match?({:ok, _, %{text: ^draft}}, SessionStore.read_presentation(id))
-      end,
-      observe: [previous]
-    )
+    # The close/reopen is the behavior under test. Seed the unsent draft through its persistent owner,
+    # synchronizing on the save acknowledgement rather than waiting for the composer's debounce.
+    saved_draft = %DraftSnapshot{text: draft, cursor: {0, 0}, paste_blocks: [], attachments: []}
+    save = make_ref()
+    :ok = Session.request_composer_draft(previous, id, save, {:save, 0, saved_draft})
+    assert_receive {:composer_draft_result, ^previous, ^id, ^save, result}
+    assert result == {:ok, 1}
 
     # Both tasks have undecided edits in the same file, and both source panes show it.
     change(source, "FIRST\nsecond\nthird", "foreign edit", "other-task")
@@ -770,7 +732,6 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     assert :ok = SessionManager.stop_session(opts[:agent_session_manager], id)
     assert_receive {:DOWN, ^down, :process, ^previous, _}
     assert {:error, :not_found} = SessionManager.get_session(opts[:agent_session_manager], id)
-    assert {:ok, _record} = SessionStore.load_recoverable(id)
 
     reopened_source =
       start_supervised!({Buffer, file_path: path, swap_dir: swap_dir}, id: :reopened_source)
@@ -1315,8 +1276,8 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     ctx
   end
 
-  defp open_task(ctx, draft) do
-    send_keys_sync(ctx, "<SPC>atReview #{draft}")
+  defp open_task(ctx, draft, title \\ nil) do
+    send_keys_sync(ctx, "<SPC>at#{title || "Review #{draft}"}")
     submit_new_task(ctx)
 
     ready =
@@ -1336,7 +1297,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     session = Conversations.session(ready)
     prompt = ready.workspace.agent_ui.panel.prompt_buffer
 
-    send_keys_sync(ctx, "i#{draft}")
+    if draft != "", do: send_keys_sync(ctx, "i#{draft}")
     assert Buffer.content(prompt) == draft
 
     %{

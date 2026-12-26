@@ -5,7 +5,7 @@ defmodule MingaEditor.Journeys.MCPCommandsTest do
   Each command goes through the Editor's `{:mcp_run_command, ...}` call, as the MCP server's tool does, and must do what the same key does by hand. The opt-in is off until the test turns it on, and the screen the command returns is read from the semantic UI both frontends render.
   """
 
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   import ExUnit.CaptureLog
 
@@ -290,11 +290,18 @@ defmodule MingaEditor.Journeys.MCPCommandsTest do
     assert {:ok, _reply} = run(ctx, "agent_pick_thinking")
     assert picker_open?(ctx)
 
-    before = editor_state(ctx)
     assert {:ok, screen} = GenServer.call(ctx.editor, {:mcp_read_screen, 40})
-    assert {:ok, _screen} = GenServer.call(ctx.editor, {:mcp_read_screen, 0})
-    assert editor_state(ctx) == before
     assert Enum.any?(screen["popups"], &(&1["kind"] == "picker"))
+
+    # Compare the handler's input and output, not two snapshots that can straddle a picker refresh.
+    before = editor_state(ctx)
+
+    for limit <- [40, 0] do
+      assert {:reply, {:ok, result}, ^before} =
+               MingaEditor.handle_call({:mcp_read_screen, limit}, {self(), make_ref()}, before)
+
+      assert Enum.any?(result["popups"], &(&1["kind"] == "picker"))
+    end
   end
 
   test "picker_accept chooses a thinking level and refuses every row of a model picker without a catalog",

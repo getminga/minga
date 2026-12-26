@@ -292,15 +292,11 @@ defmodule MingaEditor.Frontend.Protocol.GUIProtocolUnitTest do
   end
 
   describe "decode_gui_action for observatory inspection" do
-    test "decodes selected process PID" do
+    test "rejects retired observatory_inspect sub-opcode" do
       pid = "#PID<0.123.0>"
 
-      assert {:ok, {:observatory_inspect, pid}} ==
+      assert :error ==
                ProtocolGUI.decode_gui_action(0x4D, <<byte_size(pid)::16, pid::binary>>)
-    end
-
-    test "rejects malformed selected process PID payload" do
-      assert :error == ProtocolGUI.decode_gui_action(0x4D, <<0, 20, "short">>)
     end
   end
 

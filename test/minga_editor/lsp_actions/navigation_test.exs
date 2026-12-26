@@ -1,8 +1,7 @@
 defmodule MingaEditor.LspActions.NavigationTest do
   @moduledoc "Tests definition-family request positions, response dispatch, and navigation."
 
-  # async: false because the fake clients register in the singleton LSP SyncServer ETS table.
-  use Minga.Test.EditorCase, async: false, rendering: :disabled
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   import Hammox, only: [stub: 3]
 
@@ -11,6 +10,7 @@ defmodule MingaEditor.LspActions.NavigationTest do
   alias Minga.LSP.DocumentContext
   alias Minga.LSP.SyncServer
   alias Minga.Test.Call
+  alias Minga.Test.WorkspaceLsp
   alias MingaEditor.Input.Ordered
   alias MingaEditor.Layout
   alias MingaEditor.LspActions
@@ -18,6 +18,13 @@ defmodule MingaEditor.LspActions.NavigationTest do
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.OperationFeedback
   alias MingaEditor.Session.State, as: SessionState
+
+  @sync __MODULE__.Sync
+  @sync_table __MODULE__.Clients
+
+  setup_all do
+    WorkspaceLsp.start_private!(__MODULE__, @sync, @sync_table)
+  end
 
   @source "é😀source\n"
   @destination "header\n😀target\n"
@@ -218,11 +225,11 @@ defmodule MingaEditor.LspActions.NavigationTest do
       {_, version, sequence} = Buffer.file_sync_revision(ctx.buffer)
 
       attach_client(ctx, {:ok, :utf16})
-      :sys.suspend(SyncServer)
+      :sys.suspend(@sync)
 
       on_exit(fn ->
         try do
-          :sys.resume(SyncServer)
+          :sys.resume(@sync)
         catch
           :exit, _ -> :ok
         end
@@ -236,7 +243,7 @@ defmodule MingaEditor.LspActions.NavigationTest do
       GenServer.call(ctx.editor, :api_mode)
       assert Ordered.waiting?(editor_state(ctx))
       edit_and_restore(ctx.buffer)
-      :sys.resume(SyncServer)
+      :sys.resume(@sync)
 
       wait_until(ctx, fn state -> not Ordered.waiting?(state) end,
         message: "stale navigation wait never completed"
@@ -855,7 +862,7 @@ defmodule MingaEditor.LspActions.NavigationTest do
   end
 
   test "if a reply starts a successor wait, the suspended continuation stays behind it" do
-    ctx = start_editor("")
+    ctx = start_lsp_editor("")
     first = {:navigation, make_ref()}
     second = {:navigation, make_ref()}
     abandon = fn state, _reason -> state end
@@ -1021,6 +1028,12 @@ defmodule MingaEditor.LspActions.NavigationTest do
     {ctx, path, send_request(ctx, command, method, source_col)}
   end
 
+  defp start_lsp_editor(content, opts \\ []) do
+    ctx = start_editor(content, opts)
+    :ok = WorkspaceLsp.bind_editor(ctx.editor, @sync, @sync_table)
+    ctx
+  end
+
   defp start_navigation(dir, opts \\ []) do
     # ExUnit repeats reuse tmp_dir, but a dirty destination buffer can outlive
     # an Editor. Give each run its own file identities, not just fresh disk text.
@@ -1031,7 +1044,7 @@ defmodule MingaEditor.LspActions.NavigationTest do
     File.write!(origin, @source)
     File.write!(destination, @destination)
 
-    ctx = start_editor(@source, [file_path: origin, project_root: root] ++ opts)
+    ctx = start_lsp_editor(@source, [file_path: origin, project_root: root] ++ opts)
     Buffer.move_to(ctx.buffer, {0, 6})
     {ctx, destination}
   end
@@ -1059,8 +1072,8 @@ defmodule MingaEditor.LspActions.NavigationTest do
   end
 
   defp register_client(ctx, client) do
-    SyncServer.put_clients(ctx.buffer, [client])
-    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
+    SyncServer.put_clients(ctx.buffer, [client], @sync_table)
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer, @sync_table) end)
   end
 
   defp send_request(ctx, command, method, source_col) do

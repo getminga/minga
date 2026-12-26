@@ -6,6 +6,42 @@ defmodule Minga.Core.UnicodeTest do
 
   doctest Unicode, only: [cluster_boundaries_between: 3, cluster_boundary?: 2]
 
+  test "shared display-column cases preserve grapheme widths and byte boundaries" do
+    fixture = Path.expand("../../fixtures/unicode/display_columns.tsv", __DIR__)
+
+    for row <- fixture |> File.read!() |> String.split("\n", trim: true),
+        not String.starts_with?(row, "#") do
+      [name, tokens] = String.split(row, "\t")
+
+      clusters =
+        for token <- String.split(tokens, " ") do
+          [scalars, width] = String.split(token, ":")
+
+          cluster =
+            for hex <- String.split(scalars, "+"), into: "" do
+              <<String.to_integer(hex, 16)::utf8>>
+            end
+
+          width = String.to_integer(width)
+          assert Unicode.grapheme_width(cluster) == width, "#{name}: #{token}"
+          {cluster, width}
+        end
+
+      graphemes = Enum.map(clusters, &elem(&1, 0))
+      text = Enum.join(graphemes)
+      assert String.graphemes(text) == graphemes, "#{name}: grapheme boundaries"
+
+      {byte, col} =
+        Enum.reduce(clusters, {0, 0}, fn {cluster, width}, {byte, col} ->
+          assert Unicode.display_col(text, byte) == col, "#{name}: byte #{byte}"
+          {byte + byte_size(cluster), col + width}
+        end)
+
+      assert Unicode.display_col(text, byte) == col, "#{name}: end-of-row column"
+      assert Unicode.display_width(text) == col, "#{name}: row width"
+    end
+  end
+
   # ── Cluster boundaries ────────────────────────────────────────────────────
 
   describe "cluster_boundary?/2" do

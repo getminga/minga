@@ -1,13 +1,12 @@
 defmodule MingaEditor.PickerUIProjectTest do
-  @moduledoc "PickerUI tests that activate and close the global Minga.Project singleton."
+  @moduledoc "PickerUI file matching and confirmation against private Project inventories."
 
-  # Activates and closes the global Minga.Project singleton.
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Project
   alias Minga.Project.Root
-  alias Minga.Test.Call
+  alias Minga.Test.PickerProjectFixture, as: Workspace
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Input.ActMenu, as: ActMenuInput
   alias MingaEditor.Input.Picker, as: PickerInput
@@ -35,18 +34,17 @@ defmodule MingaEditor.PickerUIProjectTest do
 
   @spec file_picker_state(String.t()) :: {EditorState.t(), String.t(), binary()}
   defp file_picker_state(tmp_dir) do
-    original_workspace = Project.snapshot()
-    on_exit(fn -> restore_project(original_workspace) end)
+    workspace = Workspace.start()
     project = Path.join(tmp_dir, "find-file-project")
     path = Path.join(project, "kept.bin")
     bytes = <<0, 1, 2, "keep me">>
     File.mkdir_p!(project)
     File.write!(path, bytes)
-    {:ok, root} = Minga.Project.Root.directory(project)
-    snapshot = activate_project!(root)
+    {:ok, root} = Root.directory(project)
+    snapshot = Workspace.activate!(workspace, root)
     {:ok, candidate} = ProjectFileCandidate.new(root, "kept.bin", snapshot.activation_id)
 
-    state = TestHelpers.base_state(content: "initial")
+    state = TestHelpers.base_state(content: "initial") |> Workspace.attach(workspace)
 
     picker_state =
       %PickerState{
@@ -71,7 +69,8 @@ defmodule MingaEditor.PickerUIProjectTest do
     File.write!(preview_path, "preview A")
     write_confirmation_target!(target_path, target_kind)
     {:ok, root} = Root.directory(project)
-    snapshot = activate_project!(root)
+    workspace = Workspace.start()
+    snapshot = Workspace.activate!(workspace, root)
 
     {:ok, preview_candidate} =
       ProjectFileCandidate.new(root, "preview-a.txt", snapshot.activation_id)
@@ -79,7 +78,7 @@ defmodule MingaEditor.PickerUIProjectTest do
     {:ok, target_candidate} =
       ProjectFileCandidate.new(root, "target-b.txt", snapshot.activation_id)
 
-    {state, origin_buffer} = state_with_origin_file(origin_path, project)
+    {state, origin_buffer} = state_with_origin_file(origin_path, project, workspace)
 
     {state, target_buffer} =
       if existing_target? do
@@ -117,11 +116,19 @@ defmodule MingaEditor.PickerUIProjectTest do
   defp write_confirmation_target!(path, :file), do: File.write!(path, "target B")
   defp write_confirmation_target!(path, :directory), do: File.mkdir!(path)
 
-  @spec state_with_origin_file(String.t(), String.t()) :: {EditorState.t(), pid()}
-  defp state_with_origin_file(origin_path, project) do
-    state = TestHelpers.base_state(content: "discarded scratch")
+  @spec state_with_origin_file(String.t(), String.t(), Workspace.t()) :: {EditorState.t(), pid()}
+  defp state_with_origin_file(origin_path, project, workspace) do
+    state = TestHelpers.base_state(content: "discarded scratch") |> Workspace.attach(workspace)
     scratch_buffer = state.workspace.buffers.active
-    {:ok, origin_buffer} = BufferProcess.start_link(file_path: origin_path)
+
+    origin_buffer =
+      start_supervised!(
+        {BufferProcess,
+         file_path: origin_path,
+         options_server: workspace.options_server,
+         events_registry: workspace.events_registry}
+      )
+
     active_window = Map.fetch!(state.workspace.windows.map, state.workspace.windows.active)
 
     windows = %{
@@ -158,7 +165,15 @@ defmodule MingaEditor.PickerUIProjectTest do
 
   @spec add_existing_target_buffer(EditorState.t(), String.t()) :: {EditorState.t(), pid()}
   defp add_existing_target_buffer(state, target_path) do
-    {:ok, target_buffer} = BufferProcess.start_link(file_path: target_path)
+    target_buffer =
+      start_supervised!(
+        {BufferProcess,
+         file_path: target_path,
+         options_server: state.interaction.options_server,
+         events_registry: state.extension_surfaces.events_registry},
+        id: make_ref()
+      )
+
     buffers = Buffers.add_background(state.workspace.buffers, target_buffer)
     state = %{state | workspace: SessionState.set_buffers(state.workspace, buffers)}
 
@@ -191,39 +206,8 @@ defmodule MingaEditor.PickerUIProjectTest do
     |> Enum.map(fn tab -> Minga.Buffer.file_path(tab.context.buffers.active) end)
   end
 
-  @spec flush_file_visits() :: [String.t()]
-  defp flush_file_visits do
-    _ = Call.state(Project)
-    Project.recent_files()
-  end
-
-  @spec activate_project!(Root.t()) :: Minga.Project.WorkspaceSnapshot.t()
-  defp activate_project!(%Root{path: path} = root) do
-    Minga.Events.subscribe(:project_rebuilt)
-    assert {:ok, snapshot} = Project.activate(root)
-
-    if snapshot.rebuilding? do
-      assert_receive {:minga_event, :project_rebuilt,
-                      %Minga.Events.ProjectRebuiltEvent{root: ^path}}
-    end
-
-    _ = Call.state(Project)
-    Project.snapshot()
-  end
-
-  @spec restore_project(Minga.Project.WorkspaceSnapshot.t() | nil) :: :ok
-  defp restore_project(nil) do
-    Project.close()
-    _ = Call.state(Project)
-    :ok
-  end
-
-  defp restore_project(%Minga.Project.WorkspaceSnapshot{root: root}) do
-    Project.close()
-    _ = Call.state(Project)
-    _ = Project.activate(root)
-    :ok
-  end
+  @spec file_visits(EditorState.t()) :: [String.t()]
+  defp file_visits(state), do: Project.recent_files(state.interaction.project_server)
 
   @spec stop_added_buffers(EditorState.t(), EditorState.t()) :: :ok
   defp stop_added_buffers(result_state, initial_state) do
@@ -289,14 +273,13 @@ defmodule MingaEditor.PickerUIProjectTest do
   describe "semantic picker activation" do
     @tag :tmp_dir
     test "file finder dispatch opens the exact nonselected file", %{tmp_dir: tmp_dir} do
-      original_workspace = Project.snapshot()
-      on_exit(fn -> restore_project(original_workspace) end)
+      workspace = Workspace.start()
       first_path = Path.join(tmp_dir, "first.txt")
       second_path = Path.join(tmp_dir, "second.txt")
       File.write!(first_path, "first")
       File.write!(second_path, "second")
       {:ok, root} = Root.directory(tmp_dir)
-      snapshot = activate_project!(root)
+      snapshot = Workspace.activate!(workspace, root)
       {:ok, first} = ProjectFileCandidate.new(root, "first.txt", snapshot.activation_id)
       {:ok, second} = ProjectFileCandidate.new(root, "second.txt", snapshot.activation_id)
 
@@ -315,6 +298,7 @@ defmodule MingaEditor.PickerUIProjectTest do
 
       state =
         TestHelpers.base_state(content: "initial")
+        |> Workspace.attach(workspace)
         |> ModalWorkflow.open({:picker, PickerPayload.new(picker_state)})
 
       generation = picker_state.activation_offer.generation
@@ -328,12 +312,6 @@ defmodule MingaEditor.PickerUIProjectTest do
 
   describe "file confirmation after preview" do
     @describetag :tmp_dir
-
-    setup do
-      original_workspace = Project.snapshot()
-      on_exit(fn -> restore_project(original_workspace) end)
-      :ok
-    end
 
     test "Open restores the origin before confirming valid B", %{tmp_dir: tmp_dir} do
       fixture = file_confirmation_state(tmp_dir)
@@ -353,7 +331,7 @@ defmodule MingaEditor.PickerUIProjectTest do
       assert shown_buffer(result) == result.workspace.buffers.active
 
       assert result.shell_runtime.state.notice.message == nil
-      assert flush_file_visits() == ["target-b.txt"]
+      assert file_visits(result) == ["target-b.txt"]
     end
 
     test "Enter restores the origin and reports missing B without promoting A", %{
@@ -373,7 +351,7 @@ defmodule MingaEditor.PickerUIProjectTest do
       assert tab_buffer_paths(result) == [fixture.origin_path]
       assert result.shell_runtime.state.tab_bar.active_id == 1
       assert result.shell_runtime.state.notice.message == "Could not open target-b.txt"
-      assert flush_file_visits() == []
+      assert file_visits(result) == []
     end
 
     test "Enter reports an opening failure independently from candidate resolution", %{
@@ -392,7 +370,7 @@ defmodule MingaEditor.PickerUIProjectTest do
       assert tab_buffer_paths(result) == [fixture.origin_path]
       assert result.shell_runtime.state.tab_bar.active_id == 1
       assert result.shell_runtime.state.notice.message == "Could not open target-b.txt"
-      assert flush_file_visits() == []
+      assert file_visits(result) == []
     end
 
     test "confirming previewed A opens it in the focused window and keeps the origin open", %{
@@ -412,7 +390,7 @@ defmodule MingaEditor.PickerUIProjectTest do
       assert shown_buffer(result) == result.workspace.buffers.active
 
       assert result.shell_runtime.state.notice.message == nil
-      assert flush_file_visits() == ["preview-a.txt"]
+      assert file_visits(result) == ["preview-a.txt"]
     end
 
     test "confirming an already open target shows it without buffer duplication",
@@ -436,7 +414,7 @@ defmodule MingaEditor.PickerUIProjectTest do
       assert Enum.count(result.workspace.buffers.list, &(&1 == fixture.target_buffer)) == 1
 
       assert result.shell_runtime.state.notice.message == nil
-      assert flush_file_visits() == ["target-b.txt"]
+      assert file_visits(result) == ["target-b.txt"]
     end
 
     test "Enter on a query that matches nothing creates and opens the typed file", %{
@@ -459,7 +437,7 @@ defmodule MingaEditor.PickerUIProjectTest do
       assert result.shell_runtime.state.modal == :none
       assert File.regular?(created)
       assert Minga.Buffer.file_path(result.workspace.buffers.active) == created
-      assert flush_file_visits() == ["z"]
+      assert file_visits(result) == ["z"]
     end
 
     test "Create on a file that already exists opens it without touching it", %{tmp_dir: tmp_dir} do
@@ -518,7 +496,7 @@ defmodule MingaEditor.PickerUIProjectTest do
       assert tab_buffer_paths(result) == [fixture.origin_path]
       assert result.shell_runtime.state.tab_bar.active_id == 1
       assert result.shell_runtime.state.notice.message == nil
-      assert flush_file_visits() == []
+      assert file_visits(result) == []
     end
 
     test "preempting a live-preview picker with a conflict restores origin and resets preview lifecycle",

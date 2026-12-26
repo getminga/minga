@@ -646,21 +646,22 @@ extension DriverTargets {
         let tree: DriverAccessibility.Tree
         let bounds: CGRect
         let modals: [DriverModal]
+        let parts: [AnatomyPartFrame]
     }
 
     /// What is on screen now in the editor window and every window over it (`DriverWindows`), with frames in the editor window's points.
-    static func scan(_ editor: EditorNSView, in window: NSWindow) -> Scan {
+    static func scan(_ editor: EditorNSView, in window: NSWindow, recording recorder: AnatomyPartRecorder?) -> Scan {
         let layers = DriverWindows.layers(of: window)
         for layer in layers { layer.window.contentView?.layoutSubtreeIfNeeded() }
         let tree = DriverAccessibility.tree(of: layers, editor: window)
         let bounds = CGRect(origin: .zero, size: window.frame.size)
-        let parts = AnatomyPartRecorder.shared?.frames ?? []
+        let parts = recorder?.frames ?? []
         let dividers = editor.dividerFramesForDriver.map { divider in
             DriverDivider(frame: windowFrame(editor.convert(divider.frame, to: nil), in: window), vertical: divider.vertical)
         }
         let targets = resolve(nodes: tree.nodes, parts: parts, bounds: bounds, dividers: dividers)
         return Scan(targets: targets, tree: tree, bounds: bounds,
-                    modals: sheetModals(layers, in: window) + modals(nodes: tree.nodes, parts: parts))
+                    modals: sheetModals(layers, in: window) + modals(nodes: tree.nodes, parts: parts), parts: parts)
     }
 
     /// An open alert or sheet holds the whole window under it until it closes, so every target outside it is covered.

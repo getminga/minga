@@ -405,7 +405,7 @@ It then warms the focused conformance suite and measures it without/with the pix
 `conformance-pixel-evidence/evidence.json` records revision, device information, macOS build, commands, exit codes, wall-clock durations, the added-pixel delta and the historical whole-unit baseline (2026-10-29: **136 s / 1555 tests**).
 The pixel increment budget is **10 s**.
 PR CI runs the complete canonical unit suite once, including the three Metal pixel transcripts and the production spacing and scroll regressions, with `MINGA_REQUIRE_METAL=1`. It retains both renderer performance gates and recovery evidence.
-The separate **Swift acceptance evidence** workflow runs every Monday and can be dispatched on a chosen branch to collect paired pixel timing, all three inverse mutations, and a second warm canonical unit run. Dispatch it when changing these tests or their collector; those changes can weaken detection without failing ordinary regression tests.
+The separate **Swift acceptance evidence** workflow runs every Monday and can be dispatched on a chosen branch to collect paired pixel timing, all three inverse mutations, and a warm execution of one named test from each native test bundle. It runs the complete native gate once and builds all three isolated mutations in the same disposable checkout, restoring the original source before each next mutation. Dispatch it when changing these tests or their collector; those changes can weaken detection without failing ordinary regression tests.
 It uploads JSON, logs and result bundles; copy measured values into the PR rather than presenting historical numbers as new measurements.
 
 ```bash
@@ -414,12 +414,11 @@ gh workflow run swift-evidence.yml --ref your-branch
 
 The three scenarios name the actual historical fixes: background fill `6ab625b2c` (#2687), spaced IME/accessibility geometry `966352a7c` (#2674), and captured-snapshot local scroll reconciliation `559792551` (#3397).
 **A direct Metal region cannot prove an IME or view-owned scroll fix.**
-The additional production `ContentViewTests.conformanceSpacedInputGeometry` and `conformanceScrollPublicationUsesCapturedCommit` regressions cover those owners.
+The additional production `ContentViewTests.conformanceSpacedInputGeometry` and `thumbDragDrawUsesCapturedCommit` regressions cover those owners.
 The spacing test uses an unshown window only for the real screen-point conversion; the offscreen Metal transcripts themselves do not need a window.
 
-Because intervening refactors moved the original changes, the script applies explicit **production-equivalent inverses**, not a claimed successful `git revert`, in isolated disposable worktrees.
-Each mutant uses a private Elixir build cache rather than sharing the candidate checkout's mutable build path.
-Spacing rolls current IME row geometry back to unspaced height; scroll reconciliation consumes the old visible snapshot instead of the captured commit.
+Because intervening refactors moved the original changes, the script applies explicit **production-equivalent inverses**, not a claimed successful `git revert`, in a disposable worktree with its own Xcode build tree and copies of the protocol sources and Rust archive.
+Spacing rolls current IME row geometry back to unspaced height. For scrolling, the mutant reads the dispatcher's latest commit when reconciling the scrollbar thumb instead of using the earlier commit captured by the draw.
 A mutation kill requires a passing control and the **named behavioral test** failing in an xcresult.
 Compilation failures, zero tests, missing results and unrelated failures are inconclusive and fail the evidence command.
 

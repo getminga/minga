@@ -326,7 +326,7 @@ defmodule Minga.Test.Storyboard.Model do
       hover_popup: popover_card_open?(ui.popover_cards, :hover),
       float_popup: popover_card_open?(ui.popover_cards, :float_popup),
       file_tree: match?(%{status: status} when status != :hidden, ui.file_tree),
-      git_status: match?(%{panel_id: id} when id != 0, ui.git_status),
+      git_status: structured_list_open?(ui.structured_lists, :git_status),
       agent_chat: visible?(ui.agent_chat),
       agent_queue: visible?(ui.agent_queue),
       subagent_peek: match?(%{pane: pane} when not is_nil(pane), ui.subagent_peek),

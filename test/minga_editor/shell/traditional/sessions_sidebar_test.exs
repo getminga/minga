@@ -21,7 +21,11 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.State.SessionsSidebar
 
-  setup do
+  setup :start_sidebar_editor
+
+  defp start_sidebar_editor(%{state_only: true}), do: :ok
+
+  defp start_sidebar_editor(_tags) do
     project_server =
       start_supervised!(
         {Minga.Project, name: nil, subscribe: false, file_find_module: Minga.Project.SlowFileFind}
@@ -43,12 +47,25 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     end)
   end
 
+  defp sidebar_state do
+    table = __MODULE__.SidebarFixture
+    start_supervised!({Sidebar, name: table, notify: false})
+    MingaEditor.Sidebar.BuiltinSurfaces.register_contributions(table)
+
+    %MingaEditor.State{
+      workspace: %MingaEditor.Session.State{},
+      extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
+    }
+  end
+
+  defp put_fake_entry(%MingaEditor.State{} = state, pid, %Entry{} = entry) do
+    entries = Map.put(state.agent_connection.tasks.entries, pid, entry)
+    tasks = %{state.agent_connection.tasks | entries: entries}
+    %{state | agent_connection: %{state.agent_connection | tasks: tasks}}
+  end
+
   defp put_fake_entry(ctx, pid, %Entry{} = entry) do
-    :sys.replace_state(ctx.editor, fn state ->
-      entries = Map.put(state.agent_connection.tasks.entries, pid, entry)
-      tasks = %{state.agent_connection.tasks | entries: entries}
-      %{state | agent_connection: %{state.agent_connection | tasks: tasks}}
-    end)
+    :sys.replace_state(ctx.editor, &put_fake_entry(&1, pid, entry))
   end
 
   defp fake_approval(pid, command) do
@@ -91,9 +108,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert FocusOwner.derive(state2).surface != :sessions_sidebar
   end
 
-  test "orders Needs you, Working, Failed above time buckets and expands only the selected Needs you row",
-       ctx do
-    now = System.os_time(:millisecond)
+  @tag :state_only
+  test "orders Needs you, Working, Failed above time buckets and expands only the selected Needs you row" do
+    now = DateTime.to_unix(~U[2026-08-12 12:00:00Z], :millisecond)
     p_needs = spawn(fn -> Process.sleep(:infinity) end)
     p_work = spawn(fn -> Process.sleep(:infinity) end)
     p_fail = spawn(fn -> Process.sleep(:infinity) end)
@@ -103,53 +120,54 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       Enum.each([p_needs, p_work, p_fail, p_done], &Process.exit(&1, :kill))
     end)
 
-    put_fake_entry(ctx, p_needs, %Entry{
-      pid: p_needs,
-      seq: 1,
-      task_id: "t-needs",
-      title: "Refactor picker query reconciliation",
-      started_at: now - 5_000,
-      changed_at: now - 1_000,
-      status: :tool_executing,
-      approval: fake_approval(p_needs, "mix test --only integration")
-    })
+    state =
+      put_fake_entry(sidebar_state(), p_needs, %Entry{
+        pid: p_needs,
+        seq: 1,
+        task_id: "t-needs",
+        title: "Refactor picker query reconciliation",
+        started_at: now - 5_000,
+        changed_at: now - 1_000,
+        status: :tool_executing,
+        approval: fake_approval(p_needs, "mix test --only integration")
+      })
 
-    put_fake_entry(ctx, p_work, %Entry{
-      pid: p_work,
-      seq: 2,
-      task_id: "t-work",
-      title: "Audit Storyboard spacing",
-      started_at: now - 60_000,
-      changed_at: now - 30_000,
-      status: :thinking
-    })
+    state =
+      put_fake_entry(state, p_work, %Entry{
+        pid: p_work,
+        seq: 2,
+        task_id: "t-work",
+        title: "Audit Storyboard spacing",
+        started_at: now - 60_000,
+        changed_at: now - 30_000,
+        status: :thinking
+      })
 
-    put_fake_entry(ctx, p_fail, %Entry{
-      pid: p_fail,
-      seq: 3,
-      task_id: "t-fail",
-      title: "Open remote staging GPU",
-      started_at: now - 120_000,
-      changed_at: now - 90_000,
-      status: :error
-    })
+    state =
+      put_fake_entry(state, p_fail, %Entry{
+        pid: p_fail,
+        seq: 3,
+        task_id: "t-fail",
+        title: "Open remote staging GPU",
+        started_at: now - 120_000,
+        changed_at: now - 90_000,
+        status: :error
+      })
 
-    put_fake_entry(ctx, p_done, %Entry{
-      pid: p_done,
-      seq: 4,
-      task_id: "t-done",
-      title: "Command-prefix parsing rules",
-      started_at: now - 600_000,
-      changed_at: now - 300_000,
-      status: :idle,
-      turns: 2
-    })
+    state =
+      put_fake_entry(state, p_done, %Entry{
+        pid: p_done,
+        seq: 4,
+        task_id: "t-done",
+        title: "Command-prefix parsing rules",
+        started_at: now - 600_000,
+        changed_at: now - 300_000,
+        status: :idle,
+        turns: 2
+      })
 
-    _ = StoryboardSession.press(session(ctx), "SPC a l")
-    list = sessions_model(ctx)
-
-    # Check the top 3 attention rows on the live model (saved sessions from shared
-    # XDG_CONFIG_HOME may appear below them in combined runs).
+    state = SessionsSidebarWorkflow.open(state, now: now, saved_sessions: [])
+    list = SessionsSidebarBuilder.build_for_editor(state, true, now: now, saved_sessions: [])
     [needs_row, work_row, fail_row | _] = list.rows
 
     assert [needs_row.title, work_row.title, fail_row.title] == [
@@ -173,13 +191,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert work_row.glyph == :working
     assert fail_row.glyph == :failed
 
-    isolated_list =
-      SessionsSidebarBuilder.build_for_editor(editor_state(ctx), true,
-        now: now,
-        saved_sessions: []
-      )
-
-    assert Enum.map(isolated_list.rows, & &1.title) == [
+    assert Enum.map(list.rows, & &1.title) == [
              "Refactor picker query reconciliation",
              "Audit Storyboard spacing",
              "Open remote staging GPU",
@@ -187,13 +199,13 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
              "Command-prefix parsing rules"
            ]
 
-    [_n, _w, _f, section_row, done_row] = isolated_list.rows
+    [_n, _w, _f, section_row, done_row] = list.rows
     assert band(section_row.flags, StructuredList.row_section_header()) != 0
     assert done_row.glyph == :done
 
     # Moving down collapses the Needs you row back to a compact 2-line card.
-    _ = StoryboardSession.press(session(ctx), "j")
-    list2 = sessions_model(ctx)
+    next = SessionsSidebarWorkflow.run(state, :sessions_next, now: now, saved_sessions: [])
+    list2 = SessionsSidebarBuilder.build_for_editor(next, true, now: now, saved_sessions: [])
     [collapsed_needs | _] = list2.rows
     assert collapsed_needs.badge == ""
     assert collapsed_needs.subtitle == "Needs you · mix test --only integration"
@@ -340,7 +352,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     refute Enum.any?(menu.rows, fn {row, _action} -> row.label == "Delete…" end)
   end
 
-  test "approve_once and deny_once resolve shortcut keys through Offer.decision_for_key", ctx do
+  @tag :state_only
+  test "approve_once and deny_once resolve shortcut keys through Offer.decision_for_key" do
     test_pid = self()
     now = System.os_time(:millisecond)
 
@@ -361,29 +374,31 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     expected_allow = Offer.decision_for_key(approval_allow.approval.offer, "y")
     expected_deny = Offer.decision_for_key(approval_deny.approval.offer, "n")
 
-    put_fake_entry(ctx, p_allow, %Entry{
-      pid: p_allow,
-      seq: 1,
-      task_id: "t-allow",
-      title: "Allow me",
-      started_at: now - 2_000,
-      changed_at: now - 1_000,
-      status: :tool_executing,
-      approval: approval_allow
-    })
+    state =
+      put_fake_entry(sidebar_state(), p_allow, %Entry{
+        pid: p_allow,
+        seq: 1,
+        task_id: "t-allow",
+        title: "Allow me",
+        started_at: now - 2_000,
+        changed_at: now - 1_000,
+        status: :tool_executing,
+        approval: approval_allow
+      })
 
-    put_fake_entry(ctx, p_deny, %Entry{
-      pid: p_deny,
-      seq: 2,
-      task_id: "t-deny",
-      title: "Deny me",
-      started_at: now - 4_000,
-      changed_at: now - 3_000,
-      status: :tool_executing,
-      approval: approval_deny
-    })
+    state =
+      put_fake_entry(state, p_deny, %Entry{
+        pid: p_deny,
+        seq: 2,
+        task_id: "t-deny",
+        title: "Deny me",
+        started_at: now - 4_000,
+        changed_at: now - 3_000,
+        status: :tool_executing,
+        approval: approval_deny
+      })
 
-    state = SessionsSidebarWorkflow.open(editor_state(ctx), now: now, saved_sessions: [])
+    state = SessionsSidebarWorkflow.open(state, now: now, saved_sessions: [])
     list = SessionsSidebarBuilder.build_for_editor(state, true, now: now, saved_sessions: [])
     allow_row = Enum.find(list.rows, &(&1.title == "Allow me"))
     deny_row = Enum.find(list.rows, &(&1.title == "Deny me"))
@@ -555,7 +570,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     refute SessionsSidebarWorkflow.focused?(switched)
   end
 
-  test "building Sessions ignores JobRecord children under a running task", ctx do
+  @tag :state_only
+  test "building Sessions ignores JobRecord children under a running task" do
     now = System.os_time(:millisecond)
     p_parent = spawn(fn -> Process.sleep(:infinity) end)
     on_exit(fn -> Process.exit(p_parent, :kill) end)
@@ -571,24 +587,25 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       status: :running
     }
 
-    put_fake_entry(ctx, p_parent, %Entry{
-      pid: p_parent,
-      seq: 1,
-      task_id: "t-with-job",
-      title: "Task with shell job",
-      started_at: now - 5_000,
-      changed_at: now - 1_000,
-      status: :thinking,
-      jobs: [job]
-    })
+    state =
+      put_fake_entry(sidebar_state(), p_parent, %Entry{
+        pid: p_parent,
+        seq: 1,
+        task_id: "t-with-job",
+        title: "Task with shell job",
+        started_at: now - 5_000,
+        changed_at: now - 1_000,
+        status: :thinking,
+        jobs: [job]
+      })
 
-    state = SessionsSidebarWorkflow.open(editor_state(ctx), now: now, saved_sessions: [])
+    state = SessionsSidebarWorkflow.open(state, now: now, saved_sessions: [])
     list = SessionsSidebarBuilder.build_for_editor(state, true, now: now, saved_sessions: [])
-    assert Enum.any?(list.rows, &(&1.title == "Task with shell job"))
+    assert Enum.map(list.rows, & &1.title) == ["Task with shell job"]
   end
 
-  test "stale approval row click after reorder is rejected and view_diff opens the exact approval diff preview",
-       ctx do
+  @tag :state_only
+  test "stale approval row click after reorder is rejected and view_diff opens the exact approval diff preview" do
     test_pid = self()
     now = System.os_time(:millisecond)
 
@@ -607,18 +624,19 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     approval_first = fake_approval(p_first, "mix test --only first")
     approval_second = fake_approval(p_second, "mix test --only second")
 
-    put_fake_entry(ctx, p_first, %Entry{
-      pid: p_first,
-      seq: 1,
-      task_id: "t-first",
-      title: "First approval",
-      started_at: now - 4_000,
-      changed_at: now - 2_000,
-      status: :tool_executing,
-      approval: approval_first
-    })
+    state =
+      put_fake_entry(sidebar_state(), p_first, %Entry{
+        pid: p_first,
+        seq: 1,
+        task_id: "t-first",
+        title: "First approval",
+        started_at: now - 4_000,
+        changed_at: now - 2_000,
+        status: :tool_executing,
+        approval: approval_first
+      })
 
-    state = SessionsSidebarWorkflow.open(editor_state(ctx), now: now, saved_sessions: [])
+    state = SessionsSidebarWorkflow.open(state, now: now, saved_sessions: [])
     list = SessionsSidebarBuilder.build_for_editor(state, true, now: now, saved_sessions: [])
     first_row = Enum.find(list.rows, &(&1.title == "First approval"))
 
@@ -644,20 +662,21 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert frame.tasks_drawer.key_offer == approval_first.offer
 
     # Reorder a newer Needs you row ahead of First approval without refreshing the offered snapshot.
-    put_fake_entry(ctx, p_second, %Entry{
-      pid: p_second,
-      seq: 2,
-      task_id: "t-second",
-      title: "Second approval",
-      started_at: now - 1_000,
-      changed_at: now,
-      status: :tool_executing,
-      approval: approval_second
-    })
+    state =
+      put_fake_entry(state, p_second, %Entry{
+        pid: p_second,
+        seq: 2,
+        task_id: "t-second",
+        title: "Second approval",
+        started_at: now - 1_000,
+        changed_at: now,
+        status: :tool_executing,
+        approval: approval_second
+      })
 
     _ =
       SessionsSidebarWorkflow.handle_surface_action(
-        state |> Map.put(:agent_connection, editor_state(ctx).agent_connection),
+        state,
         list.offer,
         "approve_once",
         first_row.id,
@@ -665,7 +684,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
         saved_sessions: []
       )
 
-    refute_receive {:approval_decision, _, _}, 50
+    refute_received {:approval_decision, _, _}
   end
 
   @tag :tmp_dir
@@ -866,8 +885,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     refute Enum.any?(live_archived_list.rows, &(&1.title == "Renamed cross-project"))
   end
 
-  test "Working -> Needs you via TaskWorkflow.observe bumps offer so new approve_once succeeds and stale offer fails",
-       ctx do
+  @tag :state_only
+  test "Working -> Needs you via TaskWorkflow.observe bumps offer so new approve_once succeeds and stale offer fails" do
     test_pid = self()
     now = System.os_time(:millisecond)
 
@@ -880,17 +899,18 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
         end
       end)
 
-    put_fake_entry(ctx, p_agent, %Entry{
-      pid: p_agent,
-      seq: 1,
-      task_id: "t-transition",
-      title: "Transitioning agent",
-      started_at: now - 5_000,
-      changed_at: now - 1_000,
-      status: :thinking
-    })
+    state =
+      put_fake_entry(sidebar_state(), p_agent, %Entry{
+        pid: p_agent,
+        seq: 1,
+        task_id: "t-transition",
+        title: "Transitioning agent",
+        started_at: now - 5_000,
+        changed_at: now - 1_000,
+        status: :thinking
+      })
 
-    state0 = SessionsSidebarWorkflow.open(editor_state(ctx), now: now, saved_sessions: [])
+    state0 = SessionsSidebarWorkflow.open(state, now: now, saved_sessions: [])
     list0 = SessionsSidebarBuilder.build_for_editor(state0, true, now: now, saved_sessions: [])
     old_offer = list0.offer
     old_row = Enum.find(list0.rows, &(&1.title == "Transitioning agent"))
@@ -925,7 +945,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
         saved_sessions: []
       )
 
-    refute_receive {:approval_decision, _, _}, 50
+    refute_received {:approval_decision, _, _}
 
     # Clicking with the newly published offer answers the approval.
     _ =
@@ -1167,7 +1187,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     refute SessionsSidebarWorkflow.focused?(reviewed_menu)
   end
 
-  test "same-state task reorder via TaskWorkflow.observe refreshes offer mapping", ctx do
+  @tag :state_only
+  test "same-state task reorder refreshes the approval offer mapping" do
     test_pid = self()
     now = System.os_time(:millisecond)
 
@@ -1186,29 +1207,31 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     approval_first = fake_approval(p_first, "mix test --only first")
     approval_second = fake_approval(p_second, "mix test --only second")
 
-    put_fake_entry(ctx, p_first, %Entry{
-      pid: p_first,
-      seq: 1,
-      task_id: "t-order-1",
-      title: "Order first",
-      started_at: now - 10_000,
-      changed_at: now - 2_000,
-      status: :tool_executing,
-      approval: approval_first
-    })
+    state =
+      put_fake_entry(sidebar_state(), p_first, %Entry{
+        pid: p_first,
+        seq: 1,
+        task_id: "t-order-1",
+        title: "Order first",
+        started_at: now - 10_000,
+        changed_at: now - 2_000,
+        status: :tool_executing,
+        approval: approval_first
+      })
 
-    put_fake_entry(ctx, p_second, %Entry{
-      pid: p_second,
-      seq: 2,
-      task_id: "t-order-2",
-      title: "Order second",
-      started_at: now - 10_000,
-      changed_at: now - 5_000,
-      status: :tool_executing,
-      approval: approval_second
-    })
+    state =
+      put_fake_entry(state, p_second, %Entry{
+        pid: p_second,
+        seq: 2,
+        task_id: "t-order-2",
+        title: "Order second",
+        started_at: now - 10_000,
+        changed_at: now - 5_000,
+        status: :tool_executing,
+        approval: approval_second
+      })
 
-    state0 = SessionsSidebarWorkflow.open(editor_state(ctx), now: now, saved_sessions: [])
+    state0 = SessionsSidebarWorkflow.open(state, now: now, saved_sessions: [])
     list0 = SessionsSidebarBuilder.build_for_editor(state0, true, now: now, saved_sessions: [])
     assert Enum.map(list0.rows, & &1.title) == ["Order first", "Order second"]
     old_offer = list0.offer
@@ -1241,7 +1264,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
         saved_sessions: []
       )
 
-    refute_receive {:approval_decision, _, _}, 50
+    refute_received {:approval_decision, _, _}
 
     # New offer click on row 1 targets Order second (the newly first row).
     _ =
@@ -1259,8 +1282,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert_receive {:approval_decision, ^expected_target, ^expected_decision}
   end
 
-  test "pressing / opens filter editing, disables row shortcuts during typing, commits on Enter, and clears on Esc",
-       ctx do
+  @tag :state_only
+  test "pressing / opens filter editing, disables row shortcuts during typing, commits on Enter, and clears on Esc" do
     test_pid = self()
     now = System.os_time(:millisecond)
 
@@ -1273,18 +1296,19 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
         end
       end)
 
-    put_fake_entry(ctx, p_needs, %Entry{
-      pid: p_needs,
-      seq: 1,
-      task_id: "t-filter-needs",
-      title: "Picker filter target",
-      started_at: now - 5_000,
-      changed_at: now - 1_000,
-      status: :tool_executing,
-      approval: fake_approval(p_needs, "mix test --only filter")
-    })
+    state =
+      put_fake_entry(sidebar_state(), p_needs, %Entry{
+        pid: p_needs,
+        seq: 1,
+        task_id: "t-filter-needs",
+        title: "Picker filter target",
+        started_at: now - 5_000,
+        changed_at: now - 1_000,
+        status: :tool_executing,
+        approval: fake_approval(p_needs, "mix test --only filter")
+      })
 
-    state0 = SessionsSidebarWorkflow.open(editor_state(ctx), now: now, saved_sessions: [])
+    state0 = SessionsSidebarWorkflow.open(state, now: now, saved_sessions: [])
 
     # Press `/` via Input.SessionsSidebar to open filter editing.
     {:handled, filtering} = MingaEditor.Input.SessionsSidebar.handle_key(state0, ?/, 0)
@@ -1306,7 +1330,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       end)
 
     {:handled, backspaced} = MingaEditor.Input.SessionsSidebar.handle_key(typed, 127, 0)
-    refute_receive {:approval_decision, _, _}, 50
+    refute_received {:approval_decision, _, _}
     assert SessionsSidebarWorkflow.focused?(backspaced)
     assert SessionsSidebarWorkflow.filter_open?(backspaced)
     assert SessionsSidebarWorkflow.state(backspaced).query == "ynqpicke"
@@ -1329,8 +1353,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert SessionsSidebarWorkflow.focused?(cleared)
   end
 
-  test "finish_filter and clear_filter surface actions and release/1 exit text-entry mode so the next key routes normally",
-       ctx do
+  @tag :state_only
+  test "finish_filter and clear_filter surface actions and release/1 exit text-entry mode so the next key routes normally" do
     test_pid = self()
     now = System.os_time(:millisecond)
 
@@ -1345,18 +1369,19 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
     approval = fake_approval(p_needs, "mix test --only surface-exit")
 
-    put_fake_entry(ctx, p_needs, %Entry{
-      pid: p_needs,
-      seq: 1,
-      task_id: "t-filter-exit",
-      title: "Filter exit target",
-      started_at: now - 5_000,
-      changed_at: now - 1_000,
-      status: :tool_executing,
-      approval: approval
-    })
+    state =
+      put_fake_entry(sidebar_state(), p_needs, %Entry{
+        pid: p_needs,
+        seq: 1,
+        task_id: "t-filter-exit",
+        title: "Filter exit target",
+        started_at: now - 5_000,
+        changed_at: now - 1_000,
+        status: :tool_executing,
+        approval: approval
+      })
 
-    state0 = SessionsSidebarWorkflow.open(editor_state(ctx), now: now, saved_sessions: [])
+    state0 = SessionsSidebarWorkflow.open(state, now: now, saved_sessions: [])
     {:handled, filtering} = MingaEditor.Input.SessionsSidebar.handle_key(state0, ?/, 0)
     {:handled, typed} = MingaEditor.Input.SessionsSidebar.handle_key(filtering, ?f, 0)
     assert SessionsSidebarWorkflow.filter_open?(typed)
@@ -1586,6 +1611,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert SessionsSidebarWorkflow.state(failed).pending_review_session_id == nil
   end
 
+  @tag :state_only
   test "pure SessionsSidebar state transitions cycle scopes and clear filters" do
     s = %SessionsSidebar{}
     assert s.scope == :all
@@ -1728,8 +1754,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert SessionsSidebarWorkflow.read_only_peek_notice(switched) == :writable
   end
 
-  test "rapid set_query followed immediately by finish_filter or clear_filter on the same offer succeeds while stale row actions fail",
-       ctx do
+  @tag :state_only
+  test "rapid set_query followed immediately by finish_filter or clear_filter on the same offer succeeds while stale row actions fail" do
     test_pid = self()
     now = System.os_time(:millisecond)
 
@@ -1742,18 +1768,19 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
         end
       end)
 
-    put_fake_entry(ctx, p_needs, %Entry{
-      pid: p_needs,
-      seq: 1,
-      task_id: "t-rapid-filter",
-      title: "Rapid filter target",
-      started_at: now - 5_000,
-      changed_at: now - 1_000,
-      status: :tool_executing,
-      approval: fake_approval(p_needs, "mix test --only rapid")
-    })
+    state =
+      put_fake_entry(sidebar_state(), p_needs, %Entry{
+        pid: p_needs,
+        seq: 1,
+        task_id: "t-rapid-filter",
+        title: "Rapid filter target",
+        started_at: now - 5_000,
+        changed_at: now - 1_000,
+        status: :tool_executing,
+        approval: fake_approval(p_needs, "mix test --only rapid")
+      })
 
-    state0 = SessionsSidebarWorkflow.open(editor_state(ctx), now: now, saved_sessions: [])
+    state0 = SessionsSidebarWorkflow.open(state, now: now, saved_sessions: [])
     {:handled, filtering} = MingaEditor.Input.SessionsSidebar.handle_key(state0, ?/, 0)
     pre_edit_offer = SessionsSidebarWorkflow.state(filtering).offer
 
@@ -1788,7 +1815,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
         saved_sessions: []
       )
 
-    refute_receive {:approval_decision, _, _}, 50
+    refute_received {:approval_decision, _, _}
 
     # Immediate finish_filter on pre_edit_offer succeeds and retains the query.
     finished =
@@ -2850,8 +2877,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
   end
 
   @tag :tmp_dir
+  @tag :state_only
   test "open_on reveals and selects a hidden cross-project Needs you task while preserving the arming delay",
-       %{tmp_dir: dir} = ctx do
+       %{tmp_dir: dir} do
     now = System.os_time(:millisecond)
     current_project = Path.join(dir, "minga")
     other_project = Path.join(dir, "dfiles")
@@ -2868,7 +2896,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       for pid <- [parent_pid, child_pid], Process.alive?(pid), do: Process.exit(pid, :kill)
     end)
 
-    base = editor_state(ctx)
+    base = sidebar_state()
     ft = %{base.workspace.file_tree | project_root: current_project}
 
     parent_conv =

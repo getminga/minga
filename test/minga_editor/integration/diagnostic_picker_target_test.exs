@@ -1,5 +1,5 @@
 defmodule MingaEditor.Integration.DiagnosticPickerTargetTest do
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Buffer
   alias Minga.Diagnostics
@@ -50,7 +50,7 @@ defmodule MingaEditor.Integration.DiagnosticPickerTargetTest do
   end
 
   defp offer_diagnostic(ctx) do
-    send_gui_action(ctx, {:execute_command, "diagnostic_picker"})
+    send_gui_action_sync(ctx, {:execute_command, "diagnostic_picker"})
 
     {:picker, %{picker_ui: %{activation_offer: offer}}} =
       editor_state(ctx).shell_runtime.state.modal
@@ -66,5 +66,5 @@ defmodule MingaEditor.Integration.DiagnosticPickerTargetTest do
   end
 
   defp activate(ctx, :keyboard, _target), do: send_keys_sync(ctx, "<CR>")
-  defp activate(ctx, :click, target), do: send_gui_action(ctx, target)
+  defp activate(ctx, :click, target), do: send_gui_action_sync(ctx, target)
 end

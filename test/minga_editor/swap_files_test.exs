@@ -3,7 +3,7 @@ defmodule MingaEditor.SwapFilesTest do
   Unsaved text survives a crash and never survives a decision: buffers the editor opens write swap files, a quit leaves none, and the next start of the same project gets the text back in one step.
   """
 
-  # Sets the application-wide swap directory default and shutdown function, and the default owner check runs `kill -0`.
+  # Sets the application-wide swap directory default and shutdown function for live editor recovery.
   use Minga.Test.EditorCase, async: false, rendering: :disabled
 
   alias Minga.Buffer
@@ -211,6 +211,7 @@ defmodule MingaEditor.SwapFilesTest do
     test "unsaved text of a file that is gone comes back in a buffer for its path", ctx do
       gone = Path.join(ctx.root, "lib/never_saved.ex")
       leftover_swap(ctx, gone, "typed for an hour\n")
+      on_exit(fn -> stop_buffer_for(gone) end)
 
       editor = open_project(ctx)
       wait_until(editor, &match?([_], &1.workspace.buffers.list))
@@ -252,11 +253,23 @@ defmodule MingaEditor.SwapFilesTest do
       {:ok, prepared} = Swap.prepare(ctx.files.a, "unsaved before the reboot\n", before_reboot)
       :ok = Swap.publish(prepared)
       swap_path = Swap.swap_path(ctx.files.a, swap_dir: ctx.swap_dir)
+      assert [%{swap_path: ^swap_path}] = Recovery.scan(swap_dir: ctx.swap_dir)
+      assert {:ok, source, "unsaved before the reboot\n"} = Recovery.read(swap_path)
+      events = Module.concat(__MODULE__, RecoveryEvents)
+      start_supervised!({Minga.Events, name: events})
+      assert {:ok, buffer} = Buffer.ensure_for_path(ctx.files.a, events, swap_dir: ctx.swap_dir)
+      on_exit(fn -> stop_buffer(buffer) end)
 
-      editor = open_project(ctx)
-      wait_until(editor, &match?([_], &1.workspace.buffers.list))
+      assert :ok =
+               Buffer.adopt_recovered_text(
+                 buffer,
+                 "unsaved before the reboot\n",
+                 source,
+                 :automatic
+               )
 
-      assert buffer_text(ctx.files.a) == {"unsaved before the reboot\n", true}
+      assert Buffer.content(buffer) == "unsaved before the reboot\n"
+      assert Buffer.dirty?(buffer)
       # The same file name now holds this run's swap of that text.
       assert {:ok, %{run_started: started}, "unsaved before the reboot\n"} = Swap.read(swap_path)
       assert started == Swap.this_run().started

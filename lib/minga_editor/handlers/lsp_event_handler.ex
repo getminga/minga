@@ -163,7 +163,9 @@ defmodule MingaEditor.Handlers.LspEventHandler do
     if completion_event_admitted?(state) do
       {new_bridge, facts} =
         CompletionTrigger.flush_debounce(
-          MingaEditor.Shell.Traditional.ModalWorkflow.completion_trigger(state),
+          state
+          |> MingaEditor.Shell.Traditional.ModalWorkflow.completion_trigger()
+          |> CompletionTrigger.with_sync(state.lsp.sync_table, state.lsp.sync_server),
           timer
         )
 
@@ -836,7 +838,7 @@ defmodule MingaEditor.Handlers.LspEventHandler do
 
     Minga.Editing.inserting?(state) and
       state.workspace.buffers.active == buffer and
-      client in SyncServer.clients_for_buffer(buffer) and
+      client in SyncServer.clients_for_buffer(buffer, state.lsp.sync_table) and
       match?(%Minga.Editing.Completion.Session{}, session) and
       Minga.Editing.Completion.Session.current?(session, session_id, gen, buffer, version) and
       Minga.Editing.Completion.Session.resolve_current?(session, identity, request_ref) and
@@ -853,7 +855,7 @@ defmodule MingaEditor.Handlers.LspEventHandler do
         ) :: boolean()
   defp legacy_completion_resolve_current?(state, client, buffer, snapshot, gen, raw_item) do
     state.workspace.buffers.active == buffer and
-      client in SyncServer.clients_for_buffer(buffer) and
+      client in SyncServer.clients_for_buffer(buffer, state.lsp.sync_table) and
       CompletionTrigger.generation(
         MingaEditor.Shell.Traditional.ModalWorkflow.completion_trigger(state)
       ) == gen and legacy_completion_selected_raw?(state, raw_item) and
@@ -882,7 +884,7 @@ defmodule MingaEditor.Handlers.LspEventHandler do
         ) :: boolean()
   defp signature_help_current?(state, client, buffer, snapshot, cursor) do
     state.workspace.buffers.active == buffer and
-      match?([^client | _], SyncServer.clients_for_buffer(buffer)) and
+      match?([^client | _], SyncServer.clients_for_buffer(buffer, state.lsp.sync_table)) and
       case buffer_value(buffer, &Buffer.cursor_context/1) do
         %CursorContext{} = current ->
           CursorContext.identity(current) == snapshot and
@@ -897,7 +899,7 @@ defmodule MingaEditor.Handlers.LspEventHandler do
     active_tab = MingaEditor.Shell.Runtime.active_tab(state.shell_runtime)
 
     tab_id == if(active_tab, do: active_tab.id) and state.workspace.buffers.active == buffer and
-      match?([^client | _], Minga.LSP.SyncServer.clients_for_buffer(buffer)) and
+      match?([^client | _], Minga.LSP.SyncServer.clients_for_buffer(buffer, state.lsp.sync_table)) and
       buffer_value(buffer, &Buffer.file_sync_revision/1) == snapshot and
       (is_nil(cursor) or buffer_value(buffer, &Buffer.cursor/1) == cursor)
   end
@@ -932,7 +934,7 @@ defmodule MingaEditor.Handlers.LspEventHandler do
 
     operation_response_current?(tab_id, active_tab) and
       state.workspace.buffers.active == buffer and
-      match?([^client | _], SyncServer.clients_for_buffer(buffer)) and
+      match?([^client | _], SyncServer.clients_for_buffer(buffer, state.lsp.sync_table)) and
       document_cursor_current?(buffer, identity, cursor)
   end
 
@@ -983,7 +985,7 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   @spec workspace_source_attached?(EditorState.t(), DocumentContext.t()) :: boolean()
   defp workspace_source_attached?(state, context) do
     state.workspace.buffers.active == context.buffer and
-      context.client in SyncServer.clients_for_buffer(context.buffer)
+      context.client in SyncServer.clients_for_buffer(context.buffer, state.lsp.sync_table)
   end
 
   defp inlay_viewport_current?(state, top, rows) do

@@ -7,6 +7,8 @@ defmodule MingaAgent.SessionQueueTest do
   alias Minga.Test.SessionSlowMockProvider
   alias ReqLLM.Message.ContentPart
 
+  @moduletag share_session_artifacts: true
+
   setup do: %{tmp_dir: Minga.Test.TempDir.create!()}
 
   defmodule RejectingFollowUp do

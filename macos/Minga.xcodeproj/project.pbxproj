@@ -124,6 +124,7 @@
 		30C362CC1EDCFECCA997E7BA /* OutboundWireMessageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6168F638CC0C7D2BEB450F8 /* OutboundWireMessageTests.swift */; };
 		310AFFC13B7C85D248C21371 /* InlineEditField.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4DCF10EBEB51624A4A1F428 /* InlineEditField.swift */; };
 		311C9F1C807AA585CDFFBFE9 /* AgentQuestionCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C5C95484DF29730D9108DFE /* AgentQuestionCard.swift */; };
+		3136DBC0DC050ED5D8AEAAC3 /* ChromeMetrics.generated.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2061106544CB1E975F157B48 /* ChromeMetrics.generated.swift */; };
 		31D0E5B56B79E1D6F479EA60 /* SemanticProtocolTypesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40D91616E60CF40D6349064D /* SemanticProtocolTypesTests.swift */; };
 		326C5F20B696C56105BC8835 /* MingaProtocol in Embed Frameworks */ = {isa = PBXBuildFile; productRef = C18206B38A42FFBEEFC95669 /* MingaProtocol */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		328200DA2EFF81D165144F5A /* MingaProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = C18206B38A42FFBEEFC95669 /* MingaProtocol */; };
@@ -766,6 +767,7 @@
 		1F2A06C5BA9E3F53A59E202F /* BEAMProcessManagerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BEAMProcessManagerTests.swift; sourceTree = "<group>"; };
 		1F37BEAA7D7267D29882A632 /* RendererSignposts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RendererSignposts.swift; sourceTree = "<group>"; };
 		202B9FAA0B926E0B23C0BA88 /* FileTreeState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileTreeState.swift; sourceTree = "<group>"; };
+		2061106544CB1E975F157B48 /* ChromeMetrics.generated.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChromeMetrics.generated.swift; sourceTree = "<group>"; };
 		211424F30BBE8A57852D5630 /* ScrollAccumulatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScrollAccumulatorTests.swift; sourceTree = "<group>"; };
 		217FED232BDBAFEDD435AD34 /* EditorNSView+Mouse.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "EditorNSView+Mouse.swift"; sourceTree = "<group>"; };
 		21CEB847D4769286D0307650 /* WindowWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowWire.swift; sourceTree = "<group>"; };
@@ -1549,6 +1551,7 @@
 			isa = PBXGroup;
 			children = (
 				7C84AB9A6BDBC498C703B952 /* AnatomyExport.swift */,
+				2061106544CB1E975F157B48 /* ChromeMetrics.generated.swift */,
 				41B163D79D71D7866C8EEA59 /* ChromeTokens.swift */,
 				13C8650724242FD0A50EC3CA /* EditorGeometry.swift */,
 				2F9726FEBA64A746BB5A80EC /* FocusOwnerState.swift */,
@@ -2649,6 +2652,7 @@
 				B57E349B478FEA37E86436D1 /* AnatomyPart.swift in Sources */,
 				2DFDA6E32CE61E6D89341423 /* AppearanceSettingsView.swift in Sources */,
 				5BDFA810F3F8E12C3B476F0E /* BlinkingCursor.swift in Sources */,
+				3136DBC0DC050ED5D8AEAAC3 /* ChromeMetrics.generated.swift in Sources */,
 				B6BE99B3BFD3369D50383A45 /* ChromeTokens.swift in Sources */,
 				3CD15ED81AE384C93557B0C0 /* CompletionOverlay.swift in Sources */,
 				E8DAC5BD5013095E550BF4E8 /* CompletionState.swift in Sources */,
