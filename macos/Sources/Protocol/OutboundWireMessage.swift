@@ -109,6 +109,43 @@ extension OutboundAction {
             return MingaOutboundMessage(opcode: OP_LOG_MESSAGE, u8s: [level], bytes: [Data(message.utf8)])
         case .emptyStateActivate(let id):
             return .guiAction(GUI_ACTION_EMPTY_STATE_ACTIVATE, bytes: [Data(id.utf8)])
+        case .onboardingToggleAiPlugin(let pluginID, let selected):
+            return .guiAction(GUI_ACTION_ONBOARDING_TOGGLE_AI_PLUGIN, flags: [selected], bytes: [Data(pluginID.utf8)])
+        case .onboardingSetAppleIntelligence(let selected):
+            return .guiAction(GUI_ACTION_ONBOARDING_SET_APPLE_INTELLIGENCE, flags: [selected])
+        case .onboardingOAuthStart:
+            return .guiAction(GUI_ACTION_ONBOARDING_OAUTH_START)
+        case .onboardingOAuthCancel:
+            return .guiAction(GUI_ACTION_ONBOARDING_OAUTH_CANCEL)
+        case .onboardingOAuthSignOut:
+            return .guiAction(GUI_ACTION_ONBOARDING_OAUTH_SIGN_OUT)
+        case .onboardingApiKeySave(let providerID, let apiKey):
+            return .guiAction(GUI_ACTION_ONBOARDING_API_KEY_SAVE, bytes: [Data(providerID.utf8), Data(apiKey.utf8)])
+        case .onboardingApiKeyDelete(let providerID):
+            return .guiAction(GUI_ACTION_ONBOARDING_API_KEY_DELETE, bytes: [Data(providerID.utf8)])
+        case .onboardingGatewayToggle(let expanded):
+            return .guiAction(GUI_ACTION_ONBOARDING_GATEWAY_TOGGLE, flags: [expanded])
+        case .onboardingGatewayUpdate(let update):
+            switch update {
+            case .setName(let name):
+                return .guiAction(GUI_ACTION_ONBOARDING_GATEWAY_UPDATE, kind: 0, bytes: [Data(name.utf8)])
+            case .setBaseURL(let baseURL):
+                return .guiAction(GUI_ACTION_ONBOARDING_GATEWAY_UPDATE, kind: 1, bytes: [Data(baseURL.utf8)])
+            case .setToken(let token):
+                return .guiAction(GUI_ACTION_ONBOARDING_GATEWAY_UPDATE, kind: 2, bytes: [Data(token.utf8)])
+            case .toggleModel(let modelID, let selected):
+                return .guiAction(GUI_ACTION_ONBOARDING_GATEWAY_UPDATE, kind: 3, flags: [selected], bytes: [Data(modelID.utf8)])
+            case .upsertManualModel(let modelID, let tools, let contextWindow, let maxOutput):
+                return .guiAction(GUI_ACTION_ONBOARDING_GATEWAY_UPDATE, kind: 4, flags: [tools], u32s: [contextWindow, maxOutput], bytes: [Data(modelID.utf8)])
+            case .removeManualModel(let modelID):
+                return .guiAction(GUI_ACTION_ONBOARDING_GATEWAY_UPDATE, kind: 5, bytes: [Data(modelID.utf8)])
+            }
+        case .onboardingGatewayVerify:
+            return .guiAction(GUI_ACTION_ONBOARDING_GATEWAY_VERIFY)
+        case .onboardingGatewayDiscardDraft:
+            return .guiAction(GUI_ACTION_ONBOARDING_GATEWAY_DISCARD_DRAFT)
+        case .onboardingAiInputFocus(let focused):
+            return .guiAction(GUI_ACTION_ONBOARDING_AI_INPUT_FOCUS, flags: [focused])
         case .onboardingRetryFailed:
             return .guiAction(GUI_ACTION_ONBOARDING_RETRY_FAILED)
         case .onboardingOpenHome:

@@ -39,14 +39,24 @@ defmodule Minga.Test.Storyboard.Render do
   ]
   @onboarding_compact_scenarios [
     "start.onboarding.keys",
-    "start.onboarding.appearance"
+    "start.onboarding.appearance",
+    "start.onboarding.ai",
+    "start.onboarding.ai.oauth_waiting",
+    "start.onboarding.ai.oauth_failed",
+    "start.onboarding.ai.gateway_verifying",
+    "start.onboarding.ai.gateway_failed"
   ]
   @platform_dependent_scenarios [
     "edit.whichkey.leader",
     "start.empty.cua",
     "start.open_dir.home.cua",
     "start.onboarding.keys",
-    "start.onboarding.appearance"
+    "start.onboarding.appearance",
+    "start.onboarding.ai",
+    "start.onboarding.ai.oauth_waiting",
+    "start.onboarding.ai.oauth_failed",
+    "start.onboarding.ai.gateway_verifying",
+    "start.onboarding.ai.gateway_failed"
   ]
   @macos_geometry_path "test/storyboard/macos_geometry.json"
   @external_resource @macos_geometry_path
