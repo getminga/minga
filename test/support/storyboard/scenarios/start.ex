@@ -61,7 +61,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
         recognize: fn model ->
           cua_home?(model, :outside) and action_chord(model, "Switch project") != ""
         end,
-        click_reach: [],
+        click_reach: [{:gui_action, {:surface_action, 192, 1, "composer_focus", 1}}],
         checks: [
           Check.new("Vim i focuses the composer", fn model ->
             assert model.ui.empty_state.composer_focused?
