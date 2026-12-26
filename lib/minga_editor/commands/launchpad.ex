@@ -80,6 +80,7 @@ defmodule MingaEditor.Commands.Launchpad do
     if chat_row_id?(item_id) and item_id not in EmptyStateBuilder.retained_chat_ids(state) do
       state
     else
+      lp = Launchpad.put_git_status_available(lp, Launchpad.git_status_available?(state))
       run_activation(state, Launchpad.activation(lp, item_id))
     end
   end
@@ -94,6 +95,7 @@ defmodule MingaEditor.Commands.Launchpad do
   @doc "Activates a numbered recent file, project, or chat without constructing a wire item ID."
   @spec activate_number(state(), pos_integer()) :: state()
   def activate_number(%{workspace: %{launchpad: %Launchpad{} = lp}} = state, number) do
+    lp = Launchpad.put_git_status_available(lp, Launchpad.git_status_available?(state))
     chat_ids = EmptyStateBuilder.retained_chat_ids(state)
     run_activation(state, Launchpad.numbered_activation_for_chat_ids(lp, number, chat_ids))
   end
@@ -530,9 +532,6 @@ defmodule MingaEditor.Commands.Launchpad do
 
   defp run_activation(state, {:command, :agent_pick_model}), do: pick_model(state)
   defp run_activation(state, {:command, :task_review}), do: review(state)
-
-  defp run_activation(state, {:command, :git_status}),
-    do: MingaEditor.Shell.Traditional.SidebarWorkflow.toggle_git_status(state)
 
   defp run_activation(state, {:command, command}), do: Commands.execute(state, command)
   defp run_activation(state, nil), do: state

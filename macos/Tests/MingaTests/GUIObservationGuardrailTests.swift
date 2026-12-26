@@ -77,7 +77,6 @@ struct GUIObservationGuardrailTests {
         "Sources/Views/Shared/LocalPresentationStore.swift#LocalPresentationStore": "local presentation identity owner",
         "Sources/Views/Shared/ThemeColors.swift#ThemeColors": "observable theme slots",
         "Sources/Views/Sidebar/FileTreeState.swift#FileTreeState": "protocol presentation owner",
-        "Sources/Views/Sidebar/GitStatusState.swift#GitStatusState": "protocol presentation owner",
         "Sources/Views/Sidebar/SidebarHostState.swift#SidebarHostState": "protocol presentation owner",
     ]
 

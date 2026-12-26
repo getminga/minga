@@ -31,9 +31,15 @@ defmodule MingaEditor.Input.FileTreeHandler do
           MingaEditor.Input.Handler.result()
 
   def handle_key(%{workspace: %{keymap_scope: :file_tree}} = state, cp, mods) do
-    state
-    |> file_tree_state()
-    |> handle_file_tree_scoped_key(state, cp, mods)
+    cleared = MingaEditor.Extension.Sidebar.clear_file_tree_focus_if_superseded(state)
+
+    if cleared.workspace.keymap_scope != :file_tree do
+      {:passthrough, cleared}
+    else
+      state
+      |> file_tree_state()
+      |> handle_file_tree_scoped_key(state, cp, mods)
+    end
   end
 
   # Not file tree scope

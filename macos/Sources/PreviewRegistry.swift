@@ -99,14 +99,6 @@ enum PreviewRegistry {
             agentChromePreview()
         case "AgentWorkspaceChromeView":
             agentWorkspaceChromePreview()
-        case "GitStatusView":
-            gitStatusPreview()
-        case "GitStatusClean":
-            gitStatusCleanPreview()
-        case "GitStatusConflict":
-            gitStatusConflictPreview()
-        case "GitStatusDense":
-            gitStatusDensePreview()
         case "FileTreeView":
             fileTreePreview()
         case "FileTreeEmpty":
@@ -374,8 +366,6 @@ enum PreviewRegistry {
         appState.gui.settingsState.sendAction = FrontendActionComposition.settingsStateHandler(encoder: encoder)
 
         PreviewFixtures.populateFileTree(appState.gui.fileTreeState)
-        PreviewFixtures.populateGitStatus(appState.gui.gitStatusState)
-        appState.gui.gitStatusState.hide()
         appState.gui.statusBarState.update(from: PreviewFixtures.statusBarUpdate(agentVisible: agentVisible, mode: mode, motionFrozen: agentVisible))
 
         if agentVisible {
@@ -653,7 +643,7 @@ enum PreviewRegistry {
     }
 
     // MARK: - Moved sections removed (now in extension files)
-    // See: PreviewRegistry+GitStatus.swift, PreviewRegistry+FileTree.swift,
+    // See: PreviewRegistry+FileTree.swift,
     //      PreviewRegistry+AgentChat.swift, PreviewRegistry+Overlays.swift,
     //      PreviewRegistry+Chrome.swift
 
@@ -688,8 +678,6 @@ enum PreviewRegistry {
         appState.gui.settingsState.sendAction = FrontendActionComposition.settingsStateHandler(encoder: encoder)
 
         PreviewFixtures.populateFileTree(appState.gui.fileTreeState)
-        PreviewFixtures.populateGitStatus(appState.gui.gitStatusState)
-        appState.gui.gitStatusState.hide()
         appState.gui.statusBarState.update(from: PreviewFixtures.statusBarUpdate(agentVisible: false))
 
         guard let editorNSView = previewDiagnosticsEditorNSView(appState: appState, encoder: encoder) else { return nil }

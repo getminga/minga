@@ -4,14 +4,12 @@ defmodule MingaEditor.UI.Picker.SidebarSourceTest do
   alias Minga.Extension.CodeLease
   alias Minga.Extension.InvocationContext
   alias MingaEditor.Extension.Sidebar
-  alias MingaEditor.Extension.Sidebar.Entry
   alias MingaEditor.State.Picker.ActivationOffer
   alias MingaEditor.UI.Picker
   alias MingaEditor.UI.Picker.Item
 
   @id "test_outline"
   @label "Extension Outline"
-  @git_id Entry.git_status_id()
 
   setup do
     ctx = start_editor("original file\nsecond line\nthird line")
@@ -94,42 +92,6 @@ defmodule MingaEditor.UI.Picker.SidebarSourceTest do
     assert_receive {:sidebar_action, ^source, "toggle"}
     assert Sidebar.active_left(ctx.sidebar_registry) == nil
     assert buffer_content(ctx) == "original file\nsecond line\nthird line"
-  end
-
-  for interrupt <- [:physical, :bel, :palette] do
-    test "#{interrupt} interrupt returns Git Status focus to the file without closing it", %{
-      ctx: ctx,
-      source: source
-    } do
-      assert :ok = Sidebar.register_git_status(ctx.sidebar_registry, source)
-      send_keys_sync(ctx, "<SPC>osGit Status<CR>")
-      assert %{id: @git_id, focused?: true} = Sidebar.active_left(ctx.sidebar_registry)
-      assert buffer_cursor(ctx) == {0, 0}
-
-      case unquote(interrupt) do
-        :physical -> send_key_sync(ctx, ?g, MingaEditor.Input.mod_ctrl())
-        :bel -> send_key_sync(ctx, ?\a)
-        :palette -> send_keys_sync(ctx, "<SPC>:Copy selection or interrupt<CR>")
-      end
-
-      assert %{id: @git_id, focused?: false} = Sidebar.active_left(ctx.sidebar_registry)
-      assert buffer_cursor(ctx) == {0, 0}
-      send_keys_sync(ctx, "j")
-      assert buffer_cursor(ctx) == {1, 0}
-
-      send_key_sync(ctx, ?g, MingaEditor.Input.mod_ctrl())
-      assert %{id: @git_id, focused?: false} = Sidebar.active_left(ctx.sidebar_registry)
-      assert buffer_cursor(ctx) == {1, 0}
-      assert buffer_content(ctx) == "original file\nsecond line\nthird line"
-
-      send_keys_sync(ctx, "<SPC>osGit Status")
-
-      assert %Item{id: {^source, @git_id}, active: true, annotation: nil} =
-               Picker.selected_item(picker_state(ctx))
-
-      send_keys_sync(ctx, "<CR>")
-      assert %{visible?: false} = Sidebar.get(ctx.sidebar_registry, @git_id)
-    end
   end
 
   test "a registered sidebar without a handler is discoverable but cannot run an action", %{

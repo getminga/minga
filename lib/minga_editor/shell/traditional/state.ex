@@ -16,7 +16,6 @@ defmodule MingaEditor.Shell.Traditional.State do
   alias MingaEditor.Shell.Traditional.Drawers
   alias MingaEditor.Shell.Traditional.Flashes
   alias MingaEditor.Shell.Traditional.ActMenu
-  alias MingaEditor.Shell.Traditional.GitToast
   alias MingaEditor.Shell.Traditional.InputState
   alias MingaEditor.Shell.Traditional.ExtensionsDrawer
   alias MingaEditor.Shell.Traditional.InstallOutputDrawer
@@ -37,13 +36,9 @@ defmodule MingaEditor.Shell.Traditional.State do
   alias MingaEditor.State.TabBar
   alias MingaEditor.State.WhichKey
   alias MingaEditor.Window
-  alias MingaEditor.GitStatus.Panel, as: GitStatusPanel
-  alias MingaEditor.GitStatus.TUIState
   alias MingaEditor.UI.Panel.MessageStore
   alias MingaEditor.UI.Picker.SwitcherSource
 
-  @type git_status_panel :: GitStatusPanel.t()
-  @type git_status_tui_state :: Sidebars.git_status_tui_state()
   @type blocked_review :: {pid(), Minga.Buffer.Process.review_target(), Path.t() | nil}
 
   @type t :: %__MODULE__{
@@ -61,7 +56,6 @@ defmodule MingaEditor.Shell.Traditional.State do
           extensions_drawer: ExtensionsDrawer.t() | nil,
           install_output_drawer: InstallOutputDrawer.t() | nil,
           sidebars: Sidebars.t(),
-          git_toast: GitToast.t(),
           tab_bar: TabBar.t() | nil,
           agent_surfaces: AgentSurfaces.t(),
           modal: ModalOverlay.t(),
@@ -85,7 +79,6 @@ defmodule MingaEditor.Shell.Traditional.State do
             extensions_drawer: nil,
             install_output_drawer: nil,
             sidebars: %Sidebars{},
-            git_toast: %GitToast{},
             tab_bar: nil,
             agent_surfaces: %AgentSurfaces{},
             modal: :none,
@@ -212,31 +205,6 @@ defmodule MingaEditor.Shell.Traditional.State do
   @spec cancel_yank_flash(t()) :: t()
   def cancel_yank_flash(%__MODULE__{} = state),
     do: %{state | flashes: Flashes.cancel_yank(state.flashes)}
-
-  @doc "Publishes a protocol-independent Git toast."
-  @spec publish_git_toast(t(), String.t(), GitToast.level(), GitToast.retry()) :: t()
-  def publish_git_toast(%__MODULE__{} = state, message, level, retry),
-    do: %{state | git_toast: GitToast.publish(state.git_toast, message, level, retry)}
-
-  @doc "Records a Git-toast timer for the matching identity."
-  @spec record_git_toast_timer(t(), GitToast.id(), reference()) :: t()
-  def record_git_toast_timer(%__MODULE__{} = state, id, timer),
-    do: %{state | git_toast: GitToast.record_timer(state.git_toast, id, timer)}
-
-  @doc "Dismisses the current Git toast."
-  @spec dismiss_git_toast(t()) :: t()
-  def dismiss_git_toast(%__MODULE__{} = state),
-    do: %{state | git_toast: GitToast.dismiss(state.git_toast)}
-
-  @doc "Dismisses a Git toast only when its identity still matches."
-  @spec dismiss_git_toast(t(), GitToast.id()) :: t()
-  def dismiss_git_toast(%__MODULE__{} = state, id),
-    do: %{state | git_toast: GitToast.dismiss(state.git_toast, id)}
-
-  @doc "Times out a matching auto-dismiss Git toast."
-  @spec timeout_git_toast(t(), GitToast.id()) :: t()
-  def timeout_git_toast(%__MODULE__{} = state, id),
-    do: %{state | git_toast: GitToast.timeout(state.git_toast, id)}
 
   # ── Hover popup ────────────────────────────────────────────────────────────
 
@@ -615,36 +583,6 @@ defmodule MingaEditor.Shell.Traditional.State do
   @doc "Returns the focused sidebar aggregate."
   @spec sidebars(t()) :: Sidebars.t()
   def sidebars(%__MODULE__{sidebars: sidebars}), do: sidebars
-
-  @doc "Returns the git status panel data, or nil."
-  @spec git_status_panel(t()) :: git_status_panel() | nil
-  def git_status_panel(%__MODULE__{sidebars: sidebars}), do: Sidebars.git_status_panel(sidebars)
-
-  @doc "Replaces the Git status panel through the sidebar owner."
-  @spec replace_git_status_panel(t(), git_status_panel() | nil) :: t()
-  def replace_git_status_panel(%__MODULE__{} = state, nil),
-    do: %{state | sidebars: Sidebars.replace_git_status(state.sidebars, nil)}
-
-  def replace_git_status_panel(%__MODULE__{} = state, %GitStatusPanel{} = panel),
-    do: %{state | sidebars: Sidebars.replace_git_status(state.sidebars, panel)}
-
-  @doc "Returns the TUI-only git status view state, or nil."
-  @spec git_status_tui_state(t()) :: git_status_tui_state() | nil
-  def git_status_tui_state(%__MODULE__{sidebars: sidebars}),
-    do: Sidebars.git_status_tui_state(sidebars)
-
-  @doc "Replaces the TUI-only Git status view state."
-  @spec replace_git_status_tui_state(t(), git_status_tui_state() | nil) :: t()
-  def replace_git_status_tui_state(%__MODULE__{} = state, nil),
-    do: %{state | sidebars: Sidebars.replace_git_status_tui(state.sidebars, nil)}
-
-  def replace_git_status_tui_state(%__MODULE__{} = state, %TUIState{} = tui),
-    do: %{state | sidebars: Sidebars.replace_git_status_tui(state.sidebars, tui)}
-
-  @doc "Closes the Git status sidebar and its paired TUI state."
-  @spec close_git_status_panel(t()) :: t()
-  def close_git_status_panel(%__MODULE__{} = state),
-    do: %{state | sidebars: Sidebars.close_git_status(state.sidebars)}
 
   @doc "Returns the active native sidebar id."
   @spec sidebar_active_id(t()) :: String.t() | nil

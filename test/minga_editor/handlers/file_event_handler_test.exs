@@ -5,18 +5,11 @@ defmodule MingaEditor.Handlers.FileEventHandlerTest do
 
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Language.Highlight.LineSpans
-  alias Minga.Events.GitStatusEvent
-  alias Minga.Git.Repo.StatusSnapshot
   alias Minga.Git.StatusEntry
   alias Minga.Project.FileRef
   alias Minga.Project.FileTree
   alias MingaEditor.EffectScheduler
-  alias MingaEditor.GitStatus.Panel, as: GitStatusPanel
-  alias MingaEditor.Extension.Sidebar
   alias MingaEditor.Handlers.FileEventHandler
-  alias MingaEditor.Shell.Runtime
-  alias MingaEditor.Shell.Traditional.SidebarWorkflow
-  alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.FileTree, as: FileTreeState
@@ -29,159 +22,6 @@ defmodule MingaEditor.Handlers.FileEventHandlerTest do
   import MingaEditor.RenderPipeline.TestHelpers
 
   describe "git_status_changed" do
-    test "with an open panel projects the same nested paths and metadata as the cached read" do
-      state = base_state()
-
-      state =
-        SidebarWorkflow.replace_git_status(
-          state,
-          GitStatusPanel.new(%{
-            repo_state: :normal,
-            git_root: "/tmp/repo",
-            entry_base_path: "/tmp/repo/apps/myapp",
-            branch: "main",
-            ahead: 0,
-            behind: 0,
-            entries: []
-          })
-        )
-
-      entry = %StatusEntry{path: "lib/foo.ex", status: :modified, staged: false}
-
-      fields = %{
-        git_root: "/tmp/repo",
-        entry_base_path: "/tmp/repo/apps/myapp",
-        entries: [entry],
-        branch: "develop",
-        ahead: 1,
-        behind: 2,
-        last_commit_message: "feat: previous subject",
-        stash_count: 3
-      }
-
-      event = struct!(GitStatusEvent, fields)
-
-      {new_state, effects} =
-        FileEventHandler.handle(state, {:minga_event, :git_status_changed, event})
-
-      panel = SidebarWorkflow.git_status_panel(new_state)
-
-      assert %GitStatusPanel{
-               repo_state: :normal,
-               entry_base_path: "/tmp/repo/apps/myapp",
-               entries: [^entry],
-               branch: "develop",
-               ahead: 1,
-               behind: 2,
-               last_commit_message: "feat: previous subject",
-               stash_count: 3
-             } = panel
-
-      snapshot_panel = fields |> StatusSnapshot.new() |> GitStatusPanel.from_repo_status()
-      old_panel = SidebarWorkflow.git_status_panel(state)
-      refute panel.id == old_panel.id
-      refute panel.commit_target_id == old_panel.commit_target_id
-
-      identity_fields = [:id, :commit_target_id]
-
-      assert Map.drop(GitStatusPanel.to_map(panel), identity_fields) ==
-               Map.drop(GitStatusPanel.to_map(snapshot_panel), identity_fields)
-
-      assert {:render, 16} in effects
-    end
-
-    test "background git refresh updates visible Git panel without stealing Observatory focus" do
-      base = base_state()
-
-      state =
-        base
-        |> SidebarWorkflow.open_observatory(nil)
-        |> SidebarWorkflow.select("observatory")
-        |> SidebarWorkflow.replace_git_status(
-          GitStatusPanel.new(%{git_root: "/tmp/repo", entries: []})
-        )
-
-      table = state.extension_surfaces.sidebar_registry
-      assert Sidebar.get(table, "observatory").focused?
-      refute Sidebar.get(table, "git_status").focused?
-
-      entry = %StatusEntry{path: "foo.ex", status: :modified, staged: false}
-
-      event =
-        {:minga_event, :git_status_changed,
-         %Minga.Events.GitStatusEvent{
-           git_root: "/tmp/repo",
-           entries: [entry],
-           branch: nil,
-           ahead: 1,
-           behind: 0
-         }}
-
-      {new_state, effects} = FileEventHandler.handle(state, event)
-
-      assert SidebarWorkflow.active_id(new_state) == "observatory"
-
-      assert %GitStatusPanel{entries: [^entry], branch: "", entry_base_path: "/tmp/repo"} =
-               panel =
-               SidebarWorkflow.git_status_panel(new_state)
-
-      previous = SidebarWorkflow.git_status_panel(state)
-      refute panel.id == previous.id
-      assert panel.commit_target_id == previous.commit_target_id
-
-      assert %{visible?: true, focused?: false, badge_count: 1} = Sidebar.get(table, "git_status")
-      assert Sidebar.get(table, "observatory").focused?
-      assert {:render, 16} in effects
-    end
-
-    test "does not create tui state during generic panel refresh" do
-      state =
-        base_state()
-        |> SidebarWorkflow.replace_git_status(
-          GitStatusPanel.new(%{
-            repo_state: :normal,
-            git_root: "/tmp/repo",
-            branch: "main",
-            ahead: 0,
-            behind: 0,
-            entries: []
-          })
-        )
-
-      event =
-        {:minga_event, :git_status_changed,
-         %Minga.Events.GitStatusEvent{
-           git_root: "/tmp/repo",
-           entries: [%StatusEntry{path: "foo.ex", status: :modified, staged: false}],
-           branch: "develop",
-           ahead: 1,
-           behind: 0
-         }}
-
-      {new_state, _effects} = FileEventHandler.handle(state, event)
-
-      panel = SidebarWorkflow.git_status_panel(new_state)
-      refute Map.has_key?(panel, :tui_state)
-      assert ShellState.git_status_tui_state(Runtime.state(new_state.shell_runtime)) == nil
-    end
-
-    test "an update for another repository cannot replace the open Git panel" do
-      panel = GitStatusPanel.new(%{git_root: "/tmp/repo", branch: "main"})
-      state = SidebarWorkflow.replace_git_status(base_state(), panel)
-      installed_panel = SidebarWorkflow.git_status_panel(state)
-
-      event = %GitStatusEvent{
-        git_root: "/tmp/other",
-        entries: [%StatusEntry{path: "foreign.ex", status: :modified, staged: false}],
-        branch: "foreign",
-        ahead: 1,
-        behind: 0
-      }
-
-      {new_state, []} = FileEventHandler.handle(state, {:minga_event, :git_status_changed, event})
-      assert SidebarWorkflow.git_status_panel(new_state) == installed_panel
-    end
-
     test "without git panel or file tree open is a no-op" do
       state = base_state()
 

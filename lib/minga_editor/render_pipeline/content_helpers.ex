@@ -534,32 +534,9 @@ defmodule MingaEditor.RenderPipeline.ContentHelpers do
     end
   end
 
-  @doc "Returns diff-view signs when a diff view is active, otherwise git signs for a window's buffer."
+  @doc "Returns git signs for a window's buffer."
   @spec signs_for_window(state(), window()) :: %{non_neg_integer() => atom()}
-  def signs_for_window(
-        %Input{intent: %{frame: %{diff_views: diff_views}}},
-        %{content: {:buffer, buf}} = window
-      )
-      when is_pid(buf) and is_map(diff_views) do
-    case Map.get(diff_views, buf) do
-      nil -> git_signs_for_window(window)
-      info -> diff_signs_from_metadata(info.line_metadata)
-    end
-  end
-
   def signs_for_window(_state, window), do: git_signs_for_window(window)
-
-  @spec diff_signs_from_metadata([Minga.Core.DiffView.line_meta()]) ::
-          %{non_neg_integer() => atom()}
-  defp diff_signs_from_metadata(line_metadata) do
-    line_metadata
-    |> Enum.with_index()
-    |> Enum.reduce(%{}, fn
-      {%{type: :added}, idx}, acc -> Map.put(acc, idx, :added)
-      {%{type: :removed}, idx}, acc -> Map.put(acc, idx, :removed)
-      _, acc -> acc
-    end)
-  end
 
   @spec prefetched_git_signs(map(), state(), window()) :: %{non_neg_integer() => atom()}
   defp prefetched_git_signs(%{git_signs: signs}, state, window) when is_map(signs) do

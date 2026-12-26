@@ -2,28 +2,21 @@ defmodule MingaEditor.Shell.Traditional.Sidebars do
   @moduledoc """
   Pure aggregate for Traditional sidebar selection and built-in surfaces.
 
-  The selected sidebar, Git status panel pair, and Observatory lifecycle are
-  kept together so opening, closing, and replacing one built-in surface cannot
-  leave an unrelated stale selection behind.
+  The selected sidebar and Observatory lifecycle are kept together so opening,
+  closing, and replacing one built-in surface cannot leave an unrelated stale
+  selection behind.
   """
 
-  alias MingaEditor.GitStatus.Panel, as: GitStatusPanel
-  alias MingaEditor.GitStatus.TUIState
   alias MingaEditor.Shell.Traditional.Observatory
   alias MingaEditor.State.SessionsSidebar
 
-  @type git_status_tui_state :: TUIState.t()
   @type t :: %__MODULE__{
           active_id: String.t() | nil,
-          git_status_panel: GitStatusPanel.t() | nil,
-          git_status_tui_state: git_status_tui_state() | nil,
           observatory: Observatory.t(),
           sessions_sidebar: SessionsSidebar.t()
         }
 
   defstruct active_id: nil,
-            git_status_panel: nil,
-            git_status_tui_state: nil,
             observatory: %Observatory{},
             sessions_sidebar: %SessionsSidebar{}
 
@@ -40,54 +33,6 @@ defmodule MingaEditor.Shell.Traditional.Sidebars do
         else: sidebars.sessions_sidebar
 
     %{sidebars | active_id: id, sessions_sidebar: sessions}
-  end
-
-  @doc "Returns the Git status panel."
-  @spec git_status_panel(t()) :: GitStatusPanel.t() | nil
-  def git_status_panel(%__MODULE__{git_status_panel: panel}), do: panel
-
-  @doc "Returns the TUI-specific Git status view state."
-  @spec git_status_tui_state(t()) :: git_status_tui_state() | nil
-  def git_status_tui_state(%__MODULE__{git_status_tui_state: state}), do: state
-
-  @doc "Replaces the Git status panel while retaining its TUI view state."
-  @spec replace_git_status(t(), GitStatusPanel.t() | nil) :: t()
-  def replace_git_status(%__MODULE__{} = sidebars, nil),
-    do: %{sidebars | git_status_panel: nil}
-
-  # A tree that has just become clean starts on its first next step, not on the row the cursor had among the files.
-  def replace_git_status(
-        %__MODULE__{
-          git_status_panel: %GitStatusPanel{entries: [_ | _]},
-          git_status_tui_state: %TUIState{} = tui
-        } =
-          sidebars,
-        %GitStatusPanel{entries: []} = panel
-      ),
-      do: %{sidebars | git_status_panel: panel, git_status_tui_state: TUIState.first_row(tui)}
-
-  def replace_git_status(%__MODULE__{} = sidebars, %GitStatusPanel{} = panel),
-    do: %{sidebars | git_status_panel: panel}
-
-  @doc "Replaces the TUI-specific Git status view state."
-  @spec replace_git_status_tui(t(), git_status_tui_state() | nil) :: t()
-  def replace_git_status_tui(%__MODULE__{} = sidebars, nil),
-    do: %{sidebars | git_status_tui_state: nil}
-
-  def replace_git_status_tui(%__MODULE__{} = sidebars, %TUIState{} = state),
-    do: %{sidebars | git_status_tui_state: state}
-
-  @doc "Closes Git status and clears both shared and TUI-specific state."
-  @spec close_git_status(t()) :: t()
-  def close_git_status(%__MODULE__{} = sidebars) do
-    active_id = if sidebars.active_id == "git_status", do: nil, else: sidebars.active_id
-
-    %{
-      sidebars
-      | active_id: active_id,
-        git_status_panel: nil,
-        git_status_tui_state: nil
-    }
   end
 
   @doc "Returns the Observatory lifecycle value."

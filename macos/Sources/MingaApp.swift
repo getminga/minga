@@ -456,6 +456,10 @@ struct MingaMenuCommands: Commands {
     private var connected: Bool { encoder != nil }
     private var modalOwnsInput: Bool { appState.gui.newProjectModalState.visible }
     private var menuCommandsAvailable: Bool { connected && !modalOwnsInput }
+    private var gitStatusToggleAvailable: Bool {
+        menuCommandsAvailable
+            && appState.gui.menuBarState.items.contains { $0.command == "git_status_toggle" }
+    }
     private var latencyHUDState: LatencyHUDState { appState.gui.latencyHUDState }
 
     private func sendMenuCommand(_ command: String) {
@@ -575,10 +579,10 @@ struct MingaMenuCommands: Commands {
             .disabled(!menuCommandsAvailable)
             // The modeline carries state, not panel toggles; these panels open from here by mouse and from their leader keys.
             Button("Toggle Git Status") {
-                guard menuCommandsAvailable else { return }
-                encoder?.send(.togglePanel(panel: 2))
+                guard gitStatusToggleAvailable else { return }
+                sendMenuCommand("git_status_toggle")
             }
-            .disabled(!menuCommandsAvailable)
+            .disabled(!gitStatusToggleAvailable)
             Button("Show Messages") { sendMenuCommand("view_messages") }
                 .disabled(!menuCommandsAvailable)
             Button("Show Warnings") { sendMenuCommand("view_warnings") }

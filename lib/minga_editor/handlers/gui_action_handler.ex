@@ -27,20 +27,11 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.Shell.Traditional.SignatureHelpWorkflow
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias Minga.FileWatcher
-  alias Minga.Git
   alias Minga.LSP.SyncServer, as: LspSyncServer
 
   alias MingaEditor.Agent.SemanticUI.Registry, as: SemanticUIRegistry
   alias MingaEditor.Agent.UIState
   alias MingaEditor.CompletionHandling
-  alias MingaEditor.EffectScheduler
-  alias MingaEditor.Effects.GitMutation
-  alias MingaEditor.Effects.GitMutationAdmission
-  alias MingaEditor.GitRepositoryResolver
-  alias MingaEditor.GitStatus.Panel, as: GitStatusPanel
-  alias MingaEditor.GitStatus.CleanTree
-  alias MingaEditor.GitStatus.TUIState
-  alias MingaEditor.UI.Prompt.GitDiscardConfirm
   alias MingaEditor.GuiSearchWorkflow
   alias MingaEditor.FileTree.EmptyFolder
   alias MingaEditor.FileTree.Freshness, as: FileTreeFreshness
@@ -48,7 +39,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.Commands.Agent, as: AgentCommands
   alias MingaEditor.Commands.AgentSubStates
-  alias MingaEditor.Extension.EventWorkflow, as: ExtensionEventWorkflow
   alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.Layout
   alias MingaEditor.Input.Observatory
@@ -64,9 +54,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.WindowFocus
 
   alias MingaEditor.State, as: EditorState
-  alias MingaEditor.State.Feedback
-  alias MingaEditor.State.Operation
-  alias MingaEditor.State.OperationFeedback
   alias MingaEditor.State.FileTree, as: FileTreeState
   alias MingaEditor.State.Search, as: SearchData
   alias MingaEditor.State.Windows
@@ -98,37 +85,13 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   @spec dispatch(state(), Protocol.GUI.gui_action(), keyword()) :: state()
   def dispatch(state, action, opts \\ [])
 
-  def dispatch(state, action, opts) do
+  def dispatch(state, action, _opts) do
     if Admission.admits?(state, action) do
-      dispatch_admitted(state, action, opts)
+      dispatch_action(state, action)
     else
       state
     end
   end
-
-  @spec dispatch_admitted(state(), Protocol.GUI.gui_action(), keyword()) :: state()
-  defp dispatch_admitted(state, {:git_stage_all, panel_id}, opts) do
-    git_panel_mutation(
-      state,
-      panel_id,
-      :stage_all,
-      "Staging all changes…",
-      "Staged all changes",
-      opts
-    )
-  end
-
-  defp dispatch_admitted(state, {:git_unstage_all, panel_id}, opts) do
-    git_panel_mutation(state, panel_id, :unstage_all, "Unstaging all…", "Unstaged all", opts)
-  end
-
-  defp dispatch_admitted(state, {:git_commit, panel_id, message, amend?}, opts) do
-    pending_msg = commit_pending_msg(amend?)
-    opts = Keyword.merge(opts, message: message, amend?: amend?)
-    git_panel_mutation(state, panel_id, :commit, pending_msg, pending_msg, opts)
-  end
-
-  defp dispatch_admitted(state, action, _opts), do: dispatch_action(state, action)
 
   @doc "Executes a typed modeline target, shared by direct chrome clicks and inspected actions."
   @spec execute_modeline_target(
@@ -964,7 +927,11 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     Commands.FileTree.toggle(state)
   end
 
-  defp dispatch_action(state, {:toggle_panel, 2}), do: SidebarWorkflow.toggle_git_status(state)
+  defp dispatch_action(state, {:toggle_panel, 2}) do
+    state
+    |> Commands.execute(:git_status_toggle)
+    |> normalize_command_result()
+  end
 
   defp dispatch_action(state, {:toggle_panel, 3}) do
     Commands.Agent.toggle_agent_split(state)
@@ -1082,19 +1049,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     end
   end
 
-  defp dispatch_action(state, {:execute_command, "copy_git_path:" <> target}) do
-    panel = SidebarWorkflow.git_status_panel(state)
-
-    with [panel_text, section_text, path] <- String.split(target, ":", parts: 3),
-         {panel_id, ""} when panel_id > 0 <- Integer.parse(panel_text),
-         {section, ""} when section in 0..3 <- Integer.parse(section_text),
-         %Git.StatusEntry{path: ^path} <- GitStatusPanel.entry(panel, panel_id, path, section) do
-      Commands.Helpers.force_clipboard_sync(state, path)
-    else
-      _stale -> state
-    end
-  end
-
   defp dispatch_action(state, {:execute_command, "tree_close:" <> target}) do
     with {generation, ""} <- Integer.parse(target),
          "file_tree" <- SidebarWorkflow.active_id(state),
@@ -1120,57 +1074,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     end
   end
 
-  defp dispatch_action(state, {:execute_command, "git_status_close:" <> target}) do
-    with {panel_id, ""} when panel_id > 0 <- Integer.parse(target),
-         %GitStatusPanel{id: ^panel_id} <- SidebarWorkflow.git_status_panel(state),
-         "git_status" <- SidebarWorkflow.active_id(state) do
-      SidebarWorkflow.close_git_status(state)
-    else
-      _stale -> state
-    end
-  end
-
-  defp dispatch_action(state, {:execute_command, "git_status_toggle_section:" <> target}) do
-    with %{shell_runtime: %{state: %{modal: :none}}} <- state,
-         [panel_text, section_text] <- String.split(target, ":", parts: 2),
-         {panel_id, ""} when panel_id > 0 <- Integer.parse(panel_text),
-         {section, ""} when section in 0..3 <- Integer.parse(section_text),
-         "git_status" <- SidebarWorkflow.active_id(state),
-         %GitStatusPanel{entries: entries} <- git_panel_target(state, panel_id) do
-      tui = SidebarWorkflow.git_status_tui_state(state) || TUIState.new()
-      next = TUIState.toggle_section(tui, entries, section)
-
-      if next == tui, do: state, else: SidebarWorkflow.replace_git_status_tui(state, next)
-    else
-      _stale -> state
-    end
-  end
-
-  defp dispatch_action(state, {:execute_command, "git_status_discard_request:" <> target}) do
-    with [panel_text, section_text, path] <- String.split(target, ":", parts: 3),
-         {panel_id, ""} when panel_id > 0 <- Integer.parse(panel_text),
-         {section, ""} when section in 0..3 <- Integer.parse(section_text) do
-      GitDiscardConfirm.open(state, panel_id, path, section)
-    else
-      _stale -> state
-    end
-  end
-
-  defp dispatch_action(state, {:execute_command, "git_status_clean_action:" <> target}) do
-    with %{shell_runtime: %{state: %{modal: :none}}} <- state,
-         [panel_text, action] <- String.split(target, ":", parts: 2),
-         {panel_id, ""} when panel_id > 0 <- Integer.parse(panel_text),
-         "git_status" <- SidebarWorkflow.active_id(state),
-         %GitStatusPanel{entries: []} <- git_panel_target(state, panel_id),
-         %{} = facts <- SidebarWorkflow.clean_tree_facts(state),
-         command when is_atom(command) and not is_nil(command) <-
-           Enum.find(CleanTree.commands(facts), &(Atom.to_string(&1) == action)) do
-      normalize_command_result(Commands.GitStatus.run_step(state, command))
-    else
-      _stale -> state
-    end
-  end
-
   defp dispatch_action(state, {:execute_command, "notice_action:" <> _ = target}) do
     case NoticeWorkflow.presented_action(state, target) do
       nil -> state
@@ -1191,34 +1094,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
       Minga.Log.warning(:editor, "[execute_command] unrecognized command: #{name_str}")
       state
   end
-
-  defp dispatch_action(state, {:git_stage_file, panel_id, path, section}) do
-    git_entry_mutation(state, {panel_id, path, section}, false, :stage, "Staging", "Staged")
-  end
-
-  defp dispatch_action(state, {:git_unstage_file, panel_id, path, section}) do
-    git_entry_mutation(state, {panel_id, path, section}, true, :unstage, "Unstaging", "Unstaged")
-  end
-
-  defp dispatch_action(state, {:git_discard_file, panel_id, path, section}) do
-    git_entry_mutation(
-      state,
-      {panel_id, path, section},
-      false,
-      :discard,
-      "Discarding",
-      "Discarded"
-    )
-  end
-
-  defp dispatch_action(state, {:git_push, panel_id}),
-    do: remote_from_panel(state, panel_id, :push)
-
-  defp dispatch_action(state, {:git_pull, panel_id}),
-    do: remote_from_panel(state, panel_id, :pull)
-
-  defp dispatch_action(state, {:git_fetch, panel_id}),
-    do: remote_from_panel(state, panel_id, :fetch)
 
   defp dispatch_action(state, {:which_key_press, path, codepoint, modifiers}),
     do: MingaEditor.Input.WhichKey.press(state, path, codepoint, modifiers)
@@ -1330,7 +1205,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
       case state |> Commands.FileTree.leave_focus() |> WindowFocus.focus_result(window.id) do
         {:ok, focused} ->
           focused
-          |> SidebarWorkflow.leave_git_status_focus()
+          |> Sidebar.leave_extension_focus()
           |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.release()
 
         {:error, _reason} ->
@@ -1365,33 +1240,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   defp dispatch_action(state, :cmd_cut) do
     execute_clipboard_edit(state, :cmd_cut)
-  end
-
-  defp dispatch_action(state, {:git_open_file, panel_id, path, section}) do
-    panel = SidebarWorkflow.git_status_panel(state)
-
-    with %Git.StatusEntry{} <- GitStatusPanel.entry(panel, panel_id, path, section),
-         {:ok, abs_path} <- GitStatusPanel.absolute_path(panel, path) do
-      state
-      |> close_terminal_git_status()
-      |> BufferRegistry.open_file_by_path(abs_path)
-      |> SidebarWorkflow.leave_git_status_focus()
-    else
-      _ -> NoticeWorkflow.publish(state, "No git status entry for #{path}")
-    end
-  end
-
-  defp dispatch_action(state, {:git_open_diff, panel_id, path, section}) do
-    panel = SidebarWorkflow.git_status_panel(state)
-
-    case GitStatusPanel.entry(panel, panel_id, path, section) do
-      %Git.StatusEntry{} = entry -> open_git_diff_for_entry(state, panel, entry)
-      nil -> NoticeWorkflow.publish(state, "No git diff entry for #{path}")
-    end
-  end
-
-  defp dispatch_action(state, {:git_pull_and_retry, id}) do
-    MingaEditor.Shell.Traditional.GitToastWorkflow.retry(state, id)
   end
 
   defp dispatch_action(state, {:picker_query_changed, generation, edit_seq, query}) do
@@ -1538,221 +1386,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
       state
     end
   end
-
-  # ── Git panel action helpers ────────────────────────────────────────
-
-  @spec commit_pending_msg(boolean()) :: String.t()
-  defp commit_pending_msg(true), do: "Amending…"
-  defp commit_pending_msg(false), do: "Committing…"
-
-  @spec remote_from_panel(state(), GitStatusPanel.id(), :push | :pull | :fetch) :: state()
-  defp remote_from_panel(state, panel_id, operation) do
-    case git_panel_target(state, panel_id) do
-      %GitStatusPanel{git_root: root} ->
-        ExtensionEventWorkflow.dispatch(
-          state,
-          {:editor_action, :git_status_remote, {root, operation}}
-        )
-
-      nil ->
-        NoticeWorkflow.publish(state, "Git status target is no longer available")
-    end
-  end
-
-  @spec open_git_diff_for_entry(state(), GitStatusPanel.t(), Git.StatusEntry.t()) :: state()
-  defp open_git_diff_for_entry(state, %GitStatusPanel{git_root: git_root} = panel, entry) do
-    case GitStatusPanel.absolute_path(panel, entry.path) do
-      {:ok, abs_path} ->
-        arguments =
-          {git_root, Path.relative_to(abs_path, git_root), abs_path, entry.status, entry.staged}
-
-        state
-        |> close_terminal_git_status()
-        |> SidebarWorkflow.leave_git_status_focus()
-        |> ExtensionEventWorkflow.dispatch({:editor_action, :open_git_diff_for_path, arguments})
-
-      :error ->
-        NoticeWorkflow.publish(state, "Invalid git diff entry path: #{entry.path}")
-    end
-  end
-
-  @spec close_terminal_git_status(state()) :: state()
-  defp close_terminal_git_status(%{frontend: %{backend: :tui}} = state),
-    do: SidebarWorkflow.close_git_status(state)
-
-  defp close_terminal_git_status(state), do: state
-
-  @spec git_entry_mutation(
-          state(),
-          {GitStatusPanel.id(), String.t(), 0..3},
-          boolean(),
-          GitMutation.operation(),
-          String.t(),
-          String.t()
-        ) :: state()
-  defp git_entry_mutation(state, {panel_id, path, section}, staged?, operation, pending, success) do
-    panel = SidebarWorkflow.git_status_panel(state)
-
-    with %GitStatusPanel{git_root: root, entry_base_path: base} when is_binary(root) <- panel,
-         %Git.StatusEntry{staged: ^staged?} <-
-           GitStatusPanel.entry(panel, panel_id, path, section) do
-      identity = MingaEditor.GitRepositoryIdentity.new(root, base || root)
-
-      enqueue_git_action(
-        state,
-        "#{pending} #{path}…",
-        operation,
-        "#{success} #{path}",
-        [path: path],
-        GitRepositoryResolver,
-        identity
-      )
-    else
-      _ -> NoticeWorkflow.publish(state, "Git status target is no longer available")
-    end
-  end
-
-  @spec git_panel_mutation(
-          state(),
-          GitStatusPanel.id(),
-          GitMutation.operation(),
-          String.t(),
-          String.t(),
-          keyword()
-        ) :: state()
-  defp git_panel_mutation(state, panel_id, operation, pending_msg, success_msg, opts) do
-    case git_panel_target(state, panel_id) do
-      %GitStatusPanel{git_root: root, entry_base_path: base} ->
-        identity = MingaEditor.GitRepositoryIdentity.new(root, base || root)
-
-        {resolver, input} =
-          Keyword.get(opts, :git_root_resolver, {GitRepositoryResolver, identity})
-
-        enqueue_git_action(state, pending_msg, operation, success_msg, opts, resolver, input)
-
-      nil ->
-        NoticeWorkflow.publish(state, "Git status target is no longer available")
-    end
-  end
-
-  @spec git_panel_target(state(), GitStatusPanel.id()) :: GitStatusPanel.t() | nil
-  defp git_panel_target(state, panel_id) do
-    case SidebarWorkflow.git_status_panel(state) do
-      %GitStatusPanel{id: ^panel_id, repo_state: :normal, git_root: root} = panel
-      when is_binary(root) ->
-        panel
-
-      _ ->
-        nil
-    end
-  end
-
-  @spec enqueue_git_action(
-          state(),
-          String.t(),
-          GitMutation.operation(),
-          String.t(),
-          keyword(),
-          module(),
-          term()
-        ) :: state()
-  defp enqueue_git_action(
-         state,
-         pending_msg,
-         operation,
-         success_msg,
-         opts,
-         resolver,
-         resolver_input
-       ) do
-    request_opts =
-      opts
-      |> Keyword.put(:pending_message, pending_msg)
-      |> Keyword.put(:success_message, success_msg)
-      |> Keyword.put(:resolver, resolver)
-      |> Keyword.put(:resolver_input, resolver_input)
-
-    resource =
-      "git:" <>
-        Atom.to_string(operation) <> ":" <> to_string(Keyword.get(opts, :path, "repository"))
-
-    {operation_feedback, feedback_operation} =
-      OperationFeedback.start(
-        state.feedback.operation_feedback,
-        git_operation_kind(operation),
-        resource,
-        pending_msg,
-        replace?: false
-      )
-
-    state = %{
-      state
-      | feedback: Feedback.accept_operation_feedback(state.feedback, operation_feedback)
-    }
-
-    schedule_git_action(state, operation, feedback_operation.id, request_opts)
-  end
-
-  @spec schedule_git_action(state(), GitMutation.operation(), Operation.id(), keyword()) ::
-          state()
-  defp schedule_git_action(%{effect_scheduler: nil} = state, _operation, operation_id, _opts) do
-    %{
-      state
-      | feedback:
-          Feedback.accept_operation_feedback(
-            state.feedback,
-            OperationFeedback.finish(
-              state.feedback.operation_feedback,
-              operation_id,
-              :error,
-              "Git scheduler unavailable"
-            )
-          )
-    }
-  end
-
-  defp schedule_git_action(state, operation, operation_id, request_opts) do
-    request =
-      GitMutationAdmission.request(
-        state.effect_scheduler,
-        operation,
-        operation_id,
-        request_opts
-      )
-
-    case EffectScheduler.schedule(state.effect_scheduler, request) do
-      {:ok, _request_id, _disposition} ->
-        state
-
-      {:error, reason} ->
-        %{
-          state
-          | feedback:
-              Feedback.accept_operation_feedback(
-                state.feedback,
-                OperationFeedback.finish(
-                  state.feedback.operation_feedback,
-                  operation_id,
-                  :error,
-                  git_admission_error_message(reason)
-                )
-              )
-        }
-    end
-  end
-
-  @spec git_operation_kind(GitMutation.operation()) :: Operation.kind()
-  defp git_operation_kind(:stage), do: :git_stage
-  defp git_operation_kind(:unstage), do: :git_unstage
-  defp git_operation_kind(:discard), do: :git_discard
-  defp git_operation_kind(:stage_all), do: :git_stage_all
-  defp git_operation_kind(:unstage_all), do: :git_unstage_all
-  defp git_operation_kind(:commit), do: :git_commit
-
-  @spec git_admission_error_message(EffectScheduler.admission_error()) :: String.t()
-  defp git_admission_error_message(:queue_full), do: "Git action queue is full"
-  defp git_admission_error_message(:scheduler_full), do: "Git effect scheduler is full"
-  defp git_admission_error_message(reason), do: "Git action not scheduled: #{reason}"
 
   # All identity failures share one log and authoritative render reset.
   @spec with_target(state(), Target.target(), (Target.resolved() -> state())) :: state()

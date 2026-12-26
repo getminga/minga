@@ -2,10 +2,9 @@
 //!
 //! Sidebar identity and placement: `version(u8, 1) + sidebar_count(u16) + active_id(string16)`, then each sidebar's `id`, `display_name`, `semantic_kind` and `icon` (string16 each), `order(u16)`, `flags(u8: bit 0 visible, bit 1 focused)`, `preferred_width(u16)` and `badge_count(u16, 0xFFFF for none)` (docs/GUI_PROTOCOL.md, 0x9F).
 //!
-//! Its `command_fields` entry is marked `prefix = true` and names the first two fields `visible` and `sidebar_count`; `generated::decode::decode_gui_sidebars_prefix` reads them, and the first is the payload version, so an unsupported version is refused here.
+//! `visible` (the payload version) and `sidebar_count` are read directly here so the decoder does not depend on generated prefix decoders.
 
 use crate::codec::{Cursor, ErrorKind};
-use crate::generated::decode::decode_gui_sidebars_prefix;
 
 /// The only payload version the BEAM writes.
 pub const VERSION: u8 = 1;
@@ -38,11 +37,15 @@ pub struct Sidebar {
 /// Decodes the body of one `gui_sidebars` command. `cursor` starts after the opcode and any length the framing has, and its bytes end where the command ends; a decoder that stops short of that end fails with `ErrorKind::TrailingBytes`.
 pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiSidebars, ErrorKind> {
     let start = cursor.pos;
-    let prefix = match decode_gui_sidebars_prefix(cursor) {
+    let version = match cursor.read_u8() {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    if prefix.visible != VERSION {
+    let sidebar_count = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    if version != VERSION {
         cursor.pos = start;
         return Err(ErrorKind::UnknownEnumValue);
     }
@@ -50,7 +53,7 @@ pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiSidebars, ErrorKind> {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    let count = prefix.sidebar_count as usize;
+    let count = sidebar_count as usize;
     // A sidebar is at least four string16 lengths + order(2) + flags(1) + preferred_width(2) + badge_count(2).
     if count > cursor.remaining() / 15 {
         return Err(ErrorKind::CountExceedsWindow);

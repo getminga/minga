@@ -23,7 +23,6 @@ defmodule Minga.Frontend.Adapter.GUI do
   alias Minga.Frontend.Adapter.GUI.ExtensionOverlayEncoder
   alias Minga.Frontend.Adapter.GUI.FileTreeEncoder
   alias Minga.Frontend.Adapter.GUI.FocusOwnerEncoder
-  alias Minga.Frontend.Adapter.GUI.GitStatusEncoder
   alias Minga.Frontend.Adapter.GUI.GutterSeparatorEncoder
   alias Minga.Frontend.Adapter.GUI.LineSpacingEncoder
   alias Minga.Frontend.Adapter.GUI.MinibufferEncoder
@@ -49,7 +48,6 @@ defmodule Minga.Frontend.Adapter.GUI do
     {:focus_owner, FocusOwnerEncoder},
     {:notifications, NotificationsEncoder},
     {:search_state, SearchStateEncoder},
-    {:git_status, GitStatusEncoder},
     {:status_bar, StatusBarEncoder},
     {:file_tree, FileTreeEncoder},
     {:picker, PickerEncoder},

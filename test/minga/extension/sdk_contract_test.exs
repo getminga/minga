@@ -86,11 +86,6 @@ defmodule Minga.Extension.SdkContractTest do
     MingaEditor.Extension.Notification => %{
       {:remove_source, 2} => :lifecycle
     },
-    MingaEditor.Extension.RepositoryJob => %{
-      {:cast, 1} => :host_construction,
-      {:remote_retry, 1} => :host_dispatch,
-      {:submit, 3} => :host_dispatch
-    },
     MingaEditor.Extension.VirtualBuffer => %{
       {:remove_source, 2} => :lifecycle
     },
@@ -101,8 +96,6 @@ defmodule Minga.Extension.SdkContractTest do
       {:default_table, 0} => :lifecycle,
       {:table_for, 1} => :lifecycle,
       {:register, 3} => :injected_server,
-      {:register_git_status, 2} => :host_construction,
-      {:sync_git_status, 4} => :host_dispatch,
       {:unregister, 3} => :injected_server,
       {:publish_snapshot, 4} => :injected_server,
       {:set_visible, 4} => :injected_server,
@@ -125,6 +118,9 @@ defmodule Minga.Extension.SdkContractTest do
       {:close_by_offer, 2} => :host_dispatch,
       {:dispatch_action_for_entry, 4} => :host_dispatch,
       {:focus_left, 1} => :host_dispatch,
+      {:clear_file_tree_focus_if_superseded, 1} => :host_dispatch,
+      {:clear_file_tree_focus_if_superseded, 2} => :host_dispatch,
+      {:leave_extension_focus, 1} => :host_dispatch,
       {:focus_left, 2} => :host_dispatch
     },
     MingaEditor.Extension.Sidebar.Snapshot => %{

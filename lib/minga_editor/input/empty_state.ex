@@ -149,12 +149,14 @@ defmodule MingaEditor.Input.EmptyState do
     do: {:handled, move(state, home, :last)}
 
   defp do_route_list_key(state, home, {:printable, ?g}, 0) do
+    home = Launchpad.put_git_status_available(home, Launchpad.git_status_available?(state))
     {:handled, put_home(state, Launchpad.press_g(home, retained_chat_ids(state)))}
   end
 
   defp do_route_list_key(state, %Launchpad{focused_id: focused} = home, {:named, :enter}, 0)
        when is_binary(focused) do
     state = disarm(state, home)
+    home = Launchpad.put_git_status_available(home, Launchpad.git_status_available?(state))
     visible_ids = Launchpad.item_ids(home, retained_chat_ids(state))
 
     if focused in visible_ids do
@@ -190,6 +192,7 @@ defmodule MingaEditor.Input.EmptyState do
   defp move(state, home, direction) do
     home =
       home
+      |> Launchpad.put_git_status_available(Launchpad.git_status_available?(state))
       |> Launchpad.clear_pending_g()
       |> Launchpad.move_focus(direction, retained_chat_ids(state))
 

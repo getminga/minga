@@ -19,7 +19,7 @@ pub enum SurfaceKind {
     EmptyState = 2,
     /// The file tree (`gui_file_tree`, `gui_file_tree_selection`).
     FileTree = 3,
-    /// Any other sidebar the BEAM shows (`gui_git_status`, `gui_structured_list`).
+    /// Any other sidebar the BEAM shows (`gui_structured_list`).
     Sidebar = 4,
     /// Diagnostics (`gui_structured_list`).
     DiagnosticsDrawer = 5,

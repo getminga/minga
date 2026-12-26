@@ -1559,39 +1559,34 @@ defmodule MingaEditor.MouseTest do
       assert BufferProcess.content(buffer) == "a😀b\nsecond"
     end
 
-    test "clicking the already active source returns keyboard ownership while Git Status remains mounted" do
+    test "clicking a document window releases extension sidebar focus while keeping it visible" do
       {state, buffer} = start_mouse_state("a😀b\nsecond")
-      alias MingaEditor.Shell.Traditional.SidebarWorkflow
-      alias MingaEditor.GitStatus.Panel
-      alias MingaEditor.UI.Prompt.GitDiscardConfirm
-      entry = %Minga.Git.StatusEntry{path: "source.txt", status: :modified, staged: false}
+      table = Module.concat(__MODULE__, "Sidebar#{System.unique_integer([:positive])}")
+      start_supervised!({MingaEditor.Extension.Sidebar, name: table, notify: false})
+      owner = {:extension, :mouse_sidebar_focus_test}
 
-      state =
+      assert :ok =
+               MingaEditor.Extension.Sidebar.register(table, owner, %{
+                 id: "ext_git",
+                 display_name: "Git Status",
+                 priority: 20,
+                 visible?: true,
+                 focused?: true
+               })
+
+      state = %{
         state
-        |> SidebarWorkflow.replace_git_status(Panel.new(%{entries: [entry]}))
-        |> SidebarWorkflow.select("git_status")
-        |> MingaEditor.State.focus_keymap_scope(:git_status)
+        | extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
+      }
 
-      panel = SidebarWorkflow.git_status_panel(state)
-      assert %{surface: :git_status} = MingaEditor.FocusOwner.derive(state)
-      window = state.workspace.windows.active
       event = text_event(state, :press)
       target = text_target(state, buffer, BufferProcess.sync_revision(buffer), {0, 5})
 
-      offered = GitDiscardConfirm.open(state, panel.id, entry.path, 1)
-      assert {:prompt, %{prompt_ui: prompt}} = offered.shell_runtime.state.modal
-      assert Mouse.handle_text_event(offered, event, target) == offered
-      assert BufferProcess.cursor(buffer) == {0, 0}
-      state = MingaEditor.PromptUI.activate(offered, prompt.generation, "No")
+      updated = Mouse.handle_text_event(state, event, target)
 
-      state = Mouse.handle_text_event(state, event, target)
-
-      assert %{surface: :editor} = MingaEditor.FocusOwner.derive(state)
-      assert SidebarWorkflow.active_id(state) == "git_status"
-      assert SidebarWorkflow.git_status_panel(state) == panel
-      assert state.workspace.windows.active == window
-      assert BufferProcess.cursor(buffer) == {0, 5}
-      assert BufferProcess.content(buffer) == "a😀b\nsecond"
+      assert MingaEditor.Extension.Sidebar.get(table, "ext_git").visible?
+      refute MingaEditor.Extension.Sidebar.get(table, "ext_git").focused?
+      assert {:passthrough, ^updated} = MingaEditor.Input.Sidebar.handle_key(updated, ?j, 0)
     end
 
     test "a source-version change rejects the resolved position before moving" do

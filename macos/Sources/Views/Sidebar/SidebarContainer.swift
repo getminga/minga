@@ -93,7 +93,6 @@ public struct SidebarContainer: View {
     public enum Action: Equatable, Sendable {
         case fileTreeHeader(FileTreeHeaderView.Action)
         case fileTree(FileTreeView.Action)
-        case gitStatus(GitStatusView.Action)
         case structuredList(StructuredListView.Action)
     }
 
@@ -124,7 +123,6 @@ public struct SidebarContainer: View {
     private static func slot(for item: SidebarItem, input: ShellHostInput) -> ActiveSidebarSlot {
         switch item.semanticKind {
         case .fileTree: .fileTree
-        case .gitStatus: .gitStatus
         case .observatory: .structuredList(input.observatoryListState)
         case .unsupported:
             input.extensionSidebarsState.activeState.map(ActiveSidebarSlot.structuredList) ?? .fileTree

@@ -14,7 +14,6 @@ defmodule MingaEditor.State.BufferLifecycleTest do
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Buffers
-  alias MingaEditor.State.Git, as: GitState
   alias MingaEditor.State.Parser, as: ParserState
   alias MingaEditor.State.Tab
   alias MingaEditor.State.Tab.File, as: TabFile
@@ -441,20 +440,6 @@ defmodule MingaEditor.State.BufferLifecycleTest do
           )
         )
 
-      info = %{
-        source_buf: retired,
-        git_root: "/tmp",
-        rel_path: "retired",
-        staged: false,
-        line_metadata: [],
-        hunk_lines: []
-      }
-
-      git =
-        %GitState{}
-        |> GitState.register_diff_view(retired, info)
-        |> GitState.register_diff_view(survivor, info)
-
       state = %EditorState{
         workspace: workspace,
         shell_runtime:
@@ -462,8 +447,7 @@ defmodule MingaEditor.State.BufferLifecycleTest do
             resolved_traditional_runtime(),
             shell_state
           ),
-        parser: parser,
-        git: git
+        parser: parser
       }
 
       removed = EditorState.remove_buffer(state, retired)
@@ -471,7 +455,6 @@ defmodule MingaEditor.State.BufferLifecycleTest do
 
       assert removed.workspace.agent_ui.panel.prompt_buffer == nil
       refute Map.has_key?(removed.parser.highlighting.highlights, retired)
-      assert removed.git.diff_views == %{}
 
       Enum.each(tab_bar.tabs, fn tab ->
         refute retired in tab.context.buffers.list

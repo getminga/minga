@@ -3410,10 +3410,8 @@ fn completion_selection_lands_only_on_the_completion_of_its_generation_that_hold
 }
 
 mod sidebar {
-    use minga_wire::generated::enums::{FrameRejectionReason, GitToastAction, GitToastLevel};
-    use minga_wire::generated::messages::{
-        EmptyList, EmptyListAction, GitStatusEntry, GitToast, GuiGitStatus,
-    };
+    use minga_wire::generated::enums::FrameRejectionReason;
+    use minga_wire::generated::messages::{EmptyList, EmptyListAction};
     use minga_wire::hand::gui_file_tree::{FileTreeRow, GuiFileTree, TreeState};
     use minga_wire::hand::gui_file_tree_selection::GuiFileTreeSelection;
     use std::sync::Arc;
@@ -3595,134 +3593,6 @@ mod sidebar {
         assert!(cleared.file_tree().is_none() && cleared.file_tree_selection().is_none());
     }
 
-    fn git_status(panel_id: u64, sections: &[u8]) -> GuiGitStatus {
-        GuiGitStatus {
-            syncing: 1,
-            branch: b"main".to_vec(),
-            entries: sections
-                .iter()
-                .map(|section| GitStatusEntry {
-                    section: *section,
-                    path: format!("file{section}").into_bytes(),
-                    ..GitStatusEntry::default()
-                })
-                .collect(),
-            toast: GitToast {
-                present: 1,
-                level: GitToastLevel::Error,
-                action: GitToastAction::PullAndRetry,
-                message: b"rejected".to_vec(),
-                id: 9,
-            },
-            panel_id,
-            commit_target_id: panel_id,
-            ..GuiGitStatus::default()
-        }
-    }
-
-    #[test]
-    fn git_status_is_held_shown_or_hidden_by_panel_id_and_warns_for_unknown_sections() {
-        let mut model = Model::new();
-        // A hidden panel still carries its toast and syncing state; it draws no entries, so it warns about none.
-        let hidden = stage(
-            &mut model,
-            &Chrome::default(),
-            &keyframe(
-                1,
-                vec![
-                    resident_window(1),
-                    Command::GuiGitStatus(git_status(0, &[0, 9])),
-                ],
-            ),
-        )
-        .unwrap()
-        .chrome;
-        let held = hidden.git_status().unwrap();
-        assert!(!held.visible());
-        assert_eq!((held.status.syncing, held.status.toast.id), (1, 9));
-        assert!(held.warnings.is_empty());
-
-        // A shown panel keeps the entries of sections it draws and warns once for each it drops; a section the frontend does not draw is not refused.
-        let shown = stage(
-            &mut model,
-            &hidden,
-            &delta(
-                2,
-                vec![Command::GuiGitStatus(git_status(4, &[0, 1, 7, 3, 200]))],
-            ),
-        )
-        .unwrap()
-        .chrome;
-        let status = shown.git_status().unwrap();
-        assert!(status.visible() && !shown.same_git_status_command(&hidden));
-        assert_eq!(
-            status
-                .status
-                .entries
-                .iter()
-                .map(|e| e.section)
-                .collect::<Vec<_>>(),
-            vec![0, 1, 3]
-        );
-        assert_eq!(
-            status.warnings,
-            vec![
-                "Invalid git status section: 7".to_string(),
-                "Invalid git status section: 200".to_string()
-            ]
-        );
-        let kept = stage(&mut model, &shown, &delta(3, vec![])).unwrap().chrome;
-        assert!(kept.same_git_status_command(&shown));
-
-        // Display text that is not UTF-8 is held as sent: the branch, the last commit message and the toast message.
-        let mut display = git_status(4, &[1]);
-        display.branch = vec![b'm', 0xFF];
-        display.last_commit_message = b"fix \xc0 it".to_vec();
-        display.toast.present = 1;
-        display.toast.message = vec![0xFE];
-        let shown = stage(
-            &mut model,
-            &kept,
-            &delta(4, vec![Command::GuiGitStatus(display.clone())]),
-        )
-        .unwrap()
-        .chrome;
-        assert_eq!(shown.git_status().unwrap().status, display);
-        let kept = stage(
-            &mut model,
-            &shown,
-            &delta(5, vec![Command::GuiGitStatus(git_status(4, &[]))]),
-        )
-        .unwrap()
-        .chrome;
-
-        // Values only Swift's retired decoder refused are accepted: a syncing byte above 1, a toast present byte above 1 (which carries no toast), and a panel without a commit target or the reverse.
-        let mut syncing = git_status(4, &[]);
-        syncing.syncing = 2;
-        let mut present = git_status(4, &[]);
-        present.toast.present = 2;
-        let mut unpaired = git_status(4, &[]);
-        unpaired.commit_target_id = 0;
-        let mut target_only = git_status(0, &[]);
-        target_only.commit_target_id = 9;
-        let mut held = kept;
-        for (seq, status) in (6..).zip([syncing, present, unpaired, target_only]) {
-            held = stage(
-                &mut model,
-                &held,
-                &delta(seq, vec![Command::GuiGitStatus(status.clone())]),
-            )
-            .unwrap()
-            .chrome;
-            assert_eq!(held.git_status().unwrap().status, status);
-        }
-
-        let cleared = stage(&mut model, &held, &keyframe(10, vec![resident_window(1)]))
-            .unwrap()
-            .chrome;
-        assert!(cleared.git_status().is_none());
-    }
-
     /// Bytes that are not UTF-8.
     const NOT_UTF8: &[u8] = &[b'a', 0xFF];
 
@@ -3792,15 +3662,6 @@ mod sidebar {
             selected.file_tree_selection().unwrap().selected_id,
             NOT_UTF8
         );
-    }
-
-    #[test]
-    fn git_status_paths_that_are_not_utf8_are_held_as_sent() {
-        let mut status = git_status(4, &[1]);
-        status.entry_base_path = NOT_UTF8.to_vec();
-        status.entries[0].path = NOT_UTF8.to_vec();
-        let held = staged_after_a_tree(Command::GuiGitStatus(status.clone())).unwrap();
-        assert_eq!(held.git_status().unwrap().status, status);
     }
 
     #[test]

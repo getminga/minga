@@ -17,22 +17,17 @@ defmodule MingaEditor.Handlers.FileEventHandler do
   alias MingaEditor.Handlers.Notifications
   alias MingaEditor.BufferFileIdentity
   alias MingaEditor.Extension.EventWorkflow
-  alias MingaEditor.Extension.GitDiff
   alias MingaEditor.FileWatcherHelpers
   alias MingaEditor.FileTree.Freshness, as: FileTreeFreshness
-  alias MingaEditor.GitStatus.Panel, as: GitStatusPanel
   alias MingaEditor.GuiSearchWorkflow
   alias MingaEditor.HighlightSync
   alias MingaEditor.LspActions
   alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.MessageLog
   alias MingaEditor.PickerUI
-  alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.CodeHoverWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
-  alias MingaEditor.Shell.Traditional.SidebarWorkflow
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
-  alias MingaEditor.Shell.Workflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.BufferLifecycle
   alias MingaEditor.State.BufferLifecycle.FileIdentities
@@ -322,32 +317,13 @@ defmodule MingaEditor.Handlers.FileEventHandler do
           {EditorState.t(), [file_effect()]}
   defp handle_git_status_changed(
          state,
-         %Minga.Events.GitStatusEvent{git_root: git_root, entries: entries} = event
+         %Minga.Events.GitStatusEvent{} = event
        ) do
     state = state |> FileTreeFreshness.refresh_git_status(event) |> refresh_home_git(event)
 
-    case SidebarWorkflow.git_status_panel(state) do
-      %GitStatusPanel{git_root: ^git_root} = panel ->
-        state =
-          state
-          |> SidebarWorkflow.refresh_git_status(GitStatusPanel.refresh(panel, event))
-          |> Workflow.ensure_available()
-
-        {runtime, workspace} =
-          Runtime.route_event(
-            state.shell_runtime,
-            state.workspace,
-            {:git_status_changed, entries}
-          )
-
-        new_state = %{state | shell_runtime: runtime, workspace: workspace}
-        {new_state, [{:render, 16}]}
-
-      _other_panel ->
-        if FileTreeFreshness.open?(state) or MingaEditor.Input.EmptyState.showing_home?(state),
-          do: {state, [{:render, 16}]},
-          else: {state, []}
-    end
+    if FileTreeFreshness.open?(state) or MingaEditor.Input.EmptyState.showing_home?(state),
+      do: {state, [{:render, 16}]},
+      else: {state, []}
   end
 
   @spec handle_buffer_saved(EditorState.t(), pid(), Minga.Events.BufferEvent.author()) ::
@@ -359,7 +335,6 @@ defmodule MingaEditor.Handlers.FileEventHandler do
       state
       |> FileTreeFreshness.refresh_git_status_from_cache()
       |> BufferFileIdentity.rebind(saved_buf, saved_path)
-      |> GitDiff.refresh_saved(saved_buf)
       |> dispatch_extension_buffer_saved(saved_buf, author)
 
     effects = [

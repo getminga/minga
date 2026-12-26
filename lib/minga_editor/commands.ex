@@ -29,7 +29,6 @@ defmodule MingaEditor.Commands do
   alias Minga.Extension.CallbackInvoker
   alias MingaEditor.Extension.AsyncJob
   alias MingaEditor.Extension.EventWorkflow, as: ExtensionEventWorkflow
-  alias MingaEditor.Extension.RepositoryJob
   alias MingaEditor.Shell.Traditional.BlockedReviewWorkflow
   alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
@@ -895,9 +894,19 @@ defmodule MingaEditor.Commands do
           invoke_command(state, cmd, command, leaving_mode_state)
         end)
 
-      normalize_registered_command_result(result, original_state)
+      result
+      |> normalize_registered_command_result(original_state)
+      |> clear_superseded_sidebar_focus()
     end)
   end
+
+  @spec clear_superseded_sidebar_focus(state() | {state(), action()}) ::
+          state() | {state(), action()}
+  defp clear_superseded_sidebar_focus(%EditorState{} = state),
+    do: MingaEditor.Extension.Sidebar.clear_file_tree_focus_if_superseded(state)
+
+  defp clear_superseded_sidebar_focus({%EditorState{} = state, action}),
+    do: {MingaEditor.Extension.Sidebar.clear_file_tree_focus_if_superseded(state), action}
 
   @spec invoke_command(state(), atom(), Command.t(), Mode.state() | nil) ::
           state() | {state(), action()}
@@ -980,14 +989,8 @@ defmodule MingaEditor.Commands do
           {:ok, EditorState.t()} | :error
   defp submit_scheduled_proposal(state, source, proposal) do
     case AsyncJob.cast(proposal) do
-      {:ok, job} ->
-        {:ok, AsyncJob.submit(state, source, job)}
-
-      :error ->
-        case RepositoryJob.cast(proposal) do
-          {:ok, job} -> {:ok, RepositoryJob.submit(state, source, job)}
-          :error -> :error
-        end
+      {:ok, job} -> {:ok, AsyncJob.submit(state, source, job)}
+      :error -> :error
     end
   end
 

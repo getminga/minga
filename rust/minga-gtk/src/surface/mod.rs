@@ -65,12 +65,11 @@ pub enum LeadingSidebarSlot {
     FileTree,
     ExtensionSidebar(u64),
     Observatory,
-    LegacyGitStatus,
 }
 
 /// Resolves the single visible leading sidebar using the shared priority order:
-/// focused extension sidebar, focused Observatory, focused FileTree, focused legacy Git Status,
-/// then first visible extension sidebar, Observatory, legacy Git Status, or FileTree.
+/// focused extension sidebar, focused Observatory, focused FileTree,
+/// then first visible extension sidebar, Observatory, or FileTree.
 pub fn active_leading_sidebar(chrome: &Chrome) -> Option<LeadingSidebarSlot> {
     if let Some(ext) = chrome
         .structured_lists_for(StructuredListSurface::ExtensionSidebar)
@@ -91,10 +90,6 @@ pub fn active_leading_sidebar(chrome: &Chrome) -> Option<LeadingSidebarSlot> {
     if file_tree_focused {
         return Some(LeadingSidebarSlot::FileTree);
     }
-    let legacy_git_open = chrome.git_status().is_some_and(|status| status.visible());
-    if legacy_git_open && chrome.focus().is_some_and(|f| f.surface == 3) {
-        return Some(LeadingSidebarSlot::LegacyGitStatus);
-    }
     if let Some(ext) = chrome
         .structured_lists_for(StructuredListSurface::ExtensionSidebar)
         .find(|list| list.visible())
@@ -106,9 +101,6 @@ pub fn active_leading_sidebar(chrome: &Chrome) -> Option<LeadingSidebarSlot> {
         .is_some_and(|list| list.visible())
     {
         return Some(LeadingSidebarSlot::Observatory);
-    }
-    if legacy_git_open {
-        return Some(LeadingSidebarSlot::LegacyGitStatus);
     }
     if file_tree_open {
         return Some(LeadingSidebarSlot::FileTree);

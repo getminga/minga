@@ -503,8 +503,6 @@ targets:
         type: file
       - path: Sources/PreviewRegistry+FileTree.swift
         type: file
-      - path: Sources/PreviewRegistry+GitStatus.swift
-        type: file
       - path: Sources/PreviewRegistry+Overlays.swift
         type: file
       - path: Sources/PreviewRegistry+Storyboard.swift

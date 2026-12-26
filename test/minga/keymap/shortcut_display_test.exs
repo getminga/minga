@@ -6,7 +6,7 @@ defmodule Minga.Keymap.ShortcutDisplayTest do
   alias Minga.Keymap.Scope
   alias Minga.Keymap.ShortcutDisplay
 
-  @desktop_scopes [:editor, :agent, :file_tree, :git_status]
+  @desktop_scopes [:editor, :agent, :file_tree]
   @non_macos_platforms [:gtk4, :tui, :web, :headless]
 
   describe "vim editing model" do
@@ -168,7 +168,7 @@ defmodule Minga.Keymap.ShortcutDisplayTest do
       end
     end
 
-    test "every non-empty desktop ⌃ chord is bound across all four desktop CUA scopes" do
+    test "every non-empty desktop ⌃ chord is bound across all three desktop CUA scopes" do
       trie = Defaults.leader_trie()
 
       for {command, _pair} <- ShortcutDisplay.cua_desktop_shortcuts() do

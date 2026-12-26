@@ -17,7 +17,6 @@ defmodule MingaEditor.Extension.SourceFinalizer do
   alias MingaEditor.Extension.VirtualBuffer
   alias MingaEditor.PickerUI
   alias MingaEditor.PromptUI
-  alias MingaEditor.Shell.Traditional.SidebarWorkflow
   alias MingaEditor.State, as: EditorState
 
   @cleanup_family :editor_effects
@@ -97,8 +96,6 @@ defmodule MingaEditor.Extension.SourceFinalizer do
           |> PromptUI.remove_source(source)
           |> VirtualBuffer.remove_source(source)
           |> ExtensionNotification.remove_source(source)
-          |> MingaEditor.Shell.Traditional.GitToastWorkflow.remove_source(source)
-          |> SidebarWorkflow.remove_git_status_source(source)
 
         {:ok, updated}
 

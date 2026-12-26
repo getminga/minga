@@ -150,6 +150,7 @@ defmodule MingaEditor.State.Launchpad do
           pending_g?: boolean(),
           waiting: MapSet.t(String.t()),
           snapshot_ref: reference() | nil,
+          git_status_available?: boolean(),
           overrides: home_overrides()
         }
 
@@ -180,6 +181,7 @@ defmodule MingaEditor.State.Launchpad do
             pending_g?: false,
             waiting: MapSet.new(),
             snapshot_ref: nil,
+            git_status_available?: false,
             overrides: %{}
 
   @known_home_actions [
@@ -189,7 +191,7 @@ defmodule MingaEditor.State.Launchpad do
     :find_file,
     :project_find_file,
     :toggle_file_tree,
-    :git_status,
+    :git_status_toggle,
     :task_review,
     :agent_session_history,
     :agent_pick_model,
@@ -282,6 +284,7 @@ defmodule MingaEditor.State.Launchpad do
       composer_focused?: composer_focused?,
       composer_text: Keyword.get(opts, :composer_text, "") |> clamp_composer_text(),
       snapshot_ref: snapshot_ref,
+      git_status_available?: Keyword.get(opts, :git_status_available?, false),
       overrides: overrides
     }
 
@@ -331,13 +334,36 @@ defmodule MingaEditor.State.Launchpad do
   @spec chat_item_ids(t(), [String.t()]) :: [String.t()]
   defp chat_item_ids(%__MODULE__{}, task_ids), do: Enum.take(task_ids, @max_recent_chats)
 
+  @doc "Updates whether the optional `:git_status_toggle` extension command is registered."
+  @spec put_git_status_available(t(), boolean()) :: t()
+  def put_git_status_available(%__MODULE__{} = home, available?) when is_boolean(available?),
+    do: %{home | git_status_available?: available?}
+
+  @doc "Returns true when `:git_status_toggle` is registered in the editor's command registry."
+  @spec git_status_available?(map()) :: boolean()
+  def git_status_available?(%{interaction: %{command_registry: nil}}), do: false
+
+  def git_status_available?(%{interaction: %{command_registry: registry}}) do
+    match?({:ok, _}, Minga.Command.Registry.lookup(registry, :git_status_toggle))
+  end
+
+  def git_status_available?(_state), do: false
+
   @doc "The next actions for this home, as `{command, label}` in display order."
   @spec actions(t()) :: [{atom(), String.t()}]
+  def actions(%__MODULE__{place: :project, git_status_available?: true}) do
+    [
+      {:project_find_file, "Find a file"},
+      {:toggle_file_tree, "File tree"},
+      {:git_status_toggle, "Git status"},
+      {:project_switch, "Switch project"}
+    ]
+  end
+
   def actions(%__MODULE__{place: :project}) do
     [
       {:project_find_file, "Find a file"},
       {:toggle_file_tree, "File tree"},
-      {:git_status, "Git status"},
       {:project_switch, "Switch project"}
     ]
   end

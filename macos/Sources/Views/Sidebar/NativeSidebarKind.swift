@@ -3,15 +3,14 @@
 import MingaProtocol
 import SwiftUI
 
-/// The active leading sidebar derived directly from committed surfaces (`file_tree`, `git_status`, `observatory`, `extension_sidebar`).
+/// The active leading sidebar derived directly from committed surfaces (`file_tree`, `observatory`, `extension_sidebar`).
 public enum ActiveSidebarSlot: Equatable {
     case fileTree
-    case gitStatus
     case structuredList(StructuredListState)
 
     public static func == (lhs: ActiveSidebarSlot, rhs: ActiveSidebarSlot) -> Bool {
         switch (lhs, rhs) {
-        case (.fileTree, .fileTree), (.gitStatus, .gitStatus):
+        case (.fileTree, .fileTree):
             true
         case (.structuredList(let a), .structuredList(let b)):
             a === b && a.list.surface == b.list.surface && a.list.instanceID == b.list.instanceID
@@ -25,8 +24,6 @@ public enum ActiveSidebarSlot: Equatable {
         switch self {
         case .fileTree:
             max(SidebarSizing.defaultWidth, CGFloat(fileTreeColumns) * SidebarSizing.columnWidth)
-        case .gitStatus:
-            SidebarSizing.defaultWidth
         case .structuredList(let state):
             state.list.surface == .observatory ? 52 * SidebarSizing.columnWidth : SidebarSizing.defaultWidth
         }
@@ -36,7 +33,6 @@ public enum ActiveSidebarSlot: Equatable {
 /// The fixed native sidebar implementations understood by the macOS frontend.
 public enum NativeSidebarKind: Equatable {
     case fileTree
-    case gitStatus
     case observatory
     case unsupported(String)
 
@@ -44,7 +40,6 @@ public enum NativeSidebarKind: Equatable {
     public init(_ semanticKind: String) {
         switch semanticKind {
         case "file_tree": self = .fileTree
-        case "git_status": self = .gitStatus
         case "observatory": self = .observatory
         default: self = .unsupported(semanticKind)
         }
@@ -54,7 +49,6 @@ public enum NativeSidebarKind: Equatable {
     public var wireValue: String {
         switch self {
         case .fileTree: "file_tree"
-        case .gitStatus: "git_status"
         case .observatory: "observatory"
         case let .unsupported(semanticKind): semanticKind
         }
@@ -63,7 +57,7 @@ public enum NativeSidebarKind: Equatable {
     /// Whether this frontend has a compiled-in view for the kind.
     public var isSupported: Bool {
         switch self {
-        case .fileTree, .gitStatus, .observatory: true
+        case .fileTree, .observatory: true
         case .unsupported: false
         }
     }
@@ -87,13 +81,6 @@ struct NativeSidebarHeader: View {
                 branchName: gitBranch,
                 leadingPadding: leadingPadding
             )
-        case .gitStatus:
-            GitStatusHeaderView(
-                state: input.gitStatusState,
-                projectName: projectName,
-                leadingPadding: leadingPadding,
-                sendAction: gitStatusAction
-            )
         case .structuredList(let state):
             StructuredListSidebarHeader(
                 state: state,
@@ -106,11 +93,6 @@ struct NativeSidebarHeader: View {
     private var headerAction: ViewActionHandler<FileTreeHeaderView.Action>? {
         guard let sendAction else { return nil }
         return { sendAction(.fileTreeHeader($0)) }
-    }
-
-    private var gitStatusAction: ViewActionHandler<GitStatusView.Action>? {
-        guard let sendAction else { return nil }
-        return { sendAction(.gitStatus($0)) }
     }
 
     private var structuredListAction: ViewActionHandler<StructuredListView.Action>? {
@@ -139,8 +121,6 @@ struct NativeSidebarBody: View {
                         )
                     }
                 }
-        case .gitStatus:
-            GitStatusView(state: input.gitStatusState, sendAction: gitStatusAction)
         case .structuredList(let state):
             StructuredListView(state: state, sendAction: structuredListAction, availableHeight: 600)
         }
@@ -149,11 +129,6 @@ struct NativeSidebarBody: View {
     private var fileTreeAction: ViewActionHandler<FileTreeView.Action>? {
         guard let sendAction else { return nil }
         return { sendAction(.fileTree($0)) }
-    }
-
-    private var gitStatusAction: ViewActionHandler<GitStatusView.Action>? {
-        guard let sendAction else { return nil }
-        return { sendAction(.gitStatus($0)) }
     }
 
     private var structuredListAction: ViewActionHandler<StructuredListView.Action>? {

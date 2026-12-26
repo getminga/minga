@@ -11,6 +11,7 @@ defmodule MingaEditor.Extension.VirtualBuffer do
   alias Minga.Extension.InvocationContext
   alias Minga.Language
   alias MingaEditor.Extension.EditorAPI
+  alias MingaEditor.Extension.Sidebar
   alias MingaEditor.Extension.VirtualBuffer.DecorationCompiler
   alias MingaEditor.Extension.VirtualBuffer.Spec
   alias MingaEditor.Handlers.BufferRegistry
@@ -114,16 +115,22 @@ defmodule MingaEditor.Extension.VirtualBuffer do
 
   @spec open_for_source(EditorState.t(), source(), Spec.t()) :: open_result()
   defp open_for_source(state, source, %Spec{} = spec) do
-    case existing_keyed_buffer(state, source, spec.key) do
-      {:live, pid, entry} ->
-        reuse_or_replace(state, source, pid, entry, spec)
+    result =
+      case existing_keyed_buffer(state, source, spec.key) do
+        {:live, pid, entry} ->
+          reuse_or_replace(state, source, pid, entry, spec)
 
-      {:dead, pid} ->
-        state = BufferRegistry.retire_dead_buffer(state, pid)
-        open_fresh(state, source, spec, spec.activate?)
+        {:dead, pid} ->
+          state = BufferRegistry.retire_dead_buffer(state, pid)
+          open_fresh(state, source, spec, spec.activate?)
 
-      :none ->
-        open_fresh(state, source, spec, spec.activate?)
+        :none ->
+          open_fresh(state, source, spec, spec.activate?)
+      end
+
+    with {:ok, updated, pid} <- result do
+      updated = if spec.activate?, do: Sidebar.leave_extension_focus(updated), else: updated
+      {:ok, updated, pid}
     end
   end
 

@@ -11,7 +11,6 @@ defmodule MingaEditor.Extension.EventWorkflow do
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Extension.EventEffect
   alias MingaEditor.Extension.EventHandler
-  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
 
   @type unload_context :: %{
@@ -70,12 +69,6 @@ defmodule MingaEditor.Extension.EventWorkflow do
   end
 
   @spec admission_failure(EditorState.t(), EventHandler.event(), term()) :: EditorState.t()
-  defp admission_failure(state, {:editor_action, :open_git_diff_for_path, _arguments}, reason),
-    do: NoticeWorkflow.publish(state, "Git diff not scheduled: #{inspect(reason)}")
-
-  defp admission_failure(state, {:editor_action, :git_status_remote, _target}, reason),
-    do: NoticeWorkflow.publish(state, "Git operation not scheduled: #{inspect(reason)}")
-
   defp admission_failure(state, _event, _reason), do: state
 
   @spec admit(EditorState.t(), MingaEditor.Effect.Request.t()) :: :ok | {:error, term()}

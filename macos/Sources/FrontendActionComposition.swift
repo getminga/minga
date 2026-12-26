@@ -280,7 +280,6 @@ nonisolated public enum FrontendActionComposition {
         switch action {
         case .fileTreeHeader(let action): outbound(action)
         case .fileTree(let action): outbound(action)
-        case .gitStatus(let action): outbound(action)
         case .structuredList(let action): outbound(action)
         }
     }
@@ -303,26 +302,6 @@ nonisolated public enum FrontendActionComposition {
         case .refresh: .fileTreeRefresh
         case .semantic(let intent, let generation, let itemID): .semanticItemActivate(surface: .fileTree, intent: intent.rawValue, generation: generation, itemID: Data(itemID.utf8))
         case .openActMenu(let generation, let itemID): .actMenuTarget(.fileTree(generation: UInt64(generation), itemID: itemID))
-        case .executeCommand(let name): .executeCommand(name: name)
-        }
-    }
-
-    public static func outbound(_ action: GitStatusView.Action) -> OutboundAction {
-        switch action {
-        case .discardFile(let target): .gitDiscardFile(target)
-        case .unstageAll(let panelID): .gitUnstageAll(panelID: panelID)
-        case .stageAll(let panelID): .gitStageAll(panelID: panelID)
-        case .openFile(let target): .gitOpenFile(target)
-        case .openDiff(let target): .gitOpenDiff(target)
-        case .copyPath(let target): .executeCommand(name: "copy_git_path:\(target.panelID):\(target.section):\(target.path)")
-        case .stageFile(let target): .gitStageFile(target)
-        case .unstageFile(let target): .gitUnstageFile(target)
-        case .pull(let panelID): .gitPull(panelID: panelID)
-        case .push(let panelID): .gitPush(panelID: panelID)
-        case .fetch(let panelID): .gitFetch(panelID: panelID)
-        case .commit(let panelID, let message): .gitCommit(panelID: panelID, message: message)
-        case .amend(let panelID, let message): .gitCommitAmend(panelID: panelID, message: message)
-        case .pullAndRetry(let toastID): .gitPullAndRetry(toastID: toastID)
         case .executeCommand(let name): .executeCommand(name: name)
         }
     }

@@ -182,10 +182,8 @@ mod tests {
     #[test]
     fn a_failed_message_leaves_the_callers_buffer_as_it_was() {
         let mut out = vec![0xAA, 0xBB];
-        let message = Outbound::GuiAction(GuiAction::GitCommit {
-            panel_id: 7,
-            amend: false,
-            message: vec![b'm'; 0x1_0000],
+        let message = Outbound::GuiAction(GuiAction::ExecuteCommand {
+            name: vec![b'm'; 0x1_0000],
         });
         assert!(encode_outbound(&message, &mut out).is_err());
         assert_eq!(out, vec![0xAA, 0xBB]);

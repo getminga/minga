@@ -70,8 +70,11 @@ defmodule MingaEditor.Extension.EditorAPI do
     abs_path = Path.expand(path)
 
     case BufferRegistry.open_or_activate_path(state, abs_path, existing_target: :tab) do
-      {:ok, updated, _buffer, _status} -> updated
-      {:error, _reason} -> notice(state, "Could not open #{abs_path}")
+      {:ok, updated, _buffer, _status} ->
+        MingaEditor.Extension.Sidebar.leave_extension_focus(updated)
+
+      {:error, _reason} ->
+        notice(state, "Could not open #{abs_path}")
     end
   end
 
