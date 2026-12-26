@@ -671,7 +671,6 @@ struct OnboardingAiStepView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(!hasNonEmptyApiKeyDraft)
-                    .opacity(hasNonEmptyApiKeyDraft ? 1.0 : OnboardingMetrics.choiceOpacityUnselected)
                     .pointingHandCursor(isEnabled: hasNonEmptyApiKeyDraft)
                     .fixedSize(horizontal: true, vertical: false)
                     .id(OnboardingKeyboardController.Control.apiKeySave)
@@ -724,9 +723,10 @@ struct OnboardingAiStepView: View {
             Button {
                 sendAction?(.apiKeyDelete(providerID: saved.providerID))
             } label: {
-                Text(verbatim: "×")
-                    .font(Typography.font(.body, weight: .semibold))
+                Image(systemName: "xmark")
+                    .font(Typography.font(.caption, weight: .semibold))
                     .foregroundStyle(theme.roleColor(.textMuted))
+                    .padding(Spacing.xs)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1006,12 +1006,12 @@ struct OnboardingAiStepView: View {
             color: theme.roleColor(.focus)
         )
 
-        HStack(spacing: Spacing.md) {
-            Text("Bearer token saved only in credentials.json on Finish.")
-                .font(Typography.font(.small))
-                .foregroundStyle(theme.roleColor(.textMuted))
-                .fixedSize(horizontal: false, vertical: true)
+        Text("Bearer token saved only in credentials.json on Finish.")
+            .font(Typography.font(.small))
+            .foregroundStyle(theme.roleColor(.textMuted))
+            .fixedSize(horizontal: false, vertical: true)
 
+        HStack(spacing: Spacing.sm) {
             Spacer(minLength: 0)
 
             if gw.hasToken {
@@ -1023,6 +1023,11 @@ struct OnboardingAiStepView: View {
                         .foregroundStyle(theme.roleColor(.textMuted))
                         .padding(.horizontal, Spacing.md)
                         .frame(height: OnboardingMetrics.compactButtonHeight)
+                        .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: Radius.md))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Radius.md)
+                                .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity), lineWidth: Spacing.pixel)
+                        )
                         .contentShape(RoundedRectangle(cornerRadius: Radius.md))
                 }
                 .buttonStyle(.plain)
@@ -1045,6 +1050,11 @@ struct OnboardingAiStepView: View {
                         .foregroundStyle(theme.roleColor(.textMuted))
                         .padding(.horizontal, Spacing.md)
                         .frame(height: OnboardingMetrics.compactButtonHeight)
+                        .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: Radius.md))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Radius.md)
+                                .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity), lineWidth: Spacing.pixel)
+                        )
                         .contentShape(RoundedRectangle(cornerRadius: Radius.md))
                 }
                 .buttonStyle(.plain)
@@ -1095,7 +1105,6 @@ struct OnboardingAiStepView: View {
                 RoundedRectangle(cornerRadius: Radius.md)
                     .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.rowBorderOpacity), lineWidth: Spacing.pixel)
             )
-            .opacity(OnboardingMetrics.choiceOpacityUnselected)
             .anatomyPart("onboarding.gatewayVerifying", text: verifyingLabel, font: .small)
         } else {
             let label = isVerified
@@ -1125,7 +1134,6 @@ struct OnboardingAiStepView: View {
             }
             .buttonStyle(.plain)
             .disabled(!canVerifyGateway)
-            .opacity(canVerifyGateway || isVerified ? 1.0 : OnboardingMetrics.choiceOpacityUnselected)
             .pointingHandCursor(isEnabled: canVerifyGateway)
             .fixedSize(horizontal: true, vertical: false)
             .id(OnboardingKeyboardController.Control.gatewayVerify)
@@ -1306,6 +1314,15 @@ struct OnboardingAiStepView: View {
                         .padding(.horizontal, Spacing.sm)
                         .frame(height: OnboardingMetrics.compactButtonHeight)
                         .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: Radius.sm))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Radius.sm)
+                                .stroke(
+                                    manualModelTools
+                                        ? theme.roleColor(.focus).opacity(OnboardingMetrics.errorBorderOpacity)
+                                        : theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity),
+                                    lineWidth: Spacing.pixel
+                                )
+                        )
                 }
                 .buttonStyle(.plain)
                 .pointingHandCursor(isEnabled: true)
