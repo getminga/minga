@@ -605,17 +605,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
 
   @spec reveal_label(Capabilities.t()) :: String.t() | nil
   defp reveal_label(%Capabilities{platform: :macos}), do: "Reveal in Finder"
-  defp reveal_label(%Capabilities{platform: :gtk4}), do: "Reveal in File Manager"
-
-  defp reveal_label(%Capabilities{} = caps) do
-    if Capabilities.gui?(caps) do
-      if :os.type() == {:unix, :darwin},
-        do: "Reveal in Finder",
-        else: "Reveal in File Manager"
-    else
-      nil
-    end
-  end
+  defp reveal_label(%Capabilities{}), do: nil
 
   @spec click(State.t(), non_neg_integer(), non_neg_integer(), boolean()) :: State.t()
   def click(state, offer, action, visible? \\ false) do

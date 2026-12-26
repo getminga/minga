@@ -1199,6 +1199,7 @@ defmodule MingaEditor.Input.ActMenuTest do
     assert macos_dir_hints["Copy path"] == "y"
     assert macos_dir_hints["Move to Trash"] == "d"
     assert Map.has_key?(macos_dir_hints, "Reveal in Finder")
+    assert Map.has_key?(macos_dir_hints, "Open in Terminal")
     refute Map.has_key?(macos_dir_hints, "Reveal in File Manager")
 
     linux_file_menu =
@@ -1213,8 +1214,9 @@ defmodule MingaEditor.Input.ActMenuTest do
     assert linux_file_hints["Rename"] == "R"
     assert linux_file_hints["Copy path"] == "y"
     assert linux_file_hints["Move to Trash"] == "d"
-    assert Map.has_key?(linux_file_hints, "Reveal in File Manager")
+    refute Map.has_key?(linux_file_hints, "Reveal in File Manager")
     refute Map.has_key?(linux_file_hints, "Reveal in Finder")
+    refute Map.has_key?(linux_file_hints, "Open in Terminal")
 
     tui_file_menu =
       tui_state
@@ -1260,6 +1262,34 @@ defmodule MingaEditor.Input.ActMenuTest do
       assert ActMenuWorkflow.current(after_action) == nil
       assert after_action.workspace.keymap_scope == state.workspace.keymap_scope
     end
+
+    table = Module.concat(__MODULE__, "DisplayOnlySidebar#{System.unique_integer([:positive])}")
+    start_supervised!({MingaEditor.Extension.Sidebar, name: table})
+
+    assert :ok =
+             MingaEditor.Extension.Sidebar.register(table, {:extension, :display_only}, %{
+               id: "display_only",
+               display_name: "Display Only",
+               visible?: true,
+               rows: [%{id: "item_1", title: "Row 1"}]
+             })
+
+    entry = MingaEditor.Extension.Sidebar.get(table, "display_only")
+
+    ext_state = %{
+      state
+      | extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
+    }
+
+    after_ext =
+      MingaEditor.Handlers.GuiActionHandler.dispatch(
+        ext_state,
+        {:surface_action, 7, entry.offer, "act_menu", 1}
+      )
+
+    assert after_ext == ext_state
+    assert NoticeWorkflow.message(after_ext) == nil
+    assert ActMenuWorkflow.current(after_ext) == nil
   end
 
   defp change(buffer, row, text, task),
