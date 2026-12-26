@@ -122,10 +122,20 @@ runs:
       env:
         XCODE_XCCONFIG_FILE: ${{ runner.temp }}/swift-cache.xcconfig
       shell: bash
-      run: scripts/test_macos_unit --output-dir macos-unit-evidence
+      run: |
+        set -euo pipefail
+        evidence=$(mktemp -d "$RUNNER_TEMP/macos-unit-evidence.XXXXXX")
+        printf 'evidence=%s\n' "$evidence" >> "$GITHUB_OUTPUT"
+        status=0
+        scripts/test_macos_unit --output-dir "$evidence" || status=$?
+        # The runner pins both plans only after qualifying the build. A test failure does not invalidate those products.
+        if jq -e '.build.ordinary_plan and .build.policy_plan' "$evidence/results.json" > /dev/null; then
+          printf 'qualified-build=true\n' >> "$GITHUB_OUTPUT"
+        fi
+        exit "$status"
 
     - name: Save SwiftPM packages
-      if: github.ref == 'refs/heads/main' && steps.swift-setup.outputs.swiftpm-cache-hit != 'true'
+      if: ${{ !cancelled() && steps.native-units.outputs.qualified-build == 'true' && github.ref == 'refs/heads/main' && steps.swift-setup.outputs.swiftpm-cache-hit != 'true' }}
       uses: actions/cache/save@v6
       with:
         path: macos/DerivedData/SourcePackages
@@ -147,24 +157,24 @@ runs:
         name: macos-unit-evidence
         overwrite: ${{ github.run_attempt != '1' }}
         path: |
-          macos-unit-evidence/
-          !macos-unit-evidence/**/*.xcresult
-          !macos-unit-evidence/**/*.xcresult/**
+          ${{ steps.native-units.outputs.evidence }}/
+          !${{ steps.native-units.outputs.evidence }}/**/*.xcresult
+          !${{ steps.native-units.outputs.evidence }}/**/*.xcresult/**
         if-no-files-found: error
 
     - name: Upload full native unit test evidence on failure
-      if: ${{ failure() }}
+      if: ${{ failure() && steps.native-units.outputs.evidence != '' }}
       uses: actions/upload-artifact@v4
       with:
         name: macos-unit-evidence
         overwrite: ${{ github.run_attempt != '1' }}
-        path: macos-unit-evidence/
+        path: ${{ steps.native-units.outputs.evidence }}/
         if-no-files-found: warn
 
     # MingaUnitTests already builds and signs the shipping app with its packaged helper.
-    - name: Build the packaged IPC app when native units did not pass
+    - name: Build the packaged IPC app when the native unit build did not qualify
       id: ipc-app-fallback
-      if: ${{ !cancelled() && steps.native-helper-beam.outcome == 'success' && steps.native-units.outcome != 'success' }}
+      if: ${{ !cancelled() && steps.native-helper-beam.outcome == 'success' && steps.native-units.outputs.qualified-build != 'true' }}
       env:
         XCODE_XCCONFIG_FILE: ${{ runner.temp }}/swift-cache.xcconfig
       shell: bash
@@ -179,7 +189,7 @@ runs:
           CODE_SIGNING_ALLOWED=NO || exit $?
 
     - name: Test real packaged IPC helper against BEAM server
-      if: ${{ !cancelled() && (steps.native-units.outcome == 'success' || steps.ipc-app-fallback.outcome == 'success') }}
+      if: ${{ !cancelled() && (steps.native-units.outputs.qualified-build == 'true' || steps.ipc-app-fallback.outcome == 'success') }}
       shell: bash
       run: |
         set -euo pipefail
@@ -216,7 +226,7 @@ runs:
         if-no-files-found: warn
 
     - name: Save Debug Xcode compiler results
-      if: github.ref == 'refs/heads/main' && steps.swift-setup.outputs.compiler-cache-hit != 'true'
+      if: ${{ !cancelled() && steps.native-units.outputs.qualified-build == 'true' && github.ref == 'refs/heads/main' && steps.swift-setup.outputs.compiler-cache-hit != 'true' }}
       uses: actions/cache/save@v6
       with:
         path: ${{ runner.temp }}/swift-compiler-cas
