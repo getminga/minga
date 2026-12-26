@@ -64,7 +64,11 @@ trap 'rm -rf "$log_dir"' EXIT
 
 # Insertion order is the report order.
 names=()
-status_of() { cat "$log_dir/$1.status" 2>/dev/null || echo 1; }
+status_of() {
+  local status
+  IFS= read -r status 2>/dev/null <"$log_dir/$1.status" || status=1
+  printf '%s\n' "$status"
+}
 
 # run NAME CMD... : run one check (concurrently unless serial=1), capturing output and exit status.
 run() {
@@ -73,19 +77,19 @@ run() {
   names+=("$name")
   if [ "$serial" = 1 ]; then
     local start rc
-    start=$(date +%s)
+    start=$SECONDS
     "$@" >"$log_dir/$name.log" 2>&1
     rc=$?
     echo "$rc" >"$log_dir/$name.status"
-    echo $(( $(date +%s) - start )) >"$log_dir/$name.seconds"
+    echo $((SECONDS - start)) >"$log_dir/$name.seconds"
     return 0
   fi
   (
-    start=$(date +%s)
+    start=$SECONDS
     "$@" >"$log_dir/$name.log" 2>&1
     rc=$?
     echo $rc >"$log_dir/$name.status"
-    echo $(( $(date +%s) - start )) >"$log_dir/$name.seconds"
+    echo $((SECONDS - start)) >"$log_dir/$name.seconds"
   ) &
 }
 
@@ -109,11 +113,11 @@ chain() {
   done
   if [ "$serial" = 1 ]; then
     local start rc name cmd
-    start=$(date +%s)
+    start=$SECONDS
     bash -c "$first_cmd" >"$log_dir/$first.log" 2>&1
     rc=$?
     echo "$rc" >"$log_dir/$first.status"
-    echo $(( $(date +%s) - start )) >"$log_dir/$first.seconds"
+    echo $((SECONDS - start)) >"$log_dir/$first.seconds"
     if [ "$rc" -ne 0 ]; then
       for ((i = 0; i < ${#followers[@]}; i += 2)); do
         echo "$first failed, no BEAM files to analyze" >"$log_dir/${followers[i]}.log"
@@ -124,19 +128,19 @@ chain() {
     fi
     for ((i = 0; i < ${#followers[@]}; i += 2)); do
       name=${followers[i]} cmd=${followers[i + 1]}
-      start=$(date +%s)
+      start=$SECONDS
       bash -c "$cmd" >"$log_dir/$name.log" 2>&1
       echo $? >"$log_dir/$name.status"
-      echo $(( $(date +%s) - start )) >"$log_dir/$name.seconds"
+      echo $((SECONDS - start)) >"$log_dir/$name.seconds"
     done
     return 0
   fi
   (
-    start=$(date +%s)
+    start=$SECONDS
     bash -c "$first_cmd" >"$log_dir/$first.log" 2>&1
     rc=$?
     echo $rc >"$log_dir/$first.status"
-    echo $(( $(date +%s) - start )) >"$log_dir/$first.seconds"
+    echo $((SECONDS - start)) >"$log_dir/$first.seconds"
     if [ $rc -ne 0 ]; then
       for ((i = 0; i < ${#followers[@]}; i += 2)); do
         echo "$first failed, no BEAM files to analyze" >"$log_dir/${followers[i]}.log"
@@ -148,10 +152,10 @@ chain() {
     for ((i = 0; i < ${#followers[@]}; i += 2)); do
       (
         name=${followers[i]} cmd=${followers[i + 1]}
-        start=$(date +%s)
+        start=$SECONDS
         bash -c "$cmd" >"$log_dir/$name.log" 2>&1
         echo $? >"$log_dir/$name.status"
-        echo $(( $(date +%s) - start )) >"$log_dir/$name.seconds"
+        echo $((SECONDS - start)) >"$log_dir/$name.seconds"
       ) &
     done
     wait
@@ -256,7 +260,7 @@ fi
 failed=""
 for name in "${names[@]}"; do
   rc=$(status_of "$name")
-  seconds=$(cat "$log_dir/$name.seconds" 2>/dev/null || echo "?")
+  IFS= read -r seconds 2>/dev/null <"$log_dir/$name.seconds" || seconds=?
   case "$rc" in
     0)    printf '%s[pass]%s %-9s %4ss\n' "$green" "$reset" "$name" "$seconds" ;;
     skip) printf '%s[skip]%s %-9s %4ss (%s)\n' "$dim" "$reset" "$name" "$seconds" "$(cat "$log_dir/$name.log")" ;;

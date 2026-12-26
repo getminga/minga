@@ -9,11 +9,12 @@ defmodule MingaEditor.Agent.ProjectMoveDispatchTest do
   alias MingaEditor.State.Conversation
   alias MingaEditor.State.Conversations
 
-  for {status, events} <- [
-        thinking: [{:status_changed, :idle}, {:display_status_changed, :idle}],
-        plan: [{:stop_target_changed, nil}]
+  for {activity, status, events} <- [
+        {:thinking, :thinking, [{:status_changed, :idle}, {:display_status_changed, :idle}]},
+        {:plan, :plan, [{:stop_target_changed, nil}]},
+        {:compaction, :idle, [:compaction_settled]}
       ] do
-    test "#{status} completion drains the background move without focusing that conversation" do
+    test "#{activity} completion drains the background move without focusing that conversation" do
       dir = Minga.Test.TempDir.create!()
       source = Path.join(dir, "source")
       foreground = Path.join(dir, "foreground")

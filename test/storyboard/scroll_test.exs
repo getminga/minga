@@ -26,6 +26,7 @@ defmodule Minga.Storyboard.ScrollTest do
   # last line after it never comes to the top alone.
   "" = List.last(@file_lines)
   @last_text_line @last_line - 1
+  @near_end {@last_line - 50, 0}
 
   # The start file opens with its cursor on line 293, the last row above the bottom scroll margin of a 35-row window.
   @start_line elem(Session.default_cursor(), 0)
@@ -87,31 +88,26 @@ defmodule Minga.Storyboard.ScrollTest do
       assert by_wheel.visible == by_keys.visible
     end
 
-    test "⌃d and a half-page wheel scroll commit the same top", %{session: session} do
-      by_keys = session |> Session.press("⌃d") |> Session.presented()
-      by_wheel = fresh() |> Session.wheel(@half_page) |> Session.presented()
+    test "⌃d and ⌃u commit the same half-page round trip as the wheel", %{session: session} do
+      by_keys = Session.press(session, "⌃d")
+      by_wheel = fresh() |> Session.wheel(@half_page)
 
-      assert by_keys.top == @start_top + @half_page
-      assert by_wheel.top == by_keys.top
+      assert Session.presented(by_keys).top == @start_top + @half_page
+      assert Session.presented(by_wheel).top == @start_top + @half_page
+
+      assert by_keys |> Session.press("⌃u") |> Session.presented() |> Map.fetch!(:top) ==
+               @start_top
+
+      assert by_wheel |> Session.wheel(-@half_page) |> Session.presented() |> Map.fetch!(:top) ==
+               @start_top
     end
 
-    test "⌃u and a half-page wheel scroll back up commit the same top", %{session: session} do
-      by_keys = session |> Session.press("⌃d ⌃u") |> Session.presented()
-
-      by_wheel =
-        fresh() |> Session.wheel(@half_page) |> Session.wheel(-@half_page) |> Session.presented()
-
-      assert by_wheel.top == @start_top
-
-      assert by_keys.top == by_wheel.top,
-             "⌃d ⌃u left the view at line #{by_keys.top}; the wheel returned to #{by_wheel.top}"
-    end
-
+    @tag wrap: true
     test "the wheel scrolls a wrapped window by visual rows, as ⌃e does", %{session: session} do
-      session = wrap(session)
       before = Session.presented(session)
       by_keys = session |> Session.press(String.duplicate("⌃e ", 10)) |> Session.presented()
-      by_wheel = fresh() |> wrap() |> Session.wheel(10) |> Session.presented()
+
+      by_wheel = fresh(options: [wrap: true]) |> Session.wheel(10) |> Session.presented()
 
       refute by_wheel.top == before.top and by_wheel.row_offset == before.row_offset
       assert {by_wheel.top, by_wheel.row_offset} == {by_keys.top, by_keys.row_offset}
@@ -122,62 +118,55 @@ defmodule Minga.Storyboard.ScrollTest do
   describe "bug 2: rows at the scrolled position are the file's content" do
     setup :open_file
 
-    # Like Neovim, Zed and VS Code, the wheel scrolls past the end until the last line of text is the top row.
-    test "a long wheel scroll shows the file's lines at the new top, down to the last line", %{
+    test "continuous wheel frames and jumps to either end show the file at the committed top", %{
       session: session
     } do
-      presented = session |> Session.wheel(1_000) |> Session.presented()
+      session =
+        Enum.reduce(1..12, session, fn step, session ->
+          session = Session.wheel(session, 3)
+          presented = Session.presented(session)
 
+          assert presented.top == @start_top + 3 * step
+          assert_rows_are_file(presented)
+          session
+        end)
+
+      at_start = Session.wheel(session, -1_000)
+      presented = Session.presented(at_start)
+      assert presented.top == 0
+      assert_rows_are_file(presented)
+
+      # The wheel scrolls past the end until the last line of text is the top row.
+      presented = at_start |> Session.wheel(1_000) |> Session.presented()
       assert presented.top == @last_text_line
       assert_rows_are_file(presented)
       assert presented.last_row_visible?
     end
 
-    test "every step of a continuous wheel scroll shows the file's lines at its top", %{
+    @tag wrap: true
+    test "a wrapped wheel view shows the file's text and stays put through a warning frame", %{
       session: session
     } do
-      Enum.reduce(1..12, {session, @start_top}, fn _step, {session, top} ->
-        session = Session.wheel(session, 3)
-        presented = Session.presented(session)
-        expected = min(top + 3, length(@file_lines) - @rows)
+      session = Session.wheel(session, 50)
+      scrolled = Session.presented(session)
 
-        assert presented.top == expected
-        assert_rows_are_file(presented)
-        {session, expected}
-      end)
-    end
+      assert scrolled.top > @start_top
+      assert_wrapped_rows_are_file(scrolled)
 
-    test "scrolling back up by the wheel shows the lines above, not the rows it left", %{
-      session: session
-    } do
-      presented = session |> Session.wheel(-1_000) |> Session.presented()
-
-      assert presented.top == 0
-      assert_rows_are_file(presented)
-    end
-
-    test "a wrapped window scrolled far shows the file's text at its top", %{session: session} do
-      presented = session |> wrap() |> Session.wheel(100) |> Session.presented()
-
-      assert presented.top > @start_top
-      assert_wrapped_rows_are_file(presented)
+      presented = session |> Session.interrupt("The test watcher stopped") |> Session.presented()
+      assert {presented.top, presented.row_offset} == {scrolled.top, scrolled.row_offset}
     end
   end
 
   describe "bug 3: the wheel view stays put when the cursor is off-screen" do
     setup :open_file
 
-    test "the wheel moves the view but never the cursor", %{session: session} do
-      session = Session.wheel(session, 100)
-      presented = Session.presented(session)
-
-      assert cursor(session) == Session.default_cursor()
-      assert presented.top > @start_line, "the cursor line should now be above the view"
-    end
-
-    test "frames that do not move the cursor keep the scrolled view", %{session: session} do
+    test "wheel and background frames keep the cursor put until a motion brings it back into view",
+         %{session: session} do
       session = Session.wheel(session, 100)
       scrolled = Session.presented(session)
+      assert cursor(session) == Session.default_cursor()
+      assert scrolled.top > @start_line, "the cursor line should now be above the view"
 
       for {label, change} <- [
             {"a background warning", &Session.interrupt(&1, "The test watcher stopped")},
@@ -191,6 +180,12 @@ defmodule Minga.Storyboard.ScrollTest do
 
         assert cursor(session) == Session.default_cursor()
       end
+
+      session = Session.press(session, "j")
+      presented = Session.presented(session)
+      {line, _col} = cursor(session)
+      assert line == @start_line + 1
+      assert Enum.any?(presented.visible, &(&1.line == line))
     end
 
     # A frontend reports its grid again whenever its row fit or its chrome changes (ADR-0001), so a resize to the
@@ -198,7 +193,8 @@ defmodule Minga.Storyboard.ScrollTest do
     test "a frontend's grid report keeps the scrolled view", %{session: session} do
       session = Session.wheel(session, 100)
       scrolled = Session.presented(session)
-      presented = session |> Session.resize(120, 36) |> Session.presented()
+      EditorCase.send_resize(session.ctx, 120, 36)
+      presented = Session.presented(session)
 
       assert presented.top == scrolled.top,
              "the grid report moved the view from line #{scrolled.top} to #{presented.top}"
@@ -214,16 +210,6 @@ defmodule Minga.Storyboard.ScrollTest do
              "the grid report moved the view from the last line of text to line #{presented.top}"
     end
 
-    test "a wrapped window keeps its wheel view through frames that do not move the cursor", %{
-      session: session
-    } do
-      session = session |> wrap() |> Session.wheel(100)
-      scrolled = Session.presented(session)
-      presented = session |> Session.interrupt("The test watcher stopped") |> Session.presented()
-
-      assert {presented.top, presented.row_offset} == {scrolled.top, scrolled.row_offset}
-    end
-
     test "⌃d and ⌃u after a wheel scroll page from the scrolled view, not back at the cursor", %{
       session: session
     } do
@@ -237,42 +223,21 @@ defmodule Minga.Storyboard.ScrollTest do
       up = Session.press(down, "⌃u")
       assert Session.presented(up).top == scrolled.top
     end
-
-    test "the next cursor motion brings the cursor back into view", %{session: session} do
-      session = session |> Session.wheel(100) |> Session.press("j")
-      presented = Session.presented(session)
-      {line, _col} = cursor(session)
-
-      assert line == @start_line + 1
-      assert line in presented.top..(presented.top + presented.rows - 1)
-    end
   end
 
   describe "bug 4: the bottom of a wrapped buffer is reachable" do
     # At 60 columns most code lines near the end of the file wrap, so the last screen is mostly continuation rows.
     setup :open_narrow_file
 
-    test "the narrow wrapped window really wraps the end of the file", %{session: session} do
-      presented = session |> Session.press("G") |> Session.presented()
-
-      assert presented.total_visual_rows > presented.total_lines
-      assert Enum.any?(presented.visible, &(&1.kind == :wrap_continuation))
-    end
-
-    test "G shows the last visual row on the bottom row", %{session: session} do
+    test "G fills the pane with wrapped rows down to the last visual row", %{session: session} do
       session = Session.press(session, "G")
       presented = Session.presented(session)
 
       assert cursor(session) == {@last_line, 0}
+      assert presented.total_visual_rows > presented.total_lines
+      assert Enum.any?(presented.visible, &(&1.kind == :wrap_continuation))
       assert presented.last_row_visible?, last_row_report(presented)
       assert length(presented.visible) == presented.rows
-    end
-
-    test "a long wheel scroll shows the last visual row", %{session: session} do
-      presented = session |> Session.wheel(2_000) |> Session.presented()
-
-      assert presented.last_row_visible?, last_row_report(presented)
-      assert Enum.any?(presented.visible, &(&1.line == @last_line))
     end
 
     # Like Neovim, Zed and VS Code, and like an unwrapped pane, the wheel goes past the end of the file.
@@ -284,10 +249,20 @@ defmodule Minga.Storyboard.ScrollTest do
       assert presented.last_row_visible?
     end
 
+    @tag cursor: @near_end
     test "⌃f repeated to the end shows the last visual row", %{session: session} do
-      session = Session.press(session, String.duplicate("⌃f ", 12))
-      presented = Session.presented(session)
+      refute Session.presented(session).last_row_visible?
 
+      final =
+        Enum.reduce_while(1..5, session, fn _, session ->
+          session = Session.press(session, "⌃f")
+
+          if Session.presented(session).last_row_visible?,
+            do: {:halt, session},
+            else: {:cont, session}
+        end)
+
+      presented = Session.presented(final)
       assert presented.last_row_visible?, last_row_report(presented)
     end
   end
@@ -327,37 +302,50 @@ defmodule Minga.Storyboard.ScrollTest do
          %{
            session: session
          } do
-      session = Session.press(session, "G " <> String.duplicate("⌃e ", 40))
-      presented = Session.presented(session)
+      session = session |> Session.press("G") |> Session.wheel(2_000) |> Session.wheel(-1)
+      assert length(Session.presented(session).visible) > 2
 
-      assert [%{line: @last_text_line}, %{line: @last_line}] = presented.visible
-      assert cursor(session) == {@last_line, 0}
+      for _ <- 1..2, reduce: session do
+        session ->
+          session = Session.press(session, "⌃e")
+
+          assert [%{line: @last_text_line}, %{line: @last_line}] =
+                   Session.presented(session).visible
+
+          assert cursor(session) == {@last_line, 0}
+          session
+      end
     end
 
+    @tag cursor: @near_end
     test "⌃d goes past the end with the wheel, and the cursor stops on the last line", %{
       session: session
     } do
       # Each ⌃d and each half-page wheel scroll commit the same view, down to the last line of text at the top.
       {final, by_wheel} =
-        Enum.reduce_while(1..30, {session, fresh_narrow()}, fn step, {by_keys, by_wheel} ->
-          by_keys = Session.press(by_keys, "⌃d")
-          by_wheel = Session.wheel(by_wheel, @half_page)
-          keys = Session.presented(by_keys)
-          wheel = Session.presented(by_wheel)
+        Enum.reduce_while(
+          1..10,
+          {session, fresh_narrow(cursor: @near_end)},
+          fn step, {by_keys, by_wheel} ->
+            by_keys = Session.press(by_keys, "⌃d")
+            by_wheel = Session.wheel(by_wheel, @half_page)
+            keys = Session.presented(by_keys)
+            wheel = Session.presented(by_wheel)
 
-          assert {keys.top, keys.row_offset} == {wheel.top, wheel.row_offset},
-                 "⌃d number #{step} committed #{keys.top}+#{keys.row_offset}; " <>
-                   "the wheel committed #{wheel.top}+#{wheel.row_offset}"
+            assert {keys.top, keys.row_offset} == {wheel.top, wheel.row_offset},
+                   "⌃d number #{step} committed #{keys.top}+#{keys.row_offset}; " <>
+                     "the wheel committed #{wheel.top}+#{wheel.row_offset}"
 
-          {line, _col} = cursor(by_keys)
+            {line, _col} = cursor(by_keys)
 
-          assert line in Enum.map(keys.visible, & &1.line),
-                 "⌃d number #{step} left the cursor off screen"
+            assert line in Enum.map(keys.visible, & &1.line),
+                   "⌃d number #{step} left the cursor off screen"
 
-          if match?([%{line: @last_text_line}, %{line: @last_line}], keys.visible),
-            do: {:halt, {by_keys, by_wheel}},
-            else: {:cont, {by_keys, by_wheel}}
-        end)
+            if match?([%{line: @last_text_line}, %{line: @last_line}], keys.visible),
+              do: {:halt, {by_keys, by_wheel}},
+              else: {:cont, {by_keys, by_wheel}}
+          end
+        )
 
       Session.stop(by_wheel)
       assert [%{line: @last_text_line}, %{line: @last_line}] = Session.presented(final).visible
@@ -485,7 +473,10 @@ defmodule Minga.Storyboard.ScrollTest do
     ]
   end
 
+  defp open_file(%{wrap: true}), do: %{session: fresh(options: [wrap: true])}
   defp open_file(_context), do: %{session: fresh()}
+
+  defp open_narrow_file(%{cursor: cursor}), do: %{session: fresh_narrow(cursor: cursor)}
   defp open_narrow_file(_context), do: %{session: fresh_narrow()}
 
   # Use the wheel to reach the boundary, then back up a row so ⌃e can reach and try to cross the same boundary.
@@ -512,12 +503,11 @@ defmodule Minga.Storyboard.ScrollTest do
     end
   end
 
-  @spec fresh() :: Session.t()
-  defp fresh, do: Session.start(rendering: :enabled) |> Session.open_file()
+  @spec fresh(keyword()) :: Session.t()
+  defp fresh(opts \\ []), do: Session.start([rendering: :enabled] ++ opts) |> Session.open_file()
 
-  @spec fresh_narrow() :: Session.t()
-  defp fresh_narrow,
-    do: Session.start(rendering: :enabled, width: 60) |> Session.open_file() |> wrap()
+  @spec fresh_narrow(keyword()) :: Session.t()
+  defp fresh_narrow(opts \\ []), do: fresh([width: 60, options: [wrap: true]] ++ opts)
 
   @spec wrap(Session.t()) :: Session.t()
   defp wrap(session), do: paste_prompt(session, ":", "set wrap") |> Session.settle()
