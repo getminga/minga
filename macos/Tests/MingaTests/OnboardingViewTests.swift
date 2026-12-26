@@ -1522,4 +1522,316 @@ struct OnboardingViewTests {
         #expect(controller.handleKeyDown(space))
         #expect(sent.last == .setMcpServer(1))
     }
+
+    @Test("OnboardingView renders Step 5 Extras across themes, widths, truthful existing-user states, and all 7 ON FINISH statuses")
+    func stepFiveRendersAllStates() {
+        let allTasks = [
+            OnboardingFinishTask(id: "save_config", label: "Save config.exs and gateway credential", status: 2),
+            OnboardingFinishTask(id: "apply_config", label: "Apply settings", status: 1, detail: "Applying..."),
+            OnboardingFinishTask(id: "extensions", label: "Save extensions", status: 4, detail: "Saved for next launch"),
+            OnboardingFinishTask(id: "mcp_harnesses", label: "Register MCP harnesses", status: 6, detail: "Permission denied writing ~/.claude.json"),
+            OnboardingFinishTask(id: "ssh_bootstrap", label: "Bootstrap remote hosts", status: 3, detail: "Continuing in background"),
+            OnboardingFinishTask(id: "cli_launcher", label: "Install minga CLI", status: 5, detail: "Waiting for Apply settings"),
+            OnboardingFinishTask(id: "pending_item", label: "Pending task", status: 0),
+        ]
+
+        let variants: [(String, ThemeColors, OnboardingSnapshot, CGFloat)] = [
+            ("frappe-idle-wide", ThemeColors(), PreviewFixtures.onboardingExtrasSnapshot(theme: "catppuccin_frappe"), 1440),
+            ("latte-preserved-narrow", ThemeColors(), PreviewFixtures.onboardingExtrasSnapshot(
+                theme: "catppuccin_latte",
+                cliAlreadyInstalled: true,
+                cliStatusNote: "Already installed at /opt/homebrew/bin/minga (Homebrew). Left untouched.",
+                approvalMode: 2,
+                sandboxEnabled: false,
+                sandboxAvailable: false,
+                sandboxStatusNote: "Sandbox unavailable (bwrap not found). Commands will run unconfined with a warning.",
+                extensionSource: 1
+            ), 480),
+            ("astrodark-running", ThemeColors(), PreviewFixtures.onboardingExtrasSnapshot(
+                theme: "astrodark",
+                finishTasks: allTasks,
+                finish: OnboardingFinishResult(phase: 1, applyOutcome: 0, statusText: "Saving setup...")
+            ), 1440),
+            ("frappe-failed-continue", ThemeColors(), PreviewFixtures.onboardingExtrasSnapshot(
+                theme: "catppuccin_frappe",
+                finishTasks: allTasks,
+                finish: OnboardingFinishResult(
+                    phase: 3,
+                    applyOutcome: 3,
+                    statusText: "Setup saved; minga CLI install failed",
+                    recoveryText: "Permission denied writing /usr/local/bin/minga",
+                    canRetry: true,
+                    canOpenHome: false,
+                    canContinueToHome: true
+                )
+            ), 1440),
+            ("frappe-failed-no-continue", ThemeColors(), PreviewFixtures.onboardingExtrasSnapshot(
+                theme: "catppuccin_frappe",
+                finishTasks: [
+                    OnboardingFinishTask(id: "save_config", label: "Save config.exs", status: 6, detail: "Permission denied"),
+                    OnboardingFinishTask(id: "apply_config", label: "Apply settings", status: 5, detail: "Waiting for Save config.exs"),
+                ],
+                finish: OnboardingFinishResult(
+                    phase: 3,
+                    applyOutcome: 0,
+                    statusText: "Save failed",
+                    recoveryText: "Permission denied writing config.exs",
+                    canRetry: true,
+                    canOpenHome: false,
+                    canContinueToHome: false
+                )
+            ), 1440),
+            ("latte-completed-restart", ThemeColors(), PreviewFixtures.onboardingExtrasSnapshot(
+                theme: "catppuccin_latte",
+                finishTasks: [
+                    OnboardingFinishTask(id: "save_config", label: "Save config.exs", status: 2),
+                    OnboardingFinishTask(id: "apply_config", label: "Apply settings", status: 4, detail: "Saved for next launch"),
+                    OnboardingFinishTask(id: "extensions", label: "Save extensions", status: 4, detail: "Saved for next launch"),
+                ],
+                finish: OnboardingFinishResult(
+                    phase: 2,
+                    applyOutcome: 4,
+                    statusText: "Saved for next launch",
+                    restartSummary: "Restart Minga to activate GitExtended and Claude Code.",
+                    canRetry: false,
+                    canOpenHome: true,
+                    canContinueToHome: false
+                )
+            ), 1440),
+        ]
+
+        for (name, colors, snapshot, width) in variants {
+            let state = OnboardingState()
+            state.update(snapshot: snapshot)
+            let view = OnboardingView(state: state, sendAction: nil)
+                .environment(\.themeColors, colors)
+                .frame(width: width, height: 900)
+            let hosting = NSHostingView(rootView: view)
+            hosting.frame = NSRect(x: 0, y: 0, width: width, height: 900)
+            hosting.layoutSubtreeIfNeeded()
+            #expect(hosting.bounds.width == width, "variant \(name) rendered cleanly")
+        }
+    }
+
+    @Test("FrontendActionComposition maps every Step 5 OnboardingView.Action to surface 194")
+    func stepFiveActionMapping() {
+        let surface: Wire.SurfaceID = .singleton(.onboarding)
+        let offer = Wire.SurfaceID.singletonOffer
+
+        #expect(FrontendActionComposition.outbound(.setInstallCli(true)) ==
+            .surfaceAction(surface: surface, offer: offer, actionID: "set_install_cli", rowID: 1))
+        #expect(FrontendActionComposition.outbound(.setInstallCli(false)) ==
+            .surfaceAction(surface: surface, offer: offer, actionID: "set_install_cli", rowID: 0))
+        #expect(FrontendActionComposition.outbound(.setAgentApproval(0)) ==
+            .surfaceAction(surface: surface, offer: offer, actionID: "set_agent_approval", rowID: 0))
+        #expect(FrontendActionComposition.outbound(.setAgentApproval(1)) ==
+            .surfaceAction(surface: surface, offer: offer, actionID: "set_agent_approval", rowID: 1))
+        #expect(FrontendActionComposition.outbound(.setSandboxEnabled(true)) ==
+            .surfaceAction(surface: surface, offer: offer, actionID: "set_sandbox_enabled", rowID: 1))
+        #expect(FrontendActionComposition.outbound(.setExtensionSource(1)) ==
+            .surfaceAction(surface: surface, offer: offer, actionID: "set_extension_source", rowID: 1))
+        #expect(FrontendActionComposition.outbound(.toggleExtension(extensionID: "minga_git_extended")) ==
+            .surfaceActionPayload(surface: surface, offer: offer, actionID: "toggle_extension", rowID: 0, auxID: 0, payload: "minga_git_extended"))
+    }
+
+    @Test("OnboardingKeyboardController traverses every Step 5 control with Tab/Shift+Tab, activates with Space/Return, and honors existing-user states")
+    func stepFiveKeyboardTraversal() {
+        var sent: [OnboardingView.Action] = []
+        let state = OnboardingState()
+        state.update(snapshot: PreviewFixtures.onboardingExtrasSnapshot())
+        let controller = OnboardingKeyboardController()
+        controller.sync(state: state, sendAction: { sent.append($0) })
+
+        let controls = controller.orderedControls()
+        #expect(controls.contains(.installCli))
+        #expect(controls.contains(.approvalMode(0)))
+        #expect(controls.contains(.approvalMode(1)))
+        #expect(controls.contains(.sandboxEnabled))
+        #expect(controls.contains(.extensionSource(0)))
+        #expect(controls.contains(.extensionSource(1)))
+        #expect(controls.contains(.extensionOption("minga_git_extended")))
+        #expect(controls.contains(.extensionOption("minga_org_mode")))
+        #expect(controls.contains(.extensionOption("minga_knowledge_graph")))
+        #expect(controls.contains(.copyConfigPreview))
+        #expect(controls.contains(.back))
+        #expect(controls.contains(.next))
+
+        func keyEvent(_ keyCode: UInt16, chars: String, mods: NSEvent.ModifierFlags = []) -> NSEvent {
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: mods,
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: chars,
+                charactersIgnoringModifiers: chars,
+                isARepeat: false,
+                keyCode: keyCode
+            )!
+        }
+
+        let tab = keyEvent(48, chars: "\t")
+        let shiftTab = keyEvent(48, chars: "\t", mods: [.shift])
+        let space = keyEvent(49, chars: " ")
+        let ret = keyEvent(36, chars: "\r")
+
+        // Walk forward through every control and verify exact order.
+        var visited: [OnboardingKeyboardController.Control] = []
+        for _ in 0..<controls.count {
+            #expect(controller.handleKeyDown(tab))
+            if let current = controller.focusedControl {
+                visited.append(current)
+            }
+        }
+        #expect(visited == controls)
+
+        // Shift+Tab walks backward to the previous control.
+        #expect(controller.handleKeyDown(shiftTab))
+        #expect(controller.focusedControl == controls[controls.count - 2])
+
+        // Activate Step 5 controls with Space and Return.
+        controller.focusedControl = .installCli
+        #expect(controller.handleKeyDown(space))
+        #expect(sent.last == .setInstallCli(false))
+
+        controller.focusedControl = .approvalMode(1)
+        #expect(controller.handleKeyDown(ret))
+        #expect(sent.last == .setAgentApproval(1))
+
+        controller.focusedControl = .sandboxEnabled
+        #expect(controller.handleKeyDown(space))
+        #expect(sent.last == .setSandboxEnabled(false))
+
+        controller.focusedControl = .extensionSource(1)
+        #expect(controller.handleKeyDown(ret))
+        #expect(sent.last == .setExtensionSource(1))
+
+        controller.focusedControl = .extensionOption("minga_org_mode")
+        #expect(controller.handleKeyDown(space))
+        #expect(sent.last == .toggleExtension(extensionID: "minga_org_mode"))
+
+        // Already-installed CLI and Git-only extensions omit unavailable controls.
+        state.update(snapshot: PreviewFixtures.onboardingExtrasSnapshot(
+            cliAlreadyInstalled: true,
+            cliStatusNote: "Already installed via Homebrew",
+            extensions: [
+                OnboardingExtensionOption(id: "minga_org_mode", label: "Org Mode", recommended: false, selected: false, supportsHex: false, supportedSourcesNote: "Git only"),
+            ]
+        ))
+        let restrictedControls = controller.orderedControls()
+        #expect(!restrictedControls.contains(.installCli))
+        #expect(!restrictedControls.contains(.extensionSource(0)))
+        #expect(restrictedControls.contains(.extensionSource(1)))
+    }
+
+    @Test("OnboardingKeyboardController strictly locks Tab, Shift+Tab, Space, Return, Esc, and step clicks while Finish is running")
+    func stepFiveRunningLockAndPostFinishGating() {
+        var sent: [OnboardingView.Action] = []
+        let state = OnboardingState()
+        let controller = OnboardingKeyboardController()
+        controller.sync(state: state, sendAction: { sent.append($0) })
+
+        func keyEvent(_ keyCode: UInt16, chars: String, mods: NSEvent.ModifierFlags = []) -> NSEvent {
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: mods,
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: chars,
+                charactersIgnoringModifiers: chars,
+                isARepeat: false,
+                keyCode: keyCode
+            )!
+        }
+
+        // Running state: strict lock rejects every navigation and activation key.
+        state.update(snapshot: PreviewFixtures.onboardingExtrasSnapshot(
+            finish: OnboardingFinishResult(phase: 1, applyOutcome: 0, statusText: "Saving setup...")
+        ))
+        controller.focusedControl = .step("keys")
+        #expect(controller.orderedControls().isEmpty)
+        for ev in [
+            keyEvent(48, chars: "\t"),
+            keyEvent(48, chars: "\t", mods: [.shift]),
+            keyEvent(49, chars: " "),
+            keyEvent(36, chars: "\r"),
+            keyEvent(53, chars: "\u{1b}"),
+        ] {
+            #expect(controller.handleKeyDown(ev))
+        }
+        #expect(sent.isEmpty)
+
+        // Failed with canContinueToHome == false (config save failed): Retry failed only, no Home button, left column stays editable.
+        state.update(snapshot: PreviewFixtures.onboardingExtrasSnapshot(
+            finish: OnboardingFinishResult(
+                phase: 3,
+                applyOutcome: 0,
+                statusText: "Save failed",
+                recoveryText: "Permission denied writing config.exs",
+                canRetry: true,
+                canOpenHome: false,
+                canContinueToHome: false
+            )
+        ))
+        let saveFailControls = controller.orderedControls()
+        #expect(saveFailControls.contains(.installCli))
+        #expect(saveFailControls.contains(.retryFailed))
+        #expect(!saveFailControls.contains(.continueToHome))
+        #expect(!saveFailControls.contains(.openHome))
+
+        controller.focusedControl = .continueToHome
+        #expect(!controller.handleKeyDown(keyEvent(49, chars: " ")))
+        #expect(sent.isEmpty)
+
+        // Failed post-Save with canContinueToHome == true: Step 5 controls locked, Retry failed + Continue to Home both reachable.
+        state.update(snapshot: PreviewFixtures.onboardingExtrasSnapshot(
+            finish: OnboardingFinishResult(
+                phase: 3,
+                applyOutcome: 3,
+                statusText: "CLI install failed",
+                canRetry: true,
+                canOpenHome: false,
+                canContinueToHome: true
+            )
+        ))
+        let postSaveFailControls = controller.orderedControls()
+        #expect(!postSaveFailControls.contains(.installCli))
+        #expect(!postSaveFailControls.contains(.approvalMode(0)))
+        #expect(!postSaveFailControls.contains(.sandboxEnabled))
+        #expect(!postSaveFailControls.contains(.extensionOption("minga_git_extended")))
+        #expect(postSaveFailControls.contains(.retryFailed))
+        #expect(postSaveFailControls.contains(.continueToHome))
+
+        controller.focusedControl = .retryFailed
+        #expect(controller.handleKeyDown(keyEvent(36, chars: "\r")))
+        #expect(sent.last == .retryFailed)
+
+        controller.focusedControl = .continueToHome
+        #expect(controller.handleKeyDown(keyEvent(49, chars: " ")))
+        #expect(sent.last == .openHome)
+
+        // Completed: Step 5 controls locked, Open Home reachable, Retry omitted.
+        state.update(snapshot: PreviewFixtures.onboardingExtrasSnapshot(
+            finish: OnboardingFinishResult(
+                phase: 2,
+                applyOutcome: 4,
+                statusText: "Saved for next launch",
+                restartSummary: "Restart Minga to activate GitExtended.",
+                canRetry: false,
+                canOpenHome: true,
+                canContinueToHome: false
+            )
+        ))
+        let completedControls = controller.orderedControls()
+        #expect(!completedControls.contains(.installCli))
+        #expect(!completedControls.contains(.retryFailed))
+        #expect(completedControls.contains(.openHome))
+
+        controller.focusedControl = .openHome
+        #expect(controller.handleKeyDown(keyEvent(36, chars: "\r")))
+        #expect(sent.last == .openHome)
+    }
 }

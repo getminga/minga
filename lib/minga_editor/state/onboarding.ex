@@ -247,10 +247,10 @@ defmodule MingaEditor.State.Onboarding do
   @doc """
   Returns the ordered list of steps exposed to frontends on `platform`.
 
-  Both `:macos` and `:gtk4` enable `:ai` (`#6173`, `#6175`) and `:integrations` (`#6176`, `#6178`).
+  `:macos` enables all five steps (`#6173`, `#6176`, `#6179`); `:gtk4` stays on `:integrations` until `#6180` flips `:extras`.
   """
   @spec enabled_steps(platform()) :: [step_id()]
-  def enabled_steps(:macos), do: [:keys, :appearance, :ai, :integrations]
+  def enabled_steps(:macos), do: [:keys, :appearance, :ai, :integrations, :extras]
   def enabled_steps(:gtk4), do: [:keys, :appearance, :ai, :integrations]
   def enabled_steps(_other), do: [:keys, :appearance]
 

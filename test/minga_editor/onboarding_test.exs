@@ -120,7 +120,7 @@ defmodule MingaEditor.OnboardingTest do
   end
 
   describe "steps, drafts, live previews, and rollback" do
-    test "registers [:keys, :appearance, :ai, :integrations] on macOS, jumps directly preserving drafts, and shows Finish on final step" do
+    test "registers [:keys, :appearance, :ai, :integrations, :extras] on macOS, jumps directly preserving drafts, and shows Finish on final step" do
       ctx = start_editor("")
       st = open_setup(state(ctx), platform: :macos)
 
@@ -148,6 +148,14 @@ defmodule MingaEditor.OnboardingTest do
       st = OnboardingCommands.select_step(st, "integrations")
       onb = current_onboarding(st)
       assert onb.active_step == :integrations
+      assert onb.editing_model == :cua
+
+      assert OnboardingBuilder.build_model(onb, nil, :macos).nav.next_label ==
+               "Next: Extras"
+
+      st = OnboardingCommands.select_step(st, "extras")
+      onb = current_onboarding(st)
+      assert onb.active_step == :extras
       assert onb.editing_model == :cua
       assert OnboardingBuilder.build_model(onb, nil, :macos).nav.next_label == "Finish"
     end

@@ -991,4 +991,116 @@ public enum PreviewFixtures {
             integrations: integrations
         )
     }
+
+    public static func onboardingExtrasSnapshot(
+        theme: String = "catppuccin_frappe",
+        installCli: Bool = true,
+        cliAlreadyInstalled: Bool = false,
+        cliStatusNote: String = "Ready to link minga into /usr/local/bin/minga.",
+        approvalMode: UInt8 = 0,
+        sandboxEnabled: Bool = true,
+        sandboxAvailable: Bool = true,
+        sandboxStatusNote: String = "Seatbelt (sandbox-exec) is available to confine shell commands.",
+        sandboxTooltip: String = "OS sandboxing confines agent shell commands using Seatbelt (sandbox-exec) on macOS or Bubblewrap (bwrap) on Linux.",
+        extensionSource: UInt8 = 0,
+        extensions: [OnboardingExtensionOption]? = nil,
+        finishTasks: [OnboardingFinishTask] = [],
+        finish: OnboardingFinishResult = OnboardingFinishResult()
+    ) -> OnboardingSnapshot {
+        let base = onboardingIntegrationsSnapshot(theme: theme)
+        let steps = [
+            OnboardingStep(id: "keys", label: "Keys", subtitle: "Vim · SPC", completed: true),
+            OnboardingStep(id: "appearance", label: "Appearance", subtitle: "Frappé · 14", completed: true),
+            OnboardingStep(id: "ai", label: "AI and models", subtitle: "1 API key", completed: true),
+            OnboardingStep(id: "integrations", label: "Integrations", subtitle: "MCP RO", completed: true),
+            OnboardingStep(id: "extras", label: "Extras", subtitle: "CLI · Sandbox", completed: false),
+        ]
+        let header = OnboardingHeader(
+            headerSubtitle: base.header.headerSubtitle,
+            configPathDisplay: base.header.configPathDisplay,
+            saveError: "",
+            statusLabel: "5 of 5"
+        )
+        let resolvedExtensions = extensions ?? [
+            OnboardingExtensionOption(
+                id: "minga_git_extended",
+                label: "GitExtended",
+                recommended: true,
+                selected: true,
+                supportsHex: true,
+                supportedSourcesNote: ""
+            ),
+            OnboardingExtensionOption(
+                id: "minga_org_mode",
+                label: "Org Mode",
+                recommended: false,
+                selected: false,
+                supportsHex: false,
+                supportedSourcesNote: "Git only"
+            ),
+            OnboardingExtensionOption(
+                id: "minga_knowledge_graph",
+                label: "Knowledge Graph",
+                recommended: false,
+                selected: false,
+                supportsHex: false,
+                supportedSourcesNote: "Git only"
+            ),
+        ]
+        let extras = OnboardingExtrasSection(
+            installCli: installCli,
+            cliAlreadyInstalled: cliAlreadyInstalled,
+            cliStatusNote: cliStatusNote,
+            approvalMode: approvalMode,
+            sandboxEnabled: sandboxEnabled,
+            sandboxAvailable: sandboxAvailable,
+            sandboxStatusNote: sandboxStatusNote,
+            sandboxTooltip: sandboxTooltip,
+            extensionSource: extensionSource,
+            extensions: resolvedExtensions,
+            finishTasks: finishTasks
+        )
+        let configLines = base.configPreviewLines + [
+            OnboardingConfigPreviewLine(lineNumber: 7, isActiveStep: true, twistKind: 2, tokens: [
+                OnboardingToken(text: "# Agent safety", tone: 21),
+            ]),
+            OnboardingConfigPreviewLine(lineNumber: 8, isActiveStep: true, twistKind: 3, tokens: [
+                OnboardingToken(text: "set", tone: 16),
+                OnboardingToken(text: " :agent_sandbox_enabled", tone: 23),
+                OnboardingToken(text: ", \(sandboxEnabled ? "true" : "false")", tone: 23),
+            ]),
+            OnboardingConfigPreviewLine(lineNumber: 9, isActiveStep: true, twistKind: 4, tokens: [
+                OnboardingToken(text: "extension", tone: 16),
+                OnboardingToken(text: " :minga_git_extended", tone: 23),
+                OnboardingToken(text: ", \(extensionSource == 0 ? "hex" : "git"): \"minga_git_extended\"", tone: 19),
+            ]),
+        ]
+        let nav = OnboardingNav(
+            canBack: finish.phase == 0,
+            canNext: finish.phase == 0,
+            nextLabel: finish.phase == 1 ? "Saving…" : "Finish",
+            nextKey: finish.phase == 1 ? "" : "↩",
+            backLabel: finish.phase == 0 ? "Back" : "",
+            backKey: finish.phase == 0 ? "⌫" : "",
+            skipLabel: "Skip with defaults",
+            skipKey: "esc",
+            footerMoveKey: "j/k",
+            footerMoveLabel: "move",
+            footerNextKey: finish.phase == 1 ? "" : "↩",
+            footerNextLabel: finish.phase == 1 ? "" : "finish"
+        )
+        return OnboardingSnapshot(
+            stepIndex: 4,
+            steps: steps,
+            header: header,
+            keys: base.keys,
+            appearance: base.appearance,
+            configPreviewLines: configLines,
+            nav: nav,
+            ai: base.ai,
+            finish: finish,
+            integrations: base.integrations,
+            extras: extras
+        )
+    }
 }
