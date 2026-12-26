@@ -2,11 +2,13 @@ defmodule MingaEditor.UI.Picker.ExtensionListSourceTest do
   use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Buffer
+  alias Minga.Extension.Registry
   alias MingaEditor.State.Picker.ActivationOffer
   alias MingaEditor.UI.Picker
 
   test "empty installed list opens the same read-only documentation by Return and pointer" do
-    ctx = start_editor("prior surface")
+    registry = start_supervised!({Registry, name: nil})
+    ctx = start_editor("prior surface", extension_registry: registry)
     send_keys_sync(ctx, "<SPC>hel")
     assert Picker.selected_item(picker_state(ctx)).label == "Browse documented extensions"
 

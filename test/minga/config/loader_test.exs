@@ -321,10 +321,12 @@ defmodule Minga.Config.LoaderTest do
         mcp_server "github", command: "npx", args: ["-y", "@modelcontextprotocol/server-github"], env: %{"GITHUB_TOKEN" => "token"}
         """)
 
-      on_exit(cleanup)
+      on_exit(fn ->
+        ExtRegistry.unregister(:minga_mcp)
+        cleanup.()
+      end)
 
-      name = :"loader_mcp_#{System.unique_integer([:positive])}"
-      {:ok, pid} = Loader.start_link(name: name, config_home: config_home)
+      pid = start_supervised_loader(name: nil, config_home: config_home)
 
       assert Loader.load_error(pid) == nil
       assert {:ok, entry} = ExtRegistry.get(:minga_mcp)
