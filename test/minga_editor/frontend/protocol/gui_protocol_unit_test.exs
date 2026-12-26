@@ -304,51 +304,11 @@ defmodule MingaEditor.Frontend.Protocol.GUIProtocolUnitTest do
     end
   end
 
-  describe "decode_gui_action for float popup dismiss" do
-    test "decodes an empty-payload float_popup_dismiss" do
-      opcode = Minga.Protocol.Opcodes.gui_action_float_popup_dismiss()
-      assert {:ok, :float_popup_dismiss} == ProtocolGUI.decode_gui_action(opcode, <<>>)
-    end
-
-    test "rejects a float_popup_dismiss carrying a payload" do
-      opcode = Minga.Protocol.Opcodes.gui_action_float_popup_dismiss()
-      assert :error == ProtocolGUI.decode_gui_action(opcode, <<1>>)
-    end
-  end
-
   describe "decode_gui_action for context menu actions" do
-    test "decodes scoped hover activation and refuses legacy and invalid offer identities" do
-      assert {:ok, {:hover_open_action, 42, :open}} ==
-               ProtocolGUI.decode_gui_action(0x3F, <<42::64, 0::16>>)
-
-      assert {:ok, {:hover_open_action, 42, :actions}} ==
-               ProtocolGUI.decode_gui_action(0x3F, <<42::64, 1::16>>)
-
-      assert {:ok, {:hover_open_action, 42, {:link, 5}}} ==
-               ProtocolGUI.decode_gui_action(0x3F, <<42::64, 5::16>>)
-
-      for {id, action} <- [{65_533, :focus}, {65_534, :copy}, {65_535, :close}] do
-        assert {:ok, {:hover_open_action, 42, action}} ==
-                 ProtocolGUI.decode_gui_action(0x3F, <<42::64, id::16>>)
-      end
-
-      assert :error == ProtocolGUI.decode_gui_action(0x3F, <<>>)
-      assert :error == ProtocolGUI.decode_gui_action(0x3F, <<0::64, 0::16>>)
-    end
-
-    test "decodes only complete, nonzero hover focus offers on the focus action" do
-      offer = <<42::64>>
-      assert {:ok, {:hover_focus, 42}} == ProtocolGUI.decode_gui_action(0x7E, offer)
-
-      for size <- 0..7 do
-        assert :error == ProtocolGUI.decode_gui_action(0x7E, binary_part(offer, 0, size))
-      end
-
-      assert :error == ProtocolGUI.decode_gui_action(0x7E, <<0::64>>)
-      assert :error == ProtocolGUI.decode_gui_action(0x7E, <<offer::binary, 0>>)
-      assert :error == ProtocolGUI.decode_gui_action(0x7E, <<offer::binary, 0::16>>)
-      assert :error == ProtocolGUI.decode_gui_action(0x3F, offer)
-      assert :error == ProtocolGUI.decode_gui_action(0x3F, <<offer::binary, 0>>)
+    test "rejects retired float popup dismiss and hover action sub-opcodes" do
+      assert :error == ProtocolGUI.decode_gui_action(0x59, <<>>)
+      assert :error == ProtocolGUI.decode_gui_action(0x3F, <<42::64, 0::16>>)
+      assert :error == ProtocolGUI.decode_gui_action(0x7E, <<42::64>>)
     end
   end
 

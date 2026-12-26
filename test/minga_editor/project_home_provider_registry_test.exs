@@ -91,7 +91,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
         ]
       )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+    send(editor.editor, {:minga_input, {:gui_action, {:surface_action, 192, 1, "pick_model", 0}}})
     await_picker_fetch(editor)
 
     {:picker, %{picker_ui: pui}} = editor_state(editor).shell_runtime.state.modal
@@ -112,10 +112,14 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(
       editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Use Native"}}}
+      {:minga_input,
+       {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Use Native"}}}
     )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
 
     assert_receive {:native_llm_called, "gpt-native"}
 
@@ -167,10 +171,14 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(
       colliding.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Catalog"}}}
+      {:minga_input,
+       {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Catalog"}}}
     )
 
-    send(colliding.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      colliding.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
 
     assert_receive {:"$gen_call", _from, {:start_session, start_opts}}
     refute Keyword.get(start_opts, :provider_id) == ext_id
@@ -236,10 +244,14 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(
       editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep draft"}}}
+      {:minga_input,
+       {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep draft"}}}
     )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
 
     state = editor_state(editor)
     assert state.workspace.launchpad.composer_text == "Keep draft"
@@ -251,7 +263,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     send_keys_sync(editor, "<Esc>")
     assert editor_state(editor).shell_runtime.state.modal == :none
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+    send(editor.editor, {:minga_input, {:gui_action, {:surface_action, 192, 1, "pick_model", 0}}})
     await_picker_fetch(editor)
 
     assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource} = pui}} =
@@ -337,10 +349,16 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     try do
       send(
         editor.editor,
-        {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep non-blocking"}}}
+        {:minga_input,
+         {:gui_action,
+          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep non-blocking"}}}
       )
 
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+      )
+
       _ = editor_state(editor)
 
       _ = Launchpad.refresh_readiness(editor_state(editor))
@@ -498,7 +516,10 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       assert home_empty_state(st).provider_status == :none
       refute Launchpad.any_provider_ready?(st)
 
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "pick_model", 0}}}
+      )
 
       assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}} =
                editor_state(editor).shell_runtime.state.modal
@@ -507,10 +528,15 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
       send(
         editor.editor,
-        {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep draft while busy"}}}
+        {:minga_input,
+         {:gui_action,
+          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep draft while busy"}}}
       )
 
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+      )
 
       after_submit = editor_state(editor)
       assert after_submit.workspace.launchpad.composer_text == "Keep draft while busy"
@@ -563,10 +589,16 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
       send(
         editor.editor,
-        {:minga_input, {:gui_action, {:empty_state_composer_change, "Wait during rebuild"}}}
+        {:minga_input,
+         {:gui_action,
+          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Wait during rebuild"}}}
       )
 
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+      )
+
       queued = editor_state(editor)
       assert queued.workspace.launchpad.pending_submit?
       assert queued.workspace.launchpad.composer_text == "Wait during rebuild"
@@ -647,10 +679,15 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
       send(
         editor.editor,
-        {:minga_input, {:gui_action, {:empty_state_composer_change, "Cold launch prompt"}}}
+        {:minga_input,
+         {:gui_action,
+          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Cold launch prompt"}}}
       )
 
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+      )
 
       pending_state = editor_state(editor)
       assert pending_state.workspace.launchpad.composer_text == "Cold launch prompt"
@@ -708,7 +745,10 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       )
 
     try do
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "pick_model", 0}}}
+      )
 
       assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource}}} =
                editor_state(editor).shell_runtime.state.modal
@@ -800,14 +840,23 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     try do
       send(
         editor.editor,
-        {:minga_input, {:gui_action, {:empty_state_composer_change, "Draft cancelled by picker"}}}
+        {:minga_input,
+         {:gui_action,
+          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Draft cancelled by picker"}}}
       )
 
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+      )
+
       assert editor_state(editor).workspace.launchpad.pending_submit?
 
       # Opening the model picker clears pending_submit? so settling discovery does not auto-send.
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "pick_model", 0}}}
+      )
 
       after_picker = editor_state(editor)
       refute after_picker.workspace.launchpad.pending_submit?
@@ -870,10 +919,16 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(
       editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "No models draft"}}}
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "No models draft"}}}
     )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
+
     assert editor_state(editor).workspace.launchpad.pending_submit?
     assert editor_state(editor).shell_runtime.state.modal == :none
 
@@ -909,10 +964,16 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(
       editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Apple cold prompt"}}}
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Apple cold prompt"}}}
     )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
+
     assert editor_state(editor).workspace.launchpad.pending_submit?
 
     # First :build completes before :apple probe settles: Home stays loading and does not cache :unsupported.
@@ -965,10 +1026,16 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(
       editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Unconfigured Apple prompt"}}}
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Unconfigured Apple prompt"}}}
     )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
+
     assert editor_state(editor).workspace.launchpad.pending_submit?
 
     send(discovery_pid, {build_ref, {[], nil, 0, %{}, nil}})
@@ -1062,10 +1129,16 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(
       editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Creds failed then apple"}}}
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Creds failed then apple"}}}
     )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
+
     waiting = editor_state(editor)
     assert waiting.workspace.launchpad.pending_submit?
     assert home_empty_state(waiting).provider_status == :installing
@@ -1136,10 +1209,16 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(
       editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Configured creds fail"}}}
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Configured creds fail"}}}
     )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
+
     assert editor_state(editor).workspace.launchpad.pending_submit?
     assert Launchpad.discovery_loading?(editor_state(editor))
 
@@ -1227,10 +1306,15 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(
       editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Install-time send"}}}
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Install-time send"}}}
     )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
 
     assert_receive {:"$gen_call", _from, {:start_session, started_opts}}
     assert Keyword.get(started_opts, :provider_id) == chosen_ext
@@ -1258,10 +1342,15 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(
       unready_editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Unready install draft"}}}
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Unready install draft"}}}
     )
 
-    send(unready_editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      unready_editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
 
     after_unready_send = editor_state(unready_editor)
     assert after_unready_send.workspace.launchpad.composer_text == "Unready install draft"
@@ -1392,10 +1481,16 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(
       editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Dirty build failure draft"}}}
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Dirty build failure draft"}}}
     )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
+
     assert editor_state(editor).workspace.launchpad.pending_submit?
 
     # While the initial :build is in flight, a newer option update marks the context dirty.
@@ -1499,10 +1594,15 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(
       editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Delayed route draft"}}}
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Delayed route draft"}}}
     )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
 
     waiting = editor_state(editor)
     assert waiting.workspace.launchpad.pending_submit?
@@ -1667,10 +1767,15 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
       send(
         editor.editor,
-        {:minga_input, {:gui_action, {:empty_state_composer_change, "Gateway live draft"}}}
+        {:minga_input,
+         {:gui_action,
+          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Gateway live draft"}}}
       )
 
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+      )
 
       waiting = editor_state(editor)
       assert waiting.workspace.launchpad.pending_submit?
@@ -1761,10 +1866,15 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(
       editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Held first build draft"}}}
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Held first build draft"}}}
     )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
 
     waiting = editor_state(editor)
     assert waiting.workspace.launchpad.pending_submit?
@@ -1805,10 +1915,16 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(
       editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Unconfigured build fail"}}}
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Unconfigured build fail"}}}
     )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
+
     assert editor_state(editor).workspace.launchpad.pending_submit?
 
     send(discovery_pid, {:DOWN, build_ref, :process, self(), :killed})
@@ -1883,10 +1999,16 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(
       editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Populated creds build fail"}}}
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Populated creds build fail"}}}
     )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
+
     assert editor_state(editor).workspace.launchpad.pending_submit?
 
     # First :build fails while :shared_credentials stays populated; clear :shared before settlement check.
@@ -1952,10 +2074,16 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(
       editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Terminal error with ext"}}}
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Terminal error with ext"}}}
     )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
+
     assert editor_state(editor).workspace.launchpad.pending_submit?
 
     send(discovery_pid, {:DOWN, build_ref, :process, self(), :killed})
@@ -2078,10 +2206,15 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(
       editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Apple unavailable draft"}}}
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Apple unavailable draft"}}}
     )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
 
     waiting = editor_state(editor)
     assert waiting.workspace.launchpad.pending_submit?
@@ -2206,10 +2339,15 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(
       editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Codex loading draft"}}}
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Codex loading draft"}}}
     )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
 
     waiting = editor_state(editor)
     assert waiting.workspace.launchpad.pending_submit?
@@ -2357,10 +2495,16 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(
       editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Stale build Apple draft"}}}
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Stale build Apple draft"}}}
     )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
+
     assert editor_state(editor).workspace.launchpad.pending_submit?
 
     # Now finish the stale pre-invalidation :build while the replacement :apple probe is still running.
@@ -2554,10 +2698,15 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
       send(
         editor.editor,
-        {:minga_input, {:gui_action, {:empty_state_composer_change, "Codex configured draft"}}}
+        {:minga_input,
+         {:gui_action,
+          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Codex configured draft"}}}
       )
 
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+      )
 
       waiting = editor_state(editor)
       assert waiting.workspace.launchpad.pending_submit?
@@ -2738,7 +2887,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
         ]
       )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+    send(editor.editor, {:minga_input, {:gui_action, {:surface_action, 192, 1, "pick_model", 0}}})
     await_picker_fetch(editor)
 
     {:picker, %{picker_ui: pui}} = editor_state(editor).shell_runtime.state.modal
@@ -2764,10 +2913,15 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(
       editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Hello provider only"}}}
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Hello provider only"}}}
     )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
 
     assert_receive {:provider_only_started_with_opts, started_provider_opts}
     refute Keyword.has_key?(started_provider_opts, :model)
@@ -3150,7 +3304,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       )
 
     # 1. Open Home picker while shared discovery is still loading.
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+    send(editor.editor, {:minga_input, {:gui_action, {:surface_action, 192, 1, "pick_model", 0}}})
 
     wait_until(editor, fn st ->
       match?(
@@ -3416,7 +3570,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
         agent_provider_opts: [owner: self()]
       )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+    send(editor.editor, {:minga_input, {:gui_action, {:surface_action, 192, 1, "pick_model", 0}}})
     await_picker_fetch(editor)
 
     {:picker, %{picker_ui: pui}} = editor_state(editor).shell_runtime.state.modal
@@ -3452,10 +3606,15 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(
       editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep explicit ext draft"}}}
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep explicit ext draft"}}}
     )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
 
     refute_receive {:"$gen_call", _from, {:start_session, _}}, 50
     settled = editor_state(editor)
@@ -3574,7 +3733,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
         ]
       )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+    send(editor.editor, {:minga_input, {:gui_action, {:surface_action, 192, 1, "pick_model", 0}}})
     await_picker_fetch(editor)
     {:picker, %{picker_ui: pui}} = editor_state(editor).shell_runtime.state.modal
 
@@ -3615,10 +3774,15 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(
       editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep contributed draft"}}}
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep contributed draft"}}}
     )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
 
     refute_receive {:"$gen_call", _from, {:start_session, _}}, 50
     settled = editor_state(editor)
@@ -3677,7 +3841,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
         ]
       )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+    send(editor.editor, {:minga_input, {:gui_action, {:surface_action, 192, 1, "pick_model", 0}}})
     await_picker_fetch(editor)
     {:picker, %{picker_ui: pui}} = editor_state(editor).shell_runtime.state.modal
 
@@ -3701,10 +3865,15 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       send(
         editor.editor,
         {:minga_input,
-         {:gui_action, {:empty_state_composer_change, "Contributed startup race draft"}}}
+         {:gui_action,
+          {:surface_action_payload, 192, 1, "composer_change", 0, 0,
+           "Contributed startup race draft"}}}
       )
 
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+      )
 
       wait_until(editor, fn st ->
         is_binary(MingaEditor.State.Conversations.focused_id(st))
@@ -3792,10 +3961,15 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(
       editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep base-high draft"}}}
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep base-high draft"}}}
     )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
 
     settled = editor_state(editor)
     refute_received {:"$gen_call", _from, {:start_session, _}}
@@ -3893,10 +4067,15 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(
       editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Send extension default"}}}
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Send extension default"}}}
     )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
 
     assert_receive {:provider_only_started_with_opts, started_opts}
     refute Keyword.has_key?(started_opts, :model)
@@ -3952,10 +4131,15 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(
       editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Send matching model"}}}
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Send matching model"}}}
     )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
 
     assert_receive {:"$gen_call", _from, {:start_session, started_opts}}
     assert Keyword.get(started_opts, :provider_id) == ext_id
@@ -4062,10 +4246,15 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       try do
         send(
           editor.editor,
-          {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep init race draft"}}}
+          {:minga_input,
+           {:gui_action,
+            {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep init race draft"}}}
         )
 
-        send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+        send(
+          editor.editor,
+          {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+        )
 
         wait_until(editor, fn st ->
           is_binary(MingaEditor.State.Conversations.focused_id(st))
@@ -4149,7 +4338,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
         ]
       )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+    send(editor.editor, {:minga_input, {:gui_action, {:surface_action, 192, 1, "pick_model", 0}}})
     await_picker_fetch(editor)
     {:picker, %{picker_ui: pui}} = editor_state(editor).shell_runtime.state.modal
 
@@ -4171,10 +4360,15 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     try do
       send(
         editor.editor,
-        {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep same-ID draft"}}}
+        {:minga_input,
+         {:gui_action,
+          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep same-ID draft"}}}
       )
 
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+      )
 
       wait_until(editor, fn st ->
         is_binary(MingaEditor.State.Conversations.focused_id(st))
@@ -4400,7 +4594,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
         ]
       )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+    send(editor.editor, {:minga_input, {:gui_action, {:surface_action, 192, 1, "pick_model", 0}}})
     await_picker_fetch(editor)
     {:picker, %{picker_ui: pui}} = editor_state(editor).shell_runtime.state.modal
 
@@ -4418,10 +4612,16 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(
       editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Stream boundary draft"}}}
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Stream boundary draft"}}}
     )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
+
     assert_receive {:"$gen_call", from, {:start_session, session_opts}}
 
     session =
@@ -4549,7 +4749,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
         ]
       )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+    send(editor.editor, {:minga_input, {:gui_action, {:surface_action, 192, 1, "pick_model", 0}}})
     await_picker_fetch(editor)
     {:picker, %{picker_ui: pui}} = editor_state(editor).shell_runtime.state.modal
 
@@ -4567,10 +4767,16 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(
       editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Unknown replacement draft"}}}
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Unknown replacement draft"}}}
     )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
+
     assert_receive {:"$gen_call", from, {:start_session, session_opts}}
 
     session =
@@ -4649,7 +4855,10 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
         agent_provider_opts: []
       )
 
-    send(picker_editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+    send(
+      picker_editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "pick_model", 0}}}
+    )
 
     assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource}}} =
              editor_state(picker_editor).shell_runtime.state.modal
@@ -4678,10 +4887,15 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(
       send_editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Cold preload false send"}}}
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Cold preload false send"}}}
     )
 
-    send(send_editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      send_editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
 
     pending = editor_state(send_editor)
     assert pending.workspace.launchpad.pending_submit? == true
@@ -4791,8 +5005,16 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
   end
 
   defp hold_home_start(editor, draft) do
-    send(editor.editor, {:minga_input, {:gui_action, {:empty_state_composer_change, draft}}})
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, draft}}}
+    )
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
 
     assert_receive {:"$gen_call", from, {:start_session, opts}}
     {from, opts}

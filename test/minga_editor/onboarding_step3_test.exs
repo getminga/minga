@@ -988,7 +988,11 @@ defmodule MingaEditor.OnboardingStep3Test do
       assert_receive {:onboarding_finish_result, ref, _outcome, _digest}
       assert ref == current_onboarding(st_key).finish_ref
 
-      st_action = MingaEditor.Handlers.GuiActionHandler.dispatch(st, :onboarding_finish)
+      st_action =
+        MingaEditor.Handlers.GuiActionHandler.dispatch(
+          st,
+          {:surface_action, 194, 1, "finish", 0}
+        )
 
       assert Onboarding.finish_running?(current_onboarding(st_action))
       assert_receive {:onboarding_finish_result, ref2, _outcome2, _digest2}

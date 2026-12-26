@@ -53,7 +53,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
   defp simple do
     empty_actions =
       for name <-
-            ~w(file_tree_collapse_all file_tree_refresh file_tree_edit_cancel system_will_sleep system_did_wake cmd_copy cmd_cut config_query search_next search_prev search_dismiss float_popup_dismiss chat_scrolled_away_from_bottom chat_returned_to_bottom)a do
+            ~w(file_tree_collapse_all file_tree_refresh file_tree_edit_cancel system_will_sleep system_did_wake cmd_copy cmd_cut config_query search_next search_prev search_dismiss chat_scrolled_away_from_bottom chat_returned_to_bottom)a do
         a(Atom.to_string(name), "empty", empty(), name)
       end
 
@@ -140,7 +140,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
           record(item_id: str8("")),
           {:empty_state_activate, ""}
         ),
-        a("hover_focus", "typical", record(offer_id: u64(@max64)), {:hover_focus, @max64}),
         a(
           "picker_item_activate",
           "typical",
@@ -421,34 +420,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
           extension_payload: fixed(<<>>)
         ),
         {:extension_action, "acme", "noop", <<>>}
-      ),
-      a(
-        "extension_panel_action",
-        "index_context",
-        record(
-          extension: str8("acme"),
-          action: str8("open"),
-          context_kind: u8(1),
-          index: u16(0xFFFF)
-        ),
-        {:extension_panel_action, "acme", "open", %{index: 0xFFFF}}
-      ),
-      a(
-        "extension_panel_action",
-        "node_context",
-        record(
-          extension: str8("acme"),
-          action: str8("open"),
-          context_kind: u8(2),
-          node_id: str8("node-λ")
-        ),
-        {:extension_panel_action, "acme", "open", %{node_id: "node-λ"}}
-      ),
-      a(
-        "extension_panel_action",
-        "no_context",
-        record(extension: str8("acme"), action: str8("refresh")),
-        {:extension_panel_action, "acme", "refresh", %{}}
       )
     ]
   end
@@ -740,15 +711,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
     ] ++ approvals ++ queues ++ peeks ++ questions
   end
 
-  defp output(label, payload, term),
-    do:
-      a(
-        "output_drawer_action",
-        label,
-        record([offer: u64(9), stream_instance: u32(2)] ++ payload),
-        {:output_drawer_action, 9, 2, term}
-      )
-
   defp drawers do
     tasks = [
       a(
@@ -777,104 +739,13 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
       )
     ]
 
-    outputs = [
-      output("close", [kind: u8(0)], :close),
-      output("visit", [kind: u8(1), row_id: u32(7)], {:visit, 7}),
-      output("toggle_level", [kind: u8(2), index: u8(3)], {:toggle_level, 3}),
-      output("toggle_subsystem", [kind: u8(3), index: u8(7)], {:toggle_subsystem, 7}),
-      output("set_query", [kind: u8(4), query: str16("error λ")], {:query, "error λ"}),
-      output("reset_filters", [kind: u8(5)], :reset_filters),
-      output(
-        "scroll_away",
-        [kind: u8(6), row_id: u32(7), scroll_seq: u32(2)],
-        {:scrolled_away, 7, 2}
-      ),
-      output("follow_latest", [kind: u8(7)], :latest),
-      output("resize", [kind: u8(8), height_percent: u8(60)], {:resize, 60}),
-      output("select", [kind: u8(9), row_id: u32(0xFFFF_FFFF)], {:select, 0xFFFF_FFFF}),
-      output("open_query", [kind: u8(10)], :open_query),
-      output("open_levels", [kind: u8(11)], :open_levels),
-      output("open_subsystems", [kind: u8(12)], :open_subsystems),
-      output(
-        "observe_viewport",
-        [kind: u8(13), row_id: u32(7), resume_generation: u32(0)],
-        {:viewport, 7, 0}
-      )
-    ]
-
     tasks ++
-      outputs ++
-      install_output() ++
       surface_actions() ++
       surface_action_payloads() ++
-      home_and_new_project_actions() ++
       onboarding_actions()
   end
 
-  # From docs/GUI_PROTOCOL.md (0x8B..0x93), which land before the BEAM decodes them (#6093).
-  defp home_and_new_project_actions do
-    doc = fn action, case_name, body, term ->
-      Messages.documented_gui_action(
-        action,
-        case_name,
-        body,
-        &Protocol.decode_event/1,
-        {:ok, {:gui_action, term}}
-      )
-    end
-
-    [
-      doc.(
-        "empty_state_composer_focus",
-        "blur",
-        record(focused: u8(0)),
-        {:empty_state_composer_focus, false}
-      ),
-      doc.(
-        "empty_state_composer_focus",
-        "focus",
-        record(focused: u8(1)),
-        {:empty_state_composer_focus, true}
-      ),
-      doc.(
-        "empty_state_composer_change",
-        "typical",
-        record(text: str16("Plan refactor λ")),
-        {:empty_state_composer_change, "Plan refactor λ"}
-      ),
-      doc.(
-        "empty_state_composer_change",
-        "empty",
-        record(text: str16("")),
-        {:empty_state_composer_change, ""}
-      ),
-      doc.("empty_state_composer_submit", "empty", empty(), :empty_state_composer_submit),
-      doc.(
-        "empty_state_composer_insert_newline",
-        "empty",
-        empty(),
-        :empty_state_composer_insert_newline
-      ),
-      doc.("empty_state_pick_model", "empty", empty(), :empty_state_pick_model),
-      doc.("empty_state_review", "empty", empty(), :empty_state_review),
-      doc.(
-        "new_project_modal_change",
-        "typical",
-        record(path_text: str16("~/code/pulse-cli")),
-        {:new_project_modal_change, "~/code/pulse-cli"}
-      ),
-      doc.(
-        "new_project_modal_change",
-        "empty",
-        record(path_text: str16("")),
-        {:new_project_modal_change, ""}
-      ),
-      doc.("new_project_modal_submit", "empty", empty(), :new_project_modal_submit),
-      doc.("new_project_modal_cancel", "empty", empty(), :new_project_modal_cancel)
-    ]
-  end
-
-  # From docs/GUI_PROTOCOL.md (0x94..0xA1), which land before the BEAM decodes them (#6085).
+  # Step 3 AI and finish-result onboarding actions (0xA3..0xB0) (#6181).
   defp onboarding_actions do
     doc = fn action, case_name, body, term ->
       Messages.documented_gui_action(
@@ -887,125 +758,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
     end
 
     [
-      doc.(
-        "onboarding_select_step",
-        "keys",
-        record(step_id: str8("keys")),
-        {:onboarding_select_step, "keys"}
-      ),
-      doc.(
-        "onboarding_select_step",
-        "appearance",
-        record(step_id: str8("appearance")),
-        {:onboarding_select_step, "appearance"}
-      ),
-      doc.("onboarding_next", "empty", empty(), :onboarding_next),
-      doc.("onboarding_back", "empty", empty(), :onboarding_back),
-      doc.("onboarding_finish", "empty", empty(), :onboarding_finish),
-      doc.("onboarding_skip", "empty", empty(), :onboarding_skip),
-      doc.("onboarding_cancel", "empty", empty(), :onboarding_cancel),
-      doc.(
-        "onboarding_set_editing_model",
-        "vim",
-        record(editing_model: u8(0)),
-        {:onboarding_set_editing_model, :vim}
-      ),
-      doc.(
-        "onboarding_set_editing_model",
-        "cua",
-        record(editing_model: u8(1)),
-        {:onboarding_set_editing_model, :cua}
-      ),
-      doc.(
-        "onboarding_set_theme",
-        "typical",
-        record(theme_id: str16("catppuccin_latte")),
-        {:onboarding_set_theme, "catppuccin_latte"}
-      ),
-      doc.(
-        "onboarding_set_font_family",
-        "typical",
-        record(font_family: str16("JetBrains Mono")),
-        {:onboarding_set_font_family, "JetBrains Mono"}
-      ),
-      doc.(
-        "onboarding_set_font_family",
-        "custom",
-        record(font_family: str16("")),
-        {:onboarding_set_font_family, ""}
-      ),
-      doc.(
-        "onboarding_custom_font_focus",
-        "blur",
-        record(focused: u8(0)),
-        {:onboarding_custom_font_focus, false}
-      ),
-      doc.(
-        "onboarding_custom_font_focus",
-        "focus",
-        record(focused: u8(1)),
-        {:onboarding_custom_font_focus, true}
-      ),
-      doc.(
-        "onboarding_custom_font_change",
-        "typical",
-        record(text: str16("Input Mono")),
-        {:onboarding_custom_font_change, "Input Mono"}
-      ),
-      doc.(
-        "onboarding_custom_font_change",
-        "empty",
-        record(text: str16("")),
-        {:onboarding_custom_font_change, ""}
-      ),
-      doc.(
-        "onboarding_set_font_size",
-        "typical",
-        record(font_size: u8(14)),
-        {:onboarding_set_font_size, 14}
-      ),
-      doc.(
-        "onboarding_set_font_size",
-        "min",
-        record(font_size: u8(6)),
-        {:onboarding_set_font_size, 6}
-      ),
-      doc.(
-        "onboarding_set_font_size",
-        "max",
-        record(font_size: u8(72)),
-        {:onboarding_set_font_size, 72}
-      ),
-      doc.(
-        "onboarding_set_font_ligatures",
-        "off",
-        record(enabled: u8(0)),
-        {:onboarding_set_font_ligatures, false}
-      ),
-      doc.(
-        "onboarding_set_font_ligatures",
-        "on",
-        record(enabled: u8(1)),
-        {:onboarding_set_font_ligatures, true}
-      ),
-      doc.(
-        "onboarding_copy_config_preview",
-        "empty",
-        empty(),
-        :onboarding_copy_config_preview
-      ),
-      doc.(
-        "onboarding_set_available_fonts",
-        "typical",
-        record(families: str16("JetBrains Mono\nSF Mono\nDejaVu Sans Mono")),
-        {:onboarding_set_available_fonts, ["JetBrains Mono", "SF Mono", "DejaVu Sans Mono"]}
-      ),
-      doc.(
-        "onboarding_set_available_fonts",
-        "empty",
-        record(families: str16("")),
-        {:onboarding_set_available_fonts, []}
-      ),
       doc.(
         "onboarding_toggle_ai_plugin",
         "add",
@@ -1191,42 +943,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
     end
   end
 
-  # From docs/GUI_PROTOCOL.md (0x87), which lands before the BEAM decodes the kind (#5792).
-  defp install_output do
-    for {label, offer, kind, line, term} <- [
-          {"close", 7, 0, 0, :close},
-          {"retry", 7, 1, 0, :retry},
-          {"select", 7, 2, 4, {:select, 4}},
-          {"select_limits", @max64, 2, 0xFFFF_FFFF, {:select, 0xFFFF_FFFF}}
-        ] do
-      Messages.documented_gui_action(
-        "install_output_drawer_action",
-        label,
-        record(offer: u64(offer), kind: u8(kind), line: u32(line)),
-        &Protocol.decode_event/1,
-        {:ok, {:gui_action, {:install_output_drawer_action, offer, term}}}
-      )
-    end
-  end
-
   defp menus_and_review do
-    hover =
-      for {label, id, term} <- [
-            {"open", 0, :open},
-            {"actions", 1, :actions},
-            {"link", 2, {:link, 2}},
-            {"focus", 65_533, :focus},
-            {"copy", 65_534, :copy},
-            {"close", 65_535, :close}
-          ] do
-        a(
-          "hover_open_action",
-          label,
-          record(offer_id: u64(4), action_id: u16(id)),
-          {:hover_open_action, 4, term}
-        )
-      end
-
     reviews =
       for {kind, cmd} <- [
             {1, :task_review_keep},
@@ -1242,8 +959,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
         )
       end
 
-    hover ++
-      reviews ++
+    reviews ++
       [
         a(
           "task_review_action",

@@ -161,11 +161,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
       )
       when not is_service_action(action) and
              not (is_new_project_modal_surface_action(action) or
-                    action in [:new_project_modal_submit, :new_project_modal_cancel] or
                     (is_tuple(action) and
                        elem(action, 0) in [
                          :config_update,
-                         :new_project_modal_change,
                          :space_leader_gesture,
                          :text_commit,
                          :font_size_adjust,
@@ -369,9 +367,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
         state
     end
   end
-
-  defp dispatch_action(state, {:install_output_drawer_action, offer, action}),
-    do: MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow.click(state, offer, action)
 
   defp dispatch_action(state, {:surface_action, 0, offer, action_id, row_id}) do
     case {action_id, row_id} do
@@ -727,9 +722,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
        ),
        do: TaskReviewWorkflow.fit(state, window, generation, columns, rows)
 
-  defp dispatch_action(state, {:output_drawer_action, offer, stream, action}),
-    do: OutputDrawerWorkflow.click(state, offer, stream, action)
-
   defp dispatch_action(state, {:agent_notification_open, alert}),
     do: MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.open_alert(state, alert)
 
@@ -907,10 +899,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   defp dispatch_action(state, {:observatory_inspect, _pid_string}), do: state
 
-  defp dispatch_action(state, {:extension_panel_action, ext_name, action_name, context}) do
-    route_panel_action_to_extension(state, ext_name, action_name, context)
-  end
-
   # Agent-chat pin intents (#2654 slice 2). A frontend that owns its transcript
   # scroll locally reports crossing the bottom threshold; the BEAM tracks the
   # pin flag as the authority without moving the offset, so a round-trip
@@ -938,90 +926,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     )
   end
 
-  defp dispatch_action(state, {:hover_open_action, offer, action}),
-    do: MingaEditor.Shell.Traditional.HoverPopupWorkflow.activate_offer(state, offer, action)
-
-  defp dispatch_action(state, {:hover_focus, offer}),
-    do: MingaEditor.Shell.Traditional.HoverPopupWorkflow.activate_offer(state, offer, :focus)
-
   defp dispatch_action(state, {:empty_state_activate, item_id}) do
     Commands.Launchpad.activate(state, item_id)
   end
-
-  defp dispatch_action(state, {:empty_state_composer_focus, true}),
-    do: Commands.Launchpad.focus_composer(state)
-
-  defp dispatch_action(state, {:empty_state_composer_focus, false}),
-    do: Commands.Launchpad.blur_composer(state)
-
-  defp dispatch_action(state, {:empty_state_composer_change, text}),
-    do: Commands.Launchpad.change_composer(state, text)
-
-  defp dispatch_action(state, :empty_state_composer_submit),
-    do: Commands.Launchpad.submit_composer(state)
-
-  defp dispatch_action(state, :empty_state_composer_insert_newline),
-    do: Commands.Launchpad.insert_composer_newline(state)
-
-  defp dispatch_action(state, :empty_state_pick_model),
-    do: Commands.Launchpad.pick_model(state)
-
-  defp dispatch_action(state, :empty_state_review),
-    do: Commands.Launchpad.review(state)
-
-  defp dispatch_action(state, {:new_project_modal_change, path_text}),
-    do: Commands.Launchpad.new_project_modal_change(state, path_text)
-
-  defp dispatch_action(state, :new_project_modal_submit),
-    do: Commands.Launchpad.new_project_modal_submit(state)
-
-  defp dispatch_action(state, :new_project_modal_cancel),
-    do: Commands.Launchpad.new_project_modal_cancel(state)
-
-  defp dispatch_action(state, {:onboarding_select_step, step_id}),
-    do: Commands.Onboarding.select_step(state, step_id)
-
-  defp dispatch_action(state, :onboarding_next),
-    do: Commands.Onboarding.next(state)
-
-  defp dispatch_action(state, :onboarding_back),
-    do: Commands.Onboarding.back(state)
-
-  defp dispatch_action(state, :onboarding_finish),
-    do: Commands.Onboarding.finish(state, async?: true)
-
-  defp dispatch_action(state, :onboarding_skip),
-    do: Commands.Onboarding.skip(state)
-
-  defp dispatch_action(state, :onboarding_cancel),
-    do: Commands.Onboarding.cancel(state)
-
-  defp dispatch_action(state, {:onboarding_set_editing_model, model}),
-    do: Commands.Onboarding.set_editing_model(state, model)
-
-  defp dispatch_action(state, {:onboarding_set_theme, theme_id}),
-    do: Commands.Onboarding.set_theme(state, theme_id)
-
-  defp dispatch_action(state, {:onboarding_set_font_family, font_family}),
-    do: Commands.Onboarding.set_font_family(state, font_family)
-
-  defp dispatch_action(state, {:onboarding_custom_font_focus, focused?}),
-    do: Commands.Onboarding.set_custom_font_focus(state, focused?)
-
-  defp dispatch_action(state, {:onboarding_custom_font_change, text}),
-    do: Commands.Onboarding.set_custom_font_change(state, text)
-
-  defp dispatch_action(state, {:onboarding_set_font_size, size}),
-    do: Commands.Onboarding.set_font_size(state, size)
-
-  defp dispatch_action(state, {:onboarding_set_font_ligatures, enabled?}),
-    do: Commands.Onboarding.set_font_ligatures(state, enabled?)
-
-  defp dispatch_action(state, :onboarding_copy_config_preview),
-    do: Commands.Onboarding.copy_config_preview(state)
-
-  defp dispatch_action(state, {:onboarding_set_available_fonts, families}),
-    do: Commands.Onboarding.set_available_fonts(state, families)
 
   defp dispatch_action(state, {:onboarding_toggle_ai_plugin, plugin_id, selected?}),
     do: Commands.Onboarding.toggle_ai_plugin(state, plugin_id, selected?)
@@ -1599,18 +1506,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   defp dispatch_action(state, {:extension_action, _extension_id, _action, _payload} = action) do
     dispatch_to_active_shell(state, action)
-  end
-
-  # Float popup dismiss (#2338). A click outside the rendered float popup but
-  # inside its overlay band routes here, the same dismiss intent the keyboard
-  # quit key reaches (MingaEditor.Input.Popup). The float popup has two sources
-  # (MingaEditor.RenderModel.UI.FloatPopupBuilder), so dismissal mirrors them:
-  # an observatory inspection float clears via Observatory.inspect_process("")
-  # (set_observatory_inspection nil); a :float popup window closes via the popup
-  # lifecycle. Observatory inspection is checked first because it is the higher-
-  # priority float source in the builder. With neither present this is a no-op.
-  defp dispatch_action(state, :float_popup_dismiss) do
-    dismiss_float_popup(state)
   end
 
   # Catch-all for unrecognized actions: log and return state unchanged.

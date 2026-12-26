@@ -235,21 +235,6 @@ defmodule Minga.Protocol.Encode do
   def encode_operation_status(:stale), do: 8
   def encode_operation_status(_), do: 1
 
-  @spec encode_install_stage(atom()) :: non_neg_integer()
-  def encode_install_stage(:waiting), do: 0
-  def encode_install_stage(:resolving), do: 1
-  def encode_install_stage(:downloading), do: 2
-  def encode_install_stage(:compiling), do: 3
-  def encode_install_stage(:ready), do: 4
-  def encode_install_stage(:failed), do: 5
-  def encode_install_stage(_), do: 0
-
-  @spec encode_install_output_action(atom()) :: non_neg_integer()
-  def encode_install_output_action(:close), do: 0
-  def encode_install_output_action(:retry), do: 1
-  def encode_install_output_action(:select), do: 2
-  def encode_install_output_action(_), do: 0
-
   @spec encode_structured_list_surface(atom()) :: non_neg_integer()
   def encode_structured_list_surface(:diagnostics), do: 0
   def encode_structured_list_surface(:quickfix), do: 1
@@ -1127,21 +1112,6 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
-  @spec encode_output_drawer_row(map()) :: iodata()
-  def encode_output_drawer_row(model), do: encode_output_drawer_row(model, :output_drawer_row, [])
-
-  @spec encode_output_drawer_row(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
-  defp encode_output_drawer_row(model, command, path) do
-    [
-      (fn value -> validate_uint!(command, [:id | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :id)),
-      (fn value -> validate_uint!(command, [:level | path], value, 255); <<value::8>> end).(Map.fetch!(model, :level)),
-      (fn value -> validate_uint!(command, [:subsystem | path], value, 255); <<value::8>> end).(Map.fetch!(model, :subsystem)),
-      (fn value -> validate_uint!(command, [:ts_secs | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :ts_secs)),
-      (fn value -> validate_uint!(command, [:has_source | path], value, 255); <<value::8>> end).(Map.fetch!(model, :has_source)),
-      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:text | path], byte_size(bin), 4294967295); <<byte_size(bin)::32, bin::binary>> end).(Map.fetch!(model, :text)),
-    ]
-  end
-
   @spec encode_tasks_drawer_line(map()) :: iodata()
   def encode_tasks_drawer_line(model), do: encode_tasks_drawer_line(model, :tasks_drawer_line, [])
 
@@ -1169,29 +1139,6 @@ defmodule Minga.Protocol.Encode do
       (fn items -> count = Enum.count(items); validate_uint!(command, [:detail | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_tasks_drawer_line(value, command, [index | [:detail | path]]) end)] end).(Map.fetch!(model, :detail)),
       (fn items -> count = Enum.count(items); validate_uint!(command, [:actions | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_tasks_drawer_hint(value, command, [index | [:actions | path]]) end)] end).(Map.fetch!(model, :actions)),
       (fn value -> validate_uint!(command, [:approval_offer | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :approval_offer)),
-    ]
-  end
-
-  @spec encode_install_output_hint(map()) :: iodata()
-  def encode_install_output_hint(model), do: encode_install_output_hint(model, :install_output_hint, [])
-
-  @spec encode_install_output_hint(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
-  defp encode_install_output_hint(model, command, path) do
-    [
-      (fn value -> validate_uint!(command, [:action | path], value, 255); <<value::8>> end).(encode_install_output_action(Map.fetch!(model, :action))),
-      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:key | path], byte_size(bin), 255); <<byte_size(bin)::8, bin::binary>> end).(Map.fetch!(model, :key)),
-      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :label)),
-    ]
-  end
-
-  @spec encode_install_output_line(map()) :: iodata()
-  def encode_install_output_line(model), do: encode_install_output_line(model, :install_output_line, [])
-
-  @spec encode_install_output_line(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
-  defp encode_install_output_line(model, command, path) do
-    [
-      (fn value -> validate_uint!(command, [:id | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :id)),
-      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:text | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :text)),
     ]
   end
 
@@ -3164,36 +3111,6 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
-  @spec encode_gui_hover_popup(map()) :: iodata()
-  def encode_gui_hover_popup(model), do: encode_gui_hover_popup(model, :gui_hover_popup, [])
-
-  @spec encode_gui_hover_popup(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
-  defp encode_gui_hover_popup(model, command, path) do
-    [
-      (fn value -> validate_uint!(command, [:visible | path], value, 255); <<value::8>> end).(Map.fetch!(model, :visible)),
-    ]
-  end
-
-  @spec encode_gui_signature_help(map()) :: iodata()
-  def encode_gui_signature_help(model), do: encode_gui_signature_help(model, :gui_signature_help, [])
-
-  @spec encode_gui_signature_help(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
-  defp encode_gui_signature_help(model, command, path) do
-    [
-      (fn value -> validate_uint!(command, [:visible | path], value, 255); <<value::8>> end).(Map.fetch!(model, :visible)),
-    ]
-  end
-
-  @spec encode_gui_float_popup(map()) :: iodata()
-  def encode_gui_float_popup(model), do: encode_gui_float_popup(model, :gui_float_popup, [])
-
-  @spec encode_gui_float_popup(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
-  defp encode_gui_float_popup(model, command, path) do
-    [
-      (fn value -> validate_uint!(command, [:visible | path], value, 255); <<value::8>> end).(Map.fetch!(model, :visible)),
-    ]
-  end
-
   @spec encode_gui_split_separators(map()) :: iodata()
   def encode_gui_split_separators(model), do: encode_gui_split_separators(model, :gui_split_separators, [])
 
@@ -3290,28 +3207,6 @@ defmodule Minga.Protocol.Encode do
       (fn value -> validate_uint!(command, [:has_empty | path], value, 255); <<value::8>> end).(Map.fetch!(model, :has_empty)),
       encode_empty_list(Map.fetch!(model, :empty), command, [:empty | path]),
       (fn value -> validate_uint!(command, [:key_offer | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :key_offer)),
-    ]
-  end
-
-  @spec encode_gui_install_output_drawer(map()) :: iodata()
-  def encode_gui_install_output_drawer(model), do: encode_gui_install_output_drawer(model, :gui_install_output_drawer, [])
-
-  @spec encode_gui_install_output_drawer(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
-  defp encode_gui_install_output_drawer(model, command, path) do
-    [
-      (fn value -> validate_uint!(command, [:offer | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :offer)),
-      (fn value -> validate_uint!(command, [:focused | path], value, 255); <<value::8>> end).(Map.fetch!(model, :focused)),
-      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:name | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :name)),
-      (fn value -> validate_uint!(command, [:stage | path], value, 255); <<value::8>> end).(encode_install_stage(Map.fetch!(model, :stage))),
-      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:stage_label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :stage_label)),
-      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:caption | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :caption)),
-      (fn items -> count = Enum.count(items); validate_uint!(command, [:hints | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_install_output_hint(value, command, [index | [:hints | path]]) end)] end).(Map.fetch!(model, :hints)),
-      (fn value -> validate_uint!(command, [:follow | path], value, 255); <<value::8>> end).(Map.fetch!(model, :follow)),
-      (fn value -> validate_uint!(command, [:selected_id | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :selected_id)),
-      (fn value -> validate_uint!(command, [:marked_id | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :marked_id)),
-      (fn value -> validate_uint!(command, [:replace_lines | path], value, 255); <<value::8>> end).(Map.fetch!(model, :replace_lines)),
-      (fn value -> validate_uint!(command, [:first_retained_id | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :first_retained_id)),
-      (fn items -> count = Enum.count(items); validate_uint!(command, [:lines | path], count, 4294967295); [<<count::32>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_install_output_line(value, command, [index | [:lines | path]]) end)] end).(Map.fetch!(model, :lines)),
     ]
   end
 
@@ -3439,34 +3334,6 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
-  @spec encode_gui_output_drawer(map()) :: iodata()
-  def encode_gui_output_drawer(model), do: encode_gui_output_drawer(model, :gui_output_drawer, [])
-
-  @spec encode_gui_output_drawer(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
-  defp encode_gui_output_drawer(model, command, path) do
-    [
-      (fn value -> validate_uint!(command, [:offer | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :offer)),
-      (fn value -> validate_uint!(command, [:stream_instance | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :stream_instance)),
-      (fn value -> validate_uint!(command, [:focused | path], value, 255); <<value::8>> end).(Map.fetch!(model, :focused)),
-      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:title | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :title)),
-      (fn value -> validate_uint!(command, [:level_mask | path], value, 255); <<value::8>> end).(Map.fetch!(model, :level_mask)),
-      (fn value -> validate_uint!(command, [:subsystem_mask | path], value, 255); <<value::8>> end).(Map.fetch!(model, :subsystem_mask)),
-      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:query | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :query)),
-      (fn value -> validate_uint!(command, [:selected_id | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :selected_id)),
-      (fn value -> validate_uint!(command, [:follow | path], value, 255); <<value::8>> end).(Map.fetch!(model, :follow)),
-      (fn value -> validate_uint!(command, [:height_percent | path], value, 255); <<value::8>> end).(Map.fetch!(model, :height_percent)),
-      (fn value -> validate_uint!(command, [:replace_rows | path], value, 255); <<value::8>> end).(Map.fetch!(model, :replace_rows)),
-      (fn value -> validate_uint!(command, [:first_retained_id | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :first_retained_id)),
-      (fn items -> count = Enum.count(items); validate_uint!(command, [:rows | path], count, 65535); [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_output_drawer_row(value, command, [index | [:rows | path]]) end)] end).(Map.fetch!(model, :rows)),
-      (fn value -> validate_uint!(command, [:anchor_id | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :anchor_id)),
-      (fn value -> validate_uint!(command, [:resume_generation | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :resume_generation)),
-      (fn value -> validate_uint!(command, [:scroll_sequence | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :scroll_sequence)),
-      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:level_label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :level_label)),
-      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:subsystem_label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :subsystem_label)),
-      (fn value -> validate_uint!(command, [:filters_changed | path], value, 255); <<value::8>> end).(Map.fetch!(model, :filters_changed)),
-    ]
-  end
-
   @spec encode_gui_agent_queue(map()) :: iodata()
   def encode_gui_agent_queue(model), do: encode_gui_agent_queue(model, :gui_agent_queue, [])
 
@@ -3574,16 +3441,6 @@ defmodule Minga.Protocol.Encode do
   defp encode_gui_extension_overlay(model, command, path) do
     [
       (fn items -> count = Enum.count(items); validate_uint!(command, [:entries | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_extension_overlay_entry(value, command, [index | [:entries | path]]) end)] end).(Map.fetch!(model, :entries)),
-    ]
-  end
-
-  @spec encode_gui_extension_panel(map()) :: iodata()
-  def encode_gui_extension_panel(model), do: encode_gui_extension_panel(model, :gui_extension_panel, [])
-
-  @spec encode_gui_extension_panel(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
-  defp encode_gui_extension_panel(model, command, path) do
-    [
-      (fn value -> validate_uint!(command, [:panel_count | path], value, 255); <<value::8>> end).(Map.fetch!(model, :panel_count)),
     ]
   end
 

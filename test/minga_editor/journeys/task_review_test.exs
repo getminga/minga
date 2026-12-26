@@ -592,7 +592,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
 
     send(
       ctx.editor,
-      {:minga_input, {:gui_action, {:hover_open_action, popup.offer_id, {:link, id}}}}
+      {:minga_input, {:gui_action, {:surface_action, 128, popup.offer_id, "link", id}}}
     )
 
     assert_review_diagnostics(ctx, uri)

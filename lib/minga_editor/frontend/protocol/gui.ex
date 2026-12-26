@@ -24,13 +24,8 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   | 0x79   | gui_gutter_sep  | Gutter separator col + color   |
   | 0x7A   | gui_cursorline  | Cursorline row + bg color      |
   | 0x7B   | gui_gutter      | Structured gutter data         |
-  | 0xB4   | gui_output_drawer | Messages or Warnings and retained matching rows |
-  | 0xBA   | gui_install_output_drawer | Show output for one extension install |
   | 0x7D   | gui_picker_preview | Picker preview content      |
   | 0x7F   | gui_minibuffer  | Native minibuffer + candidates|
-  | 0x81   | gui_hover_popup | Native hover tooltip popup    |
-  | 0x82   | gui_signature_help | Signature help popup       |
-  | 0x83   | gui_float_popup | Float popup window            |
   | 0x84   | gui_split_separators | Split pane separator lines |
   | 0x85   | gui_git_status       | Git status panel data      |
   | 0x97   | gui_config_state    | Settings panel state       |
@@ -67,7 +62,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   | 0x1D       | git_commit           |
   | 0x1E       | git_open_file        |
   | 0x3D       | file_tree_open_in_split |
-  | 0x3F       | hover_open_action       |
   | 0x40       | file_tree_drop          |
   | 0x41       | fold_toggle_at_line     |
   | 0x42       | git_open_diff           |
@@ -77,7 +71,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   | 0x4D       | observatory_inspect     |
   | 0x4E       | font_size_adjust        |
   | 0x4F       | timeline_navigate       |
-  | 0x50       | extension_panel_action  |
   | 0x51       | search_query            |
   | 0x52       | search_next             |
   | 0x53       | search_prev             |
@@ -99,7 +92,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   | 0x71       | tasks_drawer_action     |
   | 0x72       | agent_notification_open |
   | 0x76       | agent_queue_action      |
-  | 0x7E       | hover_focus             |
   | 0x88       | chat_visible_anchor     |
 
   """
@@ -119,30 +111,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @op_gui_extension_runtime Opcodes.gui_extension_runtime()
 
   @gui_action_empty_state_activate Opcodes.gui_action_empty_state_activate()
-  @gui_action_empty_state_composer_focus Opcodes.gui_action_empty_state_composer_focus()
-  @gui_action_empty_state_composer_change Opcodes.gui_action_empty_state_composer_change()
-  @gui_action_empty_state_composer_submit Opcodes.gui_action_empty_state_composer_submit()
-  @gui_action_empty_state_composer_insert_newline Opcodes.gui_action_empty_state_composer_insert_newline()
-  @gui_action_empty_state_pick_model Opcodes.gui_action_empty_state_pick_model()
-  @gui_action_empty_state_review Opcodes.gui_action_empty_state_review()
-  @gui_action_new_project_modal_change Opcodes.gui_action_new_project_modal_change()
-  @gui_action_new_project_modal_submit Opcodes.gui_action_new_project_modal_submit()
-  @gui_action_new_project_modal_cancel Opcodes.gui_action_new_project_modal_cancel()
-  @gui_action_onboarding_select_step Opcodes.gui_action_onboarding_select_step()
-  @gui_action_onboarding_next Opcodes.gui_action_onboarding_next()
-  @gui_action_onboarding_back Opcodes.gui_action_onboarding_back()
-  @gui_action_onboarding_finish Opcodes.gui_action_onboarding_finish()
-  @gui_action_onboarding_skip Opcodes.gui_action_onboarding_skip()
-  @gui_action_onboarding_cancel Opcodes.gui_action_onboarding_cancel()
-  @gui_action_onboarding_set_editing_model Opcodes.gui_action_onboarding_set_editing_model()
-  @gui_action_onboarding_set_theme Opcodes.gui_action_onboarding_set_theme()
-  @gui_action_onboarding_set_font_family Opcodes.gui_action_onboarding_set_font_family()
-  @gui_action_onboarding_custom_font_focus Opcodes.gui_action_onboarding_custom_font_focus()
-  @gui_action_onboarding_custom_font_change Opcodes.gui_action_onboarding_custom_font_change()
-  @gui_action_onboarding_set_font_size Opcodes.gui_action_onboarding_set_font_size()
-  @gui_action_onboarding_set_font_ligatures Opcodes.gui_action_onboarding_set_font_ligatures()
-  @gui_action_onboarding_copy_config_preview Opcodes.gui_action_onboarding_copy_config_preview()
-  @gui_action_onboarding_set_available_fonts Opcodes.gui_action_onboarding_set_available_fonts()
   @gui_action_onboarding_toggle_ai_plugin Opcodes.gui_action_onboarding_toggle_ai_plugin()
   @gui_action_onboarding_set_apple_intelligence Opcodes.gui_action_onboarding_set_apple_intelligence()
   @gui_action_onboarding_oauth_start Opcodes.gui_action_onboarding_oauth_start()
@@ -158,7 +126,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @gui_action_onboarding_retry_failed Opcodes.gui_action_onboarding_retry_failed()
   @gui_action_onboarding_open_home Opcodes.gui_action_onboarding_open_home()
   @gui_action_toggle_panel Opcodes.gui_action_toggle_panel()
-  @gui_action_output_drawer_action Opcodes.gui_action_output_drawer_action()
   @gui_action_open_file Opcodes.gui_action_open_file()
   @gui_action_file_tree_collapse_all Opcodes.gui_action_file_tree_collapse_all()
   @gui_action_file_tree_refresh Opcodes.gui_action_file_tree_refresh()
@@ -170,7 +137,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @gui_action_agent_composer_queue Opcodes.gui_action_agent_composer_queue()
   @gui_action_agent_start_remedy Opcodes.gui_action_agent_start_remedy()
   @gui_action_tasks_drawer_action Opcodes.gui_action_tasks_drawer_action()
-  @gui_action_install_output_drawer_action Opcodes.gui_action_install_output_drawer_action()
   @gui_action_surface_action Opcodes.gui_action_surface_action()
   @gui_action_surface_action_payload Opcodes.gui_action_surface_action_payload()
   @gui_action_task_review_action Opcodes.gui_action_task_review_action()
@@ -211,8 +177,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @gui_action_git_fetch Opcodes.gui_action_git_fetch()
   @gui_action_git_commit_amend Opcodes.gui_action_git_commit_amend()
   @gui_action_git_pull_and_retry Opcodes.gui_action_git_pull_and_retry()
-  @gui_action_hover_open_action Opcodes.gui_action_hover_open_action()
-  @gui_action_hover_focus Opcodes.gui_action_hover_focus()
   @gui_action_file_tree_drop Opcodes.gui_action_file_tree_drop()
   @gui_action_fold_toggle_at_line Opcodes.gui_action_fold_toggle_at_line()
   @gui_action_git_open_diff Opcodes.gui_action_git_open_diff()
@@ -222,9 +186,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @gui_action_notification_action Opcodes.gui_action_notification_action()
   @gui_action_observatory_inspect Opcodes.gui_action_observatory_inspect()
   @gui_action_font_size_adjust Opcodes.gui_action_font_size_adjust()
-  @gui_action_extension_panel_action Opcodes.gui_action_extension_panel_action()
   @gui_action_extension_action Opcodes.gui_action_extension_action()
-  @gui_action_float_popup_dismiss Opcodes.gui_action_float_popup_dismiss()
   @gui_action_chat_scrolled_away_from_bottom Opcodes.gui_action_chat_scrolled_away_from_bottom()
   @gui_action_chat_returned_to_bottom Opcodes.gui_action_chat_returned_to_bottom()
   @gui_action_chat_visible_anchor Opcodes.gui_action_chat_visible_anchor()
@@ -283,22 +245,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
 
   # ── Types ──
 
-  @typedoc "An operation on one offered output drawer and its retained rows."
-  @type output_action ::
-          :close
-          | :reset_filters
-          | :latest
-          | :open_query
-          | :open_levels
-          | :open_subsystems
-          | {:visit | :select, pos_integer()}
-          | {:scrolled_away, pos_integer(), pos_integer()}
-          | {:viewport, pos_integer(), non_neg_integer()}
-          | {:toggle_level, 0..3}
-          | {:toggle_subsystem, 0..7}
-          | {:query, String.t()}
-          | {:resize, 10..60}
-
   @typedoc """
   A text position a frontend names exactly as `editor_text_event` does: the window, its presentation, and the row and UTF-16 offset in that presentation.
   """
@@ -319,30 +265,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @typedoc "A semantic GUI action from the frontend."
   @type gui_action ::
           {:empty_state_activate, item_id :: String.t()}
-          | {:empty_state_composer_focus, boolean()}
-          | {:empty_state_composer_change, String.t()}
-          | :empty_state_composer_submit
-          | :empty_state_composer_insert_newline
-          | :empty_state_pick_model
-          | :empty_state_review
-          | {:new_project_modal_change, String.t()}
-          | :new_project_modal_submit
-          | :new_project_modal_cancel
-          | {:onboarding_select_step, String.t()}
-          | :onboarding_next
-          | :onboarding_back
-          | :onboarding_finish
-          | :onboarding_skip
-          | :onboarding_cancel
-          | {:onboarding_set_editing_model, :vim | :cua}
-          | {:onboarding_set_theme, String.t()}
-          | {:onboarding_set_font_family, String.t()}
-          | {:onboarding_custom_font_focus, boolean()}
-          | {:onboarding_custom_font_change, String.t()}
-          | {:onboarding_set_font_size, non_neg_integer()}
-          | {:onboarding_set_font_ligatures, boolean()}
-          | :onboarding_copy_config_preview
-          | {:onboarding_set_available_fonts, [String.t()]}
           | {:onboarding_toggle_ai_plugin, String.t(), boolean()}
           | {:onboarding_set_apple_intelligence, boolean()}
           | :onboarding_oauth_start
@@ -358,7 +280,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
           | :onboarding_retry_failed
           | :onboarding_open_home
           | {:toggle_panel, panel :: non_neg_integer()}
-          | {:output_drawer_action, pos_integer(), pos_integer(), output_action()}
           | {:open_file, path :: String.t()}
           | {:file_tree_edit_confirm, token :: non_neg_integer(), text :: String.t()}
           | :file_tree_edit_cancel
@@ -377,8 +298,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
              {:click, row_id :: String.t(), action :: String.t()}
              | {:key, codepoint :: non_neg_integer(), modifiers :: byte()},
              {offer :: non_neg_integer(), target_visible? :: boolean()}}
-          | {:install_output_drawer_action, non_neg_integer(),
-             MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow.action()}
           | {:surface_action, 0..5 | 7 | 128 | 129 | 130 | 131 | 192 | 193 | 194, pos_integer(),
              binary(), non_neg_integer()}
           | {:surface_action_payload, 0..7 | 128..131 | 192 | 193 | 194, pos_integer(), binary(),
@@ -440,9 +359,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
              line :: non_neg_integer()}
           | {:scroll_to_visual_rank, window_id :: non_neg_integer(),
              presentation_id :: non_neg_integer(), rank :: non_neg_integer()}
-          | {:hover_open_action, offer_id :: pos_integer(),
-             :open | :actions | :focus | :copy | :close | {:link, pos_integer()}}
-          | {:hover_focus, offer_id :: pos_integer()}
           | :system_will_sleep
           | :system_did_wake
           | {:system_will_unmount, volume_path :: String.t()}
@@ -473,11 +389,8 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
           | {:search_replace, replacement :: String.t()}
           | {:search_replace_all, replacement :: String.t()}
           | :search_dismiss
-          | {:extension_panel_action, ext_name :: String.t(), action_name :: String.t(),
-             context :: map()}
           | {:extension_action, extension_id :: String.t(), action :: String.t(),
              payload :: binary()}
-          | :float_popup_dismiss
           | :chat_scrolled_away_from_bottom
           | :chat_returned_to_bottom
           | {:chat_visible_anchor, epoch :: non_neg_integer(), entry_id :: non_neg_integer(),
@@ -870,106 +783,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   def decode_gui_action(@gui_action_empty_state_activate, <<len::8, id::binary-size(len)>>),
     do: {:ok, {:empty_state_activate, id}}
 
-  def decode_gui_action(@gui_action_empty_state_composer_focus, <<focused::8>>),
-    do: {:ok, {:empty_state_composer_focus, focused != 0}}
-
-  def decode_gui_action(
-        @gui_action_empty_state_composer_change,
-        <<len::16, text::binary-size(len)>>
-      ),
-      do: {:ok, {:empty_state_composer_change, text}}
-
-  def decode_gui_action(@gui_action_empty_state_composer_submit, <<>>),
-    do: {:ok, :empty_state_composer_submit}
-
-  def decode_gui_action(@gui_action_empty_state_composer_insert_newline, <<>>),
-    do: {:ok, :empty_state_composer_insert_newline}
-
-  def decode_gui_action(@gui_action_empty_state_pick_model, <<>>),
-    do: {:ok, :empty_state_pick_model}
-
-  def decode_gui_action(@gui_action_empty_state_review, <<>>),
-    do: {:ok, :empty_state_review}
-
-  def decode_gui_action(
-        @gui_action_new_project_modal_change,
-        <<len::16, path_text::binary-size(len)>>
-      ),
-      do: {:ok, {:new_project_modal_change, path_text}}
-
-  def decode_gui_action(@gui_action_new_project_modal_submit, <<>>),
-    do: {:ok, :new_project_modal_submit}
-
-  def decode_gui_action(@gui_action_new_project_modal_cancel, <<>>),
-    do: {:ok, :new_project_modal_cancel}
-
-  def decode_gui_action(
-        @gui_action_onboarding_select_step,
-        <<len::8, step_id::binary-size(len)>>
-      ),
-      do: {:ok, {:onboarding_select_step, step_id}}
-
-  def decode_gui_action(@gui_action_onboarding_next, <<>>), do: {:ok, :onboarding_next}
-  def decode_gui_action(@gui_action_onboarding_back, <<>>), do: {:ok, :onboarding_back}
-  def decode_gui_action(@gui_action_onboarding_finish, <<>>), do: {:ok, :onboarding_finish}
-  def decode_gui_action(@gui_action_onboarding_skip, <<>>), do: {:ok, :onboarding_skip}
-  def decode_gui_action(@gui_action_onboarding_cancel, <<>>), do: {:ok, :onboarding_cancel}
-
-  def decode_gui_action(@gui_action_onboarding_set_editing_model, <<0::8>>),
-    do: {:ok, {:onboarding_set_editing_model, :vim}}
-
-  def decode_gui_action(@gui_action_onboarding_set_editing_model, <<1::8>>),
-    do: {:ok, {:onboarding_set_editing_model, :cua}}
-
-  def decode_gui_action(
-        @gui_action_onboarding_set_theme,
-        <<len::16, theme_id::binary-size(len)>>
-      ),
-      do: {:ok, {:onboarding_set_theme, theme_id}}
-
-  def decode_gui_action(
-        @gui_action_onboarding_set_font_family,
-        <<len::16, font_family::binary-size(len)>>
-      ),
-      do: {:ok, {:onboarding_set_font_family, font_family}}
-
-  def decode_gui_action(@gui_action_onboarding_custom_font_focus, <<0::8>>),
-    do: {:ok, {:onboarding_custom_font_focus, false}}
-
-  def decode_gui_action(@gui_action_onboarding_custom_font_focus, <<_nonzero::8>>),
-    do: {:ok, {:onboarding_custom_font_focus, true}}
-
-  def decode_gui_action(
-        @gui_action_onboarding_custom_font_change,
-        <<len::16, text::binary-size(len)>>
-      ),
-      do: {:ok, {:onboarding_custom_font_change, text}}
-
-  def decode_gui_action(@gui_action_onboarding_set_font_size, <<font_size::8>>),
-    do: {:ok, {:onboarding_set_font_size, font_size}}
-
-  def decode_gui_action(@gui_action_onboarding_set_font_ligatures, <<0::8>>),
-    do: {:ok, {:onboarding_set_font_ligatures, false}}
-
-  def decode_gui_action(@gui_action_onboarding_set_font_ligatures, <<_nonzero::8>>),
-    do: {:ok, {:onboarding_set_font_ligatures, true}}
-
-  def decode_gui_action(@gui_action_onboarding_copy_config_preview, <<>>),
-    do: {:ok, :onboarding_copy_config_preview}
-
-  def decode_gui_action(
-        @gui_action_onboarding_set_available_fonts,
-        <<len::16, families::binary-size(len)>>
-      ) do
-    parsed =
-      families
-      |> String.split("\n")
-      |> Enum.map(&String.trim/1)
-      |> Enum.reject(&(&1 == ""))
-
-    {:ok, {:onboarding_set_available_fonts, parsed}}
-  end
-
   def decode_gui_action(
         @gui_action_onboarding_toggle_ai_plugin,
         <<len::8, plugin_id::binary-size(len), selected::8>>
@@ -1057,39 +870,8 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   def decode_gui_action(@gui_action_onboarding_open_home, <<>>),
     do: {:ok, :onboarding_open_home}
 
-  def decode_gui_action(@gui_action_hover_open_action, <<offer::64, 0::16>>) when offer > 0,
-    do: {:ok, {:hover_open_action, offer, :open}}
-
-  def decode_gui_action(@gui_action_hover_open_action, <<offer::64, 1::16>>) when offer > 0,
-    do: {:ok, {:hover_open_action, offer, :actions}}
-
-  def decode_gui_action(@gui_action_hover_open_action, <<offer::64, 65_533::16>>) when offer > 0,
-    do: {:ok, {:hover_open_action, offer, :focus}}
-
-  def decode_gui_action(@gui_action_hover_open_action, <<offer::64, 65_534::16>>) when offer > 0,
-    do: {:ok, {:hover_open_action, offer, :copy}}
-
-  def decode_gui_action(@gui_action_hover_open_action, <<offer::64, 65_535::16>>) when offer > 0,
-    do: {:ok, {:hover_open_action, offer, :close}}
-
-  def decode_gui_action(@gui_action_hover_open_action, <<offer::64, id::16>>) when offer > 0,
-    do: {:ok, {:hover_open_action, offer, {:link, id}}}
-
-  def decode_gui_action(@gui_action_hover_focus, <<offer::64>>) when offer > 0,
-    do: {:ok, {:hover_focus, offer}}
-
   def decode_gui_action(@gui_action_toggle_panel, <<panel::8>>),
     do: {:ok, {:toggle_panel, panel}}
-
-  def decode_gui_action(
-        @gui_action_output_drawer_action,
-        <<offer::64, stream::32, payload::binary>>
-      )
-      when offer > 0 and stream > 0 do
-    with {:ok, action} <- decode_output_action(payload) do
-      {:ok, {:output_drawer_action, offer, stream, action}}
-    end
-  end
 
   def decode_gui_action(@gui_action_open_file, <<path_len::16, path::binary-size(path_len)>>),
     do: {:ok, {:open_file, path}}
@@ -1146,16 +928,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
       )
       when flags in [1, 3],
       do: {:ok, {:tasks_drawer_action, {:key, codepoint, modifiers}, {offer, flags == 3}}}
-
-  # A close or a retry carries no line, and a select names a line by its id; any other shape is malformed. A close is
-  # honoured whatever its offer, so it decodes for every offer.
-  def decode_gui_action(@gui_action_install_output_drawer_action, <<offer::64, kind, 0::32>>)
-      when kind in [0, 1],
-      do: {:ok, {:install_output_drawer_action, offer, elem({:close, :retry}, kind)}}
-
-  def decode_gui_action(@gui_action_install_output_drawer_action, <<offer::64, 2, line::32>>)
-      when line > 0,
-      do: {:ok, {:install_output_drawer_action, offer, {:select, line}}}
 
   def decode_gui_action(
         @gui_action_surface_action,
@@ -1711,15 +1483,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
     do: {:ok, {:font_size_adjust, :reset}}
 
   def decode_gui_action(
-        @gui_action_extension_panel_action,
-        <<ext_len::8, ext_name::binary-size(ext_len), action_len::8,
-          action_name::binary-size(action_len), context_rest::binary>>
-      ) do
-    context = decode_panel_action_context(context_rest)
-    {:ok, {:extension_panel_action, ext_name, action_name, context}}
-  end
-
-  def decode_gui_action(
         @gui_action_picker_query_changed,
         <<generation::32, edit_seq::32, query_len::16, query::binary-size(query_len)>>
       ) do
@@ -1772,8 +1535,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
 
   def decode_gui_action(@gui_action_extension_action, payload),
     do: decode_extension_action(payload)
-
-  def decode_gui_action(@gui_action_float_popup_dismiss, <<>>), do: {:ok, :float_popup_dismiss}
 
   def decode_gui_action(@gui_action_chat_scrolled_away_from_bottom, <<>>),
     do: {:ok, :chat_scrolled_away_from_bottom}
@@ -1843,35 +1604,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   end
 
   def decode_gui_action(_, _), do: :error
-
-  @spec decode_output_action(binary()) :: {:ok, output_action()} | :error
-  defp decode_output_action(<<0>>), do: {:ok, :close}
-  defp decode_output_action(<<1, id::32>>) when id > 0, do: {:ok, {:visit, id}}
-  defp decode_output_action(<<2, level>>) when level in 0..3, do: {:ok, {:toggle_level, level}}
-
-  defp decode_output_action(<<3, subsystem>>) when subsystem in 0..7,
-    do: {:ok, {:toggle_subsystem, subsystem}}
-
-  defp decode_output_action(<<4, size::16, query::binary-size(size)>>) do
-    if String.valid?(query), do: {:ok, {:query, query}}, else: :error
-  end
-
-  defp decode_output_action(<<5>>), do: {:ok, :reset_filters}
-
-  defp decode_output_action(<<6, id::32, sequence::32>>) when id > 0 and sequence > 0,
-    do: {:ok, {:scrolled_away, id, sequence}}
-
-  defp decode_output_action(<<7>>), do: {:ok, :latest}
-  defp decode_output_action(<<8, percent>>) when percent in 10..60, do: {:ok, {:resize, percent}}
-  defp decode_output_action(<<9, id::32>>) when id > 0, do: {:ok, {:select, id}}
-  defp decode_output_action(<<10>>), do: {:ok, :open_query}
-  defp decode_output_action(<<11>>), do: {:ok, :open_levels}
-  defp decode_output_action(<<12>>), do: {:ok, :open_subsystems}
-
-  defp decode_output_action(<<13, id::32, generation::32>>) when id > 0,
-    do: {:ok, {:viewport, id, generation}}
-
-  defp decode_output_action(_), do: :error
 
   @spec decode_peek_intent(byte(), binary(), binary(), {non_neg_integer(), non_neg_integer()}) ::
           MingaEditor.Agent.SubagentPeekWorkflow.click() | :error
@@ -2143,14 +1875,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
 
   defp valid_surface_action_payload?(_surface_id, _action_id, _row_id, _aux_id, _payload),
     do: true
-
-  @spec decode_panel_action_context(binary()) :: map()
-  defp decode_panel_action_context(<<0x01, index::16, _rest::binary>>), do: %{index: index}
-
-  defp decode_panel_action_context(<<0x02, id_len::8, id::binary-size(id_len), _rest::binary>>),
-    do: %{node_id: id}
-
-  defp decode_panel_action_context(_), do: %{}
 
   @spec decode_bool_byte(non_neg_integer()) :: {:ok, boolean()} | :error
   defp decode_bool_byte(0), do: {:ok, false}
