@@ -3134,7 +3134,8 @@ defmodule Minga.Buffer.UndoHistoryTest do
   defp press_reject(world) do
     case UndoHistory.undo_agent_session(world.history, world.version, world.doc) do
       {:ok, restore, history, summary} ->
-        assert UnitModel.exact_groups?(world.history, summary.groups)
+        assert {:ok, expected_text} =
+                 UnitModel.group_revert(world.history, text(world), summary.groups)
 
         # The walk repeats only when a step leaves the set, the held steps only grow, and a step held in one walk is
         # never reverted by a later one.
@@ -3149,8 +3150,7 @@ defmodule Minga.Buffer.UndoHistoryTest do
 
         after_world = install(world, restore, history)
 
-        assert text(after_world) ==
-                 UnitModel.reverted_groups_text(world.history, text(world), summary.groups)
+        assert text(after_world) == expected_text
 
         assert your_text(world) |> subsequence?(your_text(after_world))
         assert UnitModel.acyclic?(history)
@@ -3216,18 +3216,16 @@ defmodule Minga.Buffer.UndoHistoryTest do
   # Rejecting any single task either reverts exactly what the model's visibility rule says, for a task the model calls
   # exact on its own, or is refused while the model says it is not.
   defp assert_rejects_exact_or_refused(world) do
-    %{task_ticks: ticks} = world.history
+    expected =
+      UnitModel.task_reverts(world.history, text(world), Map.keys(world.history.task_ticks))
 
-    for {task, _tick} <- ticks do
+    for {task, outcome} <- expected do
       case UndoHistory.reject_task(world.history, task, world.version, world.doc) do
         {:ok, restore, _history, _count} ->
-          assert UnitModel.exact?(world.history, [task])
-
-          assert Document.content(restore.document) ==
-                   UnitModel.reverted_text(world.history, text(world), [task])
+          assert outcome == {:ok, Document.content(restore.document)}
 
         {:blocked, {:overlaps, _key}} ->
-          refute UnitModel.exact?(world.history, [task])
+          assert outcome == :blocked
       end
     end
   end
@@ -3387,7 +3385,7 @@ defmodule Minga.Buffer.UndoHistoryTest do
         before ++ mine ++ Enum.drop(rest, removed)
       end)
 
-    ambiguous? = ambiguous?(old, bytes)
+    exact_single_edit? = exact_single_edit?(kind, old, bytes, your_edits)
     bytes = Enum.map(bytes, fn {b, who, _id} -> {b, who} end)
     new_text = for {b, _who} <- bytes, into: <<>>, do: <<b>>
     world = edit(world, :user, 0, byte_size(text(world)), new_text)
@@ -3398,19 +3396,13 @@ defmodule Minga.Buffer.UndoHistoryTest do
     credited =
       for {from, to, {:minga, _task}, _key} <- spans, offset <- from..(to - 1)//1, do: offset
 
-    credited_bytes = Enum.map(credited, &:binary.at(new_text, &1))
-
     case kind do
       :distinct ->
-        assert MapSet.subset?(MapSet.new(credited_bytes), MapSet.new(surviving))
+        credited_bytes = MapSet.new(credited, &:binary.at(new_text, &1))
+        assert MapSet.subset?(credited_bytes, MapSet.new(surviving))
 
       :repeated ->
-        assert_repeated_kept(
-          credited,
-          surviving,
-          {old, new_text},
-          match?([_], your_edits) and not ambiguous?
-        )
+        assert_repeated_kept(credited, surviving, {old, new_text}, exact_single_edit?)
     end
 
     case UndoHistory.reject_task(world.history, {:minga, "task-1"}, world.version, world.doc) do
@@ -3432,6 +3424,9 @@ defmodule Minga.Buffer.UndoHistoryTest do
         :ok
     end
   end
+
+  defp exact_single_edit?(:repeated, old, current, [_edit]), do: not ambiguous?(old, current)
+  defp exact_single_edit?(_kind, _old, _current, _edits), do: false
 
   # Runs compaction slices until the history says it is done, checking P6 at the end.
   defp compact_fully(world, slice) do
