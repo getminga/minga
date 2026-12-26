@@ -407,6 +407,7 @@ defmodule Minga.Test.Storyboard.Render do
 
     session =
       session
+      |> Session.normalize_onboarding_fixture(name)
       |> Session.resize(target.grid_cols, target.grid_rows, target.text_inset)
       |> relay_prompt_fit(target.prompt_fit)
 

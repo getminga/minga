@@ -2052,7 +2052,62 @@ fn child() {
         "following custom_font_focused=0 echo after Tab must keep focus on the exact next Tab target"
     );
 
+    // One-line Step 2 preview hides the config card, so Tab skips the hidden Copy button.
     if next_tab_target != copy_btn.clone().upcast::<gtk::Widget>() {
+        assert!(window.child_focus(gtk::DirectionType::TabForward));
+        flush_events();
+        assert!(
+            !window_focus_inside(&window, &copy_btn),
+            "TabForward must skip the hidden Copy button when Step 2 has a single preview line"
+        );
+    }
+
+    // With multiple preview lines, the config card is shown and TabForward reaches Copy.
+    let mut multiline_preview = build_payload(
+        1,
+        b"",
+        sample_appearance(13, 1, 1, b"", OnboardingCustomFontStatus::Empty, b""),
+    );
+    multiline_preview.font_selection_seq = seq_reselect;
+    multiline_preview
+        .config_preview_lines
+        .push(OnboardingConfigPreviewLine {
+            line_number: 2,
+            is_active_step: 1,
+            twist_kind: OnboardingTwistKind::None,
+            tokens: vec![OnboardingToken {
+                text: b"set :theme, :catppuccin_latte".to_vec(),
+                tone: OnboardingTone::SyntaxFunction,
+            }],
+        });
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        multiline_preview,
+    );
+    surface.present(&chrome);
+    flush_events();
+    let copy_btn = find_button_by_label(&root, "Copy");
+    let sample_scroller = all_widgets(&root)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::ScrolledWindow>().ok())
+        .find(|s| {
+            all_widgets(s.upcast_ref())
+                .iter()
+                .any(|w| w.has_css_class("minga-onboarding-code-body"))
+        })
+        .expect("sample preview ScrolledWindow");
+    custom_entry.grab_focus();
+    flush_events();
+    assert!(window.child_focus(gtk::DirectionType::TabForward));
+    flush_events();
+    if !window_focus_inside(&window, &copy_btn) {
+        assert!(
+            window_focus_inside(&window, &sample_scroller),
+            "TabForward from custom_font_entry must reach the sample preview scroller or Copy button"
+        );
         assert!(window.child_focus(gtk::DirectionType::TabForward));
         flush_events();
         assert!(

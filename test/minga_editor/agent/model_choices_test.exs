@@ -35,11 +35,11 @@ defmodule MingaEditor.Agent.ModelChoicesTest do
 
     [sonnet_choice, codex_choice] = ModelChoices.choices([sonnet, codex], @none)
 
-    assert sonnet_choice.provider == "openai API"
+    assert sonnet_choice.provider == "OpenAI API"
     assert codex_choice.provider == "ChatGPT"
     assert Enum.map(sonnet_choice.levels, & &1.label) == ["Off", "Low", "Medium", "High"]
     assert ModelChoices.choose_level?(sonnet_choice)
-    assert ModelChoices.levels_title(sonnet_choice) == "Thinking · Claude Sonnet 5 on openai API"
+    assert ModelChoices.levels_title(sonnet_choice) == "Thinking · Claude Sonnet 5 on OpenAI API"
   end
 
   test "a model would use its remembered level, then the default, then the level in use, within what it supports" do

@@ -150,11 +150,13 @@ public enum ModelineMetrics {
         if segment.kind == "mode" {
             return textWidth(segment.text, weight: .semibold) + 2 * Spacing.sm
         }
-        let words = compact ? (segment.compact ?? "") : segment.text
+        let rawWords = compact ? (segment.compact ?? "") : segment.text
+        let (words, isUnsaved) = ModelineSegmentView.splitUnsavedMarker(rawWords, kind: segment.kind)
         let (step, semibold) = face(segment)
         let mark = ModelineSegmentView.hasMark(segment) ? ModelineSegmentView.markSize + (words.isEmpty ? 0 : Spacing.sm) : 0
+        let dot = isUnsaved ? Spacing.sm + PaneHeaderMetrics.modifiedDotSize : 0
         let detail = compact || segment.detail.isEmpty ? 0 : Spacing.sm + textWidth(segment.detail)
-        return mark + textWidth(words, step: step, weight: semibold ? .semibold : .regular) + detail
+        return mark + textWidth(words, step: step, weight: semibold ? .semibold : .regular) + dot + detail
     }
 
     /// The width of `text` set in `step`, by default the modeline's detail step.
@@ -230,6 +232,14 @@ struct ModelineSegmentView: View {
         }
     }
 
+    /// Splits the trailing `" ●"` dirty indicator from a filename segment so it renders as a crisp 5 pt dot.
+    static func splitUnsavedMarker(_ text: String, kind: String) -> (name: String, unsaved: Bool) {
+        if kind == "filename", text.hasSuffix(" ●") {
+            return (String(text.dropLast(2)), true)
+        }
+        return (text, false)
+    }
+
     @ViewBuilder
     private var content: some View {
         Group {
@@ -237,15 +247,22 @@ struct ModelineSegmentView: View {
                 modePill
             } else {
                 let (step, semibold) = ModelineMetrics.face(segment)
+                let (displayName, isUnsaved) = Self.splitUnsavedMarker(words, kind: segment.kind)
                 HStack(spacing: Spacing.sm) {
                     mark
-                    if !words.isEmpty {
-                        Text(words)
+                    if !displayName.isEmpty {
+                        Text(displayName)
                             .font(Typography.font(step, weight: semibold ? .semibold : .regular))
                             .foregroundStyle(foreground)
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .fixedSize(horizontal: true, vertical: false)
+                    }
+                    if isUnsaved {
+                        Circle()
+                            .fill(foreground)
+                            .frame(width: PaneHeaderMetrics.modifiedDotSize, height: PaneHeaderMetrics.modifiedDotSize)
+                            .accessibilityHidden(true)
                     }
                     if !compact && !segment.detail.isEmpty {
                         Text(segment.detail)

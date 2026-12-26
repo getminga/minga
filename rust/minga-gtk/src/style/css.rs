@@ -408,6 +408,11 @@ label.minga-mode-pill {{
   border-radius: {dot_radius}px;
   background-color: @minga_you;
 }}
+.minga-modeline-unsaved-dot {{
+  min-width: 5px;
+  min-height: 5px;
+  background-color: transparent;
+}}
 
 .minga-modeline button.minga-review-btn {{
   min-height: {pitch}px;
@@ -4672,7 +4677,7 @@ button.minga-onboarding-choice-card.minga-onboarding-choice-unselected:hover {{
   padding: {md}px {lg}px;
   border-radius: {inner_r}px;
   background-color: @minga_surface_bar;
-  border: 1px solid alpha(@minga_border, 0.25);
+  border: 1px solid alpha(@minga_border, 0.14);
   font-size: {body}px;
   color: @minga_text;
 }}
@@ -4681,7 +4686,7 @@ button.minga-onboarding-choice-card.minga-onboarding-choice-unselected:hover {{
   padding: {lg}px;
   border-radius: {inner_r}px;
   background-color: @minga_surface_bar;
-  border: 1px solid alpha(@minga_border, 0.28);
+  border: 1px solid alpha(@minga_border, 0.18);
 }}
 .minga-onboarding-palette-title {{
   font-size: {small}px;
@@ -4697,7 +4702,7 @@ button.minga-onboarding-choice-card.minga-onboarding-choice-unselected:hover {{
   padding: {sm}px 10px;
   border-radius: {btn_r}px;
   background-color: @minga_surface;
-  border: 1px solid alpha(@minga_border, 0.25);
+  border: 1px solid alpha(@minga_border, 0.14);
   font-size: {body}px;
   color: @minga_text;
 }}

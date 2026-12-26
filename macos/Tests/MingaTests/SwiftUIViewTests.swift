@@ -973,7 +973,7 @@ struct StatusBarViewViewTests {
             let view = ModelineSegmentView(segment: kept.segment, compact: kept.compact, mode: .normal, barHeight: 24, sendAction: nil)
             strings += try view.environment(\.themeColors, ThemeColors()).inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         }
-        for words in ["NORMAL", "1 needs you", "chrome_state.ex ●", "lib/minga_editor", "Minga's edit 1 of 2", "main", "1 working", "Elixir", "Ln 240, Col 31"] {
+        for words in ["NORMAL", "1 needs you", "chrome_state.ex", "lib/minga_editor", "Minga's edit 1 of 2", "main", "1 working", "Elixir", "Ln 240, Col 31"] {
             #expect(strings.contains(words), "missing \(words)")
         }
     }
@@ -3063,6 +3063,50 @@ struct MinibufferViewAccessibilityTests {
         try retained.tap()
 
         #expect(spy.actions.isEmpty)
+    }
+
+    @Test("Editable textPrompt keeps input bar while confirm prompt uses confirm header")
+    @MainActor func textPromptVsConfirmPromptLayout() throws {
+        // :text / :review_value prompts keep a cursor (showCursor == true).
+        let editableState = MinibufferState()
+        editableState.update(
+            visible: true, mode: .textPrompt, cursorPos: 3,
+            prompt: "Rename: ", input: "foo", context: "", selectedIndex: 0,
+            totalCandidates: 2, generation: 10,
+            rawCandidates: [
+                Wire.MinibufferCandidate(id: "Submit", matchScore: 0, label: "Submit", description: "", annotation: "↩", matchPositions: []),
+                Wire.MinibufferCandidate(id: "Cancel", matchScore: 0, label: "Cancel", description: "", annotation: "esc", matchPositions: []),
+            ]
+        )
+        let editableView = MinibufferView(state: editableState, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+        let editableTraits = try editableView.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(editableTraits.contains("foo"))
+
+        // :confirm / quit_prompt send cursorPos == 0xFFFF (showCursor == false).
+        let confirmState = MinibufferState()
+        confirmState.update(
+            visible: true, mode: .textPrompt, cursorPos: 0xFFFF,
+            prompt: "Quit Minga? 1 unsaved file", input: "", context: "", selectedIndex: 0,
+            totalCandidates: 2, generation: 11,
+            rawCandidates: [
+                Wire.MinibufferCandidate(id: "Save all and quit", matchScore: 0, label: "Save all and quit", description: "", annotation: "s", matchPositions: []),
+                Wire.MinibufferCandidate(id: "Cancel", matchScore: 0, label: "Cancel", description: "", annotation: "esc", matchPositions: []),
+            ]
+        )
+        let confirmView = MinibufferView(state: confirmState, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+        let confirmTexts = try confirmView.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(confirmTexts.first == "Quit Minga? 1 unsaved file")
+        #expect(try confirmView.inspect().findAll(ViewType.Button.self).count == 2)
+    }
+
+    @Test("HomePathFormatter preserves leading segment on non-absolute paths")
+    @MainActor func homePathFormatterHandlesRelativeTildePaths() {
+        #expect(HomePathFormatter.segmentMiddleTruncated("~/a/b/c", maxCharacters: 7) == "~/a/b/c")
+        #expect(HomePathFormatter.segmentMiddleTruncated("~/aa/bb/cc", maxCharacters: 9) == "~/…/bb/cc")
+        #expect(HomePathFormatter.segmentMiddleTruncated("~/very-long-dir/nested/project", maxCharacters: 20) == "~/…/nested/project")
+        #expect(HomePathFormatter.segmentMiddleTruncated("/private/var/folders/long/project", maxCharacters: 24) == "/private/…/long/project")
     }
 }
 

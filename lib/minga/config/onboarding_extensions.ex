@@ -44,7 +44,7 @@ defmodule Minga.Config.OnboardingExtensions do
       hex: "minga_claude_bridge",
       version: "~> 0.1",
       git: "https://github.com/getminga/minga-claude-bridge",
-      install_guidance: "Install the claude CLI and ensure it is on PATH.",
+      install_guidance: "Install claude CLI on PATH.",
       supported_sources_note: "Available from Hex and Git."
     },
     %{
@@ -59,7 +59,7 @@ defmodule Minga.Config.OnboardingExtensions do
       hex: "minga_antigravity",
       version: nil,
       git: "https://github.com/getminga/minga-antigravity",
-      install_guidance: "Install the agy CLI and ensure it is on PATH.",
+      install_guidance: "Install agy CLI on PATH.",
       supported_sources_note: "Git only until a compatible Hex release is confirmed."
     }
   ]
