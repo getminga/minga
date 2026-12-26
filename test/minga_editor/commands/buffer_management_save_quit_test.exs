@@ -933,11 +933,8 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
   end
 
   test "native quit shows the quit prompt only once Needs decision is delivered under backpressure" do
-    ctx = start_editor("draft")
-    buffer = active_buffer(ctx)
+    {state, buffer} = native_quit_state("draft", [:unwritable, :accepted, :accepted])
     :ok = Buffer.insert_text(buffer, " changed")
-    port = lifecycle_port(self(), [:unwritable, :accepted, :accepted])
-    state = install_lifecycle_port(editor_state(ctx), port)
 
     state = BufferManagement.handle_application_quit_request(state, 31)
 
@@ -966,11 +963,9 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
 
   test "native quit replies Cancelled without replacing a foreground modal or editor quit prompt" do
     for owner <- [:picker, :prompt, :conflict, :editor_quit] do
-      ctx = start_editor("draft")
-      :ok = Buffer.insert_text(active_buffer(ctx), " changed")
-      port = lifecycle_port(self(), [:accepted])
-
-      state = ctx |> editor_state() |> install_lifecycle_port(port) |> open_quit_blocker(owner)
+      {state, buffer} = native_quit_state("draft")
+      :ok = Buffer.insert_text(buffer, " changed")
+      state = open_quit_blocker(state, owner)
 
       if owner == :editor_quit do
         assert %QuitPrompt{origin: :editor} = state.session.pending_quit
@@ -991,11 +986,8 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
   end
 
   test "native quit sends Cancelled instead of retrying Needs decision under a picker" do
-    ctx = start_editor("draft")
-    :ok = Buffer.insert_text(active_buffer(ctx), " changed")
-    port = lifecycle_port(self(), [:unwritable, :accepted])
-
-    state = ctx |> editor_state() |> install_lifecycle_port(port)
+    {state, buffer} = native_quit_state("draft", [:unwritable, :accepted])
+    :ok = Buffer.insert_text(buffer, " changed")
     state = BufferManagement.handle_application_quit_request(state, 42)
 
     assert_receive {:lifecycle_attempt, :unwritable,
@@ -1016,11 +1008,8 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
   end
 
   test "a disk conflict supersedes native quit and retries its Cancelled response" do
-    ctx = start_editor("draft")
-    :ok = Buffer.insert_text(active_buffer(ctx), " changed")
-    port = lifecycle_port(self(), [:accepted, :unwritable, :accepted])
-
-    state = ctx |> editor_state() |> install_lifecycle_port(port)
+    {state, buffer} = native_quit_state("draft", [:accepted, :unwritable, :accepted])
+    :ok = Buffer.insert_text(buffer, " changed")
     state = BufferManagement.handle_application_quit_request(state, 43)
     assert_receive {:lifecycle_attempt, :accepted, <<0x1A, _::16, 43::32, 0, _::binary>>}
 
@@ -1035,20 +1024,16 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     assert_receive {:lifecycle_attempt, :accepted, <<0x1A, _::16, 43::32, 2, _::binary>>}
     assert after_retry.session.application_quit == :idle
     assert {:conflict, _} = after_retry.shell_runtime.state.modal
-    assert Buffer.dirty?(active_buffer(ctx))
+    assert Buffer.dirty?(buffer)
   end
 
   test "a conflict cancels a native quit even when it closes before the old response retry" do
-    ctx = start_editor("draft")
-    :ok = Buffer.insert_text(active_buffer(ctx), " changed")
-    port = lifecycle_port(self(), [:unwritable, :accepted])
-    state = ctx |> editor_state() |> install_lifecycle_port(port)
+    {state, buffer} = native_quit_state("draft", [:unwritable, :accepted])
+    :ok = Buffer.insert_text(buffer, " changed")
     state = BufferManagement.handle_application_quit_request(state, 44)
 
     assert_receive {:lifecycle_attempt, :unwritable, <<0x1A, _::16, 44::32, 0, _::binary>>}
     assert_receive {:retry_application_quit_response, 44, :needs_decision, 1, "", ""}
-
-    buffer = active_buffer(ctx)
 
     resolved =
       state
@@ -1099,11 +1084,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
   end
 
   test "native clean quit re-inventories buffers before retrying Proceeding admission" do
-    ctx = start_editor("clean")
-    buffer = active_buffer(ctx)
-    port = lifecycle_port(self(), [:unwritable, :accepted, :accepted])
-    state = install_lifecycle_port(editor_state(ctx), port)
-
+    {state, buffer} = native_quit_state("clean", [:unwritable, :accepted, :accepted])
     state = BufferManagement.handle_application_quit_request(state, 32)
 
     assert state.session.application_quit == {:responding, 32, :inventory, :proceeding}
@@ -1321,11 +1302,8 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
   end
 
   test "native Save refuses an untitled buffer and permits retry" do
-    ctx = start_editor("draft")
-    buffer = active_buffer(ctx)
+    {state, buffer} = native_quit_state("draft")
     :ok = Buffer.insert_text(buffer, " changed")
-
-    state = editor_state(ctx)
     state = BufferManagement.handle_application_quit_request(state, 13)
     state = BufferManagement.handle_application_quit_decision(state, 13, :save)
 
@@ -1792,10 +1770,8 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
   end
 
   test "duplicate and stale native requests and decisions cannot resolve the pending attempt" do
-    ctx = start_editor("draft")
-    buffer = active_buffer(ctx)
+    {state, buffer} = native_quit_state("draft")
     :ok = Buffer.insert_text(buffer, " changed")
-    state = editor_state(ctx)
 
     state = BufferManagement.handle_application_quit_request(state, 18)
     duplicate = BufferManagement.handle_application_quit_request(state, 18)
@@ -2553,6 +2529,14 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
   end
 
   defp lifecycle_port_loop(parent, []), do: lifecycle_port_loop(parent, [:accepted])
+
+  defp native_quit_state(content, outcomes \\ [:accepted]) do
+    state =
+      TestHelpers.base_state(content: content, rendering: :disabled)
+      |> install_lifecycle_port(lifecycle_port(self(), outcomes))
+
+    {state, state.workspace.buffers.active}
+  end
 
   defp native_format_refusal_state(path, formatter) do
     File.write!(path, "original")
