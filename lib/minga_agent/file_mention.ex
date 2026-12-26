@@ -132,7 +132,8 @@ defmodule MingaAgent.FileMention do
   Resolves mentions with options.
 
   Options:
-    - `:model_selection` — the resolved selection used for exact image capability admission
+    - `:model_selection` - the resolved selection used for exact image capability admission
+    - `:images_supported?` - explicit image support boolean for external providers that have no `ModelSelection`
   """
   @spec resolve_prompt(String.t(), Root.t() | nil, keyword()) ::
           {:ok, String.t()} | {:ok, [ContentPart.t()]} | {:error, String.t()}
@@ -159,7 +160,7 @@ defmodule MingaAgent.FileMention do
     has_images = Enum.any?(mentions, fn %{path: path} -> image_path?(path) end)
     selection = Keyword.get(opts, :model_selection)
 
-    if has_images and not image_capable?(selection) do
+    if has_images and not image_capable?(selection, opts) do
       route = selection_label(selection)
 
       {:error,
@@ -169,9 +170,10 @@ defmodule MingaAgent.FileMention do
     end
   end
 
-  @spec image_capable?(ModelSelection.t() | nil) :: boolean()
-  defp image_capable?(%ModelSelection{} = selection), do: ModelSelection.images?(selection)
-  defp image_capable?(_selection), do: false
+  @spec image_capable?(ModelSelection.t() | nil, keyword()) :: boolean()
+  defp image_capable?(%ModelSelection{} = selection, _opts), do: ModelSelection.images?(selection)
+  defp image_capable?(nil, opts), do: Keyword.get(opts, :images_supported?, false) == true
+  defp image_capable?(_selection, _opts), do: false
 
   @spec selection_label(ModelSelection.t() | nil) :: String.t()
   defp selection_label(%ModelSelection{} = selection),

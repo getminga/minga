@@ -3104,6 +3104,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     session =
       start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
+        provider_capabilities: [:images],
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
         persist?: true

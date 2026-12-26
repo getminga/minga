@@ -667,7 +667,158 @@ defmodule MingaAgent.SessionProviderSwitchTest do
     assert %{fork_calls: 0} = Call.state(active_provider_pid(session))
   end
 
-  defp external_context do
+  @tag :tmp_dir
+  test "external provider with :images capability projects provider_images? and accepts draft images",
+       %{tmp_dir: dir} do
+    alias MingaAgent.DraftImages
+    alias MingaAgent.DraftSnapshot
+    alias MingaAgent.SessionStore
+
+    ctx = external_context(capabilities: [:streaming, :images])
+    session = start_external_session(ctx, dir, :images_ext_session)
+    :ok = Session.subscribe(session)
+
+    assert :ok = Session.set_provider(session, "model_ext")
+
+    assert_receive {:agent_event, ^session,
+                    {:connection_changed, %ConnectionSnapshot{provider_id: "model_ext"} = snap}}
+
+    assert snap.provider_images? == true
+    assert ConnectionSnapshot.images?(snap)
+
+    session_id = Call.state(session).session_id
+    png = <<137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0>>
+    text = "describe " <> DraftImages.marker(1)
+    draft = %DraftSnapshot{text: text, cursor: {0, 0}, paste_blocks: [], attachments: []}
+
+    assert {:ok, 1, {:images, [{1, _image}]}} =
+             SessionStore.attach_images(
+               session_id,
+               0,
+               draft,
+               [
+                 %{
+                   object_id: 1,
+                   number: 1,
+                   name: "shot.png",
+                   media_type: "image/png",
+                   bytes: png
+                 }
+               ],
+               dir,
+               []
+             )
+
+    assert :ok = Session.send_prompt(session, text)
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+  end
+
+  @tag :tmp_dir
+  test "external provider without :images capability rejects draft images", %{tmp_dir: dir} do
+    alias MingaAgent.DraftImages
+    alias MingaAgent.DraftSnapshot
+    alias MingaAgent.SessionStore
+
+    ctx = external_context(capabilities: [:streaming])
+    session = start_external_session(ctx, dir, :no_images_ext_session)
+    :ok = Session.subscribe(session)
+
+    assert :ok = Session.set_provider(session, "model_ext")
+
+    assert_receive {:agent_event, ^session,
+                    {:connection_changed, %ConnectionSnapshot{provider_id: "model_ext"} = snap}}
+
+    assert snap.provider_images? == false
+    refute ConnectionSnapshot.images?(snap)
+
+    session_id = Call.state(session).session_id
+    png = <<137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0>>
+    text = "describe " <> DraftImages.marker(1)
+    draft = %DraftSnapshot{text: text, cursor: {0, 0}, paste_blocks: [], attachments: []}
+
+    assert {:ok, 1, {:images, [{1, _image}]}} =
+             SessionStore.attach_images(
+               session_id,
+               0,
+               draft,
+               [
+                 %{
+                   object_id: 1,
+                   number: 1,
+                   name: "shot.png",
+                   media_type: "image/png",
+                   bytes: png
+                 }
+               ],
+               dir,
+               []
+             )
+
+    assert {:error, {:images_unsupported, 1}} = Session.send_prompt(session, text)
+  end
+
+  @tag :tmp_dir
+  test "replacing an external provider registration refreshes :images capability without an explicit model",
+       %{tmp_dir: dir} do
+    alias ReqLLM.Message.ContentPart
+
+    ctx = external_context(capabilities: [:streaming])
+    session = start_external_session(ctx, dir, :refresh_caps_ext_session)
+    :ok = Session.subscribe(session)
+
+    assert :ok = Session.set_provider(session, "model_ext")
+
+    assert_receive {:agent_event, ^session,
+                    {:connection_changed, %ConnectionSnapshot{provider_id: "model_ext"} = snap}}
+
+    assert snap.provider_images? == false
+
+    image_parts = [
+      ContentPart.text("inspect this"),
+      ContentPart.image(<<137, 80, 78, 71>>, "image/png")
+    ]
+
+    assert {:error, {:images_unsupported, 1}} = Session.send_prompt(session, image_parts)
+
+    # Replace registration adding :images
+    {:ok, reporter} =
+      ProviderRegistry.register_with_reporter(ctx.registry,
+        id: "model_ext",
+        source: :config,
+        module: ModelAndForkExternalProvider,
+        display_name: "Model Ext",
+        capabilities: [:streaming, :images]
+      )
+
+    :ok = ProviderRegistry.report_status(ctx.registry, reporter, {:ready, "signed in"})
+
+    assert_receive {:agent_event, ^session,
+                    {:connection_changed,
+                     %ConnectionSnapshot{provider_id: "model_ext", provider_images?: true}}}
+
+    assert :ok = Session.send_prompt(session, image_parts)
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+
+    # Replace registration removing :images
+    {:ok, reporter2} =
+      ProviderRegistry.register_with_reporter(ctx.registry,
+        id: "model_ext",
+        source: :config,
+        module: ModelAndForkExternalProvider,
+        display_name: "Model Ext",
+        capabilities: [:streaming]
+      )
+
+    :ok = ProviderRegistry.report_status(ctx.registry, reporter2, {:ready, "signed in"})
+
+    assert_receive {:agent_event, ^session,
+                    {:connection_changed,
+                     %ConnectionSnapshot{provider_id: "model_ext", provider_images?: false}}}
+
+    assert {:error, {:images_unsupported, 1}} = Session.send_prompt(session, image_parts)
+  end
+
+  defp external_context(extra_spec \\ []) do
     events = Module.concat(__MODULE__, "Events#{System.unique_integer([:positive])}")
     registry = Module.concat(__MODULE__, "Registry#{System.unique_integer([:positive])}")
     start_supervised!({Registry, keys: :duplicate, name: events})
@@ -675,11 +826,14 @@ defmodule MingaAgent.SessionProviderSwitchTest do
     :ok = MingaAgent.ProviderPacks.Native.register(registry)
 
     {:ok, reporter} =
-      ProviderRegistry.register_with_reporter(registry,
-        id: "model_ext",
-        source: :config,
-        module: ModelAndForkExternalProvider,
-        display_name: "Model Ext"
+      ProviderRegistry.register_with_reporter(
+        registry,
+        [
+          id: "model_ext",
+          source: :config,
+          module: ModelAndForkExternalProvider,
+          display_name: "Model Ext"
+        ] ++ extra_spec
       )
 
     :ok = ProviderRegistry.report_status(registry, reporter, {:ready, "signed in"})
