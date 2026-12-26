@@ -7,13 +7,17 @@ defmodule MingaEditor.Integration.ModelineClickTest do
 
   alias Minga.Buffer
   alias Minga.Buffer.EditSource
+  alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Frontend.Adapter.GUI.StatusBarEncoder
   alias Minga.Test.Call
   alias Minga.Test.EditorCase
   alias Minga.Test.Storyboard.Model
   alias Minga.Test.Storyboard.Registry
   alias Minga.Test.Storyboard.Session
+  alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.HoverPopup
+  alias MingaEditor.Input.Router
+  alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.StatusBar.Data
 
   test "the keyboard and More inspect the same rich facts without losing a visual selection" do
@@ -344,50 +348,32 @@ defmodule MingaEditor.Integration.ModelineClickTest do
     end
   end
 
-  test "a presented reject reports a stale window or mode without changing the file" do
-    session =
-      Session.start(
-        fixture_files: [],
-        parser_manager: nil,
-        file_name: "review.txt",
-        content: "abc",
-        review_edits: [{{0, 0}, 3, "ABC", EditSource.minga("task", "first")}]
-      )
-      |> Session.press("gg")
+  @tag :tmp_dir
+  test "a presented reject reports a stale window or mode without changing the file", %{
+    tmp_dir: root
+  } do
+    {normal, target} = presented_reject(root)
+    assert {:in_file_review, :reject, window, buffer, _, _, _, _} = target
 
-    try do
-      {inspected, {:surface_action, 128, _, "link", id}} = source_action(session, :review_reject)
+    other_window =
+      normal
+      |> MingaEditor.Commands.Movement.execute(:split_vertical)
+      |> MingaEditor.Commands.Movement.execute(:window_right)
 
-      {_, _, {:modeline, %{segment: %{target: target}}}} =
-        elem(inspection(inspected).links, id - 2)
+    assert other_window.workspace.windows.active != window
+    assert other_window.workspace.buffers.active == buffer
 
-      assert {:in_file_review, :reject, window, buffer, _, _, _, _} = target
+    insert = Router.dispatch(normal, ?i, 0)
+    assert insert.workspace.editing.mode == :insert
 
-      closed = Session.press(inspected, "esc")
-      normal = EditorCase.editor_state(closed.ctx)
+    for stale <- [other_window, insert] do
+      refused = GuiActionHandler.execute_modeline_target(stale, target)
 
-      other_window =
-        normal
-        |> MingaEditor.Commands.Movement.execute(:split_vertical)
-        |> MingaEditor.Commands.Movement.execute(:window_right)
+      assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(refused) ==
+               "The change moved. Inspect it again."
 
-      assert other_window.workspace.windows.active != window
-      assert other_window.workspace.buffers.active == buffer
-
-      insert = Session.press(closed, "i")
-      assert Session.model(insert).mode == :insert
-      insert_state = EditorCase.editor_state(insert.ctx)
-
-      for stale <- [other_window, insert_state] do
-        refused = MingaEditor.Handlers.GuiActionHandler.execute_modeline_target(stale, target)
-
-        assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(refused) ==
-                 "The change moved. Inspect it again."
-
-        assert Buffer.content(buffer) == "ABC"
-      end
-    after
-      Session.stop(session)
+      assert Buffer.content(buffer) == "ABC"
+      assert File.read!(Buffer.file_path(buffer)) == "abc"
     end
   end
 
@@ -501,42 +487,57 @@ defmodule MingaEditor.Integration.ModelineClickTest do
     session |> Session.model() |> Model.modeline_segments() |> Enum.find(&(&1.id == :change))
   end
 
-  test "a presented reject rejects an edit+undo that aliases Buffer.version back to the presented revision" do
-    session =
-      Session.start(
-        fixture_files: [],
-        parser_manager: nil,
-        file_name: "review.txt",
-        content: "abc",
-        review_edits: [{{0, 0}, 3, "ABC", EditSource.minga("task", "first")}]
-      )
-      |> Session.press("gg")
+  @tag :tmp_dir
+  test "a presented reject rejects an edit+undo that aliases Buffer.version back to the presented revision",
+       %{tmp_dir: root} do
+    {state, target} = presented_reject(root)
+    buffer = state.workspace.buffers.active
+    {ver0, seq0} = Buffer.sync_revision(buffer)
 
-    try do
-      {inspected, {:surface_action, 128, _, "link", id}} = source_action(session, :review_reject)
+    :ok = Buffer.insert_text(buffer, "!")
+    :ok = Buffer.undo(buffer)
+    {^ver0, seq_after} = Buffer.sync_revision(buffer)
+    assert seq_after > seq0
 
-      {_, _, {:modeline, %{segment: %{target: target}}}} =
-        elem(inspection(inspected).links, id - 2)
+    refused = GuiActionHandler.execute_modeline_target(state, target)
 
-      closed = Session.press(inspected, "esc")
-      buffer = EditorCase.active_buffer(closed.ctx)
-      {ver0, seq0} = Buffer.sync_revision(buffer)
+    assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(refused) ==
+             "The change moved. Inspect it again."
 
-      :ok = Buffer.insert_text(buffer, "!")
-      :ok = Buffer.undo(buffer)
-      {^ver0, seq_after} = Buffer.sync_revision(buffer)
-      assert seq_after > seq0
+    assert Buffer.content(buffer) == "ABC"
+    assert File.read!(Buffer.file_path(buffer)) == "abc"
+  end
 
-      stale_state = EditorCase.editor_state(closed.ctx)
-      refused = MingaEditor.Handlers.GuiActionHandler.execute_modeline_target(stale_state, target)
+  defp presented_reject(root) do
+    path = Path.join(root, "review.txt")
+    File.write!(path, "abc")
+    events = Module.concat(__MODULE__, "Events#{System.unique_integer([:positive])}")
+    start_supervised!({Minga.Events, name: events})
 
-      assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(refused) ==
-               "The change moved. Inspect it again."
+    buffer =
+      start_supervised!({BufferProcess, file_path: path, swap_dir: nil, events_registry: events})
 
-      assert Buffer.content(buffer) == "ABC"
-    after
-      Session.stop(session)
-    end
+    assert {:ok, _} =
+             BufferProcess.replace_byte_range_if_version(
+               buffer,
+               Buffer.version(buffer),
+               {0, 0},
+               3,
+               "ABC",
+               EditSource.minga("task", "first")
+             )
+
+    :ok = Buffer.move_to(buffer, {0, 0})
+    state = TestHelpers.gui_state(buffer: buffer, rendering: :disabled, port_manager: nil)
+    inspected = GuiActionHandler.dispatch(state, {:execute_command, "inspect_modeline"})
+
+    assert [{_, _, {:modeline, %{segment: %{target: target}}}}] =
+             Enum.filter(Tuple.to_list(inspected.shell_runtime.state.hover_popup.links), fn
+               {_, _, {:modeline, %{segment: %{id: :review_reject}}}} -> true
+               _ -> false
+             end)
+
+    {Router.dispatch(inspected, 27, 0), target}
   end
 
   defp encoded_review_target(session) do

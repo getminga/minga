@@ -31,7 +31,8 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
   alias MingaEditor.FocusOwner
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Input.Router
-  alias MingaEditor.State.{Conversations, Interaction}
+  alias MingaEditor.State.{Conversations, Interaction, Windows}
+  alias MingaEditor.WindowFocus
   alias MingaEditor.Shell.Traditional.{Modeline, Workflow}
   alias MingaEditor.StatusBar.Data, as: StatusBarData
 
@@ -642,32 +643,34 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     )
   end
 
-  for {label, to_front} <- [
-        {"the conversation's split is closed", "<Esc><Esc><SPC>av"},
-        {"SPC a l went back to the file", "<Esc><Esc><SPC>al"},
-        {"the file's window has the focus", "<Esc><Esc><C-w>h"}
+  for {label, leave, surface} <- [
+        {"the conversation's split is closed", "<Esc><Esc><SPC>av", :editor},
+        {"SPC a l focused the sessions sidebar", "<Esc><Esc><SPC>al", :sessions_sidebar},
+        {"the file's window has the focus", :focus_file, :editor}
       ] do
-    @tag :rendered
     test "SPC a s stops the working turn when #{label}", %{editor_ctx: ctx, session: session} do
       send_keys_async(ctx, "go")
       send_key_sync(ctx, 13, @cmd)
       await_working(ctx)
 
-      send_keys_sync(ctx, unquote(to_front))
-      send_keys_sync(ctx, "<SPC>as")
+      front = leave_composer(ctx, unquote(leave))
+      assert FocusOwner.derive(front).surface == unquote(surface)
+
+      send_keys_async(ctx, "<SPC>as")
 
       wait_until(ctx, fn _state -> Session.status(session) == :stopped end,
         observe: [session],
         message: "expected SPC a s to stop the turn from a file buffer"
       )
 
-      refute minibuffer(ctx) =~ "no longer active"
+      expected = %{modeline: nil, task: :stopped}
 
-      wait_until(ctx, fn _state -> not (modeline(ctx) =~ "working") end,
-        message: "expected the modeline of the file in front to settle quietly once stopped"
+      wait_until(ctx, &(spoken_states(&1, session) == expected),
+        message: "expected the file modeline and task row to settle after Stop"
       )
 
-      assert spoken_states(ctx, session) == %{modeline: nil, task: :stopped}
+      refute modeline(ctx) =~ "working"
+      refute minibuffer(ctx) =~ "no longer active"
     end
   end
 
@@ -1009,9 +1012,17 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     :ok
   end
 
+  defp leave_composer(ctx, :focus_file) do
+    Call.replace_state(ctx.editor, fn state ->
+      assert {window, _} = Windows.find_by_buffer(state.workspace.windows, ctx.buffer)
+      WindowFocus.focus(state, window)
+    end)
+  end
+
+  defp leave_composer(ctx, keys), do: send_keys_sync(ctx, keys)
+
   # The state each surface speaks for `session`'s conversation, in the design tokens' words.
-  defp spoken_states(ctx, session) do
-    state = editor_state(ctx)
+  defp spoken_states(state, session) do
     {:ok, task} = Tasks.fetch(state.agent_connection.tasks, session)
     data = state |> StatusBarData.from_state() |> StatusBarData.to_modeline_data()
     %{left: left, right: right} = Modeline.gui_segments(data, state.appearance.theme)
