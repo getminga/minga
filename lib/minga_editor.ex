@@ -569,6 +569,7 @@ defmodule MingaEditor do
   defp sensitive_onboarding_message?({:onboarding_finish_saved, _, _, _}), do: true
   defp sensitive_onboarding_message?({:onboarding_finish_result, _, _}), do: true
   defp sensitive_onboarding_message?({:onboarding_finish_result, _, _, _}), do: true
+  defp sensitive_onboarding_message?({:onboarding_finish_result, _, _, _, _}), do: true
   defp sensitive_onboarding_message?({:onboarding_oauth_result, _, _}), do: true
   defp sensitive_onboarding_message?({:onboarding_oauth_outcome, _, _}), do: true
   defp sensitive_onboarding_message?({:onboarding_gateway_verify_result, _, _, _}), do: true
@@ -1769,6 +1770,13 @@ defmodule MingaEditor do
     {:noreply, Renderer.render_or_async(new_state)}
   end
 
+  def handle_info({:onboarding_finish_result, ref, outcome, saved_digest, step_meta}, state) do
+    new_state =
+      Commands.Onboarding.handle_finish_result(state, ref, outcome, [], saved_digest, step_meta)
+
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
   def handle_info({:onboarding_finish_result, ref, outcome, saved_digest}, state) do
     new_state = Commands.Onboarding.handle_finish_result(state, ref, outcome, [], saved_digest)
     {:noreply, Renderer.render_or_async(new_state)}
@@ -1776,6 +1784,18 @@ defmodule MingaEditor do
 
   def handle_info({:onboarding_finish_result, ref, outcome}, state) do
     new_state = Commands.Onboarding.handle_finish_result(state, ref, outcome)
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
+  # ── Onboarding Step 4 async results (#6174) ─────────────────────────────
+
+  def handle_info({:onboarding_mcp_probe, ref, result}, state) do
+    new_state = Commands.Onboarding.handle_mcp_probe(state, ref, result)
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
+  def handle_info({:onboarding_remote_bootstrap_result, host_id, result}, state) do
+    new_state = Commands.Onboarding.handle_remote_bootstrap_result(state, host_id, result)
     {:noreply, Renderer.render_or_async(new_state)}
   end
 
@@ -2935,10 +2955,41 @@ defmodule MingaEditor do
 
   def apply_runtime_config_option(state, :mcp_server, mode)
       when mode in [:off, :read_only, :sessions] do
-    MingaEditor.Effects.McpServerReconfigure.schedule(state)
+    if step4_finish_owns_mcp?(state) do
+      state
+    else
+      MingaEditor.Effects.McpServerReconfigure.schedule(state)
+    end
   end
 
   def apply_runtime_config_option(state, _name, _value), do: state
+
+  @doc false
+  @spec step4_finish_owns_mcp?(EditorState.t()) :: boolean()
+  def step4_finish_owns_mcp?(%EditorState{
+        interaction: interaction,
+        shell_runtime: %MingaEditor.Shell.Runtime{
+          state: %MingaEditor.Shell.Traditional.State{
+            modal: {:onboarding, %MingaEditor.State.Onboarding{steps: steps} = onb}
+          }
+        }
+      }) do
+    (:integrations in steps and MingaEditor.State.Onboarding.finish_running?(onb)) or
+      pending_step4_mcp_finish?(interaction)
+  end
+
+  def step4_finish_owns_mcp?(%EditorState{interaction: interaction}) do
+    pending_step4_mcp_finish?(interaction)
+  end
+
+  @spec pending_step4_mcp_finish?(MingaEditor.State.Interaction.t()) :: boolean()
+  defp pending_step4_mcp_finish?(%{
+         pending_onboarding_finish: %{ref: ref, owns_step4_mcp?: true}
+       })
+       when is_reference(ref),
+       do: true
+
+  defp pending_step4_mcp_finish?(_interaction), do: false
 
   @spec runtime_config_buffers(EditorState.t()) :: [pid()]
   defp runtime_config_buffers(state) do

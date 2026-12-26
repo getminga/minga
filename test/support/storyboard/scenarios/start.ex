@@ -346,10 +346,129 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
           end)
         ]
       ),
-      Entry.pending(
-        "start.onboarding.ai",
-        6084,
-        "Servus. onboarding step 3: AI and models"
+      Entry.built("start.onboarding.ai",
+        reach: "esc : setup ↩ ↩ ↩",
+        start: [place: :outside, no_projects: true, capabilities: Render.capabilities(:macos)],
+        recognize: fn model ->
+          onboarding_step?(model, "ai") and
+            model.ui.onboarding.ai.oauth.status == :idle and
+            model.ui.onboarding.ai.gateway.verify_status == :idle
+        end,
+        click_reach: {:pending, 6173},
+        checks: [
+          Check.new(
+            "Servus. onboarding step 3 shows AI and models, Finish CTA, and truthful footnotes",
+            fn model ->
+              onb = model.ui.onboarding
+              assert onb.visible?
+              assert onb.step_index == 2
+              assert Enum.map(onb.steps, & &1.id) == ["keys", "appearance", "ai"]
+              assert onb.nav.next_label == "Finish"
+              assert onb.nav.can_back?
+              assert onb.ai.credentials_note != ""
+              assert onb.ai.config_preview_footnote =~ "credentials.json"
+              assert onb.ai.config_preview_footnote =~ "oauth.json"
+              model
+            end
+          )
+        ]
+      ),
+      Entry.built("start.onboarding.ai.oauth_waiting",
+        reach: "",
+        start: [
+          place: :outside,
+          no_projects: true,
+          capabilities: Render.capabilities(:macos),
+          onboarding_ai: :oauth_waiting
+        ],
+        recognize: fn model ->
+          onboarding_step?(model, "ai") and model.ui.onboarding.ai.oauth.status == :waiting
+        end,
+        click_reach: {:pending, 6173},
+        checks: [
+          Check.new(
+            "Step 3 OAuth waiting shows live waiting status and Cancel action",
+            fn model ->
+              oauth = model.ui.onboarding.ai.oauth
+              assert oauth.status == :waiting
+              assert oauth.action_label == "Cancel"
+              model
+            end
+          )
+        ]
+      ),
+      Entry.built("start.onboarding.ai.oauth_failed",
+        reach: "",
+        start: [
+          place: :outside,
+          no_projects: true,
+          capabilities: Render.capabilities(:macos),
+          onboarding_ai: :oauth_failed
+        ],
+        recognize: fn model ->
+          onboarding_step?(model, "ai") and model.ui.onboarding.ai.oauth.status == :failed
+        end,
+        click_reach: {:pending, 6173},
+        checks: [
+          Check.new("Step 3 OAuth failed shows inline error and Retry sign-in", fn model ->
+            oauth = model.ui.onboarding.ai.oauth
+            assert oauth.status == :failed
+            assert oauth.error != ""
+            assert oauth.action_label == "Retry sign-in"
+            model
+          end)
+        ]
+      ),
+      Entry.built("start.onboarding.ai.gateway_verifying",
+        reach: "",
+        start: [
+          place: :outside,
+          no_projects: true,
+          capabilities: Render.capabilities(:macos),
+          onboarding_ai: :gateway_verifying
+        ],
+        recognize: fn model ->
+          onboarding_step?(model, "ai") and
+            model.ui.onboarding.ai.gateway.verify_status == :verifying
+        end,
+        click_reach: {:pending, 6173},
+        checks: [
+          Check.new("Step 3 gateway verifying expands card and disables Verify", fn model ->
+            gw = model.ui.onboarding.ai.gateway
+            assert gw.expanded?
+            assert gw.verify_status == :verifying
+            refute gw.can_verify?
+            model
+          end)
+        ]
+      ),
+      Entry.built("start.onboarding.ai.gateway_failed",
+        reach: "",
+        start: [
+          place: :outside,
+          no_projects: true,
+          capabilities: Render.capabilities(:macos),
+          onboarding_ai: :gateway_failed
+        ],
+        recognize: fn model ->
+          onboarding_step?(model, "ai") and
+            model.ui.onboarding.ai.gateway.verify_status == :failed
+        end,
+        click_reach: {:pending, 6173},
+        checks: [
+          Check.new(
+            "Step 3 gateway failed shows inline error and Retry verify for HTTPS endpoint",
+            fn model ->
+              gw = model.ui.onboarding.ai.gateway
+              assert gw.expanded?
+              assert String.starts_with?(gw.base_url, "https://")
+              assert gw.verify_status == :failed
+              assert gw.can_verify?
+              assert gw.verify_error =~ "HTTP 401"
+              model
+            end
+          )
+        ]
       ),
       Entry.pending(
         "start.onboarding.integrations",
@@ -456,16 +575,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
   defp onboarding_step?(%Model{}, _step_id), do: false
 
   @spec expected_onboarding_steps(map()) :: [String.t()]
-  defp expected_onboarding_steps(%{appearance: %{font_zoom_hint: ""}}),
-    do: ["keys", "appearance", "ai"]
-
-  defp expected_onboarding_steps(_onb), do: ["keys", "appearance"]
+  defp expected_onboarding_steps(_onb), do: ["keys", "appearance", "ai"]
 
   @spec expected_appearance_next_label(map()) :: String.t()
-  defp expected_appearance_next_label(%{appearance: %{font_zoom_hint: ""}}),
-    do: "Next: AI and models"
-
-  defp expected_appearance_next_label(_onb), do: "Finish"
+  defp expected_appearance_next_label(_onb), do: "Next: AI and models"
 
   @doc "True when the frame shows the project home for `place`: a project, a folder without markers, or no project."
   @spec home_view?(Model.t(), :project | :folder | :outside) :: boolean()

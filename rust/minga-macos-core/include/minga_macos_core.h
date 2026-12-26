@@ -1808,6 +1808,39 @@ typedef struct MingaOnboardingFinishResult {
     uint8_t can_continue_to_home;
 } MingaOnboardingFinishResult;
 
+/** One MCP harness integration row on Step 4 (`gui_onboarding`, 0xBE). */
+typedef struct MingaOnboardingMcpHarness {
+    MingaBytes id;
+    MingaBytes label;
+    uint8_t detected;
+    uint8_t selectable;
+    uint8_t selected;
+    MingaBytes install_hint;
+    uint8_t result;
+    MingaBytes result_detail;
+} MingaOnboardingMcpHarness;
+
+/** One configured remote SSH host endpoint on Step 4 (`gui_onboarding`, 0xBE). */
+typedef struct MingaOnboardingRemoteHost {
+    MingaBytes id;
+    MingaBytes display;
+    MingaBytes host;
+    MingaBytes user;
+    uint8_t has_port;
+    uint16_t port;
+} MingaOnboardingRemoteHost;
+
+/** Step 4 (`Integrations`) section of `gui_onboarding` (0xBE). */
+typedef struct MingaOnboardingIntegrationsSection {
+    uint8_t mcp_mode;
+    MingaBytes mcp_summary;
+    size_t harness_count;
+    size_t remote_host_count;
+    MingaBytes remote_draft;
+    uint8_t can_add_remote;
+    MingaBytes remote_error;
+} MingaOnboardingIntegrationsSection;
+
 /** The `Servus.` onboarding wizard (`gui_onboarding`, 0xBE). */
 typedef struct MingaOnboarding {
     uint8_t visible;
@@ -1820,6 +1853,7 @@ typedef struct MingaOnboarding {
     MingaOnboardingNav nav;
     MingaOnboardingAiSection ai;
     MingaOnboardingFinishResult finish;
+    MingaOnboardingIntegrationsSection integrations;
 } MingaOnboarding;
 
 /** The last config state's child counts. */
@@ -1913,6 +1947,8 @@ bool minga_chrome_snapshot_onboarding_api_key_provider(const MingaChromeSnapshot
 bool minga_chrome_snapshot_onboarding_saved_api_key(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingSavedApiKey *out);
 bool minga_chrome_snapshot_onboarding_gateway_discovered_model(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingGatewayModel *out);
 bool minga_chrome_snapshot_onboarding_gateway_manual_model(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingGatewayModel *out);
+bool minga_chrome_snapshot_onboarding_mcp_harness(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingMcpHarness *out);
+bool minga_chrome_snapshot_onboarding_remote_host(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingRemoteHost *out);
 bool minga_chrome_snapshot_same_onboarding(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 bool minga_chrome_snapshot_config_state(const MingaChromeSnapshot *snapshot, MingaConfigState *out);
 bool minga_chrome_snapshot_config_option(const MingaChromeSnapshot *snapshot, size_t index, MingaConfigOption *out);

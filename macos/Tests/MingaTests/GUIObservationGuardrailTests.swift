@@ -94,6 +94,8 @@ struct GUIObservationGuardrailTests {
         "Sources/Views/EditorChrome/OnboardingView.swift: @ObservationIgnored var openFontMenu: (() -> Void)?": "native menu popup callback, not rendered state",
         "Sources/Views/EditorChrome/OnboardingView.swift: @ObservationIgnored private var hasOverflowWarnings: Bool = false": "latest overflow-banner presence for Tab traversal, not rendered state",
         "Sources/Views/EditorChrome/OnboardingView.swift: @ObservationIgnored private var toggleStatusWarnings: (() -> Void)?": "overflow warning disclosure toggle callback for keyboard activation, not rendered state",
+        "Sources/Views/EditorChrome/OnboardingView.swift: @ObservationIgnored private var hasApiKeyDraft: Bool = false": "latest non-empty API key draft presence for Tab traversal, not rendered state",
+        "Sources/Views/EditorChrome/OnboardingView.swift: @ObservationIgnored private var hasGatewayTokenDraft: Bool = false": "latest non-empty gateway token draft presence for Tab traversal, not rendered state",
         "Sources/Views/EditorChrome/OnboardingView.swift: @ObservationIgnored private var pendingMoves = PendingMoves()": "in-flight keyboard cycling queue reconciled against committed snapshots",
         "Sources/Views/EditorChrome/FeedbackState.swift: @ObservationIgnored private var holdTask: Task<Void, Never>?": "task lifecycle handle, not rendered state",
         "Sources/Views/EditorChrome/FeedbackState.swift: @ObservationIgnored private var lastMessage = \"\"": "feedback timing cache; rendered fields remain observed",

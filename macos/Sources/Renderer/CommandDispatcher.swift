@@ -2695,6 +2695,35 @@ extension OnboardingSnapshot {
                 canRetry: raw.finish.canRetry,
                 canOpenHome: raw.finish.canOpenHome,
                 canContinueToHome: raw.finish.canContinueToHome
+            ),
+            integrations: OnboardingIntegrationsSection(
+                mcpMode: raw.integrations.mcpMode,
+                mcpSummary: raw.integrations.mcpSummary,
+                harnesses: raw.integrations.harnesses.map { h in
+                    OnboardingMcpHarness(
+                        id: h.id,
+                        label: h.label,
+                        detected: h.detected,
+                        selectable: h.selectable,
+                        selected: h.selected,
+                        installHint: h.installHint,
+                        result: h.result,
+                        resultDetail: h.resultDetail
+                    )
+                },
+                remoteHosts: raw.integrations.remoteHosts.map { r in
+                    OnboardingRemoteHost(
+                        id: r.id,
+                        display: r.display,
+                        host: r.host,
+                        user: r.user,
+                        hasPort: r.hasPort,
+                        port: r.port
+                    )
+                },
+                remoteDraft: raw.integrations.remoteDraft,
+                canAddRemote: raw.integrations.canAddRemote,
+                remoteError: raw.integrations.remoteError
             )
         )
     }

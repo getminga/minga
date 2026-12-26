@@ -26,7 +26,7 @@ defmodule Minga.Project do
   use GenServer
 
   alias Minga.Command
-  alias Minga.Config
+  alias Minga.Config.Options
   alias Minga.Project.Root
   alias Minga.Project.WorkspaceSnapshot
 
@@ -41,7 +41,8 @@ defmodule Minga.Project do
             rebuild_timer_ref: nil,
             rebuild_timeout_ms: 30_000,
             file_find_module: Minga.Project.FileFind,
-            events_registry: Minga.Events.default_registry()
+            events_registry: Minga.Events.default_registry(),
+            options_server: Options
 
   @typedoc "Per-project recent files map: project root => list of relative paths (most recent first)."
   @type recent_files_map :: %{String.t() => [String.t()]}
@@ -68,7 +69,8 @@ defmodule Minga.Project do
           rebuild_timer_ref: reference() | nil,
           rebuild_timeout_ms: pos_integer(),
           file_find_module: module(),
-          events_registry: Minga.Events.registry()
+          events_registry: Minga.Events.registry(),
+          options_server: Options.server()
         }
 
   @known_projects_file "known-projects"
@@ -80,7 +82,7 @@ defmodule Minga.Project do
 
   # ── Client API ──────────────────────────────────────────────────────────────
 
-  @doc "Starts the project GenServer."
+  @doc "Starts the project GenServer, using `:options_server` for project and recent-file history settings when supplied."
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
     name = Keyword.get(opts, :name, __MODULE__)
@@ -370,10 +372,14 @@ defmodule Minga.Project do
       Minga.Events.subscribe(:buffer_opened, events_registry)
     end
 
-    known = if persist_known_projects?(), do: load_known_projects(), else: []
-    project_visits = if persist_known_projects?(), do: load_project_visits(known), else: %{}
-    recent = if persist_recent_files?(), do: load_recent_files(), else: %{}
-    frecency = if persist_recent_files?(), do: load_frecency_events(), else: %{}
+    options = Keyword.get(opts, :options_server, Options)
+    persist_projects? = Options.get(options, :persist_known_projects)
+    persist_files? = Options.get(options, :persist_recent_files)
+
+    known = if persist_projects?, do: load_known_projects(), else: []
+    project_visits = if persist_projects?, do: load_project_visits(known), else: %{}
+    recent = if persist_files?, do: load_recent_files(), else: %{}
+    frecency = if persist_files?, do: load_frecency_events(), else: %{}
     command_frecency = Keyword.get_lazy(opts, :command_frecency, &load_command_frecency/0)
 
     state = %__MODULE__{
@@ -384,7 +390,8 @@ defmodule Minga.Project do
       command_frecency: command_frecency,
       rebuild_timeout_ms: Keyword.get(opts, :rebuild_timeout_ms, 30_000),
       file_find_module: Keyword.get(opts, :file_find_module, Minga.Project.FileFind),
-      events_registry: events_registry
+      events_registry: events_registry,
+      options_server: options
     }
 
     {:ok, install_startup_workspace(state, Keyword.get(opts, :startup_directory))}
@@ -584,7 +591,7 @@ defmodule Minga.Project do
     new_known = Enum.reject(state.known_projects, &(&1 == expanded))
     visits = Map.delete(state.project_visits, expanded)
 
-    if persist_known_projects?() do
+    if Options.get(state.options_server, :persist_known_projects) do
       persist_known_projects(new_known)
       persist_project_visits(visits)
     end
@@ -725,7 +732,7 @@ defmodule Minga.Project do
 
   @spec update_file_history(t(), String.t(), String.t()) :: t()
   defp update_file_history(state, root, rel_path) do
-    limit = recent_files_limit()
+    limit = Options.get(state.options_server, :recent_files_limit)
     existing = Map.get(state.recent_files, root, [])
     updated = [rel_path | Enum.reject(existing, &(&1 == rel_path))]
     updated = Enum.take(updated, limit)
@@ -743,7 +750,7 @@ defmodule Minga.Project do
 
     state = %{state | recent_files: new_recent, frecency_events: new_frecency}
 
-    if persist_recent_files?() do
+    if Options.get(state.options_server, :persist_recent_files) do
       persist_recent_files(new_recent)
       persist_frecency_events(new_frecency)
     end
@@ -793,7 +800,7 @@ defmodule Minga.Project do
       new_known = [root | Enum.reject(state.known_projects, &(&1 == root))]
       visits = Map.put(state.project_visits, root, System.system_time(:second))
 
-      if persist_known_projects?() do
+      if Options.get(state.options_server, :persist_known_projects) do
         persist_known_projects(new_known)
         persist_project_visits(visits)
       end
@@ -980,21 +987,6 @@ defmodule Minga.Project do
     else
       nil
     end
-  end
-
-  @spec recent_files_limit() :: pos_integer()
-  defp recent_files_limit do
-    Config.get(:recent_files_limit)
-  end
-
-  @spec persist_known_projects?() :: boolean()
-  defp persist_known_projects? do
-    Config.get(:persist_known_projects)
-  end
-
-  @spec persist_recent_files?() :: boolean()
-  defp persist_recent_files? do
-    Config.get(:persist_recent_files)
   end
 
   @spec persist_known_projects([String.t()]) :: :ok

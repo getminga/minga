@@ -3880,12 +3880,6 @@ defmodule MingaEditor.OnboardingPersistenceTest do
     end
 
     test "Finish worker crash during Apply preserves config_saved? and Retry runs Apply-only" do
-      original_loader_state = :sys.get_state(Minga.Config.Loader)
-
-      on_exit(fn ->
-        :sys.replace_state(Minga.Config.Loader, fn _ -> original_loader_state end)
-      end)
-
       ctx = start_editor("")
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
@@ -3937,15 +3931,33 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       assert down_onb.finish.can_retry?
       assert down_onb.finish.can_continue_to_home?
 
-      # Post-save footer offers Retry failed (not Finish) and Return triggers Apply-only Retry.
       nav = OnboardingBuilder.build_model(down_onb, nil, :macos).nav
       assert nav.next_label == "Retry failed"
 
-      assert {:handled, st_retry} = OnboardingInput.handle_key(st_down, 13, 0)
+      st_retry =
+        OnboardingCommands.retry_failed(st_down,
+          writer_server: writer,
+          loader_server: nil,
+          reload_fun: fn -> {:evaluated, :ok, nil, nil} end
+        )
+
       assert Onboarding.finish_running?(current_onboarding(st_retry))
-      # A nil saved_digest proves Return triggered Apply-only Retry rather than a full re-Save.
-      assert_receive {:onboarding_finish_result, retry_ref, _outcome, nil}
-      assert retry_ref == current_onboarding(st_retry).finish_ref
+      retry_ref = current_onboarding(st_retry).finish_ref
+
+      assert_receive {:onboarding_finish_result, ^retry_ref, {:ok, %{apply_outcome: :applied}},
+                      nil}
+
+      edited = File.read!(config_path) <> "# Edited after Save\n"
+      File.write!(config_path, edited)
+
+      assert {:handled, keyed_retry} = OnboardingInput.handle_key(st_down, 13, 0)
+      keyed_ref = current_onboarding(keyed_retry).finish_ref
+
+      assert_receive {:onboarding_finish_result, ^keyed_ref,
+                      {:error, %{apply_outcome: :rejected}, reason}, nil}
+
+      assert reason =~ "changed on disk after Setup saved it"
+      assert File.read!(config_path) == edited
     end
 
     test "Settings edit accepted after Finish starts survives on both live Options and gui_settings.exs across restart" do

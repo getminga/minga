@@ -513,6 +513,93 @@ nonisolated public struct OnboardingFinishResult: Sendable, Equatable {
     }
 }
 
+/// One MCP harness integration row on Step 4 (`gui_onboarding`, 0xBE).
+nonisolated public struct OnboardingMcpHarness: Sendable, Equatable {
+    public let id: String
+    public let label: String
+    public let detected: Bool
+    public let selectable: Bool
+    public let selected: Bool
+    public let installHint: String
+    public let result: UInt8
+    public let resultDetail: String
+
+    public init(
+        id: String,
+        label: String,
+        detected: Bool = false,
+        selectable: Bool = false,
+        selected: Bool = false,
+        installHint: String = "",
+        result: UInt8 = 0,
+        resultDetail: String = ""
+    ) {
+        self.id = id
+        self.label = label
+        self.detected = detected
+        self.selectable = selectable
+        self.selected = selected
+        self.installHint = installHint
+        self.result = result
+        self.resultDetail = resultDetail
+    }
+}
+
+/// One configured remote SSH host endpoint on Step 4 (`gui_onboarding`, 0xBE).
+nonisolated public struct OnboardingRemoteHost: Sendable, Equatable {
+    public let id: String
+    public let display: String
+    public let host: String
+    public let user: String
+    public let hasPort: Bool
+    public let port: UInt16
+
+    public init(
+        id: String,
+        display: String,
+        host: String,
+        user: String = "",
+        hasPort: Bool = false,
+        port: UInt16 = 0
+    ) {
+        self.id = id
+        self.display = display
+        self.host = host
+        self.user = user
+        self.hasPort = hasPort
+        self.port = port
+    }
+}
+
+/// Step 4 (`Integrations`) section of `gui_onboarding` (0xBE).
+nonisolated public struct OnboardingIntegrationsSection: Sendable, Equatable {
+    public let mcpMode: UInt8
+    public let mcpSummary: String
+    public let harnesses: [OnboardingMcpHarness]
+    public let remoteHosts: [OnboardingRemoteHost]
+    public let remoteDraft: String
+    public let canAddRemote: Bool
+    public let remoteError: String
+
+    public init(
+        mcpMode: UInt8 = 0,
+        mcpSummary: String = "",
+        harnesses: [OnboardingMcpHarness] = [],
+        remoteHosts: [OnboardingRemoteHost] = [],
+        remoteDraft: String = "",
+        canAddRemote: Bool = false,
+        remoteError: String = ""
+    ) {
+        self.mcpMode = mcpMode
+        self.mcpSummary = mcpSummary
+        self.harnesses = harnesses
+        self.remoteHosts = remoteHosts
+        self.remoteDraft = remoteDraft
+        self.canAddRemote = canAddRemote
+        self.remoteError = remoteError
+    }
+}
+
 /// Value snapshot passed from `CommandDispatcher` into `OnboardingState`.
 nonisolated public struct OnboardingSnapshot: Sendable, Equatable {
     public let stepIndex: UInt8
@@ -524,6 +611,7 @@ nonisolated public struct OnboardingSnapshot: Sendable, Equatable {
     public let nav: OnboardingNav
     public let ai: OnboardingAiSection
     public let finish: OnboardingFinishResult
+    public let integrations: OnboardingIntegrationsSection
 
     public init(
         stepIndex: UInt8,
@@ -534,7 +622,8 @@ nonisolated public struct OnboardingSnapshot: Sendable, Equatable {
         configPreviewLines: [OnboardingConfigPreviewLine],
         nav: OnboardingNav,
         ai: OnboardingAiSection = OnboardingAiSection(),
-        finish: OnboardingFinishResult = OnboardingFinishResult()
+        finish: OnboardingFinishResult = OnboardingFinishResult(),
+        integrations: OnboardingIntegrationsSection = OnboardingIntegrationsSection()
     ) {
         self.stepIndex = stepIndex
         self.steps = steps
@@ -545,6 +634,7 @@ nonisolated public struct OnboardingSnapshot: Sendable, Equatable {
         self.nav = nav
         self.ai = ai
         self.finish = finish
+        self.integrations = integrations
     }
 }
 
@@ -563,6 +653,7 @@ public final class OnboardingState {
     public var nav: OnboardingNav?
     public var ai: OnboardingAiSection?
     public var finish: OnboardingFinishResult?
+    public var integrations: OnboardingIntegrationsSection?
 
     /// Updates onboarding state from a committed snapshot and marks it visible.
     public func update(snapshot: OnboardingSnapshot) {
@@ -575,6 +666,7 @@ public final class OnboardingState {
         nav = snapshot.nav
         ai = snapshot.ai
         finish = snapshot.finish
+        integrations = snapshot.integrations
         visible = true
     }
 
@@ -590,5 +682,6 @@ public final class OnboardingState {
         nav = nil
         ai = nil
         finish = nil
+        integrations = nil
     }
 }

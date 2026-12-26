@@ -4,10 +4,12 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
   alias Minga.Test.Call
   alias Minga.Test.SessionCase
   alias Minga.Test.SessionSlowMockProvider
+  alias Minga.Test.TempDir
   alias MingaAgent.Event
-  alias MingaAgent.Providers.Native
+  alias MingaAgent.EventLog
   alias MingaAgent.Session
   alias MingaAgent.Session.ProviderLifecycle
+  alias MingaAgent.Test.NullEventLogBackend
   alias MingaEditor.Agent.ProjectMove
   alias MingaEditor.Agent.SessionEventWorkflow
   alias MingaEditor.Agent.SlashCommand
@@ -57,40 +59,32 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
     def cycle_thinking_level(_pid), do: {:ok, %{"level" => "high"}}
   end
 
-  @moduletag :tmp_dir
+  setup do
+    dir = TempDir.create!()
+
+    journal =
+      start_supervised!(
+        {EventLog,
+         name: nil,
+         db_dir: dir,
+         retention_sweep?: false,
+         health_check: :none,
+         store_backend: NullEventLogBackend}
+      )
+
+    {:ok, dir: dir, journal: journal}
+  end
 
   test "editor keeps processing input including tool-row toggle, g p pin, thinking selection, and /plan /exec while review validation scan is held open",
-       %{tmp_dir: dir} = ctx do
-    source_proj = Path.join(dir, "live-source")
-    target_proj = Path.join(dir, "live-target")
-    swap_dir = Path.join(dir, "live-swap")
-    File.mkdir_p!(Path.join(source_proj, ".git"))
-    File.mkdir_p!(Path.join(target_proj, ".git"))
-    File.mkdir_p!(swap_dir)
-    {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
-    {:ok, canon_target} = Minga.Project.Root.canonical_path(target_proj)
-
-    ctx =
-      start_editor(ctx,
-        empty: true,
-        swap_dir: swap_dir,
-        project_root: canon_source
-      )
+       %{dir: dir, journal: journal} = ctx do
+    canon_source = project_dir!(dir, "live-source")
+    canon_target = project_dir!(dir, "live-target")
+    ctx = start_move_editor(ctx, canon_source)
 
     session_id = "session-live-editor-#{System.unique_integer([:positive])}"
     test_pid = self()
-    starts = :atomics.new(1, [])
     hold_scan = :atomics.new(1, [])
-
-    on_start = fn _opts ->
-      if :atomics.add_get(starts, 1, 1) == 2 do
-        send(test_pid, {:provider_restarting, self()})
-
-        receive do
-          :proceed_restart -> :ok
-        end
-      end
-    end
+    on_start = gate_provider_start(canon_target)
 
     session =
       start_supervised!(
@@ -98,6 +92,8 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
          session_id: session_id,
          provider: RestartGateProvider,
          persist?: false,
+         hooks_enabled?: false,
+         event_log_server: journal,
          model_name: "anthropic/claude-sonnet-4",
          credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
          provider_opts: [
@@ -259,7 +255,10 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
       send(shim_buf, :proceed_scan)
 
       assert_receive {:trace, ^editor, :receive,
-                      {:project_move_event, {:moved, _, ^session_id, _, _, _}}}
+                      {:project_move_event,
+                       {:moved, _, ^session_id, ^canon_target, :prompt, result}}}
+
+      assert result == {:ok, canon_target, false, false}
 
       assert_receive {:trace, ^editor, :receive,
                       {:agent_event, ^session, {:thinking_level_result, {:set, "high", :ok}}}}
@@ -304,23 +303,21 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
   end
 
   test "drains a queued tool-requested move through EventDispatcher when a background conversation finishes",
-       %{tmp_dir: dir} = ctx do
-    swap_dir = Path.join(dir, "bg-drain-swap")
-    File.mkdir_p!(swap_dir)
-    ctx = start_editor(ctx, empty: true, swap_dir: swap_dir)
+       %{dir: dir, journal: journal} = ctx do
+    ctx = start_move_editor(ctx)
     editor = ctx.editor
 
     id_bg = "bg-move-session-#{System.unique_integer([:positive])}"
     id_fg = "fg-active-session-#{System.unique_integer([:positive])}"
-    target_bg_idle = Path.join(dir, "bg-idle-target")
-    target_bg_plan = Path.join(dir, "bg-plan-target")
 
-    scratch_bg_dir = Path.join(dir, "scratch-bg")
-    scratch_fg_dir = Path.join(dir, "scratch-fg")
-    File.mkdir_p!(scratch_bg_dir)
-    File.mkdir_p!(scratch_fg_dir)
-    {:ok, canon_bg} = Minga.Project.Root.canonical_path(scratch_bg_dir)
-    {:ok, canon_fg} = Minga.Project.Root.canonical_path(scratch_fg_dir)
+    # This test exercises event routing, not the external Git command for project creation.
+    target_bg_idle = project_dir!(dir, "bg-idle-target")
+    target_bg_plan = project_dir!(dir, "bg-plan-target")
+
+    canon_bg = Path.join(dir, "scratch-bg")
+    canon_fg = Path.join(dir, "scratch-fg")
+    File.mkdir!(canon_bg)
+    File.mkdir!(canon_fg)
     scratch_bg = {:scratch, canon_bg}
     scratch_fg = {:scratch, canon_fg}
 
@@ -328,11 +325,13 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
       start_supervised!(
         {Session,
          session_id: id_bg,
-         provider: Native,
+         provider: SessionSlowMockProvider,
          persist?: false,
+         hooks_enabled?: false,
+         event_log_server: journal,
          model_name: "anthropic/claude-sonnet-4",
          credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
-         provider_opts: [working_folder: scratch_bg, project_root: elem(scratch_bg, 1)]},
+         provider_opts: [working_folder: scratch_bg, project_root: canon_bg]},
         id: {:bg_session, System.unique_integer([:positive])}
       )
 
@@ -340,11 +339,13 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
       start_supervised!(
         {Session,
          session_id: id_fg,
-         provider: Native,
+         provider: SessionSlowMockProvider,
          persist?: false,
+         hooks_enabled?: false,
+         event_log_server: journal,
          model_name: "anthropic/claude-sonnet-4",
          credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
-         provider_opts: [working_folder: scratch_fg, project_root: elem(scratch_fg, 1)]},
+         provider_opts: [working_folder: scratch_fg, project_root: canon_fg]},
         id: {:fg_session, System.unique_integer([:positive])}
       )
 
@@ -381,64 +382,43 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
       send(editor, {:agent_event, session_bg, {:display_status_changed, :idle}})
 
       assert_receive {:trace, ^editor, :receive,
-                      {:project_move_event, {:moved, _, ^id_bg, _, :tool, {:ok, _, true, false}}}}
-    after
-      :erlang.trace(editor, false, [:receive])
-    end
+                      {:project_move_event, {:moved, _, ^id_bg, ^target_bg_idle, :tool, result}}}
 
-    {:ok, canon_idle} = Minga.Project.Root.canonical_path(target_bg_idle)
-    assert Session.working_folder(session_bg) == {:project, canon_idle}
-    assert ProjectMove.pending_tool_moves(Call.state(editor)) == %{}
+      assert result == {:ok, target_bg_idle, false, false}
+      assert Session.working_folder(session_bg) == {:project, target_bg_idle}
+      assert ProjectMove.pending_tool_moves(Call.state(editor)) == %{}
 
-    # Queue another move while the background session is in Plan Mode and finishes via {:stop_target_changed, nil}.
-    :sys.replace_state(editor, fn state ->
-      state
-      |> Conversations.update(id_bg, &Conversation.set_status(&1, :plan))
-      |> ProjectMove.handle_tool_request(id_bg, target_bg_plan, true)
-    end)
+      # Queue another move while the background session is in Plan Mode and finishes via {:stop_target_changed, nil}.
+      :sys.replace_state(editor, fn state ->
+        state
+        |> Conversations.update(id_bg, &Conversation.set_status(&1, :plan))
+        |> ProjectMove.handle_tool_request(id_bg, target_bg_plan, true)
+      end)
 
-    :erlang.trace(editor, true, [:receive])
-
-    try do
       send(editor, {:agent_event, session_bg, {:stop_target_changed, nil}})
 
       assert_receive {:trace, ^editor, :receive,
-                      {:project_move_event, {:moved, _, ^id_bg, _, :tool, {:ok, _, true, false}}}}
+                      {:project_move_event, {:moved, _, ^id_bg, ^target_bg_plan, :tool, result}}}
+
+      assert result == {:ok, target_bg_plan, false, false}
+      assert Session.working_folder(session_bg) == {:project, target_bg_plan}
+      assert Session.working_folder(session_fg) == scratch_fg
+      assert ProjectMove.pending_tool_moves(Call.state(editor)) == %{}
     after
       :erlang.trace(editor, false, [:receive])
     end
-
-    {:ok, canon_plan} = Minga.Project.Root.canonical_path(target_bg_plan)
-    assert Session.working_folder(session_bg) == {:project, canon_plan}
-    assert ProjectMove.pending_tool_moves(Call.state(editor)) == %{}
   end
 
   test "refuses move and preserves source working folder when destination is renamed while final review scan is held",
-       %{tmp_dir: dir} do
-    source_proj = Path.join(dir, "rename-dest-source")
-    target_proj = Path.join(dir, "rename-dest-target")
+       %{dir: dir, journal: journal} do
+    canon_source = project_dir!(dir, "rename-dest-source")
+    canon_target = project_dir!(dir, "rename-dest-target")
     moved_away = Path.join(dir, "rename-dest-moved-away")
-    swap_dir = Path.join(dir, "rename-dest-swap")
-    File.mkdir_p!(Path.join(source_proj, ".git"))
-    File.mkdir_p!(Path.join(target_proj, ".git"))
-    File.mkdir_p!(swap_dir)
-    {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
-    {:ok, canon_target} = Minga.Project.Root.canonical_path(target_proj)
 
     session_id = "session-rename-dest-#{System.unique_integer([:positive])}"
     test_pid = self()
-    starts = :atomics.new(1, [])
     hold_scan = :atomics.new(1, [])
-
-    on_start = fn _opts ->
-      if :atomics.add_get(starts, 1, 1) == 2 do
-        send(test_pid, {:rename_provider_restarting, self()})
-
-        receive do
-          :proceed_rename_restart -> :ok
-        end
-      end
-    end
+    on_start = gate_provider_start(canon_target)
 
     session =
       start_supervised!(
@@ -446,6 +426,8 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
          session_id: session_id,
          provider: RestartGateProvider,
          persist?: false,
+         hooks_enabled?: false,
+         event_log_server: journal,
          model_name: "anthropic/claude-sonnet-4",
          credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
          provider_opts: [
@@ -466,6 +448,13 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
 
     assert_receive {:shim_registered, ^shim_buf}
 
+    review_context = %{
+      displayed_pending?: false,
+      buffers: [shim_buf],
+      events_registry: Minga.Events.default_registry(),
+      acquire_opts: [swap_dir: nil]
+    }
+
     task =
       Task.async(fn ->
         ProjectMove.execute_move_io(
@@ -474,62 +463,41 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
           {:existing, canon_target},
           false,
           session_id: session_id,
-          review_context: %{
-            displayed_pending?: false,
-            buffers: [shim_buf],
-            events_registry: Minga.Events.default_registry(),
-            acquire_opts: [swap_dir: swap_dir]
-          }
+          review_context: review_context,
+          refresh_review_context: fn -> review_context end
         )
       end)
 
-    assert_receive {:rename_provider_restarting, gate_pid}
-    :atomics.put(hold_scan, 1, 1)
-    send(gate_pid, :proceed_rename_restart)
+    task_ref = task.ref
+
+    receive do
+      {:provider_restarting, gate_pid} ->
+        :atomics.put(hold_scan, 1, 1)
+        send(gate_pid, :proceed_restart)
+
+      {^task_ref, result} ->
+        flunk("move finished before restarting the provider: #{inspect(result)}")
+    after
+      test_timeout() -> flunk("move did not reach provider restart")
+    end
 
     assert_receive {:validation_scan_held, ^shim_buf}
     File.rename!(canon_target, moved_away)
     send(shim_buf, :proceed_scan)
 
-    assert {:error, {:destination_changed, ^canon_target}} = Task.await(task)
+    assert {:error, {:destination_changed, ^canon_target}} = Task.await(task, test_timeout())
     assert Session.working_folder(session) == {:project, canon_source}
   end
 
   test "keeps moving_session? active and /export guarded when a second request times out while Move 1 is still validating inside Session",
-       %{tmp_dir: dir} = ctx do
-    source_proj = Path.join(dir, "overlap-guard-source")
-    target_1 = Path.join(dir, "overlap-guard-target-1")
-    target_2 = Path.join(dir, "overlap-guard-target-2")
-    swap_dir = Path.join(dir, "overlap-guard-swap")
-    File.mkdir_p!(Path.join(source_proj, ".git"))
-    File.mkdir_p!(Path.join(target_1, ".git"))
-    File.mkdir_p!(Path.join(target_2, ".git"))
-    File.mkdir_p!(swap_dir)
-    {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
-    {:ok, canon_target_1} = Minga.Project.Root.canonical_path(target_1)
-    {:ok, canon_target_2} = Minga.Project.Root.canonical_path(target_2)
-
-    ctx =
-      start_editor(ctx,
-        empty: true,
-        swap_dir: swap_dir,
-        project_root: canon_source
-      )
+       %{dir: dir, journal: journal} = ctx do
+    canon_source = project_dir!(dir, "overlap-guard-source")
+    canon_target_1 = project_dir!(dir, "overlap-guard-target-1")
+    canon_target_2 = project_dir!(dir, "overlap-guard-target-2")
+    ctx = start_move_editor(ctx, canon_source)
 
     session_id = "session-overlap-guard-#{System.unique_integer([:positive])}"
-    test_pid = self()
-    starts = :atomics.new(1, [])
-    hold_scan = :atomics.new(1, [])
-
-    on_start = fn _opts ->
-      if :atomics.add_get(starts, 1, 1) == 2 do
-        send(test_pid, {:overlap_provider_restarting, self()})
-
-        receive do
-          :proceed_overlap_restart -> :ok
-        end
-      end
-    end
+    on_start = gate_provider_start(canon_target_1)
 
     session =
       start_supervised!(
@@ -537,6 +505,8 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
          session_id: session_id,
          provider: RestartGateProvider,
          persist?: false,
+         hooks_enabled?: false,
+         event_log_server: journal,
          model_name: "anthropic/claude-sonnet-4",
          credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
          provider_opts: [
@@ -546,16 +516,6 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
          ]},
         id: {:overlap_guard_session, System.unique_integer([:positive])}
       )
-
-    shim_path = Path.join(canon_source, "overlap_guard_held.ex")
-
-    shim_buf =
-      start_supervised!(
-        {Task, fn -> held_scan_buffer_loop(shim_path, hold_scan, test_pid) end},
-        id: {:overlap_guard_buf, System.unique_integer([:positive])}
-      )
-
-    assert_receive {:shim_registered, ^shim_buf}
 
     editor = ctx.editor
 
@@ -574,7 +534,7 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
       ProjectMove.submit_target(configured, canon_target_1)
     end)
 
-    assert_receive {:overlap_provider_restarting, gate_pid}
+    assert_receive {:provider_restarting, gate_pid}
 
     # Start Move 2 while Move 1 is holding Session inside perform_working_folder_change;
     # Move 2 times out waiting on Session and finishes first, clearing only its own attempt ref.
@@ -604,7 +564,7 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
     :erlang.trace(editor, true, [:receive])
 
     try do
-      send(gate_pid, :proceed_overlap_restart)
+      send(gate_pid, :proceed_restart)
 
       assert_receive {:trace, ^editor, :receive,
                       {:project_move_event,
@@ -623,36 +583,14 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
   end
 
   test "keeps moving_session? active and /export guarded after move times out while Session is still blocked in provider startup until Session settles",
-       %{tmp_dir: dir} = ctx do
-    source_proj = Path.join(dir, "timeout-guard-source")
-    target_proj = Path.join(dir, "timeout-guard-target")
-    swap_dir = Path.join(dir, "timeout-guard-swap")
-    File.mkdir_p!(Path.join(source_proj, ".git"))
-    File.mkdir_p!(Path.join(target_proj, ".git"))
-    File.mkdir_p!(swap_dir)
-    {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
-    {:ok, canon_target} = Minga.Project.Root.canonical_path(target_proj)
-
-    ctx =
-      start_editor(ctx,
-        empty: true,
-        swap_dir: swap_dir,
-        project_root: canon_source
-      )
+       %{dir: dir, journal: journal} = ctx do
+    canon_source = project_dir!(dir, "timeout-guard-source")
+    canon_target = project_dir!(dir, "timeout-guard-target")
+    ctx = start_move_editor(ctx, canon_source)
 
     session_id = "session-timeout-guard-#{System.unique_integer([:positive])}"
-    test_pid = self()
-    starts = :atomics.new(1, [])
-
-    on_start = fn _opts ->
-      if :atomics.add_get(starts, 1, 1) == 2 do
-        send(test_pid, {:timeout_provider_restarting, self()})
-
-        receive do
-          :proceed_timeout_restart -> :ok
-        end
-      end
-    end
+    on_start = gate_provider_start(canon_target)
+    commit_refused = :atomics.new(1, [])
 
     session =
       start_supervised!(
@@ -660,6 +598,8 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
          session_id: session_id,
          provider: RestartGateProvider,
          persist?: false,
+         hooks_enabled?: false,
+         event_log_server: journal,
          model_name: "anthropic/claude-sonnet-4",
          credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
          provider_opts: [
@@ -686,16 +626,26 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
           |> AgentLifecycle.sync_transcript()
           |> Map.update!(:workspace, &SessionState.set_keymap_scope(&1, :agent))
 
+        # The caller's timeout may arrive before or after the provider reaches the gate.
+        # Keep the Session deadline out of that race and reject its eventual commit explicitly.
         ProjectMove.submit_target(configured, canon_target,
-          session_call_opts: [timeout: 40, probe_timeout: 40]
+          session_call_opts: [
+            timeout: 40,
+            probe_timeout: 40,
+            deadline_ms: System.monotonic_time(:millisecond) + :timer.hours(1),
+            before_commit: fn ->
+              if :atomics.get(commit_refused, 1) == 1, do: {:error, :move_timed_out}, else: :ok
+            end
+          ]
         )
       end)
 
-      assert_receive {:timeout_provider_restarting, gate_pid}
+      assert_receive {:provider_restarting, gate_pid}
 
       assert_receive {:trace, ^editor, :receive,
                       {:project_move_event,
-                       {:moved, _, ^session_id, ^canon_target, :prompt, {:error, :move_timed_out}}}}
+                       {:moved, %{ref: move_ref}, ^session_id, ^canon_target, :prompt,
+                        {:error, :move_timed_out}}}}
 
       state_during_timeout = Call.state(editor)
       assert ProjectMove.moving_session?(state_during_timeout, session)
@@ -703,10 +653,12 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
       assert {:error, "Wait for the project move to finish before running this command."} =
                SlashCommand.execute(state_during_timeout, "/export")
 
-      send(gate_pid, :proceed_timeout_restart)
+      :atomics.put(commit_refused, 1, 1)
+      send(gate_pid, :proceed_restart)
 
       assert_receive {:trace, ^editor, :receive,
-                      {:project_move_event, {:settled, _, ^session_id, _}}}
+                      {:project_move_event,
+                       {:settled, %{ref: ^move_ref}, ^session_id, :not_committed}}}
     after
       :erlang.trace(editor, false, [:receive])
     end
@@ -715,6 +667,53 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
     refute ProjectMove.moving_session?(settled_state, session)
     assert Session.working_folder(session) == {:project, canon_source}
   end
+
+  defp start_move_editor(ctx, project_root \\ nil) do
+    options = start_supervised!({Minga.Config.Options, name: nil})
+    {:ok, false} = Minga.Config.Options.set(options, :persist_known_projects, false)
+    {:ok, false} = Minga.Config.Options.set(options, :persist_recent_files, false)
+
+    project =
+      start_supervised!(
+        {Minga.Project,
+         name: nil,
+         subscribe: false,
+         command_frecency: %{},
+         file_find_module: Minga.Project.SlowFileFind,
+         options_server: options}
+      )
+
+    start_editor(ctx,
+      empty: true,
+      project_root: project_root,
+      project_server: project,
+      swap_dir: nil
+    )
+  end
+
+  defp project_dir!(dir, name) do
+    path = Path.join(dir, name)
+    File.mkdir_p!(Path.join(path, ".git"))
+    path
+  end
+
+  defp gate_provider_start(target) do
+    test_pid = self()
+
+    fn opts ->
+      if Keyword.fetch!(opts, :working_folder) == {:project, target} do
+        send(test_pid, {:provider_restarting, self()})
+
+        receive do
+          :proceed_restart -> :ok
+        after
+          test_timeout() -> exit(:provider_restart_gate_timeout)
+        end
+      end
+    end
+  end
+
+  defp test_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 
   defp held_scan_buffer_loop(path, hold_scan, test_pid) do
     {:ok, _} = Registry.register(Minga.Buffer.Registry, path, nil)
@@ -731,6 +730,8 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
 
           receive do
             :proceed_scan -> :ok
+          after
+            test_timeout() -> exit(:review_scan_gate_timeout)
           end
         end
 

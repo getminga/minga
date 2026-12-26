@@ -173,6 +173,7 @@ defmodule MingaAgent.ProjectView.SymlinkBufferOwnerTest do
   @spec open_with_unsaved_edit(String.t(), String.t()) :: pid()
   defp open_with_unsaved_edit(root, opened) do
     buffer = start_supervised!({Buffer.Process, file_path: Path.join(root, opened)})
+    assert {:ok, 0} = Buffer.set_option(buffer, :auto_save_delay_ms, 0)
     assert :ok = Buffer.replace_content(buffer, "saved\nunsaved\n", :user)
     buffer
   end

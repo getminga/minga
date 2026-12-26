@@ -21,14 +21,15 @@ defmodule Minga.Config.OnboardingWriter do
   alias MingaAgent.ModelGateway
 
   @managed_keys [:editing_model, :theme, :font_family, :font_size, :font_ligatures]
-  @all_managed_option_keys [:agent_model | @managed_keys]
+  @all_managed_option_keys [:mcp_server, :agent_model | @managed_keys]
   @ordered_managed_option_keys [
     :editing_model,
     :theme,
     :font_family,
     :font_size,
     :font_ligatures,
-    :agent_model
+    :agent_model,
+    :mcp_server
   ]
   @begin_marker "# BEGIN minga onboarding (managed by :setup)"
   @begin_marker_regex ~r/^# BEGIN minga onboarding(?: \([^\n]*\))?$/
@@ -39,9 +40,9 @@ defmodule Minga.Config.OnboardingWriter do
   @max_display_path_bytes 240
 
   @type managed_key :: :editing_model | :theme | :font_family | :font_size | :font_ligatures
-  @type managed_option_key :: managed_key() | :agent_model
+  @type managed_option_key :: managed_key() | :agent_model | :mcp_server
   @type options_map :: %{optional(managed_option_key()) => term()}
-  @type step_id :: :keys | :appearance | :ai
+  @type step_id :: :keys | :appearance | :ai | :integrations
 
   @type gateway_model_entry :: %{
           required(:id) => String.t(),
@@ -1655,7 +1656,7 @@ defmodule Minga.Config.OnboardingWriter do
   @spec preview_lines(options_map(), step_id(), keyword()) :: [ConfigPreviewLine.t()]
   def preview_lines(options, active_step, opts \\ []) when is_map(options) do
     changes = Keyword.get(opts, :changes)
-    twist? = Keyword.get(opts, :twist?, active_step == :ai)
+    twist? = Keyword.get(opts, :twist?, active_step in [:ai, :integrations])
     entries = preview_entries(options, changes)
     active_flags = Enum.map(entries, fn {step, _tokens} -> step == active_step end)
 
@@ -3329,6 +3330,7 @@ defmodule Minga.Config.OnboardingWriter do
   @spec option_step(managed_option_key()) :: step_id()
   defp option_step(:editing_model), do: :keys
   defp option_step(:agent_model), do: :ai
+  defp option_step(:mcp_server), do: :integrations
   defp option_step(_appearance), do: :appearance
 
   @spec compute_twist_kinds([boolean()]) :: [ConfigPreviewLine.twist_kind()]

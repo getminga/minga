@@ -117,9 +117,9 @@ defmodule MingaEditor.GenerationSupervisor do
       else: reconfigure_mcp_server(generation, mode, extra_opts)
   end
 
-  # The mode of the generation's MCP server while it starts or serves, or nil when there is none.
+  @doc "Returns the mode of the generation's MCP server while it starts or serves, or `nil` when there is none."
   @spec live_mcp_mode(Supervisor.supervisor()) :: MingaEditor.MCP.Identity.mode() | nil
-  defp live_mcp_mode(generation) do
+  def live_mcp_mode(generation \\ __MODULE__) do
     with gen_pid when is_pid(gen_pid) <- GenServer.whereis(generation),
          {_id, mcp_sup, _type, _modules} when is_pid(mcp_sup) <-
            List.keyfind(Supervisor.which_children(gen_pid), MingaEditor.MCP.Supervisor, 0),

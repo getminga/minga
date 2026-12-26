@@ -639,6 +639,15 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
       "set_available_fonts" ->
         Commands.Onboarding.set_available_fonts(state, payload)
 
+      "toggle_mcp_harness" ->
+        Commands.Onboarding.toggle_mcp_harness(state, payload)
+
+      "remote_host_change" ->
+        Commands.Onboarding.remote_host_change(state, payload)
+
+      "remote_host_remove" ->
+        Commands.Onboarding.remote_host_remove(state, payload)
+
       _unknown ->
         state
     end
@@ -2380,6 +2389,18 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   defp dispatch_onboarding_surface_action(state, "copy_config_preview", 0),
     do: Commands.Onboarding.copy_config_preview(state)
+
+  defp dispatch_onboarding_surface_action(state, "set_mcp_server", mode) when mode in 0..2,
+    do: Commands.Onboarding.set_mcp_server(state, mode)
+
+  defp dispatch_onboarding_surface_action(state, "remote_host_focus", 0),
+    do: Commands.Onboarding.remote_host_focus(state, false)
+
+  defp dispatch_onboarding_surface_action(state, "remote_host_focus", 1),
+    do: Commands.Onboarding.remote_host_focus(state, true)
+
+  defp dispatch_onboarding_surface_action(state, "remote_host_add", 0),
+    do: Commands.Onboarding.remote_host_add(state)
 
   defp dispatch_onboarding_surface_action(state, _action_id, _row_id), do: state
 

@@ -1132,6 +1132,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
       end
 
     buffer = Map.fetch!(buffers, waiting)
+    assert {:ok, 0} = Minga.Buffer.set_option(buffer, :auto_save_delay_ms, 0)
     :ok = Minga.Buffer.replace_content(buffer, "old\nhuman edit\n", :user)
 
     documents =
