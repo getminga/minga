@@ -619,18 +619,24 @@ defmodule Minga.Storyboard.RegistryTest do
   @spec assert_actionable_frame(Entry.t(), Model.t()) :: :ok
   defp assert_actionable_frame(entry, model) do
     if Enum.any?(Inventory.fetch!(entry.id)["states"], &(&1 in @action_states)) do
-      assert model.which_key != nil or Model.open?(model, :picker) or
-               Model.open?(model, :minibuffer) or composer_ready?(model) or
-               onboarding_offers_action?(model) or sessions_sidebar_offers_action?(model) or
-               drawer_offers_action?(model) or
-               peek_offers_action?(model) or
-               notification_offers_action?(model) or modeline_offers_action?(model) or
-               review_offers_action?(model) or transcript_offers_action?(model),
+      assert focused_action_surface?(model) or visible_recovery_action?(model),
              "#{entry.id} shows a state that needs action without offering one: #{Model.signature(model)}"
     end
 
     assert_errors_name_next_step(model)
     :ok
+  end
+
+  defp focused_action_surface?(model) do
+    model.which_key != nil or Model.open?(model, :picker) or Model.open?(model, :minibuffer) or
+      composer_ready?(model) or onboarding_offers_action?(model) or
+      sessions_sidebar_offers_action?(model) or drawer_offers_action?(model) or
+      peek_offers_action?(model)
+  end
+
+  defp visible_recovery_action?(model) do
+    notification_offers_action?(model) or modeline_offers_action?(model) or
+      review_offers_action?(model) or transcript_offers_action?(model)
   end
 
   defp composer_ready?(%Model{focus: %{surface: :agent}, mode: :insert}), do: true

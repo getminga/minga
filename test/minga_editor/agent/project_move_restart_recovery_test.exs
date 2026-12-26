@@ -33,7 +33,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
     )
   end
 
-  # These cases own delivery of the worker result. Start at the execution boundary so a real worker doesn't stage a copy first.
+  # Start at the execution boundary so tests can deliver the result without staging a real copy.
   defp track_execution(state, id, session, source, target, move_files?) do
     ref = make_ref()
 
@@ -420,7 +420,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
       assert reconciled.workspace.file_tree.project_root == canon_r
       assert reconciled.shell_runtime.state.notice.message =~ "Moved chat to"
 
-      # The real worker above proves exit-to-result delivery. Exercise the remaining lifecycle variants at result ingress.
+      # The real worker above proves result delivery. Inject the result for the remaining lifecycle variants.
       id_s = "session-exit-before-stop"
       scratch_s = {:scratch, Path.join(dir, id_s)}
       old_s = start_recovery_peer(scratch_s)
