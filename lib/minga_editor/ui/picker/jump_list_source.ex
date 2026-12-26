@@ -16,6 +16,7 @@ defmodule MingaEditor.UI.Picker.JumpListSource do
   alias MingaEditor.State.Picker, as: PickerState
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
+  alias MingaEditor.UI.Picker.LocationSource
   alias MingaEditor.UI.Picker.Source
 
   @doc "Opens the jump picker for the focused buffer pane."
@@ -33,6 +34,10 @@ defmodule MingaEditor.UI.Picker.JumpListSource do
   @impl true
   @spec title() :: String.t()
   def title, do: "Jump list"
+
+  @impl true
+  @spec opens_in_window?() :: boolean()
+  def opens_in_window?, do: true
 
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]
@@ -59,6 +64,37 @@ defmodule MingaEditor.UI.Picker.JumpListSource do
   end
 
   def on_select(_item, state), do: state
+
+  @impl true
+  @spec actions(Item.t()) :: [Source.action_entry()]
+  def actions(%Item{id: {_origin, {_buffer, {_line, _col}}}}),
+    do: LocationSource.location_actions()
+
+  def actions(_item), do: []
+
+  @impl true
+  @spec on_action(term(), Item.t(), term()) :: term()
+  def on_action(:open, item, state), do: on_select(item, state)
+
+  def on_action(:open_split, %Item{id: {_origin, entry}}, state) do
+    state
+    |> MingaEditor.Commands.Movement.execute(:split_vertical)
+    |> Marks.jump_to_entry(entry)
+  end
+
+  def on_action(:copy_location, %Item{id: {_origin, {buffer, {line, _col}}}}, state) do
+    path = buffer_path_or_name(buffer)
+    LocationSource.copy_location(state, path, line + 1)
+  end
+
+  def on_action(_action, _item, state), do: state
+
+  @spec buffer_path_or_name(pid()) :: String.t() | nil
+  defp buffer_path_or_name(buffer) do
+    Buffer.file_path(buffer) || Buffer.buffer_name(buffer)
+  catch
+    :exit, _ -> nil
+  end
 
   @spec item(PickerState.origin(), JumpList.entry(), boolean()) :: Item.t()
   defp item(origin, {buffer, {line, col}} = entry, active?) do

@@ -17,6 +17,10 @@ defmodule MingaEditor.UI.Picker.AproposSource do
   def title, do: "Apropos"
 
   @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "describe"
+
+  @impl true
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(%Context{} = context) do
     commands = Enum.map(CommandHelpSource.candidates(context), &tag(&1, :command, "Commands"))

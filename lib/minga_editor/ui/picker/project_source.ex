@@ -8,12 +8,21 @@ defmodule MingaEditor.UI.Picker.ProjectSource do
   @behaviour MingaEditor.UI.Picker.Source
 
   alias MingaEditor.FileTree.Freshness, as: FileTreeFreshness
+  alias MingaEditor.Frontend
+  alias MingaEditor.Frontend.Capabilities
+  alias MingaEditor.Frontend.Protocol
   alias MingaEditor.PickerUI
+  alias MingaEditor.PromptUI
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.TabWorkflow
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Empty
   alias MingaEditor.UI.Picker.FileSource
   alias MingaEditor.UI.Picker.Item
+  alias MingaEditor.UI.Picker.ProjectRemoveSource
+  alias MingaEditor.UI.Picker.Source
 
+  alias Minga.Clipboard
   alias Minga.Project
   alias Minga.Project.Root
   alias Minga.Project.WorkspaceSnapshot
@@ -23,20 +32,152 @@ defmodule MingaEditor.UI.Picker.ProjectSource do
   def title, do: "Switch project"
 
   @impl true
-  @spec layout() :: MingaEditor.UI.Picker.Source.layout()
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "switch"
+
+  @impl true
+  @spec layout() :: Source.layout()
   def layout, do: :centered
 
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]
-  def candidates(%Context{project_server: server}) do
-    Project.known_projects(server)
+  def candidates(%Context{project_server: server, project_root: project_root, capabilities: caps}) do
+    active_root = resolve_active_root(project_root, server)
+    gui? = match?(%Capabilities{}, caps) and Capabilities.gui?(caps)
+    known = Project.known_projects(server)
+    has_active? = active_root != nil and active_root in known
+
+    known
+    |> Enum.sort_by(fn root -> if root == active_root, do: 0, else: 1 end)
     |> Enum.map(fn root ->
-      label = Path.basename(root)
-      %Item{id: root, label: label, description: root}
+      active? = active_root != nil and root == active_root
+
+      group =
+        cond do
+          not has_active? -> nil
+          active? -> "Active project"
+          true -> "Other projects"
+        end
+
+      %Item{
+        id: root,
+        label: Path.basename(root),
+        description: collapse_home(root),
+        active: active?,
+        group: group,
+        meta: %{gui?: gui?}
+      }
     end)
   catch
     :exit, _ -> []
   end
+
+  @doc "Returns the platform-appropriate label for revealing a path in the OS file manager."
+  @spec reveal_label({atom(), atom()}) :: String.t()
+  def reveal_label(os_type \\ :os.type())
+  def reveal_label({:unix, :darwin}), do: "Reveal in Finder"
+  def reveal_label(_other), do: "Reveal in File Manager"
+
+  @doc "Collapses a leading home directory path to `~` for display."
+  @spec collapse_home(String.t(), String.t() | nil) :: String.t()
+  def collapse_home(path, home \\ System.user_home())
+
+  def collapse_home(path, home) when is_binary(path) and is_binary(home) and home != "" do
+    cond do
+      path == home -> "~"
+      String.starts_with?(path, home <> "/") -> "~" <> String.trim_leading(path, home)
+      true -> path
+    end
+  end
+
+  def collapse_home(path, _home) when is_binary(path), do: path
+
+  @doc """
+  Returns the shared Project Act Menu actions in display order.
+
+  Shared with `*home*` so project cards and `SPC p p` offer the exact same wording and actions.
+  """
+  @spec project_actions(keyword()) :: [Source.action_entry()]
+  def project_actions(opts \\ []) do
+    gui? = Keyword.get(opts, :gui?, false)
+    os_type = Keyword.get_lazy(opts, :os_type, &:os.type/0)
+
+    native =
+      if gui? do
+        [{reveal_label(os_type), :reveal}, {"Open in Terminal", :terminal}]
+      else
+        []
+      end
+
+    [
+      {"Switch to project", :switch},
+      {"Open project home", :open_home},
+      {"Copy path", :copy_path}
+    ] ++ native ++ [{"Remove from known projects", :remove}]
+  end
+
+  @doc "Executes a shared Project Act Menu action for `root_path`."
+  @spec run_project_action(atom(), String.t(), term()) :: term()
+  def run_project_action(:switch, root_path, state) when is_binary(root_path) do
+    case Root.directory(root_path) do
+      {:ok, root} -> activate_project(root, state)
+      {:error, _reason} -> state
+    end
+  catch
+    :exit, _ -> state
+  end
+
+  def run_project_action(:open_home, root_path, state) when is_binary(root_path) do
+    case Root.directory(root_path) do
+      {:ok, root} -> activate_project_home(root, state)
+      {:error, _reason} -> state
+    end
+  catch
+    :exit, _ -> state
+  end
+
+  def run_project_action(:copy_path, root_path, state) when is_binary(root_path) do
+    Clipboard.write_async(root_path)
+    NoticeWorkflow.publish(state, "Copied #{collapse_home(root_path)}")
+  end
+
+  def run_project_action(action, root_path, state)
+      when action in [:reveal, :terminal] and is_binary(root_path) do
+    if Capabilities.gui?(state.frontend.capabilities) and state.frontend.port_manager do
+      Frontend.send_commands(state.frontend.port_manager, [
+        Protocol.encode_file_location_action(action, root_path)
+      ])
+    end
+
+    state
+  end
+
+  def run_project_action(:remove, root_path, state) when is_binary(root_path) do
+    PromptUI.open(state, MingaEditor.UI.Prompt.ProjectRemoveConfirm,
+      label: ProjectRemoveSource.confirmation_label(root_path),
+      context: %{path: root_path}
+    )
+  end
+
+  def run_project_action(_action, _root_path, state), do: state
+
+  @impl true
+  @spec actions(Item.t()) :: [Source.action_entry()]
+  def actions(%Item{id: {:next_step, _step}}), do: []
+
+  def actions(%Item{id: root_path, meta: meta}) when is_binary(root_path) do
+    project_actions(gui?: Map.get(meta, :gui?, false))
+  end
+
+  def actions(%Item{}), do: []
+
+  @impl true
+  @spec on_action(term(), Item.t(), term()) :: term()
+  def on_action(action, %Item{id: root_path}, state) when is_binary(root_path) do
+    run_project_action(action, root_path, state)
+  end
+
+  def on_action(_action, _item, state), do: state
 
   @doc """
   With no known projects, says how Minga learns them and offers to add a folder or open a file; with a query that matches none, says so and offers the same.
@@ -68,13 +209,17 @@ defmodule MingaEditor.UI.Picker.ProjectSource do
   @spec on_select(Item.t(), term()) :: term()
   def on_select(%Item{id: {:next_step, _step}} = item, state), do: Empty.run_command(item, state)
 
-  def on_select(%Item{id: root_path}, state) do
-    case Root.directory(root_path) do
-      {:ok, root} -> activate_project(root, state)
-      {:error, _reason} -> state
-    end
+  def on_select(%Item{id: root_path}, state) when is_binary(root_path) do
+    run_project_action(:switch, root_path, state)
+  end
+
+  @spec resolve_active_root(String.t() | nil, GenServer.server()) :: String.t() | nil
+  defp resolve_active_root(root, _server) when is_binary(root) and root != "", do: root
+
+  defp resolve_active_root(_root, server) do
+    Project.root(server)
   catch
-    :exit, _ -> state
+    :exit, _ -> nil
   end
 
   @spec activate_project(Root.t(), term()) :: term()
@@ -84,6 +229,19 @@ defmodule MingaEditor.UI.Picker.ProjectSource do
         state
         |> FileTreeFreshness.update_project_root(installed_root.path)
         |> PickerUI.open(FileSource, %{project_root: installed_root})
+
+      {:error, _reason} ->
+        state
+    end
+  end
+
+  @spec activate_project_home(Root.t(), term()) :: term()
+  defp activate_project_home(%Root{} = root, state) do
+    case Project.activate(state.interaction.project_server, root) do
+      {:ok, %WorkspaceSnapshot{root: installed_root}} ->
+        state
+        |> FileTreeFreshness.update_project_root(installed_root.path)
+        |> TabWorkflow.leave_to_home()
 
       {:error, _reason} ->
         state

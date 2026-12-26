@@ -23,6 +23,10 @@ defmodule MingaEditor.UI.Picker.UnsavedTextSource do
   def title, do: "Unsaved text"
 
   @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "recover"
+
+  @impl true
   @spec layout() :: Source.layout()
   def layout, do: :centered
 

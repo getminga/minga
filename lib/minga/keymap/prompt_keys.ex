@@ -31,7 +31,11 @@ defmodule Minga.Keymap.PromptKeys do
   @type prompt_option :: {:list, boolean()}
 
   @typedoc "Context for the picker trie."
-  @type picker_option :: {:split, boolean()} | {:pin, boolean()} | {:complete, boolean()}
+  @type picker_option ::
+          {:split, boolean()}
+          | {:pin, boolean()}
+          | {:complete, boolean()}
+          | {:act_menu, boolean()}
 
   @list_movement [
     {[{?j, @ctrl}], :next, "Next"},
@@ -47,13 +51,13 @@ defmodule Minga.Keymap.PromptKeys do
     {[{@escape, 0}], :picker_cancel, "Close"},
     {[{@page_down, 0}], :picker_page_down, "Page down"},
     {[{@page_up, 0}], :picker_page_up, "Page up"},
-    {[{?., @ctrl}], :picker_act_menu, "Act on the highlighted row"},
     {[{?q, @ctrl}], :picker_quickfix, "Send matches to Quickfix"}
   ]
 
   @picker_split {[{?v, @ctrl}], :picker_open_split, "Open in a split"}
   @picker_pin {[{?t, @ctrl}], :picker_toggle_pin, "Pin or unpin the highlighted file"}
   @picker_complete {[{@tab, 0}], :picker_complete, "Complete"}
+  @picker_act_menu {[{?., @ctrl}], :picker_act_menu, "Act on the highlighted row"}
 
   # A picker with nothing to filter takes no text, so it is a list: its letters act, as in a special buffer.
   @picker_list_bindings [
@@ -90,14 +94,16 @@ defmodule Minga.Keymap.PromptKeys do
   @picker_tries Map.new(
                   for split? <- [false, true],
                       pin? <- [false, true],
-                      complete? <- [false, true] do
+                      complete? <- [false, true],
+                      act_menu? <- [false, true] do
                     bindings =
                       picker_base ++
                         if(split?, do: [@picker_split], else: []) ++
                         if(pin?, do: [@picker_pin], else: []) ++
-                        if(complete?, do: [@picker_complete], else: [])
+                        if(complete?, do: [@picker_complete], else: []) ++
+                        if(act_menu?, do: [@picker_act_menu], else: [])
 
-                    {{split?, pin?, complete?}, build.(bindings)}
+                    {{split?, pin?, complete?, act_menu?}, build.(bindings)}
                   end
                 )
   @picker_list_trie build.(@picker_list_bindings ++ list_movement.(:picker_next, :picker_prev))
@@ -107,14 +113,14 @@ defmodule Minga.Keymap.PromptKeys do
   @doc """
   Returns the picker trie.
 
-  Pass `split: true` when the picker's source shows its selection in the focused window (the switcher), so `⌃V` can open the selection in a vertical split, and `pin: true` when its rows are files that can be pinned, so `⌃T` pins or unpins the highlighted file. Pass `complete: false` for a query that is sent to the search producer rather than completed from a candidate, such as project search.
+  Pass `split: true` when the picker's source shows its selection in the focused window (the switcher), so `⌃V` can open the selection in a vertical split, and `pin: true` when its rows are files that can be pinned, so `⌃T` pins or unpins the highlighted file. Pass `complete: false` for a query that is sent to the search producer rather than completed from a candidate, such as project search. Pass `act_menu: true` when the selected item offers secondary or match-set actions, so `⌃.` opens the Act Menu.
   """
   @spec picker_trie([picker_option()]) :: Bindings.node_t()
   def picker_trie(opts \\ []) do
     Map.fetch!(
       @picker_tries,
       {Keyword.get(opts, :split, false), Keyword.get(opts, :pin, false),
-       Keyword.get(opts, :complete, true)}
+       Keyword.get(opts, :complete, true), Keyword.get(opts, :act_menu, false)}
     )
   end
 
@@ -159,6 +165,7 @@ defmodule Minga.Keymap.PromptKeys do
           {[:picker_select], "open"},
           {[:picker_open_split], "split"},
           {[:picker_toggle_pin], "pin"},
+          {[:picker_act_menu], "actions"},
           {[:picker_next, :picker_prev], "move"},
           {[:picker_cancel], "close"}
         ]

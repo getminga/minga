@@ -19,6 +19,10 @@ defmodule MingaEditor.UI.Picker.CommandHelpSource do
   def title, do: "Describe Command"
 
   @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "describe"
+
+  @impl true
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(_ctx) do
     keybind_map = Help.build_reverse_keybind_map()

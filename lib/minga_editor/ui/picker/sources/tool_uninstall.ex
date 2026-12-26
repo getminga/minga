@@ -15,6 +15,10 @@ defmodule MingaEditor.UI.Picker.Sources.ToolUninstall do
   def title, do: "Uninstall Tool"
 
   @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "uninstall"
+
+  @impl true
   @spec candidates(term()) :: [Item.t()]
   def candidates(_context) do
     ToolManager.all_installed()

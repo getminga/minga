@@ -405,7 +405,7 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
   describe "resolved picker key offer" do
     @ctrl 0x02
 
-    defp movement_model(state, source \\ RecentFileSource) do
+    defp movement_model(state, source \\ MingaEditor.UI.Picker.ThemeSource) do
       [%Item{id: :one, label: "one"}, %Item{id: :two, label: "two"}]
       |> PickerState.new(title: "Files")
       |> picker_modal(source, "", :ready)
@@ -439,18 +439,21 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
                {27, 0} => :none,
                {9, 0} => :completion,
                {57_362, 0} => :none,
-               {57_363, 0} => :none,
-               {?., @ctrl} => :none
+               {57_363, 0} => :none
              } = keys
 
       refute Map.has_key?(keys, {?j, 0})
       refute Map.has_key?(keys, {?k, 0})
       refute Map.has_key?(keys, {?v, @ctrl})
+      refute Map.has_key?(keys, {?., @ctrl})
 
       split = movement_model(state_with_keymap(keymap), BufferSource)
 
       assert %{preview: :none} =
                Enum.find(split.keys, &(&1.codepoint == ?v and &1.modifiers == @ctrl))
+
+      assert %{preview: :none} =
+               Enum.find(split.keys, &(&1.codepoint == ?. and &1.modifiers == @ctrl))
     end
 
     test "only the switcher source presents a drawer without preview and with live hints" do
@@ -467,7 +470,8 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
                has_preview?: true,
                hints: [
                  {"↩", "open"},
-                 {"⌃.", "actions"},
+                 {"⌃V", "split"},
+                 {"⌃T", "pin"},
                  {"⌃J ⌃K", "move"},
                  {"esc", "close"}
                ]
@@ -477,6 +481,7 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
                {"↩", "open"},
                {"⌃V", "split"},
                {"⌃T", "pin"},
+               {"⌃.", "actions"},
                {"⌃J ⌃K", "move"},
                {"esc", "close"}
              ]

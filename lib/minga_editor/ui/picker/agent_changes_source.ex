@@ -2,14 +2,16 @@ defmodule MingaEditor.UI.Picker.AgentChangesSource do
   @moduledoc "Browses all attributed files in the current Agent conversation."
   @behaviour MingaEditor.UI.Picker.Source
 
+  alias Minga.Clipboard
   alias MingaAgent.Tools.OutputLimit
   alias MingaEditor.Agent.ConnectionAction
   alias MingaEditor.Agent.EditTimeline
   alias MingaEditor.Commands.EditTimeline, as: TimelineCommands
+  alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.PickerUI
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
-  alias MingaEditor.UI.Picker.{Context, Item}
+  alias MingaEditor.UI.Picker.{Context, Item, Source}
 
   @doc "Opens a searchable list bound to the displayed conversation and Changes generation."
   @spec open(EditorState.t()) :: EditorState.t()
@@ -34,6 +36,10 @@ defmodule MingaEditor.UI.Picker.AgentChangesSource do
   @impl true
   @spec title() :: String.t()
   def title, do: "Agent changed files"
+
+  @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "review"
 
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]
@@ -98,6 +104,43 @@ defmodule MingaEditor.UI.Picker.AgentChangesSource do
         )
     end
   end
+
+  @impl true
+  @spec actions(Item.t()) :: [Source.action_entry()]
+  def actions(%Item{id: path}) when is_binary(path) do
+    [
+      {"Review changes", :review},
+      {"Open file", :open},
+      {"Open in split", :open_split},
+      {"Copy path", :copy_path}
+    ]
+  end
+
+  def actions(_item), do: []
+
+  @impl true
+  @spec on_action(term(), Item.t(), EditorState.t()) :: EditorState.t()
+  def on_action(:review, item, state), do: on_select(item, state)
+
+  def on_action(:open, %Item{id: path}, state) when is_binary(path) do
+    case BufferRegistry.open_or_activate_path(state, path) do
+      {:ok, opened, _pid, _status} -> opened
+      {:error, _reason} -> NoticeWorkflow.publish(state, "Could not open #{path}")
+    end
+  end
+
+  def on_action(:open_split, %Item{id: path}, state) when is_binary(path) do
+    state
+    |> MingaEditor.Commands.Movement.execute(:split_vertical)
+    |> BufferRegistry.open_path_in_focused_window(path)
+  end
+
+  def on_action(:copy_path, %Item{id: path}, state) when is_binary(path) do
+    Clipboard.write_async(path)
+    NoticeWorkflow.publish(state, "Copied #{path}")
+  end
+
+  def on_action(_action, _item, state), do: state
 
   @spec current_file(EditTimeline.t(), String.t()) :: :ok | :stale
   defp current_file(timeline, path) do

@@ -287,7 +287,14 @@ defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
     state = TestHelpers.base_state(content: "initial")
     item = %Item{id: candidate!(root, "kept.txt"), label: "kept.txt"}
 
-    assert FileSource.actions(item) == [{"Open", :open}]
+    assert FileSource.actions(item) == [
+             {"Open", :open},
+             {"Open in split", :open_split},
+             {"Pin", :toggle_pin},
+             {"Copy path", :copy_path},
+             {"Copy relative path", :copy_relative}
+           ]
+
     assert FileSource.on_action(:delete, item, state) == state
     assert File.read!(path) == bytes
   end

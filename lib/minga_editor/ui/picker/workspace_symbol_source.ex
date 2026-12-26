@@ -19,12 +19,18 @@ defmodule MingaEditor.UI.Picker.WorkspaceSymbolSource do
   alias MingaEditor.UI.Picker
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
+  alias MingaEditor.UI.Picker.LocationSource
+  alias MingaEditor.UI.Picker.Source
 
   @request_timeout 5_000
 
   @impl true
   @spec title() :: String.t()
   def title, do: "Workspace Symbols"
+
+  @impl true
+  @spec opens_in_window?() :: boolean()
+  def opens_in_window?, do: true
 
   @impl true
   @spec preview?() :: boolean()
@@ -100,6 +106,28 @@ defmodule MingaEditor.UI.Picker.WorkspaceSymbolSource do
 
     state
   end
+
+  @impl true
+  @spec actions(Item.t()) :: [Source.action_entry()]
+  def actions(%Item{id: {path, _line, _col}}) when is_binary(path),
+    do: LocationSource.location_actions()
+
+  def actions(_item), do: []
+
+  @impl true
+  @spec on_action(term(), Item.t(), term()) :: term()
+  def on_action(:open, item, state), do: on_select(item, state)
+
+  def on_action(:open_split, item, state) do
+    state
+    |> MingaEditor.Commands.Movement.execute(:split_vertical)
+    |> then(&on_select(item, &1))
+  end
+
+  def on_action(:copy_location, %Item{id: {path, line, _col}}, state),
+    do: LocationSource.copy_location(state, path, line + 1)
+
+  def on_action(_action, _item, state), do: state
 
   # ── Private ────────────────────────────────────────────────────────────────
 

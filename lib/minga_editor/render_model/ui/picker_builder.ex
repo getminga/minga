@@ -101,7 +101,7 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilder do
       preview_lines: preview_lines,
       empty: empty_model(picker.empty),
       list_keys?: Picker.list_keys?(picker),
-      hints: hints(picker, presentation, source, bindings)
+      hints: hints(picker, presentation, display_source, callback_source, bindings)
     }
   end
 
@@ -138,12 +138,15 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilder do
   defp key_preview(:picker_complete), do: :completion
   defp key_preview(_command), do: :none
 
-  @spec hints(Picker.t(), :popup | :switcher, module() | nil, [
-          {Minga.Keymap.Bindings.key(), atom()}
-        ]) :: [{String.t(), String.t()}]
-  defp hints(%Picker{empty: nil} = picker, :popup, source, bindings) do
-    confirm_word =
-      if source == MingaEditor.UI.Picker.CommandSource, do: "run", else: "open"
+  @spec hints(
+          Picker.t(),
+          :popup | :switcher,
+          module() | nil,
+          PickerState.callback_source(),
+          [{Minga.Keymap.Bindings.key(), atom()}]
+        ) :: [{String.t(), String.t()}]
+  defp hints(%Picker{empty: nil} = picker, :popup, source, callback_source, bindings) do
+    confirm_word = Picker.Source.confirm_word(source, callback_source)
 
     Minga.Keymap.PromptKeys.popup_hints(
       picker.filtered != [],
@@ -152,14 +155,14 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilder do
     )
   end
 
-  defp hints(%Picker{empty: nil} = picker, :switcher, _source, bindings) do
+  defp hints(%Picker{empty: nil} = picker, :switcher, _source, _callback_source, bindings) do
     Minga.Keymap.PromptKeys.switcher_hints(
       picker.filtered != [],
       fn command -> for {key, ^command} <- bindings, do: key end
     )
   end
 
-  defp hints(%Picker{} = picker, _presentation, _source, bindings) do
+  defp hints(%Picker{} = picker, _presentation, _source, _callback_source, bindings) do
     Minga.Keymap.PromptKeys.picker_hints(
       picker.filtered != [],
       Picker.list_keys?(picker),

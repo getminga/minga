@@ -46,6 +46,10 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   def title, do: "Models and connections"
 
   @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "select"
+
+  @impl true
   @spec layout() :: MingaEditor.UI.Picker.Source.layout()
   def layout, do: :centered
 

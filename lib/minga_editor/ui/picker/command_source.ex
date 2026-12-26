@@ -16,13 +16,20 @@ defmodule MingaEditor.UI.Picker.CommandSource do
   alias MingaEditor.UI.Picker.Item
 
   alias Minga.Buffer
+  alias Minga.Clipboard
   alias Minga.Command
   alias MingaEditor.PickerUI
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.UI.Picker.OptionScopeSource
+  alias MingaEditor.UI.Picker.Source
 
   @impl true
   @spec title() :: String.t()
   def title, do: "Commands"
+
+  @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "run"
 
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]
@@ -69,6 +76,34 @@ defmodule MingaEditor.UI.Picker.CommandSource do
         Map.update(state, :pending_command, command_name, fn _ -> command_name end)
     end
   end
+
+  @impl true
+  @spec actions(Item.t()) :: [Source.action_entry()]
+  def actions(%Item{id: name}) when is_atom(name) do
+    [{"Run", :run}, {"Copy command name", :copy_name}]
+  end
+
+  def actions(_item), do: []
+
+  @impl true
+  @spec on_action(term(), Item.t(), term()) :: term()
+  def on_action(:run, %Item{id: command_name}, state) when is_atom(command_name) do
+    case lookup_command(command_name) do
+      %Command{option_toggle: opt} = cmd when opt != nil ->
+        open_scope_picker(state, cmd)
+
+      _ ->
+        MingaEditor.dispatch_command(state, command_name)
+    end
+  end
+
+  def on_action(:copy_name, %Item{id: command_name}, state) when is_atom(command_name) do
+    name = ":#{command_name}"
+    Clipboard.write_async(name)
+    NoticeWorkflow.publish(state, "Copied #{name}")
+  end
+
+  def on_action(_action, _item, state), do: state
 
   # ── Private ─────────────────────────────────────────────────────────────────
 

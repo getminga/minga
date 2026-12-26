@@ -74,7 +74,7 @@ defmodule MingaEditor.UI.Picker.FileSourceProjectSwitchTest do
 
     assert Enum.all?(items, fn item ->
              match?(%ProjectFileCandidate{root: ^root_a}, item.id) and
-               item.meta == %{git: nil}
+               item.meta == %{git: nil, pinned?: false}
            end)
 
     activate_project!(root_b)

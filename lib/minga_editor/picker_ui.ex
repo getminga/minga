@@ -38,7 +38,6 @@ defmodule MingaEditor.PickerUI do
   alias MingaEditor.State.Picker.ActivationOffer
   alias MingaEditor.State.BufferLifecycle
   alias MingaEditor.UI.Picker
-  alias MingaEditor.UI.Picker.BufferAllSource
   alias MingaEditor.UI.Picker.BufferSource
   alias MingaEditor.UI.Picker.Candidate
   alias MingaEditor.UI.Picker.AgentRetainedOutputSource
@@ -53,7 +52,6 @@ defmodule MingaEditor.PickerUI do
   alias MingaEditor.UI.Picker.FilesystemQuery
   alias MingaEditor.UI.Picker.FindFileSession
   alias MingaEditor.UI.Picker.Item
-  alias MingaEditor.UI.Picker.LocationSource
   alias MingaEditor.UI.Picker.MatchEffect
   alias MingaEditor.UI.Picker.NoticeSource
   alias MingaEditor.UI.Picker.ProjectSearchSource
@@ -1456,21 +1454,25 @@ defmodule MingaEditor.PickerUI do
         state
 
       {:ok, _index, %Item{} = item} ->
-        {lead, choices} = menu_choices(ps, item)
-        batch = match_offer(ps, item)
-        source = {generation, id, ps.acknowledged_query_edit_seq, item, batch}
+        if PickerState.item_has_act_menu?(ps, item) do
+          {lead, choices} = menu_choices(ps, item)
+          batch = PickerState.match_offer(ps, item)
+          source = {generation, id, ps.acknowledged_query_edit_seq, item, batch}
 
-        menu =
-          ActMenu.new(
-            item.label,
-            :neutral,
-            nil,
-            {:picker, source},
-            lead,
-            choices ++ match_choices(batch)
-          )
+          menu =
+            ActMenu.new(
+              item.label,
+              :neutral,
+              nil,
+              {:picker, source},
+              lead,
+              choices ++ match_choices(batch)
+            )
 
-        ActMenuWorkflow.replace(state, menu)
+          ActMenuWorkflow.replace(state, menu)
+        else
+          state
+        end
 
       :error ->
         stale_activation(state)
@@ -1606,42 +1608,7 @@ defmodule MingaEditor.PickerUI do
     do: BufferSource.close_matches(items, state)
 
   @spec match_offer(PickerState.t(), Item.t()) :: MatchEffect.offer() | nil
-  defp match_offer(%PickerState{picker: %Picker{match_count: 0}}, _item), do: nil
-
-  defp match_offer(%PickerState{source: source, picker: picker}, %Item{
-         id: %ProjectFileCandidate{}
-       })
-       when source in [FileSource, RecentFileSource],
-       do: {:project_files, picker, picker.match_count}
-
-  defp match_offer(%PickerState{source: DirectorySource, picker: picker}, _item) do
-    case Picker.count_matching(picker, &match?(%Item{id: %FilesystemCandidate{kind: :file}}, &1)) do
-      0 -> nil
-      count -> {:directory_files, picker, count}
-    end
-  end
-
-  defp match_offer(%PickerState{source: source, picker: picker}, _item)
-       when source in [
-              ProjectSearchSource,
-              LocationSource,
-              TodoSearchSource,
-              WorkspaceSymbolSource
-            ],
-       do: {:locations, picker, picker.match_count}
-
-  defp match_offer(%PickerState{source: source, picker: picker}, _item)
-       when source in [BufferSource, BufferAllSource] do
-    case Picker.count_matching(
-           picker,
-           &match?(%Item{id: {tag, pid}} when tag in [:buffer, :pid] and is_pid(pid), &1)
-         ) do
-      0 -> nil
-      count -> {:buffers, picker, count}
-    end
-  end
-
-  defp match_offer(_ps, _item), do: nil
+  defp match_offer(ps, item), do: PickerState.match_offer(ps, item)
 
   @spec match_choices(MatchEffect.offer() | nil) :: [ActMenu.choice()]
   defp match_choices(nil), do: []
@@ -1700,16 +1667,8 @@ defmodule MingaEditor.PickerUI do
   @spec menu_choices(PickerState.t(), Item.t()) :: {[ActMenu.choice()], [ActMenu.choice()]}
   defp menu_choices(ps, item) do
     case current_item_actions(ps, item) do
-      [] ->
-        # A source's ordinary selection can discard data or uninstall a tool.
-        {[],
-         [
-           {"This item", "x", "Choose this item", "", "Runs this picker’s normal selection", true,
-            {:picker, :default}}
-         ]}
-
-      actions ->
-        project_source_actions(actions)
+      [] -> {[], []}
+      actions -> project_source_actions(actions)
     end
   end
 
@@ -1902,25 +1861,7 @@ defmodule MingaEditor.PickerUI do
   end
 
   @spec current_item_actions(PickerState.t(), Item.t()) :: [Source.action_entry()]
-  defp current_item_actions(
-         %PickerState{
-           source: source,
-           callback_source: owner,
-           extension: %ExtensionPicker{args: args}
-         },
-         %Item{meta: %{extension_item: public_item}}
-       ) do
-    PublicSource.actions(owner, source, public_item, args)
-  end
-
-  defp current_item_actions(%PickerState{extension: %ExtensionPicker{}}, _item), do: []
-
-  defp current_item_actions(
-         %PickerState{source: source, callback_source: owner},
-         item
-       ) do
-    Source.actions(source, item, owner)
-  end
+  defp current_item_actions(ps, item), do: PickerState.item_actions(ps, item)
 
   @spec complete_selected_item(EditorState.t()) :: EditorState.t()
   defp complete_selected_item(state) do

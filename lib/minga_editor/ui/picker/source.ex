@@ -59,6 +59,9 @@ defmodule MingaEditor.UI.Picker.Source do
   @doc "Optionally returns a dynamic display title derived from the picker context."
   @callback title(Context.t()) :: String.t()
 
+  @doc "Returns the footer confirm verb for this picker source (defaults to \"open\")."
+  @callback confirm_word() :: String.t()
+
   @doc "Returns the list of candidates to display in the picker."
   @callback candidates(Context.t()) :: [Picker.item()]
 
@@ -232,6 +235,7 @@ defmodule MingaEditor.UI.Picker.Source do
 
   @optional_callbacks [
     title: 1,
+    confirm_word: 0,
     pin_path: 1,
     on_open_split: 2,
     on_cancel: 1,
@@ -381,6 +385,20 @@ defmodule MingaEditor.UI.Picker.Source do
       invoke_value(module, :title, [context_fun.()], source, &is_binary/1, "")
     else
       title(module, source)
+    end
+  end
+
+  @doc "Returns the footer confirm verb for a picker source (defaults to \"open\")."
+  @spec confirm_word(module() | nil, ContributionCleanup.contribution_source() | nil) ::
+          String.t()
+  def confirm_word(module, source \\ nil)
+  def confirm_word(nil, _source), do: "open"
+
+  def confirm_word(module, source) do
+    if exported?(module, :confirm_word, 0) do
+      invoke_value(module, :confirm_word, [], source, &is_binary/1, "open")
+    else
+      "open"
     end
   end
 

@@ -11,6 +11,7 @@ defmodule MingaEditor.UI.Picker.ExtensionSource do
 
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
+  alias MingaEditor.UI.Picker.Source
 
   alias Minga.Extension.Registry, as: ExtRegistry
   alias Minga.Extension.Supervisor, as: ExtSupervisor
@@ -18,6 +19,10 @@ defmodule MingaEditor.UI.Picker.ExtensionSource do
   @impl true
   @spec title() :: String.t()
   def title, do: "Extension"
+
+  @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "update"
 
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]
@@ -43,6 +48,20 @@ defmodule MingaEditor.UI.Picker.ExtensionSource do
 
     MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Checking #{name} for updates...")
   end
+
+  @impl true
+  @spec actions(Item.t()) :: [Source.action_entry()]
+  def actions(%Item{id: name}) when is_atom(name) do
+    [{"Check for updates", :update}, {"Open config", :open_config}]
+  end
+
+  def actions(_item), do: []
+
+  @impl true
+  @spec on_action(term(), Item.t(), term()) :: term()
+  def on_action(:update, item, state), do: on_select(item, state)
+  def on_action(:open_config, _item, state), do: MingaEditor.dispatch_command(state, :open_config)
+  def on_action(_action, _item, state), do: state
 
   # ── Private ─────────────────────────────────────────────────────────────────
 
