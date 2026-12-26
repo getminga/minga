@@ -1,11 +1,11 @@
 import CMingaMacosCore
 import Foundation
 
-// The sidebar chrome of a chrome snapshot: the file tree (0x93) with its selection (0x94) and git status (0x85).
+// The sidebar chrome of a chrome snapshot: the file tree (0x93) with its selection (0x94).
 //
-// Identifiers the BEAM makes (the close hint's id) are refused by the core unless they are UTF-8, so they read exactly. Filesystem paths (the file tree's root and selected id, each row's id, path and relative path, a selection's id, and git status's entry paths and base path) are held as the filesystem's bytes, because refusing them would make the BEAM resend a keyframe the core refuses again; they read through `MingaText.string` and so stay "" when they are not UTF-8, as Swift's file tree decoder read them before the core owned these commands (its git status decoder refused the whole frame instead). Display text (row names, icons and rename text, the error reason, the close hint's key and label, and git status's branch, last commit message and toast) reads through `MingaText.display`, which shows each invalid byte as U+FFFD.
+// Identifiers the BEAM makes (the close hint's id) are refused by the core unless they are UTF-8, so they read exactly. Filesystem paths (the file tree's root and selected id, each row's id, path and relative path, and a selection's id) are held as the filesystem's bytes, because refusing them would make the BEAM resend a keyframe the core refuses again; they read through `MingaText.string` and so stay "" when they are not UTF-8, as Swift's file tree decoder read them before the core owned these commands. Display text (row names, icons and rename text, the error reason, and the close hint's key and label) reads through `MingaText.display`, which shows each invalid byte as U+FFFD.
 //
-// Each property copies the committed command out of the snapshot into Swift values through the core's indexed child accessors, and is `nil` when no frame since the last keyframe sent it (the Observatory also while it is hidden). The file tree and git status are held hidden too: a hidden tree keeps its project root, and a git status with `panelID` 0 hides the panel while its toast and syncing state still apply. `hasSame…(as:)` says whether this snapshot holds the very command `previous` holds, so no frame between them sent it again; the shell applies a surface only when it does not. A file tree selection merges into the tree of its generation without making a new tree command, and `hasSameFileTreeSelection(as:)` says whether both hold the very selection one frame sent, so the shell reconciles its local navigation preview with each selection once. `nil` for `previous` stands for the empty chrome before any frame.
+// Each property copies the committed command out of the snapshot into Swift values through the core's indexed child accessors, and is `nil` when no frame since the last keyframe sent it (the Observatory also while it is hidden). The file tree is held hidden too: a hidden tree keeps its project root. `hasSame…(as:)` says whether this snapshot holds the very command `previous` holds, so no frame between them sent it again; the shell applies a surface only when it does not. A file tree selection merges into the tree of its generation without making a new tree command, and `hasSameFileTreeSelection(as:)` says whether both hold the very selection one frame sent, so the shell reconciles its local navigation preview with each selection once. `nil` for `previous` stands for the empty chrome before any frame.
 
 extension MingaChromeSnapshot {
     // MARK: File tree
@@ -60,45 +60,6 @@ extension MingaChromeSnapshot {
     public func hasSameFileTreeSelection(as previous: MingaChromeSnapshot?) -> Bool {
         minga_chrome_snapshot_same_file_tree_selection(handle, previous?.handle)
     }
-
-    // MARK: Git status
-
-    /// The last git status command, or `nil` when no frame since the last keyframe sent one.
-    public var gitStatus: MingaGitStatus? {
-        var raw = CMingaMacosCore.MingaGitStatus()
-        guard minga_chrome_snapshot_git_status(handle, &raw) else { return nil }
-        let entries = (0..<raw.entry_count).compactMap { index -> MingaGitStatusEntry? in
-            var entry = CMingaMacosCore.MingaGitStatusEntry()
-            guard minga_chrome_snapshot_git_status_entry(handle, index, &entry) else { return nil }
-            return MingaGitStatusEntry(
-                pathHash: entry.path_hash, section: entry.section, status: entry.status, path: MingaText.string(entry.path),
-                pathIsLossy: MingaText.isLossy(entry.path)
-            )
-        }
-        let warnings = (0..<raw.warning_count).compactMap { index -> String? in
-            var warning = CMingaMacosCore.MingaBytes()
-            guard minga_chrome_snapshot_git_status_warning(handle, index, &warning) else { return nil }
-            return MingaText.string(warning)
-        }
-        let toast = raw.has_toast
-            ? MingaGitToast(level: raw.toast_level, action: raw.toast_action, message: MingaText.display(raw.toast_message), id: raw.toast_id)
-            : nil
-        return MingaGitStatus(
-            repoState: raw.repo_state, syncing: raw.syncing, ahead: raw.ahead, behind: raw.behind,
-            branch: MingaText.display(raw.branch), entries: entries, toast: toast,
-            entryBasePath: MingaText.string(raw.entry_base_path), entryBasePathIsLossy: MingaText.isLossy(raw.entry_base_path),
-            lastCommitMessage: MingaText.display(raw.last_commit_message), lastCommitMessageIsLossy: MingaText.isLossy(raw.last_commit_message),
-            stashCount: raw.stash_count, panelID: raw.panel_id, commitTargetID: raw.commit_target_id,
-            empty: emptyList(minga_chrome_snapshot_git_status_empty, action: minga_chrome_snapshot_git_status_empty_action)
-                ?? MingaEmptyList(glyph: "", title: "", why: "", selected: 0, actions: []),
-            warnings: warnings
-        )
-    }
-
-    /// Whether this snapshot holds the very git status command `previous` holds.
-    public func hasSameGitStatus(as previous: MingaChromeSnapshot?) -> Bool {
-        minga_chrome_snapshot_same_git_status(handle, previous?.handle)
-    }
 }
 
 /// One file tree row. `rowFlags` bit 0 is a directory, 1 expanded, 2 selected, 3 focused, 4 active, 5 dirty, 6 editing, 7 last child; `gitStatus` and `editingType` are the wire bytes; `guides` holds one byte per ancestor level, nonzero where a guide line continues; `iconColor` is 24-bit RGB.
@@ -150,45 +111,4 @@ public struct MingaFileTreeSelection: Sendable, Equatable {
     public let focused: Bool
     public let generation: UInt32
     public let selectedID: String
-}
-
-/// One git status entry. `section` and `status` are the wire bytes.
-public struct MingaGitStatusEntry: Sendable, Equatable {
-    public let pathHash: UInt32
-    public let section: UInt8
-    public let status: UInt8
-    public let path: String
-    /// Whether `path` was not valid UTF-8, so it reads as "" and does not name the file.
-    public let pathIsLossy: Bool
-}
-
-/// A git toast. `level` and `action` are the wire bytes.
-public struct MingaGitToast: Sendable, Equatable {
-    public let level: UInt8
-    public let action: UInt8
-    public let message: String
-    public let id: UInt64
-}
-
-/// The last git status command. `repoState` is the wire byte; `panelID` 0 hides the panel. `entries` hold the sections the frontend draws, and `warnings` the lines the shell logs once for this command.
-public struct MingaGitStatus: Sendable, Equatable {
-    public let repoState: UInt8
-    public let syncing: Bool
-    public let ahead: UInt16
-    public let behind: UInt16
-    public let branch: String
-    public let entries: [MingaGitStatusEntry]
-    public let toast: MingaGitToast?
-    public let entryBasePath: String
-    /// Whether `entryBasePath` was not valid UTF-8, so it reads as "" and does not name the folder.
-    public let entryBasePathIsLossy: Bool
-    public let lastCommitMessage: String
-    /// Whether `lastCommitMessage` was not valid UTF-8, so it shows U+FFFD and does not stand for the message.
-    public let lastCommitMessageIsLossy: Bool
-    public let stashCount: UInt16
-    public let panelID: UInt64
-    public let commitTargetID: UInt64
-    /// The clean-tree list, which is empty when its title is.
-    public let empty: MingaEmptyList
-    public let warnings: [String]
 }

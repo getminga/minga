@@ -14,13 +14,13 @@ defmodule Minga.Buffer.ReviewRecoveryTest do
   alias Minga.Test.HandledObserver
   alias MingaAgent.Session, as: AgentSession
 
-  @moduletag :tmp_dir
   @moduletag capture_log: true
   @task {:minga, "task"}
   @first {:minga, "task", "first"}
   @second {:minga, "task", "second"}
 
-  setup %{tmp_dir: dir} do
+  setup do
+    dir = Minga.Test.TempDir.create!()
     path = Path.join(dir, "owned.txt")
     File.write!(path, "before\nother\n")
     %{path: path, swap_dir: Path.join(dir, "swap")}
@@ -1090,7 +1090,15 @@ defmodule Minga.Buffer.ReviewRecoveryTest do
   defp start_buffer(ctx, opts \\ []) do
     {delay, opts} = Keyword.pop(opts, :auto_save, 0)
 
-    opts = Keyword.merge([file_path: ctx.path, swap_dir: ctx.swap_dir], opts)
+    opts =
+      Keyword.merge(
+        [
+          file_path: ctx.path,
+          swap_dir: ctx.swap_dir,
+          persistence_file_system: ControllableFileSystem
+        ],
+        opts
+      )
 
     buffer = start_supervised!({BufferProcess, opts}, id: make_ref(), restart: :temporary)
     {:ok, ^delay} = BufferProcess.set_option(buffer, :auto_save_delay_ms, delay)

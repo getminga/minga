@@ -1010,8 +1010,8 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
 
     editor = start_editor("ordinary source\n", rendering: :disabled)
 
-    assert {:ok, %Attachment{pid: endpoint} = driver} =
-             Attachment.start(editor.editor, id, session)
+    {%Attachment{pid: endpoint, capability: capability} = driver, deadline} =
+      start_attachment_with_deadline(editor.editor, id, session)
 
     assert {:ok, %{role: :driver} = attached} =
              :erpc.call(server, RemoteAPI, :attach, [id, token, endpoint, [role: :driver]])
@@ -1024,26 +1024,38 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     {entry, replay} = ConversationRestore.remote_attachment(id, "fixture", session, 0, attached)
     result = Outcome.completed(request, {Conversation.set_remote_driver(entry, driver), replay})
 
-    Call.replace_state(editor.editor, fn state ->
-      state = stage_attachment(state, request, driver)
-      attachment_ref = {request.resource, request.id}
+    trace = ReceiveTrace.start(endpoint)
 
-      intent = %{
-        key: key,
-        expected_session: session,
-        origin: effect.origin,
-        tool_call: nil,
-        source: nil
-      }
+    try do
+      Call.replace_state(editor.editor, fn state ->
+        state = stage_attachment(state, request, driver)
+        attachment_ref = {request.resource, request.id}
 
-      remote = state.remote |> Remote.put_open(attachment_ref, intent) |> Remote.withdraw_open()
-      {updated, _outcome} = ConversationRestore.apply(%{state | remote: remote}, result)
-      updated
-    end)
+        intent = %{
+          key: key,
+          expected_session: session,
+          origin: effect.origin,
+          tool_call: nil,
+          source: nil
+        }
 
-    # With no private receipt, the broker cannot affirm retirement before the
-    # endpoint's actual attachment deadline.
-    assert_receive {:DOWN, ^monitor, :process, ^endpoint, :normal}
+        remote = state.remote |> Remote.put_open(attachment_ref, intent) |> Remote.withdraw_open()
+        {updated, _outcome} = ConversationRestore.apply(%{state | remote: remote}, result)
+        updated
+      end)
+
+      ReceiveTrace.await(
+        trace,
+        &match?({:attachment_cast, ^capability, {:release, _, _}}, &1)
+      )
+
+      # The endpoint has no receipt for this release. Deliver its real deadline instead of waiting 15 seconds.
+      Process.cancel_timer(deadline)
+      send(endpoint, {:timeout, deadline, :unclaimed})
+      assert_receive {:DOWN, ^monitor, :process, ^endpoint, :normal}
+    after
+      ReceiveTrace.stop(trace)
+    end
 
     Call.replace_state(
       editor.editor,
@@ -1083,6 +1095,28 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
 
     assert %Attachment{session: ^replacement} = SessionClient.driver(current, replacement)
     assert nil == SessionClient.driver(current, session)
+  end
+
+  defp start_attachment_with_deadline(editor, id, session) do
+    starter =
+      Task.async(fn ->
+        assert_receive :start_attachment
+        Attachment.start(editor, id, session)
+      end)
+
+    trace = :trace.session_create(__MODULE__, self(), [])
+
+    try do
+      match = [{[:_, :_, :unclaimed], [], [{:return_trace}]}]
+      assert 1 = :trace.function(trace, {:erlang, :start_timer, 3}, match, [:global])
+      assert 1 = :trace.process(trace, starter.pid, true, [:call, :set_on_spawn])
+      send(starter.pid, :start_attachment)
+      assert {:ok, %Attachment{pid: endpoint} = driver} = Task.await(starter, Call.timeout())
+      assert_receive {:trace, ^endpoint, :return_from, {:erlang, :start_timer, 3}, deadline}
+      {driver, deadline}
+    after
+      :trace.session_destroy(trace)
+    end
   end
 
   defp prepare_reservation(server, id, session, token) do
@@ -1542,38 +1576,40 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     assert {:queued, :follow_up} =
              SessionClient.drive(driver, {:volatile_follow_up, "recover after timeout"})
 
-    # 1. Timeout after the request enters Session: pause Session so :erpc times out at 10s,
-    #    then resume Session so it drains TurnExecution into pending_volatile_recalls[recall_ref].
-    :ok = :sys.suspend(session)
+    # This case needs the real RPC timeout: the editor must retain the request it issued while Session was suspended.
+    :ok = :sys.suspend(session, Call.timeout())
 
-    after_dequeue =
-      Call.replace_state(editor.editor, &MingaEditor.Commands.Agent.dequeue_to_editor/1)
+    {conv, recall_ref} =
+      try do
+        dequeuing =
+          Call.replace_state(editor.editor, &MingaEditor.Commands.Agent.dequeue_to_editor/1)
 
-    {^session, conv, recall_ref} = after_dequeue.workspace.agent_ui.pending_volatile_recall
-    assert is_reference(recall_ref)
+        assert {^session, conv, recall_ref} = dequeuing.workspace.agent_ui.pending_volatile_recall
+        assert is_reference(recall_ref)
 
-    timed_out =
-      wait_until(
-        editor,
-        fn editor_state ->
-          editor_state.shell_runtime.state.notice != nil and
-            editor_state.shell_runtime.state.notice.message ==
-              "Could not confirm queue recall. Retry dequeue to recover any pending queued input."
-        end,
-        timeout: 15_000,
-        message: "expected remote dequeue timeout notice"
-      )
+        notice =
+          "Could not confirm queue recall. Retry dequeue to recover any pending queued input."
 
-    assert timed_out.workspace.agent_ui.pending_volatile_recall == {session, conv, recall_ref}
-    assert PromptBuffer.prompt_text(timed_out.workspace.agent_ui) == ""
+        timed_out =
+          wait_until(
+            editor,
+            fn state -> match?(%{message: ^notice}, state.shell_runtime.state.notice) end,
+            timeout: Call.timeout(),
+            message: "expected remote dequeue timeout notice"
+          )
 
-    :ok = :sys.resume(session)
+        assert timed_out.workspace.agent_ui.pending_volatile_recall == {session, conv, recall_ref}
+        assert PromptBuffer.prompt_text(timed_out.workspace.agent_ui) == ""
+        {conv, recall_ref}
+      after
+        :ok = :sys.resume(session, Call.timeout())
+      end
 
     wait_until(
       editor,
-      fn _editor_state ->
-        %{pending_volatile_recalls: pending} = Call.state(session)
-        Session.get_queued_messages(session) == {[], []} and Map.has_key?(pending, recall_ref)
+      fn _state ->
+        Session.get_queued_messages(session) == {[], []} and
+          Map.has_key?(Call.state(session).pending_volatile_recalls, recall_ref)
       end,
       observe: [session],
       message: "expected resumed Session to retain recoverable copy under recall_ref"
@@ -1606,13 +1642,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     assert {:queued, :follow_up} =
              SessionClient.drive(driver, {:volatile_follow_up, "recover after disconnect"})
 
-    staged_state =
-      Call.replace_state(editor.editor, fn editor_state ->
-        {_ref, ui} = UIState.begin_volatile_recall(editor_state.workspace.agent_ui, session, conv)
-        MingaEditor.Shell.Traditional.Workflow.install_agent_ui(editor_state, ui)
-      end)
-
-    {^session, ^conv, disconnect_ref} = staged_state.workspace.agent_ui.pending_volatile_recall
+    disconnect_ref = stage_volatile_recall(editor.editor, session, conv)
 
     # Reach Session with disconnect_ref without installing or acking on the editor.
     assert {:ok, ^disconnect_ref, ["recover after disconnect"]} =
@@ -1663,6 +1693,19 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       observe: [session],
       message: "expected reattached editor to ack and clear pending_volatile_recalls"
     )
+  end
+
+  defp stage_volatile_recall(editor, session, conversation) do
+    staged =
+      Call.replace_state(editor, fn state ->
+        {_ref, ui} =
+          UIState.begin_volatile_recall(state.workspace.agent_ui, session, conversation)
+
+        MingaEditor.Shell.Traditional.Workflow.install_agent_ui(state, ui)
+      end)
+
+    assert {^session, ^conversation, ref} = staged.workspace.agent_ui.pending_volatile_recall
+    ref
   end
 
   test "duplicate recall_ref leaves newer queued prompts untouched across pending, empty, and acknowledged states",

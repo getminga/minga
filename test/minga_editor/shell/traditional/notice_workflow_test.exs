@@ -85,6 +85,56 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflowTest do
            ) == replacement
   end
 
+  test "rendering a sourced action does not query its buffer" do
+    {state, buffer} = sourced_notice()
+    [action] = Data.notice_actions(state)
+    :ok = :sys.suspend(buffer)
+
+    try do
+      assert Data.notice_actions(state) == [action]
+    after
+      :ok = :sys.resume(buffer)
+    end
+  end
+
+  test "an action and its captured inspection reject a later sequence at the same version and cursor" do
+    {state, buffer} = sourced_notice()
+    [presented] = Data.notice_actions(state)
+    %{version: version, sequence: sequence} = Buffer.cursor_context(buffer)
+    position = Buffer.cursor(buffer)
+    assert {:ok, captured, admitted} = NoticeWorkflow.capture_presented(state, presented.id)
+
+    :ok = Buffer.insert_text(buffer, "x")
+    :ok = Buffer.undo(buffer)
+    :ok = Buffer.move_to(buffer, position)
+    assert %{version: ^version, sequence: later_sequence} = Buffer.cursor_context(buffer)
+    assert later_sequence > sequence
+    assert Buffer.cursor(buffer) == position
+
+    assert NoticeWorkflow.presented_action(state, presented.id) == nil
+    assert NoticeWorkflow.capture_presented(state, presented.id) == :stale
+    assert NoticeWorkflow.open_inspection(admitted, captured) == :stale
+
+    assert state
+           |> NoticeWorkflow.source_edited(buffer, {version, later_sequence})
+           |> Data.notice_actions() == []
+  end
+
+  defp sourced_notice do
+    state = base_state()
+    buffer = state.workspace.buffers.active
+
+    action = %Minga.RenderModel.UI.EmptyList.Action{
+      id: "search_project",
+      key: "SPC s p",
+      label: "search the project"
+    }
+
+    %{version: version, sequence: sequence} = Buffer.cursor_context(buffer)
+    source = {buffer, {version, sequence}, Buffer.cursor(buffer), nil}
+    {NoticeWorkflow.publish(state, "No matches", [action], source), buffer}
+  end
+
   test "visible notices use the two-second policy and acknowledgement cancels the timer" do
     state = base_state(backend: :tui)
     published = NoticeWorkflow.publish(state, "timed notice")

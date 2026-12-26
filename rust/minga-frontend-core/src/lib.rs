@@ -12,8 +12,8 @@ pub mod surface;
 
 pub use authorship::{AuthorMark, AuthorRole, AuthoredRegion, Authorship, AuthorshipError};
 pub use chrome::{
-    Chrome, CompletionChrome, CompletionSelection, Effect, FileTreeChrome, GitStatusChrome, Gutter,
-    PickerChrome, PopoverCardChrome, Staged, StructuredListChrome, WindowChrome, effect_of,
+    Chrome, CompletionChrome, CompletionSelection, Effect, FileTreeChrome, Gutter, PickerChrome,
+    PopoverCardChrome, Staged, StructuredListChrome, WindowChrome, effect_of,
 };
 pub use columns::{Cluster, RowColumns, checked_text, grapheme_width};
 pub use gutter::{GutterLayout, LineNumberStyle};

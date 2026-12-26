@@ -2437,11 +2437,11 @@ extension CoreCommittedStateTests {
     }
 }
 
-// MARK: - Suite 3g: The file tree and git status from the chrome snapshot
+// MARK: - Suite 3g: The file tree from the chrome snapshot
 
 extension CoreCommittedStateTests {
     private static let sidebarMessages: Set<String> = [
-        "gui_file_tree", "gui_file_tree_selection", "gui_git_status",
+        "gui_file_tree", "gui_file_tree_selection",
     ]
 
     /// The BEAM's golden fixtures for the sidebar surfaces, with the values the BEAM gave its encoder.
@@ -2495,29 +2495,7 @@ extension CoreCommittedStateTests {
         if let hint = object(expected["CloseHint"]) { expectAction(tree.closeHint, hint, "\(label) close hint") } else { #expect(tree.closeHint == nil, "\(label): no close hint") }
     }
 
-    private static func expectGitStatus(_ status: MingaGitStatus?, _ expected: [String: Any], _ label: String) {
-        guard let status else { Issue.record("\(label): git status missing"); return }
-        #expect([UInt64(status.repoState), status.syncing ? 1 : 0, UInt64(status.ahead), UInt64(status.behind), UInt64(status.stashCount), status.panelID, status.commitTargetID]
-            == [number(expected["RepoState"]), number(expected["Syncing"]), number(expected["Ahead"]), number(expected["Behind"]), number(expected["StashCount"]),
-                number(expected["PanelID"]), number(expected["CommitTargetID"])], "\(label) scalars")
-        expectText(status.entryBasePath, expected["EntryBasePath"], "\(label) EntryBasePath")
-        for (actual, key) in [(status.branch, "Branch"), (status.lastCommitMessage, "LastCommitMessage")] { expectDisplayText(actual, expected[key], "\(label) \(key)") }
-        let entries = list(expected["Entries"])
-        #expect(status.entries.map { [UInt64($0.pathHash), UInt64($0.section), UInt64($0.status)] } == entries.map { [number($0["PathHash"]), number($0["Section"]), number($0["Status"])] }, "\(label) entries")
-        for (entry, want) in zip(status.entries, entries) { expectText(entry.path, want["Path"], "\(label) entry path") }
-        let toast = object(expected["Toast"]) ?? [:]
-        if number(toast["Present"]) == 1 {
-            #expect([UInt64(status.toast?.level ?? 9), UInt64(status.toast?.action ?? 9), status.toast?.id ?? 0]
-                == [number(toast["Level"]), number(toast["Action"]), number(toast["ID"])], "\(label) toast")
-            expectDisplayText(status.toast?.message ?? "", toast["Message"], "\(label) toast message")
-        } else {
-            #expect(status.toast == nil, "\(label): no toast")
-        }
-        expectEmptyList(status.empty, object(expected["Empty"]), label)
-        #expect(status.warnings.isEmpty, "\(label): the BEAM sends only known sections")
-    }
-
-    @Test("Suite 3g: the file tree with its selection and git status come from the snapshot byte for byte as the BEAM encoded them")
+    @Test("Suite 3g: the file tree with its selection comes from the snapshot byte for byte as the BEAM encoded them")
     func sidebarGoldenParity() throws {
         let goldens = try Self.loadSidebarGoldens()
         #expect(Set(goldens.map(\.message)) == Self.sidebarMessages, "every sidebar surface has golden fixtures")
@@ -2529,12 +2507,11 @@ extension CoreCommittedStateTests {
             switch golden.message {
             case "gui_file_tree":
                 Self.expectFileTree(snapshot.fileTree, golden.expected, golden.name)
-            case "gui_file_tree_selection":
+            default:
                 let selection = try #require(snapshot.fileTreeSelection, "\(golden.name): selection held")
                 #expect([UInt64(selection.generation), selection.focused ? 1 : 0] == [Self.number(golden.expected["Generation"]), Self.number(golden.expected["Flags"]) & 1], "\(golden.name) scalars")
                 Self.expectText(selection.selectedID, golden.expected["SelectedID"], "\(golden.name) id")
                 #expect(snapshot.fileTree == nil, "\(golden.name): a selection makes no tree")
-            default: Self.expectGitStatus(snapshot.gitStatus, golden.expected, golden.name)
             }
         }
     }
@@ -2580,43 +2557,6 @@ extension CoreCommittedStateTests {
         var out = Data([OP_GUI_FILE_TREE_SELECTION])
         appendU16(&out, UInt16(body.count))
         out.append(body)
-        return out
-    }
-
-    /// A `gui_git_status` with one entry per section, an optional toast, and the given panel and commit target ids.
-    private static func gitStatusCmd(
-        syncing: UInt8 = 0, branch: Data = Data("main".utf8), sections: [UInt8] = [], toast: Data? = nil,
-        basePath: Data = Data("/repo".utf8), lastCommitMessage: Data = Data(), panelID: UInt64, commitTargetID: UInt64
-    ) -> Data {
-        var out = Data([OP_GUI_GIT_STATUS, 0, syncing])
-        func appendBytes16(_ bytes: Data) {
-            appendU16(&out, UInt16(bytes.count))
-            out.append(bytes)
-        }
-        appendU16(&out, 0)
-        appendU16(&out, 0)
-        appendBytes16(branch)
-        appendU16(&out, UInt16(sections.count))
-        for (index, section) in sections.enumerated() {
-            appendU32(&out, UInt32(index))
-            out.append(contentsOf: [section, 1])
-            appendString16(&out, "lib/\(index).ex")
-        }
-        if let toast {
-            out.append(contentsOf: [1, 0, 0])
-            appendBytes16(toast)
-            appendU64(&out, 7)
-        } else {
-            out.append(0)
-        }
-        appendBytes16(basePath)
-        appendBytes16(lastCommitMessage)
-        appendU16(&out, 0)
-        appendU32(&out, 0)
-        out.append(0)
-        appendU64(&out, panelID)
-        appendU64(&out, commitTargetID)
-        out.append(Data(repeating: 0, count: 7))
         return out
     }
 
@@ -2768,33 +2708,29 @@ extension CoreCommittedStateTests {
             return rust.feedData(Self.packet4(frame))
         }
         func same(_ a: MingaChromeSnapshot, _ b: MingaChromeSnapshot) -> [Bool] {
-            [a.hasSameFileTree(as: b), a.hasSameFileTreeSelection(as: b), a.hasSameGitStatus(as: b)]
+            [a.hasSameFileTree(as: b), a.hasSameFileTreeSelection(as: b)]
         }
 
         let empty = rust.chromeSnapshot()
-        #expect(empty.fileTree == nil && empty.fileTreeSelection == nil && empty.gitStatus == nil)
-        let git = Self.gitStatusCmd(sections: [0, 9, 3], panelID: 4, commitTargetID: 5)
-        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([tree, git]))).framesCommitted == 1)
+        #expect(empty.fileTree == nil && empty.fileTreeSelection == nil)
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([tree]))).framesCommitted == 1)
         _ = rust.drainOutbound()
         let first = rust.chromeSnapshot()
-        #expect(same(first, empty) == [false, true, false])
-        // An unknown section is accepted: its entry is dropped and the core reports it for Swift's warning log, as Swift's decoder did.
-        #expect(first.gitStatus?.entries.map(\.section) == [0, 3])
-        #expect(first.gitStatus?.warnings == ["Invalid git status section: 9"])
+        #expect(same(first, empty) == [false, true])
 
         // A frame that sends none keeps every command; the same bytes sent again are new commands.
         #expect(delta(2, []).framesCommitted == 1)
         let retained = rust.chromeSnapshot()
-        #expect(same(retained, first) == Array(repeating: true, count: 3))
-        #expect(delta(3, [tree, git]).framesCommitted == 1)
+        #expect(same(retained, first) == [true, true])
+        #expect(delta(3, [tree]).framesCommitted == 1)
         let resent = rust.chromeSnapshot()
-        #expect(same(resent, retained) == [false, true, false])
-        #expect(resent.fileTree == first.fileTree && resent.gitStatus == first.gitStatus)
+        #expect(same(resent, retained) == [false, true])
+        #expect(resent.fileTree == first.fileTree)
 
         // A selection of the tree's generation lands without a new tree command; an id the tree does not hold still moves focus.
         #expect(delta(4, [Self.fileTreeSelectionCmd(generation: 5, id: "b", focused: false)]).framesCommitted == 1)
         let selected = rust.chromeSnapshot()
-        #expect(same(selected, resent) == [true, false, true])
+        #expect(same(selected, resent) == [true, false])
         #expect(selected.fileTree?.selectedID == "b" && selected.fileTree?.focused == false)
         #expect(delta(5, [Self.fileTreeSelectionCmd(generation: 5, id: "gone", focused: true)]).framesCommitted == 1)
         let refocused = rust.chromeSnapshot()
@@ -2811,45 +2747,20 @@ extension CoreCommittedStateTests {
         let fresh = rust.chromeSnapshot()
         #expect(fresh.fileTreeSelection == nil && fresh.fileTree?.generation == 7)
 
-        // A git status with panel id 0 is held hidden with its toast and syncing state.
-        #expect(delta(9, [Self.gitStatusCmd(syncing: 1, toast: Data("Pushed".utf8), panelID: 0, commitTargetID: 0)]).framesCommitted == 1)
-        let hidden = try #require(rust.chromeSnapshot().gitStatus)
-        #expect(hidden.panelID == 0 && hidden.syncing && hidden.toast?.message == "Pushed")
-
         // Frames the protocol does not allow: the core refuses each and changes nothing.
         let before = rust.chromeSnapshot()
         for (label, bad) in [
             ("an empty list on a ready tree", Self.fileTreeCmd(generation: 8, ids: ["a"], emptyTitle: "Nothing")),
         ] {
-            let status = delta(10, [bad])
+            let status = delta(9, [bad])
             #expect(status.framesCommitted == 0 && status.framesRejected == 1, "\(label): refused")
-            #expect(same(rust.chromeSnapshot(), before) == Array(repeating: true, count: 3), "\(label): unchanged")
+            #expect(same(rust.chromeSnapshot(), before) == [true, true], "\(label): unchanged")
         }
 
-        // A git status base path that is not UTF-8 is a filesystem path: it is held as sent and the frame commits.
-        #expect(delta(10, [Self.gitStatusCmd(basePath: Data([0x2F, 0xFF]), panelID: 4, commitTargetID: 5)]).framesCommitted == 1)
-        #expect(rust.chromeSnapshot().gitStatus.map { $0.entryBasePath == "" && $0.entryBasePathIsLossy } == true)
-
-        // Values only Swift's retired decoder refused are accepted: a syncing byte above 1 reads as syncing, and a panel without a commit target shows the panel.
-        #expect(delta(11, [Self.gitStatusCmd(syncing: 2, panelID: 4, commitTargetID: 5)]).framesCommitted == 1)
-        #expect(rust.chromeSnapshot().gitStatus?.syncing == true)
-        #expect(delta(12, [Self.gitStatusCmd(panelID: 4, commitTargetID: 0)]).framesCommitted == 1)
-        #expect(rust.chromeSnapshot().gitStatus.map { $0.panelID == 4 && $0.commitTargetID == 0 } == true)
-
-        // Display text that is not UTF-8 is held as sent and reads with U+FFFD: the branch, the last commit message and the toast.
-        let display = Self.gitStatusCmd(
-            branch: Data([0x6D, 0xFF]), toast: Data([0xFE]), lastCommitMessage: Data("fix ".utf8) + Data([0xC0]), panelID: 4, commitTargetID: 5
-        )
-        #expect(delta(13, [display]).framesCommitted == 1)
-        let lossy = try #require(rust.chromeSnapshot().gitStatus)
-        #expect(lossy.branch == "m\u{FFFD}" && lossy.lastCommitMessage == "fix \u{FFFD}" && lossy.toast?.message == "\u{FFFD}")
-        // A last commit message that is not UTF-8 reports that it is lossy, so amend mode does not prefill it.
-        #expect(lossy.lastCommitMessageIsLossy && !lossy.entryBasePathIsLossy)
-
         // A keyframe that sends none leaves none; earlier snapshots keep what they held.
-        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([], seq: 14))).framesCommitted == 1)
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([], seq: 10))).framesCommitted == 1)
         let cleared = rust.chromeSnapshot()
-        #expect(cleared.fileTree == nil && cleared.fileTreeSelection == nil && cleared.gitStatus == nil)
+        #expect(cleared.fileTree == nil && cleared.fileTreeSelection == nil)
         rust = MingaCoreSession()
         #expect(refocused.fileTree?.rows.count == 2)
     }

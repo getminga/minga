@@ -61,7 +61,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
         recognize: fn model ->
           cua_home?(model, :outside) and action_chord(model, "Switch project") != ""
         end,
-        click_reach: [],
+        click_reach: [{:gui_action, {:surface_action, 192, 1, "composer_focus", 1}}],
         checks: [
           Check.new("Vim i focuses the composer", fn model ->
             assert model.ui.empty_state.composer_focused?
@@ -223,7 +223,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
             home = model.ui.empty_state
             assert home.composer_focused?
             actions = section(model, :next).items
-            assert Enum.find(actions, &(&1.label == "Git status")).chord == ""
+            refute Enum.any?(actions, &(&1.label == "Git status"))
             assert Enum.find(actions, &(&1.label == "Switch project")).chord == ""
             model
           end)
@@ -278,7 +278,6 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
             &assert_actions(&1, [
               {"SPC SPC", "Find a file"},
               {"SPC o p", "File tree"},
-              {"", "Git status"},
               {"SPC p p", "Switch project"}
             ])
           ),

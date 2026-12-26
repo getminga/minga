@@ -2,7 +2,7 @@ defmodule Minga.Storyboard.FlowInvariantsTest do
   @moduledoc """
   The flow-graph invariants 1 to 8 from `docs/design/storyboard.md`.
 
-  Each invariant runs twice: over the inventory graph in `docs/design/scenarios.toml` (the ExUnit port of `design/tools/storyboard/check.py`), and over the registry's built scenarios in the real editor. A scenario whose surface is pending is listed, never failed. `flow_explorer_test.exs` runs the same invariants over every key the explorer presses.
+  The inventory checks are the ExUnit port of `design/tools/storyboard/check.py`. This file also exercises click paths and interruptions in the real editor. The built-scenario key checks reuse the reached frame in `registry_test.exs`, and `flow_explorer_test.exs` checks every offered key.
   """
 
   use ExUnit.Case, async: true
@@ -56,7 +56,7 @@ defmodule Minga.Storyboard.FlowInvariantsTest do
             scenario["status"] == "designed",
             scenario["outside_app"] != true,
             Enum.any?(states, &(&1 in @action_states)),
-            not Enum.any?(Inventory.exits(scenario), &(not Inventory.back?(&1))),
+            not Enum.any?(Inventory.exits(scenario), &action_exit?/1),
             do: scenario["id"]
 
       assert silent == [], "states that need action but offer only a way back: #{inspect(silent)}"
@@ -149,35 +149,6 @@ defmodule Minga.Storyboard.FlowInvariantsTest do
   end
 
   describe "the real editor" do
-    for entry <- Registry.built() do
-      @id entry.id
-      @tag scenario: entry.id
-
-      test "#{entry.id} is reachable, offers its next step, and has a way out" do
-        entry = Registry.fetch!(@id)
-        replay = fn -> Registry.drive(entry) end
-
-        Explorer.with_session(replay, fn session ->
-          model = Session.model(session)
-
-          assert Registry.classify(model) == entry.id,
-                 "#{entry.id} via #{inspect(entry.reach)}: #{Model.signature(model)}"
-
-          if action_state?(entry.id) do
-            assert model.which_key != nil or Model.open?(model, :picker) or
-                     Model.open?(model, :minibuffer) or composer_ready?(model) or
-                     drawer_offers_action?(model) or peek_offers_action?(model) or
-                     notification_offers_action?(model) or modeline_offers_action?(model) or
-                     review_offers_action?(model) or transcript_offers_action?(model),
-                   "#{entry.id} shows a state that needs action without offering one: #{Model.signature(model)}"
-          end
-
-          assert_errors_name_next_step(model)
-          assert Explorer.way_out(session, replay, model) == :ok, "#{entry.id} has no way out"
-        end)
-      end
-    end
-
     test "1. every built scenario with a click path is reached by clicks; the rest are pending" do
       {pending, clickable} =
         Enum.split_with(Registry.built(), &match?({:pending, _}, &1.click_reach))
@@ -241,98 +212,9 @@ defmodule Minga.Storyboard.FlowInvariantsTest do
     end
   end
 
-  # The sessions sidebar and generic structured-list drawers (such as Extensions) are action surfaces.
-  defp drawer_offers_action?(%Model{ui: %{structured_lists: lists}} = model)
-       when is_list(lists) do
-    id = Minga.RenderModel.UI.StructuredList.extension_sidebar_instance_id("sessions")
-
-    Enum.any?(lists, fn
-      %{surface_id: :extension_sidebar, instance_id: ^id, offer: offer, focused?: true}
-      when offer > 0 ->
-        true
-
-      %{offer: offer, focused?: true, controls: controls, hints: hints, empty: empty}
-      when offer > 0 ->
-        controls != [] or hints != [] or match?(%{actions: [_ | _]}, empty)
-
-      _ ->
-        false
-    end) or
-      match?(%{ui: %{tasks_drawer: %{visible?: true, focused?: true, rows: [_ | _]}}}, model) or
-      match?(
-        %{ui: %{install_output_drawer: %{offer: offer, focused?: true, hints: [_ | _]}}}
-        when offer > 0,
-        model
-      )
-  end
-
-  # The tasks drawer is an action surface: its focused rows carry their keys.
-  defp drawer_offers_action?(%Model{
-         ui: %{tasks_drawer: %{visible?: true, focused?: true, rows: rows}}
-       }),
-       do: Enum.any?(rows, &(&1.actions != []))
-
-  # Show output offers its keys in its footer: r retry after a failure, and q close.
-  defp drawer_offers_action?(%Model{
-         ui: %{install_output_drawer: %{offer: offer, focused?: true, hints: [_ | _]}}
-       })
-       when offer > 0,
-       do: true
-
-  defp drawer_offers_action?(%Model{}), do: false
-
-  defp peek_offers_action?(%Model{
-         ui: %{subagent_peek: %{pane: %{focused?: true, sending?: false}}}
-       }),
-       do: true
-
-  defp peek_offers_action?(%Model{}), do: false
-
-  @spec notification_offers_action?(Model.t()) :: boolean()
-  defp notification_offers_action?(%Model{ui: %{notifications: %{items: items}}}) do
-    Enum.any?(items, &match?(%{actions: [_ | _]}, &1))
-  end
-
-  defp notification_offers_action?(%Model{}), do: false
-
-  defp modeline_offers_action?(model) do
-    Enum.any?(Model.modeline_segments(model), fn
-      %{state: :needs_you, target: target, key: key} -> target != nil and key != ""
-      _other -> false
-    end)
-  end
-
-  defp review_offers_action?(%Model{
-         review_text: text,
-         focus: %{surface: :editor},
-         ui: %{task_review: %{nodes: nodes}}
-       })
-       when is_binary(text) do
-    Enum.any?(nodes, fn node ->
-      Enum.any?(node.fields, fn field ->
-        field.action in [{:command, :task_review_keep}, {:command, :task_review_close}]
-      end)
-    end)
-  end
-
-  defp review_offers_action?(%Model{}), do: false
-
-  # Source links in the committed conversation blocks are semantic offers, not
-  # filenames guessed from ordinary tool text. Transcript Normal owns gf.
-  @spec transcript_offers_action?(Model.t()) :: boolean()
-  defp transcript_offers_action?(%Model{
-         focus: %{surface: :agent},
-         mode: :normal,
-         ui: %{agent_chat: %{input_focused: false}},
-         conversation: %{blocks: blocks}
-       }) do
-    Enum.any?(blocks, &match?({:source_link, _, _}, &1))
-  end
-
-  defp transcript_offers_action?(%Model{}), do: false
-
-  @spec action_state?(String.t()) :: boolean()
-  defp action_state?(id), do: Enum.any?(Inventory.fetch!(id)["states"], &(&1 in @action_states))
+  @spec action_exit?(Inventory.exit()) :: boolean()
+  defp action_exit?(%{"key" => "↩", "back" => true}), do: true
+  defp action_exit?(exit), do: not Inventory.back?(exit)
 
   # Walks the leader trie and lists every node: prefixes with their child count, and commands.
   @spec trie_nodes(Bindings.node_t(), [String.t()]) ::
@@ -356,8 +238,4 @@ defmodule Minga.Storyboard.FlowInvariantsTest do
 
   @spec path_name([String.t()]) :: String.t()
   defp path_name(reversed_path), do: reversed_path |> Enum.reverse() |> Enum.join(" ")
-
-  @spec composer_ready?(Model.t()) :: boolean()
-  defp composer_ready?(%Model{focus: %{surface: :agent}, mode: :insert}), do: true
-  defp composer_ready?(%Model{}), do: false
 end

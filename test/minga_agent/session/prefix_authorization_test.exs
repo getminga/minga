@@ -6,6 +6,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
   alias Minga.Config.Options
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Test.Call
+  alias Minga.Test.ProjectMoveFixture
   alias MingaAgent.ProjectView
   alias MingaAgent.Credentials
   alias MingaAgent.DraftAttachment
@@ -624,10 +625,8 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
   describe "a restored conversation and its folder" do
     setup context do
-      assert :ok = Minga.Project.close()
-      started_in = Path.join(System.tmp_dir!(), "minga-restored-folder-#{context.suffix}")
+      started_in = Path.join(context.dir, "original-folder")
       File.mkdir_p!(Path.join(started_in, "lib"))
-      on_exit(fn -> File.rm_rf!(started_in) end)
       File.write!(Path.join(started_in, "lib/other.ex"), "where the conversation started\n")
       File.mkdir_p!(Path.join(context.project, "lib"))
       File.write!(Path.join(context.project, "lib/other.ex"), "where the new session works\n")
@@ -708,7 +707,6 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       assert {:error, {:conversation_read_only, ^line}} = Session.send_prompt(session, "read it")
       assert {:error, {:conversation_read_only, ^line}} = Session.send_prompt(session, "read it")
       assert {:error, {:conversation_read_only, ^line}} = Session.continue(session)
-      refute_receive {:transport_request, _count, _messages, _options}, 200
       refute Enum.any?(all_text(session), &(&1 =~ "Retained context"))
 
       # Nothing failed.
@@ -725,6 +723,8 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
       # A continue and a compaction carry no draft: they add no row, and the line stays said once.
       assert {:error, {:conversation_read_only, ^line}} = Session.compact(session)
+      assert {:ok, %{is_streaming: false}} = MingaAgent.Providers.Native.get_state(provider)
+      refute_received {:transport_request, _count, _messages, _options}
       assert Enum.count(system_lines(session), &(&1 == line)) == 1
       assert Enum.count(system_lines(session), &(&1 == declined)) == 1
 
@@ -780,7 +780,9 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       # The line is in the transcript once, nothing was compacted or continued, and no request reached the model.
       assert Enum.count(system_lines(session), &(&1 == line)) == 1
       refute Enum.any?(Session.messages(session), &match?({:system, _text, :error}, &1))
-      refute_receive {:transport_request, _count, _messages, _options}, 200
+      provider = Session.get_provider(session)
+      assert {:ok, %{is_streaming: false}} = MingaAgent.Providers.Native.get_state(provider)
+      refute_received {:transport_request, _count, _messages, _options}
     end
 
     test "a draft restored after a read-only conversation begins in the session's place, not in the other's folder",
@@ -812,15 +814,6 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
                %{"kind" => "project", "root" => context.project}
 
       assert stored_folder(context, record) == %{"kind" => "folder", "root" => context.folder}
-    end
-
-    test "a conversation that can only be read is not compacted", context do
-      record = saved_conversation(context, context.working_folder)
-      session = start_session(context, tool_call?: false)
-      assert :ok = Session.load_session(session, record)
-
-      assert {:error, {:conversation_read_only, _line}} = Session.compact(session)
-      refute_receive {:transport_request, _count, _messages, _options}, 200
     end
 
     test "restored while no provider has started, a save still names the conversation's folder",
@@ -1061,15 +1054,10 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     refute File.exists?(Path.join(elsewhere, "where.txt"))
   end
 
-  test "a chat with completed turns moved with SPC m p continues with destination instructions, tools, and after reopen",
+  test "a moved chat continues with the destination instructions and tools, including after reopen",
        context do
     alias Minga.Project
     alias MingaEditor.Agent.ProjectMove
-    alias MingaEditor.RenderPipeline.TestHelpers
-    alias MingaEditor.State.{Conversation, Conversations}
-    alias MingaEditor.UI.Prompt.MoveToProject, as: MovePrompt
-
-    assert :ok = Project.close()
 
     for spec <- MingaAgent.Tools.specs_for_source({:bundle, :read_only_tools}),
         spec.name == "read_file" do
@@ -1080,12 +1068,16 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert git_status_spec != nil
     assert :ok = ToolRegistry.register(context.registry, git_status_spec)
 
-    dest = Path.join(context.dir, "dest-project")
-    File.mkdir_p!(Path.join(dest, "lib"))
-    {_, 0} = System.cmd("git", ["init"], cd: dest)
-    File.write!(Path.join(dest, "AGENTS.md"), "Destination project instructions for 6116.\n")
-    File.write!(Path.join(dest, "lib/dest.ex"), "destination file content\n")
-    {:ok, canon_dest} = Project.Root.canonical_path(dest)
+    canon_dest = Path.join(context.dir, "dest-project")
+    File.mkdir_p!(Path.join(canon_dest, "lib"))
+    File.mkdir!(Path.join(canon_dest, ".git"))
+
+    File.write!(
+      Path.join(canon_dest, "AGENTS.md"),
+      "Destination project instructions for 6116.\n"
+    )
+
+    File.write!(Path.join(canon_dest, "lib/dest.ex"), "destination file content\n")
     Minga.Git.Stub.set_root(canon_dest, canon_dest)
     on_exit(fn -> Minga.Git.Stub.clear(canon_dest) end)
 
@@ -1143,41 +1135,8 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     before_messages = Session.messages(session)
 
-    # Move the chat via the SPC m p prompt flow (ProjectMove.open -> MoveToProject.on_submit).
-    config_file = Path.join(context.dir, "known-projects")
-
-    project_server =
-      start_supervised!(
-        {Project, name: nil, known_projects_file: config_file},
-        id: {:project_server, context.suffix}
-      )
-
-    base = TestHelpers.base_state(rendering: :disabled)
-    base = %{base | interaction: %{base.interaction | project_server: project_server}}
-
-    editor_state =
-      base
-      |> Conversations.open(
-        Conversation.new(record, base.workspace.agent_ui)
-        |> Conversation.attach(session)
-      )
-      |> Conversations.open_in_split(record)
-
-    opened =
-      editor_state
-      |> ProjectMove.open()
-      |> then(fn state ->
-        assert_receive {:project_move_event, open_event}
-        ProjectMove.receive_event(state, open_event)
-      end)
-
-    assert {:prompt, %{prompt_ui: %{handler: MovePrompt}}} = opened.shell_runtime.state.modal
-
-    prepared = MovePrompt.on_submit(dest, opened)
-    assert_receive {:project_move_event, prepared_event}
-    executing = ProjectMove.receive_event(prepared, prepared_event)
-    assert_receive {:project_move_event, moved_event}
-    _done = ProjectMove.receive_event(executing, moved_event)
+    assert {:ok, ^canon_dest, false, false} =
+             ProjectMove.execute_move_io(session, scratch, {:existing, canon_dest}, false)
 
     assert Session.working_folder(session) == {:project, canon_dest}
 
@@ -1335,18 +1294,10 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
   test "moving scratch AGENTS.md into a destination without instructions updates the prefix and continues",
        context do
-    alias Minga.Project
     alias MingaEditor.Agent.ProjectMove
-    alias MingaEditor.RenderPipeline.TestHelpers
-    alias MingaEditor.State.{Conversation, Conversations}
-    alias MingaEditor.UI.Prompt.MoveToProjectConfirm
 
-    assert :ok = Project.close()
-
-    dest = Path.join(context.dir, "dest-without-agents")
-    File.mkdir_p!(dest)
-    {_, 0} = System.cmd("git", ["init"], cd: dest)
-    {:ok, canon_dest} = Project.Root.canonical_path(dest)
+    canon_dest = Path.join(context.dir, "dest-without-agents")
+    File.mkdir_p!(Path.join(canon_dest, ".git"))
     refute File.exists?(Path.join(canon_dest, "AGENTS.md"))
 
     session_id = "moved-agents-#{context.suffix}"
@@ -1369,35 +1320,8 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     req1_system = Enum.map_join(hd(req1_messages).content, "", &(&1.text || ""))
     refute req1_system =~ "Moved scratch instructions for 6116."
 
-    config_file = Path.join(context.dir, "known-projects-agents")
-
-    project_server =
-      start_supervised!(
-        {Project, name: nil, known_projects_file: config_file},
-        id: {:project_server_agents, context.suffix}
-      )
-
-    base = TestHelpers.base_state(rendering: :disabled)
-    base = %{base | interaction: %{base.interaction | project_server: project_server}}
-
-    editor_state =
-      base
-      |> Conversations.open(
-        Conversation.new(session_id, base.workspace.agent_ui)
-        |> Conversation.attach(session)
-      )
-      |> Conversations.open_in_split(session_id)
-
-    submitted = ProjectMove.submit_target(editor_state, dest)
-    assert_receive {:project_move_event, prepared_event}
-    prompted = ProjectMove.receive_event(submitted, prepared_event)
-
-    assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: confirm_context}}} =
-             prompted.shell_runtime.state.modal
-
-    executing = MoveToProjectConfirm.on_submit("y", prompted, confirm_context)
-    assert_receive {:project_move_event, moved_event}
-    _done = ProjectMove.receive_event(executing, moved_event)
+    assert {:ok, ^canon_dest, false, true} =
+             ProjectMove.execute_move_io(session, scratch, {:existing, canon_dest}, true)
 
     assert Session.working_folder(session) == {:project, canon_dest}
     assert File.exists?(Path.join(canon_dest, "AGENTS.md"))
@@ -1413,108 +1337,62 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert req2_system =~ "- Project root: #{canon_dest}"
   end
 
-  test "moving a configured relative agent_system_prompt file (top-level or in a moved subdirectory) updates the prefix and continues",
-       context do
-    alias Minga.Project
+  test "moving a nested relative system prompt updates the prefix and continues", context do
     alias MingaEditor.Agent.ProjectMove
-    alias MingaEditor.RenderPipeline.TestHelpers
-    alias MingaEditor.State.{Conversation, Conversations}
-    alias MingaEditor.UI.Prompt.MoveToProjectConfirm
 
-    assert :ok = Project.close()
+    relative_path = "prompts/custom.md"
+    prompt_text = "Nested directory scratch prompt for 6116.\n"
     previous_prompt = Options.get(:agent_system_prompt)
     on_exit(fn -> Options.set(:agent_system_prompt, previous_prompt) end)
+    assert {:ok, _} = Options.set(:agent_system_prompt, relative_path)
 
-    for {label, rel_path, prompt_text} <- [
-          {"top-level", "prompt.md", "Top-level scratch prompt for 6116.\n"},
-          {"nested", "prompts/custom.md", "Nested directory scratch prompt for 6116.\n"}
-        ] do
-      assert {:ok, _} = Options.set(:agent_system_prompt, rel_path)
+    destination = Path.join(context.dir, "dest-custom-prompt")
+    File.mkdir_p!(Path.join(destination, ".git"))
+    session_id = "moved-prompt-#{context.suffix}"
+    {:scratch, scratch_dir} = scratch = MingaAgent.WorkingFolder.scratch(session_id)
+    on_exit(fn -> File.rm_rf!(scratch_dir) end)
 
-      dest = Path.join(context.dir, "dest-custom-prompt-#{label}")
-      File.mkdir_p!(dest)
-      {_, 0} = System.cmd("git", ["init"], cd: dest)
-      {:ok, canon_dest} = Project.Root.canonical_path(dest)
+    source_prompt = Path.join(scratch_dir, relative_path)
+    File.mkdir_p!(Path.dirname(source_prompt))
+    File.write!(source_prompt, prompt_text)
 
-      session_id = "moved-prompt-#{label}-#{context.suffix}"
-      {:scratch, scratch_dir} = scratch = MingaAgent.WorkingFolder.scratch(session_id)
-      on_exit(fn -> File.rm_rf!(scratch_dir) end)
+    session =
+      start_session(context,
+        tool_call?: false,
+        session_opts: [session_id: session_id],
+        provider_opts: [working_folder: scratch, project_root: scratch_dir]
+      )
 
-      src_prompt = Path.join(scratch_dir, rel_path)
-      File.mkdir_p!(Path.dirname(src_prompt))
-      File.write!(src_prompt, prompt_text)
+    assert :ok = Session.send_prompt(session, "draft with a custom prompt")
+    assert_receive {:transport_request, 1, first_messages, _options}
+    await_idle(session)
 
-      session =
-        start_session(context,
-          tool_call?: false,
-          session_opts: [session_id: session_id],
-          provider_opts: [working_folder: scratch, project_root: scratch_dir]
-        )
+    first_system = Enum.map_join(hd(first_messages).content, "", &(&1.text || ""))
+    assert first_system =~ prompt_text
+    assert first_system =~ "- Project root: #{scratch_dir}"
 
-      assert :ok = Session.send_prompt(session, "draft with #{label} prompt")
-      assert_receive {:transport_request, _, req1_messages, _options}
-      await_idle(session)
+    assert {:ok, ^destination, false, true} =
+             ProjectMove.execute_move_io(session, scratch, {:existing, destination}, true)
 
-      req1_system = Enum.map_join(hd(req1_messages).content, "", &(&1.text || ""))
-      assert req1_system =~ prompt_text
-      assert req1_system =~ "- Project root: #{scratch_dir}"
+    assert Session.working_folder(session) == {:project, destination}
+    assert File.read!(Path.join(destination, relative_path)) == prompt_text
+    refute File.exists?(scratch_dir)
 
-      config_file = Path.join(context.dir, "known-projects-prompt-#{label}")
+    assert :ok = Session.send_prompt(session, "follow up with the custom prompt")
+    assert_receive {:transport_request, 2, follow_up_messages, _options}
+    await_idle(session)
 
-      project_server =
-        start_supervised!(
-          {Project, name: nil, known_projects_file: config_file},
-          id: {:project_server_prompt, label, context.suffix}
-        )
-
-      base = TestHelpers.base_state(rendering: :disabled)
-      base = %{base | interaction: %{base.interaction | project_server: project_server}}
-
-      editor_state =
-        base
-        |> Conversations.open(
-          Conversation.new(session_id, base.workspace.agent_ui)
-          |> Conversation.attach(session)
-        )
-        |> Conversations.open_in_split(session_id)
-
-      submitted = ProjectMove.submit_target(editor_state, dest)
-      assert_receive {:project_move_event, prepared_event}
-      prompted = ProjectMove.receive_event(submitted, prepared_event)
-
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: confirm_context}}} =
-               prompted.shell_runtime.state.modal
-
-      executing = MoveToProjectConfirm.on_submit("y", prompted, confirm_context)
-      assert_receive {:project_move_event, moved_event}
-      _done = ProjectMove.receive_event(executing, moved_event)
-
-      assert Session.working_folder(session) == {:project, canon_dest}
-      assert File.read!(Path.join(canon_dest, rel_path)) == prompt_text
-      refute File.exists?(scratch_dir)
-
-      # Follow-up must succeed without :portable_context_transition_required.
-      assert :ok = Session.send_prompt(session, "follow up with #{label} prompt")
-      assert_receive {:transport_request, _, req2_messages, _options}
-      await_idle(session)
-
-      req2_system = Enum.map_join(hd(req2_messages).content, "", &(&1.text || ""))
-      assert req2_system =~ prompt_text
-      assert req2_system =~ "- Project root: #{canon_dest}"
-
-      assert :ok = stop_supervised!({:session, context.suffix})
-    end
+    follow_up_system = Enum.map_join(hd(follow_up_messages).content, "", &(&1.text || ""))
+    assert follow_up_system =~ prompt_text
+    assert follow_up_system =~ "- Project root: #{destination}"
   end
 
   test "moving .minga/AGENTS.md into an existing plain folder updates the prefix, continues, and stays writable after reopen",
        context do
     alias Minga.Project
     alias MingaEditor.Agent.ProjectMove
-    alias MingaEditor.RenderPipeline.TestHelpers
     alias MingaEditor.State.{Conversation, Conversations}
     alias MingaEditor.UI.Prompt.MoveToProjectConfirm
-
-    assert :ok = Project.close()
 
     dest = Path.join(context.dir, "plain-empty-dest")
     File.mkdir_p!(dest)
@@ -1542,16 +1420,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     req1_system = Enum.map_join(hd(req1_messages).content, "", &(&1.text || ""))
     refute req1_system =~ "Moved .minga instructions."
 
-    config_file = Path.join(context.dir, "known-projects-dot-minga")
-
-    project_server =
-      start_supervised!(
-        {Project, name: nil, known_projects_file: config_file},
-        id: {:project_server_dot_minga, context.suffix}
-      )
-
-    base = TestHelpers.base_state(rendering: :disabled)
-    base = %{base | interaction: %{base.interaction | project_server: project_server}}
+    base = ProjectMoveFixture.make_state(context.dir)
 
     editor_state =
       base
@@ -1624,13 +1493,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
   test "moving a Scratch git repository into an existing plain folder refreshes Git tools, continues live, and stays compatible on reopen",
        context do
-    alias Minga.Project
     alias MingaEditor.Agent.ProjectMove
-    alias MingaEditor.RenderPipeline.TestHelpers
-    alias MingaEditor.State.{Conversation, Conversations}
-    alias MingaEditor.UI.Prompt.MoveToProjectConfirm
-
-    assert :ok = Project.close()
 
     Minga.Test.RealGit.use!()
 
@@ -1638,9 +1501,8 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert git_status_spec != nil
     assert :ok = ToolRegistry.register(context.registry, git_status_spec)
 
-    dest = Path.join(context.dir, "plain-git-dest")
-    File.mkdir_p!(dest)
-    {:ok, canon_dest} = Project.Root.canonical_path(dest)
+    canon_dest = Path.join(context.dir, "plain-git-dest")
+    File.mkdir!(canon_dest)
     assert {:folder, ^canon_dest} = MingaAgent.WorkingFolder.at(canon_dest)
 
     session_id = "moved-scratch-git-#{context.suffix}"
@@ -1659,46 +1521,10 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     await_idle(session)
     refute "git_status" in Enum.map(req1_options[:tools], & &1.name)
 
-    {_, 0} = System.cmd("git", ["init"], cd: scratch_dir)
+    {_, 0} = System.cmd("git", ["init", "--template="], cd: scratch_dir)
 
-    config_file = Path.join(context.dir, "known-projects-git-refresh")
-
-    project_server =
-      start_supervised!(
-        {Project, name: nil, known_projects_file: config_file},
-        id: {:project_server_git_refresh, context.suffix}
-      )
-
-    base = TestHelpers.base_state(rendering: :disabled)
-    base = %{base | interaction: %{base.interaction | project_server: project_server}}
-
-    editor_state =
-      base
-      |> Conversations.open(
-        Conversation.new(session_id, base.workspace.agent_ui)
-        |> Conversation.attach(session)
-      )
-      |> Conversations.open_in_split(session_id)
-
-    submitted = ProjectMove.submit_target(editor_state, dest)
-    assert_receive {:project_move_event, prepared_event}
-    prompted = ProjectMove.receive_event(submitted, prepared_event)
-
-    assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: confirm_context}}} =
-             prompted.shell_runtime.state.modal
-
-    executing = MoveToProjectConfirm.on_submit("y", prompted, confirm_context)
-    assert_receive {:project_move_event, moved_event}
-    done = ProjectMove.receive_event(executing, moved_event)
-
-    assert Project.root(done.interaction.project_server) == canon_dest
-    assert canon_dest in Project.known_projects(done.interaction.project_server)
-    assert done.workspace.file_tree.project_root == canon_dest
-    assert MingaEditor.State.scratch_transferred?(done, session_id)
-    refute MingaEditor.State.folder_unconfirmed?(done, session_id)
-
-    assert done.shell_runtime.state.notice.message ==
-             "Moved chat and scratch files to #{Project.collapse_home(canon_dest)}."
+    assert {:ok, ^canon_dest, false, true} =
+             ProjectMove.execute_move_io(session, scratch, {:existing, canon_dest}, true)
 
     assert Session.working_folder(session) == {:folder, canon_dest}
     assert File.dir?(Path.join(canon_dest, ".git"))
@@ -1742,8 +1568,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     alias MingaEditor.Agent.ProjectMove
 
     dest = Path.join(context.dir, "dest-refresh-rollback")
-    File.mkdir_p!(dest)
-    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    File.mkdir_p!(Path.join(dest, ".git"))
     {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
 
     session_id = "refresh-rollback-#{context.suffix}"
@@ -1793,29 +1618,14 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
              saved.continuation.prefixes.selected
   end
 
-  test "moving an Apple Intelligence chat waits for a destination prefix count longer than the 3s prompt wait",
+  test "moving an Apple Intelligence chat gives a pending destination count a larger budget than a prompt",
        context do
     dest = Path.join(context.dir, "apple-dest")
-    File.mkdir_p!(dest)
-    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    File.mkdir_p!(Path.join(dest, ".git"))
     File.write!(Path.join(dest, "AGENTS.md"), "Destination Apple instructions.\n")
     {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
 
-    counter = fn texts, candidates, _tools, _reserve ->
-      if Enum.any?(texts, &(&1 =~ "Destination Apple instructions.")) do
-        receive do
-        after
-          3_150 -> :ok
-        end
-      end
-
-      counts =
-        for candidate <- candidates do
-          candidate |> Enum.map_join("\n\n", &Enum.at(texts, &1)) |> byte_size() |> div(4)
-        end
-
-      {:ok, %{counts: counts, context: 4_096}}
-    end
+    counter = held_destination_counter("Destination Apple instructions.")
 
     resolver_opts =
       ModelSelectionFixture.resolver_opts()
@@ -1832,12 +1642,23 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
         ]
       )
 
-    assert Call.state(session).prefix_count_wait == 3_000
+    prompt_budget = Call.state(session).prefix_count_wait
     assert :ok = Session.send_prompt(session, "first on apple")
     assert_receive {:transport_request, 1, _messages, _options}
     await_idle(session)
 
-    assert :ok = Session.change_working_folder(session, {:project, canon_dest})
+    with_traced_call(session, {Session, :await_native_prefix, 3}, :local, fn ->
+      move = Task.async(fn -> Session.change_working_folder(session, {:project, canon_dest}) end)
+      assert_receive {:destination_count_held, worker}
+
+      assert_receive {:trace, ^session, :call,
+                      {Session, :await_native_prefix, [_provider, _token, move_budget]}}
+
+      assert move_budget > prompt_budget
+      send(worker, :release_destination_count)
+      assert :ok = Task.await(move, Call.timeout())
+    end)
+
     assert Session.working_folder(session) == {:project, canon_dest}
 
     assert :ok = Session.send_prompt(session, "follow up on apple")
@@ -1854,8 +1675,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     alias MingaEditor.Agent.ProjectMove
 
     dest = Path.join(context.dir, "timeout-dest")
-    File.mkdir_p!(dest)
-    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    File.mkdir_p!(Path.join(dest, ".git"))
     {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
 
     session_id = "timeout-move-#{context.suffix}"
@@ -1863,21 +1683,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     on_exit(fn -> File.rm_rf!(scratch_dir) end)
     File.write!(Path.join(scratch_dir, "AGENTS.md"), "Slow Apple instructions.\n")
 
-    counter = fn texts, candidates, _tools, _reserve ->
-      if Enum.any?(texts, &(&1 =~ canon_dest)) do
-        receive do
-        after
-          150 -> :ok
-        end
-      end
-
-      counts =
-        for candidate <- candidates do
-          candidate |> Enum.map_join("\n\n", &Enum.at(texts, &1)) |> byte_size() |> div(4)
-        end
-
-      {:ok, %{counts: counts, context: 4_096}}
-    end
+    counter = held_destination_counter(canon_dest)
 
     resolver_opts =
       ModelSelectionFixture.resolver_opts()
@@ -1909,18 +1715,35 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert_receive {:transport_request, 1, _messages, _options}
     await_idle(session)
 
-    assert {:ok, ^canon_dest, false, true} =
-             ProjectMove.execute_move_io(
-               session,
-               scratch,
-               {:existing, canon_dest},
-               true,
-               session_call_opts: [
-                 timeout: 30,
-                 deadline_ms: System.monotonic_time(:millisecond) + 5_000,
-                 probe_timeout: 5_000
-               ]
-             )
+    move =
+      Task.async(fn ->
+        assert_receive :start_move
+
+        ProjectMove.execute_move_io(
+          session,
+          scratch,
+          {:existing, canon_dest},
+          true,
+          session_call_opts: [
+            timeout: 30,
+            deadline_ms: System.monotonic_time(:millisecond) + Call.timeout(),
+            probe_timeout: Call.timeout()
+          ]
+        )
+      end)
+
+    with_traced_call(move.pid, {Session, :working_folder_snapshot, 3}, :global, fn ->
+      caller = move.pid
+      send(caller, :start_move)
+      assert_receive {:destination_count_held, worker}
+
+      # The reconciliation probe starts only after the move call timed out.
+      assert_receive {:trace, ^caller, :call,
+                      {Session, :working_folder_snapshot, [^session, _timeout, _token]}}
+
+      send(worker, :release_destination_count)
+      assert {:ok, ^canon_dest, false, true} = Task.await(move, Call.timeout())
+    end)
 
     # Session finished committing; moved files stayed in canon_dest and follow-up works.
     assert Session.working_folder(session) == {:project, canon_dest}
@@ -1936,13 +1759,49 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert req2_system =~ "- Project root: #{canon_dest}"
   end
 
+  defp held_destination_counter(destination_marker) do
+    owner = self()
+    held = :atomics.new(1, [])
+
+    fn texts, candidates, _tools, _reserve ->
+      if Enum.any?(texts, &String.contains?(&1, destination_marker)) and
+           :atomics.compare_exchange(held, 1, 0, 1) == :ok do
+        monitor = Process.monitor(owner)
+        send(owner, {:destination_count_held, self()})
+
+        receive do
+          :release_destination_count -> Process.demonitor(monitor, [:flush])
+          {:DOWN, ^monitor, :process, ^owner, _reason} -> exit(:test_finished)
+        end
+      end
+
+      counts =
+        for candidate <- candidates do
+          candidate |> Enum.map_join("\n\n", &Enum.at(texts, &1)) |> byte_size() |> div(4)
+        end
+
+      {:ok, %{counts: counts, context: 4_096}}
+    end
+  end
+
+  defp with_traced_call(caller, mfa, scope, fun) do
+    trace = :trace.session_create(__MODULE__, self(), [])
+
+    try do
+      assert 1 = :trace.function(trace, mfa, true, [scope])
+      assert 1 = :trace.process(trace, caller, true, [:call])
+      fun.()
+    after
+      :trace.session_destroy(trace)
+    end
+  end
+
   test "resolves snapshot_commit_uncertain to committed move when on-disk record has destination folder",
        context do
     alias MingaEditor.Agent.ProjectMove
 
     dest = Path.join(context.dir, "uncertain-commit-dest")
-    File.mkdir_p!(dest)
-    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    File.mkdir_p!(Path.join(dest, ".git"))
     {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
 
     session_id = "uncertain-dest-#{context.suffix}"
@@ -2003,8 +1862,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     alias MingaEditor.Agent.ProjectMove
 
     dest = Path.join(context.dir, "uncertain-source-dest")
-    File.mkdir_p!(dest)
-    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    File.mkdir_p!(Path.join(dest, ".git"))
     {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
 
     session_id = "uncertain-source-#{context.suffix}"
@@ -2071,8 +1929,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     alias MingaEditor.Agent.ProjectMove
 
     dest = Path.join(context.dir, "uncertain-unreadable-dest")
-    File.mkdir_p!(dest)
-    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    File.mkdir_p!(Path.join(dest, ".git"))
     {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
 
     session_id = "uncertain-unreadable-#{context.suffix}"

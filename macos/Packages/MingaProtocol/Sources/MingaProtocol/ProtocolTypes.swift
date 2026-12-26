@@ -2034,24 +2034,6 @@ public enum Wire {
         }
     }
 
-    // MARK: - Git status
-
-    /// Raw decoded entry from gui_git_status protocol message.
-    public struct GitStatusEntry: Sendable {
-        public let pathHash: UInt32
-        public let section: UInt8
-        public let status: UInt8
-        public let path: String
-
-        public init(pathHash: UInt32, section: UInt8, status: UInt8, path: String) {
-            self.pathHash = pathHash
-            self.section = section
-            self.status = status
-            self.path = path
-        }
-    }
-
-
     // MARK: - Gutter
 
     /// Line number display style from the BEAM.

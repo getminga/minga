@@ -32,12 +32,14 @@ defmodule Minga.Buffer.SwapCrashTest do
       swap_path = Swap.swap_path(ctx.path, swap_dir: ctx.swap_dir)
       path = ctx.path
 
-      # No swap write has run: the edit is younger than the debounce.
+      # The fixture keeps the debounce from publishing before the explicit crash.
       :ok = BufferProcess.replace_content(buffer, "unsaved text")
       refute File.exists?(swap_path)
 
-      crash(buffer)
+      log = capture_log(fn -> crash(buffer) end)
 
+      assert log =~ "Buffer for #{path} crashed (no function clause matching"
+      assert log =~ "Its unsaved text is kept in #{swap_path}"
       assert File.exists?(swap_path)
 
       assert_receive {:minga_event, :buffer_crashed,
@@ -55,17 +57,6 @@ defmodule Minga.Buffer.SwapCrashTest do
       # Recovery consumes the swap, so it is not offered a second time.
       assert Recovery.scan(next_start) == []
       refute File.exists?(swap_path)
-    end
-
-    test "logs the buffer path and the swap path", ctx do
-      buffer = start_buffer(ctx)
-      swap_path = Swap.swap_path(ctx.path, swap_dir: ctx.swap_dir)
-      :ok = BufferProcess.replace_content(buffer, "unsaved text")
-
-      log = capture_log(fn -> crash(buffer) end)
-
-      assert log =~ "Buffer for #{ctx.path} crashed (no function clause matching"
-      assert log =~ "Its unsaved text is kept in #{swap_path}"
     end
 
     test "replaces an older swap with the text at the time of the crash", ctx do
@@ -197,7 +188,11 @@ defmodule Minga.Buffer.SwapCrashTest do
 
   defp start_buffer(ctx) do
     start_supervised!(
-      {BufferProcess, file_path: ctx.path, swap_dir: ctx.swap_dir, events_registry: ctx.registry},
+      {BufferProcess,
+       file_path: ctx.path,
+       swap_dir: ctx.swap_dir,
+       swap_timer_start: &hold_swap_timer/3,
+       events_registry: ctx.registry},
       id: make_ref()
     )
   end
@@ -213,12 +208,16 @@ defmodule Minga.Buffer.SwapCrashTest do
          swap_dir: ctx.swap_dir,
          swap_backend: ControllableSwapBackend,
          swap_backend_options: backend_options,
+         swap_timer_start: &hold_swap_timer/3,
          events_registry: ctx.registry},
         id: make_ref()
       )
 
     {buffer, Swap.swap_path(ctx.path, swap_dir: ctx.swap_dir, os_pid: 99_999)}
   end
+
+  defp hold_swap_timer(pid, message, _delay),
+    do: Process.send_after(pid, message, :timer.hours(1))
 
   defp publish_swap(buffer, path, content) do
     send(buffer, :write_swap)

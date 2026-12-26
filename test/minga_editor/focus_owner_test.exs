@@ -42,7 +42,6 @@ defmodule MingaEditor.FocusOwnerTest do
     agent: :agent,
     subagent_peek: :agent,
     queue: :queue,
-    git_status: :git_status,
     task_review: :editor,
     result_list: :editor
   }
@@ -69,7 +68,6 @@ defmodule MingaEditor.FocusOwnerTest do
     Input.Queue => :queue,
     Input.ModeFSM => :editor,
     Input.CUA.Dispatch => :editor,
-    Input.GitStatus => :git_status,
     Input.TaskReview => :editor
   }
 
@@ -329,11 +327,6 @@ defmodule MingaEditor.FocusOwnerTest do
              MingaEditor.Input.FileTreeHandler.handle_key(file_tree, 0xF701, 0)
 
     refute Minga.Editing.in_leader?(after_down)
-
-    git_status = activate_scope(leader, :git_status, root)
-
-    assert %{responder: :editor_view, surface: :editor, generation: 0} =
-             FocusOwner.derive(git_status)
   end
 
   @tag :tmp_dir
