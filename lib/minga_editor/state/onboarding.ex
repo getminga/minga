@@ -512,6 +512,28 @@ defmodule MingaEditor.State.Onboarding do
   def finish_running?(%__MODULE__{finish: %FinishResult{phase: :running}}), do: true
   def finish_running?(%__MODULE__{}), do: false
 
+  @doc "Builds the shared Finish task-plan input map used for both idle `ON FINISH` preview and execution."
+  @spec finish_plan_info(t()) :: map()
+  def finish_plan_info(%__MODULE__{} = onboarding) do
+    has_mcp_harnesses? =
+      :integrations in onboarding.steps and
+        onboarding.integrations.mcp_mode != :off and
+        Integrations.selected_harness_ids(onboarding.integrations) != []
+
+    %{
+      reuse_plan?: onboarding.config_saved?,
+      has_gateway?: gateway_commit(onboarding) != nil,
+      changed_extensions: changed_extensions(onboarding),
+      added_extensions: added_extensions(onboarding),
+      removed_extensions: removed_extensions(onboarding),
+      switched_extensions: switched_extensions(onboarding),
+      install_cli?: onboarding.extras.install_cli?,
+      cli_already_installed?: onboarding.extras.cli_already_installed?,
+      has_mcp_harnesses?: has_mcp_harnesses?,
+      has_ssh_bootstrap?: Integrations.pending_bootstrap_hosts(onboarding.integrations) != []
+    }
+  end
+
   @doc "Returns the 0-based index of the active step."
   @spec active_step_index(t()) :: non_neg_integer()
   def active_step_index(%__MODULE__{steps: steps, active_step: active}) do

@@ -550,21 +550,13 @@ struct OnboardingOnFinishCard: View {
 
     @Environment(\.themeColors) private var theme
 
+    /// Returns the BEAM-projected `ON FINISH` task rows directly without synthesizing fallback rows.
+    static func resolvedTasks(for extras: OnboardingExtrasSection) -> [OnboardingFinishTask] {
+        extras.finishTasks
+    }
+
     private var displayedTasks: [OnboardingFinishTask] {
-        if !extras.finishTasks.isEmpty {
-            return extras.finishTasks
-        }
-        var rows: [OnboardingFinishTask] = [
-            OnboardingFinishTask(id: "save_config", label: "Save config.exs", status: 0),
-            OnboardingFinishTask(id: "apply_config", label: "Apply settings", status: 0),
-        ]
-        if extras.extensions.contains(where: \.selected) {
-            rows.append(OnboardingFinishTask(id: "extensions", label: "Save extensions", status: 0))
-        }
-        if extras.installCli && !extras.cliAlreadyInstalled {
-            rows.append(OnboardingFinishTask(id: "cli_launcher", label: "Install minga CLI", status: 0))
-        }
-        return rows
+        Self.resolvedTasks(for: extras)
     }
 
     private var headerTitle: String {
@@ -592,18 +584,22 @@ struct OnboardingOnFinishCard: View {
         }
     }
 
-    /// Suppresses the recovery banner only when `finish.recoveryText` exactly equals a failed task's inline error detail.
+    /// Shows `finish.recoveryText` on both completed (e.g. effective-config override) and failed results.
+    /// Suppresses the banner only on failed results when `recoveryText` exactly equals a failed task's inline detail.
     static func shouldShowRecoveryNote(
         finish: OnboardingFinishResult,
         displayedTasks: [OnboardingFinishTask]
     ) -> Bool {
-        guard finish.phase == 3 else { return false }
+        guard finish.phase == 2 || finish.phase == 3 else { return false }
         let recovery = finish.recoveryText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !recovery.isEmpty else { return false }
-        let failedDetails = displayedTasks
-            .filter { $0.status == 6 && !$0.detail.isEmpty }
-            .map { $0.detail.trimmingCharacters(in: .whitespacesAndNewlines) }
-        return !failedDetails.contains(recovery)
+        if finish.phase == 3 {
+            let failedDetails = displayedTasks
+                .filter { $0.status == 6 && !$0.detail.isEmpty }
+                .map { $0.detail.trimmingCharacters(in: .whitespacesAndNewlines) }
+            return !failedDetails.contains(recovery)
+        }
+        return true
     }
 
     private var showRecoveryNote: Bool {
@@ -636,21 +632,37 @@ struct OnboardingOnFinishCard: View {
             }
 
             if showRecoveryNote {
+                let isOverrideNotice = finish.phase == 2
+                let accent = isOverrideNotice ? theme.roleColor(.warning) : theme.roleColor(.failure)
+                let fill = isOverrideNotice
+                    ? theme.roleColor(.warning).opacity(OnboardingMetrics.tagFillOpacity)
+                    : theme.roleColor(.failure).opacity(OnboardingMetrics.errorFillOpacity)
+                let textColor = isOverrideNotice ? theme.roleColor(.text) : theme.roleColor(.failure)
+
                 HStack(alignment: .top, spacing: Spacing.sm) {
-                    FailureMark(color: theme.roleColor(.failure))
-                        .frame(width: Typography.Step.small.rawValue, height: Typography.Step.small.rawValue)
-                        .padding(.top, Spacing.pixel)
+                    if isOverrideNotice {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(Typography.font(.caption, weight: .semibold))
+                            .foregroundStyle(accent)
+                            .padding(.top, Spacing.pixel)
+                            .accessibilityHidden(true)
+                    } else {
+                        FailureMark(color: accent)
+                            .frame(width: Typography.Step.small.rawValue, height: Typography.Step.small.rawValue)
+                            .padding(.top, Spacing.pixel)
+                    }
                     Text(finish.recoveryText)
                         .font(Typography.font(.small))
-                        .foregroundStyle(theme.roleColor(.failure))
+                        .foregroundStyle(textColor)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.horizontal, Spacing.md)
                 .padding(.vertical, Spacing.sm)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    theme.roleColor(.failure).opacity(OnboardingMetrics.errorFillOpacity),
-                    in: RoundedRectangle(cornerRadius: Radius.md)
+                .background(fill, in: RoundedRectangle(cornerRadius: Radius.md))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Radius.md)
+                        .stroke(isOverrideNotice ? accent.opacity(OnboardingMetrics.errorBorderOpacity) : Color.clear, lineWidth: Spacing.pixel)
                 )
                 .anatomyPart("onboarding.onFinishRecovery", text: finish.recoveryText, font: .small)
             }

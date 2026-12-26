@@ -1876,5 +1876,117 @@ struct OnboardingViewTests {
             recoveryText: "Effective agent_sandbox_enabled is false from config. CLI install failed: Permission denied writing /usr/local/bin/minga Retry failed or continue to Home."
         )
         #expect(OnboardingOnFinishCard.shouldShowRecoveryNote(finish: combinedFinish, displayedTasks: tasks))
+
+        // Completed result with config override active renders both statusText and recoveryText visibly.
+        let overrideCompleted = OnboardingFinishResult(
+            phase: 2,
+            applyOutcome: 1,
+            statusText: "Setup saved (config override active)",
+            recoveryText: "Effective agent_sandbox_enabled is false from config (overriding requested true).",
+            canRetry: false,
+            canOpenHome: true,
+            canContinueToHome: false
+        )
+        #expect(OnboardingView.completedFooterLabel(for: overrideCompleted) == "Setup saved (config override active)")
+        #expect(OnboardingView.completedFooterLabel(for: OnboardingFinishResult(phase: 2, applyOutcome: 1)) == "Setup saved")
+        #expect(OnboardingOnFinishCard.shouldShowRecoveryNote(finish: overrideCompleted, displayedTasks: []))
+
+        let overrideState = OnboardingState()
+        overrideState.update(snapshot: PreviewFixtures.onboardingExtrasSnapshot(
+            finishTasks: [
+                OnboardingFinishTask(id: "save_config", label: "Save config.exs", status: 2),
+                OnboardingFinishTask(id: "apply_config", label: "Apply settings", status: 2, detail: "Applied with config override"),
+            ],
+            finish: overrideCompleted
+        ))
+        let hosting = NSHostingView(
+            rootView: OnboardingView(state: overrideState, sendAction: nil)
+                .environment(\.themeColors, ThemeColors())
+                .frame(width: 1440, height: 900)
+        )
+        hosting.frame = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        hosting.layoutSubtreeIfNeeded()
+        #expect(hosting.bounds.width == 1440)
+    }
+
+    @Test("Step 5 unfocused Return follows partial-failure footer while focused Retry failed retries")
+    func stepFiveUnfocusedReturnOnPartialFailure() {
+        var sent: [OnboardingView.Action] = []
+        let state = OnboardingState()
+        let controller = OnboardingKeyboardController()
+        controller.sync(state: state, sendAction: { sent.append($0) })
+
+        func keyEvent(_ keyCode: UInt16, chars: String = "\r") -> NSEvent {
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: chars,
+                charactersIgnoringModifiers: chars,
+                isARepeat: false,
+                keyCode: keyCode
+            )!
+        }
+
+        state.update(snapshot: PreviewFixtures.onboardingExtrasSnapshot(
+            finish: OnboardingFinishResult(
+                phase: 3,
+                applyOutcome: 3,
+                statusText: "CLI install failed",
+                canRetry: true,
+                canOpenHome: false,
+                canContinueToHome: true
+            )
+        ))
+
+        controller.focusedControl = nil
+        #expect(controller.handleKeyDown(keyEvent(36)))
+        #expect(sent == [.openHome])
+
+        #expect(controller.handleKeyDown(keyEvent(76)))
+        #expect(sent == [.openHome, .openHome])
+
+        controller.focusedControl = .retryFailed
+        #expect(controller.handleKeyDown(keyEvent(36)))
+        #expect(sent == [.openHome, .openHome, .retryFailed])
+
+        // When neither Home action is allowed, unfocused Return does not send openHome.
+        state.update(snapshot: PreviewFixtures.onboardingExtrasSnapshot(
+            finish: OnboardingFinishResult(
+                phase: 3,
+                applyOutcome: 0,
+                statusText: "Save failed",
+                canRetry: true,
+                canOpenHome: false,
+                canContinueToHome: false
+            )
+        ))
+        controller.focusedControl = nil
+        let before = sent.count
+        #expect(!controller.handleKeyDown(keyEvent(36)))
+        #expect(sent.count == before)
+    }
+
+    @Test("OnboardingOnFinishCard renders BEAM-supplied idle finishTasks directly")
+    func stepFiveRendersBeamIdleTasksDirectly() {
+        let beamTasks = [
+            OnboardingFinishTask(id: "save_config", label: "Save config.exs", status: 0),
+            OnboardingFinishTask(id: "apply_config", label: "Apply settings", status: 0),
+            OnboardingFinishTask(id: "extensions", label: "Save extensions", status: 0),
+            OnboardingFinishTask(id: "mcp_harnesses", label: "Register MCP harnesses", status: 0),
+            OnboardingFinishTask(id: "ssh_bootstrap", label: "Bootstrap remote hosts", status: 0),
+        ]
+        let section = OnboardingExtrasSection(
+            installCli: true,
+            cliAlreadyInstalled: false,
+            finishTasks: beamTasks
+        )
+        #expect(OnboardingOnFinishCard.resolvedTasks(for: section) == beamTasks)
+
+        let emptySection = OnboardingExtrasSection(installCli: true, cliAlreadyInstalled: false, finishTasks: [])
+        #expect(OnboardingOnFinishCard.resolvedTasks(for: emptySection).isEmpty)
     }
 }

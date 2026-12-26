@@ -81,6 +81,12 @@ public struct OnboardingView: View {
         self.sendAction = sendAction
     }
 
+    /// Returns the completed Step 5 footer label, honoring BEAM's `statusText` (for example config override active).
+    package static func completedFooterLabel(for finish: OnboardingFinishResult) -> String {
+        let trimmed = finish.statusText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Setup saved" : trimmed
+    }
+
     /// Uppercases the section heading while preserving the exact case of any trailing ` (<shortcut>)` suffix.
     package static func formattedPaletteTitle(_ title: String) -> String {
         if title.hasSuffix(")"), let open = title.range(of: " (", options: .backwards) {
@@ -818,13 +824,26 @@ final class OnboardingKeyboardController {
             return true
         }
 
-        // Space activates the currently focused control; Return also activates focused
-        // Step 3/4/5 controls (outside .next and native text fields).
+        // Space activates the currently focused control; Return/keypad Enter follows the
+        // Step 5 footer default after a partial failure when nothing is focused, and activates
+        // focused Step 3/4/5 controls (outside .next and native text fields).
         if mods.isEmpty, event.keyCode == 49, let focusedControl {
             return activate(focusedControl, state: state)
         }
         let activeStep = activeStepID(for: state)
-        if mods.isEmpty, event.keyCode == 36,
+        let isReturn = event.keyCode == 36 || event.keyCode == 76
+        if mods.isEmpty, isReturn,
+           activeStep == "extras",
+           focusedControl == nil,
+           let finish = state.finish,
+           finish.phase == 3 {
+            if finish.canContinueToHome || finish.canOpenHome {
+                sendAction?(.openHome)
+                return true
+            }
+            return false
+        }
+        if mods.isEmpty, isReturn,
            let focusedControl,
            focusedControl != .next,
            !focusedControl.isTextField,
@@ -3428,7 +3447,7 @@ private struct OnboardingFooterZone: View {
                 }
 
             default:
-                let savedLabel = "Setup saved"
+                let savedLabel = OnboardingView.completedFooterLabel(for: finish)
                 HStack(spacing: Spacing.sm) {
                     Image(systemName: "checkmark")
                         .font(Typography.font(.small, weight: .bold))
