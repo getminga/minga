@@ -100,4 +100,29 @@ defmodule Minga.Remote.TargetTest do
               server_entry: %{name: "dev@[::1]:2222"}
             }} = Target.resolve("dev@[::1]:2222", config_path)
   end
+
+  test "round-trips IPv6 hosts without ports preserving brackets and nil port", %{
+    tmp_dir: dir
+  } do
+    config_path = Path.join(dir, "servers.exs")
+    cookie = String.duplicate("d", 32) |> String.to_atom()
+
+    {:ok, url} = SessionURL.parse("ssh://dev@[2001:db8::1]", require_path?: false)
+    name = SessionURL.server_name(url)
+    assert name == "dev@[2001:db8::1]"
+
+    :ok =
+      Config.upsert(config_path, %{
+        name: name,
+        node: :"minga_server@100.64.0.3",
+        cookie: cookie
+      })
+
+    assert {:ok,
+            %Target{
+              server_name: "dev@[2001:db8::1]",
+              ssh_url: %SessionURL{user: "dev", host: "2001:db8::1", port: nil},
+              server_entry: %{name: "dev@[2001:db8::1]"}
+            }} = Target.resolve(name, config_path)
+  end
 end

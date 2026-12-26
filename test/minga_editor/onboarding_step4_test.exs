@@ -293,6 +293,198 @@ defmodule MingaEditor.OnboardingStep4Test do
       assert current_onboarding(st).integrations.mcp_live_mode == :off
     end
 
+    test "runtime :mcp_server broadcast does not broaden live mode while Step 4 Finish is running" do
+      ctx = start_editor("")
+      st = open_step4(state(ctx))
+      onb = Onboarding.set_finish_running(current_onboarding(st), make_ref(), nil)
+      st = put_in(st.shell_runtime.state.modal, {:onboarding, onb})
+
+      # With an active scheduler, holding the increase returns state unchanged without scheduling.
+      scheduler_pid = self()
+      st_with_sched = %{st | effect_scheduler: scheduler_pid}
+
+      assert MingaEditor.apply_runtime_config_option(st_with_sched, :mcp_server, :sessions) ==
+               st_with_sched
+
+      refute_receive _, 50
+    end
+
+    test "failed live mode increase holds harness registration until Retry succeeds" do
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+      live_mode = Agent.start_link(fn -> :off end) |> elem(1)
+      test_pid = self()
+
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st =
+        open_step4(st,
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_mcp_server(:read_only)
+        |> OnboardingCommands.toggle_mcp_harness("cursor")
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: nil,
+          async?: false,
+          live_mcp_mode_fun: fn -> Agent.get(live_mode, & &1) end,
+          reconfigure_mcp_fun: fn _mode -> {:error, :bind_failed} end,
+          mcp_apply_fun: fn targets, _opts ->
+            send(test_pid, {:unexpected_register, targets})
+            {:ok, %{"harnesses" => []}}
+          end
+        )
+
+      refute_receive {:unexpected_register, _}
+      assert Agent.get(live_mode, & &1) == :off
+      assert current_onboarding(st).integrations.mcp_registration_held?
+      assert current_onboarding(st).integrations.pending_mcp_targets == ["cursor"]
+      assert current_onboarding(st).finish.phase == :failed
+      assert current_onboarding(st).finish.can_retry?
+
+      st =
+        OnboardingCommands.retry_failed(st,
+          loader_server: nil,
+          async?: false,
+          live_mcp_mode_fun: fn -> Agent.get(live_mode, & &1) end,
+          reconfigure_mcp_fun: fn :read_only ->
+            Agent.update(live_mode, fn _ -> :read_only end)
+            {:ok, :read_only}
+          end,
+          mcp_apply_fun: fn targets, _opts ->
+            send(test_pid, {:registered_after_retry, targets, Agent.get(live_mode, & &1)})
+
+            {:ok,
+             %{
+               "harnesses" => [
+                 %{"id" => "cursor", "name" => "Cursor", "status" => "configured"}
+               ]
+             }}
+          end
+        )
+
+      assert_receive {:registered_after_retry, ["cursor"], :read_only}
+      refute current_onboarding(st).integrations.mcp_registration_held?
+      assert current_onboarding(st).finish.phase == :completed
+    end
+
+    test "reduction executes at Save milestone strictly before reload callback proceeds" do
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      {:ok, _} = Options.set(opts, :mcp_server, :sessions)
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+      live_mode = Agent.start_link(fn -> :sessions end) |> elem(1)
+      observed_during_reload = Agent.start_link(fn -> nil end) |> elem(1)
+
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st =
+        open_step4(st,
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_mcp_server(:read_only)
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: nil,
+          async?: false,
+          live_mcp_mode_fun: fn -> Agent.get(live_mode, & &1) end,
+          reconfigure_mcp_fun: fn :read_only ->
+            Agent.update(live_mode, fn _ -> :read_only end)
+            {:ok, :read_only}
+          end,
+          reload_fun: fn ->
+            Agent.update(observed_during_reload, fn _ -> Agent.get(live_mode, & &1) end)
+            {:evaluated, :ok, nil, nil}
+          end
+        )
+
+      assert Agent.get(observed_during_reload, & &1) == :read_only
+      assert current_onboarding(st).finish.phase == :completed
+    end
+
+    test "Apply-only Retry rejects changed config.exs without running MCP or harness effects" do
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      {:ok, _} = Options.set(opts, :mcp_server, :sessions)
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+      live_mode = Agent.start_link(fn -> :sessions end) |> elem(1)
+      test_pid = self()
+
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st =
+        open_step4(st,
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_mcp_server(:read_only)
+        |> OnboardingCommands.toggle_mcp_harness("cursor")
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: nil,
+          async?: false,
+          live_mcp_mode_fun: fn -> Agent.get(live_mode, & &1) end,
+          reconfigure_mcp_fun: fn _mode -> {:error, :bind_failed} end,
+          stop_mcp_endpoint_fun: fn ->
+            Agent.update(live_mode, fn _ -> :off end)
+            :ok
+          end
+        )
+
+      assert Agent.get(live_mode, & &1) == :off
+      assert current_onboarding(st).integrations.mcp_registration_held?
+
+      # Mutate config.exs on disk before Retry.
+      File.write!(config_path, File.read!(config_path) <> "\n# external edit\n")
+
+      st =
+        OnboardingCommands.retry_failed(st,
+          loader_server: nil,
+          async?: false,
+          live_mcp_mode_fun: fn ->
+            send(test_pid, :unexpected_live_mode_check)
+            Agent.get(live_mode, & &1)
+          end,
+          reconfigure_mcp_fun: fn mode ->
+            send(test_pid, {:unexpected_reconfigure, mode})
+            Agent.update(live_mode, fn _ -> mode end)
+            {:ok, mode}
+          end,
+          stop_mcp_endpoint_fun: fn ->
+            send(test_pid, :unexpected_stop)
+            :ok
+          end,
+          mcp_apply_fun: fn targets, _opts ->
+            send(test_pid, {:unexpected_register, targets})
+            {:ok, %{"harnesses" => []}}
+          end
+        )
+
+      refute_receive :unexpected_live_mode_check
+      refute_receive {:unexpected_reconfigure, _}
+      refute_receive :unexpected_stop
+      refute_receive {:unexpected_register, _}
+      assert Agent.get(live_mode, & &1) == :off
+      assert current_onboarding(st).integrations.mcp_registration_held?
+      assert current_onboarding(st).finish.apply_outcome == :rejected
+      refute current_onboarding(st).finish.can_retry?
+    end
+
     test "Sessions -> Read-only alongside extension change confirms reduced mode BEFORE registration" do
       ctx = start_editor("")
       opts = start_supervised!({Options, name: nil})

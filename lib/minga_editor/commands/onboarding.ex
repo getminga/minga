@@ -1310,8 +1310,10 @@ defmodule MingaEditor.Commands.Onboarding do
         run_finish_with_milestone(request, opts, ref, caller, saved_snapshot, step4_ctx)
       end)
     else
-      {base_outcome, saved_digest} = FinishRunner.run_with_digest(request, opts)
-      {outcome, step_meta} = maybe_run_step4(base_outcome, step4_ctx)
+      {base_outcome, saved_digest, pre_apply_reduction} =
+        run_finish_with_reduction(request, opts, step4_ctx)
+
+      {outcome, step_meta} = maybe_run_step4(base_outcome, step4_ctx, pre_apply_reduction)
       apply_finish_outcome(state, onboarding, outcome, opts, saved_digest, step_meta)
     end
   end
@@ -1325,23 +1327,65 @@ defmodule MingaEditor.Commands.Onboarding do
           IntegrationsCommands.post_save_ctx() | nil
         ) :: {FinishRunner.outcome(), binary() | nil, IntegrationsCommands.mcp_step_meta() | nil}
   defp run_finish_with_milestone(request, opts, ref, caller, saved_snapshot, step4_ctx) do
-    on_saved = fn digest ->
+    caller_on_saved = Keyword.get(opts, :on_saved_fun)
+
+    chained_on_saved = fn digest ->
+      if is_function(caller_on_saved, 1), do: caller_on_saved.(digest)
       send(caller, {:onboarding_finish_saved, ref, digest, saved_snapshot})
     end
 
-    {base_outcome, saved_digest} =
-      FinishRunner.run_with_digest(request, Keyword.put(opts, :on_saved_fun, on_saved))
+    {base_outcome, saved_digest, pre_apply_reduction} =
+      run_finish_with_reduction(
+        request,
+        Keyword.put(opts, :on_saved_fun, chained_on_saved),
+        step4_ctx
+      )
 
-    {outcome, step_meta} = maybe_run_step4(base_outcome, step4_ctx)
+    {outcome, step_meta} = maybe_run_step4(base_outcome, step4_ctx, pre_apply_reduction)
     {outcome, saved_digest, step_meta}
   end
 
-  @spec maybe_run_step4(FinishRunner.outcome(), IntegrationsCommands.post_save_ctx() | nil) ::
-          {FinishRunner.outcome(), IntegrationsCommands.mcp_step_meta() | nil}
-  defp maybe_run_step4(base_outcome, nil), do: {base_outcome, nil}
+  @spec run_finish_with_reduction(
+          FinishRunner.request(),
+          keyword(),
+          IntegrationsCommands.post_save_ctx() | nil
+        ) ::
+          {FinishRunner.outcome(), binary() | nil, IntegrationsCommands.pre_apply_reduction()}
+  defp run_finish_with_reduction(request, opts, nil) do
+    {base_outcome, saved_digest} = FinishRunner.run_with_digest(request, opts)
+    {base_outcome, saved_digest, :not_needed}
+  end
 
-  defp maybe_run_step4(base_outcome, step4_ctx) do
-    IntegrationsCommands.run_post_save_integrations(base_outcome, step4_ctx)
+  defp run_finish_with_reduction(request, opts, step4_ctx) do
+    reduction_key = {__MODULE__, :step4_pre_apply_reduction, make_ref()}
+    caller_on_saved = Keyword.get(opts, :on_saved_fun)
+
+    on_saved = fn digest ->
+      result = IntegrationsCommands.enforce_reduction_on_save(step4_ctx)
+      Process.put(reduction_key, result)
+      if is_function(caller_on_saved, 1), do: caller_on_saved.(digest)
+    end
+
+    try do
+      {base_outcome, saved_digest} =
+        FinishRunner.run_with_digest(request, Keyword.put(opts, :on_saved_fun, on_saved))
+
+      {base_outcome, saved_digest, Process.delete(reduction_key) || :not_needed}
+    after
+      Process.delete(reduction_key)
+    end
+  end
+
+  @spec maybe_run_step4(
+          FinishRunner.outcome(),
+          IntegrationsCommands.post_save_ctx() | nil,
+          IntegrationsCommands.pre_apply_reduction()
+        ) :: {FinishRunner.outcome(), IntegrationsCommands.mcp_step_meta() | nil}
+  defp maybe_run_step4(base_outcome, step4_ctx, pre_apply_reduction \\ :not_needed)
+  defp maybe_run_step4(base_outcome, nil, _pre_apply_reduction), do: {base_outcome, nil}
+
+  defp maybe_run_step4(base_outcome, step4_ctx, pre_apply_reduction) do
+    IntegrationsCommands.run_post_save_integrations(base_outcome, step4_ctx, pre_apply_reduction)
   end
 
   @spec run_retry_apply(state(), Onboarding.t(), keyword()) :: state()

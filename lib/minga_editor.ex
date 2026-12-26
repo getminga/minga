@@ -2955,10 +2955,36 @@ defmodule MingaEditor do
 
   def apply_runtime_config_option(state, :mcp_server, mode)
       when mode in [:off, :read_only, :sessions] do
-    MingaEditor.Effects.McpServerReconfigure.schedule(state)
+    if hold_mcp_increase_during_onboarding?(state, mode) do
+      state
+    else
+      MingaEditor.Effects.McpServerReconfigure.schedule(state)
+    end
   end
 
   def apply_runtime_config_option(state, _name, _value), do: state
+
+  @spec hold_mcp_increase_during_onboarding?(EditorState.t(), atom()) :: boolean()
+  defp hold_mcp_increase_during_onboarding?(
+         %EditorState{
+           shell_runtime: %MingaEditor.Shell.Runtime{
+             state: %MingaEditor.Shell.Traditional.State{
+               modal: {:onboarding, %MingaEditor.State.Onboarding{steps: steps} = onb}
+             }
+           },
+           session: session
+         },
+         target_mode
+       ) do
+    if :integrations in steps and MingaEditor.State.Onboarding.finish_running?(onb) do
+      live_mode = MingaEditor.State.Session.mcp_mode(session) || :off
+      MingaEditor.State.Onboarding.Integrations.increase?(live_mode, target_mode)
+    else
+      false
+    end
+  end
+
+  defp hold_mcp_increase_during_onboarding?(_state, _target_mode), do: false
 
   @spec runtime_config_buffers(EditorState.t()) :: [pid()]
   defp runtime_config_buffers(state) do

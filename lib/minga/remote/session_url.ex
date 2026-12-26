@@ -37,10 +37,12 @@ defmodule Minga.Remote.SessionURL do
   def ssh_target(%__MODULE__{user: nil, host: host}), do: host
   def ssh_target(%__MODULE__{user: user, host: host}), do: "#{user}@#{host}"
 
-  @doc "Returns a stable display/server name for this URL, preserving explicit ports distinctly from omitted ports and bracketing IPv6 literals when a port is present."
+  @doc "Returns a stable display/server name for this URL, preserving explicit ports distinctly from omitted ports and bracketing IPv6 literals."
   @spec server_name(t()) :: String.t()
-  def server_name(%__MODULE__{user: nil, host: host, port: nil}), do: host
-  def server_name(%__MODULE__{user: user, host: host, port: nil}), do: "#{user}@#{host}"
+  def server_name(%__MODULE__{user: nil, host: host, port: nil}), do: bracket_ipv6(host)
+
+  def server_name(%__MODULE__{user: user, host: host, port: nil}),
+    do: "#{user}@#{bracket_ipv6(host)}"
 
   def server_name(%__MODULE__{user: nil, host: host, port: port}),
     do: "#{bracket_ipv6(host)}:#{port}"

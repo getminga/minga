@@ -173,25 +173,91 @@ defmodule MingaEditor.Commands.Onboarding.Integrations do
     }
   end
 
+  @type pre_apply_reduction ::
+          :not_needed
+          | {:ok, IntegrationsState.mcp_mode()}
+          | {:error, String.t(), mcp_step_meta()}
+
+  @doc """
+  Enforces an MCP access reduction immediately at the successful Save milestone, strictly before remaining config reload or Apply work runs.
+
+  Returns `:not_needed` when no reduction is required, `{:ok, confirmed_mode}` when the reduced mode is confirmed, or `{:error, error, held_meta}` after stopping the old endpoint so registration stays held until Retry confirms the requested mode.
+  """
+  @spec enforce_reduction_on_save(post_save_ctx()) :: pre_apply_reduction()
+  def enforce_reduction_on_save(ctx) do
+    saved_mode = ctx.saved_mcp_mode
+    live_mode = safe_live_mode(ctx.live_mcp_mode_fun)
+
+    if IntegrationsState.reduction?(live_mode, saved_mode) do
+      targets = resolve_targets(ctx, saved_mode)
+
+      case confirm_reconfigure(ctx, saved_mode) do
+        {:ok, confirmed_mode} ->
+          {:ok, confirmed_mode}
+
+        {:error, reason} ->
+          {:error, error, meta} = handle_reduction_failure(ctx, saved_mode, targets, reason)
+          {:error, error, meta}
+      end
+    else
+      :not_needed
+    end
+  end
+
   @doc """
   Executes post-save MCP mode enforcement and harness registration on top of a `FinishRunner` outcome.
 
   - Save failures (`apply_outcome: :pending`) skip MCP reconfiguration and registration entirely.
+  - Digest-rejected Apply-only retries (`retry?: true`, `apply_outcome: :rejected`, `can_retry?: false`) skip all integration effects so live MCP state and held targets remain untouched.
   - Access reductions (`Sessions -> Read-only`, `Sessions -> Off`, `Read-only -> Off`) execute immediately even when an extension change delays the rest of Apply. Effective mode must match before any harness registration runs. On failure, stops the old endpoint and holds registration until retry confirms the requested mode.
   - `:off` never registers harnesses.
-  - Mode increases waiting for restart still register selected harnesses when live access is no broader than the saved mode, distinguishing written harness settings from effective live mode in `FinishResult`.
-  - Retry only re-runs failed harnesses (or held targets after a failed reduction).
+  - Mode increases run only after an `:applied` reload; a failed live increase holds harness registration until Retry succeeds. Mode increases waiting for restart still register selected harnesses when live access is no broader than the saved mode, distinguishing written harness settings from effective live mode in `FinishResult`.
+  - Retry only re-runs failed harnesses (or held targets after a failed reduction or failed live increase).
   """
-  @spec run_post_save_integrations(FinishRunner.outcome(), post_save_ctx()) ::
-          {FinishRunner.outcome(), mcp_step_meta()}
+  @spec run_post_save_integrations(
+          FinishRunner.outcome(),
+          post_save_ctx(),
+          pre_apply_reduction()
+        ) :: {FinishRunner.outcome(), mcp_step_meta() | nil}
+  def run_post_save_integrations(base_outcome, ctx, pre_apply_reduction \\ :not_needed)
+
   def run_post_save_integrations(
         {:error, %FinishResult{apply_outcome: :pending}, _msg} = save_failure,
-        _ctx
+        _ctx,
+        _pre_apply_reduction
       ) do
     {save_failure, empty_meta()}
   end
 
-  def run_post_save_integrations(base_outcome, ctx) do
+  def run_post_save_integrations(
+        {:error, %FinishResult{apply_outcome: :rejected, can_retry?: false}, _msg} =
+          retry_conflict,
+        %{retry?: true},
+        _pre_apply_reduction
+      ) do
+    {retry_conflict, nil}
+  end
+
+  def run_post_save_integrations(base_outcome, ctx, {:error, error, held_meta}) do
+    {reduction_failed_outcome(base_outcome, ctx.saved_mcp_mode, error), held_meta}
+  end
+
+  def run_post_save_integrations(base_outcome, ctx, {:ok, confirmed_mode}) do
+    saved_mode = ctx.saved_mcp_mode
+    restart_pending? = restart_pending_outcome?(base_outcome)
+    targets = resolve_targets(ctx, saved_mode)
+
+    maybe_register_harnesses(
+      base_outcome,
+      ctx,
+      confirmed_mode,
+      saved_mode,
+      targets,
+      restart_pending?
+    )
+  end
+
+  def run_post_save_integrations(base_outcome, ctx, :not_needed) do
     saved_mode = ctx.saved_mcp_mode
     live_mode = safe_live_mode(ctx.live_mcp_mode_fun)
     restart_pending? = restart_pending_outcome?(base_outcome)
@@ -328,31 +394,51 @@ defmodule MingaEditor.Commands.Onboarding.Integrations do
         )
 
       {:error, reason} ->
-        ctx.stop_mcp_endpoint_fun.()
-        error = format_reconfigure_error(saved_mode, reason)
-
-        result = %FinishResult{
-          phase: :failed,
-          apply_outcome: :partially_applied,
-          status_text: "MCP access reduction failed",
-          recovery_text:
-            "#{error} Stopped the previous MCP endpoint for safety. Harness registration is held until Retry confirms #{IntegrationsState.mode_label(saved_mode)} mode.",
-          restart_summary: base_restart_summary(base_outcome),
-          can_retry?: true,
-          can_open_home?: false,
-          can_continue_to_home?: true
-        }
-
-        meta = %{
-          harness_entries: [],
-          live_mode: :off,
-          error: error,
-          held?: true,
-          pending_targets: targets
-        }
-
-        {{:error, result, result.recovery_text}, meta}
+        {:error, error, meta} = handle_reduction_failure(ctx, saved_mode, targets, reason)
+        {reduction_failed_outcome(base_outcome, saved_mode, error), meta}
     end
+  end
+
+  @spec handle_reduction_failure(
+          post_save_ctx(),
+          IntegrationsState.mcp_mode(),
+          [String.t()],
+          term()
+        ) :: {:error, String.t(), mcp_step_meta()}
+  defp handle_reduction_failure(ctx, saved_mode, targets, reason) do
+    ctx.stop_mcp_endpoint_fun.()
+    error = format_reconfigure_error(saved_mode, reason)
+
+    meta = %{
+      harness_entries: [],
+      live_mode: :off,
+      error: error,
+      held?: true,
+      pending_targets: targets
+    }
+
+    {:error, error, meta}
+  end
+
+  @spec reduction_failed_outcome(
+          FinishRunner.outcome(),
+          IntegrationsState.mcp_mode(),
+          String.t()
+        ) :: FinishRunner.outcome()
+  defp reduction_failed_outcome(base_outcome, saved_mode, error) do
+    result = %FinishResult{
+      phase: :failed,
+      apply_outcome: :partially_applied,
+      status_text: "MCP access reduction failed",
+      recovery_text:
+        "#{error} Stopped the previous MCP endpoint for safety. Harness registration is held until Retry confirms #{IntegrationsState.mode_label(saved_mode)} mode.",
+      restart_summary: base_restart_summary(base_outcome),
+      can_retry?: true,
+      can_open_home?: false,
+      can_continue_to_home?: true
+    }
+
+    {:error, result, result.recovery_text}
   end
 
   @spec confirm_reconfigure(post_save_ctx(), IntegrationsState.mcp_mode()) ::
@@ -387,14 +473,13 @@ defmodule MingaEditor.Commands.Onboarding.Integrations do
 
       {:error, reason} ->
         error = format_reconfigure_error(saved_mode, reason)
-        {harness_entries, _counts} = run_harness_apply(ctx, targets)
 
         result = %FinishResult{
           phase: :failed,
           apply_outcome: :partially_applied,
           status_text: "Setup saved; MCP server could not start",
           recovery_text:
-            "#{error} Effective MCP mode remains #{IntegrationsState.mode_label(live_mode)}.",
+            "#{error} Effective MCP mode remains #{IntegrationsState.mode_label(live_mode)}. Harness registration is held until Retry starts #{IntegrationsState.mode_label(saved_mode)} mode.",
           restart_summary: base_restart_summary(base_outcome),
           can_retry?: true,
           can_open_home?: false,
@@ -402,11 +487,11 @@ defmodule MingaEditor.Commands.Onboarding.Integrations do
         }
 
         meta = %{
-          harness_entries: harness_entries,
+          harness_entries: [],
           live_mode: live_mode,
           error: error,
-          held?: false,
-          pending_targets: []
+          held?: true,
+          pending_targets: targets
         }
 
         {{:error, result, result.recovery_text}, meta}
