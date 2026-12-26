@@ -80,7 +80,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
       next_model = if compact?, do: "small-model", else: "other-model"
 
       session =
-        start_session(context,
+        start_live_session(context,
           provider_opts: [llm_client: client(hold: [1, 2, 3], tool_calls: calls)]
         )
 
@@ -113,7 +113,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
         release_request(3)
       end
 
-      await_finished(session)
+      await_live_turn(session)
       assert {nil, {:replace, _, _, _}} = Session.editor_transcript(session, :snapshot)
     end
   end
@@ -139,7 +139,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
   test "a thinking level picked mid-turn waits for the next model request, which the task continues with",
        context do
     install_write_tool(context)
-    session = start_session(context, provider_opts: [llm_client: client(hold: 1)])
+    session = start_live_session(context, provider_opts: [llm_client: client(hold: 1)])
     current = Session.model_selection(session).policy.reasoning.effort
     level = "low"
     refute current == level
@@ -175,7 +175,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     assert_receive {:transport_request, 2, "gpt-6.1-sol", _messages}
     assert_receive {:transport_options, 2, resumed}
     assert resumed[:reasoning_effort] == :low
-    await_finished(session)
+    await_live_turn(session)
 
     assert Session.model_selection(session).policy.reasoning.effort == level
     assert File.read!(target(context)) == "written\n"
@@ -204,7 +204,9 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     end
 
     session =
-      start_session(context, provider_opts: [llm_client: client(hold: 1), apple_counter: counter])
+      start_live_session(context,
+        provider_opts: [llm_client: client(hold: 1), apple_counter: counter]
+      )
 
     assert :ok = Session.send_prompt(session, "write the file")
     assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}
@@ -223,7 +225,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     assert_receive {:transport_request, 2, "other-model", _messages}
     assert_receive {:transport_options, 2, resumed}
     assert resumed[:reasoning_effort] == :low
-    await_finished(session)
+    await_live_turn(session)
 
     selection = Session.model_selection(session)
     assert {selection.route.model_id, selection.policy.reasoning.effort} == {"other-model", "low"}
@@ -239,7 +241,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     assert {:ok, _} =
              Options.set(context.options_name, :agent_thinking_level_model_overrides, overrides)
 
-    session = start_session(context, provider_opts: [llm_client: client(hold: 1)])
+    session = start_live_session(context, provider_opts: [llm_client: client(hold: 1)])
     assert :ok = Session.send_prompt(session, "write the file")
     assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}
     assert :ok = Session.set_model(session, "anthropic:target-model", Call.timeout())
@@ -250,13 +252,13 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     assert_receive {:transport_request, 2, "target-model", _messages}
     assert_receive {:transport_options, 2, resumed}
     refute Keyword.has_key?(resumed, :reasoning_effort)
-    await_finished(session)
+    await_live_turn(session)
 
     # The next prompt starts a new loop, so thinking is back on.
     assert :ok = Session.send_prompt(session, "and again")
     assert_receive {:transport_options, 3, next}
     assert Keyword.has_key?(next, :reasoning_effort)
-    await_finished(session)
+    await_live_turn(session)
   end
 
   test "after a server compaction the OpenAI route replays it, and an Anthropic switch reads the raw history",
@@ -359,9 +361,9 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     assert {:ok, _} = Options.set(context.options_name, :agent_compaction_reserve_tokens, 49_950)
     assert {:ok, _} = Options.set(context.options_name, :agent_compaction_keep_recent_tokens, 1)
 
-    session = start_session(context, provider_opts: [llm_client: client(tool_call?: false)])
+    session = start_live_session(context, provider_opts: [llm_client: client(tool_call?: false)])
     assert :ok = Session.send_prompt(session, "first task")
-    await_idle(session)
+    await_live_turn(session)
     assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}
 
     assert :ok = Session.set_model(session, "openai:small-model", Call.timeout())
@@ -378,7 +380,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     assert Enum.any?(next, &Compaction.entry/1)
     assert Enum.take(next, -1) == [ReqLLM.Context.user("second task")]
     assert {:reply, {:sent, _target}} = :gen_server.wait_response(send_request, wait_timeout())
-    await_finished(session)
+    await_live_turn(session)
   end
 
   @tag :with_event_log
