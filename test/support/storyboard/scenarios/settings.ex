@@ -59,7 +59,17 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
                        {"minga_hello", "v0.1.0"}
                      ]
 
-              assert Enum.map(drawer.rows, &{&1.glyph, &1.tone}) == [
+              item_rows =
+                Enum.reject(drawer.rows, &(Bitwise.band(&1.flags, 0x80) != 0))
+
+              header_titles =
+                drawer.rows
+                |> Enum.filter(&(Bitwise.band(&1.flags, 0x80) != 0))
+                |> Enum.map(& &1.title)
+
+              assert header_titles == ["Installing", "Failed", "Installed"]
+
+              assert Enum.map(item_rows, &{&1.glyph, &1.tone}) == [
                        {:working, :muted},
                        {:waiting, :muted},
                        {:failed, :error},
@@ -234,8 +244,13 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
   @spec extension_rows(Model.t()) :: [{String.t(), String.t()}]
   defp extension_rows(%Model{} = model) do
     case Model.extensions_drawer(model) do
-      %{rows: rows} when is_list(rows) -> Enum.map(rows, &{&1.title, &1.meta})
-      _other -> []
+      %{rows: rows} when is_list(rows) ->
+        rows
+        |> Enum.reject(&(Bitwise.band(&1.flags, 0x80) != 0))
+        |> Enum.map(&{&1.title, &1.meta})
+
+      _other ->
+        []
     end
   end
 end

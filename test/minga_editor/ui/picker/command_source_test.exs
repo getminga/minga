@@ -11,8 +11,8 @@ defmodule MingaEditor.UI.Picker.CommandSourceTest do
   alias MingaEditor.VimState
   alias MingaEditor.UI.Picker.CommandSource
 
-  describe "candidates/1 — aligned columns without leading colon or repeated icon" do
-    test "puts description in label and plain command name in description and search_text" do
+  describe "candidates/1 — aligned columns with leading colon and no repeated icon" do
+    test "puts description in label, colon-prefixed command name in description, and plain name in search_text" do
       items =
         CommandSource.candidates(%MingaEditor.UI.Picker.Context{
           buffers: nil,
@@ -29,10 +29,10 @@ defmodule MingaEditor.UI.Picker.CommandSourceTest do
           assert items == []
 
         %Item{} = save ->
-          assert save.description == "save"
+          assert save.description == ":save"
           assert save.search_text == "save"
           refute String.starts_with?(save.label, "󰘳")
-          refute String.starts_with?(save.description, ":")
+          assert String.starts_with?(save.description, ":")
       end
     end
   end

@@ -361,23 +361,26 @@ extension PreviewRegistry {
             .init(kind: .toolbar, key: "q", label: "close", actionID: "close", accessibilityLabel: "Close Extensions"),
         ]
         let rows: [Wire.StructuredListRow] = [
-            .init(id: 1, glyph: .working, tone: .muted, title: "minga_org", subtitle: "hex · minga_org ~> 0.4", meta: "Compiling", actions: [
+            .init(id: 1, glyph: .none, tone: .muted, flags: [.sectionHeader], title: "Installing"),
+            .init(id: 2, glyph: .working, tone: .muted, title: "minga_org", subtitle: "hex · minga_org ~> 0.4", meta: "Compiling", actions: [
                 .init(kind: .rowAction, label: "Output", actionID: "output", accessibilityLabel: "Output minga_org"),
             ]),
-            .init(id: 2, glyph: .waiting, tone: .muted, title: "minga_tools", subtitle: "git · github.com/getminga/minga_tools", meta: "Waiting", actions: [
+            .init(id: 4, glyph: .waiting, tone: .muted, title: "minga_tools", subtitle: "git · github.com/getminga/minga_tools", meta: "Waiting", actions: [
                 .init(kind: .rowAction, label: "Output", actionID: "output", accessibilityLabel: "Output minga_tools"),
             ]),
-            .init(id: 3, glyph: .failed, tone: .error, flags: [.edgeMark], title: "minga_knowledge_graph", subtitle: "repo.hex.pm did not answer (attempt 2)", meta: "Failed", actions: [
+            .init(id: 5, glyph: .none, tone: .muted, flags: [.sectionHeader], title: "Failed"),
+            .init(id: 6, glyph: .failed, tone: .error, flags: [.edgeMark], title: "minga_knowledge_graph", subtitle: "repo.hex.pm did not answer (attempt 2)", meta: "Failed", actions: [
                 .init(kind: .rowAction, label: "Retry", actionID: "retry_extension", accessibilityLabel: "Retry minga_knowledge_graph"),
                 .init(kind: .rowAction, label: "Output", actionID: "output", accessibilityLabel: "Output minga_knowledge_graph"),
             ]),
-            .init(id: 4, glyph: .done, tone: .success, title: "minga_git_extended", subtitle: "running · hex · minga_git_extended", meta: "v0.4.2", actions: [
+            .init(id: 7, glyph: .none, tone: .muted, flags: [.sectionHeader], title: "Installed"),
+            .init(id: 8, glyph: .done, tone: .success, title: "minga_git_extended", subtitle: "running · hex · minga_git_extended", meta: "v0.4.2", actions: [
                 .init(kind: .rowAction, label: "Config", actionID: "config", accessibilityLabel: "Config minga_git_extended"),
             ]),
-            .init(id: 5, glyph: .done, tone: .success, title: "minga_snippets", subtitle: "running · hex · minga_snippets", meta: "v0.2.1", actions: [
+            .init(id: 10, glyph: .done, tone: .success, title: "minga_snippets", subtitle: "running · hex · minga_snippets", meta: "v0.2.1", actions: [
                 .init(kind: .rowAction, label: "Config", actionID: "config", accessibilityLabel: "Config minga_snippets"),
             ]),
-            .init(id: 6, glyph: .done, tone: .success, title: "minga_mcp", subtitle: "running · path · built-in", meta: "v0.1.0", actions: [
+            .init(id: 12, glyph: .done, tone: .success, title: "minga_mcp", subtitle: "running · built-in", meta: "v0.1.0", actions: [
                 .init(kind: .rowAction, label: "Config", actionID: "config", accessibilityLabel: "Config minga_mcp"),
             ]),
         ]
@@ -385,15 +388,15 @@ extension PreviewRegistry {
         state.update(Wire.StructuredList(
             surface: .installOutput, offer: 1, focused: true, flags: [.selectionOnlyWhenFocused],
             status: .error, statusLabel: "1 failed", heightPercent: 0,
-            selectedID: 1, currentID: 0,
+            selectedID: 2, currentID: 0,
             title: "Extensions", subtitle: "◌ 2 installing · ◆ 1 failed",
             hints: [], controls: controls, empty: nil, rows: rows
         ))
         return VStack(spacing: 0) {
             Spacer()
-            StructuredListView(state: state, sendAction: { _ in }, availableHeight: height * 2.5)
+            StructuredListView(state: state, sendAction: { _ in }, availableHeight: height * 3.0)
         }
-        .frame(width: 960, height: 320)
+        .frame(width: 960, height: 400)
         .background(theme.roleColor(.surface))
         .environment(\.themeColors, theme)
     }

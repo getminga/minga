@@ -938,24 +938,25 @@ public struct StructuredListView: View {
 
     private func toolbarHintControl(_ control: Wire.StructuredListControl, list: Wire.StructuredList, compact: Bool) -> some View {
         let a11yLabel = control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel
+        let isDisabled = control.flags.contains(.disabled)
         return Button {
             emit(actionID: control.actionID, rowID: 0, from: list)
         } label: {
             HStack(spacing: Spacing.xs) {
                 Text(control.key)
                     .font(Typography.font(.small, weight: .medium, design: .monospaced))
-                    .foregroundStyle(theme.roleColor(.focus))
+                    .foregroundStyle(isDisabled ? theme.roleColor(.textMuted).opacity(0.45) : theme.roleColor(.focus))
                 if !compact {
                     Text(control.label)
                         .font(Typography.font(.body))
-                        .foregroundStyle(theme.roleColor(.textMuted))
+                        .foregroundStyle(theme.roleColor(.textMuted).opacity(isDisabled ? 0.45 : 1))
                         .lineLimit(1)
                 }
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(control.flags.contains(.disabled))
+        .disabled(isDisabled)
         .fixedSize()
         .accessibilityLabel(a11yLabel)
         .help("\(a11yLabel) (\(control.key))")
@@ -1226,17 +1227,25 @@ public struct StructuredListView: View {
 
     private func standardListBody(_ list: Wire.StructuredList) -> some View {
         let rows = state.rows
+        let isExtensions = list.surface == .installOutput && !list.flags.contains(.contiguousIDs)
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: ListDrawerMetrics.rowGap) {
+                LazyVStack(alignment: .leading, spacing: isExtensions ? 0 : ListDrawerMetrics.rowGap) {
                     if let empty = list.empty {
                         emptyBody(empty, list: list)
                             .padding(.horizontal, Spacing.lg)
                     } else {
-                        let metaWidth = metaColumnWidth(for: rows)
+                        let metaWidth = metaColumnWidth(for: rows, isExtensions: isExtensions)
+                        let actionsWidth = isExtensions ? actionsColumnWidth(for: rows) : 0
                         ForEach(rows.refs) { ref in
-                            listRow(rows[ref.index], list: list, metaWidth: metaWidth)
-                                .id(ref.id)
+                            let row = rows[ref.index]
+                            if row.flags.contains(.sectionHeader) {
+                                drawerSectionHeader(row)
+                                    .id(ref.id)
+                            } else {
+                                listRow(row, list: list, metaWidth: metaWidth, actionsWidth: actionsWidth)
+                                    .id(ref.id)
+                            }
                         }
                     }
                 }
@@ -1257,7 +1266,26 @@ public struct StructuredListView: View {
         }
     }
 
-    private func listRow(_ row: Wire.StructuredListRow, list: Wire.StructuredList, metaWidth: CGFloat) -> some View {
+    private func drawerSectionHeader(_ row: Wire.StructuredListRow) -> some View {
+        HStack(spacing: Spacing.md) {
+            Text(row.title)
+                .font(Typography.font(.small, weight: .semibold))
+                .textCase(.uppercase)
+                .tracking(0.8)
+                .foregroundStyle(theme.roleColor(.textMuted))
+                .fixedSize()
+            Rectangle()
+                .fill(theme.roleColor(.border).opacity(0.28))
+                .frame(height: Spacing.pixel)
+        }
+        .padding(.horizontal, ListDrawerMetrics.sideInset)
+        .padding(.top, Spacing.sm)
+        .padding(.bottom, Spacing.xs)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private func listRow(_ row: Wire.StructuredListRow, list: Wire.StructuredList, metaWidth: CGFloat, actionsWidth: CGFloat = 0) -> some View {
         let isExtensions = list.surface == .installOutput && !list.flags.contains(.contiguousIDs)
         let showCurrentArrow = list.flags.contains(.showCurrentArrow)
         let isCurrent = showCurrentArrow && row.id == list.currentID
@@ -1273,14 +1301,14 @@ public struct StructuredListView: View {
             Button {
                 emit(actionID: "visit", rowID: row.id, from: list)
             } label: {
-                HStack(alignment: .center, spacing: Spacing.lg) {
-                    leadingMark(row: row, showCurrentArrow: showCurrentArrow, isCurrent: isCurrent, color: color)
+                HStack(alignment: .center, spacing: isExtensions ? Spacing.md : Spacing.lg) {
+                    leadingMark(row: row, showCurrentArrow: showCurrentArrow, isCurrent: isCurrent, isExtensions: isExtensions, color: color)
                     Text(row.title)
-                        .font(Typography.font(.body, weight: .medium))
+                        .font(isExtensions ? Typography.font(.emphasis, weight: isSelected ? .medium : .regular) : Typography.font(.body, weight: .medium))
                         .foregroundStyle(row.flags.contains(.titleAccent) ? theme.roleColor(.focus) : theme.roleColor(.text))
                         .lineLimit(1)
                         .truncationMode(row.flags.contains(.titleTruncateHead) ? .head : .tail)
-                        .anatomyPart("listRow.title", text: row.title, font: .body)
+                        .anatomyPart("listRow.title", text: row.title, font: isExtensions ? .emphasis : .body)
                     if !row.subtitle.isEmpty {
                         Text(row.subtitle)
                             .font(Typography.font(.body))
@@ -1300,8 +1328,7 @@ public struct StructuredListView: View {
                             }
                             if !row.meta.isEmpty {
                                 Text(row.meta)
-                                    .font(Typography.font(.body, design: .monospaced))
-                                    .monospacedDigit()
+                                    .font(isExtensions ? Typography.font(.body).monospacedDigit() : Typography.font(.body, design: .monospaced).monospacedDigit())
                                     .foregroundStyle(row.tone == .none ? theme.roleColor(.textMuted) : color)
                                     .frame(width: metaWidth, alignment: .trailing)
                             }
@@ -1318,7 +1345,7 @@ public struct StructuredListView: View {
             .modifier(OptionalRowAccessibility(enabled: useRowA11y, label: accessibilityLbl, value: accessibilityVal))
             .accessibilityAddTraits(isSelected ? .isSelected : [])
 
-            if !row.actions.isEmpty {
+            if !row.actions.isEmpty || (isExtensions && actionsWidth > 0) {
                 HStack(spacing: Spacing.sm) {
                     ForEach(Array(row.actions.enumerated()), id: \.offset) { _, action in
                         let a11y = action.accessibilityLabel.isEmpty ? action.label : action.accessibilityLabel
@@ -1340,6 +1367,7 @@ public struct StructuredListView: View {
                         .accessibilityLabel(a11y)
                     }
                 }
+                .frame(width: isExtensions && actionsWidth > 0 ? actionsWidth : nil, alignment: .trailing)
                 .layoutPriority(1)
             }
         }
@@ -1365,13 +1393,35 @@ public struct StructuredListView: View {
     }
 
     @ViewBuilder
-    private func leadingMark(row: Wire.StructuredListRow, showCurrentArrow: Bool, isCurrent: Bool, color: Color) -> some View {
+    private func leadingMark(row: Wire.StructuredListRow, showCurrentArrow: Bool, isCurrent: Bool, isExtensions: Bool, color: Color) -> some View {
         if showCurrentArrow {
             Text(isCurrent ? "→" : "")
                 .font(Typography.font(.emphasis, weight: .semibold))
                 .foregroundStyle(theme.accent)
                 .frame(width: ListDrawerMetrics.iconWidth)
                 .accessibilityHidden(true)
+        } else if isExtensions {
+            Group {
+                switch row.glyph {
+                case .working:
+                    StateMark(state: .working, color: theme.roleColor(.waiting))
+                        .frame(width: Spacing.lg, height: Spacing.lg)
+                case .waiting:
+                    StateMark(state: .waiting, color: theme.roleColor(.waiting))
+                        .frame(width: Spacing.md, height: Spacing.md)
+                case .failed, .error:
+                    StateMark(state: .failed, color: theme.roleColor(.failure))
+                        .frame(width: Spacing.lg, height: Spacing.lg)
+                case .done:
+                    Circle()
+                        .fill(theme.roleColor(.done))
+                        .frame(width: Spacing.md, height: Spacing.md)
+                default:
+                    Color.clear.frame(width: Spacing.lg, height: Spacing.lg)
+                }
+            }
+            .frame(width: ListDrawerMetrics.iconWidth, alignment: .center)
+            .accessibilityHidden(true)
         } else if let symbol = glyphSymbol(row.glyph) {
             Image(systemName: symbol)
                 .font(Typography.font(.title, weight: .semibold))
@@ -1395,11 +1445,25 @@ public struct StructuredListView: View {
         }
     }
 
-    private func metaColumnWidth(for rows: StructuredListState.Rows) -> CGFloat {
-        let font = NSFont.monospacedSystemFont(ofSize: Typography.Step.body.rawValue, weight: .regular)
+    private func metaColumnWidth(for rows: StructuredListState.Rows, isExtensions: Bool = false) -> CGFloat {
+        let font = isExtensions
+            ? NSFont.systemFont(ofSize: Typography.Step.body.rawValue, weight: .regular)
+            : NSFont.monospacedSystemFont(ofSize: Typography.Step.body.rawValue, weight: .regular)
         return rows.reduce(0) { widest, row in
             guard !row.meta.isEmpty else { return widest }
             return max(widest, ceil((row.meta as NSString).size(withAttributes: [.font: font]).width))
+        }
+    }
+
+    private func actionsColumnWidth(for rows: StructuredListState.Rows) -> CGFloat {
+        let font = NSFont.systemFont(ofSize: Typography.Step.small.rawValue, weight: .regular)
+        return rows.reduce(0) { widest, row in
+            guard !row.actions.isEmpty else { return widest }
+            let labelsWidth = row.actions.reduce(CGFloat(0)) { sum, action in
+                sum + ceil((action.label as NSString).size(withAttributes: [.font: font]).width) + Spacing.md * 2
+            }
+            let gapsWidth = CGFloat(max(row.actions.count - 1, 0)) * Spacing.sm
+            return max(widest, labelsWidth + gapsWidth)
         }
     }
 

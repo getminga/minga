@@ -45,7 +45,7 @@ defmodule MingaEditor.UI.Picker.CommandSource do
         %Item{
           id: cmd.name,
           label: cmd.description,
-          description: name_str,
+          description: ":" <> name_str,
           search_text: name_str,
           annotation: annotation,
           group: group

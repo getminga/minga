@@ -195,7 +195,8 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawer do
     end)
     |> Enum.sort_by(&group_rank(&1.group))
     |> Enum.with_index(1)
-    |> Enum.map(fn {entry, id} -> Map.put(entry, :id, id) end)
+    # Even IDs leave strictly ascending odd slots (`id - 1`) for section headers on the wire.
+    |> Enum.map(fn {entry, idx} -> Map.put(entry, :id, idx * 2) end)
   end
 
   @spec group_rank(group()) :: 0 | 1 | 2
@@ -280,7 +281,7 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawer do
       tone: :success,
       edge_mark?: false,
       title: Atom.to_string(name),
-      subtitle: "#{status} · #{source}",
+      subtitle: if(status == :running, do: "running · #{source}", else: source),
       meta: version_label,
       actions: [{"Config", "config"}]
     }
@@ -318,5 +319,6 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawer do
   defp source_label(%{source: {:path, path}}), do: "path · #{path}"
   defp source_label(%{source: {:git, %{url: url}}}), do: "git · #{url}"
   defp source_label(%{source: {:hex, %{package: pkg}}}), do: "hex · #{pkg}"
+  defp source_label(%{source: {:module, _module}}), do: "built-in"
   defp source_label(_entry), do: "unknown source"
 end

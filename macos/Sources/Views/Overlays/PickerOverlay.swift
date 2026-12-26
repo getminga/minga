@@ -101,6 +101,7 @@ public struct PickerOverlay: View {
                         let maxHeight = max(geo.size.height - 116, 160)
                         let listHeight = min(totalItemsHeight, maxHeight)
                         resultsList(maxListHeight: listHeight, isNarrow: isNarrow)
+                            .padding(.bottom, state.empty == nil && state.hints.isEmpty && !state.hasPreview ? Spacing.xs : 0)
                             .onChange(of: Self.fit(state, listHeight: listHeight), initial: true) { _, fit in
                                 guard let fit else { return }
                                 sendAction?(.fitChanged(generation: fit.generation, rows: fit.rows))
@@ -991,7 +992,7 @@ private struct PickerItemRow: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 commandNameCell
-                    .frame(width: isNarrow ? 155 : 185, alignment: .leading)
+                    .frame(width: isNarrow ? 165 : 185, alignment: .leading)
 
                 if showsAnnotationColumn {
                     itemAnnotation
@@ -1097,7 +1098,7 @@ private struct PickerItemRow: View {
         let desc = item.description
         let descPositions = TextHighlighting.fuzzyMatchPositions(desc, query: query)
         let fg = isSelected ? theme.roleColor(.text) : theme.roleColor(.textMuted)
-        let font = Typography.font(.small, design: .monospaced)
+        let font = Typography.font(.body, design: .monospaced)
 
         if descPositions.isEmpty {
             Text(desc)
@@ -1110,7 +1111,7 @@ private struct PickerItemRow: View {
                 desc,
                 matchPositions: descPositions,
                 baseFont: font,
-                matchFont: Typography.font(.small, weight: .semibold, design: .monospaced),
+                matchFont: Typography.font(.body, weight: .semibold, design: .monospaced),
                 baseColor: fg,
                 matchColor: theme.roleColor(.focus)
             ))

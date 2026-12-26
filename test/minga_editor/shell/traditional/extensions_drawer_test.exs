@@ -60,9 +60,6 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerTest do
     assert list.title == "Extensions"
 
     assert Enum.map(list.controls, & &1.action_id) == [
-             "filter_all",
-             "filter_installing",
-             "filter_failed",
              "output",
              "retry",
              "config",
@@ -133,7 +130,9 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerTest do
     send_keys_sync(ctx, "<SPC>hel")
     drawer = ExtensionsDrawerWorkflow.shown(editor_state(ctx))
     list = StructuredListBuilder.build_extensions(drawer, true)
-    assert [row] = list.rows
+    assert [header, row] = list.rows
+    assert header.title == "Failed"
+    assert Bitwise.band(header.flags, 0x80) != 0
     assert row.id > 0
 
     assert Enum.map(row.actions, & &1.action_id) == ["retry_extension", "output"]

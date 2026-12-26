@@ -190,27 +190,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
 
     {status, status_label, subtitle} = extensions_summary(installing, failed)
 
-    rows =
-      Enum.map(drawer.rows, fn entry ->
-        %StructuredList.Row{
-          id: entry.id,
-          glyph: entry.glyph,
-          tone: entry.tone,
-          flags: if(entry.edge_mark?, do: @row_edge_mark, else: 0),
-          title: entry.title,
-          subtitle: entry.subtitle,
-          meta: entry.meta,
-          actions:
-            Enum.map(entry.actions, fn {label, action_id} ->
-              %Control{
-                kind: :row_action,
-                label: label,
-                action_id: action_id,
-                accessibility_label: "#{label} #{entry.title}"
-              }
-            end)
-        }
-      end)
+    rows = build_extension_rows(drawer.rows)
 
     %StructuredList{
       surface_id: :install_output,
@@ -259,6 +239,58 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     end
   end
 
+  @spec build_extension_rows([ExtensionsDrawer.row_entry()]) :: [StructuredList.Row.t()]
+  defp build_extension_rows(entries) do
+    {rows, _last_group} =
+      Enum.reduce(entries, {[], nil}, fn entry, {acc, last_group} ->
+        acc =
+          if entry.group != last_group do
+            header = %StructuredList.Row{
+              id: entry.id - 1,
+              glyph: :none,
+              tone: :muted,
+              flags: StructuredList.row_section_header(),
+              title: extension_group_label(entry.group),
+              subtitle: "",
+              meta: "",
+              actions: []
+            }
+
+            [header | acc]
+          else
+            acc
+          end
+
+        row = %StructuredList.Row{
+          id: entry.id,
+          glyph: entry.glyph,
+          tone: entry.tone,
+          flags: if(entry.edge_mark?, do: @row_edge_mark, else: 0),
+          title: entry.title,
+          subtitle: entry.subtitle,
+          meta: entry.meta,
+          actions:
+            Enum.map(entry.actions, fn {label, action_id} ->
+              %Control{
+                kind: :row_action,
+                label: label,
+                action_id: action_id,
+                accessibility_label: "#{label} #{entry.title}"
+              }
+            end)
+        }
+
+        {[row | acc], entry.group}
+      end)
+
+    Enum.reverse(rows)
+  end
+
+  @spec extension_group_label(ExtensionsDrawer.group()) :: String.t()
+  defp extension_group_label(:installing), do: "Installing"
+  defp extension_group_label(:failed), do: "Failed"
+  defp extension_group_label(:installed), do: "Installed"
+
   @spec extensions_controls(
           ExtensionsDrawer.filter(),
           non_neg_integer(),
@@ -266,57 +298,73 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
           non_neg_integer()
         ) :: [Control.t()]
   defp extensions_controls(active, total, installing, failed) do
-    [
-      %Control{
-        kind: :filter,
-        label: "All (#{total})",
-        action_id: "filter_all",
-        accessibility_label: "Show all extensions",
-        flags: if(active == :all, do: @control_active, else: 0)
-      },
-      %Control{
-        kind: :filter,
-        label: "Installing (#{installing})",
-        action_id: "filter_installing",
-        accessibility_label: "Show installing extensions",
-        flags: if(active == :installing, do: @control_active, else: 0)
-      },
-      %Control{
-        kind: :filter,
-        label: "Failed (#{failed})",
-        action_id: "filter_failed",
-        accessibility_label: "Show failed extensions",
-        flags: if(active == :failed, do: @control_active, else: 0)
-      },
-      %Control{
-        kind: :toolbar,
-        key: "o",
-        label: "output",
-        action_id: "output",
-        accessibility_label: "Show install output"
-      },
-      %Control{
-        kind: :toolbar,
-        key: "r",
-        label: "retry",
-        action_id: "retry",
-        accessibility_label: "Retry failed install"
-      },
-      %Control{
-        kind: :toolbar,
-        key: "e",
-        label: "config",
-        action_id: "config",
-        accessibility_label: "Open config"
-      },
-      %Control{
-        kind: :toolbar,
-        key: "q",
-        label: "close",
-        action_id: "close",
-        accessibility_label: "Close Extensions"
-      }
-    ]
+    filters =
+      if total > 0 do
+        [
+          %Control{
+            kind: :filter,
+            label: "All (#{total})",
+            action_id: "filter_all",
+            accessibility_label: "Show all extensions",
+            flags: if(active == :all, do: @control_active, else: 0)
+          },
+          %Control{
+            kind: :filter,
+            label: "Installing (#{installing})",
+            action_id: "filter_installing",
+            accessibility_label: "Show installing extensions",
+            flags: if(active == :installing, do: @control_active, else: 0)
+          },
+          %Control{
+            kind: :filter,
+            label: "Failed (#{failed})",
+            action_id: "filter_failed",
+            accessibility_label: "Show failed extensions",
+            flags: if(active == :failed, do: @control_active, else: 0)
+          }
+        ]
+      else
+        []
+      end
+
+    output_flags =
+      if installing == 0 and failed == 0, do: StructuredList.control_disabled(), else: 0
+
+    retry_flags = if failed == 0, do: StructuredList.control_disabled(), else: 0
+
+    filters ++
+      [
+        %Control{
+          kind: :toolbar,
+          key: "o",
+          label: "output",
+          action_id: "output",
+          accessibility_label: "Show install output",
+          flags: output_flags
+        },
+        %Control{
+          kind: :toolbar,
+          key: "r",
+          label: "retry",
+          action_id: "retry",
+          accessibility_label: "Retry failed install",
+          flags: retry_flags
+        },
+        %Control{
+          kind: :toolbar,
+          key: "e",
+          label: "config",
+          action_id: "config",
+          accessibility_label: "Open config"
+        },
+        %Control{
+          kind: :toolbar,
+          key: "q",
+          label: "close",
+          action_id: "close",
+          accessibility_label: "Close Extensions"
+        }
+      ]
   end
 
   @spec extensions_empty(ExtensionsDrawer.t(), non_neg_integer()) :: EmptyList.t() | nil

@@ -111,7 +111,7 @@ defmodule Minga.Frontend.Adapter.GUI.PickerEncoder do
     :gui_picker
     |> Writer.new()
     |> Writer.append(<<@op_gui_picker>>)
-    |> Writer.uint8(:section_count, if(model.empty || switcher_hints?(model), do: 8, else: 7))
+    |> Writer.uint8(:section_count, if(model.empty || send_hints?(model), do: 8, else: 7))
     |> section(
       :picker_header,
       @section_picker_header,
@@ -181,13 +181,14 @@ defmodule Minga.Frontend.Adapter.GUI.PickerEncoder do
     )
   end
 
-  @spec switcher_hints?(Picker.t()) :: boolean()
-  defp switcher_hints?(%Picker{presentation: :switcher, empty: nil}), do: true
-  defp switcher_hints?(%Picker{}), do: false
+  @spec send_hints?(Picker.t()) :: boolean()
+  defp send_hints?(%Picker{presentation: :switcher, empty: nil}), do: true
+  defp send_hints?(%Picker{presentation: :popup, empty: nil, hints: [_ | _]}), do: true
+  defp send_hints?(%Picker{}), do: false
 
   @spec encode_hints_section(Writer.t(), Picker.t()) :: Writer.t()
   defp encode_hints_section(writer, model) do
-    if switcher_hints?(model) do
+    if send_hints?(model) do
       hints = Enum.map(model.hints, fn {keys, word} -> %{keys: keys, word: word} end)
       section(writer, :picker_hints, @section_picker_hints, Encode.encode_gui_picker_hints(hints))
     else
