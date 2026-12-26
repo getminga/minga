@@ -229,7 +229,6 @@ fn child() {
 
     // 1. At an unchanged 1080x720 viewport, all four states center optically using their actual measured card heights.
     let (win, overlay, modal, mut model, mut chrome) = build_harness(1080, 720);
-    let mut seq = 1u32;
 
     let preview_modal = base_modal();
     let existing_modal = GuiNewProjectModal {
@@ -263,9 +262,8 @@ fn child() {
     ];
 
     let mut measured = Vec::new();
-    for (name, payload) in states {
+    for (seq, (name, payload)) in (1u32..).zip(states) {
         chrome = stage_modal(&mut model, &chrome, seq, &frappe.roles, payload);
-        seq += 1;
         modal.present(&chrome);
         settle(&win);
 
