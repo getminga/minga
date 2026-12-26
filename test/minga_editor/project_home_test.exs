@@ -5,6 +5,7 @@ defmodule MingaEditor.ProjectHomeTest do
 
   use Minga.Test.EditorCase, async: true
 
+  alias Minga.Config.Options
   alias Minga.Frontend.Adapter.GUI.Caches
   alias Minga.Frontend.Adapter.GUI.EmptyStateEncoder
   alias Minga.RenderModel.UI.EmptyState
@@ -109,7 +110,24 @@ defmodule MingaEditor.ProjectHomeTest do
           end),
         else: opts
 
-    start_editor("", opts)
+    start_editor("", with_private_options(opts))
+  end
+
+  defp with_private_options(opts) do
+    if Keyword.has_key?(opts, :options_server) do
+      opts
+    else
+      opts =
+        Keyword.put_new_lazy(opts, :events_registry, fn ->
+          name = Module.concat(__MODULE__, "Events#{System.unique_integer([:positive])}")
+          start_supervised!({Minga.Events, name: name}, id: name)
+          name
+        end)
+
+      events = Keyword.fetch!(opts, :events_registry)
+      options = start_supervised!({Options, name: nil, events_registry: events}, id: make_ref())
+      Keyword.put(opts, :options_server, options)
+    end
   end
 
   defp showing_home?(editor), do: editor |> editor_state() |> HomeInput.showing_home?()
