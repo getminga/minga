@@ -378,7 +378,13 @@ defmodule MingaAgent.SessionQueueTest do
     test "a resolved image mention and an ordinary entry both recall after restart", %{
       tmp_dir: dir
     } do
-      opts = [provider: SessionSlowMockProvider, persist?: true, session_store_dir: dir]
+      opts = [
+        provider: SessionSlowMockProvider,
+        provider_capabilities: [:images],
+        persist?: true,
+        session_store_dir: dir
+      ]
+
       session = start_test_session(opts)
       assert :ok = Session.send_prompt(session, "Start")
       assert :ok = Session.subscribe(session)
@@ -697,7 +703,8 @@ defmodule MingaAgent.SessionQueueTest do
           id: "antigravity",
           source: :config,
           module: SessionSlowMockProvider,
-          display_name: "Antigravity Test"
+          display_name: "Antigravity Test",
+          capabilities: [:images]
         )
 
       :ok =
@@ -894,6 +901,7 @@ defmodule MingaAgent.SessionQueueTest do
       session =
         start_test_session(
           provider: SessionSlowMockProvider,
+          provider_capabilities: [:images],
           persist?: true,
           session_store_dir: dir
         )

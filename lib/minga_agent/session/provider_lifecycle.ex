@@ -114,6 +114,11 @@ defmodule MingaAgent.Session.ProviderLifecycle do
   @spec images?(t()) :: boolean()
   def images?(%__MODULE__{capabilities: capabilities}), do: :images in capabilities
 
+  @doc "Updates the provider's declared capabilities from a refreshed registry spec."
+  @spec put_capabilities(t(), [MingaAgent.Provider.Spec.capability()]) :: t()
+  def put_capabilities(%__MODULE__{} = lifecycle, capabilities) when is_list(capabilities),
+    do: %{lifecycle | capabilities: capabilities}
+
   @doc "Returns true in guards when no provider process is attached."
   defguard is_detached(lifecycle)
            when is_struct(lifecycle, __MODULE__) and elem(lifecycle.phase, 0) != :running
