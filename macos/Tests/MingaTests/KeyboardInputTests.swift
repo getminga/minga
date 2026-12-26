@@ -1113,7 +1113,7 @@ struct KeyboardInputTests {
     }
 
     @Test("a held SPC chord sends one chord and never the space, whichever key is released first")
-    @MainActor func spaceLeaderChordInBothReleaseOrders() async throws {
+    @MainActor func spaceLeaderChordInBothReleaseOrders() throws {
         for spaceReleasedFirst in [true, false] {
             let spy = SpyEncoder()
             let view = try #require(makeRequiredView(spy: spy))
@@ -1127,14 +1127,13 @@ struct KeyboardInputTests {
                 view.keyUp(with: try letterEvent(.keyUp))
                 view.keyUp(with: try spaceEvent(.keyUp))
             }
-            try await outlastGraceWindow()
 
             #expect(spaceLeaderTraffic(spy) == [.gesture(.begin), .gesture(.chord(codepoint: 0x61, modifiers: 0))])
         }
     }
 
     @Test("a modifier pressed with the chord key travels with the one chord")
-    @MainActor func spaceLeaderChordCarriesModifier() async throws {
+    @MainActor func spaceLeaderChordCarriesModifier() throws {
         let spy = SpyEncoder()
         let view = try #require(makeRequiredView(spy: spy))
 
@@ -1142,19 +1141,17 @@ struct KeyboardInputTests {
         view.keyDown(with: try letterEvent(modifiers: .shift))
         view.keyUp(with: try letterEvent(.keyUp, modifiers: .shift))
         view.keyUp(with: try spaceEvent(.keyUp))
-        try await outlastGraceWindow()
 
         #expect(spaceLeaderTraffic(spy) == [.gesture(.begin), .gesture(.chord(codepoint: 0x41, modifiers: 0x01))])
     }
 
     @Test("a SPC tap types exactly one space")
-    @MainActor func spaceLeaderTapTypesOneSpace() async throws {
+    @MainActor func spaceLeaderTapTypesOneSpace() throws {
         let spy = SpyEncoder()
         let view = try #require(makeRequiredView(spy: spy))
 
         view.keyDown(with: try spaceEvent())
         view.keyUp(with: try spaceEvent(.keyUp))
-        try await outlastGraceWindow()
 
         #expect(spaceLeaderTraffic(spy) == [.gesture(.begin), .gesture(.tap)])
     }
@@ -1188,12 +1185,11 @@ struct KeyboardInputTests {
     }
 
     @Test("auto-repeat while SPC is held types spaces and never opens the leader")
-    @MainActor func spaceLeaderRepeatTypesSpaces() async throws {
+    @MainActor func spaceLeaderRepeatTypesSpaces() throws {
         let spy = SpyEncoder()
         let view = try #require(makeRequiredView(spy: spy))
 
         view.keyDown(with: try spaceEvent())
-        try await outlastGraceWindow()
         view.keyDown(with: try spaceEvent(isRepeat: true))
         view.keyDown(with: try spaceEvent(isRepeat: true))
         view.keyDown(with: try letterEvent())
