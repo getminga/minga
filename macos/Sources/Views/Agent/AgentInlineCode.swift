@@ -15,8 +15,9 @@ struct InlineCodePillTextRenderer: TextRenderer {
     static let horizontalPad: CGFloat = 5.0
     static let verticalPad: CGFloat = 1.5
 
+    // Keep horizontal displayPadding at zero: non-zero leading/trailing insets expand SwiftUI's Text wrapping width past the proposed container width and clip trailing words.
     var displayPadding: EdgeInsets {
-        EdgeInsets(top: Self.verticalPad + 0.5, leading: Self.horizontalPad + 1.0, bottom: Self.verticalPad + 0.5, trailing: Self.horizontalPad + 1.0)
+        EdgeInsets(top: Self.verticalPad + 0.5, leading: 0, bottom: Self.verticalPad + 0.5, trailing: 0)
     }
 
     func draw(layout: Text.Layout, in ctx: inout GraphicsContext) {
@@ -27,7 +28,7 @@ struct InlineCodePillTextRenderer: TextRenderer {
 
             func flushPill() {
                 guard let rect = pillRect else { return }
-                let minX = rect.minX - Self.horizontalPad
+                let minX = max(0.5, rect.minX - Self.horizontalPad)
                 let maxX = rect.maxX - trailingGap
                 let padded = CGRect(
                     x: minX,
