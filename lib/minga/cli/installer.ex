@@ -5,6 +5,8 @@ defmodule Minga.CLI.Installer do
   Recognizes Homebrew and distro package-managed launchers (for example `/usr/bin/minga -> ../lib/minga/launchers/minga`) as already installed and never overwrites them. Replaces only a symlink identified as installer-owned, returning actionable errors on conflicts or permission failures (`EACCES`). All filesystem and environment probes are injectable for unit testing.
   """
 
+  import Bitwise, only: [band: 2]
+
   @type source :: :homebrew | :package_manager | :owned_symlink
 
   @type status ::
@@ -22,6 +24,7 @@ defmodule Minga.CLI.Installer do
           {:conflict, String.t(), String.t()}
           | {:permission_denied, String.t(), File.posix()}
           | {:missing_target, String.t()}
+          | {:not_executable, String.t()}
           | {:io_error, String.t(), File.posix()}
 
   @type opts :: [
@@ -30,6 +33,8 @@ defmodule Minga.CLI.Installer do
           path_dirs: [String.t()],
           owned_targets: [String.t()],
           env_fun: (String.t() -> String.t() | nil),
+          root_dir_fun: (-> String.t()),
+          stat_fun: (String.t() -> {:ok, File.Stat.t()} | {:error, File.posix()}),
           lstat_fun: (String.t() -> {:ok, File.Stat.t()} | {:error, File.posix()}),
           read_link_fun: (String.t() -> {:ok, String.t()} | {:error, File.posix()}),
           mkdir_p_fun: (String.t() -> :ok | {:error, File.posix()}),
@@ -71,7 +76,12 @@ defmodule Minga.CLI.Installer do
         {:error, {:conflict, path, detail}}
 
       {:owned_outdated, path, _old_target} ->
-        replace_owned_symlink(path, ctx)
+        if same_path?(path, ctx.install_path, ctx) do
+          replace_owned_symlink(ctx.install_path, ctx)
+        else
+          {:error,
+           {:conflict, path, "Existing symlink is outside #{display_path(ctx.install_dir)}."}}
+        end
 
       {:not_installed, path} ->
         create_symlink(path, ctx)
@@ -131,6 +141,10 @@ defmodule Minga.CLI.Installer do
     "Could not find the minga launcher binary at #{path}."
   end
 
+  def format_error({:not_executable, path}) do
+    "The minga launcher at #{path} is not executable. Reinstall Minga or run chmod +x #{path}."
+  end
+
   def format_error({:io_error, path, reason}) do
     "Failed to update #{path} (#{reason}). Check directory permissions and try again."
   end
@@ -158,18 +172,20 @@ defmodule Minga.CLI.Installer do
   defp build_ctx(opts) do
     env_fun = Keyword.get(opts, :env_fun, &System.get_env/1)
     expand_fun = Keyword.get(opts, :expand_fun, &Path.expand/1)
+    root_dir_fun = Keyword.get(opts, :root_dir_fun, fn -> List.to_string(:code.root_dir()) end)
+    stat_fun = Keyword.get(opts, :stat_fun, &File.stat/1)
     install_dir = Keyword.get_lazy(opts, :install_dir, fn -> default_install_dir(env_fun) end)
     path_dirs = Keyword.get_lazy(opts, :path_dirs, fn -> parse_path_dirs(env_fun) end)
-    target_path = Keyword.get_lazy(opts, :target_path, &default_target_path/0)
     owned_targets = Keyword.get(opts, :owned_targets, [])
 
-    %{
+    base_ctx = %{
       install_dir: install_dir,
       install_path: Path.join(install_dir, @launcher_name),
       path_dirs: path_dirs,
-      target_path: target_path,
       owned_targets: owned_targets,
       env_fun: env_fun,
+      root_dir_fun: root_dir_fun,
+      stat_fun: stat_fun,
       lstat_fun: Keyword.get(opts, :lstat_fun, &File.lstat/1),
       read_link_fun: Keyword.get(opts, :read_link_fun, &File.read_link/1),
       mkdir_p_fun: Keyword.get(opts, :mkdir_p_fun, &File.mkdir_p/1),
@@ -178,6 +194,14 @@ defmodule Minga.CLI.Installer do
       rename_fun: Keyword.get(opts, :rename_fun, &File.rename/2),
       expand_fun: expand_fun
     }
+
+    target_path =
+      case Keyword.fetch(opts, :target_path) do
+        {:ok, explicit} -> explicit
+        :error -> discover_target_path(base_ctx)
+      end
+
+    Map.put(base_ctx, :target_path, target_path)
   end
 
   @spec default_install_dir((String.t() -> String.t() | nil)) :: String.t()
@@ -203,12 +227,60 @@ defmodule Minga.CLI.Installer do
     end
   end
 
-  @spec default_target_path() :: String.t() | nil
-  defp default_target_path do
-    case System.get_env("MINGA_CLI_TARGET") do
-      path when is_binary(path) and path != "" -> path
-      _absent -> nil
+  @spec discover_target_path(map()) :: String.t() | nil
+  defp discover_target_path(ctx) do
+    case ctx.env_fun.("MINGA_CLI_TARGET") do
+      path when is_binary(path) and path != "" ->
+        path
+
+      _absent ->
+        ctx
+        |> shipped_launcher_candidates()
+        |> Enum.find(&executable_target?(&1, ctx))
     end
+  end
+
+  @spec shipped_launcher_candidates(map()) :: [String.t()]
+  defp shipped_launcher_candidates(ctx) do
+    root_dir = ctx.root_dir_fun.()
+    app_path = ctx.env_fun.("MINGA_APP_PATH")
+    home = ctx.env_fun.("HOME")
+
+    [
+      if(is_binary(app_path) and app_path != "",
+        do: Path.join([app_path, "Contents", "Resources", "bin", @launcher_name])
+      ),
+      if(is_binary(root_dir) and root_dir != "",
+        do: Path.expand("../bin/#{@launcher_name}", root_dir)
+      ),
+      if(is_binary(root_dir) and root_dir != "",
+        do: Path.join([root_dir, "launchers", @launcher_name])
+      ),
+      "/Applications/Minga.app/Contents/Resources/bin/#{@launcher_name}",
+      if(is_binary(home) and home != "",
+        do:
+          Path.join([
+            home,
+            "Applications",
+            "Minga.app",
+            "Contents",
+            "Resources",
+            "bin",
+            @launcher_name
+          ])
+      ),
+      "/usr/lib/minga/launchers/#{@launcher_name}"
+    ]
+    |> Enum.filter(&(is_binary(&1) and &1 != ""))
+    |> Enum.uniq()
+  end
+
+  @spec executable_target?(String.t(), map()) :: boolean()
+  defp executable_target?(path, ctx) do
+    match?(
+      {:ok, %File.Stat{type: :regular, mode: mode}} when band(mode, 0o111) != 0,
+      ctx.stat_fun.(path)
+    )
   end
 
   @spec candidate_paths(map()) :: [String.t()]
@@ -278,20 +350,32 @@ defmodule Minga.CLI.Installer do
 
   @spec classify_owned_symlink(String.t(), String.t(), map()) :: status()
   defp classify_owned_symlink(path, resolved, ctx) do
-    case ctx.target_path do
-      target when is_binary(target) and target != "" ->
-        normalized_target = normalize_path(target, ctx)
-
-        if normalize_path(resolved, ctx) == normalized_target do
+    cond do
+      not same_path?(path, ctx.install_path, ctx) ->
+        if target_matches?(resolved, ctx) do
           {:already_installed, path, :owned_symlink}
         else
-          {:owned_outdated, path, resolved}
+          {:conflict, path, "Existing symlink is outside #{display_path(ctx.install_dir)}."}
         end
 
-      _nil ->
+      target_matches?(resolved, ctx) ->
         {:already_installed, path, :owned_symlink}
+
+      true ->
+        {:owned_outdated, path, resolved}
     end
   end
+
+  @spec target_matches?(String.t(), map()) :: boolean()
+  defp target_matches?(resolved, %{target_path: target} = ctx)
+       when is_binary(target) and target != "" do
+    normalize_path(resolved, ctx) == normalize_path(target, ctx)
+  end
+
+  defp target_matches?(_resolved, _ctx), do: true
+
+  @spec same_path?(String.t(), String.t(), map()) :: boolean()
+  defp same_path?(left, right, ctx), do: normalize_path(left, ctx) == normalize_path(right, ctx)
 
   @spec resolve_link_target(String.t(), String.t(), map()) :: String.t()
   defp resolve_link_target(link_path, raw_target, ctx) do
@@ -359,8 +443,18 @@ defmodule Minga.CLI.Installer do
   end
 
   @spec require_target(map()) :: {:ok, String.t()} | {:error, error_reason()}
-  defp require_target(%{target_path: target}) when is_binary(target) and target != "",
-    do: {:ok, target}
+  defp require_target(%{target_path: target} = ctx) when is_binary(target) and target != "" do
+    case ctx.stat_fun.(target) do
+      {:ok, %File.Stat{type: :regular, mode: mode}} when band(mode, 0o111) != 0 ->
+        {:ok, target}
+
+      {:ok, %File.Stat{}} ->
+        {:error, {:not_executable, target}}
+
+      {:error, _reason} ->
+        {:error, {:missing_target, target}}
+    end
+  end
 
   defp require_target(_ctx), do: {:error, {:missing_target, ""}}
 

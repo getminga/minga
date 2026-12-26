@@ -379,10 +379,10 @@ defmodule MingaEditor.State.Onboarding.Extras do
     }
   end
 
-  @doc "Returns true when Retry needs to re-run Apply (not already succeeded)."
+  @doc "Returns true when Retry needs to re-run Apply (false once Apply has succeeded)."
   @spec retry_needs_apply?(t(), boolean()) :: boolean()
-  def retry_needs_apply?(%__MODULE__{last_apply_done?: apply_done?}, mcp_needs_retry?) do
-    not apply_done? or mcp_needs_retry?
+  def retry_needs_apply?(%__MODULE__{last_apply_done?: apply_done?}, _mcp_needs_retry?) do
+    not apply_done?
   end
 
   @doc "Returns true when Retry needs to run the CLI symlink installer."
@@ -428,6 +428,47 @@ defmodule MingaEditor.State.Onboarding.Extras do
       extensions: extensions,
       finish_tasks: tasks
     }
+  end
+
+  @doc "Advances the frozen `ON FINISH` checklist at the Save milestone so `save_config` shows `:done`, `apply_config` shows `:running`, and unfinished downstream rows stay `:blocked`."
+  @spec mark_save_succeeded(t()) :: t()
+  def mark_save_succeeded(%__MODULE__{frozen_plan: nil} = state), do: state
+
+  def mark_save_succeeded(%__MODULE__{frozen_plan: plan} = state) do
+    save_detail =
+      if plan.has_gateway?,
+        do: "Saved config.exs and gateway credential",
+        else: "Saved config.exs and cleared gui_settings.exs"
+
+    rows =
+      Enum.map(state.finish_tasks, fn task ->
+        advance_row_on_save(task, save_detail)
+      end)
+
+    %{
+      state
+      | finish_tasks: rows,
+        completed_task_ids: MapSet.put(state.completed_task_ids, "save_config"),
+        last_save_detail: save_detail
+    }
+  end
+
+  @spec advance_row_on_save(FinishTask.t(), String.t()) :: FinishTask.t()
+  defp advance_row_on_save(%FinishTask{id: "save_config"} = task, save_detail) do
+    %{task | status: :done, detail: save_detail}
+  end
+
+  defp advance_row_on_save(%FinishTask{id: "apply_config"} = task, _save_detail) do
+    %{task | status: :running, detail: "Applying..."}
+  end
+
+  defp advance_row_on_save(%FinishTask{status: status} = task, _save_detail)
+       when status in [:done, :background, :saved_for_next_launch] do
+    task
+  end
+
+  defp advance_row_on_save(%FinishTask{} = task, _save_detail) do
+    %{task | status: :blocked, detail: "Waiting for Apply settings"}
   end
 
   @doc "Records SSH bootstrap hosts as dispatched (`:background`) in the frozen checklist."

@@ -1156,12 +1156,14 @@ defmodule MingaEditor.Commands.Onboarding do
     case current_onboarding(state) do
       %Onboarding{finish_ref: ^ref} = onboarding ->
         snapshot = %{saved_snapshot | digest: saved_digest}
+        next_extras = MingaEditor.State.Onboarding.Extras.mark_save_succeeded(onboarding.extras)
 
         put_onboarding(state, %{
           onboarding
           | config_saved?: true,
             gateway_saved?: onboarding.gateway_saved? or snapshot.gateway_saved?,
-            saved_attempt: snapshot
+            saved_attempt: snapshot,
+            extras: next_extras
         })
 
       _other ->
@@ -1412,10 +1414,12 @@ defmodule MingaEditor.Commands.Onboarding do
       end
 
     if Keyword.get(opts, :async?, true) do
-      spawn_finish_worker(state, onboarding, opts, fn ref, caller ->
+      worker_opts = Keyword.put_new(opts, :options_server, state.interaction.options_server)
+
+      spawn_finish_worker(state, onboarding, worker_opts, fn ref, caller ->
         run_finish_with_milestone(
           request,
-          opts,
+          worker_opts,
           ref,
           caller,
           saved_snapshot,
@@ -1435,7 +1439,7 @@ defmodule MingaEditor.Commands.Onboarding do
           pre_apply_reduction,
           onboarding,
           frozen_plan,
-          opts
+          Keyword.put_new(opts, :options_server, state.interaction.options_server)
         )
 
       apply_finish_outcome(state, onboarding, outcome, opts, saved_digest, step_meta)
@@ -1567,7 +1571,8 @@ defmodule MingaEditor.Commands.Onboarding do
         cli_result,
         step4_meta,
         ssh_dispatched?,
-        base_outcome
+        base_outcome,
+        Keyword.put_new(opts, :options_server, nil)
       )
 
     combined_meta =
@@ -1596,7 +1601,11 @@ defmodule MingaEditor.Commands.Onboarding do
     request = build_retry_request(onboarding)
     run_apply? = retry_needs_apply?(onboarding, frozen_plan)
     step4_ctx = build_retry_step4_ctx(state, onboarding, run_apply?, opts)
-    retry_opts = Keyword.put(opts, :retry?, true)
+
+    retry_opts =
+      opts
+      |> Keyword.put(:retry?, true)
+      |> Keyword.put_new(:options_server, state.interaction.options_server)
 
     run_retry_task = fn ->
       base_outcome =
@@ -1658,14 +1667,14 @@ defmodule MingaEditor.Commands.Onboarding do
   defp retry_needs_apply?(_onboarding, nil), do: true
 
   defp retry_needs_apply?(onboarding, _frozen_plan) do
-    mcp_needs_retry? = ExtrasCommands.mcp_needs_retry?(onboarding)
-    MingaEditor.State.Onboarding.Extras.retry_needs_apply?(onboarding.extras, mcp_needs_retry?)
+    not onboarding.loader_applied? and
+      MingaEditor.State.Onboarding.Extras.retry_needs_apply?(onboarding.extras, false)
   end
 
   @spec build_retry_step4_ctx(state(), Onboarding.t(), boolean(), keyword()) ::
           IntegrationsCommands.post_save_ctx() | nil
-  defp build_retry_step4_ctx(state, %Onboarding{steps: steps} = onboarding, true, opts) do
-    if :integrations in steps do
+  defp build_retry_step4_ctx(state, %Onboarding{steps: steps} = onboarding, run_apply?, opts) do
+    if :integrations in steps and (run_apply? or ExtrasCommands.mcp_needs_retry?(onboarding)) do
       IntegrationsCommands.build_post_save_ctx(
         onboarding,
         opts
@@ -1674,8 +1683,6 @@ defmodule MingaEditor.Commands.Onboarding do
       )
     end
   end
-
-  defp build_retry_step4_ctx(_state, _onboarding, false, _opts), do: nil
 
   @spec spawn_finish_worker(
           state(),

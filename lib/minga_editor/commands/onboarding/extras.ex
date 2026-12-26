@@ -280,7 +280,8 @@ defmodule MingaEditor.Commands.Onboarding.Extras do
           cli_result(),
           map() | nil,
           boolean(),
-          FinishRunner.outcome() | nil
+          FinishRunner.outcome() | nil,
+          keyword()
         ) :: {FinishRunner.outcome(), ExtrasState.t()}
   def finalize_finish(
         %Onboarding{} = onboarding,
@@ -289,7 +290,8 @@ defmodule MingaEditor.Commands.Onboarding.Extras do
         cli_result,
         step4_meta,
         ssh_dispatched?,
-        base_outcome \\ nil
+        base_outcome \\ nil,
+        opts \\ []
       ) do
     apply_source = base_outcome || outcome
 
@@ -299,6 +301,9 @@ defmodule MingaEditor.Commands.Onboarding.Extras do
     {_ignored_res, save_ok?, save_detail, apply_status, apply_detail, restart_pending?,
      _ignored_sum} =
       decompose_outcome(apply_source, plan, onboarding.extras)
+
+    {base_result, apply_detail} =
+      maybe_note_safety_overrides(base_result, apply_status, apply_detail, onboarding, opts)
 
     restart_summary =
       maybe_append_sole_provider_note(restart_summary, onboarding, plan, restart_pending?)
@@ -492,6 +497,119 @@ defmodule MingaEditor.Commands.Onboarding.Extras do
   end
 
   defp decompose_mcp(_meta, _integrations), do: {:skipped, ""}
+
+  @spec maybe_note_safety_overrides(
+          FinishResult.t(),
+          FinishTask.status(),
+          String.t(),
+          Onboarding.t(),
+          keyword()
+        ) :: {FinishResult.t(), String.t()}
+  defp maybe_note_safety_overrides(result, :done, apply_detail, onboarding, opts) do
+    case safety_override_notes(onboarding, opts) do
+      [] ->
+        {result, apply_detail}
+
+      notes ->
+        summary = Enum.join(notes, " ")
+        updated_result = apply_safety_override_to_result(result, summary)
+        {updated_result, "Applied with config override: #{summary}"}
+    end
+  end
+
+  defp maybe_note_safety_overrides(result, _status, apply_detail, _onboarding, _opts),
+    do: {result, apply_detail}
+
+  @spec apply_safety_override_to_result(FinishResult.t(), String.t()) :: FinishResult.t()
+  defp apply_safety_override_to_result(%FinishResult{phase: :completed} = result, summary) do
+    %{
+      result
+      | status_text: "Setup saved (config override active)",
+        recovery_text: summary
+    }
+  end
+
+  defp apply_safety_override_to_result(%FinishResult{} = result, summary) do
+    recovery =
+      if result.recovery_text == "", do: summary, else: "#{summary} #{result.recovery_text}"
+
+    %{result | recovery_text: recovery}
+  end
+
+  @spec safety_override_notes(Onboarding.t(), keyword()) :: [String.t()]
+  defp safety_override_notes(%Onboarding{steps: steps} = onboarding, opts) do
+    requested =
+      if :extras in steps do
+        Onboarding.draft_options(onboarding)
+        |> Map.take([:agent_tool_approval, :agent_sandbox_enabled])
+      else
+        %{}
+      end
+
+    if map_size(requested) == 0 do
+      []
+    else
+      compare_effective_safety(requested, opts)
+    end
+  end
+
+  @spec compare_effective_safety(map(), keyword()) :: [String.t()]
+  defp compare_effective_safety(requested, opts) do
+    effective_fun = resolve_effective_safety_fun(opts)
+
+    case effective_fun.() do
+      effective when is_map(effective) ->
+        Enum.flat_map([:agent_tool_approval, :agent_sandbox_enabled], fn key ->
+          format_safety_mismatch(key, requested, effective)
+        end)
+
+      _unavailable ->
+        []
+    end
+  end
+
+  @spec format_safety_mismatch(atom(), map(), map()) :: [String.t()]
+  defp format_safety_mismatch(key, requested, effective) do
+    case {Map.fetch(requested, key), Map.fetch(effective, key)} do
+      {{:ok, wanted}, {:ok, actual}} when actual != wanted ->
+        [
+          "Effective #{key} is #{inspect(actual)} from config (overriding requested #{inspect(wanted)})."
+        ]
+
+      _match_or_absent ->
+        []
+    end
+  end
+
+  @spec resolve_effective_safety_fun(keyword()) :: (-> map() | nil)
+  defp resolve_effective_safety_fun(opts) do
+    case Keyword.fetch(opts, :effective_safety_fun) do
+      {:ok, fun} when is_function(fun, 0) -> fun
+      _absent -> default_effective_safety_fun(opts)
+    end
+  end
+
+  @spec default_effective_safety_fun(keyword()) :: (-> map() | nil)
+  defp default_effective_safety_fun(opts) do
+    loader_server = Keyword.get(opts, :loader_server, Minga.Config.Loader)
+    options_server = Keyword.get(opts, :options_server)
+
+    if loader_server != nil and options_server != nil do
+      fn -> read_effective_safety(options_server) end
+    else
+      fn -> nil end
+    end
+  end
+
+  @spec read_effective_safety(Minga.Config.Options.server()) :: map() | nil
+  defp read_effective_safety(options_server) do
+    %{
+      agent_tool_approval: Minga.Config.Options.get(options_server, :agent_tool_approval),
+      agent_sandbox_enabled: Minga.Config.Options.get(options_server, :agent_sandbox_enabled)
+    }
+  catch
+    :exit, _reason -> nil
+  end
 
   @spec maybe_append_sole_provider_note(
           String.t(),

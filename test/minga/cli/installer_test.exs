@@ -12,6 +12,8 @@ defmodule Minga.CLI.InstallerTest do
         path_dirs: ["/usr/local/bin", "/usr/bin", "/home/dev/.local/bin"],
         target_path: "/Applications/Minga.app/Contents/Resources/bin/minga",
         env_fun: fn _key -> nil end,
+        root_dir_fun: fn -> "" end,
+        stat_fun: fn _path -> {:ok, %File.Stat{type: :regular, mode: 0o100755}} end,
         lstat_fun: fn _path -> {:error, :enoent} end,
         read_link_fun: fn _path -> {:error, :enoent} end,
         mkdir_p_fun: fn _dir -> :ok end,
@@ -250,6 +252,99 @@ defmodule Minga.CLI.InstallerTest do
       opts = base_opts(target_path: nil)
       assert {:error, {:missing_target, ""} = err} = Installer.install(opts)
       assert Installer.format_error(err) =~ "launcher binary"
+    end
+
+    test "fails cleanly without creating a dangling symlink when target_path does not exist" do
+      test_pid = self()
+
+      opts =
+        base_opts(
+          target_path: "/missing/minga",
+          stat_fun: fn "/missing/minga" -> {:error, :enoent} end,
+          ln_s_fun: fn target, path ->
+            send(test_pid, {:ln_s, target, path})
+            :ok
+          end
+        )
+
+      assert {:error, {:missing_target, "/missing/minga"} = err} = Installer.install(opts)
+      assert Installer.format_error(err) =~ "/missing/minga"
+      refute_received {:ln_s, _, _}
+    end
+
+    test "fails cleanly when target_path is not executable" do
+      test_pid = self()
+
+      opts =
+        base_opts(
+          target_path: "/opt/minga/bin/minga",
+          stat_fun: fn "/opt/minga/bin/minga" ->
+            {:ok, %File.Stat{type: :regular, mode: 0o100644}}
+          end,
+          ln_s_fun: fn target, path ->
+            send(test_pid, {:ln_s, target, path})
+            :ok
+          end
+        )
+
+      assert {:error, {:not_executable, "/opt/minga/bin/minga"} = err} = Installer.install(opts)
+      assert Installer.format_error(err) =~ "not executable"
+      refute_received {:ln_s, _, _}
+    end
+
+    test "never replaces an outdated symlink outside the configured install_dir" do
+      test_pid = self()
+
+      opts =
+        base_opts(
+          install_dir: "/home/dev/.local/bin",
+          path_dirs: ["/custom/bin", "/home/dev/.local/bin"],
+          lstat_fun: fn
+            "/custom/bin/minga" -> {:ok, stat(:symlink)}
+            _other -> {:error, :enoent}
+          end,
+          read_link_fun: fn
+            "/custom/bin/minga" ->
+              {:ok, "/Applications/Minga.app/Contents/Resources/old-bin/minga"}
+          end,
+          rename_fun: fn from, to ->
+            send(test_pid, {:rename, from, to})
+            :ok
+          end
+        )
+
+      assert {:conflict, "/custom/bin/minga", _detail} = Installer.inspect_cli(opts)
+      assert {:error, {:conflict, "/custom/bin/minga", _detail}} = Installer.install(opts)
+      refute_received {:rename, _, _}
+    end
+
+    test "discovers shipped launcher from release root_dir when MINGA_CLI_TARGET is unset" do
+      test_pid = self()
+
+      opts =
+        base_opts(
+          root_dir_fun: fn -> "/Applications/Minga.app/Contents/Resources/release" end,
+          stat_fun: fn
+            "/Applications/Minga.app/Contents/Resources/bin/minga" ->
+              {:ok, %File.Stat{type: :regular, mode: 0o100755}}
+
+            _other ->
+              {:error, :enoent}
+          end,
+          ln_s_fun: fn target, path ->
+            send(test_pid, {:ln_s, target, path})
+            :ok
+          end
+        )
+        |> Keyword.delete(:target_path)
+
+      assert {:ok,
+              {:installed, "/home/dev/.local/bin/minga",
+               "/Applications/Minga.app/Contents/Resources/bin/minga"}} =
+               Installer.install(opts)
+
+      assert_received {:ln_s, "/Applications/Minga.app/Contents/Resources/bin/minga",
+                       "/home/dev/.local/bin/minga"}
     end
   end
 end

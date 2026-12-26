@@ -839,6 +839,171 @@ defmodule MingaEditor.OnboardingStep5Test do
       assert find_task(onb2, "ssh_bootstrap").status == :background
     end
 
+    test "reports after.exs overrides for :agent_tool_approval and :agent_sandbox_enabled instead of claiming Applied live" do
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      dir = TempDir.create!()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st =
+        open_step5(st,
+          origin: :first_run,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_agent_approval(:destructive)
+        |> OnboardingCommands.set_sandbox_enabled(true)
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: opts,
+          async?: false,
+          reload_fun: fn -> {:evaluated, :ok, nil, nil} end,
+          effective_safety_fun: fn ->
+            %{agent_tool_approval: :none, agent_sandbox_enabled: false}
+          end
+        )
+
+      onb = current_onboarding(st)
+      apply_task = find_task(onb, "apply_config")
+      assert apply_task.status == :done
+      refute apply_task.detail == "Applied live"
+      assert apply_task.detail =~ "agent_tool_approval"
+      assert apply_task.detail =~ "agent_sandbox_enabled"
+      assert onb.finish.status_text =~ "override"
+      assert onb.finish.recovery_text =~ "agent_tool_approval"
+      assert onb.finish.recovery_text =~ "agent_sandbox_enabled"
+    end
+
+    test "advances save_config to :done, apply_config to :running, and keeps downstream rows :blocked at the Save milestone" do
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      dir = TempDir.create!()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st =
+        open_step5(st,
+          origin: :first_run,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_install_cli(true)
+        |> OnboardingCommands.toggle_extension("git_extended")
+
+      {onb_frozen, _plan} =
+        MingaEditor.Commands.Onboarding.Extras.freeze_for_finish(current_onboarding(st))
+
+      ref = make_ref()
+      st_running = modal_workflow_put(st, Onboarding.set_finish_running(onb_frozen, ref))
+
+      saved_snapshot = %{
+        config_path: config_path,
+        digest: nil,
+        options: %{},
+        clear_options: [],
+        changed_extensions: [:minga_git_extended],
+        added_extensions: [:minga_git_extended],
+        removed_extensions: [],
+        switched_extensions: [],
+        gateway_saved?: false
+      }
+
+      st_saved =
+        OnboardingCommands.handle_finish_saved(st_running, ref, "digest-123", saved_snapshot)
+
+      onb_saved = current_onboarding(st_saved)
+      assert find_task(onb_saved, "save_config").status == :done
+      assert find_task(onb_saved, "apply_config").status == :running
+      assert find_task(onb_saved, "extensions").status == :blocked
+      assert find_task(onb_saved, "cli_launcher").status == :blocked
+      assert writer != nil
+    end
+
+    test "does not repeat a successful Apply when retrying a failed MCP harness" do
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      dir = TempDir.create!()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+      test_pid = self()
+
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st =
+        open_step5(st,
+          origin: :first_run,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_mcp_server(:read_only)
+        |> OnboardingCommands.toggle_mcp_harness("antigravity")
+        |> OnboardingCommands.toggle_mcp_harness("cursor")
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: nil,
+          async?: false,
+          live_mcp_mode_fun: fn -> :read_only end,
+          reload_fun: fn ->
+            send(test_pid, :apply_ran_first)
+            {:evaluated, :ok, nil, nil}
+          end,
+          mcp_apply_fun: fn _targets, _opts ->
+            {:ok,
+             %{
+               "harnesses" => [
+                 %{"id" => "antigravity", "name" => "Antigravity", "status" => "configured"},
+                 %{
+                   "id" => "cursor",
+                   "name" => "Cursor",
+                   "status" => "failed",
+                   "error" => "EACCES"
+                 }
+               ]
+             }}
+          end
+        )
+
+      assert_received :apply_ran_first
+      onb = current_onboarding(st)
+      assert find_task(onb, "apply_config").status == :done
+      assert find_task(onb, "mcp_harnesses").status == :failed
+
+      st2 =
+        OnboardingCommands.retry_failed(st,
+          writer_server: writer,
+          loader_server: nil,
+          async?: false,
+          live_mcp_mode_fun: fn -> :read_only end,
+          reload_fun: fn ->
+            flunk("reload_fun must not be called again after Apply already succeeded")
+          end,
+          mcp_apply_fun: fn targets, _opts ->
+            send(test_pid, {:retried_mcp_targets, targets})
+
+            {:ok,
+             %{
+               "harnesses" => [
+                 %{"id" => "cursor", "name" => "Cursor", "status" => "configured"}
+               ]
+             }}
+          end
+        )
+
+      assert_received {:retried_mcp_targets, ["cursor"]}
+      onb2 = current_onboarding(st2)
+      assert onb2.finish.phase == :completed
+      assert find_task(onb2, "apply_config").status == :done
+      assert find_task(onb2, "mcp_harnesses").status == :done
+    end
+
     test "dispatches all 5 Step 5 outbound surface actions through surface 194" do
       ctx = start_editor("")
       dir = TempDir.create!()
