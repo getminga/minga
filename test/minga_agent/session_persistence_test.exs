@@ -4690,6 +4690,9 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert {:ok, %{pending: [%{identity: queued_id}]}} =
              Session.queue_contents(session, session_id)
 
+    provider = Session.get_provider(session)
+    prompts = Call.call(provider, :prompt_history)
+
     with_blocked_sessions_dir(dir, "fail-start-send-now", fn ->
       trigger_failure_fn.()
     end)
@@ -4704,7 +4707,7 @@ defmodule MingaAgent.SessionPersistenceTest do
                 calls}
              )
 
-    refute_receive {:continuation_request, _req}, 50
+    assert Call.call(provider, :prompt_history) == prompts
     assert Session.get_queued_messages(session) == {["queued steering"], []}
 
     assert_blocked_until_reload(session, session_id, dir, durable_before, nil)
@@ -4720,7 +4723,7 @@ defmodule MingaAgent.SessionPersistenceTest do
           provider: Minga.Test.SessionContinuationProvider,
           provider_opts: [test_pid: self()],
           session_store_dir: dir,
-          persist?: true
+          persist?: false
         )
 
       session_id = Session.session_id(session)
@@ -4729,6 +4732,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       {req, cp1_id, group2_messages, calls2, _assistant2, _args2} =
         complete_first_tool_group(session, "fail next group #{interruption}")
 
+      publish_live_baseline!(session)
       {:ok, durable_before} = SessionStore.load(session_id, dir)
       assert durable_before.continuation.tool_checkpoint.checkpoint_id == cp1_id
 
@@ -4760,7 +4764,7 @@ defmodule MingaAgent.SessionPersistenceTest do
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
-        persist?: true
+        persist?: false
       )
 
     session_id = Session.session_id(session)
@@ -4784,6 +4788,7 @@ defmodule MingaAgent.SessionPersistenceTest do
                 calls}
              )
 
+    publish_live_baseline!(session)
     {:ok, durable_before} = SessionStore.load(session_id, dir)
 
     assert [%{tool_call_id: "admit-fail-1", status: :pending}] =
@@ -6216,6 +6221,23 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert_receive {:continuation_request, _req}
   end
 
+  defp publish_live_baseline!(session) do
+    # Only fixture setup ran without persistence. Publish the real live checkpoint once before inducing the fault.
+    Call.replace_state(session, fn state ->
+      %{
+        state
+        | persistence: MingaAgent.Session.Persistence.new(true),
+          continuation: Continuation.mark_durable(state.continuation)
+      }
+    end)
+
+    with_save_trace(session, fn ->
+      send(session, :save_session)
+      assert %{persistence: %{dirty?: false, timer: nil}} = Call.state(session)
+      assert_save_attempts(session, 1)
+    end)
+  end
+
   defp with_save_trace(session, fun) do
     trace = :trace.session_create(__MODULE__, self(), [])
     1 = :trace.function(trace, {SessionStore, :save, 3}, true, [:global])
@@ -6339,7 +6361,7 @@ defmodule MingaAgent.SessionPersistenceTest do
         options_server: options,
         model_defaults: {options, writer},
         idle_gc_timeout_ms: 60_000,
-        persist?: true
+        persist?: false
       )
 
     session_id = Session.session_id(session)
@@ -6356,15 +6378,15 @@ defmodule MingaAgent.SessionPersistenceTest do
       paste_blocks: []
     }
 
-    assert {:ok, 1} = request_draft(session, session_id, {:save, 0, draft})
     assert {:queued, :follow_up} = Session.queue_follow_up(session, "queued-one")
     assert {:queued, :follow_up} = Session.queue_follow_up(session, "queued-two")
+    publish_live_baseline!(session)
+    assert {:ok, 1} = request_draft(session, session_id, {:save, 0, draft})
     assert {:ok, queue_target} = Session.queue_target(session, session_id)
-
-    with_blocked_sessions_dir(dir, "freeze-#{mode}", trigger_failure_fn)
 
     record_path = Path.join(SessionStore.sessions_dir(dir), "#{session_id}.json")
     raw_before = File.read!(record_path)
+    with_blocked_sessions_dir(dir, "freeze-#{mode}", trigger_failure_fn)
 
     %{
       session: session,
@@ -6543,14 +6565,15 @@ defmodule MingaAgent.SessionPersistenceTest do
         session_store_dir: dir,
         artifact_runtime: runtime,
         idle_gc_timeout_ms: 60_000,
-        persist?: true
+        persist?: false
       )
 
     session_id = Session.session_id(session)
     trigger_failure = trigger_mode_prep(session, mode)
-    with_blocked_sessions_dir(dir, "idle-reclaim-#{mode}", trigger_failure)
+    publish_live_baseline!(session)
     record_path = Path.join(SessionStore.sessions_dir(dir), "#{session_id}.json")
     raw_before = File.read!(record_path)
+    with_blocked_sessions_dir(dir, "idle-reclaim-#{mode}", trigger_failure)
 
     assert :ok = Session.subscribe(session)
     trigger_persistence_failure_interruption(session, :stop_turn)

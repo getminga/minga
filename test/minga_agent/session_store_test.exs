@@ -251,62 +251,79 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "unverified sources stay unlinked without dropping committed changes", %{tmp_dir: dir} do
-      receipt = %FileChange{
-        identity: {"request", "checkpoint", "call"},
-        path: Path.join(dir, "one/review.txt"),
-        source_verified?: true,
-        before: :absent,
-        after: :unavailable
-      }
+      wrong_path = Path.join(dir, "other/review.txt")
+      labels = ~w(missing unverified wrong-identity wrong-path duplicate ambiguous deleted)
 
-      other_path = Path.join(dir, "two/review.txt")
-      other_identity = {"other-request", "other-checkpoint", "call"}
-      source = %{identity: receipt.identity, path: receipt.path}
+      cases =
+        for label <- labels do
+          key = {"request-" <> label, "checkpoint", "call"}
 
-      cases = [
-        {"missing", [], source},
-        {"unverified", [%FileChange{receipt | source_verified?: false}], source},
-        {"wrong-identity", [%FileChange{receipt | identity: other_identity}], source},
-        {"wrong-path", [%FileChange{receipt | path: other_path}], source},
-        {"duplicate", [receipt, receipt], source},
-        {"ambiguous", [receipt, %FileChange{receipt | path: other_path}], source},
-        {"deleted", [%FileChange{receipt | before: :unavailable, after: :absent}], source}
-      ]
+          receipt = %FileChange{
+            identity: key,
+            path: Path.join(dir, "#{label}/review.txt"),
+            source_verified?: true,
+            before: :absent,
+            after: :unavailable
+          }
 
-      for {id, changes, offered_source} <- cases do
-        tool = completed_source_tool(offered_source, "completed edit")
+          changes =
+            case label do
+              "missing" ->
+                []
 
-        branch =
-          Branch.new(
-            "earlier",
-            [TranscriptEntry.new(10, {:tool_call, tool})],
-            ~U[2026-01-01 00:00:00Z]
-          )
+              "unverified" ->
+                [%FileChange{receipt | source_verified?: false}]
 
-        data =
-          sample_data("source-" <> id)
-          |> Map.merge(%{
-            messages: [{:tool_call, tool}],
-            message_ids: [10],
-            pinned_ids: MapSet.new(),
-            branches: [branch],
-            file_changes: changes
-          })
+              "wrong-identity" ->
+                [%FileChange{receipt | identity: {"unrelated", "checkpoint", "call"}}]
 
-        assert :ok = SessionStore.save(data, dir)
-        assert {:ok, restored} = SessionStore.load(data.id, dir)
-        key = receipt.identity
+              "wrong-path" ->
+                [%FileChange{receipt | path: wrong_path}]
 
-        assert [
-                 {:tool_call,
-                  %ToolCall{source: nil, invocation_key: ^key, result: "completed edit"}}
-               ] =
-                 restored.messages
+              "duplicate" ->
+                [receipt, receipt]
 
-        assert [restored_branch] = restored.branches
-        assert [{:tool_call, %ToolCall{source: nil}}] = Branch.messages(restored_branch)
-        assert restored.file_changes == changes
+              "ambiguous" ->
+                [receipt, %FileChange{receipt | path: wrong_path}]
+
+              "deleted" ->
+                [%FileChange{receipt | before: :unavailable, after: :absent}]
+            end
+
+          tool = completed_source_tool(%{identity: key, path: receipt.path}, label)
+          {{:tool_call, tool}, changes}
+        end
+
+      messages = Enum.map(cases, &elem(&1, 0))
+      changes = Enum.flat_map(cases, &elem(&1, 1))
+
+      entries =
+        Enum.with_index(messages, 1) |> Enum.map(fn {msg, id} -> TranscriptEntry.new(id, msg) end)
+
+      branch = Branch.new("earlier", entries, ~U[2026-01-01 00:00:00Z])
+
+      data =
+        Map.merge(sample_data("unverified-sources"), %{
+          messages: messages,
+          message_ids: Enum.map(entries, & &1.id),
+          pinned_ids: MapSet.new(),
+          branches: [branch],
+          file_changes: changes
+        })
+
+      assert :ok = SessionStore.save(data, dir)
+      assert {:ok, restored} = SessionStore.load(data.id, dir)
+
+      expected = for {:tool_call, tool} <- messages, do: {tool.invocation_key, tool.result}
+      assert [restored_branch] = restored.branches
+
+      for messages <- [restored.messages, Branch.messages(restored_branch)] do
+        assert Enum.map(messages, fn {:tool_call, %ToolCall{source: nil} = tool} ->
+                 {tool.invocation_key, tool.result}
+               end) == expected
       end
+
+      assert restored.file_changes == changes
     end
 
     test "old versioned records preserve file changes without trusting source metadata", %{
@@ -320,24 +337,28 @@ defmodule MingaAgent.SessionStoreTest do
         after: :unavailable
       }
 
-      source = %{identity: receipt.identity, path: receipt.path}
+      id = "legacy-source"
+      key = Tuple.to_list(receipt.identity)
 
-      data =
-        sample_data("legacy-source")
+      tool =
+        legacy_tool_message("call", "complete", "completed edit")
         |> Map.merge(%{
-          messages: [{:tool_call, completed_source_tool(source, "completed edit")}],
-          message_ids: [10],
-          pinned_ids: MapSet.new(),
-          branches: [],
-          file_changes: [receipt]
+          "name" => "write_file",
+          "output" => nil,
+          "invocation_key" => key,
+          "source" => %{"identity" => key, "path" => receipt.path}
         })
 
-      assert :ok = SessionStore.save(data, dir)
-      legacy = read_saved_record(dir, data.id) |> Map.put("version", 5)
-      path = Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")
-      File.write!(path, JSON.encode!(legacy))
+      legacy =
+        Map.merge(version_six_record(id), %{
+          "version" => 5,
+          "messages" => [tool],
+          "file_changes" => [FileChange.encode(receipt)]
+        })
 
-      assert {:ok, restored} = SessionStore.load(data.id, dir)
+      File.write!(fixture_path(dir, id), JSON.encode!(legacy))
+
+      assert {:ok, restored} = SessionStore.load(id, dir)
 
       assert [{:tool_call, %ToolCall{source: nil, invocation_key: nil, result: "completed edit"}}] =
                restored.messages
@@ -346,7 +367,7 @@ defmodule MingaAgent.SessionStoreTest do
       assert :ok = SessionStore.save(restored, dir)
 
       assert {:ok, %{messages: [{:tool_call, %ToolCall{source: nil}}]}} =
-               SessionStore.load(data.id, dir)
+               SessionStore.load(id, dir)
     end
 
     test "legacy import strips source metadata from active and frozen history", %{tmp_dir: dir} do
@@ -2950,9 +2971,9 @@ defmodule MingaAgent.SessionStoreTest do
     test "a record without a jobs section loads an empty ledger, bare or enveloped", %{
       tmp_dir: dir
     } do
-      assert :ok = SessionStore.save(sample_data("bare-without-jobs"), dir)
-      refute Map.has_key?(read_saved_record(dir, "bare-without-jobs"), "jobs")
-      assert {:ok, %{job_ledger: bare}} = SessionStore.load("bare-without-jobs", dir)
+      bare_id = "bare-without-jobs"
+      File.write!(fixture_path(dir, bare_id), JSON.encode!(version_six_record(bare_id)))
+      assert {:ok, %{job_ledger: bare}} = SessionStore.load(bare_id, dir)
       assert bare == JobLedger.new()
 
       id = "enveloped-without-jobs"
@@ -2979,12 +3000,9 @@ defmodule MingaAgent.SessionStoreTest do
     } do
       id = "invalid-jobs"
 
-      assert :ok =
-               SessionStore.save(Map.put(sample_data(id), :job_ledger, settled_ledger(nil)), dir)
-
-      path = Path.join(SessionStore.sessions_dir(dir), "#{id}.json")
-      record = read_saved_record(dir, id)
-      File.write!(path, JSON.encode!(put_in(record, ["jobs", "version"], 99)))
+      jobs = settled_ledger(nil) |> JobLedger.encode() |> Map.put("version", 99)
+      record = Map.put(version_six_record(id), "jobs", jobs)
+      File.write!(fixture_path(dir, id), JSON.encode!(record))
 
       assert {:error, :invalid_job_ledger} = SessionStore.load(id, dir)
     end
