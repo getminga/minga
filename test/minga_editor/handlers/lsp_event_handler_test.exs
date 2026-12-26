@@ -59,17 +59,27 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
   describe "handle/2" do
     test "scheduled code lens and inlay hint refresh uses the active buffer" do
-      {state, inactive_path, active_path} = two_file_buffer_state()
+      {state, _inactive_path, active_path} = two_file_buffer_state()
       inactive_client = start_fake_lsp_client()
       active_client = start_fake_lsp_client()
       [inactive_buffer, active_buffer] = state.workspace.buffers.list
       register_lsp_client(inactive_buffer, inactive_client)
       register_lsp_client(active_buffer, active_client)
 
-      {new_state, effects} = LspEventHandler.handle(state, :request_code_lens_and_inlay_hints)
+      assert {2, {new_state, effects}} =
+               CallCounter.count({Minga.LSP.SyncServer, :request_document_async, 5}, fn ->
+                 result = LspEventHandler.handle(state, :request_code_lens_and_inlay_hints)
+
+                 # A request stops if its owner exits, so keep the traced caller alive through admission.
+                 for _ <- 1..2 do
+                   assert_receive {:lsp_document_admitted, _,
+                                   %{buffer: ^active_buffer, client: ^active_client}}
+                 end
+
+                 result
+               end)
 
       active_uri = Minga.LSP.SyncServer.path_to_uri(active_path)
-      inactive_uri = Minga.LSP.SyncServer.path_to_uri(inactive_path)
       assert effects == []
 
       assert_receive {:lsp_request, "textDocument/codeLens",
@@ -98,8 +108,6 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
                {:ok,
                 {:inlay_hint, active_client, active_buffer, snapshot, nil, request_top,
                  request_rows}}
-
-      refute_receive {:lsp_request, _, %{"textDocument" => %{"uri" => ^inactive_uri}}, _, _}
     end
 
     test "documentHighlight and call hierarchy map bare CR and clamp interior CRLF under UTF-8" do
@@ -1538,11 +1546,14 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       register_lsp_client(buffer, client)
       cursor = Minga.Buffer.cursor(buffer)
 
-      assert {:handled, focused} =
-               state |> CodeHoverWorkflow.open_cursor() |> Hover.handle_key(?K, 0)
+      assert {1, {:handled, focused}} =
+               CallCounter.count({Minga.LSP.SyncServer, :request_document_async, 5}, fn ->
+                 result = state |> CodeHoverWorkflow.open_cursor() |> Hover.handle_key(?K, 0)
+                 assert_receive {:lsp_document_admitted, _, %{buffer: ^buffer, client: ^client}}
+                 result
+               end)
 
       assert_receive {:lsp_request, "textDocument/hover", _, _, ref}
-      refute_receive {:lsp_request, "textDocument/hover", _, _, _}
 
       response = {:ok, %{"contents" => %{"kind" => "markdown", "value" => "**Current docs**"}}}
       {updated, [:render_now]} = LspEventHandler.handle(focused, {:lsp_response, ref, response})
@@ -2763,12 +2774,11 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
         )
 
       {new_state, effects} =
-        LspEventHandler.handle(state, {:lsp_response, ref, {:ok, %{"items" => []}}})
+        handle_without_completion_worker(state, {:lsp_response, ref, {:ok, %{"items" => []}}})
 
       assert effects == [:render_now]
       assert LSPState.fetch_pending_request(new_state.lsp, ref) == :error
       assert_receive {:buffer_cursor_context_requested, ^buffer}
-      refute_receive {:completion_processed, _, _, _, _, _, _}, 50
     end
 
     test "signature help cannot adopt a caret moved after observing the trigger" do
@@ -2776,13 +2786,15 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       buffer = state.workspace.buffers.active
       register_lsp_client(buffer, start_fake_lsp_client())
       :ok = Buffer.move_to(buffer, {0, 4})
-      :ok = WorkspaceLsp.queue_after_capture(buffer, [{:move_to, {0, 0}}])
       state = %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
 
-      _state = CompletionHandling.maybe_handle(state, true, ?(, 0)
+      assert {0, _state} =
+               CallCounter.count({Minga.LSP.SyncServer, :request_document_async, 5}, fn ->
+                 :ok = WorkspaceLsp.queue_after_capture(buffer, [{:move_to, {0, 0}}])
+                 CompletionHandling.maybe_handle(state, true, ?(, 0)
+               end)
 
       assert Buffer.cursor(buffer) == {0, 0}
-      refute_receive {:lsp_request, "textDocument/signatureHelp", _, _, _}
     end
 
     for revision <- [:current, :restored] do
@@ -2943,12 +2955,12 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
            ]
          }}
 
-      {new_state, effects} = LspEventHandler.handle(state, {:lsp_response, ref, response})
+      {new_state, effects} =
+        handle_without_completion_worker(state, {:lsp_response, ref, response})
 
       assert effects == [:render_now]
       assert LSPState.fetch_pending_request(new_state.lsp, ref) == :error
       assert Runtime.state(new_state.shell_runtime) == foreign_shell_state
-      refute_receive {:completion_processed, _, _, _, _, _, _}, 50
 
       restored = ShellWorkflow.switch(new_state, :traditional)
       assert Runtime.state(restored.shell_runtime).modal == :none
@@ -3046,12 +3058,20 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       }
 
       {new_state, effects} =
-        LspEventHandler.handle(state, {:lsp_response, ref, {:ok, completion_result}})
+        handle_without_completion_worker(state, {:lsp_response, ref, {:ok, completion_result}})
 
       assert effects == [:render_now]
       assert new_state == state
-      refute_receive {:completion_processed, _, _, _, _, _, _}, 50
     end
+  end
+
+  defp handle_without_completion_worker(state, message) do
+    assert {0, result} =
+             CallCounter.count({Task.Supervisor, :start_child, 2}, fn ->
+               LspEventHandler.handle(state, message)
+             end)
+
+    result
   end
 
   test "document highlights survive a client exiting without calling its capability mailbox" do
