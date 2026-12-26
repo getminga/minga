@@ -7,9 +7,6 @@ defmodule Minga.Project.Root do
 
   @max_symlink_depth 40
 
-  # The walk needs fresh local metadata for each component, but not the shared file server or calendar timestamps.
-  @local_stat_options [:raw, time: :posix]
-
   @enforce_keys [:kind, :path]
   defstruct [:kind, :path, broad_root_confirmed?: false]
 
@@ -111,7 +108,7 @@ defmodule Minga.Project.Root do
 
   @spec canonical_destination(String.t()) :: {:ok, String.t()} | {:error, canonical_error()}
   defp canonical_destination(path) do
-    case File.lstat(path, @local_stat_options) do
+    case local_lstat(path) do
       {:ok, _stat} ->
         canonical_path(path)
 
@@ -243,7 +240,7 @@ defmodule Minga.Project.Root do
   defp resolve_components([part | rest], current, depth, allow_missing?) do
     candidate = Path.join(current, part)
 
-    case File.lstat(candidate, @local_stat_options) do
+    case local_lstat(candidate) do
       {:ok, %File.Stat{type: :symlink}} ->
         resolve_symlink(candidate, rest, depth, allow_missing?)
 
@@ -261,6 +258,15 @@ defmodule Minga.Project.Root do
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  # The walk needs fresh local metadata for each component, but not the shared file server or calendar timestamps.
+  @spec local_lstat(String.t()) :: {:ok, File.Stat.t()} | {:error, File.posix()}
+  defp local_lstat(path) do
+    case :file.read_link_info(path, [:raw, {:time, :posix}]) do
+      {:ok, info} -> {:ok, File.Stat.from_record(info)}
+      {:error, _reason} = error -> error
     end
   end
 
