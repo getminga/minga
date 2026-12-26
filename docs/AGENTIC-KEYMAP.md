@@ -208,6 +208,7 @@ Each `task` call in the parent conversation draws one **Started** row ("Started 
 | `SPC h e u` | Update all extensions |
 | `SPC h e U` | Update one extension |
 | `SPC q q` | Quit Minga |
+| `SPC q r` | Restart Minga (starts a fresh BEAM process and restores your session) |
 | `SPC q n` | Start fresh: close the files the last session restored and go to the project home |
 | `SPC q u` | List unsaved text kept after a crash, to recover or discard it |
 

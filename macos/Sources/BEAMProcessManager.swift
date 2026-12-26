@@ -63,8 +63,14 @@ package final class BEAMProcessManager {
     /// Lets application termination claim a process exit before automatic restart policy runs.
     package var onTermination: (@MainActor (_ status: Int32) -> Bool)?
 
+    /// Exit code returned by the BEAM when the user explicitly requests a fresh-process restart (`SPC q r` / `:restart`).
+    package nonisolated static let restartExitCode: Int32 = 75
+
     /// Called when the BEAM exits normally (exit code 0).
     package var onNormalExit: (@MainActor () -> Void)?
+
+    /// Called when the BEAM exits with `restartExitCode` to request an intentional fresh BEAM process.
+    package var onIntentionalRestart: (@MainActor () -> Void)?
 
     /// Called each time the BEAM process starts (initial or restart).
     /// Provides the new read/write handles for protocol communication.
@@ -426,6 +432,8 @@ package final class BEAMProcessManager {
     package enum TerminationOutcome: Equatable {
         /// Expected exit (graceful shutdown or user quit): let the app close.
         case normalExit
+        /// Explicit editor restart request (`SPC q r` / `:restart`): respawn immediately without spending crash budget.
+        case intentionalRestart
         /// Unexpected crash within the restart budget: respawn after `delay`.
         case restart(delay: TimeInterval)
         /// Unexpected crash past the restart budget: surface recovery to the user.
@@ -443,6 +451,7 @@ package final class BEAMProcessManager {
     ) -> TerminationOutcome {
         if exitIntent == .appShutdown || exitIntent == .startupFailed { return .normalExit }
         if exitIntent == .transportRestart { return .restart(delay: 0) }
+        if status == restartExitCode { return .intentionalRestart }
         if status == 0 { return .normalExit }
         if recentRestartCount >= maxRestarts { return .giveUp }
 
@@ -523,6 +532,13 @@ package final class BEAMProcessManager {
                 exitIntent = .running
             }
             onNormalExit?()
+
+        case .intentionalRestart:
+            restartTimestamps.removeAll()
+            exitIntent = .restartScheduled
+            PortLogger.report(.info, "Restarting BEAM at editor request", to: beamLog)
+            onIntentionalRestart?()
+            start()
 
         case .giveUp:
             exitIntent = .running

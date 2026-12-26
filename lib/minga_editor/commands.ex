@@ -109,6 +109,7 @@ defmodule MingaEditor.Commands do
     :quickfix_do,
     :quit_all,
     :reload_highlights,
+    :restart_editor,
     :save,
     :save_quit,
     :save_quit_all,

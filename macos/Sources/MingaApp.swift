@@ -469,6 +469,10 @@ struct MingaMenuCommands: Commands {
                 appState.gui.settingsState.selectedTab = .externalTools
                 openSettings()
             }
+            Button("Restart Minga") {
+                sendMenuCommand("restart_editor")
+            }
+            .disabled(!menuCommandsAvailable)
         }
 
         CommandGroup(replacing: .undoRedo) {
@@ -782,6 +786,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             manager.onNormalExit = { [weak self] in
                 guard let self, self.beamManager?.isShuttingDown != true else { return }
                 self.quitFarewell.complete { NSApp.terminate(nil) }
+            }
+            manager.onIntentionalRestart = { [weak self] in
+                guard let self else { return }
+                self.appState.startup = .starting
+                self.appState.compilingExtension = nil
             }
             manager.start(onStartupFailure: { [weak self] in self?.presentStartupProcessFailure($0) })
             if let input = manager.readHandle, let output = manager.writeHandle {

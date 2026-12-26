@@ -20,6 +20,7 @@ struct BEAMLaunchIsolationTests {
         )
         #expect(!BEAMLaunchConfiguration.usesDevelopmentIPC(explicitParent: explicitParent))
         #expect(configuration.environment["MINGA_CLI_ARGS_B64"] == "LS1lZGl0b3I,L3RtcC9maXh0dXJlLmV4")
+        #expect(configuration.environment["MINGA_RESTART_SUPPORTED"] == "1")
         #expect(BEAMLaunchConfiguration.ipcRuntimeParentURL(from: [
             "Minga", "--minga-ipc-runtime-parent", "relative/path"
         ]) == nil)
