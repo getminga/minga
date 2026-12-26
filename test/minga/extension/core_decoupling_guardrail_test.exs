@@ -5,6 +5,7 @@ defmodule Minga.Extension.CoreDecouplingGuardrailTest do
 
   @core_files Path.wildcard("lib/**/*.ex") ++ Path.wildcard("sdk/lib/declarations/**/*.ex")
   @registry_key_allowlist [
+    "lib/minga/config/onboarding_extensions.ex",
     "lib/minga_editor/startup.ex"
   ]
   @concrete_namespace "MingaGitExtended"

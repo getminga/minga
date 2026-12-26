@@ -876,6 +876,45 @@ pub struct MingaOnboardingIntegrationsSection {
     pub remote_error: MingaBytes,
 }
 
+/// One optional editor extension row on Step 5 (`gui_onboarding`, 0xBE).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingExtensionOption {
+    pub id: MingaBytes,
+    pub label: MingaBytes,
+    pub recommended: u8,
+    pub selected: u8,
+    pub supports_hex: u8,
+    pub supported_sources_note: MingaBytes,
+}
+
+/// One ordered `ON FINISH` checklist row on Step 5 (`gui_onboarding`, 0xBE).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingFinishTask {
+    pub id: MingaBytes,
+    pub label: MingaBytes,
+    pub status: u8,
+    pub detail: MingaBytes,
+}
+
+/// Step 5 (`Extras`) section of `gui_onboarding` (0xBE).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingExtrasSection {
+    pub install_cli: u8,
+    pub cli_already_installed: u8,
+    pub cli_status_note: MingaBytes,
+    pub approval_mode: u8,
+    pub sandbox_enabled: u8,
+    pub sandbox_available: u8,
+    pub sandbox_status_note: MingaBytes,
+    pub sandbox_tooltip: MingaBytes,
+    pub extension_source: u8,
+    pub extension_count: usize,
+    pub finish_task_count: usize,
+}
+
 /// The `Servus.` onboarding wizard (`gui_onboarding`, 0xBE).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -891,6 +930,7 @@ pub struct MingaOnboarding {
     pub ai: MingaOnboardingAiSection,
     pub finish: MingaOnboardingFinishResult,
     pub integrations: MingaOnboardingIntegrationsSection,
+    pub extras: MingaOnboardingExtrasSection,
 }
 
 /// Writes the last visible `Servus.` onboarding wizard (`gui_onboarding`, 0xBE). Returns false when hidden or absent.
@@ -1012,6 +1052,19 @@ pub unsafe extern "C" fn minga_chrome_snapshot_onboarding(
                     remote_draft: bytes(&o.integrations.remote_draft),
                     can_add_remote: o.integrations.can_add_remote,
                     remote_error: bytes(&o.integrations.remote_error),
+                },
+                extras: MingaOnboardingExtrasSection {
+                    install_cli: o.extras.install_cli,
+                    cli_already_installed: o.extras.cli_already_installed,
+                    cli_status_note: bytes(&o.extras.cli_status_note),
+                    approval_mode: o.extras.approval_mode.to_wire(),
+                    sandbox_enabled: o.extras.sandbox_enabled,
+                    sandbox_available: o.extras.sandbox_available,
+                    sandbox_status_note: bytes(&o.extras.sandbox_status_note),
+                    sandbox_tooltip: bytes(&o.extras.sandbox_tooltip),
+                    extension_source: o.extras.extension_source.to_wire(),
+                    extension_count: o.extras.extensions.len(),
+                    finish_task_count: o.extras.finish_tasks.len(),
                 },
             })
         })
@@ -1467,6 +1520,56 @@ pub unsafe extern "C" fn minga_chrome_snapshot_onboarding_remote_host(
                 user: bytes(&r.user),
                 has_port: r.has_port,
                 port: r.port,
+            })
+        })
+    }
+}
+
+/// Writes optional editor extension `index` from onboarding Step 5.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_onboarding_extension(
+    snapshot: *const MingaChromeSnapshot,
+    index: usize,
+    out: *mut MingaOnboardingExtensionOption,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let e = onboarding(c)?.extras.extensions.get(index)?;
+            Some(MingaOnboardingExtensionOption {
+                id: bytes(&e.id),
+                label: bytes(&e.label),
+                recommended: e.recommended,
+                selected: e.selected,
+                supports_hex: e.supports_hex,
+                supported_sources_note: bytes(&e.supported_sources_note),
+            })
+        })
+    }
+}
+
+/// Writes `ON FINISH` checklist task `index` from onboarding Step 5.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_onboarding_finish_task(
+    snapshot: *const MingaChromeSnapshot,
+    index: usize,
+    out: *mut MingaOnboardingFinishTask,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let t = onboarding(c)?.extras.finish_tasks.get(index)?;
+            Some(MingaOnboardingFinishTask {
+                id: bytes(&t.id),
+                label: bytes(&t.label),
+                status: t.status.to_wire(),
+                detail: bytes(&t.detail),
             })
         })
     }

@@ -32,6 +32,7 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State.Onboarding
+  alias MingaEditor.State.Onboarding.Extras
   alias MingaEditor.State.Onboarding.Integrations
 
   @theme_metadata %{
@@ -106,7 +107,13 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
       ai: build_ai(onboarding),
       finish: onboarding.finish,
       font_selection_seq: onboarding.font_selection_seq,
-      integrations: Integrations.to_render_model(onboarding.integrations)
+      integrations: Integrations.to_render_model(onboarding.integrations),
+      extras:
+        Extras.to_render_model(
+          onboarding.extras,
+          onboarding.selected_plugins,
+          onboarding.active_step == :extras
+        )
     }
   end
 
@@ -127,6 +134,7 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
   defp step_label(:appearance), do: "Appearance"
   defp step_label(:ai), do: "AI and models"
   defp step_label(:integrations), do: "Integrations"
+  defp step_label(:extras), do: "Extras"
 
   @spec step_subtitle(Onboarding.t(), Onboarding.step_id()) :: String.t()
   defp step_subtitle(%Onboarding{editing_model: :vim}, :keys), do: "Vim · SPC"
@@ -167,6 +175,35 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
       integrations_subtitle(onboarding.integrations)
     else
       "Up next"
+    end
+  end
+
+  defp step_subtitle(%Onboarding{active_step: :extras} = onboarding, :extras),
+    do: extras_subtitle(onboarding)
+
+  defp step_subtitle(%Onboarding{completed_steps: completed} = onboarding, :extras) do
+    if MapSet.member?(completed, :extras) do
+      extras_subtitle(onboarding)
+    else
+      "Up next"
+    end
+  end
+
+  @spec extras_subtitle(Onboarding.t()) :: String.t()
+  defp extras_subtitle(%Onboarding{extras: extras, selected_plugins: selected}) do
+    ext_count =
+      OnboardingExtensions.extras_ids()
+      |> Enum.count(&MapSet.member?(selected, &1))
+
+    parts =
+      []
+      |> maybe_append(ext_count > 0, "#{ext_count} ext")
+      |> maybe_append(extras.sandbox_enabled?, "Sandbox")
+      |> maybe_append(extras.install_cli?, "CLI")
+
+    case parts do
+      [] -> "Optional"
+      items -> Enum.join(items, " · ")
     end
   end
 

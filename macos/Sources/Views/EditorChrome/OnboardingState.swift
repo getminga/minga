@@ -600,6 +600,93 @@ nonisolated public struct OnboardingIntegrationsSection: Sendable, Equatable {
     }
 }
 
+/// One optional editor extension row on Step 5 (`gui_onboarding`, 0xBE).
+nonisolated public struct OnboardingExtensionOption: Sendable, Equatable {
+    public let id: String
+    public let label: String
+    public let recommended: Bool
+    public let selected: Bool
+    public let supportsHex: Bool
+    public let supportedSourcesNote: String
+
+    public init(
+        id: String,
+        label: String,
+        recommended: Bool = false,
+        selected: Bool = false,
+        supportsHex: Bool = false,
+        supportedSourcesNote: String = ""
+    ) {
+        self.id = id
+        self.label = label
+        self.recommended = recommended
+        self.selected = selected
+        self.supportsHex = supportsHex
+        self.supportedSourcesNote = supportedSourcesNote
+    }
+}
+
+/// One ordered `ON FINISH` checklist row on Step 5 (`gui_onboarding`, 0xBE).
+nonisolated public struct OnboardingFinishTask: Sendable, Equatable {
+    public let id: String
+    public let label: String
+    public let status: UInt8
+    public let detail: String
+
+    public init(
+        id: String,
+        label: String,
+        status: UInt8 = 0,
+        detail: String = ""
+    ) {
+        self.id = id
+        self.label = label
+        self.status = status
+        self.detail = detail
+    }
+}
+
+/// Step 5 (`Extras`) section of `gui_onboarding` (0xBE).
+nonisolated public struct OnboardingExtrasSection: Sendable, Equatable {
+    public let installCli: Bool
+    public let cliAlreadyInstalled: Bool
+    public let cliStatusNote: String
+    public let approvalMode: UInt8
+    public let sandboxEnabled: Bool
+    public let sandboxAvailable: Bool
+    public let sandboxStatusNote: String
+    public let sandboxTooltip: String
+    public let extensionSource: UInt8
+    public let extensions: [OnboardingExtensionOption]
+    public let finishTasks: [OnboardingFinishTask]
+
+    public init(
+        installCli: Bool = false,
+        cliAlreadyInstalled: Bool = false,
+        cliStatusNote: String = "",
+        approvalMode: UInt8 = 0,
+        sandboxEnabled: Bool = false,
+        sandboxAvailable: Bool = false,
+        sandboxStatusNote: String = "",
+        sandboxTooltip: String = "",
+        extensionSource: UInt8 = 0,
+        extensions: [OnboardingExtensionOption] = [],
+        finishTasks: [OnboardingFinishTask] = []
+    ) {
+        self.installCli = installCli
+        self.cliAlreadyInstalled = cliAlreadyInstalled
+        self.cliStatusNote = cliStatusNote
+        self.approvalMode = approvalMode
+        self.sandboxEnabled = sandboxEnabled
+        self.sandboxAvailable = sandboxAvailable
+        self.sandboxStatusNote = sandboxStatusNote
+        self.sandboxTooltip = sandboxTooltip
+        self.extensionSource = extensionSource
+        self.extensions = extensions
+        self.finishTasks = finishTasks
+    }
+}
+
 /// Value snapshot passed from `CommandDispatcher` into `OnboardingState`.
 nonisolated public struct OnboardingSnapshot: Sendable, Equatable {
     public let stepIndex: UInt8
@@ -612,6 +699,7 @@ nonisolated public struct OnboardingSnapshot: Sendable, Equatable {
     public let ai: OnboardingAiSection
     public let finish: OnboardingFinishResult
     public let integrations: OnboardingIntegrationsSection
+    public let extras: OnboardingExtrasSection
 
     public init(
         stepIndex: UInt8,
@@ -623,7 +711,8 @@ nonisolated public struct OnboardingSnapshot: Sendable, Equatable {
         nav: OnboardingNav,
         ai: OnboardingAiSection = OnboardingAiSection(),
         finish: OnboardingFinishResult = OnboardingFinishResult(),
-        integrations: OnboardingIntegrationsSection = OnboardingIntegrationsSection()
+        integrations: OnboardingIntegrationsSection = OnboardingIntegrationsSection(),
+        extras: OnboardingExtrasSection = OnboardingExtrasSection()
     ) {
         self.stepIndex = stepIndex
         self.steps = steps
@@ -635,6 +724,7 @@ nonisolated public struct OnboardingSnapshot: Sendable, Equatable {
         self.ai = ai
         self.finish = finish
         self.integrations = integrations
+        self.extras = extras
     }
 }
 
@@ -654,6 +744,7 @@ public final class OnboardingState {
     public var ai: OnboardingAiSection?
     public var finish: OnboardingFinishResult?
     public var integrations: OnboardingIntegrationsSection?
+    public var extras: OnboardingExtrasSection?
 
     /// Updates onboarding state from a committed snapshot and marks it visible.
     public func update(snapshot: OnboardingSnapshot) {
@@ -667,6 +758,7 @@ public final class OnboardingState {
         ai = snapshot.ai
         finish = snapshot.finish
         integrations = snapshot.integrations
+        extras = snapshot.extras
         visible = true
     }
 
@@ -683,5 +775,6 @@ public final class OnboardingState {
         ai = nil
         finish = nil
         integrations = nil
+        extras = nil
     }
 }
