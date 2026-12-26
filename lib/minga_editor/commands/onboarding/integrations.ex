@@ -36,6 +36,7 @@ defmodule MingaEditor.Commands.Onboarding.Integrations do
           optional(:mcp_held_reason) => :reduction | :increase | nil,
           optional(:mcp_reconfigure_error) => String.t() | nil,
           required(:live_mcp_mode_fun) => (-> IntegrationsState.mcp_mode()),
+          optional(:effective_mcp_mode_fun) => (-> IntegrationsState.mcp_mode() | nil),
           required(:reconfigure_mcp_fun) => (IntegrationsState.mcp_mode() ->
                                                {:ok, IntegrationsState.mcp_mode()}
                                                | {:error, term()}),
@@ -169,6 +170,7 @@ defmodule MingaEditor.Commands.Onboarding.Integrations do
       mcp_reconfigure_error: integrations.mcp_reconfigure_error,
       pending_mcp_targets: integrations.pending_mcp_targets,
       live_mcp_mode_fun: Keyword.get(opts, :live_mcp_mode_fun, &McpServerReconfigure.live_mode/0),
+      effective_mcp_mode_fun: resolve_effective_mcp_mode_fun(opts),
       reconfigure_mcp_fun:
         Keyword.get(opts, :reconfigure_mcp_fun, &McpServerReconfigure.reconfigure_mode/1),
       stop_mcp_endpoint_fun:
@@ -263,24 +265,23 @@ defmodule MingaEditor.Commands.Onboarding.Integrations do
   end
 
   def run_post_save_integrations(base_outcome, ctx, :not_needed) do
-    saved_mode = ctx.saved_mcp_mode
     live_mode = safe_live_mode(ctx.live_mcp_mode_fun)
-    targets = resolve_targets(ctx, saved_mode)
-    held_reason = Map.get(ctx, :mcp_held_reason)
-    held_retry? = ctx.retry? and ctx.mcp_registration_held?
+    applied? = match?({:ok, %FinishResult{apply_outcome: :applied}}, base_outcome)
+    target_mode = effective_target_mode(ctx, applied?)
+    targets = resolve_targets(ctx, target_mode)
+
+    base_outcome =
+      maybe_note_effective_mode_override(base_outcome, ctx.saved_mcp_mode, target_mode)
 
     flags = %{
-      saved_mode: saved_mode,
+      saved_mode: target_mode,
+      requested_mode: ctx.saved_mcp_mode,
       live_mode: live_mode,
       targets: targets,
       restart_pending?: restart_pending_outcome?(base_outcome),
-      applied?: match?({:ok, %FinishResult{apply_outcome: :applied}}, base_outcome),
-      reduction?:
-        IntegrationsState.reduction?(live_mode, saved_mode) or
-          (held_retry? and held_reason == :reduction),
-      increase?:
-        IntegrationsState.increase?(live_mode, saved_mode) or
-          (held_retry? and held_reason == :increase)
+      applied?: applied?,
+      reduction?: IntegrationsState.reduction?(live_mode, target_mode),
+      increase?: IntegrationsState.increase?(live_mode, target_mode)
     }
 
     dispatch_post_save(base_outcome, ctx, flags)
@@ -335,6 +336,82 @@ defmodule MingaEditor.Commands.Onboarding.Integrations do
       flags.restart_pending?
     )
   end
+
+  @spec resolve_effective_mcp_mode_fun(keyword()) :: (-> IntegrationsState.mcp_mode() | nil)
+  defp resolve_effective_mcp_mode_fun(opts) do
+    case Keyword.fetch(opts, :effective_mcp_mode_fun) do
+      {:ok, fun} when is_function(fun, 0) -> fun
+      _absent -> default_effective_mcp_mode_fun(opts)
+    end
+  end
+
+  @spec default_effective_mcp_mode_fun(keyword()) :: (-> IntegrationsState.mcp_mode() | nil)
+  defp default_effective_mcp_mode_fun(opts) do
+    loader_server = Keyword.get(opts, :loader_server, Minga.Config.Loader)
+    options_server = Keyword.get(opts, :options_server)
+
+    if loader_server != nil and options_server != nil do
+      fn -> safe_runtime_mcp_server(options_server) end
+    else
+      fn -> nil end
+    end
+  end
+
+  @spec safe_runtime_mcp_server(Minga.Config.Options.server()) ::
+          IntegrationsState.mcp_mode() | nil
+  defp safe_runtime_mcp_server(options_server) do
+    Minga.CLI.runtime_mcp_server(options_server)
+  catch
+    :exit, _reason -> nil
+  end
+
+  @spec effective_target_mode(post_save_ctx(), boolean()) :: IntegrationsState.mcp_mode()
+  defp effective_target_mode(ctx, true) do
+    case Map.get(ctx, :effective_mcp_mode_fun) do
+      fun when is_function(fun, 0) ->
+        case safe_effective_mode(fun) do
+          mode when mode in [:off, :read_only, :sessions] -> mode
+          _nil -> ctx.saved_mcp_mode
+        end
+
+      _absent ->
+        ctx.saved_mcp_mode
+    end
+  end
+
+  defp effective_target_mode(ctx, false), do: ctx.saved_mcp_mode
+
+  @spec safe_effective_mode((-> IntegrationsState.mcp_mode() | nil)) ::
+          IntegrationsState.mcp_mode() | nil
+  defp safe_effective_mode(fun) do
+    fun.()
+  catch
+    :exit, _reason -> nil
+  end
+
+  @spec maybe_note_effective_mode_override(
+          FinishRunner.outcome(),
+          IntegrationsState.mcp_mode(),
+          IntegrationsState.mcp_mode()
+        ) :: FinishRunner.outcome()
+  defp maybe_note_effective_mode_override(
+         {:ok, %FinishResult{apply_outcome: :applied} = result},
+         requested_mode,
+         effective_mode
+       )
+       when requested_mode != effective_mode do
+    note =
+      "Effective MCP server mode is #{IntegrationsState.mode_label(effective_mode)} from config (overriding requested #{IntegrationsState.mode_label(requested_mode)})."
+
+    {:ok,
+     %{
+       result
+       | status_text: "Setup saved (MCP #{IntegrationsState.mode_label(effective_mode)})",
+         recovery_text: note
+     }}
+  end
+
+  defp maybe_note_effective_mode_override(outcome, _requested_mode, _effective_mode), do: outcome
 
   @doc "Spawns background `Bootstrap.setup/2` tasks for any newly added SSH hosts not yet dispatched."
   @spec dispatch_bootstrap_hosts(Onboarding.t(), keyword()) :: Onboarding.t()

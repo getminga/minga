@@ -1302,7 +1302,12 @@ defmodule MingaEditor.Commands.Onboarding do
 
     step4_ctx =
       if :integrations in onboarding.steps do
-        IntegrationsCommands.build_post_save_ctx(onboarding, Keyword.put(opts, :retry?, false))
+        IntegrationsCommands.build_post_save_ctx(
+          onboarding,
+          opts
+          |> Keyword.put(:retry?, false)
+          |> Keyword.put_new(:options_server, state.interaction.options_server)
+        )
       end
 
     if Keyword.get(opts, :async?, true) do
@@ -1405,7 +1410,12 @@ defmodule MingaEditor.Commands.Onboarding do
 
     step4_ctx =
       if :integrations in onboarding.steps do
-        IntegrationsCommands.build_post_save_ctx(onboarding, Keyword.put(opts, :retry?, true))
+        IntegrationsCommands.build_post_save_ctx(
+          onboarding,
+          opts
+          |> Keyword.put(:retry?, true)
+          |> Keyword.put_new(:options_server, state.interaction.options_server)
+        )
       end
 
     if Keyword.get(opts, :async?, true) do
