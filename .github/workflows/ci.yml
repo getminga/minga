@@ -743,7 +743,10 @@ jobs:
       - name: Reject stale or uncommitted generated sources
         run: |
           mix codegen
-          changes=$(git status --porcelain --untracked-files=all -- generated/elixir macos/Packages/MingaProtocol/Sources/MingaProtocol/DesignTokens.generated.swift rust/minga-wire/src/generated rust/minga-model/src/generated)
+          changes=$(git status --porcelain --untracked-files=all -- \
+            generated/elixir macos/Packages/MingaProtocol/Sources/MingaProtocol/DesignTokens.generated.swift \
+            macos/Sources/Views/Shared/ChromeMetrics.generated.swift \
+            rust/minga-wire/src/generated rust/minga-model/src/generated rust/minga-gtk/src/generated)
           if [ -n "$changes" ]; then
             printf 'Run mix codegen and commit the generated source changes:\n%s\n' "$changes"
             exit 1
