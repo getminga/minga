@@ -341,8 +341,9 @@ defmodule MingaEditor.State.Launchpad do
 
   @doc "Returns true when `:git_status_toggle` is registered in the editor's command registry."
   @spec git_status_available?(map()) :: boolean()
-  def git_status_available?(%{interaction: %{command_registry: registry}})
-      when not is_nil(registry) do
+  def git_status_available?(%{interaction: %{command_registry: nil}}), do: false
+
+  def git_status_available?(%{interaction: %{command_registry: registry}}) do
     match?({:ok, _}, Minga.Command.Registry.lookup(registry, :git_status_toggle))
   end
 
