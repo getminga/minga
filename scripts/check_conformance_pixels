@@ -2,9 +2,10 @@
 """Collect real macOS timing and original-fix-equivalent mutation evidence (#3520).
 
 No mutation is reported killed on a build failure, missing test or missing result bundle.
-Mutations run in disposable worktrees; the caller's checkout is untouched.
+Mutations run one at a time in a disposable worktree; the caller's checkout is untouched.
 """
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,15 @@ import time
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "conformance-pixel-evidence"
 XCODEBUILD_SETTINGS = ("CODE_SIGNING_ALLOWED=NO", "COMPILER_INDEX_STORE_ENABLE=NO")
+WARM_TESTS = {
+    ("MingaTests", "ConformanceTranscriptTests/corpusIsPopulated()"),
+    ("MingaHostedTests", "EditorFocusPolicyTests/lifecycleAppliesOnlyDecodedOwner()"),
+}
+MUTATION_PATHS = {
+    "background": "macos/Sources/Renderer/CoreTextMetalRenderer.swift",
+    "spacing": "macos/Sources/Views/Editor/EditorNSView+IME.swift",
+    "scroll": "macos/Sources/Views/Editor/EditorNSView+Scroll.swift",
+}
 FIXES = {
     "background": "6ab625b2c797a170f44e3ba82e535095846c94ce",
     "spacing": "966352a7c25abd239a3de80047fa29a1be22a626",
@@ -31,14 +41,9 @@ BEHAVIORAL_FAILURES = {
         "[pixels3520.spacing.ime-height]": ("rect.height", "spacedHeight", "<", "0.001"),
         "[pixels3520.spacing.hit-test]": ("characterIndex", "screenPoint", "==", "323"),
     }),
-    "scroll": ("conformanceScrollPublicationUsesCapturedCommit", {
-        "[pixels3520.scroll.unpresented]": ("visibleEditorSnapshot", "initial.frameSeq", "=="),
-        "[pixels3520.scroll.acknowledged-lines]": ("draw.unconfirmedLines", "==", "1"),
-        "[pixels3520.scroll.confirmed-anchor]": ("draw.lastConfirmedAnchorTop", "==", "11"),
-        "[pixels3520.scroll.draw-offset]": ("draw.presentation", "offset", "draw.cellHeight", "=="),
-        "[pixels3520.scroll.published-echo]": ("visibleEditorSnapshot", "echo.frameSeq", "=="),
-        "[pixels3520.scroll.repeated-lines]": ("repeated.unconfirmedLines", "==", "1"),
-        "[pixels3520.scroll.repeated-offset]": ("repeated.presentation", "offset", "draw.cellHeight", "=="),
+    "scroll": ("thumbDragDrawUsesCapturedCommit", {
+        "[pixels3520.scroll.captured-thumb-offset]": ("firstDraw.presentation", "offset.y", "firstDraw.cellHeight", "=="),
+        "[pixels3520.scroll.repeated-thumb-offset]": ("repeatedDraw.presentation", "offset.y", "repeatedDraw.cellHeight", "=="),
     }),
 }
 
@@ -74,17 +79,16 @@ def capture(*command):
     return subprocess.check_output(command, cwd=ROOT, text=True).strip()
 
 
-def run_test(root, label, selectors=(), action="test-without-building", derived=None):
+def run_test(root, label, selectors, action="test-without-building", build_settings=()):
     bundle = OUT / (label + "-" + str(time.time_ns()) + ".xcresult")
     command = ["xcodebuild", action, "-scheme", "MingaUnitTests", "-configuration", "Debug",
-               "-derivedDataPath", str(derived or root / "macos/DerivedData"),
-               "-resultBundlePath", str(bundle), *XCODEBUILD_SETTINGS, *selectors]
-    environment = dict(os.environ, MIX_DEPS_PATH=str(ROOT / "deps"),
-                       MIX_BUILD_PATH=str(root / "_build" / os.environ.get("MIX_ENV", "dev")))
+               "-derivedDataPath", str(root / "macos/DerivedData"),
+               "-resultBundlePath", str(bundle), *XCODEBUILD_SETTINGS, *build_settings, *selectors]
+    if action == "test":
+        command.append("-showBuildTimingSummary")
     start = time.monotonic()
     with (OUT / (label + ".log")).open("w") as log:
-        result = subprocess.run(command, cwd=root / "macos", env=environment,
-                                stdout=log, stderr=subprocess.STDOUT)
+        result = subprocess.run(command, cwd=root / "macos", stdout=log, stderr=subprocess.STDOUT)
     seconds = time.monotonic() - start
     summary = None
     tests = None
@@ -115,35 +119,57 @@ def replace_once(source, old, new):
     return source.replace(old, new, 1)
 
 
-def mutate(root, kind):
+@contextmanager
+def apply_mutation(root, kind):
+    path = root / MUTATION_PATHS[kind]
+    original = path.read_bytes()
+    source = original.decode("utf-8")
     if kind == "background":
-        path = root / "macos/Sources/Renderer/CoreTextMetalRenderer.swift"
-        source = path.read_text()
-        start = source.index("                if windowBounds.width > 0,\n                   let fill = CoreTextMetalRenderer.windowBackgroundFillBounds(")
+        # Keep the conversation prompt's fill. The historical fix concerned the regular editor pane.
+        start = source.index("                } else if windowBounds.width > 0, contentFrameBottomPx > contentTopPx {")
         end = source.index("\n\n                let residentCursorline", start)
-        path.write_text(source[:start] + source[end:])
-        return
-    if kind == "spacing":
-        path = root / "macos/Sources/Views/Editor/EditorNSView+IME.swift"
-        source = path.read_text()
+        source = source[:start] + "                }" + source[end:]
+    elif kind == "spacing":
         # #2674's inverse in today's refactored production cursor-rect owner.
         source = replace_once(source,
-            "let y = CGFloat(surface.paneGeometry.textRect.row) * effectiveCellHeight + CGFloat(cursorRow) * effectiveCellHeight - localOffset.y",
-            "let y = CGFloat(surface.paneGeometry.textRect.row) * cellHeight + CGFloat(cursorRow) * cellHeight - localOffset.y")
+            "let y = contentFrame.minY + CGFloat(cursorRow) * effectiveCellHeight - localOffset.y",
+            "let y = contentFrame.minY + CGFloat(cursorRow) * cellHeight - localOffset.y")
         source = replace_once(source,
             "return NSRect(x: x, y: y, width: cellWidth, height: effectiveCellHeight)",
             "return NSRect(x: x, y: y, width: cellWidth, height: cellHeight)")
         source = replace_once(source, "let row = max(0, Int(point.y / effectiveCellHeight))",
                               "let row = max(0, Int(point.y / cellHeight))")
     else:
-        path = root / "macos/Sources/Views/Editor/EditorNSView+Scroll.swift"
-        source = path.read_text()
-        # #3397's inverse consumes the visible snapshot instead of this draw's captured committed echo.
-        # This is not a fabricated Metal state.
+        # Before #3397, thumb reconciliation re-read the dispatcher instead of using the draw's captured commit.
         source = replace_once(source,
-            "let scrolling = advancePresentationScrollAnimation(snapshot: committedSnapshot, now: now)",
-            "let scrolling = editorPresentationSnapshot.map { advancePresentationScrollAnimation(snapshot: $0, now: now) } ?? false")
-    path.write_text(source)
+            "let committed = committedThumbDrag(for: session.windowId, in: committedSnapshot)",
+            "let committed = committedThumbDrag(for: session.windowId, in: dispatcher.committedEditorSnapshot)")
+    try:
+        path.write_text(source, encoding="utf-8")
+        yield
+    finally:
+        # Rewrite rather than restoring the old mtime: the next Xcode build must see this change.
+        path.write_bytes(original)
+
+
+@contextmanager
+def mutation_worktree(revision):
+    with tempfile.TemporaryDirectory(prefix="minga-pixel-mutation-") as directory:
+        worktree = Path(directory) / "source"
+        subprocess.run(["git", "worktree", "add", "--detach", str(worktree), revision], cwd=ROOT, check=True)
+        try:
+            archives = ("rust/target/release/libminga_macos_core.a", "rust/target/debug/libminga_macos_core.a")
+            archive = next((path for path in archives if (ROOT / path).is_file() and (ROOT / path).stat().st_size > 0), None)
+            if archive is None:
+                raise RuntimeError("The native gate did not leave a Rust macOS core archive for the mutation build")
+            for relative in (*GENERATED_PROTOCOL_FILES, archive):
+                destination = worktree / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / relative, destination)
+            subprocess.run(["xcodegen", "generate"], cwd=worktree / "macos", check=True)
+            yield worktree
+        finally:
+            subprocess.run(["git", "worktree", "remove", "--force", str(worktree)], cwd=ROOT, check=True)
 
 
 def selected_behavioral_case(node, function):
@@ -177,6 +203,36 @@ def selected_test_records(run):
         children = node.get("children", [])
         return isinstance(children, list) and all(visit(child, lineage) for child in children)
     return records if all(visit(root, ()) for root in roots) else None
+
+
+def clean_warm_run(run):
+    summary = run.get("summary")
+    records = selected_test_records(run)
+    if not (run.get("exit_code") == 0 and isinstance(summary, dict) and records
+            and summary.get("result") == "Passed" and summary.get("failedTests") == 0
+            and not summary.get("testFailures") and summary.get("skippedTests", 0) == 0
+            and summary.get("expectedFailures", 0) == 0
+            and summary.get("passedTests") == summary.get("totalTestCount") == len(WARM_TESTS)):
+        return False
+    remaining = set(WARM_TESTS)
+    remaining_bundles = {bundle for bundle, _ in WARM_TESTS}
+    for node, ancestors in records:
+        if node["nodeType"] == "Failure Message" or node.get("result") not in (None, "Passed"):
+            return False
+        if node["nodeType"] == "Unit test bundle":
+            name = node.get("name")
+            if not isinstance(name, str) or name not in remaining_bundles:
+                return False
+            remaining_bundles.remove(name)
+        if node["nodeType"] == "Test Case":
+            bundle = next((parent.get("name") for parent in ancestors if parent["nodeType"] == "Unit test bundle"), None)
+            case = node.get("nodeIdentifier")
+            if node.get("result") != "Passed" or not isinstance(bundle, str) or not isinstance(case, str):
+                return False
+            if (bundle, case) not in remaining:
+                return False
+            remaining.remove((bundle, case))
+    return not remaining and not remaining_bundles
 
 
 def clean_selected_run(run, selection):
@@ -359,6 +415,13 @@ def main():
         save()
         if unit_result.returncode != 0 or not unit_manifest["success"]:
             raise RuntimeError("Native unit actions failed; inspect unit-bundle/results.json")
+        # Exercise both warm test bundles without repeating the full unit suite or geometry.
+        warm_selectors = [f"-only-testing:{bundle}/{test}" for bundle, test in sorted(WARM_TESTS)]
+        warm = run_test(ROOT, "warm-unit", warm_selectors, "test")
+        evidence["runs"]["warm-unit"] = warm
+        save()
+        if not clean_warm_run(warm):
+            raise RuntimeError("Warm execution did not pass in both test bundles; see " + warm["log"])
         # Reuse the verified hosted products left by the canonical unit lifecycle for focused timing.
         for label, selectors, action in [
             ("focused-warmup", without_pixels, "test-without-building"),
@@ -385,48 +448,34 @@ def main():
             raise RuntimeError("Focused pixel increment exceeds the 10-second budget")
         if args.mutations:
             cases = {
-                "background": (focused, None),
-                "spacing": (["-only-testing:MingaTests/ContentViewTests/conformanceSpacedInputGeometry(spacing:)"], "conformanceSpacedInputGeometry"),
-                "scroll": (["-only-testing:MingaTests/ContentViewTests/conformanceScrollPublicationUsesCapturedCommit()"], "conformanceScrollPublicationUsesCapturedCommit"),
+                "background": (focused, "with_pixels"),
+                "spacing": (["-only-testing:MingaTests/ContentViewTests/conformanceSpacedInputGeometry(spacing:)"], "spacing"),
+                "scroll": (["-only-testing:MingaTests/ContentViewTests/thumbDragDrawUsesCapturedCommit()"], "scroll"),
             }
-            # Controls must pass on precisely the revision whose mutants run.
-            for kind, (selectors, needle) in cases.items():
-                control = run_test(ROOT, kind + "-control", selectors)
-                evidence["mutations"][kind] = {"control": control, "historical_fix": FIXES[kind],
-                    "scope": "production-equivalent inverse after intervening refactors; not a git revert",
-                    "status": "inconclusive"}
-                save()
-                selection = "with_pixels" if kind == "background" else kind
-                if not clean_selected_run(control, selection):
-                    raise RuntimeError(kind + " control lacks complete clean selected test evidence")
-                with tempfile.TemporaryDirectory(prefix="minga-pixel-mutation-") as directory:
-                    worktree = Path(directory) / "source"
-                    subprocess.run(["git", "worktree", "add", "--detach", str(worktree), evidence["revision"]], cwd=ROOT, check=True)
-                    try:
-                        for rel_path in (*GENERATED_PROTOCOL_FILES, "rust/target/release/libminga_macos_core.a"):
-                            src = ROOT / rel_path
-                            if src.is_file():
-                                dst = worktree / rel_path
-                                dst.parent.mkdir(parents=True, exist_ok=True)
-                                shutil.copy2(src, dst)
-                        build = ROOT / "_build"
-                        if build.exists():
-                            shutil.copytree(build, worktree / "_build", dirs_exist_ok=True)
-                        mutate(worktree, kind)
-                        subprocess.run(["xcodegen", "generate"], cwd=worktree / "macos", check=True)
-                        result = run_test(worktree, kind + "-mutant", selectors, "test", Path(directory) / "DerivedData")
-                        record = evidence["mutations"][kind]
-                        record["mutant"] = result
-                        if clean_selected_run(result, selection):
-                            record["status"] = "survived"
-                        elif native_behavioral_failure(control, result, kind):
-                            record["status"] = "killed_by_named_behavioral_test"
-                        save()
-                        expected = "survived" if kind == "background" else "killed_by_named_behavioral_test"
-                        if record["status"] != expected:
-                            raise RuntimeError(kind + " mutation is " + record["status"] + "; expected " + expected)
-                    finally:
-                        subprocess.run(["git", "worktree", "remove", "--force", str(worktree)], cwd=ROOT, check=True)
+            # All mutations start from the same commit. Reusing its DerivedData lets Xcode compile only the changed files after the first build.
+            prebuilt = ("MINGA_APP_PROTOCOL_PREGENERATED=1", "MINGA_RUST_CORE_PREBUILT=1")
+            with mutation_worktree(evidence["revision"]) as worktree:
+                for kind, (selectors, selection) in cases.items():
+                    control = after if kind == "background" else run_test(ROOT, kind + "-control", selectors)
+                    record = evidence["mutations"][kind] = {
+                        "control": control, "historical_fix": FIXES[kind],
+                        "scope": "production-equivalent inverse after intervening refactors; not a git revert",
+                        "status": "inconclusive",
+                    }
+                    save()
+                    if not clean_selected_run(control, selection):
+                        raise RuntimeError(kind + " control lacks complete clean selected test evidence; see " + control["log"])
+                    with apply_mutation(worktree, kind):
+                        result = run_test(worktree, kind + "-mutant", selectors, "test", prebuilt)
+                    record["mutant"] = result
+                    if clean_selected_run(result, selection):
+                        record["status"] = "survived"
+                    elif native_behavioral_failure(control, result, kind):
+                        record["status"] = "killed_by_named_behavioral_test"
+                    save()
+                    expected = "survived" if kind == "background" else "killed_by_named_behavioral_test"
+                    if record["status"] != expected:
+                        raise RuntimeError(kind + " mutation is " + record["status"] + "; expected " + expected)
     except Exception as error:
         evidence["error"] = str(error)
         raise
