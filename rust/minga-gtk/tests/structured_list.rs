@@ -394,7 +394,7 @@ fn exercise_drawers() {
 
     // 7. Secondary-click (button 3) on a drawer row emits surface_action "act_menu"
     // without blocking primary click ("visit").
-    sent.borrow_mut().clear();
+    qf_sent.borrow_mut().clear();
     let mut containers = Vec::new();
     collect_widgets(
         &qf_widget,
@@ -415,7 +415,7 @@ fn exercise_drawers() {
         .expect("row button");
     first_btn.emit_clicked();
     assert_eq!(
-        sent.borrow().as_slice(),
+        qf_sent.borrow().as_slice(),
         &[
             (
                 StructuredListSurface::Quickfix as u8,

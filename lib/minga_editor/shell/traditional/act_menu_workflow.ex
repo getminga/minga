@@ -556,6 +556,8 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
 
   @spec tree_choices(State.t(), boolean()) :: {[ActMenu.choice()], [ActMenu.choice()]}
   defp tree_choices(state, dir?) do
+    cua? = state.interaction.editing_model == :cua
+
     lead = [
       {"This entry", "↩", if(dir?, do: "Toggle folder", else: "Open"), "↩", "", false,
        {:file_tree, :primary}}
@@ -564,20 +566,22 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
     entry =
       if dir? do
         [
-          {"This folder", "f", "New file…", "a", "", false, {:file_tree, :new_file}},
-          {"This folder", "d", "New folder…", "A", "", false, {:file_tree, :new_folder}}
+          {"This folder", "f", "New file…", tree_hint(cua?, "a"), "", false,
+           {:file_tree, :new_file}},
+          {"This folder", "d", "New folder…", tree_hint(cua?, "A"), "", false,
+           {:file_tree, :new_folder}}
         ]
       else
         [{"This entry", "s", "Open in split", "", "", false, {:file_tree, :open_in_split}}]
       end
 
     common = [
-      {"This entry", "r", "Rename", "R", "", false, {:file_tree, :rename}},
+      {"This entry", "r", "Rename", tree_hint(cua?, "R"), "", false, {:file_tree, :rename}},
       {"This entry", "u", "Duplicate", "", "", false, {:file_tree, :duplicate}},
-      {"This entry", "p", "Copy path", "y", "", false, {:file_tree, :copy_path}},
+      {"This entry", "p", "Copy path", tree_hint(cua?, "y"), "", false, {:file_tree, :copy_path}},
       {"This entry", "l", "Copy relative path", "", "", false, {:file_tree, :copy_relative}},
-      {"This entry", "x", "Move to Trash", "d", "Removes this entry from the project", true,
-       {:file_tree, :delete}}
+      {"This entry", "x", "Move to Trash", tree_hint(cua?, "d"),
+       "Removes this entry from the project", true, {:file_tree, :delete}}
     ]
 
     native =
@@ -594,6 +598,10 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
 
     {lead, entry ++ common ++ native}
   end
+
+  @spec tree_hint(boolean(), String.t()) :: String.t()
+  defp tree_hint(true, _key), do: ""
+  defp tree_hint(false, key), do: key
 
   @spec reveal_label(Capabilities.t()) :: String.t() | nil
   defp reveal_label(%Capabilities{platform: :macos}), do: "Reveal in Finder"

@@ -1228,6 +1228,23 @@ defmodule MingaEditor.Input.ActMenuTest do
     refute "Reveal in Finder" in tui_labels
     refute "Reveal in File Manager" in tui_labels
     refute "Open in Terminal" in tui_labels
+
+    cua_dir_menu =
+      macos_state
+      |> put_in([Access.key(:interaction), Access.key(:editing_model)], :cua)
+      |> ActMenuWorkflow.open_target(
+        {:file_tree, gen, MingaEditor.FileTree.Row.id_for(dir_entry)}
+      )
+      |> ActMenuWorkflow.current()
+      |> ActMenu.model()
+
+    assert [%{hint: "↩"}] = cua_dir_menu.lead
+    cua_dir_hints = Map.new(cua_dir_menu.rows, &{&1.label, &1.hint})
+    assert cua_dir_hints["New file…"] == ""
+    assert cua_dir_hints["New folder…"] == ""
+    assert cua_dir_hints["Rename"] == ""
+    assert cua_dir_hints["Copy path"] == ""
+    assert cua_dir_hints["Move to Trash"] == ""
   end
 
   test "surface_action act_menu on StructuredList surfaces that do not handle it is ignored cleanly" do
