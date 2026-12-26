@@ -357,13 +357,13 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
         click_reach: {:pending, 6173},
         checks: [
           Check.new(
-            "Servus. onboarding step 3 shows AI and models, Finish CTA, and truthful footnotes",
+            "Servus. onboarding step 3 shows AI and models, expected CTA, and truthful footnotes",
             fn model ->
               onb = model.ui.onboarding
               assert onb.visible?
               assert onb.step_index == 2
-              assert Enum.map(onb.steps, & &1.id) == ["keys", "appearance", "ai"]
-              assert onb.nav.next_label == "Finish"
+              assert Enum.map(onb.steps, & &1.id) == expected_onboarding_steps(onb)
+              assert onb.nav.next_label == expected_ai_next_label(onb)
               assert onb.nav.can_back?
               assert onb.ai.credentials_note != ""
               assert onb.ai.config_preview_footnote =~ "credentials.json"
@@ -575,10 +575,17 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
   defp onboarding_step?(%Model{}, _step_id), do: false
 
   @spec expected_onboarding_steps(map()) :: [String.t()]
-  defp expected_onboarding_steps(_onb), do: ["keys", "appearance", "ai"]
+  defp expected_onboarding_steps(%{appearance: %{font_zoom_hint: ""}}),
+    do: ["keys", "appearance", "ai"]
+
+  defp expected_onboarding_steps(_onb), do: ["keys", "appearance", "ai", "integrations"]
 
   @spec expected_appearance_next_label(map()) :: String.t()
   defp expected_appearance_next_label(_onb), do: "Next: AI and models"
+
+  @spec expected_ai_next_label(map()) :: String.t()
+  defp expected_ai_next_label(%{appearance: %{font_zoom_hint: ""}}), do: "Finish"
+  defp expected_ai_next_label(_onb), do: "Next: Integrations"
 
   @doc "True when the frame shows the project home for `place`: a project, a folder without markers, or no project."
   @spec home_view?(Model.t(), :project | :folder | :outside) :: boolean()

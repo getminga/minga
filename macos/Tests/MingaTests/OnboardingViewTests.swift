@@ -1019,4 +1019,283 @@ struct OnboardingViewTests {
         #expect(failedController.orderedControls().contains(.retryFailed))
         #expect(!failedController.orderedControls().contains(.openHome))
     }
+
+    @Test("OnboardingView renders Step 4 Integrations across themes, widths, 0-detected rows, and SSH chips")
+    func stepFourVariantsAndNarrow() {
+        let themes = ["catppuccin_frappe", "catppuccin_latte", "astrodark"]
+        for theme in themes {
+            for width: CGFloat in [1440, 1160, 480] {
+                let state = OnboardingState()
+                state.update(snapshot: PreviewFixtures.onboardingIntegrationsSnapshot(
+                    theme: theme,
+                    mcpMode: 1,
+                    remoteDraft: "not a valid host!!",
+                    canAddRemote: false,
+                    remoteError: "Enter a valid SSH target like user@devbox or user@host.tailnet."
+                ))
+                let view = host(OnboardingView(state: state, sendAction: nil), size: CGSize(width: width, height: 820))
+                #expect(view.bounds.width == width)
+            }
+        }
+
+        // Detected harnesses + distinct port-aware SSH chips
+        let detectedState = OnboardingState()
+        detectedState.update(snapshot: PreviewFixtures.onboardingIntegrationsSnapshot(
+            mcpMode: 2,
+            harnesses: [
+                OnboardingMcpHarness(id: "claude", label: "Claude Code", detected: true, selectable: true, selected: true),
+                OnboardingMcpHarness(id: "antigravity", label: "Antigravity", detected: false, selectable: true, selected: false),
+                OnboardingMcpHarness(id: "codex", label: "Codex", detected: false, selectable: false, selected: false, installHint: "Install the Codex CLI (`codex` on PATH) to enable automatic MCP setup."),
+                OnboardingMcpHarness(id: "cursor", label: "Cursor", detected: true, selectable: true, selected: true),
+            ],
+            remoteHosts: [
+                OnboardingRemoteHost(id: "dev@box", display: "dev@box", host: "box", user: "dev", hasPort: false, port: 0),
+                OnboardingRemoteHost(id: "dev@box:22", display: "dev@box:22", host: "box", user: "dev", hasPort: true, port: 22),
+                OnboardingRemoteHost(id: "dev@box:2222", display: "dev@box:2222", host: "box", user: "dev", hasPort: true, port: 2222),
+            ],
+            remoteDraft: "ops@build.tailnet",
+            canAddRemote: true
+        ))
+        let detectedView = host(OnboardingView(state: detectedState, sendAction: nil), size: CGSize(width: 1160, height: 820))
+        #expect(detectedView.bounds.width == 1160)
+    }
+
+    @Test("FrontendActionComposition maps every Step 4 OnboardingView.Action to surface 194")
+    func stepFourActionComposition() {
+        let surface: Wire.SurfaceID = .singleton(.onboarding)
+        let offer = Wire.SurfaceID.singletonOffer
+        #expect(FrontendActionComposition.outbound(.setMcpServer(0)) == .surfaceAction(surface: surface, offer: offer, actionID: "set_mcp_server", rowID: 0))
+        #expect(FrontendActionComposition.outbound(.setMcpServer(2)) == .surfaceAction(surface: surface, offer: offer, actionID: "set_mcp_server", rowID: 2))
+        #expect(FrontendActionComposition.outbound(.toggleMcpHarness(harnessID: "cursor")) == .surfaceActionPayload(surface: surface, offer: offer, actionID: "toggle_mcp_harness", rowID: 0, auxID: 0, payload: "cursor"))
+        #expect(FrontendActionComposition.outbound(.remoteHostFocus(true)) == .surfaceAction(surface: surface, offer: offer, actionID: "remote_host_focus", rowID: 1))
+        #expect(FrontendActionComposition.outbound(.remoteHostFocus(false)) == .surfaceAction(surface: surface, offer: offer, actionID: "remote_host_focus", rowID: 0))
+        #expect(FrontendActionComposition.outbound(.remoteHostChange("dev@box:2222")) == .surfaceActionPayload(surface: surface, offer: offer, actionID: "remote_host_change", rowID: 0, auxID: 0, payload: "dev@box:2222"))
+        #expect(FrontendActionComposition.outbound(.remoteHostAdd) == .surfaceAction(surface: surface, offer: offer, actionID: "remote_host_add", rowID: 0))
+        #expect(FrontendActionComposition.outbound(.remoteHostRemove(hostID: "dev@box:22")) == .surfaceActionPayload(surface: surface, offer: offer, actionID: "remote_host_remove", rowID: 0, auxID: 0, payload: "dev@box:22"))
+    }
+
+    @Test("OnboardingKeyboardController traverses Step 4 with Tab/Shift+Tab, skips CLI-backed unavailable rows, and isolates SSH typing")
+    func stepFourKeyboardTraversalAndActivation() {
+        var sent: [OnboardingView.Action] = []
+        let state = OnboardingState()
+        state.update(snapshot: PreviewFixtures.onboardingIntegrationsSnapshot(
+            mcpMode: 1,
+            remoteHosts: [
+                OnboardingRemoteHost(id: "dev@box", display: "dev@box", host: "box", user: "dev", hasPort: false, port: 0),
+                OnboardingRemoteHost(id: "dev@box:22", display: "dev@box:22", host: "box", user: "dev", hasPort: true, port: 22),
+                OnboardingRemoteHost(id: "dev@box:2222", display: "dev@box:2222", host: "box", user: "dev", hasPort: true, port: 2222),
+            ],
+            remoteDraft: "ops@build.tailnet",
+            canAddRemote: false
+        ))
+
+        let controller = OnboardingKeyboardController()
+        controller.sync(state: state, sendAction: { sent.append($0) })
+
+        // With 0 detected harnesses: Antigravity and Cursor are selectable (file-backed); Claude Code and Codex are omitted (CLI-backed).
+        // Disabled + Add server is omitted while canAddRemote == false.
+        let expectedWithoutAdd: [OnboardingKeyboardController.Control] = [
+            .mcpMode(0), .mcpMode(1), .mcpMode(2),
+            .mcpHarness("antigravity"), .mcpHarness("cursor"),
+            .remoteHostField,
+            .remoteHostRemove("dev@box"),
+            .remoteHostRemove("dev@box:22"),
+            .remoteHostRemove("dev@box:2222"),
+            .copyConfigPreview,
+            .back, .next,
+            .step("keys"), .step("appearance"), .step("ai"), .step("integrations"),
+            .skip,
+        ]
+        #expect(controller.orderedControls() == expectedWithoutAdd)
+
+        // Enable Add server and confirm it joins the loop right after remoteHostField.
+        state.update(snapshot: PreviewFixtures.onboardingIntegrationsSnapshot(
+            mcpMode: 1,
+            remoteHosts: [
+                OnboardingRemoteHost(id: "dev@box", display: "dev@box", host: "box", user: "dev", hasPort: false, port: 0),
+                OnboardingRemoteHost(id: "dev@box:22", display: "dev@box:22", host: "box", user: "dev", hasPort: true, port: 22),
+                OnboardingRemoteHost(id: "dev@box:2222", display: "dev@box:2222", host: "box", user: "dev", hasPort: true, port: 2222),
+            ],
+            remoteDraft: "ops@build.tailnet",
+            canAddRemote: true
+        ))
+        controller.sync(state: state, sendAction: { sent.append($0) })
+        let expected: [OnboardingKeyboardController.Control] = [
+            .mcpMode(0), .mcpMode(1), .mcpMode(2),
+            .mcpHarness("antigravity"), .mcpHarness("cursor"),
+            .remoteHostField, .remoteHostAdd,
+            .remoteHostRemove("dev@box"),
+            .remoteHostRemove("dev@box:22"),
+            .remoteHostRemove("dev@box:2222"),
+            .copyConfigPreview,
+            .back, .next,
+            .step("keys"), .step("appearance"), .step("ai"), .step("integrations"),
+            .skip,
+        ]
+        #expect(controller.orderedControls() == expected)
+
+        func keyEvent(keyCode: UInt16, chars: String, modifiers: NSEvent.ModifierFlags = []) -> NSEvent {
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: chars,
+                charactersIgnoringModifiers: chars,
+                isARepeat: false,
+                keyCode: keyCode
+            )!
+        }
+
+        // Forward Tab walks every control in order.
+        for control in expected {
+            #expect(controller.handleKeyDown(keyEvent(keyCode: 48, chars: "\t")))
+            #expect(controller.focusedControl == control)
+        }
+        // Shift+Tab steps backward onto .step("integrations").
+        #expect(controller.handleKeyDown(keyEvent(keyCode: 48, chars: "\t", modifiers: [.shift])))
+        #expect(controller.focusedControl == .step("integrations"))
+
+        // Focused SSH TextField emits remoteHostFocus(true) and passes Space/Return through for native editing.
+        controller.focusedControl = .remoteHostAdd
+        #expect(controller.handleKeyDown(keyEvent(keyCode: 48, chars: "\t", modifiers: [.shift])))
+        #expect(controller.focusedControl == .remoteHostField)
+        #expect(sent.contains(.remoteHostFocus(true)))
+        let beforeTyping = sent.count
+        #expect(!controller.handleKeyDown(keyEvent(keyCode: 49, chars: " ")))
+        #expect(!controller.handleKeyDown(keyEvent(keyCode: 36, chars: "\r")))
+        #expect(sent.count == beforeTyping)
+
+        // Stepping forward off .remoteHostField emits remoteHostFocus(false) and activates + Add server on Space.
+        #expect(controller.handleKeyDown(keyEvent(keyCode: 48, chars: "\t")))
+        #expect(controller.focusedControl == .remoteHostAdd)
+        #expect(sent.last == .remoteHostFocus(false))
+        #expect(controller.handleKeyDown(keyEvent(keyCode: 49, chars: " ")))
+        #expect(sent.last == .remoteHostAdd)
+
+        // Activate MCP segment, harness toggle, and exact port-aware chip removal via Return/Space.
+        controller.focusedControl = .mcpMode(2)
+        #expect(controller.handleKeyDown(keyEvent(keyCode: 36, chars: "\r")))
+        #expect(sent.last == .setMcpServer(2))
+
+        controller.focusedControl = .mcpHarness("cursor")
+        #expect(controller.handleKeyDown(keyEvent(keyCode: 49, chars: " ")))
+        #expect(sent.last == .toggleMcpHarness(harnessID: "cursor"))
+
+        controller.focusedControl = .remoteHostRemove("dev@box:22")
+        #expect(controller.handleKeyDown(keyEvent(keyCode: 36, chars: "\r")))
+        #expect(sent.last == .remoteHostRemove(hostID: "dev@box:22"))
+
+        // Return on .next is left unhandled by modal Space/Return shortcut so normal Finish/Next path owns it.
+        controller.focusedControl = .next
+        let beforeNextReturn = sent.count
+        #expect(!controller.handleKeyDown(keyEvent(keyCode: 36, chars: "\r")))
+        #expect(sent.count == beforeNextReturn)
+    }
+
+    @Test("Focused SSH host TextField isolates keyboard focus and preserves rapid edit and reversal")
+    func remoteHostTextFieldFocusIsolation() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 200),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let contentView = try #require(window.contentView)
+        let editorView = NSView(frame: contentView.bounds)
+        contentView.addSubview(editorView)
+        let policy = EditorFocusPolicy(editorView: editorView, focusOwnerState: FocusOwnerState())
+        policy.attach(to: window)
+        policy.focusOwnerDidChange(Wire.FocusOwner(responder: Wire.FocusOwner.Responder.editorView.rawValue, surface: 0, windowID: 0, generation: 0))
+
+        var sent: [OnboardingView.Action] = []
+        var draft = ""
+        let field = OnboardingNSTextField(frame: NSRect(x: 10, y: 10, width: 200, height: 20))
+        field.isEditable = true
+        let coordinator = OnboardingTextField.Coordinator(
+            text: Binding(get: { draft }, set: { draft = $0 }),
+            onFocusChange: { sent.append(.remoteHostFocus($0)) },
+            onTextChange: { sent.append(.remoteHostChange($0)) },
+            onSubmit: { sent.append(.remoteHostAdd); sent.append(.remoteHostFocus(false)) },
+            onCancel: { sent.append(.remoteHostFocus(false)) },
+            onTab: { _ in sent.append(.remoteHostFocus(false)) }
+        )
+        field.delegate = coordinator
+        field.focusCoordinator = coordinator
+        contentView.addSubview(field)
+
+        coordinator.reconcileFocusPolicy(policy, field: field, wantsFocus: true, focusRequestID: 1)
+        #expect(window.firstResponder === field || window.firstResponder === field.currentEditor())
+
+        coordinator.controlTextDidBeginEditing(Notification(name: NSControl.textDidBeginEditingNotification, object: field))
+        field.stringValue = "dev@box:2222"
+        coordinator.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        field.stringValue = "dev@box:22"
+        coordinator.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+
+        #expect(sent == [
+            .remoteHostFocus(true),
+            .remoteHostChange("dev@box:2222"),
+            .remoteHostChange("dev@box:22"),
+        ])
+
+        // Escape blurs cleanly and releases focus lease.
+        let textView = (field.currentEditor() as? NSTextView) ?? NSTextView()
+        #expect(coordinator.control(field, textView: textView, doCommandBy: #selector(NSResponder.cancelOperation(_:))))
+        #expect(sent.last == .remoteHostFocus(false))
+        policy.detach()
+    }
+
+    @Test("Finish handles restart-pending mode and partial harness registration on the 4-step macOS shell")
+    func fourStepFinishRestartPendingAndPartialHarness() {
+        let state = OnboardingState()
+        state.update(snapshot: PreviewFixtures.onboardingIntegrationsSnapshot(
+            mcpMode: 2,
+            harnesses: [
+                OnboardingMcpHarness(id: "claude", label: "Claude Code", detected: true, selectable: true, selected: true, result: 1, resultDetail: "Updated ~/.claude.json"),
+                OnboardingMcpHarness(id: "antigravity", label: "Antigravity", detected: false, selectable: true, selected: false),
+                OnboardingMcpHarness(id: "codex", label: "Codex", detected: false, selectable: false, selected: false, installHint: "Install the Codex CLI (`codex` on PATH) to enable automatic MCP setup."),
+                OnboardingMcpHarness(id: "cursor", label: "Cursor", detected: true, selectable: true, selected: true, result: 2, resultDetail: "Permission denied writing ~/.cursor/mcp.json"),
+            ],
+            finish: OnboardingFinishResult(
+                phase: 2,
+                applyOutcome: 4,
+                statusText: "Saved for next launch",
+                recoveryText: "One MCP harness could not be updated.",
+                restartSummary: "MCP settings written for :sessions; live server stays :read_only until restart.",
+                canRetry: true,
+                canOpenHome: true,
+                canContinueToHome: false
+            )
+        ))
+        let view = host(OnboardingView(state: state, sendAction: nil), size: CGSize(width: 1160, height: 860))
+        #expect(view.bounds.width == 1160)
+
+        var sent: [OnboardingView.Action] = []
+        let controller = OnboardingKeyboardController()
+        controller.sync(state: state, sendAction: { sent.append($0) })
+        let controls = controller.orderedControls()
+        #expect(controls.contains(.retryFailed))
+        #expect(controls.contains(.openHome))
+
+        // Only Retry and Open Home appear when permitted by the BEAM.
+        state.update(snapshot: PreviewFixtures.onboardingIntegrationsSnapshot(
+            mcpMode: 2,
+            finish: OnboardingFinishResult(
+                phase: 2,
+                applyOutcome: 4,
+                statusText: "Saved for next launch",
+                recoveryText: "Restart Minga to enable :sessions.",
+                restartSummary: "Effective mode is :off until restart.",
+                canRetry: false,
+                canOpenHome: false,
+                canContinueToHome: true
+            )
+        ))
+        controller.sync(state: state, sendAction: { sent.append($0) })
+        #expect(!controller.orderedControls().contains(.retryFailed))
+        #expect(controller.orderedControls().contains(.openHome))
+    }
 }

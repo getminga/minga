@@ -207,6 +207,18 @@ nonisolated public enum FrontendActionComposition {
             .onboardingRetryFailed
         case .openHome:
             .onboardingOpenHome
+        case .setMcpServer(let mode):
+            .surfaceAction(surface: surface, offer: offer, actionID: "set_mcp_server", rowID: UInt64(mode))
+        case .toggleMcpHarness(let harnessID):
+            .surfaceActionPayload(surface: surface, offer: offer, actionID: "toggle_mcp_harness", rowID: 0, auxID: 0, payload: harnessID)
+        case .remoteHostFocus(let focused):
+            .surfaceAction(surface: surface, offer: offer, actionID: "remote_host_focus", rowID: focused ? 1 : 0)
+        case .remoteHostChange(let text):
+            .surfaceActionPayload(surface: surface, offer: offer, actionID: "remote_host_change", rowID: 0, auxID: 0, payload: text)
+        case .remoteHostAdd:
+            .surfaceAction(surface: surface, offer: offer, actionID: "remote_host_add", rowID: 0)
+        case .remoteHostRemove(let hostID):
+            .surfaceActionPayload(surface: surface, offer: offer, actionID: "remote_host_remove", rowID: 0, auxID: 0, payload: hostID)
         }
     }
 
