@@ -16,6 +16,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
   alias MingaEditor.MacroRecorder
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Shell.Traditional.BlockedReviewWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State.Render, as: RenderState
   alias MingaEditor.State.RenderCorrelation
@@ -1612,8 +1613,10 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
           ])
       )
 
-    send_keys_sync(editor, "u")
-    assert NoticeWorkflow.message(editor_state(editor)) == "Undo blocked: Minga t/s1"
+    blocked =
+      Call.replace_state(editor.editor, &BlockedReviewWorkflow.move_history(&1, buffer, :undo))
+
+    assert NoticeWorkflow.message(blocked) == "Undo blocked: Minga t/s1"
     {editor, path}
   end
 

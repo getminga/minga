@@ -27,8 +27,10 @@ defmodule Minga.Buffer.EditDeltaTest do
     kept |> Enum.reverse() |> List.flatten() |> Kernel.++(Enum.drop(base, position))
   end
 
-  defp edit_script(line_count) do
-    gen all(steps <- list_of({integer(0..1_000), integer(0..3), integer(0..3)}, max_length: 30)) do
+  defp edit_script(line_count, min_length \\ 0) do
+    step = {integer(0..1_000), integer(0..3), integer(0..3)}
+
+    gen all(steps <- list_of(step, min_length: min_length, max_length: 30)) do
       {script, _count} =
         Enum.map_reduce(steps, line_count, fn {at, removed, added}, count ->
           start = rem(at, count)
@@ -116,11 +118,7 @@ defmodule Minga.Buffer.EditDeltaTest do
     end
 
     property "the splices span the same lines as the single bounding range" do
-      check all(
-              line_count <- integer(1..60),
-              script <- edit_script(line_count),
-              script != []
-            ) do
+      check all(line_count <- integer(1..60), script <- edit_script(line_count, 1)) do
         deltas =
           Enum.map(script, fn {start, old_end, new_end} -> delta(start, old_end, new_end) end)
 

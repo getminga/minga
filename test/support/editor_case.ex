@@ -362,7 +362,8 @@ defmodule Minga.Test.EditorCase do
     editor_opts =
       if project_root, do: [{:project_root, project_root} | editor_opts], else: editor_opts
 
-    editor_opts = Keyword.take(opts, [:parser_manager, :parser_query_timeout]) ++ editor_opts
+    editor_opts =
+      Keyword.take(opts, [:keymap_server, :parser_manager, :parser_query_timeout]) ++ editor_opts
 
     generation =
       start_supervised!(Supervisor.child_spec({MingaEditor, editor_opts}, id: make_ref()))

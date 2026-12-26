@@ -816,9 +816,9 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
     assert [%{filename: "a.ex", git_status: "M"}] = recent.items
 
     # Leaving Home stops the untracked repo watcher cleanly.
+    live_ref = Process.monitor(live_repo)
     :ok = MingaEditor.open_file(ctx.editor, outside_file)
-    _ = :sys.get_state(tracker)
-    assert Minga.Git.Repo.lookup(canonical_root) == nil
+    assert_receive {:DOWN, ^live_ref, :process, ^live_repo, _reason}
   end
 
   test "opening File tree from Project Home keeps its Git.Repo alive and updated after opening an outside file until File tree closes",
@@ -994,11 +994,16 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
         rendering: :disabled
       )
 
+    assert %Launchpad{snapshot_ref: startup_ref} = editor_state(ctx).workspace.launchpad
+
     assert_receive {:minga_event, :home_git_watched,
                     %Minga.Events.HomeGitWatchedEvent{
+                      ref: ^startup_ref,
                       mode: :add,
                       repos: [{^canonical_root, _}]
                     }}
+
+    await_tracker_watch(tracker, ctx.editor, :home, startup_ref, canonical_root)
 
     init_repo = Minga.Git.Repo.lookup(canonical_root)
     assert is_pid(init_repo)

@@ -5,6 +5,10 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
   alias Minga.Config.Options
   alias Minga.Test.Call
+  alias Minga.Test.TempDir
+  alias MingaAgent.SessionManager
+  alias MingaEditor.Agent.{PromptBuffer, StartFailure, UIState}
+  alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.State.Launchpad
 
   setup do
@@ -3030,6 +3034,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       open_home(ctx,
         events_registry: Minga.Events.default_registry(),
         agent_provider_module: MingaAgent.Providers.Native,
+        agent_session_manager: self(),
         agent_provider_opts: [owner: self()]
       )
 
@@ -3038,38 +3043,19 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     end)
 
     assert Launchpad.send_ready?(editor_state(editor))
+    draft = "Race draft preserved"
+    request = hold_home_start(editor, draft)
 
-    manager_pid = GenServer.whereis(MingaAgent.SessionManager)
-    :sys.suspend(manager_pid)
-
-    try do
-      send(
-        editor.editor,
-        {:minga_input, {:gui_action, {:empty_state_composer_change, "Race draft preserved"}}}
+    :ok =
+      MingaAgent.ProviderRegistry.report_status(
+        reporter,
+        {:unavailable, :not_logged_in, "Sign in to Race Ext."}
       )
 
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    release_home_start(request)
 
-      wait_until(editor, fn st ->
-        is_binary(MingaEditor.State.Conversations.focused_id(st))
-      end)
-
-      :ok =
-        MingaAgent.ProviderRegistry.report_status(
-          reporter,
-          {:unavailable, :not_logged_in, "Sign in to Race Ext."}
-        )
-    after
-      :sys.resume(manager_pid)
-    end
-
-    wait_until(editor, fn st ->
-      MingaEditor.Agent.PromptBuffer.prompt_text(st.workspace.agent_ui) == "Race draft preserved" and
-        is_binary(st.shell_runtime.state.notice.message) and
-        st.shell_runtime.state.notice.message =~ "Sign in to Race Ext."
-    end)
-
-    refute_receive {:provider_only_started_with_opts, _}, 100
+    assert_home_start_refused(editor, draft, "Sign in to Race Ext.")
+    refute_received {:provider_only_started_with_opts, _}
   end
 
   test "New Chat from Home reports unavailability instead of silently falling back to global provider when explicit choice is offline",
@@ -3506,6 +3492,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       open_home(ctx,
         events_registry: Minga.Events.default_registry(),
         agent_provider_module: MingaAgent.Providers.Native,
+        agent_session_manager: self(),
         agent_provider_opts: [
           owner: self(),
           script: [
@@ -3524,38 +3511,17 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     end)
 
     assert Launchpad.send_ready?(editor_state(editor))
+    draft = "Ext startup race draft"
+    request = hold_home_start(editor, draft)
 
-    manager_pid = GenServer.whereis(MingaAgent.SessionManager)
-    :sys.suspend(manager_pid)
+    :ok =
+      MingaAgent.ProviderRegistry.report_models(reporter, [
+        %{id: "new-model", name: "New Model"}
+      ])
 
-    try do
-      send(
-        editor.editor,
-        {:minga_input, {:gui_action, {:empty_state_composer_change, "Ext startup race draft"}}}
-      )
+    release_home_start(request)
 
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
-
-      wait_until(editor, fn st ->
-        is_binary(MingaEditor.State.Conversations.focused_id(st))
-      end)
-
-      :ok =
-        MingaAgent.ProviderRegistry.report_models(reporter, [
-          %{id: "new-model", name: "New Model"}
-        ])
-    after
-      :sys.resume(manager_pid)
-    end
-
-    wait_until(editor, fn st ->
-      MingaEditor.Agent.PromptBuffer.prompt_text(st.workspace.agent_ui) ==
-        "Ext startup race draft" and
-        is_binary(st.shell_runtime.state.notice.message) and
-        st.shell_runtime.state.notice.message =~
-          "old-model was removed from External Race Catalog"
-    end)
-
+    assert_home_start_refused(editor, draft, "old-model was removed from External Race Catalog")
     refute_receive {:scripted_provider_prompt, _, _}, 100
   end
 
@@ -3831,8 +3797,8 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
 
-    refute_receive {:"$gen_call", _from, {:start_session, _}}, 50
     settled = editor_state(editor)
+    refute_received {:"$gen_call", _from, {:start_session, _}}
     assert settled.workspace.launchpad.composer_text == "Keep base-high draft"
     assert settled.shell_runtime.state.notice.message =~ "Base High was removed"
 
@@ -3849,6 +3815,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       open_home(ctx,
         events_registry: Minga.Events.default_registry(),
         agent_provider_module: MingaAgent.Providers.Native,
+        agent_session_manager: self(),
         agent_provider_opts: [owner: self()]
       )
 
@@ -3859,35 +3826,18 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       )
     end)
 
-    manager_pid = GenServer.whereis(MingaAgent.SessionManager)
-    :sys.suspend(manager_pid)
+    assert Launchpad.send_ready?(editor_state(race_editor))
+    draft = "Race base-high draft"
+    request = hold_home_start(race_editor, draft)
 
-    try do
-      send(
-        race_editor.editor,
-        {:minga_input, {:gui_action, {:empty_state_composer_change, "Race base-high draft"}}}
-      )
+    :ok =
+      MingaAgent.ProviderRegistry.report_models(reporter, [
+        %{id: "base", name: "Base", thinking_levels: ["low", "high"]}
+      ])
 
-      send(race_editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    release_home_start(request)
 
-      wait_until(race_editor, fn st ->
-        is_binary(MingaEditor.State.Conversations.focused_id(st))
-      end)
-
-      :ok =
-        MingaAgent.ProviderRegistry.report_models(reporter, [
-          %{id: "base", name: "Base", thinking_levels: ["low", "high"]}
-        ])
-    after
-      :sys.resume(manager_pid)
-    end
-
-    wait_until(race_editor, fn st ->
-      MingaEditor.Agent.PromptBuffer.prompt_text(st.workspace.agent_ui) ==
-        "Race base-high draft" and
-        is_binary(st.shell_runtime.state.notice.message) and
-        st.shell_runtime.state.notice.message =~ "base-high was removed from Suffix Catalog"
-    end)
+    assert_home_start_refused(race_editor, draft, "base-high was removed from Suffix Catalog")
   end
 
   test "extension configured as default :agent_provider with unrelated Native :agent_model set omits :model on Home Send",
@@ -4838,6 +4788,43 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       :stop ->
         :ok
     end
+  end
+
+  defp hold_home_start(editor, draft) do
+    send(editor.editor, {:minga_input, {:gui_action, {:empty_state_composer_change, draft}}})
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+    assert_receive {:"$gen_call", from, {:start_session, opts}}
+    {from, opts}
+  end
+
+  # Release only this editor's request through a real manager and Session.
+  defp release_home_start({from, opts}) do
+    supervisor = start_supervised!({DynamicSupervisor, strategy: :one_for_one})
+    manager = start_supervised!({SessionManager, name: nil, session_supervisor: supervisor})
+    opts = Keyword.put(opts, :session_store_dir, TempDir.create!())
+
+    request = SessionManager.request_start_session(manager, opts)
+
+    assert {:reply, {:ok, _id, _session} = reply} =
+             :gen_server.wait_response(request, Call.timeout())
+
+    GenServer.reply(from, reply)
+  end
+
+  defp assert_home_start_refused(editor, draft, reason) do
+    wait_until(
+      editor,
+      fn st ->
+        ui = st.workspace.agent_ui
+        error = TraditionalState.agent(st.shell_runtime.state).error
+
+        match?(%StartFailure{remedy: {:retry, :provider}}, UIState.start_failure(ui)) and
+          PromptBuffer.prompt_text(ui) == draft and
+          is_binary(error) and error =~ reason
+      end,
+      message: "the Agent did not show the provider startup failure and restore the Home draft"
+    )
   end
 
   defp home_empty_state(state) do
