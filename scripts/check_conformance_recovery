@@ -273,7 +273,7 @@ def log_text(output, run):
 def producer_capture(root, output, label, commands, environment, expected_names):
     expression = ('IO.puts("' + CAPTURE_MARKER
                   + '" <> JSON.encode!(Mix.Tasks.Conformance.RecoveryScenarios.build_all()))')
-    run = run_command(["mix", "run", "-e", expression], root, output, label, commands, environment)
+    run = run_command(["mix", "run", "--no-compile", "-e", expression], root, output, label, commands, environment)
     lines = [line[len(CAPTURE_MARKER):] for line in log_text(output, run).splitlines()
              if line.startswith(CAPTURE_MARKER)]
     if run["exit_code"] != 0 or len(lines) != 1:
@@ -458,9 +458,15 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--producer-only", action="store_true", help="collect pure-test/generator proof without native claims")
     mode.add_argument("--replay-from", type=Path, default=None, help="reuse producer-only evidence directory for native replay")
+    parser.add_argument("--compiled-producer-sha", help="revision of the producer built and checked from a clean CI checkout")
+    parser.add_argument("--generated-project-sha256", help="fingerprint recorded by CI when it generated the Xcode project it built")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "conformance-recovery-evidence")
     parser.add_argument("--derived-data", type=Path, default=ROOT / "macos/DerivedData")
     args = parser.parse_args()
+    if args.compiled_producer_sha and not args.producer_only:
+        parser.error("--compiled-producer-sha requires --producer-only")
+    if args.generated_project_sha256 and args.replay_from is None:
+        parser.error("--generated-project-sha256 requires --replay-from")
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=False)
     evidence = {"status": "inconclusive", "commands": [], "runs": {}, "source": {},
@@ -476,8 +482,11 @@ def main():
         save()
         return result
 
-    def compile_producer(root, label, environment):
-        build = command(["mix", "compile"], root, label, environment)
+    def compile_producer(root, label, environment, *, relocate=False):
+        argv = ["mix", "compile"]
+        if relocate:
+            argv.append("--no-check-cwd")
+        build = command(argv, root, label, environment)
         if build["exit_code"] != 0:
             raise RuntimeError(f"{label} exited {build['exit_code']}; see {build['log']}")
 
@@ -489,11 +498,25 @@ def main():
         if revision["exit_code"] != 0:
             raise RuntimeError("Cannot identify committed HEAD")
         evidence["revision"] = log_text(output, revision).strip()
-        for argv, label in [(["git", "diff", "--name-only", "HEAD", "--", "lib", "macos/Sources",
-                              "macos/Tests", "test/conformance/corpus", "scripts/check_conformance_recovery"], "source-diff"),
-                            (["git", "ls-files", "--others", "--exclude-standard", "--", "lib",
-                              "macos/Sources", "macos/Tests", "test/conformance/corpus",
-                              "scripts/check_conformance_recovery"], "untracked-source")]:
+        if args.compiled_producer_sha:
+            if args.compiled_producer_sha != evidence["revision"]:
+                raise RuntimeError("Compiled producer revision does not match the committed proof sources")
+            evidence["compiled_producer_sha"] = args.compiled_producer_sha
+        proof_sources = [
+            ".tool-versions", ".xcodegen-version", "mix.exs", "mix.lock", "config", "mix",
+            "generated/elixir", "sdk/lib/declarations", "lib", "test/support", "test/perf", PURE_TEST,
+            "test/conformance/corpus", "docs/protocol_schema.toml", "docs/design_tokens.toml",
+            "macos", "rust", "scripts/check_conformance_recovery",
+        ]
+        project_path = "macos/Minga.xcodeproj/project.pbxproj"
+        if args.generated_project_sha256:
+            if args.generated_project_sha256 != sha256(ROOT / project_path):
+                raise RuntimeError("Current Xcode project differs from the project generated for the native build")
+            evidence["generated_project_sha256"] = args.generated_project_sha256
+            proof_sources.append(f":(exclude){project_path}")
+        for git_args, label in [(["diff", "--name-only", "HEAD"], "source-diff"),
+                                (["ls-files", "--others", "--exclude-standard"], "untracked-source")]:
+            argv = ["git", *git_args, "--", *proof_sources]
             result = command(argv, ROOT, label)
             if result["exit_code"] != 0 or log_text(output, result).strip():
                 raise RuntimeError("Evidence requires committed producer, consumer and corpus sources: " + label)
@@ -534,13 +557,16 @@ def main():
                     environment = dict(os.environ, MIX_ENV="test", MIX_DEPS_PATH=str(worktree / "deps"),
                                        MIX_BUILD_PATH=str(worktree / "_build/test"), NO_COLOR="1")
                     pure_command = ["mix", "test.llm", "--no-compile", PURE_TEST, "--seed", "0"]
-                    compile_producer(worktree, "producer-control-build", environment)
+                    # conformance.gen starts the app itself. Starting it here prevents a second implicit compile of this snapshot.
+                    generator_command = ["mix", "do", "app.start", "--no-compile", "+", "conformance.gen", "--check"]
+                    # Only CI's fresh build for this revision may bypass relocation invalidation. Local caches rebuild on relocation.
+                    compile_producer(worktree, "producer-control-build", environment, relocate=bool(args.compiled_producer_sha))
                     pure = command(pure_command, worktree, "pure-control", environment)
                     evidence["runs"]["pure-control"] = pure
                     pure_summary = re.search(r"(\d+) tests?, 0 failures?", log_text(output, pure))
                     if pure["exit_code"] != 0 or pure_summary is None or int(pure_summary[1]) == 0:
                         raise RuntimeError("Focused no-process control failed or ran zero tests")
-                    generation = command(["mix", "conformance.gen", "--check"], worktree, "generator-control", environment)
+                    generation = command(generator_command, worktree, "generator-control", environment)
                     evidence["runs"]["generator-control"] = generation
                     if generation["exit_code"] != 0 or "conformance.gen: wrote " not in log_text(output, generation):
                         raise RuntimeError("Unmutated deterministic generation control failed")
@@ -557,12 +583,12 @@ def main():
                     source.write_text(after)
                     evidence["source"]["after_sha256"] = sha256(source)
                     (output / "recovery_decision.mutant.ex").write_text(after)
-                    compile_producer(worktree, "producer-mutant-build", environment)
+                    compile_producer(worktree, "producer-mutant-build", environment, relocate=bool(args.compiled_producer_sha))
                     pure = command(pure_command, worktree, "pure-mutant", environment)
                     evidence["runs"]["pure-mutant"] = pure
                     if not exunit_generation_failure(pure, log_text(output, pure)):
                         raise RuntimeError("Pure mutant did not fail the named generation-policy assertion")
-                    generation = command(["mix", "conformance.gen", "--check"], worktree, "generator-mutant", environment)
+                    generation = command(generator_command, worktree, "generator-mutant", environment)
                     evidence["runs"]["generator-mutant"] = generation
                     if not corpus_generation_failure(generation, log_text(output, generation)):
                         raise RuntimeError("Mutant generation check did not fail on baseline committed generation")

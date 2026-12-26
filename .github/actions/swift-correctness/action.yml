@@ -213,8 +213,11 @@ runs:
       if: inputs.recovery == 'true'
       env:
         XCODE_XCCONFIG_FILE: ${{ runner.temp }}/swift-cache.xcconfig
+        GENERATED_PROJECT_SHA256: ${{ steps.swift-setup.outputs.generated-project-sha256 }}
       shell: bash
-      run: scripts/check_conformance_recovery --replay-from "$RUNNER_TEMP/conformance-recovery-producer"
+      run: |
+        scripts/check_conformance_recovery --replay-from "$RUNNER_TEMP/conformance-recovery-producer" \
+          --generated-project-sha256 "${GENERATED_PROJECT_SHA256:?}"
 
     - name: Upload recovery generation evidence
       if: ${{ !cancelled() && inputs.recovery == 'true' }}
