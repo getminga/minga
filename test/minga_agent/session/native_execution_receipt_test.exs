@@ -3,6 +3,7 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
 
   import MingaEditor.CommandStateHelpers, only: [command_state: 1, settle_effects: 2]
 
+  alias Minga.Buffer.CancellationGate
   alias Minga.Buffer.ControllableFileSystem
   alias Minga.Buffer.EditSource
   alias Minga.Buffer.FileMutation
@@ -12,6 +13,7 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
   alias MingaAgent.Event
   alias MingaAgent.ProjectView
   alias MingaAgent.Session
+  alias MingaAgent.SessionManager
   alias MingaAgent.SessionStore
   alias MingaAgent.Tool.Output
   alias MingaAgent.Tool.Spec
@@ -23,6 +25,8 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
   alias MingaEditor.PromptUI
   alias MingaEditor.Shell.Traditional.{NoticeWorkflow, RejectWorkflow, TaskRejectWrite}
   alias ReqLLM.StreamChunk
+
+  @moduletag :share_null_journal
 
   defmodule ShellResultBackend do
     @moduledoc false
@@ -237,7 +241,12 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
       "expected_revision" => FileMutation.revision("before\n", nil, {:project_view, file})
     }
 
-    opts = native_session_options(context, tool_calls: [{"write_file", args, "orphaned-write"}])
+    opts =
+      native_session_options(context,
+        tool_calls: [{"write_file", args, "orphaned-write"}],
+        session_opts: [persist?: false]
+      )
+
     session = start_supervised!({Session, opts}, restart: :temporary)
     task_id = Session.session_id(session)
 
@@ -272,9 +281,12 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
 
     refused =
       try do
-        monitor = Process.monitor(session)
-        Process.exit(session, :kill)
-        assert_receive {:DOWN, ^monitor, :process, ^session, :killed}
+        kill_registered_session(session)
+        assert CancellationGate.task_sessions(task_id) == []
+
+        assert {:error, :not_found} =
+                 SessionManager.session_for_halt(prompt.agent_connection.session_manager, task_id)
+
         refused = confirm_task_reject(prompt)
         assert NoticeWorkflow.message(refused) =~ "Nothing rejected: couldn't confirm"
         assert File.read!(origin) == "agent edit\n"
@@ -289,6 +301,24 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
     rejected = refused |> open_task_reject() |> confirm_task_reject()
     assert NoticeWorkflow.message(rejected) == "Rejected 1 change"
     assert File.read!(origin) == "original\n"
+  end
+
+  defp kill_registered_session(session) do
+    [{_id, registry_owner, :worker, _modules}] =
+      Supervisor.which_children(CancellationGate.Registry)
+
+    trace = :trace.session_create(__MODULE__, self(), [])
+
+    try do
+      assert 1 == :trace.process(trace, registry_owner, true, [:receive])
+      monitor = Process.monitor(session)
+      Process.exit(session, :kill)
+      assert_receive {:DOWN, ^monitor, :process, ^session, :killed}
+      assert_receive {:trace, ^registry_owner, :receive, {:EXIT, ^session, :killed}}
+      _ = Call.state(registry_owner)
+    after
+      :trace.session_destroy(trace)
+    end
   end
 
   defp open_task_reject(state) do

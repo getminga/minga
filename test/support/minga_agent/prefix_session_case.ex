@@ -24,13 +24,14 @@ defmodule MingaAgent.Test.PrefixSessionCase do
     end
   end
 
-  setup_all do
+  setup_all context do
     # Native stream fixtures and cost calculation use the real catalog before tool events arrive.
     # Load it before tests start their event deadlines.
     if LLMDB.epoch() == 0, do: assert([_ | _] = LLMDB.models())
 
     # The fixture OAuth file and resolver catalog are read-only across tests in a module.
-    credential_opts = ModelSelectionFixture.oauth_fixture_opts(Minga.Test.TempDir.create!())
+    fixture_dir = Minga.Test.TempDir.create!()
+    credential_opts = ModelSelectionFixture.oauth_fixture_opts(fixture_dir)
 
     resolver_opts = ModelSelectionFixture.resolver_opts(model_id: "gpt-6.1-sol")
     other = ModelSelectionFixture.resolver_opts(model_id: "other-model")[:models]
@@ -40,7 +41,17 @@ defmodule MingaAgent.Test.PrefixSessionCase do
       |> Keyword.delete(:credential_snapshot)
       |> Keyword.update!(:models, &(&1 ++ other))
 
-    %{credential_opts: credential_opts, resolver_opts: resolver_opts}
+    shared_journal =
+      if context[:share_null_journal] do
+        name = unique_name("ModuleJournal", System.unique_integer([:positive]))
+        start_journal(name, Path.join(fixture_dir, "events"), store_backend: NullEventLogBackend)
+      end
+
+    %{
+      credential_opts: credential_opts,
+      resolver_opts: resolver_opts,
+      shared_journal: shared_journal
+    }
   end
 
   setup %{credential_opts: shared_credential_opts, resolver_opts: resolver_opts} = context do
@@ -59,25 +70,7 @@ defmodule MingaAgent.Test.PrefixSessionCase do
     assert {:ok, :none} = Options.set(options_name, :agent_tool_approval, :none)
     registry = unique_name("Tools", suffix)
     start_supervised!({ToolRegistry, name: registry})
-    journal = unique_name("Journal", suffix)
-
-    event_log_backend_opts =
-      if context[:with_event_log] do
-        [store_backend_opts: [synchronous: :off]]
-      else
-        [store_backend: NullEventLogBackend]
-      end
-
-    start_supervised!(
-      {EventLog,
-       [
-         name: journal,
-         db_dir: Path.join(dir, "events"),
-         retention_sweep?: false,
-         health_check: :none
-       ] ++ event_log_backend_opts},
-      id: {:journal, suffix}
-    )
+    journal = journal_for_case(context, dir, suffix)
 
     artifact_opts = [
       name: unique_name("Artifacts", suffix),
@@ -107,6 +100,31 @@ defmodule MingaAgent.Test.PrefixSessionCase do
       store_dir: Path.join(dir, "records"),
       suffix: suffix
     }
+  end
+
+  defp journal_for_case(%{with_event_log: true}, dir, suffix) do
+    start_journal(unique_name("Journal", suffix), Path.join(dir, "events"),
+      store_backend_opts: [synchronous: :off]
+    )
+  end
+
+  defp journal_for_case(%{shared_journal: journal}, _dir, _suffix) when not is_nil(journal),
+    do: journal
+
+  defp journal_for_case(_context, dir, suffix) do
+    start_journal(unique_name("Journal", suffix), Path.join(dir, "events"),
+      store_backend: NullEventLogBackend
+    )
+  end
+
+  defp start_journal(name, dir, backend_opts) do
+    start_supervised!(
+      {EventLog,
+       [name: name, db_dir: dir, retention_sweep?: false, health_check: :none] ++ backend_opts},
+      id: name
+    )
+
+    name
   end
 
   defp maybe_private_credentials(dir, shared_credential_opts, true) do
