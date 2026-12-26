@@ -3011,6 +3011,10 @@ button.minga-structured-list-row-action {{
     color: @minga_text_muted;
 }}
 button.minga-structured-list-row-action:hover {{ background-color: alpha(@minga_text, 0.08); color: @minga_text; }}
+.minga-structured-list-extension-tabs {{
+    padding: {xs}px {sm}px;
+    border-bottom: {pixel}px solid alpha(@minga_border, 0.35);
+}}
 .minga-structured-list-extension-actions {{
     padding: {md}px {lg}px 0 {lg}px;
 }}

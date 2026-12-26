@@ -2256,6 +2256,96 @@ struct ObservatoryViewTests {
         let texts = try sut.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         #expect(texts.contains("+2 -1"))
     }
+
+    @Test("extension approval actions split on one row when wide and wrap inside bounds when narrow")
+    @MainActor func extensionApprovalActionsWrapWhenNarrow() throws {
+        func renderFrames(sidebarWidth: CGFloat) -> [String: CGRect] {
+            let contentWidth = max(0, sidebarWidth - 8 - 24 - 26)
+            let layout = ExtensionApprovalActionsLayout(
+                horizontalSpacing: Spacing.sm,
+                verticalSpacing: Spacing.xs,
+                leadingCount: 2
+            ) {
+                Text("Allow once y")
+                    .font(Typography.font(.body, weight: .medium))
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, Spacing.md)
+                    .frame(height: 24)
+                Text("Diff =")
+                    .font(Typography.font(.body, weight: .medium))
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, Spacing.md)
+                    .frame(height: 24)
+                Text("Deny n")
+                    .font(Typography.font(.body, weight: .medium))
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, Spacing.md)
+                    .frame(height: 24)
+            }
+            .frame(width: contentWidth, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+
+            let host = NSHostingView(rootView: layout)
+            let size = host.fittingSize
+            host.frame = CGRect(origin: .zero, size: size)
+            host.layoutSubtreeIfNeeded()
+
+            return ["host": CGRect(origin: .zero, size: size), "limit": CGRect(x: 0, y: 0, width: contentWidth, height: 0)]
+        }
+
+        let wide = renderFrames(sidebarWidth: 288)
+        let medium = renderFrames(sidebarWidth: 240)
+        let narrow = renderFrames(sidebarWidth: 180)
+
+        let wideHost = try #require(wide["host"])
+        let mediumHost = try #require(medium["host"])
+        let narrowHost = try #require(narrow["host"])
+        let mediumLimit = try #require(medium["limit"]).width
+        let narrowLimit = try #require(narrow["limit"]).width
+
+        #expect(wideHost.height <= 26)
+        #expect(mediumHost.width <= mediumLimit + 0.5)
+        #expect(mediumHost.height > wideHost.height)
+        #expect(narrowHost.width <= narrowLimit + 0.5)
+        #expect(narrowHost.height > wideHost.height)
+    }
+
+    @Test("extension sidebar header keeps actionable hints alongside toolbar and deduplicates shared actionIDs")
+    @MainActor func extensionSidebarHeaderKeepsCloseHintWithToolbar() throws {
+        let state = StructuredListState(surface: .extensionSidebar)
+        state.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 42,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 7,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Custom",
+            hints: [
+                Wire.StructuredListHint(key: "q", label: "Close", actionID: "close", accessibilityLabel: "Close sidebar"),
+                Wire.StructuredListHint(key: "r", label: "Refresh", actionID: "refresh", accessibilityLabel: "Refresh list"),
+            ],
+            controls: [
+                Wire.StructuredListControl(kind: .toolbar, key: "r", label: "Refresh", value: "", actionID: "refresh", accessibilityLabel: "Refresh list", tone: .none, flags: []),
+            ],
+            empty: nil,
+            rows: []
+        ))
+
+        let targets = StructuredListView.keyboardTargets(for: state.list, rows: state.rows)
+        #expect(targets.filter { $0.actionID == "refresh" }.count == 1)
+        #expect(targets.filter { $0.actionID == "close" }.count == 1)
+
+        let header = StructuredListSidebarHeader(state: state, leadingPadding: Spacing.md, sendAction: { _ in })
+            .environment(\.themeColors, ThemeColors())
+        let buttons = try header.inspect().findAll(ViewType.Button.self)
+        let labels = buttons.compactMap { try? $0.accessibilityLabel().string() }
+        #expect(labels.filter { $0 == "Refresh list" }.count == 1)
+        #expect(labels.contains("Close sidebar"))
+    }
 }
 
 @MainActor

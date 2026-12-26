@@ -1145,6 +1145,7 @@ pub struct StructuredListDrawer {
     status_mark: gtk::Label,
     status_label: gtk::Label,
     filters_box: gtk::Box,
+    extension_tabs_scroller: Option<gtk::ScrolledWindow>,
     toolbar_box: gtk::Box,
     hints_box: gtk::Box,
     header_fit: Rc<HeaderFit>,
@@ -1242,11 +1243,30 @@ impl StructuredListDrawer {
             .visible(false)
             .css_classes(["minga-structured-list-status-label"])
             .build();
+        let is_extension_sidebar = surface == StructuredListSurface::ExtensionSidebar;
         let filters_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::HEADER_GAP_PX as i32)
+            .spacing(if is_extension_sidebar {
+                spacing::SM as i32
+            } else {
+                metrics::HEADER_GAP_PX as i32
+            })
             .valign(gtk::Align::Center)
             .build();
+        let extension_tabs_scroller = if is_extension_sidebar {
+            Some(
+                gtk::ScrolledWindow::builder()
+                    .hscrollbar_policy(gtk::PolicyType::External)
+                    .vscrollbar_policy(gtk::PolicyType::Never)
+                    .propagate_natural_height(true)
+                    .visible(false)
+                    .css_classes(["minga-structured-list-extension-tabs"])
+                    .child(&filters_box)
+                    .build(),
+            )
+        } else {
+            None
+        };
         let toolbar_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(metrics::HEADER_GAP_PX as i32)
@@ -1268,7 +1288,9 @@ impl StructuredListDrawer {
         header.append(&subtitle);
         header.append(&status_mark);
         header.append(&status_label);
-        header.append(&filters_box);
+        if extension_tabs_scroller.is_none() {
+            header.append(&filters_box);
+        }
         header.append(&spacer);
         header.append(&toolbar_box);
         header.append(&hints_box);
@@ -1641,6 +1663,9 @@ impl StructuredListDrawer {
             .hexpand(true)
             .build();
         column.append(&header);
+        if let Some(tabs) = &extension_tabs_scroller {
+            column.append(tabs);
+        }
         column.append(&query_wrap);
         column.append(&banner_btn);
         column.append(&scroller);
@@ -1735,6 +1760,7 @@ impl StructuredListDrawer {
             status_mark,
             status_label,
             filters_box,
+            extension_tabs_scroller,
             toolbar_box,
             hints_box,
             header_fit,
@@ -2342,6 +2368,7 @@ impl StructuredListDrawer {
                 Some((allows_hits, drawer.offer, drawer.controls.clone()));
             self.clear_controls();
             let mut pills = Vec::new();
+            let mut has_extension_filters = false;
             for control in &drawer.controls {
                 match control.kind {
                     StructuredListControlKind::Filter if control.action_id == b"set_query" => {}
@@ -2352,7 +2379,11 @@ impl StructuredListDrawer {
                             .borrow_mut()
                             .push((control.action_id.clone(), pill.button.clone()));
                         self.filters_box.append(&pill.button);
-                        pills.push(pill);
+                        if self.extension_tabs_scroller.is_some() {
+                            has_extension_filters = true;
+                        } else {
+                            pills.push(pill);
+                        }
                     }
                     StructuredListControlKind::Toolbar => {
                         let pill =
@@ -2373,6 +2404,9 @@ impl StructuredListDrawer {
                     }
                     StructuredListControlKind::RowAction => {}
                 }
+            }
+            if let Some(tabs) = &self.extension_tabs_scroller {
+                tabs.set_visible(has_extension_filters);
             }
             *self.header_fit.pills.borrow_mut() = pills;
             self.header_fit.measure_full();
@@ -2584,6 +2618,9 @@ impl StructuredListDrawer {
         self.control_buttons.borrow_mut().clear();
         while let Some(child) = self.filters_box.first_child() {
             self.filters_box.remove(&child);
+        }
+        if let Some(tabs) = &self.extension_tabs_scroller {
+            tabs.set_visible(false);
         }
         while let Some(child) = self.toolbar_box.first_child() {
             self.toolbar_box.remove(&child);

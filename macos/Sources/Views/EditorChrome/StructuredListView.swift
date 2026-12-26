@@ -921,11 +921,14 @@ public struct StructuredListView: View {
                 if !rowActions.isEmpty {
                     let leadingActions = rowActions.filter { $0.tone != .error }
                     let trailingActions = rowActions.filter { $0.tone == .error }
-                    HStack(spacing: Spacing.sm) {
+                    ExtensionApprovalActionsLayout(
+                        horizontalSpacing: Spacing.sm,
+                        verticalSpacing: Spacing.xs,
+                        leadingCount: leadingActions.count
+                    ) {
                         ForEach(Array(leadingActions.enumerated()), id: \.offset) { _, control in
                             extensionApprovalButton(control, row: row, list: list)
                         }
-                        Spacer(minLength: Spacing.xs)
                         ForEach(Array(trailingActions.enumerated()), id: \.offset) { _, control in
                             extensionApprovalButton(control, row: row, list: list)
                         }
@@ -2446,6 +2449,128 @@ private struct OptionalAccessibilityIdentifier: ViewModifier {
     }
 }
 
+/// Places extension approval actions on a single split row when they fit (leading flush-left,
+/// trailing flush-right) and wraps them left-to-right across rows when the sidebar narrows.
+package struct ExtensionApprovalActionsLayout: Layout {
+    package let horizontalSpacing: CGFloat
+    package let verticalSpacing: CGFloat
+    package let leadingCount: Int
+
+    package init(horizontalSpacing: CGFloat, verticalSpacing: CGFloat, leadingCount: Int) {
+        self.horizontalSpacing = horizontalSpacing
+        self.verticalSpacing = verticalSpacing
+        self.leadingCount = leadingCount
+    }
+
+    package func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        let placement = computePlacement(maxWidth: maxWidth, subviews: subviews)
+        let height = placement.rows.reduce(CGFloat(0)) { $0 + $1.height }
+            + CGFloat(max(0, placement.rows.count - 1)) * verticalSpacing
+        let width: CGFloat
+        if placement.isSingleSplitRow, maxWidth.isFinite, maxWidth > 0 {
+            width = maxWidth
+        } else {
+            width = placement.rows.map(\.width).max() ?? 0
+        }
+        return CGSize(width: min(width, maxWidth.isFinite && maxWidth > 0 ? maxWidth : width), height: height)
+    }
+
+    package func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let placement = computePlacement(maxWidth: bounds.width, subviews: subviews)
+        guard !placement.rows.isEmpty else { return }
+
+        if placement.isSingleSplitRow, let row = placement.rows.first {
+            let split = min(max(0, leadingCount), row.items.count)
+            var x = bounds.minX
+            for item in row.items[..<split] {
+                item.subview.place(
+                    at: CGPoint(x: x, y: bounds.minY + (row.height - item.size.height) / 2),
+                    proposal: ProposedViewSize(item.size)
+                )
+                x += item.size.width + horizontalSpacing
+            }
+            let trailing = row.items[split...]
+            let trailingWidth = trailing.reduce(CGFloat(0)) { $0 + $1.size.width }
+                + CGFloat(max(0, trailing.count - 1)) * horizontalSpacing
+            var tx = bounds.maxX - trailingWidth
+            for item in trailing {
+                item.subview.place(
+                    at: CGPoint(x: tx, y: bounds.minY + (row.height - item.size.height) / 2),
+                    proposal: ProposedViewSize(item.size)
+                )
+                tx += item.size.width + horizontalSpacing
+            }
+            return
+        }
+
+        var y = bounds.minY
+        for row in placement.rows {
+            var x = bounds.minX
+            for item in row.items {
+                item.subview.place(
+                    at: CGPoint(x: x, y: y + (row.height - item.size.height) / 2),
+                    proposal: ProposedViewSize(item.size)
+                )
+                x += item.size.width + horizontalSpacing
+            }
+            y += row.height + verticalSpacing
+        }
+    }
+
+    private struct RowItem {
+        let subview: LayoutSubview
+        let size: CGSize
+    }
+
+    private struct Row {
+        var items: [RowItem] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    private struct Placement {
+        let rows: [Row]
+        let isSingleSplitRow: Bool
+    }
+
+    private func computePlacement(maxWidth: CGFloat, subviews: Subviews) -> Placement {
+        let limit = maxWidth.isFinite && maxWidth > 0 ? maxWidth : .infinity
+        let items: [RowItem] = subviews.map { subview in
+            let natural = subview.sizeThatFits(.unspecified)
+            let cappedWidth = limit.isFinite ? min(natural.width, limit) : natural.width
+            return RowItem(subview: subview, size: CGSize(width: cappedWidth, height: natural.height))
+        }
+        guard !items.isEmpty else {
+            return Placement(rows: [], isSingleSplitRow: false)
+        }
+
+        let singleRowWidth = items.reduce(CGFloat(0)) { $0 + $1.size.width }
+            + CGFloat(max(0, items.count - 1)) * horizontalSpacing
+        if !limit.isFinite || singleRowWidth <= limit {
+            let maxHeight = items.map(\.size.height).max() ?? 0
+            return Placement(rows: [Row(items: items, width: singleRowWidth, height: maxHeight)], isSingleSplitRow: true)
+        }
+
+        var rows: [Row] = []
+        var current = Row()
+        for item in items {
+            let needed = current.items.isEmpty ? item.size.width : current.width + horizontalSpacing + item.size.width
+            if !current.items.isEmpty && needed > limit {
+                rows.append(current)
+                current = Row()
+            }
+            current.width = current.items.isEmpty ? item.size.width : current.width + horizontalSpacing + item.size.width
+            current.height = max(current.height, item.size.height)
+            current.items.append(item)
+        }
+        if !current.items.isEmpty {
+            rows.append(current)
+        }
+        return Placement(rows: rows, isSingleSplitRow: false)
+    }
+}
+
 extension StructuredListView {
     /// Stable cross-refresh identity for a row control.
     package static func rowStableID(
@@ -2469,8 +2594,11 @@ extension StructuredListView {
         rows: StructuredListState.Rows
     ) -> [StructuredListKeyboardTarget] {
         var targets: [StructuredListKeyboardTarget] = []
+        let toolbarActionIDs = list.surface == .extensionSidebar
+            ? Set(list.controls.filter { $0.kind == .toolbar }.map(\.actionID))
+            : []
         if list.placement == Wire.StructuredListPlacement.sidebar.rawValue {
-            for hint in list.hints where !hint.actionID.isEmpty {
+            for hint in list.hints where !hint.actionID.isEmpty && !toolbarActionIDs.contains(hint.actionID) {
                 targets.append(StructuredListKeyboardTarget(
                     stableID: "hint:\(hint.actionID)",
                     actionID: hint.actionID,
