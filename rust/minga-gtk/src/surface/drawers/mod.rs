@@ -1112,6 +1112,7 @@ pub struct StructuredListDrawer {
     header_fit: Rc<HeaderFit>,
     query_wrap: gtk::Box,
     query_entry: gtk::Entry,
+    query_active: Rc<Cell<bool>>,
     suppress_query: Rc<Cell<bool>>,
     pending_query: Rc<RefCell<Option<String>>>,
     last_sent_query_offer: Rc<Cell<u64>>,
@@ -1475,6 +1476,7 @@ impl StructuredListDrawer {
         footer_row.append(&footer_controls);
 
         let suppress_query = Rc::new(Cell::new(false));
+        let query_active = Rc::new(Cell::new(false));
         let pending_query: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
         let last_sent_query_offer = Rc::new(Cell::new(0));
         let query_entry = gtk::Entry::builder()
@@ -1504,6 +1506,34 @@ impl StructuredListDrawer {
                 );
             });
         }
+        {
+            let actions_send = Rc::clone(&actions);
+            let active = Rc::clone(&query_active);
+            query_entry.connect_activate(move |_| {
+                if active.replace(false) {
+                    actions_send.send_for_offer(
+                        actions_send.offer.get(),
+                        b"finish_filter".to_vec(),
+                        0,
+                    );
+                }
+            });
+        }
+        {
+            let actions_send = Rc::clone(&actions);
+            let active = Rc::clone(&query_active);
+            let focus_ctrl = gtk::EventControllerFocus::new();
+            focus_ctrl.connect_leave(move |_| {
+                if active.replace(false) {
+                    actions_send.send_for_offer(
+                        actions_send.offer.get(),
+                        b"finish_filter".to_vec(),
+                        0,
+                    );
+                }
+            });
+            query_entry.add_controller(focus_ctrl);
+        }
         let query_clear = gtk::Button::builder()
             .label("×")
             .focus_on_click(false)
@@ -1511,11 +1541,13 @@ impl StructuredListDrawer {
             .build();
         {
             let actions_send = Rc::clone(&actions);
+            let active = Rc::clone(&query_active);
             let entry = query_entry.clone();
             let suppress = Rc::clone(&suppress_query);
             let pending = Rc::clone(&pending_query);
             let last_offer = Rc::clone(&last_sent_query_offer);
             query_clear.connect_clicked(move |_| {
+                active.set(false);
                 *pending.borrow_mut() = None;
                 last_offer.set(0);
                 suppress.set(true);
@@ -1670,6 +1702,7 @@ impl StructuredListDrawer {
             header_fit,
             query_wrap,
             query_entry,
+            query_active,
             suppress_query,
             pending_query,
             last_sent_query_offer,
@@ -1728,6 +1761,25 @@ impl StructuredListDrawer {
     /// Returns true while this view's inline filter entry owns GTK keyboard focus.
     pub fn query_entry_focused(&self) -> bool {
         self.query_wrap.is_visible() && widget_has_focus(self.query_entry.upcast_ref())
+    }
+
+    /// Commits the current inline filter text and exits filter editing mode on the active offer.
+    pub fn finish_filter(&self) {
+        self.query_active.set(false);
+        self.actions
+            .send_for_offer(self.actions.offer.get(), b"finish_filter".to_vec(), 0);
+    }
+
+    /// Clears the inline filter text and exits filter editing mode on the active offer.
+    pub fn clear_filter(&self) {
+        self.query_active.set(false);
+        *self.pending_query.borrow_mut() = None;
+        self.last_sent_query_offer.set(0);
+        self.suppress_query.set(true);
+        self.query_entry.set_text("");
+        self.suppress_query.set(false);
+        self.actions
+            .send_for_offer(self.actions.offer.get(), b"clear_filter".to_vec(), 0);
     }
 
     /// Cancels any deferred row focus restoration (for example when focus moves out of the sidebar).
@@ -1845,6 +1897,7 @@ impl StructuredListDrawer {
             self.subtitle.set_visible(false);
             self.subtitle.set_label("");
             self.query_wrap.set_visible(false);
+            self.query_active.set(false);
             *self.pending_query.borrow_mut() = None;
             self.last_sent_query_offer.set(0);
             self.banner_btn.set_visible(false);
@@ -2286,8 +2339,13 @@ impl StructuredListDrawer {
             .iter()
             .find(|c| c.kind == StructuredListControlKind::Filter && c.action_id == b"set_query");
         if let Some(qc) = query_ctrl {
-            let show = (qc.flags & CONTROL_ACTIVE != 0) || !qc.value.is_empty();
+            let active = qc.flags & CONTROL_ACTIVE != 0;
+            let was_active = self.query_active.replace(active);
+            let show = active || !qc.value.is_empty();
             self.query_wrap.set_visible(show);
+            if !was_active && active && drawer.focused != 0 {
+                self.query_entry.grab_focus();
+            }
             if !show {
                 *self.pending_query.borrow_mut() = None;
                 self.last_sent_query_offer.set(0);
@@ -2329,6 +2387,7 @@ impl StructuredListDrawer {
             }
         } else {
             self.query_wrap.set_visible(false);
+            self.query_active.set(false);
             *self.pending_query.borrow_mut() = None;
             self.last_sent_query_offer.set(0);
         }

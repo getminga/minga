@@ -60,6 +60,7 @@ defmodule MingaAgent.SessionStore do
           timestamp: String.t(),
           last_message_at: String.t(),
           title: String.t(),
+          custom_title: String.t() | nil,
           model_name: String.t(),
           provider_name: String.t(),
           preview: String.t(),
@@ -68,6 +69,7 @@ defmodule MingaAgent.SessionStore do
           turn_count: non_neg_integer(),
           cost: float(),
           archived?: boolean(),
+          project_path: String.t() | nil,
           continuation_kind: :lossless | :legacy_reconstructed | :legacy_import_required
         }
 
@@ -3463,8 +3465,14 @@ defmodule MingaAgent.SessionStore do
         id: id,
         timestamp: timestamp,
         last_message_at: last_message_at,
-        title: stored_custom_title(data) || data["title"] || preview,
+        title:
+          stored_custom_title(data) ||
+            if(preview != "(empty)", do: preview, else: nil) ||
+            data["title"] ||
+            preview,
+        custom_title: stored_custom_title(data),
         archived?: data["archived"] == true,
+        project_path: stored_working_folder_root(data["working_folder"]),
         model_name: data["model_name"] || "unknown",
         provider_name: data["provider_name"] || "unknown",
         preview: preview,
@@ -3478,6 +3486,13 @@ defmodule MingaAgent.SessionStore do
   end
 
   defp conversation_meta(_conversation), do: nil
+
+  @spec stored_working_folder_root(term()) :: String.t() | nil
+  defp stored_working_folder_root(%{"kind" => kind, "root" => root})
+       when kind in ["project", "folder"] and is_binary(root) and root != "",
+       do: root
+
+  defp stored_working_folder_root(_other), do: nil
 
   @spec record_conversation(map()) :: map() | nil
   defp record_conversation(%{"version" => @envelope_version} = record), do: record["conversation"]

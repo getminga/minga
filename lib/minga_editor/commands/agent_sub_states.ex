@@ -21,6 +21,7 @@ defmodule MingaEditor.Commands.AgentSubStates do
   alias MingaEditor.Agent.UIState.Panel
   alias MingaEditor.Agent.UIState.TranscriptProjection
   alias MingaEditor.Remote.SessionClient
+  alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
   alias Minga.Buffer
   alias MingaEditor.Commands.Agent, as: AgentCommands
   alias MingaEditor.Commands.AgentSession
@@ -543,7 +544,16 @@ defmodule MingaEditor.Commands.AgentSubStates do
   @doc "Resolves the displayed target through its original Session attachment."
   @spec respond_to_tool_approval(state(), ApprovalTarget.t(), Session.approval_decision()) ::
           state()
-  def respond_to_tool_approval(state, %ApprovalTarget{} = target, decision) do
+  def respond_to_tool_approval(state, %ApprovalTarget{} = target, decision),
+    do:
+      SessionsSidebarWorkflow.guard_read_only_peek(
+        state,
+        &do_respond_to_tool_approval(&1, target, decision)
+      )
+
+  @spec do_respond_to_tool_approval(state(), ApprovalTarget.t(), Session.approval_decision()) ::
+          state()
+  defp do_respond_to_tool_approval(state, %ApprovalTarget{} = target, decision) do
     agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
 
     case AgentState.approval_for(agent, target) do

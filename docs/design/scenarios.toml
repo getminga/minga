@@ -22,7 +22,7 @@
 #              optional mouse / mouse_tui boards that show the screen's mouse path playing, and an
 #              optional reference board for the surface's chosen visual design.
 #   exits      every way out, by key and by click:
-#              [{ key = "SPC a l", click = "modeline needs-you segment", to = "minga.tasks.needs_you" }]
+#              [{ key = "SPC a l", click = "modeline needs-you segment", to = "minga.sessions_sidebar_needs_you" }]
 #              Use click = "" for keyboard-only exits and say why in a note.
 #              A "to" id that has no [[scenario]] yet is an inventory gap.
 #   notes      anything a reviewer needs; open questions.
@@ -646,7 +646,7 @@ home = true
 exits = [
   { key = "SPC (pause)", click = "", to = "edit.whichkey.leader" },
   { key = "SPC a (pause)", click = "mode pill › Agent (macOS: also the Minga menu)", to = "minga.whichkey" },
-  { key = "SPC a l", click = "modeline needs-you segment", to = "minga.tasks.needs_you" },
+  { key = "SPC a l", click = "modeline needs-you segment", to = "minga.sessions_sidebar_needs_you" },
   { key = "SPC a v", click = "modeline Minga segment or Minga cursor chip", to = "minga.conversation" },
   { key = "SPC a r", click = "mode pill › Agent › Review (macOS: also the menu bar)", to = "minga.review.buffer" },
   { key = "]h", click = "twist head", to = "minga.review.in_file" },
@@ -688,7 +688,7 @@ boards = { macos = "V41Edit.dc.html" }
 home = true
 reached_by = "editing a pending Minga change with a plan, another task needing you, diagnostics, Git changes and a config failure"
 exits = [
-  { key = "SPC a l", click = "modeline needs-you segment", to = "minga.tasks.needs_you" },
+  { key = "SPC a l", click = "modeline needs-you segment", to = "minga.sessions_sidebar_needs_you" },
   { key = "SPC ,", click = "modeline filename segment", to = "files.switcher" },
   { key = "SPC c x", click = "modeline error segment", to = "code.diagnostics.list" },
   { key = "SPC h m", click = "modeline More or mode pill › Help › Inspect modeline", to = "edit.modeline.inspect" },
@@ -862,13 +862,13 @@ exits = [
   { key = "SPC g c", click = "mode pill › Git › Commit (macOS: also the menu bar)", to = "git.commit" },
   { key = "SPC g x", click = "mode pill › Git › Conflicts (macOS: also the menu bar)", to = "git.conflict" },
   { key = "SPC g z", click = "mode pill › Git › Stash (macOS: also the menu bar)", to = "git.stash" },
-  { key = "SPC a l", click = "modeline needs-you segment, or mode pill › Agent › Agents", to = "minga.tasks.empty", note = "nothing else is happening, so no agents yet" },
+  { key = "SPC a l", click = "modeline needs-you segment, or mode pill › Agent › Agents", to = "minga.sessions_sidebar", note = "nothing else is happening, so no agents yet" },
   { key = "SPC a t", click = "mode pill › Agent › New background agent (macOS: also the menu bar)", to = "minga.task.new.empty" },
   { key = "SPC a v", click = "modeline Minga segment", to = "minga.conversation" },
   { key = "SPC a r (with an agent and its source file)", click = "mode pill › Agent › Review (macOS: also the menu bar)", to = "minga.review.buffer" },
   { key = "SPC a ?", click = "mode pill › Agent › Ask about the line or selection (macOS: also the menu bar)", to = "minga.inline_ask" },
   { key = "SPC a e", click = "mode pill › Agent › Rewrite selection inline (macOS: also the menu bar)", to = "minga.inline_edit" },
-  { key = "SPC '", click = "mode pill › Agent › Switch agent (macOS: also the menu bar)", to = "minga.session_resume" },
+  { key = "SPC '", click = "mode pill › Agent › Sessions (macOS: also the menu bar)", to = "minga.session_resume" },
   { key = "SPC o t", click = "mode pill › Open › Terminal (macOS: also the menu bar)", to = "terminal.drawer" },
   { key = "SPC o T", click = "mode pill › Open › A terminal in the current window (macOS: also the menu bar)", to = "terminal.window" },
   { key = "SPC w v", click = "mode pill › Windows › Two splits side by side (macOS: also the menu bar)", to = "windows.split" },
@@ -1833,8 +1833,8 @@ status = "designed"
 boards = { macos = "V41WhichKey.dc.html", mouse = "Mouse_Video_ModePill.dc.html" }
 transient = true
 exits = [
-  { key = "l", click = "Agents row", to = "minga.tasks.needs_you", note = "the seeded agent is waiting for an answer" },
-  { key = "l (with no agents)", click = "Agents row when no agents exist", to = "minga.tasks.empty" },
+  { key = "l", click = "Agents row", to = "minga.sessions_sidebar_needs_you", note = "the seeded agent is waiting for an answer" },
+  { key = "l (with no agents)", click = "Agents row when no agents exist", to = "minga.sessions_sidebar" },
   { key = "v", click = "Agent split row", to = "minga.conversation" },
   { key = "r", click = "Review row", to = "minga.review.buffer" },
   { key = "i on an agent with subagents", click = "Inspect row", to = "minga.subagent.peek", note = "The which-key fixture has no subagents. The seeded peek fixture drives this command from a real parent agent." },
@@ -1844,53 +1844,6 @@ exits = [
   { key = "esc", click = "click outside", to = "edit.plain" },
   { key = "backspace", click = "breadcrumb SPC", to = "edit.whichkey.leader" },
 ]
-
-[[scenario]]
-id = "minga.tasks.needs_you"
-journey = "minga"
-title = "Agents drawer with one agent that needs you"
-surfaces = ["editor", "drawer:tasks", "modeline"]
-states = ["needs_you", "working", "waiting", "stopped", "failed", "done"]
-frontends = ["macos"]
-status = "designed"
-boards = { macos = "V41Tasks.dc.html", mouse = "Mouse_Video_ModePill.dc.html", mouse_tui = "Mouse_Video_TUI.dc.html" }
-transient = true
-list = true
-empty_state = "minga.tasks.empty"
-exits = [
-  { key = "y", click = "Allow once", to = "minga.tasks.working" },
-  { key = "a", click = "Always for this session", to = "minga.tasks.working" },
-  { key = "t", click = "This turn", to = "minga.tasks.working" },
-  { key = "n", click = "Deny", to = "minga.tasks.working" },
-  { key = "=", click = "Show diff", to = "minga.approval.diff" },
-  { key = "↩ on a question row", click = "Answer", to = "minga.question", note = "opens the conversation with the question card focused" },
-  { key = "↩ on a task with a conversation in this window", click = "row title", to = "minga.conversation" },
-  { key = "j on a task with a child below", click = "child row title", to = "minga.tasks.child_selected" },
-  { key = "/", click = "Filter", to = "minga.tasks.filter_prompt" },
-  { key = "o", click = "Output", to = "minga.task.output" },
-  { key = "↩ on a done row", click = "Review", to = "minga.review.buffer" },
-  { key = "q", click = "drawer close", to = "edit.plain" },
-  { key = "esc", click = "", to = "edit.plain", keyboard_only = "q has the click (drawer close); esc is the keyboard twin" },
-]
-notes = "Needs-you is first, with the real local edit approval and its full target path; no invented quoted reason. The nested subagent roster is intentional. Waiting and Stopped share their mark and have distinct count labels. Closing returns to the source file. See minga.tasks.empty and minga.tasks.list for the other row actions."
-
-[[scenario]]
-id = "minga.tasks.waiting_for_save"
-journey = "minga"
-title = "Agents drawer with an agent waiting for you to save a file"
-surfaces = ["editor", "drawer:tasks", "modeline"]
-states = ["needs_you"]
-frontends = ["macos", "tui"]
-status = "existing-only"
-transient = true
-reached_by = "Minga edits a file whose buffer has your unsaved edits"
-exits = [
-  { key = "x y", click = "Stop › y stop", to = "minga.tasks.list", note = "stopping drops the waiting edit at once; the edit is not made" },
-  { key = "↩ on a task with a conversation in this window", click = "row title", to = "minga.conversation" },
-  { key = "q", click = "drawer close", to = "edit.plain" },
-  { key = "esc", click = "", to = "edit.plain", keyboard_only = "q has the click (drawer close); esc is the keyboard twin" },
-]
-notes = "ADR-0012 decisions 4 and 13. The row says Needs you · Waiting for you to save lib/ledger.ex and the modeline says Needs you, as for an approval, but there is nothing to answer here: the agent continues on its own when the file saves (auto-save or :w), so its actions are Open agent and Stop. The same words are the edit's partial result in the agent view."
 
 [[scenario]]
 id = "minga.review.buffer"
@@ -2374,29 +2327,6 @@ exits = [
 notes = "The parent conversation draws one Started row per task call, with how many of its subagents have reported; the row opens the first subagent that call started, and ]] and [[ step through that call's subagents. The inspection shows the full selected child name across rows when needed, its state and sibling count, readable Result, ]] Next, [[ Prev, za Brief, a framed i Message this subagent action and q Close, including compact splits. The Brief keeps the exact title recoverable. Page Up and Page Down or the wheel scroll an overflowing Result. Return sends only inside the child composer. The adjacent parent's retained-output action remains clickable without teaching its shortcut while the child owns the keyboard. Each conversation uses its own committed split bounds without covering the other pane. The modeline describes the parent conversation, not a source caret."
 
 [[scenario]]
-id = "minga.tasks.list"
-journey = "minga"
-title = "Agents drawer with nothing waiting on you"
-surfaces = ["editor", "drawer:tasks", "modeline"]
-states = ["working", "waiting", "stopped", "failed", "done"]
-frontends = ["macos"]
-status = "designed"
-boards = { macos = "V41Tasks.dc.html" }
-transient = true
-list = true
-empty_state = "minga.tasks.empty"
-exits = [
-  { key = "↩ on a task with a conversation in this window", click = "row title", to = "minga.conversation" },
-  { key = "j on a task with a child below", click = "child row title", to = "minga.tasks.child_selected" },
-  { key = "r", click = "Retry now", to = "minga.tasks.working", note = "the retried task works again, still selected" },
-  { key = "o", click = "Output", to = "minga.task.output" },
-  { key = "/", click = "Filter", to = "minga.tasks.filter_prompt" },
-  { key = "q", click = "drawer close", to = "edit.plain" },
-  { key = "esc", click = "", to = "edit.plain", keyboard_only = "q has the click" },
-]
-notes = "A long selected waiting goal and a stopped task exercise title priority, the complete retry countdown and distinct state counts in the compact drawer. The state and row-local actions remain attached to the committed task identity."
-
-[[scenario]]
 id = "minga.hosts.list"
 journey = "minga"
 title = "Remote hosts drawer with active, draining, offline, and upgrade-required hosts"
@@ -2456,109 +2386,6 @@ exits = [
 notes = "Local agents carry no host suffix. Remote agents and subagents append muted host attribution ('· on basement', '· basement'). Optional version drift uses one dismissible notification, leaving the resting modeline quiet."
 
 [[scenario]]
-id = "minga.tasks.working"
-journey = "minga"
-title = "Agents drawer with a working agent focused (after answering an approval, or right after starting an agent)"
-surfaces = ["editor", "drawer:tasks", "modeline"]
-states = ["working", "waiting", "stopped", "failed", "done"]
-frontends = ["macos"]
-status = "designed"
-boards = { macos = "V41Tasks.dc.html", new_task = "Batch1_minga_task_new_started.dc.html" }
-transient = true
-exits = [
-  { key = "↩ on a task with a conversation in this window", click = "row title", to = "minga.conversation" },
-  { key = "j on a task with a child below", click = "child row title", to = "minga.tasks.child_selected" },
-  { key = "q", click = "drawer close", to = "edit.plain" },
-  { key = "q (while Minga edits this file)", click = "drawer close while Minga edits this file", to = "edit.working" },
-  { key = "esc", click = "", to = "edit.plain", keyboard_only = "q has the click" },
-]
-notes = "The fixture approves a real local edit and holds it before the tool starts. The selected task says Thinking and shows step 2 of 3 from its own checklist; it does not report Editing until execution starts."
-
-[[scenario]]
-id = "minga.tasks.child_selected"
-journey = "minga"
-title = "Agents drawer with a foreground child selected"
-surfaces = ["drawer:tasks", "modeline"]
-states = ["working", "done"]
-frontends = ["macos"]
-status = "designed"
-boards = { macos = "V41Tasks.dc.html" }
-transient = true
-exits = [
-  { key = "i", click = "Inspect", to = "minga.subagent.peek" },
-  { key = "k to the task row", click = "task row title", to = "minga.tasks.working" },
-  { key = "q with the conversation behind the drawer", click = "drawer close", to = "minga.conversation" },
-  { key = "q with an editor behind the drawer", click = "drawer close", to = "edit.plain" },
-]
-notes = "Move to the child with j or click its row. The child's Inspect control (i) opens the same split as the Started row of the task call that started it; ↩ opens the child's own conversation."
-
-[[scenario]]
-id = "minga.tasks.empty"
-journey = "minga"
-title = "Agents drawer with no agents"
-surfaces = ["drawer:tasks"]
-states = []
-frontends = ["macos", "tui"]
-status = "designed"
-boards = { macos = "Batch1_minga_tasks_empty.dc.html", tui = "Batch1_minga_tasks_empty.dc.html" }
-transient = true
-exits = [
-  { key = "c or ↩ on New background agent", click = "New background agent", to = "minga.task.new.empty" },
-  { key = "j ↩", click = "Resume an earlier agent", to = "minga.session_resume" },
-  { key = "q", click = "drawer close", to = "edit.plain" },
-  { key = "esc", click = "", to = "edit.plain", keyboard_only = "q has the click" },
-]
-notes = "Voice: \"No one's at the table yet\". Offers c New background agent (n is Deny on a needs-you row)."
-
-[[scenario]]
-id = "minga.tasks.filter_prompt"
-journey = "minga"
-title = "Filter agents by goal, file or state"
-surfaces = ["drawer:tasks", "minibuffer"]
-states = []
-frontends = ["macos"]
-status = "designed"
-boards = { macos = "V41Tasks.dc.html", prompt = "Batch1_minga_task_new.dc.html" }
-transient = true
-exits = [
-  { key = "⌃u Fact-check ↩ j", click = "replace query with Fact-check, Submit, child row title", to = "minga.tasks.filter_child" },
-  { key = "⌃u yatn ↩", click = "replace query with yatn, Submit", to = "minga.tasks.filter_empty" },
-  { key = "esc", click = "Cancel", to = "minga.tasks.needs_you" },
-]
-
-[[scenario]]
-id = "minga.tasks.filter_child"
-journey = "minga"
-title = "Filtered task tree with a matching child"
-surfaces = ["drawer:tasks"]
-states = ["working"]
-frontends = ["macos"]
-status = "designed"
-boards = { macos = "V41Tasks.dc.html" }
-transient = true
-exits = [
-  { key = "/", click = "Filter", to = "minga.tasks.filter_prompt" },
-  { key = "esc", click = "Clear filter", to = "minga.tasks.working", note = "The full tree returns with the working child still selected." },
-  { key = "q", click = "drawer close", to = "edit.plain" },
-]
-
-[[scenario]]
-id = "minga.tasks.filter_empty"
-journey = "minga"
-title = "No matching agents; clear the query without closing"
-surfaces = ["drawer:tasks"]
-states = []
-frontends = ["macos"]
-status = "designed"
-boards = { macos = "V41Tasks.dc.html", empty = "Batch1_minga_tasks_empty.dc.html" }
-transient = true
-exits = [
-  { key = "/", click = "Filter", to = "minga.tasks.filter_prompt" },
-  { key = "esc", click = "Clear filter", to = "minga.tasks.needs_you" },
-  { key = "q", click = "drawer close", to = "edit.plain" },
-]
-
-[[scenario]]
 id = "minga.task.new"
 journey = "minga"
 title = "New background agent ›: the minibuffer prompt for a new background agent (c in the agents drawer, or SPC a t)"
@@ -2587,7 +2414,7 @@ boards = { macos = "Batch1_minga_task_new.dc.html", tui = "Batch1_minga_task_new
 transient = true
 exits = [
   { key = "↩", click = "Start", to = "minga.conversation", note = "An accepted goal opens its named agent beside source." },
-  { key = "esc", click = "Cancel", to = "minga.tasks.list", note = "Returns to the agents drawer with its selection unchanged." },
+  { key = "esc", click = "Cancel", to = "minga.sessions_sidebar", note = "Returns to the agents drawer with its selection unchanged." },
   { key = "@", click = "Add context", to = "minga.task.new.context", note = "Opens the attachment chooser; Escape returns to the unchanged goal." },
 ]
 notes = "The context line says nothing is attached, so Start admits only the goal. @ attaches a file, buffer or diagnostics snapshot."
@@ -2604,45 +2431,6 @@ transient = true
 exits = [
   { key = "esc", click = "close", to = "minga.task.new" },
 ]
-
-[[scenario]]
-id = "minga.approval.diff"
-journey = "minga"
-title = "Show diff of what an approval would change"
-surfaces = ["drawer:tasks", "diff"]
-states = ["needs_you"]
-frontends = ["macos", "tui"]
-status = "designed"
-boards = { macos = "Batch2_minga_approval_diff.dc.html", tui = "Batch2_minga_approval_diff.dc.html" }
-transient = true
-exits = [
-  { key = "y", click = "Allow once", to = "minga.tasks.working" },
-  { key = "a", click = "Always for this session", to = "minga.tasks.working" },
-  { key = "t", click = "This turn", to = "minga.tasks.working" },
-  { key = "n", click = "Deny", to = "minga.tasks.working" },
-  { key = "]h / [h", click = "", to = "minga.approval.diff", keyboard_only = "moves between changes when the request edits several places" },
-  { key = "esc", click = "close", to = "minga.tasks.needs_you" },
-  { key = "q", click = "close", to = "minga.tasks.needs_you" },
-]
-notes = "Opened with = on the needs-you row (= is Show diff in the drawer and in review). *minga-approval* names Needs you, the operation on the exact path with its exact size and scope, and every changed line numbered; the pinned question (Create <path>?) stays answerable by key or pointer while you read, and reading or scrolling answers nothing."
-
-[[scenario]]
-id = "minga.task.output"
-journey = "minga"
-title = "A task's output or log"
-surfaces = ["buffer:task_output"]
-states = ["failed"]
-frontends = ["macos", "tui"]
-status = "designed"
-boards = { macos = "Batch2_minga_task_output.dc.html", tui = "Batch2_minga_task_output.dc.html" }
-exits = [
-  { key = "f", click = "Ask Minga to fix", to = "minga.conversation" },
-  { key = "↩", click = "Open file:line", to = "edit.plain", note = "opens the exact named local reference from the retained record" },
-  { key = "j / k", click = "", to = "minga.task.output", keyboard_only = "scrolls the retained result and advances the offered source location" },
-  { key = "]] / [[", click = "", to = "minga.task.output", keyboard_only = "moves to the next or previous local reference" },
-  { key = "q", click = "Back", to = "minga.tasks.list" },
-]
-notes = "Opened with o on a task row. The read-only *minga-output* record names the actual retained tool result, settlement and any omitted earlier output. Enter and its pointer control open the named local file:line; f places the exact retained record in the originating task's unsent draft. A task that failed after starting has no Retry action. Complete command-stream retention belongs to Runs S1 (#4389)."
 
 [[scenario]]
 id = "minga.review.keep_all.confirm"
@@ -2688,9 +2476,9 @@ boards = { macos = "Batch1_minga_review_empty.dc.html", tui = "Batch1_minga_revi
 exits = [
   { key = "q", click = "close", to = "edit.plain" },
   { key = "esc", click = "", to = "edit.plain", keyboard_only = "q has the click" },
-  { key = "↩", click = "Show agents", to = "minga.tasks.list" },
+  { key = "↩", click = "Show agents", to = "minga.sessions_sidebar" },
   { key = "j ↩", click = "New background agent", to = "minga.task.new.empty" },
-  { key = "SPC a l", click = "", to = "minga.tasks.list", keyboard_only = "Show agents has the click" },
+  { key = "SPC a l", click = "", to = "minga.sessions_sidebar", keyboard_only = "Show agents has the click" },
   { key = "SPC a t", click = "", to = "minga.task.new.empty", keyboard_only = "New background agent has the click" },
 ]
 notes = "Empty state with the next action. No voice line."
@@ -2820,17 +2608,78 @@ exits = [
 [[scenario]]
 id = "minga.session_resume"
 journey = "minga"
-title = "SPC a h: resume a session"
+title = "SPC a a / SPC ': switch sessions"
 surfaces = ["picker"]
 states = []
 frontends = ["macos", "tui"]
-status = "existing-only"
+status = "designed"
+boards = { macos = "Chrome_Sessions_Sidebar.dc.html", tui = "Chrome_Sessions_Sidebar.dc.html" }
 transient = true
 list = true
-empty_state = "minga.tasks.empty"
+empty_state = "minga.sessions_sidebar"
 exits = [
   { key = "↩", click = "row", to = "edit.plain" },
   { key = "esc", click = "click outside", to = "edit.plain" },
+]
+
+[[scenario]]
+id = "minga.sessions_sidebar"
+journey = "minga"
+title = "SPC a l: Sessions sidebar"
+surfaces = ["sessions_sidebar"]
+states = ["needs_you", "working", "failed", "all_projects"]
+frontends = ["macos"]
+status = "designed"
+boards = { macos = "Chrome_Sessions_Sidebar.dc.html" }
+transient = false
+list = true
+empty_state = "minga.sessions_sidebar"
+exits = [
+  { key = "j/k", click = "", to = "minga.sessions_sidebar" },
+  { key = "Space", click = "row", to = "minga.conversation" },
+  { key = "↩", click = "row", to = "minga.conversation" },
+  { key = "F", click = "All projects button", to = "minga.sessions_sidebar" },
+  { key = "g.", click = "row actions / right-click", to = "minga.act_menu" },
+  { key = "q", click = "header close", to = "edit.plain" },
+]
+
+[[scenario]]
+id = "minga.sessions_sidebar_needs_you"
+journey = "minga"
+title = "SPC a l: Sessions sidebar with Needs you expanded"
+surfaces = ["sessions_sidebar"]
+states = ["needs_you", "working", "failed"]
+frontends = ["macos"]
+status = "designed"
+boards = { macos = "Chrome_Sessions_Sidebar.dc.html" }
+transient = false
+list = true
+empty_state = "minga.sessions_sidebar"
+exits = [
+  { key = "y", click = "Allow once", to = "minga.sessions_sidebar" },
+  { key = "n", click = "Deny", to = "minga.sessions_sidebar" },
+  { key = "j/k", click = "", to = "minga.sessions_sidebar" },
+  { key = "F", click = "All projects button", to = "minga.sessions_sidebar_all_projects" },
+  { key = "q", click = "header close", to = "edit.plain" },
+]
+
+[[scenario]]
+id = "minga.sessions_sidebar_all_projects"
+journey = "minga"
+title = "SPC a l F: Sessions sidebar All projects"
+surfaces = ["sessions_sidebar"]
+states = ["all_projects"]
+frontends = ["macos"]
+status = "designed"
+boards = { macos = "Chrome_Sessions_Sidebar.dc.html" }
+transient = false
+list = true
+empty_state = "minga.sessions_sidebar"
+exits = [
+  { key = "F", click = "All projects button", to = "minga.sessions_sidebar" },
+  { key = "Tab", click = "project header", to = "minga.sessions_sidebar_all_projects" },
+  { key = "g.", click = "row actions / right-click", to = "minga.act_menu" },
+  { key = "q", click = "header close", to = "edit.plain" },
 ]
 
 [[scenario]]
@@ -2924,7 +2773,7 @@ boards = { macos = "V3NeedsYou.dc.html" }
 reached_by = "Minga needs you while the app is in the background"
 outside_app = true
 exits = [
-  { key = "", click = "notification body", to = "minga.tasks.needs_you" },
+  { key = "", click = "notification body", to = "minga.sessions_sidebar_needs_you" },
 ]
 notes = "A task that starts needing an answer can raise a notification while Minga is in the background. The macOS notification opens the associated task without answering it. Approve and Deny stay inside Minga. Terminal notifications depend on the terminal's capabilities."
 
@@ -3787,7 +3636,7 @@ status = "designed"
 boards = { macos = "Batch7_hover_minga_and_chrome.dc.html", tui = "Batch7_hover_minga_and_chrome.dc.html" }
 transient = true
 exits = [
-  { key = "SPC a l", click = "the needs-you segment", to = "minga.tasks.needs_you" },
+  { key = "SPC a l", click = "the needs-you segment", to = "minga.sessions_sidebar_needs_you" },
   { key = "]h", click = "the Minga's edit 1 of 2 segment", to = "minga.review.in_file" },
   { key = "SPC a v", click = "the Minga segment", to = "minga.conversation" },
   { key = "esc", click = "move the pointer away", to = "edit.working" },

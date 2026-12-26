@@ -238,14 +238,21 @@ defmodule MingaEditor.FocusOwner do
   defp hover_owner(%ShellState{} = shell, state) do
     drawers = ShellState.drawers(shell)
 
-    case Drawers.top(drawers) do
-      kind when kind in [:tasks, :diagnostics, :quickfix, :install_output, :output] ->
+    cond do
+      ShellState.sessions_sidebar_focused?(shell) ->
+        if Minga.Editing.in_leader?(state) and state.workspace.editing.mode == :normal,
+          do: {:editor_view, :editor, 0},
+          else: {:editor_view, :sessions_sidebar, 0}
+
+      Drawers.top(drawers) in [:tasks, :diagnostics, :quickfix, :install_output, :output] ->
+        kind = Drawers.top(drawers)
+
         if Drawers.focused?(drawers, kind) and
              (kind != :diagnostics or MingaEditor.Layout.GUI.diagnostics_available?(state)),
            do: drawer_owner(state, kind),
            else: surface_owner(state)
 
-      _other ->
+      true ->
         surface_owner(state)
     end
   end

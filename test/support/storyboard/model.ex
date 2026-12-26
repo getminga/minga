@@ -30,6 +30,7 @@ defmodule Minga.Test.Storyboard.Model do
           | :empty_state
           | :edit_timeline
           | :tasks_drawer
+          | :sessions_sidebar
           | :diagnostics_drawer
           | :quickfix_drawer
           | :install_output_drawer
@@ -137,6 +138,7 @@ defmodule Minga.Test.Storyboard.Model do
     :float_popup,
     :extension_overlay,
     :tasks_drawer,
+    :sessions_sidebar,
     :diagnostics_drawer,
     :quickfix_drawer,
     :install_output_drawer,
@@ -329,6 +331,7 @@ defmodule Minga.Test.Storyboard.Model do
       empty_state: visible?(ui.empty_state),
       edit_timeline: visible?(ui.edit_timeline),
       tasks_drawer: visible?(ui.tasks_drawer),
+      sessions_sidebar: sessions_sidebar_open?(ui.structured_lists),
       diagnostics_drawer: structured_list_open?(ui.structured_lists, :diagnostics),
       quickfix_drawer: structured_list_open?(ui.structured_lists, :quickfix),
       install_output_drawer: match?(%{offer: offer} when offer > 0, ui.install_output_drawer),
@@ -375,6 +378,32 @@ defmodule Minga.Test.Storyboard.Model do
   end
 
   defp popover_card_open?(_cards, _surface_id), do: false
+
+  @doc "Returns the Sessions sidebar `StructuredList` model, or nil when absent."
+  @spec sessions_sidebar(t() | UI.t()) :: Minga.RenderModel.UI.StructuredList.t() | nil
+  def sessions_sidebar(%__MODULE__{ui: %UI{} = ui}), do: sessions_sidebar(ui)
+  def sessions_sidebar(%__MODULE__{ui: nil}), do: nil
+
+  def sessions_sidebar(%UI{structured_lists: lists}) when is_list(lists) do
+    id = Minga.RenderModel.UI.StructuredList.extension_sidebar_instance_id("sessions")
+
+    Enum.find(lists, fn list ->
+      list.surface_id == :extension_sidebar and list.instance_id == id
+    end)
+  end
+
+  def sessions_sidebar(_ui), do: nil
+
+  @spec sessions_sidebar_open?(term()) :: boolean()
+  defp sessions_sidebar_open?(lists) when is_list(lists) do
+    id = Minga.RenderModel.UI.StructuredList.extension_sidebar_instance_id("sessions")
+
+    Enum.any?(lists, fn list ->
+      list.surface_id == :extension_sidebar and list.instance_id == id and list.offer > 0
+    end)
+  end
+
+  defp sessions_sidebar_open?(_lists), do: false
 
   @spec structured_list_open?(term(), atom()) :: boolean()
   defp structured_list_open?(lists, surface_id) when is_list(lists) do

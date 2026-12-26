@@ -142,7 +142,7 @@ Press `SPC o s` or click the mode pill and choose **Open → Sidebars**. Type a 
 | Keys | Action |
 |------|--------|
 | `SPC a a` / `SPC '` | Switch between live, saved, and archived agents |
-| `SPC a l` | Open the [agents drawer](#in-the-agents-drawer), or close it when it has the keyboard |
+| `SPC a l` | Open the left [Sessions sidebar](#in-the-sessions-sidebar), or close it when it has the keyboard |
 | `SPC a v` | Open the [agent split](#in-the-agent-split) beside your file, or close the focused agent view. With no file in front, such as on the project home, the agent view fills the window, and closing it returns to the home. From a source jump, reopen the same agent and its unsent draft |
 | `SPC a i` | Inspect the subagents of the agent's latest `task` call beside it |
 | `SPC a n` | New agent: a new, empty agent with the composer focused. It always fills the window; a file behind it shows again when you close it. With no file in front, `SPC a v` does the same |
@@ -396,7 +396,7 @@ These apply while the composer is not focused.
 | `gb` | Go back to the source line, after `SPC a W` brought you here |
 | `↩` | Expand or fold a focused activity rail; otherwise focus the composer |
 | `i`, `a`, `A` | Focus the composer |
-| `s` | Switch agent |
+| `s` | Sessions |
 | `Tab` | Open the agent's review |
 | `⌘.` | Stop the agent's turn on macOS; the queue is kept (`SPC a s` everywhere) |
 | `r` | Retry or set up a provider, when the agent failed to start |
@@ -553,31 +553,34 @@ You are here after Show output on a failed install's card (`SPC ! o`), or `↩` 
 
 Click a line to select it.
 
-## In the agents drawer
+## In the Sessions sidebar
 
-You are here after `SPC a l`, or after clicking the modeline's needs-you segment. The drawer at the bottom of the window lists every agent Minga is running, needs-you first, with subagents beneath the agent that started them, followed by the shell jobs and services that agent runs. A drawer that opens while an agent needs you starts on that agent, so its keys answer it at once. Nothing in the drawer takes typed text, so single letters act on the selected agent, and leader keys still work.
+You are here after `SPC a l`. The left sidebar lists live and saved sessions, Needs you first, with subagents collapsible beneath the session that started them. A sidebar that opens while a session needs you starts on that row, so its keys answer it at once. Outside the inline filter input, single letters act on the selected session, and leader keys still work.
 
 | Keys | Action |
 |------|--------|
-| `j` / `k` or the arrows | Move between agents |
-| `/` or click Filter | Filter by goal, file or state; Enter applies the query |
-| `y` | Approve the selected agent's request once |
-| `a` | Trust that tool for the rest of the session, or save a shell command's rule for the project when the card offers one |
-| `t` | Trust that tool for the rest of the turn |
-| `l` | Trust the shell command's rule for the session, when the card offers one |
-| `n` | Deny the request |
-| `=` | Show what the request would change; `]h` and `[h` step between changes |
-| `c` | New background agent: type its goal, use `@` to add, inspect or remove captured context, then Enter to start or Escape to cancel |
-| `r` | Retry a waiting agent or a failed start, or continue a stopped agent, when offered |
-| `o` | Show the agent's recent tool results in `*minga-output*` |
-| `i` | Inspect the agent: open its view. On a subagent, open the subagent peek beside its parent's view |
-| `x` | Stop the agent's turn, after asking; `y` stops it, `n` keeps it running. On a shell job or service row, stop that job at once and leave the agent working |
-| `↩` | Open the agent, or its pending reviews when it is done. On a subagent, open the subagent's own full view |
-| `esc` | Step back from a diff or output, clear the filter, then close the drawer |
-| `q` | Step back from a diff or output, then close the drawer |
-| `⌃G` | Give the keyboard back to the window and keep the drawer on screen |
+| `j` / `k` or the arrows | Move between sessions |
+| `o` | Peek the selected session in Chat without leaving the sidebar |
+| `↩` | Open the selected session and focus Chat |
+| `[` / `]` | Cycle scope between All, Active, and Archived |
+| `F` | Toggle between the current project and All projects |
+| `/` | Open the inline session filter |
+| `Tab` | Expand or collapse subagents or a project group |
+| `c` | Start a new session |
+| `r` | Rename the selected session |
+| `A` | Archive or restore the selected session |
+| `R` | Review Minga's changes |
+| `y` | Allow the selected Needs you approval once |
+| `a` | Always allow for the session, or save the offered shell rule for the project |
+| `t` | Allow the tool for the rest of the turn |
+| `l` | Trust the offered shell rule for the session |
+| `=` | Open the diff preview for the selected Needs you approval |
+| `n` | Deny the selected Needs you approval |
+| `g.` | Open the neutral Actions menu for the selected session |
+| `esc` | Clear the filter, then close the sidebar |
+| `q` | Close the sidebar |
 
-Click a row to select it and give the drawer the keyboard, or click an action on a row to run it on that agent. A click on the drawer's empty space gives it the keyboard without moving the selection. An answer in the drawer and an answer in the agent view are the same answer: whichever comes second says "Already answered in Minga".
+Click a row to preview it (or open its project group chevron to expand or collapse it), or click an offered action button on a selected Needs you row. Cross-project rows show a read-only peek banner with a button to switch to that project and continue the session. An answer in the sidebar and an answer in the session view are the same answer: whichever comes second says "Already answered in Minga".
 
 The filter keeps matching subagents beneath their parent agent. Press `esc` or click Clear filter to restore the full tree, or open Filter again to edit the query. While the prompt is open, letters type into it, not into the drawer's actions.
 

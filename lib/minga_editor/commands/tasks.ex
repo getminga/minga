@@ -7,17 +7,17 @@ defmodule MingaEditor.Commands.Tasks do
 
   use MingaEditor.Commands.Provider
 
+  alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
-  alias MingaEditor.Shell.Traditional.TasksDrawerWorkflow
 
-  command(:agent_tasks, "Agents",
+  command(:agent_tasks, "Sessions",
     requires_buffer: false,
-    execute: &TasksDrawerWorkflow.toggle/1
+    execute: &SessionsSidebarWorkflow.toggle/1
   )
 
   command(:agent_new_task, "New background agent",
     requires_buffer: false,
-    execute: &TasksDrawerWorkflow.new_task/1
+    execute: &MingaEditor.Shell.Traditional.TasksDrawerWorkflow.new_task/1
   )
 
   command(:task_review, "Review agent changes",

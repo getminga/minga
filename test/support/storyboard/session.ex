@@ -93,6 +93,7 @@ defmodule Minga.Test.Storyboard.Session do
           | {:gui_action, term()}
           | {:subagent_started, String.t()}
           | {:tasks_row, String.t(), String.t()}
+          | {:sessions_row, String.t()}
           | {:picker_item, String.t()}
           | {:queue_row, String.t()}
           | {:queue_hint, Minga.RenderModel.UI.Queue.action()}
@@ -2964,6 +2965,17 @@ defmodule Minga.Test.Storyboard.Session do
        {:tasks_drawer_action, {:click, row.id, action},
         {row.approval_offer, row.approval_offer != 0}}}
     )
+  end
+
+  def click(%__MODULE__{} = session, {:sessions_row, title}) do
+    sidebar = Minga.Test.Storyboard.Model.sessions_sidebar(model(session))
+    row = sidebar && Enum.find(sidebar.rows, &(&1.title == title))
+
+    unless sidebar && row do
+      raise ExUnit.AssertionError, message: "No displayed sessions row titled #{inspect(title)}"
+    end
+
+    click(session, {:gui_action, {:surface_action, 7, sidebar.offer, "visit", row.id}})
   end
 
   def click(%__MODULE__{} = session, {:subagent_started, label}) do

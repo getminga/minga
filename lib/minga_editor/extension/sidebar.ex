@@ -18,7 +18,7 @@ defmodule MingaEditor.Extension.Sidebar do
 
   @table __MODULE__
   @git_status_id Entry.git_status_id()
-  @reserved_builtin_ids MapSet.new(["file_tree", "observatory"])
+  @reserved_builtin_ids MapSet.new(["file_tree", "observatory", "sessions"])
   @default_notify MingaEditor
 
   @typedoc "Registry table name."

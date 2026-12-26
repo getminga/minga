@@ -39,9 +39,8 @@ defmodule Minga.Test.Storyboard.Journeys do
   def all do
     [
       journey("approve a request", "edit.working", [
-        {"SPC a l", "minga.tasks.needs_you"},
-        {"=", "minga.approval.diff"},
-        {"y", "minga.tasks.working"},
+        {"SPC a l", "minga.sessions_sidebar_needs_you"},
+        {"y", "minga.sessions_sidebar"},
         {"q (while Minga edits this file)", "edit.working", press: "q"}
       ]),
       journey(
@@ -56,10 +55,6 @@ defmodule Minga.Test.Storyboard.Journeys do
         ],
         review_start()
       ),
-      journey("recover from a rate limit", "minga.tasks.list", [
-        {"r", "minga.tasks.working"},
-        {"q (while Minga edits this file)", "edit.working", press: "q"}
-      ]),
       journey("a failing test, then Minga fixes it, then review", "edit.working", [
         {"SPC o t", "terminal.drawer"},
         {"↩ on a failed block (Normal)", "terminal.failed_block.menu", press: "↩"},

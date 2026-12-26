@@ -214,7 +214,10 @@ defmodule MingaEditor.Commands.Agent do
   While the active tab's start has failed, a prompt cannot be sent, so submit runs the failure's remedy instead and leaves the draft as it is. A known slash command such as `/login` or `/new` still runs, because it does not need the session. The draft is not sent after a retry; the user submits again once the session is ready.
   """
   @spec submit_prompt(state()) :: state()
-  def submit_prompt(state) do
+  def submit_prompt(state), do: guard_read_only_peek(state, &do_submit_prompt/1)
+
+  @spec do_submit_prompt(state()) :: state()
+  defp do_submit_prompt(state) do
     case foreground_continue_target(state) do
       {session, target} ->
         TurnRequest.continue(state, session, target)
@@ -229,14 +232,20 @@ defmodule MingaEditor.Commands.Agent do
   @doc "Continues the exact stopped turn shown by the frontend, never a replacement."
   @spec continue_displayed_turn(state(), {String.t(), String.t()}) :: state()
   def continue_displayed_turn(state, target) do
-    case foreground_continue_target(state) do
-      {session, ^target} ->
-        TurnRequest.continue(state, session, target)
+    guard_read_only_peek(state, fn state ->
+      case foreground_continue_target(state) do
+        {session, ^target} ->
+          TurnRequest.continue(state, session, target)
 
-      _stale ->
-        NoticeWorkflow.publish(state, "That stopped turn is no longer available.")
-    end
+        _stale ->
+          NoticeWorkflow.publish(state, "That stopped turn is no longer available.")
+      end
+    end)
   end
+
+  @spec guard_read_only_peek(state(), (state() -> state())) :: state()
+  defp guard_read_only_peek(state, fun),
+    do: MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.guard_read_only_peek(state, fun)
 
   @spec foreground_continue_target(state()) :: {pid(), {String.t(), String.t()}} | nil
   defp foreground_continue_target(state) do
@@ -712,7 +721,12 @@ defmodule MingaEditor.Commands.Agent do
 
   @doc "Queues a displayed composer into exactly the rendered saved-session turn."
   @spec queue_displayed_prompt(state(), :steering | :follow_up, Session.queue_target()) :: state()
-  def queue_displayed_prompt(state, kind, target) do
+  def queue_displayed_prompt(state, kind, target),
+    do: guard_read_only_peek(state, &do_queue_displayed_prompt(&1, kind, target))
+
+  @spec do_queue_displayed_prompt(state(), :steering | :follow_up, Session.queue_target()) ::
+          state()
+  defp do_queue_displayed_prompt(state, kind, target) do
     panel = state.workspace.agent_ui.panel
     text = pressed_text(state)
 
@@ -1320,7 +1334,10 @@ defmodule MingaEditor.Commands.Agent do
   The queue is kept: queued messages stay in `*minga-queue*` and are sent after the next turn. The composer keeps its draft, and the Session reports the status `:stopped`, which the modeline speaks as "Minga stopped".
   """
   @spec abort_agent(state()) :: state()
-  def abort_agent(state) do
+  def abort_agent(state), do: guard_read_only_peek(state, &do_abort_agent/1)
+
+  @spec do_abort_agent(state()) :: state()
+  defp do_abort_agent(state) do
     case turn_to_stop(state) do
       {session, target} -> TurnRequest.stop(state, session, target)
       :several -> NoticeWorkflow.publish(state, several_working_status())
@@ -1374,7 +1391,11 @@ defmodule MingaEditor.Commands.Agent do
 
   @doc "Stops the turn shown on an attached Agent surface, never its replacement."
   @spec stop_displayed_turn(state(), {String.t(), String.t()}) :: state()
-  def stop_displayed_turn(state, target) do
+  def stop_displayed_turn(state, target),
+    do: guard_read_only_peek(state, &do_stop_displayed_turn(&1, target))
+
+  @spec do_stop_displayed_turn(state(), {String.t(), String.t()}) :: state()
+  defp do_stop_displayed_turn(state, target) do
     agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
 
     with {session, ^target} <- agent.stop_target,
@@ -1387,7 +1408,11 @@ defmodule MingaEditor.Commands.Agent do
 
   @doc "Retries the current agent provider after a startup or crash error."
   @spec restart_agent_provider(state()) :: state()
-  def restart_agent_provider(state) do
+  def restart_agent_provider(state),
+    do: guard_read_only_peek(state, &maybe_restart_agent_provider/1)
+
+  @spec maybe_restart_agent_provider(state()) :: state()
+  defp maybe_restart_agent_provider(state) do
     case MingaEditor.State.Conversations.session(state) do
       nil ->
         NoticeWorkflow.publish(state, "No agent session to restart")
@@ -1430,7 +1455,10 @@ defmodule MingaEditor.Commands.Agent do
   Useful when you want to re-read or edit your queued messages. Does not stop streaming.
   """
   @spec dequeue_to_editor(state()) :: state()
-  def dequeue_to_editor(state) do
+  def dequeue_to_editor(state), do: guard_read_only_peek(state, &do_dequeue_to_editor/1)
+
+  @spec do_dequeue_to_editor(state()) :: state()
+  defp do_dequeue_to_editor(state) do
     case MingaEditor.State.Conversations.session(state) do
       nil ->
         state
@@ -1448,9 +1476,11 @@ defmodule MingaEditor.Commands.Agent do
   """
   @spec scope_send_or_queue(state()) :: state()
   def scope_send_or_queue(state) do
-    if working?(state),
-      do: queue_or_send_queued(state),
-      else: submit_prompt(state)
+    guard_read_only_peek(state, fn state ->
+      if working?(state),
+        do: queue_or_send_queued(state),
+        else: submit_prompt(state)
+    end)
   end
 
   # While Minga works, ↩ queues the draft; a second ↩, on the emptied composer, sends the first queued message now.
@@ -1466,7 +1496,10 @@ defmodule MingaEditor.Commands.Agent do
 
   @doc "Queues the current input as a follow-up; submits normally when agent is idle."
   @spec scope_queue_follow_up(state()) :: state()
-  def scope_queue_follow_up(state) do
+  def scope_queue_follow_up(state), do: guard_read_only_peek(state, &do_scope_queue_follow_up/1)
+
+  @spec do_scope_queue_follow_up(state()) :: state()
+  defp do_scope_queue_follow_up(state) do
     text = pressed_text(state)
 
     cond do
@@ -1596,7 +1629,8 @@ defmodule MingaEditor.Commands.Agent do
 
   @doc "Stops the current agent session process."
   @spec stop_current_session(state()) :: state()
-  def stop_current_session(state), do: AgentSession.stop_current_session(state)
+  def stop_current_session(state),
+    do: guard_read_only_peek(state, &AgentSession.stop_current_session/1)
 
   @doc "Clears all saved agent sessions from disk."
   @spec clear_session_history(state()) :: state()
@@ -1659,7 +1693,11 @@ defmodule MingaEditor.Commands.Agent do
 
   @doc "Cycles the thinking level (off → low → medium → high)."
   @spec cycle_thinking_level(state()) :: state()
-  def cycle_thinking_level(state) do
+  def cycle_thinking_level(state),
+    do: guard_read_only_peek(state, &do_cycle_thinking_level/1)
+
+  @spec do_cycle_thinking_level(state()) :: state()
+  defp do_cycle_thinking_level(state) do
     case MingaEditor.State.Conversations.session(state) do
       nil ->
         NoticeWorkflow.publish(state, "No agent session")
@@ -1708,7 +1746,11 @@ defmodule MingaEditor.Commands.Agent do
 
   @doc "Sets the thinking level to the given provider-supported value."
   @spec set_thinking_level(state(), String.t()) :: state()
-  def set_thinking_level(state, level) when is_binary(level) do
+  def set_thinking_level(state, level) when is_binary(level),
+    do: guard_read_only_peek(state, &do_set_thinking_level(&1, level))
+
+  @spec do_set_thinking_level(state(), String.t()) :: state()
+  defp do_set_thinking_level(state, level) do
     case MingaEditor.State.Conversations.session(state) do
       nil ->
         NoticeWorkflow.publish(state, "No agent session")
@@ -2645,7 +2687,7 @@ defmodule MingaEditor.Commands.Agent do
     {:agent_start_search, "Start agent search", :scope_start_search},
     {:agent_next_search_match, "Next agent search match", :scope_next_search_match},
     {:agent_prev_search_match, "Previous agent search match", :scope_prev_search_match},
-    {:agent_session_switcher, "Switch agent", :scope_session_switcher},
+    {:agent_session_switcher, "Sessions", :scope_session_switcher},
     {:agent_close, "Return to editor", :scope_close},
     {:agent_provenance_return, "Return to provenance source line", :scope_provenance_return},
     {:agent_dismiss_or_noop, "Dismiss agent or no-op", :scope_dismiss_or_noop},
@@ -2784,7 +2826,7 @@ defmodule MingaEditor.Commands.Agent do
       },
       %Minga.Command{
         name: :agent_session_history,
-        description: "Switch agent",
+        description: "Sessions",
         requires_buffer: false,
         execute: &MingaEditor.UI.Picker.AgentSessionSource.open/1
       }

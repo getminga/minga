@@ -17,6 +17,7 @@ defmodule MingaEditor.Agent.ConnectionAction do
   alias MingaEditor.Effect.Request
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
   alias MingaEditor.Shell.Traditional.Workflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.{Conversation, Conversations}
@@ -103,7 +104,11 @@ defmodule MingaEditor.Agent.ConnectionAction do
 
   @doc "Captures a command's origin before scheduling its requested mutation."
   @spec schedule_current(EditorState.t(), intent()) :: EditorState.t()
-  def schedule_current(state, intent) do
+  def schedule_current(state, intent),
+    do: SessionsSidebarWorkflow.guard_read_only_peek(state, &do_schedule_current(&1, intent))
+
+  @spec do_schedule_current(EditorState.t(), intent()) :: EditorState.t()
+  defp do_schedule_current(state, intent) do
     case origin(state) do
       {:ok, _id, snapshot} ->
         schedule(state, snapshot.target, intent)
@@ -124,7 +129,11 @@ defmodule MingaEditor.Agent.ConnectionAction do
 
   @doc "Schedules one explicitly targeted mutation without queuing stale user actions."
   @spec schedule(EditorState.t(), ConnectionTarget.t(), intent()) :: EditorState.t()
-  def schedule(%EditorState{} = state, %ConnectionTarget{} = target, intent) do
+  def schedule(%EditorState{} = state, %ConnectionTarget{} = target, intent),
+    do: SessionsSidebarWorkflow.guard_read_only_peek(state, &do_schedule(&1, target, intent))
+
+  @spec do_schedule(EditorState.t(), ConnectionTarget.t(), intent()) :: EditorState.t()
+  defp do_schedule(%EditorState{} = state, %ConnectionTarget{} = target, intent) do
     if offered?(state, target),
       do: schedule_offered(state, target, intent),
       else:

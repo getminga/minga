@@ -5,7 +5,7 @@ defmodule MingaEditor.UI.Picker.AgentSessionSourceLocalTimeTest do
   alias MingaAgent.SessionMetadata
   alias MingaEditor.UI.Picker.AgentSessionSource
 
-  test "a session's time reads in the user's local zone, like its Session started line" do
+  test "a remote session shows its relative age from SwitcherSections.age/2" do
     at = ~U[2026-09-14 03:30:00Z]
 
     metadata = %SessionMetadata{
@@ -23,13 +23,13 @@ defmodule MingaEditor.UI.Picker.AgentSessionSourceLocalTimeTest do
       AgentSessionSource.remote_session_item(
         "build-host",
         SessionInfo.new("session-9", self(), "token", metadata),
-        -7 * 3600
+        DateTime.to_unix(at, :second) + 7_200
       )
 
-    assert item.description == "openai/gpt-real · 4 msgs · Sep 13 20:30"
+    assert item.description == "openai/gpt-real · 4 msgs · 2 h"
   end
 
-  test "a session without a recorded creation time omits the date" do
+  test "a session without a recorded creation time omits the age" do
     metadata = %SessionMetadata{
       id: "old-session",
       model_name: "gpt-real",
@@ -43,7 +43,7 @@ defmodule MingaEditor.UI.Picker.AgentSessionSourceLocalTimeTest do
       AgentSessionSource.remote_session_item(
         "build-host",
         SessionInfo.new("old-session", self(), "token", metadata),
-        -7 * 3600
+        DateTime.to_unix(~U[2026-09-14 05:30:00Z], :second)
       )
 
     assert item.description == "openai/gpt-real · 4 msgs"

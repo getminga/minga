@@ -329,6 +329,7 @@ defmodule MingaEditor.Agent.SessionStart do
 
     state
     |> install_failure(start.workspace, failure)
+    |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.refresh_after_conversation_change()
     |> MingaEditor.Control.Sessions.on_session_start_failed(start.workspace)
   end
 

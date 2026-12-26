@@ -43,11 +43,21 @@ defmodule MingaEditor.Agent.ConversationRestore do
           last_seen: non_neg_integer(),
           tool_call: String.t() | nil,
           source: MingaEditor.Agent.ProvenanceJump.origin() | nil,
-          remote_offer: {pid(), String.t()} | nil
+          remote_offer: {pid(), String.t()} | nil,
+          reload_local?: boolean()
         }
   @enforce_keys [:context, :key, :origin]
   @derive {Inspect, except: [:remote_offer]}
-  defstruct [:context, :key, :origin, :tool_call, :source, :remote_offer, last_seen: 0]
+  defstruct [
+    :context,
+    :key,
+    :origin,
+    :tool_call,
+    :source,
+    :remote_offer,
+    last_seen: 0,
+    reload_local?: false
+  ]
 
   @spec context(State.t()) :: context()
   def context(state) do
@@ -99,6 +109,33 @@ defmodule MingaEditor.Agent.ConversationRestore do
       origin: origin(state),
       tool_call: call,
       source: source
+    })
+  end
+
+  @doc "Reopens a local saved conversation after stopping any stale session registered under its ID."
+  @spec schedule_reload(State.t(), String.t(), keyword()) :: State.t()
+  def schedule_reload(state, id, opts \\ [])
+
+  def schedule_reload(%State{effect_scheduler: nil} = state, _id, _opts),
+    do: ConversationWorkflow.unavailable(state)
+
+  def schedule_reload(%State{} = state, id, opts) when is_binary(id) do
+    ctx = context(state)
+
+    ctx =
+      case Keyword.get(opts, :session_store_dir) do
+        dir when is_binary(dir) ->
+          %{ctx | opts: Keyword.put(ctx.opts, :session_store_dir, dir)}
+
+        _other ->
+          ctx
+      end
+
+    schedule_open(state, %__MODULE__{
+      context: ctx,
+      key: {id, nil},
+      origin: origin(state),
+      reload_local?: true
     })
   end
 
@@ -249,15 +286,15 @@ defmodule MingaEditor.Agent.ConversationRestore do
       }),
       do: acquire_remote(context, id, server, session, token, cursor)
 
-  def run(%__MODULE__{context: context, key: key, last_seen: cursor}),
-    do: acquire(context, key, cursor)
+  def run(%__MODULE__{context: context, key: key, last_seen: cursor, reload_local?: reload?}),
+    do: acquire(context, key, cursor, reload?)
 
-  @spec acquire(context(), reference_key(), non_neg_integer()) ::
+  @spec acquire(context(), reference_key(), non_neg_integer(), boolean()) ::
           {:ok, attachment()} | {:error, term()}
-  def acquire(context, key, last_seen \\ 0)
+  def acquire(context, key, last_seen \\ 0, reload_local? \\ false)
 
-  def acquire(context, {id, nil}, _last_seen) do
-    with {:ok, session, durability_warning} <- local_session(context, id),
+  def acquire(context, {id, nil}, _last_seen, reload_local?) do
+    with {:ok, session, durability_warning} <- local_session(context, id, reload_local?),
          # minga:allow-blocking — acquisition runs in the conversation or startup recovery effect worker
          :ok <- Session.subscribe(session, context.subscriber, questions?: true) do
       maybe_record_local_durability_warning(session, id, durability_warning)
@@ -276,7 +313,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
     :exit, reason -> {:error, reason}
   end
 
-  def acquire(context, {id, server}, last_seen) do
+  def acquire(context, {id, server}, last_seen, _reload_local?) do
     with {:ok, remote_node} <- ConnectionManager.node_for_server(server),
          {:ok, session} <- SessionClient.session_pid(remote_node, id) do
       acquire_remote(context, id, server, session, nil, last_seen)
@@ -349,12 +386,48 @@ defmodule MingaEditor.Agent.ConversationRestore do
   defp entry(id, session),
     do: id |> Conversation.new(UIState.toggle(UIState.new())) |> Conversation.attach(session)
 
-  @spec local_session(context(), String.t()) :: {:ok, pid(), String.t() | nil} | {:error, term()}
-  defp local_session(context, id) do
+  @spec local_session(context(), String.t(), boolean()) ::
+          {:ok, pid(), String.t() | nil} | {:error, term()}
+  defp local_session(context, id, true) do
+    case SessionManager.get_session(context.manager, id) do
+      {:ok, existing} ->
+        if writable_in_target_project?(existing, context) do
+          {:ok, existing, nil}
+        else
+          _ = SessionManager.stop_session(context.manager, id)
+          SessionManager.await_stopped(context.manager, id)
+          load_local_session(context, id)
+        end
+
+      {:error, :not_found} ->
+        SessionManager.await_stopped(context.manager, id)
+        load_local_session(context, id)
+    end
+  end
+
+  defp local_session(context, id, false) do
     case SessionManager.get_session(context.manager, id) do
       {:ok, session} -> {:ok, session, nil}
       {:error, :not_found} -> load_local_session(context, id)
     end
+  end
+
+  @spec writable_in_target_project?(pid(), context()) :: boolean()
+  defp writable_in_target_project?(session, context) do
+    expected_root =
+      context.opts
+      |> Keyword.get(:provider_opts, [])
+      |> Keyword.get(:project_root)
+      |> canonical_source_root()
+
+    # minga:allow-blocking — acquisition runs in the conversation or startup recovery effect worker
+    folder = Session.working_folder(session)
+
+    # minga:allow-blocking — acquisition runs in the conversation or startup recovery effect worker
+    source_root = canonical_source_root(Session.source_project_root(session))
+
+    is_binary(expected_root) and not WorkingFolder.read_only?(folder) and
+      source_root == expected_root
   end
 
   @spec load_local_session(context(), String.t()) ::
@@ -467,9 +540,18 @@ defmodule MingaEditor.Agent.ConversationRestore do
     remote = if intent, do: Remote.withdraw_open(state.remote), else: state.remote
     {state, result} = settle_withdrawal(%{state | remote: remote}, key, outcome)
 
-    if intent && intent.origin == origin(state) && match?({:failed, _}, outcome.value),
-      do: {report_open_failure(state, outcome.value), result},
-      else: {state, result}
+    if intent && intent.origin == origin(state) && match?({:failed, _}, outcome.value) do
+      {id, _server} = key
+
+      failed =
+        state
+        |> report_open_failure(outcome.value)
+        |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.fail_pending_review(id)
+
+      {failed, result}
+    else
+      {state, result}
+    end
   end
 
   @spec failed_remote?(reference_key(), Outcome.t()) :: boolean()
@@ -541,12 +623,28 @@ defmodule MingaEditor.Agent.ConversationRestore do
 
       {state, outcome}
     else
-      {ConversationWorkflow.unavailable(retire_unused(state, outcome.value)), outcome}
+      {id, _server} = intent.key
+
+      failed =
+        state
+        |> retire_unused(outcome.value)
+        |> ConversationWorkflow.unavailable()
+        |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.fail_pending_review(id)
+
+      {failed, outcome}
     end
   end
 
-  defp apply_open_result(state, %Outcome{value: {:failed, _reason}} = outcome, _intent),
-    do: {ConversationWorkflow.unavailable(state), outcome}
+  defp apply_open_result(state, %Outcome{value: {:failed, _reason}} = outcome, intent) do
+    {id, _server} = intent.key
+
+    failed =
+      state
+      |> ConversationWorkflow.unavailable()
+      |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.fail_pending_review(id)
+
+    {failed, outcome}
+  end
 
   defp apply_open_result(state, outcome, _intent), do: {state, outcome}
 
@@ -556,6 +654,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
       state
       |> present(attachment)
       |> MingaEditor.Commands.Agent.arm_provenance_jump(intent.tool_call, intent.source)
+      |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.continue_pending_review(id)
     else
       state
     end

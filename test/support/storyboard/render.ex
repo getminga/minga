@@ -428,6 +428,7 @@ defmodule Minga.Test.Storyboard.Render do
     :empty_state,
     :file_tree,
     :git_status,
+    :sessions_sidebar,
     :tasks_drawer,
     :diagnostics_drawer,
     :quickfix_drawer,
@@ -443,6 +444,7 @@ defmodule Minga.Test.Storyboard.Render do
   @native_chrome [
     :file_tree,
     :git_status,
+    :sessions_sidebar,
     :tasks_drawer,
     :diagnostics_drawer,
     :quickfix_drawer,

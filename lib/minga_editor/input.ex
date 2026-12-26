@@ -39,6 +39,7 @@ defmodule MingaEditor.Input do
   alias MingaEditor.Input.RecoveryNotice
   alias MingaEditor.Input.ResultList
   alias MingaEditor.Input.Scoped
+  alias MingaEditor.Input.SessionsSidebar
   alias MingaEditor.Input.Sidebar
   alias MingaEditor.Input.SignatureHelp
   alias MingaEditor.Input.SubagentPeek
@@ -68,6 +69,7 @@ defmodule MingaEditor.Input do
   @builtin_surface_handlers [
     {MentionCompletion, 10},
     # The drawer answers the task it selects, so it runs ahead of the conversation's approval keys.
+    {SessionsSidebar, 15},
     {TasksDrawer, 15},
     {DiagnosticsDrawer, 15},
     {QuickfixDrawer, 15},

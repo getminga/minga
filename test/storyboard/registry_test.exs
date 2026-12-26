@@ -473,13 +473,8 @@ defmodule Minga.Storyboard.RegistryTest do
                  model.ui.agent_chat
 
         session = Session.click(session, hd(entry.click_reach))
-        drawer = Session.model(session).ui.tasks_drawer
-        assert drawer.focused?
-
-        assert %{state: :needs_you, actions: actions} =
-                 Minga.RenderModel.UI.TasksDrawer.selected(drawer)
-
-        assert {"↩", "Answer"} in actions
+        sidebar = Minga.Test.Storyboard.Model.sessions_sidebar(Session.model(session))
+        assert sidebar != nil and sidebar.focused?
 
         session =
           case activate do

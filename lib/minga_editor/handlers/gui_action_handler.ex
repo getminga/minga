@@ -22,6 +22,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.Shell.Traditional.ModelineInspection
   alias MingaEditor.Shell.Traditional.Observatory, as: ObservatoryState
   alias MingaEditor.Shell.Traditional.SidebarWorkflow
+  alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
   alias MingaEditor.Shell.Traditional.SignatureHelpWorkflow
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias Minga.FileWatcher
@@ -341,9 +342,19 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   # A click runs the remedy only while the active tab still offers it; a click
   # on a notice that has since changed does nothing.
   defp dispatch_action(state, {:agent_start_remedy, remedy}) do
-    if MingaEditor.Agent.UIState.start_remedy(state.workspace.agent_ui) == remedy,
-      do: MingaEditor.Commands.execute(state, :agent_start_remedy),
-      else: state
+    if MingaEditor.Agent.UIState.start_remedy(state.workspace.agent_ui) == remedy do
+      case MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.read_only_peek_notice(state) do
+        {:read_only, message} ->
+          state
+          |> MingaEditor.Handlers.Notifications.conversation_read_only(message)
+          |> NoticeWorkflow.publish(message)
+
+        :writable ->
+          MingaEditor.Commands.execute(state, :agent_start_remedy)
+      end
+    else
+      state
+    end
   end
 
   defp dispatch_action(state, {:tasks_drawer_action, {:click, row_id, action}, offer}),
@@ -485,17 +496,51 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
        do: state
 
   defp dispatch_action(state, {:surface_action, 7, offer, action_id, row_id}) do
-    dispatch_extension_sidebar_action(state, offer, action_id, row_id, %{})
+    sessions = SessionsSidebarWorkflow.state(state)
+
+    if SessionsSidebarWorkflow.matches_surface_offer?(
+         sessions,
+         offer,
+         action_id,
+         row_id
+       ) do
+      SessionsSidebarWorkflow.handle_surface_action(
+        state,
+        offer,
+        action_id,
+        row_id
+      )
+    else
+      dispatch_extension_sidebar_action(state, offer, action_id, row_id, %{})
+    end
   end
 
   defp dispatch_action(
          state,
          {:surface_action_payload, 7, offer, action_id, row_id, aux_id, payload}
        ) do
-    dispatch_extension_sidebar_action(state, offer, action_id, row_id, %{
-      aux_id: aux_id,
-      payload: payload
-    })
+    sessions = SessionsSidebarWorkflow.state(state)
+
+    if SessionsSidebarWorkflow.matches_surface_offer?(
+         sessions,
+         offer,
+         action_id,
+         row_id
+       ) do
+      SessionsSidebarWorkflow.handle_surface_action_payload(
+        state,
+        offer,
+        action_id,
+        row_id,
+        aux_id,
+        payload
+      )
+    else
+      dispatch_extension_sidebar_action(state, offer, action_id, row_id, %{
+        aux_id: aux_id,
+        payload: payload
+      })
+    end
   end
 
   defp dispatch_action(state, {:surface_action, 128, offer, action_id, row_id}) do
@@ -686,7 +731,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     do: OutputDrawerWorkflow.click(state, offer, stream, action)
 
   defp dispatch_action(state, {:agent_notification_open, alert}),
-    do: MingaEditor.Shell.Traditional.TasksDrawerWorkflow.open_alert(state, alert)
+    do: MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.open_alert(state, alert)
 
   defp dispatch_action(state, {:agent_stop_turn, target}),
     do: AgentCommands.stop_displayed_turn(state, target)
@@ -1432,7 +1477,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     with_target(state, {:window, window_id, generation}, fn {:window, window} ->
       case state |> Commands.FileTree.leave_focus() |> WindowFocus.focus_result(window.id) do
         {:ok, focused} ->
-          SidebarWorkflow.leave_git_status_focus(focused)
+          focused
+          |> SidebarWorkflow.leave_git_status_focus()
+          |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.release()
 
         {:error, _reason} ->
           reject_target(state, {:window, window_id, generation}, :target_mismatch)

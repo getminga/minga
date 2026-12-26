@@ -11,6 +11,7 @@ defmodule MingaEditor.Agent.QuestionResponse do
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Remote.SessionClient
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.State
 
@@ -84,8 +85,11 @@ defmodule MingaEditor.Agent.QuestionResponse do
   def apply_transition(state, {:later, question}),
     do: state |> install(question) |> Commands.scope_focus_input()
 
-  def apply_transition(state, {:submit, question, response}),
-    do: state |> install(question) |> submit(question, response)
+  def apply_transition(state, {:submit, question, response}) do
+    SessionsSidebarWorkflow.guard_read_only_peek(state, fn state ->
+      state |> install(question) |> submit(question, response)
+    end)
+  end
 
   @spec pending(State.t()) :: PendingQuestion.t() | nil
   defp pending(%State{shell_runtime: %{state: %TraditionalState{} = shell}} = state) do

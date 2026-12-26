@@ -379,7 +379,7 @@ defmodule Minga.Keymap.Scope.Agent do
     |> Bindings.bind(~k(TAB), :agent_switch_focus, "Focus Review")
     # Search keys are intentionally left unbound here for the input stack.
     # Session
-    |> Bindings.bind(~k(s), :agent_session_switcher, "Switch agent")
+    |> Bindings.bind(~k(s), :agent_session_switcher, "Sessions")
     # Help
     |> Bindings.bind(~k(?), :agent_toggle_help, "Toggle help overlay")
     # Return to editor
@@ -563,7 +563,7 @@ defmodule Minga.Keymap.Scope.Agent do
       {"Agent",
        [
          {"Ctrl-c", "Normal mode (also stops Minga while it works)"},
-         {"s", "Switch agent"},
+         {"s", "Sessions"},
          {"SPC a a / SPC '", "Switch live or saved agent"},
          {"SPC a n", "New agent"},
          {"SPC m m", "Pick agent model"},

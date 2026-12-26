@@ -182,6 +182,33 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
     do: open_armed(state, row_for(state.agent_connection.tasks, session))
 
   @doc """
+  Opens the drawer directly on the diff preview for the exact approval `{session, offer}`.
+  """
+  @spec open_approval_diff(EditorState.t(), pid(), non_neg_integer()) :: EditorState.t()
+  def open_approval_diff(%EditorState{} = state, session, offer)
+      when is_pid(session) and is_integer(offer) and offer > 0 do
+    row = row_for(state.agent_connection.tasks, session)
+
+    case TasksDrawerBuilder.approval_for(state.agent_connection.tasks, row, offer) do
+      %Entry{} ->
+        state
+        |> leave_text_entry()
+        |> update(fn shell ->
+          shell
+          |> TraditionalState.open_tasks_drawer()
+          |> TraditionalState.select_task_row(row)
+          |> TraditionalState.filter_tasks("", row)
+          |> TraditionalState.show_drawer_view({:diff, row, offer})
+        end)
+
+      nil ->
+        state
+    end
+  end
+
+  def open_approval_diff(%EditorState{} = state, _session, _offer), do: state
+
+  @doc """
   Opens the drawer for a click on the "needs you" alert `alert`, on the task it was posted for, as `open_on/2` does.
 
   The click acts on nothing: the row shows the task as it is now, answered or not. An alert for a task Minga no longer follows opens the drawer on the first task that needs you.
