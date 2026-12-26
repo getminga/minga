@@ -386,6 +386,28 @@ fn find_buttons_by_class(root: &gtk::Widget, class: &str) -> Vec<gtk::Button> {
         .collect()
 }
 
+fn widget_tree_visible(widget: &gtk::Widget) -> bool {
+    let mut cur = Some(widget.clone());
+    while let Some(w) = cur {
+        if !w.is_visible() {
+            return false;
+        }
+        cur = w.parent();
+    }
+    true
+}
+
+fn find_visible_button_by_class_and_text(
+    root: &gtk::Widget,
+    class: &str,
+    needle: &str,
+) -> gtk::Button {
+    find_buttons_by_class(root, class)
+        .into_iter()
+        .find(|btn| widget_tree_visible(btn.upcast_ref()) && button_has_text(btn, needle))
+        .unwrap_or_else(|| panic!("missing visible button `.{class}` with text `{needle}`"))
+}
+
 fn button_has_text(btn: &gtk::Button, needle: &str) -> bool {
     all_widgets(btn.upcast_ref())
         .into_iter()
@@ -3868,11 +3890,31 @@ fn child() {
     for btn in find_buttons_by_class(step_bar.upcast_ref(), "minga-onboarding-step-card") {
         assert!(!btn.is_sensitive(), "stepper tabs must lock while running");
     }
-    let skip_btn = find_button_by_label(&root, "Skip with defaults");
+    let skip_btn = find_visible_button_by_class_and_text(
+        &root,
+        "minga-onboarding-skip-btn",
+        "Skip with defaults",
+    );
     assert!(!skip_btn.is_sensitive(), "Skip must lock while running");
     sent_actions.borrow_mut().clear();
     assert_eq!(
         surface.route_key_press(gdk::Key::Escape, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Stop)
+    );
+    assert_eq!(
+        surface.route_key_press(gdk::Key::Tab, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Stop)
+    );
+    assert_eq!(
+        surface.route_key_press(gdk::Key::ISO_Left_Tab, gdk::ModifierType::SHIFT_MASK),
+        Some(glib::Propagation::Stop)
+    );
+    assert_eq!(
+        surface.route_key_press(gdk::Key::space, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Stop)
+    );
+    assert_eq!(
+        surface.route_key_press(gdk::Key::Return, gdk::ModifierType::empty()),
         Some(glib::Propagation::Stop)
     );
     assert_eq!(
@@ -3890,7 +3932,7 @@ fn child() {
     flush_events();
     assert!(
         sent_actions.borrow().is_empty(),
-        "Esc, KP_Enter, Left, and Right must be locked while Finish is running"
+        "Esc, Tab, Shift+Tab, Space, Return, KP_Enter, Left, and Right must be locked while Finish is running"
     );
 
     // Failed state with `can_continue_to_home == 0` MUST hide `Continue to Home`.
@@ -3954,8 +3996,12 @@ fn child() {
             .any(|l| l.label().as_str().contains("Continue to Home")),
         "Continue to Home must be hidden when can_continue_to_home == 0"
     );
-    let retry_step5_btn = find_button_by_label(&root, "Retry failed");
-    assert!(retry_step5_btn.is_visible());
+    let retry_step5_btn = find_visible_button_by_class_and_text(
+        &root,
+        "minga-onboarding-btn-secondary",
+        "Retry failed",
+    );
+    assert!(widget_tree_visible(retry_step5_btn.upcast_ref()));
     sent_actions.borrow_mut().clear();
     retry_step5_btn.emit_clicked();
     wait_for_action(&sent_actions, &GuiAction::OnboardingRetryFailed);
@@ -3980,8 +4026,12 @@ fn child() {
     );
     surface.present(&chrome);
     settle(&window);
-    let continue_step5_btn = find_button_by_label(&root, "Continue to Home");
-    assert!(continue_step5_btn.is_visible());
+    let continue_step5_btn = find_visible_button_by_class_and_text(
+        &root,
+        "minga-onboarding-btn-primary",
+        "Continue to Home",
+    );
+    assert!(widget_tree_visible(continue_step5_btn.upcast_ref()));
     // Post-Save outcome keeps left-column controls locked while footer buttons remain sensitive.
     for btn in &approval_btns {
         assert!(!btn.is_sensitive());
@@ -4040,8 +4090,9 @@ fn child() {
             .contains("Restart Minga to activate GitExtended")),
         "completed restart summary banner must render when restart is required"
     );
-    let open_home_btn = find_button_by_label(&root, "Open Home");
-    assert!(open_home_btn.is_visible());
+    let open_home_btn =
+        find_visible_button_by_class_and_text(&root, "minga-onboarding-btn-primary", "Open Home");
+    assert!(widget_tree_visible(open_home_btn.upcast_ref()));
     sent_actions.borrow_mut().clear();
     open_home_btn.emit_clicked();
     wait_for_action(&sent_actions, &GuiAction::OnboardingOpenHome);

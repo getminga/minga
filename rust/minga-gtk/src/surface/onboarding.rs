@@ -4977,20 +4977,6 @@ impl OnboardingInner {
             return Some(glib::Propagation::Proceed);
         }
 
-        // Preserve keyboard Tab traversal across buttons and Orca navigation.
-        if matches!(keyval, gdk::Key::Tab | gdk::Key::ISO_Left_Tab) {
-            return Some(glib::Propagation::Proceed);
-        }
-
-        // Fallback editable guard so no wizard shortcut fires while any GtkEditable holds focus.
-        if self.any_editable_has_focus() {
-            return Some(glib::Propagation::Proceed);
-        }
-
-        let is_ctrl_g = matches!(keyval, gdk::Key::g | gdk::Key::G)
-            && state.contains(gdk::ModifierType::CONTROL_MASK)
-            && !state.intersects(gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK);
-
         // Snapshot payload fields and drop the RefCell borrow before invoking `sink.action`.
         let snapshot = self.last_payload.borrow().as_ref().map(|p| {
             (
@@ -5010,6 +4996,20 @@ impl OnboardingInner {
         if finish_running {
             return Some(glib::Propagation::Stop);
         }
+
+        // Preserve keyboard Tab traversal across buttons and Orca navigation when idle/finished.
+        if matches!(keyval, gdk::Key::Tab | gdk::Key::ISO_Left_Tab) {
+            return Some(glib::Propagation::Proceed);
+        }
+
+        // Fallback editable guard so no wizard shortcut fires while any GtkEditable holds focus.
+        if self.any_editable_has_focus() {
+            return Some(glib::Propagation::Proceed);
+        }
+
+        let is_ctrl_g = matches!(keyval, gdk::Key::g | gdk::Key::G)
+            && state.contains(gdk::ModifierType::CONTROL_MASK)
+            && !state.intersects(gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK);
 
         if keyval == gdk::Key::Escape || is_ctrl_g {
             self.sink.action(dismiss_action(&skip_label));
