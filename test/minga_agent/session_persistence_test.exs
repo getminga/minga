@@ -4389,7 +4389,12 @@ defmodule MingaAgent.SessionPersistenceTest do
 
   test "Group-2 Stop and Reload before Group-2 ToolStart create boundaries strictly above active and archived branch boundaries with selectable rows",
        %{tmp_dir: dir} do
-    {session, prior_max_stop, assistant2} = setup_archived_branch_at_group2(dir, "g2 stop race")
+    runtime = start_artifact_runtime(dir)
+    {session, prior_max, assistant2} = setup_archived_branch_at_group2(dir, runtime)
+    reload_id = Session.session_id(session)
+    record_path = Path.join(SessionStore.sessions_dir(dir), "#{reload_id}.json")
+    assert checkpoint_exists_on_disk?(record_path)
+    interrupted = File.read!(record_path)
 
     %{stop_target: {_, _} = stop_target} = Session.editor_snapshot(session)
     assert :ok = Session.stop_turn(session, stop_target)
@@ -4397,7 +4402,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     stopped = Call.state(session)
     stop_boundary = List.last(stopped.continuation.boundaries)
-    assert stop_boundary.transcript_id > prior_max_stop
+    assert stop_boundary.transcript_id > prior_max
     assert stopped.continuation.tool_checkpoint == nil
     assert [last_res, ^assistant2 | _] = Enum.reverse(stopped.continuation.messages)
     assert last_res.metadata.minga_effect_status == :not_executed
@@ -4414,16 +4419,16 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert is_integer(stop_g2_idx)
     assert {:ok, _msg} = Session.branch_at(session, stop_g2_idx)
 
-    {reload_src, prior_max_reload, ^assistant2} =
-      setup_archived_branch_at_group2(dir, "g2 reload race")
-
-    reload_id = Session.session_id(reload_src)
+    # Reload the same committed checkpoint, not the later record written by Stop and branch_at.
+    assert :ok = GenServer.stop(session, :normal)
+    File.write!(record_path, interrupted)
 
     reloaded =
       start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
+        artifact_runtime: runtime,
         persist?: true
       )
 
@@ -4432,11 +4437,17 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     reloaded_state = Call.state(reloaded)
     reload_boundary = List.last(reloaded_state.continuation.boundaries)
-    assert reload_boundary.transcript_id > prior_max_reload
+    assert reload_boundary.transcript_id > prior_max
     assert reloaded_state.continuation.tool_checkpoint == nil
     assert [reload_res, ^assistant2 | _] = Enum.reverse(reloaded_state.continuation.messages)
     assert reload_res.metadata.minga_effect_status == :not_executed
     assert_only_second_tool_group_failed(reloaded)
+
+    assert {:ok, recovered} = SessionStore.load(reload_id, dir, artifact_runtime: runtime)
+    assert recovered.continuation.tool_checkpoint == nil
+
+    assert List.last(recovered.continuation.boundaries).transcript_id ==
+             reload_boundary.transcript_id
 
     reload_entries = Session.messages_with_ids(reloaded)
 
@@ -4456,12 +4467,13 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert %{status: :error} = calls["g2-call"]
   end
 
-  defp setup_archived_branch_at_group2(dir, prompt) do
+  defp setup_archived_branch_at_group2(dir, runtime) do
     session =
       start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
+        artifact_runtime: runtime,
         persist?: true
       )
 
@@ -4490,7 +4502,10 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     assert {:ok, _notice} = Session.branch_at(session, turn_one_end)
     prior_max_id = max_recorded_boundary_id(Call.state(session).continuation)
-    {_req, _cp1_id, _cp2_id, assistant2, _args2} = advance_to_second_tool_group(session, prompt)
+
+    {_req, _cp1_id, _cp2_id, assistant2, _args2} =
+      advance_to_second_tool_group(session, "g2 race")
+
     {session, prior_max_id, assistant2}
   end
 
@@ -5051,7 +5066,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert Call.state(session).continuation.tool_checkpoint == nil
   end
 
-  test "all composer, queue, thinking, idle reclaim, and drain writes freeze under recovery required",
+  test "composer, queue, thinking, MCP Clear, drain, and reclaim writes freeze under recovery required",
        %{tmp_dir: dir} do
     runtime = start_artifact_runtime(dir)
 
@@ -5060,15 +5075,8 @@ defmodule MingaAgent.SessionPersistenceTest do
     end
   end
 
-  test "MCP Clear rejects recovery-required state and preserves state when a healthy write fails",
-       %{
-         tmp_dir: dir
-       } do
+  test "MCP Clear preserves a healthy conversation when its write fails", %{tmp_dir: dir} do
     runtime = start_artifact_runtime(dir)
-
-    for mode <- [:zero_checkpoint, :existing_checkpoint] do
-      assert_mcp_clear_blocked_under_recovery(dir, runtime, mode)
-    end
 
     session =
       start_persistence_session(
@@ -5373,38 +5381,8 @@ defmodule MingaAgent.SessionPersistenceTest do
        %{tmp_dir: dir} do
     runtime = start_artifact_runtime(dir)
 
-    source =
-      start_persistence_session(
-        provider: Minga.Test.SessionContinuationProvider,
-        provider_opts: [test_pid: self()],
-        session_store_dir: dir,
-        artifact_runtime: runtime,
-        persist?: true
-      )
-
-    session_id = Session.session_id(source)
-    assert :ok = Session.send_prompt(source, "persist interrupted tool")
-    assert_receive {:continuation_request, req}
-    :ok = admit_stub_dispatch!(source, req.request_id)
-
-    args = %{"path" => "staged-reload.txt"}
-    calls = [%{tool_call_id: "staged-1", name: "write_file", arguments: args}]
-
-    assistant =
-      Context.assistant("",
-        tool_calls: [ReqLLM.ToolCall.new("staged-1", "write_file", JSON.encode!(args))]
-      )
-
-    assert {:ok, _cp_id} =
-             Call.call(
-               source,
-               {:checkpoint_tool_group, req.request_id, Enum.concat(req.messages, [assistant]),
-                calls}
-             )
-
-    record_path = Path.join(SessionStore.sessions_dir(dir), "#{session_id}.json")
-    raw_before = File.read!(record_path)
-    GenServer.stop(source, :normal)
+    {session_id, raw_before, record_path} =
+      save_interrupted_target_record(dir, runtime, "staged-reload", "claude-sonnet-4-20250514")
 
     loader =
       start_persistence_session(
@@ -5432,6 +5410,12 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert :ok = Session.load_session(loader, session_id)
     assert Session.status(loader) == :idle
     assert Call.state(loader).continuation.tool_checkpoint == nil
+
+    assert {:ok, reloaded} = SessionStore.load(session_id, dir, artifact_runtime: runtime)
+    assert reloaded.continuation.tool_checkpoint == nil
+
+    assert [%{tool_call_id: "call-staged-reload"}] =
+             Enum.filter(reloaded.continuation.messages, &(&1.role == :tool))
   end
 
   test "post-rename checkpoint reconciliation fault during Reload switches Session, provider, and identity to match disk",
@@ -6348,7 +6332,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     session =
       start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
-        provider_opts: [test_pid: self()],
+        provider_opts: [test_pid: self(), notify_new_session?: true],
         session_store_dir: dir,
         artifact_runtime: runtime,
         options_server: options,
@@ -6448,6 +6432,8 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert {:error, :effect_reconciliation_required} =
                Session.set_model(session, "anthropic:claude-sonnet-4-20250514")
 
+      assert_mcp_clear_blocked_under_recovery(session, session_id)
+
       trigger_persistence_failure_interruption(session, :stop_turn)
       assert_frozen_composer_and_queue_writes(session, session_id, authority, draft, target)
 
@@ -6459,6 +6445,8 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     GenServer.stop(session, :normal)
     assert File.read!(ctx.record_path) == ctx.raw_before
+
+    # A Session with the queue above cannot be reclaimed. Exercise the same fault with an empty queue.
     assert_idle_reclaim_frozen_under_recovery(dir, runtime, mode)
   end
 
@@ -6546,31 +6534,22 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert {:ok, 1, ^draft} = request_draft(session, session_id, :read)
   end
 
-  defp start_blocked_mode_session(dir, runtime, mode, suffix, extra_opts \\ []) do
+  defp assert_idle_reclaim_frozen_under_recovery(dir, runtime, mode) do
     session =
       start_persistence_session(
-        Keyword.merge(
-          [
-            provider: Minga.Test.SessionContinuationProvider,
-            provider_opts: [test_pid: self(), notify_new_session?: true],
-            session_store_dir: dir,
-            artifact_runtime: runtime,
-            persist?: true
-          ],
-          extra_opts
-        )
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self()],
+        session_store_dir: dir,
+        artifact_runtime: runtime,
+        idle_gc_timeout_ms: 60_000,
+        persist?: true
       )
 
     session_id = Session.session_id(session)
-    trigger_failure_fn = trigger_mode_prep(session, mode)
-    with_blocked_sessions_dir(dir, "#{suffix}-#{mode}", trigger_failure_fn)
+    trigger_failure = trigger_mode_prep(session, mode)
+    with_blocked_sessions_dir(dir, "idle-reclaim-#{mode}", trigger_failure)
     record_path = Path.join(SessionStore.sessions_dir(dir), "#{session_id}.json")
-    {session, session_id, record_path, File.read!(record_path)}
-  end
-
-  defp assert_idle_reclaim_frozen_under_recovery(dir, runtime, mode) do
-    {session, _session_id, record_path, raw_before} =
-      start_blocked_mode_session(dir, runtime, mode, "idle-reclaim", idle_gc_timeout_ms: 60_000)
+    raw_before = File.read!(record_path)
 
     assert :ok = Session.subscribe(session)
     trigger_persistence_failure_interruption(session, :stop_turn)
@@ -6584,7 +6563,8 @@ defmodule MingaAgent.SessionPersistenceTest do
           Call.state(session).subscriber_lifecycle
         )
 
-      refute is_nil(timer_ref)
+      assert is_reference(timer_ref)
+      Process.cancel_timer(timer_ref)
       send(session, {:timeout, timer_ref, :idle_gc})
       assert_receive {:DOWN, ^mon, :process, ^session, :normal}
       assert_save_attempts(session, 0)
@@ -6593,18 +6573,15 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert File.read!(record_path) == raw_before
   end
 
-  defp assert_mcp_clear_blocked_under_recovery(dir, runtime, mode) do
-    {session, session_id, record_path, raw_before} =
-      start_blocked_mode_session(dir, runtime, mode, "mcp-blocked")
-
+  defp assert_mcp_clear_blocked_under_recovery(session, session_id) do
     req_id = Session.request_clear_mcp_session(session, session_id)
 
     assert {:reply, {:error, :effect_reconciliation_required}} =
              :gen_server.wait_response(req_id, wait_timeout())
 
+    provider = Session.get_provider(session)
+    [_ | _] = Call.call(provider, :prompt_history)
     refute_received :provider_new_session_called
-    assert File.read!(record_path) == raw_before
-    GenServer.stop(session, :normal)
   end
 
   defp assert_pending_stop(manager, owner, waiter) do
