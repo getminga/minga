@@ -3,6 +3,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
   Tests the left Sessions sidebar (`SPC a l`): `StructuredList` projection, offer-gated `surface_action` routing, approval expansion, cross-project read-only peeks, filtering, grouping, and neutral Act Menu.
   """
 
+  # Runs serially because lifecycle-hook tests read the shared default SessionStore,
+  # which concurrent async tests mutate during --repeat-until-failure runs.
   use Minga.Test.EditorCase, async: false, rendering: :disabled
 
   import Bitwise, only: [band: 2]
