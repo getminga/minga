@@ -7,18 +7,20 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
 
   use Minga.Test.EditorCase, async: true
 
+  alias Minga.Buffer
   alias Minga.Config.Options
-  alias Minga.Test.Call
+  alias Minga.Test.{Call, ScopedInputHelpers, TurnRequestDriver}
   alias MingaAgent.Session
+  alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget}
+  alias MingaAgent.Test.ModelSelectionFixture
   alias MingaAgent.ToolApproval.{Preview, Public, Target}
-  alias MingaEditor.Agent.QueueSurface
-  alias MingaEditor.Agent.QueueWorkflow
-  alias MingaEditor.Agent.Tasks
+  alias MingaEditor.Agent.{DraftSave, PromptBuffer, QueueSurface, QueueWorkflow, Tasks, UIState}
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.FocusOwner
-  alias MingaEditor.State.Conversations
-  alias MingaEditor.Shell.Traditional.Modeline
+  alias MingaEditor.Input.Router
+  alias MingaEditor.State.{Conversations, Interaction}
+  alias MingaEditor.Shell.Traditional.{Modeline, Workflow}
   alias MingaEditor.StatusBar.Data, as: StatusBarData
 
   @capabilities %Capabilities{frontend_type: :native_gui, semantic_ui: true}
@@ -27,6 +29,10 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
   @cmd 0x08
 
   setup tags do
+    if tags[:input_boundary], do: :ok, else: start_journey(tags)
+  end
+
+  defp start_journey(tags) do
     dir = Minga.Test.TempDir.create!()
     path = Path.join(dir, "journey.txt")
     File.write!(path, "A file beside the conversation")
@@ -81,60 +87,51 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     assert editor_mode(ctx) == :insert
   end
 
-  test "with :chat_enter_sends off, Enter adds a newline in Insert and Normal-mode Enter sends",
-       %{
-         editor_ctx: ctx,
-         session: session,
-         options: options
-       } do
-    Options.set(options, :chat_enter_sends, false)
+  @tag :input_boundary
+  test "with :chat_enter_sends off, Enter adds a newline in Insert and Normal-mode Enter sends" do
+    state = input_composer(chat_enter_sends: false) |> press(["first", 13, "second"])
+    assert composer_text(state) == "first\nsecond"
+    assert_no_send(state)
 
-    send_keys_sync(ctx, "first<CR>second")
-    assert prompt(ctx) == "first\nsecond"
-    assert user_messages(session) == []
+    sent =
+      state
+      |> press([27, 13])
+      |> acknowledge_send(:prompt, "first\nsecond", :ok)
 
-    send_keys_sync(ctx, "<Esc><CR>")
-
-    assert user_messages(session) == ["first\nsecond"]
-    await_prompt(ctx, "")
+    assert composer_text(sent) == ""
   end
 
-  test "with :chat_enter_sends off, Alt+Enter queues and Cmd+Enter steers one working turn", %{
-    editor_ctx: ctx,
-    session: session,
-    options: options
-  } do
-    Options.set(options, :chat_enter_sends, false)
-    send_keys_async(ctx, "start")
-    send_key_sync(ctx, 13, @cmd)
-    await_working(ctx)
+  @tag :input_boundary
+  test "with :chat_enter_sends off, Alt+Enter queues and Cmd+Enter steers one working turn" do
+    working = input_composer(chat_enter_sends: false) |> start_working_composer()
 
-    send_keys_async(ctx, "later")
-    send_key_sync(ctx, 13, @alt)
-    await_prompt(ctx, "")
-    assert Session.get_queued_messages(session) == {[], ["later"]}
+    queued =
+      working
+      |> press(["later", {13, @alt}])
+      |> acknowledge_queue(:follow_up, "later", 1, 0)
 
-    send_keys_async(ctx, "steer")
-    send_key_sync(ctx, 13, @cmd)
-    await_prompt(ctx, "")
-    assert Session.get_queued_messages(session) == {["steer"], ["later"]}
+    assert composer_text(queued) == ""
+
+    steered =
+      queued
+      |> press(["steer", {13, @cmd}])
+      |> acknowledge_queue(:steering, "steer", 2, 1)
+
+    assert composer_text(steered) == ""
+    assert_no_send(steered)
   end
 
-  test "a pending count or operator keeps Enter for Vim instead of sending", %{
-    editor_ctx: ctx,
-    session: session
-  } do
-    send_keys_async(ctx, "one")
-    send_key_sync(ctx, 13, @alt)
-    send_keys_async(ctx, "two")
-    send_key_sync(ctx, 13, @alt)
-    send_keys_sync(ctx, "three<Esc>gg2<CR>")
-    assert user_messages(session) == []
-    assert prompt(ctx) == "one\ntwo\nthree"
+  @tag :input_boundary
+  test "a pending count or operator keeps Enter for Vim instead of sending" do
+    counted =
+      input_composer() |> press(["one", {13, @alt}, "two", {13, @alt}, "three", 27, "gg2", 13])
 
-    send_keys_sync(ctx, "ggd<CR><Esc>")
-    assert user_messages(session) == []
-    assert prompt(ctx) == "one\ntwo\nthree"
+    assert composer_text(counted) == "one\ntwo\nthree"
+    assert_no_send(counted)
+
+    operated = press(counted, ["ggd", 13, 27])
+    assert composer_text(operated) == "one\ntwo\nthree"
+    assert_no_send(operated)
   end
 
   test "Cmd+Enter starts the turn; Ctrl+Enter and Ctrl+X Ctrl+S steer without swallowing unmatched keys",
@@ -164,21 +161,24 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     assert Session.get_queued_messages(session) == {["first steer", "abc"], []}
   end
 
-  test "Cmd+Enter and Enter add follow-ups to one working turn", %{
-    editor_ctx: ctx,
-    session: session
-  } do
-    send_keys_async(ctx, "start")
-    send_key_sync(ctx, 13, @cmd)
-    await_working(ctx)
+  @tag :input_boundary
+  test "Cmd+Enter and Enter add follow-ups rather than steer a working turn" do
+    working = input_composer() |> start_working_composer()
 
-    send_keys_async(ctx, "first")
-    send_key_sync(ctx, 13, @cmd)
-    await_prompt(ctx, "")
-    assert Session.get_queued_messages(session) == {[], ["first"]}
+    first =
+      working
+      |> press(["first", {13, @cmd}])
+      |> acknowledge_queue(:follow_up, "first", 1, 0)
 
-    queue(ctx, "second")
-    assert Session.get_queued_messages(session) == {[], ["first", "second"]}
+    assert composer_text(first) == ""
+
+    second =
+      first
+      |> press(["second", 13])
+      |> acknowledge_queue(:follow_up, "second", 2, 1)
+
+    assert composer_text(second) == ""
+    assert_no_send(second)
   end
 
   @tag :rendered
@@ -717,20 +717,155 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     end
   end
 
-  @tag draft_loaded: false
-  test "q in the composer's Normal mode is Vim's; q in chat navigation closes the split", %{
-    editor_ctx: ctx
-  } do
-    send_keys_sync(ctx, "<Esc>qa")
-    state = editor_state(ctx)
+  @tag :input_boundary
+  test "q in the composer's Normal mode is Vim's; q in chat navigation closes the split" do
+    state = input_composer() |> press([27, "qa"])
     assert state.workspace.agent_ui.panel.input_focused
     assert {true, "a"} = Minga.Editing.macro_recording_status(state)
     assert is_binary(Conversations.focused_id(state))
 
-    send_keys_sync(ctx, "q<Esc>q")
-    state = editor_state(ctx)
-    refute state.workspace.agent_ui.panel.input_focused
-    refute Conversations.focused_id(state)
+    closed = press(state, ["q", 27, "q"])
+    refute closed.workspace.agent_ui.panel.input_focused
+    refute Conversations.focused_id(closed)
+  end
+
+  defp input_composer(opts \\ []) do
+    options = start_supervised!({Options, name: nil})
+
+    for {name, value} <- opts do
+      Options.set(options, name, value)
+    end
+
+    owner = self()
+    session = spawn_link(fn -> composer_peer(owner) end)
+    on_exit(fn -> send(session, :stop) end)
+    selection = ModelSelectionFixture.selection()
+
+    state =
+      [keymap_scope: :agent, input_focused: true, panel_visible: true]
+      |> ScopedInputHelpers.base_state()
+      |> ScopedInputHelpers.mount_conversation(session)
+
+    connection = %ConnectionSnapshot{
+      target:
+        ConnectionTarget.new(session, Conversations.focused_id(state), selection, make_ref()),
+      credential_readiness: :configured,
+      model_selection: selection,
+      provider_phase: :running,
+      operation: :idle,
+      problem: nil
+    }
+
+    state = %{
+      state
+      | frontend: %{state.frontend | rendering: :disabled, capabilities: @capabilities},
+        interaction: Interaction.new(options_server: options)
+    }
+
+    ui = UIState.project_connection(state.workspace.agent_ui, connection)
+    Workflow.install_agent_ui(state, ui)
+  end
+
+  defp press(state, keys) do
+    Enum.reduce(keys, state, fn
+      {cp, mods}, acc ->
+        Router.dispatch(acc, cp, mods)
+
+      text, acc when is_binary(text) ->
+        Enum.reduce(String.to_charlist(text), acc, &Router.dispatch(&2, &1, 0))
+
+      cp, acc ->
+        Router.dispatch(acc, cp, 0)
+    end)
+  end
+
+  defp composer_text(state), do: PromptBuffer.input_text(state.workspace.agent_ui)
+
+  defp start_working_composer(state) do
+    session = Conversations.session(state)
+    record = Conversations.focused_id(state)
+
+    started =
+      state
+      |> press(["start", {13, @cmd}])
+      |> acknowledge_send(:prompt, "start", {:sent, {record, "turn", 1}})
+
+    ui = started.workspace.agent_ui
+    buffer = ui.panel.prompt_buffer
+    marker = Buffer.inspection_marker(buffer)
+
+    save =
+      {session, record}
+      |> DraftSave.loading(buffer, make_ref(), marker)
+      |> DraftSave.loaded(0, marker, nil)
+
+    started = Workflow.install_agent_ui(started, UIState.project_draft_save(ui, save))
+
+    assert {:noreply, working} =
+             MingaEditor.handle_info(
+               {:agent_event, session, {:status_changed, :thinking}},
+               started
+             )
+
+    working
+  end
+
+  defp acknowledge_queue(state, kind, text, sequence, revision) do
+    session = Conversations.session(state)
+    record = Conversations.focused_id(state)
+
+    assert_receive {:queue_requested, ^session, ^record, {^record, _ref} = correlation,
+                    {:queue, {^record, "turn", ^sequence}, ^kind, {^revision, token, [], ^text},
+                     ^text}}
+
+    receipt = {sequence, token, kind, revision + 1}
+    message = {:composer_draft_result, session, record, correlation, {:ok, receipt}}
+    assert {:noreply, next} = MingaEditor.handle_info(message, state)
+    assert_receive {:queue_confirmed, ^session, ^record, ^receipt}
+    next
+  end
+
+  defp acknowledge_send(state, kind, text, answer) do
+    session = Conversations.session(state)
+    assert_receive {:composer_send, ^session, from, ^kind, ^text, ^text}
+    send(session, {:reply, from, answer})
+    TurnRequestDriver.settle(state)
+  end
+
+  defp assert_no_send(state) do
+    session = Conversations.session(state)
+    fence = make_ref()
+    send(session, {:fence, fence})
+    assert_receive {:fenced, ^fence}
+    refute_received {:composer_send, ^session, _, _, _, _}
+    refute_received {:queue_requested, ^session, _, _, _}
+  end
+
+  defp composer_peer(owner) do
+    receive do
+      {:"$gen_call", from, {:composer_send, kind, content, authored}} ->
+        send(owner, {:composer_send, self(), from, kind, content, authored})
+        composer_peer(owner)
+
+      {:reply, from, answer} ->
+        GenServer.reply(from, answer)
+        composer_peer(owner)
+
+      {:"$gen_cast", {:composer_draft, ^owner, record, correlation, {:queue, _, _, _, _} = op}} ->
+        send(owner, {:queue_requested, self(), record, correlation, op})
+        composer_peer(owner)
+
+      {:"$gen_cast", {:confirm_queue_receipt, ^owner, record, receipt}} ->
+        send(owner, {:queue_confirmed, self(), record, receipt})
+        composer_peer(owner)
+
+      {:fence, ref} ->
+        send(owner, {:fenced, ref})
+        composer_peer(owner)
+
+      :stop ->
+        :ok
+    end
   end
 
   defp await_session(ctx) do
