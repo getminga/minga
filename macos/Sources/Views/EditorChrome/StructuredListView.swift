@@ -112,9 +112,8 @@ public struct StructuredListView: View {
         let filters = list.controls.filter { $0.kind == .filter && $0.actionID != "set_query" }
         let toolbar = list.controls.filter { $0.kind == .toolbar }
         let footerControls = list.controls.filter { $0.kind == .footer }
-        let showHeaderSubbar = (list.surface != .extensionSidebar && !list.subtitle.isEmpty)
-            || !list.statusLabel.isEmpty
-            || !toolbar.isEmpty
+        let showHeaderSubbar = list.surface != .extensionSidebar
+            && (!list.subtitle.isEmpty || !list.statusLabel.isEmpty || !toolbar.isEmpty)
 
         return VStack(spacing: 0) {
             if showHeaderSubbar {
@@ -229,55 +228,59 @@ public struct StructuredListView: View {
             }
 
             if !filters.isEmpty {
-                ScrollViewReader { filterProxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: Spacing.xs) {
-                            ForEach(Array(filters.enumerated()), id: \.offset) { _, control in
-                                let isDisabled = sendAction == nil || list.offer == 0 || control.flags.contains(.disabled)
-                                let isActive = control.flags.contains(.active)
-                                let display = control.value.isEmpty ? control.label : control.value
-                                let filterID = "filter:\(control.actionID)"
-                                Button {
-                                    emit(actionID: control.actionID, rowID: 0, from: list)
-                                } label: {
-                                    Text(display)
-                                        .font(Typography.font(.small, weight: isActive ? .semibold : .medium))
-                                        .foregroundStyle(isDisabled ? theme.treeMutedFg.opacity(0.45) : (isActive ? theme.accent : theme.treeFg))
-                                        .padding(.horizontal, Spacing.sm)
-                                        .padding(.vertical, Spacing.pixel)
-                                        .background(
-                                            isActive ? theme.accent.opacity(0.14) : theme.treeFg.opacity(0.06),
-                                            in: RoundedRectangle(cornerRadius: Radius.sm)
-                                        )
-                                        .overlay {
-                                            if isFocused(rowID: 0, actionID: control.actionID) {
-                                                RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
+                if list.surface == .extensionSidebar {
+                    extensionScopeTabs(filters, list: list)
+                } else {
+                    ScrollViewReader { filterProxy in
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: Spacing.xs) {
+                                ForEach(Array(filters.enumerated()), id: \.offset) { _, control in
+                                    let isDisabled = sendAction == nil || list.offer == 0 || control.flags.contains(.disabled)
+                                    let isActive = control.flags.contains(.active)
+                                    let display = control.value.isEmpty ? control.label : "\(control.label) \(control.value)"
+                                    let filterID = "filter:\(control.actionID)"
+                                    Button {
+                                        emit(actionID: control.actionID, rowID: 0, from: list)
+                                    } label: {
+                                        Text(display)
+                                            .font(Typography.font(.small, weight: isActive ? .semibold : .medium))
+                                            .foregroundStyle(isDisabled ? theme.treeMutedFg.opacity(0.45) : (isActive ? theme.accent : theme.treeFg))
+                                            .padding(.horizontal, Spacing.sm)
+                                            .padding(.vertical, Spacing.pixel)
+                                            .background(
+                                                isActive ? theme.accent.opacity(0.14) : theme.treeFg.opacity(0.06),
+                                                in: RoundedRectangle(cornerRadius: Radius.sm)
+                                            )
+                                            .overlay {
+                                                if isFocused(rowID: 0, actionID: control.actionID) {
+                                                    RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
+                                                }
                                             }
-                                        }
+                                    }
+                                    .id(filterID)
+                                    .buttonStyle(.plain)
+                                    .disabled(isDisabled)
+                                    .accessibilityLabel(control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel)
+                                    .accessibilityValue(control.value)
                                 }
-                                .id(filterID)
-                                .buttonStyle(.plain)
-                                .disabled(isDisabled)
-                                .accessibilityLabel(control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel)
-                                .accessibilityValue(control.value)
                             }
+                            .padding(.horizontal, Spacing.lg)
+                            .padding(.vertical, Spacing.xs)
                         }
-                        .padding(.horizontal, Spacing.lg)
-                        .padding(.vertical, Spacing.xs)
-                    }
-                    .onChange(of: state.focusedKeyboardTarget) { _, target in
-                        guard let target, target.rowID == 0, target.stableID.hasPrefix("filter:") else { return }
-                        state.lastScrolledControlID = target.stableID
-                        filterProxy.scrollTo(target.stableID, anchor: .center)
-                    }
-                    .onAppear {
-                        if let target = state.focusedKeyboardTarget, target.rowID == 0, target.stableID.hasPrefix("filter:") {
+                        .onChange(of: state.focusedKeyboardTarget) { _, target in
+                            guard let target, target.rowID == 0, target.stableID.hasPrefix("filter:") else { return }
                             state.lastScrolledControlID = target.stableID
                             filterProxy.scrollTo(target.stableID, anchor: .center)
                         }
+                        .onAppear {
+                            if let target = state.focusedKeyboardTarget, target.rowID == 0, target.stableID.hasPrefix("filter:") {
+                                state.lastScrolledControlID = target.stableID
+                                filterProxy.scrollTo(target.stableID, anchor: .center)
+                            }
+                        }
                     }
+                    .background(theme.treeFg.opacity(0.03))
                 }
-                .background(theme.treeFg.opacity(0.03))
             }
 
             if let banner = list.banner, banner.id != 0 {
@@ -320,7 +323,7 @@ public struct StructuredListView: View {
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: Spacing.hairline) {
+                        LazyVStack(alignment: .leading, spacing: list.surface == .extensionSidebar ? 2 : Spacing.hairline) {
                             ForEach(state.rows.refs) { ref in
                                 sidebarRow(state.rows[ref.index], list: list)
                                     .id(ref.id)
@@ -494,107 +497,541 @@ public struct StructuredListView: View {
         .contentShape(Rectangle())
     }
 
+    private func extensionScopeTabs(_ filters: [Wire.StructuredListControl], list: Wire.StructuredList) -> some View {
+        HStack(spacing: Spacing.xl) {
+            ForEach(Array(filters.enumerated()), id: \.offset) { _, control in
+                let isDisabled = sendAction == nil || list.offer == 0 || control.flags.contains(.disabled)
+                let isActive = control.flags.contains(.active)
+                let filterID = "filter:\(control.actionID)"
+                Button {
+                    emit(actionID: control.actionID, rowID: 0, from: list)
+                } label: {
+                    HStack(spacing: Spacing.xs) {
+                        Text(control.label)
+                            .font(Typography.font(.body, weight: isActive ? .medium : .regular))
+                            .foregroundStyle(isDisabled ? theme.roleColor(.textMuted).opacity(0.45) : (isActive ? theme.roleColor(.text) : theme.roleColor(.textMuted)))
+                        if !control.value.isEmpty {
+                            Text(control.value)
+                                .font(Typography.font(.small).monospacedDigit())
+                                .foregroundStyle(extensionToneColor(control.tone))
+                        }
+                    }
+                    .frame(maxHeight: .infinity)
+                    .overlay(alignment: .bottom) {
+                        if isActive {
+                            Rectangle()
+                                .fill(theme.roleColor(.text).opacity(0.65))
+                                .frame(height: 1.5)
+                        }
+                    }
+                    .overlay {
+                        if isFocused(rowID: 0, actionID: control.actionID) {
+                            RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.roleColor(.focus), lineWidth: 1)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .id(filterID)
+                .buttonStyle(.plain)
+                .disabled(isDisabled)
+                .accessibilityLabel(control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel)
+                .accessibilityValue(control.value)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(height: 28)
+        .padding(.horizontal, Spacing.lg)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(theme.treeSeparatorFg.opacity(0.22))
+                .frame(height: Spacing.pixel)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func extensionToneColor(_ tone: Wire.StructuredListTone) -> Color {
+        switch tone {
+        case .warning: theme.roleColor(.needsYou)
+        case .accent: theme.roleColor(.minga)
+        case .error: theme.roleColor(.failure)
+        case .success: theme.roleColor(.done)
+        case .none, .info, .hint, .muted: theme.roleColor(.textMuted)
+        }
+    }
+
     private func sidebarRow(_ row: Wire.StructuredListRow, list: Wire.StructuredList) -> some View {
-        let isSelected = row.id == list.selectedID && list.selectedID != 0
+        let rawSelected = row.id == list.selectedID && list.selectedID != 0
+        let isSelected = list.flags.contains(.selectionOnlyWhenFocused) ? (list.focused && rawSelected) : rawSelected
         let isExpandable = row.flags.contains(.expandable)
         let isExpanded = row.flags.contains(.expanded)
         let isSection = row.flags.contains(.sectionHeader)
         let isCurrent = !isSection && list.currentID != 0 && row.id == list.currentID
+
+        if list.surface == .extensionSidebar {
+            return AnyView(
+                extensionSidebarRow(
+                    row,
+                    list: list,
+                    isSelected: isSelected,
+                    isExpandable: isExpandable,
+                    isExpanded: isExpanded,
+                    isSection: isSection,
+                    isCurrent: isCurrent
+                )
+            )
+        }
+
         let statusColor = toneColor(row.tone)
         let iconName = glyphSymbol(row.glyph) ?? (row.icon.isEmpty ? nil : row.icon)
 
-        return HStack(spacing: Spacing.sm) {
-            if isExpandable {
-                Button {
-                    emit(actionID: "toggle", rowID: row.id, from: list)
-                } label: {
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(Typography.font(.caption, weight: .semibold))
-                        .foregroundStyle(theme.treeMutedFg)
-                        .frame(width: 14, height: 20)
-                        .overlay {
-                            if isFocused(rowID: row.id, actionID: "toggle") {
-                                RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(isExpanded ? "Collapse \(row.title)" : "Expand \(row.title)")
-            } else if list.surface == .observatory {
-                Color.clear.frame(width: 14).allowsHitTesting(false)
-            }
-
-            if isSection {
-                sidebarRowContent(row, list: list, isSection: true, isCurrent: false, iconName: iconName, statusColor: statusColor)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel(Self.rowAccessibleLabel(row))
-                    .accessibilityAddTraits(.isHeader)
-            } else {
-                Button {
-                    emit(actionID: "visit", rowID: row.id, from: list)
-                } label: {
-                    sidebarRowContent(row, list: list, isSection: false, isCurrent: isCurrent, iconName: iconName, statusColor: statusColor)
-                }
-                .buttonStyle(.plain)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .overlay {
-                    if isFocused(rowID: row.id, actionID: "visit") {
-                        RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
-                    }
-                }
-                .accessibilityLabel(Self.rowAccessibleLabel(row, isCurrent: isCurrent))
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
-            }
-
-            ForEach(Array(row.actions.enumerated()), id: \.offset) { _, control in
-                if control.kind == .rowAction {
-                    let isDisabled = sendAction == nil || list.offer == 0 || control.flags.contains(.disabled)
-                    let actionLabel = control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel
+        return AnyView(
+            HStack(spacing: Spacing.sm) {
+                if isExpandable {
                     Button {
-                        emit(actionID: control.actionID, rowID: row.id, from: list)
+                        emit(actionID: "toggle", rowID: row.id, from: list)
                     } label: {
-                        sidebarRowActionLabel(control)
-                            .foregroundStyle(isDisabled ? theme.treeMutedFg.opacity(0.45) : (list.surface == .extensionSidebar && control.tone != .none ? toneColor(control.tone) : theme.treeMutedFg))
-                            .frame(minWidth: 20, minHeight: 24)
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(Typography.font(.caption, weight: .semibold))
+                            .foregroundStyle(theme.treeMutedFg)
+                            .frame(width: 14, height: 20)
                             .overlay {
-                                if isFocused(rowID: row.id, actionID: control.actionID) {
+                                if isFocused(rowID: row.id, actionID: "toggle") {
                                     RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
                                 }
                             }
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(isDisabled)
-                    .accessibilityLabel(actionLabel)
+                    .accessibilityLabel(isExpanded ? "Collapse \(row.title)" : "Expand \(row.title)")
+                } else if list.surface == .observatory {
+                    Color.clear.frame(width: 14).allowsHitTesting(false)
+                }
+
+                if isSection {
+                    sidebarRowContent(row, list: list, isSection: true, isCurrent: false, iconName: iconName, statusColor: statusColor)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel(Self.rowAccessibleLabel(row))
+                        .accessibilityAddTraits(.isHeader)
+                } else {
+                    Button {
+                        emit(actionID: "visit", rowID: row.id, from: list)
+                    } label: {
+                        sidebarRowContent(row, list: list, isSection: false, isCurrent: isCurrent, iconName: iconName, statusColor: statusColor)
+                    }
+                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .overlay {
+                        if isFocused(rowID: row.id, actionID: "visit") {
+                            RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
+                        }
+                    }
+                    .accessibilityLabel(Self.rowAccessibleLabel(row, isCurrent: isCurrent))
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                }
+
+                ForEach(Array(row.actions.enumerated()), id: \.offset) { _, control in
+                    if control.kind == .rowAction {
+                        let isDisabled = sendAction == nil || list.offer == 0 || control.flags.contains(.disabled)
+                        let actionLabel = control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel
+                        Button {
+                            emit(actionID: control.actionID, rowID: row.id, from: list)
+                        } label: {
+                            sidebarRowActionLabel(control)
+                                .foregroundStyle(isDisabled ? theme.treeMutedFg.opacity(0.45) : theme.treeMutedFg)
+                                .frame(minWidth: 20, minHeight: 24)
+                                .overlay {
+                                    if isFocused(rowID: row.id, actionID: control.actionID) {
+                                        RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isDisabled)
+                        .accessibilityLabel(actionLabel)
+                    }
                 }
             }
-        }
-        .padding(.leading, CGFloat(row.depth) * Spacing.lg + Spacing.lg)
-        .padding(.trailing, Spacing.lg)
-        .padding(.vertical, Spacing.sm)
-        .background(sidebarRowBackground(row, isSelected: isSelected, statusColor: statusColor), in: RoundedRectangle(cornerRadius: Radius.sm))
-        .overlay(alignment: .leading) {
-            if row.flags.contains(.edgeMark) && list.surface == .extensionSidebar {
+            .padding(.leading, CGFloat(row.depth) * Spacing.lg + Spacing.lg)
+            .padding(.trailing, Spacing.lg)
+            .padding(.vertical, Spacing.sm)
+            .background(sidebarRowBackground(row, isSelected: isSelected, statusColor: statusColor), in: RoundedRectangle(cornerRadius: Radius.sm))
+            .overlay(alignment: .leading) {
+                if isCurrent && list.surface != .observatory {
+                    RoundedRectangle(cornerRadius: Radius.accent)
+                        .fill(theme.accent)
+                        .frame(width: 2)
+                        .padding(.vertical, Spacing.xs)
+                }
+            }
+        )
+    }
+
+    @ViewBuilder
+    private func extensionSidebarRow(
+        _ row: Wire.StructuredListRow,
+        list: Wire.StructuredList,
+        isSelected: Bool,
+        isExpandable: Bool,
+        isExpanded: Bool,
+        isSection: Bool,
+        isCurrent: Bool
+    ) -> some View {
+        let statusColor = extensionToneColor(row.tone)
+        let isTinted = row.flags.contains(.tinted)
+        let rowActions = row.actions.filter { $0.kind == .rowAction }
+
+        if isSection && isExpandable {
+            Button {
+                emit(actionID: "toggle", rowID: row.id, from: list)
+            } label: {
+                HStack(spacing: Spacing.sm) {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(Typography.font(.caption, weight: .semibold))
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                        .frame(width: 12)
+                    Text(row.title)
+                        .font(Typography.font(.body, weight: .medium))
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                        .lineLimit(1)
+                    if !row.subtitle.isEmpty {
+                        Text(row.subtitle)
+                            .font(Typography.font(.small))
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                            .lineLimit(1)
+                    }
+                    Rectangle()
+                        .fill(theme.treeSeparatorFg.opacity(0.22))
+                        .frame(height: Spacing.pixel)
+                    if !row.meta.isEmpty {
+                        Text(row.meta)
+                            .font(Typography.font(.small).monospacedDigit())
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+                .frame(height: 28)
+                .padding(.horizontal, Spacing.lg)
+                .padding(.top, Spacing.sm)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .overlay {
+                if isFocused(rowID: row.id, actionID: "toggle") {
+                    RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.roleColor(.focus), lineWidth: 1)
+                }
+            }
+            .accessibilityLabel(isExpanded ? "Collapse \(row.title)" : "Expand \(row.title)")
+            .accessibilityAddTraits(.isHeader)
+        } else if isSection {
+            HStack(spacing: Spacing.md) {
+                Text(row.title)
+                    .textCase(.uppercase)
+                    .font(Typography.font(.small, weight: .medium))
+                    .tracking(0.7)
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .lineLimit(1)
                 Rectangle()
-                    .fill(statusColor)
-                    .frame(width: 2.5)
-                    .allowsHitTesting(false)
-            } else if isCurrent && list.surface != .observatory {
-                RoundedRectangle(cornerRadius: Radius.accent)
-                    .fill(theme.accent)
-                    .frame(width: 2)
-                    .padding(.vertical, Spacing.xs)
+                    .fill(theme.treeSeparatorFg.opacity(0.22))
+                    .frame(height: Spacing.pixel)
+                if !row.meta.isEmpty {
+                    Text(row.meta)
+                        .font(Typography.font(.small).monospacedDigit())
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                        .fixedSize(horizontal: true, vertical: false)
+                }
             }
-        }
-        .overlay {
-            if list.surface == .extensionSidebar && row.flags.contains(.tinted) {
-                RoundedRectangle(cornerRadius: Radius.sm)
-                    .strokeBorder(statusColor.opacity(0.32), lineWidth: Spacing.pixel)
-                    .allowsHitTesting(false)
+            .frame(height: 24)
+            .padding(.horizontal, Spacing.lg)
+            .padding(.top, Spacing.sm)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(Self.rowAccessibleLabel(row))
+            .accessibilityAddTraits(.isHeader)
+        } else {
+            let cardFill: Color = {
+                if isTinted {
+                    return statusColor.opacity(isSelected ? 0.13 : 0.065)
+                }
+                if isSelected {
+                    return theme.treeSelectionBg.opacity(0.55)
+                }
+                if isCurrent {
+                    return theme.treeSelectionBg.opacity(0.42)
+                }
+                return Color.clear
+            }()
+            let cardBorder: Color = {
+                if isSelected {
+                    return theme.roleColor(.focus).opacity(0.72)
+                }
+                if isTinted {
+                    return statusColor.opacity(0.28)
+                }
+                return Color.clear
+            }()
+            let edgeColor: Color? = {
+                if row.flags.contains(.edgeMark) {
+                    return statusColor
+                }
+                if isCurrent {
+                    return theme.roleColor(.focus)
+                }
+                return nil
+            }()
+
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .top, spacing: Spacing.sm) {
+                    Button {
+                        emit(actionID: "visit", rowID: row.id, from: list)
+                    } label: {
+                        extensionLeadingMark(row: row, statusColor: statusColor)
+                            .frame(width: 18, height: 16)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHidden(true)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Button {
+                            emit(actionID: "visit", rowID: row.id, from: list)
+                        } label: {
+                            Text(row.title)
+                                .font(Typography.font(.body, weight: .regular))
+                                .lineSpacing(2)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                                .foregroundStyle(
+                                    (isSelected || isCurrent || isTinted)
+                                        ? theme.roleColor(.text)
+                                        : theme.roleColor(.text).opacity(0.80)
+                                )
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Self.rowAccessibleLabel(row, isCurrent: isCurrent))
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+
+                        if !row.subtitle.isEmpty || !row.meta.isEmpty || (!isTinted && !row.badge.isEmpty) || isExpandable {
+                            HStack(spacing: Spacing.xs) {
+                                Button {
+                                    emit(actionID: "visit", rowID: row.id, from: list)
+                                } label: {
+                                    HStack(spacing: 0) {
+                                        extensionRowSubtitle(row.subtitle, glyph: row.glyph, statusColor: statusColor)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                        Spacer(minLength: Spacing.xs)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityHidden(true)
+
+                                if isExpandable {
+                                    Button {
+                                        emit(actionID: "toggle", rowID: row.id, from: list)
+                                    } label: {
+                                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                                            .font(Typography.font(.caption, weight: .semibold))
+                                            .foregroundStyle(statusColor)
+                                            .padding(.horizontal, Spacing.hairline)
+                                            .overlay {
+                                                if isFocused(rowID: row.id, actionID: "toggle") {
+                                                    RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.roleColor(.focus), lineWidth: 1)
+                                                }
+                                            }
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(isExpanded ? "Collapse \(row.title)" : "Expand \(row.title)")
+                                }
+
+                                if (!isTinted && !row.badge.isEmpty) || !row.meta.isEmpty {
+                                    Button {
+                                        emit(actionID: "visit", rowID: row.id, from: list)
+                                    } label: {
+                                        HStack(spacing: Spacing.xs) {
+                                            if !isTinted && !row.badge.isEmpty {
+                                                Text(row.badge)
+                                                    .font(Typography.font(.small).monospacedDigit())
+                                                    .foregroundStyle(statusColor)
+                                                    .fixedSize(horizontal: true, vertical: false)
+                                            }
+                                            if !row.meta.isEmpty {
+                                                Text(row.meta)
+                                                    .font(Typography.font(.small).monospacedDigit())
+                                                    .foregroundStyle(theme.roleColor(.textMuted))
+                                                    .fixedSize(horizontal: true, vertical: false)
+                                            }
+                                        }
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityHidden(true)
+                                }
+                            }
+                        }
+
+                        if isTinted && !row.badge.isEmpty {
+                            Button {
+                                emit(actionID: "visit", rowID: row.id, from: list)
+                            } label: {
+                                Text(row.badge)
+                                    .font(Typography.font(.small, design: .monospaced))
+                                    .foregroundStyle(theme.roleColor(.text))
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(.horizontal, Spacing.md)
+                                    .padding(.vertical, Spacing.sm)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(theme.agentCodeBg, in: RoundedRectangle(cornerRadius: Radius.md))
+                                    .padding(.top, Spacing.xs)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityHidden(true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .overlay {
+                    if isFocused(rowID: row.id, actionID: "visit") {
+                        RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.roleColor(.focus), lineWidth: 1)
+                    }
+                }
+
+                if !rowActions.isEmpty {
+                    let leadingActions = rowActions.filter { $0.tone != .error }
+                    let trailingActions = rowActions.filter { $0.tone == .error }
+                    HStack(spacing: Spacing.sm) {
+                        ForEach(Array(leadingActions.enumerated()), id: \.offset) { _, control in
+                            extensionApprovalButton(control, row: row, list: list)
+                        }
+                        Spacer(minLength: Spacing.xs)
+                        ForEach(Array(trailingActions.enumerated()), id: \.offset) { _, control in
+                            extensionApprovalButton(control, row: row, list: list)
+                        }
+                    }
+                    .padding(.leading, 18 + Spacing.sm)
+                    .padding(.top, Spacing.md)
+                }
             }
+            .padding(.leading, CGFloat(row.depth) * Spacing.lg + Spacing.md)
+            .padding(.trailing, Spacing.md)
+            .padding(.vertical, Spacing.sm)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(cardFill)
+            .overlay(alignment: .leading) {
+                if let edgeColor {
+                    Rectangle()
+                        .fill(edgeColor)
+                        .frame(width: row.flags.contains(.edgeMark) ? 2.5 : 2)
+                        .allowsHitTesting(false)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: Radius.md))
+            .overlay {
+                if cardBorder != .clear {
+                    RoundedRectangle(cornerRadius: Radius.md)
+                        .strokeBorder(cardBorder, lineWidth: Spacing.pixel)
+                        .allowsHitTesting(false)
+                }
+            }
+            .padding(.horizontal, Spacing.xs)
         }
+    }
+
+    @ViewBuilder
+    private func extensionRowSubtitle(_ subtitle: String, glyph: Wire.StructuredListGlyph, statusColor: Color) -> some View {
+        if subtitle.isEmpty {
+            EmptyView()
+        } else if let range = subtitle.range(of: " · "), (glyph == .waiting || glyph == .failed || glyph == .error) {
+            let prefix = String(subtitle[..<range.lowerBound])
+            let rest = String(subtitle[range.upperBound...])
+            HStack(spacing: Spacing.xs) {
+                Text(prefix)
+                    .font(Typography.font(.small, weight: .medium))
+                    .foregroundStyle(statusColor)
+                    .fixedSize(horizontal: true, vertical: false)
+                Text("·")
+                    .font(Typography.font(.small))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                Text(rest)
+                    .font(Typography.font(.small, design: glyph == .waiting ? .monospaced : .default))
+                    .foregroundStyle(glyph == .waiting ? theme.roleColor(.text) : theme.roleColor(.textMuted))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        } else if glyph == .waiting || glyph == .failed || glyph == .error {
+            Text(subtitle)
+                .font(Typography.font(.small, weight: .medium))
+                .foregroundStyle(statusColor)
+        } else if glyph == .working {
+            Text(subtitle)
+                .font(Typography.font(.small))
+                .foregroundStyle(statusColor)
+        } else {
+            Text(subtitle)
+                .font(Typography.font(.small))
+                .foregroundStyle(theme.roleColor(.textMuted))
+        }
+    }
+
+    @ViewBuilder
+    private func extensionApprovalButton(_ control: Wire.StructuredListControl, row: Wire.StructuredListRow, list: Wire.StructuredList) -> some View {
+        let isDisabled = sendAction == nil || list.offer == 0 || control.flags.contains(.disabled)
+        let actionLabel = control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel
+        let fg: Color = {
+            switch control.tone {
+            case .success: theme.roleColor(.done)
+            case .error: theme.roleColor(.failure)
+            default: theme.roleColor(.text)
+            }
+        }()
+        let bg: Color = {
+            switch control.tone {
+            case .success: theme.roleColor(.done).opacity(0.16)
+            case .error: theme.roleColor(.failure).opacity(0.08)
+            default: theme.roleColor(.text).opacity(0.06)
+            }
+        }()
+        let stroke: Color = {
+            switch control.tone {
+            case .success: theme.roleColor(.done).opacity(0.36)
+            case .error: theme.roleColor(.failure).opacity(0.28)
+            default: theme.treeSeparatorFg.opacity(0.28)
+            }
+        }()
+        Button {
+            emit(actionID: control.actionID, rowID: row.id, from: list)
+        } label: {
+            HStack(spacing: Spacing.xs) {
+                Text(control.label)
+                    .font(Typography.font(.body, weight: .medium))
+                    .foregroundStyle(isDisabled ? fg.opacity(0.45) : fg)
+                    .lineLimit(1)
+                if !control.key.isEmpty {
+                    Text(control.key)
+                        .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(control.tone == .none ? theme.roleColor(.textMuted) : fg.opacity(0.85))
+                }
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, Spacing.md)
+            .frame(height: 24)
+            .background(bg, in: RoundedRectangle(cornerRadius: Radius.md))
+            .overlay {
+                RoundedRectangle(cornerRadius: Radius.md)
+                    .strokeBorder(
+                        isFocused(rowID: row.id, actionID: control.actionID) ? theme.roleColor(.focus) : stroke,
+                        lineWidth: Spacing.pixel
+                    )
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .accessibilityLabel(actionLabel)
     }
 
     private func sidebarRowBackground(_ row: Wire.StructuredListRow, isSelected: Bool, statusColor: Color) -> Color {
@@ -615,21 +1052,30 @@ public struct StructuredListView: View {
         Group {
             switch row.glyph {
             case .waiting:
-                StateMark(
-                    state: .needsYou,
-                    color: row.tone == .warning ? theme.roleColor(.needsYou) : theme.roleColor(.waiting)
-                )
-                .frame(width: 12, height: 12)
+                if row.tone == .warning {
+                    let markColor = theme.roleColor(.needsYou)
+                    ZStack {
+                        Circle()
+                            .fill(markColor.opacity(0.25))
+                            .frame(width: 9, height: 9)
+                        Circle()
+                            .fill(markColor)
+                            .frame(width: 5, height: 5)
+                    }
+                } else {
+                    Circle()
+                        .stroke(theme.roleColor(.waiting), lineWidth: 1.3)
+                        .frame(width: 5.5, height: 5.5)
+                }
             case .working:
-                StateMark(state: .working, color: theme.roleColor(.minga))
-                    .frame(width: 12, height: 12)
+                ExtensionWorkingOrbitMark(color: theme.roleColor(.minga))
             case .failed, .error:
                 StateMark(state: .failed, color: theme.roleColor(.failure))
-                    .frame(width: 12, height: 12)
+                    .frame(width: 11, height: 11)
             case .done:
                 Circle()
                     .fill(theme.roleColor(.done))
-                    .frame(width: 8, height: 8)
+                    .frame(width: 5, height: 5)
             case .agentSession:
                 if !row.icon.isEmpty {
                     Image(systemName: row.icon)
@@ -638,7 +1084,7 @@ public struct StructuredListView: View {
                 } else {
                     Circle()
                         .fill(theme.roleColor(.textMuted))
-                        .frame(width: 6, height: 6)
+                        .frame(width: 4, height: 4)
                 }
             default:
                 if !row.icon.isEmpty {
@@ -648,12 +1094,40 @@ public struct StructuredListView: View {
                 } else {
                     Circle()
                         .fill(theme.roleColor(.textMuted))
-                        .frame(width: 6, height: 6)
+                        .frame(width: 4, height: 4)
                 }
             }
         }
         .frame(width: 16)
         .accessibilityHidden(true)
+    }
+
+    private struct ExtensionWorkingOrbitMark: View {
+        let color: Color
+        @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+        @Environment(\.motionPaused) private var motionPaused
+
+        private var reduceMotion: Bool { systemReduceMotion || motionPaused }
+
+        var body: some View {
+            TimelineView(.animation(paused: reduceMotion)) { context in
+                ZStack {
+                    Circle()
+                        .stroke(color.opacity(0.28), lineWidth: 1.35)
+                        .frame(width: 8.25, height: 8.25)
+                    Circle()
+                        .trim(from: 0.75, to: 1.0)
+                        .stroke(color, style: StrokeStyle(lineWidth: 1.35, lineCap: .round))
+                        .frame(width: 8.25, height: 8.25)
+                    Circle()
+                        .fill(color)
+                        .frame(width: 2.5, height: 2.5)
+                        .offset(x: 4.125, y: 0)
+                }
+                .rotationEffect(.degrees(reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1) * 360))
+            }
+            .frame(width: 11, height: 11)
+        }
     }
 
     @ViewBuilder

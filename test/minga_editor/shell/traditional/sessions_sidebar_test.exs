@@ -196,7 +196,59 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     list2 = sessions_model(ctx)
     [collapsed_needs | _] = list2.rows
     assert collapsed_needs.badge == ""
+    assert collapsed_needs.subtitle == "Needs you · mix test --only integration"
     refute Enum.any?(collapsed_needs.actions, &(&1.kind == :row_action))
+  end
+
+  test "collapsed Needs you parent with empty detail does not leak sentinel into subtitle", ctx do
+    now = System.os_time(:millisecond)
+    parent_pid = spawn(fn -> Process.sleep(:infinity) end)
+    child_pid = spawn(fn -> Process.sleep(:infinity) end)
+
+    on_exit(fn ->
+      for pid <- [parent_pid, child_pid], Process.alive?(pid), do: Process.exit(pid, :kill)
+    end)
+
+    n = System.unique_integer([:positive])
+    empty_target = Target.new("session-#{n}", "tc-#{n}", "req-#{n}")
+    empty_preview = Preview.new(:command, "", [])
+    empty_public = Public.new(empty_target, "", %{}, empty_preview, %Offer{})
+    empty_approval = MingaEditor.Agent.PendingApproval.new(parent_pid, empty_public)
+
+    put_fake_entry(ctx, parent_pid, %Entry{
+      pid: parent_pid,
+      seq: 1,
+      task_id: "t-parent-needs",
+      title: "Parent awaiting approval",
+      started_at: now - 5_000,
+      changed_at: now - 1_000,
+      status: :tool_executing,
+      approval: empty_approval
+    })
+
+    put_fake_entry(ctx, child_pid, %Entry{
+      pid: child_pid,
+      parent: parent_pid,
+      seq: 2,
+      task_id: "t-child-sub",
+      title: "Child subagent",
+      started_at: now - 4_000,
+      changed_at: now - 500,
+      status: :thinking
+    })
+
+    _ = StoryboardSession.press(session(ctx), "SPC a l")
+
+    list =
+      SessionsSidebarBuilder.build_for_editor(editor_state(ctx), false,
+        now: now,
+        saved_sessions: []
+      )
+
+    row = Enum.find(list.rows, &(&1.title == "Parent awaiting approval"))
+    assert row.badge == ""
+    assert row.subtitle == "Needs you"
+    refute row.subtitle =~ "collapsed_children"
   end
 
   test "surface_action and surface_action_payload reject stale offers and filter/scope when current",

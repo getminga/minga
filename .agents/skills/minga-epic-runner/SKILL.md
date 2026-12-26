@@ -27,9 +27,11 @@ Tell each worker to hand back its tested candidate before publishing. Start the 
 
 Two Minga tickets are not independent when they change the same contract: a protocol message in `docs/protocol_schema.toml`, a shared render model struct, or a keymap scope. Run those in order.
 
-## Visual look-back
+## Visual verification and look-back
 
-After the last PR of a major ticket merges (a child that adds or reshapes a visible surface), run `docs/recipes/visual-review.md` once. Use a local Storyboard run of the merged revision and select the scenarios the ticket touched. The review compares those frames with the design boards in `design/boards/`. Run the two reviewers and one critic round, and post the result with the recipe's `comment` command on the merged PR. Sort the findings like any other: where the build is wrong against the board, fix it in the next relevant child's PR or in a ticket that gets approved; drop the rest. Nothing is filed as a follow-up.
+Each worker that touches a visible surface, design board, or Storyboard scenario must render the real macOS (and GTK4, for Rust surface tickets) frames locally and inspect them side by side against the design board **before** handing the candidate back for review. Do not split a generic frontend widget PR from its first real consumer without rendering the consumer's real populated payload in that widget; unit tests and `audit.py` bounds checks do not catch layout, wrapping, spacing, or color bugs.
+
+After the last PR of a major ticket merges (a child that adds or reshapes a visible surface), also run `docs/recipes/visual-review.md` once against the merged revision as a final look-back across all affected scenarios, and post the result with the recipe's `comment` command on the merged PR. Sort findings like any other: fix mismatches against the board immediately, drop the rest. Nothing is filed as a follow-up.
 
 ## Rust frontend epics
 

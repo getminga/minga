@@ -24,11 +24,17 @@ public enum ActiveSidebarSlot: Equatable {
     public func preferredWidth(fileTreeColumns: Int) -> CGFloat {
         switch self {
         case .fileTree:
-            max(SidebarSizing.defaultWidth, CGFloat(fileTreeColumns) * SidebarSizing.columnWidth)
+            return max(SidebarSizing.defaultWidth, CGFloat(fileTreeColumns) * SidebarSizing.columnWidth)
         case .gitStatus:
-            SidebarSizing.defaultWidth
+            return SidebarSizing.defaultWidth
         case .structuredList(let state):
-            state.list.surface == .observatory ? 52 * SidebarSizing.columnWidth : SidebarSizing.defaultWidth
+            if state.list.surface == .observatory {
+                return 52 * SidebarSizing.columnWidth
+            }
+            if state.list.surface == .extensionSidebar {
+                return 36 * SidebarSizing.columnWidth
+            }
+            return SidebarSizing.defaultWidth
         }
     }
 }
@@ -170,60 +176,130 @@ private struct StructuredListSidebarHeader: View {
 
     var body: some View {
         let list = state.list
-        let icon = list.surface == .observatory ? "network" : "sidebar.left"
-        HStack(spacing: Spacing.md) {
-            Image(systemName: icon)
-                .font(Typography.font(.emphasis, weight: .semibold))
-                .foregroundStyle(theme.treeDirFg.opacity(0.85))
-                .accessibilityHidden(true)
+        let isExtension = list.surface == .extensionSidebar
+        let toolbar = list.controls.filter { $0.kind == .toolbar }
+        let icon = isExtension ? "folder" : "network"
 
-            HStack(spacing: Spacing.xs) {
-                Text(list.title)
-                    .font(Typography.font(.body, weight: .semibold))
-                    .foregroundStyle(theme.tabActiveFg.opacity(0.85))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .layoutPriority(1)
+        HStack(spacing: Spacing.xs) {
+            HStack(spacing: Spacing.sm) {
+                Image(systemName: icon)
+                    .font(Typography.font(.body, weight: .medium))
+                    .foregroundStyle(isExtension ? theme.roleColor(.focus) : theme.treeDirFg.opacity(0.85))
+                    .accessibilityHidden(true)
 
-                if list.surface == .extensionSidebar && !list.subtitle.isEmpty {
-                    Text(list.subtitle)
-                        .font(Typography.font(.body))
-                        .foregroundStyle(theme.roleColor(.textMuted))
+                HStack(spacing: Spacing.xs) {
+                    Text(list.title)
+                        .font(Typography.font(.body, weight: isExtension ? .medium : .semibold))
+                        .foregroundStyle(theme.roleColor(.text))
                         .lineLimit(1)
                         .truncationMode(.tail)
+
+                    if isExtension && !list.subtitle.isEmpty {
+                        Text(list.subtitle)
+                            .font(Typography.font(.body))
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .layoutPriority(1)
+                    }
                 }
             }
+            .frame(minWidth: 0, alignment: .leading)
 
-            Spacer(minLength: Spacing.sm)
+            Spacer(minLength: Spacing.xs)
 
-            ForEach(list.hints, id: \.key) { hint in
-                if !hint.actionID.isEmpty {
-                    let a11y = hint.accessibilityLabel.isEmpty ? hint.label : hint.accessibilityLabel
-                    let isFocused = state.focusedKeyboardTarget?.rowID == 0 && state.focusedKeyboardTarget?.actionID == hint.actionID
-                    Button {
-                        sendAction?(.trigger(surface: list.surface, offer: list.offer, actionID: hint.actionID, rowID: 0))
-                    } label: {
-                        Text(hint.key)
-                            .font(Typography.font(.small, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(theme.accent)
-                            .padding(.horizontal, Spacing.xs)
-                            .padding(.vertical, Spacing.pixel)
-                            .overlay {
-                                if isFocused {
-                                    RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
+            if isExtension && !toolbar.isEmpty {
+                HStack(spacing: 0) {
+                    ForEach(Array(toolbar.enumerated()), id: \.offset) { _, control in
+                        let isDisabled = sendAction == nil || list.offer == 0 || control.flags.contains(.disabled)
+                        let isActive = control.flags.contains(.active)
+                        let a11y = control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel
+                        let isFocused = state.focusedKeyboardTarget?.rowID == 0 && state.focusedKeyboardTarget?.actionID == control.actionID
+                        let tip = control.key.isEmpty ? a11y : "\(a11y) (\(control.key))"
+                        Button {
+                            sendAction?(.trigger(surface: list.surface, offer: list.offer, actionID: control.actionID, rowID: 0))
+                        } label: {
+                            Image(systemName: Self.toolbarSymbol(for: control.actionID))
+                                .font(Typography.font(.small, weight: .medium))
+                                .foregroundStyle(
+                                    isDisabled
+                                        ? theme.roleColor(.textMuted).opacity(0.35)
+                                        : (isActive ? theme.roleColor(.focus) : theme.roleColor(.text).opacity(0.62))
+                                )
+                                .frame(width: 24, height: 28)
+                                .contentShape(Rectangle())
+                                .overlay {
+                                    if isFocused {
+                                        RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.roleColor(.focus), lineWidth: 1)
+                                    }
                                 }
-                            }
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isDisabled)
+                        .accessibilityLabel(a11y)
+                        .help(tip)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(a11y)
-                    .help("\(a11y) (\(hint.key))")
+                }
+            } else {
+                ForEach(list.hints, id: \.key) { hint in
+                    if !hint.actionID.isEmpty {
+                        let a11y = hint.accessibilityLabel.isEmpty ? hint.label : hint.accessibilityLabel
+                        let isFocused = state.focusedKeyboardTarget?.rowID == 0 && state.focusedKeyboardTarget?.actionID == hint.actionID
+                        Button {
+                            sendAction?(.trigger(surface: list.surface, offer: list.offer, actionID: hint.actionID, rowID: 0))
+                        } label: {
+                            Text(hint.key)
+                                .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(theme.accent)
+                                .padding(.horizontal, Spacing.xs)
+                                .padding(.vertical, Spacing.pixel)
+                                .overlay {
+                                    if isFocused {
+                                        RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
+                                    }
+                                }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(a11y)
+                        .help("\(a11y) (\(hint.key))")
+                    }
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .padding(.leading, leadingPadding)
-        .padding(.trailing, Spacing.lg)
+        .padding(.trailing, isExtension ? Spacing.sm : Spacing.lg)
+        .background(headerBackground)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(list.focused ? theme.roleColor(.minga) : theme.treeSeparatorFg.opacity(0.25))
+                .frame(height: list.focused ? 2 : Spacing.pixel)
+                .allowsHitTesting(false)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(list.title)
+    }
+
+    @ViewBuilder
+    private var headerBackground: some View {
+        if state.list.surface == .extensionSidebar && state.list.focused {
+            ZStack {
+                theme.roleColor(.surface)
+                theme.roleColor(.surfaceBar).opacity(PaneHeaderMetrics.focusedSurfaceBarTintOpacity)
+            }
+        } else {
+            Color.clear
+        }
+    }
+
+    private static func toolbarSymbol(for actionID: String) -> String {
+        switch actionID {
+        case "toggle_filter": "magnifyingglass"
+        case "toggle_projects": "square.grid.2x2"
+        case "new_session": "plus"
+        case "close": "xmark"
+        case "refresh": "arrow.clockwise"
+        default: "ellipsis"
+        }
     }
 }

@@ -155,8 +155,10 @@ private struct ActMenuPanel: View {
         .frame(width: width)
         .background(theme.popupBg)
         .overlay(alignment: .leading) {
-            Rectangle().fill(border).frame(width: Spacing.hairline + Spacing.pixel)
-                .allowsHitTesting(false)
+            if menu.role != .neutral {
+                Rectangle().fill(border).frame(width: Spacing.hairline + Spacing.pixel)
+                    .allowsHitTesting(false)
+            }
         }
         .clipShape(RoundedRectangle(cornerRadius: Radius.lg))
         .overlay {

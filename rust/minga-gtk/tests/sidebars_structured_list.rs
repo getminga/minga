@@ -2037,7 +2037,7 @@ fn exercise_surfaces() {
     assert_eq!(sidebar.drag_sidebar_width(1000), Some(560));
     sidebar.reset_sidebar_width();
     settle(&window);
-    assert_eq!(sidebar.widget().width_request(), 280);
+    assert_eq!(sidebar.widget().width_request(), 288);
 
     // Extension sidebar distinguishes current_id from selected_id visually and via CSS classes.
     session.apply_cmd(

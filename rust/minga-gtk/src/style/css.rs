@@ -2882,6 +2882,9 @@ button.minga-structured-list-row-action {{
 .minga-structured-list-row-container.minga-structured-list-tinted.minga-structured-list-tone-warning {{
   background-color: alpha(@minga_warning, {tint_fill});
 }}
+.minga-structured-list-row-container.minga-structured-list-tinted.minga-structured-list-tone-accent {{
+  background-color: alpha(@minga_minga, {tint_fill});
+}}
 .minga-structured-list-row-container.minga-structured-list-selected {{
   background-color: alpha(@minga_surface_raised, {selected_fill});
   box-shadow: inset {edge}px 0 @minga_focus;
@@ -2902,6 +2905,9 @@ button.minga-structured-list-row.minga-structured-list-current .minga-structured
 }}
 .minga-structured-list-row-container.minga-structured-list-edge.minga-structured-list-tone-warning {{
   box-shadow: inset {edge}px 0 @minga_warning;
+}}
+.minga-structured-list-row-container.minga-structured-list-edge.minga-structured-list-tone-accent {{
+  box-shadow: inset {edge}px 0 @minga_minga;
 }}
 button.minga-structured-list-row {{
   min-height: {row_height}px;
@@ -2971,7 +2977,7 @@ button.minga-structured-list-footer-pill:hover {{ background-color: alpha(@minga
 .minga-structured-list-empty-title {{ font-size: {emphasis}px; font-weight: 600; color: @minga_text; }}
 .minga-structured-list-empty-why {{ font-size: {body}px; color: @minga_text_muted; }}
 .minga-structured-list-sidebar {{
-    background-color: @minga_surface;
+    background-color: @minga_surface_bar;
     box-shadow: inset -{pixel}px 0 @minga_border;
 }}
 .minga-sidebar-divider {{ background-color: transparent; }}
@@ -2998,13 +3004,42 @@ button.minga-structured-list-chevron {{
 }}
 button.minga-structured-list-row-action {{
     min-width: 22px;
-    min-height: 22px;
-    padding: 0 {hairline}px;
+    min-height: 24px;
+    padding: 0 {xs}px;
     border-radius: {sm_radius}px;
     background: transparent;
     color: @minga_text_muted;
 }}
-button.minga-structured-list-row-action:hover {{ background-color: alpha(@minga_text, 0.1); }}
+button.minga-structured-list-row-action:hover {{ background-color: alpha(@minga_text, 0.08); color: @minga_text; }}
+.minga-structured-list-extension-actions {{
+    padding: {md}px {lg}px 0 {lg}px;
+}}
+.minga-structured-list-extension-actions button.minga-structured-list-row-action {{
+    padding: 0 {md}px;
+    border-radius: {radius_md}px;
+    background: alpha(@minga_text, 0.06);
+    border: {pixel}px solid alpha(@minga_border, 0.28);
+    color: @minga_text;
+}}
+.minga-structured-list-extension-actions button.minga-structured-list-row-action.minga-structured-list-tone-success {{
+    background: alpha(@minga_done, 0.16);
+    border-color: alpha(@minga_done, 0.36);
+    color: @minga_done;
+}}
+.minga-structured-list-extension-actions button.minga-structured-list-row-action.minga-structured-list-tone-error {{
+    background: alpha(@minga_failure, 0.08);
+    border-color: alpha(@minga_failure, 0.28);
+    color: @minga_failure;
+}}
+.minga-structured-list-extension-actions button.minga-structured-list-row-action:hover {{
+    background-color: alpha(@minga_text, 0.12);
+}}
+.minga-structured-list-extension-actions button.minga-structured-list-row-action.minga-structured-list-tone-success:hover {{
+    background-color: alpha(@minga_done, 0.24);
+}}
+.minga-structured-list-extension-actions button.minga-structured-list-row-action.minga-structured-list-tone-error:hover {{
+    background-color: alpha(@minga_failure, 0.16);
+}}
 .minga-structured-list-inline-key {{ font-family: monospace; font-size: {small}px; font-weight: 600; color: @minga_text_muted; }}
 .minga-structured-list-codebox {{
     background-color: shade(@minga_surface_bar, 0.94);
@@ -3105,7 +3140,7 @@ fn act_menu() -> String {
 }}
 
 .minga-act-edge {{ min-width: {edge_w}px; }}
-.minga-act-role-neutral .minga-act-edge {{ background-color: @minga_border; }}
+.minga-act-role-neutral .minga-act-edge {{ background-color: transparent; }}
 .minga-act-role-minga .minga-act-edge {{ background-color: @minga_minga; }}
 .minga-act-role-failure .minga-act-edge {{ background-color: @minga_failure; }}
 .minga-act-panel:backdrop .minga-act-edge {{ opacity: 0.65; }}
