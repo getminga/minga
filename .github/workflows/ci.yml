@@ -356,7 +356,7 @@ jobs:
           # Paths whose edits cannot affect Elixir unit tests, Dialyzer, Neovim conformance,
           # or Extension SDK tests. The two Elixir guardrail tests that scan Swift sources
           # (frontend_token_guardrails_test.exs and picker_hint_literals_test.exs) and
-          # agents_md_test.exs also run inside elixir-conformance, which stays enabled
+          # agents_md_test.exs also run in elixir-render-gates, which stays enabled
           # whenever Swift checks run.
           NON_ELIXIR_ONLY = [
               "macos/**",
@@ -638,7 +638,7 @@ jobs:
           test "$rc_credo" -eq 0 -a "$rc_ex_dna" -eq 0 -a "$rc_arch" -eq 0
 
   elixir-conformance:
-    name: Elixir conformance and render gates
+    name: Elixir conformance and native inputs
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' && (needs.changes.outputs.elixir == 'true' || needs.changes.outputs.swift == 'true') }}
     runs-on: ubuntu-latest
@@ -698,17 +698,7 @@ jobs:
           if-no-files-found: error
           overwrite: ${{ github.run_attempt != '1' }}
           retention-days: 30
-      - name: Run BEAM production render gates
-        run: |
-          mix test --include perf test/conformance/production_render_corpus_test.exs \
-            test/minga_editor/render_pipeline/resident_incremental_test.exs \
-            test/perf/production_gate_test.exs \
-            test/minga/render_model/frontend_token_guardrails_test.exs \
-            test/minga/frontend/picker_hint_literals_test.exs \
-            test/minga/docs/agents_md_test.exs
-      - name: Check cross-language golden manifest is committed
-        run: MIX_ENV="test" mix protocol.golden --check
-      - name: Package compiled BEAM modules for macOS checks
+      - name: Package compiled BEAM modules for the render and macOS checks
         run: tar -cf "$RUNNER_TEMP/minga-test-ebin.tar" _build/test/lib/minga
       - name: Publish compiled BEAM modules for this checkout
         uses: actions/upload-artifact@v4
@@ -732,6 +722,51 @@ jobs:
           if-no-files-found: error
           overwrite: ${{ github.run_attempt != '1' }}
           retention-days: 30
+
+  # These checks consume the same build as the macOS worker, but need not finish before it starts.
+  elixir-render-gates:
+    name: Elixir render and golden gates
+    needs: elixir-conformance
+    if: ${{ !cancelled() && needs.elixir-conformance.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - &require-conformance-sha
+        name: Require Linux corpus verification for this checkout
+        env:
+          CHECKED_SHA: ${{ needs.elixir-conformance.outputs.conformance_sha }}
+        run: |
+          if [[ "$CHECKED_SHA" != "$(git rev-parse HEAD)" ]]; then
+            echo '::error::Linux did not verify the committed conformance corpus for this revision'
+            exit 1
+          fi
+      - uses: erlef/setup-beam@v1
+        with:
+          version-file: .tool-versions
+          version-type: strict
+      - *linux-deps-platform
+      - *restore-linux-test-deps
+      - run: mix deps.get
+      - name: Load or compile test dependencies
+        run: mix deps.loadpaths
+      - uses: actions/download-artifact@v4
+        with:
+          name: minga-test-ebin-${{ github.sha }}
+          path: ${{ runner.temp }}
+      - name: Install the verified BEAM build
+        run: tar -xf "$RUNNER_TEMP/minga-test-ebin.tar"
+      - name: Run BEAM production render gates
+        run: |
+          mix test --no-compile --include perf test/conformance/production_render_corpus_test.exs \
+            test/minga_editor/render_pipeline/resident_incremental_test.exs \
+            test/perf/production_gate_test.exs \
+            test/minga/render_model/frontend_token_guardrails_test.exs \
+            test/minga/frontend/picker_hint_literals_test.exs \
+            test/minga/docs/agents_md_test.exs
+      - name: Check cross-language golden manifest is committed
+        run: mix do app.start --no-compile + protocol.golden --check
 
   elixir-native-support:
     name: Build Linux Elixir test artifacts
@@ -832,6 +867,7 @@ jobs:
     needs:
       - changes
       - elixir-conformance
+      - elixir-render-gates
       - elixir-native-support
       - elixir-partition-1
       - elixir-partition-2
@@ -1162,15 +1198,7 @@ jobs:
           test -n "$macos_build"
           printf 'macos-build=%s\n' "$macos_build" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/setup-macos-beam
-      - &require-conformance-sha
-        name: Require Linux corpus verification for this checkout
-        env:
-          CHECKED_SHA: ${{ needs.elixir-conformance.outputs.conformance_sha }}
-        run: |
-          if [[ "$CHECKED_SHA" != "$(git rev-parse HEAD)" ]]; then
-            echo '::error::Linux did not verify the committed conformance corpus for this revision'
-            exit 1
-          fi
+      - *require-conformance-sha
       - name: Swift correctness
         timeout-minutes: 45
         uses: ./.github/actions/swift-correctness
@@ -1831,6 +1859,7 @@ jobs:
       - changes
       - lint
       - elixir-conformance
+      - elixir-render-gates
       - test
       - test-extensions
       - keystroke-latency-baseline
@@ -1873,6 +1902,7 @@ jobs:
           no_rust = native_valid and decisions.get("rust") == "false"
           rust_only = native_valid and decisions.get("rust_only") == "true"
           no_elixir = native_valid and decisions.get("elixir") == "false"
+          no_conformance = rust_only or (no_elixir and no_swift)
           elixir_skips = (
               "test", "test-extensions", "conformance", "dialyzer",
           )
@@ -1890,7 +1920,8 @@ jobs:
               "rust-wire-fuzz": no_rust_fuzz,
               "test-rust": no_rust,
               "lint": rust_only,
-              "elixir-conformance": rust_only or (no_elixir and no_swift),
+              "elixir-conformance": no_conformance,
+              "elixir-render-gates": no_conformance,
               **dict.fromkeys(elixir_skips, rust_only or no_elixir),
           }
           failed = {
