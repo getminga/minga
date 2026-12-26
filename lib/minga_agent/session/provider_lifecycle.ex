@@ -55,6 +55,7 @@ defmodule MingaAgent.Session.ProviderLifecycle do
           id: String.t(),
           source: Minga.Extension.ContributionCleanup.contribution_source(),
           opts: keyword(),
+          capabilities: [MingaAgent.Provider.Spec.capability()],
           model_name: String.t(),
           model_label: String.t() | nil,
           thinking_levels: [String.t()],
@@ -82,6 +83,7 @@ defmodule MingaAgent.Session.ProviderLifecycle do
     :model_name,
     :provider_name,
     :phase,
+    capabilities: [],
     model_label: nil,
     thinking_levels: [],
     queued_thinking_level: nil,
@@ -98,6 +100,7 @@ defmodule MingaAgent.Session.ProviderLifecycle do
       id: Keyword.fetch!(opts, :id),
       source: Keyword.fetch!(opts, :source),
       opts: Keyword.fetch!(opts, :provider_opts),
+      capabilities: Keyword.get(opts, :capabilities, []),
       model_name: Keyword.fetch!(opts, :model_name),
       model_label: Keyword.get(opts, :model_label),
       thinking_levels: Keyword.get(opts, :thinking_levels, []),
@@ -106,6 +109,10 @@ defmodule MingaAgent.Session.ProviderLifecycle do
       phase: {:stopped, nil, initial_retry_state()}
     }
   end
+
+  @doc "Returns true when the provider spec declares `:images` capability."
+  @spec images?(t()) :: boolean()
+  def images?(%__MODULE__{capabilities: capabilities}), do: :images in capabilities
 
   @doc "Returns true in guards when no provider process is attached."
   defguard is_detached(lifecycle)

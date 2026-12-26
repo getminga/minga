@@ -2566,6 +2566,7 @@ defmodule MingaAgent.Session do
         id: provider_resolution.id,
         source: provider_resolution.source,
         provider_opts: provider_opts,
+        capabilities: resolved_capabilities(provider_resolution),
         model_name: model_name,
         provider_name: provider_name,
         restart: provider_restart_options(opts)
@@ -10054,14 +10055,31 @@ defmodule MingaAgent.Session do
       count == 0 ->
         :ok
 
-      match?(%ModelSelection{}, state.model_selection) and
-          ModelSelection.images?(state.model_selection) ->
+      images_supported?(state) ->
         :ok
 
       true ->
         {:error, {:images_unsupported, count}}
     end
   end
+
+  @spec images_supported?(state()) :: boolean()
+  defp images_supported?(%{model_selection: %ModelSelection{} = selection}),
+    do: ModelSelection.images?(selection)
+
+  defp images_supported?(%{model_selection: nil, provider: %ProviderLifecycle{id: id} = provider})
+       when id != "native",
+       do: ProviderLifecycle.images?(provider)
+
+  defp images_supported?(_state), do: false
+
+  @spec resolved_capabilities(ProviderResolver.resolved()) :: [
+          MingaAgent.Provider.Spec.capability()
+        ]
+  defp resolved_capabilities(%{spec: %{capabilities: capabilities}}) when is_list(capabilities),
+    do: capabilities
+
+  defp resolved_capabilities(_resolution), do: []
 
   @spec place_images(TurnExecution.content(), DraftImages.t(), %{
           DraftImages.object_id() => binary()
@@ -13341,6 +13359,7 @@ defmodule MingaAgent.Session do
         id: spec.id,
         source: spec.source,
         provider_opts: provider_opts,
+        capabilities: spec.capabilities,
         model_name: model_name,
         model_label: label,
         thinking_levels: levels,
@@ -14303,6 +14322,7 @@ defmodule MingaAgent.Session do
     snapshot.provider_model_label == provider.model_label and
       snapshot.provider_thinking_levels == provider.thinking_levels and
       snapshot.provider_queued_thinking_level == provider.queued_thinking_level and
+      snapshot.provider_images? == ProviderLifecycle.images?(provider) and
       snapshot.provider_thinking_level ==
         if(provider.thinking_levels == [],
           do: nil,
@@ -18554,6 +18574,7 @@ defmodule MingaAgent.Session do
       id: spec.id,
       source: spec.source,
       provider_opts: provider_opts,
+      capabilities: spec.capabilities,
       model_name: lifecycle_model_name,
       model_label: label,
       thinking_levels: levels,
@@ -19180,6 +19201,7 @@ defmodule MingaAgent.Session do
           id: lifecycle.id,
           source: lifecycle.source,
           provider_opts: lifecycle.opts,
+          capabilities: lifecycle.capabilities,
           model_name: lifecycle.model_name,
           model_label: lifecycle.model_label,
           thinking_levels: lifecycle.thinking_levels,
