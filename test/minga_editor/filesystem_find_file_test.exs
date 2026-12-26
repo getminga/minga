@@ -246,7 +246,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
 
     file_loading = PickerUI.replace_query(ready, before.query_generation, 1, hidden_file)
     assert picker_state(file_loading).load_status == :loading
-    file_ready = picker_state(complete_current_fetch(file_loading))
+    file_ready = file_loading |> complete_directory_fetch(scheduler) |> picker_state()
 
     assert [%Item{id: %FilesystemCandidate{path: ^hidden_file, kind: :file}}] =
              file_ready.picker.filtered
@@ -257,7 +257,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
       PickerUI.replace_query(ready, before.query_generation, 2, hidden_dir)
 
     assert picker_state(dir_loading).load_status == :loading
-    dir_ready = picker_state(complete_current_fetch(dir_loading))
+    dir_ready = dir_loading |> complete_directory_fetch(scheduler) |> picker_state()
 
     assert [%Item{id: %FilesystemCandidate{path: ^hidden_dir, kind: :directory}}] =
              dir_ready.picker.filtered
@@ -995,7 +995,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
       tmp_dir: dir
     } do
       path = project_file!(dir, "shared.txt", "local bytes")
-      home = project_home(dir)
+      home = project_home(dir, effects?: false)
       events = home.extension_surfaces.events_registry
       :ok = Events.subscribe(:buffer_saved, events)
 
@@ -1273,7 +1273,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
          %{tmp_dir: dir} do
       api = project_file!(dir, "apps/api/config/settings.txt", "identical")
       web = project_file!(dir, "apps/web/config/settings.txt", "identical")
-      home = project_home(dir)
+      home = project_home(dir, effects?: false)
       {first, a, draft_a} = add_conversation(home, "Draft for A")
       {second, b, draft_b} = add_conversation(first, "Draft for B")
 
@@ -1314,7 +1314,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
       sibling = start_supervised!({BufferProcess, file_path: api}, id: :api)
       assert :ok = Buffer.insert_text(dirty, "unsaved ")
 
-      manual = dir |> project_home() |> manual_split(sibling, dirty)
+      manual = dir |> project_home(effects?: false) |> manual_split(sibling, dirty)
       {second, b, draft_b} = add_conversation(manual, "Keep the work")
 
       assert {:ok, opened, ^dirty, _status} = BufferRegistry.open_or_activate_path(second, web)
@@ -1334,7 +1334,9 @@ defmodule MingaEditor.FilesystemFindFileTest do
     test "a remote namesake held by the conversation is not reused for a local path open",
          %{tmp_dir: dir} do
       path = project_file!(dir, "shared.txt", "local bytes")
-      {state, b, _draft} = dir |> project_home() |> add_conversation("Keep my draft")
+
+      {state, b, _draft} =
+        dir |> project_home(effects?: false) |> add_conversation("Keep my draft")
 
       remote =
         start_supervised!({BufferProcess, file_path: path, storage: {:remote, node(), path}})
@@ -1357,7 +1359,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
          %{tmp_dir: dir} do
       path = project_file!(dir, "picked.txt", "picked")
       file = start_supervised!({BufferProcess, file_path: path}, id: :picked)
-      {state, b, draft} = dir |> project_home() |> add_conversation("Picker draft")
+      {state, b, draft} = dir |> project_home(effects?: false) |> add_conversation("Picker draft")
       conversation = BufferRegistry.retain_open_file(state, file)
 
       opened =
@@ -1441,7 +1443,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
 
       {conversation, b, _draft} = add_conversation(base, "Chat before toggle")
 
-      loading = open_directory_picker(conversation, dir)
+      loading = open_directory_at(conversation, dir)
       assert picker_state(loading).source == DirectorySource
       assert picker_state(loading).context.query.session.conversation_origin == b
 
@@ -1592,7 +1594,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
 
       # Receive the fetch result without applying it so cancellation and stale claim rejection
       # are deterministic regardless of task scheduling.
-      loading = open_directory_picker(conversation, dir)
+      loading = open_directory_at(conversation, dir)
       revision = picker_state(loading).fetch_revision
 
       assert_receive {:effect_result, ^scheduler,
@@ -1626,7 +1628,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
 
       # Even if a DirectorySource fetch completes while still open on a stale focus,
       # FetchEffect.apply rejects it and dismisses the loading picker.
-      loading_stale = open_directory_picker(conversation, dir)
+      loading_stale = open_directory_at(conversation, dir)
       stale_revision = picker_state(loading_stale).fetch_revision
 
       {existing_win_id, _} =
@@ -1656,7 +1658,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
       assert after_stale_fetch.workspace.buffers.active == existing_buffer
 
       # In-flight MatchEffect is rejected as stale if conversation closes before apply.
-      ready = conversation |> open_directory_picker(dir) |> complete_directory_fetch(scheduler)
+      ready = conversation |> open_directory_at(dir) |> complete_directory_fetch(scheduler)
       dir_item = Enum.find(picker_state(ready).picker.filtered, &(&1.search_text == "nested"))
       assert dir_item != nil
 
@@ -2027,7 +2029,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
       web = start_supervised!({BufferProcess, file_path: web_path})
       assert :ok = Buffer.insert_text(web, "dirty ")
       assert :ok = Buffer.move_to(web, {0, 6})
-      manual = dir |> project_home(project) |> manual_split(web, web)
+      manual = dir |> project_home(project: project) |> manual_split(web, web)
       assert :ok = Buffer.move_to(web, {0, 2})
       manual = MingaEditor.WindowFocus.focus(manual, 2)
       {first, _a, _draft_a} = add_conversation(manual, "Draft A")
@@ -2621,7 +2623,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
         Minga.Git.Stub.clear(canonical_dir)
       end)
 
-      home = project_home(dir, project)
+      home = project_home(dir, project: project, effects?: false)
 
       {conversation, b, _draft} = add_conversation(home, "Keep watch")
       assert %MingaEditor.State.Launchpad{} = conversation.workspace.launchpad
@@ -2750,16 +2752,26 @@ defmodule MingaEditor.FilesystemFindFileTest do
     {root, activation}
   end
 
-  defp project_home(dir, project \\ ProjectFixture.start()) do
+  defp project_home(dir, opts \\ []) do
+    project = Keyword.get_lazy(opts, :project, &ProjectFixture.start/0)
     {:ok, root} = Root.directory(dir)
     ProjectFixture.activate!(project, root)
 
-    tasks = start_supervised!(Task.Supervisor)
-    scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
-    :ok = EffectScheduler.attach(scheduler, self())
+    scheduler =
+      if Keyword.get(opts, :effects?, true) do
+        tasks = start_supervised!(Task.Supervisor)
+        scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
+        :ok = EffectScheduler.attach(scheduler, self())
+        scheduler
+      end
 
     initial =
-      TestHelpers.gui_state(effect_scheduler: scheduler, port_manager: nil)
+      TestHelpers.gui_state(
+        effect_scheduler: scheduler,
+        port_manager: nil,
+        buffer: nil,
+        sidebar_registry: __MODULE__.EmptySidebar
+      )
       |> ProjectFixture.attach(project)
 
     file_tree = FileTreeState.set_project_root(initial.workspace.file_tree, root.path)
@@ -2885,6 +2897,16 @@ defmodule MingaEditor.FilesystemFindFileTest do
     picker = picker_state(opened)
     assert picker.source == DirectorySource
     PickerUI.replace_query(opened, picker.query_generation, 1, directory <> "/")
+  end
+
+  defp open_directory_at(state, directory) do
+    session =
+      FindFileSession.new(directory, Path.expand("~"), nil,
+        conversation_origin: Conversations.focused_id(state)
+      )
+
+    context = FilesystemContext.new(FilesystemQuery.for_directory(session, directory))
+    PickerUI.open(state, DirectorySource, context)
   end
 
   defp complete_directory_fetch(state, scheduler) do

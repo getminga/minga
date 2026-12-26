@@ -9,7 +9,8 @@ defmodule MingaEditor.ProjectHomeTest do
   alias Minga.Frontend.Adapter.GUI.Caches
   alias Minga.Frontend.Adapter.GUI.EmptyStateEncoder
   alias Minga.RenderModel.UI.EmptyState
-  alias Minga.Test.Call
+  alias Minga.Test.{Call, HandledObserver, ScriptedProvider}
+  alias MingaAgent.Session
   alias MingaEditor.CommandStateHelpers
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Input.EmptyState, as: HomeInput
@@ -192,6 +193,33 @@ defmodule MingaEditor.ProjectHomeTest do
              state.shell_runtime.state.modal
 
     state
+  end
+
+  defp assert_completed_home_turn(ctx, draft, reply) do
+    session = Conversations.session(editor_state(ctx))
+    assert is_pid(session)
+
+    assert HandledObserver.await(session, fn _ ->
+             Session.status(session) == :idle and {:assistant, reply} in Session.messages(session)
+           end)
+
+    wait_until(ctx, fn state ->
+      id = Conversations.focused_id(state)
+
+      match?({:ok, %{pending_home_draft: nil}}, Conversations.fetch(state, id)) and
+        map_size(state.agent_connection.session_follow_ups) == 0
+    end)
+
+    assert [^draft] = for({:user, text} <- Session.messages(session), do: text)
+    assert Session.get_queued_messages(session) == {[], []}
+    session
+  end
+
+  defp assert_one_scripted_prompt(session, provider) do
+    assert Session.get_provider(session) == provider
+    # This call crosses Session to the same provider, after its earlier prompt messages.
+    assert {:ok, []} = Session.get_commands(session)
+    assert ScriptedProvider.prompt_count(provider) == 1
   end
 
   defp buffer_state(editing_model) do
@@ -389,8 +417,9 @@ defmodule MingaEditor.ProjectHomeTest do
     assert is_binary(id)
     assert map_size(state.conversations) == 1
     assert editor_state(connected).workspace.launchpad.composer_text == ""
-    assert_receive {:scripted_provider_prompt, _provider, "Draft prompt\n"}
-    refute_receive {:scripted_provider_prompt, _provider, _duplicate}
+    assert_receive {:scripted_provider_prompt, provider, "Draft prompt\n"}
+    session = assert_completed_home_turn(connected, "Draft prompt\n", "Reply")
+    assert_one_scripted_prompt(session, provider)
   end
 
   test "a supported long paste remains visible, encodes in v3, and can be sent", ctx do
@@ -427,8 +456,9 @@ defmodule MingaEditor.ProjectHomeTest do
     send_keys_sync(editor, "<CR>")
     refute showing_home?(editor)
 
-    assert_receive {:scripted_provider_prompt, _provider, ^max_draft}
-    refute_receive {:scripted_provider_prompt, _provider, _duplicate}
+    assert_receive {:scripted_provider_prompt, provider, ^max_draft}
+    session = assert_completed_home_turn(editor, max_draft, "Reply")
+    assert_one_scripted_prompt(session, provider)
   end
 
   @tag :no_project_fixture
@@ -1890,6 +1920,7 @@ defmodule MingaEditor.ProjectHomeTest do
     test "model selector on Home picks a model and thinking level, updates Home, and sends the first prompt on that exact model",
          ctx do
       test_pid = self()
+      provider_calls = :atomics.new(1, [])
       options = start_supervised!({Minga.Config.Options, name: nil})
 
       resolver_opts =
@@ -1912,6 +1943,7 @@ defmodule MingaEditor.ProjectHomeTest do
         config: %MingaAgent.Config{tool_approval: :none},
         max_retries: 0,
         llm_client: fn model, messages, opts ->
+          :atomics.add(provider_calls, 1, 1)
           send(test_pid, {:llm_request, model.id, messages, opts})
           stream_text_reply("Confirmed from Home")
         end
@@ -1982,32 +2014,20 @@ defmodule MingaEditor.ProjectHomeTest do
       assert_receive {:llm_request, "gpt-second", messages, llm_opts}
       assert Enum.any?(messages, &match?(%{role: :user}, &1))
       assert Keyword.get(llm_opts, :reasoning_effort) == :high
-      refute_receive {:llm_request, _, _, _}
+      session = assert_completed_home_turn(editor, "Explain home send", "Confirmed from Home")
+      assert :atomics.get(provider_calls, 1) == 1
 
       wait_until(editor, fn state ->
-        session = Conversations.session(state)
-
-        is_pid(session) and
-          match?({:conversation, ^session}, state.workspace.agent_ui.chat_lifecycle) and
+        match?({:conversation, ^session}, state.workspace.agent_ui.chat_lifecycle) and
           state.workspace.agent_ui.panel.model_name == "GPT Second" and
           state.workspace.agent_ui.panel.thinking_level == "high" and
-          state.shell_runtime.state.agent_surfaces.presentation.runtime.status == :idle and
-          match?(
-            {:ok, %{pending_home_draft: nil}},
-            Conversations.fetch(state, Conversations.focused_id(state))
-          )
+          state.shell_runtime.state.agent_surfaces.presentation.runtime.status == :idle
       end)
 
       state = editor_state(editor)
       assert map_size(state.conversations) == 1
       assert state.shell_runtime.state.agent_surfaces.presentation.error == nil
       assert MingaEditor.Agent.PromptBuffer.prompt_text(state.workspace.agent_ui) == ""
-      session = Conversations.session(state)
-
-      assert Enum.count(
-               MingaAgent.Session.messages(session),
-               &match?({:user, "Explain home send"}, &1)
-             ) == 1
 
       # After the first turn succeeds, a later turn's error does not restore the already-sent Home draft.
       send(

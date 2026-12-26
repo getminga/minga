@@ -43,7 +43,7 @@ defmodule MingaEditor.RenderPipeline.TestHelpers do
   * `:cols` — viewport cols (default: 80)
   * `:content` — buffer content (default: "line one\\nline two\\nline three")
   * `:events_registry`: the events registry the buffer publishes on (default: the global one)
-  * `:buffer`: an existing buffer to mount instead of starting another buffer
+  * `:buffer`: an existing buffer to mount, or `nil` for a window with no buffer
   """
   @spec base_state(keyword()) :: EditorState.t()
   def base_state(opts \\ []) do
@@ -54,7 +54,16 @@ defmodule MingaEditor.RenderPipeline.TestHelpers do
     buf = Keyword.get_lazy(opts, :buffer, fn -> start_buffer(opts) end)
 
     win_id = 1
-    window = Window.new(win_id, buf, rows, cols)
+
+    {window, buffers} =
+      case buf do
+        nil ->
+          {Window.new_empty_state(win_id, rows, cols), %Buffers{}}
+
+        pid ->
+          {Window.new(win_id, pid, rows, cols),
+           %Buffers{active: pid, list: [pid], active_index: 0}}
+      end
 
     vp = Viewport.new(rows, cols)
 
@@ -88,7 +97,7 @@ defmodule MingaEditor.RenderPipeline.TestHelpers do
         ),
       workspace: %MingaEditor.Session.State{
         editing: VimState.new(),
-        buffers: %Buffers{active: buf, list: [buf], active_index: 0},
+        buffers: buffers,
         windows: %Windows{
           tree: WindowTree.new(win_id),
           map: %{win_id => window},
