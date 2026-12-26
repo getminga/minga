@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import suppress
 from pathlib import Path
 
@@ -875,9 +876,16 @@ def save_results(output, actions, started, build_receipt=None):
 
 
 def run_test_batch(batch, cwd, output, products, settings, preparation_errors):
-    """Own every child of a phase until it exits, then validate each result from its own log and bundle."""
+    """Collect each child's result when it exits and validate the whole batch before advancing."""
     started = time.monotonic()
     children = []
+    receipt_errors = {}
+    workers = ThreadPoolExecutor(max_workers=len(batch))
+
+    def wait_for_exit(child):
+        exit_code = child.wait()
+        return exit_code, time.monotonic() - started
+
     try:
         for action, dependency_error in batch:
             log = output / action["log"]
@@ -893,45 +901,59 @@ def run_test_batch(batch, cwd, output, products, settings, preparation_errors):
                     continue
                 action["executed"] = True
                 children.append((action, child))
-        for action, child in children:
-            action["exit_code"] = child.wait()
+        pending = {workers.submit(wait_for_exit, child): action for action, child in children}
+        for completed in as_completed(pending):
+            action = pending[completed]
+            action["exit_code"], action["command_seconds"] = completed.result()
+            if len(batch) == 1:
+                print(f"[timing] Native {action['name']} execution: {action['command_seconds']:.1f}s (exit {action['exit_code']})", flush=True)
+            bundle = output / action["result_bundle"]
+            if bundle.is_dir():
+                try:
+                    for kind in ("summary", "tests"):
+                        action[kind] = extract_result(bundle, kind, bundle.with_suffix(f".{kind}.json"))
+                except OSError as error:
+                    receipt_errors[action["name"]] = f"Could not retain {kind} for {bundle}: {error}"
     except BaseException:
-        for _, child in children:
-            if child.poll() is None:
-                with suppress(ProcessLookupError):
-                    child.terminate()
-        for _, child in children:
-            try:
-                child.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                child.kill()
-                child.wait()
+        # A second Ctrl+C must not interrupt escalation and leave a waiter blocked on a live child.
+        previous_handler = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            for _, child in children:
+                if child.poll() is None:
+                    with suppress(ProcessLookupError):
+                        child.terminate()
+            for _, child in children:
+                try:
+                    child.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+            workers.shutdown()
+        finally:
+            signal.signal(signal.SIGINT, previous_handler)
         raise
+    else:
+        workers.shutdown()
 
-    elapsed = time.monotonic() - started
-    if len(batch) == 1:
-        action, _ = batch[0]
-        if action["executed"]:
-            action["command_seconds"] = elapsed
-            print(f"[timing] Native {action['name']} execution: {elapsed:.1f}s (exit {action['exit_code']})", flush=True)
-    elif children:
+    if len(batch) > 1 and children:
+        elapsed = max(action["command_seconds"] for action, _ in children)
         print(f"[timing] Native ordinary and isolated layout execution: {elapsed:.1f}s", flush=True)
 
     for action, dependency_error in batch:
         name = action["name"]
         log = (output / action["log"]).read_text(errors="replace")
         bundle = output / action["result_bundle"]
-        summary = extract_result(bundle, "summary", bundle.with_suffix(".summary.json")) if bundle.is_dir() else None
-        tests = extract_result(bundle, "tests", bundle.with_suffix(".tests.json")) if bundle.is_dir() else None
-        errors, pids = validate_action(name, summary, tests, log, action["exit_code"])
+        errors, pids = validate_action(name, action["summary"], action["tests"], log, action["exit_code"])
         errors = list(preparation_errors) + errors
+        if name in receipt_errors:
+            errors.append(receipt_errors[name])
         if dependency_error:
             errors.append(dependency_error)
         errors.extend(validate_execution_identity(settings, log, products, name not in BARE_ACTIONS))
         if not bundle.is_dir():
             errors.append("No xcresult bundle was produced; inspect the retained test log")
         action.update({
-            "seconds": time.monotonic() - started, "summary": summary, "tests": tests,
+            "seconds": time.monotonic() - started,
             "validation_errors": errors, "test_process_ids": pids, "success": not errors,
         })
     if len(batch) > 1 and children:
