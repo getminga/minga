@@ -534,6 +534,13 @@ defmodule Minga.Test.Storyboard.Assertions do
     }
   end
 
+  def empty_state(%Model{ui: %{structured_lists: lists}}) when is_list(lists) do
+    case Enum.find(lists, &match?(%{offer: offer, empty: %EmptyList{}} when offer > 0, &1)) do
+      %{empty: %EmptyList{} = empty} -> anatomy(empty)
+      nil -> nil
+    end
+  end
+
   def empty_state(%Model{}), do: nil
 
   @spec theme!(Model.t()) :: Theme.t()

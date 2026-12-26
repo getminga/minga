@@ -442,14 +442,33 @@ public struct StatusBarView: View {
         namesNextSteps ? 1 : 0.9
     }
 
+    /// Shortens verbose `"Restored N files from last time..."` notices when space is tight so the outcome count stays visible before any middle truncation.
+    static func displayNoticeMessage(_ message: String, availableWidth: CGFloat) -> String {
+        guard message.hasPrefix("Restored "),
+              ModelineMetrics.textWidth(message) > availableWidth else {
+            return message
+        }
+        let withoutQualifier = message.components(separatedBy: " · ").first ?? message
+        if ModelineMetrics.textWidth(withoutQualifier) <= availableWidth {
+            return withoutQualifier
+        }
+        if let range = withoutQualifier.range(of: " from last time") {
+            let short = String(withoutQualifier[..<range.lowerBound])
+            return short
+        }
+        return withoutQualifier
+    }
+
     /// Full labels first, then intact keys, then a bounded route to the complete notice.
     @ViewBuilder
     private func noticeLine(width: CGFloat) -> some View {
-        let message = Text(state.message)
+        let isRestored = state.message.hasPrefix("Restored ")
+        let displayText = Self.displayNoticeMessage(state.message, availableWidth: width)
+        let message = Text(displayText)
             .font(Typography.font(ModelineMetrics.detailStep))
             .foregroundStyle(theme.modelineBarFg.opacity(Self.messageOpacity(namesNextSteps: !state.messageActions.isEmpty)))
             .lineLimit(1)
-            .truncationMode(state.messageActions.isEmpty ? .tail : .middle)
+            .truncationMode((state.messageActions.isEmpty || isRestored) ? .tail : .middle)
             .anatomyPart("notice.message", text: state.message, font: ModelineMetrics.detailStep)
         if let first = state.messageActions.first {
             let details = "notice_details:" + first.id

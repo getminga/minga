@@ -546,7 +546,7 @@ extension PreviewRegistry {
         }
     }
 
-    private static func catppuccinFrappeSlots() -> [(UInt8, UInt8, UInt8, UInt8)] {
+    static func catppuccinFrappeSlots() -> [(UInt8, UInt8, UInt8, UInt8)] {
         mergingPreviewSlots([
             ColorRole.you.rawValue: 0x8CAAEE,
             ColorRole.minga.rawValue: 0xCA9EE6,
@@ -582,7 +582,37 @@ extension PreviewRegistry {
         ])
     }
 
-    private static func catppuccinLatteSlots() -> [(UInt8, UInt8, UInt8, UInt8)] {
+    static func astroDarkSlots() -> [(UInt8, UInt8, UInt8, UInt8)] {
+        mergingPreviewSlots([
+            ColorRole.you.rawValue: 0x50A4E9,
+            ColorRole.minga.rawValue: 0xDD97F1,
+            ColorRole.mingaShade.rawValue: 0x4B3C57,
+            ColorRole.needsYou.rawValue: 0xF5983A,
+            ColorRole.failure.rawValue: 0xF8747E,
+            ColorRole.done.rawValue: 0x75AD47,
+            ColorRole.warning.rawValue: 0xD09214,
+            ColorRole.waiting.rawValue: 0x696C76,
+            ColorRole.info.rawValue: 0x50A4E9,
+            ColorRole.group.rawValue: 0x50A4E9,
+            ColorRole.text.rawValue: 0xADB0BB,
+            ColorRole.textMuted.rawValue: 0x858892,
+            ColorRole.surface.rawValue: 0x1A1D23,
+            ColorRole.surfaceRaised.rawValue: 0x14161B,
+            ColorRole.surfaceBar.rawValue: 0x111317,
+            ColorRole.border.rawValue: 0x696C76,
+            ColorRole.focus.rawValue: 0x50A4E9,
+            ColorRole.youShade.rawValue: 0x263C51,
+            ColorRole.mingaKept.rawValue: 0xAC79BE,
+            GUI_COLOR_EDITOR_BG: 0x1A1D23, GUI_COLOR_EDITOR_FG: 0xADB0BB,
+            GUI_COLOR_POPUP_BG: 0x111317, GUI_COLOR_POPUP_FG: 0xADB0BB,
+            GUI_COLOR_POPUP_BORDER: 0x696C76,
+            GUI_COLOR_MODELINE_BAR_BG: 0x111317, GUI_COLOR_MODELINE_BAR_FG: 0xADB0BB,
+            GUI_COLOR_GUTTER_FG: 0x696C76,
+            GUI_COLOR_ACCENT: 0x50A4E9,
+        ])
+    }
+
+    static func catppuccinLatteSlots() -> [(UInt8, UInt8, UInt8, UInt8)] {
         mergingPreviewSlots([
             ColorRole.you.rawValue: 0x1E66F5,
             ColorRole.minga.rawValue: 0x8839EF,
@@ -600,7 +630,7 @@ extension PreviewRegistry {
             ColorRole.surfaceRaised.rawValue: 0xCCD0DA,
             ColorRole.surfaceBar.rawValue: 0xE6E9EF,
             ColorRole.border.rawValue: 0x7C7F93,
-            ColorRole.focus.rawValue: 0x1E66F5,
+            ColorRole.focus.rawValue: 0x1650C0,
             ColorRole.youShade.rawValue: 0xBFD1F5,
             ColorRole.mingaKept.rawValue: 0xA267F1,
             GUI_COLOR_EDITOR_BG: 0xEFF1F5, GUI_COLOR_EDITOR_FG: 0x4C4F69,

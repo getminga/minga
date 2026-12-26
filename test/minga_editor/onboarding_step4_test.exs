@@ -14,13 +14,26 @@ defmodule MingaEditor.OnboardingStep4Test do
   alias MingaEditor.State.Onboarding.Integrations
 
   describe "per-platform step gating and managed-block hydration (AC 1)" do
-    test "enables :integrations on both :macos and :gtk4" do
-      assert Onboarding.enabled_steps(:macos) == [:keys, :appearance, :ai, :integrations]
-      assert Onboarding.enabled_steps(:gtk4) == [:keys, :appearance, :ai, :integrations]
+    test "enables all five steps on both :macos and :gtk4" do
+      assert Onboarding.enabled_steps(:macos) == [:keys, :appearance, :ai, :integrations, :extras]
+      assert Onboarding.enabled_steps(:gtk4) == [:keys, :appearance, :ai, :integrations, :extras]
 
       ctx = start_editor("")
       st = open_step4(state(ctx))
       assert current_onboarding(st).steps == [:keys, :appearance, :ai, :integrations]
+
+      gtk_st =
+        open_step4(state(ctx),
+          platform: :gtk4,
+          steps: Onboarding.enabled_steps(:gtk4)
+        )
+        |> OnboardingCommands.select_step(:integrations)
+
+      gtk_onb = current_onboarding(gtk_st)
+      assert gtk_onb.steps == [:keys, :appearance, :ai, :integrations, :extras]
+      gtk_model = OnboardingBuilder.build_model(gtk_onb, nil, :gtk4)
+      assert gtk_model.header.status_label == "4 of 5"
+      assert gtk_model.nav.next_label == "Next: Extras"
     end
 
     test "reopening :setup hydrates managed :mcp_server and preserves untouched value" do

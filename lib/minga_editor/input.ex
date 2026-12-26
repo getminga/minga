@@ -47,6 +47,7 @@ defmodule MingaEditor.Input do
   alias MingaEditor.Input.TasksDrawer
   alias MingaEditor.Input.DiagnosticsDrawer
   alias MingaEditor.Input.QuickfixDrawer
+  alias MingaEditor.Input.ExtensionsDrawer
   alias MingaEditor.Input.InstallOutputDrawer
   alias MingaEditor.Input.ToolApproval
   alias MingaEditor.Input.WhichKey
@@ -73,6 +74,7 @@ defmodule MingaEditor.Input do
     {TasksDrawer, 15},
     {DiagnosticsDrawer, 15},
     {QuickfixDrawer, 15},
+    {ExtensionsDrawer, 15},
     {InstallOutputDrawer, 15},
     {OutputDrawer, 15},
     {SubagentPeek, 16},

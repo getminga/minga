@@ -36,7 +36,8 @@ extension PreviewRegistry {
     // MARK: - PickerOverlay
 
     static func pickerPreview() -> some View {
-        let theme = PreviewFixtures.theme()
+        let theme = ThemeColors()
+        theme.applySlots(catppuccinFrappeSlots())
         let state = PickerState()
         state.update(
             visible: true,
@@ -60,9 +61,62 @@ extension PreviewRegistry {
             theme.editorBg
             PickerOverlay(state: state, sendAction: { _ in })
         }
-        .frame(width: 600, height: 400)
+        .frame(width: 780, height: 400)
         .clipped()
-        .environment(theme)
+        .environment(\.themeColors, theme)
+    }
+
+    static func pickerCommandsPreview(themeSlots: [(UInt8, UInt8, UInt8, UInt8)] = catppuccinFrappeSlots()) -> some View {
+        let theme = ThemeColors()
+        theme.applySlots(themeSlots)
+        let state = PickerState()
+        let items: [Wire.PickerItem] = [
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "Save current file", description: ":save", annotation: "SPC f s", matchPositions: [], activationID: 1, group: "Recent"),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "Search text across project files", description: ":project_search", annotation: "SPC s p", matchPositions: [], activationID: 2, group: "Recent"),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "Open git status sidebar", description: ":git_status", annotation: "SPC g g", matchPositions: [], activationID: 3, group: "Recent"),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "Find or create a file in the project", description: ":find_file", annotation: "SPC SPC", matchPositions: [], activationID: 4, group: "All commands"),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "Switch buffer or file (Pinned, Changed, Recent)", description: ":find_file_switcher", annotation: "SPC ,", matchPositions: [], activationID: 5, group: "All commands"),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "Open a recently visited file", description: ":project_recent_files", annotation: "SPC f r", matchPositions: [], activationID: 6, group: "All commands"),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "Close active buffer", description: ":kill_buffer", annotation: "SPC b k", matchPositions: [], activationID: 7, group: "All commands"),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "Reload buffer from disk", description: ":revert_buffer", annotation: "SPC b r", matchPositions: [], activationID: 8, group: "All commands"),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "List diagnostics for current buffer", description: ":diagnostics_list", annotation: "SPC c x", matchPositions: [], activationID: 9, group: "All commands"),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "Go to symbol definition", description: ":lsp_definition", annotation: "SPC c d", matchPositions: [], activationID: 10, group: "All commands"),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "Find all references to symbol under cursor", description: ":lsp_references", annotation: "SPC c D", matchPositions: [], activationID: 11, group: "All commands"),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "Format current buffer", description: ":format_buffer", annotation: "SPC c f", matchPositions: [], activationID: 12, group: "All commands"),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "Split active window vertically", description: ":split_vertical", annotation: "SPC w v", matchPositions: [], activationID: 13, group: "All commands"),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "Close focused window", description: ":window_close", annotation: "SPC w d", matchPositions: [], activationID: 14, group: "All commands"),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "Toggle project file tree sidebar", description: ":toggle_file_tree", annotation: "SPC o p", matchPositions: [], activationID: 15, group: "All commands"),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "List extensions and background installs", description: ":extension_list", annotation: "SPC h e l", matchPositions: [], activationID: 16, group: "All commands"),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "Pick active color theme", description: ":theme_picker", annotation: "SPC h t", matchPositions: [], activationID: 17, group: "All commands"),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "Pick agent model and effort", description: ":agent_pick_model", annotation: "SPC m m", matchPositions: [], activationID: 18, group: "All commands"),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "Reload ~/.config/minga/config.exs", description: ":reload_config", annotation: "", matchPositions: [], activationID: 19, group: "All commands"),
+        ]
+        state.update(
+            visible: true,
+            selectedIndex: 0,
+            filteredCount: UInt16(items.count),
+            totalCount: UInt16(items.count),
+            title: "Commands",
+            query: "",
+            hasPreview: false,
+            rawItems: items,
+            modePrefix: "",
+            activationGeneration: 1,
+            hints: [
+                Wire.KeyHint(keys: "↩", word: "run"),
+                Wire.KeyHint(keys: "⌃.", word: "actions"),
+                Wire.KeyHint(keys: "⌃J ⌃K", word: "move"),
+                Wire.KeyHint(keys: "esc", word: "close"),
+            ]
+        )
+
+        return ZStack {
+            theme.roleColor(.surface)
+            PickerOverlay(state: state, sendAction: { _ in })
+        }
+        .frame(width: 960, height: 640)
+        .clipped()
+        .environment(\.themeColors, theme)
     }
 
     /// Model rows grouped by route under section headers, with readiness and plan usage in a status chip, one row per tone, the current model marked and its description on a second line. The setup row has a chip too; the ungrouped long path row keeps its file name inline and has no header.

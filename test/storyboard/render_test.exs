@@ -338,6 +338,16 @@ defmodule Minga.Storyboard.RenderTest do
                "platform_dependent_scenarios"
              ]
 
+      assert "start.onboarding.extras" in manifest["platform_dependent_scenarios"]
+      assert "start.onboarding.extras.running" in manifest["platform_dependent_scenarios"]
+      assert "start.onboarding.extras.failed" in manifest["platform_dependent_scenarios"]
+
+      assert "start.onboarding.extras.saved_for_next_launch" in manifest[
+               "platform_dependent_scenarios"
+             ]
+
+      assert "start.onboarding.extras.success" in manifest["platform_dependent_scenarios"]
+
       assert_manifest_journeys(manifest, Registry.selection())
     end
   end
@@ -373,7 +383,12 @@ defmodule Minga.Storyboard.RenderTest do
           "start.onboarding.ai.gateway_failed",
           "start.onboarding.integrations",
           "start.onboarding.integrations.no_harnesses",
-          "start.onboarding.integrations.invalid_ssh"
+          "start.onboarding.integrations.invalid_ssh",
+          "start.onboarding.extras",
+          "start.onboarding.extras.running",
+          "start.onboarding.extras.failed",
+          "start.onboarding.extras.saved_for_next_launch",
+          "start.onboarding.extras.success"
         ] do
       assert Render.desktop_only?(scenario)
       assert Render.tui_sizes(scenario) == []
@@ -396,11 +411,6 @@ defmodule Minga.Storyboard.RenderTest do
       assert MapSet.member?(macos_keys, {:catppuccin_frappe, "480"})
       assert MapSet.member?(gtk4_keys, {:catppuccin_frappe, "480"})
     end
-
-    assert Render.desktop_only?("start.onboarding.extras")
-    assert Render.tui_sizes("start.onboarding.extras") == []
-    assert Render.desktop_frontends("start.onboarding.extras") == [:macos]
-    assert Enum.all?(Render.targets("start.onboarding.extras"), &(&1.frontend == :macos))
 
     for scenario <- ["edit.whichkey.leader", "edit.plain"] do
       refute Render.desktop_only?(scenario)

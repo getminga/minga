@@ -126,7 +126,8 @@ defmodule MingaEditor.UI.Picker.NextStepsTest do
       for {context, hints} <- [
             {%{labels: [], steps: false}, [{"esc", "close"}]},
             {%{labels: []}, [{"j k", "move"}, {"↩", "run"}, {"esc", "close"}]},
-            {%{labels: ["alpha"]}, []}
+            {%{labels: ["alpha"]},
+             [{"↩", "open"}, {"⌃.", "actions"}, {"⌃J ⌃K", "move"}, {"esc", "close"}]}
           ] do
         model =
           TestHelpers.base_state()

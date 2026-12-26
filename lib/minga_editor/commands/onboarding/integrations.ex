@@ -620,7 +620,7 @@ defmodule MingaEditor.Commands.Onboarding.Integrations do
         live_mode,
         saved_mode,
         base_restart_summary(base_outcome),
-        targets != []
+        counts.configured != []
       )
 
     outcome =

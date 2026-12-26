@@ -2512,7 +2512,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
   end
 
   defp open_quit_blocker(state, :picker),
-    do: MingaEditor.PickerUI.open(state, MingaEditor.UI.Picker.ExtensionListSource)
+    do: MingaEditor.PickerUI.open(state, MingaEditor.UI.Picker.CommandSource)
 
   defp open_quit_blocker(state, :prompt),
     do: MingaEditor.PromptUI.open(state, MingaEditor.UI.Prompt.NewTask)

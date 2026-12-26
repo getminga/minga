@@ -56,7 +56,7 @@ defmodule Minga.Storyboard.FlowInvariantsTest do
             scenario["status"] == "designed",
             scenario["outside_app"] != true,
             Enum.any?(states, &(&1 in @action_states)),
-            not Enum.any?(Inventory.exits(scenario), &(not Inventory.back?(&1))),
+            not Enum.any?(Inventory.exits(scenario), &action_exit?/1),
             do: scenario["id"]
 
       assert silent == [], "states that need action but offer only a way back: #{inspect(silent)}"
@@ -211,6 +211,10 @@ defmodule Minga.Storyboard.FlowInvariantsTest do
       assert_focus(model, :editor, window: session.home_window)
     end
   end
+
+  @spec action_exit?(Inventory.exit()) :: boolean()
+  defp action_exit?(%{"key" => "↩", "back" => true}), do: true
+  defp action_exit?(exit), do: not Inventory.back?(exit)
 
   # Walks the leader trie and lists every node: prefixes with their child count, and commands.
   @spec trie_nodes(Bindings.node_t(), [String.t()]) ::

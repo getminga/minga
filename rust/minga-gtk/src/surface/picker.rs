@@ -10,7 +10,7 @@ use std::rc::{Rc, Weak};
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use gtk::{cairo, gdk, gio, glib, graphene, pango};
+use gtk::{gdk, gio, glib, graphene, pango};
 use gtk4 as gtk;
 use minga_model::design_tokens::{ColorRole, SpineState};
 use minga_wire::generated::enums::{PickerKeyPreview, PickerStatusTone};
@@ -30,13 +30,15 @@ use crate::style::{self, Rgb, bundled_themes, metrics};
 /// `PickerOverlay.swift:51-53, 64`: 100 ms ease-in-out opacity transition, 0 ms under Reduce Motion.
 pub const FADE_DURATION_MS: u32 = 100;
 /// `PickerOverlay.swift:37`: popup panel max width.
-pub const POPUP_MAX_WIDTH_PX: i32 = 600;
+pub const POPUP_MAX_WIDTH_PX: i32 = 740;
 /// `PickerOverlay.swift:40`: standard single-line popup row height.
-pub const ITEM_HEIGHT_PX: i32 = 28;
+pub const ITEM_HEIGHT_PX: i32 = 25;
 /// `PickerOverlay.swift:42`: stacked popup row height when a row has both status chip and description.
 pub const STACKED_ITEM_HEIGHT_PX: i32 = 48;
-/// `PickerOverlay.swift:44`: section and subgroup header row height.
-pub const SECTION_HEADER_HEIGHT_PX: i32 = 28;
+/// `PickerOverlay.swift:44`: popup section and subgroup header row height.
+pub const SECTION_HEADER_HEIGHT_PX: i32 = 24;
+/// `PickerOverlay.swift`: drawer section and subgroup header row height.
+pub const DRAWER_SECTION_HEADER_HEIGHT_PX: i32 = 28;
 /// `PickerOverlay.swift:46`: drawer row pitch (`ListDrawerMetrics.rowHeight`).
 pub const DRAWER_ITEM_HEIGHT_PX: i32 = metrics::list_drawer::ROW_HEIGHT_PX as i32;
 /// `PickerQueryReconciler.swift:5`: maximum UTF-8 query bytes allowed on the wire.
@@ -47,8 +49,8 @@ const LOAD_STATUS_LOADING: u8 = 1;
 const LOAD_STATUS_ERROR: u8 = 2;
 const FLAG_IS_ACTIVE: u8 = 0x08;
 const PRESENTATION_SWITCHER: u8 = 1;
-const POPUP_MIN_LIST_HEIGHT_PX: f64 = 120.0;
-const POPUP_LIST_HEIGHT_SHARE: f64 = 0.4;
+const POPUP_MIN_LIST_HEIGHT_PX: f64 = 160.0;
+const POPUP_LIST_HEIGHT_SHARE: f64 = 0.68;
 const POPUP_PREVIEW_HEIGHT_SHARE: f64 = 0.18;
 const POPUP_SIDE_MARGIN_PX: i32 = 40;
 const DRAWER_DEFAULT_SHARE: f64 = metrics::list_drawer::DEFAULT_SHARE;
@@ -322,10 +324,19 @@ pub fn subgroup_header_at(items: &[PickerItem], index: usize) -> Option<String> 
     Some(subgroup.into_owned())
 }
 
-/// Height of section/subgroup headers drawn above `items[index]` (`PickerOverlay.swift:561-564`).
+/// Height of section/subgroup headers drawn above `items[index]` in a popup (`PickerOverlay.swift:561-564`).
 pub fn header_height_at(items: &[PickerItem], index: usize) -> i32 {
     let sec = i32::from(section_header_at(items, index).is_some()) * SECTION_HEADER_HEIGHT_PX;
     let sub = i32::from(subgroup_header_at(items, index).is_some()) * SECTION_HEADER_HEIGHT_PX;
+    sec + sub
+}
+
+/// Height of section/subgroup headers drawn above `items[index]` in a drawer.
+pub fn drawer_header_height_at(items: &[PickerItem], index: usize) -> i32 {
+    let sec =
+        i32::from(section_header_at(items, index).is_some()) * DRAWER_SECTION_HEADER_HEIGHT_PX;
+    let sub =
+        i32::from(subgroup_header_at(items, index).is_some()) * DRAWER_SECTION_HEADER_HEIGHT_PX;
     sec + sub
 }
 
@@ -402,7 +413,7 @@ pub fn visible_drawer_rows(items: &[PickerItem], viewport_y: f64, viewport_heigh
         if index > 0 {
             top += row_gap;
         }
-        top += f64::from(header_height_at(items, index));
+        top += f64::from(drawer_header_height_at(items, index));
         let bottom = top + row_h;
         if top >= viewport_y - 0.5 && bottom <= max_y + 0.5 {
             count += 1;
@@ -731,7 +742,7 @@ mod host_imp {
                     .max(200.min(width))
                     .min(POPUP_MAX_WIDTH_PX);
                 let (min_h, nat_h, _, _) = popup.measure(gtk::Orientation::Vertical, card_w);
-                let top_pad = metrics::spacing::MD as i32;
+                let top_pad = 24;
                 let max_h = (height - top_pad).max(0);
                 let card_h = nat_h.max(min_h).min(max_h);
                 let x = ((width - card_w) / 2).max(0);
@@ -800,6 +811,9 @@ struct PickerInner {
     popup_mode_prefix: gtk::Label,
     popup_hints_label: gtk::Label,
     popup_count_label: gtk::Label,
+    popup_footer_bar: gtk::Box,
+    popup_footer_left: gtk::Box,
+    popup_footer_right: gtk::Box,
     popup_divider_top: gtk::Separator,
     popup_preview_divider: gtk::Separator,
     popup_preview_scroll: gtk::ScrolledWindow,
@@ -877,11 +891,10 @@ impl Picker {
 
         let search_bar = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::spacing::MD as i32)
+            .spacing(10)
             .css_classes(["minga-picker-search-bar"])
             .build();
 
-        let mag_icon = build_search_icon();
         let popup_mode_prefix = gtk::Label::builder()
             .single_line_mode(true)
             .visible(false)
@@ -889,12 +902,19 @@ impl Picker {
             .build();
         let popup_title_label = gtk::Label::builder()
             .xalign(0.0)
-            .hexpand(true)
+            .hexpand(false)
             .single_line_mode(true)
             .ellipsize(pango::EllipsizeMode::End)
-            .visible(false)
+            .visible(true)
             .css_classes(["minga-picker-list-title"])
             .build();
+        let popup_title_sep = gtk::Box::builder()
+            .width_request(1)
+            .height_request(14)
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-picker-header-sep"])
+            .build();
+        popup_title_sep.set_accessible_role(gtk::AccessibleRole::Presentation);
         let popup_search_slot = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .hexpand(true)
@@ -912,9 +932,9 @@ impl Picker {
             .css_classes(["monospace", "minga-picker-count"])
             .build();
 
-        search_bar.append(&mag_icon);
-        search_bar.append(&popup_mode_prefix);
         search_bar.append(&popup_title_label);
+        search_bar.append(&popup_title_sep);
+        search_bar.append(&popup_mode_prefix);
         search_bar.append(&popup_search_slot);
         search_bar.append(&popup_hints_label);
         search_bar.append(&popup_count_label);
@@ -948,11 +968,34 @@ impl Picker {
         popup_preview_scroll
             .update_property(&[gtk::accessible::Property::Label("Selected result preview")]);
 
+        let popup_footer_left = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(16)
+            .valign(gtk::Align::Center)
+            .build();
+        let popup_footer_spacer = gtk::Box::builder().hexpand(true).build();
+        popup_footer_spacer.set_accessible_role(gtk::AccessibleRole::Presentation);
+        let popup_footer_right = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(16)
+            .valign(gtk::Align::Center)
+            .build();
+        let popup_footer_bar = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(12)
+            .visible(false)
+            .css_classes(["minga-picker-footer"])
+            .build();
+        popup_footer_bar.append(&popup_footer_left);
+        popup_footer_bar.append(&popup_footer_spacer);
+        popup_footer_bar.append(&popup_footer_right);
+
         popup_card.append(&search_bar);
         popup_card.append(&popup_divider_top);
         popup_card.append(&popup_body_slot);
         popup_card.append(&popup_preview_divider);
         popup_card.append(&popup_preview_scroll);
+        popup_card.append(&popup_footer_bar);
 
         // Switcher drawer
         let switcher_box = gtk::Box::builder()
@@ -1078,6 +1121,9 @@ impl Picker {
             popup_mode_prefix,
             popup_hints_label,
             popup_count_label,
+            popup_footer_bar,
+            popup_footer_left,
+            popup_footer_right,
             popup_divider_top,
             popup_preview_divider,
             popup_preview_scroll,
@@ -1647,13 +1693,12 @@ impl PickerInner {
                     ))]);
                 self.popup_mode_prefix.set_visible(true);
             }
+            self.popup_title_label.set_label(title);
+            self.popup_title_label.set_visible(true);
             if is_list_keys {
-                self.popup_title_label.set_label(title);
-                self.popup_title_label.set_visible(true);
                 self.query_entry.set_visible(false);
                 self.popup_search_slot.set_visible(false);
             } else {
-                self.popup_title_label.set_visible(false);
                 self.query_entry.set_visible(true);
                 self.popup_search_slot.set_visible(true);
             }
@@ -1666,12 +1711,14 @@ impl PickerInner {
                     .join("   ");
                 self.popup_hints_label.set_label(&hints_text);
                 self.popup_hints_label.set_visible(true);
+                self.popup_footer_bar.set_visible(false);
             } else {
                 self.popup_hints_label.set_visible(false);
+                self.rebuild_popup_footer(&picker.hints);
             }
             if picker.header.total_count > 0 && !has_empty {
                 self.popup_count_label.set_label(&format!(
-                    "{}/{}",
+                    "{} / {}",
                     picker.header.filtered_count, picker.header.total_count
                 ));
                 self.popup_count_label.set_visible(true);
@@ -1679,6 +1726,39 @@ impl PickerInner {
                 self.popup_count_label.set_visible(false);
             }
         }
+    }
+
+    fn rebuild_popup_footer(&self, hints: &[KeyHint]) {
+        clear_box(&self.popup_footer_left);
+        clear_box(&self.popup_footer_right);
+        for hint in hints {
+            let key = checked_text(&hint.keys);
+            let word = checked_text(&hint.word);
+            let pair = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(4)
+                .valign(gtk::Align::Center)
+                .build();
+            let key_lbl = gtk::Label::builder()
+                .label(key.as_ref())
+                .single_line_mode(true)
+                .css_classes(["monospace", "minga-picker-footer-key"])
+                .build();
+            let word_lbl = gtk::Label::builder()
+                .label(word.as_ref())
+                .single_line_mode(true)
+                .css_classes(["minga-picker-footer-word"])
+                .build();
+            pair.append(&key_lbl);
+            pair.append(&word_lbl);
+            pair.update_property(&[gtk::accessible::Property::Label(&format!("{word} {key}"))]);
+            if matches!(word.as_ref(), "move" | "close") {
+                self.popup_footer_right.append(&pair);
+            } else {
+                self.popup_footer_left.append(&pair);
+            }
+        }
+        self.popup_footer_bar.set_visible(!hints.is_empty());
     }
 
     fn rebuild_switcher_hints(&self, hints: &[KeyHint]) {
@@ -1774,6 +1854,8 @@ impl PickerInner {
         }
 
         let shows_active_column = picker.items.iter().any(|it| it.flags & FLAG_IS_ACTIVE != 0);
+        let shows_annotation_column =
+            !is_switcher && picker.items.iter().any(|it| !it.annotation.is_empty());
         let shows_icon_column = picker.items.iter().any(|it| {
             !split_leading_icon(checked_text(&it.label).as_ref())
                 .0
@@ -1788,10 +1870,12 @@ impl PickerInner {
         let mut metas = Vec::with_capacity(picker.items.len());
         for (index, item) in picker.items.iter().enumerate() {
             if let Some(section) = section_header_at(&picker.items, index) {
-                self.list_box.append(&build_section_row(&section, false));
+                self.list_box
+                    .append(&build_section_row(&section, false, is_switcher));
             }
             if let Some(subgroup) = subgroup_header_at(&picker.items, index) {
-                self.list_box.append(&build_section_row(&subgroup, true));
+                self.list_box
+                    .append(&build_section_row(&subgroup, true, is_switcher));
             }
             let is_selected = index == selected_idx;
             let meta = self.build_item_row(
@@ -1803,6 +1887,7 @@ impl PickerInner {
                 is_next_step,
                 is_switcher,
                 shows_active_column,
+                shows_annotation_column,
                 shows_icon_column,
                 is_backdrop,
                 colors,
@@ -1923,6 +2008,7 @@ impl PickerInner {
         is_next_step: bool,
         is_drawer: bool,
         shows_active_column: bool,
+        shows_annotation_column: bool,
         shows_icon_column: bool,
         is_backdrop: bool,
         colors: (Rgb, Rgb, Rgb),
@@ -1935,6 +2021,7 @@ impl PickerInner {
         let status = checked_text(&item.status);
         let has_status = item_has_status(item);
         let stacks = item_stacks_description(item, is_drawer);
+        let is_commands = !is_drawer && !is_next_step && title == "Commands";
         let mono_label = uses_monospaced_label(title, item, is_next_step, is_drawer);
         let is_active = item.flags & FLAG_IS_ACTIVE != 0;
         let is_available = activation_generation != 0 && item.activation_id != 0;
@@ -1951,20 +2038,22 @@ impl PickerInner {
 
         let edge = gtk::Box::builder()
             .vexpand(true)
-            .visible(is_drawer || is_next_step)
-            .css_classes(if is_selected && (is_drawer || is_next_step) {
+            .visible(true)
+            .css_classes(if is_selected {
                 vec!["minga-picker-edge", "minga-picker-edge-active"]
             } else {
                 vec!["minga-picker-edge"]
             })
             .build();
-        if is_drawer || is_next_step {
-            outer.append(&edge);
-        }
+        outer.append(&edge);
 
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::spacing::SM as i32)
+            .spacing(if is_commands {
+                metrics::spacing::LG as i32
+            } else {
+                metrics::spacing::SM as i32
+            })
             .hexpand(true)
             .valign(gtk::Align::Center)
             .build();
@@ -2024,10 +2113,10 @@ impl PickerInner {
         } else {
             fuzzy_match_byte_ranges(desc.as_ref(), query)
         };
-        let desc_widget = if desc.is_empty() {
+        let desc_widget = if desc.is_empty() && !is_commands {
             None
         } else {
-            let ellipsize = if has_status {
+            let ellipsize = if has_status || is_commands {
                 pango::EllipsizeMode::End
             } else {
                 pango::EllipsizeMode::Start
@@ -2035,30 +2124,42 @@ impl PickerInner {
             let lbl = gtk::Label::builder()
                 .label(desc.as_ref())
                 .xalign(0.0)
-                .hexpand(true)
+                .hexpand(!is_commands)
                 .single_line_mode(true)
                 .ellipsize(ellipsize)
-                .css_classes(["minga-text-body", "minga-picker-desc"])
+                .css_classes(if is_commands {
+                    vec!["monospace", "minga-text-small", "minga-picker-desc"]
+                } else {
+                    vec!["minga-text-body", "minga-picker-desc"]
+                })
                 .build();
+            if is_commands {
+                lbl.set_width_request(185);
+            }
             lbl.set_attributes(build_highlight_attrs(&desc_ranges, is_backdrop, colors).as_ref());
             Some(lbl)
         };
 
-        let ann_widget = if ann.is_empty() {
+        let ann_widget = if ann.is_empty() && !shows_annotation_column {
             None
         } else {
             let mut classes = vec!["monospace", "minga-text-small", "minga-picker-annotation"];
             if is_next_step {
                 classes.push("minga-picker-annotation-step");
+            } else if !is_drawer {
+                classes.push("minga-picker-annotation-inline");
             }
-            Some(
-                gtk::Label::builder()
-                    .label(ann.as_ref())
-                    .single_line_mode(true)
-                    .valign(gtk::Align::Center)
-                    .css_classes(classes)
-                    .build(),
-            )
+            let lbl = gtk::Label::builder()
+                .label(ann.as_ref())
+                .xalign(0.0)
+                .single_line_mode(true)
+                .valign(gtk::Align::Center)
+                .css_classes(classes)
+                .build();
+            if shows_annotation_column {
+                lbl.set_width_request(74);
+            }
+            Some(lbl)
         };
 
         let chip_widget = if has_status {
@@ -2093,6 +2194,15 @@ impl PickerInner {
                 vbox.append(d);
             }
             content.append(&vbox);
+        } else if is_commands {
+            label_widget.set_hexpand(true);
+            content.append(&label_widget);
+            if let Some(d) = &desc_widget {
+                content.append(d);
+            }
+            if let Some(a) = &ann_widget {
+                content.append(a);
+            }
         } else {
             content.append(&label_widget);
             if let Some(d) = &desc_widget {
@@ -2643,16 +2753,37 @@ fn build_highlight_attrs(
     Some(attrs)
 }
 
-fn build_section_row(title: &str, is_subgroup: bool) -> gtk::ListBoxRow {
+fn build_section_row(title: &str, is_subgroup: bool, is_switcher: bool) -> gtk::ListBoxRow {
+    let display = if !is_switcher && !is_subgroup {
+        title.to_uppercase()
+    } else {
+        title.to_string()
+    };
+    let hbox = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(10)
+        .valign(gtk::Align::Center)
+        .build();
     let lbl = gtk::Label::builder()
-        .label(title)
+        .label(&display)
         .xalign(0.0)
         .single_line_mode(true)
         .ellipsize(pango::EllipsizeMode::End)
         .accessible_role(gtk::AccessibleRole::Heading)
         .build();
+    hbox.append(&lbl);
+    if !is_switcher && !is_subgroup {
+        let rule = gtk::Box::builder()
+            .hexpand(true)
+            .valign(gtk::Align::Center)
+            .height_request(1)
+            .css_classes(["minga-picker-section-rule"])
+            .build();
+        rule.set_accessible_role(gtk::AccessibleRole::Presentation);
+        hbox.append(&rule);
+    }
     gtk::ListBoxRow::builder()
-        .child(&lbl)
+        .child(&hbox)
         .selectable(false)
         .activatable(false)
         .can_focus(false)
@@ -2687,38 +2818,6 @@ fn build_status_chip(status: &str, tone: PickerStatusTone) -> gtk::Box {
         .build();
     chip.append(&text_lbl);
     chip
-}
-
-fn build_search_icon() -> gtk::DrawingArea {
-    let area = gtk::DrawingArea::builder()
-        .width_request(16)
-        .height_request(16)
-        .valign(gtk::Align::Center)
-        .accessible_role(gtk::AccessibleRole::Presentation)
-        .css_classes(["minga-picker-search-icon"])
-        .build();
-    area.set_draw_func(|area, cr, w, h| {
-        let color = area.color();
-        cr.set_source_rgba(
-            f64::from(color.red()),
-            f64::from(color.green()),
-            f64::from(color.blue()),
-            f64::from(color.alpha()),
-        );
-        let size = f64::from(w.min(h));
-        let cx = size * 0.42;
-        let cy = size * 0.42;
-        let r = size * 0.28;
-        cr.set_line_width(1.6);
-        cr.set_line_cap(cairo::LineCap::Round);
-        cr.arc(cx, cy, r, 0.0, std::f64::consts::TAU);
-        let _ = cr.stroke();
-        let offset = r * std::f64::consts::FRAC_1_SQRT_2;
-        cr.move_to(cx + offset, cy + offset);
-        cr.line_to(size * 0.85, size * 0.85);
-        let _ = cr.stroke();
-    });
-    area
 }
 
 fn build_active_dot(active: bool) -> gtk::DrawingArea {
@@ -2862,7 +2961,7 @@ mod tests {
     #[test]
     fn visible_popup_and_drawer_row_counts_respect_headers_and_height() {
         let items: Vec<PickerItem> = (0..10).map(|i| item(&format!("f{i}.ex"))).collect();
-        // 5 * 28 = 140
+        // 5 * 25 = 125 <= 140.5 < 6 * 25 = 150
         assert_eq!(visible_popup_row_count(&items, 140.0, 5), 5);
         // 32 px rows + 2 px gaps: 3 rows = 32 + 2 + 32 + 2 + 32 = 100 px
         assert_eq!(visible_drawer_rows(&items, 0.0, 100.0), 3);

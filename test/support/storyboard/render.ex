@@ -47,7 +47,12 @@ defmodule Minga.Test.Storyboard.Render do
     "start.onboarding.ai.gateway_failed",
     "start.onboarding.integrations",
     "start.onboarding.integrations.no_harnesses",
-    "start.onboarding.integrations.invalid_ssh"
+    "start.onboarding.integrations.invalid_ssh",
+    "start.onboarding.extras",
+    "start.onboarding.extras.running",
+    "start.onboarding.extras.failed",
+    "start.onboarding.extras.saved_for_next_launch",
+    "start.onboarding.extras.success"
   ]
   @platform_dependent_scenarios [
     "edit.whichkey.leader",
@@ -62,7 +67,12 @@ defmodule Minga.Test.Storyboard.Render do
     "start.onboarding.ai.gateway_failed",
     "start.onboarding.integrations",
     "start.onboarding.integrations.no_harnesses",
-    "start.onboarding.integrations.invalid_ssh"
+    "start.onboarding.integrations.invalid_ssh",
+    "start.onboarding.extras",
+    "start.onboarding.extras.running",
+    "start.onboarding.extras.failed",
+    "start.onboarding.extras.saved_for_next_launch",
+    "start.onboarding.extras.success"
   ]
   @macos_geometry_path "test/storyboard/macos_geometry.json"
   @external_resource @macos_geometry_path
@@ -407,6 +417,7 @@ defmodule Minga.Test.Storyboard.Render do
 
     session =
       session
+      |> Session.normalize_onboarding_fixture(name)
       |> Session.resize(target.grid_cols, target.grid_rows, target.text_inset)
       |> relay_prompt_fit(target.prompt_fit)
 
@@ -433,6 +444,7 @@ defmodule Minga.Test.Storyboard.Render do
     :diagnostics_drawer,
     :quickfix_drawer,
     :install_output_drawer,
+    :extensions_drawer,
     :output_drawer,
     :minibuffer,
     :agent_chat,
@@ -449,6 +461,7 @@ defmodule Minga.Test.Storyboard.Render do
     :diagnostics_drawer,
     :quickfix_drawer,
     :install_output_drawer,
+    :extensions_drawer,
     :switcher_drawer,
     :output_drawer,
     :minibuffer,

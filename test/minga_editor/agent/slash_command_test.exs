@@ -386,7 +386,7 @@ defmodule MingaEditor.Agent.SlashCommandTest do
 
       id = MingaAgent.ModelSelection.id(candidate.selection)
       assert completion.label == "GPT-4o"
-      assert completion.group == "openai API"
+      assert completion.group == "OpenAI API"
       assert completion.insert == "model #{id}"
       assert completion.matches == [0, 1, 2]
       refute completion.description =~ "openai:env"
@@ -547,9 +547,9 @@ defmodule MingaEditor.Agent.SlashCommandTest do
       rows = SlashCommand.model_completion_candidates("model ", entries, session)
 
       assert Enum.map(rows, &{&1.group, &1.label}) == [
-               {"anthropic API", "Anthropic Current"},
-               {"anthropic API", "Anthropic Sibling"},
-               {"openai API", "OpenAI Favorite"},
+               {"Anthropic API", "Anthropic Current"},
+               {"Anthropic API", "Anthropic Sibling"},
+               {"OpenAI API", "OpenAI Favorite"},
                {"ChatGPT", "Codex Model"}
              ]
 

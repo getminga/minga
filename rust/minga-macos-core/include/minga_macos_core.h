@@ -1841,6 +1841,39 @@ typedef struct MingaOnboardingIntegrationsSection {
     MingaBytes remote_error;
 } MingaOnboardingIntegrationsSection;
 
+/** One optional editor extension row on Step 5 (`gui_onboarding`, 0xBE). */
+typedef struct MingaOnboardingExtensionOption {
+    MingaBytes id;
+    MingaBytes label;
+    uint8_t recommended;
+    uint8_t selected;
+    uint8_t supports_hex;
+    MingaBytes supported_sources_note;
+} MingaOnboardingExtensionOption;
+
+/** One ordered `ON FINISH` checklist row on Step 5 (`gui_onboarding`, 0xBE). */
+typedef struct MingaOnboardingFinishTask {
+    MingaBytes id;
+    MingaBytes label;
+    uint8_t status;
+    MingaBytes detail;
+} MingaOnboardingFinishTask;
+
+/** Step 5 (`Extras`) section of `gui_onboarding` (0xBE). */
+typedef struct MingaOnboardingExtrasSection {
+    uint8_t install_cli;
+    uint8_t cli_already_installed;
+    MingaBytes cli_status_note;
+    uint8_t approval_mode;
+    uint8_t sandbox_enabled;
+    uint8_t sandbox_available;
+    MingaBytes sandbox_status_note;
+    MingaBytes sandbox_tooltip;
+    uint8_t extension_source;
+    size_t extension_count;
+    size_t finish_task_count;
+} MingaOnboardingExtrasSection;
+
 /** The `Servus.` onboarding wizard (`gui_onboarding`, 0xBE). */
 typedef struct MingaOnboarding {
     uint8_t visible;
@@ -1854,6 +1887,7 @@ typedef struct MingaOnboarding {
     MingaOnboardingAiSection ai;
     MingaOnboardingFinishResult finish;
     MingaOnboardingIntegrationsSection integrations;
+    MingaOnboardingExtrasSection extras;
 } MingaOnboarding;
 
 /** The last config state's child counts. */
@@ -1949,6 +1983,8 @@ bool minga_chrome_snapshot_onboarding_gateway_discovered_model(const MingaChrome
 bool minga_chrome_snapshot_onboarding_gateway_manual_model(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingGatewayModel *out);
 bool minga_chrome_snapshot_onboarding_mcp_harness(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingMcpHarness *out);
 bool minga_chrome_snapshot_onboarding_remote_host(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingRemoteHost *out);
+bool minga_chrome_snapshot_onboarding_extension(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingExtensionOption *out);
+bool minga_chrome_snapshot_onboarding_finish_task(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingFinishTask *out);
 bool minga_chrome_snapshot_same_onboarding(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 bool minga_chrome_snapshot_config_state(const MingaChromeSnapshot *snapshot, MingaConfigState *out);
 bool minga_chrome_snapshot_config_option(const MingaChromeSnapshot *snapshot, size_t index, MingaConfigOption *out);

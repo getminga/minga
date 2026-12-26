@@ -563,8 +563,7 @@ defmodule Minga.Storyboard.RegistryTest do
               if Registry.selection() == :all do
                 assert_actionable_frame(entry, model)
 
-                assert Explorer.way_out(session, replay, model) == :ok,
-                       "#{entry.id} has no way out"
+                assert_way_out(entry, session, replay, model)
               end
             end
           end)
@@ -604,6 +603,19 @@ defmodule Minga.Storyboard.RegistryTest do
              [capabilities: Render.capabilities(:gtk4)]
            ]
 
+    for id <- [
+          "start.onboarding.extras",
+          "start.onboarding.extras.running",
+          "start.onboarding.extras.failed",
+          "start.onboarding.extras.saved_for_next_launch",
+          "start.onboarding.extras.success"
+        ] do
+      assert drive_options(id) == [
+               [capabilities: Render.capabilities(:macos)],
+               [capabilities: Render.capabilities(:gtk4)]
+             ]
+    end
+
     assert drive_options("edit.plain") == [[]]
   end
 
@@ -614,6 +626,25 @@ defmodule Minga.Storyboard.RegistryTest do
     end
 
     :ok
+  end
+
+  defp assert_way_out(_entry, _session, _replay, %Model{
+         ui: %{onboarding: %{visible?: true, finish: %{phase: :running}}}
+       }),
+       do: :ok
+
+  defp assert_way_out(entry, session, _replay, %Model{
+         ui: %{onboarding: %{visible?: true, finish: finish}}
+       })
+       when finish.can_open_home? or finish.can_continue_to_home? do
+    model = session |> Session.click({:gui_action, :onboarding_open_home}) |> Session.model()
+
+    assert Explorer.resting_in_home_window?(session, model),
+           "#{entry.id} does not return Home through its finish action"
+  end
+
+  defp assert_way_out(entry, session, replay, model) do
+    assert Explorer.way_out(session, replay, model) == :ok, "#{entry.id} has no way out"
   end
 
   @spec assert_actionable_frame(Entry.t(), Model.t()) :: :ok
@@ -630,8 +661,8 @@ defmodule Minga.Storyboard.RegistryTest do
   defp focused_action_surface?(model) do
     model.which_key != nil or Model.open?(model, :picker) or Model.open?(model, :minibuffer) or
       composer_ready?(model) or onboarding_offers_action?(model) or
-      sessions_sidebar_offers_action?(model) or drawer_offers_action?(model) or
-      peek_offers_action?(model)
+      sessions_sidebar_offers_action?(model) or structured_list_offers_action?(model) or
+      drawer_offers_action?(model) or peek_offers_action?(model)
   end
 
   defp visible_recovery_action?(model) do
@@ -642,9 +673,12 @@ defmodule Minga.Storyboard.RegistryTest do
   defp composer_ready?(%Model{focus: %{surface: :agent}, mode: :insert}), do: true
   defp composer_ready?(%Model{}), do: false
 
-  defp onboarding_offers_action?(%Model{ui: %{onboarding: %{visible?: true, nav: nav}}}) do
+  defp onboarding_offers_action?(%Model{
+         ui: %{onboarding: %{visible?: true, nav: nav, finish: finish}}
+       }) do
     (nav.can_back? and nav.back_label != "") or (nav.can_next? and nav.next_label != "") or
-      nav.skip_label != ""
+      nav.skip_label != "" or finish.can_open_home? or finish.can_continue_to_home? or
+      finish.can_retry?
   end
 
   defp onboarding_offers_action?(%Model{}), do: false
@@ -652,6 +686,20 @@ defmodule Minga.Storyboard.RegistryTest do
   defp sessions_sidebar_offers_action?(model) do
     match?(%{offer: offer, focused?: true} when offer > 0, Model.sessions_sidebar(model))
   end
+
+  defp structured_list_offers_action?(%Model{ui: %{structured_lists: lists}})
+       when is_list(lists) do
+    Enum.any?(lists, fn
+      %{offer: offer, focused?: true, controls: controls, hints: hints, empty: empty}
+      when offer > 0 ->
+        controls != [] or hints != [] or match?(%{actions: [_ | _]}, empty)
+
+      _ ->
+        false
+    end)
+  end
+
+  defp structured_list_offers_action?(%Model{}), do: false
 
   defp drawer_offers_action?(%Model{
          ui: %{tasks_drawer: %{visible?: true, focused?: true, rows: rows}}
