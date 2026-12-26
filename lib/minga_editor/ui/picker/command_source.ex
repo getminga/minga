@@ -31,18 +31,26 @@ defmodule MingaEditor.UI.Picker.CommandSource do
     frecency_scores = fetch_command_frecency()
 
     try do
-      Command.all_commands()
-      |> Enum.map(fn cmd ->
+      commands = Command.all_commands()
+      has_recent? = Enum.any?(commands, &(Map.get(frecency_scores, &1.name, 0) > 0))
+
+      commands
+      |> sort_commands(frecency_scores)
+      |> assign_groups(frecency_scores, has_recent?)
+      |> Enum.map(fn {cmd, group} ->
         keybind = Map.get(keybind_map, cmd.name, "")
         annotation = if keybind != "", do: "SPC #{keybind}", else: ""
+        name_str = Atom.to_string(cmd.name)
 
         %Item{
           id: cmd.name,
-          label: "󰘳 #{cmd.name}: #{cmd.description}",
-          annotation: annotation
+          label: cmd.description,
+          description: ":" <> name_str,
+          search_text: name_str,
+          annotation: annotation,
+          group: group
         }
       end)
-      |> sort_by_frecency(frecency_scores)
     catch
       :exit, _ ->
         Minga.Log.warning(:editor, "Command registry not available")
@@ -108,11 +116,27 @@ defmodule MingaEditor.UI.Picker.CommandSource do
     :exit, _ -> %{}
   end
 
-  @spec sort_by_frecency([Item.t()], %{atom() => non_neg_integer()}) :: [Item.t()]
-  defp sort_by_frecency(items, scores) do
-    Enum.sort_by(items, fn %Item{id: command_name, label: label} ->
-      {-Map.get(scores, command_name, 0), label}
+  @recent_group_limit 5
+
+  @spec sort_commands([Command.t()], %{atom() => non_neg_integer()}) :: [Command.t()]
+  defp sort_commands(commands, scores) do
+    Enum.sort_by(commands, fn %Command{name: name} ->
+      {-Map.get(scores, name, 0), Atom.to_string(name)}
     end)
+  end
+
+  @spec assign_groups([Command.t()], %{atom() => non_neg_integer()}, boolean()) ::
+          [{Command.t(), String.t() | nil}]
+  defp assign_groups(commands, _scores, false), do: Enum.map(commands, &{&1, nil})
+
+  defp assign_groups(commands, scores, true) do
+    {recent, rest} =
+      Enum.split_with(commands, fn %Command{name: name} -> Map.get(scores, name, 0) > 0 end)
+
+    {top_recent, extra_recent} = Enum.split(recent, @recent_group_limit)
+    all_commands = Enum.sort_by(extra_recent ++ rest, &Atom.to_string(&1.name))
+
+    Enum.map(top_recent, &{&1, "Recent"}) ++ Enum.map(all_commands, &{&1, "All commands"})
   end
 
   @spec build_keybind_map() :: %{atom() => String.t()}

@@ -11,6 +11,7 @@ defmodule MingaEditor.Input.WhichKey do
 
   alias Minga.Keymap.Bindings
   alias MingaEditor.Commands
+  alias MingaEditor.FocusOwner
   alias MingaEditor.Input.Router
   alias MingaEditor.Shell.Traditional.WhichKeyWorkflow
   alias MingaEditor.State.ModalOverlay
@@ -111,17 +112,14 @@ defmodule MingaEditor.Input.WhichKey do
 
   @spec whichkey_blocked?(state(), MingaEditor.State.WhichKey.t()) :: boolean()
   defp whichkey_blocked?(
-         %{
-           session: %{pending_quit: pending_quit},
-           shell_runtime: %{state: %{modal: modal, act_menu: act_menu}}
-         } = state,
+         %{shell_runtime: %{state: %{modal: modal}}} = state,
          %MingaEditor.State.WhichKey{owner: owner}
        ) do
-    tag = ModalOverlay.tag(modal)
+    exclusive = FocusOwner.exclusive_modal(state)
     mode = Minga.Editing.mode(state)
 
     cond do
-      tag in [:conflict, :new_project] or pending_quit != nil or act_menu != nil ->
+      exclusive in [:conflict, :new_project, :onboarding, :act_menu, :quit_prompt] ->
         true
 
       mode == :search or visible_completion?(state, modal) ->
@@ -130,16 +128,7 @@ defmodule MingaEditor.Input.WhichKey do
       owner == :scope ->
         false
 
-      tag in [:picker, :prompt] or
-          mode in [
-            :command,
-            :eval,
-            :search_prompt,
-            :delete_confirm,
-            :substitute_confirm,
-            :extension_confirm,
-            :tool_confirm
-          ] ->
+      exclusive in [:picker, :prompt, :mode_prompt] ->
         true
 
       true ->
@@ -159,49 +148,38 @@ defmodule MingaEditor.Input.WhichKey do
   @spec open(state()) :: state()
   # The keys come from the same layers a key press resolves through, so a user override or a picker with nothing to
   # filter (whose keys are j, k and q) lists what its keys do.
-  def open(%{shell_runtime: %{state: %{modal: {:conflict, _}}}} = state), do: state
-
-  def open(%{shell_runtime: %{state: %{modal: {:new_project, _}}}} = state), do: state
-
-  def open(%{session: %{pending_quit: %MingaEditor.State.QuitPrompt{}}} = state), do: state
-
-  def open(%{shell_runtime: %{state: %{act_menu: act_menu}}} = state) when act_menu != nil,
-    do: state
-
-  def open(%{shell_runtime: %{state: %{modal: {:picker, %{picker_ui: picker}}}}} = state) do
-    node = MingaEditor.State.Picker.keymap_node(picker, state.interaction.keymap_server)
-    WhichKeyWorkflow.open_scope(state, node, "Picker")
-  end
-
-  def open(%{shell_runtime: %{state: %{modal: {:prompt, _payload}}}} = state) do
-    context = [keymap_server: state.interaction.keymap_server, prompt_list: false]
-    node = Minga.Keymap.Scope.keymap_node(:prompt, :insert, context)
-    WhichKeyWorkflow.open_scope(state, node, "Prompt")
-  end
-
   def open(%{shell_runtime: %{state: %{modal: modal}}} = state) do
-    cond do
-      # An inline edit or question, active completion popup, or Vim search owns keys above which-key.
-      inline_overlay_active?(state) or visible_completion?(state, modal) ->
+    case FocusOwner.exclusive_modal(state) do
+      exclusive
+      when exclusive in [:conflict, :new_project, :onboarding, :act_menu, :quit_prompt] ->
         state
 
-      Minga.Editing.mode(state) == :command ->
-        node = Minga.Keymap.Scope.Prompt.keymap(:insert, prompt_list: true)
-        WhichKeyWorkflow.open_scope(state, node, "Command line")
+      :picker ->
+        {:picker, %{picker_ui: picker}} = modal
+        node = MingaEditor.State.Picker.keymap_node(picker, state.interaction.keymap_server)
+        WhichKeyWorkflow.open_scope(state, node, "Picker")
 
-      Minga.Editing.mode(state) in [
-        :eval,
-        :search,
-        :search_prompt,
-        :delete_confirm,
-        :substitute_confirm,
-        :extension_confirm,
-        :tool_confirm
-      ] ->
-        state
+      :prompt ->
+        context = [keymap_server: state.interaction.keymap_server, prompt_list: false]
+        node = Minga.Keymap.Scope.keymap_node(:prompt, :insert, context)
+        WhichKeyWorkflow.open_scope(state, node, "Prompt")
 
-      true ->
-        open_leader(state)
+      :mode_prompt ->
+        if Minga.Editing.mode(state) == :command and not inline_overlay_active?(state) and
+             not visible_completion?(state, modal) do
+          node = Minga.Keymap.Scope.Prompt.keymap(:insert, prompt_list: true)
+          WhichKeyWorkflow.open_scope(state, node, "Command line")
+        else
+          state
+        end
+
+      :none ->
+        if inline_overlay_active?(state) or visible_completion?(state, modal) or
+             Minga.Editing.mode(state) == :search do
+          state
+        else
+          open_leader(state)
+        end
     end
   end
 

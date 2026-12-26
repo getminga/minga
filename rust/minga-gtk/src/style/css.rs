@@ -2829,7 +2829,8 @@ minga-structured-list-drawer {{ background-color: @minga_surface; box-shadow: in
 }}
 .minga-structured-list-tight {{ padding: 0 {sm}px; }}
 .minga-structured-list-tight button.minga-structured-list-pill {{ padding: 0 {hairline}px; }}
-.minga-structured-list-title {{ font-size: {emphasis}px; font-weight: 600; }}
+.minga-structured-list-title {{ font-size: {body}px; font-weight: 600; color: @minga_text; }}
+.minga-structured-list-subtitle {{ font-size: {body}px; color: @minga_text_muted; }}
 .minga-structured-list-status-label {{ font-size: {body}px; color: @minga_text_muted; }}
 .minga-structured-list-body {{ padding: {sm}px 0; }}
 .minga-structured-list-output-empty {{ padding: {sm}px {xl}px; color: @minga_text_muted; font-size: {body}px; }}
@@ -2852,7 +2853,22 @@ minga-structured-list-drawer {{ background-color: @minga_surface; box-shadow: in
 button.minga-structured-list-pill:hover {{ background-color: alpha(@minga_text, 0.14); }}
 button.minga-structured-list-pill:active {{ background-color: alpha(@minga_text, 0.22); }}
 .minga-structured-list-pill-icon {{ color: @minga_text_muted; }}
+.minga-structured-list-pill-active {{
+  background-color: alpha(@minga_focus, 0.12);
+  color: @minga_focus;
+  border: 1px solid alpha(@minga_focus, 0.40);
+}}
 .minga-structured-list-pill-active .minga-structured-list-pill-icon {{ color: @minga_focus; }}
+button.minga-structured-list-row-action {{
+  min-height: 20px;
+  padding: 0 {md}px;
+  margin-right: {sm}px;
+  border-radius: {pill_radius}px;
+  font-size: {small}px;
+  color: @minga_text;
+  background-color: @minga_surface;
+  border: 1px solid alpha(@minga_border, 0.28);
+}}
 .minga-structured-list-key {{ font-family: monospace; font-size: {small}px; font-weight: 600; color: @minga_focus; }}
 .minga-structured-list-row-container {{ background-color: alpha(@minga_text, {row_fill}); }}
 .minga-structured-list-row-container.minga-structured-list-tinted.minga-structured-list-tone-error {{
@@ -3200,9 +3216,7 @@ fn picker() -> String {
         spacing::XXL,
         spacing::PANEL,
     );
-    let card_r = conversation::CARD_RADIUS_PX;
     let (radius_accent, radius_sm, radius_md) = (radius::ACCENT, radius::SM, radius::MD);
-    let pad10 = md + hairline;
     let row_h = metrics::ROW_PITCH + xs;
     let stacked_h = row_h + xxl;
     let stacked_content_h = stacked_h.saturating_sub(2 * xs);
@@ -3224,11 +3238,11 @@ fn picker() -> String {
 .minga-picker-surface.minga-picker-instant {{ transition: none; }}
 
 .minga-picker-popup {{
-  background-color: @minga_surface_raised;
+  background-color: @minga_surface;
   color: @minga_text;
-  border: 1px solid alpha(@minga_border, 0.4);
-  border-radius: {card_r}px;
-  box-shadow: 0 {xs}px {lg}px alpha(shade(@minga_surface_bar, 0.2), 0.35);
+  border: 1px solid alpha(@minga_border, 0.55);
+  border-radius: {radius_md}px;
+  box-shadow: 0 6px 14px alpha(shade(@minga_surface_bar, 0.2), 0.48);
 }}
 .minga-picker-popup.minga-picker-empty-panel {{ box-shadow: none; }}
 .minga-picker-popup:backdrop {{
@@ -3277,7 +3291,31 @@ fn picker() -> String {
 .minga-picker-hint-label {{ font-size: {body}px; color: @minga_text; }}
 .minga-picker-switcher:backdrop .minga-picker-hint-label {{ color: @minga_text_muted; }}
 
-.minga-picker-search-bar {{ padding: {pad10}px {lg}px; }}
+.minga-picker-search-bar {{
+  min-height: 34px;
+  padding: 0 {lg}px;
+  background-color: @minga_surface_bar;
+}}
+.minga-picker-header-sep {{
+  background-color: alpha(@minga_border, 0.28);
+  min-width: 1px;
+  min-height: 14px;
+}}
+.minga-picker-footer {{
+  min-height: 26px;
+  padding: 0 {lg}px;
+  background-color: @minga_surface_bar;
+  border-top: 1px solid alpha(@minga_border, 0.28);
+}}
+.minga-picker-footer-key {{
+  font-size: {small}px;
+  font-weight: 500;
+  color: @minga_focus;
+}}
+.minga-picker-footer-word {{
+  font-size: {small}px;
+  color: @minga_text_muted;
+}}
 .minga-picker-search-icon {{ color: alpha(@minga_text, 0.4); }}
 .minga-picker-surface:backdrop .minga-picker-search-icon {{ color: alpha(@minga_text_muted, 0.5); }}
 
@@ -3306,9 +3344,9 @@ entry.minga-picker-query text selection {{
 
 .minga-picker-list-title {{
   min-height: 22px;
-  font-size: {emphasis}px;
+  font-size: {body}px;
   font-weight: 600;
-  color: @minga_text;
+  color: @minga_text_muted;
 }}
 .minga-picker-surface:backdrop .minga-picker-list-title {{ color: @minga_text_muted; }}
 
@@ -3332,16 +3370,23 @@ entry.minga-picker-query text selection {{
 .minga-picker-list {{ background-color: transparent; }}
 
 .minga-picker-list row.minga-picker-section {{
-  min-height: {row_h}px;
-  padding: {sm}px {lg}px {xs}px {lg}px;
+  min-height: 24px;
+  padding: 8px {lg}px 4px {lg}px;
   border-radius: 0;
   background-color: transparent;
   color: @minga_text_muted;
   font-size: {small}px;
   font-weight: 600;
+  letter-spacing: 0.8px;
+}}
+.minga-picker-section-rule {{
+  background-color: alpha(@minga_border, 0.28);
+  min-height: 1px;
 }}
 .minga-picker-switcher .minga-picker-list row.minga-picker-section {{
+  min-height: 28px;
   padding: {sm}px {xl}px {xs}px {xl}px;
+  letter-spacing: normal;
 }}
 .minga-picker-list row.minga-picker-subgroup {{
   min-height: {row_h}px;
@@ -3361,19 +3406,19 @@ entry.minga-picker-query text selection {{
 }}
 
 .minga-picker-list row.minga-picker-row {{
-  min-height: {row_h}px;
-  margin: 0 {xs}px;
-  padding: 0 {md}px;
-  border-radius: {radius_sm}px;
+  min-height: 25px;
+  margin: 0;
+  padding: 0 {lg}px 0 0;
+  border-radius: 0;
   color: @minga_text;
 }}
 .minga-picker-list row.minga-picker-row.minga-picker-row-stacked {{
   min-height: {stacked_content_h}px;
   padding: {xs}px {md}px;
 }}
-.minga-picker-list row.minga-picker-row:hover {{ background-color: alpha(@minga_text, 0.06); }}
+.minga-picker-list row.minga-picker-row:hover {{ background-color: alpha(@minga_text, 0.04); }}
 .minga-picker-list row.minga-picker-row.minga-picker-row-selected {{
-  background-color: alpha(@minga_focus, 0.28);
+  background-color: alpha(@minga_focus, 0.12);
   color: @minga_text;
 }}
 .minga-picker-list row.minga-picker-row.minga-picker-row-next-step.minga-picker-row-selected {{
@@ -3434,6 +3479,13 @@ entry.minga-picker-query text selection {{
   border-radius: {radius_sm}px;
   background-color: alpha(@minga_text, 0.08);
   color: @minga_text_muted;
+}}
+.minga-picker-annotation.minga-picker-annotation-inline {{
+  padding: 0;
+  border-radius: 0;
+  background-color: transparent;
+  color: @minga_focus;
+  font-weight: 500;
 }}
 .minga-picker-annotation.minga-picker-annotation-step {{
   background-color: transparent;

@@ -241,7 +241,7 @@ defmodule Minga.Storyboard.FlowInvariantsTest do
     end
   end
 
-  # The sessions sidebar is an action surface: its focused state carries toolbar/row actions.
+  # The sessions sidebar and generic structured-list drawers (such as Extensions) are action surfaces.
   defp drawer_offers_action?(%Model{ui: %{structured_lists: lists}} = model)
        when is_list(lists) do
     id = Minga.RenderModel.UI.StructuredList.extension_sidebar_instance_id("sessions")
@@ -250,6 +250,10 @@ defmodule Minga.Storyboard.FlowInvariantsTest do
       %{surface_id: :extension_sidebar, instance_id: ^id, offer: offer, focused?: true}
       when offer > 0 ->
         true
+
+      %{offer: offer, focused?: true, controls: controls, hints: hints, empty: empty}
+      when offer > 0 ->
+        controls != [] or hints != [] or match?(%{actions: [_ | _]}, empty)
 
       _ ->
         false

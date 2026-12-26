@@ -144,28 +144,32 @@ defmodule MingaEditor.Commands.Onboarding do
 
     onboarding = Onboarding.new(onboarding_opts)
 
-    state = ModalWorkflow.open(state, {:onboarding, onboarding})
+    case ModalWorkflow.open_result(state, {:onboarding, onboarding}) do
+      {:ok, opened} ->
+        opened =
+          if onboarding.font_family != snapshot.font_family or onboarding.custom_font_selected? do
+            preview_font(opened, onboarding, [:font_family])
+          else
+            opened
+          end
 
-    state =
-      if onboarding.font_family != snapshot.font_family or onboarding.custom_font_selected? do
-        preview_font(state, onboarding, [:font_family])
-      else
-        state
-      end
+        opened =
+          if Keyword.get(opts, :probe_async?, true) and :ai in onboarding.steps do
+            opened
+            |> start_cli_probe(opts)
+            |> start_apple_probe(opts)
+          else
+            opened
+          end
 
-    state =
-      if Keyword.get(opts, :probe_async?, true) and :ai in onboarding.steps do
-        state
-        |> start_cli_probe(opts)
-        |> start_apple_probe(opts)
-      else
-        state
-      end
+        if Keyword.get(opts, :probe_async?, true) and :integrations in onboarding.steps do
+          start_mcp_probe(opened, opts)
+        else
+          opened
+        end
 
-    if Keyword.get(opts, :probe_async?, true) and :integrations in onboarding.steps do
-      start_mcp_probe(state, opts)
-    else
-      state
+      {:error, :modal_busy} ->
+        state
     end
   end
 

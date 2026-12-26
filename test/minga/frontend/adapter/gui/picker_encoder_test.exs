@@ -171,8 +171,13 @@ defmodule Minga.Frontend.Adapter.GUI.PickerEncoderTest do
       assert sections[0x07] == expected
       assert sections[0x09] == <<0>>
 
-      {plain, _caches} = PickerEncoder.encode(%{model | empty: nil}, Caches.new())
+      {plain, _caches} = PickerEncoder.encode(%{model | empty: nil, hints: []}, Caches.new())
       assert <<@op_gui_picker, 7::8, _rest::binary>> = plain
+
+      {with_hints, _caches} = PickerEncoder.encode(%{model | empty: nil}, Caches.new())
+      assert <<@op_gui_picker, 8::8, with_hints_rest::binary>> = with_hints
+      {hint_sections, _preview} = take_sections(with_hints_rest, 8, %{})
+      assert hint_sections[0x0A] == <<1, 3::16, "j k", 4::16, "move">>
     end
 
     test "a presentation-only change sends a new header and switcher action hints" do
@@ -197,6 +202,14 @@ defmodule Minga.Frontend.Adapter.GUI.PickerEncoderTest do
 
       {command, _caches} = PickerEncoder.encode(popup, caches)
       assert <<@op_gui_picker, 7::8, _rest::binary>> = command
+
+      popup_with_hints = %{popup | hints: [{"↩", "open"}, {"esc", "close"}]}
+      {command, _caches} = PickerEncoder.encode(popup_with_hints, caches)
+      assert <<@op_gui_picker, 8::8, rest::binary>> = command
+      {sections, _preview} = take_sections(rest, 8, %{})
+
+      assert sections[0x0A] ==
+               <<2, byte_size("↩")::16, "↩", 4::16, "open", 3::16, "esc", 5::16, "close">>
     end
 
     test "returns nil on second call with same semantic data" do

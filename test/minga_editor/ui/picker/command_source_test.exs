@@ -11,6 +11,32 @@ defmodule MingaEditor.UI.Picker.CommandSourceTest do
   alias MingaEditor.VimState
   alias MingaEditor.UI.Picker.CommandSource
 
+  describe "candidates/1 — aligned columns with leading colon and no repeated icon" do
+    test "puts description in label, colon-prefixed command name in description, and plain name in search_text" do
+      items =
+        CommandSource.candidates(%MingaEditor.UI.Picker.Context{
+          buffers: nil,
+          editing: nil,
+          search: nil,
+          viewport: nil,
+          picker_ui: nil,
+          capabilities: nil,
+          theme: nil
+        })
+
+      case Enum.find(items, &(&1.id == :save)) do
+        nil ->
+          assert items == []
+
+        %Item{} = save ->
+          assert save.description == ":save"
+          assert save.search_text == "save"
+          refute String.starts_with?(save.label, "󰘳")
+          assert String.starts_with?(save.description, ":")
+      end
+    end
+  end
+
   describe "on_select/2 — regular command" do
     test "sets pending_command for non-scopeable commands" do
       state = %{pending_command: nil}

@@ -31,6 +31,14 @@ defmodule MingaEditor.UI.Picker.LocationSource do
   def title, do: "Locations"
 
   @impl true
+  @spec title(Context.t()) :: String.t()
+  def title(%Context{picker_ui: %{context: %{title: title}}})
+      when is_binary(title) and title != "",
+      do: title
+
+  def title(_ctx), do: title()
+
+  @impl true
   @spec preview?() :: boolean()
   def preview?, do: true
 

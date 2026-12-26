@@ -19,12 +19,14 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
         recognize: &(extensions_list?(&1) and not installing_rows?(&1)),
         checks: [
           Check.new("every configured extension in config order, with its version", fn model ->
-            assert model.picker_title == "Extensions"
+            drawer = Model.extensions_drawer(model)
+            assert drawer.title == "Extensions"
+            assert match?(%{surface: :install_output}, model.focus)
 
             assert extension_rows(model) == [
-                     {"minga_git_extended", "v0.9.1", ""},
-                     {"minga_org", "v0.4.2", ""},
-                     {"minga_hello", "v0.1.0", ""}
+                     {"minga_git_extended", "v0.9.1"},
+                     {"minga_org", "v0.4.2"},
+                     {"minga_hello", "v0.1.0"}
                    ]
 
             model
@@ -44,21 +46,39 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
         recognize: &(extensions_list?(&1) and installing_rows?(&1)),
         checks: [
           Check.new(
-            "rows keep config order and show each install's stage; the title counts installing and failed",
+            "rows are grouped by installing, failed, and installed; the header counts installing and failed",
             fn model ->
+              drawer = Model.extensions_drawer(model)
+
               assert extension_rows(model) == [
-                       {"minga_git_extended", "v0.9.1", ""},
-                       {"minga_org", "", "Compiling"},
-                       {"minga_tools", "", "Waiting"},
-                       {"minga_knowledge_graph", "", "Failed"},
-                       {"minga_snippets", "", "Ready"},
-                       {"minga_hello", "v0.1.0", ""}
+                       {"minga_org", "Compiling"},
+                       {"minga_tools", "Waiting"},
+                       {"minga_knowledge_graph", "Failed"},
+                       {"minga_git_extended", "v0.9.1"},
+                       {"minga_snippets", "Ready"},
+                       {"minga_hello", "v0.1.0"}
                      ]
 
-              assert Enum.map(model.ui.picker.items, & &1.status_tone) ==
-                       [:none, :checking, :neutral, :error, :ready, :none]
+              item_rows =
+                Enum.reject(drawer.rows, &(Bitwise.band(&1.flags, 0x80) != 0))
 
-              assert model.picker_title == "Extensions   ◌ 2 installing   ◆ 1 failed"
+              header_titles =
+                drawer.rows
+                |> Enum.filter(&(Bitwise.band(&1.flags, 0x80) != 0))
+                |> Enum.map(& &1.title)
+
+              assert header_titles == ["Installing", "Failed", "Installed"]
+
+              assert Enum.map(item_rows, &{&1.glyph, &1.tone}) == [
+                       {:working, :muted},
+                       {:waiting, :muted},
+                       {:failed, :error},
+                       {:done, :success},
+                       {:done, :success},
+                       {:done, :success}
+                     ]
+
+              assert drawer.subtitle == "◌ 2 installing · ◆ 1 failed"
 
               model
             end
@@ -134,13 +154,13 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
       ),
       Entry.built("settings.extensions.none",
         reach: "1 SPC h e l",
-        recognize: &Model.empty_picker?(&1, ~r/extensions/i, ~r/^No extensions/),
+        recognize: &extensions_empty?/1,
         checks: [
           Check.new("no extensions offers documented discovery before the config", fn model ->
             assert_empty_state(model,
               title: "No extensions installed.",
               description: "Extensions add languages, tools and commands.",
-              actions: [{"↩", "Browse documented extensions"}, {"SPC f p", "Open your config"}]
+              actions: [{"↩", "Browse documented extensions"}, {"e", "Open your config"}]
             )
           end)
         ]
@@ -174,10 +194,20 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
   end
 
   @spec extensions_list?(Model.t()) :: boolean()
-  defp extensions_list?(%Model{picker_title: "Extensions" <> _counts} = model),
-    do: Model.picker_empty_title(model) == nil and match?([_ | _], extension_rows(model))
+  defp extensions_list?(%Model{} = model) do
+    case Model.extensions_drawer(model) do
+      %{title: "Extensions", empty: nil, rows: [_ | _]} -> true
+      _other -> false
+    end
+  end
 
-  defp extensions_list?(%Model{}), do: false
+  @spec extensions_empty?(Model.t()) :: boolean()
+  defp extensions_empty?(%Model{} = model) do
+    case Model.extensions_drawer(model) do
+      %{title: "Extensions", empty: %{title: title}} -> title =~ ~r/^No extensions/
+      _other -> false
+    end
+  end
 
   @spec install_output?(Model.t()) :: boolean()
   defp install_output?(%Model{ui: %{install_output_drawer: %{offer: offer, name: title}}})
@@ -203,12 +233,24 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
   defp failure_cards(%Model{}), do: []
 
   @spec installing_rows?(Model.t()) :: boolean()
-  defp installing_rows?(model), do: Enum.any?(extension_rows(model), &(elem(&1, 2) != ""))
+  defp installing_rows?(model) do
+    case Model.extensions_drawer(model) do
+      %{subtitle: subtitle} -> subtitle != ""
+      nil -> false
+    end
+  end
 
-  # Each row as its name, its quiet value and its status chip.
-  @spec extension_rows(Model.t()) :: [{String.t(), String.t(), String.t()}]
-  defp extension_rows(%Model{ui: %{picker: %{visible?: true, items: items}}}),
-    do: Enum.map(items, &{&1.label, &1.description, &1.status})
+  # Each row as its name and its right-hand meta label (version or install stage).
+  @spec extension_rows(Model.t()) :: [{String.t(), String.t()}]
+  defp extension_rows(%Model{} = model) do
+    case Model.extensions_drawer(model) do
+      %{rows: rows} when is_list(rows) ->
+        rows
+        |> Enum.reject(&(Bitwise.band(&1.flags, 0x80) != 0))
+        |> Enum.map(&{&1.title, &1.meta})
 
-  defp extension_rows(%Model{}), do: []
+      _other ->
+        []
+    end
+  end
 end

@@ -3336,10 +3336,12 @@ list = true
 empty_state = "settings.extensions.none"
 transient = true
 exits = [
-  { key = "↩ on an installed row", click = "the row", to = "settings.extensions", note = "shows the extension's version, status and source in the echo line, as today" },
-  { key = "esc", click = "click outside", to = "edit.plain" },
+  { key = "↩ on an installed row", click = "the row", to = "settings.extensions", note = "shows the extension's version, status and source in the echo line" },
+  { key = "e", click = "e config in the drawer toolbar", to = "edit.plain", note = "opens your config" },
+  { key = "q", click = "q close in the drawer toolbar", to = "edit.plain" },
+  { key = "esc", click = "q close in the drawer toolbar", to = "edit.plain" },
 ]
-notes = "Every configured extension in config order: the name and its version; a healthy one has no mark and no row shows the source. The installing rows are settings.extensions.installing on the same board."
+notes = "Rendered in the generic `gui_structured_list` bottom drawer (`surface_id: :install_output` without `FLAG_CONTIGUOUS_IDS`). Shows filter pills (`All`, `Installing`, `Failed`), toolbar controls (`o output`, `r retry`, `e config`, `q close`), and every configured extension with its name, source subtitle, and version. The installing rows are settings.extensions.installing on the same board."
 
 [[scenario]]
 id = "settings.extensions.installing"
@@ -3354,10 +3356,13 @@ boards = { macos = "Batch12_settings_extensions_installing.dc.html" }
 transient = true
 exits = [
   { key = "↩ on an installing, ready or failed row", click = "the row", to = "settings.extensions.install_output" },
-  { key = "⌃. on a failed row, then r", click = "right-click a failed row › Retry install", to = "settings.extensions.installing", note = "re-runs only that extension's install; its row goes back to Resolving" },
-  { key = "esc", click = "click outside", to = "edit.modeline.extensions_installing" },
+  { key = "o", click = "o output in the drawer toolbar", to = "settings.extensions.install_output" },
+  { key = "r on a failed row", click = "r retry in the drawer toolbar", to = "settings.extensions.installing", note = "re-runs only that extension's install; its row goes back to Resolving" },
+  { key = "e", click = "e config in the drawer toolbar", to = "edit.plain", note = "opens your config" },
+  { key = "q", click = "q close in the drawer toolbar", to = "edit.modeline.extensions_installing" },
+  { key = "esc", click = "q close in the drawer toolbar", to = "edit.modeline.extensions_installing" },
 ]
-notes = "Each row is the name and its stage: Waiting (hollow dot), Resolving, Downloading and Compiling (the orbit in the waiting colour, static under Reduce Motion; a thin progress bar while the installer reports a count), Ready (done dot: commands, keys and panels are loaded) and Failed (failed diamond, the word in the failed colour; the reason is in the card and the output). Rows keep config order and update in place by identity while the list is open, so the selection never moves. The header counts installing and failed extensions in words when non-zero."
+notes = "Rendered in the generic `gui_structured_list` bottom drawer (`surface_id: :install_output` without `FLAG_CONTIGUOUS_IDS`). Rows are grouped as Installing, Failed, and Installed, preserving config order within each group and keeping selection pinned by extension name across live install updates. The header shows filter pills (`All`, `Installing`, `Failed`), toolbar controls (`o`, `r`, `e`, `q`), and a subtitle counting installing and failed extensions when non-zero (for example `◌ 2 installing · ◆ 1 failed`)."
 
 [[scenario]]
 id = "settings.extensions.install_output"
@@ -3403,8 +3408,9 @@ status = "designed"
 boards = { macos = "Batch4_git_ext_queue_empty.dc.html", tui = "Batch4_git_ext_queue_empty.dc.html" }
 exits = [
   { key = "↩", click = "Browse documented extensions", to = "settings.extensions.discovery" },
-  { key = "j ↩", click = "Open your config", to = "edit.plain" },
-  { key = "esc", click = "click outside", to = "edit.plain" },
+  { key = "e", click = "Open your config", to = "edit.plain" },
+  { key = "q", click = "q close in the drawer toolbar", to = "edit.plain" },
+  { key = "esc", click = "q close in the drawer toolbar", to = "edit.plain" },
 ]
 
 [[scenario]]

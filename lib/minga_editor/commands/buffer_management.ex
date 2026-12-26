@@ -2070,14 +2070,23 @@ defmodule MingaEditor.Commands.BufferManagement do
         state
 
       :completion ->
-        state = MingaEditor.CompletionHandling.dismiss(state)
+        state =
+          state
+          |> MingaEditor.CompletionHandling.dismiss()
+          |> MingaEditor.Shell.Traditional.ActMenuWorkflow.replace(nil)
+
         %{state | session: SessionState.request_quit(state.session, prompt)}
 
       :command_completion ->
-        state = MingaEditor.Shell.Traditional.ModalWorkflow.close(state)
+        state =
+          state
+          |> MingaEditor.Shell.Traditional.ModalWorkflow.close()
+          |> MingaEditor.Shell.Traditional.ActMenuWorkflow.replace(nil)
+
         %{state | session: SessionState.request_quit(state.session, prompt)}
 
       :none ->
+        state = MingaEditor.Shell.Traditional.ActMenuWorkflow.replace(state, nil)
         %{state | session: SessionState.request_quit(state.session, prompt)}
 
       tag when tag in [:onboarding, :new_project] ->
@@ -2085,8 +2094,10 @@ defmodule MingaEditor.Commands.BufferManagement do
     end
   end
 
-  defp show_quit_prompt(%{session: %{pending_quit: nil}} = state, %QuitPrompt{} = prompt),
-    do: %{state | session: SessionState.request_quit(state.session, prompt)}
+  defp show_quit_prompt(%{session: %{pending_quit: nil}} = state, %QuitPrompt{} = prompt) do
+    state = MingaEditor.Shell.Traditional.ActMenuWorkflow.replace(state, nil)
+    %{state | session: SessionState.request_quit(state.session, prompt)}
+  end
 
   defp show_quit_prompt(state, %QuitPrompt{}), do: state
 
