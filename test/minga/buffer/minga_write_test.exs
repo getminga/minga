@@ -160,33 +160,7 @@ defmodule Minga.Buffer.MingaWriteTest do
       assert Buffer.content(buffer) == text
     end
 
-    test "a file write that fails leaves the file and the buffer as they were", ctx do
-      :ok = Events.subscribe(:buffer_changed, ctx.events)
-      :ok = Events.subscribe(:buffer_saved, ctx.events)
-
-      buffer =
-        start_buffer(ctx,
-          persistence_file_system: ControllableFileSystem,
-          persistence_file_system_options: [fail_at: :rename]
-        )
-
-      version = Buffer.version(buffer)
-
-      assert {:error, {:injected, :rename}} =
-               mutate(buffer, ctx.path, {:edit, [{"two", "TWO"}]})
-
-      assert File.read!(ctx.path) == "one\ntwo\nthree\n"
-      assert Buffer.content(buffer) == "one\ntwo\nthree\n"
-      assert Buffer.version(buffer) == version
-      refute Buffer.dirty?(buffer)
-      assert :empty = Buffer.prepare_review(buffer, :latest)
-
-      # The edit's change events were never sent, so nothing downstream saw a change the buffer does not hold.
-      _barrier = Call.state(buffer)
-      refute_received {:minga_event, :buffer_changed, _}
-      refute_received {:minga_event, :buffer_saved, _}
-    end
-
+    @tag :durable_review
     test "refuses while the buffer holds recovered text nobody restored or discarded", ctx do
       buffer = start_buffer(ctx)
 
@@ -222,6 +196,8 @@ defmodule Minga.Buffer.MingaWriteTest do
   end
 
   describe "the review record" do
+    @describetag :durable_review
+
     test "writes the pending checkpoint before the file and promotes it after", ctx do
       buffer =
         start_buffer(ctx,
@@ -276,7 +252,10 @@ defmodule Minga.Buffer.MingaWriteTest do
       assert :empty = Buffer.prepare_review(buffer, :latest)
     end
 
-    test "a failed file write drops the pending checkpoint", ctx do
+    test "a failed file write drops the checkpoint without notifying editor subscribers", ctx do
+      :ok = Events.subscribe(:buffer_changed, ctx.events)
+      :ok = Events.subscribe(:buffer_saved, ctx.events)
+
       buffer =
         start_buffer(ctx,
           swap_backend: ControllableSwapBackend,
@@ -285,6 +264,7 @@ defmodule Minga.Buffer.MingaWriteTest do
           persistence_file_system_options: [fail_at: :rename]
         )
 
+      version = Buffer.version(buffer)
       expected = revision(buffer, ctx.path)
 
       call =
@@ -295,10 +275,16 @@ defmodule Minga.Buffer.MingaWriteTest do
       assert {:error, {:injected, :rename}} = Task.await(call, wait_timeout())
       assert File.read!(ctx.path) == "one\ntwo\nthree\n"
       assert Buffer.content(buffer) == "one\ntwo\nthree\n"
+      assert Buffer.version(buffer) == version
+      refute Buffer.dirty?(buffer)
+      assert :empty = Buffer.prepare_review(buffer, :latest)
 
       # The buffer had no committed checkpoint before, so the record goes away with the pending one.
       assert_receive {:swap_deleted, ^buffer, _path, :ok}
       assert {:error, :enoent} = Swap.read(swap_path(ctx))
+      _barrier = Call.state(buffer)
+      refute_received {:minga_event, :buffer_changed, _}
+      refute_received {:minga_event, :buffer_saved, _}
     end
 
     test "a lost commit receipt leaves a pending checkpoint that recovers the edit after reopening",
@@ -434,6 +420,7 @@ defmodule Minga.Buffer.MingaWriteTest do
       assert :empty = Buffer.prepare_review(buffer, :latest)
     end
 
+    @tag :durable_review
     test "deletes the file and keeps its text in the record until the deletion is decided", ctx do
       buffer = start_buffer(ctx)
 
@@ -470,6 +457,7 @@ defmodule Minga.Buffer.MingaWriteTest do
       assert File.read!(ctx.path) == "back\n"
     end
 
+    @tag :durable_review
     test "an empty create is still one Minga step, reviewable after a restart", ctx do
       path = Path.join(Path.dirname(ctx.path), "__init__.py")
       buffer = start_buffer(ctx, file_path: path)
@@ -557,6 +545,7 @@ defmodule Minga.Buffer.MingaWriteTest do
       refute Buffer.dirty?(buffer)
     end
 
+    @tag :durable_review
     test "refuses when the file changes again while the buffer reloads it", ctx do
       buffer = controlled_buffer(ctx)
       expected = revision(buffer, ctx.path)
@@ -652,6 +641,7 @@ defmodule Minga.Buffer.MingaWriteTest do
     assert File.read!(path) == "not the requested checkout\n"
   end
 
+  @tag :durable_review
   test ":e! drops your unsaved edits and keeps Minga's authorship", ctx do
     buffer = start_buffer(ctx)
     assert {:ok, _receipt} = mutate(buffer, ctx.path, {:edit, [{"two", "TWO"}]})
@@ -681,6 +671,7 @@ defmodule Minga.Buffer.MingaWriteTest do
     assert {:ok, _target, @task, 1} = Buffer.prepare_review(buffer, :latest)
   end
 
+  @tag :durable_review
   test ":e! after an outside change records the difference and keeps Minga's line", ctx do
     buffer = start_buffer(ctx)
     assert {:ok, _receipt} = mutate(buffer, ctx.path, {:edit, [{"two", "TWO"}]})
@@ -1067,11 +1058,10 @@ defmodule Minga.Buffer.MingaWriteTest do
   end
 
   defp start_buffer(ctx, opts \\ []) do
+    swap_dir = if ctx[:durable_review], do: ctx.swap_dir
+
     opts =
-      Keyword.merge(
-        [file_path: ctx.path, swap_dir: ctx.swap_dir, events_registry: ctx.events],
-        opts
-      )
+      Keyword.merge([file_path: ctx.path, swap_dir: swap_dir, events_registry: ctx.events], opts)
 
     buffer = start_supervised!({BufferProcess, opts}, id: make_ref(), restart: :temporary)
     {:ok, 0} = BufferProcess.set_option(buffer, :auto_save_delay_ms, 0)

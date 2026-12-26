@@ -3,10 +3,13 @@ defmodule MingaAgent.Session.PrefixReplayTest do
 
   alias Minga.Config.Options
   alias Minga.Test.Call
+  alias Minga.Test.HandledObserver
   alias MingaAgent.Checklist
   alias MingaAgent.Credentials
   alias MingaAgent.DraftAttachment
   alias MingaAgent.DraftSnapshot
+  alias MingaAgent.Event
+  alias MingaAgent.Providers.Native.ExecutionState
   alias MingaAgent.Session
   alias MingaAgent.Session.Continuation
   alias MingaAgent.Session.Outcome
@@ -311,14 +314,17 @@ defmodule MingaAgent.Session.PrefixReplayTest do
       |> Keyword.delete(:credential_snapshot)
 
     session =
-      start_session(context, opaque?: true, provider_opts: [model_resolver_opts: resolver_opts])
+      start_live_session(context,
+        opaque?: true,
+        provider_opts: [model_resolver_opts: resolver_opts]
+      )
 
     assert :ok = Session.send_prompt(session, "first")
-    await_done(session)
+    await_live_tool_turn(session)
     assert_receive {:transport_request, 1, _messages, _options}
     assert_receive {:transport_request, 2, _messages, _options}
     assert :ok = Session.send_prompt(session, "second")
-    await_idle(session)
+    await_live_turn(session)
     assert_receive {:transport_request, 3, messages, _options}
     assert Enum.any?(messages, &(&1.role == :tool and &1.tool_call_id == "prefix-call"))
     assert Enum.all?(messages, &(&1.reasoning_details == nil))
@@ -548,7 +554,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
 
   test "a timed-out model preview cannot leave a late reservation blocking future selections",
        context do
-    session = start_session(context, tool_call?: false)
+    session = start_live_session(context, tool_call?: false)
     provider = Session.get_provider(session)
     %{prefix_preview_timeout: timeout} = Call.state(session)
     Call.replace_state(session, &%{&1 | prefix_preview_timeout: 0})
@@ -569,11 +575,11 @@ defmodule MingaAgent.Session.PrefixReplayTest do
 
   test "a historical branch rejects a mismatched model without changing history, then resumes exactly",
        context do
-    session = start_session(context, tool_call?: false, opaque?: true)
+    session = start_live_session(context, tool_call?: false, opaque?: true)
     assert :ok = Session.send_prompt(session, "first")
-    await_idle(session)
+    await_live_turn(session)
     assert :ok = Session.send_prompt(session, "second")
-    await_idle(session)
+    await_live_turn(session)
     assert_receive {:transport_request, 1, _messages, _options}
     assert_receive {:transport_request, 2, _messages, _options}
 
@@ -590,7 +596,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert :ok = Session.set_model(session, "openai:gpt-6.1-sol", Call.timeout())
     assert :ok = Session.switch_branch(session, 0)
     assert :ok = Session.send_prompt(session, "third")
-    await_idle(session)
+    await_live_turn(session)
     assert_receive {:transport_request, 3, messages, _options}
 
     assert Enum.any?(messages, fn message ->
@@ -761,13 +767,13 @@ defmodule MingaAgent.Session.PrefixReplayTest do
            do: stream_response(model, response_chunks(count == 1, count, opaque?: true))
     end
 
-    session = start_session(context, provider_opts: [llm_client: client])
+    session = start_live_session(context, provider_opts: [llm_client: client])
     assert :ok = Session.send_prompt(session, "inspect the project")
-    await_done(session)
+    await_live_tool_turn(session)
     assert :ok = Session.set_model(session, "anthropic:target-model", Call.timeout())
     assert Session.editor_snapshot(session).model_selection.route.request_provider == :anthropic
     assert :ok = Session.send_prompt(session, "continue with Anthropic")
-    await_idle(session)
+    await_live_turn(session)
     assert_receive {:anthropic_request, wire}
     assert wire["model"] == "target-model"
 
@@ -859,7 +865,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     )
 
     install_write_tool(context)
-    session = start_session(context, wire?: true)
+    session = start_live_session(context, wire?: true)
     assert :ok = Session.send_prompt(session, "write once")
     assert_receive {:transport_request, 1, messages, options}
     names = Enum.map(options[:tools], & &1.name)
@@ -886,7 +892,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert_receive {:transport_request, 2, next_messages, next_options}
     assert next_options[:tools] == options[:tools]
     assert Enum.take(next_messages, length(messages)) == messages
-    await_done(session)
+    await_live_tool_turn(session)
     assert_receive {:wire_request, 1, first_wire}
     assert_receive {:wire_request, 2, next_wire}
     assert Enum.map(first_wire["tools"], & &1["name"]) == names
@@ -1116,10 +1122,10 @@ defmodule MingaAgent.Session.PrefixReplayTest do
   test "changed skill files are considered at the next boundary without changing last-good selection",
        context do
     write_skill(context, "selected")
-    session = start_session(context, tool_call?: false)
+    session = start_live_session(context, tool_call?: false)
     assert {:ok, _skill} = Session.activate_skill(session, "selected")
     assert :ok = Session.send_prompt(session, "first")
-    await_idle(session)
+    await_live_turn(session)
     skill_path = Path.join([context.project, ".minga", "skills", "selected", "SKILL.md"])
 
     File.write!(
@@ -1132,5 +1138,24 @@ defmodule MingaAgent.Session.PrefixReplayTest do
 
     assert {:ok, _available, ["selected"]} = Session.list_skills(session)
     refute_receive {:transport_request, 2, _messages, _options}, 0
+  end
+
+  defp start_live_session(context, opts) do
+    start_session(
+      context,
+      Keyword.put(opts, :session_opts, persist?: false, start_job_owner?: false)
+    )
+  end
+
+  defp await_live_tool_turn(session) do
+    assert_receive {:agent_event, ^session, {:tool_ended, %Event.ToolEnd{name: "prefix_write"}}}
+    await_live_turn(session)
+  end
+
+  defp await_live_turn(session) do
+    assert_receive {:agent_event, ^session, :turn_completed}
+    assert Session.editor_snapshot(session).status == :idle
+    provider = Session.get_provider(session)
+    assert HandledObserver.await(provider, &(not ExecutionState.active?(&1.execution)))
   end
 end

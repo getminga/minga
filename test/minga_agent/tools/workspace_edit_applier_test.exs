@@ -77,7 +77,7 @@ defmodule MingaAgent.Tools.WorkspaceEditApplierTest do
     real = write!(Path.join(root, "lib/real.ex"))
     linked = Path.join(root, "lib/linked.ex")
     File.ln_s!("real.ex", linked)
-    buffer = start_supervised!({BufferProcess, file_path: linked})
+    buffer = start_file_buffer(linked)
     :ok = Buffer.replace_content(buffer, "old_name\nmy unsaved line\n", :user)
     task = Task.async(fn -> apply_edit(context, [real]) end)
 
@@ -103,9 +103,9 @@ defmodule MingaAgent.Tools.WorkspaceEditApplierTest do
     real = write!(Path.join(root, "lib/real.ex"))
     link = Path.join(root, "lib/linked.ex")
     File.ln_s!("real.ex", link)
-    by_link = start_supervised!({BufferProcess, file_path: link})
+    by_link = start_file_buffer(link)
     :ok = Buffer.replace_content(by_link, "old_name\nunsaved alias text\n", :user)
-    start_supervised!({BufferProcess, file_path: real}, id: :competing_real)
+    start_file_buffer(real)
 
     assert {:ok, %{written: [], unwritten: ["lib/real.ex"], errors: [message]}} =
              apply_edit(context, [real])
@@ -128,12 +128,8 @@ defmodule MingaAgent.Tools.WorkspaceEditApplierTest do
       link = Path.join(root, "lib/linked.ex")
       File.ln_s!("second.ex", link)
 
-      buffer = start_supervised!({BufferProcess, file_path: first})
-
-      start_supervised!(%{
-        id: :second,
-        start: {BufferProcess, :start_link, [[file_path: second]]}
-      })
+      buffer = start_file_buffer(first)
+      start_file_buffer(second)
 
       :ok = Buffer.replace_content(buffer, "old_name\nhuman text\n", :user)
       task = Task.async(fn -> apply_edit(context, [first, link]) end)
@@ -165,7 +161,7 @@ defmodule MingaAgent.Tools.WorkspaceEditApplierTest do
     context: context
   } do
     path = write!(Path.join(root, "lib/changed.ex"))
-    buffer = start_supervised!({BufferProcess, file_path: path})
+    buffer = start_file_buffer(path)
     :ok = Buffer.replace_content(buffer, "old_name\nmy unsaved line\n", :user)
     task = Task.async(fn -> apply_edit(context, [path]) end)
     assert_receive {:waiting_for_save, "lib/changed.ex", ^buffer}
@@ -187,9 +183,9 @@ defmodule MingaAgent.Tools.WorkspaceEditApplierTest do
     first = write!(Path.join(root, "lib/z.ex"))
     locked = write!(Path.join(root, "lib/locked.ex"))
     last = write!(Path.join(root, "a.ex"))
-    start_supervised!({BufferProcess, file_path: locked, read_only: true})
-    start_supervised!(%{id: :first, start: {BufferProcess, :start_link, [[file_path: first]]}})
-    start_supervised!(%{id: :last, start: {BufferProcess, :start_link, [[file_path: last]]}})
+    start_file_buffer(locked, read_only: true)
+    start_file_buffer(first)
+    start_file_buffer(last)
 
     assert {:ok,
             %{
@@ -215,7 +211,7 @@ defmodule MingaAgent.Tools.WorkspaceEditApplierTest do
     other = write!(Path.join(root, "target.ex"))
     File.mkdir_p!(Path.join(root, "lib/%2e%2e"))
     literal = write!(Path.join(root, "lib/%2e%2e/target.ex"))
-    start_supervised!({BufferProcess, file_path: literal})
+    start_file_buffer(literal)
     escaping = Path.join(root, "lib/%2e%2e/%2e%2e/%2e%2e/outside/victim.ex")
 
     assert {:ok, %{written: ["lib/%2e%2e/target.ex"], errors: []}} =
@@ -236,7 +232,7 @@ defmodule MingaAgent.Tools.WorkspaceEditApplierTest do
     other = write!(Path.join(outside, "elsewhere.ex"))
     linked = Path.join(root, "lib/linked.ex")
     File.ln_s!("real.ex", linked)
-    buffer = start_supervised!({BufferProcess, file_path: original})
+    buffer = start_file_buffer(original)
     dirty = "old_name\nhuman text\n"
     :ok = Buffer.replace_content(buffer, dirty, :user)
     revision = FileMutation.revision(dirty, nil, {:project_view, linked})
@@ -262,7 +258,7 @@ defmodule MingaAgent.Tools.WorkspaceEditApplierTest do
   } do
     path = Path.join(root, "same.ex")
     File.write!(path, "same\n")
-    buffer = start_supervised!({BufferProcess, file_path: path})
+    buffer = start_file_buffer(path)
 
     assert {:ok, _} =
              Buffer.replace_byte_range_if_version(
@@ -299,7 +295,7 @@ defmodule MingaAgent.Tools.WorkspaceEditApplierTest do
 
   test "a sealed admission cannot write a clean buffer", %{root: root, context: context} do
     path = write!(Path.join(root, "fenced.ex"))
-    buffer = start_supervised!({BufferProcess, file_path: path})
+    buffer = start_file_buffer(path)
     admission = EffectAdmission.new(self(), "stopped", buffer, {:file, "fenced.ex"})
     assert :not_claimed = EffectAdmission.seal(admission)
 
@@ -324,7 +320,7 @@ defmodule MingaAgent.Tools.WorkspaceEditApplierTest do
        } do
     path = write!(Path.join(root, "planned.ex"))
     replacement = write!(Path.join(root, "replacement.ex"))
-    buffer = start_supervised!({BufferProcess, file_path: path})
+    buffer = start_file_buffer(path)
     {:ok, resolved} = Minga.Project.Root.canonical_path(path)
     {:ok, stamp} = Minga.Project.WriteTarget.file_stamp(resolved)
     revision = FileMutation.revision("old_name\n", nil, {:project_view, path})
@@ -345,6 +341,10 @@ defmodule MingaAgent.Tools.WorkspaceEditApplierTest do
 
     assert File.read!(path) == "old_name\n"
     assert Buffer.content(buffer) == "old_name\n"
+  end
+
+  defp start_file_buffer(path, opts \\ []) do
+    start_supervised!({BufferProcess, [file_path: path, swap_dir: nil] ++ opts}, id: make_ref())
   end
 
   @spec apply_edit(Context.t(), [String.t()]) ::
