@@ -1244,7 +1244,10 @@ jobs:
           macos-core-sources: ${{ needs.changes.outputs.macos_core_sources }}
           recovery: ${{ needs.changes.outputs.recovery }}
       - name: Native release prerequisites
-        if: ${{ !cancelled() && needs.changes.outputs.release == 'true' }}
+        # This worker is the fallback when the Release link job will not run.
+        if: >-
+          ${{ !cancelled() && needs.changes.outputs.release == 'true' &&
+            (needs.changes.outputs.swift_release_link != 'true' || needs.elixir-conformance.result != 'success') }}
         uses: ./.github/actions/native-release-prerequisites
 
   swift-release:
@@ -1256,7 +1259,7 @@ jobs:
         needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.swift == 'true' &&
         needs.changes.outputs.swift_release_link == 'true' }}
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - *macos-checkout
       - *verify-xcode-27
@@ -1288,6 +1291,10 @@ jobs:
         with:
           path: ${{ runner.temp }}/swift-compiler-cas
           key: ${{ steps.swift-setup.outputs.compiler-cache-key }}
+      # Run the release-only prerequisites on this existing worker, in parallel with Debug.
+      - name: Native release prerequisites
+        if: ${{ !cancelled() && needs.changes.outputs.release == 'true' }}
+        uses: ./.github/actions/native-release-prerequisites
 
   swift-performance:
     name: Swift (macOS performance)
@@ -1443,7 +1450,7 @@ jobs:
     # Retain the existing check name; it no longer describes the worker's runner label.
     name: Native release prerequisites (macos-15)
     needs: [changes, elixir-conformance]
-    # Run standalone only when swift-tests is not already running; otherwise swift-tests runs these prerequisites on the same Mac runner.
+    # Run standalone only when there is no Swift worker. The Release worker takes priority when both Swift jobs run.
     if: >-
       ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
         needs.elixir-conformance.result == 'success') &&
