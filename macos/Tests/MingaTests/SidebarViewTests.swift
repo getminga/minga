@@ -164,9 +164,12 @@ struct SidebarContainerViewTests {
         ))
 
         let spy = SpyEncoder()
-        let sut = StructuredListView(state: state, sendAction: { action in
+        let guiState = GUIState()
+        guiState.extensionSidebarsState.update([(list: state.list, rows: state.rows)])
+        let slot = try #require(guiState.shellInput.activeSidebarSlot)
+        let sut = SidebarContainer(input: guiState.shellInput, activeSlot: slot, sendAction: { action in
             _ = spy.send(FrontendActionComposition.outbound(action))
-        }, availableHeight: 320).environment(\.themeColors, ThemeColors())
+        }, sidebarWidth: .constant(288)).environment(\.themeColors, ThemeColors())
 
         let inspected = try sut.inspect()
         let buttons = inspected.findAll(ViewType.Button.self)
@@ -184,6 +187,43 @@ struct SidebarContainerViewTests {
             .surfaceAction(surface: .structuredList(.extensionSidebar), offer: 12, actionID: "refresh", rowID: 0),
             .surfaceAction(surface: .structuredList(.extensionSidebar), offer: 12, actionID: "pin", rowID: 2),
         ])
+    }
+
+    @Test("Extension sidebar prefers 288 pt width and keeps Active label on scope tabs")
+    @MainActor func extensionSidebarPreferredWidthAndScopeTabLabel() throws {
+        let state = StructuredListState(surface: .extensionSidebar)
+        let activeTab = Wire.StructuredListControl(
+            kind: .filter, key: "[", label: "Active", value: "3",
+            actionID: "scope_active", tone: .warning, flags: []
+        )
+        state.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 42,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 7,
+            focused: true,
+            flags: [.selectionOnlyWhenFocused],
+            status: .waiting,
+            statusLabel: "1 waiting",
+            selectedID: 0,
+            currentID: 0,
+            title: "minga",
+            subtitle: "· Sessions",
+            hints: [],
+            controls: [activeTab],
+            empty: nil,
+            rows: []
+        ))
+
+        let slot = ActiveSidebarSlot.structuredList(state)
+        #expect(slot.preferredWidth(fileTreeColumns: 30) == 288)
+        #expect(SidebarSizing.widthByApplyingPreferred(for: slot, fileTreeColumns: 30, currentWidth: 240) == 288)
+
+        let sut = StructuredListView(state: state, sendAction: nil, availableHeight: 600)
+            .environment(\.themeColors, ThemeColors())
+        let texts = try sut.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(texts.contains("Active"))
+        #expect(texts.contains("3"))
     }
 
     @Test("Keyboard activation of extension sidebar set_query focuses the filter field instead of sending a bare action")
@@ -457,9 +497,12 @@ struct SidebarContainerViewTests {
         ))
 
         let spy = SpyEncoder()
-        let sut = StructuredListView(state: state, sendAction: { action in
+        let guiState = GUIState()
+        guiState.extensionSidebarsState.update([(list: state.list, rows: state.rows)])
+        let slot = try #require(guiState.shellInput.activeSidebarSlot)
+        let sut = SidebarContainer(input: guiState.shellInput, activeSlot: slot, sendAction: { action in
             _ = spy.send(FrontendActionComposition.outbound(action))
-        }, availableHeight: 320).environment(\.themeColors, ThemeColors())
+        }, sidebarWidth: .constant(288)).environment(\.themeColors, ThemeColors())
 
         let buttons = try sut.inspect().findAll(ViewType.Button.self)
         let locked = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Locked toolbar" })

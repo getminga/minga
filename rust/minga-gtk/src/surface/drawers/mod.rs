@@ -812,6 +812,28 @@ impl RowWidgets {
         } else {
             self.sync_row_action_sensitivity(row, state.allows_hits);
         }
+        let desired_parent = if state.is_extension_sidebar {
+            &self.outer
+        } else {
+            &self.main_row
+        };
+        if self.actions_box.parent().as_ref() != Some(desired_parent.upcast_ref::<gtk::Widget>()) {
+            if self.actions_box.parent().as_ref()
+                == Some(self.main_row.upcast_ref::<gtk::Widget>())
+            {
+                self.main_row.remove(&self.actions_box);
+            } else if self.actions_box.parent().as_ref()
+                == Some(self.outer.upcast_ref::<gtk::Widget>())
+            {
+                self.outer.remove(&self.actions_box);
+            }
+            desired_parent.append(&self.actions_box);
+        }
+        toggle_class(
+            &self.actions_box,
+            "minga-structured-list-extension-actions",
+            state.is_extension_sidebar,
+        );
         self.actions_box
             .set_visible(!row.actions.is_empty() && !state.is_output);
 
@@ -2707,7 +2729,9 @@ fn control_icon(action_id: &[u8]) -> Option<&'static str> {
     match action_id {
         b"open_levels" => Some("≡"),
         b"open_subsystems" => Some("▤"),
-        b"open_query" => Some("⌕"),
+        b"open_query" | b"toggle_filter" => Some("⌕"),
+        b"toggle_projects" => Some("⊞"),
+        b"new_session" => Some("+"),
         b"reset_filters" => Some("↺"),
         b"follow_latest" => Some("↧"),
         b"close" => Some("×"),
@@ -2727,6 +2751,10 @@ fn build_control_pill(
     let display = if !value_text.is_empty() {
         if control.action_id == b"open_query" {
             format!("“{value_text}”")
+        } else if actions.surface == StructuredListSurface::ExtensionSidebar
+            && !label_text.is_empty()
+        {
+            format!("{label_text} {value_text}")
         } else {
             value_text.into_owned()
         }

@@ -330,11 +330,20 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       |> bor(state_flags)
       |> bor(expand_flags)
 
+    has_detail? = entry.detail not in ["", "collapsed_children"]
+
     badge =
-      if needs_you_expanded? and entry.detail != "" do
+      if needs_you_expanded? and has_detail? do
         entry.detail
       else
         ""
+      end
+
+    subtitle =
+      if entry.state == :needs_you and not needs_you_expanded? and has_detail? do
+        "Needs you · #{entry.detail}"
+      else
+        entry.subtitle
       end
 
     actions =
@@ -353,7 +362,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       flags: flags,
       icon: entry.icon,
       title: entry.title,
-      subtitle: entry.subtitle,
+      subtitle: subtitle,
       badge: badge,
       meta: entry.meta,
       actions: actions
