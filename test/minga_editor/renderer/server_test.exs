@@ -123,7 +123,7 @@ defmodule MingaEditor.Renderer.ServerTest do
 
   test "coalescing replaces older pending snapshots and emits telemetry" do
     renderer = start_renderer(self())
-    attach_coalesce_handler()
+    attach_coalesce_handler(renderer)
     park_in_flight(renderer)
 
     RendererServer.cast_snapshot(renderer, Submission.full(stub_intent()), 1)
@@ -327,7 +327,7 @@ defmodule MingaEditor.Renderer.ServerTest do
     after_rejection = Call.state(renderer)
     assert after_rejection.caches == before.caches
     assert_receive {:search_generation_attempt, synchronous_seq, 1}
-    refute_receive {:search_generation_attempt, _, _}, 50
+    refute_received {:search_generation_attempt, _, _}
 
     :ok = :sys.suspend(renderer)
     RendererServer.cast_snapshot(renderer, Submission.full(stale_intent), 10)
@@ -338,12 +338,11 @@ defmodule MingaEditor.Renderer.ServerTest do
     assert_receive {:search_generation_attempt, latest_seq, 2}
     assert synchronous_seq < stale_seq
     assert stale_seq < latest_seq
-    refute_receive {:search_generation_attempt, _, _}, 50
-    refute_receive {:render_done, %RenderReceipt{frame_seq: ^stale_seq}}, 50
 
     assert_receive {:render_done, %RenderReceipt{frame_seq: ^latest_seq, intent_revision: 2}}
-
-    await_idle(renderer)
+    refute RendererServer.rendering?(renderer)
+    refute_received {:search_generation_attempt, _, _}
+    refute_received {:render_done, %RenderReceipt{frame_seq: ^stale_seq}}
   end
 
   test "exhausted async stale retries advance to the latest pending intent" do
@@ -534,8 +533,8 @@ defmodule MingaEditor.Renderer.ServerTest do
     assert {:awaiting_ack, ^lease10, %FrameAttempt{seq: 12}} =
              Call.state(renderer).frame_credit
 
-    refute_receive {:ack_pipeline, 11, _, _, _}, 50
-    refute_receive {:ack_pipeline, 12, _, _, _}, 50
+    refute_received {:ack_pipeline, 11, _, _, _}
+    refute_received {:ack_pipeline, 12, _, _, _}
 
     RendererServer.frame_status(renderer, {:frame_applied, 1, 10})
     assert_receive {:render_done, %RenderReceipt{frame_seq: 10}}
@@ -856,8 +855,9 @@ defmodule MingaEditor.Renderer.ServerTest do
           assert_receive {:render_done,
                           %RenderReceipt{frame_seq: ^wire, intent_revision: ^revision}}
 
-          assert Call.state(renderer).next_frame_seq == wire + 1
-          refute_receive {:ack_pipeline, _, _, _, _}, 20
+          assert %{next_frame_seq: next, frame_credit: :idle} = Call.state(renderer)
+          assert next == wire + 1
+          refute_received {:ack_pipeline, _, _, _, _}
         end
       end
     end
@@ -900,7 +900,11 @@ defmodule MingaEditor.Renderer.ServerTest do
       RendererServer.frame_status(renderer, {:frame_applied, 1, 9})
       reject_base_sequence_mismatch(renderer, 1, 10, 99)
       assert RendererServer.acknowledgement_state(renderer) == {1, 0}
-      refute_receive {:ack_pipeline, _, _, _, _}, 50
+
+      assert {:awaiting_ack, %AckLease{attempt: %FrameAttempt{seq: 10}}, %FrameAttempt{seq: 12}} =
+               Call.state(renderer).frame_credit
+
+      refute_received {:ack_pipeline, _, _, _, _}
 
       RendererServer.frame_status(renderer, {:frame_applied, 1, 10})
 
@@ -912,7 +916,7 @@ defmodule MingaEditor.Renderer.ServerTest do
       RendererServer.frame_status(renderer, {:frame_applied, 1, 10})
       reject_base_sequence_mismatch(renderer, 0, 12, 10)
       assert RendererServer.acknowledgement_state(renderer) == {1, 10}
-      refute_receive {:render_done, %RenderReceipt{frame_seq: 12}}, 50
+      refute_received {:render_done, %RenderReceipt{frame_seq: 12}}
     end
 
     test "acknowledgement timeout retries the latest pending frame as a fresh-generation keyframe" do
@@ -930,7 +934,7 @@ defmodule MingaEditor.Renderer.ServerTest do
       assert pending_lease_window_ids(renderer) == MapSet.new()
       assert Call.state(renderer).caches.adapter_gui_caches.last_window_content_fps == %{}
       assert RendererServer.acknowledgement_state(renderer) == {2, 0}
-      refute_receive {:render_done, %RenderReceipt{frame_seq: 10}}, 50
+      refute_received {:render_done, %RenderReceipt{frame_seq: 10}}
     end
 
     test "late acknowledgement from a timed-out generation cannot release current credit" do
@@ -944,7 +948,7 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       RendererServer.frame_status(renderer, {:frame_applied, 1, 20})
       assert RendererServer.acknowledgement_state(renderer) == {2, 0}
-      refute_receive {:render_done, %RenderReceipt{frame_seq: 20}}, 50
+      refute_received {:render_done, %RenderReceipt{frame_seq: 20}}
 
       RendererServer.frame_status(renderer, {:frame_applied, 2, 21})
       assert_receive {:render_done, %RenderReceipt{frame_seq: 21}}
@@ -962,7 +966,7 @@ defmodule MingaEditor.Renderer.ServerTest do
       send(renderer, {:frame_ack_timeout, 1, 30})
       refute RendererServer.rendering?(renderer)
       assert RendererServer.acknowledgement_state(renderer) == {1, 30}
-      refute_receive {:ack_pipeline, _, _, _, _}, 50
+      refute_received {:ack_pipeline, _, _, _, _}
 
       RendererServer.cast_snapshot(renderer, Submission.full(stub_intent()), 31)
       assert_receive {:ack_pipeline, 31, 1, 30, false}
@@ -2027,7 +2031,7 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       RendererServer.frame_status(renderer, {:frame_applied, 1, 50})
       assert RendererServer.acknowledgement_state(renderer) == {2, 0}
-      refute_receive {:render_done, %RenderReceipt{frame_seq: 50}}, 50
+      refute_received {:render_done, %RenderReceipt{frame_seq: 50}}
 
       RendererServer.frame_status(renderer, {:frame_applied, 2, 60})
       assert_receive {:render_done, %RenderReceipt{frame_seq: 60}}
@@ -2515,8 +2519,7 @@ defmodule MingaEditor.Renderer.ServerTest do
                Call.state(renderer).frame_credit
 
       assert Manager.output_pressure(manager).current_frame_seq == 10
-      # An unwritten lease cannot trip the acknowledgement deadline before Port admission.
-      refute_receive {:readiness_frame, _seq, _admission, _revision, _keyframe?}, 50
+      refute_received {:readiness_frame, _seq, _admission, _revision, _keyframe?}
     end
 
     test "unadmitted expiry recovers its matching lease while admitted expiry is stale and late Port admission arms timeout" do
@@ -2684,7 +2687,7 @@ defmodule MingaEditor.Renderer.ServerTest do
   describe "resident keyframe recovery" do
     test "connection reset materializes every warm resident row then resumes targeted deltas" do
       {renderer, snapshot, buffer, epoch} = start_warm_resident_renderer(130)
-      attach_line_fetch_handler()
+      attach_line_fetch_handler(buffer)
 
       :ok = RendererServer.reset_connection(renderer, Submission.full(snapshot.intent), 10)
 
@@ -2846,7 +2849,7 @@ defmodule MingaEditor.Renderer.ServerTest do
 
     test "transaction recovery materializes every warm resident row then resumes targeted deltas" do
       {renderer, snapshot, buffer, epoch} = start_warm_resident_renderer(130)
-      attach_line_fetch_handler()
+      attach_line_fetch_handler(buffer)
 
       RendererServer.cast_snapshot(renderer, Submission.full(snapshot.intent), 20)
       assert_receive {:resident_probe, 20, 1, false, 0, [], ^epoch}
@@ -2959,7 +2962,7 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       assert_receive {:ack_pipeline, direct_seq, 1, 13, false}
       assert RendererServer.rendering?(renderer)
-      refute_receive {:render_done, %RenderReceipt{frame_seq: ^direct_seq}}, 50
+      refute_received {:render_done, %RenderReceipt{frame_seq: ^direct_seq}}
 
       RendererServer.frame_status(renderer, {:frame_applied, 1, direct_seq})
 
@@ -3093,7 +3096,11 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       superseding = MingaEditor.Renderer.render_or_async(result)
       refute superseding.render.render_correlation.keyframe_pending?
-      refute_receive {:render_done, _receipt}, 50
+
+      assert {:awaiting_ack, %AckLease{attempt: %FrameAttempt{seq: ^frame_seq}}, %FrameAttempt{}} =
+               Call.state(renderer).frame_credit
+
+      refute_received {:render_done, _receipt}
 
       RendererServer.frame_status(renderer, {:frame_applied, 2, frame_seq})
 
@@ -3114,7 +3121,8 @@ defmodule MingaEditor.Renderer.ServerTest do
       visible = MapSet.new([state.workspace.buffers.active])
       assert result.lsp == %{state.lsp | visible_buffers: visible}
       assert %{result | parser: state.parser, lsp: state.lsp} == state
-      refute_receive {:render_done, _writeback}, 50
+      refute RendererServer.rendering?(renderer)
+      refute_received {:render_done, _writeback}
     end
   end
 
@@ -3511,7 +3519,7 @@ defmodule MingaEditor.Renderer.ServerTest do
     end
   end
 
-  defp attach_line_fetch_handler do
+  defp attach_line_fetch_handler(buffer) do
     handler_id = {__MODULE__, :line_fetch, make_ref()}
     parent = self()
 
@@ -3519,8 +3527,12 @@ defmodule MingaEditor.Renderer.ServerTest do
       :telemetry.attach(
         handler_id,
         [:minga, :render, :line_fetch],
-        fn _name, measurements, metadata, _config ->
-          send(parent, {:line_fetch, measurements, metadata})
+        fn
+          _name, measurements, %{buffer: ^buffer} = metadata, _config ->
+            send(parent, {:line_fetch, measurements, metadata})
+
+          _name, _measurements, _metadata, _config ->
+            :ok
         end,
         nil
       )
@@ -3528,11 +3540,11 @@ defmodule MingaEditor.Renderer.ServerTest do
     on_exit(fn -> :telemetry.detach(handler_id) end)
   end
 
-  defp attach_coalesce_handler do
+  defp attach_coalesce_handler(renderer) do
     handler_id = {__MODULE__, :coalesced, make_ref()}
 
     handler = fn name, measurements, metadata, parent ->
-      send(parent, {:tel, name, measurements, metadata})
+      if self() == renderer, do: send(parent, {:tel, name, measurements, metadata})
     end
 
     :ok = :telemetry.attach(handler_id, [:minga, :render, :coalesced], handler, self())

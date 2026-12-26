@@ -57,17 +57,16 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
   end
 
   @tag draft_loaded: false
-  test "SPC a v opens the conversation with the composer focused in Insert", %{editor_ctx: ctx} do
+  test "Enter sends from the new Insert composer; Alt+Enter adds a newline while typing", %{
+    editor_ctx: ctx
+  } do
     state = editor_state(ctx)
     assert state.workspace.agent_ui.panel.input_focused
     assert editor_mode(ctx) == :insert
     assert state.workspace.keymap_scope == :agent
-  end
 
-  test "Enter sends from Insert; Alt+Enter adds a newline while typing", %{
-    editor_ctx: ctx,
-    session: session
-  } do
+    session = await_session(ctx)
+    configure_model(ctx)
     send_keys_async(ctx, "first")
     send_key_sync(ctx, 13, @alt)
     send_keys_sync(ctx, "second")
@@ -100,7 +99,7 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     await_prompt(ctx, "")
   end
 
-  test "with :chat_enter_sends off, Alt+Enter queues while Minga works", %{
+  test "with :chat_enter_sends off, Alt+Enter queues and Cmd+Enter steers one working turn", %{
     editor_ctx: ctx,
     session: session,
     options: options
@@ -114,6 +113,11 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     send_key_sync(ctx, 13, @alt)
     await_prompt(ctx, "")
     assert Session.get_queued_messages(session) == {[], ["later"]}
+
+    send_keys_async(ctx, "steer")
+    send_key_sync(ctx, 13, @cmd)
+    await_prompt(ctx, "")
+    assert Session.get_queued_messages(session) == {["steer"], ["later"]}
   end
 
   test "a pending count or operator keeps Enter for Vim instead of sending", %{
@@ -133,45 +137,34 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     assert prompt(ctx) == "one\ntwo\nthree"
   end
 
-  test "Cmd+Enter sends from Insert, and Ctrl+Enter steers while Minga works", %{
-    editor_ctx: ctx,
-    session: session
-  } do
+  test "Cmd+Enter starts the turn; Ctrl+Enter and Ctrl+X Ctrl+S steer without swallowing unmatched keys",
+       %{
+         editor_ctx: ctx,
+         session: session
+       } do
     send_keys_async(ctx, "start")
     send_key_sync(ctx, 13, @cmd)
     assert user_messages(session) == ["start"]
     await_working(ctx)
 
-    send_keys_async(ctx, "steer")
+    send_keys_async(ctx, "first steer")
     send_key_sync(ctx, 13, @ctrl)
     await_prompt(ctx, "")
-    assert Session.get_queued_messages(session) == {["steer"], []}
-  end
+    assert Session.get_queued_messages(session) == {["first steer"], []}
 
-  test "Ctrl+X Ctrl+S steers while Minga works, from any terminal", %{
-    editor_ctx: ctx,
-    session: session
-  } do
-    send_keys_async(ctx, "start")
-    send_key_sync(ctx, 13, @cmd)
-    await_working(ctx)
-
-    send_keys_async(ctx, "steer")
-    send_key_sync(ctx, ?x, @ctrl)
-    send_key_sync(ctx, ?s, @ctrl)
-    await_prompt(ctx, "")
-    assert Session.get_queued_messages(session) == {["steer"], []}
-  end
-
-  test "Ctrl+X followed by a letter types the letter", %{editor_ctx: ctx, session: session} do
     send_keys_async(ctx, "ab")
     send_key_sync(ctx, ?x, @ctrl)
     send_keys_sync(ctx, "c")
     assert prompt(ctx) == "abc"
-    assert user_messages(session) == []
+    assert user_messages(session) == ["start"]
+
+    send_key_sync(ctx, ?x, @ctrl)
+    send_key_sync(ctx, ?s, @ctrl)
+    await_prompt(ctx, "")
+    assert Session.get_queued_messages(session) == {["first steer", "abc"], []}
   end
 
-  test "Cmd+Enter queues while Minga works, as Enter does", %{
+  test "Cmd+Enter and Enter add follow-ups to one working turn", %{
     editor_ctx: ctx,
     session: session
   } do
@@ -179,38 +172,13 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     send_key_sync(ctx, 13, @cmd)
     await_working(ctx)
 
-    send_keys_async(ctx, "later")
+    send_keys_async(ctx, "first")
     send_key_sync(ctx, 13, @cmd)
     await_prompt(ctx, "")
-    assert Session.get_queued_messages(session) == {[], ["later"]}
-  end
+    assert Session.get_queued_messages(session) == {[], ["first"]}
 
-  test "with :chat_enter_sends off, Cmd+Enter steers while Minga works", %{
-    editor_ctx: ctx,
-    session: session,
-    options: options
-  } do
-    Options.set(options, :chat_enter_sends, false)
-    send_keys_async(ctx, "start")
-    send_key_sync(ctx, 13, @cmd)
-    await_working(ctx)
-
-    send_keys_async(ctx, "steer")
-    send_key_sync(ctx, 13, @cmd)
-    await_prompt(ctx, "")
-    assert Session.get_queued_messages(session) == {["steer"], []}
-  end
-
-  test "Enter queues the next message while Minga works", %{
-    editor_ctx: ctx,
-    session: session
-  } do
-    send_keys_async(ctx, "start")
-    send_key_sync(ctx, 13, @cmd)
-    await_working(ctx)
-
-    queue(ctx, "later")
-    assert Session.get_queued_messages(session) == {[], ["later"]}
+    queue(ctx, "second")
+    assert Session.get_queued_messages(session) == {[], ["first", "second"]}
   end
 
   @tag :rendered
