@@ -15,6 +15,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
   alias ReqLLM.StreamChunk
 
   @moduletag :share_null_journal
+  @moduletag :share_artifact_runtime
   @source {:extension, :prefix_authority_fixture}
 
   test "the broker requires private driver proof and preserves the exact question across detach",

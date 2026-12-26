@@ -4,7 +4,7 @@ defmodule MingaAgent.Test.PrefixSessionCase do
 
   alias Minga.Config.Options
   alias Minga.Test.HandledObserver
-  alias MingaAgent.ArtifactSupervisor
+  alias MingaAgent.ArtifactRuntimeCase
   alias MingaAgent.Credentials
   alias MingaAgent.Event
   alias MingaAgent.EventLog
@@ -49,10 +49,16 @@ defmodule MingaAgent.Test.PrefixSessionCase do
         start_journal(name, Path.join(fixture_dir, "events"), store_backend: NullEventLogBackend)
       end
 
+    shared_artifact_runtime =
+      if context[:share_artifact_runtime] do
+        ArtifactRuntimeCase.start_artifact_runtime(Path.join(fixture_dir, "artifacts"))
+      end
+
     %{
       credential_opts: credential_opts,
       resolver_opts: resolver_opts,
-      shared_journal: shared_journal
+      shared_journal: shared_journal,
+      shared_artifact_runtime: shared_artifact_runtime
     }
   end
 
@@ -74,17 +80,10 @@ defmodule MingaAgent.Test.PrefixSessionCase do
     start_supervised!({ToolRegistry, name: registry})
     journal = journal_for_case(context, dir, suffix)
 
-    artifact_opts = [
-      name: unique_name("Artifacts", suffix),
-      root: Path.join(dir, "artifacts"),
-      quota: unique_name("Quota", suffix),
-      registry: unique_name("ArtifactRegistry", suffix),
-      store_supervisor: unique_name("ArtifactStores", suffix),
-      synchronous: :off
-    ]
+    runtime =
+      context.shared_artifact_runtime ||
+        ArtifactRuntimeCase.start_artifact_runtime(Path.join(dir, "artifacts"))
 
-    start_supervised!({ArtifactSupervisor, artifact_opts}, id: {:artifacts, suffix})
-    {:ok, runtime} = ArtifactSupervisor.runtime(artifact_opts)
     File.mkdir_p!(Path.join(dir, "project"))
 
     %{

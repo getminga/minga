@@ -27,6 +27,7 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
   alias ReqLLM.StreamChunk
 
   @moduletag :share_null_journal
+  @moduletag :share_artifact_runtime
 
   defmodule ShellResultBackend do
     @moduledoc false
