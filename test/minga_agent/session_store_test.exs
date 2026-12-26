@@ -2278,10 +2278,8 @@ defmodule MingaAgent.SessionStoreTest do
           pinned_ids: MapSet.new()
       }
 
-      assert :ok = SessionStore.save(data, config_dir, artifact_runtime: runtime)
-      path = Path.join(SessionStore.sessions_dir(config_dir), "#{id}.json")
-      hybrid = File.read!(path) |> JSON.decode!() |> Map.put("version", 3)
-      malformed = JSON.encode!(hybrid)
+      path = fixture_path(config_dir, id)
+      malformed = id |> version_six_record() |> Map.put("version", 3) |> JSON.encode!()
       File.write!(path, malformed)
 
       assert {:error, :invalid_session_record} =
@@ -2300,22 +2298,23 @@ defmodule MingaAgent.SessionStoreTest do
       {:ok, range} = Range.new(:full, :bytes, 0, 6, 6)
       {:ok, inline} = Output.new("inline", :complete, range)
       data = data_with_output(id, inline, Continuation.new())
-      assert :ok = SessionStore.save(data, config_dir, artifact_runtime: runtime)
-      path = Path.join(SessionStore.sessions_dir(config_dir), "#{id}.json")
-      current = File.read!(path) |> JSON.decode!()
-      [call] = current["messages"]
+      path = fixture_path(config_dir, id)
+      call = legacy_tool_message("test-call", "complete", "inline")
+      encoded_output = MingaAgent.Tool.Output.Codec.encode(inline)
 
       base =
-        current
-        |> Map.put("version", 3)
+        id
+        |> version_six_record()
         |> Map.delete("artifact_generation")
-        |> Map.put("messages", [Map.delete(call, "output")])
+        |> Map.put("messages", [call])
 
-      File.write!(path, JSON.encode!(base))
-      assert {:ok, _loaded} = SessionStore.load(id, config_dir, artifact_runtime: runtime)
+      for version <- [3, 4] do
+        File.write!(path, base |> Map.put("version", version) |> JSON.encode!())
+        assert {:ok, _loaded} = SessionStore.load(id, config_dir, artifact_runtime: runtime)
+      end
 
       for version <- [3, 4],
-          output <- [nil, call["output"]],
+          output <- [nil, encoded_output],
           location <- [:transcript, :branch] do
         message = Map.put(call, "output", output)
 

@@ -8,6 +8,7 @@ defmodule Minga.Buffer.RejectWriteTest do
   alias Minga.Buffer.CancellationGate
   alias Minga.Buffer.EditSource
   alias Minga.Buffer.FileMutation
+  alias Minga.Buffer.Persistence.Backing
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Buffer.TaskReject
   alias Minga.Events
@@ -176,20 +177,19 @@ defmodule Minga.Buffer.RejectWriteTest do
     end
 
     test "a different spelling of the same filesystem object does not bypass the fence", ctx do
-      buffer = start_buffer(ctx)
-      assert {:ok, _} = mutate(buffer, ctx.path, {:edit, [{"two", "TWO"}]})
-      assert {:ok, target, @task, 1} = Buffer.prepare_review(buffer, :latest)
-      assert {:ok, [_]} = Buffer.reject_from_review_buffer(buffer, target, :reject)
-      assert :ok = GenServer.stop(buffer)
+      task_id = "alias-fence-#{System.unique_integer([:positive])}"
+      seal_file(ctx.path, task_id)
 
       alias_path = Path.join(ctx.dir, "FILE.txt")
-      # Case-insensitive volumes already resolve this spelling. On a case-sensitive
-      # volume, a hard link exercises the same filesystem identity check.
+      # On a case-sensitive volume a hard link provides a second name for the same inode.
       unless File.exists?(alias_path), do: File.ln!(ctx.path, alias_path)
-      reopened = start_buffer(%{ctx | path: alias_path})
 
-      assert {:error, :stopped} = mutate(reopened, alias_path, {:edit, [{"two", "late"}]})
-      assert File.read!(alias_path) == "one\ntwo\nthree\n"
+      assert {:error, :stopped} =
+               CancellationGate.check_review_write(alias_path, EditSource.minga(task_id, "late"))
+
+      other = Path.join(ctx.dir, "unrelated.txt")
+      File.write!(other, File.read!(ctx.path))
+      assert :ok = CancellationGate.check_review_write(other, EditSource.minga(task_id, "late"))
     end
 
     test "fenced descendants stay protected between directory visibility and move settlement",
@@ -349,19 +349,14 @@ defmodule Minga.Buffer.RejectWriteTest do
     end
 
     test "a failed move drops only its provisional destination fence", ctx do
-      buffer = start_buffer(ctx)
-      assert {:ok, _} = mutate(buffer, ctx.path, {:edit, [{"two", "TWO"}]})
-      reject_latest(buffer)
+      suffix = System.unique_integer([:positive])
+      source_task = "source-fence-#{suffix}"
+      destination_task = "destination-fence-#{suffix}"
       destination = Path.join(ctx.dir, "unmoved.txt")
-      target = start_buffer(%{ctx | path: destination}, allow_missing: true)
-      identity = {:buffer, destination}
-      other = EditSource.minga("other", "step")
-
-      assert {:ok, _} =
-               Buffer.conditional_mutate(target, :absent, {:create, "created"}, identity, other)
-
-      assert {:ok, offer, _, 1} = Buffer.prepare_review(target, :latest)
-      assert {:ok, [_]} = Buffer.reject_from_review_buffer(target, offer, :reject)
+      seal_file(ctx.path, source_task)
+      seal_file(destination, destination_task)
+      source_edit = EditSource.minga(source_task, "late")
+      destination_edit = EditSource.minga(destination_task, "late")
       test = self()
 
       move =
@@ -378,22 +373,17 @@ defmodule Minga.Buffer.RejectWriteTest do
         end)
 
       assert_receive {:rename_will_refuse, worker}
-      assert {:error, :stopped} = create(target, destination, "too early")
+      assert {:error, :stopped} = CancellationGate.check_review_write(destination, source_edit)
       send(worker, :refuse_rename)
       assert {:error, :exdev} = Task.await(move, wait_timeout())
 
-      assert {:error, :stopped} =
-               Buffer.conditional_mutate(
-                 target,
-                 :absent,
-                 {:create, "other task"},
-                 identity,
-                 other
-               )
+      assert :ok = CancellationGate.check_review_write(destination, source_edit)
 
-      assert {:ok, _} = create(target, destination, "unfenced")
-      assert {:error, :stopped} = mutate(buffer, ctx.path, {:replace, "still fenced"})
-      assert File.read!(destination) == "unfenced"
+      assert {:error, :stopped} =
+               CancellationGate.check_review_write(destination, destination_edit)
+
+      assert {:error, :stopped} = CancellationGate.check_review_write(ctx.path, source_edit)
+      refute File.exists?(destination)
       assert File.read!(ctx.path) == "one\ntwo\nthree\n"
     end
 
@@ -804,6 +794,12 @@ defmodule Minga.Buffer.RejectWriteTest do
 
     Task.async(fn -> TaskReject.decide_confirmed(entries, last, opts, {owner, nil}) end)
     |> Task.await(wait_timeout())
+  end
+
+  defp seal_file(path, task_id) do
+    assert {:ok, {name, _stamp} = snapshot} = Backing.observe(path)
+
+    assert :ok = CancellationGate.seal_review_reject(name, Backing.loaded(snapshot), [task_id])
   end
 
   defp reject_latest(buffer) do

@@ -56,7 +56,11 @@ defmodule Minga.Test.SessionCase do
 
   @spec start_test_session(keyword()) :: pid()
   def start_test_session(opts) do
-    opts = Keyword.put_new(opts, :persist?, false)
+    # New sessions do not need to scan the application's journal. Recovery tests can opt in.
+    opts =
+      opts
+      |> Keyword.put_new(:persist?, false)
+      |> Keyword.put_new(:recover_interrupted_work?, false)
 
     # A session keeps images and tool output in an artifact store; the application-wide one admits a fixed number of records.
     opts =
