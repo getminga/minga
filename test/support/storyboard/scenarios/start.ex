@@ -606,6 +606,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
               assert onb.finish.phase == :running
               refute onb.nav.can_back?
               refute onb.nav.can_next?
+              assert Enum.any?(onb.extras.finish_tasks, &(&1.id == "save_config"))
+              assert Enum.any?(onb.extras.finish_tasks, &(&1.id == "apply_config"))
               assert Enum.any?(onb.extras.finish_tasks, &(&1.status == :running))
               model
             end
@@ -633,6 +635,9 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
               assert onb.finish.phase == :failed
               assert onb.finish.can_retry?
               assert onb.finish.can_continue_to_home?
+
+              assert Enum.any?(onb.extras.finish_tasks, &(&1.id == "save_config"))
+              assert Enum.any?(onb.extras.finish_tasks, &(&1.id == "apply_config"))
 
               assert Enum.any?(
                        onb.extras.finish_tasks,

@@ -1926,6 +1926,7 @@ defmodule Minga.Test.Storyboard.Session do
 
     tasks = [
       %FinishTask{id: "save_config", label: "Save config.exs", status: :done, detail: ""},
+      %FinishTask{id: "apply_config", label: "Apply settings", status: :done, detail: ""},
       %FinishTask{
         id: "mcp_harnesses",
         label: "Register MCP (:read_only)",
@@ -1966,6 +1967,7 @@ defmodule Minga.Test.Storyboard.Session do
 
     tasks = [
       %FinishTask{id: "save_config", label: "Save config.exs", status: :done, detail: ""},
+      %FinishTask{id: "apply_config", label: "Apply settings", status: :done, detail: ""},
       %FinishTask{
         id: "mcp_harnesses",
         label: "Register MCP (:read_only)",
