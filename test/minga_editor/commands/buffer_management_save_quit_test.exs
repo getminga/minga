@@ -19,6 +19,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.Frontend.Protocol
+  alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Frontend, as: FrontendState
@@ -889,31 +890,23 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
   end
 
   test "native dirty quit ignores confirm_quit false and Cancel preserves the buffer" do
-    ctx = start_editor("draft")
-    buffer = active_buffer(ctx)
+    options = start_supervised!({Options, name: nil})
+    assert {:ok, false} = Options.set(options, :confirm_quit, false)
+
+    state = TestHelpers.base_state(content: "draft", rendering: :disabled)
+    state = %{state | interaction: MingaEditor.State.Interaction.new(options_server: options)}
+    state = install_lifecycle_port(state, lifecycle_port(self(), [:accepted, :accepted]))
+    buffer = state.workspace.buffers.active
     :ok = Buffer.insert_text(buffer, " changed")
-    state = editor_state(ctx)
-
-    previous_confirm_quit =
-      Minga.Config.Options.get(state.interaction.options_server, :confirm_quit)
-
-    on_exit(fn ->
-      Minga.Config.Options.set(
-        state.interaction.options_server,
-        :confirm_quit,
-        previous_confirm_quit
-      )
-    end)
-
-    assert {:ok, false} =
-             Minga.Config.Options.set(state.interaction.options_server, :confirm_quit, false)
 
     state = BufferManagement.handle_application_quit_request(state, 11)
+    assert_received {:lifecycle_attempt, :accepted, <<0x1A, _::16, 11::32, 0, _::binary>>}
     assert state.session.application_quit == {:awaiting_decision, 11}
     assert %QuitPrompt{origin: {:application, 11}, unsaved: 1} = state.session.pending_quit
     refute_received {:shutdown, 0}
 
     state = BufferManagement.execute(state, :quit_prompt_cancel)
+    assert_received {:lifecycle_attempt, :accepted, <<0x1A, _::16, 11::32, 2, _::binary>>}
     assert state.session.application_quit == :idle
     assert state.session.pending_quit == nil
     assert Buffer.dirty?(buffer)
@@ -1493,8 +1486,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     {:ok, listener} = :gen_tcp.listen(0, [:binary, packet: :line, active: false, reuseaddr: true])
     {:ok, tcp_port} = :inet.port(listener)
     on_exit(fn -> :gen_tcp.close(listener) end)
-    Options.set_for_filetype(:elixir, :formatter, barrier_formatter_command(tcp_port))
-    on_exit(&reset_options/0)
+    use_private_formatter(barrier_formatter_command(tcp_port))
 
     tasks = start_supervised!(Task.Supervisor)
 
@@ -1677,18 +1669,10 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     tmp_dir: root
   } do
     path = Path.join(root, "native-missing-formatter.ex")
-    File.write!(path, "original")
-    Options.set_for_filetype(:elixir, :formatter, "minga-missing-formatter-for-quit-test")
-    on_exit(&reset_options/0)
-    ctx = start_editor("original", file_path: path)
-    buffer = active_buffer(ctx)
-    assert Buffer.filetype(buffer) == :elixir
-    assert {:ok, _previous} = BufferProcess.set_option(buffer, :format_on_save, true)
-    :ok = Buffer.insert_text(buffer, " edited")
-
-    state = editor_state(ctx)
+    {state, buffer} = native_format_refusal_state(path, "minga-missing-formatter-for-quit-test")
     state = BufferManagement.handle_application_quit_request(state, 35)
     state = BufferManagement.handle_application_quit_decision(state, 35, :save)
+    assert_received {:lifecycle_attempt, :accepted, <<0x1A, _::16, 35::32, 3, _::binary>>}
 
     assert state.session.application_quit == :idle
     assert Buffer.dirty?(buffer)
@@ -1702,17 +1686,10 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
 
   test "native Save cancels when the formatter scheduler is unavailable", %{tmp_dir: root} do
     path = Path.join(root, "native-unavailable-scheduler.ex")
-    File.write!(path, "original")
-    Options.set_for_filetype(:elixir, :formatter, "cat")
-    on_exit(&reset_options/0)
-    ctx = start_editor("original", file_path: path)
-    buffer = active_buffer(ctx)
-    assert {:ok, _previous} = BufferProcess.set_option(buffer, :format_on_save, true)
-    :ok = Buffer.insert_text(buffer, " edited")
-
-    state = %{editor_state(ctx) | effect_scheduler: nil}
+    {state, buffer} = native_format_refusal_state(path, "cat")
     state = BufferManagement.handle_application_quit_request(state, 36)
     state = BufferManagement.handle_application_quit_decision(state, 36, :save)
+    assert_received {:lifecycle_attempt, :accepted, <<0x1A, _::16, 36::32, 3, _::binary>>}
 
     assert state.session.application_quit == :idle
     assert Buffer.dirty?(buffer)
@@ -1723,21 +1700,16 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
 
   test "native Save cancels when the formatter scheduler rejects admission", %{tmp_dir: root} do
     path = Path.join(root, "native-rejected-format.ex")
-    File.write!(path, "original")
-    Options.set_for_filetype(:elixir, :formatter, "cat")
-    on_exit(&reset_options/0)
-    ctx = start_editor("original", file_path: path)
-    buffer = active_buffer(ctx)
-    assert {:ok, _previous} = BufferProcess.set_option(buffer, :format_on_save, true)
-    :ok = Buffer.insert_text(buffer, " edited")
+    {state, buffer} = native_format_refusal_state(path, "cat")
 
     # A live scheduler with no Editor owner rejects admission.
     tasks = start_supervised!(Task.Supervisor)
     scheduler = start_supervised!({MingaEditor.EffectScheduler, task_supervisor: tasks})
 
-    state = %{editor_state(ctx) | effect_scheduler: scheduler}
+    state = %{state | effect_scheduler: scheduler}
     state = BufferManagement.handle_application_quit_request(state, 37)
     state = BufferManagement.handle_application_quit_decision(state, 37, :save)
+    assert_received {:lifecycle_attempt, :accepted, <<0x1A, _::16, 37::32, 3, _::binary>>}
 
     assert state.session.application_quit == :idle
     assert Buffer.dirty?(buffer)
@@ -2582,9 +2554,26 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
 
   defp lifecycle_port_loop(parent, []), do: lifecycle_port_loop(parent, [:accepted])
 
-  defp reset_options do
-    Options.reset()
-    Options.set(:clipboard, :none)
+  defp native_format_refusal_state(path, formatter) do
+    File.write!(path, "original")
+    use_private_formatter(formatter)
+    buffer = start_supervised!({BufferProcess, file_path: path, swap_dir: nil})
+    assert Buffer.filetype(buffer) == :elixir
+    assert {:ok, true} = BufferProcess.set_option(buffer, :format_on_save, true)
+    assert {:ok, 0} = BufferProcess.set_option(buffer, :auto_save_delay_ms, 0)
+    :ok = Buffer.insert_text(buffer, " edited")
+
+    state =
+      TestHelpers.base_state(buffer: buffer, rendering: :disabled)
+      |> install_lifecycle_port(lifecycle_port(self(), [:accepted, :accepted]))
+
+    {state, buffer}
+  end
+
+  defp use_private_formatter(formatter) do
+    options = start_supervised!({Options, name: nil})
+    Process.put(:minga_config_options, options)
+    assert {:ok, _} = Options.set_for_filetype(options, :elixir, :formatter, formatter)
   end
 
   defp fake_lsp_client(parent) do

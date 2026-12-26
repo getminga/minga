@@ -10,7 +10,10 @@ defmodule MingaEditor.ProjectHomeTest do
   alias Minga.Frontend.Adapter.GUI.EmptyStateEncoder
   alias Minga.RenderModel.UI.EmptyState
   alias Minga.Test.Call
+  alias MingaEditor.CommandStateHelpers
+  alias MingaEditor.EffectScheduler
   alias MingaEditor.Input.EmptyState, as: HomeInput
+  alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
@@ -19,6 +22,7 @@ defmodule MingaEditor.ProjectHomeTest do
   alias MingaEditor.State.Interaction
   alias MingaEditor.State.Launchpad
   alias MingaEditor.State.Windows
+  alias MingaEditor.UI.Picker.FetchEffect
   alias MingaEditor.{VimState, Window, WindowTree}
 
   setup tags do
@@ -75,6 +79,23 @@ defmodule MingaEditor.ProjectHomeTest do
 
   defp decoded_keys(state, keys) do
     Enum.reduce(keys, state, &decoded_input(&2, {:key_press, &1, 0}))
+  end
+
+  defp command_scheduler do
+    tasks = start_supervised!(Task.Supervisor)
+    scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
+    :ok = EffectScheduler.attach(scheduler, self())
+    scheduler
+  end
+
+  defp settle_home_picker(state, source) do
+    assert EffectScheduler.active?(state.effect_scheduler, FetchEffect)
+    state = CommandStateHelpers.settle_effects(state, FetchEffect)
+
+    assert {:picker, %{picker_ui: %{source: ^source, load_status: :ready}}} =
+             state.shell_runtime.state.modal
+
+    state
   end
 
   defp buffer_state(editing_model) do
@@ -205,44 +226,39 @@ defmodule MingaEditor.ProjectHomeTest do
     assert cua.workspace.launchpad.composer_focused?
   end
 
-  test "composer submit ignores empty text, preserves draft on :none provider, and starts chat when connected",
+  @tag :no_project_fixture
+  test "composer submit ignores empty text and preserves the draft when no provider is configured" do
+    state = home_state(home: [place: :outside, provider_status: :none])
+    state = %{state | effect_scheduler: command_scheduler()}
+    state = decoded_keys(state, ~c"i   " ++ [13])
+    assert HomeInput.showing_home?(state)
+    assert state.shell_runtime.state.modal == :none
+
+    source = MingaEditor.UI.Picker.AgentConnectionSource
+
+    state =
+      state
+      |> decoded_input(
+        {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep me"}}
+      )
+      |> decoded_input({:gui_action, {:surface_action, 192, 1, "composer_submit", 0}})
+      |> settle_home_picker(source)
+
+    assert state.workspace.launchpad.composer_text == "Keep me"
+    assert HomeInput.showing_home?(state)
+    state = decoded_keys(state, [27])
+    assert state.shell_runtime.state.modal == :none
+
+    state =
+      state
+      |> decoded_input({:gui_action, {:surface_action, 192, 1, "pick_model", 0}})
+      |> settle_home_picker(source)
+
+    assert state.workspace.launchpad.composer_text == "Keep me"
+  end
+
+  test "a connected Home composer sends its exact multiline draft once and opens the conversation",
        ctx do
-    no_prov =
-      open_home(ctx, agent_provider_module: nil, home: [place: :outside, provider_status: :none])
-
-    send_keys_sync(no_prov, "i   <CR>")
-    assert showing_home?(no_prov)
-
-    send(
-      no_prov.editor,
-      {:minga_input,
-       {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep me"}}}
-    )
-
-    send(
-      no_prov.editor,
-      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
-    )
-
-    assert editor_state(no_prov).workspace.launchpad.composer_text == "Keep me"
-    assert showing_home?(no_prov)
-
-    assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}} =
-             editor_state(no_prov).shell_runtime.state.modal
-
-    send_keys_sync(no_prov, "<Esc>")
-    assert editor_state(no_prov).shell_runtime.state.modal == :none
-
-    send(
-      no_prov.editor,
-      {:minga_input, {:gui_action, {:surface_action, 192, 1, "pick_model", 0}}}
-    )
-
-    assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}} =
-             editor_state(no_prov).shell_runtime.state.modal
-
-    assert editor_state(no_prov).workspace.launchpad.composer_text == "Keep me"
-
     connected =
       open_home(ctx,
         agent_provider_opts:
@@ -319,54 +335,56 @@ defmodule MingaEditor.ProjectHomeTest do
     refute_receive {:scripted_provider_prompt, _provider, _duplicate}
   end
 
-  test "input beyond the composer draft limit is handled visibly without losing the existing draft",
-       ctx do
-    editor = open_home(ctx, editing_model: :cua)
+  @tag :no_project_fixture
+  test "input beyond the composer draft limit is handled visibly without losing the existing draft" do
     existing = "Keep this existing draft"
-    send(editor.editor, {:minga_input, {:paste_event, existing}})
-    assert editor_state(editor).workspace.launchpad.composer_text == existing
+    limit = Launchpad.max_composer_bytes()
+    too_big = String.duplicate("x", limit)
 
-    too_big = String.duplicate("x", Launchpad.max_composer_bytes())
-    send(editor.editor, {:minga_input, {:paste_event, too_big}})
+    state = decoded_input(home_state(editing_model: :cua), {:paste_event, existing})
+    assert state.workspace.launchpad.composer_text == existing
 
-    assert editor_state(editor).workspace.launchpad.composer_text == existing
-    assert notice_message(editor) == Launchpad.composer_limit_notice()
+    state = decoded_input(state, {:paste_event, too_big})
+    assert state.workspace.launchpad.composer_text == existing
+    assert NoticeWorkflow.message(state) == Launchpad.composer_limit_notice()
 
-    # Each rejected input must publish its own notice.
-    Call.replace_state(editor.editor, &NoticeWorkflow.dismiss/1)
+    state =
+      state
+      |> NoticeWorkflow.dismiss()
+      |> decoded_input(
+        {:gui_action,
+         {:surface_action_payload, 192, 1, "composer_change", 0, 0, existing <> too_big}}
+      )
 
-    send(
-      editor.editor,
-      {:minga_input,
-       {:gui_action,
-        {:surface_action_payload, 192, 1, "composer_change", 0, 0, existing <> too_big}}}
-    )
+    assert state.workspace.launchpad.composer_text == existing
+    assert NoticeWorkflow.message(state) == Launchpad.composer_limit_notice()
 
-    assert editor_state(editor).workspace.launchpad.composer_text == existing
-    assert notice_message(editor) == Launchpad.composer_limit_notice()
+    state =
+      decoded_input(
+        state,
+        {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 1, ""}}
+      )
 
-    # Typing or inserting a newline at the exact limit must leave the draft intact.
-    send_gui_action_sync(editor, {:surface_action_payload, 192, 1, "composer_change", 0, 1, ""})
-    assert editor_state(editor).workspace.launchpad.composer_text == ""
+    assert state.workspace.launchpad.composer_text == ""
 
-    full_draft = String.duplicate("a", Launchpad.max_composer_bytes())
-    send(editor.editor, {:minga_input, {:paste_event, full_draft}})
-    assert editor_state(editor).workspace.launchpad.composer_text == full_draft
-    Call.replace_state(editor.editor, &NoticeWorkflow.dismiss/1)
+    full_draft = String.duplicate("a", limit)
+    state = decoded_input(state, {:paste_event, full_draft})
+    assert state.workspace.launchpad.composer_text == full_draft
 
-    send_keys_sync(editor, "z")
-    assert editor_state(editor).workspace.launchpad.composer_text == full_draft
-    assert notice_message(editor) == Launchpad.composer_limit_notice()
-
-    Call.replace_state(editor.editor, &NoticeWorkflow.dismiss/1)
-    send_gui_action_sync(editor, {:surface_action, 192, 1, "composer_insert_newline", 0})
-    assert editor_state(editor).workspace.launchpad.composer_text == full_draft
-    assert notice_message(editor) == Launchpad.composer_limit_notice()
+    for event <- [
+          {:key_press, ?z, 0},
+          {:gui_action, {:surface_action, 192, 1, "composer_insert_newline", 0}}
+        ] do
+      rejected = state |> NoticeWorkflow.dismiss() |> decoded_input(event)
+      assert rejected.workspace.launchpad.composer_text == full_draft
+      assert NoticeWorkflow.message(rejected) == Launchpad.composer_limit_notice()
+    end
   end
 
-  test "clicking All sessions opens the session picker from Home", ctx do
-    editor =
-      open_home(ctx,
+  @tag :no_project_fixture
+  test "clicking All sessions opens the session picker from Home" do
+    state =
+      home_state(
         home: [
           place: :project,
           recents: ["lib/a.ex"],
@@ -374,14 +392,15 @@ defmodule MingaEditor.ProjectHomeTest do
           recent_chats: [%{id: "chat", label: "Recent chat", live_state: :done, group: :earlier}]
         ]
       )
+      |> decoded_input({:gui_action, {:empty_state_activate, "action-agent_session_history"}})
 
-    send(
-      editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_activate, "action-agent_session_history"}}}
-    )
+    assert_session_picker(state)
+  end
 
-    assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentSessionSource}}} =
-             editor_state(editor).shell_runtime.state.modal
+  defp assert_session_picker(state) do
+    assert {:picker,
+            %{picker_ui: %{source: MingaEditor.UI.Picker.AgentSessionSource, load_status: :ready}}} =
+             state.shell_runtime.state.modal
   end
 
   @tag :no_project_fixture
@@ -485,24 +504,21 @@ defmodule MingaEditor.ProjectHomeTest do
     assert {:new_project, _payload} = opened.shell_runtime.state.modal
   end
 
-  test "SPC p n opens the window-level New project modal and Esc cancels it", ctx do
-    editor = open_home(ctx)
-    send_keys_sync(editor, "<Space>pn")
+  @tag :no_project_fixture
+  test "SPC p n opens the window-level New project modal and Cancel or Escape closes it" do
+    opened = decoded_keys(home_state(), ~c" pn")
+    assert {:new_project, %{path_text: ""}} = opened.shell_runtime.state.modal
 
-    assert {:new_project, payload} = editor_state(editor).shell_runtime.state.modal
-    assert payload.path_text == ""
+    changed =
+      decoded_input(opened, {:gui_action, {:surface_action_payload, 193, 1, "change", 0, 0, "~"}})
 
-    send(
-      editor.editor,
-      {:minga_input, {:gui_action, {:surface_action_payload, 193, 1, "change", 0, 0, "~"}}}
-    )
-
-    assert {:new_project, broad} = editor_state(editor).shell_runtime.state.modal
+    assert {:new_project, broad} = changed.shell_runtime.state.modal
     assert broad.error != ""
     refute broad.can_submit?
 
-    send(editor.editor, {:minga_input, {:gui_action, {:surface_action, 193, 1, "cancel", 0}}})
-    assert editor_state(editor).shell_runtime.state.modal == :none
+    cancelled = decoded_input(changed, {:gui_action, {:surface_action, 193, 1, "cancel", 0}})
+    assert cancelled.shell_runtime.state.modal == :none
+    assert decoded_keys(changed, [27]).shell_runtime.state.modal == :none
   end
 
   @tag :no_project_fixture
@@ -1524,18 +1540,23 @@ defmodule MingaEditor.ProjectHomeTest do
 
     @tag :no_project_fixture
     test "opening New project while GUI search is active claims prompt focus and handles Esc" do
-      editor = start_editor("hello\nworld", editing_model: :cua, rendering: :disabled)
-      searching = send_gui_action_sync(editor, {:search_focus, false})
+      state = %{buffer_state(:cua) | effect_scheduler: command_scheduler()}
+
+      searching =
+        state
+        |> decoded_input({:gui_action, {:search_focus, false}})
+        |> CommandStateHelpers.settle_effects(MingaEditor.Effects.GuiSearchBuild)
+
       assert MingaEditor.FocusOwner.derive(searching).responder == :search_query
 
-      opened = send_gui_action_sync(editor, {:execute_command, "project_new"})
+      opened = decoded_input(searching, {:gui_action, {:execute_command, "project_new"}})
       assert {:new_project, _} = opened.shell_runtime.state.modal
       assert %{responder: :editor_view, surface: :prompt} = MingaEditor.FocusOwner.derive(opened)
 
-      typed = send_keys_sync(editor, "~/code/app")
+      typed = decoded_keys(opened, ~c"~/code/app")
       assert {:new_project, %{path_text: "~/code/app"}} = typed.shell_runtime.state.modal
 
-      after_esc = send_key_sync(editor, 27)
+      after_esc = decoded_keys(typed, [27])
       assert after_esc.shell_runtime.state.modal == :none
       assert MingaEditor.FocusOwner.derive(after_esc).responder == :search_query
     end
@@ -1659,84 +1680,40 @@ defmodule MingaEditor.ProjectHomeTest do
   end
 
   describe "CUA Home All sessions footer reachability (#6133)" do
-    test "Tab and Down navigation reach All sessions with zero chats and Return activates it",
-         ctx do
-      editor =
-        open_home(ctx,
-          editing_model: :cua,
-          home: [place: :project, recents: [], git: nil, recent_chats: []]
-        )
-
-      assert editor_state(editor).workspace.launchpad.composer_focused?
-
-      # Tab blurs composer to list mode (first Next action).
-      after_tab = send_key_sync(editor, 9)
-      refute after_tab.workspace.launchpad.composer_focused?
-      assert after_tab.workspace.launchpad.focused_id == "action-project_find_file"
-
-      # Move down across the 4 project actions to reach All sessions.
-      Enum.each(1..4, fn _ -> send_key_sync(editor, 57_353) end)
-
-      state = editor_state(editor)
-      assert state.workspace.launchpad.focused_id == "action-agent_session_history"
-
-      model =
-        state
-        |> MingaEditor.Frontend.Emit.Context.from_editor_state()
-        |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
-
-      assert model.focused_id == "action-agent_session_history"
-      refute model.composer_focused?
-
-      # Return activates All sessions (opens AgentSessionSource picker).
-      send_key_sync(editor, 13)
-
-      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentSessionSource}}} =
-               editor_state(editor).shell_runtime.state.modal
-    end
-
-    test "Tab and Down navigation reach All sessions with many chats and Return activates it",
-         ctx do
+    @tag :no_project_fixture
+    test "Tab and Down reach the footer with empty and truncated recent chats, and Return opens Sessions" do
       many_chats =
         for i <- 1..60 do
           %{id: "c-#{i}", label: "Chat #{i}", live_state: :done, group: :earlier}
         end
 
-      editor =
-        open_home(ctx,
-          editing_model: :cua,
-          home: [place: :project, recents: ["lib/a.ex"], git: nil, recent_chats: many_chats]
-        )
+      for {recents, chats, first, shown_chats} <- [
+            {[], [], "action-project_find_file", 0},
+            {["lib/a.ex"], many_chats, "recent-1", EmptyState.max_recent_chats()}
+          ] do
+        state =
+          home_state(
+            editing_model: :cua,
+            home: [place: :project, recents: recents, git: nil, recent_chats: chats]
+          )
 
-      assert editor_state(editor).workspace.launchpad.composer_focused?
+        assert state.workspace.launchpad.composer_focused?
+        after_tab = decoded_keys(state, [9])
+        refute after_tab.workspace.launchpad.composer_focused?
+        assert after_tab.workspace.launchpad.focused_id == first
 
-      # Tab blurs composer to recent-1.
-      after_tab = send_key_sync(editor, 9)
-      refute after_tab.workspace.launchpad.composer_focused?
-      assert after_tab.workspace.launchpad.focused_id == "recent-1"
+        retained = EmptyStateBuilder.retained_chat_ids(after_tab)
+        assert length(retained) == shown_chats
+        steps = length(Launchpad.item_ids(after_tab.workspace.launchpad, retained)) - 1
+        focused = decoded_keys(after_tab, List.duplicate(57_353, steps))
+        assert focused.workspace.launchpad.focused_id == "action-agent_session_history"
 
-      retained = MingaEditor.RenderModel.UI.EmptyStateBuilder.retained_chat_ids(after_tab)
-      assert length(retained) == EmptyState.max_recent_chats()
+        model = home_empty_state(focused)
+        assert model.focused_id == "action-agent_session_history"
+        refute model.composer_focused?
 
-      next_to_history =
-        after_tab.workspace.launchpad |> Launchpad.item_ids(retained) |> Enum.at(-2)
-
-      focus_home_row(editor, next_to_history)
-
-      state = send_key_sync(editor, 57_353)
-      assert state.workspace.launchpad.focused_id == "action-agent_session_history"
-
-      model =
-        state
-        |> MingaEditor.Frontend.Emit.Context.from_editor_state()
-        |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
-
-      assert model.focused_id == "action-agent_session_history"
-
-      send_key_sync(editor, 13)
-
-      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentSessionSource}}} =
-               editor_state(editor).shell_runtime.state.modal
+        assert_session_picker(decoded_keys(focused, [13]))
+      end
     end
   end
 

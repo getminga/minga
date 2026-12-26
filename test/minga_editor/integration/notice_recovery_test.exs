@@ -220,27 +220,36 @@ defmodule MingaEditor.Integration.NoticeRecoveryTest do
   end
 
   test "unavailable reference recovery searches the exact word by key or pointer" do
-    for gesture <- [:keyboard, :pointer] do
-      session = drive_notice("code.references.no_server", width: 80, height: 24)
+    session = drive_notice("code.references.no_server", width: 80, height: 24)
 
-      try do
-        buffer = active_window_buffer(session.ctx)
-        assert Minga.LSP.SyncServer.clients_for_buffer(buffer) == []
-        [action] = Session.model(session).ui.status_bar.data.message_actions
-        assert action.key == "SPC s p"
+    try do
+      buffer = active_window_buffer(session.ctx)
+      assert Minga.LSP.SyncServer.clients_for_buffer(buffer) == []
 
-        session =
-          case gesture do
-            :keyboard -> Session.press(session, action.key)
-            :pointer -> Session.click(session, {:gui_action, {:execute_command, action.id}})
-          end
+      keyed = assert_reference_search(session, :keyboard)
+      reopened = keyed |> Session.press("esc") |> Session.press("SPC c D")
 
-        assert %{visible?: true, title: "Search project", query: "normalize_path"} =
-                 Session.model(session).ui.picker
-      after
-        Session.stop(session)
-      end
+      assert active_window_buffer(reopened.ctx) == buffer
+      assert_reference_search(reopened, :pointer)
+    after
+      Session.stop(session)
     end
+  end
+
+  defp assert_reference_search(session, gesture) do
+    [action] = Session.model(session).ui.status_bar.data.message_actions
+    assert action.key == "SPC s p"
+
+    session =
+      case gesture do
+        :keyboard -> Session.press(session, action.key)
+        :pointer -> Session.click(session, {:gui_action, {:execute_command, action.id}})
+      end
+
+    assert %{visible?: true, title: "Search project", query: "normalize_path"} =
+             Session.model(session).ui.picker
+
+    session
   end
 
   test "inspecting a presented notice exposes its full explanation and runs the exact recovery" do
@@ -265,41 +274,47 @@ defmodule MingaEditor.Integration.NoticeRecoveryTest do
   end
 
   test "failed search closes its prompt and both offered routes reuse the exact query" do
-    for route <- [:keyboard, :pointer] do
-      session = drive_notice("search.buffer.no_results")
+    session = drive_notice("search.buffer.no_results")
 
-      try do
-        before = Session.model(session)
-        buffer = active_window_buffer(session.ctx)
-        before_cursor = Buffer.cursor(buffer)
-        refute before.ui.minibuffer.visible?
-        assert before.mode == :normal
-        assert before.focus.surface == :editor
-
-        session = Session.press(session, "esc")
-        after_escape = Session.model(session)
-        refute after_escape.ui.minibuffer.visible?
-        assert after_escape.focus.surface == :editor
-        assert Buffer.cursor(buffer) == before_cursor
-
-        session = Session.press(session, "j")
-        assert elem(Buffer.cursor(buffer), 0) == elem(before_cursor, 0) + 1
-
-        session = Session.press(session, "/limit_lable ↩")
-        [action] = Session.model(session).ui.status_bar.data.message_actions
-
-        session =
-          case route do
-            :keyboard -> Session.press(session, "SPC s p")
-            :pointer -> Session.click(session, {:gui_action, {:execute_command, action.id}})
-          end
-
-        assert %{visible?: true, title: "Search project", query: "limit_lable"} =
-                 Session.model(session).ui.picker
-      after
-        Session.stop(session)
-      end
+    try do
+      keyed = assert_failed_search_recovery(session, :keyboard)
+      reopened = keyed |> Session.press("esc") |> Session.press("/limit_lable ↩")
+      assert_failed_search_recovery(reopened, :pointer)
+    after
+      Session.stop(session)
     end
+  end
+
+  defp assert_failed_search_recovery(session, route) do
+    before = Session.model(session)
+    buffer = active_window_buffer(session.ctx)
+    before_cursor = Buffer.cursor(buffer)
+    refute before.ui.minibuffer.visible?
+    assert before.mode == :normal
+    assert before.focus.surface == :editor
+
+    session = Session.press(session, "esc")
+    after_escape = Session.model(session)
+    refute after_escape.ui.minibuffer.visible?
+    assert after_escape.focus.surface == :editor
+    assert Buffer.cursor(buffer) == before_cursor
+
+    session = Session.press(session, "j")
+    assert elem(Buffer.cursor(buffer), 0) == elem(before_cursor, 0) + 1
+
+    session = Session.press(session, "/limit_lable ↩")
+    [action] = Session.model(session).ui.status_bar.data.message_actions
+
+    session =
+      case route do
+        :keyboard -> Session.press(session, "SPC s p")
+        :pointer -> Session.click(session, {:gui_action, {:execute_command, action.id}})
+      end
+
+    assert %{visible?: true, title: "Search project", query: "limit_lable"} =
+             Session.model(session).ui.picker
+
+    session
   end
 
   defp drive_notice(scenario, geometry \\ []) do
