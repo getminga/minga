@@ -475,11 +475,14 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
                 return .invalidPayload("Known New project modal surface actions must carry row id 0")
             }
         case .onboarding:
-            if ["next", "back", "finish", "skip", "cancel", "copy_config_preview"].contains(actionID), rowID != 0 {
+            if ["next", "back", "finish", "skip", "cancel", "copy_config_preview", "remote_host_add"].contains(actionID), rowID != 0 {
                 return .invalidPayload("Known onboarding unit surface actions must carry row id 0")
             }
-            if ["set_editing_model", "custom_font_focus", "set_font_ligatures"].contains(actionID), rowID > 1 {
+            if ["set_editing_model", "custom_font_focus", "set_font_ligatures", "remote_host_focus"].contains(actionID), rowID > 1 {
                 return .invalidPayload("Onboarding boolean/model surface actions require row id 0 or 1")
+            }
+            if actionID == "set_mcp_server", rowID > 2 {
+                return .invalidPayload("Onboarding set_mcp_server requires row id in 0..2")
             }
             if actionID == "set_font_size", rowID > 255 {
                 return .invalidPayload("Onboarding set_font_size requires row id in 0..255")
@@ -502,7 +505,7 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
             if actionID == "select_step", rowID != 0 || auxID != 0 || payload.isEmpty || payload.utf8.count > Int(UInt8.max) {
                 return .invalidPayload("Onboarding select_step requires row id 0, aux id 0, and a 1..255 byte payload")
             }
-            if ["set_theme", "set_font_family", "custom_font_change", "set_available_fonts"].contains(actionID), rowID != 0 || auxID != 0 {
+            if ["set_theme", "set_font_family", "custom_font_change", "set_available_fonts", "toggle_mcp_harness", "remote_host_change", "remote_host_remove"].contains(actionID), rowID != 0 || auxID != 0 {
                 return .invalidPayload("Onboarding payload surface actions must carry row id 0 and aux id 0")
             }
         }

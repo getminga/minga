@@ -41,6 +41,12 @@ public struct OnboardingView: View {
         case aiInputFocus(Bool)
         case retryFailed
         case openHome
+        case setMcpServer(UInt8)
+        case toggleMcpHarness(harnessID: String)
+        case remoteHostFocus(Bool)
+        case remoteHostChange(String)
+        case remoteHostAdd
+        case remoteHostRemove(hostID: String)
     }
 
     public static let minFontSize: Int = 6
@@ -190,7 +196,20 @@ public struct OnboardingView: View {
                                         )
                                     }
 
-                                    if activeStepID == "ai" {
+                                    if activeStepID == "integrations" {
+                                        let isFinishRunning = state.finish?.phase == 1
+                                        let isMcpLocked = isFinishRunning || (state.finish.map { $0.applyOutcome != 0 } ?? false)
+                                        OnboardingIntegrationsStepView(
+                                            integrations: state.integrations ?? OnboardingIntegrationsSection(),
+                                            configPreviewLines: state.configPreviewLines,
+                                            contentWidth: contentWidth,
+                                            isNarrow: isNarrow,
+                                            isFinishRunning: isFinishRunning,
+                                            isMcpLocked: isMcpLocked,
+                                            keyboard: keyboard,
+                                            sendAction: sendAction
+                                        )
+                                    } else if activeStepID == "ai" {
                                         OnboardingAiStepView(
                                             ai: state.ai ?? OnboardingAiSection(),
                                             configPreviewLines: state.configPreviewLines,
@@ -311,6 +330,25 @@ public struct OnboardingView: View {
             if newStep != "ai" {
                 sendAction?(.aiInputFocus(false))
             }
+            if newStep != "integrations" {
+                sendAction?(.remoteHostFocus(false))
+            }
+        }
+        .onChange(of: state.finish?.phase == 1) { _, isRunning in
+            if isRunning && activeStepID == "integrations" {
+                keyboard.focusedControl = nil
+                sendAction?(.remoteHostFocus(false))
+            }
+        }
+        .onChange(of: state.finish?.applyOutcome != 0) { _, isPostSave in
+            if isPostSave, let focused = keyboard.focusedControl {
+                switch focused {
+                case .mcpMode, .mcpHarness:
+                    keyboard.focusedControl = nil
+                default:
+                    break
+                }
+            }
         }
         .onDisappear {
             keyboard.unregister(from: focusPolicy)
@@ -322,6 +360,9 @@ public struct OnboardingView: View {
             keyboard.register(on: focusPolicy, accessibilityTarget: accessibilityAnchorBox.view)
             reportAvailableFontsIfNeeded()
         } else {
+            if activeStepID == "integrations" {
+                sendAction?(.remoteHostFocus(false))
+            }
             didReportFonts = false
             showOverflowWarnings = false
             keyboard.focusedControl = nil
@@ -378,6 +419,11 @@ final class OnboardingKeyboardController {
         case gatewayManualTools
         case gatewayManualAdd
         case gatewayManualRemove(String)
+        case mcpMode(UInt8)
+        case mcpHarness(String)
+        case remoteHostField
+        case remoteHostAdd
+        case remoteHostRemove(String)
         case copyConfigPreview
         case back
         case next
@@ -397,6 +443,7 @@ final class OnboardingKeyboardController {
                  .gatewayVerify, .gatewayClearToken, .gatewayDiscard, .gatewayModel,
                  .gatewayManualID, .gatewayManualContext, .gatewayManualMaxOutput,
                  .gatewayManualTools, .gatewayManualAdd, .gatewayManualRemove,
+                 .mcpMode, .mcpHarness, .remoteHostField, .remoteHostAdd, .remoteHostRemove,
                  .copyConfigPreview, .statusWarnings:
                 return true
             case .back, .next, .retryFailed, .openHome, .step, .skip:
@@ -413,6 +460,9 @@ final class OnboardingKeyboardController {
                 return false
             }
         }
+        var isTextField: Bool {
+            isAiTextField || self == .remoteHostField
+        }
     }
 
     struct AiActivation: Equatable {
@@ -424,6 +474,7 @@ final class OnboardingKeyboardController {
     var fontSizeFocusRequestID: Int = 0
     var customFontFocusRequestID: Int = 0
     var aiFieldFocusRequestID: Int = 0
+    var remoteHostFocusRequestID: Int = 0
     var pendingAiActivation: AiActivation?
     var copyConfigTriggerID: Int = 0
 
@@ -526,7 +577,28 @@ final class OnboardingKeyboardController {
             activeID = "keys"
         }
 
-        if activeID == "ai" {
+        if activeID == "integrations" {
+            let integrations = state.integrations ?? OnboardingIntegrationsSection()
+            let isMcpLocked = state.finish?.phase == 1 || (state.finish.map { $0.applyOutcome != 0 } ?? false)
+            if !isMcpLocked {
+                for mode: UInt8 in 0...2 {
+                    controls.append(.mcpMode(mode))
+                }
+                for harness in integrations.harnesses where harness.selectable {
+                    controls.append(.mcpHarness(harness.id))
+                }
+            }
+            controls.append(.remoteHostField)
+            if integrations.canAddRemote {
+                controls.append(.remoteHostAdd)
+            }
+            for host in integrations.remoteHosts {
+                controls.append(.remoteHostRemove(host.id))
+            }
+            if !state.configPreviewLines.isEmpty {
+                controls.append(.copyConfigPreview)
+            }
+        } else if activeID == "ai" {
             let ai = state.ai ?? OnboardingAiSection()
             for plugin in ai.plugins {
                 controls.append(.aiPlugin(plugin.id))
@@ -629,8 +701,12 @@ final class OnboardingKeyboardController {
         } else {
             nextIndex = backward ? controls.count - 1 : 0
         }
+        let previous = focusedControl
         let target = controls[nextIndex]
         focusedControl = target
+        if previous == .remoteHostField && target != .remoteHostField {
+            sendAction?(.remoteHostFocus(false))
+        }
         if target == .fontSizeField {
             fontSizeFocusRequestID &+= 1
         } else if target == .customFontField {
@@ -639,6 +715,9 @@ final class OnboardingKeyboardController {
         } else if target.isAiTextField {
             aiFieldFocusRequestID &+= 1
             sendAction?(.aiInputFocus(true))
+        } else if target == .remoteHostField {
+            remoteHostFocusRequestID &+= 1
+            sendAction?(.remoteHostFocus(true))
         }
     }
 
@@ -661,10 +740,10 @@ final class OnboardingKeyboardController {
             return activate(focusedControl, state: state)
         }
         if mods.isEmpty, event.keyCode == 36,
-           activeStepID(for: state) == "ai",
            let focusedControl,
            focusedControl != .next,
-           !focusedControl.isAiTextField {
+           !focusedControl.isTextField,
+           activeStepID(for: state) == "ai" || activeStepID(for: state) == "integrations" {
             return activate(focusedControl, state: state)
         }
 
@@ -722,10 +801,29 @@ final class OnboardingKeyboardController {
         case .fontSizeIncrease:
             stepFontSize(delta: 1)
             return true
-        case .fontSizeField, .customFontField,
+        case .fontSizeField, .customFontField, .remoteHostField,
              .apiKeyField, .gatewayName, .gatewayBaseURL, .gatewayToken,
              .gatewayManualID, .gatewayManualContext, .gatewayManualMaxOutput:
             return false
+        case .mcpMode(let mode):
+            let isMcpLocked = state.finish?.phase == 1 || (state.finish.map { $0.applyOutcome != 0 } ?? false)
+            guard !isMcpLocked else { return false }
+            sendAction?(.setMcpServer(mode))
+            return true
+        case .mcpHarness(let id):
+            let isMcpLocked = state.finish?.phase == 1 || (state.finish.map { $0.applyOutcome != 0 } ?? false)
+            guard !isMcpLocked,
+                  let harness = state.integrations?.harnesses.first(where: { $0.id == id }),
+                  harness.selectable else { return false }
+            sendAction?(.toggleMcpHarness(harnessID: id))
+            return true
+        case .remoteHostAdd:
+            guard state.integrations?.canAddRemote == true else { return false }
+            sendAction?(.remoteHostAdd)
+            return true
+        case .remoteHostRemove(let id):
+            sendAction?(.remoteHostRemove(hostID: id))
+            return true
         case .aiPlugin(let id):
             let selected = state.ai?.plugins.first(where: { $0.id == id })?.selected ?? false
             sendAction?(.toggleAiPlugin(pluginID: id, selected: !selected))
@@ -2293,6 +2391,8 @@ struct OnboardingTextField: NSViewRepresentable {
     let alignment: NSTextAlignment
     let wantsFocus: Bool
     var focusRequestID: Int = 0
+    var isEnabled: Bool = true
+    var blurRequestID: Int = 0
     var accessibilityLabel: String = ""
     var accessibilityIdentifier: String = ""
     var onFocusChange: ((Bool) -> Void)?
@@ -2339,7 +2439,9 @@ struct OnboardingTextField: NSViewRepresentable {
         )
         field.stringValue = text
         context.coordinator.seedLastSentText(text)
-        context.coordinator.reconcileFocusPolicy(focusPolicy, field: field, wantsFocus: wantsFocus, focusRequestID: focusRequestID)
+        context.coordinator.reconcileEnabledState(field: field, isEnabled: isEnabled)
+        context.coordinator.reconcileBlurRequest(field: field, blurRequestID: blurRequestID)
+        context.coordinator.reconcileFocusPolicy(focusPolicy, field: field, wantsFocus: isEnabled && wantsFocus, focusRequestID: focusRequestID)
         return field
     }
 
@@ -2364,8 +2466,10 @@ struct OnboardingTextField: NSViewRepresentable {
             placeholderColor: placeholderColor,
             alignment: alignment
         )
+        coordinator.reconcileEnabledState(field: field, isEnabled: isEnabled)
+        coordinator.reconcileBlurRequest(field: field, blurRequestID: blurRequestID)
         coordinator.reconcileTextIfIdle(field: field, nextText: text)
-        coordinator.reconcileFocusPolicy(focusPolicy, field: field, wantsFocus: wantsFocus, focusRequestID: focusRequestID)
+        coordinator.reconcileFocusPolicy(focusPolicy, field: field, wantsFocus: isEnabled && wantsFocus, focusRequestID: focusRequestID)
     }
 
     static func dismantleNSView(_ field: OnboardingNSTextField, coordinator: Coordinator) {
@@ -2390,6 +2494,7 @@ struct OnboardingTextField: NSViewRepresentable {
         private(set) var lastSentText: String?
         private var lastWantsFocus = false
         private var lastFocusRequestID = 0
+        private var lastBlurRequestID = 0
         private var retired = false
         private var suppressEndEditingCallbacks = false
         private var appliedPlaceholder: String?
@@ -2484,6 +2589,37 @@ struct OnboardingTextField: NSViewRepresentable {
                 appliedPlaceholder = placeholder
                 appliedPlaceholderColor = placeholderColor
             }
+        }
+
+        func reconcileEnabledState(field: NSTextField, isEnabled: Bool) {
+            if field.isEnabled != isEnabled {
+                field.isEnabled = isEnabled
+            }
+            if field.isEditable != isEnabled {
+                field.isEditable = isEnabled
+            }
+            if !isEnabled {
+                endEditingIfActive(field: field, notifyPolicy: true)
+            }
+        }
+
+        func reconcileBlurRequest(field: NSTextField, blurRequestID: Int) {
+            guard blurRequestID != lastBlurRequestID else { return }
+            lastBlurRequestID = blurRequestID
+            endEditingIfActive(field: field, notifyPolicy: true)
+        }
+
+        func endEditingIfActive(field: NSTextField, notifyPolicy: Bool = true) {
+            let wasEditing = isEditing || field.currentEditor() != nil
+            guard wasEditing else { return }
+            isEditing = false
+            suppressEndEditingCallbacks = true
+            focusPolicy?.unregisterLocalTextField(field)
+            field.window?.endEditing(for: field)
+            if notifyPolicy {
+                focusPolicy?.nativeTextEditingDidEnd()
+            }
+            suppressEndEditingCallbacks = false
         }
 
         func reconcileTextIfIdle(field: NSTextField, nextText: String) {

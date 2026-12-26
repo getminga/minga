@@ -859,4 +859,136 @@ public enum PreviewFixtures {
             finish: finish
         )
     }
+
+    public static func onboardingIntegrationsSnapshot(
+        theme: String = "catppuccin_frappe",
+        mcpMode: UInt8 = 1,
+        mcpSummary: String? = nil,
+        harnesses: [OnboardingMcpHarness]? = nil,
+        remoteHosts: [OnboardingRemoteHost] = [],
+        remoteDraft: String = "",
+        canAddRemote: Bool = false,
+        remoteError: String = "",
+        finish: OnboardingFinishResult = OnboardingFinishResult()
+    ) -> OnboardingSnapshot {
+        let base = onboardingAiSnapshot(theme: theme)
+        let steps = [
+            OnboardingStep(id: "keys", label: "Keys", subtitle: "Vim · SPC", completed: true),
+            OnboardingStep(id: "appearance", label: "Appearance", subtitle: "Frappé · 14", completed: true),
+            OnboardingStep(id: "ai", label: "AI and models", subtitle: "1 API key", completed: true),
+            OnboardingStep(id: "integrations", label: "Integrations", subtitle: mcpMode == 0 ? "Optional" : "MCP", completed: false),
+        ]
+        let header = OnboardingHeader(
+            headerSubtitle: base.header.headerSubtitle,
+            configPathDisplay: base.header.configPathDisplay,
+            saveError: "",
+            statusLabel: "4 of 4"
+        )
+        let resolvedSummary = mcpSummary ?? {
+            switch mcpMode {
+            case 0: return "Local MCP server is off. External AI tools cannot connect to Minga."
+            case 2: return "Agents can read open buffers and manage editor sessions over local MCP."
+            default: return "Agents can inspect open buffers, diagnostics, and project files in read-only mode."
+            }
+        }()
+        let resolvedHarnesses = harnesses ?? [
+            OnboardingMcpHarness(
+                id: "claude",
+                label: "Claude Code",
+                detected: false,
+                selectable: false,
+                selected: false,
+                installHint: "Install the Claude Code CLI (`claude` on PATH) to enable automatic MCP setup."
+            ),
+            OnboardingMcpHarness(
+                id: "antigravity",
+                label: "Antigravity",
+                detected: false,
+                selectable: true,
+                selected: false,
+                installHint: ""
+            ),
+            OnboardingMcpHarness(
+                id: "codex",
+                label: "Codex",
+                detected: false,
+                selectable: false,
+                selected: false,
+                installHint: "Install the Codex CLI (`codex` on PATH) to enable automatic MCP setup."
+            ),
+            OnboardingMcpHarness(
+                id: "cursor",
+                label: "Cursor",
+                detected: false,
+                selectable: true,
+                selected: false,
+                installHint: ""
+            ),
+        ]
+        let integrations = OnboardingIntegrationsSection(
+            mcpMode: mcpMode,
+            mcpSummary: resolvedSummary,
+            harnesses: resolvedHarnesses,
+            remoteHosts: remoteHosts,
+            remoteDraft: remoteDraft,
+            canAddRemote: canAddRemote,
+            remoteError: remoteError
+        )
+        let modeAtom = mcpMode == 0 ? ":off" : (mcpMode == 2 ? ":sessions" : ":read_only")
+        let configLines = [
+            OnboardingConfigPreviewLine(lineNumber: 1, isActiveStep: false, twistKind: 0, tokens: [
+                OnboardingToken(text: "use", tone: 16),
+                OnboardingToken(text: " Minga.Config", tone: 27),
+            ]),
+            OnboardingConfigPreviewLine(lineNumber: 2, isActiveStep: false, twistKind: 0, tokens: [
+                OnboardingToken(text: "set", tone: 16),
+                OnboardingToken(text: " :theme", tone: 23),
+                OnboardingToken(text: ", :\(theme)", tone: 23),
+            ]),
+            OnboardingConfigPreviewLine(lineNumber: 3, isActiveStep: false, twistKind: 0, tokens: [
+                OnboardingToken(text: "set", tone: 16),
+                OnboardingToken(text: " :font_family", tone: 23),
+                OnboardingToken(text: ", \"JetBrains Mono\"", tone: 19),
+            ]),
+            OnboardingConfigPreviewLine(lineNumber: 4, isActiveStep: false, twistKind: 0, tokens: [
+                OnboardingToken(text: "set", tone: 16),
+                OnboardingToken(text: " :font_size", tone: 23),
+                OnboardingToken(text: ", 14", tone: 20),
+            ]),
+            OnboardingConfigPreviewLine(lineNumber: 5, isActiveStep: true, twistKind: 2, tokens: [
+                OnboardingToken(text: "# Local MCP server for external harnesses", tone: 21),
+            ]),
+            OnboardingConfigPreviewLine(lineNumber: 6, isActiveStep: true, twistKind: 4, tokens: [
+                OnboardingToken(text: "set", tone: 16),
+                OnboardingToken(text: " :mcp_server", tone: 23),
+                OnboardingToken(text: ", \(modeAtom)", tone: 23),
+            ]),
+        ]
+        let nav = OnboardingNav(
+            canBack: true,
+            canNext: true,
+            nextLabel: "Finish",
+            nextKey: "↩",
+            backLabel: "Back",
+            backKey: "⌫",
+            skipLabel: "Skip with defaults",
+            skipKey: "esc",
+            footerMoveKey: "j/k",
+            footerMoveLabel: "move",
+            footerNextKey: "↩",
+            footerNextLabel: "finish"
+        )
+        return OnboardingSnapshot(
+            stepIndex: 3,
+            steps: steps,
+            header: header,
+            keys: base.keys,
+            appearance: base.appearance,
+            configPreviewLines: configLines,
+            nav: nav,
+            ai: base.ai,
+            finish: finish,
+            integrations: integrations
+        )
+    }
 }

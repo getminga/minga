@@ -14,8 +14,8 @@ defmodule MingaEditor.OnboardingStep4Test do
   alias MingaEditor.State.Onboarding.Integrations
 
   describe "per-platform step gating and managed-block hydration (AC 1)" do
-    test "keeps :integrations out of default enabled_steps on :macos and :gtk4 while opt-in works" do
-      assert Onboarding.enabled_steps(:macos) == [:keys, :appearance, :ai]
+    test "enables :integrations on :macos while keeping :gtk4 gated" do
+      assert Onboarding.enabled_steps(:macos) == [:keys, :appearance, :ai, :integrations]
       assert Onboarding.enabled_steps(:gtk4) == [:keys, :appearance, :ai]
 
       ctx = start_editor("")
@@ -1332,6 +1332,120 @@ defmodule MingaEditor.OnboardingStep4Test do
       st = OnboardingCommands.handle_remote_bootstrap_result(st, "dev@bad:2222", err_result)
       assert NoticeWorkflow.message(st) =~ "Remote setup failed for dev@bad:2222"
       assert Integrations.mcp_summary(:off) =~ "off"
+    end
+
+    test "ignores MCP mode and harness edits after Save while keeping pre-Save failure editable" do
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+      test_pid = self()
+
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      # Save succeeds with :sessions and cursor selected.
+      saved =
+        open_step4(st,
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_mcp_server(:sessions)
+        |> OnboardingCommands.toggle_mcp_harness("cursor")
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: nil,
+          async?: false,
+          live_mcp_mode_fun: fn -> :sessions end,
+          reconfigure_mcp_fun: fn mode -> {:ok, mode} end,
+          mcp_apply_fun: fn _targets, _opts ->
+            {:ok,
+             %{
+               "harnesses" => [
+                 %{
+                   "id" => "cursor",
+                   "name" => "Cursor",
+                   "status" => "configured",
+                   "target" => "~/.cursor/mcp.json"
+                 }
+               ]
+             }}
+          end
+        )
+
+      assert current_onboarding(saved).config_saved?
+      assert current_onboarding(saved).integrations.mcp_mode == :sessions
+
+      assert Enum.find(current_onboarding(saved).integrations.harnesses, &(&1.id == "cursor")).selected?
+
+      # Post-Save surface actions trying to flip MCP mode or toggle a harness are ignored.
+      after_edit =
+        saved
+        |> GuiActionHandler.dispatch({:surface_action, 194, 1, "set_mcp_server", 0})
+        |> GuiActionHandler.dispatch(
+          {:surface_action_payload, 194, 1, "toggle_mcp_harness", 0, 0, "cursor"}
+        )
+        |> GuiActionHandler.dispatch(
+          {:surface_action_payload, 194, 1, "toggle_mcp_harness", 0, 0, "antigravity"}
+        )
+
+      assert current_onboarding(after_edit).integrations.mcp_mode == :sessions
+
+      assert Enum.find(
+               current_onboarding(after_edit).integrations.harnesses,
+               &(&1.id == "cursor")
+             ).selected?
+
+      refute Enum.find(
+               current_onboarding(after_edit).integrations.harnesses,
+               &(&1.id == "antigravity")
+             ).selected?
+
+      # Pre-Save failure (config_saved? == false) keeps MCP mode and harness checkboxes editable.
+      ro_dir = Path.join(dir, "readonly")
+      File.mkdir_p!(ro_dir)
+      ro_config = Path.join(ro_dir, "config.exs")
+      ro_gui = Path.join(ro_dir, "gui_settings.exs")
+      File.chmod!(ro_dir, 0o555)
+      on_exit(fn -> File.chmod(ro_dir, 0o755) end)
+
+      failed_save =
+        open_step4(st,
+          origin: :setup,
+          config_path: ro_config,
+          gui_settings_path: ro_gui
+        )
+        |> OnboardingCommands.set_mcp_server(:sessions)
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: nil,
+          async?: false,
+          reconfigure_mcp_fun: fn mode ->
+            send(test_pid, {:unexpected_reconfigure, mode})
+            {:ok, mode}
+          end
+        )
+
+      refute_receive {:unexpected_reconfigure, _}
+      refute current_onboarding(failed_save).config_saved?
+      assert current_onboarding(failed_save).finish.phase == :failed
+      assert current_onboarding(failed_save).finish.apply_outcome == :pending
+
+      edited_after_fail =
+        failed_save
+        |> GuiActionHandler.dispatch({:surface_action, 194, 1, "set_mcp_server", 1})
+        |> GuiActionHandler.dispatch(
+          {:surface_action_payload, 194, 1, "toggle_mcp_harness", 0, 0, "antigravity"}
+        )
+
+      assert current_onboarding(edited_after_fail).integrations.mcp_mode == :read_only
+
+      assert Enum.find(
+               current_onboarding(edited_after_fail).integrations.harnesses,
+               &(&1.id == "antigravity")
+             ).selected?
     end
   end
 
