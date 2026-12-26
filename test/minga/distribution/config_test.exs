@@ -115,6 +115,35 @@ defmodule Minga.Distribution.ConfigTest do
 
       assert File.read!(path) == "[%{bad: true}]"
     end
+
+    test "serializes concurrent upserts on different ports without losing either entry" do
+      dir =
+        Path.join(
+          System.tmp_dir!(),
+          "minga-config-concurrent-#{System.unique_integer([:positive])}"
+        )
+
+      on_exit(fn -> File.rm_rf(dir) end)
+      path = Path.join(dir, "servers.exs")
+      cookie1 = :abcdefghijklmnopqrstuvwxyz123456
+      cookie2 = :zyxwvutsrqponmlkjihgfedcba654321
+
+      entries = [
+        %{name: "dev@box:22", node: :"minga_server@100.64.0.22", cookie: cookie1},
+        %{name: "dev@box:2222", node: :"minga_server@100.64.0.222", cookie: cookie2}
+      ]
+
+      results =
+        entries
+        |> Enum.map(fn entry ->
+          Task.async(fn -> Config.upsert(path, entry) end)
+        end)
+        |> Task.await_many(5_000)
+
+      assert results == [:ok, :ok]
+      loaded_names = path |> Config.load() |> Enum.map(& &1.name) |> MapSet.new()
+      assert loaded_names == MapSet.new(["dev@box:22", "dev@box:2222"])
+    end
   end
 
   @spec temp_file(String.t(), String.t()) :: String.t()

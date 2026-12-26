@@ -48,6 +48,9 @@ defmodule MingaEditor.Input.Onboarding do
       onboarding.ai_input_focused? ->
         {:handled, route_ai_input_key(state, cp)}
 
+      onboarding.integrations.remote_focused? ->
+        {:handled, route_remote_input_key(state, cp)}
+
       onboarding.custom_font_focused? ->
         {:handled, route_text_input_key(state, onboarding, cp, mods)}
 
@@ -87,6 +90,15 @@ defmodule MingaEditor.Input.Onboarding do
   defp route_ai_input_key(state, @escape), do: OnboardingCommands.set_ai_input_focus(state, false)
   defp route_ai_input_key(state, @enter), do: OnboardingCommands.set_ai_input_focus(state, false)
   defp route_ai_input_key(state, _cp), do: state
+
+  @spec route_remote_input_key(state(), non_neg_integer()) :: state()
+  defp route_remote_input_key(state, @escape),
+    do: OnboardingCommands.remote_host_focus(state, false)
+
+  defp route_remote_input_key(state, @enter),
+    do: OnboardingCommands.remote_host_focus(state, false)
+
+  defp route_remote_input_key(state, _cp), do: state
 
   @spec route_text_input_key(state(), Onboarding.t(), non_neg_integer(), non_neg_integer()) ::
           state()
