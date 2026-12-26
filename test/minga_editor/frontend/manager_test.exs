@@ -362,12 +362,14 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       # Stale request when nothing is in flight or generation/base mismatches is dropped
       send_port_data(pid, fake_port, <<0x08, 42::32, 7::32>>)
-      refute_receive {:minga_input, {:request_keyframe, _, _}}, 20
+      assert Manager.ready?(name)
+      refute_received {:minga_input, {:request_keyframe, _, _}}
 
       assert :accepted = Manager.send_render_commands(name, frame_commands(43, 42, 7))
       send_port_data(pid, fake_port, <<0x08, 41::32, 7::32>>)
       send_port_data(pid, fake_port, <<0x08, 42::32, 6::32>>)
-      refute_receive {:minga_input, {:request_keyframe, _, _}}, 20
+      assert Manager.ready?(name)
+      refute_received {:minga_input, {:request_keyframe, _, _}}
 
       send_port_data(pid, fake_port, <<0x08, 42::32, 7::32>>)
       assert_receive {:minga_input, {:request_keyframe, 42, 7}}
@@ -404,7 +406,8 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       # Exact publication base correlates rejected generation 7 without settling queued credit; wrong base is stale
       send_port_data(pid, fake_port, <<0x08, 41::32, 7::32>>)
-      refute_receive {:minga_input, {:request_keyframe, _, _}}, 20
+      assert Manager.ready?(name)
+      refute_received {:minga_input, {:request_keyframe, _, _}}
 
       send_port_data(pid, fake_port, <<0x08, 42::32, 7::32>>)
       assert_receive {:minga_input, {:request_keyframe, 42, 7}}
@@ -436,7 +439,8 @@ defmodule MingaEditor.Frontend.ManagerTest do
                )
 
       send_port_data(pid, fake_port, <<0x08, recovery_seq::32, 7::32>>)
-      refute_receive {:minga_input, {:request_keyframe, _, _}}, 20
+      assert Manager.ready?(name)
+      refute_received {:minga_input, {:request_keyframe, _, _}}
     end
 
     test "terminal rejection keeps subsequent request_keyframe inert" do
@@ -457,7 +461,8 @@ defmodule MingaEditor.Frontend.ManagerTest do
                       {:frame_rejected, 7, 43, 42, :resource_policy, :terminal_frontend_failure}}
 
       send_port_data(pid, fake_port, <<0x08, 42::32, 7::32>>)
-      refute_receive {:minga_input, {:request_keyframe, _, _}}, 20
+      assert Manager.ready?(name)
+      refute_received {:minga_input, {:request_keyframe, _, _}}
     end
 
     test "what a frontend said about itself reaches a subscriber that registers late, after its ready" do
@@ -498,8 +503,8 @@ defmodule MingaEditor.Frontend.ManagerTest do
       :ok = Manager.subscribe(name)
 
       assert_receive {:minga_input, {:ready, 100, 30, 0, :new_connection}}
-      refute_receive {:minga_input, {:frontend_foreground, _status}}, 50
-      refute_receive {:minga_input, {:terminal_report, _report}}, 50
+      refute_received {:minga_input, {:frontend_foreground, _status}}
+      refute_received {:minga_input, {:terminal_report, _report}}
     end
 
     test "duplicate ready in spawn mode while already ready is ignored" do
@@ -512,7 +517,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       send_port_data(pid, nil, ready_packet(120, 40))
       assert Manager.terminal_size(name) == {80, 24}
-      refute_receive {:minga_input, {:ready, _, _, _, _}}, 30
+      refute_received {:minga_input, {:ready, _, _, _, _}}
     end
 
     test "a frontend that said nothing about itself replays only its ready" do
@@ -524,8 +529,8 @@ defmodule MingaEditor.Frontend.ManagerTest do
       :ok = Manager.subscribe(name)
 
       assert_receive {:minga_input, {:ready, 80, 24, 0, :new_connection}}
-      refute_receive {:minga_input, {:frontend_foreground, _status}}, 50
-      refute_receive {:minga_input, {:terminal_report, _report}}, 50
+      refute_received {:minga_input, {:frontend_foreground, _status}}
+      refute_received {:minga_input, {:terminal_report, _report}}
     end
 
     test "duplicate subscriptions receive one copy of each event" do
@@ -537,7 +542,8 @@ defmodule MingaEditor.Frontend.ManagerTest do
       send_port_data(pid, nil, ready_packet(80, 24))
 
       assert_receive {:minga_input, {:ready, 80, 24, 0, :new_connection}}
-      refute_receive {:minga_input, {:ready, 80, 24, 0, _origin}}, 50
+      assert Manager.ready?(name)
+      refute_received {:minga_input, {:ready, 80, 24, 0, _origin}}
     end
   end
 
@@ -577,7 +583,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert message =~ "v#{current}"
       refute Manager.ready?(name)
       assert Manager.terminal_size(name) == nil
-      refute_receive {:minga_input, {:ready, 120, 40, 0, _origin}}, 50
+      refute_received {:minga_input, {:ready, 120, 40, 0, _origin}}
     end
 
     test "an admitted mismatch control revokes frames and invalidates their retry" do
@@ -620,7 +626,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       refute Manager.ready?(name)
       assert_receive {:port_command, true, <<0x18, _::binary>> = protocol_error}
       assert protocol_error =~ "this frontend speaks protocol v#{bad}"
-      refute_receive {:minga_input, {:ready, 120, 40, 0, _origin}}, 50
+      refute_received {:minga_input, {:ready, 120, 40, 0, _origin}}
 
       pressure = Call.state(pid).output_pressure
       assert pressure.current == nil
@@ -715,7 +721,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       refute Manager.ready?(name)
       assert Manager.terminal_size(name) == nil
-      refute_receive {:minga_input, {:ready, 120, 40, 0, _origin}}, 50
+      refute_received {:minga_input, {:ready, 120, 40, 0, _origin}}
     end
 
     test "resize event updates terminal size" do
@@ -791,7 +797,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       :ok = Manager.subscribe(name)
 
       assert_receive {:minga_input, {:ready, 120, 40, 0, :new_connection}}
-      refute_receive {:minga_input, {:ready, 80, 24, 0, _origin}}, 50
+      refute_received {:minga_input, {:ready, 80, 24, 0, _origin}}
     end
 
     test "no spurious ready when port is not yet ready" do
@@ -800,7 +806,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       :ok = Manager.subscribe(name)
 
-      refute_receive {:minga_input, {:ready, _, _, _, _}}, 50
+      refute_received {:minga_input, {:ready, _, _, _, _}}
     end
 
     @tag :heavy
@@ -838,7 +844,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       :ok = Manager.subscribe(name)
 
-      refute_receive {:minga_input, {:ready, _, _, _, _}}, 50
+      refute_received {:minga_input, {:ready, _, _, _, _}}
     end
   end
 
@@ -1174,9 +1180,9 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       send_port_data(pid, fake_port, <<0x0A, 1::32, 11::32>>)
       send_port_data(pid, fake_port, <<0x0A, 0xFFFFFFFF::32, 1::32>>)
-      refute_receive {:minga_input, {:frame_applied, _, _}}, 30
 
       pressure = Manager.output_pressure(name)
+      refute_received {:minga_input, {:frame_applied, _, _}}
       assert pressure.last_admitted_generation == 1
       assert pressure.last_admitted_frame_seq == 10
       assert pressure.last_applied_generation == 1
@@ -1201,9 +1207,9 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       assert Manager.reserve_recovery_context(name) == {6, 51}
       send_port_data(pid, fake_port, <<0x0A, 5::32, 50::32>>)
-      refute_receive {:minga_input, {:frame_applied, 5, 50}}, 30
 
       pressure = Manager.output_pressure(name)
+      refute_received {:minga_input, {:frame_applied, 5, 50}}
       assert pressure.minimum_ack_generation == 6
       assert pressure.last_admitted_generation == 5
       assert pressure.last_applied_generation == 5
@@ -1393,8 +1399,8 @@ defmodule MingaEditor.Frontend.ManagerTest do
       Agent.update(writable, fn _ -> true end)
       assert_receive {:clipboard_attempt, true, ^latest_general}
       assert_receive {:clipboard_attempt, true, ^find}
-      refute_receive {:clipboard_attempt, true, ^old_general}, 30
       assert Manager.output_pressure(name).control_batches == 0
+      refute_received {:clipboard_attempt, true, ^old_general}
     end
 
     test "an incompatible coalesced replacement triggers keyframe recovery instead of skipping its base" do

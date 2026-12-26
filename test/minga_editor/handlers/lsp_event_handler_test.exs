@@ -56,27 +56,6 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
   alias MingaEditor.Window
   alias MingaEditor.WindowTree
 
-  setup do
-    ShellRegistry.reset_for_test()
-    ShellRegistry.seed_builtin()
-
-    :ok =
-      ShellRegistry.register({:extension, :lsp_handler_fake_shell}, %{
-        id: :fake,
-        module: FakeShell,
-        display_name: "Fake",
-        description: "Fake shell",
-        capabilities: [:tui]
-      })
-
-    on_exit(fn ->
-      ShellRegistry.reset_for_test()
-      ShellRegistry.seed_builtin()
-    end)
-
-    :ok
-  end
-
   describe "handle/2" do
     test "scheduled code lens and inlay hint refresh uses the active buffer" do
       {state, inactive_path, active_path} = two_file_buffer_state()
@@ -755,7 +734,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       result = CodeActionSource.on_select(item, picker_state)
 
       assert NoticeWorkflow.message(result) =~ "target document changed"
-      refute_receive {:lsp_request, "workspace/executeCommand", _params, _caller, _ref}
+      assert_no_execute_command(client)
       assert Minga.Buffer.content(target) == "# pending review\n  active()\n"
     end
 
@@ -814,7 +793,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
                MingaEditor.handle_info({:effect_result, scheduler, outcome}, state)
 
       assert NoticeWorkflow.message(result) =~ "target document changed"
-      refute_receive {:lsp_request, "workspace/executeCommand", _params, _caller, _ref}
+      assert_no_execute_command(client)
       assert Minga.Buffer.content(target) == "# pending review\n  active()\n"
     end
 
@@ -867,7 +846,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
       result = CodeActionSource.on_select(%Item{id: {0, action, context}, label: "stale"}, state)
 
-      refute_receive {:lsp_request, "workspace/executeCommand", _params, _caller, _ref}
+      assert_no_execute_command(client)
 
       assert NoticeWorkflow.message(result) ==
                "Code action rejected because its source document changed"
@@ -901,7 +880,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       result =
         CodeActionSource.on_select(%Item{id: {0, action, context}, label: "invalid"}, state)
 
-      refute_receive {:lsp_request, "workspace/executeCommand", _params, _caller, _ref}
+      assert_no_execute_command(client)
       assert Minga.Buffer.content(buffer) == "hello\n"
       assert NoticeWorkflow.message(result) =~ "could not apply edits"
     end
@@ -937,7 +916,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
           picker_state
         )
 
-      refute_receive {:lsp_request, "workspace/executeCommand", _params, _caller, _ref}
+      assert_no_execute_command(client)
       assert Minga.Buffer.version(buffer) == version
       assert Minga.Buffer.content(buffer) == "hello\n"
       assert NoticeWorkflow.message(result) =~ "invalid workspace edit"
@@ -1107,7 +1086,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       stale_item = %Item{id: {0, action, first_context, first_generation}, label: "stale"}
       result = CodeActionSource.on_select(stale_item, unchanged)
 
-      refute_receive {:lsp_request, "workspace/executeCommand", _params, _caller, _ref}
+      assert_no_execute_command(client)
 
       assert NoticeWorkflow.message(result) ==
                "Code action rejected because its source document changed"
@@ -4195,6 +4174,19 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
   end
 
   defp switch_to_fake_shell(state) do
+    source = {:extension, :lsp_handler_fake_shell}
+
+    :ok =
+      ShellRegistry.register(source, %{
+        id: :fake,
+        module: FakeShell,
+        display_name: "Fake",
+        description: "Fake shell",
+        capabilities: [:tui]
+      })
+
+    on_exit(fn -> :ok = ShellRegistry.unregister(source, :fake) end)
+
     table = Module.concat(__MODULE__, "Sidebar#{System.unique_integer([:positive])}")
     start_supervised!({Sidebar, name: table, notify: false})
     extension_surfaces = ExtensionSurfaces.new(sidebar_registry: table)
@@ -4694,6 +4686,12 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       {FakeLspClient, {self(), valid_wire_version, workspace_baselines, encoding}},
       id: {:fake_lsp_client, make_ref()}
     )
+  end
+
+  defp assert_no_execute_command(client) do
+    # The client reports requests while handling their casts. This call is ordered after those casts.
+    _ = Call.state(client)
+    refute_received {:lsp_request, "workspace/executeCommand", _params, _caller, _ref}
   end
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)

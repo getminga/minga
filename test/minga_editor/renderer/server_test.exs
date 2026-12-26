@@ -121,28 +121,6 @@ defmodule MingaEditor.Renderer.ServerTest do
     def handle_info(_message, opts), do: {:noreply, opts}
   end
 
-  setup do
-    MingaEditor.Shell.Registry.reset_for_test()
-    MingaEditor.Shell.Registry.seed_builtin()
-
-    :ok =
-      MingaEditor.Shell.Registry.register({:extension, :fake_shell}, %{
-        id: :fake,
-        module: MingaEditor.Test.FakeShell,
-        display_name: "Fake Shell",
-        description: "Test shell",
-        default?: false,
-        capabilities: []
-      })
-
-    on_exit(fn ->
-      MingaEditor.Shell.Registry.reset_for_test()
-      MingaEditor.Shell.Registry.seed_builtin()
-    end)
-
-    :ok
-  end
-
   test "coalescing replaces older pending snapshots and emits telemetry" do
     renderer = start_renderer(self())
     attach_coalesce_handler()
@@ -3994,6 +3972,20 @@ defmodule MingaEditor.Renderer.ServerTest do
   end
 
   defp build_sync_shell_state(renderer_pid) do
+    source = {:extension, :fake_shell}
+
+    :ok =
+      MingaEditor.Shell.Registry.register(source, %{
+        id: :fake,
+        module: MingaEditor.Test.FakeShell,
+        display_name: "Fake Shell",
+        description: "Test shell",
+        default?: false,
+        capabilities: []
+      })
+
+    on_exit(fn -> :ok = MingaEditor.Shell.Registry.unregister(source, :fake) end)
+
     table = Module.concat(__MODULE__, "Sidebar#{System.unique_integer([:positive])}")
     start_supervised!({MingaEditor.Extension.Sidebar, name: table})
     state = build_editor_state(:tui, renderer_pid)

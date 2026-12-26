@@ -20,6 +20,15 @@ defmodule MingaEditor.OnboardingStep3Test do
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State.Onboarding
 
+  defp assert_failed_finish_worker(state) do
+    onboarding = current_onboarding(state)
+    assert Onboarding.finish_running?(onboarding)
+    ref = onboarding.finish_ref
+    assert_receive {:onboarding_finish_result, ^ref, {:error, result, _reason}, nil}
+    assert result.phase == :failed
+    assert result.recovery_text =~ "path is a directory"
+  end
+
   describe "per-platform step gating (AC 1)" do
     test "enables :ai and :integrations on both :macos and :gtk4" do
       assert Onboarding.enabled_steps(:macos) == [:keys, :appearance, :ai, :integrations]
@@ -985,10 +994,12 @@ defmodule MingaEditor.OnboardingStep3Test do
         |> OnboardingCommands.select_step(:ai)
         |> OnboardingCommands.set_theme(:astrodark)
 
+      # These actions must schedule the same worker. Stop it at the private source read, before it can
+      # reload the application-wide config. Separate tests exercise successful Save and Apply with a private loader.
+      File.mkdir!(config_path)
+
       assert {:handled, st_key} = OnboardingInput.handle_key(st, 13, 0)
-      assert Onboarding.finish_running?(current_onboarding(st_key))
-      assert_receive {:onboarding_finish_result, ref, _outcome, _digest}
-      assert ref == current_onboarding(st_key).finish_ref
+      assert_failed_finish_worker(st_key)
 
       st_action =
         MingaEditor.Handlers.GuiActionHandler.dispatch(
@@ -996,9 +1007,7 @@ defmodule MingaEditor.OnboardingStep3Test do
           {:surface_action, 194, 1, "finish", 0}
         )
 
-      assert Onboarding.finish_running?(current_onboarding(st_action))
-      assert_receive {:onboarding_finish_result, ref2, _outcome2, _digest2}
-      assert ref2 == current_onboarding(st_action).finish_ref
+      assert_failed_finish_worker(st_action)
 
       failed_onb =
         current_onboarding(st)
@@ -1014,9 +1023,7 @@ defmodule MingaEditor.OnboardingStep3Test do
           :onboarding_retry_failed
         )
 
-      assert Onboarding.finish_running?(current_onboarding(st_retry))
-      assert_receive {:onboarding_finish_result, ref3, _outcome3, _digest3}
-      assert ref3 == current_onboarding(st_retry).finish_ref
+      assert_failed_finish_worker(st_retry)
     end
 
     test "scoped Writer rollback keeps unrelated edit accepted during Finish and surfaces rollback errors" do
@@ -1638,11 +1645,17 @@ defmodule MingaEditor.OnboardingStep3Test do
       nav = OnboardingBuilder.build_model(down_onb, nil, :macos).nav
       assert nav.next_label == "Retry failed"
 
+      # The Apply-only worker must reject stale saved bytes without writing over them or contacting the global loader.
+      changed_source = "use Minga.Config\nset :font_size, 17\n"
+      File.write!(config_path, changed_source)
       assert {:handled, st_retry} = OnboardingInput.handle_key(st_down, 13, 0)
       assert Onboarding.finish_running?(current_onboarding(st_retry))
-      # A nil saved_digest proves Return triggered Apply-only Retry rather than a full re-Save.
-      assert_receive {:onboarding_finish_result, retry_ref, _outcome, nil}
-      assert retry_ref == current_onboarding(st_retry).finish_ref
+
+      retry_ref = current_onboarding(st_retry).finish_ref
+      assert_receive {:onboarding_finish_result, ^retry_ref, {:error, result, _reason}, nil}
+      assert result.apply_outcome == :rejected
+      assert result.recovery_text =~ "changed on disk"
+      assert File.read!(config_path) == changed_source
     end
 
     test "open_home/1 transitions to *home* even when a file tab was open behind Setup" do
