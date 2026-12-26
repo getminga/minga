@@ -1,6 +1,8 @@
 defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
   use Minga.Test.EditorCase, async: true, rendering: :disabled
 
+  import Minga.Test.ProjectMoveSessionGate, only: [blocking_session_loop: 3]
+
   alias Minga.Test.Call
   alias Minga.Test.SessionCase
   alias Minga.Test.SessionSlowMockProvider
@@ -302,102 +304,108 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
     refute ProjectMove.moving_session?(editor_state, session)
   end
 
-  test "keeps moving_session? active and /export guarded when a second request times out while Move 1 is still validating inside Session",
-       %{dir: dir, journal: journal} = ctx do
+  test "keeps moving_session? active and /export guarded when a second request times out during Move 1's Session commit",
+       %{dir: dir} = ctx do
     canon_source = project_dir!(dir, "overlap-guard-source")
     canon_target_1 = project_dir!(dir, "overlap-guard-target-1")
     canon_target_2 = project_dir!(dir, "overlap-guard-target-2")
-    ctx = start_move_editor(ctx, canon_source)
+    %{editor: editor} = start_move_editor(ctx, canon_source)
 
-    session_id = "session-overlap-guard-#{System.unique_integer([:positive])}"
-    on_start = gate_provider_start(canon_target_1)
+    session_id = "session-overlap-guard"
+    owner = self()
+    source = {:project, canon_source}
 
     session =
       start_supervised!(
-        {Session,
-         session_id: session_id,
-         provider: RestartGateProvider,
-         persist?: false,
-         hooks_enabled?: false,
-         event_log_server: journal,
-         recover_interrupted_work?: false,
-         model_name: "anthropic/claude-sonnet-4",
-         credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
-         provider_opts: [
-           working_folder: {:project, canon_source},
-           project_root: canon_source,
-           on_start: on_start
-         ]},
-        id: {:overlap_guard_session, System.unique_integer([:positive])}
+        {Task, fn -> blocking_session_loop(owner, source, :block_cwf_success) end}
       )
 
-    editor = ctx.editor
-
-    :sys.replace_state(editor, fn state ->
-      entry =
-        Conversation.new(session_id, state.workspace.agent_ui)
-        |> Conversation.attach(session)
-
-      configured =
-        state
-        |> Conversations.open(entry)
-        |> Conversations.open_in_split(session_id)
-        |> AgentLifecycle.sync_transcript()
-        |> Map.update!(:workspace, &SessionState.set_keymap_scope(&1, :agent))
-
-      ProjectMove.submit_target(configured, canon_target_1)
-    end)
-
-    assert_receive {:provider_restarting, gate_pid}
-
-    # Deliver Move 2's timeout at the worker reply boundary while Move 1 still holds Session.
-    # The single-move case below exercises the actual Session call deadline.
-    overlapping =
-      Call.replace_state(editor, fn state ->
-        ProjectMove.handle_tool_request(state, session_id, canon_target_2, false)
-      end)
-
-    assert {second_ref, ^session, ^canon_target_2, :tool} =
-             overlapping.agent_connection.preparing_project_moves[session_id]
-
-    attempt = %{ref: second_ref, session: session, started_while_in_flight?: true}
-
-    send(
-      editor,
-      {:project_move_event,
-       {:prepared, attempt, session_id, canon_target_2, :tool, {:error, :move_timed_out}}}
-    )
-
-    state_after_move_2 = Call.state(editor)
-
-    assert state_after_move_2.shell_runtime.state.notice.message ==
-             ProjectMove.format_error(:move_timed_out)
-
-    assert ProjectMove.moving_session?(state_after_move_2, session)
-
-    assert {:error, "Wait for the project move to finish before running this command."} =
-             SlashCommand.execute(state_after_move_2, "/export")
-
-    # Release Move 1 and confirm the move finishes cleanly and clears moving_session? once settled.
     :erlang.trace(editor, true, [:receive])
 
     try do
-      send(gate_pid, :proceed_restart)
+      Call.replace_state(editor, fn state ->
+        entry =
+          Conversation.new(session_id, state.workspace.agent_ui) |> Conversation.attach(session)
+
+        state
+        |> Conversations.open(entry)
+        |> Conversations.open_in_split(session_id)
+        |> ProjectMove.submit_target(canon_target_1)
+      end)
 
       assert_receive {:trace, ^editor, :receive,
                       {:project_move_event,
-                       {:moved, _, ^session_id, ^canon_target_1, :prompt,
+                       {:prepared, %{ref: first_ref}, ^session_id, ^canon_target_1, :prompt,
+                        prepared}}}
+
+      assert prepared == {:ready, source, {:existing, canon_target_1}}
+
+      receive do
+        {:change_working_folder_blocked, _worker, {:project, ^canon_target_1}} ->
+          :ok
+
+        {:trace, ^editor, :receive,
+         {:project_move_event, {:moved, %{ref: ^first_ref}, ^session_id, _, _, result}}} ->
+          flunk("Move 1 finished before entering the Session commit: #{inspect(result)}")
+      after
+        test_timeout() -> flunk("Move 1 did not enter the Session commit")
+      end
+
+      overlapping =
+        Call.replace_state(editor, fn state ->
+          ProjectMove.handle_tool_request(state, session_id, canon_target_2, false)
+        end)
+
+      assert {second_ref, ^session, ^canon_target_2, :tool} =
+               overlapping.agent_connection.preparing_project_moves[session_id]
+
+      # Use the worker's timeout reply without waiting for a wall-clock deadline. The adjacent
+      # real Session case tests the call deadline itself.
+      attempt = %{ref: second_ref, session: session, started_while_in_flight?: true}
+
+      send(
+        editor,
+        {:project_move_event,
+         {:prepared, attempt, session_id, canon_target_2, :tool, {:error, :move_timed_out}}}
+      )
+
+      state_after_move_2 = Call.state(editor)
+
+      assert state_after_move_2.shell_runtime.state.notice.message ==
+               ProjectMove.format_error(:move_timed_out)
+
+      assert {^first_ref, ^session, _, ^source, ^canon_target_1, false, :executing} =
+               state_after_move_2.agent_connection.in_flight_project_moves[session_id]
+
+      assert ProjectMove.moving_session?(state_after_move_2, session)
+
+      assert {:error, "Wait for the project move to finish before running this command."} =
+               SlashCommand.execute(state_after_move_2, "/export")
+
+      send(session, :unblock_cwf)
+
+      assert_receive {:trace, ^editor, :receive,
+                      {:project_move_event,
+                       {:moved, %{ref: ^first_ref}, ^session_id, ^canon_target_1, :prompt,
                         {:ok, ^canon_target_1, false, false}}}}
 
       assert_receive {:trace, ^editor, :receive,
-                      {:project_move_event, {:settled, _, ^session_id, _}}}
+                      {:project_move_event,
+                       {:settled, %{ref: ^second_ref}, ^session_id, :not_committed}}}
+
+      # The real worker includes an attempt epoch. Its reply is stale after the injected timeout.
+      assert_receive {:trace, ^editor, :receive,
+                      {:project_move_event,
+                       {:prepared, %{ref: ^second_ref, attempt_epoch: _}, ^session_id,
+                        ^canon_target_2, :tool, _}}}
+
+      final_state = Call.state(editor)
+      refute ProjectMove.moving_session?(final_state, session)
+      assert ProjectMove.pending_tool_moves(final_state) == %{}
+      assert Session.working_folder(session) == {:project, canon_target_1}
     after
       :erlang.trace(editor, false, [:receive])
     end
-
-    final_state = Call.state(editor)
-    refute ProjectMove.moving_session?(final_state, session)
-    assert Session.working_folder(session) == {:project, canon_target_1}
   end
 
   test "keeps moving_session? active and /export guarded after move times out while Session is still blocked in provider startup until Session settles",
