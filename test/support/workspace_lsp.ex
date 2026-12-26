@@ -43,8 +43,8 @@ defmodule Minga.Test.WorkspaceLsp do
     :ok
   end
 
-  @spec attach(pid(), Minga.LSP.PositionEncoding.encoding() | :initializing, map()) :: :ok
-  def attach(buffer, encoding \\ :utf16, capabilities \\ %{}) do
+  @spec attach(atom(), pid(), Minga.LSP.PositionEncoding.encoding() | :initializing, map()) :: :ok
+  def attach(sync_table, buffer, encoding, capabilities \\ %{}) do
     parent = self()
 
     client =
@@ -64,8 +64,8 @@ defmodule Minga.Test.WorkspaceLsp do
         raise "workspace LSP fixture did not start"
     end
 
-    SyncServer.put_clients(buffer, [client])
-    on_exit(fn -> SyncServer.remove_buffer(buffer) end)
+    SyncServer.put_clients(buffer, [client], sync_table)
+    on_exit(fn -> SyncServer.remove_buffer(buffer, sync_table) end)
   end
 
   # Enqueue these calls inside the buffer while it serves the command's first
