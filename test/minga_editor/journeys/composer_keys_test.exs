@@ -15,15 +15,7 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
   alias MingaAgent.Test.ModelSelectionFixture
   alias MingaAgent.ToolApproval.{Preview, Public, Target}
 
-  alias MingaEditor.Agent.{
-    DraftSave,
-    PromptBuffer,
-    QueueSurface,
-    QueueWorkflow,
-    Tasks,
-    TurnRequest,
-    UIState
-  }
+  alias MingaEditor.Agent.{DraftSave, PromptBuffer, QueueSurface, QueueWorkflow, Tasks, UIState}
 
   alias MingaEditor.CommandStateHelpers
   alias MingaEditor.EffectScheduler
@@ -409,7 +401,7 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
       |> refresh_input_queue([anchor, later], [])
 
     assert restored.workspace.agent_ui.queue.contents == %{pending: [anchor, later], removed: []}
-    refute EffectScheduler.active?(restored.effect_scheduler, TurnRequest)
+    refute_received {:"$gen_call", _, {:composer_send, _, _, _}}
   end
 
   @tag :input_boundary
@@ -452,7 +444,7 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
 
     assert restored.workspace.agent_ui.queue.contents == %{pending: [only], removed: []}
     assert FocusOwner.derive(restored).surface == :queue
-    refute EffectScheduler.active?(restored.effect_scheduler, TurnRequest)
+    refute_received {:"$gen_call", _, {:composer_send, _, _, _}}
   end
 
   test "after a stop, put back before and after restore the exact message and q returns to the unchanged composer",
