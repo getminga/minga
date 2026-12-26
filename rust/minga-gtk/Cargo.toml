@@ -103,6 +103,10 @@ name = "home_new_project_keyboard"
 harness = false
 
 [[test]]
+name = "new_project_modal"
+harness = false
+
+[[test]]
 name = "home"
 harness = false
 
