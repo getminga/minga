@@ -49,8 +49,16 @@ defmodule Minga.Test.ProjectMoveFixture do
 
   @spec portable_io(GenServer.server()) :: AgentConnection.project_move_io()
   def portable_io(coordinator) do
-    [git_backend: GitFixture, preserve_darwin_metadata?: false, move_coordinator: coordinator]
+    [
+      git_backend: GitFixture,
+      preserve_darwin_metadata?: false,
+      move_coordinator: coordinator,
+      sync_dir_fn: &portable_directory_sync/1
+    ]
   end
+
+  # Native scratch-transfer tests cover flush failures. Routing tests verify the staged bytes and paths.
+  defp portable_directory_sync(_path), do: :ok
 
   @spec portable_state(Path.t(), GenServer.server()) :: State.t()
   def portable_state(tmp_dir, coordinator) do
@@ -100,11 +108,16 @@ defmodule Minga.Test.ProjectMoveFixture do
     )
   end
 
-  defp start_journal(opts) do
+  @spec start_move_journal!(atom()) :: pid()
+  def start_move_journal!(name), do: start_journal(name, Minga.Test.TempDir.create!())
+
+  defp start_journal(opts), do: start_journal(nil, Keyword.fetch!(opts, :session_store_dir))
+
+  defp start_journal(name, dir) do
     start_supervised!(
       {EventLog,
-       name: nil,
-       db_dir: Keyword.fetch!(opts, :session_store_dir),
+       name: name,
+       db_dir: dir,
        retention_sweep?: false,
        health_check: :none,
        store_backend: NullEventLogBackend},

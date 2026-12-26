@@ -22,13 +22,18 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
   alias MingaEditor.UI.Prompt.MoveToProjectConfirm
 
   @move_coordinator __MODULE__.Claims
+  @journal __MODULE__.Journal
 
   setup_all do
     start_supervised!({MoveCoordinator, name: @move_coordinator})
+    start_move_journal!(@journal)
     :ok
   end
 
   defp recovery_state(dir), do: portable_state(dir, @move_coordinator)
+
+  defp start_move_session(opts),
+    do: start_session(Keyword.put_new(opts, :event_log_server, @journal))
 
   setup do
     %{tmp_dir: Minga.Test.TempDir.create!()}
@@ -412,7 +417,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
 
       # Replacement session reloads the persisted destination from SessionStore.
       new_r =
-        start_session(
+        start_move_session(
           session_id: id_r,
           provider_opts: [working_folder: {:project, canon_r}, project_root: canon_r]
         )
@@ -618,7 +623,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
 
       # Replacement session restarts still in Scratch (old_3 exited before persisting).
       new_3 =
-        start_session(
+        start_move_session(
           session_id: id_3,
           provider_opts: [working_folder: scratch_3, project_root: dir_3]
         )
@@ -725,7 +730,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
 
       # Session restarts to new_c (which persisted canon_c) before crash-reconcile completes.
       new_c =
-        start_session(
+        start_move_session(
           session_id: id_c,
           provider_opts: [working_folder: {:project, canon_c}, project_root: canon_c]
         )
@@ -1116,7 +1121,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
 
       # 3. new_m restarts in canon_a (Move A committed canon_a, Move B interrupted before canon_b).
       new_m =
-        start_session(
+        start_move_session(
           session_id: id_m,
           provider_opts: [working_folder: {:project, canon_a}, project_root: canon_a]
         )
@@ -1234,7 +1239,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
 
       # 4. new_2 restarts in canon_2 and consumes Move 2's recovery records cleanly.
       new_2 =
-        start_session(
+        start_move_session(
           session_id: id,
           provider_opts: [working_folder: {:project, canon_2}, project_root: canon_2]
         )
@@ -2663,7 +2668,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
       assert_receive {:change_working_folder_blocked, _worker_a, {:project, ^canon_a}}
 
       new_s =
-        start_session(
+        start_move_session(
           session_id: id,
           provider_opts: [working_folder: {:project, canon_a}, project_root: canon_a]
         )

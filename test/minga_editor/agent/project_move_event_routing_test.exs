@@ -44,13 +44,18 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
   alias MingaEditor.WindowTree
 
   @move_coordinator __MODULE__.Claims
+  @journal __MODULE__.Journal
 
   setup_all do
     start_supervised!({MoveCoordinator, name: @move_coordinator})
+    start_move_journal!(@journal)
     :ok
   end
 
   defp routing_state(dir), do: portable_state(dir, @move_coordinator)
+
+  defp start_move_session(opts),
+    do: start_session(Keyword.put_new(opts, :event_log_server, @journal))
 
   setup do
     %{tmp_dir: Minga.Test.TempDir.create!()}
@@ -73,21 +78,9 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
 
     store = Path.join(dir, "session-store")
 
-    {session_a, session_b} =
-      if Keyword.get(opts, :protocol_peers, false) do
-        {start_move_peer(scratch_a), start_move_peer(scratch_b)}
-      else
-        {start_session(
-           session_id: id_a,
-           session_store_dir: store,
-           provider_opts: [working_folder: scratch_a, project_root: dir_a]
-         ),
-         start_session(
-           session_id: id_b,
-           session_store_dir: store,
-           provider_opts: [working_folder: scratch_b, project_root: dir_b]
-         )}
-      end
+    peers = Keyword.get(opts, :protocol_peers, [])
+    session_a = start_chat(:a, peers, id_a, scratch_a, store)
+    session_b = start_chat(:b, peers, id_b, scratch_b, store)
 
     state =
       routing_state(dir)
@@ -108,6 +101,18 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       dir_a: dir_a,
       dir_b: dir_b
     }
+  end
+
+  defp start_chat(role, peers, id, {:scratch, path} = folder, store) do
+    if role in peers do
+      start_move_peer(folder)
+    else
+      start_move_session(
+        session_id: id,
+        session_store_dir: store,
+        provider_opts: [working_folder: folder, project_root: path]
+      )
+    end
   end
 
   defp start_move_peer(folder) do
@@ -251,7 +256,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         id_a: id_a,
         id_b: id_b,
         session_b: session_b
-      } = setup_two_scratch_conversations(dir, protocol_peers: true)
+      } = setup_two_scratch_conversations(dir, protocol_peers: [:a, :b])
 
       target = Path.join(dir, "spoofed-target")
 
@@ -323,7 +328,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         session_a: session_a
       } =
         setup_two_scratch_conversations(dir,
-          protocol_peers: true,
+          protocol_peers: [:a, :b],
           files_a: [{"draft.txt", "hello"}]
         )
 
@@ -395,7 +400,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         session_a: session_a
       } =
         setup_two_scratch_conversations(dir,
-          protocol_peers: true,
+          protocol_peers: [:a, :b],
           files_a: [{"notes.md", "notes"}]
         )
 
@@ -455,7 +460,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         session_a: session_a
       } =
         setup_two_scratch_conversations(dir,
-          protocol_peers: true,
+          protocol_peers: [:a, :b],
           files_a: [{"notes.md", "notes"}]
         )
 
@@ -522,7 +527,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         session_a: session_a
       } =
         setup_two_scratch_conversations(dir,
-          protocol_peers: true,
+          protocol_peers: [:a, :b],
           files_a: [{"proto.ex", "defmodule Proto do end"}]
         )
 
@@ -556,7 +561,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         session_a: session_a2
       } =
         setup_two_scratch_conversations(dir,
-          protocol_peers: true,
+          protocol_peers: [:a, :b],
           files_a: [{"proto.ex", "defmodule Proto do end"}]
         )
 
@@ -588,7 +593,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         session_a: session_a
       } =
         setup_two_scratch_conversations(dir,
-          protocol_peers: true,
+          protocol_peers: [:a, :b],
           files_a: [{"proto.ex", "defmodule Proto do end"}]
         )
 
@@ -630,7 +635,11 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         id_a: id_a,
         id_b: id_b,
         session_a: session_a
-      } = setup_two_scratch_conversations(dir, files_a: [{"proto.ex", "defmodule Proto do end"}])
+      } =
+        setup_two_scratch_conversations(dir,
+          protocol_peers: [:b],
+          files_a: [{"proto.ex", "defmodule Proto do end"}]
+        )
 
       target_1 = Path.join(dir, "scratch-open-stop")
       target_2 = Path.join(dir, "scratch-superseded")
@@ -725,16 +734,20 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         session_a: old_session_a,
         scratch_a: scratch_a,
         dir_a: dir_a
-      } = setup_two_scratch_conversations(dir, files_a: [{"proto.ex", "defmodule Proto do end"}])
+      } =
+        setup_two_scratch_conversations(dir,
+          protocol_peers: [:b],
+          files_a: [{"proto.ex", "defmodule Proto do end"}]
+        )
 
       new_session_a =
-        start_session(
+        start_move_session(
           session_id: id_a,
           provider_opts: [working_folder: scratch_a, project_root: dir_a]
         )
 
       third_session_a =
-        start_session(
+        start_move_session(
           session_id: id_a,
           provider_opts: [working_folder: scratch_a, project_root: dir_a]
         )
@@ -817,7 +830,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         scratch_a: scratch_a
       } =
         setup_two_scratch_conversations(dir,
-          protocol_peers: true,
+          protocol_peers: [:a, :b],
           files_a: [{"proto.ex", "defmodule Proto do end"}]
         )
 
@@ -890,7 +903,11 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         state: state,
         id_a: id_a,
         session_a: session_a
-      } = setup_two_scratch_conversations(dir, files_a: [{"proto.ex", "defmodule Proto do end"}])
+      } =
+        setup_two_scratch_conversations(dir,
+          protocol_peers: [:b],
+          files_a: [{"proto.ex", "defmodule Proto do end"}]
+        )
 
       target_a = Path.join(dir, "scratch-conflict-preempt")
 
@@ -932,7 +949,11 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         state: state,
         id_a: id_a,
         session_a: session_a
-      } = setup_two_scratch_conversations(dir, files_a: [{"proto.ex", "defmodule Proto do end"}])
+      } =
+        setup_two_scratch_conversations(dir,
+          protocol_peers: [:b],
+          files_a: [{"proto.ex", "defmodule Proto do end"}]
+        )
 
       repo_b = Path.join(dir, "file-tab-repo")
       File.mkdir_p!(Path.join(repo_b, ".git"))
@@ -1034,7 +1055,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         id_a: id_a,
         id_b: id_b,
         session_a: session_a
-      } = setup_two_scratch_conversations(dir)
+      } = setup_two_scratch_conversations(dir, protocol_peers: [:b])
 
       target_a = Path.join(dir, "busy-race-retried")
 
@@ -1101,7 +1122,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         state: state2,
         id_a: id_a2,
         session_a: session_a2
-      } = setup_two_scratch_conversations(dir)
+      } = setup_two_scratch_conversations(dir, protocol_peers: [:b])
 
       seeded =
         state2
@@ -1139,7 +1160,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         id_b: id_b,
         session_a: session_a,
         scratch_a: scratch_a
-      } = setup_two_scratch_conversations(dir)
+      } = setup_two_scratch_conversations(dir, protocol_peers: [:b])
 
       # Place targets outside ExUnit's tmp/ dir so Project.add records them in Project.known_projects.
       outside_base =
@@ -1247,7 +1268,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
 
       # A late {:moved, ...} from a replaced session pid after restart is also ignored.
       new_session_a =
-        start_session(
+        start_move_session(
           session_id: id_a,
           provider_opts: [working_folder: {:project, canon_2}, project_root: canon_2]
         )
@@ -1292,7 +1313,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
                        {:ok, _canon_3, true, false}} = late_old_incarnation_move}
 
       third_session_a =
-        start_session(
+        start_move_session(
           session_id: id_a,
           provider_opts: [working_folder: {:project, canon_2}, project_root: canon_2]
         )
@@ -1459,7 +1480,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         state: base_state,
         id_b: id_b,
         scratch_a: scratch_a
-      } = setup_two_scratch_conversations(dir)
+      } = setup_two_scratch_conversations(dir, protocol_peers: [:b])
 
       parent = self()
 
@@ -1578,7 +1599,11 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         state: base_state,
         id_b: id_b,
         scratch_a: scratch_a
-      } = setup_two_scratch_conversations(dir, files_a: [{"proto.ex", "defmodule Proto do end"}])
+      } =
+        setup_two_scratch_conversations(dir,
+          protocol_peers: [:b],
+          files_a: [{"proto.ex", "defmodule Proto do end"}]
+        )
 
       outside_base =
         Path.join(
@@ -1715,7 +1740,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         id_b: id_b,
         session_a: old_session_a,
         scratch_a: scratch_a
-      } = setup_two_scratch_conversations(dir)
+      } = setup_two_scratch_conversations(dir, protocol_peers: [:b])
 
       outside_base =
         Path.join(
@@ -1749,7 +1774,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert {:ok, %{status: :thinking}} = Conversations.fetch(bg_queued, id_a)
 
       new_idle_session_a =
-        start_session(
+        start_move_session(
           session_id: id_a,
           provider_opts: [working_folder: scratch_a, project_root: elem(scratch_a, 1)]
         )
@@ -1803,7 +1828,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert_receive {:change_working_folder_blocked, _worker_c, _}
 
       replacement_c =
-        start_session(
+        start_move_session(
           session_id: id_c,
           provider_opts: [
             working_folder: {:project, canon_committed},
@@ -1836,7 +1861,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         id_b: id_b,
         session_a: old_session_a,
         scratch_a: scratch_a
-      } = setup_two_scratch_conversations(dir)
+      } = setup_two_scratch_conversations(dir, protocol_peers: [:b])
 
       outside_base =
         Path.join(
@@ -1866,7 +1891,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         |> ConversationWorkflow.open(id_b)
 
       new_session_a =
-        start_session(
+        start_move_session(
           session_id: id_a,
           provider_opts: [working_folder: scratch_a, project_root: elem(scratch_a, 1)]
         )
@@ -1939,7 +1964,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       on_exit(fn -> send(old_u, :stop) end)
 
       new_u =
-        start_session(
+        start_move_session(
           session_id: id_u,
           provider_opts: [
             working_folder: {:project, canon_unrelated},
@@ -1984,7 +2009,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       %{
         state: base_state,
         id_b: id_b
-      } = setup_two_scratch_conversations(dir)
+      } = setup_two_scratch_conversations(dir, protocol_peers: [:b])
 
       outside_base =
         Path.join(
@@ -2025,7 +2050,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
                preparing_tool.agent_connection.preparing_project_moves[id_t]
 
       new_tool_pid =
-        start_session(
+        start_move_session(
           session_id: id_t,
           provider_opts: [working_folder: scratch_t, project_root: dir_t]
         )
@@ -2104,7 +2129,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
                preparing_prompt.agent_connection.preparing_project_moves[id_p]
 
       new_prompt_pid =
-        start_session(
+        start_move_session(
           session_id: id_p,
           provider_opts: [working_folder: scratch_p, project_root: dir_p]
         )
@@ -2180,13 +2205,13 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert_receive {:change_working_folder_blocked, _worker_d, _}
 
       pid_2 =
-        start_session(
+        start_move_session(
           session_id: id_d,
           provider_opts: [working_folder: scratch_d, project_root: dir_d]
         )
 
       pid_3 =
-        start_session(
+        start_move_session(
           session_id: id_d,
           provider_opts: [working_folder: scratch_d, project_root: dir_d]
         )
@@ -2229,7 +2254,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       %{
         state: base_state,
         id_b: id_b
-      } = setup_two_scratch_conversations(dir)
+      } = setup_two_scratch_conversations(dir, protocol_peers: [:b])
 
       outside_base =
         Path.join(
@@ -2285,7 +2310,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert_receive {:change_working_folder_blocked, _worker_a1, {:project, ^canon_a1}}
 
       new_a1 =
-        start_session(
+        start_move_session(
           session_id: id_a1,
           provider_opts: [working_folder: {:project, canon_a1}, project_root: canon_a1]
         )
@@ -2355,7 +2380,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert_receive {:change_working_folder_blocked, worker_a2, _}
 
       new_a2 =
-        start_session(
+        start_move_session(
           session_id: id_a2,
           provider_opts: [working_folder: {:project, canon_a2}, project_root: canon_a2]
         )
@@ -2397,7 +2422,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         id_a: id_a,
         session_a: session_a,
         scratch_a: scratch_a
-      } = setup_two_scratch_conversations(dir)
+      } = setup_two_scratch_conversations(dir, protocol_peers: [:b])
 
       outside_base =
         Path.join(
@@ -2689,7 +2714,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         state: base_state,
         id_a: id_a,
         session_a: session_a
-      } = setup_two_scratch_conversations(dir)
+      } = setup_two_scratch_conversations(dir, protocol_peers: [:b])
 
       outside_base =
         Path.join(
@@ -2848,7 +2873,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         session_a: session_a
       } =
         setup_two_scratch_conversations(dir,
-          protocol_peers: true,
+          protocol_peers: [:a, :b],
           files_a: [{"proto.ex", "defmodule ProtoBg do end"}]
         )
 
@@ -3063,7 +3088,11 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         state: base_state,
         session_a: session_a,
         id_a: id_a
-      } = setup_two_scratch_conversations(dir, files_a: [{"draft.txt", "hello"}])
+      } =
+        setup_two_scratch_conversations(dir,
+          protocol_peers: [:b],
+          files_a: [{"draft.txt", "hello"}]
+        )
 
       target_1 = Path.join(dir, "manual-prompt-retained-first")
       target_2 = Path.join(dir, "manual-prompt-entered-second")
@@ -3142,7 +3171,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         session_a: old_a,
         id_a: id_a,
         id_b: id_b
-      } = setup_two_scratch_conversations(dir, files_a: [])
+      } = setup_two_scratch_conversations(dir, protocol_peers: [:b], files_a: [])
 
       initial_root = Project.root(base_state.interaction.project_server)
       initial_tree = base_state.workspace.file_tree.project_root
@@ -3252,6 +3281,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         scratch_a: scratch_a
       } =
         setup_two_scratch_conversations(dir,
+          protocol_peers: [:b],
           files_a: [{"proto.ex", "defmodule ProtoClose do end"}]
         )
 
@@ -3313,7 +3343,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
     test "background move settling while Home is displayed refuses when a retained tab buffer holds pending edits",
          %{tmp_dir: dir} do
       %{state: base_state, session_a: session_a, id_a: id_a, dir_a: dir_a} =
-        setup_two_scratch_conversations(dir)
+        setup_two_scratch_conversations(dir, protocol_peers: [:b])
 
       File.mkdir_p!(dir_a)
       file = Path.join(dir_a, "pending.ex")
@@ -3388,7 +3418,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         id_b: id_b
       } =
         setup_two_scratch_conversations(dir,
-          protocol_peers: true,
+          protocol_peers: [:a, :b],
           files_a: [{"proto.ex", "defmodule ProtoBgStop do end"}]
         )
 
@@ -3448,7 +3478,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         id_a: id_a
       } =
         setup_two_scratch_conversations(dir,
-          protocol_peers: true,
+          protocol_peers: [:a, :b],
           files_a: [{"proto.ex", "defmodule ProtoDeletePrompt do end"}]
         )
 
@@ -3570,7 +3600,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
 
       # Replacement starts still in Scratch so the chat-only watch stays pending across the first read.
       new_a =
-        start_session(
+        start_move_session(
           session_id: id_a,
           provider_opts: [working_folder: scratch_a, project_root: dir_a]
         )
@@ -3729,7 +3759,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
 
       # old_1 restarts to new_1 (still in Scratch); Move 1 watch stays pending.
       new_1 =
-        start_session(
+        start_move_session(
           session_id: id_1,
           provider_opts: [working_folder: scratch_1, project_root: dir_1]
         )
@@ -3845,7 +3875,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert_receive {:change_working_folder_blocked, _worker_a, {:project, ^canon_a}}
 
       new_s =
-        start_session(
+        start_move_session(
           session_id: id,
           provider_opts: [working_folder: {:project, canon_a}, project_root: canon_a]
         )
@@ -4056,7 +4086,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
                after_exit.agent_connection.early_exit_scratch_checks[id]
 
       new_s =
-        start_session(
+        start_move_session(
           session_id: id,
           provider_opts: [working_folder: {:project, canon_a}, project_root: canon_a]
         )
