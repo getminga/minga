@@ -176,7 +176,8 @@ version = "2.0.0"
 # protocol_version 132 (#6131, #6132) appends generation(u32) and acknowledged_edit_seq(u32) to gui_new_project_modal (0xBD), optional trailing composer_generation(u32) and composer_acknowledged_edit_seq(u32) to gui_empty_state (0xA5, v3), and carries edit_seq (0..0xFFFF_FFFF, 0 = unsequenced default) in surface_action_payload (0x8A) aux_id for Home Hub (192 "composer_change") and New project modal (193 "change"), mirroring gui_picker so delayed echoes and deliberate resets carry distinct identities.
 # protocol_version 133 (#6182) extends gui_onboarding (0xBE) with Step 4 onboarding_integrations_section (MCP server mode and summary, harness entries with detection/selectability/latest Finish result, remote headless server entries preserving unspecified vs explicit port, draft host text, can_add_remote, and inline remote_error) appended after font_selection_seq, and documents the 6 Step 4 outbound actions on singleton surface 194 (surface_action 0x89 / surface_action_payload 0x8A, offer = 1) with zero new gui_action sub-opcodes.
 # protocol_version 134 (#6183) extends gui_onboarding (0xBE) with Step 5 onboarding_extras_section (Install minga CLI state, Agent safety approval mode preserving :all without silent downgrade, OS sandbox availability/copy/tooltip, optional editor extension catalog rows and Hex/Git source, and ordered ON FINISH task rows across all 7 statuses) appended after integrations, and documents the 5 Step 5 outbound actions on singleton surface 194 (surface_action 0x89 / surface_action_payload 0x8A, offer = 1) with zero new gui_action sub-opcodes, reusing onboarding_retry_failed (0xAF) and onboarding_open_home (0xB0).
-protocol_version = 134
+# protocol_version 135 (#6045) retires gui_hover_popup (0x81), gui_signature_help (0x82), gui_float_popup (0x83), gui_hover_action (0x96), gui_extension_panel (0x9D), gui_output_drawer (0xB4), gui_install_output_drawer (0xBA), output_drawer_row, install_stage, install_output_action, install_output_hint, install_output_line, popover outbound actions (0x3F, 0x50, 0x59, 0x7E), output drawer outbound actions (0x7C, 0x87), and legacy Home/New project/Onboarding outbound actions (0x8B..0xA2) in favor of gui_popover_card (0xBC), gui_structured_list (0xBB), surface_action (0x89), and surface_action_payload (0x8A).
+protocol_version = 135
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -983,31 +984,6 @@ framing = "len32"
 
 [[opcodes]]
 category = "gui_semantic"
-# Hover link styles 14/15 insert a link_action_id(u16) before the text.
-name = "gui_hover_popup"
-value = 0x81
-direction = "beam_to_frontend"
-consumers = ["swift", "go", "rust"]
-framing = "custom"
-
-[[opcodes]]
-category = "gui_semantic"
-name = "gui_signature_help"
-value = 0x82
-direction = "beam_to_frontend"
-consumers = ["swift", "go", "rust"]
-framing = "custom"
-
-[[opcodes]]
-category = "gui_semantic"
-name = "gui_float_popup"
-value = 0x83
-direction = "beam_to_frontend"
-consumers = ["swift", "go", "rust"]
-framing = "custom"
-
-[[opcodes]]
-category = "gui_semantic"
 name = "gui_split_separators"
 value = 0x84
 direction = "beam_to_frontend"
@@ -1064,15 +1040,6 @@ framing = "len16"
 
 [[opcodes]]
 category = "gui_semantic"
-# Payload: valid(u8); when set, offer_id(u64) + flags(u8: Actions=0x01, Focus=0x02, Copy=0x04, Close=0x08, Links=0x10) + open_label(string16) + open_key(string16) + actions_key(string16).
-name = "gui_hover_action"
-value = 0x96
-direction = "beam_to_frontend"
-consumers = ["swift", "go", "rust"]
-framing = "len16"
-
-[[opcodes]]
-category = "gui_semantic"
 name = "gui_config_state"
 value = 0x97
 direction = "beam_to_frontend"
@@ -1119,14 +1086,6 @@ framing = "len16"
 category = "gui_semantic"
 name = "gui_extension_overlay"
 value = 0x9C
-direction = "beam_to_frontend"
-consumers = ["swift", "go", "rust"]
-framing = "len16"
-
-[[opcodes]]
-category = "gui_semantic"
-name = "gui_extension_panel"
-value = 0x9D
 direction = "beam_to_frontend"
 consumers = ["swift", "go", "rust"]
 framing = "len16"
@@ -1319,14 +1278,6 @@ consumers = ["swift", "rust"]
 skip = { go = "Finder and Terminal.app actions are specific to native macOS" }
 framing = "len16"
 
-[[opcodes]]
-category = "gui_semantic"
-name = "gui_output_drawer"
-value = 0xB4
-direction = "beam_to_frontend"
-consumers = ["swift", "go", "rust"]
-framing = "len32"
-
 # Rich Review presentation, committed with the matching logical editor pane.
 [[opcodes]]
 category = "gui_semantic"
@@ -1366,18 +1317,6 @@ value = 0xB9
 direction = "beam_to_frontend"
 consumers = ["swift", "rust"]
 skip = { go = "Native tool-step metadata; transcript bodies and identities are unchanged." }
-framing = "len32"
-
-# One extension's installer output in a bottom drawer (#5792). Offer zero hides it; a retry starts a new run with a new offer.
-# The first packet for an offer and every keyframe replace the lines; later packets drop ids below first_retained_id and append newer lines.
-# Not drawn by any frontend yet: Swift skips it by its len32 framing and the Rust crate decodes it without a surface.
-[[opcodes]]
-category = "gui_semantic"
-name = "gui_install_output_drawer"
-value = 0xBA
-direction = "beam_to_frontend"
-consumers = ["swift", "rust"]
-skip = { go = "The Go TUI was removed in #5639; the install output drawer is a native GUI surface" }
 framing = "len32"
 
 # Generic resident structured list surface (#6045, #6046, #6054, #6056, #6057). Offer 0 hides only (surface_id, instance_id); otherwise offer names the displayed list instance.
@@ -1560,11 +1499,6 @@ name = "git_pull_and_retry"
 value = 0x3C
 
 [[gui_actions]]
-# Payload: offer_id(u64) + action_id(u16); 0 = Open, 1 = Act menu, 2–65532 = documentation link, 65533 = Focus, 65534 = Copy, 65535 = Close.
-name = "hover_open_action"
-value = 0x3F
-
-[[gui_actions]]
 # Payload retains target observation metadata and appends generation(u32).
 name = "file_tree_drop"
 value = 0x40
@@ -1608,10 +1542,6 @@ name = "font_size_adjust"
 value = 0x4E
 
 [[gui_actions]]
-name = "extension_panel_action"
-value = 0x50
-
-[[gui_actions]]
 name = "search_query"
 value = 0x51
 
@@ -1640,10 +1570,6 @@ value = 0x56
 [[gui_actions]]
 name = "extension_action"
 value = 0x58
-
-[[gui_actions]]
-name = "float_popup_dismiss"
-value = 0x59
 
 # A volume (external/network drive) is about to unmount. Payload carries the
 # mount path as string16 so the BEAM can protect buffers living under it.
@@ -1858,16 +1784,6 @@ value = 0x79
 name = "act_menu_target"
 value = 0x7A
 
-# offer:u64, stream_instance:u32, kind:u8, then a kind-specific target.
-[[gui_actions]]
-name = "output_drawer_action"
-value = 0x7C
-
-# Payload: nonzero offer_id(u64) of a compact code hover.
-[[gui_actions]]
-name = "hover_focus"
-value = 0x7E
-
 # Stable tool message ID (u32) + opaque 16-byte folder recovery offer.
 [[gui_actions]]
 name = "agent_folder_recovery"
@@ -1907,12 +1823,6 @@ value = 0x81
 name = "pane_row_fit"
 value = 0x86
 
-# Payload: offer(u64) + kind(u8, install_output_action) + line(u32). Kind 0 closes the drawer, 1 retries the failed install the drawer shows, and 2 selects the line with that id.
-# Only a select carries a nonzero line; a close or retry with a nonzero line, or a select with line 0, is malformed. A close is honoured for any offer. The BEAM ignores a retry or select whose offer is not the run on screen, a retry unless that run failed, and a select of a line it no longer retains.
-[[gui_actions]]
-name = "install_output_drawer_action"
-value = 0x87
-
 # Reports the stable transcript entry and optional code block currently in view while scrolled away from bottom (#6008).
 # Payload: epoch(u32) + entry_id(u32) + block_index(u32). epoch is the 0x86 gui_agent_transcript presentation epoch displayed by the frontend; entry_id == 0 clears the anchor; block_index is encoded as a two's-complement 32-bit signed integer inside u32 (0xFFFFFFFF = -1 whole entry or rail, 0..0x7FFFFFFF = 0-based fenced code block inside an assistant reply).
 [[gui_actions]]
@@ -1940,128 +1850,6 @@ value = 0x89
 [[gui_actions]]
 name = "surface_action_payload"
 value = 0x8A
-
-# Focus or blur the *home* prompt composer (#6093). Payload: focused(u8), 0 = list navigation focus, nonzero = composer focus.
-[[gui_actions]]
-name = "empty_state_composer_focus"
-value = 0x8B
-
-# Replace the *home* prompt composer draft text (#6093). Payload: text(string16).
-[[gui_actions]]
-name = "empty_state_composer_change"
-value = 0x8C
-
-# Submit the BEAM-owned *home* prompt composer draft (#6093). Payload: empty.
-# Empty or whitespace-only text is a no-op; no provider preserves the draft and opens setup.
-[[gui_actions]]
-name = "empty_state_composer_submit"
-value = 0x8D
-
-# Insert a literal newline into the *home* prompt composer draft (#6093). Payload: empty.
-[[gui_actions]]
-name = "empty_state_composer_insert_newline"
-value = 0x8E
-
-# Open the model picker (:agent_pick_model) or provider setup when no provider is connected (#6093). Payload: empty.
-[[gui_actions]]
-name = "empty_state_pick_model"
-value = 0x8F
-
-# Run :task_review from the *home* header Review button (#6093). Payload: empty.
-[[gui_actions]]
-name = "empty_state_review"
-value = 0x90
-
-# Update the New project modal path input (#6093). Payload: path_text(string16).
-[[gui_actions]]
-name = "new_project_modal_change"
-value = 0x91
-
-# Submit the New project modal using its BEAM-owned path_text (#6093). Payload: empty.
-[[gui_actions]]
-name = "new_project_modal_submit"
-value = 0x92
-
-# Cancel and close the New project modal (#6093). Payload: empty.
-[[gui_actions]]
-name = "new_project_modal_cancel"
-value = 0x93
-
-# Jump directly to a registered onboarding step while preserving drafts (#6085). Payload: step_id(string8).
-[[gui_actions]]
-name = "onboarding_select_step"
-value = 0x94
-
-# Advance to the next registered onboarding step (#6085). Payload: empty.
-[[gui_actions]]
-name = "onboarding_next"
-value = 0x95
-
-# Return to the previous registered onboarding step (#6085). Payload: empty.
-[[gui_actions]]
-name = "onboarding_back"
-value = 0x96
-
-# Persist config.exs, clear overlapping gui_settings.exs keys, and transition to *home* on success (#6085). Payload: empty.
-# On write or clear failure, keeps the wizard open on the current step with an inline save_error.
-[[gui_actions]]
-name = "onboarding_finish"
-value = 0x97
-
-# First-run Skip with defaults: write minimal default config.exs and enter *home* (#6085). Payload: empty.
-[[gui_actions]]
-name = "onboarding_skip"
-value = 0x98
-
-# Cancel :setup without touching disk and restore the pre-wizard rollback snapshot (#6085). Payload: empty.
-[[gui_actions]]
-name = "onboarding_cancel"
-value = 0x99
-
-# Live-preview editing model selection in onboarding (#6085). Payload: editing_model(u8, onboarding_editing_model: 0 = vim, 1 = cua).
-[[gui_actions]]
-name = "onboarding_set_editing_model"
-value = 0x9A
-
-# Live-preview theme selection in onboarding (#6085). Payload: theme_id(string16).
-[[gui_actions]]
-name = "onboarding_set_theme"
-value = 0x9B
-
-# Select a detected monospace family in onboarding, or "" to select Custom font… (#6085). Payload: font_family(string16).
-[[gui_actions]]
-name = "onboarding_set_font_family"
-value = 0x9C
-
-# Focus or blur the onboarding custom font text field (#6085). Payload: focused(u8), 0 = blur, nonzero = focus.
-[[gui_actions]]
-name = "onboarding_custom_font_focus"
-value = 0x9D
-
-# Replace the onboarding custom font draft text and recompute custom_font_status (#6085). Payload: text(string16).
-[[gui_actions]]
-name = "onboarding_custom_font_change"
-value = 0x9E
-
-# Set the onboarding draft font size (#6085). Payload: font_size(u8). The BEAM clamps to 6..72 pt.
-[[gui_actions]]
-name = "onboarding_set_font_size"
-value = 0x9F
-
-# Toggle onboarding draft font ligatures (#6085). Payload: enabled(u8), 0 = off, nonzero = on.
-[[gui_actions]]
-name = "onboarding_set_font_ligatures"
-value = 0xA0
-
-# Copy the BEAM-owned config.exs preview text to the system clipboard (#6085). Payload: empty.
-[[gui_actions]]
-name = "onboarding_copy_config_preview"
-value = 0xA1
-
-# Report the frontend-detected monospace font families for onboarding font selection and case-insensitive custom_font_status matching (#6085). Payload: families(string16), newline-delimited ("\n") UTF-8 family names; the BEAM splits on "\n", trims whitespace, and ignores empty entries.
-[[gui_actions]]
-name = "onboarding_set_available_fonts"
-value = 0xA2
 
 # Select or deselect a curated official AI plugin extension on Step 3 (#6181). Payload: plugin_id(string8) + selected(u8), 0 = deselect, nonzero = select.
 [[gui_actions]]
@@ -2960,17 +2748,6 @@ fields = [
 ]
 
 [[structures]]
-name = "output_drawer_row"
-fields = [
-  { name = "id", type = "u32" },
-  { name = "level", type = "u8" },
-  { name = "subsystem", type = "u8" },
-  { name = "ts_secs", type = "u32" },
-  { name = "has_source", type = "u8" },
-  { name = "text", type = "string32" },
-]
-
-[[structures]]
 name = "tasks_drawer_line"
 fields = [
   { name = "text", type = "string16" },
@@ -2991,49 +2768,6 @@ fields = [
   { name = "detail", type = "counted_array", count_type = "u8", element = "tasks_drawer_line" },
   { name = "actions", type = "counted_array", count_type = "u8", element = "tasks_drawer_hint" },
   { name = "approval_offer", type = "u64" },
-]
-
-# The stage of one extension's install, as the install output drawer's header names it.
-# Waiting has not started; resolving, downloading and compiling are running; ready loaded the extension; failed stopped with an error.
-[[enums]]
-name = "install_stage"
-repr = "u8"
-default = "waiting"
-values = [
-  { name = "waiting", value = 0 },
-  { name = "resolving", value = 1 },
-  { name = "downloading", value = 2 },
-  { name = "compiling", value = 3 },
-  { name = "ready", value = 4 },
-  { name = "failed", value = 5 },
-]
-
-# What a click on an install output drawer control asks for: the kind byte of install_output_drawer_action.
-[[enums]]
-name = "install_output_action"
-repr = "u8"
-values = [
-  { name = "close", value = 0 },
-  { name = "retry", value = 1 },
-  { name = "select", value = 2 },
-]
-
-# One footer hint of the install output drawer: the action a click on it sends (close or retry, never select), its key and its words.
-[[structures]]
-name = "install_output_hint"
-fields = [
-  { name = "action", type = "enum", enum = "install_output_action" },
-  { name = "key", type = "string8" },
-  { name = "label", type = "string16" },
-]
-
-# One line of installer output, cleaned by the BEAM: tabs expanded to 8-column stops, ANSI escapes, other C0 controls, stray \r and DEL removed.
-# Ids start at 1 for each run and count up by one per line, so a line's id never changes; a run stops adding lines at id 0xFFFFFFFF.
-[[structures]]
-name = "install_output_line"
-fields = [
-  { name = "id", type = "u32" },
-  { name = "text", type = "string16" },
 ]
 
 # Identifies which shared structured list surface a gui_structured_list command or surface_action targets.
@@ -5126,24 +4860,6 @@ prefix = true
 fields = [{ name = "visible", type = "u8" }]
 
 [[command_fields]]
-opcode = "gui_hover_popup"
-prefix = true
-# `visible` is a tag, and a segment's layout depends on its style byte: 13 adds fg(rgb) + flags(u8), 14 and 15 add link_action_id(u16) (docs/GUI_PROTOCOL.md, 0x81).
-fields = [{ name = "visible", type = "u8" }]
-
-[[command_fields]]
-opcode = "gui_signature_help"
-prefix = true
-# `visible` is a tag: a hidden popup is the one byte, and a visible one continues as docs/GUI_PROTOCOL.md (0x82) describes.
-fields = [{ name = "visible", type = "u8" }]
-
-[[command_fields]]
-opcode = "gui_float_popup"
-prefix = true
-# `visible` is a tag: a hidden popup is the one byte, and a visible one continues as docs/GUI_PROTOCOL.md (0x83) describes.
-fields = [{ name = "visible", type = "u8" }]
-
-[[command_fields]]
 opcode = "gui_split_separators"
 prefix = true
 fields = [
@@ -5224,27 +4940,6 @@ fields = [
   { name = "has_empty", type = "u8" },
   { name = "empty", type = "struct", element = "empty_list" },
   { name = "key_offer", type = "u64" },
-]
-
-# Offer zero hides the drawer: replace_lines is 1 and every other field is zero or empty. Otherwise the offer names one install run of one extension.
-# replace_lines is 1 for a new offer and every keyframe, and lines then hold every retained line. With replace_lines 0, the frontend drops its lines below first_retained_id and appends lines, whose ids continue from its last line.
-# selected_id and marked_id 0 mean none; marked_id is nonzero only while stage is failed. follow 1 keeps the newest line in view.
-[[command_fields]]
-opcode = "gui_install_output_drawer"
-fields = [
-  { name = "offer", type = "u64" },
-  { name = "focused", type = "u8" },
-  { name = "name", type = "string16" },
-  { name = "stage", type = "enum", enum = "install_stage" },
-  { name = "stage_label", type = "string16" },
-  { name = "caption", type = "string16" },
-  { name = "hints", type = "counted_array", count_type = "u8", element = "install_output_hint" },
-  { name = "follow", type = "u8" },
-  { name = "selected_id", type = "u32" },
-  { name = "marked_id", type = "u32" },
-  { name = "replace_lines", type = "u8" },
-  { name = "first_retained_id", type = "u32" },
-  { name = "lines", type = "counted_array", count_type = "u32", element = "install_output_line" },
 ]
 
 # Offer 0 hides the surface identified by (surface_id, instance_id); otherwise offer names the displayed list for (surface_id, instance_id). Singleton surfaces use instance_id == 0; extension_sidebar may use a non-zero instance_id per sidebar.
@@ -5373,32 +5068,6 @@ fields = [
   { name = "nodes", type = "counted_array", count_type = "u32", element = "task_review_node" },
 ]
 
-# Offer zero hides the drawer. Replacement rows are complete for that filter. An update prunes expired IDs before appending matching rows.
-# level_label and subsystem_label name the filters in words; filters_changed is 1 while any filter differs from the preset's defaults.
-[[command_fields]]
-opcode = "gui_output_drawer"
-fields = [
-  { name = "offer", type = "u64" },
-  { name = "stream_instance", type = "u32" },
-  { name = "focused", type = "u8" },
-  { name = "title", type = "string16" },
-  { name = "level_mask", type = "u8" },
-  { name = "subsystem_mask", type = "u8" },
-  { name = "query", type = "string16" },
-  { name = "selected_id", type = "u32" },
-  { name = "follow", type = "u8" },
-  { name = "height_percent", type = "u8" },
-  { name = "replace_rows", type = "u8" },
-  { name = "first_retained_id", type = "u32" },
-  { name = "rows", type = "counted_array", count_type = "u16", element = "output_drawer_row" },
-  { name = "anchor_id", type = "u32" },
-  { name = "resume_generation", type = "u32" },
-  { name = "scroll_sequence", type = "u32" },
-  { name = "level_label", type = "string16" },
-  { name = "subsystem_label", type = "string16" },
-  { name = "filters_changed", type = "u8" },
-]
-
 # gui_agent_queue: hide is exactly one zero byte. EmptyList with an empty title is absent.
 # Row kinds are 0 steering, 1 follow-up. Selected id 0 means no pending row is selected.
 [[command_fields]]
@@ -5473,12 +5142,6 @@ fields = [
 [[command_fields]]
 opcode = "gui_extension_overlay"
 fields = [{ name = "entries", type = "counted_array", count_type = "u8", element = "extension_overlay_entry" }]
-
-[[command_fields]]
-opcode = "gui_extension_panel"
-prefix = true
-# Each panel is extension(string8) + panel_id(string8) + title(string8) + position(u8) + size_type(u8) + size_value(u8) + visible(u8) + block_count(u8) + blocks. A block is a kind byte and a body that depends on it, and a tree block nests its nodes, so the Rust decoder reads the panels by hand (extension_panel_encoder.ex).
-fields = [{ name = "panel_count", type = "u8" }]
 
 [[command_fields]]
 opcode = "gui_file_tree"

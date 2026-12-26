@@ -10,25 +10,12 @@ defmodule Minga.Test.ProtocolGolden.Messages.Panels do
   alias Minga.Frontend.Adapter.GUI.Caches
   alias Minga.Frontend.Adapter.GUI.EditTimelineEncoder
   alias Minga.Frontend.Adapter.GUI.ExtensionOverlayEncoder
-  alias Minga.Frontend.Adapter.GUI.ExtensionPanelEncoder
   alias Minga.Frontend.Adapter.GUI.NotificationsEncoder
   alias Minga.RenderModel.UI.EditTimeline
   alias Minga.RenderModel.UI.EditTimeline.Entry, as: TimelineEntry
   alias Minga.RenderModel.UI.EditTimeline.FileEntry
   alias Minga.RenderModel.UI.ExtensionOverlay
   alias Minga.RenderModel.UI.ExtensionOverlay.Entry, as: OverlayEntry
-  alias Minga.RenderModel.UI.ExtensionPanel
-  alias Minga.RenderModel.UI.ExtensionPanel.Content.KeyValue
-  alias Minga.RenderModel.UI.ExtensionPanel.Content.Progress
-  alias Minga.RenderModel.UI.ExtensionPanel.Content.Separator
-  alias Minga.RenderModel.UI.ExtensionPanel.Content.StyledRun
-  alias Minga.RenderModel.UI.ExtensionPanel.Content.StyledText
-  alias Minga.RenderModel.UI.ExtensionPanel.Content.Table
-  alias Minga.RenderModel.UI.ExtensionPanel.Content.Text
-  alias Minga.RenderModel.UI.ExtensionPanel.Content.Tree
-  alias Minga.RenderModel.UI.ExtensionPanel.Content.TreeNode
-  alias Minga.RenderModel.UI.ExtensionPanel.Content.Unknown
-  alias Minga.RenderModel.UI.ExtensionPanel.Panel
   alias Minga.RenderModel.UI.Notifications
   alias Minga.Test.ProtocolGolden.Messages
 
@@ -38,8 +25,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Panels do
   def fixtures do
     notification_fixtures() ++
       edit_timeline_fixtures() ++
-      extension_overlay_fixtures() ++
-      extension_panel_fixtures()
+      extension_overlay_fixtures()
   end
 
   @spec encoded({binary() | nil, Caches.t()}) :: binary()
@@ -347,194 +333,5 @@ defmodule Minga.Test.ProtocolGolden.Messages.Panels do
         )
       )
     end
-  end
-
-  # ── gui_extension_panel ───────────────────────────────────────────────────
-
-  defp extension_panel_fixtures do
-    tree = %Tree{
-      nodes: [
-        %TreeNode{
-          label: "lib",
-          expanded?: true,
-          children: [
-            %TreeNode{label: "minga.ex", expanded?: false, children: []},
-            %TreeNode{
-              label: "minga",
-              expanded?: false,
-              children: [%TreeNode{label: "λ.ex", expanded?: false, children: []}]
-            }
-          ]
-        },
-        %TreeNode{label: "test", expanded?: false, children: []}
-      ]
-    }
-
-    every_block = [
-      %Text{text: "Plain text"},
-      %StyledText{
-        runs: [
-          %StyledRun{text: "bold", fg: 0xE06C75, attrs: %{bold?: true}},
-          %StyledRun{text: "italic", fg: 0x98C379, attrs: %{italic?: true}},
-          %StyledRun{text: "both", fg: 0x000000, attrs: %{bold?: true, italic?: true}},
-          %StyledRun{text: "none", fg: 0xFFFFFF, attrs: %{}}
-        ]
-      },
-      %Table{
-        columns: ["Name", "State"],
-        rows: [["build", "ok"], ["test", "failed"]],
-        selected: 1
-      },
-      %Table{columns: ["Only"], rows: [], selected: nil},
-      %KeyValue{pairs: [{"Branch", "main"}, {"Ahead", "2"}]},
-      %Separator{},
-      %Progress{label: "Indexing", percent: 0.42},
-      tree,
-      %Unknown{}
-    ]
-
-    panel = %Panel{
-      extension: "tasks",
-      panel_id: "runs",
-      title: "Runs",
-      position: :bottom,
-      size: {:percent, 30},
-      visible?: true,
-      content: [%Text{text: "3 runs"}]
-    }
-
-    cases = [
-      {"empty", []},
-      {"typical", [panel]},
-      {"every_block_kind", [%{panel | content: every_block}]},
-      {"every_position_and_size",
-       [
-         panel,
-         %{panel | panel_id: "side", position: :right, size: {:lines, 12}, visible?: false},
-         %{panel | panel_id: "float", position: :float, size: {:percent, 100}, content: []}
-       ]},
-      {"multibyte_and_invalid_utf8",
-       [
-         %{
-           panel
-           | extension: "ëxt",
-             panel_id: "λ",
-             title: @invalid_utf8,
-             content: [
-               %Text{text: "Café λ → ü"},
-               %KeyValue{pairs: [{@invalid_utf8, "naïve"}]},
-               %Table{columns: [@invalid_utf8], rows: [["λ"]], selected: 0}
-             ]
-         }
-       ]},
-      {"max_counts",
-       [
-         %{
-           panel
-           | content: [
-               %Table{
-                 columns: for(i <- 1..255, do: "c#{i}"),
-                 rows: for(_ <- 1..2, do: for(_ <- 1..255, do: "")),
-                 selected: 65_534
-               }
-               | for(i <- 1..254, do: %Text{text: "#{i}"})
-             ]
-         }
-         | for(i <- 1..254, do: %{panel | panel_id: "p#{i}", content: []})
-       ]}
-    ]
-
-    for {label, panels} <- cases do
-      Messages.inbound(
-        "gui_extension_panel",
-        label,
-        ExtensionPanelEncoder.encode_command(%ExtensionPanel{panels: panels}),
-        record(panels: list(8, Enum.map(panels, &panel/1)))
-      )
-    end
-  end
-
-  @positions %{bottom: 0, right: 1, float: 2}
-
-  defp panel(%Panel{} = p) do
-    {size_type, size_value} =
-      case p.size do
-        {:percent, v} -> {0, v}
-        {:lines, v} -> {1, v}
-      end
-
-    record(
-      extension: str8(p.extension),
-      panel_id: str8(p.panel_id),
-      title: str8(p.title),
-      position: u8(Map.fetch!(@positions, p.position)),
-      size_type: u8(size_type),
-      size_value: u8(size_value),
-      visible: u8(bool(p.visible?)),
-      blocks: list(8, Enum.map(p.content, &block/1))
-    )
-  end
-
-  # Each block starts with its kind byte: 0 text, 1 styled text, 2 table, 3 key-value, 4 separator, 5 progress, 6 tree, 255 unknown.
-  defp block(%Text{text: text}), do: record(kind: u8(0), text: str16(text))
-
-  defp block(%StyledText{runs: runs}) do
-    record(
-      kind: u8(1),
-      runs:
-        list(
-          8,
-          for r <- runs do
-            record(
-              text: str16(r.text),
-              fg: rgb(r.fg),
-              bold: u8(bool(Map.get(r.attrs, :bold?, false))),
-              italic: u8(bool(Map.get(r.attrs, :italic?, false)))
-            )
-          end
-        )
-    )
-  end
-
-  # The column count and the row count come before `selected`, and the columns and rows after it, so both counts are framing here. Each row carries one cell per column.
-  defp block(%Table{} = t) do
-    record([
-      {:kind, u8(2)},
-      {nil, u8(length(t.columns))},
-      {nil, u16(length(t.rows))},
-      {:selected, u16(t.selected || 0xFFFF)},
-      {:columns, list(nil, Enum.map(t.columns, &str16/1))},
-      {:rows, list(nil, for(row <- t.rows, do: list(nil, Enum.map(row, &str16/1))))}
-    ])
-  end
-
-  defp block(%KeyValue{pairs: pairs}) do
-    record(
-      kind: u8(3),
-      pairs: list(8, for({k, v} <- pairs, do: record(key: str16(k), value: str16(v))))
-    )
-  end
-
-  defp block(%Separator{}), do: record(kind: u8(4))
-
-  defp block(%Progress{label: label, percent: percent}),
-    do: record(kind: u8(5), label: str16(label), percent: u16(round(percent * 100)))
-
-  defp block(%Tree{nodes: nodes}), do: record(kind: u8(6), nodes: sized(16, tree_nodes(nodes)))
-  defp block(%Unknown{}), do: record(kind: u8(255))
-
-  # A node's child count is written twice: once in the node, then again at the start of its children's own counted list.
-  defp tree_nodes(nodes) do
-    list(
-      8,
-      for n <- nodes do
-        record([
-          {:label, str16(n.label)},
-          {:expanded, u8(bool(n.expanded?))},
-          {nil, u8(length(n.children))},
-          {:children, tree_nodes(n.children)}
-        ])
-      end
-    )
   end
 end

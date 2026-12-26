@@ -11,7 +11,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.Chrome do
   alias Minga.Frontend.Adapter.GUI.CursorAnimationEncoder
   alias Minga.Frontend.Adapter.GUI.EmptyStateEncoder
   alias Minga.Frontend.Adapter.GUI.FileTreeEncoder
-  alias Minga.Frontend.Adapter.GUI.HoverPopupEncoder
   alias Minga.Frontend.Adapter.GUI.LineSpacingEncoder
   alias Minga.Frontend.Adapter.GUI.MenuBarEncoder
   alias Minga.Frontend.Adapter.GUI.ObservatoryEncoder
@@ -53,7 +52,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.Chrome do
       sidebar_fixtures() ++
       observatory_fixtures() ++
       config_state_fixtures() ++
-      hover_action_fixtures() ++
       empty_state_fixtures() ++
       completion_selection_fixtures() ++
       picker_fixtures() ++
@@ -744,81 +742,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.Chrome do
       end
 
     record(name: str8(name), type_tag: u8(tag), value: node)
-  end
-
-  # ── gui_hover_action ──────────────────────────────────────────────────────
-
-  defp hover_action_fixtures do
-    popup = %HoverPopup{visible?: true, anchor_row: 3, anchor_col: 4, content_lines: []}
-
-    cases = [
-      {"no_offer", popup},
-      {"every_flag",
-       %{
-         popup
-         | offer_id: 0xFFFF_FFFF_FFFF_FFFF,
-           actions?: true,
-           actions_key: "SPC a .",
-           focus_document?: true,
-           copy_document?: true,
-           close_document?: true,
-           document_links?: true,
-           open_label: "Open docs",
-           open_key: "gd"
-       }},
-      {"inline_only", %{popup | offer_id: 9}},
-      # A key without a label is never sent alone, and the actions key is sent only with Actions.
-      {"key_without_label", %{popup | offer_id: 10, open_key: "gd", actions_key: "SPC a ."}}
-    ]
-
-    for {label, model} <- cases do
-      Messages.inbound(
-        "gui_hover_action",
-        label,
-        hover_action_bytes(model),
-        hover_action_body(model)
-      )
-    end
-  end
-
-  defp hover_action_bytes(%HoverPopup{} = model) do
-    full = HoverPopupEncoder.encode_command(model)
-
-    bare =
-      HoverPopupEncoder.encode_command(%{
-        model
-        | offer_id: nil,
-          actions?: false,
-          focus_document?: false,
-          open_label: nil
-      })
-
-    popup_size = byte_size(bare) - 4
-    binary_part(full, popup_size, byte_size(full) - popup_size)
-  end
-
-  defp hover_action_body(%HoverPopup{offer_id: nil}), do: record(valid: u8(0))
-
-  defp hover_action_body(%HoverPopup{} = m) do
-    flags =
-      Enum.sum([
-        if(m.actions?, do: 1, else: 0),
-        if(m.focus_document?, do: 2, else: 0),
-        if(m.copy_document?, do: 4, else: 0),
-        if(m.close_document?, do: 8, else: 0),
-        if(m.document_links?, do: 16, else: 0)
-      ])
-
-    labelled? = is_binary(m.open_label) and m.open_label != ""
-
-    record(
-      valid: u8(1),
-      offer_id: u64(m.offer_id),
-      flags: u8(flags),
-      open_label: str16(m.open_label || ""),
-      open_key: str16(if(labelled? and is_binary(m.open_key), do: m.open_key, else: "")),
-      actions_key: str16(if(m.actions?, do: m.actions_key, else: ""))
-    )
   end
 
   # ── gui_empty_state ───────────────────────────────────────────────────────

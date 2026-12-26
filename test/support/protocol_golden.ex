@@ -29,7 +29,6 @@ defmodule Minga.Test.ProtocolGolden do
   alias Minga.Frontend.Adapter.GUI.CompletionEncoder
   alias Minga.Frontend.Adapter.GUI.FocusOwnerEncoder
   alias Minga.Frontend.Adapter.GUI.GitStatusEncoder
-  alias Minga.Frontend.Adapter.GUI.OutputDrawerEncoder
   alias Minga.Frontend.Adapter.GUI.PickerEncoder
   alias Minga.Frontend.Adapter.GUI.SearchStateEncoder
   alias Minga.Protocol.Encode
@@ -42,7 +41,6 @@ defmodule Minga.Test.ProtocolGolden do
   alias Minga.RenderModel.UI.EmptyList
   alias Minga.RenderModel.UI.EmptyList.Action
   alias Minga.RenderModel.UI.Queue
-  alias Minga.RenderModel.UI.OutputDrawer
   alias Minga.RenderModel.UI.Picker
   alias Minga.RenderModel.UI.SearchState
   alias MingaEditor.RenderModel.UI.GitStatusBuilder
@@ -77,7 +75,6 @@ defmodule Minga.Test.ProtocolGolden do
       git_status_fixtures() ++
       search_state_fixtures() ++
       focus_owner_fixtures() ++
-      [output_drawer_fixture()] ++
       queue_fixtures() ++
       surface_layout_fixtures() ++
       theme_fixtures()
@@ -200,72 +197,6 @@ defmodule Minga.Test.ProtocolGolden do
         }
       }
     end
-  end
-
-  @spec output_drawer_fixture() :: fixture()
-  defp output_drawer_fixture do
-    row = %{
-      id: 45,
-      level: 2,
-      subsystem: 2,
-      ts_secs: 86_399,
-      has_source: true,
-      text: "Échec du parseur"
-    }
-
-    earlier = %{row | id: 42, has_source: false, text: "PARSE started"}
-
-    view = %OutputDrawer{
-      offer: 4_294_967_297,
-      stream_instance: 7,
-      focused: true,
-      title: "Warnings",
-      level_mask: 12,
-      subsystem_mask: 4,
-      query: "PARSE",
-      level_label: "Warnings and errors",
-      subsystem_label: "Parser only",
-      filters_changed: true,
-      selected_id: 45,
-      follow: false,
-      anchor_id: 42,
-      resume_generation: 3,
-      scroll_sequence: 5,
-      height_percent: 25,
-      first_retained_id: 42,
-      last_id: 45,
-      rows: :gb_trees.from_orddict([{42, earlier}, {45, row}])
-    }
-
-    {<<0xB4, length::32, payload::binary-size(length)>>, _} =
-      OutputDrawerEncoder.encode(view, Caches.new())
-
-    %{
-      name: "output_drawer_parser_warning",
-      decoder: "GuiOutputDrawerFields",
-      payload: payload,
-      expected: %{
-        offer: view.offer,
-        stream_instance: 7,
-        focused: 1,
-        title: "Warnings",
-        level_mask: 12,
-        subsystem_mask: 4,
-        query: "PARSE",
-        selected_id: 45,
-        follow: 0,
-        height_percent: 25,
-        replace_rows: 1,
-        first_retained_id: 42,
-        rows: [%{earlier | has_source: 0}, %{row | has_source: 1}],
-        anchor_id: 42,
-        resume_generation: 3,
-        scroll_sequence: 5,
-        level_label: "Warnings and errors",
-        subsystem_label: "Parser only",
-        filters_changed: 1
-      }
-    }
   end
 
   @spec queue_fixtures() :: [fixture()]

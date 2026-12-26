@@ -1798,7 +1798,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       assert {:handled, focused} = Hover.handle_key(state, ?K, 0)
       popup = Runtime.state(focused.shell_runtime).hover_popup
       offer = popup.offer_id
-      copied = GuiActionHandler.dispatch(focused, {:hover_open_action, offer, :copy})
+      copied = GuiActionHandler.dispatch(focused, {:surface_action, 128, offer, "copy", 0})
       assert {:handled, keyboard_copy} = Hover.handle_key(focused, ?y, 0)
       assert MingaEditor.Editing.registers(copied) == MingaEditor.Editing.registers(keyboard_copy)
 
@@ -1816,10 +1816,10 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
       assert {:handled, replacement} = Hover.handle_key(replacement, ?K, 0)
 
-      assert GuiActionHandler.dispatch(replacement, {:hover_open_action, offer, :copy}) ==
+      assert GuiActionHandler.dispatch(replacement, {:surface_action, 128, offer, "copy", 0}) ==
                replacement
 
-      assert GuiActionHandler.dispatch(replacement, {:hover_open_action, offer, :close}) ==
+      assert GuiActionHandler.dispatch(replacement, {:surface_action, 128, offer, "close", 0}) ==
                replacement
 
       popup = Runtime.state(replacement.shell_runtime).hover_popup
@@ -1830,11 +1830,14 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       caret = Minga.Buffer.cursor(buffer)
       refute CodeHoverWorkflow.source_live?(replacement, popup.code_source)
 
-      assert GuiActionHandler.dispatch(replacement, {:hover_open_action, offer, :close}) ==
+      assert GuiActionHandler.dispatch(replacement, {:surface_action, 128, offer, "close", 0}) ==
                replacement
 
       assert {:handled, keyboard_closed} = Hover.handle_key(replacement, ?q, 0)
-      closed = GuiActionHandler.dispatch(replacement, {:hover_open_action, current_offer, :close})
+
+      closed =
+        GuiActionHandler.dispatch(replacement, {:surface_action, 128, current_offer, "close", 0})
+
       assert closed == keyboard_closed
       assert Runtime.state(closed.shell_runtime).hover_popup == nil
       assert Minga.Buffer.cursor(buffer) == caret
@@ -1937,8 +1940,8 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
     defp focus_hover_offer(state, offer) do
       {:ok, action} =
         ProtocolGUI.decode_gui_action(
-          Minga.Protocol.Opcodes.gui_action_hover_focus(),
-          <<offer::64>>
+          Minga.Protocol.Opcodes.gui_action_surface_action(),
+          <<128::8, offer::64, 5::8, "focus", 0::64>>
         )
 
       GuiActionHandler.dispatch(state, action)
