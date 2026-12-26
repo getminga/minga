@@ -1969,7 +1969,7 @@ defmodule MingaEditor.OnboardingStep3Test do
             receive do
               :release_first_apply -> {:evaluated, :ok, nil, nil}
             after
-              2_000 -> {:rejected, "timeout"}
+              Minga.Test.Call.timeout() -> exit(:release_timeout)
             end
           end,
           async?: true
@@ -1978,30 +1978,43 @@ defmodule MingaEditor.OnboardingStep3Test do
       first_ref = current_onboarding(st_running).finish_ref
       assert is_reference(first_ref)
       assert_receive {:first_apply_entered, worker_pid}
+      assert_receive {:onboarding_finish_saved, ^first_ref, _digest, _snapshot}
 
       st_reopened = open_step3(st_running, config_path: config_path, gui_settings_path: gui_path)
       assert current_onboarding(st_reopened).finish_ref == first_ref
       assert Onboarding.finish_running?(current_onboarding(st_reopened))
 
-      st_second =
-        OnboardingCommands.finish(st_reopened,
-          writer_server: writer,
-          loader_server: nil,
-          notify_pid: test_pid,
-          restart_reason_fun: fn _src -> nil end,
-          reload_fun: fn ->
-            send(test_pid, :second_apply_started)
-            {:evaluated, :ok, nil, nil}
-          end,
-          async?: true
-        )
+      second_caller =
+        Task.async(fn ->
+          receive do
+            :attempt_finish ->
+              OnboardingCommands.finish(st_reopened,
+                writer_server: writer,
+                loader_server: nil,
+                notify_pid: test_pid,
+                restart_reason_fun: fn _src -> nil end,
+                async?: true
+              )
+          end
+        end)
 
-      assert current_onboarding(st_second).finish_ref == first_ref
-      refute_receive :second_apply_started, 50
+      trace = :trace.session_create(__MODULE__, self(), [])
 
-      send(worker_pid, :release_first_apply)
-      assert_receive {:onboarding_finish_saved, ^first_ref, _digest, _snapshot}
-      assert_receive {:onboarding_finish_result, ^first_ref, _outcome, _result_digest}
+      try do
+        caller_pid = second_caller.pid
+        assert 1 == :trace.process(trace, caller_pid, true, [:procs])
+        send(caller_pid, :attempt_finish)
+        assert Task.await(second_caller, Minga.Test.Call.timeout()) == st_reopened
+        delivered = :erlang.trace_delivered(caller_pid)
+        assert_receive {:trace_delivered, ^caller_pid, ^delivered}
+        refute_received {:trace, ^caller_pid, :spawn, _, _}
+      after
+        :trace.session_destroy(trace)
+        send(worker_pid, :release_first_apply)
+      end
+
+      assert_receive {:onboarding_finish_result, ^first_ref, {:ok, %{apply_outcome: :applied}},
+                      _result_digest}
     end
 
     test "Continue to Home reconciles live appearance instead of keeping an unsaved post-save preview" do
@@ -2295,44 +2308,9 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "Cancel, Escape, Ctrl-G, and Continue to Home preserve Loader-applied settings after partial Apply" do
+      {st_saved, opts, config_path} = save_font_through_loader(:setup, :partially_applied)
+
       for exit_action <- [:cancel, :escape, :ctrl_g, :open_home] do
-        dir = tmp_dir()
-        minga_dir = Path.join(dir, "minga")
-        File.mkdir_p!(minga_dir)
-        config_path = Path.join(minga_dir, "config.exs")
-        gui_path = Path.join(minga_dir, "gui_settings.exs")
-        after_path = Path.join(minga_dir, "after.exs")
-        File.write!(config_path, "use Minga.Config\nset :font_size, 22\n")
-
-        opts = start_supervised!({Options, name: nil}, id: {:opts, exit_action})
-        keymap = start_supervised!({Minga.Keymap.Active, name: nil}, id: {:km, exit_action})
-        writer = start_supervised!({Writer, name: nil, path: gui_path}, id: {:wr, exit_action})
-
-        loader =
-          start_supervised!(
-            {Minga.Config.Loader,
-             name: nil, config_home: dir, options_server: opts, keymap_server: keymap},
-            id: {:ld, exit_action}
-          )
-
-        assert Options.get(opts, :font_size) == 22
-        File.write!(after_path, "raise \"boom in after.exs\"\n")
-
-        initial = base_state(rendering: :disabled)
-        st = %{initial | interaction: %{initial.interaction | options_server: opts}}
-
-        st_saved =
-          open_step3(st, config_path: config_path, gui_settings_path: gui_path)
-          |> OnboardingCommands.set_font_size(18)
-          |> OnboardingCommands.finish(
-            writer_server: writer,
-            loader_server: loader,
-            async?: false
-          )
-
-        assert current_onboarding(st_saved).finish.apply_outcome == :partially_applied
-        assert Options.get(opts, :font_size) == 18
-
         st_after =
           case exit_action do
             :cancel -> OnboardingCommands.cancel(st_saved)
@@ -2344,6 +2322,7 @@ defmodule MingaEditor.OnboardingStep3Test do
         assert current_onboarding(st_after) == nil
         assert Options.get(opts, :font_size) == 18
         assert st_after.appearance.font_size_override == nil
+        assert File.read!(config_path) =~ "font_size, 18"
       end
     end
 
@@ -2542,65 +2521,19 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "first-run Cancel and Skip preserve Loader-applied settings after Save" do
-      for {mode, action} <- [
-            {:applied, :cancel},
-            {:partially_applied, :cancel},
-            {:partially_applied, :skip}
+      for {mode, exits} <- [
+            {:applied, [&OnboardingCommands.cancel/1]},
+            {:partially_applied, [&OnboardingCommands.cancel/1, &OnboardingCommands.skip/1]}
           ] do
-        dir = tmp_dir()
-        minga_dir = Path.join(dir, "minga")
-        File.mkdir_p!(minga_dir)
-        config_path = Path.join(minga_dir, "config.exs")
-        gui_path = Path.join(minga_dir, "gui_settings.exs")
-        after_path = Path.join(minga_dir, "after.exs")
-        File.write!(config_path, "use Minga.Config\nset :font_size, 22\n")
+        {st_saved, opts, config_path} = save_font_through_loader(:first_run, mode)
 
-        opts = start_supervised!({Options, name: nil}, id: {:fr_opts, mode, action})
-        keymap = start_supervised!({Minga.Keymap.Active, name: nil}, id: {:fr_km, mode, action})
-
-        writer =
-          start_supervised!({Writer, name: nil, path: gui_path}, id: {:fr_wr, mode, action})
-
-        loader =
-          start_supervised!(
-            {Minga.Config.Loader,
-             name: nil, config_home: dir, options_server: opts, keymap_server: keymap},
-            id: {:fr_ld, mode, action}
-          )
-
-        if mode == :partially_applied do
-          File.write!(after_path, "raise \"boom in after.exs\"\n")
+        for exit <- exits do
+          st_after = exit.(st_saved)
+          assert current_onboarding(st_after) == nil
+          assert Options.get(opts, :font_size) == 18
+          assert st_after.appearance.font_size_override == nil
+          assert File.read!(config_path) =~ "font_size, 18"
         end
-
-        initial = base_state(rendering: :disabled)
-        st = %{initial | interaction: %{initial.interaction | options_server: opts}}
-
-        st_saved =
-          open_step3(st,
-            origin: :first_run,
-            config_path: config_path,
-            gui_settings_path: gui_path
-          )
-          |> OnboardingCommands.set_font_size(18)
-          |> OnboardingCommands.finish(
-            writer_server: writer,
-            loader_server: loader,
-            async?: false
-          )
-
-        assert current_onboarding(st_saved).finish.apply_outcome == mode
-        assert Options.get(opts, :font_size) == 18
-
-        st_after =
-          case action do
-            :cancel -> OnboardingCommands.cancel(st_saved)
-            :skip -> OnboardingCommands.skip(st_saved)
-          end
-
-        assert current_onboarding(st_after) == nil
-        assert Options.get(opts, :font_size) == 18
-        assert st_after.appearance.font_size_override == nil
-        assert File.read!(config_path) =~ "font_size, 18"
       end
     end
 
@@ -3226,6 +3159,53 @@ defmodule MingaEditor.OnboardingStep3Test do
       assert message =~ "config.exs"
       assert String.downcase(message) =~ "writable" or String.downcase(message) =~ "permission"
     end
+  end
+
+  defp save_font_through_loader(origin, mode) do
+    dir = tmp_dir()
+    config_root = Path.join(dir, "minga")
+    File.mkdir_p!(config_root)
+    config_path = Path.join(config_root, "config.exs")
+    gui_path = Path.join(config_root, "gui_settings.exs")
+    File.write!(config_path, "use Minga.Config\nset :font_size, 22\n")
+
+    opts =
+      start_supervised!({Options, name: nil, events_registry: __MODULE__.AppearanceEvents},
+        id: {Options, mode}
+      )
+
+    keymap = start_supervised!({Minga.Keymap.Active, name: nil}, id: {Minga.Keymap.Active, mode})
+    writer = start_supervised!({Writer, name: nil, path: gui_path}, id: {Writer, mode})
+
+    loader =
+      start_supervised!(
+        {Minga.Config.Loader,
+         name: nil, config_home: dir, options_server: opts, keymap_server: keymap},
+        id: {Minga.Config.Loader, mode}
+      )
+
+    assert Options.get(opts, :font_size) == 22
+
+    if mode == :partially_applied,
+      do: File.write!(Path.join(config_root, "after.exs"), "raise \"boom in after.exs\"\n")
+
+    initial = base_state(rendering: :disabled, port_manager: nil)
+    state = %{initial | interaction: %{initial.interaction | options_server: opts}}
+
+    saved =
+      state
+      |> open_step3(
+        origin: origin,
+        config_path: config_path,
+        gui_settings_path: gui_path,
+        loader_server: loader
+      )
+      |> OnboardingCommands.set_font_size(18)
+      |> OnboardingCommands.finish(writer_server: writer, loader_server: loader, async?: false)
+
+    assert current_onboarding(saved).finish.apply_outcome == mode
+    assert Options.get(opts, :font_size) == 18
+    {saved, opts, config_path}
   end
 
   defp open_step3(st, opts \\ []) do
