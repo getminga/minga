@@ -504,6 +504,27 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
              state.workspace.windows.tree
 
     tree = state.workspace.windows.tree
+    {_, _, show_line, _, _} = semantic_target(state, :agent_tasks)
+    {id, generation, new_line, field, offer} = semantic_target(state, :agent_new_task)
+    assert Buffer.cursor(review) == {show_line, 0}
+
+    state =
+      Enum.reduce(
+        [
+          previous: show_line,
+          next: new_line,
+          next: new_line,
+          previous: show_line,
+          next: new_line
+        ],
+        state,
+        fn {direction, line}, current ->
+          moved = TaskReviewWorkflow.step_row(current, direction)
+          assert Buffer.cursor(review) == {line, 0}
+          assert Windows.active_struct(moved.workspace.windows).cursor == {line, 0}
+          moved
+        end
+      )
 
     change(buffer, @first, "one")
 
@@ -516,8 +537,17 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     refute Buffer.content(review) =~ "Nothing to review."
     assert arrived.workspace.windows.tree == tree
 
+    stale_recovery = {:task_review_action, id, generation, offer, {:press, new_line, field}}
+    assert GuiActionHandler.dispatch(arrived, stale_recovery) == arrived
+
+    jumped = TaskReviewWorkflow.jump(arrived) |> settle()
+    assert jumped.workspace.buffers.active == buffer
+    assert Buffer.cursor(buffer) == {0, 0}
+    assert Buffer.content(buffer) == @first
+
     decided =
-      arrived
+      jumped
+      |> WindowFocus.focus(window)
       |> TaskReviewWorkflow.navigate(:next)
       |> settle()
       |> decision(:task_review_keep)

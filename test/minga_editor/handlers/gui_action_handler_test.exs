@@ -28,6 +28,7 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
   alias MingaEditor.GitStatus.TUIState
   alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.Handlers.GuiActionHandler
+  alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias MingaEditor.RenderModel.UI.SidebarsBuilder
   alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.Shell.Entry
@@ -40,6 +41,7 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
   alias MingaEditor.State.ExtensionSurfaces
   alias MingaEditor.State.FileTree, as: FileTreeState
   alias MingaEditor.State.ModalOverlay.Completion, as: CompletionPayload
+  alias MingaEditor.State.ModalOverlay.NewProject, as: NewProjectPayload
   alias MingaEditor.State.Frontend, as: FrontendState
   alias MingaEditor.State.ResourcePressure
   alias MingaEditor.Session.State, as: SessionState
@@ -60,6 +62,137 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     start_supervised!({Sidebar, name: table, notify: false})
     start_supervised!({SemanticUIRegistry, name: semantic_table, notify: false})
     %{sidebar_registry: table, semantic_registry: semantic_table}
+  end
+
+  describe "Home and New project surface actions" do
+    setup %{sidebar_registry: table} do
+      editor = base_state(table, backend: :gui, rendering: :disabled)
+
+      home =
+        SessionState.enter_home(editor.workspace,
+          place: :outside,
+          git: nil,
+          recents: [],
+          projects: []
+        )
+
+      %{editor: editor, home: %{editor | workspace: home}}
+    end
+
+    test "payloads acknowledge accepted edit sequences and resets invalidate older edits", %{
+      home: home
+    } do
+      assert %{composer_generation: 0, composer_acknowledged_edit_seq: 0} =
+               home.workspace.launchpad
+
+      change = {:surface_action_payload, 192, 1, "composer_change", 0, 5, "hello"}
+      edited = GuiActionHandler.dispatch(home, change)
+
+      assert %{composer_text: "hello", composer_generation: 0, composer_acknowledged_edit_seq: 5} =
+               edited.workspace.launchpad
+
+      oversized = String.duplicate("a", Minga.RenderModel.UI.EmptyState.max_composer_bytes() + 1)
+
+      rejected =
+        GuiActionHandler.dispatch(
+          edited,
+          {:surface_action_payload, 192, 1, "composer_change", 0, 6, oversized}
+        )
+
+      assert %{composer_text: "hello", composer_generation: 1, composer_acknowledged_edit_seq: 0} =
+               rejected.workspace.launchpad
+
+      assert %{composer_text: "", composer_generation: 2, composer_acknowledged_edit_seq: 0} =
+               MingaEditor.State.Launchpad.clear_composer(rejected.workspace.launchpad)
+
+      opened = Commands.Project.execute(rejected, :project_new)
+
+      assert {:new_project, %{generation: generation, acknowledged_edit_seq: 0}} =
+               opened.shell_runtime.state.modal
+
+      assert generation > 0
+
+      edited =
+        GuiActionHandler.dispatch(opened, {:surface_action_payload, 193, 1, "change", 0, 3, "/"})
+
+      assert {:new_project,
+              %{path_text: "/", error: error, generation: ^generation, acknowledged_edit_seq: 3}} =
+               edited.shell_runtime.state.modal
+
+      assert error != ""
+
+      rejected = GuiActionHandler.dispatch(edited, {:surface_action, 193, 1, "submit", 0})
+
+      assert {:new_project, %{generation: ^generation, acknowledged_edit_seq: 3} = modal} =
+               rejected.shell_runtime.state.modal
+
+      failed = NewProjectPayload.fail(modal, "Could not create /.")
+      assert failed.generation == generation + 1
+      assert failed.acknowledged_edit_seq == 0
+    end
+
+    test "an incorrect surface offer cannot change or submit Home or New project", %{home: home} do
+      home =
+        GuiActionHandler.dispatch(
+          home,
+          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep"}
+        )
+
+      assert home.workspace.launchpad.composer_text == "Keep"
+
+      assert_ignored_actions(home, [
+        {:surface_action_payload, 192, 2, "composer_change", 0, 0, "Ignored"},
+        {:surface_action, 192, 2, "composer_submit", 0}
+      ])
+
+      modal = Commands.Project.execute(home, :project_new)
+      assert {:new_project, %NewProjectPayload{}} = modal.shell_runtime.state.modal
+
+      assert_ignored_actions(modal, [
+        {:surface_action_payload, 193, 2, "change", 0, 0, "~"},
+        {:surface_action, 193, 2, "submit", 0},
+        {:surface_action, 193, 2, "cancel", 0}
+      ])
+    end
+
+    test "delayed actions cannot change Home after leaving or while Setup covers it", %{
+      editor: editor,
+      home: home
+    } do
+      home =
+        GuiActionHandler.dispatch(
+          home,
+          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep draft"}
+        )
+
+      assert home.workspace.launchpad.composer_text == "Keep draft"
+
+      departed = %{
+        editor
+        | workspace: SessionState.set_launchpad(editor.workspace, home.workspace.launchpad)
+      }
+
+      covered = Commands.Onboarding.open(home, origin: :setup, probe_async?: false)
+      assert {:onboarding, _} = covered.shell_runtime.state.modal
+      refute EmptyStateBuilder.home_displayed?(departed)
+      assert EmptyStateBuilder.home_displayed?(covered)
+      refute EmptyStateBuilder.home_actionable?(covered)
+
+      actions = [
+        {:surface_action, 192, 1, "pick_model", 0},
+        {:surface_action, 192, 1, "review", 0},
+        {:surface_action, 192, 1, "composer_submit", 0},
+        {:surface_action, 192, 1, "composer_focus", 1},
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Overwritten"}
+      ]
+
+      assert_ignored_actions(departed, actions)
+      assert_ignored_actions(covered, actions)
+    end
+  end
+
+  defp assert_ignored_actions(state, actions) do
+    for action <- actions, do: assert(GuiActionHandler.dispatch(state, action) == state)
   end
 
   test "scroll_to_line is state-only and outer housekeeping submits exactly one render", %{
