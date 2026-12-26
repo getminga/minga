@@ -1255,7 +1255,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
               assert completion.type == :slash
               groups = Enum.map(completion.candidates, & &1.group)
 
-              assert groups == ["anthropic API", "anthropic API", "openai API", "openai API"],
+              assert groups == ["Anthropic API", "Anthropic API", "OpenAI API", "OpenAI API"],
                      "got groups=#{inspect(groups)} candidates=#{inspect(completion.candidates)}"
 
               [sonnet, opus, gpt4o, gpt4o_mini] = completion.candidates
@@ -1304,7 +1304,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
               assert Enum.all?(
                        completion.candidates,
-                       &(&1.group == "Thinking · Claude Sonnet 4.5 on anthropic API")
+                       &(&1.group == "Thinking · Claude Sonnet 4.5 on Anthropic API")
                      ),
                      "got level candidates=#{inspect(completion.candidates)}"
 

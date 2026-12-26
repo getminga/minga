@@ -18,6 +18,7 @@ defmodule MingaEditor.Shell.Traditional.State do
   alias MingaEditor.Shell.Traditional.ActMenu
   alias MingaEditor.Shell.Traditional.GitToast
   alias MingaEditor.Shell.Traditional.InputState
+  alias MingaEditor.Shell.Traditional.ExtensionsDrawer
   alias MingaEditor.Shell.Traditional.InstallOutputDrawer
   alias MingaEditor.Shell.Traditional.Notice
   alias MingaEditor.Shell.Traditional.Observatory
@@ -57,6 +58,7 @@ defmodule MingaEditor.Shell.Traditional.State do
           drawers: Drawers.t(),
           diagnostics_drawer: DiagnosticsDrawer.t() | nil,
           quickfix_drawer: QuickfixDrawer.t() | nil,
+          extensions_drawer: ExtensionsDrawer.t() | nil,
           install_output_drawer: InstallOutputDrawer.t() | nil,
           sidebars: Sidebars.t(),
           git_toast: GitToast.t(),
@@ -80,6 +82,7 @@ defmodule MingaEditor.Shell.Traditional.State do
             drawers: %Drawers{},
             diagnostics_drawer: nil,
             quickfix_drawer: nil,
+            extensions_drawer: nil,
             install_output_drawer: nil,
             sidebars: %Sidebars{},
             git_toast: %GitToast{},
@@ -479,6 +482,32 @@ defmodule MingaEditor.Shell.Traditional.State do
 
   def clear_quickfix_selection(%__MODULE__{} = state),
     do: %{state | quickfix_drawer: QuickfixDrawer.clear_choice(state.quickfix_drawer)}
+
+  @doc "Returns the Extensions drawer's presentation state only while it is on screen."
+  @spec extensions_drawer(t()) :: ExtensionsDrawer.t() | nil
+  def extensions_drawer(%__MODULE__{} = state) do
+    if Drawers.showing?(state.drawers, :extensions), do: state.extensions_drawer
+  end
+
+  @doc "Shows `drawer` in the Extensions drawer with the keyboard."
+  @spec open_extensions_drawer(t(), ExtensionsDrawer.t()) :: t()
+  def open_extensions_drawer(%__MODULE__{} = state, %ExtensionsDrawer{} = drawer),
+    do: %{open_drawer(state, :extensions) | extensions_drawer: drawer}
+
+  @doc "Installs a transition of the Extensions drawer, on screen or covered by another drawer."
+  @spec update_extensions_drawer(t(), ExtensionsDrawer.t()) :: t()
+  def update_extensions_drawer(
+        %__MODULE__{extensions_drawer: %ExtensionsDrawer{}} = state,
+        drawer
+      ),
+      do: %{state | extensions_drawer: drawer}
+
+  def update_extensions_drawer(%__MODULE__{} = state, _drawer), do: state
+
+  @doc "Closes the Extensions drawer and restores the drawer it covered."
+  @spec close_extensions_drawer(t(), OutputDrawer.offer() | nil) :: t()
+  def close_extensions_drawer(%__MODULE__{} = state, revealed_offer),
+    do: %{close_drawer(state, :extensions, revealed_offer) | extensions_drawer: nil}
 
   @doc "Returns the Show output drawer's presentation state only while it is on screen."
   @spec install_output_drawer(t()) :: InstallOutputDrawer.t() | nil

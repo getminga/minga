@@ -219,6 +219,16 @@ nonisolated public enum FrontendActionComposition {
             .surfaceAction(surface: surface, offer: offer, actionID: "remote_host_add", rowID: 0)
         case .remoteHostRemove(let hostID):
             .surfaceActionPayload(surface: surface, offer: offer, actionID: "remote_host_remove", rowID: 0, auxID: 0, payload: hostID)
+        case .setInstallCli(let enabled):
+            .surfaceAction(surface: surface, offer: offer, actionID: "set_install_cli", rowID: enabled ? 1 : 0)
+        case .setAgentApproval(let mode):
+            .surfaceAction(surface: surface, offer: offer, actionID: "set_agent_approval", rowID: UInt64(mode))
+        case .setSandboxEnabled(let enabled):
+            .surfaceAction(surface: surface, offer: offer, actionID: "set_sandbox_enabled", rowID: enabled ? 1 : 0)
+        case .setExtensionSource(let source):
+            .surfaceAction(surface: surface, offer: offer, actionID: "set_extension_source", rowID: UInt64(source))
+        case .toggleExtension(let extensionID):
+            .surfaceActionPayload(surface: surface, offer: offer, actionID: "toggle_extension", rowID: 0, auxID: 0, payload: extensionID)
         }
     }
 

@@ -194,7 +194,7 @@ bind <span class="tok-atom">:normal</span>, <span class="tok-str">"SPC o h"</spa
             <pre><code>extension <span class="tok-atom">:minga_hello</span>, path: <span class="tok-str">"~/code/minga_hello"</span></code></pre>
           </div>
 
-          <p>A package from Git or Hex that is not on your machine yet never holds up the window. Minga opens, you keep editing, and the modeline says <em>Installing 1 extension</em> while it downloads and compiles. Click that, or press <kbd>SPC h e l</kbd>, to watch each package's stage. The package's commands start working as soon as it is ready. If an install fails, a card says why, and <kbd>SPC ! r</kbd> retries it.</p>
+          <p>A package from Git or Hex that is not on your machine yet never holds up the window. Minga opens, you keep editing, and the modeline says <em>Installing 1 extension</em> while it downloads and compiles. Click that, or press <kbd>SPC h e l</kbd>, to open the Extensions drawer, where you can watch each package's stage and filter by <em>All</em> (<kbd>1</kbd> or <kbd>a</kbd>), <em>Installing</em> (<kbd>2</kbd> or <kbd>i</kbd>), or <em>Failed</em> (<kbd>3</kbd> or <kbd>f</kbd>). The package's commands start working as soon as it is ready. Press <kbd>o</kbd> (or <kbd>↩</kbd>) to inspect an install's output, <kbd>r</kbd> to retry a failed install, <kbd>e</kbd> to open your config, and <kbd>q</kbd> or <kbd>esc</kbd> to close the drawer. A failed install also raises a card that explains why, with <kbd>SPC ! r</kbd> to retry and <kbd>SPC ! o</kbd> to open its output.</p>
 
           <p>Two things change when you move from the config card to the package card:</p>
           <ul>

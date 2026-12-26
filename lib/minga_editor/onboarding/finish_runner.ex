@@ -35,7 +35,8 @@ defmodule MingaEditor.Onboarding.FinishRunner do
           optional(:gateway_commit) => gateway_commit() | nil,
           optional(:changed_extensions) => [OnboardingExtensions.extension_id()],
           optional(:added_extensions) => [OnboardingExtensions.extension_id()],
-          optional(:removed_extensions) => [OnboardingExtensions.extension_id()]
+          optional(:removed_extensions) => [OnboardingExtensions.extension_id()],
+          optional(:switched_extensions) => [OnboardingExtensions.extension_id()]
         }
 
   @type outcome ::
@@ -70,6 +71,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
     changed_extensions = Map.get(request, :changed_extensions, [])
     added_extensions = Map.get(request, :added_extensions, changed_extensions)
     removed_extensions = Map.get(request, :removed_extensions, [])
+    switched_extensions = Map.get(request, :switched_extensions, [])
 
     gw_opts = [
       config_path: config_path,
@@ -119,12 +121,17 @@ defmodule MingaEditor.Onboarding.FinishRunner do
         if is_function(on_saved_fun, 1), do: on_saved_fun.(saved_digest)
         proposed_source = read_proposed_source(config_path)
 
+        ext_changes = %{
+          added: added_extensions,
+          removed: removed_extensions,
+          switched: switched_extensions
+        }
+
         outcome =
           apply_after_save(
             config_path,
             proposed_source,
-            added_extensions,
-            removed_extensions,
+            ext_changes,
             loader_server,
             reload_fun,
             restart_reason_fun,
@@ -162,7 +169,8 @@ defmodule MingaEditor.Onboarding.FinishRunner do
             optional(:expected_digest) => binary() | nil,
             optional(:changed_extensions) => [OnboardingExtensions.extension_id()],
             optional(:added_extensions) => [OnboardingExtensions.extension_id()],
-            optional(:removed_extensions) => [OnboardingExtensions.extension_id()]
+            optional(:removed_extensions) => [OnboardingExtensions.extension_id()],
+            optional(:switched_extensions) => [OnboardingExtensions.extension_id()]
           },
           keyword()
         ) :: outcome()
@@ -173,15 +181,21 @@ defmodule MingaEditor.Onboarding.FinishRunner do
     changed_extensions = Map.get(request, :changed_extensions, [])
     added_extensions = Map.get(request, :added_extensions, changed_extensions)
     removed_extensions = Map.get(request, :removed_extensions, [])
+    switched_extensions = Map.get(request, :switched_extensions, [])
     expected_digest = Map.get(request, :expected_digest)
 
     case verify_saved_config(request.config_path, expected_digest) do
       {:ok, source} ->
+        ext_changes = %{
+          added: added_extensions,
+          removed: removed_extensions,
+          switched: switched_extensions
+        }
+
         apply_after_save(
           request.config_path,
           source,
-          added_extensions,
-          removed_extensions,
+          ext_changes,
           loader_server,
           reload_fun,
           restart_reason_fun,
@@ -482,8 +496,11 @@ defmodule MingaEditor.Onboarding.FinishRunner do
   @spec apply_after_save(
           String.t(),
           String.t(),
-          [OnboardingExtensions.extension_id()],
-          [OnboardingExtensions.extension_id()],
+          %{
+            added: [OnboardingExtensions.extension_id()],
+            removed: [OnboardingExtensions.extension_id()],
+            switched: [OnboardingExtensions.extension_id()]
+          },
           GenServer.server() | nil,
           (-> Loader.reload_outcome()) | nil,
           (String.t() -> String.t() | nil) | nil,
@@ -492,8 +509,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
   defp apply_after_save(
          config_path,
          proposed_source,
-         added_extensions,
-         removed_extensions,
+         ext_changes,
          loader_server,
          reload_fun,
          restart_reason_fun,
@@ -504,13 +520,20 @@ defmodule MingaEditor.Onboarding.FinishRunner do
         reason = check_restart_reason(verified_source, loader_server, restart_reason_fun)
 
         if is_binary(reason) do
-          {:ok, saved_for_next_launch_result(reason, added_extensions, removed_extensions)}
+          {:ok,
+           saved_for_next_launch_result(
+             reason,
+             ext_changes.added,
+             ext_changes.removed,
+             ext_changes.switched
+           )}
         else
           execute_reload(
             loader_server,
             reload_fun,
-            added_extensions,
-            removed_extensions,
+            ext_changes.added,
+            ext_changes.removed,
+            ext_changes.switched,
             expected_digest
           )
         end
@@ -546,9 +569,17 @@ defmodule MingaEditor.Onboarding.FinishRunner do
           (-> Loader.reload_outcome()) | nil,
           [OnboardingExtensions.extension_id()],
           [OnboardingExtensions.extension_id()],
+          [OnboardingExtensions.extension_id()],
           binary() | nil
         ) :: outcome()
-  defp execute_reload(nil, nil, _added_extensions, _removed_extensions, _expected_digest) do
+  defp execute_reload(
+         nil,
+         nil,
+         _added_extensions,
+         _removed_extensions,
+         _switched_extensions,
+         _expected_digest
+       ) do
     {:ok,
      %FinishResult{
        phase: :completed,
@@ -567,6 +598,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
          reload_fun,
          added_extensions,
          removed_extensions,
+         switched_extensions,
          expected_digest
        ) do
     outcome =
@@ -576,7 +608,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
         true -> {:evaluated, :ok, nil, nil}
       end
 
-    classify_reload_outcome(outcome, added_extensions, removed_extensions)
+    classify_reload_outcome(outcome, added_extensions, removed_extensions, switched_extensions)
   end
 
   @spec safe_reload_outcome(GenServer.server(), binary() | nil) :: Loader.reload_outcome()
@@ -589,12 +621,14 @@ defmodule MingaEditor.Onboarding.FinishRunner do
   @spec classify_reload_outcome(
           Loader.reload_outcome(),
           [OnboardingExtensions.extension_id()],
+          [OnboardingExtensions.extension_id()],
           [OnboardingExtensions.extension_id()]
         ) :: outcome()
   defp classify_reload_outcome(
          {:evaluated, :ok, nil, _project_msg},
          _added_extensions,
-         _removed_extensions
+         _removed_extensions,
+         _switched_extensions
        ) do
     {:ok,
      %FinishResult{
@@ -612,7 +646,8 @@ defmodule MingaEditor.Onboarding.FinishRunner do
   defp classify_reload_outcome(
          {:evaluated, {:error, err}, eval_failure, _project_msg},
          _added_extensions,
-         _removed_extensions
+         _removed_extensions,
+         _switched_extensions
        ) do
     recovery =
       if eval_failure != nil do
@@ -634,9 +669,20 @@ defmodule MingaEditor.Onboarding.FinishRunner do
      }, recovery}
   end
 
-  defp classify_reload_outcome({:rejected, message}, added_extensions, removed_extensions) do
+  defp classify_reload_outcome(
+         {:rejected, message},
+         added_extensions,
+         removed_extensions,
+         switched_extensions
+       ) do
     if recognized_restart_message?(message) do
-      {:ok, saved_for_next_launch_result(message, added_extensions, removed_extensions)}
+      {:ok,
+       saved_for_next_launch_result(
+         message,
+         added_extensions,
+         removed_extensions,
+         switched_extensions
+       )}
     else
       recovery =
         "Your config.exs changes were saved on disk, but live reload was rejected: #{message}"
@@ -665,13 +711,22 @@ defmodule MingaEditor.Onboarding.FinishRunner do
   @spec saved_for_next_launch_result(
           String.t(),
           [OnboardingExtensions.extension_id()],
+          [OnboardingExtensions.extension_id()],
           [OnboardingExtensions.extension_id()]
         ) :: FinishResult.t()
-  defp saved_for_next_launch_result(reason, added_extensions, removed_extensions) do
+  defp saved_for_next_launch_result(
+         reason,
+         added_extensions,
+         removed_extensions,
+         switched_extensions
+       ) do
     restart_summary =
-      case {added_extensions, removed_extensions} do
-        {[], []} -> reason
-        {added, removed} -> OnboardingExtensions.restart_summary(added, removed)
+      case {added_extensions, removed_extensions, switched_extensions} do
+        {[], [], []} ->
+          reason
+
+        {added, removed, switched} ->
+          OnboardingExtensions.restart_summary(added, removed, switched)
       end
 
     %FinishResult{

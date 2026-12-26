@@ -2724,6 +2724,35 @@ extension OnboardingSnapshot {
                 remoteDraft: raw.integrations.remoteDraft,
                 canAddRemote: raw.integrations.canAddRemote,
                 remoteError: raw.integrations.remoteError
+            ),
+            extras: OnboardingExtrasSection(
+                installCli: raw.extras.installCli,
+                cliAlreadyInstalled: raw.extras.cliAlreadyInstalled,
+                cliStatusNote: raw.extras.cliStatusNote,
+                approvalMode: raw.extras.approvalMode,
+                sandboxEnabled: raw.extras.sandboxEnabled,
+                sandboxAvailable: raw.extras.sandboxAvailable,
+                sandboxStatusNote: raw.extras.sandboxStatusNote,
+                sandboxTooltip: raw.extras.sandboxTooltip,
+                extensionSource: raw.extras.extensionSource,
+                extensions: raw.extras.extensions.map { e in
+                    OnboardingExtensionOption(
+                        id: e.id,
+                        label: e.label,
+                        recommended: e.recommended,
+                        selected: e.selected,
+                        supportsHex: e.supportsHex,
+                        supportedSourcesNote: e.supportedSourcesNote
+                    )
+                },
+                finishTasks: raw.extras.finishTasks.map { t in
+                    OnboardingFinishTask(
+                        id: t.id,
+                        label: t.label,
+                        status: t.status,
+                        detail: t.detail
+                    )
+                }
             )
         )
     }

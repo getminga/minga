@@ -24,15 +24,17 @@ use minga_reference::build::theme_slots;
 use minga_reference::frame::{Frame as ReferenceFrame, FrameEnd as ReferenceEnd};
 use minga_wire::Command;
 use minga_wire::generated::enums::{
-    OnboardingAiCliStatus, OnboardingApplyOutcome, OnboardingCustomFontStatus,
-    OnboardingEditingModel, OnboardingFinishPhase, OnboardingGatewayVerifyStatus,
+    OnboardingAiCliStatus, OnboardingApplyOutcome, OnboardingApprovalMode,
+    OnboardingCustomFontStatus, OnboardingEditingModel, OnboardingExtensionSource,
+    OnboardingFinishPhase, OnboardingFinishTaskStatus, OnboardingGatewayVerifyStatus,
     OnboardingMcpHarnessResult, OnboardingMcpMode, OnboardingOauthStatus, OnboardingTone,
     OnboardingTwistKind,
 };
 use minga_wire::generated::messages::{
     GuiOnboarding, OnboardingAiPlugin, OnboardingAiSection, OnboardingApiKeyProvider,
     OnboardingAppearanceSection, OnboardingAppleIntelligence, OnboardingConfigPreviewLine,
-    OnboardingEditingModelOption, OnboardingFinishResult, OnboardingFontOption, OnboardingGateway,
+    OnboardingEditingModelOption, OnboardingExtensionOption, OnboardingExtrasSection,
+    OnboardingFinishResult, OnboardingFinishTask, OnboardingFontOption, OnboardingGateway,
     OnboardingGatewayModel, OnboardingHeader, OnboardingIntegrationsSection, OnboardingKeyHint,
     OnboardingKeysSection, OnboardingMcpHarness, OnboardingNav, OnboardingOauthState,
     OnboardingPaletteItem, OnboardingPreviewRow, OnboardingRemoteHost, OnboardingSavedApiKey,
@@ -382,6 +384,28 @@ fn find_buttons_by_class(root: &gtk::Widget, class: &str) -> Vec<gtk::Button> {
         .filter_map(|w| w.downcast::<gtk::Button>().ok())
         .filter(|b| b.has_css_class(class))
         .collect()
+}
+
+fn widget_tree_visible(widget: &gtk::Widget) -> bool {
+    let mut cur = Some(widget.clone());
+    while let Some(w) = cur {
+        if !w.is_visible() {
+            return false;
+        }
+        cur = w.parent();
+    }
+    true
+}
+
+fn find_visible_button_by_class_and_text(
+    root: &gtk::Widget,
+    class: &str,
+    needle: &str,
+) -> gtk::Button {
+    find_buttons_by_class(root, class)
+        .into_iter()
+        .find(|btn| widget_tree_visible(btn.upcast_ref()) && button_has_text(btn, needle))
+        .unwrap_or_else(|| panic!("missing visible button `.{class}` with text `{needle}`"))
 }
 
 fn button_has_text(btn: &gtk::Button, needle: &str) -> bool {
@@ -2052,7 +2076,62 @@ fn child() {
         "following custom_font_focused=0 echo after Tab must keep focus on the exact next Tab target"
     );
 
+    // One-line Step 2 preview hides the config card, so Tab skips the hidden Copy button.
     if next_tab_target != copy_btn.clone().upcast::<gtk::Widget>() {
+        assert!(window.child_focus(gtk::DirectionType::TabForward));
+        flush_events();
+        assert!(
+            !window_focus_inside(&window, &copy_btn),
+            "TabForward must skip the hidden Copy button when Step 2 has a single preview line"
+        );
+    }
+
+    // With multiple preview lines, the config card is shown and TabForward reaches Copy.
+    let mut multiline_preview = build_payload(
+        1,
+        b"",
+        sample_appearance(13, 1, 1, b"", OnboardingCustomFontStatus::Empty, b""),
+    );
+    multiline_preview.font_selection_seq = seq_reselect;
+    multiline_preview
+        .config_preview_lines
+        .push(OnboardingConfigPreviewLine {
+            line_number: 2,
+            is_active_step: 1,
+            twist_kind: OnboardingTwistKind::None,
+            tokens: vec![OnboardingToken {
+                text: b"set :theme, :catppuccin_latte".to_vec(),
+                tone: OnboardingTone::SyntaxFunction,
+            }],
+        });
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        multiline_preview,
+    );
+    surface.present(&chrome);
+    flush_events();
+    let copy_btn = find_button_by_label(&root, "Copy");
+    let sample_scroller = all_widgets(&root)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::ScrolledWindow>().ok())
+        .find(|s| {
+            all_widgets(s.upcast_ref())
+                .iter()
+                .any(|w| w.has_css_class("minga-onboarding-code-body"))
+        })
+        .expect("sample preview ScrolledWindow");
+    custom_entry.grab_focus();
+    flush_events();
+    assert!(window.child_focus(gtk::DirectionType::TabForward));
+    flush_events();
+    if !window_focus_inside(&window, &copy_btn) {
+        assert!(
+            window_focus_inside(&window, &sample_scroller),
+            "TabForward from custom_font_entry must reach the sample preview scroller or Copy button"
+        );
         assert!(window.child_focus(gtk::DirectionType::TabForward));
         flush_events();
         assert!(
@@ -3419,6 +3498,845 @@ fn child() {
     sent_actions.borrow_mut().clear();
     continue_home_btn.emit_clicked();
     wait_for_action(&sent_actions, &GuiAction::OnboardingOpenHome);
+
+    // ── Step 5: Extras & live ON FINISH checklist (#6180) ──────────────────
+    let base_extensions = vec![
+        OnboardingExtensionOption {
+            id: b"git_extended".to_vec(),
+            label: b"GitExtended".to_vec(),
+            recommended: 1,
+            selected: 1,
+            supports_hex: 0,
+            supported_sources_note: b"Git only until a compatible Hex release is confirmed."
+                .to_vec(),
+        },
+        OnboardingExtensionOption {
+            id: b"org_mode".to_vec(),
+            label: b"Org Mode".to_vec(),
+            recommended: 0,
+            selected: 0,
+            supports_hex: 0,
+            supported_sources_note: b"Git only until a compatible Hex release is confirmed."
+                .to_vec(),
+        },
+        OnboardingExtensionOption {
+            id: b"knowledge_graph".to_vec(),
+            label: b"Knowledge Graph".to_vec(),
+            recommended: 0,
+            selected: 0,
+            supports_hex: 0,
+            supported_sources_note: b"Git only until a compatible Hex release is confirmed."
+                .to_vec(),
+        },
+    ];
+
+    // Initial Step 5 frame: preserved `:all` approval, missing `bubblewrap`, package-managed CLI,
+    // Hex selected with unconfirmed Hex support, and pre-Finish pending checklist rows.
+    let idle_pending_tasks = vec![
+        OnboardingFinishTask {
+            id: b"save_config".to_vec(),
+            label: b"Save config.exs".to_vec(),
+            status: OnboardingFinishTaskStatus::Pending,
+            detail: Vec::new(),
+        },
+        OnboardingFinishTask {
+            id: b"apply_config".to_vec(),
+            label: b"Apply settings".to_vec(),
+            status: OnboardingFinishTaskStatus::Pending,
+            detail: Vec::new(),
+        },
+    ];
+    let extras_initial = OnboardingExtrasSection {
+        install_cli: 0,
+        cli_already_installed: 1,
+        cli_status_note: b"Already installed at /usr/bin/minga (package-managed).".to_vec(),
+        approval_mode: OnboardingApprovalMode::AllPreserved,
+        sandbox_enabled: 1,
+        sandbox_available: 0,
+        sandbox_status_note:
+            b"Sandbox unavailable (bubblewrap/bwrap not found). Commands will run unconfined with a warning."
+                .to_vec(),
+        sandbox_tooltip:
+            b"OS sandboxing confines agent shell commands using Seatbelt (sandbox-exec) on macOS or Bubblewrap (bwrap) on Linux."
+                .to_vec(),
+        extension_source: OnboardingExtensionSource::Hex,
+        extensions: base_extensions.clone(),
+        finish_tasks: idle_pending_tasks.clone(),
+    };
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step5_payload(extras_initial.clone(), OnboardingFinishResult::default()),
+    );
+    surface.present(&chrome);
+    settle(&window);
+
+    // Pre-Finish idle pending checklist rows render visibly with accessible ListItem labels.
+    let idle_labels = visible_labels(&root);
+    assert!(
+        idle_labels
+            .iter()
+            .any(|l| l.label().as_str() == "ON FINISH"),
+        "idle ON FINISH heading must render when pending tasks are present"
+    );
+    assert!(
+        idle_labels
+            .iter()
+            .any(|l| l.label().as_str() == "Save config.exs"),
+        "idle pending Save config.exs row must render before Finish starts"
+    );
+    let task_list_items: Vec<gtk::Box> = all_widgets(&root)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Box>().ok())
+        .filter(|b| {
+            widget_tree_visible(b.upcast_ref())
+                && b.accessible_role() == gtk::AccessibleRole::ListItem
+        })
+        .collect();
+    assert_eq!(task_list_items.len(), 2);
+    for item in &task_list_items {
+        assert!(gtk::test_accessible_has_property(
+            item,
+            gtk::AccessibleProperty::Label
+        ));
+    }
+    let a11y_pending =
+        minga_gtk::surface::onboarding::finish_task_accessible_label(&idle_pending_tasks[0]);
+    let a11y_done =
+        minga_gtk::surface::onboarding::finish_task_accessible_label(&OnboardingFinishTask {
+            status: OnboardingFinishTaskStatus::Done,
+            ..idle_pending_tasks[0].clone()
+        });
+    let a11y_failed =
+        minga_gtk::surface::onboarding::finish_task_accessible_label(&OnboardingFinishTask {
+            status: OnboardingFinishTaskStatus::Failed,
+            detail: b"Disk full".to_vec(),
+            ..idle_pending_tasks[0].clone()
+        });
+    assert!(a11y_pending.contains("Pending"));
+    assert!(a11y_done.contains("Done"));
+    assert!(a11y_failed.contains("Failed") && a11y_failed.contains("Disk full"));
+    assert_ne!(a11y_pending, a11y_done);
+    assert_ne!(a11y_done, a11y_failed);
+
+    // Zero raw backticks in visible Step 5 labels.
+    let step5_labels = visible_labels(&root);
+    for lbl in &step5_labels {
+        assert!(
+            !lbl.label().as_str().contains('`'),
+            "Step 5 label must not contain raw backticks: {}",
+            lbl.label()
+        );
+    }
+
+    // 5-step shell renders `5 of 5` and package-managed CLI hides toggle button without overwrite offer.
+    let step_bar = find_box_by_role(&root, gtk::AccessibleRole::TabList);
+    assert_eq!(
+        find_buttons_by_class(step_bar.upcast_ref(), "minga-onboarding-step-card").len(),
+        5
+    );
+    let cli_btns: Vec<gtk::Button> =
+        find_buttons_by_class(&root, "minga-onboarding-extras-check-btn")
+            .into_iter()
+            .filter(|b| b.is_visible() && b.accessible_role() == gtk::AccessibleRole::Checkbox)
+            .collect();
+    assert!(
+        step5_labels
+            .iter()
+            .any(|l| l.label().as_str().contains("/usr/bin/minga")),
+        "already-installed package CLI status must render"
+    );
+    assert!(
+        step5_labels
+            .iter()
+            .any(|l| l.label().as_str() == "Installed"),
+        "already-installed CLI badge must render"
+    );
+    assert_eq!(
+        cli_btns.len(),
+        4,
+        "already-installed CLI must hide its overwrite checkbox (only OS Sandbox + 3 extensions remain)"
+    );
+
+    // Preserved `:all` approval selects NEITHER button and shows quiet preserved note.
+    let approval_btns = find_buttons_by_class(&root, "minga-onboarding-extras-approval-btn");
+    assert_eq!(approval_btns.len(), 2);
+    assert!(button_has_text(&approval_btns[0], "Autonomous"));
+    assert!(button_has_text(&approval_btns[1], "Ask before writes"));
+    assert!(!approval_btns[0].has_css_class("minga-onboarding-extras-seg-active"));
+    assert!(!approval_btns[1].has_css_class("minga-onboarding-extras-seg-active"));
+    assert!(
+        step5_labels.iter().any(|l| l
+            .label()
+            .as_str()
+            .contains("Preserving your existing approval policy")),
+        "preserved :all approval note must render"
+    );
+
+    // Unavailable bubblewrap sandbox notice + 13 px hairline info icon tooltip.
+    assert!(
+        step5_labels
+            .iter()
+            .any(|l| l.label().as_str().contains("bubblewrap/bwrap not found")),
+        "missing bubblewrap notice must render when sandbox_available == 0"
+    );
+    let info_icon = all_widgets(&root)
+        .into_iter()
+        .find(|w| w.is_visible() && w.has_css_class("minga-onboarding-extras-info-icon"))
+        .expect("13 px OS Sandbox info icon");
+    assert!(
+        info_icon
+            .tooltip_text()
+            .is_some_and(|t| t.as_str().contains("Seatbelt") && t.as_str().contains("bwrap")),
+        "OS Sandbox info icon tooltip must explain Seatbelt and bwrap"
+    );
+
+    // Extension rows are borderless buttons listing GitExtended (Recommended), Org Mode, Knowledge Graph,
+    // and compact Hex | Git switcher reflects unconfirmed Hex support.
+    assert!(
+        step5_labels
+            .iter()
+            .any(|l| l.label().as_str() == "GitExtended"),
+        "GitExtended row must render"
+    );
+    assert!(
+        step5_labels
+            .iter()
+            .any(|l| l.label().as_str() == "Recommended"),
+        "Recommended badge must render on GitExtended"
+    );
+    assert!(
+        step5_labels
+            .iter()
+            .any(|l| l.label().as_str() == "Org Mode"),
+        "Org Mode row must render"
+    );
+    assert!(
+        step5_labels
+            .iter()
+            .any(|l| l.label().as_str() == "Knowledge Graph"),
+        "Knowledge Graph row must render"
+    );
+    assert!(
+        step5_labels.iter().any(|l| l
+            .label()
+            .as_str()
+            .contains("Git only until a compatible Hex release")),
+        "Hex source note must reflect unconfirmed Hex support"
+    );
+
+    let source_btns = find_buttons_by_class(&root, "minga-onboarding-extras-source-btn");
+    assert_eq!(source_btns.len(), 2);
+    // All 3 Step 5 catalog entries have supports_hex == 0, so Hex must never render selected/enabled
+    // even when BEAM defaults extension_source to :hex.
+    assert!(!source_btns[0].is_sensitive());
+    assert!(!source_btns[0].has_css_class("minga-onboarding-extras-seg-active"));
+    assert!(source_btns[1].is_sensitive());
+    assert!(source_btns[1].has_css_class("minga-onboarding-extras-seg-active"));
+
+    // Click interactions emit Step 5 surface_action 194 commands.
+    sent_actions.borrow_mut().clear();
+    approval_btns[1].emit_clicked();
+    wait_for_action(&sent_actions, &surface_action(b"set_agent_approval", 1));
+
+    sent_actions.borrow_mut().clear();
+    source_btns[1].emit_clicked();
+    wait_for_action(&sent_actions, &surface_action(b"set_extension_source", 1));
+
+    let ext_btn = find_buttons_by_class(&root, "minga-onboarding-extras-check-btn")
+        .into_iter()
+        .find(|b| b.is_visible() && button_has_text(b, "GitExtended"))
+        .expect("GitExtended inline checkbox button");
+    sent_actions.borrow_mut().clear();
+    ext_btn.emit_clicked();
+    wait_for_action(
+        &sent_actions,
+        &surface_payload(b"toggle_extension", 0, b"git_extended"),
+    );
+
+    // Tab and Shift+Tab keyboard traversal across Step 5 controls.
+    assert_eq!(
+        surface.route_key_press(gdk::Key::Tab, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Proceed)
+    );
+    assert_eq!(
+        surface.route_key_press(gdk::Key::ISO_Left_Tab, gdk::ModifierType::SHIFT_MASK),
+        Some(glib::Propagation::Proceed)
+    );
+    approval_btns[0].grab_focus();
+    flush_events();
+    assert!(window.child_focus(gtk::DirectionType::TabForward));
+    flush_events();
+    assert!(window_focus_inside(&window, &approval_btns[1]));
+    assert!(window.child_focus(gtk::DirectionType::TabBackward));
+    flush_events();
+    assert!(window_focus_inside(&window, &approval_btns[0]));
+
+    // < 840 px collapses BOTH Step 5 outer 7:5 grid AND top side-by-side cards grid.
+    let extras_grid = all_widgets(&root)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Grid>().ok())
+        .find(|g| {
+            g.is_visible()
+                && g.child_at(0, 0).is_some()
+                && g.child_at(7, 0).is_some()
+                && all_widgets(g.upcast_ref())
+                    .iter()
+                    .any(|w| w.has_css_class("minga-onboarding-extras-ext-card"))
+        })
+        .expect("visible Step 5 outer grid");
+    let top_cards_grid = all_widgets(extras_grid.upcast_ref())
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Grid>().ok())
+        .find(|g| g != &extras_grid)
+        .expect("Step 5 side-by-side top cards grid");
+    let extras_left_w = extras_grid.child_at(0, 0).expect("Step 5 left column");
+    let extras_right_w = extras_grid.child_at(7, 0).expect("Step 5 right column");
+    let cli_card_w = top_cards_grid.child_at(0, 0).expect("Install CLI card");
+    let safety_card_w = top_cards_grid.child_at(1, 0).expect("Agent safety card");
+    assert_eq!(extras_grid.query_child(&extras_left_w), (0, 0, 7, 1));
+    assert_eq!(extras_grid.query_child(&extras_right_w), (7, 0, 5, 1));
+    assert_eq!(top_cards_grid.query_child(&cli_card_w), (0, 0, 1, 1));
+    assert_eq!(top_cards_grid.query_child(&safety_card_w), (1, 0, 1, 1));
+
+    window.set_default_size(760, 820);
+    settle(&window);
+    assert_eq!(
+        extras_grid.query_child(&extras_left_w),
+        (0, 0, 12, 1),
+        "collapsed Step 5 left column (actual root width = {})",
+        root.width()
+    );
+    assert_eq!(
+        extras_grid.query_child(&extras_right_w),
+        (0, 1, 12, 1),
+        "collapsed Step 5 right column (actual root width = {})",
+        root.width()
+    );
+    assert_eq!(top_cards_grid.query_child(&cli_card_w), (0, 0, 2, 1));
+    assert_eq!(top_cards_grid.query_child(&safety_card_w), (0, 1, 2, 1));
+    window.set_default_size(1160, 820);
+    settle(&window);
+
+    // Editable CLI checkbox emits set_install_cli(1) when not already installed.
+    let mut extras_installable = extras_initial.clone();
+    extras_installable.cli_already_installed = 0;
+    extras_installable.install_cli = 0;
+    extras_installable.cli_status_note = b"Ready to symlink ~/.local/bin/minga.".to_vec();
+    extras_installable.approval_mode = OnboardingApprovalMode::None;
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step5_payload(
+            extras_installable.clone(),
+            OnboardingFinishResult::default(),
+        ),
+    );
+    surface.present(&chrome);
+    flush_events();
+    assert!(approval_btns[0].has_css_class("minga-onboarding-extras-seg-active"));
+    assert!(!approval_btns[1].has_css_class("minga-onboarding-extras-seg-active"));
+    let installable_btns: Vec<gtk::Button> =
+        find_buttons_by_class(&root, "minga-onboarding-extras-check-btn")
+            .into_iter()
+            .filter(|b| b.is_visible() && b.accessible_role() == gtk::AccessibleRole::Checkbox)
+            .collect();
+    assert_eq!(
+        installable_btns.len(),
+        5,
+        "editable CLI checkbox must appear alongside OS Sandbox + 3 extensions"
+    );
+    sent_actions.borrow_mut().clear();
+    installable_btns[0].emit_clicked();
+    wait_for_action(&sent_actions, &surface_action(b"set_install_cli", 1));
+
+    // Mid-flight Finish lock (`Running`): all 7 task icons safe under gtk-enable-animations == false,
+    // left column dimmed & locked, stepper tabs / Back / Skip / Esc locked, Applying setup… / Setting up… shown.
+    let mut extras_running = extras_installable.clone();
+    extras_running.finish_tasks = vec![
+        OnboardingFinishTask {
+            id: b"save_config".to_vec(),
+            label: b"Write config.exs and credentials.json".to_vec(),
+            status: OnboardingFinishTaskStatus::Done,
+            detail: Vec::new(),
+        },
+        OnboardingFinishTask {
+            id: b"mcp_harnesses".to_vec(),
+            label: b"Register MCP (:read_only)".to_vec(),
+            status: OnboardingFinishTaskStatus::Running,
+            detail: Vec::new(),
+        },
+        OnboardingFinishTask {
+            id: b"cli_launcher".to_vec(),
+            label: b"Link minga CLI into PATH".to_vec(),
+            status: OnboardingFinishTaskStatus::Pending,
+            detail: Vec::new(),
+        },
+        OnboardingFinishTask {
+            id: b"extensions".to_vec(),
+            label: b"Install 1 extension in background".to_vec(),
+            status: OnboardingFinishTaskStatus::Background,
+            detail: Vec::new(),
+        },
+        OnboardingFinishTask {
+            id: b"apply_config".to_vec(),
+            label: b"Apply settings".to_vec(),
+            status: OnboardingFinishTaskStatus::SavedForNextLaunch,
+            detail: Vec::new(),
+        },
+        OnboardingFinishTask {
+            id: b"ssh_bootstrap".to_vec(),
+            label: b"Bootstrap remote hosts".to_vec(),
+            status: OnboardingFinishTaskStatus::Blocked,
+            detail: b"Waiting for Apply settings".to_vec(),
+        },
+    ];
+    let finish_step5_running = OnboardingFinishResult {
+        phase: OnboardingFinishPhase::Running,
+        apply_outcome: OnboardingApplyOutcome::Pending,
+        status_text: b"Saving setup...".to_vec(),
+        ..OnboardingFinishResult::default()
+    };
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step5_payload(extras_running, finish_step5_running),
+    );
+    surface.present(&chrome);
+    settle(&window);
+
+    let running_labels = visible_labels(&root);
+    assert!(
+        running_labels
+            .iter()
+            .any(|l| l.label().as_str() == "Applying setup…"),
+        "footer must show Applying setup… while Finish is running"
+    );
+    assert!(
+        running_labels
+            .iter()
+            .any(|l| l.label().as_str() == "Setting up…"),
+        "primary button must show Setting up… while Finish is running"
+    );
+    assert!(
+        running_labels
+            .iter()
+            .any(|l| l.label().as_str() == "background"),
+        "background badge must render"
+    );
+    assert!(
+        running_labels
+            .iter()
+            .any(|l| l.label().as_str() == "Saved for next launch"),
+        "Saved for next launch badge must render"
+    );
+    assert!(
+        running_labels
+            .iter()
+            .any(|l| l.label().as_str() == "blocked"),
+        "blocked badge must render"
+    );
+    assert!(extras_left_w.has_css_class("minga-onboarding-extras-locked"));
+    for btn in &approval_btns {
+        assert!(!btn.is_sensitive());
+    }
+    for btn in &source_btns {
+        assert!(!btn.is_sensitive());
+    }
+    for btn in find_buttons_by_class(step_bar.upcast_ref(), "minga-onboarding-step-card") {
+        assert!(!btn.is_sensitive(), "stepper tabs must lock while running");
+    }
+    let skip_btn = find_visible_button_by_class_and_text(
+        &root,
+        "minga-onboarding-skip-btn",
+        "Skip with defaults",
+    );
+    assert!(!skip_btn.is_sensitive(), "Skip must lock while running");
+    sent_actions.borrow_mut().clear();
+    assert_eq!(
+        surface.route_key_press(gdk::Key::Escape, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Stop)
+    );
+    assert_eq!(
+        surface.route_key_press(gdk::Key::Tab, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Stop)
+    );
+    assert_eq!(
+        surface.route_key_press(gdk::Key::ISO_Left_Tab, gdk::ModifierType::SHIFT_MASK),
+        Some(glib::Propagation::Stop)
+    );
+    assert_eq!(
+        surface.route_key_press(gdk::Key::space, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Stop)
+    );
+    assert_eq!(
+        surface.route_key_press(gdk::Key::Return, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Stop)
+    );
+    assert_eq!(
+        surface.route_key_press(gdk::Key::KP_Enter, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Stop)
+    );
+    assert_eq!(
+        surface.route_key_press(gdk::Key::Left, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Stop)
+    );
+    assert_eq!(
+        surface.route_key_press(gdk::Key::Right, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Stop)
+    );
+    flush_events();
+    assert!(
+        sent_actions.borrow().is_empty(),
+        "Esc, Tab, Shift+Tab, Space, Return, KP_Enter, Left, and Right must be locked while Finish is running"
+    );
+
+    // Failed state with `can_continue_to_home == 0` MUST hide `Continue to Home`.
+    let mut extras_failed = extras_installable.clone();
+    extras_failed.finish_tasks = vec![
+        OnboardingFinishTask {
+            id: b"save_config".to_vec(),
+            label: b"Write config.exs and credentials.json".to_vec(),
+            status: OnboardingFinishTaskStatus::Done,
+            detail: Vec::new(),
+        },
+        OnboardingFinishTask {
+            id: b"cli_launcher".to_vec(),
+            label: b"Link minga CLI into PATH".to_vec(),
+            status: OnboardingFinishTaskStatus::Failed,
+            detail: b"Permission denied writing /usr/local/bin/minga".to_vec(),
+        },
+    ];
+    let finish_failed_no_home = OnboardingFinishResult {
+        phase: OnboardingFinishPhase::Failed,
+        apply_outcome: OnboardingApplyOutcome::PartiallyApplied,
+        status_text: b"CLI link failed".to_vec(),
+        recovery_text: b"Retry failed after granting write access.".to_vec(),
+        restart_summary: Vec::new(),
+        can_retry: 1,
+        can_open_home: 0,
+        can_continue_to_home: 0,
+    };
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step5_payload(extras_failed.clone(), finish_failed_no_home),
+    );
+    surface.present(&chrome);
+    settle(&window);
+    let failed_labels = visible_labels(&root);
+    assert!(
+        failed_labels
+            .iter()
+            .any(|l| l.label().as_str() == "1 step failed"),
+        "failed footer must show 1 step failed"
+    );
+    assert!(
+        failed_labels.iter().any(|l| l
+            .label()
+            .as_str()
+            .contains("Permission denied writing /usr/local/bin/minga")),
+        "inline failure detail must render"
+    );
+    assert!(
+        failed_labels
+            .iter()
+            .any(|l| l.label().as_str() == "Retry failed after granting write access."),
+        "distinct recovery_text must render even when a failed task row is present"
+    );
+    assert!(
+        !failed_labels
+            .iter()
+            .any(|l| l.label().as_str().contains("Continue to Home")),
+        "Continue to Home must be hidden when can_continue_to_home == 0"
+    );
+    let retry_step5_btn = find_visible_button_by_class_and_text(
+        &root,
+        "minga-onboarding-btn-secondary",
+        "Retry failed",
+    );
+    assert!(widget_tree_visible(retry_step5_btn.upcast_ref()));
+    sent_actions.borrow_mut().clear();
+    retry_step5_btn.emit_clicked();
+    wait_for_action(&sent_actions, &GuiAction::OnboardingRetryFailed);
+
+    // Failed state with `can_continue_to_home == 1` shows BOTH `Retry failed` and `Continue to Home`.
+    let finish_failed_with_home = OnboardingFinishResult {
+        phase: OnboardingFinishPhase::Failed,
+        apply_outcome: OnboardingApplyOutcome::PartiallyApplied,
+        status_text: b"CLI link failed".to_vec(),
+        recovery_text: b"Retry failed or continue to Home.".to_vec(),
+        restart_summary: Vec::new(),
+        can_retry: 1,
+        can_open_home: 0,
+        can_continue_to_home: 1,
+    };
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step5_payload(extras_failed, finish_failed_with_home),
+    );
+    surface.present(&chrome);
+    settle(&window);
+    let retry_partial_btn = find_visible_button_by_class_and_text(
+        &root,
+        "minga-onboarding-btn-secondary",
+        "Retry failed",
+    );
+    // Unfocused Return / KP_Enter follows the footer Home action (0xB0) on partial failure.
+    root.grab_focus();
+    flush_events();
+    sent_actions.borrow_mut().clear();
+    assert_eq!(
+        surface.route_key_press(gdk::Key::Return, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Stop)
+    );
+    wait_for_action(&sent_actions, &GuiAction::OnboardingOpenHome);
+    sent_actions.borrow_mut().clear();
+    assert_eq!(
+        surface.route_key_press(gdk::Key::KP_Enter, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Stop)
+    );
+    wait_for_action(&sent_actions, &GuiAction::OnboardingOpenHome);
+
+    // Focused Retry failed button still activates Retry (0xAF).
+    retry_partial_btn.grab_focus();
+    flush_events();
+    assert_eq!(
+        surface.route_key_press(gdk::Key::Return, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Proceed)
+    );
+    sent_actions.borrow_mut().clear();
+    assert!(retry_partial_btn.activate());
+    wait_for_action(&sent_actions, &GuiAction::OnboardingRetryFailed);
+
+    let continue_step5_btn = find_visible_button_by_class_and_text(
+        &root,
+        "minga-onboarding-btn-primary",
+        "Continue to Home",
+    );
+    assert!(widget_tree_visible(continue_step5_btn.upcast_ref()));
+    // Post-Save outcome keeps left-column controls locked while footer buttons remain sensitive.
+    for btn in &approval_btns {
+        assert!(!btn.is_sensitive());
+    }
+    sent_actions.borrow_mut().clear();
+    continue_step5_btn.emit_clicked();
+    wait_for_action(&sent_actions, &GuiAction::OnboardingOpenHome);
+
+    // Completed state with `restart_required` (`SavedForNextLaunch`) shows BEAM status text,
+    // `restart_summary` banner, and `Open Home`.
+    let mut extras_done = extras_installable.clone();
+    extras_done.finish_tasks = vec![
+        OnboardingFinishTask {
+            id: b"save_config".to_vec(),
+            label: b"Write config.exs and credentials.json".to_vec(),
+            status: OnboardingFinishTaskStatus::Done,
+            detail: Vec::new(),
+        },
+        OnboardingFinishTask {
+            id: b"extensions".to_vec(),
+            label: b"Save extensions".to_vec(),
+            status: OnboardingFinishTaskStatus::SavedForNextLaunch,
+            detail: Vec::new(),
+        },
+    ];
+    let finish_completed = OnboardingFinishResult {
+        phase: OnboardingFinishPhase::Completed,
+        apply_outcome: OnboardingApplyOutcome::SavedForNextLaunch,
+        status_text: b"Saved for next launch".to_vec(),
+        recovery_text: Vec::new(),
+        restart_summary: b"Restart Minga to activate GitExtended before opening a repo.".to_vec(),
+        can_retry: 0,
+        can_open_home: 1,
+        can_continue_to_home: 0,
+    };
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step5_payload(extras_done, finish_completed),
+    );
+    surface.present(&chrome);
+    settle(&window);
+    let done_labels = visible_labels(&root);
+    assert!(
+        done_labels
+            .iter()
+            .any(|l| l.label().as_str() == "✓ Saved for next launch"),
+        "completed footer must show BEAM status text when non-empty"
+    );
+    assert!(
+        done_labels.iter().any(|l| l
+            .label()
+            .as_str()
+            .contains("Restart Minga to activate GitExtended")),
+        "completed restart summary banner must render when restart is required"
+    );
+    let open_home_btn =
+        find_visible_button_by_class_and_text(&root, "minga-onboarding-btn-primary", "Open Home");
+    assert!(widget_tree_visible(open_home_btn.upcast_ref()));
+    sent_actions.borrow_mut().clear();
+    open_home_btn.emit_clicked();
+    wait_for_action(&sent_actions, &GuiAction::OnboardingOpenHome);
+
+    // Completed state with `after.exs` config override renders BOTH status_text and recovery_text.
+    let mut extras_override = extras_installable;
+    extras_override.finish_tasks = vec![
+        OnboardingFinishTask {
+            id: b"save_config".to_vec(),
+            label: b"Save config.exs".to_vec(),
+            status: OnboardingFinishTaskStatus::Done,
+            detail: Vec::new(),
+        },
+        OnboardingFinishTask {
+            id: b"apply_config".to_vec(),
+            label: b"Apply settings".to_vec(),
+            status: OnboardingFinishTaskStatus::Done,
+            detail: Vec::new(),
+        },
+    ];
+    let finish_override = OnboardingFinishResult {
+        phase: OnboardingFinishPhase::Completed,
+        apply_outcome: OnboardingApplyOutcome::Applied,
+        status_text: b"Setup saved (config override active)".to_vec(),
+        recovery_text:
+            b"Effective agent_tool_approval is :all from config (overriding requested :none)."
+                .to_vec(),
+        restart_summary: Vec::new(),
+        can_retry: 0,
+        can_open_home: 1,
+        can_continue_to_home: 0,
+    };
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step5_payload(extras_override, finish_override),
+    );
+    surface.present(&chrome);
+    settle(&window);
+    let override_labels = visible_labels(&root);
+    assert!(
+        override_labels
+            .iter()
+            .any(|l| l.label().as_str() == "✓ Setup saved (config override active)"),
+        "completed override status_text must render in footer"
+    );
+    assert!(
+        override_labels.iter().any(|l| l
+            .label()
+            .as_str()
+            .contains("Effective agent_tool_approval is :all from config")),
+        "completed override recovery_text must render visibly"
+    );
+}
+
+#[allow(clippy::field_reassign_with_default)]
+fn build_step5_payload(
+    extras: OnboardingExtrasSection,
+    finish: OnboardingFinishResult,
+) -> GuiOnboarding {
+    let mut payload = GuiOnboarding::default();
+    payload.visible = 1;
+    payload.step_index = 4;
+    payload.steps = vec![
+        OnboardingStep {
+            id: b"keys".to_vec(),
+            label: b"Keys".to_vec(),
+            subtitle: b"Vim".to_vec(),
+            completed: 1,
+        },
+        OnboardingStep {
+            id: b"appearance".to_vec(),
+            label: b"Appearance".to_vec(),
+            subtitle: b"Frappe".to_vec(),
+            completed: 1,
+        },
+        OnboardingStep {
+            id: b"ai".to_vec(),
+            label: b"AI and models".to_vec(),
+            subtitle: b"Optional".to_vec(),
+            completed: 1,
+        },
+        OnboardingStep {
+            id: b"integrations".to_vec(),
+            label: b"Integrations".to_vec(),
+            subtitle: b"MCP RO".to_vec(),
+            completed: 1,
+        },
+        OnboardingStep {
+            id: b"extras".to_vec(),
+            label: b"Extras".to_vec(),
+            subtitle: b"CLI".to_vec(),
+            completed: 0,
+        },
+    ];
+    payload.header = OnboardingHeader {
+        header_subtitle: b"Set up once, edit anytime in ~/.config/minga/config.exs.".to_vec(),
+        config_path_display: b"~/.config/minga/config.exs".to_vec(),
+        save_error: Vec::new(),
+        status_label: b"5 of 5".to_vec(),
+    };
+    payload.appearance = sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b"");
+    payload.config_preview_lines = vec![
+        OnboardingConfigPreviewLine {
+            line_number: 1,
+            is_active_step: 0,
+            twist_kind: OnboardingTwistKind::None,
+            tokens: vec![OnboardingToken {
+                text: b"use Minga.Config".to_vec(),
+                tone: OnboardingTone::SyntaxKeyword,
+            }],
+        },
+        OnboardingConfigPreviewLine {
+            line_number: 2,
+            is_active_step: 1,
+            twist_kind: OnboardingTwistKind::Head,
+            tokens: vec![OnboardingToken {
+                text: b"# Agent safety".to_vec(),
+                tone: OnboardingTone::SyntaxComment,
+            }],
+        },
+        OnboardingConfigPreviewLine {
+            line_number: 3,
+            is_active_step: 1,
+            twist_kind: OnboardingTwistKind::Last,
+            tokens: vec![OnboardingToken {
+                text: b"set :agent_sandbox_enabled, true".to_vec(),
+                tone: OnboardingTone::SyntaxFunction,
+            }],
+        },
+    ];
+    payload.nav = OnboardingNav {
+        can_back: 1,
+        can_next: 1,
+        next_label: b"Finish".to_vec(),
+        next_key: "\u{21a9}".as_bytes().to_vec(),
+        back_label: b"Back".to_vec(),
+        back_key: "\u{232b}".as_bytes().to_vec(),
+        skip_label: b"Skip with defaults".to_vec(),
+        skip_key: b"esc".to_vec(),
+        footer_move_key: b"j/k".to_vec(),
+        footer_move_label: b"move".to_vec(),
+        footer_next_key: "\u{21a9}".as_bytes().to_vec(),
+        footer_next_label: b"finish".to_vec(),
+    };
+    payload.extras = extras;
+    payload.finish = finish;
+    payload
 }
 
 #[allow(clippy::field_reassign_with_default)]

@@ -13,6 +13,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   alias MingaEditor.Quickfix
   alias MingaEditor.RenderModel.UI.ObservatoryBuilder
   alias MingaEditor.Shell.Traditional.DiagnosticsDrawer, as: DiagnosticsOffer
+  alias MingaEditor.Shell.Traditional.ExtensionsDrawer
   alias MingaEditor.Shell.Traditional.InstallOutputDrawer
   alias MingaEditor.Shell.Traditional.Observatory, as: ObservatoryState
   alias MingaEditor.Shell.Traditional.QuickfixDrawer
@@ -28,6 +29,9 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   @flag_contiguous_ids 0x20
   @flag_selectable_text 0x40
   @flag_filters_changed 0x80
+
+  # Row flags (`docs/protocol_schema.toml`, `structured_list_row`).
+  @row_edge_mark 0x08
 
   # Control flags (`docs/protocol_schema.toml`, `structured_list_control`).
   @control_active 0x01
@@ -174,6 +178,220 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
            first_retained_id: view.first_retained_id,
            last_id: OutputDrawer.last_id(view)
          }}
+    }
+  end
+
+  @doc "Builds the Extensions structured list on `surface_id: :install_output` without `FLAG_CONTIGUOUS_IDS`."
+  @spec build_extensions(ExtensionsDrawer.t() | nil, boolean()) :: StructuredList.t()
+  def build_extensions(nil, _focused?), do: StructuredList.hidden(:install_output)
+
+  def build_extensions(%ExtensionsDrawer{} = drawer, focused?) do
+    {total, installing, failed} = ExtensionsDrawer.counts(drawer)
+
+    {status, status_label, subtitle} = extensions_summary(installing, failed)
+
+    rows = build_extension_rows(drawer.rows)
+
+    %StructuredList{
+      surface_id: :install_output,
+      instance_id: 0,
+      placement: :drawer,
+      offer: drawer.offer,
+      focused?: focused?,
+      flags: @flag_selection_only_when_focused,
+      status: status,
+      status_label: status_label,
+      height_percent: 0,
+      selected_id: ExtensionsDrawer.selected_id(drawer),
+      current_id: 0,
+      marked_id: 0,
+      anchor_id: 0,
+      resume_generation: 0,
+      scroll_sequence: 0,
+      title: "Extensions",
+      subtitle: subtitle,
+      footer_caption: "",
+      hints: [],
+      controls: extensions_controls(drawer.filter, total, installing, failed),
+      banner: nil,
+      empty: extensions_empty(drawer, total),
+      first_retained_id: 0,
+      rows: rows
+    }
+  end
+
+  @spec extensions_summary(non_neg_integer(), non_neg_integer()) ::
+          {StructuredList.status(), String.t(), String.t()}
+  defp extensions_summary(installing, failed) do
+    parts =
+      [
+        if(installing > 0, do: "◌ #{installing} installing"),
+        if(failed > 0, do: "◆ #{failed} failed")
+      ]
+      |> Enum.reject(&is_nil/1)
+
+    subtitle = Enum.join(parts, " · ")
+
+    cond do
+      failed > 0 -> {:error, "#{failed} failed", subtitle}
+      installing > 0 -> {:working, "#{installing} installing", subtitle}
+      true -> {:ready, "", ""}
+    end
+  end
+
+  @spec build_extension_rows([ExtensionsDrawer.row_entry()]) :: [StructuredList.Row.t()]
+  defp build_extension_rows(entries) do
+    {rows, _last_group} =
+      Enum.reduce(entries, {[], nil}, fn entry, {acc, last_group} ->
+        acc =
+          if entry.group != last_group do
+            header = %StructuredList.Row{
+              id: entry.id - 1,
+              glyph: :none,
+              tone: :muted,
+              flags: StructuredList.row_section_header(),
+              title: extension_group_label(entry.group),
+              subtitle: "",
+              meta: "",
+              actions: []
+            }
+
+            [header | acc]
+          else
+            acc
+          end
+
+        row = %StructuredList.Row{
+          id: entry.id,
+          glyph: entry.glyph,
+          tone: entry.tone,
+          flags: if(entry.edge_mark?, do: @row_edge_mark, else: 0),
+          title: entry.title,
+          subtitle: entry.subtitle,
+          meta: entry.meta,
+          actions:
+            Enum.map(entry.actions, fn {label, action_id} ->
+              %Control{
+                kind: :row_action,
+                label: label,
+                action_id: action_id,
+                accessibility_label: "#{label} #{entry.title}"
+              }
+            end)
+        }
+
+        {[row | acc], entry.group}
+      end)
+
+    Enum.reverse(rows)
+  end
+
+  @spec extension_group_label(ExtensionsDrawer.group()) :: String.t()
+  defp extension_group_label(:installing), do: "Installing"
+  defp extension_group_label(:failed), do: "Failed"
+  defp extension_group_label(:installed), do: "Installed"
+
+  @spec extensions_controls(
+          ExtensionsDrawer.filter(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer()
+        ) :: [Control.t()]
+  defp extensions_controls(active, total, installing, failed) do
+    filters =
+      if total > 0 do
+        [
+          %Control{
+            kind: :filter,
+            label: "All (#{total})",
+            action_id: "filter_all",
+            accessibility_label: "Show all extensions",
+            flags: if(active == :all, do: @control_active, else: 0)
+          },
+          %Control{
+            kind: :filter,
+            label: "Installing (#{installing})",
+            action_id: "filter_installing",
+            accessibility_label: "Show installing extensions",
+            flags: if(active == :installing, do: @control_active, else: 0)
+          },
+          %Control{
+            kind: :filter,
+            label: "Failed (#{failed})",
+            action_id: "filter_failed",
+            accessibility_label: "Show failed extensions",
+            flags: if(active == :failed, do: @control_active, else: 0)
+          }
+        ]
+      else
+        []
+      end
+
+    output_flags =
+      if installing == 0 and failed == 0, do: StructuredList.control_disabled(), else: 0
+
+    retry_flags = if failed == 0, do: StructuredList.control_disabled(), else: 0
+
+    filters ++
+      [
+        %Control{
+          kind: :toolbar,
+          key: "o",
+          label: "output",
+          action_id: "output",
+          accessibility_label: "Show install output",
+          flags: output_flags
+        },
+        %Control{
+          kind: :toolbar,
+          key: "r",
+          label: "retry",
+          action_id: "retry",
+          accessibility_label: "Retry failed install",
+          flags: retry_flags
+        },
+        %Control{
+          kind: :toolbar,
+          key: "e",
+          label: "config",
+          action_id: "config",
+          accessibility_label: "Open config"
+        },
+        %Control{
+          kind: :toolbar,
+          key: "q",
+          label: "close",
+          action_id: "close",
+          accessibility_label: "Close Extensions"
+        }
+      ]
+  end
+
+  @spec extensions_empty(ExtensionsDrawer.t(), non_neg_integer()) :: EmptyList.t() | nil
+  defp extensions_empty(%ExtensionsDrawer{rows: [_ | _]}, _total), do: nil
+
+  defp extensions_empty(%ExtensionsDrawer{empty_selected: selected}, 0) do
+    %EmptyList{
+      title: "No extensions installed.",
+      why: "Extensions add languages, tools and commands.",
+      actions: [
+        %Action{
+          id: "extension_browse_documented",
+          label: "Browse documented extensions",
+          key: "↩"
+        },
+        %Action{id: "open_config", label: "Open your config", key: "e"}
+      ],
+      selected: selected
+    }
+  end
+
+  defp extensions_empty(%ExtensionsDrawer{}, _total) do
+    %EmptyList{
+      title: "No matching extensions.",
+      why: "Switch the filter to see all configured extensions.",
+      actions: [%Action{id: "filter_all", label: "Show all extensions", key: "a"}],
+      selected: 0
     }
   end
 

@@ -204,7 +204,7 @@ Each `task` call in the parent conversation draws one **Started** row ("Started 
 | `SPC h r` | Reload your config |
 | `SPC h t` | Pick a theme |
 | `SPC h T` | Start the interactive tutorial |
-| `SPC h e l` | List extensions in config order, with each background install's stage; the modeline's Installing chip opens it too |
+| `SPC h e l` | Open the Extensions bottom drawer (grouped by Installing, Failed, and Installed, with each background install's stage); the modeline's Installing chip opens it too. Filter with `1`/`a` (All), `2`/`i` (Installing), `3`/`f` (Failed), or `Tab` (cycle); use `o` (or `↩`) for output, `r` to retry a failed install, `e` to open your config, and `q` or `esc` to close |
 | `SPC h e u` | Update all extensions |
 | `SPC h e U` | Update one extension |
 | `SPC q q` | Quit Minga |

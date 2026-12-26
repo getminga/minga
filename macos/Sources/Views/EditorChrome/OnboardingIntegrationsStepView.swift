@@ -183,15 +183,37 @@ struct OnboardingIntegrationsStepView: View {
         .fixedSize(horizontal: true, vertical: false)
     }
 
+    @ViewBuilder
     private func harnessInlineRow(detectedCount: Int) -> some View {
-        OnboardingWrapLayout(horizontalSpacing: Spacing.md, verticalSpacing: Spacing.xs) {
-            Text("Auto-register (\(detectedCount) detected):")
-                .font(Typography.font(.small))
-                .foregroundStyle(theme.roleColor(.textMuted))
-                .frame(minHeight: OnboardingMetrics.compactButtonHeight, alignment: .center)
+        if isNarrow {
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                Text("Auto-register (\(detectedCount) detected):")
+                    .font(Typography.font(.small))
+                    .foregroundStyle(theme.roleColor(.textMuted))
 
-            ForEach(integrations.harnesses, id: \.id) { harness in
-                harnessInlineItem(harness)
+                LazyVGrid(
+                    columns: [
+                        GridItem(.flexible(minimum: 0), spacing: Spacing.md, alignment: .leading),
+                        GridItem(.flexible(minimum: 0), spacing: Spacing.md, alignment: .leading),
+                    ],
+                    alignment: .leading,
+                    spacing: Spacing.xs
+                ) {
+                    ForEach(integrations.harnesses, id: \.id) { harness in
+                        harnessInlineItem(harness)
+                    }
+                }
+            }
+        } else {
+            OnboardingWrapLayout(horizontalSpacing: Spacing.md, verticalSpacing: Spacing.xs) {
+                Text("Auto-register (\(detectedCount) detected):")
+                    .font(Typography.font(.small))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .frame(minHeight: OnboardingMetrics.compactButtonHeight, alignment: .center)
+
+                ForEach(integrations.harnesses, id: \.id) { harness in
+                    harnessInlineItem(harness)
+                }
             }
         }
     }
@@ -247,7 +269,7 @@ struct OnboardingIntegrationsStepView: View {
         return HStack(spacing: Spacing.xs + Spacing.hairline) {
             Circle()
                 .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.selectedBorderOpacity), lineWidth: Spacing.pixel)
-                .frame(width: OnboardingMetrics.providerDotSize, height: OnboardingMetrics.providerDotSize)
+                .frame(width: Spacing.md + Spacing.hairline, height: Spacing.md + Spacing.hairline)
                 .accessibilityHidden(true)
 
             Text(harness.label)
@@ -454,7 +476,6 @@ struct OnboardingIntegrationsStepView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!integrations.canAddRemote || isFinishRunning)
-                .opacity(integrations.canAddRemote && !isFinishRunning ? 1.0 : OnboardingMetrics.choiceOpacityUnselected)
                 .pointingHandCursor(isEnabled: integrations.canAddRemote && !isFinishRunning)
                 .fixedSize(horizontal: true, vertical: false)
                 .id(OnboardingKeyboardController.Control.remoteHostAdd)

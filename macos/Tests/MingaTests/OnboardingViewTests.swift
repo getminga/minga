@@ -534,6 +534,53 @@ struct OnboardingViewTests {
         #expect(OnboardingView.formattedPaletteTitle("Docked which-key (C-S-k)") == "DOCKED WHICH-KEY (C-S-k)")
     }
 
+    @Test("OnboardingKeyboardController omits copyConfigPreview on Step 2 when only boilerplate line exists")
+    func stepTwoOmitsCopyConfigPreviewForSingleLine() {
+        let singleLine = OnboardingConfigPreviewLine(
+            lineNumber: 1,
+            isActiveStep: false,
+            twistKind: 0,
+            tokens: [OnboardingToken(text: "use Minga.Config", tone: 0)]
+        )
+        let secondLine = OnboardingConfigPreviewLine(
+            lineNumber: 2,
+            isActiveStep: true,
+            twistKind: 1,
+            tokens: [OnboardingToken(text: "set :theme, :astrodark", tone: 0)]
+        )
+        let base = PreviewFixtures.onboardingSnapshot(stepIndex: 1)
+        let state = OnboardingState()
+        state.update(snapshot: OnboardingSnapshot(
+            stepIndex: base.stepIndex,
+            steps: base.steps,
+            header: base.header,
+            keys: base.keys,
+            appearance: base.appearance,
+            configPreviewLines: [singleLine],
+            nav: base.nav,
+            ai: base.ai,
+            finish: base.finish,
+            integrations: base.integrations
+        ))
+        let controller = OnboardingKeyboardController()
+        controller.sync(state: state, sendAction: nil)
+        #expect(!controller.orderedControls().contains(.copyConfigPreview))
+
+        state.update(snapshot: OnboardingSnapshot(
+            stepIndex: base.stepIndex,
+            steps: base.steps,
+            header: base.header,
+            keys: base.keys,
+            appearance: base.appearance,
+            configPreviewLines: [singleLine, secondLine],
+            nav: base.nav,
+            ai: base.ai,
+            finish: base.finish,
+            integrations: base.integrations
+        ))
+        #expect(controller.orderedControls().contains(.copyConfigPreview))
+    }
+
     @Test("OnboardingView renders Step 3 AI and models across themes, widths, OAuth states, Apple states, and gateway states")
     func stepThreeVariants() {
         let themes = ["catppuccin_frappe", "catppuccin_latte", "astrodark"]
@@ -670,24 +717,51 @@ struct OnboardingViewTests {
         #expect(controls.contains(.aiPlugin("minga_antigravity")))
         #expect(controls.contains(.appleIntelligence))
         #expect(controls.contains(.oauthAction))
-        #expect(controls.contains(.apiKeyProvider("anthropic")))
-        #expect(controls.contains(.apiKeyField))
-        #expect(controls.contains(.apiKeySave))
+        // Saved key collapses the add-key form behind .apiKeyAddToggle until toggled open.
+        #expect(controls.contains(.apiKeyAddToggle))
+        #expect(!controls.contains(.apiKeyProvider("anthropic")))
+        #expect(!controls.contains(.apiKeyField))
+        #expect(!controls.contains(.apiKeySave))
         #expect(controls.contains(.apiKeyDelete("anthropic")))
-        #expect(controls.contains(.gatewayToggle))
-        #expect(controls.contains(.gatewayName))
-        #expect(controls.contains(.gatewayBaseURL))
-        #expect(controls.contains(.gatewayToken))
-        #expect(controls.contains(.gatewayDiscard))
-        #expect(controls.contains(.gatewayVerify))
-        #expect(controls.contains(.gatewayModel("m1")))
-        #expect(controls.contains(.gatewayManualRemove("m2")))
-        #expect(controls.contains(.gatewayManualID))
-        #expect(controls.contains(.gatewayManualContext))
-        #expect(controls.contains(.gatewayManualMaxOutput))
-        #expect(controls.contains(.gatewayManualTools))
-        #expect(controls.contains(.gatewayManualAdd))
-        #expect(controls.contains(.copyConfigPreview))
+
+        let spaceEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+            context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49
+        ))
+        controller.focusedControl = .apiKeyAddToggle
+        #expect(controller.handleKeyDown(spaceEvent))
+        #expect(controller.showAddApiKeyForm)
+        controller.focusedControl = .apiKeySave
+        // Closing the form moves focus back to .apiKeyAddToggle so Return cannot trigger the hidden Save key.
+        #expect(controller.toggleAddApiKeyForm())
+        #expect(!controller.showAddApiKeyForm)
+        #expect(controller.focusedControl == .apiKeyAddToggle)
+        let hideReturnEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+        #expect(controller.handleKeyDown(hideReturnEvent))
+        #expect(controller.pendingAiActivation == nil)
+        #expect(controller.showAddApiKeyForm)
+        controller.focusedControl = nil
+        let expandedControls = controller.orderedControls()
+        #expect(expandedControls.contains(.apiKeyProvider("anthropic")))
+        #expect(expandedControls.contains(.apiKeyField))
+        #expect(expandedControls.contains(.apiKeySave))
+        #expect(expandedControls.contains(.gatewayToggle))
+        #expect(expandedControls.contains(.gatewayName))
+        #expect(expandedControls.contains(.gatewayBaseURL))
+        #expect(expandedControls.contains(.gatewayToken))
+        #expect(expandedControls.contains(.gatewayDiscard))
+        #expect(expandedControls.contains(.gatewayVerify))
+        #expect(expandedControls.contains(.gatewayModel("m1")))
+        #expect(expandedControls.contains(.gatewayManualRemove("m2")))
+        #expect(expandedControls.contains(.gatewayManualID))
+        #expect(expandedControls.contains(.gatewayManualContext))
+        #expect(expandedControls.contains(.gatewayManualMaxOutput))
+        #expect(expandedControls.contains(.gatewayManualTools))
+        #expect(expandedControls.contains(.gatewayManualAdd))
+        #expect(expandedControls.contains(.copyConfigPreview))
 
         let tabEvent = try #require(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
@@ -696,10 +770,6 @@ struct OnboardingViewTests {
         let shiftTabEvent = try #require(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [.shift], timestamp: 0, windowNumber: 0,
             context: nil, characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48
-        ))
-        let spaceEvent = try #require(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
-            context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49
         ))
         let returnEvent = try #require(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
@@ -1451,5 +1521,472 @@ struct OnboardingViewTests {
         controller.focusedControl = .mcpMode(1)
         #expect(controller.handleKeyDown(space))
         #expect(sent.last == .setMcpServer(1))
+    }
+
+    @Test("OnboardingView renders Step 5 Extras across themes, widths, truthful existing-user states, and all 7 ON FINISH statuses")
+    func stepFiveRendersAllStates() {
+        let allTasks = [
+            OnboardingFinishTask(id: "save_config", label: "Save config.exs and gateway credential", status: 2),
+            OnboardingFinishTask(id: "apply_config", label: "Apply settings", status: 1, detail: "Applying..."),
+            OnboardingFinishTask(id: "extensions", label: "Save extensions", status: 4, detail: "Saved for next launch"),
+            OnboardingFinishTask(id: "mcp_harnesses", label: "Register MCP harnesses", status: 6, detail: "Permission denied writing ~/.claude.json"),
+            OnboardingFinishTask(id: "ssh_bootstrap", label: "Bootstrap remote hosts", status: 3, detail: "Continuing in background"),
+            OnboardingFinishTask(id: "cli_launcher", label: "Install minga CLI", status: 5, detail: "Waiting for Apply settings"),
+            OnboardingFinishTask(id: "pending_item", label: "Pending task", status: 0),
+        ]
+
+        let variants: [(String, ThemeColors, OnboardingSnapshot, CGFloat)] = [
+            ("frappe-idle-wide", ThemeColors(), PreviewFixtures.onboardingExtrasSnapshot(theme: "catppuccin_frappe"), 1440),
+            ("latte-preserved-narrow", ThemeColors(), PreviewFixtures.onboardingExtrasSnapshot(
+                theme: "catppuccin_latte",
+                cliAlreadyInstalled: true,
+                cliStatusNote: "Already installed at /opt/homebrew/bin/minga (Homebrew). Left untouched.",
+                approvalMode: 2,
+                sandboxEnabled: false,
+                sandboxAvailable: false,
+                sandboxStatusNote: "Sandbox unavailable (bwrap not found). Commands will run unconfined with a warning.",
+                extensionSource: 1
+            ), 480),
+            ("astrodark-running", ThemeColors(), PreviewFixtures.onboardingExtrasSnapshot(
+                theme: "astrodark",
+                finishTasks: allTasks,
+                finish: OnboardingFinishResult(phase: 1, applyOutcome: 0, statusText: "Saving setup...")
+            ), 1440),
+            ("frappe-failed-continue", ThemeColors(), PreviewFixtures.onboardingExtrasSnapshot(
+                theme: "catppuccin_frappe",
+                finishTasks: allTasks,
+                finish: OnboardingFinishResult(
+                    phase: 3,
+                    applyOutcome: 3,
+                    statusText: "Setup saved; minga CLI install failed",
+                    recoveryText: "Permission denied writing /usr/local/bin/minga",
+                    canRetry: true,
+                    canOpenHome: false,
+                    canContinueToHome: true
+                )
+            ), 1440),
+            ("frappe-failed-no-continue", ThemeColors(), PreviewFixtures.onboardingExtrasSnapshot(
+                theme: "catppuccin_frappe",
+                finishTasks: [
+                    OnboardingFinishTask(id: "save_config", label: "Save config.exs", status: 6, detail: "Permission denied"),
+                    OnboardingFinishTask(id: "apply_config", label: "Apply settings", status: 5, detail: "Waiting for Save config.exs"),
+                ],
+                finish: OnboardingFinishResult(
+                    phase: 3,
+                    applyOutcome: 0,
+                    statusText: "Save failed",
+                    recoveryText: "Permission denied writing config.exs",
+                    canRetry: true,
+                    canOpenHome: false,
+                    canContinueToHome: false
+                )
+            ), 1440),
+            ("latte-completed-restart", ThemeColors(), PreviewFixtures.onboardingExtrasSnapshot(
+                theme: "catppuccin_latte",
+                finishTasks: [
+                    OnboardingFinishTask(id: "save_config", label: "Save config.exs", status: 2),
+                    OnboardingFinishTask(id: "apply_config", label: "Apply settings", status: 4, detail: "Saved for next launch"),
+                    OnboardingFinishTask(id: "extensions", label: "Save extensions", status: 4, detail: "Saved for next launch"),
+                ],
+                finish: OnboardingFinishResult(
+                    phase: 2,
+                    applyOutcome: 4,
+                    statusText: "Saved for next launch",
+                    restartSummary: "Restart Minga to activate GitExtended and Claude Code.",
+                    canRetry: false,
+                    canOpenHome: true,
+                    canContinueToHome: false
+                )
+            ), 1440),
+        ]
+
+        for (name, colors, snapshot, width) in variants {
+            let state = OnboardingState()
+            state.update(snapshot: snapshot)
+            let view = OnboardingView(state: state, sendAction: nil)
+                .environment(\.themeColors, colors)
+                .frame(width: width, height: 900)
+            let hosting = NSHostingView(rootView: view)
+            hosting.frame = NSRect(x: 0, y: 0, width: width, height: 900)
+            hosting.layoutSubtreeIfNeeded()
+            #expect(hosting.bounds.width == width, "variant \(name) rendered cleanly")
+        }
+    }
+
+    @Test("FrontendActionComposition maps every Step 5 OnboardingView.Action to surface 194")
+    func stepFiveActionMapping() {
+        let surface: Wire.SurfaceID = .singleton(.onboarding)
+        let offer = Wire.SurfaceID.singletonOffer
+
+        #expect(FrontendActionComposition.outbound(.setInstallCli(true)) ==
+            .surfaceAction(surface: surface, offer: offer, actionID: "set_install_cli", rowID: 1))
+        #expect(FrontendActionComposition.outbound(.setInstallCli(false)) ==
+            .surfaceAction(surface: surface, offer: offer, actionID: "set_install_cli", rowID: 0))
+        #expect(FrontendActionComposition.outbound(.setAgentApproval(0)) ==
+            .surfaceAction(surface: surface, offer: offer, actionID: "set_agent_approval", rowID: 0))
+        #expect(FrontendActionComposition.outbound(.setAgentApproval(1)) ==
+            .surfaceAction(surface: surface, offer: offer, actionID: "set_agent_approval", rowID: 1))
+        #expect(FrontendActionComposition.outbound(.setSandboxEnabled(true)) ==
+            .surfaceAction(surface: surface, offer: offer, actionID: "set_sandbox_enabled", rowID: 1))
+        #expect(FrontendActionComposition.outbound(.setExtensionSource(1)) ==
+            .surfaceAction(surface: surface, offer: offer, actionID: "set_extension_source", rowID: 1))
+        #expect(FrontendActionComposition.outbound(.toggleExtension(extensionID: "git_extended")) ==
+            .surfaceActionPayload(surface: surface, offer: offer, actionID: "toggle_extension", rowID: 0, auxID: 0, payload: "git_extended"))
+    }
+
+    @Test("OnboardingKeyboardController traverses every Step 5 control with Tab/Shift+Tab, activates with Space/Return, and honors existing-user states")
+    func stepFiveKeyboardTraversal() {
+        var sent: [OnboardingView.Action] = []
+        let state = OnboardingState()
+        let hexCapableExtensions = [
+            OnboardingExtensionOption(id: "git_extended", label: "GitExtended", recommended: true, selected: true, supportsHex: true, supportedSourcesNote: ""),
+            OnboardingExtensionOption(id: "org_mode", label: "Org Mode", recommended: false, selected: false, supportsHex: false, supportedSourcesNote: "Git only"),
+            OnboardingExtensionOption(id: "knowledge_graph", label: "Knowledge Graph", recommended: false, selected: false, supportsHex: false, supportedSourcesNote: "Git only"),
+        ]
+        state.update(snapshot: PreviewFixtures.onboardingExtrasSnapshot(extensions: hexCapableExtensions))
+        let controller = OnboardingKeyboardController()
+        controller.sync(state: state, sendAction: { sent.append($0) })
+
+        let controls = controller.orderedControls()
+        #expect(controls.contains(.installCli))
+        #expect(controls.contains(.approvalMode(0)))
+        #expect(controls.contains(.approvalMode(1)))
+        #expect(controls.contains(.sandboxEnabled))
+        #expect(controls.contains(.extensionSource(0)))
+        #expect(controls.contains(.extensionSource(1)))
+        #expect(controls.contains(.extensionOption("git_extended")))
+        #expect(controls.contains(.extensionOption("org_mode")))
+        #expect(controls.contains(.extensionOption("knowledge_graph")))
+        #expect(controls.contains(.copyConfigPreview))
+        #expect(controls.contains(.back))
+        #expect(controls.contains(.next))
+
+        func keyEvent(_ keyCode: UInt16, chars: String, mods: NSEvent.ModifierFlags = []) -> NSEvent {
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: mods,
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: chars,
+                charactersIgnoringModifiers: chars,
+                isARepeat: false,
+                keyCode: keyCode
+            )!
+        }
+
+        let tab = keyEvent(48, chars: "\t")
+        let shiftTab = keyEvent(48, chars: "\t", mods: [.shift])
+        let space = keyEvent(49, chars: " ")
+        let ret = keyEvent(36, chars: "\r")
+
+        // Walk forward through every control and verify exact order.
+        var visited: [OnboardingKeyboardController.Control] = []
+        for _ in 0..<controls.count {
+            #expect(controller.handleKeyDown(tab))
+            if let current = controller.focusedControl {
+                visited.append(current)
+            }
+        }
+        #expect(visited == controls)
+
+        // Shift+Tab walks backward to the previous control.
+        #expect(controller.handleKeyDown(shiftTab))
+        #expect(controller.focusedControl == controls[controls.count - 2])
+
+        // Activate Step 5 controls with Space and Return.
+        controller.focusedControl = .installCli
+        #expect(controller.handleKeyDown(space))
+        #expect(sent.last == .setInstallCli(false))
+
+        controller.focusedControl = .approvalMode(1)
+        #expect(controller.handleKeyDown(ret))
+        #expect(sent.last == .setAgentApproval(1))
+
+        controller.focusedControl = .sandboxEnabled
+        #expect(controller.handleKeyDown(space))
+        #expect(sent.last == .setSandboxEnabled(false))
+
+        controller.focusedControl = .extensionSource(1)
+        #expect(controller.handleKeyDown(ret))
+        #expect(sent.last == .setExtensionSource(1))
+
+        controller.focusedControl = .extensionOption("org_mode")
+        #expect(controller.handleKeyDown(space))
+        #expect(sent.last == .toggleExtension(extensionID: "org_mode"))
+
+        // Real first launch (all supportsHex == false, BEAM default extensionSource == 0)
+        // displays Git selected and never highlights the disabled Hex segment.
+        let defaultSnapshot = PreviewFixtures.onboardingExtrasSnapshot(
+            cliAlreadyInstalled: true,
+            cliStatusNote: "Already installed via Homebrew",
+            extensionSource: 0
+        )
+        #expect(OnboardingExtrasStepView.displayedExtensionSource(for: defaultSnapshot.extras) == 1)
+        state.update(snapshot: defaultSnapshot)
+        let restrictedControls = controller.orderedControls()
+        #expect(!restrictedControls.contains(.installCli))
+        #expect(!restrictedControls.contains(.extensionSource(0)))
+        #expect(restrictedControls.contains(.extensionSource(1)))
+    }
+
+    @Test("OnboardingKeyboardController strictly locks Tab, Shift+Tab, Space, Return, Esc, and step clicks while Finish is running")
+    func stepFiveRunningLockAndPostFinishGating() {
+        var sent: [OnboardingView.Action] = []
+        let state = OnboardingState()
+        let controller = OnboardingKeyboardController()
+        controller.sync(state: state, sendAction: { sent.append($0) })
+
+        func keyEvent(_ keyCode: UInt16, chars: String, mods: NSEvent.ModifierFlags = []) -> NSEvent {
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: mods,
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: chars,
+                charactersIgnoringModifiers: chars,
+                isARepeat: false,
+                keyCode: keyCode
+            )!
+        }
+
+        // Running state: strict lock rejects every navigation and activation key.
+        state.update(snapshot: PreviewFixtures.onboardingExtrasSnapshot(
+            finish: OnboardingFinishResult(phase: 1, applyOutcome: 0, statusText: "Saving setup...")
+        ))
+        controller.focusedControl = .step("keys")
+        #expect(controller.orderedControls().isEmpty)
+        for ev in [
+            keyEvent(48, chars: "\t"),
+            keyEvent(48, chars: "\t", mods: [.shift]),
+            keyEvent(49, chars: " "),
+            keyEvent(36, chars: "\r"),
+            keyEvent(76, chars: "\r"),
+            keyEvent(53, chars: "\u{1b}"),
+            keyEvent(123, chars: ""),
+            keyEvent(124, chars: ""),
+        ] {
+            #expect(controller.handleKeyDown(ev))
+        }
+        #expect(sent.isEmpty)
+
+        // Failed with canContinueToHome == false (config save failed): Retry failed only, no Home button, left column stays editable.
+        state.update(snapshot: PreviewFixtures.onboardingExtrasSnapshot(
+            finish: OnboardingFinishResult(
+                phase: 3,
+                applyOutcome: 0,
+                statusText: "Save failed",
+                recoveryText: "Permission denied writing config.exs",
+                canRetry: true,
+                canOpenHome: false,
+                canContinueToHome: false
+            )
+        ))
+        let saveFailControls = controller.orderedControls()
+        #expect(saveFailControls.contains(.installCli))
+        #expect(saveFailControls.contains(.retryFailed))
+        #expect(!saveFailControls.contains(.continueToHome))
+        #expect(!saveFailControls.contains(.openHome))
+
+        controller.focusedControl = .continueToHome
+        #expect(!controller.handleKeyDown(keyEvent(49, chars: " ")))
+        #expect(sent.isEmpty)
+
+        // Failed post-Save with canContinueToHome == true: Step 5 controls locked, Retry failed + Continue to Home both reachable.
+        state.update(snapshot: PreviewFixtures.onboardingExtrasSnapshot(
+            finish: OnboardingFinishResult(
+                phase: 3,
+                applyOutcome: 3,
+                statusText: "CLI install failed",
+                canRetry: true,
+                canOpenHome: false,
+                canContinueToHome: true
+            )
+        ))
+        let postSaveFailControls = controller.orderedControls()
+        #expect(!postSaveFailControls.contains(.installCli))
+        #expect(!postSaveFailControls.contains(.approvalMode(0)))
+        #expect(!postSaveFailControls.contains(.sandboxEnabled))
+        #expect(!postSaveFailControls.contains(.extensionOption("git_extended")))
+        #expect(postSaveFailControls.contains(.retryFailed))
+        #expect(postSaveFailControls.contains(.continueToHome))
+
+        controller.focusedControl = .retryFailed
+        #expect(controller.handleKeyDown(keyEvent(36, chars: "\r")))
+        #expect(sent.last == .retryFailed)
+
+        controller.focusedControl = .continueToHome
+        #expect(controller.handleKeyDown(keyEvent(49, chars: " ")))
+        #expect(sent.last == .openHome)
+
+        // Completed: Step 5 controls locked, Open Home reachable, Retry omitted, and .continueToHome strictly rejects when canContinueToHome == false.
+        state.update(snapshot: PreviewFixtures.onboardingExtrasSnapshot(
+            finish: OnboardingFinishResult(
+                phase: 2,
+                applyOutcome: 4,
+                statusText: "Saved for next launch",
+                restartSummary: "Restart Minga to activate GitExtended.",
+                canRetry: false,
+                canOpenHome: true,
+                canContinueToHome: false
+            )
+        ))
+        let completedControls = controller.orderedControls()
+        #expect(!completedControls.contains(.installCli))
+        #expect(!completedControls.contains(.retryFailed))
+        #expect(!completedControls.contains(.continueToHome))
+        #expect(completedControls.contains(.openHome))
+
+        let sentBefore = sent.count
+        controller.focusedControl = .continueToHome
+        #expect(!controller.handleKeyDown(keyEvent(49, chars: " ")))
+        #expect(sent.count == sentBefore)
+
+        controller.focusedControl = .openHome
+        #expect(controller.handleKeyDown(keyEvent(36, chars: "\r")))
+        #expect(sent.last == .openHome)
+    }
+
+    @Test("OnboardingOnFinishCard keeps combined recoveryText visible and suppresses only exact duplicates")
+    func stepFiveRecoveryNoteSuppression() {
+        let tasks = [
+            OnboardingFinishTask(
+                id: "cli_launcher",
+                label: "Install minga CLI",
+                status: 6,
+                detail: "Permission denied writing /usr/local/bin/minga"
+            ),
+        ]
+
+        // Exact duplicate of a failed task's inline detail is suppressed.
+        let exactFinish = OnboardingFinishResult(
+            phase: 3,
+            applyOutcome: 3,
+            recoveryText: "Permission denied writing /usr/local/bin/minga"
+        )
+        #expect(!OnboardingOnFinishCard.shouldShowRecoveryNote(finish: exactFinish, displayedTasks: tasks))
+
+        // Combined guidance containing the failed task detail stays visible so override/recovery notes are never lost.
+        let combinedFinish = OnboardingFinishResult(
+            phase: 3,
+            applyOutcome: 3,
+            recoveryText: "Effective agent_sandbox_enabled is false from config. CLI install failed: Permission denied writing /usr/local/bin/minga Retry failed or continue to Home."
+        )
+        #expect(OnboardingOnFinishCard.shouldShowRecoveryNote(finish: combinedFinish, displayedTasks: tasks))
+
+        // Completed result with config override active renders both statusText and recoveryText visibly.
+        let overrideCompleted = OnboardingFinishResult(
+            phase: 2,
+            applyOutcome: 1,
+            statusText: "Setup saved (config override active)",
+            recoveryText: "Effective agent_sandbox_enabled is false from config (overriding requested true).",
+            canRetry: false,
+            canOpenHome: true,
+            canContinueToHome: false
+        )
+        #expect(OnboardingView.completedFooterLabel(for: overrideCompleted) == "Setup saved (config override active)")
+        #expect(OnboardingView.completedFooterLabel(for: OnboardingFinishResult(phase: 2, applyOutcome: 1)) == "Setup saved")
+        #expect(OnboardingOnFinishCard.shouldShowRecoveryNote(finish: overrideCompleted, displayedTasks: []))
+
+        let overrideState = OnboardingState()
+        overrideState.update(snapshot: PreviewFixtures.onboardingExtrasSnapshot(
+            finishTasks: [
+                OnboardingFinishTask(id: "save_config", label: "Save config.exs", status: 2),
+                OnboardingFinishTask(id: "apply_config", label: "Apply settings", status: 2, detail: "Applied with config override"),
+            ],
+            finish: overrideCompleted
+        ))
+        let hosting = NSHostingView(
+            rootView: OnboardingView(state: overrideState, sendAction: nil)
+                .environment(\.themeColors, ThemeColors())
+                .frame(width: 1440, height: 900)
+        )
+        hosting.frame = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        hosting.layoutSubtreeIfNeeded()
+        #expect(hosting.bounds.width == 1440)
+    }
+
+    @Test("Step 5 unfocused Return follows partial-failure footer while focused Retry failed retries")
+    func stepFiveUnfocusedReturnOnPartialFailure() {
+        var sent: [OnboardingView.Action] = []
+        let state = OnboardingState()
+        let controller = OnboardingKeyboardController()
+        controller.sync(state: state, sendAction: { sent.append($0) })
+
+        func keyEvent(_ keyCode: UInt16, flags: NSEvent.ModifierFlags = [], chars: String = "\r") -> NSEvent {
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: flags,
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: chars,
+                charactersIgnoringModifiers: chars,
+                isARepeat: false,
+                keyCode: keyCode
+            )!
+        }
+
+        state.update(snapshot: PreviewFixtures.onboardingExtrasSnapshot(
+            finish: OnboardingFinishResult(
+                phase: 3,
+                applyOutcome: 3,
+                statusText: "CLI install failed",
+                canRetry: true,
+                canOpenHome: false,
+                canContinueToHome: true
+            )
+        ))
+
+        controller.focusedControl = nil
+        #expect(controller.handleKeyDown(keyEvent(36, flags: [.capsLock])))
+        #expect(sent == [.openHome])
+
+        #expect(controller.handleKeyDown(keyEvent(76, flags: [.numericPad])))
+        #expect(sent == [.openHome, .openHome])
+
+        controller.focusedControl = .retryFailed
+        #expect(controller.handleKeyDown(keyEvent(36, flags: [.capsLock])))
+        #expect(sent == [.openHome, .openHome, .retryFailed])
+
+        // When neither Home action is allowed, unfocused Return does not send openHome.
+        state.update(snapshot: PreviewFixtures.onboardingExtrasSnapshot(
+            finish: OnboardingFinishResult(
+                phase: 3,
+                applyOutcome: 0,
+                statusText: "Save failed",
+                canRetry: true,
+                canOpenHome: false,
+                canContinueToHome: false
+            )
+        ))
+        controller.focusedControl = nil
+        let before = sent.count
+        #expect(!controller.handleKeyDown(keyEvent(36)))
+        #expect(sent.count == before)
+    }
+
+    @Test("OnboardingOnFinishCard renders BEAM-supplied idle finishTasks directly")
+    func stepFiveRendersBeamIdleTasksDirectly() {
+        let beamTasks = [
+            OnboardingFinishTask(id: "save_config", label: "Save config.exs", status: 0),
+            OnboardingFinishTask(id: "apply_config", label: "Apply settings", status: 0),
+            OnboardingFinishTask(id: "extensions", label: "Save extensions", status: 0),
+            OnboardingFinishTask(id: "mcp_harnesses", label: "Register MCP harnesses", status: 0),
+            OnboardingFinishTask(id: "ssh_bootstrap", label: "Bootstrap remote hosts", status: 0),
+        ]
+        let section = OnboardingExtrasSection(
+            installCli: true,
+            cliAlreadyInstalled: false,
+            finishTasks: beamTasks
+        )
+        #expect(OnboardingOnFinishCard.resolvedTasks(for: section) == beamTasks)
+
+        let emptySection = OnboardingExtrasSection(installCli: true, cliAlreadyInstalled: false, finishTasks: [])
+        #expect(OnboardingOnFinishCard.resolvedTasks(for: emptySection).isEmpty)
     }
 }

@@ -18,9 +18,10 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
   alias MingaEditor.State.Tab
   alias MingaEditor.Window
 
-  @doc "Opens an exact modal value, enforcing conflict stickiness, quit exclusivity, and no silent overwrites."
-  @spec open(EditorState.t(), ModalOverlay.active()) :: EditorState.t()
-  def open(
+  @doc "Opens an exact modal value and reports whether admission succeeded."
+  @spec open_result(EditorState.t(), ModalOverlay.active()) ::
+          {:ok, EditorState.t()} | {:error, :modal_busy}
+  def open_result(
         %EditorState{shell_runtime: %Runtime{state: %ShellState{}}} = state,
         modal
       ) do
@@ -38,7 +39,8 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
         |> retire_displaced_completion(previous, next)
         |> suppress_lower_surfaces(variant)
 
-      update_shell_state(state, &ShellState.open_modal(&1, next, output_reveal_offer(&1, next)))
+      {:ok,
+       update_shell_state(state, &ShellState.open_modal(&1, next, output_reveal_offer(&1, next)))}
     else
       if ModalOverlay.match(previous, :conflict) and variant != :conflict do
         Minga.Log.info(
@@ -47,11 +49,20 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
         )
       end
 
-      state
+      {:error, :modal_busy}
     end
   end
 
-  def open(%EditorState{} = state, _modal), do: state
+  def open_result(%EditorState{}, _modal), do: {:error, :modal_busy}
+
+  @doc "Opens an exact modal value, enforcing conflict stickiness, quit exclusivity, and no silent overwrites."
+  @spec open(EditorState.t(), ModalOverlay.active()) :: EditorState.t()
+  def open(%EditorState{} = state, modal) do
+    case open_result(state, modal) do
+      {:ok, opened} -> opened
+      {:error, :modal_busy} -> state
+    end
+  end
 
   @doc "Transitions to an exact modal value, preserving conflict stickiness and mode preconditions."
   @spec transition(EditorState.t(), ModalOverlay.active()) :: EditorState.t()

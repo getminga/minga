@@ -56,6 +56,9 @@ defmodule MingaEditor.UI.Picker.Source do
   @doc "Returns the display title for this picker source."
   @callback title() :: String.t()
 
+  @doc "Optionally returns a dynamic display title derived from the picker context."
+  @callback title(Context.t()) :: String.t()
+
   @doc "Returns the list of candidates to display in the picker."
   @callback candidates(Context.t()) :: [Picker.item()]
 
@@ -228,6 +231,7 @@ defmodule MingaEditor.UI.Picker.Source do
   @callback on_open_split(Picker.item(), MingaEditor.State.t()) :: MingaEditor.State.t()
 
   @optional_callbacks [
+    title: 1,
     pin_path: 1,
     on_open_split: 2,
     on_cancel: 1,
@@ -359,10 +363,25 @@ defmodule MingaEditor.UI.Picker.Source do
     end
   end
 
+  @doc "Returns whether a source derives its title from `Context.t()` via `title/1`."
+  @spec dynamic_title?(module()) :: boolean()
+  def dynamic_title?(module), do: exported?(module, :title, 1)
+
   @doc "Returns a validated picker title."
   @spec title(module(), ContributionCleanup.contribution_source() | nil) :: String.t()
   def title(module, source \\ nil) do
     invoke_value(module, :title, [], source, &is_binary/1, "")
+  end
+
+  @doc "Returns a validated picker title, invoking `title/1` with a lazily built context when exported."
+  @spec title(module(), ContributionCleanup.contribution_source() | nil, (-> Context.t())) ::
+          String.t()
+  def title(module, source, context_fun) when is_function(context_fun, 0) do
+    if dynamic_title?(module) do
+      invoke_value(module, :title, [context_fun.()], source, &is_binary/1, "")
+    else
+      title(module, source)
+    end
   end
 
   @doc "Returns a validated picker candidate collection."

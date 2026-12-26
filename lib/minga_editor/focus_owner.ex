@@ -17,11 +17,39 @@ defmodule MingaEditor.FocusOwner do
   alias MingaEditor.State.ModalOverlay
   alias MingaEditor.State.Search
 
+  @typedoc "Exclusive modal currently owning keyboard and GUI action admission, or `:none`."
+  @type exclusive_modal ::
+          :conflict
+          | :new_project
+          | :onboarding
+          | :act_menu
+          | :picker
+          | :quit_prompt
+          | :prompt
+          | :mode_prompt
+          | :none
+
+  @spec exclusive_modal(EditorState.t()) :: exclusive_modal()
+  def exclusive_modal(%EditorState{} = state) do
+    shell_state = Runtime.state(state.shell_runtime)
+    modal = modal(shell_state)
+
+    case active_exclusive_modal(ModalOverlay.tag(modal), modal, state) do
+      {kind, _owner} -> kind
+      :none -> :none
+    end
+  end
+
   @spec derive(EditorState.t()) :: FocusOwner.t()
   def derive(%EditorState{} = state) do
     shell_state = Runtime.state(state.shell_runtime)
     modal = modal(shell_state)
-    {responder, surface, generation} = overlay_owner(ModalOverlay.tag(modal), modal, state)
+
+    {responder, surface, generation} =
+      case active_exclusive_modal(ModalOverlay.tag(modal), modal, state) do
+        {_kind, owner} -> owner
+        :none -> non_exclusive_owner(ModalOverlay.tag(modal), modal, state)
+      end
 
     %FocusOwner{
       responder: responder,
@@ -127,16 +155,24 @@ defmodule MingaEditor.FocusOwner do
   defp modal(%ShellState{modal: modal}), do: modal
   defp modal(_shell_state), do: :none
 
-  # Conflict and New Project cannot be shadowed by an Act menu.
-  defp overlay_owner(:conflict, _modal, _state), do: {:editor_view, :conflict, 0}
+  # Single precedence ladder shared by derive/1 and exclusive_modal/1 so focus
+  # ownership and GUI action admission cannot drift apart.
+  # Precedence: conflict -> new_project -> onboarding -> act_menu -> picker -> quit_prompt -> prompt -> mode_prompt.
+  @spec active_exclusive_modal(:none | ModalOverlay.variant(), ModalOverlay.t(), EditorState.t()) ::
+          {exclusive_modal(), {FocusOwner.responder(), FocusOwner.surface(), non_neg_integer()}}
+          | :none
+  defp active_exclusive_modal(:conflict, _modal, _state),
+    do: {:conflict, {:editor_view, :conflict, 0}}
 
-  defp overlay_owner(:new_project, {:new_project, _payload}, _state),
-    do: {:editor_view, :prompt, 0}
+  defp active_exclusive_modal(:new_project, {:new_project, _payload}, _state),
+    do: {:new_project, {:editor_view, :prompt, 0}}
 
-  # An explicit ActMenu opened via C-. sits below conflict and pending_quit,
-  # and above picker, prompt, completions, search, and inline fields so C-. menus
-  # hosted over Picker or Prompt own keyboard focus.
-  defp overlay_owner(
+  defp active_exclusive_modal(:onboarding, {:onboarding, _payload}, _state),
+    do: {:onboarding, {:editor_view, :prompt, 0}}
+
+  # An explicit ActMenu opened via C-. sits below conflict, new_project, and
+  # onboarding, and above picker, pending_quit, prompt, completions, search, and inline fields.
+  defp active_exclusive_modal(
          _tag,
          _modal,
          %{
@@ -145,50 +181,56 @@ defmodule MingaEditor.FocusOwner do
          }
        )
        when menu != nil,
-       do: {:editor_view, :act_menu, 0}
+       do: {:act_menu, {:editor_view, :act_menu, 0}}
 
   # Picker precedes pending_quit, prompt, and inline overlays per FocusPriorityLaws.
-  defp overlay_owner(:picker, {:picker, %{picker_ui: picker}}, _state) do
+  defp active_exclusive_modal(:picker, {:picker, %{picker_ui: picker}}, _state) do
     responder =
       if MingaEditor.State.Picker.list_keys?(picker), do: :editor_view, else: :picker_query
 
-    {responder, :picker, picker.activation_offer.generation}
+    {:picker, {responder, :picker, picker.activation_offer.generation}}
   end
 
   # The quit confirmation reserves prompt input ahead of prompt overlays and inline fields.
-  defp overlay_owner(_tag, _modal, %{
+  defp active_exclusive_modal(_tag, _modal, %{
          session: %{pending_quit: %MingaEditor.State.QuitPrompt{generation: generation}}
        }),
-       do: {:editor_view, :prompt, generation}
+       do: {:quit_prompt, {:editor_view, :prompt, generation}}
 
-  defp overlay_owner(:prompt, {:prompt, %{prompt_ui: %{generation: generation}}}, _state),
-    do: {:editor_view, :prompt, generation}
-
-  defp overlay_owner(:onboarding, {:onboarding, _payload}, _state),
-    do: {:editor_view, :prompt, 0}
+  defp active_exclusive_modal(
+         :prompt,
+         {:prompt, %{prompt_ui: %{generation: generation}}},
+         _state
+       ),
+       do: {:prompt, {:editor_view, :prompt, generation}}
 
   # Command completion is handled by the editing model's command-mode handler
   # and retains prompt-level priority over inline overlays.
-  defp overlay_owner(
+  defp active_exclusive_modal(
          :command_completion,
          {:command_completion, %{generation: generation}},
          %{workspace: %{editing: %{mode: :command}}}
        ),
-       do: {:editor_view, :command_completion, generation}
+       do: {:mode_prompt, {:editor_view, :command_completion, generation}}
 
-  defp overlay_owner(_tag, _modal, %{workspace: %{editing: %{mode: mode}}})
-       when mode in [
-              :command,
-              :eval,
-              :search_prompt,
-              :delete_confirm,
-              :substitute_confirm,
-              :extension_confirm,
-              :tool_confirm
-            ],
-       do: {:editor_view, :prompt, 0}
+  defp active_exclusive_modal(tag, _modal, %{workspace: %{editing: %{mode: mode}}})
+       when tag in [:none, :completion, :command_completion] and
+              mode in [
+                :command,
+                :eval,
+                :search_prompt,
+                :delete_confirm,
+                :substitute_confirm,
+                :extension_confirm,
+                :tool_confirm
+              ],
+       do: {:mode_prompt, {:editor_view, :prompt, 0}}
 
-  defp overlay_owner(:completion, {:completion, %{completion: completion}}, state) do
+  defp active_exclusive_modal(tag, _modal, _state)
+       when tag in [:none, :completion, :command_completion],
+       do: :none
+
+  defp non_exclusive_owner(:completion, {:completion, %{completion: completion}}, state) do
     if Minga.Editing.Completion.has_candidates?(completion) and Minga.Editing.inserting?(state) do
       {:editor_view, :completion, ModalWorkflow.completion_generation(state)}
     else
@@ -196,7 +238,9 @@ defmodule MingaEditor.FocusOwner do
     end
   end
 
-  defp overlay_owner(_tag, _modal, state), do: search_or_inline_owner(state)
+  defp non_exclusive_owner(tag, _modal, state)
+       when tag in [:none, :command_completion],
+       do: search_or_inline_owner(state)
 
   defp search_or_inline_owner(%{workspace: %{editing: %{mode: :search}}} = state) do
     if Search.gui_search_active?(state.workspace.search) do
@@ -244,7 +288,14 @@ defmodule MingaEditor.FocusOwner do
           do: {:editor_view, :editor, 0},
           else: {:editor_view, :sessions_sidebar, 0}
 
-      Drawers.top(drawers) in [:tasks, :diagnostics, :quickfix, :install_output, :output] ->
+      Drawers.top(drawers) in [
+        :tasks,
+        :diagnostics,
+        :quickfix,
+        :install_output,
+        :extensions,
+        :output
+      ] ->
         kind = Drawers.top(drawers)
 
         if Drawers.focused?(drawers, kind) and
@@ -267,14 +318,18 @@ defmodule MingaEditor.FocusOwner do
   defp drawer_owner(%{workspace: %{editing: %{mode: :normal}}} = state, kind) do
     if Minga.Editing.in_leader?(state),
       do: {:editor_view, :editor, 0},
-      else: {:editor_view, kind, 0}
+      else: {:editor_view, drawer_surface(kind), 0}
   end
 
   defp drawer_owner(state, kind) do
     if Minga.Editing.prompt_mode?(state),
       do: {:editor_view, :editor, 0},
-      else: {:editor_view, kind, 0}
+      else: {:editor_view, drawer_surface(kind), 0}
   end
+
+  # Extensions shares the wire surface_id `:install_output` (without contiguous_ids) to avoid protocol expansion.
+  defp drawer_surface(:extensions), do: :install_output
+  defp drawer_surface(kind), do: kind
 
   defp surface_owner(%{workspace: %{keymap_scope: :file_tree, file_tree: ft}} = state) do
     case MingaEditor.State.FileTree.editing(ft) do

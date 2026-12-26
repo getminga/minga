@@ -1604,9 +1604,10 @@ impl ModelineInner {
             }
 
             let words = segment.words(compact);
-            if !words.is_empty() {
+            let (display_words, is_unsaved) = split_unsaved_marker(words, &segment.kind);
+            if !display_words.is_empty() {
                 let word_label = gtk::Label::builder()
-                    .label(words)
+                    .label(display_words)
                     .single_line_mode(true)
                     .valign(gtk::Align::Center)
                     .build();
@@ -1626,9 +1627,30 @@ impl ModelineInner {
                 }
                 match fg {
                     SegmentForeground::Role(role) => word_label.add_css_class(&role_class(role)),
-                    SegmentForeground::BeamRgb(rgb) => apply_fg_attr(&word_label, words, rgb),
+                    SegmentForeground::BeamRgb(rgb) => {
+                        apply_fg_attr(&word_label, display_words, rgb)
+                    }
                 }
                 row.append(&word_label);
+            }
+            if is_unsaved {
+                let fixed_rgb = match fg {
+                    SegmentForeground::BeamRgb(rgb) => Some(rgb),
+                    SegmentForeground::Role(_) => None,
+                };
+                let dot = build_icon_area_with_color(
+                    |cr| {
+                        cr.arc(8.0, 8.0, 7.2, 0.0, TAU);
+                        let _ = cr.fill();
+                    },
+                    5,
+                    fixed_rgb,
+                );
+                dot.add_css_class("minga-modeline-unsaved-dot");
+                if let SegmentForeground::Role(role) = fg {
+                    dot.add_css_class(&role_class(role));
+                }
+                row.append(&dot);
             }
 
             if !compact && !segment.detail.is_empty() {
@@ -1717,10 +1739,12 @@ impl ModelineInner {
         }
 
         let has_actions = !snapshot.message_actions.is_empty();
+        let is_restored = snapshot.message.starts_with("Restored ");
+        let display_message = display_notice_message(&snapshot.message, width, metrics);
         let message_label = gtk::Label::builder()
-            .label(&snapshot.message)
+            .label(display_message.as_ref())
             .single_line_mode(true)
-            .ellipsize(if has_actions {
+            .ellipsize(if has_actions && !is_restored {
                 pango::EllipsizeMode::Middle
             } else {
                 pango::EllipsizeMode::End
@@ -2241,6 +2265,43 @@ impl Surface for Modeline {
             .set(self.inner.current_width().round() as i32);
         self.inner.rebuild();
     }
+}
+
+fn split_unsaved_marker<'a>(text: &'a str, kind: &str) -> (&'a str, bool) {
+    if kind == "filename"
+        && let Some(stripped) = text.strip_suffix(" \u{25cf}")
+    {
+        return (stripped, true);
+    }
+    (text, false)
+}
+
+fn display_notice_message<'a>(
+    message: &'a str,
+    available_width: f64,
+    metrics: &dyn TextMetrics,
+) -> std::borrow::Cow<'a, str> {
+    if !message.starts_with("Restored ") {
+        return std::borrow::Cow::Borrowed(message);
+    }
+    let full_w = metrics.text_width(message, TypeStep::Body, pango::Weight::Normal, false);
+    if full_w <= available_width {
+        return std::borrow::Cow::Borrowed(message);
+    }
+    let without_qualifier = message.split(" \u{00b7} ").next().unwrap_or(message);
+    let trimmed_w = metrics.text_width(
+        without_qualifier,
+        TypeStep::Body,
+        pango::Weight::Normal,
+        false,
+    );
+    if trimmed_w <= available_width {
+        return std::borrow::Cow::Borrowed(without_qualifier);
+    }
+    if let Some((head, _)) = without_qualifier.split_once(" from last time") {
+        return std::borrow::Cow::Borrowed(head);
+    }
+    std::borrow::Cow::Borrowed(without_qualifier)
 }
 
 #[cfg(test)]

@@ -1799,6 +1799,20 @@ defmodule MingaEditor do
     {:noreply, Renderer.render_or_async(new_state)}
   end
 
+  # ── Onboarding Step 5 async results (#6177) ─────────────────────────────
+
+  def handle_info({:onboarding_cli_installer_probe, ref, status, installer_opts}, state) do
+    new_state =
+      Commands.Onboarding.handle_cli_installer_probe(state, ref, status, installer_opts)
+
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
+  def handle_info({:onboarding_sandbox_probe, ref, result, fail_closed?}, state) do
+    new_state = Commands.Onboarding.handle_sandbox_probe(state, ref, result, fail_closed?)
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
   # ── GUI action events (semantic commands from SwiftUI chrome) ────────────
 
   def handle_info({:minga_input, {:application_quit_request, request_id}}, state) do
