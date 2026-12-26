@@ -152,9 +152,11 @@ struct StructuredListSidebarHeader: View {
     var body: some View {
         let list = state.list
         let isExtension = list.surface == .extensionSidebar
-        let toolbar = isExtension ? list.controls.filter { $0.kind == .toolbar } : []
-        let toolbarActionIDs = Set(toolbar.map(\.actionID))
-        let actionableHints = list.hints.filter { !$0.actionID.isEmpty && !toolbarActionIDs.contains($0.actionID) }
+        let headerToolbar = isExtension
+            ? list.controls.filter { $0.kind == .toolbar && Self.toolbarSymbol(for: $0.actionID) != nil }
+            : []
+        let allToolbarActionIDs = Set(list.controls.filter { $0.kind == .toolbar }.map(\.actionID))
+        let actionableHints = list.hints.filter { !$0.actionID.isEmpty && !allToolbarActionIDs.contains($0.actionID) }
         let icon = isExtension ? "folder" : "network"
 
         HStack(spacing: Spacing.xs) {
@@ -184,38 +186,40 @@ struct StructuredListSidebarHeader: View {
 
             Spacer(minLength: Spacing.xs)
 
-            if !toolbar.isEmpty || !actionableHints.isEmpty {
+            if !headerToolbar.isEmpty || !actionableHints.isEmpty {
                 HStack(spacing: Spacing.xs) {
-                    if !toolbar.isEmpty {
+                    if !headerToolbar.isEmpty {
                         HStack(spacing: 0) {
-                            ForEach(Array(toolbar.enumerated()), id: \.offset) { _, control in
-                                let isDisabled = sendAction == nil || list.offer == 0 || control.flags.contains(.disabled)
-                                let isActive = control.flags.contains(.active)
-                                let a11y = control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel
-                                let isFocused = state.focusedKeyboardTarget?.rowID == 0 && state.focusedKeyboardTarget?.actionID == control.actionID
-                                let tip = control.key.isEmpty ? a11y : "\(a11y) (\(control.key))"
-                                Button {
-                                    sendAction?(.trigger(surface: list.surface, offer: list.offer, actionID: control.actionID, rowID: 0))
-                                } label: {
-                                    Image(systemName: Self.toolbarSymbol(for: control.actionID))
-                                        .font(Typography.font(.small, weight: .medium))
-                                        .foregroundStyle(
-                                            isDisabled
-                                                ? theme.roleColor(.textMuted).opacity(0.35)
-                                                : (isActive ? theme.roleColor(.focus) : theme.roleColor(.text).opacity(0.62))
-                                        )
-                                        .frame(width: 24, height: 28)
-                                        .contentShape(Rectangle())
-                                        .overlay {
-                                            if isFocused {
-                                                RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.roleColor(.focus), lineWidth: 1)
+                            ForEach(Array(headerToolbar.enumerated()), id: \.offset) { _, control in
+                                if let symbol = Self.toolbarSymbol(for: control.actionID) {
+                                    let isDisabled = sendAction == nil || list.offer == 0 || control.flags.contains(.disabled)
+                                    let isActive = control.flags.contains(.active)
+                                    let a11y = control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel
+                                    let isFocused = state.focusedKeyboardTarget?.rowID == 0 && state.focusedKeyboardTarget?.actionID == control.actionID
+                                    let tip = control.key.isEmpty ? a11y : "\(a11y) (\(control.key))"
+                                    Button {
+                                        sendAction?(.trigger(surface: list.surface, offer: list.offer, actionID: control.actionID, rowID: 0))
+                                    } label: {
+                                        Image(systemName: symbol)
+                                            .font(Typography.font(.small, weight: .medium))
+                                            .foregroundStyle(
+                                                isDisabled
+                                                    ? theme.roleColor(.textMuted).opacity(0.35)
+                                                    : (isActive ? theme.roleColor(.focus) : theme.roleColor(.text).opacity(0.62))
+                                            )
+                                            .frame(width: 24, height: 28)
+                                            .contentShape(Rectangle())
+                                            .overlay {
+                                                if isFocused {
+                                                    RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.roleColor(.focus), lineWidth: 1)
+                                                }
                                             }
-                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(isDisabled)
+                                    .accessibilityLabel(a11y)
+                                    .help(tip)
                                 }
-                                .buttonStyle(.plain)
-                                .disabled(isDisabled)
-                                .accessibilityLabel(a11y)
-                                .help(tip)
                             }
                         }
                     }
@@ -271,14 +275,14 @@ struct StructuredListSidebarHeader: View {
         }
     }
 
-    private static func toolbarSymbol(for actionID: String) -> String {
+    static func toolbarSymbol(for actionID: String) -> String? {
         switch actionID {
         case "toggle_filter": "magnifyingglass"
         case "toggle_projects": "square.grid.2x2"
         case "new_session": "plus"
         case "close": "xmark"
         case "refresh": "arrow.clockwise"
-        default: "ellipsis"
+        default: nil
         }
     }
 }

@@ -187,13 +187,6 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
         true -> :ready
       end
 
-    status_label =
-      cond do
-        idx.needs_you_count > 0 -> "#{idx.needs_you_count} waiting"
-        idx.working_count > 0 -> "#{idx.working_count} working"
-        true -> ""
-      end
-
     title = if sidebar.project_scope == :all, do: "All projects", else: project_name
     rows = Enum.map(idx.entries, &to_wire_row(&1, idx, selected_id, focused?))
     empty = build_empty(idx, sidebar)
@@ -207,7 +200,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       focused?: focused?,
       flags: StructuredList.flag_selection_only_when_focused(),
       status: status,
-      status_label: status_label,
+      status_label: "",
       selected_id: selected_id,
       current_id: current_id,
       title: title,

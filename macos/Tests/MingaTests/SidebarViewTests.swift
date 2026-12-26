@@ -2346,6 +2346,68 @@ struct ObservatoryViewTests {
         #expect(labels.filter { $0 == "Refresh list" }.count == 1)
         #expect(labels.contains("Close sidebar"))
     }
+
+    @Test("extension Source Control sidebar preserves custom toolbar labels, actions, total count, and section counts")
+    @MainActor func extensionSidebarSourceControlKeepsLabelsAndCounts() throws {
+        var emitted: [StructuredListView.Action] = []
+        let state = StructuredListState(surface: .extensionSidebar)
+        state.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 77,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 12,
+            focused: true,
+            flags: [],
+            status: .ready,
+            statusLabel: "5",
+            selectedID: 0,
+            currentID: 0,
+            title: "Source Control",
+            subtitle: "Changes",
+            hints: [
+                Wire.StructuredListHint(key: "q", label: "Close", actionID: "close", accessibilityLabel: "Close Source Control"),
+            ],
+            controls: [
+                Wire.StructuredListControl(kind: .toolbar, key: "", label: "Stage All", value: "", actionID: "stage_all", accessibilityLabel: "Stage All", tone: .none, flags: []),
+                Wire.StructuredListControl(kind: .toolbar, key: "", label: "Unstage All", value: "", actionID: "unstage_all", accessibilityLabel: "Unstage All", tone: .none, flags: []),
+                Wire.StructuredListControl(kind: .toolbar, key: "r", label: "Refresh", value: "", actionID: "refresh", accessibilityLabel: "Refresh", tone: .none, flags: []),
+            ],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, parentID: 0, depth: 0, flags: [.sectionHeader], title: "Staged Changes", badge: "2"),
+                Wire.StructuredListRow(id: 2, parentID: 1, depth: 1, flags: [.actionable], title: "staged.ex"),
+                Wire.StructuredListRow(id: 3, parentID: 0, depth: 0, flags: [.sectionHeader], title: "Changes", badge: "3"),
+                Wire.StructuredListRow(id: 4, parentID: 3, depth: 1, flags: [.actionable], title: "dirty.ex"),
+            ]
+        ))
+
+        let header = StructuredListSidebarHeader(state: state, leadingPadding: Spacing.md, sendAction: { emitted.append($0) })
+            .environment(\.themeColors, ThemeColors())
+        let headerButtons = try header.inspect().findAll(ViewType.Button.self)
+        let headerLabels = headerButtons.compactMap { try? $0.accessibilityLabel().string() }
+        #expect(headerLabels == ["Refresh", "Close Source Control"])
+        let headerImages = try header.inspect().findAll(ViewType.Image.self).compactMap { try? $0.actualImage().name() }
+        #expect(!headerImages.contains("ellipsis"))
+
+        let body = StructuredListView(state: state, sendAction: { emitted.append($0) }, availableHeight: 400)
+            .environment(\.themeColors, ThemeColors())
+        let texts = try body.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(texts.contains("Stage All"))
+        #expect(texts.contains("Unstage All"))
+        #expect(texts.contains("5"))
+        #expect(texts.contains("2"))
+        #expect(texts.contains("3"))
+
+        let buttons = try body.inspect().findAll(ViewType.Button.self)
+        let stageAll = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Stage All" })
+        let unstageAll = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Unstage All" })
+        try stageAll.tap()
+        try unstageAll.tap()
+        #expect(emitted == [
+            .trigger(surface: .extensionSidebar, offer: 12, actionID: "stage_all", rowID: 0),
+            .trigger(surface: .extensionSidebar, offer: 12, actionID: "unstage_all", rowID: 0),
+        ])
+    }
 }
 
 @MainActor

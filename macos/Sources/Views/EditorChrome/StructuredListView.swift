@@ -113,9 +113,13 @@ public struct StructuredListView: View {
         let queryControl = list.controls.first { $0.kind == .filter && $0.actionID == "set_query" }
         let filters = list.controls.filter { $0.kind == .filter && $0.actionID != "set_query" }
         let toolbar = list.controls.filter { $0.kind == .toolbar }
+        let subbarToolbar = list.surface == .extensionSidebar
+            ? toolbar.filter { StructuredListSidebarHeader.toolbarSymbol(for: $0.actionID) == nil }
+            : toolbar
         let footerControls = list.controls.filter { $0.kind == .footer }
-        let showHeaderSubbar = list.surface != .extensionSidebar
-            && (!list.subtitle.isEmpty || !list.statusLabel.isEmpty || !toolbar.isEmpty)
+        let showHeaderSubbar = list.surface == .extensionSidebar
+            ? (!subbarToolbar.isEmpty || !list.statusLabel.isEmpty)
+            : (!list.subtitle.isEmpty || !list.statusLabel.isEmpty || !toolbar.isEmpty)
 
         return VStack(spacing: 0) {
             if showHeaderSubbar {
@@ -127,7 +131,7 @@ public struct StructuredListView: View {
                             .lineLimit(1)
                     }
                     Spacer(minLength: Spacing.sm)
-                    ForEach(Array(toolbar.enumerated()), id: \.offset) { _, control in
+                    ForEach(Array(subbarToolbar.enumerated()), id: \.offset) { _, control in
                         let isDisabled = sendAction == nil || list.offer == 0 || control.flags.contains(.disabled)
                         Button {
                             emit(actionID: control.actionID, rowID: 0, from: list)
@@ -722,6 +726,12 @@ public struct StructuredListView: View {
                     Rectangle()
                         .fill(theme.treeSeparatorFg.opacity(0.22))
                         .frame(height: Spacing.pixel)
+                    if !row.badge.isEmpty {
+                        Text(row.badge)
+                            .font(Typography.font(.small, weight: .medium).monospacedDigit())
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
                     if !row.meta.isEmpty {
                         Text(row.meta)
                             .font(Typography.font(.small).monospacedDigit())
@@ -753,6 +763,12 @@ public struct StructuredListView: View {
                 Rectangle()
                     .fill(theme.treeSeparatorFg.opacity(0.22))
                     .frame(height: Spacing.pixel)
+                if !row.badge.isEmpty {
+                    Text(row.badge)
+                        .font(Typography.font(.small, weight: .medium).monospacedDigit())
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                        .fixedSize(horizontal: true, vertical: false)
+                }
                 if !row.meta.isEmpty {
                     Text(row.meta)
                         .font(Typography.font(.small).monospacedDigit())
