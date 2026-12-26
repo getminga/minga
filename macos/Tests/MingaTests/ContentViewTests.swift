@@ -2917,17 +2917,16 @@ struct ContentViewTests {
         editor.seedTrackpadReconciliationForTesting(
             windowId: 1, unconfirmedLines: 2, confirmedAnchorTop: 10, settling: false)
         let echo = try commitScrollFrame(dispatcher, frameSeq: 2, anchorTop: 11)
-        // CI mutation evidence requires a marked captured-commit assertion and its evaluated expression.
-        #expect(dispatcher.visibleEditorSnapshot?.frameSeq == initial.frameSeq, "[pixels3520.scroll.unpresented]")
+        #expect(dispatcher.visibleEditorSnapshot?.frameSeq == initial.frameSeq)
         let draw = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: echo)
-        #expect(draw.unconfirmedLines == 1, "[pixels3520.scroll.acknowledged-lines]")
-        #expect(draw.lastConfirmedAnchorTop == 11, "[pixels3520.scroll.confirmed-anchor]")
-        #expect(draw.presentation?.offset.y == draw.cellHeight, "[pixels3520.scroll.draw-offset]")
+        #expect(draw.unconfirmedLines == 1)
+        #expect(draw.lastConfirmedAnchorTop == 11)
+        #expect(draw.presentation?.offset.y == draw.cellHeight)
         dispatcher.promoteVisibleEditorPresentation(snapshot: echo, localTransform: draw.presentation)
-        #expect(dispatcher.visibleEditorSnapshot?.frameSeq == echo.frameSeq, "[pixels3520.scroll.published-echo]")
+        #expect(dispatcher.visibleEditorSnapshot?.frameSeq == echo.frameSeq)
         let repeated = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: echo)
-        #expect(repeated.unconfirmedLines == 1, "[pixels3520.scroll.repeated-lines]")
-        #expect(repeated.presentation?.offset.y == draw.cellHeight, "[pixels3520.scroll.repeated-offset]")
+        #expect(repeated.unconfirmedLines == 1)
+        #expect(repeated.presentation?.offset.y == draw.cellHeight)
     }
 
     @Test("draw reconciles upward batched commits against the latest captured snapshot exactly once")
@@ -2962,13 +2961,15 @@ struct ContentViewTests {
         editorView.seedThumbDragReconciliationForTesting(windowId: 1, targetLine: 12, committedAnchorTop: 10)
 
         let firstCommitted = try commitScrollFrame(dispatcher, frameSeq: 2, anchorTop: 11)
+        // The final echo has arrived, but the in-flight draw still has the earlier commit.
+        let secondCommitted = try commitScrollFrame(dispatcher, frameSeq: 3, anchorTop: 12)
+        try #require(dispatcher.committedEditorSnapshot?.frameSeq == secondCommitted.frameSeq)
         let firstDraw = editorView.prepareLocalScrollPresentationForTesting(committedSnapshot: firstCommitted)
         #expect(dispatcher.visibleEditorSnapshot?.frameSeq == 1)
-        #expect(firstDraw.presentation?.offset.y == firstDraw.cellHeight)
+        #expect(firstDraw.presentation?.offset.y == firstDraw.cellHeight, "[pixels3520.scroll.captured-thumb-offset]")
         let repeatedDraw = editorView.prepareLocalScrollPresentationForTesting(committedSnapshot: firstCommitted)
-        #expect(repeatedDraw.presentation?.offset.y == repeatedDraw.cellHeight)
+        #expect(repeatedDraw.presentation?.offset.y == repeatedDraw.cellHeight, "[pixels3520.scroll.repeated-thumb-offset]")
 
-        let secondCommitted = try commitScrollFrame(dispatcher, frameSeq: 3, anchorTop: 12)
         let secondDraw = editorView.prepareLocalScrollPresentationForTesting(committedSnapshot: secondCommitted)
         #expect(secondDraw.presentation == nil)
     }

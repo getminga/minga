@@ -26,10 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: erlef/setup-beam@v1
-        with:
-          version-file: .tool-versions
-          version-type: strict
+      - uses: ./.github/actions/setup-macos-beam
 
       - name: Cache deps
         uses: actions/cache@v6
@@ -73,11 +70,6 @@ jobs:
         env:
           MINGA_RUST_CORE_PREBUILT: "1"
         run: python3 scripts/check_conformance_pixels --mutations
-
-      - name: Verify warm native unit execution
-        env:
-          MINGA_RUST_CORE_PREBUILT: "1"
-        run: scripts/test_macos_unit --output-dir conformance-pixel-evidence/unit-bundle/warm
 
       - name: Upload acceptance evidence
         if: always()

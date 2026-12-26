@@ -332,7 +332,7 @@ Query settings with `build-for-testing -showBuildSettings -json`, not the defaul
 For this scheme, require the observed format-1 multi-target plan containing bare `MingaTests` and hosted `MingaHostedTests` with application-bundle `TestHostPath` pointing to `MingaTestHost.app`; do not infer the plan host path from the executable-valued build setting.
 Require resolved product/loader settings and actual runtime identity, not merely requested flags.
 Keep the unit build receipt and raw pre/post plan receipts; failed builds and missing, ambiguous, stale, or wrong-mode plans leave dependent runners explicitly unexecuted.
-CI repeats the canonical unit lifecycle without clearing DerivedData and retains `conformance-pixel-evidence/unit-bundle/warm/results.json` to prove warm incremental reuse across both bare and hosted targets.
+The scheduled evidence workflow runs the complete native gate once, then rebuilds without clearing DerivedData and verifies one named test in each of the bare and hosted bundles. The actual warm executions are recorded under `runs.warm-unit` in `conformance-pixel-evidence/evidence.json`.
 Preserve aggregate failure when ordinary tests fail, even if later focused diagnostics pass.
 Keep production `Minga.app` out of `TEST_HOST` and preserve its deep-codesigning safeguard.
 Native-field AX replay requires application focus to equal the exact `field.cell` and `cell.controlView` to equal that production field; the shared field editor remains the separate responder assertion.
