@@ -9,6 +9,7 @@ defmodule MingaAgent.SessionPersistenceTest do
   alias MingaAgent.Branch
   alias MingaAgent.Checklist
   alias MingaAgent.DraftSnapshot
+  alias MingaAgent.EventLog
   alias MingaAgent.Memory
   alias MingaAgent.Session.Continuation
   alias MingaAgent.Session.FileChange
@@ -21,7 +22,7 @@ defmodule MingaAgent.SessionPersistenceTest do
   alias MingaAgent.Tool.Output.Range
   alias MingaAgent.ToolApproval.Public
   alias MingaAgent.ToolApproval.Target
-  alias MingaAgent.ToolCall
+  alias MingaAgent.Test.NullEventLogBackend
   alias MingaAgent.Tools.JobOwner
   alias MingaAgent.TranscriptEntry
   alias MingaEditor.Agent.UIState.TranscriptProjection.Index
@@ -87,7 +88,30 @@ defmodule MingaAgent.SessionPersistenceTest do
     def handle_info(_msg, state), do: {:noreply, state}
   end
 
+  @journal Module.concat(__MODULE__, "Journal")
+
+  setup_all do
+    start_supervised!(
+      {EventLog,
+       name: @journal,
+       db_dir: Minga.Test.TempDir.create!(),
+       retention_sweep?: false,
+       health_check: :none,
+       store_backend: NullEventLogBackend}
+    )
+
+    :ok
+  end
+
   setup do: %{tmp_dir: Minga.Test.TempDir.create!()}
+
+  defp start_persistence_session(opts) do
+    start_test_session(Keyword.merge(persistence_session_defaults(), opts))
+  end
+
+  defp persistence_session_defaults do
+    [event_log_server: @journal, recover_interrupted_work?: false]
+  end
 
   defp pinned_rows(session) do
     {:snapshot, snapshot} = Session.transcript_since(session, :snapshot)
@@ -151,7 +175,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       tmp_dir: dir
     } do
       session =
-        start_test_session(
+        start_persistence_session(
           provider: Minga.Test.SessionMockProvider,
           persist?: true,
           session_store_dir: dir
@@ -179,7 +203,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     test "a saved draft can reopen before it has a conversation", %{tmp_dir: dir} do
       session =
-        start_test_session(
+        start_persistence_session(
           provider: Minga.Test.SessionMockProvider,
           persist?: true,
           session_store_dir: dir
@@ -223,7 +247,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       tmp_dir: dir
     } do
       session =
-        start_test_session(
+        start_persistence_session(
           provider: Minga.Test.SessionMockProvider,
           persist?: true,
           session_store_dir: dir
@@ -271,7 +295,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert Session.metadata(session).title == "Release review"
 
       reopened =
-        start_test_session(
+        start_persistence_session(
           provider: Minga.Test.SessionMockProvider,
           persist?: true,
           session_store_dir: dir
@@ -294,7 +318,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       tmp_dir: dir
     } do
       session =
-        start_test_session(
+        start_persistence_session(
           provider: Minga.Test.SessionMockProvider,
           persist?: true,
           session_store_dir: dir
@@ -393,7 +417,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       tmp_dir: dir
     } do
       session =
-        start_test_session(
+        start_persistence_session(
           provider: Minga.Test.SessionMockProvider,
           persist?: true,
           session_store_dir: dir
@@ -442,7 +466,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       tmp_dir: dir
     } do
       session =
-        start_test_session(
+        start_persistence_session(
           provider: Minga.Test.SessionMockProvider,
           persist?: true,
           session_store_dir: dir
@@ -470,7 +494,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       current_memory = Memory.read(dir)
 
       session =
-        start_test_session(
+        start_persistence_session(
           provider: Minga.Test.SessionMockProvider,
           provider_opts: [],
           persist?: true,
@@ -585,7 +609,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     test "provider model restore failure leaves the current session installed", %{tmp_dir: dir} do
       session =
-        start_test_session(
+        start_persistence_session(
           provider: Minga.Test.SessionContinuationProvider,
           provider_opts: [test_pid: self(), model_result: {:error, :model_rejected}],
           session_store_dir: dir
@@ -651,7 +675,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     test "missing or invalid creation time stays unknown after reopening and saving",
          %{tmp_dir: dir} do
       session =
-        start_test_session(
+        start_persistence_session(
           provider: Minga.Test.SessionMockProvider,
           persist?: true,
           session_store_dir: dir
@@ -704,7 +728,7 @@ defmodule MingaAgent.SessionPersistenceTest do
            tmp_dir: dir
          } do
       session =
-        start_test_session(
+        start_persistence_session(
           provider: Minga.Test.SessionMockProvider,
           provider_opts: [],
           session_store_dir: dir
@@ -792,7 +816,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     test "picker imports keep shared pins after collapse changes but not across divergent replies",
          %{tmp_dir: dir} do
       session =
-        start_test_session(
+        start_persistence_session(
           provider: Minga.Test.SessionMockProvider,
           session_store_dir: dir
         )
@@ -931,7 +955,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     test "a legacy archive at the wire ID limit leaves room for the import notice and appends",
          %{tmp_dir: dir} do
       session =
-        start_test_session(
+        start_persistence_session(
           provider: Minga.Test.SessionMockProvider,
           session_store_dir: dir
         )
@@ -992,7 +1016,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     test "load_session saves the current dirty session before replacement", %{tmp_dir: dir} do
       session =
-        start_test_session(
+        start_persistence_session(
           provider: Minga.Test.SessionMockProvider,
           provider_opts: [],
           persist?: true,
@@ -1028,7 +1052,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       tmp_dir: dir
     } do
       session =
-        start_test_session(
+        start_persistence_session(
           provider: Minga.Test.SessionSlowMockProvider,
           provider_opts: [test_pid: self()],
           session_store_dir: dir
@@ -1118,7 +1142,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     )
 
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionSlowMockProvider,
         provider_opts: [test_pid: self()],
         persist?: false,
@@ -1204,7 +1228,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert {:ok, _capture} = ArtifactStore.begin(artifact_store, capture_spec)
 
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionMockProvider,
         provider_opts: [],
         session_store_dir: dir,
@@ -1226,7 +1250,7 @@ defmodule MingaAgent.SessionPersistenceTest do
   test "a restarted Session rejects changed instructions without rewriting its saved continuation",
        %{tmp_dir: dir} do
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self(), system_prompt: "saved skill prompt"],
         persist?: true,
@@ -1265,7 +1289,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     GenServer.stop(session)
 
     restarted =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self(), system_prompt: "changed skill prompt"],
         persist?: true,
@@ -1297,7 +1321,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
   test "continue requires stopped status and includes the original prompt after a stopped turn" do
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()]
       )
@@ -1342,7 +1366,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
   test "completed boundaries point to the assistant entry before usage" do
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()]
       )
@@ -1392,7 +1416,7 @@ defmodule MingaAgent.SessionPersistenceTest do
   test "a completed tool round without a display event still has a selectable durable boundary",
        %{tmp_dir: dir} do
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -1459,7 +1483,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
   test "a late outcome from an aborted request cannot replace the next request" do
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()]
       )
@@ -1510,7 +1534,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
   test "failed boundary write keeps the prior durable continuation resumable", %{tmp_dir: dir} do
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         persist?: true,
@@ -1570,7 +1594,7 @@ defmodule MingaAgent.SessionPersistenceTest do
   test "a completed turn still recovers when another submission is refused during its save retry",
        %{tmp_dir: dir} do
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         persist?: true,
@@ -1631,7 +1655,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
   test "provider dispatch rejection durably preserves the submitted prompt", %{tmp_dir: dir} do
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.StubProvider,
         provider_opts: [send_prompt_result: {:error, :prompt_rejected}],
         persist?: true,
@@ -1650,7 +1674,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
   test "branch changes do not invalidate an active provider request" do
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()]
       )
@@ -1671,7 +1695,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     alias MingaAgent.Session.SubscriberLifecycle
 
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.StubProvider,
         provider_opts: [],
         persist?: true,
@@ -1717,7 +1741,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
   test "a seeded finished tool call is the assistant's call and its paired result; a running one is refused" do
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionMockProvider,
         provider_opts: [],
         persist?: false
@@ -1770,7 +1794,7 @@ defmodule MingaAgent.SessionPersistenceTest do
   test "seeding preserves a supplied occurrence time without inventing one for untimed history",
        %{tmp_dir: dir} do
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionMockProvider,
         persist?: true,
         session_store_dir: dir
@@ -1793,7 +1817,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
   test "branching an entry without a model boundary leaves the transcript unchanged" do
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionMockProvider,
         provider_opts: [],
         persist?: false
@@ -1808,7 +1832,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
   test "a rejected provider outcome preserves the interrupted request prompt" do
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()]
       )
@@ -1855,7 +1879,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     tmp_dir: dir
   } do
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -2039,7 +2063,7 @@ defmodule MingaAgent.SessionPersistenceTest do
   test "completed reply summaries follow distinct committed paths per turn and survive branch restore",
        %{tmp_dir: dir} do
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -2167,7 +2191,7 @@ defmodule MingaAgent.SessionPersistenceTest do
   test "stopped and yielded editing replies do not persist completed footers", %{tmp_dir: dir} do
     for termination <- [:stop, :yield] do
       session =
-        start_test_session(
+        start_persistence_session(
           provider: Minga.Test.SessionContinuationProvider,
           provider_opts: [test_pid: self()],
           session_store_dir: dir,
@@ -2298,7 +2322,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     tmp_dir: dir
   } do
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -2544,7 +2568,7 @@ defmodule MingaAgent.SessionPersistenceTest do
              )
 
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -2600,7 +2624,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert :ok = DynamicSupervisor.terminate_child(runtime.store_supervisor, store)
 
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionMockProvider,
         provider_opts: [],
         session_store_dir: dir,
@@ -2625,7 +2649,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     # :stop is the old abort; :user_stop is Stop (⌘. or SPC a s), which ends the turn stopped.
     for interruption <- [:stop, :user_stop, :provider_death] do
       session =
-        start_test_session(
+        start_persistence_session(
           provider_restart_backoff_base_ms: 30_000,
           provider_restart_backoff_max_ms: 30_000,
           provider: Minga.Test.SessionContinuationProvider,
@@ -2993,7 +3017,7 @@ defmodule MingaAgent.SessionPersistenceTest do
              )
 
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -3071,7 +3095,7 @@ defmodule MingaAgent.SessionPersistenceTest do
          tmp_dir: dir
        } do
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -3152,7 +3176,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert_receive {:DOWN, ^monitor_ref, :process, ^session, :normal}
 
     resumed =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -3203,7 +3227,7 @@ defmodule MingaAgent.SessionPersistenceTest do
         Minga.Test.ScriptedProvider.script([:wait_for_abort])
 
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.ScriptedProvider,
         provider_opts: provider_opts,
         session_store_dir: dir,
@@ -3321,7 +3345,7 @@ defmodule MingaAgent.SessionPersistenceTest do
   test "Session allocates strictly monotone boundary IDs across branching, switching, continuing, stopping, and completion",
        %{tmp_dir: dir} do
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -3413,7 +3437,7 @@ defmodule MingaAgent.SessionPersistenceTest do
   test "Session.continue and Session.abort enforce AgentTurn preconditions across idle, failure, active, and blocked states",
        %{tmp_dir: dir} do
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -3460,7 +3484,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
   defp start_live_expiry(dir) do
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -3556,7 +3580,7 @@ defmodule MingaAgent.SessionPersistenceTest do
   test "Stop winning the race before ToolStart creates a strictly fresh boundary attached to a selectable transcript entry",
        %{tmp_dir: dir} do
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -3647,7 +3671,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
   test "early Stop with a reused tool ID preserves the earlier unkeyed transcript row" do
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()]
       )
@@ -3714,7 +3738,7 @@ defmodule MingaAgent.SessionPersistenceTest do
   test "Reload winning the race before ToolStart creates a strictly fresh boundary attached to a selectable transcript entry",
        %{tmp_dir: dir} do
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -3769,7 +3793,7 @@ defmodule MingaAgent.SessionPersistenceTest do
              )
 
     reloaded =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -3867,7 +3891,7 @@ defmodule MingaAgent.SessionPersistenceTest do
              )
 
     reloaded =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -3967,7 +3991,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     end
 
     reloaded2 =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -3997,7 +4021,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     session3_id = Session.session_id(session3)
 
     reloaded3 =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -4024,7 +4048,7 @@ defmodule MingaAgent.SessionPersistenceTest do
        %{tmp_dir: dir} do
     # Trace 1: Effect persistence failure followed directly by Event.Error + Event.AgentEnd (ProviderAbort, no Stop).
     blocked_session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -4117,7 +4141,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     # Trace 2: Normal provider Error + AgentEnd with an unfailed active checkpoint resets without Stop or reload.
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -4197,7 +4221,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
   defp start_session_with_second_tool_group(dir, prompt) do
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -4215,7 +4239,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     {:ok, 150} = Minga.Config.Options.set(options, :agent_compaction_keep_recent_tokens, 150)
 
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -4380,7 +4404,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
   defp start_stopped_continuable_session(dir) do
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -4461,7 +4485,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     reload_id = Session.session_id(reload_src)
 
     reloaded =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -4491,7 +4515,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
   defp setup_archived_branch_at_group2(dir, prompt) do
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -4731,7 +4755,7 @@ defmodule MingaAgent.SessionPersistenceTest do
        %{tmp_dir: dir} do
     for interruption <- [:provider_abort, :stop_turn] do
       session =
-        start_test_session(
+        start_persistence_session(
           provider: Minga.Test.SessionContinuationProvider,
           provider_opts: [test_pid: self()],
           session_store_dir: dir,
@@ -4771,7 +4795,7 @@ defmodule MingaAgent.SessionPersistenceTest do
   test "first-call effect_admission_failed retains pending checkpoint across ProviderAbort until reload recovers",
        %{tmp_dir: dir} do
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -4872,7 +4896,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     end
 
     session =
-      start_test_session(
+      start_persistence_session(
         provider: MingaAgent.Providers.Native,
         persist?: true,
         session_store_dir: dir,
@@ -4937,7 +4961,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     tmp_dir: dir
   } do
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -5101,7 +5125,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     end
 
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self(), notify_new_session?: true],
         session_store_dir: dir,
@@ -5194,7 +5218,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     end
 
     native_session =
-      start_test_session(
+      start_persistence_session(
         provider: MingaAgent.Providers.Native,
         persist?: true,
         session_store_dir: dir,
@@ -5248,7 +5272,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     {armed_clear, injector_clear} = armed_after_rename_fault()
 
     uncertain_session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self(), notify_new_session?: true],
         session_store_dir: dir,
@@ -5297,7 +5321,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     runtime = start_artifact_runtime(dir)
 
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self(), notify_new_session?: true],
         session_store_dir: dir,
@@ -5397,7 +5421,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     runtime = start_artifact_runtime(dir)
 
     source =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -5430,7 +5454,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     GenServer.stop(source, :normal)
 
     loader =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self(), model: "other-model-requiring-switch"],
         session_store_dir: dir,
@@ -5936,7 +5960,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     end
 
     native_session =
-      start_test_session(
+      start_persistence_session(
         provider: MingaAgent.Providers.Native,
         persist?: true,
         session_store_dir: dir,
@@ -5993,7 +6017,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     {armed_group2, injector_group2} = armed_after_rename_fault()
 
     session_g2 =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -6036,7 +6060,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     {armed_admit, injector_admit} = armed_after_rename_fault()
 
     session_admit =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -6134,7 +6158,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
   defp prepare_fail_start_tool_group(dir, session_opts \\ []) do
     session =
-      start_test_session(
+      start_persistence_session(
         Keyword.merge(
           [
             provider: Minga.Test.SessionContinuationProvider,
@@ -6380,7 +6404,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       )
 
     session =
-      start_test_session(
+      start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
@@ -6582,7 +6606,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
   defp start_blocked_mode_session(dir, runtime, mode, suffix, extra_opts \\ []) do
     session =
-      start_test_session(
+      start_persistence_session(
         Keyword.merge(
           [
             provider: Minga.Test.SessionContinuationProvider,
@@ -6709,7 +6733,7 @@ defmodule MingaAgent.SessionPersistenceTest do
           session_store_dir: dir,
           artifact_runtime: runtime,
           persist?: true
-        ],
+        ] ++ persistence_session_defaults(),
         extra_opts
       )
 

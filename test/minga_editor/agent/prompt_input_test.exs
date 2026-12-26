@@ -7,7 +7,10 @@ defmodule MingaEditor.Agent.PromptInputTest do
   alias Minga.Frontend.Adapter.GUI.WindowEncoder
   alias Minga.Project.FileTree, as: ProjectFileTree
   alias Minga.Protocol.Opcodes
+  alias MingaAgent.DraftImages
+  alias MingaAgent.DraftImages.Image
   alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget}
+  alias MingaAgent.Tool.Output.Reference
   alias MingaEditor.Agent.DraftSave
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.PromptInput
@@ -31,7 +34,98 @@ defmodule MingaEditor.Agent.PromptInputTest do
   alias MingaEditor.State.Render
   alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.State.Windows
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Shell.Traditional.Workflow
   alias MingaEditor.Window
+
+  describe "editing an attached image marker" do
+    setup do
+      {state, regular} = prompt_state("")
+      ui = state.workspace.agent_ui
+      {[id], ui} = UIState.reserve_draft_images(ui, 1)
+      {:ok, token} = Reference.token("fixture-agent", String.duplicate("a", 32))
+
+      {:ok, reference} =
+        Reference.new(
+          token: token,
+          media_type: "image/png",
+          bytes: 3,
+          sha256: Reference.digest("png")
+        )
+
+      marker = DraftImages.marker(id)
+
+      ui =
+        ui
+        |> UIState.put_draft_images([{id, Image.new(1, reference, "shot.png")}])
+        |> PromptBuffer.set_prompt_text("ab" <> marker <> " ")
+
+      state = Workflow.install_agent_ui(state, ui)
+      %{state: panel_keys(state, [27]), marker: marker, regular: regular}
+    end
+
+    test "h and l traverse the entire marker", %{state: state, marker: marker} do
+      state = panel_keys(state, ~c"0l")
+      assert composer_cursor(state) == {0, 1}
+      state = panel_keys(state, ~c"l")
+      assert composer_cursor(state) == {0, 2}
+      state = panel_keys(state, ~c"l")
+      assert composer_cursor(state) == {0, 2 + byte_size(marker)}
+      assert composer_cursor(panel_keys(state, ~c"h")) == {0, 2}
+    end
+
+    test "x takes the whole marker and u brings it back", %{
+      state: state,
+      marker: marker,
+      regular: regular
+    } do
+      state = panel_keys(state, ~c"0llx")
+      assert composer_text(state) == "ab "
+      assert composer_text(panel_keys(state, ~c"u")) == "ab" <> marker <> " "
+      assert Buffer.content(regular) == "regular source"
+    end
+
+    test "Visual delete removes a selected marker whole", %{state: state} do
+      assert composer_text(panel_keys(state, ~c"0lvld")) == "a "
+    end
+
+    test "dw from the marker removes it", %{state: state} do
+      refute DraftImages.markers?(composer_text(panel_keys(state, ~c"0lldw")))
+    end
+
+    test "putting a marker already in the message keeps one and reports why", %{
+      state: state,
+      marker: marker
+    } do
+      state = panel_keys(state, ~c"0llvyp")
+      assert composer_text(state) == "ab" <> marker <> " "
+      assert NoticeWorkflow.message(state) =~ "Image 1 is already in this message"
+    end
+
+    test "deleting a marker and putting it elsewhere moves the image", %{
+      state: state,
+      marker: marker
+    } do
+      state = panel_keys(state, ~c"0llx0P")
+      assert composer_text(state) == marker <> "ab "
+      refute (NoticeWorkflow.message(state) || "") =~ "already in this message"
+    end
+
+    test "prompt history stores the label instead of the marker", %{state: state} do
+      ui = PromptBuffer.save_to_history(state.workspace.agent_ui)
+      assert ui.panel.prompt_history == ["ab[Image 1] "]
+    end
+  end
+
+  defp panel_keys(state, keys) do
+    Enum.reduce(keys, state, fn key, acc ->
+      assert {:handled, next} = AgentPanel.handle_key(acc, key, 0)
+      next
+    end)
+  end
+
+  defp composer_text(state), do: PromptBuffer.input_text(state.workspace.agent_ui)
+  defp composer_cursor(state), do: PromptBuffer.input_cursor(state.workspace.agent_ui)
 
   test "an absent renderer reader admits neither prompt observations nor focus" do
     {state, _regular} = prompt_state("retained draft")

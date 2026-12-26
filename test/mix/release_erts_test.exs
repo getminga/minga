@@ -20,17 +20,40 @@ defmodule Minga.ReleaseERTSTest do
     manifest =
       Path.join(@repo, "scripts/release_erts_sources.json") |> File.read!() |> JSON.decode!()
 
-    %{
+    dir = Minga.Test.TempDir.create!()
+    path = Path.join(dir, "receipt.json")
+    target = native_target()
+    root = "otp-29.1.3-#{target.os}-#{target.arch}"
+    tree = Path.join(dir, "tree")
+    write_fixture_tree!(tree, root)
+
+    fixture = %{
       manifest: manifest,
       recipe_sha: sha(File.read!(Path.join(@repo, "scripts/build-release-erts.py")))
+    }
+
+    receipt = receipt(fixture, target, root)
+    context = %{tmp_dir: dir, path: path, tree: tree, root: root, receipt: receipt}
+    archive!(context)
+
+    %{
+      target: target,
+      root: root,
+      receipt: read_receipt(context),
+      archive_bytes: File.read!(Path.join(dir, "erts.tar.gz"))
     }
   end
 
   setup context do
-    path = Path.join(context.tmp_dir, "receipt.json")
-    target = native_target()
-    root = "otp-29.1.3-#{target.os}-#{target.arch}"
-    tree = Path.join(context.tmp_dir, "tree")
+    dir = context.tmp_dir
+    path = Path.join(dir, "receipt.json")
+    File.write!(Path.join(dir, "erts.tar.gz"), context.archive_bytes)
+    context = Map.merge(context, %{path: path, tree: Path.join(dir, "tree")})
+    write_receipt(context, context.receipt)
+    context
+  end
+
+  defp write_fixture_tree!(tree, root) do
     for dir <- ~w(releases misc), do: File.mkdir_p!(Path.join([tree, root, dir]))
 
     for file <- @files ++ @executables do
@@ -39,18 +62,12 @@ defmodule Minga.ReleaseERTSTest do
       File.write!(full, "consumer filesystem fixture; not an OTP runtime\n")
       File.chmod!(full, if(file in @executables, do: 0o755, else: 0o644))
     end
-
-    receipt = receipt(context, target, root)
-
-    context =
-      Map.merge(context, %{path: path, target: target, root: root, tree: tree, receipt: receipt})
-
-    archive!(context)
-    context
   end
 
   test "supplies a fresh private ERTS path and complete OTP root only within the callback",
        context do
+    write_fixture_tree!(context.tree, context.root)
+
     first =
       ReleaseERTS.with_verified_runtime(
         fn erts ->
@@ -211,6 +228,8 @@ defmodule Minga.ReleaseERTSTest do
   end
 
   test "rejects symbolic links and missing or nonexecutable runtime inputs", context do
+    write_fixture_tree!(context.tree, context.root)
+
     full = Path.join([context.tree, context.root, "usr/lib/link"])
     File.ln_s!("libei.a", full)
     archive!(context)

@@ -121,7 +121,23 @@ defmodule MingaAgent.Test.PrefixSessionCase do
     |> Keyword.put(:oauth_path, oauth_path)
   end
 
-  defp maybe_private_credentials(_dir, shared_credential_opts, _other), do: shared_credential_opts
+  defp maybe_private_credentials(_dir, opts, _other) do
+    path = Keyword.fetch!(opts, :oauth_path)
+    identity = MingaAgent.ModelSelection.Credential.OAuth.new("fixture-account", path)
+
+    Keyword.merge(opts,
+      oauth_identity_probe: fn -> identity end,
+      oauth_resolver: fn :openai_codex, oauth_file: ^path ->
+        {:ok,
+         %{
+           provider_key: identity.provider_key,
+           account_id: identity.account_id,
+           oauth_file: path,
+           token: "fixture-access"
+         }}
+      end
+    )
+  end
 
   @spec install_write_tool(map(), binary(), (-> term()), String.t()) :: :ok
   def install_write_tool(
@@ -196,6 +212,7 @@ defmodule MingaAgent.Test.PrefixSessionCase do
       session_store_dir: context.store_dir,
       artifact_runtime: context.runtime,
       event_log_server: context.journal,
+      recover_interrupted_work?: false,
       options_server: context.options_name,
       hooks_enabled?: false,
       credentials_snapshot_fn: fn -> Credentials.snapshot(context.credential_opts) end,

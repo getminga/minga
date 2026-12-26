@@ -93,6 +93,7 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
          persist?: false,
          hooks_enabled?: false,
          event_log_server: journal,
+         recover_interrupted_work?: false,
          model_name: "anthropic/claude-sonnet-4",
          credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
          provider_opts: [
@@ -319,6 +320,7 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
          persist?: false,
          hooks_enabled?: false,
          event_log_server: journal,
+         recover_interrupted_work?: false,
          model_name: "anthropic/claude-sonnet-4",
          credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
          provider_opts: [
@@ -416,6 +418,7 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
          persist?: false,
          hooks_enabled?: false,
          event_log_server: journal,
+         recover_interrupted_work?: false,
          model_name: "anthropic/claude-sonnet-4",
          credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
          provider_opts: [

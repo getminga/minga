@@ -131,79 +131,25 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
     assert DraftImages.empty?(draft_images(ctx))
   end
 
-  describe "editing a marker in Normal mode" do
-    setup %{editor_ctx: ctx, dir: dir} do
-      send_keys_sync(ctx, "ab")
-      paste(ctx, write_png(dir, "shot.png"))
-      await_markers(ctx, 1)
-      [id] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
-      marker = DraftImages.marker(id)
-      assert prompt(ctx) == "ab" <> marker <> " "
-      send_keys_sync(ctx, "<Esc>")
-      %{marker: marker}
-    end
+  test "the system clipboard gets the label, and a put still brings the image back", %{
+    editor_ctx: ctx,
+    clipboard: clipboard,
+    dir: dir
+  } do
+    send_keys_sync(ctx, "ab")
+    paste(ctx, write_png(dir, "shot.png"))
+    await_markers(ctx, 1)
+    [id] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
 
-    test "h and l step over a marker in one move", %{editor_ctx: ctx, marker: marker} do
-      send_keys_sync(ctx, "0l")
-      assert cursor(ctx) == {0, 1}
-      send_keys_sync(ctx, "l")
-      assert cursor(ctx) == {0, 2}
-      send_keys_sync(ctx, "l")
-      assert cursor(ctx) == {0, 2 + byte_size(marker)}
-      send_keys_sync(ctx, "h")
-      assert cursor(ctx) == {0, 2}
-    end
+    send_keys_sync(ctx, "<Esc>0llvd")
 
-    test "x takes the whole marker and u brings it back", %{editor_ctx: ctx, marker: marker} do
-      send_keys_sync(ctx, "0llx")
-      assert prompt(ctx) == "ab "
-      send_keys_sync(ctx, "u")
-      assert prompt(ctx) == "ab" <> marker <> " "
-    end
+    wait_until(ctx, fn _state -> Minga.Clipboard.read(clipboard) == "[Image 1]" end,
+      observe: [clipboard],
+      message: "expected the clipboard to hold the label"
+    )
 
-    test "a Visual selection that touches a marker deletes it whole", %{editor_ctx: ctx} do
-      send_keys_sync(ctx, "0lvld")
-      assert prompt(ctx) == "a "
-    end
-
-    test "dw from the marker takes it", %{editor_ctx: ctx} do
-      send_keys_sync(ctx, "0lldw")
-      refute DraftImages.markers?(prompt(ctx))
-    end
-
-    test "putting a marker already in the message inserts nothing for it", %{
-      editor_ctx: ctx,
-      marker: marker
-    } do
-      send_keys_sync(ctx, "0llvyp")
-      assert prompt(ctx) == "ab" <> marker <> " "
-      assert minibuffer(ctx) =~ "Image 1 is already in this message"
-    end
-
-    test "the system clipboard gets the label, and a put still brings the image back", %{
-      editor_ctx: ctx,
-      clipboard: clipboard,
-      marker: marker
-    } do
-      send_keys_sync(ctx, "0llvd")
-
-      wait_until(ctx, fn _state -> Minga.Clipboard.read(clipboard) == "[Image 1]" end,
-        observe: [clipboard],
-        message: "expected the clipboard to hold the label"
-      )
-
-      send_keys_sync(ctx, "0P")
-      assert prompt(ctx) == marker <> "ab "
-    end
-
-    test "deleting a marker and putting it elsewhere moves the image", %{
-      editor_ctx: ctx,
-      marker: marker
-    } do
-      send_keys_sync(ctx, "0llx0P")
-      assert prompt(ctx) == marker <> "ab "
-      refute minibuffer(ctx) =~ "already in this message"
-    end
+    send_keys_sync(ctx, "0P")
+    assert prompt(ctx) == DraftImages.marker(id) <> "ab "
   end
 
   test "an image pasted while the draft is still saving waits and then attaches", %{
@@ -256,19 +202,6 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
     await_markers(ctx, 2)
     send_keys_sync(ctx, "<Esc>u")
     assert prompt(ctx) == ""
-  end
-
-  test "the clipboard and history get labels, never the marker character", %{
-    editor_ctx: ctx,
-    dir: dir
-  } do
-    send_keys_sync(ctx, "see ")
-    paste(ctx, write_png(dir, "a.png"))
-    await_markers(ctx, 1)
-
-    ui = editor_state(ctx).workspace.agent_ui
-    remembered = PromptBuffer.save_to_history(ui).panel.prompt_history
-    assert remembered == ["see [Image 1] "]
   end
 
   test "a saved draft restores its markers and images", %{editor_ctx: ctx, dir: dir} do
@@ -468,9 +401,6 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
 
     :ok
   end
-
-  defp cursor(ctx),
-    do: Minga.Buffer.cursor(editor_state(ctx).workspace.agent_ui.panel.prompt_buffer)
 
   defp draft_images(ctx), do: editor_state(ctx).workspace.agent_ui.panel.draft_images
   defp prompt(ctx), do: PromptBuffer.input_text(editor_state(ctx).workspace.agent_ui)

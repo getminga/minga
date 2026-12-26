@@ -54,7 +54,9 @@ defmodule MingaAgent.Session.PrefixReplayTest do
       assert instructions == captured.instructions
       assert Enum.any?(tools, &(&1["name"] == "prefix_write"))
 
-      # Reproduce records written before these routes were qualified without rewriting their evidence.
+      assert :ok = stop_supervised!({:session, context.suffix})
+
+      # Only the historical case rewrites the record. The current case reopens what Session wrote.
       restored =
         if model_id == "gpt-6.1-sol" do
           saved
@@ -87,15 +89,18 @@ defmodule MingaAgent.Session.PrefixReplayTest do
           assert {:ok, historical} =
                    Continuation.complete(active, outcome, boundary.transcript_id)
 
-          Map.put(saved, :continuation, Continuation.mark_durable(historical))
+          historical_record = Map.put(saved, :continuation, Continuation.mark_durable(historical))
+
+          assert :ok =
+                   SessionStore.save(
+                     historical_record,
+                     context.store_dir,
+                     artifact_runtime: context.runtime
+                   )
+
+          historical_record
         end
 
-      restored = Map.put(restored, :model_selection, Call.call(session, :model_selection))
-
-      assert :ok =
-               SessionStore.save(restored, context.store_dir, artifact_runtime: context.runtime)
-
-      assert :ok = stop_supervised!({:session, context.suffix})
       restarted = start_session(context, opts)
       assert :ok = Session.load_session(restarted, record)
       assert :ok = Session.send_prompt(restarted, "second")

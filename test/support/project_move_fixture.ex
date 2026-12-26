@@ -6,7 +6,9 @@ defmodule Minga.Test.ProjectMoveFixture do
 
   alias Minga.Project
   alias Minga.Test.SessionMockProvider
+  alias MingaAgent.EventLog
   alias MingaAgent.Session
+  alias MingaAgent.Test.NullEventLogBackend
   alias MingaAgent.WorkingFolder
   alias MingaEditor.Agent.ProjectMove
   alias MingaEditor.RenderPipeline.TestHelpers
@@ -38,15 +40,29 @@ defmodule Minga.Test.ProjectMoveFixture do
       persist?: false,
       hooks_enabled?: false,
       session_start_hook_enabled?: false,
+      recover_interrupted_work?: false,
       model_name: "anthropic/claude-sonnet-4",
       credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end
     ]
 
     opts = Keyword.put_new_lazy(opts, :session_store_dir, &Minga.Test.TempDir.create!/0)
+    opts = Keyword.put_new_lazy(opts, :event_log_server, fn -> start_journal(opts) end)
 
     start_supervised!(
       {Session, Keyword.merge(base_opts, opts)},
       id: {:session, System.unique_integer([:positive])}
+    )
+  end
+
+  defp start_journal(opts) do
+    start_supervised!(
+      {EventLog,
+       name: nil,
+       db_dir: Keyword.fetch!(opts, :session_store_dir),
+       retention_sweep?: false,
+       health_check: :none,
+       store_backend: NullEventLogBackend},
+      id: {:project_move_journal, make_ref()}
     )
   end
 
