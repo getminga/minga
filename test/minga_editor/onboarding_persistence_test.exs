@@ -14,10 +14,12 @@ defmodule MingaEditor.OnboardingPersistenceTest do
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Input.Onboarding, as: OnboardingInput
   alias MingaEditor.RenderModel.UI.OnboardingBuilder
-  alias MingaEditor.RenderPipeline.TestHelpers
+  alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.State, as: ShellState
-  alias MingaEditor.State.Onboarding
+  alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.{Appearance, Frontend, Interaction, Onboarding}
+  alias MingaEditor.UI.Theme
 
   @moduletag timeout: 30_000
 
@@ -4707,8 +4709,13 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
   defp persistence_state do
     options = start_supervised!({Options, name: nil}, id: make_ref())
-    state = TestHelpers.base_state(content: "", rendering: :disabled, port_manager: nil)
-    %{state | interaction: %{state.interaction | options_server: options}}
+
+    %EditorState{
+      workspace: %SessionState{},
+      frontend: Frontend.new(rendering: :disabled),
+      interaction: Interaction.new(options_server: options),
+      appearance: Appearance.select_theme(%Appearance{}, Theme.get!(:catppuccin_frappe))
+    }
   end
 
   defp start_private_loader(config_home, options) do

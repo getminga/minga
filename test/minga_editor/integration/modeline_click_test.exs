@@ -231,6 +231,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
   test "the change segment jumps to the next review head and never retargets a stale click" do
     session =
       Session.start(
+        rendering: :disabled,
         fixture_files: [],
         parser_manager: nil,
         file_name: "review.txt",
@@ -390,6 +391,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
 
       session =
         Session.start(
+          rendering: :disabled,
           fixture_files: [],
           parser_manager: nil,
           file_name: "review.txt",
