@@ -65,7 +65,6 @@ struct OnboardingExtrasStepView: View {
             topCardsRow
             extensionsCard
         }
-        .opacity(isFinishRunning ? OnboardingMetrics.choiceOpacityUnselected : 1.0)
         .anatomyPart("onboarding.extrasForm")
     }
 
@@ -153,7 +152,7 @@ struct OnboardingExtrasStepView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .anatomyPart("onboarding.cliStatusNote", text: plainNote, font: .small)
             } else {
-                Text("Symlinks minga into PATH for minga . and minga mcp.")
+                cliInstallDescription
                     .font(Typography.font(.small))
                     .foregroundStyle(theme.roleColor(.textMuted))
                     .fixedSize(horizontal: false, vertical: true)
@@ -174,8 +173,22 @@ struct OnboardingExtrasStepView: View {
             RoundedRectangle(cornerRadius: OnboardingMetrics.cardRadius)
                 .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.cardBorderOpacity), lineWidth: Spacing.pixel)
         )
-        .opacity(isExtrasLocked && !isFinishRunning ? OnboardingMetrics.choiceOpacityUnselected : 1.0)
         .anatomyPart("onboarding.installCliCard")
+    }
+
+    private var cliInstallDescription: Text {
+        var text = AttributedString("Symlinks minga into PATH for ")
+        var dotCmd = AttributedString("minga .")
+        dotCmd.font = Typography.font(.small, design: .monospaced)
+        dotCmd.foregroundColor = theme.roleColor(.text)
+        var mcpCmd = AttributedString("minga mcp")
+        mcpCmd.font = Typography.font(.small, design: .monospaced)
+        mcpCmd.foregroundColor = theme.roleColor(.text)
+        text.append(dotCmd)
+        text.append(AttributedString(" and "))
+        text.append(mcpCmd)
+        text.append(AttributedString("."))
+        return Text(text)
     }
 
     private var agentSafetyCard: some View {
@@ -279,7 +292,6 @@ struct OnboardingExtrasStepView: View {
             RoundedRectangle(cornerRadius: OnboardingMetrics.cardRadius)
                 .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.cardBorderOpacity), lineWidth: Spacing.pixel)
         )
-        .opacity(isExtrasLocked && !isFinishRunning ? OnboardingMetrics.choiceOpacityUnselected : 1.0)
         .anatomyPart("onboarding.agentSafetyCard")
     }
 
@@ -368,7 +380,6 @@ struct OnboardingExtrasStepView: View {
             RoundedRectangle(cornerRadius: OnboardingMetrics.cardRadius)
                 .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.cardBorderOpacity), lineWidth: Spacing.pixel)
         )
-        .opacity(isExtrasLocked && !isFinishRunning ? OnboardingMetrics.choiceOpacityUnselected : 1.0)
         .anatomyPart("onboarding.extensionsCard")
     }
 
@@ -402,7 +413,7 @@ struct OnboardingExtrasStepView: View {
                         .foregroundStyle(
                             isSelected
                                 ? theme.roleColor(.surfaceBar)
-                                : (item.available ? theme.roleColor(.textMuted) : theme.roleColor(.textMuted).opacity(OnboardingMetrics.stepOpacityFuture))
+                                : (item.available ? theme.roleColor(.textMuted) : theme.roleColor(.textMuted).opacity(OnboardingMetrics.stepOpacityCompleted))
                         )
                         .padding(.horizontal, Spacing.md + Spacing.hairline)
                         .frame(maxHeight: .infinity)
@@ -462,7 +473,7 @@ struct OnboardingExtrasStepView: View {
                         .fixedSize(horizontal: true, vertical: false)
                 }
 
-                if !ext.supportsHex {
+                if anyExtensionSupportsHex && !ext.supportsHex {
                     Text(plainSourceNote.isEmpty ? "Git only" : plainSourceNote)
                         .font(Typography.font(.caption))
                         .foregroundStyle(theme.roleColor(.textMuted))
@@ -753,7 +764,7 @@ struct OnboardingOnFinishCard: View {
         case 4: // saved_for_next_launch
             Circle()
                 .fill(theme.roleColor(.warning))
-                .padding(Spacing.xs)
+                .padding(Spacing.hairline + Spacing.pixel)
         case 5: // blocked
             Circle()
                 .stroke(

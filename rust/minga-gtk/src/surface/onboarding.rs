@@ -2732,7 +2732,8 @@ impl OnboardingSurface {
         extras_cli_card.append(&cli_hdr);
         extras_cli_card.append(
             &gtk::Label::builder()
-                .label("Symlinks minga into PATH for minga . and minga mcp.")
+                .label("Symlinks minga into PATH for <tt>minga .</tt> and <tt>minga mcp</tt>.")
+                .use_markup(true)
                 .xalign(0.0)
                 .wrap(true)
                 .css_classes(["minga-onboarding-ai-meta"])

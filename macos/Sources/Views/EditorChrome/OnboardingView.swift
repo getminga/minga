@@ -3075,7 +3075,8 @@ struct OnboardingCodeSampleCard: View {
             )
             .fixedSize(horizontal: true, vertical: false)
         }
-        .padding(.horizontal, Spacing.xs)
+        .padding(.leading, Spacing.xs)
+        .padding(.trailing, Spacing.md)
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: sample.lineHeight)
         .background(isTwisted ? theme.roleColor(.minga).opacity(OnboardingMetrics.activeLineFillOpacity) : Color.clear)
@@ -3663,26 +3664,28 @@ private struct OnboardingTwistMark: View {
 
             switch kind {
             case 1: // single
+                let singleStroke = 2.1 * sx
+                let singleCutout = 3.8 * sx
                 var shadePath = Path()
-                shadePath.move(to: CGPoint(x: 7 * sx, y: 5 * sy))
+                shadePath.move(to: CGPoint(x: 7 * sx, y: 3 * sy))
                 shadePath.addCurve(
                     to: CGPoint(x: 3 * sx, y: 15 * sy),
-                    control1: CGPoint(x: 7 * sx, y: 10 * sy),
-                    control2: CGPoint(x: 3 * sx, y: 10 * sy)
+                    control1: CGPoint(x: 7 * sx, y: 9 * sy),
+                    control2: CGPoint(x: 3 * sx, y: 9 * sy)
                 )
-                shadePath.addLine(to: CGPoint(x: 3 * sx, y: 21 * sy))
-                context.stroke(shadePath, with: .color(shade), style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round))
+                shadePath.addLine(to: CGPoint(x: 3 * sx, y: 23 * sy))
+                context.stroke(shadePath, with: .color(shade), style: StrokeStyle(lineWidth: singleStroke, lineCap: .round))
 
                 var mainPath = Path()
-                mainPath.move(to: CGPoint(x: 3 * sx, y: 5 * sy))
+                mainPath.move(to: CGPoint(x: 3 * sx, y: 3 * sy))
                 mainPath.addCurve(
                     to: CGPoint(x: 7 * sx, y: 15 * sy),
-                    control1: CGPoint(x: 3 * sx, y: 10 * sy),
-                    control2: CGPoint(x: 7 * sx, y: 10 * sy)
+                    control1: CGPoint(x: 3 * sx, y: 9 * sy),
+                    control2: CGPoint(x: 7 * sx, y: 9 * sy)
                 )
-                mainPath.addLine(to: CGPoint(x: 7 * sx, y: 21 * sy))
-                context.stroke(mainPath, with: .color(cutout), style: StrokeStyle(lineWidth: cutoutWidth, lineCap: .round))
-                context.stroke(mainPath, with: .color(primary), style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round))
+                mainPath.addLine(to: CGPoint(x: 7 * sx, y: 23 * sy))
+                context.stroke(mainPath, with: .color(cutout), style: StrokeStyle(lineWidth: singleCutout, lineCap: .round))
+                context.stroke(mainPath, with: .color(primary), style: StrokeStyle(lineWidth: singleStroke, lineCap: .round))
 
             case 2: // head
                 var shadePath = Path()

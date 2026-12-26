@@ -568,7 +568,7 @@ boards = { macos = "Chrome_Onboarding_Full.dc.html" }
 reached_by = "a non-save task failing during Finish on Step 5"
 transient = true
 exits = [
-  { key = "↩", click = "Continue to Home", to = "start.empty" },
+  { key = "↩", click = "Continue to Home", to = "start.empty", back = true },
 ]
 notes = "Deterministic desktop-only capture of Step 5 after a partial failure: shows inline task failure text, 1 step failed, Retry failed, and Continue to Home (#6179, #6180)."
 
@@ -585,7 +585,7 @@ boards = { macos = "Chrome_Onboarding_Full.dc.html" }
 reached_by = "finishing Step 5 with extension or restart-required changes"
 transient = true
 exits = [
-  { key = "↩", click = "Open Home", to = "start.empty" },
+  { key = "↩", click = "Open Home", to = "start.empty", back = true },
 ]
 notes = "Deterministic desktop-only capture of Step 5 after saving changes that require a restart per ADR-0003: shows Saved for next launch badge, restart summary banner, and Open Home (#6179, #6180)."
 
@@ -602,7 +602,7 @@ boards = { macos = "Chrome_Onboarding_Full.dc.html" }
 reached_by = "completing Finish cleanly on Step 5"
 transient = true
 exits = [
-  { key = "↩", click = "Open Home", to = "start.empty" },
+  { key = "↩", click = "Open Home", to = "start.empty", back = true },
 ]
 notes = "Deterministic desktop-only capture of Step 5 after setup completes cleanly: shows Setup saved and Open Home (#6179, #6180)."
 

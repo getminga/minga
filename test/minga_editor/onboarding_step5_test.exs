@@ -723,6 +723,8 @@ defmodule MingaEditor.OnboardingStep5Test do
       assert find_task(onb_partial, "apply_config").status == :saved_for_next_launch
       assert find_task(onb_partial, "extensions").status == :saved_for_next_launch
       assert find_task(onb_partial, "cli_launcher").status == :failed
+      assert onb_partial.finish.recovery_text =~ "Permission denied"
+      assert onb_partial.finish.recovery_text =~ "Choose Retry failed or continue to Home."
 
       # Post-Save edit lock holds.
       st_locked = OnboardingCommands.set_agent_approval(st_partial, :none)
@@ -1014,6 +1016,8 @@ defmodule MingaEditor.OnboardingStep5Test do
       assert find_task(onb, "cli_launcher").status == :failed
       assert onb.finish.recovery_text =~ "agent_tool_approval"
       assert onb.finish.recovery_text =~ "agent_sandbox_enabled"
+      assert onb.finish.recovery_text =~ "Permission denied"
+      assert onb.finish.recovery_text =~ "Choose Retry failed or continue to Home."
 
       st2 =
         OnboardingCommands.retry_failed(st,

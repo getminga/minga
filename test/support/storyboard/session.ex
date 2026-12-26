@@ -1958,7 +1958,7 @@ defmodule Minga.Test.Storyboard.Session do
       phase: :failed,
       apply_outcome: :partially_applied,
       status_text: "Setup saved; minga CLI install failed",
-      recovery_text: "Retry failed after granting write access or continue to Home.",
+      recovery_text: "Choose Retry failed after granting write access, or continue to Home.",
       restart_summary: "",
       can_retry?: true,
       can_open_home?: false,
@@ -1969,22 +1969,28 @@ defmodule Minga.Test.Storyboard.Session do
       %FinishTask{id: "save_config", label: "Save config.exs", status: :done, detail: ""},
       %FinishTask{id: "apply_config", label: "Apply settings", status: :done, detail: ""},
       %FinishTask{
+        id: "extensions",
+        label: "Save extensions",
+        status: :saved_for_next_launch,
+        detail: "Saved for next launch"
+      },
+      %FinishTask{
         id: "mcp_harnesses",
         label: "Register MCP (:read_only)",
         status: :done,
         detail: ""
       },
       %FinishTask{
-        id: "cli_launcher",
-        label: "Link minga CLI into PATH",
-        status: :failed,
-        detail: "Permission denied writing /usr/local/bin/minga (needs write access or sudo)"
-      },
-      %FinishTask{
         id: "ssh_bootstrap",
         label: "Bootstrap remote hosts",
         status: :background,
         detail: "Continuing in background"
+      },
+      %FinishTask{
+        id: "cli_launcher",
+        label: "Link minga CLI into PATH",
+        status: :failed,
+        detail: "Permission denied writing /usr/local/bin/minga (needs write access or sudo)"
       }
     ]
 
