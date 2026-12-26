@@ -62,7 +62,7 @@ defmodule Minga.ReleaseERTSTest do
   test "supplies a fresh private ERTS path and complete OTP root only within the callback",
        context do
     write_fixture_tree!(context.tree, context.root)
-    archive!(context)
+    install_archive!(context)
 
     first =
       ReleaseERTS.with_verified_runtime(
@@ -241,28 +241,54 @@ defmodule Minga.ReleaseERTSTest do
     assert_invalid_runtime(context.path)
   end
 
-  test "rejects symbolic links and missing or nonexecutable runtime inputs", context do
+  test "rejects an archive with a missing runtime library or a symbolic link", context do
     write_fixture_tree!(context.tree, context.root)
 
-    full = Path.join([context.tree, context.root, "usr/lib/link"])
-    File.ln_s!("libei.a", full)
+    otp = Path.join(context.tree, context.root)
+    link = Path.join(otp, "usr/lib/link")
+    File.ln_s!("libei.a", link)
     archive!(context)
     assert_invalid_runtime(context.path)
-    File.rm!(full)
+    File.rm!(link)
+
+    File.rm!(Path.join(otp, "lib/crypto-1/priv/lib/crypto.so"))
+    archive!(context)
+
+    assert_invalid_runtime(
+      context.path,
+      "missing runtime library lib/crypto-*/priv/lib/crypto.so"
+    )
+  end
+
+  test "the staged layout requires every runtime input and executable permissions", context do
+    write_fixture_tree!(context.tree, context.root)
+    parked = Path.join(context.tmp_dir, "runtime-input")
 
     for file <- @executables ++ @files do
       full = Path.join([context.tree, context.root, file])
-      bytes = File.read!(full)
-      File.rm!(full)
-      archive!(context)
-      assert_invalid_runtime(context.path)
-      File.write!(full, bytes)
-      File.chmod!(full, if(file in @executables, do: 0o755, else: 0o644))
+      File.rename!(full, parked)
+
+      if String.starts_with?(file, "lib/") do
+        assert_raise Mix.Error, ~r/missing runtime library/, fn ->
+          ReleaseERTS.verify_layout!(context.tree, context.root)
+        end
+      else
+        assert %{path: ^full, reason: :enoent} =
+                 assert_raise(File.Error, fn ->
+                   ReleaseERTS.verify_layout!(context.tree, context.root)
+                 end)
+      end
+
+      File.rename!(parked, full)
     end
 
     File.chmod!(Path.join([context.tree, context.root, "erts-17.1.2/bin/beam.smp"]), 0o644)
-    archive!(context)
-    assert_invalid_runtime(context.path)
+
+    assert_raise Mix.Error,
+                 "Release ERTS: missing executable mode on erts-17.1.2/bin/beam.smp",
+                 fn ->
+                   ReleaseERTS.verify_layout!(context.tree, context.root)
+                 end
   end
 
   test "rejects missing qualification and ABI evidence", context do
