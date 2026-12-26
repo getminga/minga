@@ -175,16 +175,12 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
     assert_opcodes(schema, "gui_semantic",
       gui_window_content: 0x80,
       gui_split_separators: 0x84,
-      gui_git_status: 0x85,
       gui_agent_transcript: 0x86,
       gui_request: 0x87,
       gui_config_state: 0x97,
       gui_notifications: 0x99,
-      gui_observatory: 0x9A,
-      gui_edit_timeline: 0x9B,
       gui_extension_overlay: 0x9C,
       gui_search_state: 0x9E,
-      gui_sidebars: 0x9F,
       gui_window_overlay_delta: 0xA0,
       gui_window_viewport_delta: 0xA1,
       gui_window_rows_delta: 0xA2,
@@ -221,13 +217,6 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       file_tree_refresh: 0x10,
       agent_tool_toggle: 0x15,
       execute_command: 0x16,
-      git_stage_file: 0x18,
-      git_unstage_file: 0x19,
-      git_discard_file: 0x1A,
-      git_stage_all: 0x1B,
-      git_unstage_all: 0x1C,
-      git_commit: 0x1D,
-      git_open_file: 0x1E,
       space_leader_gesture: 0x82,
       text_commit: 0x83,
       drop_files: 0x84,
@@ -240,20 +229,13 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       system_did_wake: 0x35,
       cmd_copy: 0x36,
       cmd_cut: 0x37,
-      git_push: 0x38,
-      git_pull: 0x39,
-      git_fetch: 0x3A,
-      git_commit_amend: 0x3B,
-      git_pull_and_retry: 0x3C,
       file_tree_drop: 0x40,
       fold_toggle_at_line: 0x41,
-      git_open_diff: 0x42,
       config_update: 0x43,
       config_query: 0x44,
       notification_dismiss: 0x45,
       notification_action: 0x46,
       power_thermal_state: 0x47,
-      observatory_inspect: 0x4D,
       font_size_adjust: 0x4E,
       search_query: 0x51,
       search_next: 0x52,
@@ -366,9 +348,9 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
     assert completion_kind["type"] == "enum"
     assert MapSet.member?(enum_names, completion_kind["enum"])
 
-    git_status = field(structures["git_status_entry"], "status")
-    assert git_status["type"] == "enum"
-    assert MapSet.member?(enum_names, git_status["enum"])
+    notification_level = field(structures["notification_card"], "level")
+    assert notification_level["type"] == "enum"
+    assert MapSet.member?(enum_names, notification_level["enum"])
   end
 
   @spec field(map(), String.t()) :: map()

@@ -340,6 +340,34 @@ class MacOSUnitResultsTest(unittest.TestCase):
         errors, _ = native.validate_action("ordinary", summary(1), hosted_tests, "", 0)
         self.assertIn("Ordinary action included MingaHostedTests", errors)
 
+    def test_isolated_layout_needs_executed_cases_from_exact_suites(self):
+        suites = (
+            "AgentChatViewTests", "AgentQuestionCardTests", "AgentQueueTests",
+            "AgentWorkspaceNarrowLayoutTests", "HomeHubViewTests", "TitleBarTests",
+        )
+        cases = [case(f"{suite}/layout()") for suite in suites[:-1]]
+        cases.append(case("TitleBarTests/layout(scale:)", [
+            {"nodeType": "Arguments", "name": name, "result": "Passed"} for name in ("compact", "wide")
+        ]))
+        tests = tree("MingaTests", cases)
+        self.assertEqual(native.validate_action("isolated-layout", summary(6), tests, "", 0), ([], []))
+        for swapped, diagnostic in (
+            (cases[:-1], "missing=['TitleBarTests']"),
+            (cases[:-1] + [case("OtherTitleBarTests/layout()")], "unexpected=['OtherTitleBarTests']"),
+            (cases + [cases[0]], "duplicate test cases"),
+            (cases + [case("layout()")], "without a suite-qualified identifier"),
+            (cases[:-1] + [{**cases[-1], "result": "Skipped"}], "skipped execution"),
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                errors, _ = native.validate_action("isolated-layout", summary(6), tree("MingaTests", swapped), "", 0)
+                self.assertTrue(any(diagnostic in error for error in errors), errors)
+        self.assertIn("Native action exited 65", native.validate_action("isolated-layout", summary(6), tests, "", 65)[0])
+        self.assertIn("Missing readable xcresult summary or test tree", native.validate_action("isolated-layout", summary(6), None, "", 0)[0])
+        self.assertIn(
+            "Ordinary action included isolated layout suites: ['AgentChatViewTests']",
+            native.validate_action("ordinary", summary(1), tree("MingaTests", cases[:1]), "", 0)[0],
+        )
+
     def test_policy_requires_every_own_function_not_passing_ancestors(self):
         tests = policy_tree()
         count = len(native.POLICY_FUNCTIONS)
@@ -552,6 +580,7 @@ class MacOSUnitResultsTest(unittest.TestCase):
     def test_manifest_preserves_actual_results_and_aggregates_only_actual_counts(self):
         actions = [
             {"name": "ordinary", "summary": summary(510), "tests": tree("RenderingTests", [case("caret()")]), "success": True},
+            {"name": "isolated-layout", "summary": summary(60), "tests": tree("Title Bar", [case("TitleBarTests/layout()")]), "success": True},
             {"name": "focus-policy", "summary": summary(12), "tests": tree(native.POLICY, [case("lifecycleAppliesOnlyDecodedOwner()")]), "success": True},
             {"name": "focus-replay", "summary": summary(), "tests": replay_tree(), "success": True},
             {"name": "approval-geometry", "summary": None, "tests": None, "success": True, **{key: list(native.GEOMETRY_WIDTHS) for key in ("attempted_widths", "observed_widths", "captured_widths", "passed_widths")}},
@@ -561,23 +590,32 @@ class MacOSUnitResultsTest(unittest.TestCase):
             output = Path(directory)
             result = native.save_results(output, actions, time.monotonic())
             self.assertTrue(result["success"])
-            self.assertEqual(result["total_passed_tests"], 524)
+            self.assertEqual(result["total_passed_tests"], 584)
             self.assertEqual(result["total_failed_tests"], 0)
             self.assertEqual(json.loads((output / "results.json").read_text())["actions"], original)
+            for index in (0, 1):
+                rejected = copy.deepcopy(original)
+                rejected[index]["success"] = False
+                rejected[index]["summary"] = summary(0, 1)
+                failed = native.save_results(output, rejected, time.monotonic())
+                self.assertFalse(failed["success"])
+                self.assertEqual(failed["total_failed_tests"], 1)
+            self.assertFalse(native.save_results(output, [original[0], *original[2:]], time.monotonic())["success"])
+            self.assertFalse(native.save_results(output, [original[1], *original], time.monotonic())["success"])
             for key in ("attempted_widths", "observed_widths", "captured_widths", "passed_widths"):
                 incomplete = copy.deepcopy(original)
-                incomplete[3][key].pop()
+                incomplete[-1][key].pop()
                 self.assertFalse(native.save_results(output, incomplete, time.monotonic())["success"])
             invented = copy.deepcopy(original)
-            invented[3]["summary"] = summary(3)
+            invented[-1]["summary"] = summary(3)
             result = native.save_results(output, invented, time.monotonic())
             self.assertFalse(result["success"])
-            self.assertEqual(result["total_passed_tests"], 524)
-            actions[2]["summary"] = None
-            actions[2]["success"] = False
+            self.assertEqual(result["total_passed_tests"], 584)
+            actions[-2]["summary"] = None
+            actions[-2]["success"] = False
             result = native.save_results(output, actions, time.monotonic())
             self.assertFalse(result["success"])
-            self.assertEqual(result["total_passed_tests"], 522)
+            self.assertEqual(result["total_passed_tests"], 582)
             self.assertFalse(native.save_results(output, actions[:2], time.monotonic())["success"])
             self.assertFalse(native.save_results(output, original[:3], time.monotonic())["success"])
 

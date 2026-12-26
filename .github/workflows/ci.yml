@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'schedule' && 'main' || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -48,7 +48,13 @@ jobs:
       rust_only: ${{ steps.classify.outputs.rust_only }}
       elixir: ${{ steps.classify.outputs.elixir }}
     steps:
-      - name: Skip no-op scheduled runs when main HEAD already passed CI
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Skip scheduled runs already covered by full main CI
         id: skip_check
         env:
           GH_TOKEN: ${{ github.token }}
@@ -57,9 +63,8 @@ jobs:
           IS_DRAFT: ${{ github.event.pull_request.draft }}
         run: |
           python3 - <<'PY'
-          import json
           import os
-          import subprocess
+          import sys
 
           draft_pr = "true" if (os.environ["EVENT_NAME"] == "pull_request" and os.environ.get("IS_DRAFT") == "true") else "false"
           if os.environ["EVENT_NAME"] != "schedule":
@@ -68,37 +73,40 @@ jobs:
                   out.write(f"should_run=true\ndraft_pr={draft_pr}\n")
               raise SystemExit(0)
 
+          sys.path.insert(0, "scripts")
+          from release_ci_coverage import api, is_noop_scheduled_run, list_source_runs, require_coverage
+
           repo = os.environ["GITHUB_REPOSITORY"]
           sha = os.environ["TARGET_SHA"]
-          runs = json.loads(subprocess.check_output([
-              "gh", "api",
-              f"repos/{repo}/actions/workflows/ci.yml/runs?branch=main&head_sha={sha}&status=completed&per_page=20",
-          ], text=True)).get("workflow_runs", [])
+          run_id = int(os.environ["GITHUB_RUN_ID"])
 
-          covered = False
-          for run in runs:
-              if run.get("conclusion") != "success":
-                  continue
-              jobs = json.loads(subprocess.check_output([
-                  "gh", "api",
-                  f"repos/{repo}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100",
-              ], text=True)).get("jobs", [])
-              if any(job.get("name") == "Release coverage" and job.get("conclusion") == "success" for job in jobs):
-                  covered = True
-                  break
+          def has_coverage(commit, *, newer_than=0):
+              candidates = sorted(list_source_runs(repo, commit), key=lambda run: run["id"], reverse=True)
+              for candidate in candidates:
+                  candidate_id = candidate["id"]
+                  if candidate_id == run_id or is_noop_scheduled_run(repo, candidate):
+                      continue
+                  if candidate_id <= newer_than or candidate["conclusion"] != "success":
+                      return False
+                  try:
+                      require_coverage(repo, commit, candidate_id, candidate["run_attempt"])
+                  except ValueError as error:
+                      print(f"Run {candidate_id} does not provide release coverage: {error}")
+                      return False
+                  print(f"Full main CI already covered {commit} in run {candidate_id}.")
+                  return True
+              return False
+
+          covered = has_coverage(sha)
+          if not covered:
+              main_sha = api(f"repos/{repo}/branches/main")["commit"]["sha"]
+              covered = main_sha != sha and has_coverage(main_sha, newer_than=run_id)
 
           should_run = "false" if covered else "true"
           print(f"Scheduled CI for main {sha}: should_run={should_run}")
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               out.write(f"should_run={should_run}\ndraft_pr=false\n")
           PY
-
-      - uses: actions/checkout@v7
-        if: steps.skip_check.outputs.should_run == 'true'
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
 
       - name: Classify changed paths
         if: steps.skip_check.outputs.should_run == 'true'
@@ -174,6 +182,7 @@ jobs:
               "rust/minga-helpers/**",
               "lib/minga/lsp/**",
               "test/scripts/lsp_process_cleanup_test.py",
+              "test/fixtures/unicode/display_columns.tsv",
               "macos/**",
               "docs/protocol_schema.toml",
               "generated/**",
@@ -402,6 +411,7 @@ jobs:
               ".github/workflows/ci.yml", "rust/**", "docs/protocol_schema.toml", "mix/protocol_generator.ex", "mix/protocol_generator/**",
               "docs/design_tokens.toml", "mix/design_token_generator.ex",
               "test/fixtures/protocol_golden/**", "test/conformance/corpus/**",
+              "test/fixtures/unicode/display_columns.tsv",
           ]
 
           # A pull request is Rust-only when every changed path is on this list, and then only the Rust, spec and TLA+ jobs run. Any other path, this workflow included, runs everything. The exceptions are Rust paths another job reads: elixir-conformance checks generated Rust against `mix codegen`, the Elixir suite checks the theme role fixture against the themes, native Elixir/macOS helpers come from rust/minga-helpers, and the macOS app links the core static library, so every MACOS_CORE input runs the macOS checks, which need elixir-conformance.
@@ -741,7 +751,10 @@ jobs:
       - name: Reject stale or uncommitted generated sources
         run: |
           mix codegen
-          changes=$(git status --porcelain --untracked-files=all -- generated/elixir macos/Packages/MingaProtocol/Sources/MingaProtocol/DesignTokens.generated.swift rust/minga-wire/src/generated rust/minga-model/src/generated)
+          changes=$(git status --porcelain --untracked-files=all -- \
+            generated/elixir macos/Packages/MingaProtocol/Sources/MingaProtocol/DesignTokens.generated.swift \
+            macos/Sources/Views/Shared/ChromeMetrics.generated.swift \
+            rust/minga-wire/src/generated rust/minga-model/src/generated rust/minga-gtk/src/generated)
           if [ -n "$changes" ]; then
             printf 'Run mix codegen and commit the generated source changes:\n%s\n' "$changes"
             exit 1
@@ -752,6 +765,8 @@ jobs:
       - name: Check generated production conformance corpus
         id: conformance
         run: |
+          # The recovery collector can reuse the producer only after this checkout has built it from scratch.
+          mix clean
           mix conformance.gen --check
           printf 'sha=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       # The corpus is committed and verified above. Only the ignored Swift sources need transport.
@@ -786,7 +801,9 @@ jobs:
           retention-days: 30
       - name: Prove recovery producer inverse on Linux
         if: needs.changes.outputs.recovery == 'true'
-        run: scripts/check_conformance_recovery --producer-only --output-dir conformance-recovery-producer
+        env:
+          COMPILED_PRODUCER_SHA: ${{ steps.conformance.outputs.sha }}
+        run: scripts/check_conformance_recovery --producer-only --compiled-producer-sha "${COMPILED_PRODUCER_SHA:?}" --output-dir conformance-recovery-producer
       - name: Publish recovery producer evidence for macOS replay
         if: needs.changes.outputs.recovery == 'true'
         uses: actions/upload-artifact@v4
@@ -1244,7 +1261,10 @@ jobs:
           macos-core-sources: ${{ needs.changes.outputs.macos_core_sources }}
           recovery: ${{ needs.changes.outputs.recovery }}
       - name: Native release prerequisites
-        if: ${{ !cancelled() && needs.changes.outputs.release == 'true' }}
+        # This worker is the fallback when the Release link job will not run.
+        if: >-
+          ${{ !cancelled() && needs.changes.outputs.release == 'true' &&
+            (needs.changes.outputs.swift_release_link != 'true' || needs.elixir-conformance.result != 'success') }}
         uses: ./.github/actions/native-release-prerequisites
 
   swift-release:
@@ -1256,7 +1276,7 @@ jobs:
         needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.swift == 'true' &&
         needs.changes.outputs.swift_release_link == 'true' }}
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - *macos-checkout
       - *verify-xcode-27
@@ -1288,6 +1308,10 @@ jobs:
         with:
           path: ${{ runner.temp }}/swift-compiler-cas
           key: ${{ steps.swift-setup.outputs.compiler-cache-key }}
+      # Run the release-only prerequisites on this existing worker, in parallel with Debug.
+      - name: Native release prerequisites
+        if: ${{ !cancelled() && needs.changes.outputs.release == 'true' }}
+        uses: ./.github/actions/native-release-prerequisites
 
   swift-performance:
     name: Swift (macOS performance)
@@ -1443,7 +1467,7 @@ jobs:
     # Retain the existing check name; it no longer describes the worker's runner label.
     name: Native release prerequisites (macos-15)
     needs: [changes, elixir-conformance]
-    # Run standalone only when swift-tests is not already running; otherwise swift-tests runs these prerequisites on the same Mac runner.
+    # Run standalone only when there is no Swift worker. The Release worker takes priority when both Swift jobs run.
     if: >-
       ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
         needs.elixir-conformance.result == 'success') &&
@@ -2114,13 +2138,36 @@ jobs:
     if: github.ref == 'refs/heads/main'
     concurrency:
       group: pages
-      cancel-in-progress: true
+      queue: max
     permissions:
+      actions: read
       pages: write
       id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - id: deployment
+      - name: Check whether newer docs already deployed
+        id: freshness
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO_ID: ${{ github.repository_id }}
+        run: |
+          created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
+          newer_runs=$(gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f branch=main -f "created=>=$created" -f per_page=100 \
+            --jq ".workflow_runs[] | select(.run_number > $GITHUB_RUN_NUMBER and .head_repository.id == $REPO_ID and (.event == \"push\" or .event == \"schedule\" or .event == \"workflow_dispatch\")) | .id")
+          for run in $newer_runs; do
+            published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?filter=all&per_page=100" \
+              --jq '.jobs[] | select(.name == "Deploy Docs") | .steps[]? | select((.name == "Publish GitHub Pages" or .name == "Run actions/deploy-pages@v4") and .conclusion == "success") | .name')
+            if [[ -n "$published" ]]; then
+              echo "Skipping Pages deploy: newer CI run $run already deployed."
+              echo "superseded=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+
+      - name: Publish GitHub Pages
+        id: deployment
+        if: steps.freshness.outputs.superseded != 'true'
         uses: actions/deploy-pages@v4

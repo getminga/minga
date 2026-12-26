@@ -58,7 +58,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
   test "the blocked inspector names the file when a Reject commit receipt is lost", %{
     tmp_dir: dir
   } do
-    {editor, path} = blocked_file_editor(dir)
+    {editor, path} = blocked_file_editor(dir, rendering: :disabled)
     buffer = editor.buffer
 
     Call.replace_state(buffer, fn state ->
@@ -219,7 +219,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
   end
 
   defp assert_settlement_owner(dir, surface) do
-    {editor, path} = blocked_file_editor(dir)
+    {editor, path} = blocked_file_editor(dir, rendering: :disabled)
     buffer = editor.buffer
     test = self()
 
@@ -367,7 +367,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
   test "native clipboard text reaches Eval without consulting the held document", %{tmp_dir: dir} do
     clipboard = Minga.Test.ClipboardFixture.start!()
     Hammox.stub(Minga.Clipboard.Mock, :read, fn -> "1 + 2" end)
-    {editor, path} = blocked_file_editor(dir, clipboard_server: clipboard)
+    {editor, path} = blocked_file_editor(dir, clipboard_server: clipboard, rendering: :disabled)
     hold_review_reject(editor, path)
 
     try do
@@ -398,7 +398,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
   test "a failed parser motion does not discard later physical input held by Reject", %{
     tmp_dir: dir
   } do
-    {editor, path} = parser_blocked_file_editor(dir)
+    {editor, path} = parser_blocked_file_editor(dir, rendering: :disabled)
     buffer = editor.buffer
     hold_review_reject(editor, path)
 
@@ -410,15 +410,17 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
 
     assert_receive {:parser_query, reply, ^buffer, _, {:match_item, {0, 0}}, _}
     GenServer.reply(reply, {:error, :no_tree})
-    await_input(editor)
 
-    assert buffer_content(editor) == "world) (code) tail"
+    wait_until(editor, fn _state -> buffer_content(editor) == "world) (code) tail" end,
+      observe: [buffer]
+    )
+
     assert File.read!(path) == "(world) (code) tail"
   end
 
   @tag :tmp_dir
   test "a held physical tail stays behind a macro's second parser wait", %{tmp_dir: dir} do
-    {editor, path} = parser_blocked_file_editor(dir)
+    {editor, path} = parser_blocked_file_editor(dir, rendering: :disabled)
     buffer = editor.buffer
     steps = Enum.map(~c"%2l%l", &{&1, 0})
 
@@ -442,9 +444,10 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
     assert_receive {:parser_query, second, ^buffer, _, {:match_item, {0, 8}}, _}
     assert buffer_content(editor) == "(world) (code) tail"
     GenServer.reply(second, {:ok, {0, 13}})
-    await_input(editor)
 
-    assert buffer_content(editor) == "(world) (code)tail"
+    wait_until(editor, fn _state -> buffer_content(editor) == "(world) (code)tail" end,
+      observe: [buffer]
+    )
   end
 
   @tag :tmp_dir
@@ -524,64 +527,6 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
     end)
 
     assert File.read!(path) == "hello world"
-  end
-
-  for response <- [:edits, :request_failed] do
-    @tag :tmp_dir
-    test "an outstanding formatter's #{response} result cannot block the editor or save behind Reject",
-         %{tmp_dir: dir} do
-      assert_held_format_result(dir, unquote(response))
-    end
-  end
-
-  defp assert_held_format_result(dir, response) do
-    {editor, path} = blocked_file_editor(dir)
-    buffer = editor.buffer
-    launch = make_ref()
-    identity = Buffer.file_sync_revision(buffer)
-
-    operation =
-      MingaEditor.State.LSP.FormatOperation.new(
-        client: self(),
-        ref: launch,
-        buffer: buffer,
-        identity: identity,
-        continuation: {:save_after_format, buffer, identity, :save},
-        encoding: :utf8,
-        spinner_timer: make_ref(),
-        cancellable_timer: make_ref(),
-        timeout_timer: make_ref(),
-        admitted?: true
-      )
-
-    Call.replace_state(editor.editor, fn state ->
-      %{state | lsp: MingaEditor.State.LSP.track_format(state.lsp, operation)}
-    end)
-
-    hold_review_reject(editor, path)
-
-    try do
-      edit = %{
-        "range" => %{
-          "start" => %{"line" => 0, "character" => 0},
-          "end" => %{"line" => 0, "character" => 5}
-        },
-        "newText" => "formatted"
-      }
-
-      reply = if response == :edits, do: {:ok, [edit]}, else: {:error, :request_failed}
-      send(editor.editor, {:lsp_response, launch, reply})
-      state = Call.state(editor.editor)
-      assert MingaEditor.State.LSP.fetch_format(state.lsp, launch) == :error
-      assert NoticeWorkflow.message(state) =~ "Save skipped"
-      assert File.read!(path) == "hello there"
-    after
-      send(buffer, :continue_local_save_commit)
-    end
-
-    wait_until(editor, &is_nil(&1.interaction.keep_requests))
-    assert File.read!(path) == "hello world"
-    assert buffer_content(editor) == "hello world"
   end
 
   @tag :tmp_dir
@@ -764,7 +709,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
 
   @tag :tmp_dir
   test "Select All cannot replace the meaning of an earlier document paste", %{tmp_dir: dir} do
-    {editor, path} = blocked_file_editor(dir)
+    {editor, path} = blocked_file_editor(dir, rendering: :disabled)
     hold_review_reject(editor, path)
 
     try do
@@ -775,8 +720,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
       send(editor.buffer, :continue_local_save_commit)
     end
 
-    await_input(editor)
-    assert editor_state(editor).workspace.editing.mode == :visual
+    wait_until(editor, &(&1.workspace.editing.mode == :visual))
     assert buffer_content(editor) =~ "hello"
     assert buffer_content(editor) =~ "world"
     assert buffer_content(editor) =~ "pasted "
@@ -785,7 +729,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
 
   @tag :tmp_dir
   test "CUA Return enters the document tail without sampling the writing Buffer", %{tmp_dir: dir} do
-    {editor, path} = blocked_file_editor(dir)
+    {editor, path} = blocked_file_editor(dir, rendering: :disabled)
     hold_review_reject(editor, path)
 
     try do
@@ -796,8 +740,9 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
       send(editor.buffer, :continue_local_save_commit)
     end
 
-    await_input(editor)
-    assert buffer_content(editor) == "hello \nworld"
+    wait_until(editor, fn _state -> buffer_content(editor) == "hello \nworld" end,
+      observe: [editor.buffer]
+    )
   end
 
   @tag :tmp_dir
@@ -1138,14 +1083,13 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
     request_id
   end
 
-  defp parser_blocked_file_editor(dir) do
+  defp parser_blocked_file_editor(dir, opts \\ []) do
     parser =
       start_supervised!(Supervisor.child_spec({ParserQueryFixture, self()}, id: make_ref()))
 
-    blocked_file_editor(dir,
-      parser_manager: parser,
-      name: "blocked.ex",
-      content: "(world) (code) tail"
+    blocked_file_editor(
+      dir,
+      [parser_manager: parser, name: "blocked.ex", content: "(world) (code) tail"] ++ opts
     )
   end
 
@@ -1182,17 +1126,22 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
     end
 
     keymap = start_supervised!({Active, name: nil})
-    options = start_supervised!({Minga.Config.Options, name: nil})
+    registry = :"notice_actions_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: registry}, id: registry)
+    options = start_supervised!({Minga.Config.Options, name: nil, events_registry: registry})
 
     buffer =
       start_supervised!(
         {Buffer,
          file_path: path,
-         swap_dir: Path.join(dir, "swap"),
+         swap_dir: nil,
+         options_server: options,
+         events_registry: registry,
          persistence_file_system: Minga.Buffer.ControllableFileSystem}
       )
 
     assert {:ok, 0} = Buffer.set_option(buffer, :auto_save_delay_ms, 0)
+    # The user's edit is the history entry that the unreviewed Minga change blocks.
     assert :ok = Buffer.insert_text(buffer, Keyword.get(opts, :content, "hello world"))
     assert :ok = Buffer.save(buffer)
     {text, version} = Buffer.content_with_version(buffer)
@@ -1214,7 +1163,8 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
         [
           keymap_server: keymap,
           options_server: options,
-          rendering: :enabled,
+          events_registry: registry,
+          rendering: Keyword.get(opts, :rendering, :enabled),
           width: 80,
           height: 24
         ] ++

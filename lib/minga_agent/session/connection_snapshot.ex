@@ -42,6 +42,7 @@ defmodule MingaAgent.Session.ConnectionSnapshot do
           provider_thinking_level: String.t() | nil,
           provider_thinking_levels: [String.t()],
           provider_queued_thinking_level: String.t() | nil,
+          provider_images?: boolean(),
           provider_phase: :stopped | :starting | :running | :retrying | :terminal_failure,
           operation: operation(),
           problem: problem() | nil,
@@ -74,6 +75,7 @@ defmodule MingaAgent.Session.ConnectionSnapshot do
     :operation,
     :problem,
     provider_thinking_levels: [],
+    provider_images?: false,
     persistent_drafts?: false,
     remote_composer_drafts?: false
   ]
@@ -115,6 +117,8 @@ defmodule MingaAgent.Session.ConnectionSnapshot do
         if(provider.id != "native", do: provider.thinking_levels, else: []),
       provider_queued_thinking_level:
         if(provider.id != "native", do: provider.queued_thinking_level, else: nil),
+      provider_images?:
+        if(provider.id != "native", do: ProviderLifecycle.images?(provider), else: false),
       provider_phase: ProviderLifecycle.phase(provider),
       operation: operation,
       problem: problem
@@ -154,6 +158,14 @@ defmodule MingaAgent.Session.ConnectionSnapshot do
 
   def status(%__MODULE__{credential_readiness: :configured}), do: :connecting
   def status(%__MODULE__{}), do: :unconfigured
+
+  @doc "Returns true when the active model or external provider accepts image input."
+  @spec images?(t()) :: boolean()
+  def images?(%__MODULE__{model_selection: %ModelSelection{} = selection}),
+    do: ModelSelection.images?(selection)
+
+  def images?(%__MODULE__{model_selection: nil, provider_images?: true}), do: true
+  def images?(%__MODULE__{}), do: false
 
   @doc "Returns the session's explanation when it could not resolve a model, otherwise nil."
   @spec resolution_message(t()) :: String.t() | nil

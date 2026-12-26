@@ -315,10 +315,9 @@ struct AgentQueueTests {
             pending: [row1, row2], removed: [], empty: nil
         )
         let recorder = AnatomyPartRecorder()
-        AnatomyPartRecorder.shared = recorder
-        defer { AnatomyPartRecorder.shared = nil }
         let host = NSHostingView(rootView: AgentQueueView(queue: focused, maximumHeight: 260, sendAction: { _ in })
-            .environment(\.themeColors, PreviewFixtures.theme()))
+            .environment(\.themeColors, PreviewFixtures.theme())
+            .environment(\.anatomyPartRecorder, recorder))
         host.frame = CGRect(x: 0, y: 0, width: 420, height: 300)
         host.layoutSubtreeIfNeeded()
         #expect(recorder.frames.contains { $0.name == "queue.title" && $0.text == "Queued" })
