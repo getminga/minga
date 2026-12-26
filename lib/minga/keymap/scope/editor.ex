@@ -64,6 +64,11 @@ defmodule Minga.Keymap.Scope.Editor do
 
   @spec cua_trie() :: Bindings.node_t()
   defp cua_trie do
-    build_trie(groups: @cua_groups)
+    build_trie(
+      groups: @cua_groups,
+      then: fn trie ->
+        Bindings.bind(trie, [{?., 0x02}], :act_menu, "Act on the current target")
+      end
+    )
   end
 end

@@ -176,6 +176,11 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
       }),
       do: :unbound
 
+  def open_for_typing(%State{
+        shell_runtime: %Runtime{state: %ShellState{modal: {:onboarding, _}}}
+      }),
+      do: :unbound
+
   def open_for_typing(%State{workspace: %{editing: %{mode: mode, mode_state: input}}} = state)
       when mode in [:command, :search] do
     title = if mode == :command, do: "Command line", else: "Search"
@@ -198,11 +203,8 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
       do: {:handled, open_composer(state)}
 
   def open_for_typing(%State{workspace: %{editing: %{mode: mode}}} = state)
-      when mode in [:insert, :replace, :cua],
+      when mode in [:insert, :replace],
       do: {:handled, open(state)}
-
-  def open_for_typing(%State{interaction: %{editing_model: :cua}} = state),
-    do: {:handled, open(state)}
 
   def open_for_typing(%State{}), do: :unbound
 

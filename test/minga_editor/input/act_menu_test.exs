@@ -1076,6 +1076,77 @@ defmodule MingaEditor.Input.ActMenuTest do
   end
 
   @tag :tmp_dir
+  test "Ctrl-. in CUA mode does not steal input from Onboarding", %{tmp_dir: root} do
+    options =
+      start_supervised!(Supervisor.child_spec({Minga.Config.Options, name: nil}, id: make_ref()))
+
+    ctx = start_editor("hello world", editing_model: :cua, options_server: options)
+
+    Minga.Test.Call.replace_state(ctx.editor, fn state ->
+      onboarding = %MingaEditor.State.Onboarding{
+        config_path: Path.join(root, "config.exs"),
+        gui_settings_path: Path.join(root, "gui.json"),
+        rollback_snapshot: %{}
+      }
+
+      ModalWorkflow.open(state, {:onboarding, onboarding})
+    end)
+
+    after_key = send_key_sync(ctx, ?., 0x02)
+    assert ActMenuWorkflow.current(after_key) == nil
+    assert match?({:onboarding, _}, after_key.shell_runtime.state.modal)
+  end
+
+  @tag :tmp_dir
+  test "Ctrl-. in CUA mode does not steal input from File Tree filtering or inline editing", %{
+    tmp_dir: root
+  } do
+    first = Path.join(root, "alpha.ex")
+    File.write!(first, "defmodule Alpha, do: nil\n")
+
+    options =
+      start_supervised!(Supervisor.child_spec({Minga.Config.Options, name: nil}, id: make_ref()))
+
+    ctx =
+      start_editor("defmodule Alpha, do: nil\n",
+        file_path: first,
+        project_root: root,
+        editing_model: :cua,
+        options_server: options
+      )
+
+    Minga.Test.Call.replace_state(
+      ctx.editor,
+      &MingaEditor.Commands.execute(&1, :toggle_file_tree)
+    )
+
+    wait_until(ctx, fn state -> FileTreeState.status(state.workspace.file_tree) == :ready end)
+
+    # Filtering sub-state: Ctrl-. must not open the Act Menu.
+    Minga.Test.Call.replace_state(
+      ctx.editor,
+      &MingaEditor.Commands.execute(&1, :tree_filter)
+    )
+
+    filtering_state = send_key_sync(ctx, ?., 0x02)
+    assert ActMenuWorkflow.current(filtering_state) == nil
+    assert filtering_state.workspace.file_tree.interaction == :filtering
+
+    # Cancel filter and enter inline editing (:tree_rename): Ctrl-. must not open the Act Menu.
+    send_keys_sync(ctx, "<Esc>")
+    wait_until(ctx, fn state -> FileTreeState.status(state.workspace.file_tree) == :ready end)
+
+    Minga.Test.Call.replace_state(
+      ctx.editor,
+      &MingaEditor.Commands.execute(&1, :tree_rename)
+    )
+
+    editing_state = send_key_sync(ctx, ?., 0x02)
+    assert ActMenuWorkflow.current(editing_state) == nil
+    assert FileTreeState.editing?(editing_state.workspace.file_tree)
+  end
+
+  @tag :tmp_dir
   test "File Tree Act menu shows platform-specific Reveal labels and direct shortcut hints", %{
     tmp_dir: root
   } do
