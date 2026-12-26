@@ -93,6 +93,7 @@ defmodule Minga.Extension.CoreDecouplingGuardrailTest do
     source = "alias MingaEditor.Extension.\n  GitStatus"
     kind = {:removed_git_status_socket, MingaEditor.Extension.GitStatus}
     assert [{"fixture.ex", _line, ^kind}] = collect_violations(source, "fixture.ex", pattern)
+
     assert [{"lib/minga/render_model/ui/git_status.ex", _line, ^kind}] =
              collect_violations(source, "lib/minga/render_model/ui/git_status.ex", pattern)
   end
