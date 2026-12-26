@@ -18,6 +18,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   alias MingaEditor.Shell.Traditional.Observatory, as: ObservatoryState
   alias MingaEditor.Shell.Traditional.QuickfixDrawer
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
+  alias MingaEditor.Shell.Traditional.ToolsDrawer
   alias MingaEditor.Window.Content
 
   # Surface flags (`docs/protocol_schema.toml`, `gui_structured_list`).
@@ -190,7 +191,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
 
     {status, status_label, subtitle} = extensions_summary(installing, failed)
 
-    rows = build_extension_rows(drawer.rows)
+    rows = build_grouped_rows(drawer.rows, &extension_group_label/1)
 
     %StructuredList{
       surface_id: :install_output,
@@ -239,8 +240,8 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     end
   end
 
-  @spec build_extension_rows([ExtensionsDrawer.row_entry()]) :: [StructuredList.Row.t()]
-  defp build_extension_rows(entries) do
+  @spec build_grouped_rows([map()], (atom() -> String.t())) :: [StructuredList.Row.t()]
+  defp build_grouped_rows(entries, group_label_fn) do
     {rows, _last_group} =
       Enum.reduce(entries, {[], nil}, fn entry, {acc, last_group} ->
         acc =
@@ -250,7 +251,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
               glyph: :none,
               tone: :muted,
               flags: StructuredList.row_section_header(),
-              title: extension_group_label(entry.group),
+              title: group_label_fn.(entry.group),
               subtitle: "",
               meta: "",
               actions: []
@@ -290,6 +291,171 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   defp extension_group_label(:installing), do: "Installing"
   defp extension_group_label(:failed), do: "Failed"
   defp extension_group_label(:installed), do: "Installed"
+
+  @doc "Builds the Tools structured list on `surface_id: :install_output` without `FLAG_CONTIGUOUS_IDS`."
+  @spec build_tools(ToolsDrawer.t() | nil, boolean()) :: StructuredList.t()
+  def build_tools(nil, _focused?), do: StructuredList.hidden(:install_output)
+
+  def build_tools(%ToolsDrawer{} = drawer, focused?) do
+    {total, installing, updates, installed} = ToolsDrawer.counts(drawer)
+    failed = Enum.count(drawer.all_rows, &(&1.group == :failed))
+    {status, status_label, subtitle} = tools_summary(installing, updates, failed)
+    rows = build_grouped_rows(drawer.rows, &tool_group_label/1)
+
+    %StructuredList{
+      surface_id: :install_output,
+      instance_id: 0,
+      placement: :drawer,
+      offer: drawer.offer,
+      focused?: focused?,
+      flags: @flag_selection_only_when_focused,
+      status: status,
+      status_label: status_label,
+      height_percent: 0,
+      selected_id: ToolsDrawer.selected_id(drawer),
+      current_id: 0,
+      marked_id: 0,
+      anchor_id: 0,
+      resume_generation: 0,
+      scroll_sequence: 0,
+      title: "Tools",
+      subtitle: subtitle,
+      footer_caption: "",
+      hints: [],
+      controls: tools_controls(drawer, total, installing, updates, installed),
+      banner: nil,
+      empty: tools_empty(drawer, total),
+      first_retained_id: 0,
+      rows: rows
+    }
+  end
+
+  @spec tools_summary(non_neg_integer(), non_neg_integer(), non_neg_integer()) ::
+          {StructuredList.status(), String.t(), String.t()}
+  defp tools_summary(installing, updates, failed) do
+    parts =
+      [
+        if(installing > 0, do: "◌ #{installing} installing"),
+        if(updates > 0, do: "↑ #{updates} update#{if(updates == 1, do: "", else: "s")}"),
+        if(failed > 0, do: "◆ #{failed} failed")
+      ]
+      |> Enum.reject(&is_nil/1)
+
+    subtitle = Enum.join(parts, " · ")
+
+    cond do
+      failed > 0 -> {:error, "#{failed} failed", subtitle}
+      installing > 0 -> {:working, "#{installing} installing", subtitle}
+      true -> {:ready, "", subtitle}
+    end
+  end
+
+  @spec tool_group_label(ToolsDrawer.group()) :: String.t()
+  defp tool_group_label(:installing), do: "Installing"
+  defp tool_group_label(:update_available), do: "Update Available"
+  defp tool_group_label(:failed), do: "Failed"
+  defp tool_group_label(:installed), do: "Installed"
+  defp tool_group_label(:available), do: "Available"
+
+  @spec tools_controls(
+          ToolsDrawer.t(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer()
+        ) :: [Control.t()]
+  defp tools_controls(drawer, total, installing, updates, installed) do
+    active = drawer.filter
+
+    filters = [
+      %Control{
+        kind: :filter,
+        label: "All (#{total})",
+        action_id: "filter_all",
+        accessibility_label: "Show all tools",
+        flags: if(active == :all, do: @control_active, else: 0)
+      },
+      %Control{
+        kind: :filter,
+        label: "Installing (#{installing})",
+        action_id: "filter_installing",
+        accessibility_label: "Show installing tools",
+        flags: if(active == :installing, do: @control_active, else: 0)
+      },
+      %Control{
+        kind: :filter,
+        label: "Updates (#{updates})",
+        action_id: "filter_updates",
+        accessibility_label: "Show tools with updates",
+        flags: if(active == :updates, do: @control_active, else: 0)
+      },
+      %Control{
+        kind: :filter,
+        label: "Installed (#{installed})",
+        action_id: "filter_installed",
+        accessibility_label: "Show installed tools",
+        flags: if(active == :installed, do: @control_active, else: 0)
+      },
+      %Control{
+        kind: :filter,
+        key: "/",
+        label: "Filter tools...",
+        value: drawer.query,
+        action_id: "set_query",
+        accessibility_label: "Filter tools",
+        flags: if(drawer.query_active?, do: @control_active, else: 0)
+      }
+    ]
+
+    toolbar = [
+      %Control{
+        kind: :toolbar,
+        key: "u",
+        label: "Check updates",
+        action_id: "check_updates",
+        accessibility_label: "Check for tool updates"
+      },
+      %Control{
+        kind: :toolbar,
+        key: "q",
+        label: "close",
+        action_id: "close",
+        accessibility_label: "Close Tools"
+      }
+    ]
+
+    filters ++ toolbar
+  end
+
+  @spec tools_empty(ToolsDrawer.t(), non_neg_integer()) :: EmptyList.t() | nil
+  defp tools_empty(%ToolsDrawer{rows: [_ | _]}, _total), do: nil
+
+  defp tools_empty(%ToolsDrawer{}, 0) do
+    %EmptyList{
+      title: "No tools registered.",
+      why: "Tool recipes define language servers, formatters, linters, and debuggers.",
+      actions: [],
+      selected: 0
+    }
+  end
+
+  defp tools_empty(%ToolsDrawer{query: query}, _total) when query != "" do
+    %EmptyList{
+      title: "No matching tools.",
+      why: "Clear the query filter to see tools in this section.",
+      actions: [%Action{id: "clear_filter", label: "Clear query filter", key: "Esc"}],
+      selected: 0
+    }
+  end
+
+  defp tools_empty(%ToolsDrawer{}, _total) do
+    %EmptyList{
+      title: "No matching tools.",
+      why: "Switch the filter to see all available tools.",
+      actions: [%Action{id: "filter_all", label: "Show all tools", key: "a"}],
+      selected: 0
+    }
+  end
 
   @spec extensions_controls(
           ExtensionsDrawer.filter(),
@@ -517,6 +683,16 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   @spec install_stage(InstallJob.t() | nil, InstallOutputDrawer.t()) ::
           :waiting | :resolving | :downloading | :compiling | :ready | :failed
   defp install_stage(_job, %InstallOutputDrawer{failed?: true}), do: :failed
+
+  defp install_stage(_job, %InstallOutputDrawer{source: :tool, stage: :downloading}),
+    do: :downloading
+
+  defp install_stage(_job, %InstallOutputDrawer{source: :tool, stage: :ready}), do: :ready
+
+  defp install_stage(_job, %InstallOutputDrawer{source: :tool, stage: s}) when s != nil,
+    do: :compiling
+
+  defp install_stage(_job, %InstallOutputDrawer{source: :tool}), do: :waiting
   defp install_stage(%InstallJob{stage: :failed}, _drawer), do: :waiting
   defp install_stage(%InstallJob{stage: stage}, _drawer), do: stage
   defp install_stage(nil, _drawer), do: :waiting

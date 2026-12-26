@@ -1746,6 +1746,9 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   defp valid_surface_action_payload?(2, "set_query", row_id, aux_id, _payload),
     do: row_id == 0 and aux_id == 0
 
+  defp valid_surface_action_payload?(3, "set_query", row_id, aux_id, _payload),
+    do: row_id == 0 and aux_id == 0
+
   defp valid_surface_action_payload?(2, "scroll_away", row_id, aux_id, payload),
     do: row_id > 0 and aux_id in 1..0xFFFF_FFFF and payload == ""
 

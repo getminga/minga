@@ -1685,15 +1685,16 @@ notes = "Where an LSP that failed to start should send you (errors.lsp_failed)."
 id = "code.lsp_tools"
 journey = "code"
 title = "SPC c l I: manage tools"
-surfaces = ["buffer:tools"]
+surfaces = ["drawer:tools"]
 states = []
-frontends = ["macos", "tui"]
+frontends = ["macos", "linux", "tui"]
 status = "existing-only"
 transient = true
 exits = [
   { key = "q", click = "close", to = "edit.plain" },
   { key = "esc", click = "click outside", to = "edit.plain" },
 ]
+notes = "Rendered in the generic `gui_structured_list` bottom drawer (`surface_id: :install_output` without `FLAG_CONTIGUOUS_IDS`). Shows filter pills (`All`, `Installing`, `Updates`, `Installed`), a query filter field, a `Check updates` toolbar button, and tools grouped into Installing, Update Available, Failed, Installed, and Available sections with inline row actions (`Install`, `Update`, `Uninstall`, `Retry`, `Output`)."
 
 [[scenario]]
 id = "code.test_output"

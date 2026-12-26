@@ -2952,6 +2952,30 @@ button.minga-structured-list-trace:hover {{ background-color: @minga_surface; }}
   background-color: alpha(@minga_text, {chip_fill});
 }}
 .minga-structured-list-meta {{ font-size: {body}px; font-feature-settings: 'tnum'; color: @minga_text_muted; }}
+.minga-structured-list-grouped .minga-structured-list-row-title {{ min-width: 195px; }}
+.minga-structured-list-grouped button.minga-structured-list-row {{ min-height: 28px; padding: 0 {xl}px; }}
+.minga-structured-list-grouped .minga-structured-list-meta.minga-structured-list-tone-warning {{ color: @minga_warning; }}
+.minga-structured-list-grouped .minga-structured-list-meta.minga-structured-list-tone-error {{ color: @minga_failure; }}
+.minga-structured-list-grouped .minga-structured-list-meta.minga-structured-list-tone-success {{ color: @minga_done; }}
+.minga-structured-list-section-header .minga-structured-list-row-title {{
+  font-size: {small}px;
+  font-weight: 600;
+  color: @minga_text_muted;
+  text-transform: uppercase;
+  letter-spacing: 0.8px;
+}}
+.minga-structured-list-progress-track {{
+  min-width: 64px;
+  min-height: 3px;
+  border-radius: 2px;
+  background-color: alpha(@minga_border, 0.28);
+}}
+.minga-structured-list-progress-thumb {{
+  min-width: 24px;
+  min-height: 3px;
+  border-radius: 2px;
+  background-color: @minga_waiting;
+}}
 .minga-structured-list-footer {{
   min-height: {footer_height}px;
   padding: 0 {xl}px;

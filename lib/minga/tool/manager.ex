@@ -50,6 +50,7 @@ defmodule Minga.Tool.Manager do
   @tools_dir_name "tools"
   @max_update_concurrency 4
   @default_update_check_timeout 15_000
+  @max_output_lines 200
 
   @type tool_status :: :installed | :installing | :not_installed | :update_available | :failed
   @type update_result :: {atom(), String.t(), String.t()}
@@ -74,6 +75,32 @@ defmodule Minga.Tool.Manager do
           timer: reference()
         }
 
+  @typedoc "Bounded install progress and failure output retained per tool."
+  @type output_entry :: %{
+          owner: reference(),
+          attempt: pos_integer(),
+          seq: non_neg_integer(),
+          stage: atom() | nil,
+          started_at: integer(),
+          lines: :queue.queue(String.t()),
+          count: non_neg_integer(),
+          message: String.t() | nil,
+          failed?: boolean(),
+          reason: String.t() | nil
+        }
+
+  @typedoc "Snapshot returned by `install_output/2`."
+  @type install_output :: %{
+          run: {reference(), pos_integer()},
+          seq: non_neg_integer(),
+          lines: [String.t()],
+          text: String.t(),
+          stage: atom() | nil,
+          started_at: integer(),
+          failed?: boolean(),
+          reason: String.t() | nil
+        }
+
   defmodule State do
     @moduledoc false
 
@@ -84,9 +111,11 @@ defmodule Minga.Tool.Manager do
       :events,
       :update_supervisor,
       :update_timeout,
+      :output_owner,
       installing: MapSet.new(),
       failed: %{},
       task_refs: %{},
+      outputs: %{},
       # Update check orchestration
       update_gen: 0,
       update_requester: nil,
@@ -102,9 +131,11 @@ defmodule Minga.Tool.Manager do
             events: Minga.Events.registry(),
             update_supervisor: pid(),
             update_timeout: pos_integer(),
+            output_owner: reference(),
             installing: MapSet.t(atom()),
             failed: %{atom() => String.t()},
             task_refs: %{reference() => atom()},
+            outputs: %{atom() => Minga.Tool.Manager.output_entry()},
             update_gen: non_neg_integer(),
             update_requester: {pid(), reference()} | nil,
             update_tasks: %{reference() => Minga.Tool.Manager.update_task()},
@@ -175,22 +206,35 @@ defmodule Minga.Tool.Manager do
 
   @doc """
   Returns the status of every known tool (installed, installing, not_installed,
-  update_available, failed) along with version and error info.
+  update_available, failed) along with version, error, and live install stage info.
 
   Returns a list of maps suitable for UI rendering:
-  `%{recipe: Recipe.t(), status: tool_status(), installed_version: String.t() | nil, error_reason: String.t() | nil}`
+  `%{recipe: Recipe.t(), status: tool_status(), installed_version: String.t() | nil, error_reason: String.t() | nil, install_stage: atom() | nil, install_message: String.t() | nil, install_started_at: integer() | nil}`
   """
   @spec tool_status_list(server()) :: [
           %{
             recipe: Recipe.t(),
             status: tool_status(),
             installed_version: String.t() | nil,
-            error_reason: String.t() | nil
+            error_reason: String.t() | nil,
+            install_stage: atom() | nil,
+            install_message: String.t() | nil,
+            install_started_at: integer() | nil
           }
         ]
   def tool_status_list(server \\ __MODULE__) do
     GenServer.call(server, :tool_status_list)
   end
+
+  @doc "Returns the bounded install output retained for `name`, capped at 200 lines."
+  @spec install_output(atom(), server()) :: {:ok, install_output()} | {:error, :unknown}
+  def install_output(name, server \\ __MODULE__) when is_atom(name) do
+    GenServer.call(server, {:install_output, name})
+  end
+
+  @doc "Maximum number of install output lines retained per tool."
+  @spec max_output_lines() :: pos_integer()
+  def max_output_lines, do: @max_output_lines
 
   @doc """
   Starts an asynchronous update check for all installed tools.
@@ -279,7 +323,8 @@ defmodule Minga.Tool.Manager do
        tools_dir: dir,
        events: Keyword.get(opts, :events_registry, Minga.Events.default_registry()),
        update_supervisor: update_supervisor,
-       update_timeout: Keyword.get(opts, :update_check_timeout, @default_update_check_timeout)
+       update_timeout: Keyword.get(opts, :update_check_timeout, @default_update_check_timeout),
+       output_owner: make_ref()
      }}
   end
 
@@ -342,17 +387,45 @@ defmodule Minga.Tool.Manager do
     statuses =
       Enum.map(recipes, fn recipe ->
         {status, version, error_reason} = tool_status(recipe.name, state)
+        output = Map.get(state.outputs, recipe.name)
 
         %{
           recipe: recipe,
           status: status,
           installed_version: version,
-          error_reason: error_reason
+          error_reason: error_reason,
+          install_stage: if(status == :installing, do: output && output.stage),
+          install_message: if(status == :installing, do: output && output.message),
+          install_started_at: if(status == :installing, do: output && output.started_at)
         }
       end)
       |> Enum.sort_by(fn row -> {status_order(row.status), row.recipe.label} end)
 
     {:reply, statuses, state}
+  end
+
+  def handle_call({:install_output, name}, _from, state) do
+    case Map.get(state.outputs, name) do
+      nil ->
+        {:reply, {:error, :unknown}, state}
+
+      entry ->
+        lines = :queue.to_list(entry.lines)
+        text = if lines == [], do: "", else: Enum.join(lines, "\n") <> "\n"
+
+        {:reply,
+         {:ok,
+          %{
+            run: {entry.owner, entry.attempt},
+            seq: entry.seq,
+            lines: lines,
+            text: text,
+            stage: entry.stage,
+            started_at: entry.started_at,
+            failed?: entry.failed?,
+            reason: entry.reason
+          }}, state}
+    end
   end
 
   def handle_call(:check_updates, {requester, _tag}, state) do
@@ -424,6 +497,22 @@ defmodule Minga.Tool.Manager do
     end
   end
 
+  def handle_info({:tool_install_progress, name, attempt, stage, message}, state) do
+    case Map.get(state.outputs, name) do
+      %{attempt: ^attempt} = entry ->
+        updated =
+          entry
+          |> append_output_line(to_string(message))
+          |> Map.put(:stage, stage)
+          |> Map.put(:message, to_string(message))
+
+        {:noreply, %{state | outputs: Map.put(state.outputs, name, updated)}}
+
+      _stale ->
+        {:noreply, state}
+    end
+  end
+
   def handle_info(_msg, state), do: {:noreply, state}
 
   # ── Install task handling ──────────────────────────────────────────────────
@@ -444,13 +533,25 @@ defmodule Minga.Tool.Manager do
               record_installation(recipe, version, state)
               broadcast(state, :tool_install_complete, %{name: name, version: version})
               log_message(state, "Tool installed: #{recipe.label} v#{version}")
-              %{state | failed: Map.delete(state.failed, name)}
+
+              state
+              |> finish_output(name, "Installed #{recipe.label} v#{version}", :ready, false, nil)
+              |> Map.put(:failed, Map.delete(state.failed, name))
 
             {:error, reason} ->
               reason_str = format_error_reason(reason)
               broadcast(state, :tool_install_failed, %{name: name, reason: reason})
               log_message(state, "Tool install failed: #{name} - #{reason_str}")
-              %{state | failed: Map.put(state.failed, name, reason_str)}
+
+              state
+              |> finish_output(
+                name,
+                "Install failed: #{reason_str}",
+                :failed,
+                true,
+                reason_str
+              )
+              |> Map.put(:failed, Map.put(state.failed, name, reason_str))
           end
 
         {:noreply, state}
@@ -466,7 +567,12 @@ defmodule Minga.Tool.Manager do
       {name, task_refs} ->
         reason_str = format_error_reason(reason)
         state = %{state | task_refs: task_refs, installing: MapSet.delete(state.installing, name)}
-        state = %{state | failed: Map.put(state.failed, name, reason_str)}
+
+        state =
+          state
+          |> finish_output(name, "Install crashed: #{reason_str}", :failed, true, reason_str)
+          |> Map.put(:failed, Map.put(state.failed, name, reason_str))
+
         broadcast(state, :tool_install_failed, %{name: name, reason: reason})
         log_message(state, "Tool install crashed: #{name} - #{reason_str}")
         {:noreply, state}
@@ -739,8 +845,27 @@ defmodule Minga.Tool.Manager do
     bin = Path.join(state.tools_dir, "bin")
     installer = Installer.for_method(recipe.method)
     events = state.events
+    manager_pid = self()
+    attempt = next_output_attempt(state, name)
+
+    output_entry =
+      %{
+        owner: state.output_owner,
+        attempt: attempt,
+        seq: 0,
+        stage: :installing,
+        started_at: System.monotonic_time(:second),
+        lines: :queue.new(),
+        count: 0,
+        message: "Installing #{recipe.label}...",
+        failed?: false,
+        reason: nil
+      }
+      |> append_output_line("Installing #{recipe.label}...")
 
     progress_fn = fn stage, message ->
+      send(manager_pid, {:tool_install_progress, name, attempt, stage, message})
+
       Minga.Events.broadcast(
         :tool_install_progress,
         %{name: name, stage: stage, message: message},
@@ -771,8 +896,70 @@ defmodule Minga.Tool.Manager do
       state
       | installing: MapSet.put(state.installing, name),
         failed: Map.delete(state.failed, name),
-        task_refs: Map.put(state.task_refs, task.ref, name)
+        task_refs: Map.put(state.task_refs, task.ref, name),
+        outputs: Map.put(state.outputs, name, output_entry)
     }
+  end
+
+  @spec next_output_attempt(State.t(), atom()) :: pos_integer()
+  defp next_output_attempt(state, name) do
+    case Map.get(state.outputs, name) do
+      %{attempt: attempt} -> attempt + 1
+      nil -> 1
+    end
+  end
+
+  @spec finish_output(
+          State.t(),
+          atom(),
+          String.t(),
+          atom(),
+          boolean(),
+          String.t() | nil
+        ) :: State.t()
+  defp finish_output(state, name, line, stage, failed?, reason) do
+    entry =
+      case Map.get(state.outputs, name) do
+        nil ->
+          %{
+            owner: state.output_owner,
+            attempt: 1,
+            seq: 0,
+            stage: stage,
+            started_at: System.monotonic_time(:second),
+            lines: :queue.new(),
+            count: 0,
+            message: line,
+            failed?: failed?,
+            reason: reason
+          }
+
+        existing ->
+          %{existing | stage: stage, message: line, failed?: failed?, reason: reason}
+      end
+      |> append_output_line(line)
+
+    %{state | outputs: Map.put(state.outputs, name, entry)}
+  end
+
+  @spec append_output_line(output_entry(), String.t()) :: output_entry()
+  defp append_output_line(entry, line) do
+    split_lines =
+      line
+      |> String.replace("\r\n", "\n")
+      |> String.split("\n")
+      |> Enum.reject(&(&1 == ""))
+
+    Enum.reduce(split_lines, entry, fn text, acc ->
+      acc = %{acc | lines: :queue.in(text, acc.lines), count: acc.count + 1, seq: acc.seq + 1}
+
+      if acc.count > @max_output_lines do
+        {{:value, _dropped}, rest} = :queue.out(acc.lines)
+        %{acc | lines: rest, count: acc.count - 1}
+      else
+        acc
+      end
+    end)
   end
 
   @spec do_uninstall(Recipe.t(), State.t()) :: :ok | {:error, term()}

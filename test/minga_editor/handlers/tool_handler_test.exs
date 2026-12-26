@@ -19,7 +19,7 @@ defmodule MingaEditor.Handlers.ToolHandlerTest do
                "Installing ripgrep..."
 
       assert :render in effects
-      assert {:refresh_tool_picker} in effects
+      assert {:refresh_tools_drawer} in effects
     end
   end
 
@@ -47,7 +47,7 @@ defmodule MingaEditor.Handlers.ToolHandlerTest do
 
       assert String.contains?(NoticeWorkflow.message(new_state), "ripgrep v14.1 installed")
       assert {:log_message, "Tool installed: ripgrep v14.1"} in effects
-      assert {:refresh_tool_picker} in effects
+      assert {:refresh_tools_drawer} in effects
       assert :render in effects
 
       refute Enum.any?(effects, &match?({:send_after, :clear_tool_status, _}, &1))
@@ -105,13 +105,13 @@ defmodule MingaEditor.Handlers.ToolHandlerTest do
       {_state, effects} = ToolHandler.handle(state, event)
 
       assert {:log_message, "Tool uninstalled: ripgrep"} in effects
-      assert {:refresh_tool_picker} in effects
+      assert {:refresh_tools_drawer} in effects
       assert :render in effects
     end
   end
 
   describe "tool_update_check_complete" do
-    test "refreshes the tool picker so update badges appear" do
+    test "refreshes the tools drawer so update badges appear" do
       state = base_state()
 
       event =
@@ -121,7 +121,7 @@ defmodule MingaEditor.Handlers.ToolHandlerTest do
       {new_state, effects} = ToolHandler.handle(state, event)
 
       assert new_state == state
-      assert {:refresh_tool_picker} in effects
+      assert {:refresh_tools_drawer} in effects
       assert :render in effects
     end
   end

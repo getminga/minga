@@ -101,6 +101,32 @@ defmodule Minga.Tool.ManagerTest do
       refute Manager.installed?(:gopls)
     end
 
+    test "retains bounded install output capped at 200 lines" do
+      Stub.set_install_result({:error, "checksum mismatch"})
+      assert :ok = Manager.install(:gopls)
+      await_install(:gopls)
+
+      {:ok, output} = Manager.install_output(:gopls)
+      assert output.failed?
+      assert output.reason == "checksum mismatch"
+      assert length(output.lines) <= Manager.max_output_lines()
+      assert Enum.any?(output.lines, &String.contains?(&1, "checksum mismatch"))
+      assert output.text =~ "checksum mismatch"
+
+      # Send more than 200 synthetic progress lines for the active run and verify the cap.
+      {_owner, attempt} = output.run
+      pid = Process.whereis(Manager)
+
+      for i <- 1..225 do
+        send(pid, {:tool_install_progress, :gopls, attempt, :downloading, "line #{i}"})
+      end
+
+      {:ok, capped} = Manager.install_output(:gopls)
+      assert length(capped.lines) == Manager.max_output_lines()
+      assert List.last(capped.lines) == "line 225"
+      refute "line 1" in capped.lines
+    end
+
     test "records install in stub history" do
       Stub.set_install_result({:ok, "1.0.0"})
       Manager.install(:stylua)

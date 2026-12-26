@@ -208,6 +208,7 @@ struct RowViewState {
     allows_hits: bool,
     is_output: bool,
     is_install_output: bool,
+    is_grouped_list: bool,
     is_extension_sidebar: bool,
 }
 
@@ -222,6 +223,7 @@ impl RowViewState {
             .then_some(drawer.selected_id);
         let current_id = (drawer.current_id != 0).then_some(drawer.current_id);
         let marked_id = (drawer.marked_id != 0).then_some(drawer.marked_id);
+        let is_contiguous = drawer.flags & FLAG_CONTIGUOUS_IDS != 0;
         Self {
             offer: drawer.offer,
             selected_id,
@@ -232,7 +234,9 @@ impl RowViewState {
             allows_hits,
             is_output: drawer.surface_id == StructuredListSurface::Output,
             is_install_output: drawer.surface_id == StructuredListSurface::InstallOutput
-                && (drawer.flags & FLAG_CONTIGUOUS_IDS != 0),
+                && is_contiguous,
+            is_grouped_list: drawer.surface_id == StructuredListSurface::InstallOutput
+                && !is_contiguous,
             is_extension_sidebar: drawer.surface_id == StructuredListSurface::ExtensionSidebar,
         }
     }
@@ -400,10 +404,12 @@ struct RowWidgets {
     main_row: gtk::Box,
     chevron: gtk::Button,
     button: gtk::Button,
+    line: gtk::Box,
     lead: gtk::Label,
     title: gtk::Label,
     subtitle: gtk::Label,
     spacer: gtk::Box,
+    progress_track: gtk::Box,
     sparkline: gtk::DrawingArea,
     sparkline_data: Rc<RefCell<Vec<u16>>>,
     badge: gtk::Label,
@@ -523,8 +529,23 @@ impl RowWidgets {
             .css_classes(["minga-structured-list-meta"])
             .build();
 
+        let progress_thumb = gtk::Box::builder()
+            .valign(gtk::Align::Center)
+            .halign(gtk::Align::Start)
+            .css_classes(["minga-structured-list-progress-thumb"])
+            .build();
+        let progress_track = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .css_classes(["minga-structured-list-progress-track"])
+            .build();
+        progress_track.set_accessible_role(gtk::AccessibleRole::Presentation);
+        progress_track.append(&progress_thumb);
+
         line.append(&lead);
         line.append(&title);
+        line.append(&progress_track);
         line.append(&subtitle);
         line.append(&spacer);
         line.append(&sparkline);
@@ -598,10 +619,12 @@ impl RowWidgets {
             main_row,
             chevron,
             button,
+            line,
             lead,
             title,
             subtitle,
             spacer,
+            progress_track,
             sparkline,
             sparkline_data,
             badge,
@@ -883,6 +906,7 @@ impl RowWidgets {
 
         set_tone_class(&self.outer, row.tone);
         set_tone_class(&self.button, row.tone);
+        set_tone_class(&self.meta, row.tone);
         toggle_class(
             &self.outer,
             "minga-structured-list-tinted",
@@ -902,6 +926,30 @@ impl RowWidgets {
             &self.button,
             "minga-structured-list-edge",
             row.flags & ROW_EDGE_MARK != 0,
+        );
+
+        if state.is_grouped_list {
+            self.line.reorder_child_after(&self.meta, Some(&self.title));
+            self.line
+                .reorder_child_after(&self.progress_track, Some(&self.meta));
+            self.line
+                .reorder_child_after(&self.subtitle, Some(&self.progress_track));
+            self.meta.set_xalign(0.0);
+        } else {
+            self.line
+                .reorder_child_after(&self.subtitle, Some(&self.title));
+            self.line.reorder_child_after(&self.meta, Some(&self.badge));
+            self.meta.set_xalign(1.0);
+        }
+        toggle_class(
+            &self.outer,
+            "minga-structured-list-grouped",
+            state.is_grouped_list,
+        );
+        self.progress_track.set_visible(
+            state.is_grouped_list
+                && row.flags & ROW_SECTION_HEADER == 0
+                && row.glyph == StructuredListGlyph::Working,
         );
 
         self.apply_dynamic_state(state);
@@ -1012,10 +1060,21 @@ impl RowWidgets {
                 .reset_property(gtk::AccessibleProperty::Description);
         }
 
-        self.apply_leading(row, state.show_current_arrow, current);
+        self.apply_leading(
+            row,
+            state.show_current_arrow,
+            current,
+            state.is_grouped_list,
+        );
     }
 
-    fn apply_leading(&self, row: &StructuredListRow, show_current_arrow: bool, current: bool) {
+    fn apply_leading(
+        &self,
+        row: &StructuredListRow,
+        show_current_arrow: bool,
+        current: bool,
+        is_grouped_list: bool,
+    ) {
         clear_tone_classes(&self.lead);
         if show_current_arrow {
             self.lead.remove_css_class("minga-structured-list-icon");
@@ -1023,7 +1082,13 @@ impl RowWidgets {
             self.lead.set_width_chars(2);
             self.lead.set_label(if current { "→" } else { "" });
             self.lead.set_visible(true);
-        } else if let Some(glyph_text) = glyph_mark(row.glyph) {
+        } else if let Some(glyph_text) =
+            if is_grouped_list && row.glyph == StructuredListGlyph::Warning {
+                Some("↑")
+            } else {
+                glyph_mark(row.glyph)
+            }
+        {
             self.lead.remove_css_class("minga-structured-list-arrow");
             self.lead.add_css_class("minga-structured-list-icon");
             self.lead.add_css_class(tone_class(row.tone));
@@ -2366,7 +2431,9 @@ impl StructuredListDrawer {
         if let Some(qc) = query_ctrl {
             let active = qc.flags & CONTROL_ACTIVE != 0;
             let was_active = self.query_active.replace(active);
-            let show = active || !qc.value.is_empty();
+            let is_grouped = self.surface == StructuredListSurface::InstallOutput
+                && (drawer.flags & FLAG_CONTIGUOUS_IDS == 0);
+            let show = active || !qc.value.is_empty() || is_grouped;
             self.query_wrap.set_visible(show);
             if !was_active && active && drawer.focused != 0 {
                 self.query_entry.grab_focus();
