@@ -423,17 +423,6 @@ pub struct TaskReviewFold {
     pub line: u32,
 }
 
-/// The `output_drawer_row` structure.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct OutputDrawerRow {
-    pub id: u32,
-    pub level: u8,
-    pub subsystem: u8,
-    pub ts_secs: u32,
-    pub has_source: u8,
-    pub text: Vec<u8>,
-}
-
 /// The `tasks_drawer_line` structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TasksDrawerLine {
@@ -454,21 +443,6 @@ pub struct TasksDrawerRow {
     pub detail: Vec<TasksDrawerLine>,
     pub actions: Vec<TasksDrawerHint>,
     pub approval_offer: u64,
-}
-
-/// The `install_output_hint` structure.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct InstallOutputHint {
-    pub action: InstallOutputAction,
-    pub key: Vec<u8>,
-    pub label: Vec<u8>,
-}
-
-/// The `install_output_line` structure.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct InstallOutputLine {
-    pub id: u32,
-    pub text: Vec<u8>,
 }
 
 /// The `structured_list_hint` structure.
@@ -1652,24 +1626,6 @@ pub struct GuiMinibufferPrefix {
     pub visible: u8,
 }
 
-/// The leading fields of the `gui_hover_popup` command; the rest is decoded by hand in `crate::hand::gui_hover_popup`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiHoverPopupPrefix {
-    pub visible: u8,
-}
-
-/// The leading fields of the `gui_signature_help` command; the rest is decoded by hand in `crate::hand::gui_signature_help`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiSignatureHelpPrefix {
-    pub visible: u8,
-}
-
-/// The leading fields of the `gui_float_popup` command; the rest is decoded by hand in `crate::hand::gui_float_popup`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiFloatPopupPrefix {
-    pub visible: u8,
-}
-
 /// The leading fields of the `gui_split_separators` command; the rest is decoded by hand in `crate::hand::gui_split_separators`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiSplitSeparatorsPrefix {
@@ -1743,24 +1699,6 @@ pub struct GuiTasksDrawer {
     pub has_empty: u8,
     pub empty: EmptyList,
     pub key_offer: u64,
-}
-
-/// The `gui_install_output_drawer` command.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiInstallOutputDrawer {
-    pub offer: u64,
-    pub focused: u8,
-    pub name: Vec<u8>,
-    pub stage: InstallStage,
-    pub stage_label: Vec<u8>,
-    pub caption: Vec<u8>,
-    pub hints: Vec<InstallOutputHint>,
-    pub follow: u8,
-    pub selected_id: u32,
-    pub marked_id: u32,
-    pub replace_lines: u8,
-    pub first_retained_id: u32,
-    pub lines: Vec<InstallOutputLine>,
 }
 
 /// The `gui_structured_list` command.
@@ -1867,30 +1805,6 @@ pub struct GuiTaskReview {
     pub nodes: Vec<TaskReviewNode>,
 }
 
-/// The `gui_output_drawer` command.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiOutputDrawer {
-    pub offer: u64,
-    pub stream_instance: u32,
-    pub focused: u8,
-    pub title: Vec<u8>,
-    pub level_mask: u8,
-    pub subsystem_mask: u8,
-    pub query: Vec<u8>,
-    pub selected_id: u32,
-    pub follow: u8,
-    pub height_percent: u8,
-    pub replace_rows: u8,
-    pub first_retained_id: u32,
-    pub rows: Vec<OutputDrawerRow>,
-    pub anchor_id: u32,
-    pub resume_generation: u32,
-    pub scroll_sequence: u32,
-    pub level_label: Vec<u8>,
-    pub subsystem_label: Vec<u8>,
-    pub filters_changed: u8,
-}
-
 /// The `gui_agent_queue` command.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiAgentQueue {
@@ -1959,12 +1873,6 @@ pub struct GuiSidebarsPrefix {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiExtensionOverlay {
     pub entries: Vec<ExtensionOverlayEntry>,
-}
-
-/// The leading fields of the `gui_extension_panel` command; the rest is decoded by hand in `crate::hand::gui_extension_panel`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiExtensionPanelPrefix {
-    pub panel_count: u8,
 }
 
 /// The leading fields of the `gui_file_tree` command; the rest is decoded by hand in `crate::hand::gui_file_tree`.

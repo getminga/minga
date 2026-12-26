@@ -5,7 +5,7 @@
 use crate::framing::Framing;
 
 /// The exact wire-contract version the frontend sends in `ready`. The BEAM admits only an exact match.
-pub const PROTOCOL_VERSION: u16 = 134;
+pub const PROTOCOL_VERSION: u16 = 135;
 
 /// `key_press`, frontend_to_beam.
 pub const KEY_PRESS: u8 = 0x01;
@@ -201,12 +201,6 @@ pub const GUI_FILE_TREE_SELECTION: u8 = 0x94;
 pub const GUI_CURSOR_ANIMATION: u8 = 0x95;
 /// `gui_window_content`, beam_to_frontend.
 pub const GUI_WINDOW_CONTENT: u8 = 0x80;
-/// `gui_hover_popup`, beam_to_frontend.
-pub const GUI_HOVER_POPUP: u8 = 0x81;
-/// `gui_signature_help`, beam_to_frontend.
-pub const GUI_SIGNATURE_HELP: u8 = 0x82;
-/// `gui_float_popup`, beam_to_frontend.
-pub const GUI_FLOAT_POPUP: u8 = 0x83;
 /// `gui_split_separators`, beam_to_frontend.
 pub const GUI_SPLIT_SEPARATORS: u8 = 0x84;
 /// `gui_git_status`, beam_to_frontend.
@@ -215,8 +209,6 @@ pub const GUI_GIT_STATUS: u8 = 0x85;
 pub const GUI_AGENT_TRANSCRIPT: u8 = 0x86;
 /// `gui_request`, beam_to_frontend.
 pub const GUI_REQUEST: u8 = 0x87;
-/// `gui_hover_action`, beam_to_frontend.
-pub const GUI_HOVER_ACTION: u8 = 0x96;
 /// `gui_config_state`, beam_to_frontend.
 pub const GUI_CONFIG_STATE: u8 = 0x97;
 /// `gui_menu_bar`, beam_to_frontend.
@@ -229,8 +221,6 @@ pub const GUI_OBSERVATORY: u8 = 0x9A;
 pub const GUI_EDIT_TIMELINE: u8 = 0x9B;
 /// `gui_extension_overlay`, beam_to_frontend.
 pub const GUI_EXTENSION_OVERLAY: u8 = 0x9C;
-/// `gui_extension_panel`, beam_to_frontend.
-pub const GUI_EXTENSION_PANEL: u8 = 0x9D;
 /// `gui_search_state`, beam_to_frontend.
 pub const GUI_SEARCH_STATE: u8 = 0x9E;
 /// `gui_sidebars`, beam_to_frontend.
@@ -271,8 +261,6 @@ pub const GUI_SUBAGENT_PEEK_TRANSCRIPT: u8 = 0xB0;
 pub const GUI_ACT_MENU: u8 = 0xB1;
 /// `gui_file_location_action`, beam_to_frontend.
 pub const GUI_FILE_LOCATION_ACTION: u8 = 0xB2;
-/// `gui_output_drawer`, beam_to_frontend.
-pub const GUI_OUTPUT_DRAWER: u8 = 0xB4;
 /// `gui_task_review`, beam_to_frontend.
 pub const GUI_TASK_REVIEW: u8 = 0xB6;
 /// `gui_drop_result`, beam_to_frontend.
@@ -281,8 +269,6 @@ pub const GUI_DROP_RESULT: u8 = 0xB7;
 pub const GUI_WHICH_KEY_PANEL: u8 = 0xB8;
 /// `gui_agent_transcript_details`, beam_to_frontend.
 pub const GUI_AGENT_TRANSCRIPT_DETAILS: u8 = 0xB9;
-/// `gui_install_output_drawer`, beam_to_frontend.
-pub const GUI_INSTALL_OUTPUT_DRAWER: u8 = 0xBA;
 /// `gui_structured_list`, beam_to_frontend.
 pub const GUI_STRUCTURED_LIST: u8 = 0xBB;
 /// `gui_popover_card`, beam_to_frontend.
@@ -348,8 +334,6 @@ pub const GUI_ACTION_GIT_FETCH: u8 = 0x3A;
 pub const GUI_ACTION_GIT_COMMIT_AMEND: u8 = 0x3B;
 /// The `git_pull_and_retry` GUI action.
 pub const GUI_ACTION_GIT_PULL_AND_RETRY: u8 = 0x3C;
-/// The `hover_open_action` GUI action.
-pub const GUI_ACTION_HOVER_OPEN_ACTION: u8 = 0x3F;
 /// The `file_tree_drop` GUI action.
 pub const GUI_ACTION_FILE_TREE_DROP: u8 = 0x40;
 /// The `fold_toggle_at_line` GUI action.
@@ -370,8 +354,6 @@ pub const GUI_ACTION_POWER_THERMAL_STATE: u8 = 0x47;
 pub const GUI_ACTION_OBSERVATORY_INSPECT: u8 = 0x4D;
 /// The `font_size_adjust` GUI action.
 pub const GUI_ACTION_FONT_SIZE_ADJUST: u8 = 0x4E;
-/// The `extension_panel_action` GUI action.
-pub const GUI_ACTION_EXTENSION_PANEL_ACTION: u8 = 0x50;
 /// The `search_query` GUI action.
 pub const GUI_ACTION_SEARCH_QUERY: u8 = 0x51;
 /// The `search_next` GUI action.
@@ -386,8 +368,6 @@ pub const GUI_ACTION_SEARCH_REPLACE_ALL: u8 = 0x55;
 pub const GUI_ACTION_SEARCH_DISMISS: u8 = 0x56;
 /// The `extension_action` GUI action.
 pub const GUI_ACTION_EXTENSION_ACTION: u8 = 0x58;
-/// The `float_popup_dismiss` GUI action.
-pub const GUI_ACTION_FLOAT_POPUP_DISMISS: u8 = 0x59;
 /// The `system_will_unmount` GUI action.
 pub const GUI_ACTION_SYSTEM_WILL_UNMOUNT: u8 = 0x5A;
 /// The `empty_state_activate` GUI action.
@@ -450,10 +430,6 @@ pub const GUI_ACTION_ACT_MENU_ACTION: u8 = 0x78;
 pub const GUI_ACTION_REVIEW_RIBBON_ACT: u8 = 0x79;
 /// The `act_menu_target` GUI action.
 pub const GUI_ACTION_ACT_MENU_TARGET: u8 = 0x7A;
-/// The `output_drawer_action` GUI action.
-pub const GUI_ACTION_OUTPUT_DRAWER_ACTION: u8 = 0x7C;
-/// The `hover_focus` GUI action.
-pub const GUI_ACTION_HOVER_FOCUS: u8 = 0x7E;
 /// The `agent_folder_recovery` GUI action.
 pub const GUI_ACTION_AGENT_FOLDER_RECOVERY: u8 = 0x7F;
 /// The `drop_files` GUI action.
@@ -466,62 +442,12 @@ pub const GUI_ACTION_TASK_REVIEW_ACTION: u8 = 0x80;
 pub const GUI_ACTION_AGENT_OPEN_TRANSCRIPT_SOURCE: u8 = 0x81;
 /// The `pane_row_fit` GUI action.
 pub const GUI_ACTION_PANE_ROW_FIT: u8 = 0x86;
-/// The `install_output_drawer_action` GUI action.
-pub const GUI_ACTION_INSTALL_OUTPUT_DRAWER_ACTION: u8 = 0x87;
 /// The `chat_visible_anchor` GUI action.
 pub const GUI_ACTION_CHAT_VISIBLE_ANCHOR: u8 = 0x88;
 /// The `surface_action` GUI action.
 pub const GUI_ACTION_SURFACE_ACTION: u8 = 0x89;
 /// The `surface_action_payload` GUI action.
 pub const GUI_ACTION_SURFACE_ACTION_PAYLOAD: u8 = 0x8A;
-/// The `empty_state_composer_focus` GUI action.
-pub const GUI_ACTION_EMPTY_STATE_COMPOSER_FOCUS: u8 = 0x8B;
-/// The `empty_state_composer_change` GUI action.
-pub const GUI_ACTION_EMPTY_STATE_COMPOSER_CHANGE: u8 = 0x8C;
-/// The `empty_state_composer_submit` GUI action.
-pub const GUI_ACTION_EMPTY_STATE_COMPOSER_SUBMIT: u8 = 0x8D;
-/// The `empty_state_composer_insert_newline` GUI action.
-pub const GUI_ACTION_EMPTY_STATE_COMPOSER_INSERT_NEWLINE: u8 = 0x8E;
-/// The `empty_state_pick_model` GUI action.
-pub const GUI_ACTION_EMPTY_STATE_PICK_MODEL: u8 = 0x8F;
-/// The `empty_state_review` GUI action.
-pub const GUI_ACTION_EMPTY_STATE_REVIEW: u8 = 0x90;
-/// The `new_project_modal_change` GUI action.
-pub const GUI_ACTION_NEW_PROJECT_MODAL_CHANGE: u8 = 0x91;
-/// The `new_project_modal_submit` GUI action.
-pub const GUI_ACTION_NEW_PROJECT_MODAL_SUBMIT: u8 = 0x92;
-/// The `new_project_modal_cancel` GUI action.
-pub const GUI_ACTION_NEW_PROJECT_MODAL_CANCEL: u8 = 0x93;
-/// The `onboarding_select_step` GUI action.
-pub const GUI_ACTION_ONBOARDING_SELECT_STEP: u8 = 0x94;
-/// The `onboarding_next` GUI action.
-pub const GUI_ACTION_ONBOARDING_NEXT: u8 = 0x95;
-/// The `onboarding_back` GUI action.
-pub const GUI_ACTION_ONBOARDING_BACK: u8 = 0x96;
-/// The `onboarding_finish` GUI action.
-pub const GUI_ACTION_ONBOARDING_FINISH: u8 = 0x97;
-/// The `onboarding_skip` GUI action.
-pub const GUI_ACTION_ONBOARDING_SKIP: u8 = 0x98;
-/// The `onboarding_cancel` GUI action.
-pub const GUI_ACTION_ONBOARDING_CANCEL: u8 = 0x99;
-/// The `onboarding_set_editing_model` GUI action.
-pub const GUI_ACTION_ONBOARDING_SET_EDITING_MODEL: u8 = 0x9A;
-/// The `onboarding_set_theme` GUI action.
-pub const GUI_ACTION_ONBOARDING_SET_THEME: u8 = 0x9B;
-/// The `onboarding_set_font_family` GUI action.
-pub const GUI_ACTION_ONBOARDING_SET_FONT_FAMILY: u8 = 0x9C;
-/// The `onboarding_custom_font_focus` GUI action.
-pub const GUI_ACTION_ONBOARDING_CUSTOM_FONT_FOCUS: u8 = 0x9D;
-/// The `onboarding_custom_font_change` GUI action.
-pub const GUI_ACTION_ONBOARDING_CUSTOM_FONT_CHANGE: u8 = 0x9E;
-/// The `onboarding_set_font_size` GUI action.
-pub const GUI_ACTION_ONBOARDING_SET_FONT_SIZE: u8 = 0x9F;
-/// The `onboarding_set_font_ligatures` GUI action.
-pub const GUI_ACTION_ONBOARDING_SET_FONT_LIGATURES: u8 = 0xA0;
-/// The `onboarding_copy_config_preview` GUI action.
-pub const GUI_ACTION_ONBOARDING_COPY_CONFIG_PREVIEW: u8 = 0xA1;
-/// The `onboarding_set_available_fonts` GUI action.
-pub const GUI_ACTION_ONBOARDING_SET_AVAILABLE_FONTS: u8 = 0xA2;
 /// The `onboarding_toggle_ai_plugin` GUI action.
 pub const GUI_ACTION_ONBOARDING_TOGGLE_AI_PLUGIN: u8 = 0xA3;
 /// The `onboarding_set_apple_intelligence` GUI action.
@@ -552,7 +478,7 @@ pub const GUI_ACTION_ONBOARDING_RETRY_FAILED: u8 = 0xAF;
 pub const GUI_ACTION_ONBOARDING_OPEN_HOME: u8 = 0xB0;
 
 /// Every `beam_to_frontend` opcode, in numeric order. `minga-wire` consumes each one: `Command` has a variant for every entry.
-pub const BEAM_TO_FRONTEND: [u8; 79] = [
+pub const BEAM_TO_FRONTEND: [u8; 72] = [
     BEGIN_FRAME,
     COMMIT_FRAME,
     RENDERER_SHUTDOWN,
@@ -581,9 +507,6 @@ pub const BEAM_TO_FRONTEND: [u8; 79] = [
     GUI_PICKER_PREVIEW,
     GUI_MINIBUFFER,
     GUI_WINDOW_CONTENT,
-    GUI_HOVER_POPUP,
-    GUI_SIGNATURE_HELP,
-    GUI_FLOAT_POPUP,
     GUI_SPLIT_SEPARATORS,
     GUI_GIT_STATUS,
     GUI_AGENT_TRANSCRIPT,
@@ -594,13 +517,11 @@ pub const BEAM_TO_FRONTEND: [u8; 79] = [
     GUI_FILE_TREE,
     GUI_FILE_TREE_SELECTION,
     GUI_CURSOR_ANIMATION,
-    GUI_HOVER_ACTION,
     GUI_CONFIG_STATE,
     GUI_NOTIFICATIONS,
     GUI_OBSERVATORY,
     GUI_EDIT_TIMELINE,
     GUI_EXTENSION_OVERLAY,
-    GUI_EXTENSION_PANEL,
     GUI_SEARCH_STATE,
     GUI_SIDEBARS,
     GUI_WINDOW_OVERLAY_DELTA,
@@ -622,12 +543,10 @@ pub const BEAM_TO_FRONTEND: [u8; 79] = [
     GUI_SUBAGENT_PEEK_TRANSCRIPT,
     GUI_ACT_MENU,
     GUI_FILE_LOCATION_ACTION,
-    GUI_OUTPUT_DRAWER,
     GUI_TASK_REVIEW,
     GUI_DROP_RESULT,
     GUI_WHICH_KEY_PANEL,
     GUI_AGENT_TRANSCRIPT_DETAILS,
-    GUI_INSTALL_OUTPUT_DRAWER,
     GUI_STRUCTURED_LIST,
     GUI_POPOVER_CARD,
     GUI_NEW_PROJECT_MODAL,
@@ -635,7 +554,7 @@ pub const BEAM_TO_FRONTEND: [u8; 79] = [
 ];
 
 /// The `beam_to_frontend` opcodes whose decoder is hand-written, in a module under `crate::hand`. The rest are decoded by generated code.
-pub const HAND_WRITTEN: [u8; 54] = [
+pub const HAND_WRITTEN: [u8; 49] = [
     BEGIN_FRAME,
     COMMIT_FRAME,
     RENDERER_SHUTDOWN,
@@ -658,9 +577,6 @@ pub const HAND_WRITTEN: [u8; 54] = [
     GUI_PICKER_PREVIEW,
     GUI_MINIBUFFER,
     GUI_WINDOW_CONTENT,
-    GUI_HOVER_POPUP,
-    GUI_SIGNATURE_HELP,
-    GUI_FLOAT_POPUP,
     GUI_SPLIT_SEPARATORS,
     GUI_AGENT_TRANSCRIPT,
     GUI_REQUEST,
@@ -670,11 +586,9 @@ pub const HAND_WRITTEN: [u8; 54] = [
     GUI_FILE_TREE,
     GUI_FILE_TREE_SELECTION,
     GUI_CURSOR_ANIMATION,
-    GUI_HOVER_ACTION,
     GUI_CONFIG_STATE,
     GUI_OBSERVATORY,
     GUI_EDIT_TIMELINE,
-    GUI_EXTENSION_PANEL,
     GUI_SIDEBARS,
     GUI_WINDOW_OVERLAY_DELTA,
     GUI_WINDOW_VIEWPORT_DELTA,
@@ -723,9 +637,6 @@ pub fn beam_to_frontend_name(opcode: u8) -> Option<&'static str> {
         GUI_PICKER_PREVIEW => Some("gui_picker_preview"),
         GUI_MINIBUFFER => Some("gui_minibuffer"),
         GUI_WINDOW_CONTENT => Some("gui_window_content"),
-        GUI_HOVER_POPUP => Some("gui_hover_popup"),
-        GUI_SIGNATURE_HELP => Some("gui_signature_help"),
-        GUI_FLOAT_POPUP => Some("gui_float_popup"),
         GUI_SPLIT_SEPARATORS => Some("gui_split_separators"),
         GUI_GIT_STATUS => Some("gui_git_status"),
         GUI_AGENT_TRANSCRIPT => Some("gui_agent_transcript"),
@@ -736,13 +647,11 @@ pub fn beam_to_frontend_name(opcode: u8) -> Option<&'static str> {
         GUI_FILE_TREE => Some("gui_file_tree"),
         GUI_FILE_TREE_SELECTION => Some("gui_file_tree_selection"),
         GUI_CURSOR_ANIMATION => Some("gui_cursor_animation"),
-        GUI_HOVER_ACTION => Some("gui_hover_action"),
         GUI_CONFIG_STATE => Some("gui_config_state"),
         GUI_NOTIFICATIONS => Some("gui_notifications"),
         GUI_OBSERVATORY => Some("gui_observatory"),
         GUI_EDIT_TIMELINE => Some("gui_edit_timeline"),
         GUI_EXTENSION_OVERLAY => Some("gui_extension_overlay"),
-        GUI_EXTENSION_PANEL => Some("gui_extension_panel"),
         GUI_SEARCH_STATE => Some("gui_search_state"),
         GUI_SIDEBARS => Some("gui_sidebars"),
         GUI_WINDOW_OVERLAY_DELTA => Some("gui_window_overlay_delta"),
@@ -764,12 +673,10 @@ pub fn beam_to_frontend_name(opcode: u8) -> Option<&'static str> {
         GUI_SUBAGENT_PEEK_TRANSCRIPT => Some("gui_subagent_peek_transcript"),
         GUI_ACT_MENU => Some("gui_act_menu"),
         GUI_FILE_LOCATION_ACTION => Some("gui_file_location_action"),
-        GUI_OUTPUT_DRAWER => Some("gui_output_drawer"),
         GUI_TASK_REVIEW => Some("gui_task_review"),
         GUI_DROP_RESULT => Some("gui_drop_result"),
         GUI_WHICH_KEY_PANEL => Some("gui_which_key_panel"),
         GUI_AGENT_TRANSCRIPT_DETAILS => Some("gui_agent_transcript_details"),
-        GUI_INSTALL_OUTPUT_DRAWER => Some("gui_install_output_drawer"),
         GUI_STRUCTURED_LIST => Some("gui_structured_list"),
         GUI_POPOVER_CARD => Some("gui_popover_card"),
         GUI_NEW_PROJECT_MODAL => Some("gui_new_project_modal"),
@@ -809,9 +716,6 @@ pub fn framing_of(opcode: u8) -> Option<Framing> {
         GUI_PICKER_PREVIEW => Some(Framing::Custom),
         GUI_MINIBUFFER => Some(Framing::Custom),
         GUI_WINDOW_CONTENT => Some(Framing::Len32),
-        GUI_HOVER_POPUP => Some(Framing::Custom),
-        GUI_SIGNATURE_HELP => Some(Framing::Custom),
-        GUI_FLOAT_POPUP => Some(Framing::Custom),
         GUI_SPLIT_SEPARATORS => Some(Framing::Custom),
         GUI_GIT_STATUS => Some(Framing::Custom),
         GUI_AGENT_TRANSCRIPT => Some(Framing::Len32),
@@ -822,13 +726,11 @@ pub fn framing_of(opcode: u8) -> Option<Framing> {
         GUI_FILE_TREE => Some(Framing::Len32),
         GUI_FILE_TREE_SELECTION => Some(Framing::Len16),
         GUI_CURSOR_ANIMATION => Some(Framing::Len16),
-        GUI_HOVER_ACTION => Some(Framing::Len16),
         GUI_CONFIG_STATE => Some(Framing::Len16),
         GUI_NOTIFICATIONS => Some(Framing::Len16),
         GUI_OBSERVATORY => Some(Framing::Len32),
         GUI_EDIT_TIMELINE => Some(Framing::Len16),
         GUI_EXTENSION_OVERLAY => Some(Framing::Len16),
-        GUI_EXTENSION_PANEL => Some(Framing::Len16),
         GUI_SEARCH_STATE => Some(Framing::Len16),
         GUI_SIDEBARS => Some(Framing::Len32),
         GUI_WINDOW_OVERLAY_DELTA => Some(Framing::Custom),
@@ -850,12 +752,10 @@ pub fn framing_of(opcode: u8) -> Option<Framing> {
         GUI_SUBAGENT_PEEK_TRANSCRIPT => Some(Framing::Len32),
         GUI_ACT_MENU => Some(Framing::Len32),
         GUI_FILE_LOCATION_ACTION => Some(Framing::Len16),
-        GUI_OUTPUT_DRAWER => Some(Framing::Len32),
         GUI_TASK_REVIEW => Some(Framing::Len32),
         GUI_DROP_RESULT => Some(Framing::Len32),
         GUI_WHICH_KEY_PANEL => Some(Framing::Len32),
         GUI_AGENT_TRANSCRIPT_DETAILS => Some(Framing::Len32),
-        GUI_INSTALL_OUTPUT_DRAWER => Some(Framing::Len32),
         GUI_STRUCTURED_LIST => Some(Framing::Len32),
         GUI_POPOVER_CARD => Some(Framing::Len32),
         GUI_NEW_PROJECT_MODAL => Some(Framing::Len32),

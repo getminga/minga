@@ -819,81 +819,40 @@ defmodule MingaEditor.Input.OrderedParserTest do
   end
 
   describe "Architecture guardrail" do
-    test "no synchronous ParserManager.request_* query calls remain in lib/minga_editor" do
+    test "editor calls remain non-blocking and use exact observation identities" do
       editor_files = Path.wildcard("lib/minga_editor/**/*.ex")
       assert editor_files != []
 
-      blocking_pattern =
-        ~r/ParserManager\.request_(indent|textobject|textobject_target|match_item|structural_nav|syntax_ancestor|document_symbols)\b/
+      raw_rules = [
+        parser_query:
+          ~r/ParserManager\.request_(indent|textobject|textobject_target|match_item|structural_nav|syntax_ancestor|document_symbols)\b/,
+        unfenced_lsp: ~r/Client\.request\([^)]*"textDocument\//,
+        blocking_lsp:
+          ~r/(?:SyncServer\.request_document\(|Client\.(?:capabilities|encoding|ready_encoding|server_key|server_name|status|root_path|started_at|sync_kind|semantic_token_legend|server_config|context_current\?|validate_document_version)\()/,
+        buffer_version_call:
+          ~r/\b(?:Buffer|BufferProcess)\.(?:[a-z0-9_]+_if_version|apply_text_object_at_version|snapshot_with_version)\b/
+      ]
+
+      code_rules = [
+        raw_version: ~r/\b(?:Buffer|BufferProcess)\.version\b/,
+        expected_version: ~r/\b(?:Window|RenderWindow)\.expected_buffer_version\b/,
+        fetch_version: ~r/fetch_at_version/,
+        render_version: ~r/Buffer\.render_lines\([^,]+,\s*source\.version\s*,/,
+        reader_wrap_version: ~r/Reader\.windowed_wrap_counts\([^)]*snapshot\.version,\s*basis\)/,
+        reader_scroll_version:
+          ~r/Reader\.seek_scroll_anchor\(\s*[^,]+,\s*[^,]+,\s*\{[^,]+,\s*[^,]+,\s*basis\}/
+      ]
 
       offenders =
-        for path <- editor_files,
-            content = File.read!(path),
-            Regex.match?(blocking_pattern, content),
-            do: path
+        Enum.flat_map(editor_files, fn path ->
+          content = File.read!(path)
+          code = strip_docs_and_comments(content)
 
-      assert offenders == []
-    end
-
-    test "no unfenced Client.request(..., \"textDocument/...\") calls remain in lib/minga_editor" do
-      editor_files = Path.wildcard("lib/minga_editor/**/*.ex")
-      assert editor_files != []
-
-      unfenced_lsp_pattern = ~r/Client\.request\([^)]*"textDocument\//
-
-      offenders =
-        for path <- editor_files,
-            content = File.read!(path),
-            Regex.match?(unfenced_lsp_pattern, content),
-            do: path
-
-      assert offenders == []
-    end
-
-    test "no synchronous SyncServer.request_document or Client capability/encoding calls remain in lib/minga_editor" do
-      editor_files = Path.wildcard("lib/minga_editor/**/*.ex")
-      assert editor_files != []
-
-      blocking_lsp_pattern =
-        ~r/(?:SyncServer\.request_document\(|Client\.(?:capabilities|encoding|ready_encoding|server_key|server_name|status|root_path|started_at|sync_kind|semantic_token_legend|server_config|context_current\?|validate_document_version)\()/
-
-      offenders =
-        for path <- editor_files,
-            content = File.read!(path),
-            Regex.match?(blocking_lsp_pattern, content),
-            do: path
-
-      assert offenders == []
-    end
-
-    test "no Buffer.*_if_version calls remain in lib/minga_editor" do
-      editor_files = Path.wildcard("lib/minga_editor/**/*.ex")
-      assert editor_files != []
-
-      version_pattern =
-        ~r/\b(?:Buffer|BufferProcess)\.(?:[a-z0-9_]+_if_version|apply_text_object_at_version|snapshot_with_version)\b/
-
-      matches =
-        for path <- editor_files,
-            content = File.read!(path),
-            Regex.match?(version_pattern, content),
-            do: path
-
-      assert matches == []
-    end
-
-    test "all lib/minga_editor modules and renderer/buffer observation matchers have no raw version-only correlations" do
-      raw_version_pattern = ~r/\b(?:Buffer|BufferProcess)\.version\b/
-      expected_version_pattern = ~r/\b(?:Window|RenderWindow)\.expected_buffer_version\b/
-
-      all_editor_files = Path.wildcard("lib/minga_editor/**/*.ex")
-
-      offenders =
-        for path <- all_editor_files,
-            code = strip_docs_and_comments(File.read!(path)),
-            Regex.match?(raw_version_pattern, code) or
-              Regex.match?(expected_version_pattern, code),
-            do: path
+          for {input, rules} <- [{content, raw_rules}, {code, code_rules}],
+              {rule, pattern} <- rules,
+              Regex.match?(pattern, input),
+              do: {path, rule}
+        end)
 
       assert offenders == []
 
@@ -921,21 +880,6 @@ defmodule MingaEditor.Input.OrderedParserTest do
                ),
                "expected TextInteractionIndex.Reader.#{reader_fn}/n to guard with `when is_integer(sequence)` and correlate on `^sequence`"
       end
-
-      refute Enum.any?(all_editor_files, fn path ->
-               code = strip_docs_and_comments(File.read!(path))
-
-               String.contains?(code, "fetch_at_version") or
-                 Regex.match?(~r/Buffer\.render_lines\([^,]+,\s*source\.version\s*,/, code) or
-                 Regex.match?(
-                   ~r/Reader\.windowed_wrap_counts\([^)]*snapshot\.version,\s*basis\)/,
-                   code
-                 ) or
-                 Regex.match?(
-                   ~r/Reader\.seek_scroll_anchor\(\s*[^,]+,\s*[^,]+,\s*\{[^,]+,\s*[^,]+,\s*basis\}/,
-                   code
-                 )
-             end)
     end
   end
 

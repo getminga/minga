@@ -331,6 +331,30 @@ extension MingaChromeSnapshot {
             )
         }
 
+        let extensions: [MingaOnboardingExtensionOption] = (0..<raw.extras.extension_count).compactMap { index in
+            var e = CMingaMacosCore.MingaOnboardingExtensionOption()
+            guard minga_chrome_snapshot_onboarding_extension(handle, index, &e) else { return nil }
+            return MingaOnboardingExtensionOption(
+                id: MingaText.display(e.id),
+                label: MingaText.display(e.label),
+                recommended: e.recommended != 0,
+                selected: e.selected != 0,
+                supportsHex: e.supports_hex != 0,
+                supportedSourcesNote: MingaText.display(e.supported_sources_note)
+            )
+        }
+
+        let finishTasks: [MingaOnboardingFinishTask] = (0..<raw.extras.finish_task_count).compactMap { index in
+            var t = CMingaMacosCore.MingaOnboardingFinishTask()
+            guard minga_chrome_snapshot_onboarding_finish_task(handle, index, &t) else { return nil }
+            return MingaOnboardingFinishTask(
+                id: MingaText.display(t.id),
+                label: MingaText.display(t.label),
+                status: t.status,
+                detail: MingaText.display(t.detail)
+            )
+        }
+
         return MingaOnboarding(
             stepIndex: raw.step_index,
             steps: steps,
@@ -436,6 +460,19 @@ extension MingaChromeSnapshot {
                 remoteDraft: MingaText.display(raw.integrations.remote_draft),
                 canAddRemote: raw.integrations.can_add_remote != 0,
                 remoteError: MingaText.display(raw.integrations.remote_error)
+            ),
+            extras: MingaOnboardingExtrasSection(
+                installCli: raw.extras.install_cli != 0,
+                cliAlreadyInstalled: raw.extras.cli_already_installed != 0,
+                cliStatusNote: MingaText.display(raw.extras.cli_status_note),
+                approvalMode: raw.extras.approval_mode,
+                sandboxEnabled: raw.extras.sandbox_enabled != 0,
+                sandboxAvailable: raw.extras.sandbox_available != 0,
+                sandboxStatusNote: MingaText.display(raw.extras.sandbox_status_note),
+                sandboxTooltip: MingaText.display(raw.extras.sandbox_tooltip),
+                extensionSource: raw.extras.extension_source,
+                extensions: extensions,
+                finishTasks: finishTasks
             )
         )
     }
@@ -883,6 +920,39 @@ public struct MingaOnboardingIntegrationsSection: Sendable, Equatable {
     public let remoteError: String
 }
 
+/// One optional editor extension row on Step 5 (`gui_onboarding`, 0xBE).
+public struct MingaOnboardingExtensionOption: Sendable, Equatable {
+    public let id: String
+    public let label: String
+    public let recommended: Bool
+    public let selected: Bool
+    public let supportsHex: Bool
+    public let supportedSourcesNote: String
+}
+
+/// One ordered `ON FINISH` checklist row on Step 5 (`gui_onboarding`, 0xBE).
+public struct MingaOnboardingFinishTask: Sendable, Equatable {
+    public let id: String
+    public let label: String
+    public let status: UInt8
+    public let detail: String
+}
+
+/// Step 5 (`Extras`) section of `gui_onboarding` (0xBE).
+public struct MingaOnboardingExtrasSection: Sendable, Equatable {
+    public let installCli: Bool
+    public let cliAlreadyInstalled: Bool
+    public let cliStatusNote: String
+    public let approvalMode: UInt8
+    public let sandboxEnabled: Bool
+    public let sandboxAvailable: Bool
+    public let sandboxStatusNote: String
+    public let sandboxTooltip: String
+    public let extensionSource: UInt8
+    public let extensions: [MingaOnboardingExtensionOption]
+    public let finishTasks: [MingaOnboardingFinishTask]
+}
+
 /// The `Servus.` onboarding wizard (`gui_onboarding`, 0xBE).
 public struct MingaOnboarding: Sendable, Equatable {
     public let stepIndex: UInt8
@@ -895,6 +965,7 @@ public struct MingaOnboarding: Sendable, Equatable {
     public let ai: MingaOnboardingAiSection
     public let finish: MingaOnboardingFinishResult
     public let integrations: MingaOnboardingIntegrationsSection
+    public let extras: MingaOnboardingExtrasSection
 }
 
 /// The settings panel's state.

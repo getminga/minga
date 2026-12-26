@@ -169,6 +169,29 @@ defmodule Minga.Keymap.PromptKeys do
     resolved_hints(commands, false, keys_for)
   end
 
+  @doc "The popup picker footer hints, resolved from its actual single-key bindings."
+  @spec popup_hints(boolean(), String.t(), (atom() -> [Bindings.key()])) :: [
+          {String.t(), String.t()}
+        ]
+  def popup_hints(rows?, confirm_word, keys_for)
+      when is_boolean(rows?) and is_binary(confirm_word) and is_function(keys_for, 1) do
+    commands =
+      if rows? do
+        [
+          {[:picker_select], confirm_word},
+          {[:picker_open_split], "split"},
+          {[:picker_toggle_pin], "pin"},
+          {[:picker_act_menu], "actions"},
+          {[:picker_next, :picker_prev], "move"},
+          {[:picker_cancel], "close"}
+        ]
+      else
+        [{[:picker_cancel], "close"}]
+      end
+
+    resolved_hints(commands, false, keys_for)
+  end
+
   @spec resolved_hints([{[atom()], String.t()}], boolean(), (atom() -> [Bindings.key()])) ::
           [{String.t(), String.t()}]
   defp resolved_hints(commands, list_keys?, keys_for) do

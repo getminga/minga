@@ -7,7 +7,6 @@ defmodule MingaAgent.Test.PrefixSessionCase do
   alias MingaAgent.Credentials
   alias MingaAgent.Event
   alias MingaAgent.EventLog
-  alias MingaAgent.OAuth
   alias MingaAgent.Providers.Native
   alias MingaAgent.Session
   alias MingaAgent.SessionStore
@@ -31,33 +30,7 @@ defmodule MingaAgent.Test.PrefixSessionCase do
     if LLMDB.epoch() == 0, do: assert([_ | _] = LLMDB.models())
 
     # The fixture OAuth file and resolver catalog are read-only across tests in a module.
-    shared_dir = Minga.Test.TempDir.create!()
-    {:ok, shared_dir} = Minga.Project.Root.canonical_path(shared_dir)
-    credentials_dir = Path.join(shared_dir, "credentials")
-    oauth_path = Path.join(credentials_dir, "oauth.json")
-
-    oauth_payload =
-      OAuth.oauth_file_payload(%{
-        access: "fixture-access",
-        refresh: "fixture-refresh",
-        expires: System.system_time(:millisecond) + 3_600_000,
-        account_id: "fixture-account"
-      })
-
-    File.mkdir_p!(credentials_dir)
-    File.write!(oauth_path, JSON.encode!(oauth_payload))
-    File.chmod!(oauth_path, 0o600)
-
-    env =
-      Map.new(Credentials.known_providers(), fn provider ->
-        {Credentials.env_var_for(provider), nil}
-      end)
-
-    credential_opts = [
-      config_dir: credentials_dir,
-      env: env,
-      oauth_path: oauth_path
-    ]
+    credential_opts = ModelSelectionFixture.oauth_fixture_opts(Minga.Test.TempDir.create!())
 
     resolver_opts = ModelSelectionFixture.resolver_opts(model_id: "gpt-6.1-sol")
     other = ModelSelectionFixture.resolver_opts(model_id: "other-model")[:models]
@@ -72,10 +45,6 @@ defmodule MingaAgent.Test.PrefixSessionCase do
 
   setup %{credential_opts: shared_credential_opts, resolver_opts: resolver_opts} = context do
     dir = Minga.Test.TempDir.create!()
-
-    # The session retains the supplied project spelling, but reload canonicalizes plain folders.
-    # Use the real fixture path even when TMPDIR is a symlink (as on macOS).
-    {:ok, dir} = Minga.Project.Root.canonical_path(dir)
 
     credential_opts =
       maybe_private_credentials(dir, shared_credential_opts, context[:private_oauth])

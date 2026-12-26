@@ -31,8 +31,6 @@ defmodule Minga.Frontend.Adapter.GUI.Caches do
             optional({Minga.RenderModel.UI.StructuredList.surface_id(), non_neg_integer()}) =>
               tuple()
           },
-          last_install_output_drawer:
-            Minga.Frontend.Adapter.GUI.InstallOutputDrawerEncoder.cursor() | nil,
           last_task_review: term(),
           last_empty_state_fp: integer() | nil,
           last_new_project_modal_fp: integer() | nil,
@@ -40,7 +38,6 @@ defmodule Minga.Frontend.Adapter.GUI.Caches do
           last_agent_transcript: AgentTranscriptSentState.t(),
           last_subagent_peek: Minga.RenderModel.UI.SubagentPeek.t() | nil,
           last_subagent_transcript: {String.t(), AgentTranscriptSentState.t()} | nil,
-          last_output_drawer: Minga.Frontend.Adapter.GUI.OutputDrawerEncoder.cursor() | nil,
           last_edit_timeline_fp: integer() | nil,
           last_extension_overlay_fp: fingerprint() | nil,
           last_popover_cards: %{
@@ -94,7 +91,6 @@ defmodule Minga.Frontend.Adapter.GUI.Caches do
             last_agent_help_fp: nil,
             last_tasks_drawer_fp: nil,
             last_structured_lists: %{},
-            last_install_output_drawer: nil,
             last_task_review: nil,
             last_empty_state_fp: nil,
             last_new_project_modal_fp: nil,
@@ -102,7 +98,6 @@ defmodule Minga.Frontend.Adapter.GUI.Caches do
             last_agent_transcript: %AgentTranscriptSentState{},
             last_subagent_peek: nil,
             last_subagent_transcript: nil,
-            last_output_drawer: nil,
             last_edit_timeline_fp: nil,
             last_extension_overlay_fp: nil,
             last_popover_cards: %{},

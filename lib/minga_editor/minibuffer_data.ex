@@ -365,7 +365,7 @@ defmodule MingaEditor.MinibufferData do
   @spec quit_prompt(QuitPrompt.t()) :: t()
   defp quit_prompt(%QuitPrompt{} = prompt) do
     choices =
-      for {_choice, label, key} <- QuitPrompt.choices(), do: choice(label, "", key)
+      for {_choice, label, key} <- QuitPrompt.choices(prompt), do: choice(label, "", key)
 
     %__MODULE__{
       visible: true,

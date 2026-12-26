@@ -3011,13 +3011,6 @@ mod ffi_tests {
     #[test]
     fn ffi_sidebar_accessors_borrow_from_the_snapshot() {
         use minga_wire::codec::write_string8;
-        use minga_wire::generated::enums::{
-            GitFileStatus, GitRepoState, GitToastAction, GitToastLevel,
-        };
-        use minga_wire::generated::messages::{
-            EmptyList, EmptyListAction, GitStatusEntry, GitToast, GuiGitStatus,
-        };
-        use minga_wire::{Command, encode_command};
 
         fn len32(opcode: u8, body: Vec<u8>) -> Vec<u8> {
             let mut out = vec![opcode];
@@ -3055,56 +3048,6 @@ mod ffi_tests {
             tree.extend_from_slice(&[0x11, 0x22, 0x33, 4]);
         }
         frame.extend(len32(opcodes::GUI_FILE_TREE, tree));
-        frame.extend(
-            [Command::GuiGitStatus(GuiGitStatus {
-                repo_state: GitRepoState::Normal,
-                syncing: 1,
-                ahead: 2,
-                behind: 3,
-                branch: b"main".to_vec(),
-                entries: vec![
-                    GitStatusEntry {
-                        path_hash: 5,
-                        section: 1,
-                        status: GitFileStatus::Modified,
-                        path: b"lib/a.ex".to_vec(),
-                    },
-                    GitStatusEntry {
-                        section: 9,
-                        path: b"odd".to_vec(),
-                        ..GitStatusEntry::default()
-                    },
-                ],
-                toast: GitToast {
-                    present: 1,
-                    level: GitToastLevel::Error,
-                    action: GitToastAction::PullAndRetry,
-                    message: b"rejected".to_vec(),
-                    id: 44,
-                },
-                entry_base_path: b"/project".to_vec(),
-                last_commit_message: b"wip".to_vec(),
-                stash_count: 1,
-                panel_id: 8,
-                commit_target_id: 6,
-                empty: EmptyList {
-                    title: b"Nothing to commit.".to_vec(),
-                    actions: vec![EmptyListAction {
-                        id: b"push".to_vec(),
-                        key: b"P".to_vec(),
-                        label: b"Push".to_vec(),
-                    }],
-                    ..EmptyList::default()
-                },
-                ..GuiGitStatus::default()
-            })]
-            .iter()
-            .flat_map(|command| {
-                let mut out = Vec::new();
-                encode_command(command, &mut out).unwrap();
-                out
-            }),
-        );
         frame.extend_from_slice(&keyframe[keyframe.len() - 9..]);
 
         // A delta that selects row b and drops focus.
@@ -3244,86 +3187,9 @@ mod ffi_tests {
                 (false, 7, b"b".to_vec())
             );
 
-            let mut git = MingaGitStatus::default();
-            assert!(minga_chrome_snapshot_git_status(selected, &mut git));
-            assert_eq!(
-                (
-                    (
-                        git.repo_state,
-                        git.syncing,
-                        git.ahead,
-                        git.behind,
-                        text(git.branch),
-                        git.entry_count,
-                        git.has_toast,
-                        git.toast_level,
-                        git.toast_action,
-                        text(git.toast_message),
-                    ),
-                    (
-                        git.toast_id,
-                        text(git.entry_base_path),
-                        text(git.last_commit_message),
-                        git.stash_count,
-                        git.panel_id,
-                        git.commit_target_id,
-                        git.warning_count
-                    )
-                ),
-                (
-                    (
-                        0,
-                        true,
-                        2,
-                        3,
-                        b"main".to_vec(),
-                        1,
-                        true,
-                        1,
-                        1,
-                        b"rejected".to_vec(),
-                    ),
-                    (44, b"/project".to_vec(), b"wip".to_vec(), 1, 8, 6, 1)
-                )
-            );
-            let mut entry = MingaGitStatusEntry::default();
-            assert!(minga_chrome_snapshot_git_status_entry(
-                selected, 0, &mut entry
-            ));
-            assert_eq!(
-                (
-                    entry.path_hash,
-                    entry.section,
-                    entry.status,
-                    text(entry.path)
-                ),
-                (5, 1, 1, b"lib/a.ex".to_vec())
-            );
-            let mut warning = MingaBytes::default();
-            assert!(minga_chrome_snapshot_git_status_warning(
-                selected,
-                0,
-                &mut warning
-            ));
-            assert_eq!(text(warning), b"Invalid git status section: 9".to_vec());
-            let mut clean = MingaEmptyList::default();
-            assert!(minga_chrome_snapshot_git_status_empty(selected, &mut clean));
-            assert_eq!(
-                (text(clean.title), clean.action_count),
-                (b"Nothing to commit.".to_vec(), 1)
-            );
-            let mut action = MingaEmptyListAction::default();
-            assert!(minga_chrome_snapshot_git_status_empty_action(
-                selected,
-                0,
-                &mut action
-            ));
-            assert_eq!(text(action.key), b"P".to_vec());
-
             for same in [
                 minga_chrome_snapshot_same_file_tree,
                 minga_chrome_snapshot_same_file_tree_selection,
-                minga_chrome_snapshot_same_git_status,
             ] {
                 assert!(same(selected, selected) && !same(selected, empty));
             }
@@ -3333,7 +3199,6 @@ mod ffi_tests {
             assert!(!minga_chrome_snapshot_same_file_tree_selection(
                 selected, first
             ));
-            assert!(minga_chrome_snapshot_same_git_status(selected, first));
 
             minga_chrome_snapshot_free(first);
             minga_chrome_snapshot_free(selected);

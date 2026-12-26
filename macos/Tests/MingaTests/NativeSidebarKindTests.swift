@@ -10,7 +10,6 @@ struct NativeSidebarKindTests {
     @Test("known semantic kinds resolve to compiler-checked cases")
     func knownKindsResolve() {
         #expect(NativeSidebarKind("file_tree") == .fileTree)
-        #expect(NativeSidebarKind("git_status") == .gitStatus)
         #expect(NativeSidebarKind("observatory") == .observatory)
     }
 

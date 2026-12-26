@@ -11,15 +11,15 @@ use minga_wire::outbound::{
     ActMenuAction, ActMenuTarget, AgentQueueAction, ApplicationQuitDecision,
     ApplicationQuitRequest, ApprovalDecision, ConfigValue, DropTarget, EditorTextEvent,
     EvidenceBoundary, FileDialogOutcome, FontSizeAdjustment, FrameApplied, FrameRejected,
-    FrontendForeground, GitFileRef, GitSection, GuiAction, HorizontalPan, InlineObjectOperation,
-    InputBarrier, KeyPress, LogMessage, MouseEvent, NativeOutcome, NativePresentationObservation,
-    OnboardingGatewayUpdate, OperationNativeResult, Outbound, PasteEvent, PresentationLifetime,
-    PromptProportionalMetrics, QuestionActionId, QuestionIndex, QuestionStep, QueueKind, QueueRow,
-    QuitDecision, Ready, ReadyBody, RequestKeyframe, Resize, RibbonUnitKind, SINGLETON_OFFER,
-    SURFACE_EMPTY_STATE, SURFACE_NEW_PROJECT_MODAL, SURFACE_ONBOARDING, ScrollBatch,
-    ScrollDirection, SemanticActivation, SpaceLeaderGesture, StartRemedy, SubagentPeekAction,
-    TaskReviewCommand, TaskReviewDecision, TasksDrawerInput, TextCommit, TextPosition,
-    TextPresentationState, WindowRefMiss,
+    FrontendForeground, GuiAction, HorizontalPan, InlineObjectOperation, InputBarrier, KeyPress,
+    LogMessage, MouseEvent, NativeOutcome, NativePresentationObservation, OnboardingGatewayUpdate,
+    OperationNativeResult, Outbound, PasteEvent, PresentationLifetime, PromptProportionalMetrics,
+    QuestionActionId, QuestionIndex, QuestionStep, QueueKind, QueueRow, QuitDecision, Ready,
+    ReadyBody, RequestKeyframe, Resize, RibbonUnitKind, SINGLETON_OFFER, SURFACE_EMPTY_STATE,
+    SURFACE_NEW_PROJECT_MODAL, SURFACE_ONBOARDING, ScrollBatch, ScrollDirection,
+    SemanticActivation, SpaceLeaderGesture, StartRemedy, SubagentPeekAction, TaskReviewCommand,
+    TaskReviewDecision, TasksDrawerInput, TextCommit, TextPosition, TextPresentationState,
+    WindowRefMiss,
 };
 
 use crate::encode::default_macos_capabilities;
@@ -85,22 +85,6 @@ impl OutboundSlots<'_> {
             row_id: self.u64s[1],
             utf16_offset: self.u32s[1],
         }
-    }
-
-    /// A git file reference: `u64s[0]` panel, `bytes[0]` path, `u8s[0]` section.
-    fn git_file(&self) -> Option<GitFileRef> {
-        let section = match self.u8s[0] {
-            0 => GitSection::Staged,
-            1 => GitSection::Changes,
-            2 => GitSection::Untracked,
-            3 => GitSection::Conflicts,
-            _ => return None,
-        };
-        Some(GitFileRef {
-            panel_id: self.u64s[0],
-            path: self.bytes(0),
-            section,
-        })
     }
 
     /// A queue row from `u64s[index]` (id) and `u64s[index + 1]` (revision); `None` when both are zero.
@@ -367,43 +351,6 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
         },
         // execute_command: bytes[0] name.
         op::GUI_ACTION_EXECUTE_COMMAND => GuiAction::ExecuteCommand { name: s.bytes(0) },
-        // git file actions: the git file reference.
-        op::GUI_ACTION_GIT_STAGE_FILE => GuiAction::GitStageFile(s.git_file()?),
-        op::GUI_ACTION_GIT_UNSTAGE_FILE => GuiAction::GitUnstageFile(s.git_file()?),
-        op::GUI_ACTION_GIT_DISCARD_FILE => GuiAction::GitDiscardFile(s.git_file()?),
-        op::GUI_ACTION_GIT_OPEN_FILE => GuiAction::GitOpenFile(s.git_file()?),
-        op::GUI_ACTION_GIT_OPEN_DIFF => GuiAction::GitOpenDiff(s.git_file()?),
-        // git panel actions: u64s[0] panel.
-        op::GUI_ACTION_GIT_STAGE_ALL => GuiAction::GitStageAll {
-            panel_id: s.u64s[0],
-        },
-        op::GUI_ACTION_GIT_UNSTAGE_ALL => GuiAction::GitUnstageAll {
-            panel_id: s.u64s[0],
-        },
-        op::GUI_ACTION_GIT_PUSH => GuiAction::GitPush {
-            panel_id: s.u64s[0],
-        },
-        op::GUI_ACTION_GIT_PULL => GuiAction::GitPull {
-            panel_id: s.u64s[0],
-        },
-        op::GUI_ACTION_GIT_FETCH => GuiAction::GitFetch {
-            panel_id: s.u64s[0],
-        },
-        // git_commit: u64s[0] panel, flags[0] amend, bytes[0] message.
-        op::GUI_ACTION_GIT_COMMIT => GuiAction::GitCommit {
-            panel_id: s.u64s[0],
-            amend: s.flags[0],
-            message: s.bytes(0),
-        },
-        // git_commit_amend: u64s[0] panel, bytes[0] message.
-        op::GUI_ACTION_GIT_COMMIT_AMEND => GuiAction::GitCommitAmend {
-            panel_id: s.u64s[0],
-            message: s.bytes(0),
-        },
-        // git_pull_and_retry: u64s[0] toast.
-        op::GUI_ACTION_GIT_PULL_AND_RETRY => GuiAction::GitPullAndRetry {
-            toast_id: s.u64s[0],
-        },
         // find_pasteboard_search: u8s[0] direction, bytes[0] text.
         op::GUI_ACTION_FIND_PASTEBOARD_SEARCH => GuiAction::FindPasteboardSearch {
             direction: s.u8s[0],

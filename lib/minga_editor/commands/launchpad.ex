@@ -80,6 +80,7 @@ defmodule MingaEditor.Commands.Launchpad do
     if chat_row_id?(item_id) and item_id not in EmptyStateBuilder.retained_chat_ids(state) do
       state
     else
+      lp = Launchpad.put_git_status_available(lp, Launchpad.git_status_available?(state))
       run_activation(state, Launchpad.activation(lp, item_id))
     end
   end
@@ -94,6 +95,7 @@ defmodule MingaEditor.Commands.Launchpad do
   @doc "Activates a numbered recent file, project, or chat without constructing a wire item ID."
   @spec activate_number(state(), pos_integer()) :: state()
   def activate_number(%{workspace: %{launchpad: %Launchpad{} = lp}} = state, number) do
+    lp = Launchpad.put_git_status_available(lp, Launchpad.git_status_available?(state))
     chat_ids = EmptyStateBuilder.retained_chat_ids(state)
     run_activation(state, Launchpad.numbered_activation_for_chat_ids(lp, number, chat_ids))
   end
@@ -127,21 +129,24 @@ defmodule MingaEditor.Commands.Launchpad do
   def toggle_composer_focus(state), do: state
 
   @doc "Replaces the `*home*` prompt composer draft text."
-  @spec change_composer(state(), String.t()) :: state()
-  def change_composer(%{workspace: %{launchpad: %Launchpad{} = home}} = state, text)
-      when is_binary(text) do
-    case Launchpad.set_composer_text_checked(home, text) do
+  @spec change_composer(state(), String.t(), non_neg_integer()) :: state()
+  def change_composer(state, text, edit_seq \\ 0)
+
+  def change_composer(%{workspace: %{launchpad: %Launchpad{} = home}} = state, text, edit_seq)
+      when is_binary(text) and is_integer(edit_seq) and edit_seq in 0..0xFFFF_FFFF do
+    case Launchpad.set_composer_text_checked(home, text, edit_seq) do
       {:ok, updated} ->
         put_home(state, updated)
 
       {:error, :composer_limit_exceeded} ->
         state
+        |> put_home(Launchpad.bump_composer_generation(home))
         |> NoticeWorkflow.publish(Launchpad.composer_limit_notice())
         |> EditorState.reset_frontend_render_state()
     end
   end
 
-  def change_composer(state, _text), do: state
+  def change_composer(state, _text, _edit_seq), do: state
 
   @doc "Appends a newline to the `*home*` prompt composer draft text."
   @spec insert_composer_newline(state()) :: state()
@@ -317,24 +322,27 @@ defmodule MingaEditor.Commands.Launchpad do
   @spec review(state()) :: state()
   def review(state), do: Commands.execute(state, :task_review)
 
-  @doc "Updates `path_text` on the open window-level New project modal."
-  @spec new_project_modal_change(state(), String.t()) :: state()
+  @doc "Updates `path_text` on the open window-level New project modal while not submitting."
+  @spec new_project_modal_change(state(), String.t(), non_neg_integer()) :: state()
+  def new_project_modal_change(state, path_text, edit_seq \\ 0)
+
   def new_project_modal_change(
         %{
           shell_runtime: %Runtime{
             state: %{modal: {:new_project, %NewProjectPayload{submitting?: false} = payload}}
           }
         } = state,
-        path_text
+        path_text,
+        edit_seq
       )
-      when is_binary(path_text) do
+      when is_binary(path_text) and is_integer(edit_seq) and edit_seq in 0..0xFFFF_FFFF do
     ModalWorkflow.transition(
       state,
-      {:new_project, NewProjectPayload.update_path(payload, path_text)}
+      {:new_project, NewProjectPayload.update_path(payload, path_text, edit_seq)}
     )
   end
 
-  def new_project_modal_change(state, _path_text), do: state
+  def new_project_modal_change(state, _path_text, _edit_seq), do: state
 
   @doc "Submits the open window-level New project modal via `ProjectMove.start_create_project/2`."
   @spec new_project_modal_submit(state()) :: state()
@@ -524,9 +532,6 @@ defmodule MingaEditor.Commands.Launchpad do
 
   defp run_activation(state, {:command, :agent_pick_model}), do: pick_model(state)
   defp run_activation(state, {:command, :task_review}), do: review(state)
-
-  defp run_activation(state, {:command, :git_status}),
-    do: MingaEditor.Shell.Traditional.SidebarWorkflow.toggle_git_status(state)
 
   defp run_activation(state, {:command, command}), do: Commands.execute(state, command)
   defp run_activation(state, nil), do: state

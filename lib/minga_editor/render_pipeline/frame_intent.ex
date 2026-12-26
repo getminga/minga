@@ -9,7 +9,6 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   alias Minga.RenderModel.UI.OutputDrawer
   alias Minga.Session.ReviewIndex
   alias MingaEditor.Agent.TranscriptSourceTarget
-  alias MingaEditor.EffectScheduler
   alias MingaEditor.RenderPipeline.WorkspaceIntent
   alias MingaEditor.RenderModel.UI.InstallOutputDrawerBuilder
   alias MingaEditor.RenderModel.UI.SessionsSidebarBuilder
@@ -46,8 +45,6 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     :focus_tree,
     :focus_owner,
     :act_menu,
-    :diff_views,
-    :git_syncing,
     :status_bar_data,
     :highlighting,
     :semantic_tokens,
@@ -75,6 +72,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     home_recent_locations: %{},
     home_file_errors: %{},
     home_open_files: %{},
+    home_git_status_available?: false,
     conversation_title: nil,
     minga_tasks: %{},
     task_titles: %{},
@@ -121,9 +119,6 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           focus_tree: term(),
           focus_owner: Minga.RenderModel.UI.FocusOwner.t(),
           act_menu: Minga.RenderModel.UI.ActMenu.t() | :hidden,
-          diff_views: map(),
-          git_syncing: boolean(),
-          git_clean_tree: MingaEditor.GitStatus.CleanTree.facts() | nil,
           status_bar_data: term(),
           highlighting: MingaEditor.State.Highlighting.t(),
           semantic_tokens: %{pid() => MingaEditor.State.LSP.semantic_layer()},
@@ -147,6 +142,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           home_recent_locations: %{String.t() => non_neg_integer()},
           home_file_errors: %{String.t() => non_neg_integer()},
           home_open_files: %{String.t() => non_neg_integer()},
+          home_git_status_available?: boolean(),
           chat_enter_sends: boolean(),
           agent_stop_key_hint: String.t() | nil,
           ctrl_enter: boolean(),
@@ -175,7 +171,8 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           edited_paths: MapSet.t(String.t()),
           recent_locations: %{String.t() => non_neg_integer()},
           file_errors: %{String.t() => non_neg_integer()},
-          open_files: %{String.t() => non_neg_integer()}
+          open_files: %{String.t() => non_neg_integer()},
+          git_status_available?: boolean()
         }
 
   @doc "Derives the project home's frame facts from editor state."
@@ -207,7 +204,8 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       edited_paths: if(showing?, do: home_edited_paths(state), else: MapSet.new()),
       recent_locations: if(showing?, do: home_recent_locations(state), else: %{}),
       file_errors: if(showing?, do: home_file_errors(state), else: %{}),
-      open_files: if(showing?, do: home_open_files(state), else: %{})
+      open_files: if(showing?, do: home_open_files(state), else: %{}),
+      git_status_available?: Launchpad.git_status_available?(state)
     }
   end
 
@@ -266,10 +264,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       focus_tree: state.render.focus_tree,
       focus_owner: focus_owner,
       agent_stop_key_hint: MingaEditor.Input.Scoped.agent_stop_key_hint(state, focus_owner),
-      act_menu: act_menu(Runtime.state(state.shell_runtime)),
-      diff_views: state.git.diff_views,
-      git_syncing: EffectScheduler.active_activity?(state.effect_scheduler, :git_syncing),
-      git_clean_tree: MingaEditor.Shell.Traditional.SidebarWorkflow.clean_tree_facts(state),
+      act_menu: act_menu(Runtime.state(state.shell_runtime), state.session.pending_quit),
       status_bar_data: safe_status_bar_data(state, file_identities, focus_owner),
       highlighting: state.parser.highlighting,
       semantic_tokens: state.lsp.semantic_tokens,
@@ -293,6 +288,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       home_recent_locations: home.recent_locations,
       home_file_errors: home.file_errors,
       home_open_files: home.open_files,
+      home_git_status_available?: home.git_status_available?,
       conversation_title: conversation_title(state),
       minga_tasks: minga_tasks(state),
       task_titles: task_titles(state),
@@ -364,15 +360,17 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
         do: {id, Entry.title(entry)}
   end
 
-  @spec act_menu(term()) :: Minga.RenderModel.UI.ActMenu.t() | :hidden
-  defp act_menu(%ShellState{act_menu: menu, modal: modal}) when menu != nil do
+  @spec act_menu(term(), term()) :: Minga.RenderModel.UI.ActMenu.t() | :hidden
+  defp act_menu(_shell, pending_quit) when pending_quit != nil, do: :hidden
+
+  defp act_menu(%ShellState{act_menu: menu, modal: modal}, nil) when menu != nil do
     case MingaEditor.State.ModalOverlay.tag(modal) do
       :conflict -> :hidden
       _parent -> ActMenu.model(menu)
     end
   end
 
-  defp act_menu(_shell), do: :hidden
+  defp act_menu(_shell, _pending_quit), do: :hidden
 
   # The tasks the project home lists, from the shared task model; none while the home is not shown.
   @spec home_tasks(EditorState.t()) :: [MingaEditor.State.Launchpad.task()]
@@ -694,9 +692,17 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
          %EditorState{shell_runtime: %Runtime{state: %ShellState{} = shell}} = state,
          focused?
        ) do
-    drawer = ShellState.install_output_drawer(shell)
-    job = drawer && MingaEditor.State.Feedback.extension_install(state.feedback, drawer.name)
-    StructuredListBuilder.build_install_output(drawer, job, focused?)
+    cond do
+      drawer = ShellState.install_output_drawer(shell) ->
+        job = MingaEditor.State.Feedback.extension_install(state.feedback, drawer.name)
+        StructuredListBuilder.build_install_output(drawer, job, focused?)
+
+      extensions = ShellState.extensions_drawer(shell) ->
+        StructuredListBuilder.build_extensions(extensions, focused?)
+
+      true ->
+        Minga.RenderModel.UI.StructuredList.hidden(:install_output)
+    end
   end
 
   defp install_output_list(%EditorState{}, _focused?),

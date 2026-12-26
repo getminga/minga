@@ -456,6 +456,10 @@ struct MingaMenuCommands: Commands {
     private var connected: Bool { encoder != nil }
     private var modalOwnsInput: Bool { appState.gui.newProjectModalState.visible }
     private var menuCommandsAvailable: Bool { connected && !modalOwnsInput }
+    private var gitStatusToggleAvailable: Bool {
+        menuCommandsAvailable
+            && appState.gui.menuBarState.items.contains { $0.command == "git_status_toggle" }
+    }
     private var latencyHUDState: LatencyHUDState { appState.gui.latencyHUDState }
 
     private func sendMenuCommand(_ command: String) {
@@ -469,6 +473,10 @@ struct MingaMenuCommands: Commands {
                 appState.gui.settingsState.selectedTab = .externalTools
                 openSettings()
             }
+            Button("Restart Minga") {
+                sendMenuCommand("restart_editor")
+            }
+            .disabled(!menuCommandsAvailable)
         }
 
         CommandGroup(replacing: .undoRedo) {
@@ -575,10 +583,10 @@ struct MingaMenuCommands: Commands {
             .disabled(!menuCommandsAvailable)
             // The modeline carries state, not panel toggles; these panels open from here by mouse and from their leader keys.
             Button("Toggle Git Status") {
-                guard menuCommandsAvailable else { return }
-                encoder?.send(.togglePanel(panel: 2))
+                guard gitStatusToggleAvailable else { return }
+                sendMenuCommand("git_status_toggle")
             }
-            .disabled(!menuCommandsAvailable)
+            .disabled(!gitStatusToggleAvailable)
             Button("Show Messages") { sendMenuCommand("view_messages") }
                 .disabled(!menuCommandsAvailable)
             Button("Show Warnings") { sendMenuCommand("view_warnings") }
@@ -782,6 +790,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             manager.onNormalExit = { [weak self] in
                 guard let self, self.beamManager?.isShuttingDown != true else { return }
                 self.quitFarewell.complete { NSApp.terminate(nil) }
+            }
+            manager.onIntentionalRestart = { [weak self] in
+                guard let self else { return }
+                self.appState.startup = .starting
+                self.appState.compilingExtension = nil
             }
             manager.start(onStartupFailure: { [weak self] in self?.presentStartupProcessFailure($0) })
             if let input = manager.readHandle, let output = manager.writeHandle {

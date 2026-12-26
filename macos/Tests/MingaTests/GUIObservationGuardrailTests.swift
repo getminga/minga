@@ -77,7 +77,6 @@ struct GUIObservationGuardrailTests {
         "Sources/Views/Shared/LocalPresentationStore.swift#LocalPresentationStore": "local presentation identity owner",
         "Sources/Views/Shared/ThemeColors.swift#ThemeColors": "observable theme slots",
         "Sources/Views/Sidebar/FileTreeState.swift#FileTreeState": "protocol presentation owner",
-        "Sources/Views/Sidebar/GitStatusState.swift#GitStatusState": "protocol presentation owner",
         "Sources/Views/Sidebar/SidebarHostState.swift#SidebarHostState": "protocol presentation owner",
     ]
 
@@ -100,7 +99,7 @@ struct GUIObservationGuardrailTests {
         "Sources/Views/EditorChrome/FeedbackState.swift: @ObservationIgnored private var holdTask: Task<Void, Never>?": "task lifecycle handle, not rendered state",
         "Sources/Views/EditorChrome/FeedbackState.swift: @ObservationIgnored private var lastMessage = \"\"": "feedback timing cache; rendered fields remain observed",
         "Sources/Views/EditorChrome/FeedbackState.swift: @ObservationIgnored private var showTask: Task<Void, Never>?": "task lifecycle handle, not rendered state",
-        "Sources/Views/EditorChrome/FeedbackState.swift: @ObservationIgnored private var spinnerOnTime: ContinuousClock.Instant?": "timing bookkeeping, not rendered state",
+        "Sources/Views/EditorChrome/FeedbackState.swift: @ObservationIgnored private var spinnerOnTime: Duration?": "timing bookkeeping, not rendered state",
         "Sources/Views/EditorChrome/StatusBarState.swift: @ObservationIgnored public var announce: @MainActor (String) -> Void = { message in": "VoiceOver announcement callback that tests replace, not rendered state",
         "Sources/Views/EditorChrome/TasksDrawerState.swift: @ObservationIgnored public let keyboardPresentation = ApprovalKeyboardPresentation()": "native keyboard draw receipt, not rendered state",
         "Sources/Views/EditorChrome/TasksDrawerState.swift: @ObservationIgnored public let requestPresentation = ApprovalKeyboardPresentation()": "native request draw receipt, not rendered state",

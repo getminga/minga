@@ -104,7 +104,10 @@ defmodule MingaEditor.Agent.ModelChoices do
   @spec catalog_provider(ModelSelection.Route.request_provider()) :: String.t()
   defp catalog_provider(:apple), do: "On device"
   defp catalog_provider(:openai_codex), do: "ChatGPT"
-  defp catalog_provider(provider), do: "#{provider} API"
+  defp catalog_provider(:anthropic), do: "Anthropic API"
+  defp catalog_provider(:openai), do: "OpenAI API"
+  defp catalog_provider(:google), do: "Google API"
+  defp catalog_provider(provider), do: "#{String.capitalize(Atom.to_string(provider))} API"
 
   @spec level_for(ModelSelection.t(), boolean(), [String.t()], remembered()) :: String.t() | nil
   defp level_for(_selection, _current?, [], _remembered), do: nil

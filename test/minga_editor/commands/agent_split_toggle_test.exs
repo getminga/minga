@@ -114,7 +114,7 @@ defmodule MingaEditor.Commands.AgentSplitToggleTest do
             activated
 
           :click ->
-            GuiActionHandler.dispatch(state, {:hover_open_action, popup.offer_id, :open})
+            GuiActionHandler.dispatch(state, {:surface_action, 128, popup.offer_id, "open", 0})
         end
 
       assert Conversations.focused_id(activated) == id

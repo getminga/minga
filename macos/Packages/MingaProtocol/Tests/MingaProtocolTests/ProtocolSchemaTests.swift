@@ -158,18 +158,13 @@ struct ProtocolSchemaSwiftTests {
         let schema = try loadSchema()
         try expectOpcodes(schema, "gui_semantic", [
             ("gui_window_content", OP_GUI_WINDOW_CONTENT),
-            ("gui_hover_popup", OP_GUI_HOVER_POPUP),
-            ("gui_signature_help", OP_GUI_SIGNATURE_HELP),
-            ("gui_float_popup", OP_GUI_FLOAT_POPUP),
             ("gui_split_separators", OP_GUI_SPLIT_SEPARATORS),
             ("gui_git_status", OP_GUI_GIT_STATUS),
             ("gui_notifications", OP_GUI_NOTIFICATIONS),
-            ("gui_hover_action", OP_GUI_HOVER_ACTION),
             ("gui_config_state", OP_GUI_CONFIG_STATE),
             ("gui_observatory", OP_GUI_OBSERVATORY),
             ("gui_edit_timeline", OP_GUI_EDIT_TIMELINE),
             ("gui_extension_overlay", OP_GUI_EXTENSION_OVERLAY),
-            ("gui_extension_panel", OP_GUI_EXTENSION_PANEL),
             ("gui_search_state", OP_GUI_SEARCH_STATE),
             ("gui_sidebars", OP_GUI_SIDEBARS),
             ("gui_window_overlay_delta", OP_GUI_WINDOW_OVERLAY_DELTA),
@@ -177,7 +172,7 @@ struct ProtocolSchemaSwiftTests {
             ("gui_window_rows_delta", OP_GUI_WINDOW_ROWS_DELTA),
             ("gui_surface_layout", OP_GUI_SURFACE_LAYOUT)
         ])
-        try expectOpcodes(schema, "gui_semantic", [("gui_request", OP_GUI_REQUEST), ("gui_output_drawer", OP_GUI_OUTPUT_DRAWER), ("gui_which_key_panel", OP_GUI_WHICH_KEY_PANEL)])
+        try expectOpcodes(schema, "gui_semantic", [("gui_request", OP_GUI_REQUEST), ("gui_which_key_panel", OP_GUI_WHICH_KEY_PANEL)])
     }
 
     @Test("GUI action sub-opcode constants match schema")
@@ -185,7 +180,6 @@ struct ProtocolSchemaSwiftTests {
         let schema = try loadSchema()
         try expectGuiActions(schema, [
             ("toggle_panel", GUI_ACTION_TOGGLE_PANEL),
-            ("output_drawer_action", GUI_ACTION_OUTPUT_DRAWER_ACTION),
             ("open_file", GUI_ACTION_OPEN_FILE), ("file_tree_collapse_all", GUI_ACTION_FILE_TREE_COLLAPSE_ALL),
             ("file_tree_refresh", GUI_ACTION_FILE_TREE_REFRESH), ("agent_tool_toggle", GUI_ACTION_AGENT_TOOL_TOGGLE),
             ("execute_command", GUI_ACTION_EXECUTE_COMMAND), ("semantic_item_activate", GUI_ACTION_SEMANTIC_ITEM_ACTIVATE),
@@ -202,13 +196,12 @@ struct ProtocolSchemaSwiftTests {
             ("cmd_cut", GUI_ACTION_CMD_CUT), ("git_push", GUI_ACTION_GIT_PUSH),
             ("git_pull", GUI_ACTION_GIT_PULL), ("git_fetch", GUI_ACTION_GIT_FETCH),
             ("git_commit_amend", GUI_ACTION_GIT_COMMIT_AMEND), ("git_pull_and_retry", GUI_ACTION_GIT_PULL_AND_RETRY),
-            ("hover_open_action", GUI_ACTION_HOVER_OPEN_ACTION),
             ("file_tree_drop", GUI_ACTION_FILE_TREE_DROP), ("fold_toggle_at_line", GUI_ACTION_FOLD_TOGGLE_AT_LINE),
             ("git_open_diff", GUI_ACTION_GIT_OPEN_DIFF), ("config_update", GUI_ACTION_CONFIG_UPDATE),
             ("config_query", GUI_ACTION_CONFIG_QUERY), ("notification_dismiss", GUI_ACTION_NOTIFICATION_DISMISS),
             ("notification_action", GUI_ACTION_NOTIFICATION_ACTION), ("power_thermal_state", GUI_ACTION_POWER_THERMAL_STATE),
             ("observatory_inspect", GUI_ACTION_OBSERVATORY_INSPECT),
-            ("font_size_adjust", GUI_ACTION_FONT_SIZE_ADJUST), ("extension_panel_action", GUI_ACTION_EXTENSION_PANEL_ACTION),
+            ("font_size_adjust", GUI_ACTION_FONT_SIZE_ADJUST),
             ("search_query", GUI_ACTION_SEARCH_QUERY), ("search_next", GUI_ACTION_SEARCH_NEXT),
             ("search_prev", GUI_ACTION_SEARCH_PREV), ("search_replace", GUI_ACTION_SEARCH_REPLACE),
             ("search_replace_all", GUI_ACTION_SEARCH_REPLACE_ALL), ("search_dismiss", GUI_ACTION_SEARCH_DISMISS),

@@ -47,7 +47,6 @@ defmodule Minga.Command.Registry do
     MingaEditor.Commands.RemoteFiles,
     MingaEditor.Commands.RemoteMessages,
     MingaEditor.Commands.FileTree,
-    MingaEditor.Commands.GitStatus,
     MingaEditor.Commands.Testing,
     MingaEditor.Commands.Extensions,
     MingaEditor.Commands.ErrorCard,

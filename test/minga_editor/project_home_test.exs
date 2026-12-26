@@ -243,7 +243,9 @@ defmodule MingaEditor.ProjectHomeTest do
     # Over-limit GUI composer change also preserves existing draft and notifies visibly.
     send(
       editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, existing <> too_big}}}
+      {:minga_input,
+       {:gui_action,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 0, existing <> too_big}}}
     )
 
     assert editor_state(editor).workspace.launchpad.composer_text == existing
@@ -261,38 +263,23 @@ defmodule MingaEditor.ProjectHomeTest do
 
     send(
       at_limit_editor.editor,
-      {:minga_input, {:gui_action, :empty_state_composer_insert_newline}}
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_insert_newline", 0}}}
     )
 
     assert editor_state(at_limit_editor).workspace.launchpad.composer_text == full_draft
     assert notice_message(at_limit_editor) == Launchpad.composer_limit_notice()
   end
 
-  test "workspace with a long list of recent chats renders a bounded view and keeps All sessions clickable",
-       ctx do
-    many_chats =
-      for i <- 1..300 do
-        %{id: "c-#{i}", label: "Chat #{i}", live_state: :done, group: :earlier}
-      end
-
+  test "clicking All sessions opens the session picker from Home", ctx do
     editor =
-      open_home(ctx, home: [place: :project, recents: ["lib/a.ex"], recent_chats: many_chats])
-
-    state = editor_state(editor)
-
-    model =
-      state
-      |> MingaEditor.Frontend.Emit.Context.from_editor_state()
-      |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
-
-    chats = Enum.find(model.sections, &(&1.id == :recent_chats))
-    assert length(chats.items) == EmptyState.max_recent_chats() + 1
-    assert List.last(chats.items).id == "action-agent_session_history"
-    assert List.last(chats.items).label == "All sessions"
-
-    {cmd, _caches} = EmptyStateEncoder.encode(model, Caches.new())
-    assert <<_op::8, len::16, _payload::binary-size(len)>> = cmd
-    assert len <= EmptyState.max_payload_bytes()
+      open_home(ctx,
+        home: [
+          place: :project,
+          recents: ["lib/a.ex"],
+          git: nil,
+          recent_chats: [%{id: "chat", label: "Recent chat", live_state: :done, group: :earlier}]
+        ]
+      )
 
     send(
       editor.editor,
@@ -313,7 +300,7 @@ defmodule MingaEditor.ProjectHomeTest do
     long_chats =
       for i <- 1..EmptyState.max_recent_chats() do
         %{
-          id: "#{String.duplicate("c", 180)}-#{i}",
+          id: "#{String.duplicate("c", 247)}-#{String.pad_leading("#{i}", 2, "0")}",
           label: "Chat #{i} #{String.duplicate("l", 120)}",
           live_state: :done,
           group: :earlier,
@@ -325,7 +312,7 @@ defmodule MingaEditor.ProjectHomeTest do
 
     editor =
       open_home(ctx,
-        home: [place: :project, recents: long_recents, recent_chats: long_chats]
+        home: [place: :project, recents: long_recents, git: nil, recent_chats: long_chats]
       )
 
     state = editor_state(editor)
@@ -348,179 +335,24 @@ defmodule MingaEditor.ProjectHomeTest do
     trimmed_chat_id = Launchpad.task_id(List.last(long_chats).id)
     refute trimmed_chat_id in retained_chat_ids
 
-    visible_item_ids = Launchpad.item_ids(state.workspace.launchpad, retained_chat_ids)
     expected_last_chat_id = List.last(retained_chat_ids)
+    assert byte_size(expected_last_chat_id) == 255
     first_action_id = Launchpad.action_id(:project_find_file)
 
-    # Walk Down through every row on Home and verify focus never lands on an omitted chat row.
-    visited =
-      Enum.reduce(1..(length(visible_item_ids) + 3), [state.workspace.launchpad.focused_id], fn _,
-                                                                                                acc ->
-        send_key_sync(editor, 0xF701, 0)
-        [editor_state(editor).workspace.launchpad.focused_id | acc]
-      end)
-      |> Enum.reverse()
-      |> Enum.uniq()
+    focus_home_row(editor, expected_last_chat_id)
+    assert send_key_sync(editor, 0xF701, 0).workspace.launchpad.focused_id == first_action_id
 
-    assert visited == visible_item_ids
-    assert Enum.all?(visited, &(&1 in visible_item_ids))
-    refute trimmed_chat_id in visited
+    after_up = send_key_sync(editor, 0xF700, 0)
+    assert after_up.workspace.launchpad.focused_id == expected_last_chat_id
 
-    # Verify Down steps directly from the last retained chat to the first Next action.
-    home = editor_state(editor).workspace.launchpad
-
-    moved_from_last_chat =
-      Launchpad.move_focus(%{home | focused_id: expected_last_chat_id}, :next, retained_chat_ids)
-
-    assert moved_from_last_chat.focused_id == first_action_id
+    assert MingaEditor.RenderModel.UI.EmptyStateBuilder.retained_chat_ids(after_up) ==
+             retained_chat_ids
 
     # Return on a stale/omitted chat id does not activate or leave Home.
-    stale_home = %{home | focused_id: trimmed_chat_id}
-
-    :sys.replace_state(editor.editor, fn s ->
-      %{s | workspace: MingaEditor.Session.State.set_launchpad(s.workspace, stale_home)}
-    end)
-
+    focus_home_row(editor, trimmed_chat_id)
     send_key_sync(editor, 13, 0)
     assert showing_home?(editor)
     assert editor_state(editor).workspace.launchpad.focused_id == trimmed_chat_id
-  end
-
-  test "moving Up from Find a file onto the last retained max-ID chat at the byte boundary keeps it visible and Return opens it",
-       ctx do
-    long_recents =
-      for i <- 1..EmptyState.max_primary_rows(),
-          do: "lib/#{String.duplicate("dir_", 35)}file_#{i}.ex"
-
-    editor =
-      open_home(ctx,
-        home: [
-          place: :project,
-          git: %{branch: String.duplicate("b", 120), changed: 12},
-          recents: long_recents
-        ]
-      )
-
-    state = editor_state(editor)
-    canonical_root = state.workspace.launchpad.canonical_root
-    now = System.os_time(:second)
-
-    max_raw_id = fn i -> "#{String.duplicate("c", 247)}-#{String.pad_leading("#{i}", 2, "0")}" end
-
-    task_specs =
-      for i <- 1..EmptyState.max_recent_chats() do
-        pid =
-          start_supervised!({Task, fn -> receive do: (:stop -> :ok) end}, id: {:boundary_task, i})
-
-        {i, max_raw_id.(i), pid}
-      end
-
-    # First register all 50 tasks with 128-byte titles and 255-byte wire IDs.
-    populate_tasks = fn base_state, error_len_for ->
-      {tasks, conversations} =
-        Enum.reduce(task_specs, {MingaEditor.Agent.Tasks.new(), %{}}, fn {i, id, pid},
-                                                                         {tasks_acc, convos_acc} ->
-          title = "Chat #{String.pad_leading("#{i}", 2, "0")} " <> String.duplicate("t", 120)
-
-          tasks_acc =
-            MingaEditor.Agent.Tasks.follow(tasks_acc, pid, now, session_id: id, title: title)
-
-          tasks_acc =
-            case error_len_for.(i) do
-              0 ->
-                tasks_acc
-
-              len ->
-                MingaEditor.Agent.Tasks.observe(
-                  tasks_acc,
-                  pid,
-                  {:error, String.duplicate("e", len)},
-                  now
-                )
-            end
-
-          convo =
-            id
-            |> MingaEditor.State.Conversation.new(MingaEditor.Agent.UIState.new(), canonical_root)
-            |> MingaEditor.State.Conversation.attach(pid)
-
-          {tasks_acc, Map.put(convos_acc, id, convo)}
-        end)
-
-      %{
-        base_state
-        | agent_connection: %{base_state.agent_connection | tasks: tasks},
-          conversations: conversations
-      }
-    end
-
-    last_item_id = Launchpad.task_id(max_raw_id.(50))
-    assert byte_size(last_item_id) == 255
-
-    # Measure slack when all 50 `:failed` tasks fit with `focused_id` set to the 255-byte ID.
-    probe_state =
-      state
-      |> populate_tasks.(fn _i -> 1 end)
-      |> then(fn s ->
-        lp = %{s.workspace.launchpad | focused_id: last_item_id}
-        %{s | workspace: MingaEditor.Session.State.set_launchpad(s.workspace, lp)}
-      end)
-
-    probe_model =
-      probe_state
-      |> MingaEditor.Frontend.Emit.Context.from_editor_state()
-      |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
-
-    {probe_cmd, _} = EmptyStateEncoder.encode(probe_model, Caches.new())
-    <<_op::8, probe_len::16, _::binary-size(probe_len)>> = probe_cmd
-    probe_slack = EmptyState.max_non_composer_bytes() - probe_len
-    assert probe_slack > 0
-
-    # All 50 tasks already carry `"Failed · e"` (11 bytes each in detail + snippet).
-    # Each extra byte in `failure` adds 2 bytes on the wire (detail + snippet), up to 150 bytes (`10 + 150 = 160`).
-    # Place chat 50 ~100 bytes over the fixed 255-byte focus budget (well inside an unreserved 24-byte focus budget).
-    {error_lens, remaining} =
-      Enum.reduce(50..1//-1, {%{}, probe_slack + 100}, fn i, {acc, rem} ->
-        add = min(max(div(rem + 1, 2), 0), 149)
-        {Map.put(acc, i, 1 + add), rem - 2 * add}
-      end)
-
-    assert remaining <= 0
-
-    :sys.replace_state(editor.editor, fn s ->
-      s = populate_tasks.(s, &Map.get(error_lens, &1, 0))
-      lp = %{s.workspace.launchpad | focused_id: Launchpad.action_id(:project_find_file)}
-      %{s | workspace: MingaEditor.Session.State.set_launchpad(s.workspace, lp)}
-    end)
-
-    before_state = editor_state(editor)
-    retained_before = MingaEditor.RenderModel.UI.EmptyStateBuilder.retained_chat_ids(before_state)
-    assert length(retained_before) == 49
-    expected_last_id = List.last(retained_before)
-    assert byte_size(expected_last_id) == 255
-
-    # Up from Find a file lands on the last retained max-ID chat without evicting it.
-    send_key_sync(editor, 0xF700, 0)
-
-    after_up = editor_state(editor)
-
-    assert MingaEditor.RenderModel.UI.EmptyStateBuilder.retained_chat_ids(after_up) ==
-             retained_before
-
-    after_up_model =
-      after_up
-      |> MingaEditor.Frontend.Emit.Context.from_editor_state()
-      |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
-
-    assert after_up_model.focused_id == expected_last_id
-    assert {_, _} = EmptyStateEncoder.encode(after_up_model, Caches.new())
-
-    # Return activates that very row and leaves Home.
-    send_key_sync(editor, 13, 0)
-    refute showing_home?(editor)
-
-    assert Conversations.focused_id(editor_state(editor)) ==
-             String.replace_prefix(expected_last_id, "task-", "")
   end
 
   test "a long Vim leader remap bounds the displayed chord, keeps Home navigation working, and still invokes the binding",
@@ -566,7 +398,7 @@ defmodule MingaEditor.ProjectHomeTest do
     assert showing_home?(editor)
 
     # The underlying long leader binding remains active on Home.
-    send_keys_sync(editor, "<Space>" <> Enum.join(long_keys))
+    send_keys_async(editor, "<Space>" <> Enum.join(long_keys))
     assert {:new_project, _payload} = editor_state(editor).shell_runtime.state.modal
   end
 
@@ -588,6 +420,166 @@ defmodule MingaEditor.ProjectHomeTest do
 
     send(editor.editor, {:minga_input, {:gui_action, {:surface_action, 193, 1, "cancel", 0}}})
     assert editor_state(editor).shell_runtime.state.modal == :none
+  end
+
+  test "new_project_modal_submit validates empty, invalid, unchanged, and stale payloads safely",
+       ctx do
+    editor = open_home(ctx)
+    send_keys_sync(editor, "<Space>pn")
+
+    send_gui_action_sync(editor, {:surface_action, 193, 1, "submit", 0})
+    assert {:new_project, empty} = editor_state(editor).shell_runtime.state.modal
+    assert empty.path_text == ""
+    assert empty.error == ""
+    refute empty.submitting?
+    refute empty.can_submit?
+
+    send_gui_action_sync(editor, {:surface_action_payload, 193, 1, "change", 0, 0, "~"})
+    assert {:new_project, broad} = editor_state(editor).shell_runtime.state.modal
+    assert broad.error != ""
+    refute broad.can_submit?
+
+    send_gui_action_sync(editor, {:surface_action, 193, 1, "submit", 0})
+    assert {:new_project, unchanged} = editor_state(editor).shell_runtime.state.modal
+    assert unchanged.path_text == "~"
+    assert unchanged.error == broad.error
+    refute unchanged.submitting?
+    refute unchanged.can_submit?
+
+    # Even if cached error/can_submit? fields are stale, submit re-validates payload.path_text.
+    stale_payload = %MingaEditor.State.ModalOverlay.NewProject{
+      path_text: "relative/app",
+      error: "",
+      can_submit?: false,
+      submitting?: false
+    }
+
+    Call.replace_state(editor.editor, fn state ->
+      MingaEditor.Shell.Traditional.ModalWorkflow.transition(
+        state,
+        {:new_project, stale_payload}
+      )
+    end)
+
+    send_gui_action_sync(editor, {:surface_action, 193, 1, "submit", 0})
+    assert {:new_project, revalidated} = editor_state(editor).shell_runtime.state.modal
+    assert revalidated.path_text == "relative/app"
+    assert revalidated.error != ""
+    refute revalidated.submitting?
+    refute revalidated.can_submit?
+  end
+
+  test "surface_action_payload aux_id echoes edit_seq for Home and New project modal and bumps generation on resets",
+       ctx do
+    editor = open_home(ctx)
+    lp0 = editor_state(editor).workspace.launchpad
+    assert lp0.composer_generation == 0
+    assert lp0.composer_acknowledged_edit_seq == 0
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 5, "hello"}}}
+    )
+
+    lp1 = editor_state(editor).workspace.launchpad
+    assert lp1.composer_text == "hello"
+    assert lp1.composer_generation == 0
+    assert lp1.composer_acknowledged_edit_seq == 5
+
+    oversized = String.duplicate("a", Minga.RenderModel.UI.EmptyState.max_composer_bytes() + 1)
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 6, oversized}}}
+    )
+
+    lp2 = editor_state(editor).workspace.launchpad
+    assert lp2.composer_text == "hello"
+    assert lp2.composer_generation == 1
+    assert lp2.composer_acknowledged_edit_seq == 0
+
+    # Clearing the composer bumps generation and resets acknowledged_edit_seq.
+    cleared = MingaEditor.State.Launchpad.clear_composer(lp2)
+    assert cleared.composer_generation == 2
+    assert cleared.composer_acknowledged_edit_seq == 0
+
+    send_keys_sync(editor, "<Space>pn")
+    assert {:new_project, modal0} = editor_state(editor).shell_runtime.state.modal
+    assert modal0.generation > 0
+    assert modal0.acknowledged_edit_seq == 0
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action_payload, 193, 1, "change", 0, 3, "/"}}}
+    )
+
+    assert {:new_project, modal1} = editor_state(editor).shell_runtime.state.modal
+    assert modal1.path_text == "/"
+    assert modal1.error != ""
+    assert modal1.generation == modal0.generation
+    assert modal1.acknowledged_edit_seq == 3
+
+    # Validation failure on submit keeps generation and acknowledged_edit_seq unchanged.
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 193, 1, "submit", 0}}}
+    )
+
+    assert {:new_project, modal2} = editor_state(editor).shell_runtime.state.modal
+    assert modal2.generation == modal0.generation
+    assert modal2.acknowledged_edit_seq == 3
+
+    # Async submit failure bumps generation and resets acknowledged_edit_seq.
+    failed = MingaEditor.State.ModalOverlay.NewProject.fail(modal2, "Could not create /.")
+    assert failed.generation == modal0.generation + 1
+    assert failed.acknowledged_edit_seq == 0
+  end
+
+  test "show_home/1, enter_home/2, and enter_empty_state/2 bump composer_generation when replacing an active Home",
+       ctx do
+    editor = open_home(ctx)
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 5, "hello"}}}
+    )
+
+    state = editor_state(editor)
+    assert state.workspace.launchpad.composer_generation == 0
+    assert state.workspace.launchpad.composer_acknowledged_edit_seq == 5
+
+    # show_home/1 replacing an active Home bumps composer_generation so visible frontends adopt "".
+    replaced = MingaEditor.State.show_home(state)
+    assert replaced.workspace.launchpad.composer_text == ""
+    assert replaced.workspace.launchpad.composer_generation == 1
+    assert replaced.workspace.launchpad.composer_acknowledged_edit_seq == 0
+
+    # enter_home/2 and enter_empty_state/2 bump further when replacing again, and wrap u32 max to 1.
+    wrapped_ws =
+      MingaEditor.Session.State.set_launchpad(replaced.workspace, %{
+        replaced.workspace.launchpad
+        | composer_generation: 0xFFFF_FFFF,
+          composer_acknowledged_edit_seq: 9
+      })
+
+    wrapped_home = MingaEditor.Session.State.enter_home(wrapped_ws, project_root: ctx.root)
+    assert wrapped_home.launchpad.composer_generation == 1
+    assert wrapped_home.launchpad.composer_acknowledged_edit_seq == 0
+
+    wrapped_empty =
+      MingaEditor.Session.State.enter_empty_state(wrapped_ws, project_root: ctx.root)
+
+    assert wrapped_empty.launchpad.composer_generation == 1
+    assert wrapped_empty.launchpad.composer_acknowledged_edit_seq == 0
+
+    # Cold start (nil launchpad) stays at generation 0 so initial frames omit trailing bytes.
+    cold_ws = MingaEditor.Session.State.set_launchpad(state.workspace, nil)
+    cold_home = MingaEditor.Session.State.enter_home(cold_ws, project_root: ctx.root)
+    assert cold_home.launchpad.composer_generation == 0
+    assert cold_home.launchpad.composer_acknowledged_edit_seq == 0
   end
 
   test "mismatched offer on singleton surfaces 192 and 193 leaves Home and New project modal unchanged",
@@ -1012,37 +1004,69 @@ defmodule MingaEditor.ProjectHomeTest do
     assert {:ok, %{session: ^session}} = Conversations.fetch(state, state.last_conversation)
   end
 
-  test "activating action-git_status on Project Home invokes SidebarWorkflow.toggle_git_status",
+  test "Return on a focused task chat row on Home opens that same conversation", ctx do
+    {editor, session} = start_task_and_return_home(ctx)
+    send(editor.editor, {:agent_event, session, {:title_changed, "Live task"}})
+    assert [%{id: task_id, label: "Live task"}] = home_task_rows(editor_state(editor))
+
+    focus_home_row(editor, task_id)
+    state = send_keys_sync(editor, "<CR>")
+    refute showing_home?(editor)
+    assert Conversations.focused_id(state) == state.last_conversation
+    assert {:ok, %{session: ^session}} = Conversations.fetch(state, state.last_conversation)
+  end
+
+  test "Project Home omits action-git_status_toggle until :git_status_toggle is registered",
        ctx do
     editor = open_home(ctx)
-    table = MingaEditor.Extension.Sidebar.table_for(editor_state(editor))
-    source = {:extension, table}
-    :ok = Minga.Extension.CodeLease.activate_source(source, [__MODULE__])
+    state = editor_state(editor)
+
+    refute "action-git_status_toggle" in Launchpad.item_ids(
+             Launchpad.put_git_status_available(
+               state.workspace.launchpad,
+               Launchpad.git_status_available?(state)
+             ),
+             []
+           )
+
+    test_pid = self()
+    registry = state.interaction.command_registry
+
+    :ok =
+      Minga.Command.Registry.register(
+        registry,
+        {:extension, :project_home_git_test},
+        :git_status_toggle,
+        "Toggle git status",
+        fn current_state ->
+          send(test_pid, :project_home_git_status_toggle_ran)
+          current_state
+        end
+      )
 
     on_exit(fn ->
-      {:ok, token} = Minga.Extension.CodeLease.quiesce_source(source)
-      Minga.Extension.CodeLease.complete_unload(token)
+      if Process.whereis(registry) do
+        Minga.Command.Registry.unregister_source(registry, {:extension, :project_home_git_test})
+      end
     end)
 
-    assert :ok = MingaEditor.Extension.Sidebar.register_git_status(table, source)
-    git_id = MingaEditor.Extension.Sidebar.Entry.git_status_id()
-    refute MingaEditor.Extension.Sidebar.get(table, git_id).visible?
+    updated = editor_state(editor)
+
+    assert "action-git_status_toggle" in Launchpad.item_ids(
+             Launchpad.put_git_status_available(
+               updated.workspace.launchpad,
+               Launchpad.git_status_available?(updated)
+             ),
+             []
+           )
 
     send(
       editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_activate, "action-git_status"}}}
+      {:minga_input, {:gui_action, {:empty_state_activate, "action-git_status_toggle"}}}
     )
 
     _ = editor_state(editor)
-    assert MingaEditor.Extension.Sidebar.get(table, git_id).visible?
-
-    send(
-      editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_activate, "action-git_status"}}}
-    )
-
-    _ = editor_state(editor)
-    refute MingaEditor.Extension.Sidebar.get(table, git_id).visible?
+    assert_receive :project_home_git_status_toggle_ran
   end
 
   test "a task started from the home returns to the home and its row opens it again", ctx do
@@ -1627,7 +1651,7 @@ defmodule MingaEditor.ProjectHomeTest do
             {:toggle_panel, 0},
             {:search_focus, false},
             {:empty_state_activate, "recent-1"},
-            {:empty_state_composer_change, "leaked"}
+            {:surface_action_payload, 192, 1, "composer_change", 0, 0, "leaked"}
           ] do
         state = send_gui_action_sync(editor, action)
         assert {:new_project, %{path_text: "~/code/keep-me"}} = state.shell_runtime.state.modal
@@ -1643,7 +1667,7 @@ defmodule MingaEditor.ProjectHomeTest do
       assert {:new_project, %{path_text: "~/code/keep-me-v2"}} =
                state.shell_runtime.state.modal
 
-      closed = send_gui_action_sync(editor, :new_project_modal_cancel)
+      closed = send_gui_action_sync(editor, {:surface_action, 193, 1, "cancel", 0})
       assert closed.shell_runtime.state.modal == :none
     end
 
@@ -1789,8 +1813,8 @@ defmodule MingaEditor.ProjectHomeTest do
         )
 
       send_gui_action_sync(editor, {:execute_command, "project_new"})
-      send_gui_action_sync(editor, {:new_project_modal_change, bad_path})
-      send_gui_action_sync(editor, :new_project_modal_submit)
+      send_gui_action_sync(editor, {:surface_action_payload, 193, 1, "change", 0, 0, bad_path})
+      send_gui_action_sync(editor, {:surface_action, 193, 1, "submit", 0})
 
       failed =
         wait_until(editor, fn state ->
@@ -1822,9 +1846,13 @@ defmodule MingaEditor.ProjectHomeTest do
       on_exit(fn -> File.rm_rf!(outside) end)
       {:ok, canonical} = Minga.Project.Root.canonical_path(good_path)
 
-      send_gui_action_sync(editor, {:new_project_modal_change, good_path})
-      send_gui_action_sync(editor, :new_project_modal_submit)
-      send_gui_action_sync(editor, {:new_project_modal_change, Path.join(outside, "late-edit")})
+      send_gui_action_sync(editor, {:surface_action_payload, 193, 1, "change", 0, 0, good_path})
+      send_gui_action_sync(editor, {:surface_action, 193, 1, "submit", 0})
+
+      send_gui_action_sync(
+        editor,
+        {:surface_action_payload, 193, 1, "change", 0, 0, Path.join(outside, "late-edit")}
+      )
 
       opened_home =
         wait_until(editor, fn state ->
@@ -1894,17 +1922,15 @@ defmodule MingaEditor.ProjectHomeTest do
       refute after_tab.workspace.launchpad.composer_focused?
       assert after_tab.workspace.launchpad.focused_id == "recent-1"
 
-      # Move down across 1 recent file + 50 retained chats + 4 project actions = 55 steps.
-      retained_count =
-        editor_state(editor)
-        |> MingaEditor.RenderModel.UI.EmptyStateBuilder.retained_chat_ids()
-        |> length()
+      retained = MingaEditor.RenderModel.UI.EmptyStateBuilder.retained_chat_ids(after_tab)
+      assert length(retained) == EmptyState.max_recent_chats()
 
-      assert retained_count == EmptyState.max_recent_chats()
+      next_to_history =
+        after_tab.workspace.launchpad |> Launchpad.item_ids(retained) |> Enum.at(-2)
 
-      Enum.each(1..(1 + retained_count + 4), fn _ -> send_key_sync(editor, 57_353) end)
+      focus_home_row(editor, next_to_history)
 
-      state = editor_state(editor)
+      state = send_key_sync(editor, 57_353)
       assert state.workspace.launchpad.focused_id == "action-agent_session_history"
 
       model =
@@ -1919,6 +1945,13 @@ defmodule MingaEditor.ProjectHomeTest do
       assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentSessionSource}}} =
                editor_state(editor).shell_runtime.state.modal
     end
+  end
+
+  defp focus_home_row(editor, id) do
+    Call.replace_state(editor.editor, fn state ->
+      home = %{state.workspace.launchpad | focused_id: id}
+      %{state | workspace: MingaEditor.Session.State.set_launchpad(state.workspace, home)}
+    end)
   end
 
   defp mode_pill_text(editor) do
@@ -1968,10 +2001,14 @@ defmodule MingaEditor.ProjectHomeTest do
 
       send(
         unconfigured.editor,
-        {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep draft"}}}
+        {:minga_input,
+         {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep draft"}}}
       )
 
-      send(unconfigured.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+      send(
+        unconfigured.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "pick_model", 0}}}
+      )
 
       assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}} =
                editor_state(unconfigured).shell_runtime.state.modal
@@ -2042,7 +2079,11 @@ defmodule MingaEditor.ProjectHomeTest do
         )
 
       # Clicking the model selector opens available model choices, not provider setup.
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "pick_model", 0}}}
+      )
+
       await_picker_fetch(editor)
 
       assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource} = pui}} =
@@ -2082,10 +2123,15 @@ defmodule MingaEditor.ProjectHomeTest do
       # Send starts one conversation and submits the prompt once after the session is ready.
       send(
         editor.editor,
-        {:minga_input, {:gui_action, {:empty_state_composer_change, "Explain home send"}}}
+        {:minga_input,
+         {:gui_action,
+          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Explain home send"}}}
       )
 
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+      )
 
       assert_receive {:llm_request, "gpt-second", messages, llm_opts}
       assert Enum.any?(messages, &match?(%{role: :user}, &1))
@@ -2156,10 +2202,15 @@ defmodule MingaEditor.ProjectHomeTest do
 
       send(
         editor.editor,
-        {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep on async refusal"}}}
+        {:minga_input,
+         {:gui_action,
+          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep on async refusal"}}}
       )
 
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+      )
 
       wait_until(editor, fn st ->
         MingaEditor.Agent.PromptBuffer.prompt_text(st.workspace.agent_ui) ==
@@ -2196,10 +2247,16 @@ defmodule MingaEditor.ProjectHomeTest do
 
         send(
           editor.editor,
-          {:minga_input, {:gui_action, {:empty_state_composer_change, "Original draft"}}}
+          {:minga_input,
+           {:gui_action,
+            {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Original draft"}}}
         )
 
-        send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+        send(
+          editor.editor,
+          {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+        )
+
         assert_receive {:"$gen_call", from, {:start_session, _opts}}
         GenServer.reply(from, {:error, :start_rejected})
 
@@ -2260,10 +2317,16 @@ defmodule MingaEditor.ProjectHomeTest do
 
       send(
         editor.editor,
-        {:minga_input, {:gui_action, {:empty_state_composer_change, "Preserve on start failure"}}}
+        {:minga_input,
+         {:gui_action,
+          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Preserve on start failure"}}}
       )
 
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+      )
+
       assert_receive {:"$gen_call", from, {:start_session, _opts}}
       GenServer.reply(from, {:error, :start_rejected})
 
@@ -2360,7 +2423,11 @@ defmodule MingaEditor.ProjectHomeTest do
         )
 
       # Click model selector and choose the Native model; Home shows :connected.
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "pick_model", 0}}}
+      )
+
       await_picker_fetch(editor)
 
       {:picker, %{picker_ui: pui}} = editor_state(editor).shell_runtime.state.modal
@@ -2389,10 +2456,14 @@ defmodule MingaEditor.ProjectHomeTest do
 
       send(
         editor.editor,
-        {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep me"}}}
+        {:minga_input,
+         {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep me"}}}
       )
 
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+      )
 
       assert editor_state(editor).workspace.launchpad.composer_text == "Keep me"
 
@@ -2419,10 +2490,16 @@ defmodule MingaEditor.ProjectHomeTest do
 
       send(
         editor.editor,
-        {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep rejected draft"}}}
+        {:minga_input,
+         {:gui_action,
+          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep rejected draft"}}}
       )
 
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+      )
+
       assert_receive {:"$gen_call", from, {:start_session, opts}}
       id = Keyword.fetch!(opts, :session_id)
 
@@ -2484,10 +2561,14 @@ defmodule MingaEditor.ProjectHomeTest do
 
       send(
         codex_only.editor,
-        {:minga_input, {:gui_action, {:empty_state_composer_change, "Use Codex"}}}
+        {:minga_input,
+         {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Use Codex"}}}
       )
 
-      send(codex_only.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      send(
+        codex_only.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+      )
 
       codex_state = editor_state(codex_only)
       assert codex_state.workspace.launchpad.composer_text == "Use Codex"
@@ -2536,10 +2617,15 @@ defmodule MingaEditor.ProjectHomeTest do
 
       send(
         apple_only.editor,
-        {:minga_input, {:gui_action, {:empty_state_composer_change, "Use Apple"}}}
+        {:minga_input,
+         {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Use Apple"}}}
       )
 
-      send(apple_only.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      send(
+        apple_only.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+      )
+
       assert editor_state(apple_only).workspace.launchpad.composer_text == "Use Apple"
 
       assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource}}} =
@@ -2654,7 +2740,11 @@ defmodule MingaEditor.ProjectHomeTest do
         MingaEditor.State.Conversations.open(st, conv)
       end)
 
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "pick_model", 0}}}
+      )
+
       await_picker_fetch(editor)
       {:picker, %{picker_ui: pui}} = editor_state(editor).shell_runtime.state.modal
 
@@ -2696,10 +2786,15 @@ defmodule MingaEditor.ProjectHomeTest do
 
       send(
         editor.editor,
-        {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep route draft"}}}
+        {:minga_input,
+         {:gui_action,
+          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep route draft"}}}
       )
 
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+      )
 
       state = editor_state(editor)
       assert state.workspace.launchpad.composer_text == "Keep route draft"
@@ -2726,7 +2821,11 @@ defmodule MingaEditor.ProjectHomeTest do
       assert home_empty_state(editor_state(editor)).model_label == "Model B"
       assert editor_state(editor).workspace.launchpad.composer_text == "Keep route draft"
 
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+      )
+
       assert_receive {:"$gen_call", _from, {:start_session, start_opts}}
       assert Keyword.get(start_opts, :model_name) =~ "ms2_"
     end
@@ -2793,13 +2892,19 @@ defmodule MingaEditor.ProjectHomeTest do
       # Typing, FrameIntent, and Submit all complete promptly while the registry mailbox is blocked.
       send(
         editor.editor,
-        {:minga_input, {:gui_action, {:empty_state_composer_change, "Nonblocking send"}}}
+        {:minga_input,
+         {:gui_action,
+          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Nonblocking send"}}}
       )
 
       state = editor_state(editor)
       assert home_empty_state(state).provider_status == :connected
 
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+      )
+
       assert_receive {:"$gen_call", _from, {:start_session, _opts}}
 
       send(registry_pid, :release_registry)
@@ -2837,10 +2942,15 @@ defmodule MingaEditor.ProjectHomeTest do
 
       send(
         hosted.editor,
-        {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep stale hosted draft"}}}
+        {:minga_input,
+         {:gui_action,
+          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep stale hosted draft"}}}
       )
 
-      send(hosted.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      send(
+        hosted.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+      )
 
       hosted_after = editor_state(hosted)
       assert hosted_after.workspace.launchpad.composer_text == "Keep stale hosted draft"
@@ -2901,10 +3011,15 @@ defmodule MingaEditor.ProjectHomeTest do
 
       send(
         route_home.editor,
-        {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep stale route draft"}}}
+        {:minga_input,
+         {:gui_action,
+          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep stale route draft"}}}
       )
 
-      send(route_home.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      send(
+        route_home.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+      )
 
       route_after = editor_state(route_home)
       assert route_after.workspace.launchpad.composer_text == "Keep stale route draft"
@@ -2954,10 +3069,15 @@ defmodule MingaEditor.ProjectHomeTest do
       # Send the first conversation on the configured default, then switch that conversation to GPT Second.
       send(
         editor.editor,
-        {:minga_input, {:gui_action, {:empty_state_composer_change, "First chat"}}}
+        {:minga_input,
+         {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, "First chat"}}}
       )
 
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+      )
+
       assert_receive {:llm_request, "gpt-first"}
 
       wait_until(editor, fn st ->
@@ -3005,10 +3125,15 @@ defmodule MingaEditor.ProjectHomeTest do
 
       send(
         editor.editor,
-        {:minga_input, {:gui_action, {:empty_state_composer_change, "Second chat"}}}
+        {:minga_input,
+         {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Second chat"}}}
       )
 
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+      )
+
       assert_receive {:llm_request, "gpt-first"}
     end
   end

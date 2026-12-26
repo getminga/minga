@@ -39,7 +39,7 @@ defmodule Minga.Storyboard.InstallOutputDrawerTest do
 
       selected =
         session
-        |> Session.click({:gui_action, {:install_output_drawer_action, offer, {:select, 1}}})
+        |> Session.click({:gui_action, {:surface_action, 3, offer, "select", 1}})
         |> Session.model()
 
       assert selected.ui.install_output_drawer.selected == 1
@@ -47,10 +47,8 @@ defmodule Minga.Storyboard.InstallOutputDrawerTest do
       # A retry or a select aimed at another run is ignored.
       stale =
         session
-        |> Session.click({:gui_action, {:install_output_drawer_action, offer + 1_000, :retry}})
-        |> Session.click(
-          {:gui_action, {:install_output_drawer_action, offer + 1_000, {:select, 2}}}
-        )
+        |> Session.click({:gui_action, {:surface_action, 3, offer + 1_000, "retry", 0}})
+        |> Session.click({:gui_action, {:surface_action, 3, offer + 1_000, "select", 2}})
         |> Session.model()
 
       assert stale.ui.install_output_drawer.offer == offer
@@ -58,7 +56,7 @@ defmodule Minga.Storyboard.InstallOutputDrawerTest do
 
       retried =
         session
-        |> Session.click({:gui_action, {:install_output_drawer_action, offer, :retry}})
+        |> Session.click({:gui_action, {:surface_action, 3, offer, "retry", 0}})
         |> Session.model()
 
       %{offer: run} = retried.ui.install_output_drawer
@@ -67,7 +65,7 @@ defmodule Minga.Storyboard.InstallOutputDrawerTest do
       # A close is honoured even for a run the frontend no longer shows.
       closed =
         session
-        |> Session.click({:gui_action, {:install_output_drawer_action, offer, :close}})
+        |> Session.click({:gui_action, {:surface_action, 3, offer, "close", 0}})
         |> Session.model()
 
       assert closed.ui.install_output_drawer.offer == 0

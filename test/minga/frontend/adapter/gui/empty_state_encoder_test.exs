@@ -276,4 +276,31 @@ defmodule Minga.Frontend.Adapter.GUI.EmptyStateEncoderTest do
     assert len <= EmptyStateEncoder.max_payload_bytes()
     assert EmptyStateEncoder.payload_bytes(max_snapshot) == len
   end
+
+  test "EmptyStateEncoder omits zero reconciliation fields and appends non-zero u32 pair" do
+    base = %{model() | composer_generation: 0, composer_acknowledged_edit_seq: 0}
+    {base_cmd, _} = EmptyStateEncoder.encode(base, Caches.new())
+    <<@op_gui_empty_state, base_len::16, base_payload::binary-size(base_len)>> = base_cmd
+
+    tagged = %{model() | composer_generation: 4, composer_acknowledged_edit_seq: 9}
+    {tagged_cmd, _} = EmptyStateEncoder.encode(tagged, Caches.new())
+    <<@op_gui_empty_state, tagged_len::16, tagged_payload::binary-size(tagged_len)>> = tagged_cmd
+
+    assert tagged_len == base_len + 8
+    assert tagged_payload == <<base_payload::binary, 4::32, 9::32>>
+  end
+
+  test "NewProjectModalEncoder appends generation and acknowledged_edit_seq u32 fields" do
+    modal = %NewProjectModal{
+      visible?: true,
+      title: "New project",
+      steps: ["1. mkdir -p"],
+      generation: 7,
+      acknowledged_edit_seq: 12
+    }
+
+    {cmd, _} = NewProjectModalEncoder.encode(modal, Caches.new())
+    assert <<@op_gui_new_project_modal, len::32, payload::binary-size(len)>> = cmd
+    assert binary_part(payload, len - 8, 8) == <<7::32, 12::32>>
+  end
 end

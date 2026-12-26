@@ -33,10 +33,10 @@ defmodule Minga.Storyboard.OutputDrawerTest do
         model = Session.model(session)
         assert Registry.classify(model) == @id
         assert_focus(model, :output)
-        %{offer: offer, stream_instance: stream} = model.ui.output_drawer
+        %{offer: offer} = model.ui.output_drawer
 
         session =
-          Session.click(session, {:gui_action, {:output_drawer_action, offer, stream, :close}})
+          Session.click(session, {:gui_action, {:surface_action, 2, offer, "close", 0}})
 
         assert_returned_to_file(session, window, buffer, cursor)
       end)

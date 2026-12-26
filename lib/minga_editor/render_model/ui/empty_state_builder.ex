@@ -84,7 +84,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
   @doc """
   Returns true when Home is both the active displayed window and not covered by a modal (such as `:onboarding` or `:new_project`).
   """
-  @spec home_actionable?(Context.t() | EditorState.t()) :: boolean()
+  @spec home_actionable?(EditorState.t()) :: boolean()
   def home_actionable?(state), do: home_displayed?(state) and no_covering_modal?(state)
 
   @spec no_covering_modal?(map()) :: boolean()
@@ -141,7 +141,8 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
       edited_paths: Map.get(ctx.intent.frame, :home_edited_paths, MapSet.new()),
       recent_locations: Map.get(ctx.intent.frame, :home_recent_locations, %{}),
       file_errors: Map.get(ctx.intent.frame, :home_file_errors, %{}),
-      open_files: Map.get(ctx.intent.frame, :home_open_files, %{})
+      open_files: Map.get(ctx.intent.frame, :home_open_files, %{}),
+      git_status_available?: Map.get(ctx.intent.frame, :home_git_status_available?, false)
     }
 
     build_visible_model(home, facts)
@@ -149,6 +150,9 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
 
   @spec build_visible_model(Launchpad.t(), FrameIntent.home_facts()) :: EmptyState.t()
   defp build_visible_model(home, facts) do
+    home =
+      Launchpad.put_git_status_available(home, Map.get(facts, :git_status_available?, false))
+
     editing_model = facts.editing_model
     platform = facts.platform
     trie = leader_trie(facts.keymap_server || Active)
@@ -202,6 +206,8 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
       note: truncate_utf8(note, @max_detail_bytes),
       composer_focused?: home.composer_focused?,
       composer_text: "",
+      composer_generation: home.composer_generation,
+      composer_acknowledged_edit_seq: home.composer_acknowledged_edit_seq,
       composer_target_label: composer_target_label,
       composer_is_scratch?: composer_is_scratch?,
       composer_placeholder:
@@ -716,7 +722,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
   defp action_icon_kind(:find_file), do: :search
   defp action_icon_kind(:project_find_file), do: :search
   defp action_icon_kind(:toggle_file_tree), do: :tree
-  defp action_icon_kind(:git_status), do: :git
+  defp action_icon_kind(:git_status_toggle), do: :git
   defp action_icon_kind(:task_review), do: :review
   defp action_icon_kind(:agent_session_history), do: :sessions
   defp action_icon_kind(_command), do: :action

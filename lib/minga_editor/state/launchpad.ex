@@ -142,12 +142,15 @@ defmodule MingaEditor.State.Launchpad do
           focused_id: String.t() | nil,
           composer_focused?: boolean(),
           composer_text: String.t(),
+          composer_generation: non_neg_integer(),
+          composer_acknowledged_edit_seq: non_neg_integer(),
           pending_submit?: boolean(),
           model_choice: model_choice() | nil,
           readiness_cache: readiness_cache() | nil,
           pending_g?: boolean(),
           waiting: MapSet.t(String.t()),
           snapshot_ref: reference() | nil,
+          git_status_available?: boolean(),
           overrides: home_overrides()
         }
 
@@ -170,12 +173,15 @@ defmodule MingaEditor.State.Launchpad do
             focused_id: nil,
             composer_focused?: false,
             composer_text: "",
+            composer_generation: 0,
+            composer_acknowledged_edit_seq: 0,
             pending_submit?: false,
             model_choice: nil,
             readiness_cache: nil,
             pending_g?: false,
             waiting: MapSet.new(),
             snapshot_ref: nil,
+            git_status_available?: false,
             overrides: %{}
 
   @known_home_actions [
@@ -185,7 +191,7 @@ defmodule MingaEditor.State.Launchpad do
     :find_file,
     :project_find_file,
     :toggle_file_tree,
-    :git_status,
+    :git_status_toggle,
     :task_review,
     :agent_session_history,
     :agent_pick_model,
@@ -278,6 +284,7 @@ defmodule MingaEditor.State.Launchpad do
       composer_focused?: composer_focused?,
       composer_text: Keyword.get(opts, :composer_text, "") |> clamp_composer_text(),
       snapshot_ref: snapshot_ref,
+      git_status_available?: Keyword.get(opts, :git_status_available?, false),
       overrides: overrides
     }
 
@@ -295,6 +302,18 @@ defmodule MingaEditor.State.Launchpad do
     default_focus = if composer_focused?, do: nil, else: List.first(item_ids(home, initial_chats))
     %{home | focused_id: default_focus}
   end
+
+  @doc "Builds a replacement home, bumping `composer_generation` and resetting `composer_acknowledged_edit_seq` when replacing an active home so visible frontends adopt the new draft."
+  @spec replace(t() | nil, keyword()) :: t()
+  def replace(%__MODULE__{composer_generation: prev}, opts) do
+    %{
+      new(opts)
+      | composer_generation: next_composer_generation(prev),
+        composer_acknowledged_edit_seq: 0
+    }
+  end
+
+  def replace(nil, opts), do: new(opts)
 
   @doc """
   Ordered focusable item ids: primary left card rows (recent projects or recent files), then Recent chats/tasks, then actions, then All sessions.
@@ -315,13 +334,36 @@ defmodule MingaEditor.State.Launchpad do
   @spec chat_item_ids(t(), [String.t()]) :: [String.t()]
   defp chat_item_ids(%__MODULE__{}, task_ids), do: Enum.take(task_ids, @max_recent_chats)
 
+  @doc "Updates whether the optional `:git_status_toggle` extension command is registered."
+  @spec put_git_status_available(t(), boolean()) :: t()
+  def put_git_status_available(%__MODULE__{} = home, available?) when is_boolean(available?),
+    do: %{home | git_status_available?: available?}
+
+  @doc "Returns true when `:git_status_toggle` is registered in the editor's command registry."
+  @spec git_status_available?(map()) :: boolean()
+  def git_status_available?(%{interaction: %{command_registry: nil}}), do: false
+
+  def git_status_available?(%{interaction: %{command_registry: registry}}) do
+    match?({:ok, _}, Minga.Command.Registry.lookup(registry, :git_status_toggle))
+  end
+
+  def git_status_available?(_state), do: false
+
   @doc "The next actions for this home, as `{command, label}` in display order."
   @spec actions(t()) :: [{atom(), String.t()}]
+  def actions(%__MODULE__{place: :project, git_status_available?: true}) do
+    [
+      {:project_find_file, "Find a file"},
+      {:toggle_file_tree, "File tree"},
+      {:git_status_toggle, "Git status"},
+      {:project_switch, "Switch project"}
+    ]
+  end
+
   def actions(%__MODULE__{place: :project}) do
     [
       {:project_find_file, "Find a file"},
       {:toggle_file_tree, "File tree"},
-      {:git_status, "Git status"},
       {:project_switch, "Switch project"}
     ]
   end
@@ -391,16 +433,36 @@ defmodule MingaEditor.State.Launchpad do
     "Home prompt is limited to #{@max_composer_bytes} bytes; keeping existing draft"
   end
 
-  @doc "Replaces the prompt composer draft text when it fits within `max_composer_bytes/0`."
-  @spec set_composer_text_checked(t(), String.t()) ::
+  @doc "Replaces the prompt composer draft text when it fits within `max_composer_bytes/0`. Keeps `composer_generation` unchanged and echoes `edit_seq` when positive."
+  @spec set_composer_text_checked(t(), String.t(), non_neg_integer()) ::
           {:ok, t()} | {:error, :composer_limit_exceeded}
-  def set_composer_text_checked(%__MODULE__{} = home, text) when is_binary(text) do
+  def set_composer_text_checked(home, text, edit_seq \\ 0)
+
+  def set_composer_text_checked(%__MODULE__{} = home, text, edit_seq)
+      when is_binary(text) and is_integer(edit_seq) and edit_seq in 0..0xFFFF_FFFF do
     if byte_size(text) <= @max_composer_bytes do
-      {:ok, %{home | composer_text: text, pending_submit?: false}}
+      ack = if(edit_seq > 0, do: edit_seq, else: home.composer_acknowledged_edit_seq)
+
+      {:ok,
+       %{home | composer_text: text, composer_acknowledged_edit_seq: ack, pending_submit?: false}}
     else
       {:error, :composer_limit_exceeded}
     end
   end
+
+  @doc "Bumps `composer_generation` and resets `composer_acknowledged_edit_seq` so frontends adopt the BEAM's authoritative draft."
+  @spec bump_composer_generation(t()) :: t()
+  def bump_composer_generation(%__MODULE__{} = home) do
+    %{
+      home
+      | composer_generation: next_composer_generation(home.composer_generation),
+        composer_acknowledged_edit_seq: 0
+    }
+  end
+
+  @spec next_composer_generation(non_neg_integer()) :: pos_integer()
+  defp next_composer_generation(current) when current >= 0xFFFF_FFFF, do: 1
+  defp next_composer_generation(current), do: current + 1
 
   @doc "Replaces the prompt composer draft text, keeping the existing draft if it would exceed `max_composer_bytes/0`."
   @spec set_composer_text(t(), String.t()) :: t()
@@ -411,13 +473,14 @@ defmodule MingaEditor.State.Launchpad do
     end
   end
 
-  @doc "Appends text to the prompt composer draft when the combined text fits within `max_composer_bytes/0`."
+  @doc "Appends text to the prompt composer draft when the combined text fits within `max_composer_bytes/0`, bumping `composer_generation`."
   @spec append_composer_text_checked(t(), String.t()) ::
           {:ok, t()} | {:error, :composer_limit_exceeded}
   def append_composer_text_checked(%__MODULE__{composer_text: text} = home, addition)
       when is_binary(addition) do
     if byte_size(text) + byte_size(addition) <= @max_composer_bytes do
-      {:ok, %{home | composer_text: text <> addition, pending_submit?: false}}
+      {:ok,
+       bump_composer_generation(%{home | composer_text: text <> addition, pending_submit?: false})}
     else
       {:error, :composer_limit_exceeded}
     end
@@ -439,7 +502,7 @@ defmodule MingaEditor.State.Launchpad do
   defp clamp_composer_text(text) when is_binary(text),
     do: Minga.Frontend.Protocol.Encoding.utf8_prefix_bytes(text, @max_composer_bytes)
 
-  @doc "Deletes the last grapheme from the prompt composer draft."
+  @doc "Deletes the last grapheme from the prompt composer draft and bumps `composer_generation`."
   @spec delete_composer_grapheme(t()) :: t()
   def delete_composer_grapheme(%__MODULE__{composer_text: ""} = home), do: home
 
@@ -450,13 +513,13 @@ defmodule MingaEditor.State.Launchpad do
         graphemes -> graphemes |> Enum.drop(-1) |> Enum.join()
       end
 
-    %{home | composer_text: next, pending_submit?: false}
+    bump_composer_generation(%{home | composer_text: next, pending_submit?: false})
   end
 
-  @doc "Clears the prompt composer draft text."
+  @doc "Clears the prompt composer draft text and bumps `composer_generation`."
   @spec clear_composer(t()) :: t()
   def clear_composer(%__MODULE__{} = home),
-    do: %{home | composer_text: "", pending_submit?: false}
+    do: bump_composer_generation(%{home | composer_text: "", pending_submit?: false})
 
   @doc "Marks the preserved Home draft as waiting for shared discovery to settle before sending."
   @spec mark_pending_submit(t()) :: t()

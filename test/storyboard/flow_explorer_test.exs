@@ -18,7 +18,8 @@ defmodule Minga.Storyboard.FlowExplorerTest do
   @moduletag timeout: 300_000
 
   setup_all do
-    edges = Enum.flat_map(Registry.built(), &Explorer.edges/1)
+    built = Registry.built()
+    edges = Enum.flat_map(built, &Explorer.edges(&1, built))
     %{edges: edges, violations: violations(edges)}
   end
 

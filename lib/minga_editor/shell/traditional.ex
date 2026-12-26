@@ -21,7 +21,6 @@ defmodule MingaEditor.Shell.Traditional do
 
   @behaviour MingaEditor.Shell
 
-  alias MingaEditor.GitStatus.TUIState
   alias Minga.Buffer
   alias Minga.Project.FileRef
   alias MingaEditor.BufferFileIdentity
@@ -48,28 +47,12 @@ defmodule MingaEditor.Shell.Traditional do
   @impl true
   @spec handle_event(ShellState.t(), MingaEditor.Session.State.t(), term()) ::
           {ShellState.t(), MingaEditor.Session.State.t()}
-  def handle_event(%ShellState{} = shell_state, workspace, {:git_status_changed, entries}) do
-    {refresh_git_status_tui_state(shell_state, entries), workspace}
-  end
-
   def handle_event(%ShellState{tab_bar: nil} = shell_state, workspace, _event) do
     {shell_state, workspace}
   end
 
   def handle_event(shell_state, workspace, _event) do
     {shell_state, workspace}
-  end
-
-  @spec refresh_git_status_tui_state(ShellState.t(), [Minga.Git.StatusEntry.t()]) ::
-          ShellState.t()
-  defp refresh_git_status_tui_state(%ShellState{} = shell_state, entries) do
-    case ShellState.git_status_tui_state(shell_state) do
-      %TUIState{} = tui ->
-        ShellState.replace_git_status_tui_state(shell_state, TUIState.refresh(tui, entries))
-
-      nil ->
-        shell_state
-    end
   end
 
   @impl true
@@ -114,8 +97,7 @@ defmodule MingaEditor.Shell.Traditional do
       shell_state.whichkey,
       act_menu,
       ShellState.modal(shell_state),
-      ShellState.agent(shell_state),
-      ShellState.git_status_panel(shell_state)
+      ShellState.agent(shell_state)
     }
   end
 

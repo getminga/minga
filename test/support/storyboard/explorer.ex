@@ -69,18 +69,35 @@ defmodule Minga.Test.Storyboard.Explorer do
 
   @doc "Presses every probe from the scenario and returns where each one lands."
   @spec edges(Entry.t()) :: [edge()]
-  def edges(%Entry{} = entry) do
-    baseline = baseline(entry)
-    Enum.map(probes(entry), &edge(entry, &1, baseline))
+  def edges(%Entry{} = entry), do: edges(entry, Registry.built())
+
+  @doc "Presses each probe, reusing the built registry for classification."
+  @spec edges(Entry.t(), [Entry.t()]) :: [edge()]
+  def edges(%Entry{} = entry, built) do
+    classify = &Registry.classify(&1, built)
+
+    {edges, _baseline} =
+      Enum.map_reduce(probes(entry), nil, fn probe, baseline ->
+        observe_edge(entry, probe, baseline, classify)
+      end)
+
+    edges
   end
 
   @doc """
   Presses one key path from the scenario and records the edge.
 
-  `baseline` is the scenario's frame before the press (`changed?` compares against it); it defaults to a fresh one.
+  `baseline` is the scenario's frame before the press (`changed?` compares against it). When absent, use the starting frame of the session that will press the key.
   """
   @spec edge(Entry.t(), probe(), Model.t() | nil) :: edge()
-  def edge(%Entry{id: id} = entry, {keys, command}, baseline \\ nil) do
+  def edge(%Entry{} = entry, probe, baseline \\ nil) do
+    {edge, _baseline} = observe_edge(entry, probe, baseline, &Registry.classify/1)
+    edge
+  end
+
+  @spec observe_edge(Entry.t(), probe(), Model.t() | nil, (Model.t() -> String.t() | :unknown)) ::
+          {edge(), Model.t() | nil}
+  defp observe_edge(%Entry{id: id} = entry, {keys, command}, baseline, classify) do
     base = %{
       from: id,
       keys: keys,
@@ -92,10 +109,9 @@ defmodule Minga.Test.Storyboard.Explorer do
       way_out: :not_checked
     }
 
-    if is_atom(command) and Map.has_key?(@skipped, command) do
-      %{base | to: :skipped, signature: Map.fetch!(@skipped, command)}
-    else
-      press_edge(entry, keys, base, baseline || baseline(entry))
+    case Map.fetch(@skipped, command) do
+      {:ok, reason} -> {%{base | signature: reason}, baseline}
+      :error -> press_edge(entry, keys, base, baseline, classify)
     end
   end
 
@@ -106,14 +122,20 @@ defmodule Minga.Test.Storyboard.Explorer do
   """
   @spec way_out(Session.t(), (-> Session.t()), Model.t() | nil) :: :ok | {:stranded, String.t()}
   def way_out(%Session{} = session, replay, model \\ nil) when is_function(replay, 0) do
-    model = model || Session.model(session)
+    built = Registry.built()
+    check_way_out(session, replay, model || Session.model(session), &Registry.classify(&1, built))
+  end
 
-    with {:error, by_esc} <- escape(session, "esc", 3, model),
-         {:error, by_q} <- with_session(replay, &escape(&1, "q", 3)) do
+  @spec check_way_out(Session.t(), (-> Session.t()), Model.t(), (Model.t() ->
+                                                                   String.t() | :unknown)) ::
+          :ok | {:stranded, String.t()}
+  defp check_way_out(session, replay, model, classify) do
+    with {:error, by_esc} <- escape(session, "esc", 3, model, classify),
+         {:error, by_q} <- with_session(replay, &escape(&1, "q", 3, nil, classify)) do
       case model do
         %Model{ui: %{subagent_peek: %{pane: %{editing?: true}}}} ->
           with_session(replay, fn fresh ->
-            case fresh |> Session.press("esc") |> escape("q", 2) do
+            case fresh |> Session.press("esc") |> escape("q", 2, nil, classify) do
               :ok -> :ok
               {:error, signature} -> {:stranded, "esc q q left #{signature}"}
             end
@@ -127,7 +149,7 @@ defmodule Minga.Test.Storyboard.Explorer do
           }
         } ->
           with_session(replay, fn fresh ->
-            case fresh |> Session.press("esc") |> escape("esc", 3) do
+            case fresh |> Session.press("esc") |> escape("esc", 3, nil, classify) do
               :ok -> :ok
               {:error, signature} -> {:stranded, "esc then esc ×3 left #{signature}"}
             end
@@ -135,7 +157,7 @@ defmodule Minga.Test.Storyboard.Explorer do
 
         %Model{ui: %{agent_chat: %{pending_question: %Minga.RenderModel.UI.QuestionCard{}}}} ->
           with_session(replay, fn fresh ->
-            case fresh |> Session.press("esc esc") |> escape("q", 1) do
+            case fresh |> Session.press("esc esc") |> escape("q", 1, nil, classify) do
               :ok -> :ok
               {:error, signature} -> {:stranded, "esc esc q left #{signature}"}
             end
@@ -150,7 +172,13 @@ defmodule Minga.Test.Storyboard.Explorer do
   @doc "Whether the current model is already a resting view with focus in the session's starting window."
   @spec resting_in_home_window?(Session.t(), Model.t()) :: boolean()
   def resting_in_home_window?(session, model) do
-    Registry.resting?(Registry.classify(model)) and
+    resting_in_home_window?(session, model, &Registry.classify/1)
+  end
+
+  @spec resting_in_home_window?(Session.t(), Model.t(), (Model.t() -> String.t() | :unknown)) ::
+          boolean()
+  defp resting_in_home_window?(session, model, classify) do
+    Registry.resting?(classify.(model)) and
       match?(%{window_id: window} when window == session.home_window, model.focus)
   end
 
@@ -166,29 +194,33 @@ defmodule Minga.Test.Storyboard.Explorer do
     end
   end
 
-  @spec baseline(Entry.t()) :: Model.t()
-  defp baseline(entry), do: with_session(fn -> Registry.drive(entry) end, &Session.model/1)
-
-  @spec press_edge(Entry.t(), String.t(), map(), Model.t()) :: edge()
-  defp press_edge(entry, keys, base, baseline) do
+  @spec press_edge(Entry.t(), String.t(), map(), Model.t() | nil, (Model.t() ->
+                                                                     String.t() | :unknown)) ::
+          {edge(), Model.t() | nil}
+  defp press_edge(entry, keys, base, baseline, classify) do
     replay = fn -> entry |> Registry.drive() |> Session.press(keys) end
 
     with_session(fn -> Registry.drive(entry) end, fn session ->
+      baseline = baseline || Session.model(session)
       session = Session.press(session, keys)
       model = Session.model(session)
 
-      Map.merge(base, %{
-        changed?: baseline.ui != model.ui,
-        silent_errors: silent_errors(model),
-        to: Registry.classify(model),
-        signature: Model.signature(model),
-        way_out: way_out(session, replay, model)
-      })
+      edge =
+        Map.merge(base, %{
+          changed?: baseline.ui != model.ui,
+          silent_errors: silent_errors(model),
+          to: classify.(model),
+          signature: Model.signature(model),
+          way_out: check_way_out(session, replay, model, classify)
+        })
+
+      {edge, baseline}
     end)
   rescue
-    error -> Map.merge(base, %{to: :crashed, signature: Exception.message(error)})
+    error -> {Map.merge(base, %{to: :crashed, signature: Exception.message(error)}), baseline}
   catch
-    :exit, reason -> Map.merge(base, %{to: :crashed, signature: Exception.format_exit(reason)})
+    :exit, reason ->
+      {Map.merge(base, %{to: :crashed, signature: Exception.format_exit(reason)}), baseline}
   end
 
   @spec silent_errors(Model.t()) :: [String.t()]
@@ -197,15 +229,17 @@ defmodule Minga.Test.Storyboard.Explorer do
 
   defp silent_errors(%Model{}), do: []
 
-  @spec escape(Session.t(), String.t(), non_neg_integer(), Model.t() | nil) ::
+  @spec escape(Session.t(), String.t(), non_neg_integer(), Model.t() | nil, (Model.t() ->
+                                                                               String.t()
+                                                                               | :unknown)) ::
           :ok | {:error, String.t()}
-  defp escape(session, key, presses, model \\ nil) do
+  defp escape(session, key, presses, model, classify) do
     model = model || Session.model(session)
 
     cond do
-      resting_in_home_window?(session, model) -> :ok
+      resting_in_home_window?(session, model, classify) -> :ok
       presses == 0 -> {:error, Model.signature(model)}
-      true -> session |> Session.press(key) |> escape(key, presses - 1)
+      true -> session |> Session.press(key) |> escape(key, presses - 1, nil, classify)
     end
   end
 

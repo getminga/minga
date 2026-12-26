@@ -64,7 +64,11 @@ trap 'rm -rf "$log_dir"' EXIT
 
 # Insertion order is the report order.
 names=()
-status_of() { cat "$log_dir/$1.status" 2>/dev/null || echo 1; }
+status_of() {
+  local status
+  IFS= read -r status 2>/dev/null <"$log_dir/$1.status" || status=1
+  printf '%s\n' "$status"
+}
 
 # run NAME CMD... : run one check (concurrently unless serial=1), capturing output and exit status.
 run() {
@@ -73,19 +77,19 @@ run() {
   names+=("$name")
   if [ "$serial" = 1 ]; then
     local start rc
-    start=$(date +%s)
+    start=$SECONDS
     "$@" >"$log_dir/$name.log" 2>&1
     rc=$?
     echo "$rc" >"$log_dir/$name.status"
-    echo $(( $(date +%s) - start )) >"$log_dir/$name.seconds"
+    echo $((SECONDS - start)) >"$log_dir/$name.seconds"
     return 0
   fi
   (
-    start=$(date +%s)
+    start=$SECONDS
     "$@" >"$log_dir/$name.log" 2>&1
     rc=$?
     echo $rc >"$log_dir/$name.status"
-    echo $(( $(date +%s) - start )) >"$log_dir/$name.seconds"
+    echo $((SECONDS - start)) >"$log_dir/$name.seconds"
   ) &
 }
 
@@ -109,11 +113,11 @@ chain() {
   done
   if [ "$serial" = 1 ]; then
     local start rc name cmd
-    start=$(date +%s)
+    start=$SECONDS
     bash -c "$first_cmd" >"$log_dir/$first.log" 2>&1
     rc=$?
     echo "$rc" >"$log_dir/$first.status"
-    echo $(( $(date +%s) - start )) >"$log_dir/$first.seconds"
+    echo $((SECONDS - start)) >"$log_dir/$first.seconds"
     if [ "$rc" -ne 0 ]; then
       for ((i = 0; i < ${#followers[@]}; i += 2)); do
         echo "$first failed, no BEAM files to analyze" >"$log_dir/${followers[i]}.log"
@@ -124,19 +128,19 @@ chain() {
     fi
     for ((i = 0; i < ${#followers[@]}; i += 2)); do
       name=${followers[i]} cmd=${followers[i + 1]}
-      start=$(date +%s)
+      start=$SECONDS
       bash -c "$cmd" >"$log_dir/$name.log" 2>&1
       echo $? >"$log_dir/$name.status"
-      echo $(( $(date +%s) - start )) >"$log_dir/$name.seconds"
+      echo $((SECONDS - start)) >"$log_dir/$name.seconds"
     done
     return 0
   fi
   (
-    start=$(date +%s)
+    start=$SECONDS
     bash -c "$first_cmd" >"$log_dir/$first.log" 2>&1
     rc=$?
     echo $rc >"$log_dir/$first.status"
-    echo $(( $(date +%s) - start )) >"$log_dir/$first.seconds"
+    echo $((SECONDS - start)) >"$log_dir/$first.seconds"
     if [ $rc -ne 0 ]; then
       for ((i = 0; i < ${#followers[@]}; i += 2)); do
         echo "$first failed, no BEAM files to analyze" >"$log_dir/${followers[i]}.log"
@@ -148,28 +152,18 @@ chain() {
     for ((i = 0; i < ${#followers[@]}; i += 2)); do
       (
         name=${followers[i]} cmd=${followers[i + 1]}
-        start=$(date +%s)
+        start=$SECONDS
         bash -c "$cmd" >"$log_dir/$name.log" 2>&1
         echo $? >"$log_dir/$name.status"
-        echo $(( $(date +%s) - start )) >"$log_dir/$name.seconds"
+        echo $((SECONDS - start)) >"$log_dir/$name.seconds"
       ) &
     done
     wait
   ) &
 }
 
-# Keep Swift artifacts outside the disposable lint logs so failures remain inspectable.
-swift_build() {
-  mix swift.build >"$MINGA_DONE_DIR/swift-build.log" 2>&1
-  local rc=$?
-  if [ "$rc" -ne 0 ]; then
-    printf 'Swift build failed. Build log: %s/swift-build.log\n' "$MINGA_DONE_DIR"
-  fi
-  return "$rc"
-}
-
 swift_test() {
-  scripts/test_macos_unit --output-dir "$MINGA_DONE_DIR/native-unit"
+  MINGA_APP_PROTOCOL_PREGENERATED=1 scripts/test_macos_unit --output-dir "$MINGA_DONE_DIR/native-unit"
 }
 
 site_check() {
@@ -190,12 +184,12 @@ else
 fi
 
 if [ "$mode" = full ]; then
-  run ex-dna mix ex_dna --max-clones 0
+  run ex-dna mix ex_dna --cache --max-clones 0
   chain compile "mix compile --warnings-as-errors" \
     dialyzer "mix dialyzer" \
     reach "mix reach.check --arch --smells"
 elif elixir_changed "$changed"; then
-  run ex-dna mix ex_dna --max-clones 0
+  run ex-dna mix ex_dna --cache --max-clones 0
   chain compile "mix compile --warnings-as-errors" \
     dialyzer "mix dialyzer.incremental" \
     reach "mix reach.check --arch"
@@ -213,25 +207,9 @@ fi
 wait
 
 if [ "$mode" = done ]; then
-  if site_only_changed "$changed"; then
-    skip test.llm "site-only changes"
-  else
-    run test.llm mix test.llm
-    wait
-  fi
-
-  if site_changed "$changed"; then
-    run site site_check
-    wait
-  else
-    skip site "no site-relevant file changed"
-  fi
-
   if ! macos_changed "$changed"; then
-    skip swift.build "no macOS-relevant file changed"
     skip swift.test "no macOS-relevant file changed"
   elif ! command -v xcodebuild >/dev/null 2>&1; then
-    skip swift.build "xcodebuild not found"
     skip swift.test "xcodebuild not found"
   else
     if {
@@ -239,24 +217,35 @@ if [ "$mode" = done ]; then
         mkdir -p "$MINGA_DONE_DIR" &&
         MINGA_DONE_DIR=$(cd "$MINGA_DONE_DIR" && pwd -P)
     } >"$log_dir/swift-setup.log" 2>&1; then
-      run swift.build swift_build
+      # Generate both languages' protocol inputs before launching ExUnit and SwiftPM.
+      if mix protocol.gen >"$MINGA_DONE_DIR/swift-protocol.log" 2>&1; then
+        run swift.test swift_test
+      else
+        run swift.test bash -c 'printf "Swift protocol generation failed. Log: %s\n" "$1"; exit 1' bash "$MINGA_DONE_DIR/swift-protocol.log"
+      fi
     else
-      run swift.build bash -c 'cat "$1"; exit 1' bash "$log_dir/swift-setup.log"
-    fi
-    wait
-    if [ "$(status_of swift.build)" = 0 ]; then
-      run swift.test swift_test
-      wait
-    else
-      skip swift.test "swift.build failed"
+      run swift.test bash -c 'cat "$1"; exit 1' bash "$log_dir/swift-setup.log"
     fi
   fi
+
+  if site_only_changed "$changed"; then
+    skip test.llm "site-only changes"
+  else
+    run test.llm mix test.llm
+  fi
+
+  if site_changed "$changed"; then
+    run site site_check
+  else
+    skip site "no site-relevant file changed"
+  fi
+  wait
 fi
 
 failed=""
 for name in "${names[@]}"; do
   rc=$(status_of "$name")
-  seconds=$(cat "$log_dir/$name.seconds" 2>/dev/null || echo "?")
+  IFS= read -r seconds 2>/dev/null <"$log_dir/$name.seconds" || seconds=?
   case "$rc" in
     0)    printf '%s[pass]%s %-9s %4ss\n' "$green" "$reset" "$name" "$seconds" ;;
     skip) printf '%s[skip]%s %-9s %4ss (%s)\n' "$dim" "$reset" "$name" "$seconds" "$(cat "$log_dir/$name.log")" ;;

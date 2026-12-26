@@ -85,19 +85,30 @@ public struct NewProjectModalView: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .anatomyPart("newProject.header", text: state.title, font: .emphasis)
 
-            HStack(spacing: Spacing.pixel) {
-                Text(state.pathText.isEmpty ? " " : state.pathText)
-                    .font(Typography.font(.emphasis, design: .monospaced))
-                    .foregroundStyle(state.submitting ? theme.roleColor(.textMuted) : theme.roleColor(.text))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .anatomyPart("newProject.path", text: state.pathText, font: .emphasis, monospaced: true)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: Spacing.pixel) {
+                        Text(state.pathText.isEmpty ? " " : state.pathText)
+                            .font(Typography.font(.emphasis, design: .monospaced))
+                            .foregroundStyle(state.submitting ? theme.roleColor(.textMuted) : theme.roleColor(.text))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .anatomyPart("newProject.path", text: state.pathText, font: .emphasis, monospaced: true)
 
-                if !state.submitting {
-                    Rectangle()
-                        .fill(theme.roleColor(.focus))
-                        .frame(width: HomeMetrics.caretWidth, height: HomeMetrics.caretHeight)
-                        .accessibilityHidden(true)
+                        if !state.submitting {
+                            Rectangle()
+                                .fill(theme.roleColor(.focus))
+                                .frame(width: HomeMetrics.caretWidth, height: HomeMetrics.caretHeight)
+                                .accessibilityHidden(true)
+                        }
+
+                        Color.clear
+                            .frame(width: Spacing.pixel, height: Spacing.pixel)
+                            .id("newProjectPathEnd")
+                    }
+                }
+                .onChange(of: state.pathText, initial: true) { _, _ in
+                    proxy.scrollTo("newProjectPathEnd", anchor: .trailing)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -224,11 +235,11 @@ public struct NewProjectModalView: View {
                     Text("Creates")
                         .font(Typography.font(.body))
                         .foregroundStyle(theme.roleColor(.text))
-                    Text(state.resolvedPath)
+                    Text(HomePathFormatter.segmentMiddleTruncated(state.resolvedPath, maxCharacters: 48))
                         .font(Typography.font(.body, weight: .semibold, design: .monospaced))
                         .foregroundStyle(theme.roleColor(.text))
                         .lineLimit(1)
-                        .truncationMode(.middle)
+                        .truncationMode(.head)
                 }
             } else if !state.createHint.isEmpty {
                 Text(state.createHint)
@@ -245,6 +256,10 @@ public struct NewProjectModalView: View {
                             .padding(.vertical, HomeMetrics.dialogStepPaddingV)
                             .padding(.horizontal, HomeMetrics.dialogStepPaddingH)
                             .background(theme.roleColor(.text).opacity(HomeMetrics.tagFillOpacity), in: RoundedRectangle(cornerRadius: Radius.sm))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: Radius.sm)
+                                    .stroke(theme.roleColor(.border).opacity(HomeMetrics.subtleBorderOpacity), lineWidth: Spacing.pixel)
+                            )
                             .fixedSize(horizontal: true, vertical: false)
                     }
                 }

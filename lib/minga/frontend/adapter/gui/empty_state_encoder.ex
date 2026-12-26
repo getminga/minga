@@ -195,9 +195,18 @@ defmodule Minga.Frontend.Adapter.GUI.EmptyStateEncoder do
       |> Writer.string16(:installing_label, model.installing_label)
       |> Writer.uint8(:section_count, Enum.count(model.sections))
 
-    model.sections
-    |> Enum.reduce(writer, &encode_section/2)
-    |> Writer.finish()
+    writer = Enum.reduce(model.sections, writer, &encode_section/2)
+
+    writer =
+      if model.composer_generation != 0 or model.composer_acknowledged_edit_seq != 0 do
+        writer
+        |> Writer.uint32(:composer_generation, model.composer_generation)
+        |> Writer.uint32(:composer_acknowledged_edit_seq, model.composer_acknowledged_edit_seq)
+      else
+        writer
+      end
+
+    Writer.finish(writer)
   end
 
   @spec encode_section(Section.t(), Writer.t()) :: Writer.t()

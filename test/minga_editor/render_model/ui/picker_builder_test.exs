@@ -461,7 +461,17 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
 
       assert switcher.title == popup.title
       assert %Picker{presentation: :switcher, has_preview?: false, preview_lines: nil} = switcher
-      assert %Picker{presentation: :popup, has_preview?: true, hints: []} = popup
+
+      assert %Picker{
+               presentation: :popup,
+               has_preview?: true,
+               hints: [
+                 {"↩", "open"},
+                 {"⌃.", "actions"},
+                 {"⌃J ⌃K", "move"},
+                 {"esc", "close"}
+               ]
+             } = popup
 
       assert switcher.hints == [
                {"↩", "open"},

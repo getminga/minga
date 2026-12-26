@@ -1,8 +1,8 @@
 defmodule Minga.RenderModel.UI.InstallOutputDrawer do
   @moduledoc """
-  Show output: one extension's background install output in a bottom drawer (`docs/GUI_PROTOCOL.md`, 0xBA, and `docs/design/surfaces.md`, "Install output").
+  Show output: one extension's background install output in a bottom drawer (`docs/GUI_PROTOCOL.md`, 0xBB, and `docs/design/surfaces.md`, "Install output").
 
-  The BEAM decides everything the drawer says: the extension's name, its stage and the word for it, the footer's caption, the hints, the lines, the selected line and the marked failing line. `offer` names one run of the install, so a retry that starts the output over is a new offer; offer 0 hides the drawer. Lines are numbered from `first_id`, in order; `lines` holds the cleaned text of each, and a line's id and text never change within an offer. `follow?` keeps the newest line in view. `Minga.Frontend.Adapter.GUI.InstallOutputDrawerEncoder` owns the wire encoding, including which lines a frame must carry.
+  The BEAM decides everything the drawer says: the extension's name, its stage and the word for it, the footer's caption, the hints, the lines, the selected line and the marked failing line. `offer` names one run of the install, so a retry that starts the output over is a new offer; offer 0 hides the drawer. Lines are numbered from `first_id`, in order; `lines` holds the cleaned text of each, and a line's id and text never change within an offer. `follow?` keeps the newest line in view. `MingaEditor.RenderModel.UI.StructuredListBuilder` projects this model onto `gui_structured_list`.
   """
 
   @typedoc "The install stage the header shows."

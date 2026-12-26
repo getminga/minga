@@ -1799,6 +1799,20 @@ defmodule MingaEditor do
     {:noreply, Renderer.render_or_async(new_state)}
   end
 
+  # ── Onboarding Step 5 async results (#6177) ─────────────────────────────
+
+  def handle_info({:onboarding_cli_installer_probe, ref, status, installer_opts}, state) do
+    new_state =
+      Commands.Onboarding.handle_cli_installer_probe(state, ref, status, installer_opts)
+
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
+  def handle_info({:onboarding_sandbox_probe, ref, result, fail_closed?}, state) do
+    new_state = Commands.Onboarding.handle_sandbox_probe(state, ref, result, fail_closed?)
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
   # ── GUI action events (semantic commands from SwiftUI chrome) ────────────
 
   def handle_info({:minga_input, {:application_quit_request, request_id}}, state) do
@@ -2401,11 +2415,6 @@ defmodule MingaEditor do
     {:noreply, state}
   end
 
-  def handle_info({:git_toast_timeout, toast_id}, state) do
-    state = MingaEditor.Shell.Traditional.GitToastWorkflow.timeout(state, toast_id)
-    {:noreply, Renderer.render_or_async(state)}
-  end
-
   def handle_info({:dismiss_notification, id, dismiss_ref}, state) do
     state = %{
       state
@@ -2964,7 +2973,7 @@ defmodule MingaEditor do
 
   def apply_runtime_config_option(state, _name, _value), do: state
 
-  @doc false
+  @doc "Returns true when Step 4 onboarding Finish owns the MCP server lifecycle."
   @spec step4_finish_owns_mcp?(EditorState.t()) :: boolean()
   def step4_finish_owns_mcp?(%EditorState{
         interaction: interaction,
@@ -3361,9 +3370,7 @@ defmodule MingaEditor do
 
   # ── Tool picker refresh ─────────────────────────────────────────────
 
-  # Refreshes the tool manager picker items if it's currently open.
-  # Called when tool install events change tool status so the user
-  # sees live updates (spinner -> checkmark, etc.).
+  @doc "Refreshes the tool manager picker items when the tool picker is currently open."
   @spec maybe_refresh_tool_picker(state()) :: state()
   def maybe_refresh_tool_picker(
         %{

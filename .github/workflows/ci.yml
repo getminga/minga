@@ -33,6 +33,7 @@ jobs:
       full_suite: ${{ steps.classify.outputs.full_suite }}
       swift: ${{ steps.classify.outputs.swift }}
       swift_release_link: ${{ steps.classify.outputs.swift_release_link }}
+      macos_core_sources: ${{ steps.classify.outputs.macos_core_sources }}
       gtk: ${{ steps.classify.outputs.gtk }}
       swift_performance: ${{ steps.classify.outputs.swift_performance }}
       recovery: ${{ steps.classify.outputs.recovery }}
@@ -107,6 +108,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import fnmatch
+          import hashlib
           import os
           import re
           import subprocess
@@ -139,6 +141,11 @@ jobs:
               return ["rust/Cargo.toml", "rust/Cargo.lock", "rust/rust-toolchain.toml", "rust/.cargo/**"] + sorted(f"{crate}/**" for crate in crates)
 
           MACOS_CORE = macos_core_inputs()
+          # The archive links only these tracked inputs. An unrelated Rust change must not force both workers to rebuild it.
+          core_tree = subprocess.check_output(
+              ["git", "ls-tree", "-rz", "HEAD", "--", *(path.removesuffix("/**") for path in MACOS_CORE)]
+          )
+          macos_core_sources = hashlib.sha256(core_tree).hexdigest()
 
           GTK = ALWAYS + [
               ".github/docker/gtk4-ci/**", "bin/**", "Makefile",
@@ -161,6 +168,7 @@ jobs:
           # Swift correctness: native sources plus every BEAM input they build or replay (protocol codegen, GUI encoders, render model, native IPC, renderer recovery, conformance corpus).
           SWIFT = ALWAYS + [
               ".github/actions/setup-macos-beam/**",
+              ".github/actions/setup-macos-swift/**",
               ".github/actions/swift-correctness/**",
               *MACOS_CORE,
               "rust/minga-helpers/**",
@@ -193,12 +201,10 @@ jobs:
               "test/scripts/macos_document_types_test.py",
               "test/scripts/xcode_build_settings_test.py",
               "test/scripts/install_xcodegen_test.py",
-              "test/scripts/swiftpm_cache_mtimes_test.py",
               "scripts/install_xcodegen",
               "scripts/check_macos_release_optimization",
               "scripts/test_macos_unit",
               "scripts/xcode_build_settings.py",
-              "scripts/swiftpm_cache_mtimes.py",
               "scripts/check_conformance_recovery",
               "lib/minga/clipboard.ex",
               "lib/minga/clipboard/**",
@@ -207,6 +213,7 @@ jobs:
 
           # Full Release (-O whole-module) link + arch verification runs on PRs that touch build configuration, Rust core inputs, release paths, or Swift files with #if DEBUG guards; scheduled main runs still verify it hourly.
           SWIFT_RELEASE_LINK = ALWAYS + [
+              ".github/actions/setup-macos-swift/**",
               ".github/actions/swift-correctness/**",
               "macos/project.yml",
               "macos/Entitlements.plist",
@@ -218,7 +225,9 @@ jobs:
 
           RECOVERY = ALWAYS + [
               "scripts/check_conformance_recovery",
+              ".github/actions/setup-macos-swift/**",
               ".github/actions/swift-correctness/**",
+              "lib/minga_editor/renderer.ex",
               "lib/minga_editor/renderer/**",
               "lib/minga_editor/frontend/**",
               "lib/minga/frontend/**",
@@ -226,7 +235,7 @@ jobs:
               "lib/minga_editor/render_model/**",
               "lib/mix/tasks/conformance.gen.ex",
               "lib/mix/tasks/conformance/recovery_*.ex",
-              "test/minga_editor/renderer/**",
+              "test/minga_editor/renderer/recovery_decision_test.exs",  # Used by scripts/check_conformance_recovery.
               "test/conformance/**",
               "docs/protocol_schema.toml",
               "macos/Sources/Renderer/**",
@@ -424,11 +433,11 @@ jobs:
               ".github/actions/swift-performance/**",
               ".github/actions/native-release-prerequisites/**",
               ".github/actions/setup-macos-beam/**",
+              ".github/actions/setup-macos-swift/**",
               "packaging/**",
               "specs/**",
               "scripts/install_xcodegen",
               "scripts/check_macos_bundle_linkage",
-              "scripts/swiftpm_cache_mtimes.py",
               "scripts/find_macho_files.py",
               "scripts/prune_gh_caches.py",
               "scripts/rust_cache_mtimes.py",
@@ -458,7 +467,6 @@ jobs:
               "test/scripts/macos_document_types_test.py",
               "test/scripts/xcode_build_settings_test.py",
               "test/scripts/install_xcodegen_test.py",
-              "test/scripts/swiftpm_cache_mtimes_test.py",
               "test/scripts/find_macho_files_test.py",
               "test/scripts/prune_gh_caches_test.py",
               "test/scripts/rust_cache_mtimes_test.py",
@@ -573,6 +581,7 @@ jobs:
           decisions = {
               "full_suite": changed is None,
               "swift": recovery or required_without_rust_generators(SWIFT),
+              "macos_core_sources": macos_core_sources,
               "swift_release_link": (
                   required(SWIFT_RELEASE_LINK)
                   or required(RELEASE)
@@ -665,7 +674,6 @@ jobs:
           python3 -m unittest discover -s test/scripts -p macos_document_types_test.py
           python3 -m unittest discover -s test/scripts -p xcode_build_settings_test.py
           python3 -m unittest discover -s test/scripts -p install_xcodegen_test.py
-          python3 -m unittest discover -s test/scripts -p swiftpm_cache_mtimes_test.py
 
       # site_check.py reads lib/, macos/Sources, and this workflow (see design/tools/site_claims.toml). site.yml's path filter misses most of those, so the check runs here on every change.
       - name: Check site copy against the keymap and design docs
@@ -964,7 +972,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: getminga/minga-git-extended
-          ref: 72c5a996c03259c7a1367214c51ba4f807329145
+          ref: 5b0b319c14d673cbece6f00a501c4e9fc8848c82
           path: git-extended-checkout
           persist-credentials: false
 
@@ -1218,7 +1226,8 @@ jobs:
           test -n "$macos_build"
           printf 'macos-build=%s\n' "$macos_build" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/setup-macos-beam
-      - name: Require Linux corpus verification for this checkout
+      - &require-conformance-sha
+        name: Require Linux corpus verification for this checkout
         env:
           CHECKED_SHA: ${{ needs.elixir-conformance.outputs.conformance_sha }}
         run: |
@@ -1232,11 +1241,53 @@ jobs:
         with:
           xcode-build: ${{ steps.xcode.outputs.build }}
           macos-build: ${{ steps.xcode.outputs.macos-build }}
+          macos-core-sources: ${{ needs.changes.outputs.macos_core_sources }}
           recovery: ${{ needs.changes.outputs.recovery }}
-          link-release: ${{ needs.changes.outputs.swift_release_link }}
       - name: Native release prerequisites
         if: ${{ !cancelled() && needs.changes.outputs.release == 'true' }}
         uses: ./.github/actions/native-release-prerequisites
+
+  swift-release:
+    name: Swift (macOS Release link)
+    needs: [changes, elixir-conformance]
+    # Release does not use the Debug test products or the BEAM toolchain. Start both jobs from the same verified protocol.
+    if: >-
+      ${{ !cancelled() && needs.elixir-conformance.result == 'success' &&
+        needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.swift == 'true' &&
+        needs.changes.outputs.swift_release_link == 'true' }}
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - *macos-checkout
+      - *verify-xcode-27
+      - *require-conformance-sha
+      - uses: ./.github/actions/setup-macos-swift
+        id: swift-setup
+        with:
+          configuration: Release
+          xcode-build: ${{ steps.xcode.outputs.build }}
+          macos-build: ${{ steps.xcode.outputs.macos-build }}
+          macos-core-sources: ${{ needs.changes.outputs.macos_core_sources }}
+      - name: Verify optimization and link the Apple Silicon Release app
+        env:
+          XCODE_XCCONFIG_FILE: ${{ runner.temp }}/swift-cache.xcconfig
+        shell: bash
+        run: |
+          scripts/check_macos_release_optimization
+          xcodebuild -project macos/Minga.xcodeproj -scheme Minga \
+            -configuration Release -derivedDataPath macos/DerivedData \
+            CODE_SIGNING_ALLOWED=NO build
+          archs="$(lipo -archs macos/DerivedData/Build/Products/Release/Minga.app/Contents/MacOS/Minga)"
+          if [[ "$archs" != arm64 ]]; then
+            echo "::error::Expected an arm64-only Release app, found: $archs"
+            exit 1
+          fi
+      - name: Save Release Xcode compiler results
+        if: github.ref == 'refs/heads/main' && steps.swift-setup.outputs.compiler-cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/swift-compiler-cas
+          key: ${{ steps.swift-setup.outputs.compiler-cache-key }}
 
   swift-performance:
     name: Swift (macOS performance)
@@ -1913,6 +1964,7 @@ jobs:
       - conformance
       - test-gtk4
       - swift-tests
+      - swift-release
       - swift-performance
       - dialyzer
       - release-prerequisites-linux-x64
@@ -1942,6 +1994,7 @@ jobs:
           decisions = changes.get("outputs", {})
           native_valid = decisions.get("native_detection") == "success"
           no_swift = native_valid and decisions.get("swift") == "false"
+          no_swift_release = native_valid and decisions.get("swift_release_link") == "false"
           no_swift_performance = native_valid and decisions.get("swift_performance") == "false"
           no_release = native_valid and decisions.get("release") == "false"
           no_release_scripts = native_valid and decisions.get("full_suite") != "true" and decisions.get("release") == "false"
@@ -1959,6 +2012,7 @@ jobs:
           skippable = {
               # Rust-only PRs skip lint and elixir-conformance, which skips macOS swift-tests and macOS release prerequisites while Linux checks still run.
               "swift-tests": no_swift or (event == "pull_request" and rust_only),
+              "swift-release": no_swift or no_swift_release or (event == "pull_request" and rust_only),
               "test-gtk4": native_valid and decisions.get("gtk") == "false",
               "swift-performance": no_swift_performance,
               "keystroke-latency-baseline": (native_valid and decisions.get("keystroke") == "false") or rust_only,

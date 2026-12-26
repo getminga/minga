@@ -90,7 +90,7 @@ Values are read from the built structs (`MingaEditor.UI.Theme.CatppuccinFrappe.t
 | waiting | `#838BA7` | `#696C76` | `#7C7F93` (overlay2) |
 | group | `#BABBF1` (lavender) | `#50A4E9` | `#1650C0` (darkened blue) |
 | border | `#838BA7` | `#696C76` | `#7C7F93` (overlay2) |
-| focus | `#8CAAEE` (blue) | `#50A4E9` | `#1E66F5` (blue) |
+| focus | `#8CAAEE` (blue) | `#50A4E9` | `#1650C0` (darkened blue) |
 
 File-tab labels use full tab ink; the active marker and background still show which file has focus. In the terminal an icon without its own colour inherits the label ink. The terminal draws end-of-buffer tildes in the line-number ink instead of borrowing muted chrome text.
 

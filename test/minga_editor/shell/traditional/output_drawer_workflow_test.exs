@@ -208,8 +208,7 @@ defmodule MingaEditor.Shell.Traditional.OutputDrawerWorkflowTest do
 
     send(
       first.editor,
-      {:minga_input,
-       {:gui_action, {:output_drawer_action, first_offer, first_stream, {:select, id}}}}
+      {:minga_input, {:gui_action, {:surface_action, 2, first_offer, "select", id}}}
     )
 
     assert view(editor_state(first)).selected_id == id

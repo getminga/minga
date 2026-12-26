@@ -71,8 +71,8 @@ mod sidebar;
 pub use drawers::StructuredListChrome;
 use drawers::{check_structured_list, stage_structured_list};
 use shell::{check_config_state, check_empty_state, check_menu_bar, check_notifications, held};
+pub use sidebar::FileTreeChrome;
 use sidebar::check_file_tree;
-pub use sidebar::{FileTreeChrome, GitStatusChrome};
 
 const INVALID_ROWS: FrameRejectionReason = FrameRejectionReason::InvalidRetainedRows;
 
@@ -200,7 +200,6 @@ pub struct Chrome {
     file_tree: Option<Arc<FileTreeChrome>>,
     /// The `gui_file_tree_selection` the BEAM sent since the last file tree command, whether or not it landed.
     file_tree_selection: Option<Arc<GuiFileTreeSelection>>,
-    git_status: Option<Arc<GitStatusChrome>>,
     structured_lists: BTreeMap<(u8, u64), Arc<StructuredListChrome>>,
     popover_cards: BTreeMap<(u8, u64), Arc<PopoverCardChrome>>,
     /// The cards of the last notification list a frame sent since the last keyframe, oldest first.
@@ -391,11 +390,6 @@ impl Chrome {
         )
     }
 
-    /// Whether `self` and `other` hold the very git status one frame committed.
-    pub fn same_git_status_command(&self, other: &Chrome) -> bool {
-        same_arc(self.git_status.as_ref(), other.git_status.as_ref())
-    }
-
     /// Whether `self` and `other` hold the structured list command of the very frame for `(surface, 0)`.
     pub fn same_structured_list_command(
         &self,
@@ -501,9 +495,8 @@ impl Chrome {
             .count()
     }
 
-    /// Whether any sidebar other than the file tree is currently open across `gui_git_status` and `StructuredList` sources.
+    /// Whether any sidebar other than the file tree is currently open across `StructuredList` sources.
     pub fn sidebar_open(&self) -> bool {
-        let legacy_git_status = self.git_status.as_deref().is_some_and(|g| g.visible());
         let structured_observatory = self
             .structured_list(StructuredListSurface::Observatory)
             .is_some_and(StructuredListChrome::visible);
@@ -514,7 +507,7 @@ impl Chrome {
             .structured_lists_for(StructuredListSurface::ExtensionSidebar)
             .any(StructuredListChrome::visible);
 
-        legacy_git_status || structured_observatory || structured_git_status || structured_extension
+        structured_observatory || structured_git_status || structured_extension
     }
 
     /// The last structured list command that landed for singleton `(surface, 0)`.
@@ -550,11 +543,6 @@ impl Chrome {
     /// The `gui_file_tree_selection` sent since the last file tree command, as sent.
     pub fn file_tree_selection(&self) -> Option<&GuiFileTreeSelection> {
         self.file_tree_selection.as_deref()
-    }
-
-    /// The last git status command, which hides the panel when its `panel_id` is 0.
-    pub fn git_status(&self) -> Option<&GitStatusChrome> {
-        self.git_status.as_deref()
     }
 
     /// The open completion, with the selection merged into it since its command.
@@ -1181,11 +1169,6 @@ impl Chrome {
                         chrome.file_tree = Some(Arc::new(merged));
                     }
                     chrome.file_tree_selection = Some(Arc::new(selection.clone()));
-                }
-                Command::GuiGitStatus(status) => {
-                    chrome.git_status = Some(Arc::new(GitStatusChrome::new(status)));
-                    let open = chrome.sidebar_open();
-                    chrome.open.insert(SurfaceKind::Sidebar, open);
                 }
                 Command::GuiStructuredList(list) => {
                     check_structured_list(list)?;

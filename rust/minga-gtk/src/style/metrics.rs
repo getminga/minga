@@ -362,6 +362,8 @@ pub mod home {
     pub const DIALOG_RADIUS_PX: u32 = radius::XL;
     /// `HomeMetrics.dialogButtonHeight`: 28 px compact dialog button height.
     pub const DIALOG_BUTTON_HEIGHT_PX: u32 = 28;
+    /// `HomeMetrics.dialogTopOffset`: 42 px vertical top offset for dialogs and popup pickers.
+    pub const DIALOG_TOP_OFFSET_PX: u32 = 42;
     /// `HomeMetrics.modifierGap`: 2 px gap between stacked CUA modifier glyphs (`⌃⇧N` on Linux).
     pub const MODIFIER_GAP_PX: u32 = spacing::HAIRLINE;
     /// Outer top padding inside the Home pane.
@@ -402,6 +404,8 @@ pub mod onboarding {
     pub const MAX_WIDTH_PX: u32 = 1080;
     /// `OnboardingMetrics.columnRatio` left weight (`7fr`).
     pub const COLUMN_LEFT_FR: i32 = 7;
+    /// Step 2 Appearance left weight (`6fr`, giving `retry.ex` more width without clipping `do`).
+    pub const APPEARANCE_COLUMN_LEFT_FR: i32 = 6;
     /// `OnboardingMetrics.columnRatio` right weight (`5fr`).
     pub const COLUMN_RIGHT_FR: i32 = 5;
     /// `Spacing.xxl` (`OnboardingMetrics.columnGap`): 20 px gap between the two columns.
@@ -958,6 +962,13 @@ mod tests {
         assert_eq!(
             (onboarding::COLUMN_LEFT_FR, onboarding::COLUMN_RIGHT_FR),
             (7, 5)
+        );
+        assert_eq!(
+            (
+                onboarding::APPEARANCE_COLUMN_LEFT_FR,
+                onboarding::COLUMN_RIGHT_FR
+            ),
+            (6, 5)
         );
         assert_eq!(onboarding::COLUMN_GAP_PX, 20);
         assert_eq!(onboarding::COLLAPSE_WIDTH_PX, 840);

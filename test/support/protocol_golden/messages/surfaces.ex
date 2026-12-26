@@ -16,7 +16,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
   alias Minga.Frontend.Adapter.GUI.FocusOwnerEncoder
   alias Minga.Frontend.Adapter.GUI.GitStatusEncoder
   alias Minga.Frontend.Adapter.GUI.GutterSeparatorEncoder
-  alias Minga.Frontend.Adapter.GUI.OutputDrawerEncoder
   alias Minga.Frontend.Adapter.GUI.PickerEncoder
   alias Minga.Frontend.Adapter.GUI.SearchStateEncoder
   alias Minga.Frontend.Adapter.GUI.SubagentPeekEncoder
@@ -31,7 +30,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
   alias Minga.RenderModel.UI.EmptyList.Action
   alias Minga.RenderModel.UI.FocusOwner
   alias Minga.RenderModel.UI.GutterSeparator
-  alias Minga.RenderModel.UI.OutputDrawer
   alias Minga.RenderModel.UI.Picker
   alias Minga.RenderModel.UI.Queue
   alias Minga.RenderModel.UI.SearchState
@@ -67,8 +65,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
       agent_queue_fixtures() ++
       subagent_peek_fixtures() ++
       act_menu_fixtures() ++
-      output_drawer_fixtures() ++
-      install_output_drawer_fixtures() ++
       structured_list_fixtures() ++
       popover_card_fixtures() ++
       new_project_modal_fixtures() ++
@@ -1212,212 +1208,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         Schema.command_fields("gui_act_menu", %{visible: 0})
       )
     ]
-  end
-
-  # ── gui_output_drawer ─────────────────────────────────────────────────────
-
-  defp output_drawer_fixtures do
-    row = %{
-      id: 45,
-      level: 2,
-      subsystem: 2,
-      ts_secs: 86_399,
-      has_source: true,
-      text: "Échec du parseur"
-    }
-
-    earlier = %{row | id: 42, has_source: false, text: "PARSE started λ"}
-
-    view = %OutputDrawer{
-      offer: 4_294_967_297,
-      stream_instance: 7,
-      focused: true,
-      title: "Warnings",
-      level_mask: 12,
-      subsystem_mask: 4,
-      query: "PARSE",
-      level_label: "Warnings and errors",
-      subsystem_label: "Parser only",
-      filters_changed: true,
-      selected_id: 45,
-      follow: false,
-      anchor_id: 42,
-      resume_generation: 3,
-      scroll_sequence: 5,
-      height_percent: 25,
-      first_retained_id: 42,
-      last_id: 45,
-      rows: :gb_trees.from_orddict([{42, earlier}, {45, row}])
-    }
-
-    [
-      Messages.inbound(
-        "gui_output_drawer",
-        "rows",
-        encoded(OutputDrawerEncoder.encode(view, Caches.new())),
-        Schema.command_fields("gui_output_drawer", %{
-          offer: view.offer,
-          stream_instance: 7,
-          focused: 1,
-          title: "Warnings",
-          level_mask: 12,
-          subsystem_mask: 4,
-          query: "PARSE",
-          selected_id: 45,
-          follow: 0,
-          height_percent: 25,
-          replace_rows: 1,
-          first_retained_id: 42,
-          rows: [%{earlier | has_source: 0}, %{row | has_source: 1}],
-          anchor_id: 42,
-          resume_generation: 3,
-          scroll_sequence: 5,
-          level_label: "Warnings and errors",
-          subsystem_label: "Parser only",
-          filters_changed: 1
-        })
-      )
-    ]
-  end
-
-  # ── gui_install_output_drawer ─────────────────────────────────────────────
-
-  # Every fixture follows docs/GUI_PROTOCOL.md (0xBA), which lands before the BEAM encodes the message (#5792). One install run of `minga_knowledge_graph` goes from waiting through a failure and a retry, as on the Batch12_errors_extension_install_failed board.
-
-  @install_stage %{waiting: 0, resolving: 1, downloading: 2, compiling: 3, ready: 4, failed: 5}
-  @install_close %{action: 0, key: "q", label: "close"}
-  @install_retry %{action: 1, key: "r", label: "retry"}
-  @install_lines [
-    %{id: 1, text: "Resolving Hex dependencies..."},
-    %{id: 2, text: "Resolution completed in 0.12s"},
-    %{id: 3, text: "* Getting minga_knowledge_graph (Hex package)"},
-    %{id: 4, text: "** (Mix) httpc request failed: {:failed_connect, repo.hex.pm:443, :timeout}"}
-  ]
-
-  # The longest line text the docs allow: 4,096 UTF-8 bytes, ending on a whole character.
-  @install_longest_line String.duplicate("λ", 2047) <> "ab"
-  # The longest name, stage word and caption the docs allow: 255 UTF-8 bytes each.
-  @install_longest_name String.duplicate("é", 127) <> "x"
-
-  defp install_output(stage, overrides) do
-    Map.merge(
-      %{
-        offer: 7,
-        focused: 1,
-        name: "minga_knowledge_graph",
-        stage: Map.fetch!(@install_stage, stage),
-        stage_label: stage |> Atom.to_string() |> String.capitalize(),
-        caption: "install output",
-        hints: [@install_close],
-        follow: 1,
-        selected_id: 0,
-        marked_id: 0,
-        replace_lines: 0,
-        first_retained_id: 1,
-        lines: []
-      },
-      Map.new(overrides)
-    )
-  end
-
-  defp install_failed(overrides) do
-    install_output(
-      :failed,
-      [hints: [@install_retry, @install_close], follow: 0, selected_id: 4, marked_id: 4] ++
-        overrides
-    )
-  end
-
-  defp install_output_drawer_fixtures do
-    for {label, value} <- [
-          {"hidden",
-           %{
-             offer: 0,
-             focused: 0,
-             name: "",
-             stage: 0,
-             stage_label: "",
-             caption: "",
-             hints: [],
-             follow: 0,
-             selected_id: 0,
-             marked_id: 0,
-             replace_lines: 1,
-             first_retained_id: 0,
-             lines: []
-           }},
-          # A new run with no output yet: the drawer replaces its lines with none.
-          {"waiting_empty", install_output(:waiting, replace_lines: 1)},
-          {"resolving_replace",
-           install_output(:resolving, replace_lines: 1, lines: Enum.take(@install_lines, 2))},
-          # Live output: only the newer line travels, with the id after the frontend's last one.
-          {"downloading_append",
-           install_output(:downloading, lines: [Enum.at(@install_lines, 2)])},
-          {"compiling_append",
-           install_output(:compiling,
-             lines: [
-               %{id: 4, text: "==> minga_knowledge_graph"},
-               %{id: 5, text: "Compiling 42 files (.ex)"}
-             ]
-           )},
-          # Only the header changed: focus moved away, and no line is sent.
-          {"unfocused", install_output(:compiling, focused: 0)},
-          # At the retention limit: line 20,001 arrives and the BEAM keeps exactly 10,000 lines, 10,002 to 20,001, so the frontend drops the lines below 10,002 before it appends.
-          {"pruned_append",
-           install_output(:compiling,
-             first_retained_id: 10_002,
-             lines: [%{id: 20_001, text: "Compiling 43 files (.ex)"}]
-           )},
-          # The installer wrote "\e[1;31m** (Mix)\e[0m\tfailed\r to fetch\x07": the BEAM removes the ANSI sequences, the stray \r and the BEL, and the tab after the 8 columns of "** (Mix)" reaches column 16.
-          {"control_characters",
-           install_failed(
-             selected_id: 5,
-             marked_id: 5,
-             lines: [%{id: 5, text: "** (Mix)        failed to fetch"}]
-           )},
-          {"ready",
-           install_output(:ready, lines: [%{id: 6, text: "Generated minga_knowledge_graph app"}])},
-          # The failing line arrives marked and selected, with the retry hint, and the view stops following.
-          {"failed_append", install_failed(lines: [List.last(@install_lines)])},
-          {"failed_keyframe", install_failed(replace_lines: 1, lines: @install_lines)},
-          # A key or a click moved the selection to line 2; the mark stays on the failing line.
-          {"failed_selection_moved", install_failed(selected_id: 2)},
-          # Retry starts a new run with a new offer, which clears the lines and follows again.
-          {"retry_new_run", install_output(:resolving, offer: 8, replace_lines: 1)},
-          {"unicode_lines",
-           install_failed(
-             name: "café_λ",
-             replace_lines: 1,
-             selected_id: 3,
-             marked_id: 3,
-             lines: [
-               %{id: 1, text: "Café λ 日本語 🚀"},
-               %{id: 2, text: ""},
-               %{id: 3, text: @invalid_utf8}
-             ]
-           )},
-          {"limits",
-           install_failed(
-             offer: 0xFFFF_FFFF_FFFF_FFFF,
-             name: @install_longest_name,
-             stage_label: @install_longest_name,
-             caption: @install_longest_name,
-             replace_lines: 1,
-             selected_id: 0xFFFF_FFFF,
-             marked_id: 0xFFFF_FFFE,
-             first_retained_id: 0xFFFF_FFFE,
-             lines: [
-               %{id: 0xFFFF_FFFE, text: @install_longest_line},
-               %{id: 0xFFFF_FFFF, text: ""}
-             ]
-           )}
-        ] do
-      Messages.documented_inbound(
-        "gui_install_output_drawer",
-        label,
-        Schema.command_fields("gui_install_output_drawer", value)
-      )
-    end
   end
 
   # ── gui_structured_list ───────────────────────────────────────────────────

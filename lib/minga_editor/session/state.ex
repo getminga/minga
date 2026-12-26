@@ -595,7 +595,7 @@ defmodule MingaEditor.Session.State do
       wspace
       | windows: windows,
         buffers: %Buffers{},
-        launchpad: MingaEditor.State.Launchpad.new(launchpad_opts)
+        launchpad: MingaEditor.State.Launchpad.replace(wspace.launchpad, launchpad_opts)
     }
   end
 
@@ -619,7 +619,7 @@ defmodule MingaEditor.Session.State do
       | windows: home_windows,
         buffers: %Buffers{},
         keymap_scope: :editor,
-        launchpad: MingaEditor.State.Launchpad.new(launchpad_opts)
+        launchpad: MingaEditor.State.Launchpad.replace(wspace.launchpad, launchpad_opts)
     }
   end
 

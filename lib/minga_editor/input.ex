@@ -21,7 +21,6 @@ defmodule MingaEditor.Input do
   alias MingaEditor.Input.Completion
   alias MingaEditor.Input.ConflictPrompt
   alias MingaEditor.Input.EmptyState
-  alias MingaEditor.Input.GitStatus
   alias MingaEditor.Input.GlobalBindings
   alias MingaEditor.Input.Hover
   alias MingaEditor.Input.InlineAsk
@@ -47,6 +46,7 @@ defmodule MingaEditor.Input do
   alias MingaEditor.Input.TasksDrawer
   alias MingaEditor.Input.DiagnosticsDrawer
   alias MingaEditor.Input.QuickfixDrawer
+  alias MingaEditor.Input.ExtensionsDrawer
   alias MingaEditor.Input.InstallOutputDrawer
   alias MingaEditor.Input.ToolApproval
   alias MingaEditor.Input.WhichKey
@@ -73,6 +73,7 @@ defmodule MingaEditor.Input do
     {TasksDrawer, 15},
     {DiagnosticsDrawer, 15},
     {QuickfixDrawer, 15},
+    {ExtensionsDrawer, 15},
     {InstallOutputDrawer, 15},
     {OutputDrawer, 15},
     {SubagentPeek, 16},
@@ -84,7 +85,6 @@ defmodule MingaEditor.Input do
     {AgentPanel, 40},
     {Sidebar, 45},
     {EmptyState, 50},
-    {GitStatus, 60},
     {Popup, 80},
     {MingaEditor.Input.CUA.TUISpaceLeader, 90},
     {Scoped, 100},

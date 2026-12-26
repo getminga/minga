@@ -1489,7 +1489,6 @@ private func fullShellPreviewGUI() -> GUIState {
     let gui = GUIState()
     PreviewFixtures.applyPreviewTheme(to: gui.themeColors)
     PreviewFixtures.populateFileTree(gui.fileTreeState)
-    PreviewFixtures.populateGitStatus(gui.gitStatusState)
     gui.statusBarState.update(from: PreviewFixtures.statusBarUpdate(agentVisible: false))
     // Mark the file-tree sidebar visible + active so the shell shows the sidebar.
     gui.fileTreeState.visible = true

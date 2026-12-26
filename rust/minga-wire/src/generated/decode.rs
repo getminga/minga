@@ -107,34 +107,6 @@ fn read_git_toast_level(cursor: &mut Cursor<'_>) -> Result<GitToastLevel, ErrorK
     }
 }
 
-fn read_install_output_action(cursor: &mut Cursor<'_>) -> Result<InstallOutputAction, ErrorKind> {
-    let raw = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    match InstallOutputAction::from_wire(raw) {
-        Some(v) => Ok(v),
-        None => {
-            cursor.pos -= 1;
-            Err(ErrorKind::UnknownEnumValue)
-        }
-    }
-}
-
-fn read_install_stage(cursor: &mut Cursor<'_>) -> Result<InstallStage, ErrorKind> {
-    let raw = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    match InstallStage::from_wire(raw) {
-        Some(v) => Ok(v),
-        None => {
-            cursor.pos -= 1;
-            Err(ErrorKind::UnknownEnumValue)
-        }
-    }
-}
-
 fn read_notification_level(cursor: &mut Cursor<'_>) -> Result<NotificationLevel, ErrorKind> {
     let raw = match cursor.read_u8() {
         Ok(v) => v,
@@ -991,26 +963,6 @@ fn read_array_u16_onboarding_token(cursor: &mut Cursor<'_>) -> Result<Vec<Onboar
     Ok(items)
 }
 
-fn read_array_u16_output_drawer_row(cursor: &mut Cursor<'_>) -> Result<Vec<OutputDrawerRow>, ErrorKind> {
-    let count = match cursor.read_u16() {
-        Ok(v) => v as usize,
-        Err(e) => return Err(e),
-    };
-    if count > cursor.remaining() / 15 {
-        return Err(ErrorKind::CountExceedsWindow);
-    }
-    let mut items = Vec::new();
-    let mut index = 0;
-    while index < count {
-        match decode_output_drawer_row(cursor) {
-            Ok(v) => items.push(v),
-            Err(e) => return Err(e),
-        }
-        index += 1;
-    }
-    Ok(items)
-}
-
 fn read_array_u16_pane_minga_cursor(cursor: &mut Cursor<'_>) -> Result<Vec<PaneMingaCursor>, ErrorKind> {
     let count = match cursor.read_u16() {
         Ok(v) => v as usize,
@@ -1283,26 +1235,6 @@ fn read_array_u32_hidden_row_range(cursor: &mut Cursor<'_>) -> Result<Vec<Hidden
     let mut index = 0;
     while index < count {
         match decode_hidden_row_range(cursor) {
-            Ok(v) => items.push(v),
-            Err(e) => return Err(e),
-        }
-        index += 1;
-    }
-    Ok(items)
-}
-
-fn read_array_u32_install_output_line(cursor: &mut Cursor<'_>) -> Result<Vec<InstallOutputLine>, ErrorKind> {
-    let count = match cursor.read_u32() {
-        Ok(v) => v as usize,
-        Err(e) => return Err(e),
-    };
-    if count > cursor.remaining() / 6 {
-        return Err(ErrorKind::CountExceedsWindow);
-    }
-    let mut items = Vec::new();
-    let mut index = 0;
-    while index < count {
-        match decode_install_output_line(cursor) {
             Ok(v) => items.push(v),
             Err(e) => return Err(e),
         }
@@ -1643,26 +1575,6 @@ fn read_array_u8_hit_region(cursor: &mut Cursor<'_>) -> Result<Vec<HitRegion>, E
     let mut index = 0;
     while index < count {
         match decode_hit_region(cursor) {
-            Ok(v) => items.push(v),
-            Err(e) => return Err(e),
-        }
-        index += 1;
-    }
-    Ok(items)
-}
-
-fn read_array_u8_install_output_hint(cursor: &mut Cursor<'_>) -> Result<Vec<InstallOutputHint>, ErrorKind> {
-    let count = match cursor.read_u8() {
-        Ok(v) => v as usize,
-        Err(e) => return Err(e),
-    };
-    if count > cursor.remaining() / 4 {
-        return Err(ErrorKind::CountExceedsWindow);
-    }
-    let mut items = Vec::new();
-    let mut index = 0;
-    while index < count {
-        match decode_install_output_hint(cursor) {
             Ok(v) => items.push(v),
             Err(e) => return Err(e),
         }
@@ -3577,42 +3489,6 @@ pub fn decode_task_review_fold(cursor: &mut Cursor<'_>) -> Result<TaskReviewFold
     })
 }
 
-/// Decodes one `OutputDrawerRow`.
-pub fn decode_output_drawer_row(cursor: &mut Cursor<'_>) -> Result<OutputDrawerRow, ErrorKind> {
-    let f_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_level = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_subsystem = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_ts_secs = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_has_source = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_text = match cursor.read_string32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(OutputDrawerRow {
-        id: f_id,
-        level: f_level,
-        subsystem: f_subsystem,
-        ts_secs: f_ts_secs,
-        has_source: f_has_source,
-        text: f_text,
-    })
-}
-
 /// Decodes one `TasksDrawerLine`.
 pub fn decode_tasks_drawer_line(cursor: &mut Cursor<'_>) -> Result<TasksDrawerLine, ErrorKind> {
     let f_text = match cursor.read_string16() {
@@ -3682,43 +3558,6 @@ pub fn decode_tasks_drawer_row(cursor: &mut Cursor<'_>) -> Result<TasksDrawerRow
         detail: f_detail,
         actions: f_actions,
         approval_offer: f_approval_offer,
-    })
-}
-
-/// Decodes one `InstallOutputHint`.
-pub fn decode_install_output_hint(cursor: &mut Cursor<'_>) -> Result<InstallOutputHint, ErrorKind> {
-    let f_action = match read_install_output_action(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_key = match cursor.read_string8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_label = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(InstallOutputHint {
-        action: f_action,
-        key: f_key,
-        label: f_label,
-    })
-}
-
-/// Decodes one `InstallOutputLine`.
-pub fn decode_install_output_line(cursor: &mut Cursor<'_>) -> Result<InstallOutputLine, ErrorKind> {
-    let f_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_text = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(InstallOutputLine {
-        id: f_id,
-        text: f_text,
     })
 }
 
@@ -7403,39 +7242,6 @@ pub fn decode_gui_minibuffer_prefix(cursor: &mut Cursor<'_>) -> Result<GuiMinibu
     })
 }
 
-/// Decodes one `GuiHoverPopupPrefix`.
-pub fn decode_gui_hover_popup_prefix(cursor: &mut Cursor<'_>) -> Result<GuiHoverPopupPrefix, ErrorKind> {
-    let f_visible = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(GuiHoverPopupPrefix {
-        visible: f_visible,
-    })
-}
-
-/// Decodes one `GuiSignatureHelpPrefix`.
-pub fn decode_gui_signature_help_prefix(cursor: &mut Cursor<'_>) -> Result<GuiSignatureHelpPrefix, ErrorKind> {
-    let f_visible = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(GuiSignatureHelpPrefix {
-        visible: f_visible,
-    })
-}
-
-/// Decodes one `GuiFloatPopupPrefix`.
-pub fn decode_gui_float_popup_prefix(cursor: &mut Cursor<'_>) -> Result<GuiFloatPopupPrefix, ErrorKind> {
-    let f_visible = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(GuiFloatPopupPrefix {
-        visible: f_visible,
-    })
-}
-
 /// Decodes one `GuiSplitSeparatorsPrefix`.
 pub fn decode_gui_split_separators_prefix(cursor: &mut Cursor<'_>) -> Result<GuiSplitSeparatorsPrefix, ErrorKind> {
     let f_bg = match cursor.read_u24() {
@@ -7694,77 +7500,6 @@ pub fn decode_gui_tasks_drawer(cursor: &mut Cursor<'_>) -> Result<GuiTasksDrawer
         has_empty: f_has_empty,
         empty: f_empty,
         key_offer: f_key_offer,
-    })
-}
-
-/// Decodes one `GuiInstallOutputDrawer`.
-pub fn decode_gui_install_output_drawer(cursor: &mut Cursor<'_>) -> Result<GuiInstallOutputDrawer, ErrorKind> {
-    let f_offer = match cursor.read_u64() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_focused = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_name = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_stage = match read_install_stage(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_stage_label = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_caption = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_hints = match read_array_u8_install_output_hint(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_follow = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_selected_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_marked_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_replace_lines = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_first_retained_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_lines = match read_array_u32_install_output_line(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(GuiInstallOutputDrawer {
-        offer: f_offer,
-        focused: f_focused,
-        name: f_name,
-        stage: f_stage,
-        stage_label: f_stage_label,
-        caption: f_caption,
-        hints: f_hints,
-        follow: f_follow,
-        selected_id: f_selected_id,
-        marked_id: f_marked_id,
-        replace_lines: f_replace_lines,
-        first_retained_id: f_first_retained_id,
-        lines: f_lines,
     })
 }
 
@@ -8193,107 +7928,6 @@ pub fn decode_gui_task_review(cursor: &mut Cursor<'_>) -> Result<GuiTaskReview, 
     })
 }
 
-/// Decodes one `GuiOutputDrawer`.
-pub fn decode_gui_output_drawer(cursor: &mut Cursor<'_>) -> Result<GuiOutputDrawer, ErrorKind> {
-    let f_offer = match cursor.read_u64() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_stream_instance = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_focused = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_title = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_level_mask = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_subsystem_mask = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_query = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_selected_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_follow = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_height_percent = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_replace_rows = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_first_retained_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_rows = match read_array_u16_output_drawer_row(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_anchor_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_resume_generation = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_scroll_sequence = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_level_label = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_subsystem_label = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_filters_changed = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(GuiOutputDrawer {
-        offer: f_offer,
-        stream_instance: f_stream_instance,
-        focused: f_focused,
-        title: f_title,
-        level_mask: f_level_mask,
-        subsystem_mask: f_subsystem_mask,
-        query: f_query,
-        selected_id: f_selected_id,
-        follow: f_follow,
-        height_percent: f_height_percent,
-        replace_rows: f_replace_rows,
-        first_retained_id: f_first_retained_id,
-        rows: f_rows,
-        anchor_id: f_anchor_id,
-        resume_generation: f_resume_generation,
-        scroll_sequence: f_scroll_sequence,
-        level_label: f_level_label,
-        subsystem_label: f_subsystem_label,
-        filters_changed: f_filters_changed,
-    })
-}
-
 /// Decodes one `GuiAgentQueue`.
 pub fn decode_gui_agent_queue(cursor: &mut Cursor<'_>) -> Result<GuiAgentQueue, ErrorKind> {
     let f_visible = match cursor.read_u8() {
@@ -8533,17 +8167,6 @@ pub fn decode_gui_extension_overlay(cursor: &mut Cursor<'_>) -> Result<GuiExtens
     };
     Ok(GuiExtensionOverlay {
         entries: f_entries,
-    })
-}
-
-/// Decodes one `GuiExtensionPanelPrefix`.
-pub fn decode_gui_extension_panel_prefix(cursor: &mut Cursor<'_>) -> Result<GuiExtensionPanelPrefix, ErrorKind> {
-    let f_panel_count = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(GuiExtensionPanelPrefix {
-        panel_count: f_panel_count,
     })
 }
 

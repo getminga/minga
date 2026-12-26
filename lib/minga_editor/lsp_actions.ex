@@ -1534,13 +1534,9 @@ defmodule MingaEditor.LspActions do
 
   @spec open_locations(state(), list(), String.t()) :: {:applied | :picker_failed, state()}
   defp open_locations(state, items, title) do
-    case PickerUI.open(state, LocationSource, %{locations: items, title: title}) do
-      %{shell_runtime: %{state: %{modal: {:picker, %{picker_ui: %{source: LocationSource}}}}}} =
-          opened ->
-        {:applied, opened}
-
-      rejected ->
-        {:picker_failed, rejected}
+    case PickerUI.open_result(state, LocationSource, %{locations: items, title: title}) do
+      {:ok, opened} -> {:applied, opened}
+      {:error, _reason, rejected} -> {:picker_failed, rejected}
     end
   end
 

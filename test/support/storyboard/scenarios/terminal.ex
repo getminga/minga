@@ -36,8 +36,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Terminal do
           {:gui_action, {:empty_state_activate, "recent-1"}},
           {:gui_action, {:execute_command, "which_key_open"}},
           {:gui_action, {:which_key_press, "SPC", ?:, 0}},
-          {:picker_item,
-           "󰘳 checkhealth_terminal: Show what this terminal can do and what Minga falls back to"}
+          {:picker_item, "Show what this terminal can do and what Minga falls back to"}
         ],
         recognize: &capability_page?/1,
         checks: [

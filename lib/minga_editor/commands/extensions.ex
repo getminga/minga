@@ -48,7 +48,7 @@ defmodule MingaEditor.Commands.Extensions do
     do: Help.show_in_help_buffer(state, @discovery_content, filetype: :markdown)
 
   @spec list(state()) :: state()
-  def list(state), do: MingaEditor.UI.Picker.ExtensionListSource.open(state)
+  def list(state), do: MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow.open(state)
 
   @doc """
   Runs one failed extension's background install again. Its failure card closes, the modeline counts it again, and its row in the extensions list goes back to Waiting. Another failure brings the card back with its count raised.

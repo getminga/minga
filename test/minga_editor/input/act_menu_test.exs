@@ -658,13 +658,16 @@ defmodule MingaEditor.Input.ActMenuTest do
     stale =
       MingaEditor.Handlers.GuiActionHandler.dispatch(
         second,
-        {:hover_open_action, stale_offer, :actions}
+        {:surface_action, 128, stale_offer, "actions", 0}
       )
 
     assert ActMenuWorkflow.current(stale) == nil
 
     current =
-      MingaEditor.Handlers.GuiActionHandler.dispatch(stale, {:hover_open_action, offer, :actions})
+      MingaEditor.Handlers.GuiActionHandler.dispatch(
+        stale,
+        {:surface_action, 128, offer, "actions", 0}
+      )
 
     assert %{title: "○ Minga’s change · 1 line · unreviewed"} =
              current |> ActMenuWorkflow.current() |> ActMenu.model()
@@ -681,7 +684,10 @@ defmodule MingaEditor.Input.ActMenuTest do
     :ok = Buffer.move_to(buffer, {2, 0})
 
     stale =
-      MingaEditor.Handlers.GuiActionHandler.dispatch(state, {:hover_open_action, offer, :actions})
+      MingaEditor.Handlers.GuiActionHandler.dispatch(
+        state,
+        {:surface_action, 128, offer, "actions", 0}
+      )
 
     assert ActMenuWorkflow.current(stale) == nil
     assert MingaEditor.Shell.Runtime.state(stale.shell_runtime).hover_popup == nil

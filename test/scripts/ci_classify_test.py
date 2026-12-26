@@ -53,12 +53,12 @@ class ClassifyChangedPathsTest(unittest.TestCase):
     def git_root(cls, *args):
         return cls.git(ROOT, *args)
 
-    def setUp(self):
-        self.git(self.worktree, "checkout", "--quiet", "--detach", self.base)
-
     def classify(self, *paths):
+        self.git(self.worktree, "checkout", "--quiet", "--detach", self.base)
         for path in paths:
-            with open(os.path.join(self.worktree, path), "a") as handle:
+            destination = os.path.join(self.worktree, path)
+            os.makedirs(os.path.dirname(destination), exist_ok=True)
+            with open(destination, "a") as handle:
                 handle.write("\n// ci classify test\n" if path.endswith(".rs") else "\n# ci classify test\n")
         self.git(self.worktree, "add", "--", *paths)
         self.git(self.worktree, "commit", "--quiet", "--no-verify", "--no-gpg-sign", "-m", "pull request change")
@@ -104,6 +104,13 @@ class ClassifyChangedPathsTest(unittest.TestCase):
     def test_a_crate_the_linked_crates_use_only_in_their_tests_stays_rust_only(self):
         self.assert_stays_rust_only(self.classify("rust/reference/Cargo.toml"))
 
+    def test_macos_core_archive_cache_changes_only_when_a_link_input_changes(self):
+        unlinked = self.classify("rust/minga-mcp/Cargo.toml")["macos_core_sources"]
+        test_only = self.classify("rust/reference/Cargo.toml")["macos_core_sources"]
+        self.assertEqual(test_only, unlinked)
+        linked = self.classify("rust/minga-model/Cargo.toml")["macos_core_sources"]
+        self.assertNotEqual(linked, unlinked)
+
     def test_ordinary_swift_file_skips_release_link(self):
         decisions = self.classify("macos/Sources/Views/Shared/ThemeColors.swift")
         self.assertEqual(decisions["swift"], "true")
@@ -118,6 +125,13 @@ class ClassifyChangedPathsTest(unittest.TestCase):
         decisions = self.classify("macos/project.yml")
         self.assertEqual(decisions["swift"], "true")
         self.assertEqual(decisions["swift_release_link"], "true")
+
+    def test_shared_swift_build_setup_runs_both_native_checks(self):
+        decisions = self.classify(".github/actions/setup-macos-swift/action.yml")
+        self.assert_runs_macos_checks(decisions)
+        self.assertEqual(decisions["recovery"], "true")
+        self.assertEqual(decisions["swift_release_link"], "true")
+        self.assertEqual(decisions["elixir"], "false")
 
     def test_elixir_suite_workflow_does_not_trigger_swift(self):
         decisions = self.classify(".github/workflows/elixir-suite.yml")
@@ -175,6 +189,26 @@ class ClassifyChangedPathsTest(unittest.TestCase):
         self.assertEqual(decisions["elixir"], "false")
         self.assertEqual(decisions["swift"], "false")
         self.assertEqual(decisions["release"], "false")
+
+    def test_renderer_unit_tests_only_run_elixir(self):
+        decisions = self.classify(
+            "test/minga_editor/renderer/ack_lease_test.exs",
+            "test/minga_editor/renderer/server_test.exs",
+        )
+        self.assertEqual(decisions["elixir"], "true")
+        self.assertEqual(decisions["swift"], "false")
+        self.assertEqual(decisions["recovery"], "false")
+
+    def test_renderer_source_and_unit_test_run_native_recovery(self):
+        decisions = self.classify("lib/minga_editor/renderer.ex", "test/minga_editor/renderer/server_test.exs")
+        self.assertEqual(decisions["elixir"], "true")
+        self.assertEqual(decisions["swift"], "true")
+        self.assertEqual(decisions["recovery"], "true")
+
+    def test_recovery_decision_test_runs_native_recovery(self):
+        decisions = self.classify("test/minga_editor/renderer/recovery_decision_test.exs")
+        self.assertEqual(decisions["swift"], "true")
+        self.assertEqual(decisions["recovery"], "true")
 
     def test_paths_read_by_elixir_tests_keep_elixir_enabled(self):
         for path in (

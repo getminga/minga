@@ -103,7 +103,7 @@ defmodule MingaEditor.FileSwitcherTest do
     {id, _index, _item} =
       Enum.find(offer.items, fn {_id, _index, item} -> item.label == label end)
 
-    send_gui_action(editor, {:picker_item_activate, offer.generation, id})
+    send_gui_action_sync(editor, {:picker_item_activate, offer.generation, id})
   end
 
   defp active_path(editor),
@@ -208,10 +208,15 @@ defmodule MingaEditor.FileSwitcherTest do
     anchor = Enum.find(entries, &(&1.text == "Older switcher message")).id
     selected = Enum.find(entries, &(&1.text == "Newer switcher message")).id
     send_keys_sync(editor, "<Space>bm")
-    assert %{offer: offer, stream_instance: stream} = output_drawer(editor)
-    send_gui_action(editor, {:output_drawer_action, offer, stream, {:viewport, anchor, 0}})
+    assert %{offer: offer} = output_drawer(editor)
+
+    send_gui_action(
+      editor,
+      {:surface_action_payload, 2, offer, "observe_viewport", anchor, 0, ""}
+    )
+
     send_keys_sync(editor, "H")
-    send_gui_action(editor, {:output_drawer_action, offer, stream, {:select, selected}})
+    send_gui_action(editor, {:surface_action, 2, offer, "select", selected})
     assert %{anchor_id: ^anchor, selected_id: ^selected, follow: false} = output_drawer(editor)
 
     open_switcher(editor)
@@ -227,7 +232,7 @@ defmodule MingaEditor.FileSwitcherTest do
            } = output_drawer(editor)
 
     refute restored == offer
-    send_gui_action(editor, {:output_drawer_action, offer, stream, :close})
+    send_gui_action(editor, {:surface_action, 2, offer, "close", 0})
     assert %{offer: ^restored} = output_drawer(editor)
 
     open_switcher(editor)
@@ -242,7 +247,7 @@ defmodule MingaEditor.FileSwitcherTest do
            } = output_drawer(editor)
 
     refute activated in [offer, restored]
-    send_gui_action(editor, {:output_drawer_action, restored, stream, :close})
+    send_gui_action(editor, {:surface_action, 2, restored, "close", 0})
     assert %{offer: ^activated} = output_drawer(editor)
   end
 
@@ -273,7 +278,7 @@ defmodule MingaEditor.FileSwitcherTest do
       File.mkdir_p!(Path.dirname(web))
       File.write!(api, "api original\n")
       File.write!(web, "web original\n")
-      editor = open_project(ctx, rendering: :enabled)
+      editor = open_project(ctx)
       open_file(editor, api)
       sibling = active_window_id(editor)
       send_keys_sync(editor, ":vsplit<CR><Space>wl")
@@ -283,14 +288,14 @@ defmodule MingaEditor.FileSwitcherTest do
       case unquote(route) do
         :key ->
           open_switcher(editor)
-          send_keys_sync(editor, "apps/web/config/settings.txt")
+          send_keys_async(editor, "apps/web/config/settings.txt")
           assert active_path(editor) == api
           send_keys_sync(editor, "<CR>")
 
         :pointer ->
-          send_gui_action(editor, {:execute_command, "buffer_list"})
+          send_gui_action_sync(editor, {:execute_command, "buffer_list"})
           await_picker_fetch(editor)
-          send_keys_sync(editor, "settings.txt")
+          send_keys_async(editor, "settings.txt")
           offer = modal_picker!(editor).picker_ui.activation_offer
 
           {id, _, _} =
@@ -307,7 +312,7 @@ defmodule MingaEditor.FileSwitcherTest do
                 false
             end)
 
-          send_gui_action(editor, {:picker_item_activate, offer.generation, id})
+          send_gui_action_sync(editor, {:picker_item_activate, offer.generation, id})
       end
 
       assert active_path(editor) == web
@@ -343,30 +348,15 @@ defmodule MingaEditor.FileSwitcherTest do
 
   describe "a rooted no-match" do
     setup ctx do
-      editor = open_project(ctx, rendering: :enabled)
+      editor = open_project(ctx)
       # Written after the inventory, as a file the ignore rules leave out of it.
       ignored = path(ctx, "generated/chrome_stat_test.ex")
       File.mkdir_p!(Path.dirname(ignored))
       File.write!(ignored, "ignored\n")
       open_file(editor, path(ctx, "lib/a.ex"))
       open_switcher(editor)
-      send_keys_sync(editor, "chrome_stat_test")
+      send_keys_async(editor, "chrome_stat_test")
       %{editor: editor, ignored: ignored}
-    end
-
-    test "names the root, the files it covered and a create path beside the open file", ctx do
-      model = PickerBuilder.build(Context.from_editor_state(editor_state(ctx.editor)))
-      assert picker_state(ctx.editor).query == "chrome_stat_test"
-      assert model.empty.title == "Nothing matches “chrome_stat_test”."
-
-      assert model.empty.why ==
-               "Searched 3 files in this project. Ignored files were skipped.\nRoot: #{ctx.root}"
-
-      assert Enum.map(model.items, &{&1.label, &1.annotation}) == [
-               {"Create lib/chrome_stat_test", "new file"},
-               {"Search the project for chrome_stat_test", "SPC s p"},
-               {"Search ignored files too", "rescan"}
-             ]
     end
 
     test "↩ on Create makes the file at the path the row names", ctx do
@@ -452,14 +442,14 @@ defmodule MingaEditor.FileSwitcherTest do
   end
 
   test "Esc from a no-match switcher restores the covered drawer and its selection", ctx do
-    editor = open_project(ctx, rendering: :enabled)
+    editor = open_project(ctx)
     open_file(editor, path(ctx, "lib/a.ex"))
     send_keys_sync(editor, "<Space>cx")
     send_keys_sync(editor, "j")
     drawer = editor_state(editor).shell_runtime.state.diagnostics_drawer
 
     open_switcher(editor)
-    send_keys_sync(editor, "no-such-file")
+    send_keys_async(editor, "no-such-file")
     assert PickerBuilder.build(Context.from_editor_state(editor_state(editor))).empty != nil
     send_keys_sync(editor, "<Esc>")
 

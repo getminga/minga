@@ -21,7 +21,12 @@ defmodule Minga.Config.OnboardingWriter do
   alias MingaAgent.ModelGateway
 
   @managed_keys [:editing_model, :theme, :font_family, :font_size, :font_ligatures]
-  @all_managed_option_keys [:mcp_server, :agent_model | @managed_keys]
+  @all_managed_option_keys [
+    :agent_sandbox_enabled,
+    :agent_tool_approval,
+    :mcp_server,
+    :agent_model | @managed_keys
+  ]
   @ordered_managed_option_keys [
     :editing_model,
     :theme,
@@ -29,7 +34,9 @@ defmodule Minga.Config.OnboardingWriter do
     :font_size,
     :font_ligatures,
     :agent_model,
-    :mcp_server
+    :mcp_server,
+    :agent_tool_approval,
+    :agent_sandbox_enabled
   ]
   @begin_marker "# BEGIN minga onboarding (managed by :setup)"
   @begin_marker_regex ~r/^# BEGIN minga onboarding(?: \([^\n]*\))?$/
@@ -40,9 +47,14 @@ defmodule Minga.Config.OnboardingWriter do
   @max_display_path_bytes 240
 
   @type managed_key :: :editing_model | :theme | :font_family | :font_size | :font_ligatures
-  @type managed_option_key :: managed_key() | :agent_model | :mcp_server
+  @type managed_option_key ::
+          managed_key()
+          | :agent_model
+          | :mcp_server
+          | :agent_tool_approval
+          | :agent_sandbox_enabled
   @type options_map :: %{optional(managed_option_key()) => term()}
-  @type step_id :: :keys | :appearance | :ai | :integrations
+  @type step_id :: :keys | :appearance | :ai | :integrations | :extras
 
   @type gateway_model_entry :: %{
           required(:id) => String.t(),
@@ -62,6 +74,7 @@ defmodule Minga.Config.OnboardingWriter do
           optional(:clear_options) => [managed_option_key()],
           optional(:add_extensions) => [OnboardingExtensions.extension_id()],
           optional(:remove_extensions) => [OnboardingExtensions.extension_id()],
+          optional(:switch_extensions) => [OnboardingExtensions.extension_id()],
           optional(:extension_source) => OnboardingExtensions.source_kind(),
           optional(:new_gateway) => ModelGateway.t() | nil
         }
@@ -1656,7 +1669,7 @@ defmodule Minga.Config.OnboardingWriter do
   @spec preview_lines(options_map(), step_id(), keyword()) :: [ConfigPreviewLine.t()]
   def preview_lines(options, active_step, opts \\ []) when is_map(options) do
     changes = Keyword.get(opts, :changes)
-    twist? = Keyword.get(opts, :twist?, active_step in [:ai, :integrations])
+    twist? = Keyword.get(opts, :twist?, active_step in [:ai, :integrations, :extras])
     entries = preview_entries(options, changes)
     active_flags = Enum.map(entries, fn {step, _tokens} -> step == active_step end)
 
@@ -2559,11 +2572,19 @@ defmodule Minga.Config.OnboardingWriter do
     clear_options = MapSet.new(Map.get(changes, :clear_options, []))
     add_extensions = Map.get(changes, :add_extensions, [])
     remove_extensions = MapSet.new(Map.get(changes, :remove_extensions, []))
+    switch_extensions = MapSet.new(Map.get(changes, :switch_extensions, []))
     ext_source = Map.get(changes, :extension_source, :hex)
     new_gateway = Map.get(changes, :new_gateway)
 
     {kept_lines, seen_options, seen_extensions} =
-      preserve_managed_lines(existing_lines, options, clear_options, remove_extensions)
+      preserve_managed_lines(
+        existing_lines,
+        options,
+        clear_options,
+        remove_extensions,
+        switch_extensions,
+        ext_source
+      )
 
     new_option_lines =
       @ordered_managed_option_keys
@@ -2592,15 +2613,32 @@ defmodule Minga.Config.OnboardingWriter do
           [String.t()],
           options_map(),
           MapSet.t(managed_option_key()),
-          MapSet.t(OnboardingExtensions.extension_id())
+          MapSet.t(OnboardingExtensions.extension_id()),
+          MapSet.t(OnboardingExtensions.extension_id()),
+          OnboardingExtensions.source_kind()
         ) ::
           {[String.t()], MapSet.t(managed_option_key()),
            MapSet.t(OnboardingExtensions.extension_id())}
-  defp preserve_managed_lines(existing_lines, options, clear_options, remove_extensions) do
+  defp preserve_managed_lines(
+         existing_lines,
+         options,
+         clear_options,
+         remove_extensions,
+         switch_extensions,
+         ext_source
+       ) do
     existing_lines
     |> split_managed_declarations()
     |> Enum.reduce({[], MapSet.new(), MapSet.new()}, fn chunk, acc ->
-      preserve_one_managed_line(chunk, options, clear_options, remove_extensions, acc)
+      preserve_one_managed_line(
+        chunk,
+        options,
+        clear_options,
+        remove_extensions,
+        switch_extensions,
+        ext_source,
+        acc
+      )
     end)
   end
 
@@ -2609,6 +2647,8 @@ defmodule Minga.Config.OnboardingWriter do
           options_map(),
           MapSet.t(managed_option_key()),
           MapSet.t(OnboardingExtensions.extension_id()),
+          MapSet.t(OnboardingExtensions.extension_id()),
+          OnboardingExtensions.source_kind(),
           {[String.t()], MapSet.t(managed_option_key()),
            MapSet.t(OnboardingExtensions.extension_id())}
         ) ::
@@ -2619,6 +2659,8 @@ defmodule Minga.Config.OnboardingWriter do
          options,
          clear_options,
          remove_extensions,
+         switch_extensions,
+         ext_source,
          {acc, opts, exts}
        ) do
     case classify_managed_line(line) do
@@ -2626,7 +2668,14 @@ defmodule Minga.Config.OnboardingWriter do
         preserve_option_line(line, key, options, clear_options, {acc, opts, exts})
 
       {:extension, ext_id} ->
-        preserve_extension_line(line, ext_id, remove_extensions, {acc, opts, exts})
+        preserve_extension_line(
+          line,
+          ext_id,
+          remove_extensions,
+          switch_extensions,
+          ext_source,
+          {acc, opts, exts}
+        )
 
       :other ->
         {[line | acc], opts, exts}
@@ -2660,15 +2709,34 @@ defmodule Minga.Config.OnboardingWriter do
           String.t(),
           OnboardingExtensions.extension_id(),
           MapSet.t(OnboardingExtensions.extension_id()),
+          MapSet.t(OnboardingExtensions.extension_id()),
+          OnboardingExtensions.source_kind(),
           {[String.t()], MapSet.t(managed_option_key()),
            MapSet.t(OnboardingExtensions.extension_id())}
         ) ::
           {[String.t()], MapSet.t(managed_option_key()),
            MapSet.t(OnboardingExtensions.extension_id())}
-  defp preserve_extension_line(line, ext_id, remove_extensions, {acc, opts, exts}) do
-    if MapSet.member?(remove_extensions, ext_id),
-      do: {acc, opts, exts},
-      else: {[line | acc], opts, MapSet.put(exts, ext_id)}
+  defp preserve_extension_line(
+         line,
+         ext_id,
+         remove_extensions,
+         switch_extensions,
+         ext_source,
+         {acc, opts, exts}
+       ) do
+    cond do
+      MapSet.member?(remove_extensions, ext_id) ->
+        {acc, opts, exts}
+
+      MapSet.member?(switch_extensions, ext_id) ->
+        case format_new_extension(ext_id, ext_source) do
+          [replacement] -> {[replacement | acc], opts, MapSet.put(exts, ext_id)}
+          [] -> {[line | acc], opts, MapSet.put(exts, ext_id)}
+        end
+
+      true ->
+        {[line | acc], opts, MapSet.put(exts, ext_id)}
+    end
   end
 
   @spec format_new_extension(
@@ -3309,9 +3377,14 @@ defmodule Minga.Config.OnboardingWriter do
   end
 
   @spec extension_preview_entries(managed_changes() | nil) :: [{step_id(), [Token.t()]}]
-  defp extension_preview_entries(%{add_extensions: ext_ids} = changes) when is_list(ext_ids) do
+  defp extension_preview_entries(changes) when is_map(changes) do
     source_kind = Map.get(changes, :extension_source, :hex)
-    Enum.flat_map(ext_ids, &extension_preview_entry(&1, source_kind))
+    added = Map.get(changes, :add_extensions, [])
+    switched = Map.get(changes, :switch_extensions, [])
+
+    (added ++ switched)
+    |> Enum.uniq()
+    |> Enum.flat_map(&extension_preview_entry(&1, source_kind))
   end
 
   defp extension_preview_entries(_changes), do: []
@@ -3321,8 +3394,10 @@ defmodule Minga.Config.OnboardingWriter do
           OnboardingExtensions.source_kind()
         ) :: [{step_id(), [Token.t()]}]
   defp extension_preview_entry(ext_id, source_kind) do
-    case OnboardingExtensions.default_opts(ext_id, source_kind) do
-      {:ok, opts} -> [{:ai, extension_tokens(ext_id, opts)}]
+    with {:ok, entry} <- OnboardingExtensions.fetch(ext_id),
+         {:ok, opts} <- OnboardingExtensions.default_opts(ext_id, source_kind) do
+      [{entry.group, extension_tokens(ext_id, opts)}]
+    else
       :error -> []
     end
   end
@@ -3331,6 +3406,8 @@ defmodule Minga.Config.OnboardingWriter do
   defp option_step(:editing_model), do: :keys
   defp option_step(:agent_model), do: :ai
   defp option_step(:mcp_server), do: :integrations
+  defp option_step(:agent_tool_approval), do: :extras
+  defp option_step(:agent_sandbox_enabled), do: :extras
   defp option_step(_appearance), do: :appearance
 
   @spec compute_twist_kinds([boolean()]) :: [ConfigPreviewLine.twist_kind()]

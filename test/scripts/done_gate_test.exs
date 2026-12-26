@@ -18,8 +18,7 @@ defmodule Minga.DoneGateTest do
   ]
 
   setup_all do
-    {root, 0} = System.cmd("pwd", ["-P"], cd: TempDir.create!())
-    root = String.trim(root)
+    root = TempDir.create!()
     template = Path.join(root, "template")
     swift_bin = Path.join(root, "swift-bin")
     build_fixture!(template)
@@ -91,17 +90,22 @@ defmodule Minga.DoneGateTest do
     executable!(bin, "mix", """
     case "$1" in
       compile) exit "${COMPILE_EXIT:-0}" ;;
-      test.llm) echo 'ExUnit failure detail'; exit "${TEST_EXIT:-0}" ;;
-      swift.build) echo 'NOISY BUILD OUTPUT'; exit "${BUILD_EXIT:-0}" ;;
-    esac
-    """)
-
-    executable!(bin, "swift", """
-    case "$1" in
-      test)
-        echo "Test run with 2 tests in 1 suite passed after 0.01 seconds."
-        exit "${SWIFT_PACKAGE_EXIT:-0}"
+      test.llm)
+        if [ "${EXPECT_PROTOCOL_READY:-0}" = "1" ] && [ ! -f results/protocol-ready ]; then
+          echo 'ExUnit started before protocol codegen finished'
+          exit 65
+        fi
+        echo 'ExUnit failure detail'
+        exit "${TEST_EXIT:-0}"
         ;;
+      protocol.gen)
+        echo 'protocol generation diagnostic'
+        if [ "${PROTOCOL_EXIT:-0}" = "0" ]; then
+          : > results/protocol-ready
+        fi
+        exit "${PROTOCOL_EXIT:-0}"
+        ;;
+      swift.build) echo 'The native gate must not build the app twice'; exit 65 ;;
     esac
     """)
   end
@@ -120,7 +124,18 @@ defmodule Minga.DoneGateTest do
     write!(dir, "lib/line\nbreak.ex", "untracked\n")
 
     {nul, 0} = shell(dir, "source scripts/lib/changed_files.sh; changed_files_z")
-    {lines, 0} = shell(dir, "source scripts/lib/changed_files.sh; changed_files")
+
+    {lines, 0} =
+      shell(dir, """
+      source scripts/lib/changed_files.sh
+      paths=$(changed_files) &&
+        elixir_changed "$paths" &&
+        macos_changed "$paths" &&
+        ! macos_changed 'macos-not-relevant.swift' &&
+        elixir_changed 'docs/protocol_schema.toml' &&
+        macos_changed 'docs/protocol_schema.toml' &&
+        printf '%s\\n' "$paths"
+      """)
 
     assert MapSet.new(String.split(nul, <<0>>, trim: true)) ==
              MapSet.new([
@@ -132,22 +147,6 @@ defmodule Minga.DoneGateTest do
              ])
 
     assert lines == String.replace(nul, <<0>>, "\n")
-
-    assert {"", 0} =
-             shell(dir, """
-             source scripts/lib/changed_files.sh
-             paths=$(changed_files)
-             elixir_changed "$paths" && macos_changed "$paths"
-             """)
-
-    assert {"", 0} =
-             shell(dir, """
-             source scripts/lib/changed_files.sh
-             paths=$(changed_files)
-             ! macos_changed 'macos-not-relevant.swift' &&
-               elixir_changed 'docs/protocol_schema.toml' &&
-               macos_changed 'docs/protocol_schema.toml'
-             """)
   end
 
   test "base override works and an invalid base fails instead of omitting changes", %{dir: dir} do
@@ -171,23 +170,27 @@ defmodule Minga.DoneGateTest do
   end
 
   test "renames out of macOS inputs retain both old and new paths", %{dir: dir} do
-    for {source, destination} <- [
-          {"macos/source.swift", "moved.swift"},
-          {"docs/protocol_schema.toml", "schema.toml"}
-        ] do
-      git!(dir, ["mv", source, destination])
+    renames = [
+      {"macos/source.swift", "moved.swift"},
+      {"docs/protocol_schema.toml", "schema.toml"}
+    ]
 
-      for base <- ["HEAD", "HEAD~1"] do
-        if base == "HEAD~1", do: commit!(dir)
+    for {source, destination} <- renames do
+      File.rename!(Path.join(dir, source), Path.join(dir, destination))
+    end
 
-        {paths, 0} =
-          shell(dir, "source scripts/lib/changed_files.sh; changed_files_z", [
-            {"CREDO_CHANGED_BASE_REF", base}
-          ])
+    git!(dir, ["add", "-A"])
+    expected = MapSet.new(Enum.flat_map(renames, &Tuple.to_list/1))
 
-        assert MapSet.new(String.split(paths, <<0>>, trim: true)) ==
-                 MapSet.new([source, destination])
-      end
+    for base <- ["HEAD", "HEAD~1"] do
+      if base == "HEAD~1", do: git!(dir, ["commit", "-m", "rename files"])
+
+      {paths, 0} =
+        shell(dir, "source scripts/lib/changed_files.sh; changed_files_z", [
+          {"CREDO_CHANGED_BASE_REF", base}
+        ])
+
+      assert MapSet.new(String.split(paths, <<0>>, trim: true)) == expected
     end
   end
 
@@ -213,25 +216,21 @@ defmodule Minga.DoneGateTest do
     assert output =~ "ExUnit failure detail"
     assert output =~ "[skip] dialyzer"
     assert output =~ "compile failed"
-    assert output =~ "[skip] swift.build"
     assert output =~ "[skip] swift.test"
     assert output =~ "no macOS-relevant file changed"
     refute output =~ "All local review checks passed"
   end
 
-  test "macOS changes explicitly skip both Swift stages without xcodebuild", ctx do
+  test "macOS changes explicitly skip the native check without xcodebuild", ctx do
     write!(ctx.dir, "macos/project.yml", "changed\n")
     {output, 0} = gate(ctx)
-    assert output =~ "[skip] swift.build"
     assert output =~ "[skip] swift.test"
   end
 
   @tag :swift_tools
-  test "a protocol schema change runs both Swift stages and preserves the hosted test bundle",
-       ctx do
+  test "a protocol schema change generates inputs before ExUnit and builds the app once", ctx do
     write!(ctx.dir, "docs/protocol_schema.toml", "changed\n")
-    {output, 0} = gate(ctx)
-    assert output =~ "[pass] swift.build"
+    {output, 0} = gate(ctx, [{"EXPECT_PROTOCOL_READY", "1"}])
     assert output =~ "[pass] swift.test"
 
     bundle =
@@ -250,14 +249,9 @@ defmodule Minga.DoneGateTest do
     write!(ctx.dir, "macos/project.yml", "changed\n")
     {output, 1} = gate(ctx, [{"SWIFT_EXIT", "65"}])
 
-    assert output =~ "[pass] swift.build"
     assert output =~ "[FAIL] swift.test"
     evidence = native_results(ctx.dir)
-    [swift_package, rust_core_package, ordinary | _] = evidence["actions"]
-    assert swift_package["name"] == "swift-package"
-    assert swift_package["success"]
-    assert rust_core_package["name"] == "rust-core-package"
-    assert rust_core_package["success"]
+    [ordinary | _] = evidence["actions"]
     results_dir = Path.join(ctx.dir, "results/native-unit")
     bundle = Path.join(results_dir, ordinary["result_bundle"])
     log = Path.join(results_dir, ordinary["log"])
@@ -268,19 +262,18 @@ defmodule Minga.DoneGateTest do
     assert File.dir?(bundle)
     assert File.read!(log) =~ "NOISY TEST OUTPUT"
     refute evidence["success"]
-    assert File.read!(Path.join(ctx.dir, "results/swift-build.log")) =~ "NOISY BUILD OUTPUT"
   end
 
   @tag :swift_tools
-  test "Swift build failure skips tests and keeps a diagnostic log", ctx do
-    write!(ctx.dir, "macos/project.yml", "changed\n")
-    {output, 1} = gate(ctx, [{"BUILD_EXIT", "65"}])
+  test "Swift protocol generation failure stops before Xcode and retains the diagnostic", ctx do
+    write!(ctx.dir, "docs/protocol_schema.toml", "changed\n")
+    {output, 1} = gate(ctx, [{"PROTOCOL_EXIT", "65"}])
+    assert output =~ "[FAIL] swift.test"
+    assert output =~ "Swift protocol generation failed"
 
-    assert output =~ "[FAIL] swift.build"
-    assert output =~ "[skip] swift.test"
-    assert output =~ "swift.build failed"
-    assert output =~ "Build log: #{ctx.dir}/results/swift-build.log"
-    refute output =~ "NOISY"
+    assert File.read!(Path.join(ctx.dir, "results/swift-protocol.log")) =~
+             "protocol generation diagnostic"
+
     refute File.exists?(Path.join(ctx.dir, "results/native-unit/results.json"))
   end
 
@@ -297,8 +290,7 @@ defmodule Minga.DoneGateTest do
     assert status != 0
     assert output =~ "[FAIL] test.llm"
     assert output =~ "ExUnit failure detail"
-    assert output =~ "[FAIL] swift.build"
-    assert output =~ "[skip] swift.test"
+    assert output =~ "[FAIL] swift.test"
   end
 
   @tag :swift_tools
@@ -308,13 +300,7 @@ defmodule Minga.DoneGateTest do
 
     assert output =~ "[FAIL] swift.test"
 
-    [swift_package, rust_core_package, ordinary, policy, replay | _] =
-      native_results(ctx.dir)["actions"]
-
-    assert swift_package["name"] == "swift-package"
-    assert swift_package["success"]
-    assert rust_core_package["name"] == "rust-core-package"
-    assert rust_core_package["success"]
+    [ordinary, policy, replay | _] = native_results(ctx.dir)["actions"]
     results_dir = Path.join(ctx.dir, "results/native-unit")
 
     for action <- [ordinary, policy, replay] do
@@ -333,19 +319,20 @@ defmodule Minga.DoneGateTest do
   end
 
   @tag :swift_tools
-  test "a failed unit build leaves all test runners unexecuted", ctx do
-    {_output, 1} =
-      command(
-        ctx.dir,
-        Path.join(ctx.dir, "scripts/test_macos_unit"),
-        ["--output-dir", Path.join(ctx.dir, "results/native-unit")],
-        [{"HOSTED_BUILD_EXIT", "65"} | ctx.env]
-      )
-
+  test "a failed unit build retains its diagnostic log and leaves all test runners unexecuted",
+       ctx do
+    write!(ctx.dir, "macos/project.yml", "changed\n")
+    {output, 1} = gate(ctx, [{"HOSTED_BUILD_EXIT", "65"}])
     evidence = native_results(ctx.dir)
-    [swift_package, rust_core_package, ordinary, policy, replay, geometry] = evidence["actions"]
-    assert swift_package["success"]
-    assert rust_core_package["success"]
+    [ordinary, policy, replay, geometry] = evidence["actions"]
+    assert output =~ "[FAIL] swift.test"
+    assert output =~ "Unit build-for-testing exited 65"
+
+    assert File.read!(
+             Path.join([ctx.dir, "results/native-unit", evidence["build"]["build"]["log"]])
+           ) =~
+             "native linker failure"
+
     assert geometry["success"]
     assert policy["execution_identity"]["build"]["exit_code"] == 65
 
@@ -374,7 +361,6 @@ defmodule Minga.DoneGateTest do
     assert output =~ "site-only changes"
     assert output =~ "[pass] site.test"
     assert output =~ "[pass] site"
-    assert output =~ "[skip] swift.build"
     assert output =~ "[skip] swift.test"
   end
 
@@ -452,11 +438,6 @@ defmodule Minga.DoneGateTest do
     File.cp!(Path.join(@root, "test/fixtures/native_approval_geometry_observer.py"), fixture)
     File.chmod!(fixture, 0o755)
 
-    # The unit runner builds the Rust core before the package suite; the fixture already has the library.
-    executable!(bin, "cargo", """
-    [ "${PWD##*/}" = rust ] && [ "$*" = "build --locked --release -p minga-macos-core" ]
-    """)
-
     python = ~S"""
     import json, os, plistlib, shutil, sys
     from pathlib import Path
@@ -499,6 +480,8 @@ defmodule Minga.DoneGateTest do
             bare_target = {"BlueprintName":"MingaTests","TestHostPath":"__PLATFORMS__/MacOSX.platform/Developer/Library/Xcode/Agents/xctest","TestBundlePath":"__TESTROOT__/Debug/MingaTests.xctest","EnvironmentVariables":{"MINGA_TEST_PRODUCTION_APP_PATH":"__TESTROOT__/Debug/Minga.app"}}
             hosted_target = {"BlueprintName":"MingaHostedTests","IsAppHostedTestBundle":True,"TestHostPath":"__TESTROOT__/Debug/MingaTestHost.app","TestBundlePath":"__TESTHOST__/Contents/PlugIns/MingaHostedTests.xctest","EnvironmentVariables":{"MINGA_TEST_PRODUCTION_APP_PATH":"__TESTROOT__/Debug/Minga.app"}}
             (products / "MingaUnitTests_macosx.xctestrun").write_bytes(plistlib.dumps({"__xctestrun_metadata__":{"FormatVersion":1},"MingaTests":bare_target,"MingaHostedTests":hosted_target}))
+        else:
+            print("native linker failure")
         sys.exit(status)
     bare = "-only-testing:MingaTests" in args
     if "test-without-building" in args:
@@ -567,10 +550,32 @@ defmodule Minga.DoneGateTest do
     write_xcresult!(bin, "focus-policy", policy, "EditorFocusPolicyTests")
     write_xcresult!(bin, "focus-replay", replay, "FocusReplayWindowTests")
 
-    write_xcresult!(bin, "ordinary", [
-      test_case("RenderingTests/testCaret()"),
-      test_case("RenderingTests/testPassing()")
-    ])
+    packages =
+      for suite <- [
+            "Latency Recorder",
+            "Native render performance gate",
+            "Protocol Schema: Swift Constants Match",
+            "Render performance comparator",
+            "Semantic Protocol Types",
+            "Core committed state",
+            "Inbound framer and settlement",
+            "Prepared packets",
+            "MingaRustCore integration"
+          ] do
+        %{
+          nodeType: "Test Suite",
+          name: suite,
+          result: "Passed",
+          children: [test_case("testPassing()")]
+        }
+      end
+
+    write_xcresult!(
+      bin,
+      "ordinary",
+      [test_case("RenderingTests/testCaret()"), test_case("RenderingTests/testPassing()")] ++
+        packages
+    )
 
     write_xcresult!(bin, "ordinary-failed", [
       test_case("RenderingTests/testCaret()", "Failed"),

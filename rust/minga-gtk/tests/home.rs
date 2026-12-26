@@ -199,7 +199,7 @@ fn child() {
             offer: SINGLETON_OFFER,
             action_id: b"composer_change".to_vec(),
             row_id: 0,
-            aux_id: 0,
+            aux_id: 1,
             payload: b"alpha delta gamma".to_vec(),
         }]
     );

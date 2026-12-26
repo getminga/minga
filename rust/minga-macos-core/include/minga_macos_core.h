@@ -1259,35 +1259,6 @@ typedef struct MingaFileTreeSelection {
     MingaBytes selected_id;
 } MingaFileTreeSelection;
 
-/** The last git status command; a `panel_id` of 0 hides the panel while its toast and syncing state still apply. `repo_state`, `toast_level` and `toast_action` are the wire bytes; the toast fields are set when `has_toast`. */
-typedef struct MingaGitStatus {
-    uint8_t repo_state;
-    bool syncing;
-    uint16_t ahead;
-    uint16_t behind;
-    MingaBytes branch;
-    size_t entry_count;
-    bool has_toast;
-    uint8_t toast_level;
-    uint8_t toast_action;
-    MingaBytes toast_message;
-    uint64_t toast_id;
-    MingaBytes entry_base_path;
-    MingaBytes last_commit_message;
-    uint16_t stash_count;
-    uint64_t panel_id;
-    uint64_t commit_target_id;
-    size_t warning_count;
-} MingaGitStatus;
-
-/** One git status entry, of a section the frontend draws. `section` and `status` are the wire bytes. */
-typedef struct MingaGitStatusEntry {
-    uint32_t path_hash;
-    uint8_t section;
-    uint8_t status;
-    MingaBytes path;
-} MingaGitStatusEntry;
-
 bool minga_chrome_snapshot_file_tree(const MingaChromeSnapshot *snapshot, MingaFileTree *out);
 bool minga_chrome_snapshot_file_tree_row(const MingaChromeSnapshot *snapshot, size_t index, MingaFileTreeRow *out);
 bool minga_chrome_snapshot_file_tree_empty(const MingaChromeSnapshot *snapshot, MingaEmptyList *out);
@@ -1297,13 +1268,6 @@ bool minga_chrome_snapshot_file_tree_close_hint(const MingaChromeSnapshot *snaps
 bool minga_chrome_snapshot_same_file_tree(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 bool minga_chrome_snapshot_file_tree_selection(const MingaChromeSnapshot *snapshot, MingaFileTreeSelection *out);
 bool minga_chrome_snapshot_same_file_tree_selection(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
-bool minga_chrome_snapshot_git_status(const MingaChromeSnapshot *snapshot, MingaGitStatus *out);
-bool minga_chrome_snapshot_git_status_entry(const MingaChromeSnapshot *snapshot, size_t index, MingaGitStatusEntry *out);
-/** Writes warning `index`, a line the shell logs once for this git status command. */
-bool minga_chrome_snapshot_git_status_warning(const MingaChromeSnapshot *snapshot, size_t index, MingaBytes *out);
-bool minga_chrome_snapshot_git_status_empty(const MingaChromeSnapshot *snapshot, MingaEmptyList *out);
-bool minga_chrome_snapshot_git_status_empty_action(const MingaChromeSnapshot *snapshot, size_t index, MingaEmptyListAction *out);
-bool minga_chrome_snapshot_same_git_status(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 
 /** The last structured list command that landed for one `surface_id`; offer 0 is hidden. `focused`, `placement`, `surface_id`, `status`, and `flags` are the wire bytes. */
 typedef struct MingaStructuredList {
@@ -1841,6 +1805,39 @@ typedef struct MingaOnboardingIntegrationsSection {
     MingaBytes remote_error;
 } MingaOnboardingIntegrationsSection;
 
+/** One optional editor extension row on Step 5 (`gui_onboarding`, 0xBE). */
+typedef struct MingaOnboardingExtensionOption {
+    MingaBytes id;
+    MingaBytes label;
+    uint8_t recommended;
+    uint8_t selected;
+    uint8_t supports_hex;
+    MingaBytes supported_sources_note;
+} MingaOnboardingExtensionOption;
+
+/** One ordered `ON FINISH` checklist row on Step 5 (`gui_onboarding`, 0xBE). */
+typedef struct MingaOnboardingFinishTask {
+    MingaBytes id;
+    MingaBytes label;
+    uint8_t status;
+    MingaBytes detail;
+} MingaOnboardingFinishTask;
+
+/** Step 5 (`Extras`) section of `gui_onboarding` (0xBE). */
+typedef struct MingaOnboardingExtrasSection {
+    uint8_t install_cli;
+    uint8_t cli_already_installed;
+    MingaBytes cli_status_note;
+    uint8_t approval_mode;
+    uint8_t sandbox_enabled;
+    uint8_t sandbox_available;
+    MingaBytes sandbox_status_note;
+    MingaBytes sandbox_tooltip;
+    uint8_t extension_source;
+    size_t extension_count;
+    size_t finish_task_count;
+} MingaOnboardingExtrasSection;
+
 /** The `Servus.` onboarding wizard (`gui_onboarding`, 0xBE). */
 typedef struct MingaOnboarding {
     uint8_t visible;
@@ -1854,6 +1851,7 @@ typedef struct MingaOnboarding {
     MingaOnboardingAiSection ai;
     MingaOnboardingFinishResult finish;
     MingaOnboardingIntegrationsSection integrations;
+    MingaOnboardingExtrasSection extras;
 } MingaOnboarding;
 
 /** The last config state's child counts. */
@@ -1949,6 +1947,8 @@ bool minga_chrome_snapshot_onboarding_gateway_discovered_model(const MingaChrome
 bool minga_chrome_snapshot_onboarding_gateway_manual_model(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingGatewayModel *out);
 bool minga_chrome_snapshot_onboarding_mcp_harness(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingMcpHarness *out);
 bool minga_chrome_snapshot_onboarding_remote_host(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingRemoteHost *out);
+bool minga_chrome_snapshot_onboarding_extension(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingExtensionOption *out);
+bool minga_chrome_snapshot_onboarding_finish_task(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingFinishTask *out);
 bool minga_chrome_snapshot_same_onboarding(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 bool minga_chrome_snapshot_config_state(const MingaChromeSnapshot *snapshot, MingaConfigState *out);
 bool minga_chrome_snapshot_config_option(const MingaChromeSnapshot *snapshot, size_t index, MingaConfigOption *out);

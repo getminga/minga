@@ -359,7 +359,7 @@ defmodule MingaEditor.UI.PickerTest do
       %Item{id: :sonnet, label: "Claude Sonnet", group: "Claude (subscription)"},
       %Item{id: :opus, label: "Claude Opus", group: "Claude (subscription)"},
       %Item{id: :gpt, label: "GPT-5", group: "ChatGPT"},
-      %Item{id: :opus_api, label: "Opus", group: "anthropic API"},
+      %Item{id: :opus_api, label: "Opus", group: "Anthropic API"},
       %Item{id: :connect, label: "Connect another provider…", group: "Connections"}
     ]
 
@@ -395,7 +395,7 @@ defmodule MingaEditor.UI.PickerTest do
 
       # "Opus" is the tightest match, so its group leads; "Claude Opus" follows in its own group.
       assert Enum.map(picker.filtered, &{&1.group, &1.id}) == [
-               {"anthropic API", :opus_api},
+               {"Anthropic API", :opus_api},
                {"Claude (subscription)", :opus}
              ]
 

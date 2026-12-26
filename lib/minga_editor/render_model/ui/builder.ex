@@ -15,7 +15,6 @@ defmodule MingaEditor.RenderModel.UI.Builder do
   alias MingaEditor.RenderModel.UI.OnboardingBuilder
   alias MingaEditor.RenderModel.UI.ExtensionOverlayBuilder
   alias MingaEditor.RenderModel.UI.FileTreeBuilder
-  alias MingaEditor.RenderModel.UI.GitStatusBuilder
   alias MingaEditor.RenderModel.UI.GutterSeparatorBuilder
   alias MingaEditor.RenderModel.UI.MinibufferBuilder
   alias MingaEditor.RenderModel.UI.NotificationsBuilder
@@ -26,7 +25,6 @@ defmodule MingaEditor.RenderModel.UI.Builder do
   alias MingaEditor.RenderModel.UI.SidebarsBuilder
   alias MingaEditor.RenderModel.UI.SplitSeparatorsBuilder
   alias MingaEditor.RenderModel.UI.StructuredListBuilder
-  alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.RenderModel.UI.StatusBarBuilder
   alias MingaEditor.RenderModel.UI.SubagentPeekBuilder
   alias MingaEditor.RenderModel.UI.ThemeBuilder
@@ -47,7 +45,6 @@ defmodule MingaEditor.RenderModel.UI.Builder do
       focus_owner: build_focus_owner(ctx),
       notifications: NotificationsBuilder.build(ctx.intent.frame.notifications),
       search_state: SearchStateBuilder.build(ctx.workspace.search),
-      git_status: build_git_status(ctx),
       status_bar: build_status_bar(sb_data, ctx),
       observatory: ObservatoryBuilder.build(ctx.intent.frame.shell_state),
       sidebars: SidebarsBuilder.build(ctx),
@@ -82,25 +79,6 @@ defmodule MingaEditor.RenderModel.UI.Builder do
         CursorAnimationBuilder.build(gui_only(ctx, ctx.intent.frame.cursor_animate), ctx.gui?),
       config_state: gui_only(ctx, ctx.intent.frame.gui_config_state)
     }
-  end
-
-  @spec build_git_status(Context.t()) :: Minga.RenderModel.UI.GitStatus.t()
-  defp build_git_status(%Context{} = ctx) do
-    shell_state = ctx.intent.frame.shell_state
-
-    case shell_state do
-      %TraditionalState{} ->
-        GitStatusBuilder.build(
-          TraditionalState.git_status_panel(shell_state),
-          ctx.intent.frame.git_syncing,
-          ctx.git_toast,
-          TraditionalState.git_status_tui_state(shell_state),
-          ctx.intent.frame.git_clean_tree
-        )
-
-      _ ->
-        GitStatusBuilder.build(nil, ctx.intent.frame.git_syncing, ctx.git_toast)
-    end
   end
 
   @spec build_which_key(Context.t(), StatusBarData.t() | nil) ::

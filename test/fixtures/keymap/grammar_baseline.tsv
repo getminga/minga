@@ -2,7 +2,7 @@
 #
 # Entries may only be removed, never added. The migration tickets remove them.
 # A new binding that breaks the grammar must follow the grammar instead; see
-# AGENTS.md "Key grammar" and test/minga/keymap/grammar_test.exs.
+# docs/agents/keymap-mouse.md "Key grammar" and test/minga/keymap/grammar_test.exs.
 #
 # Regenerate only to prune rows the code no longer violates:
 #   MINGA_WRITE_KEY_GRAMMAR_BASELINE=1 mix test test/minga/keymap/grammar_test.exs
@@ -14,11 +14,7 @@ duplicate_key	agent	cua	Down(kitty)	agent_input_down | move_down	2 meanings for 
 duplicate_key	agent	cua	RET	agent_focus_or_submit | agent_submit_or_newline	2 meanings for one key
 duplicate_key	agent	cua	Up	agent_input_up | move_up	2 meanings for one key
 duplicate_key	agent	cua	Up(kitty)	agent_input_up | move_up	2 meanings for one key
-duplicate_key	git_status	cua	⌃c	copy_or_interrupt | git_commit_open	2 meanings for one key
-duplicate_key	git_status	cua	⌘c	git_commit_open | yank_visual_selection	2 meanings for one key
 duplicate_leader_command	leader	normal	SPC m t a, SPC p T	test_all	one command on 2 leader keys without a declared alias
 normal_mode_modifier	agent	input_normal	⌃c	agent_ctrl_c	modifier where letters are not text
-normal_mode_modifier	git_status	cua	⌃c	git_commit_open	modifier where letters are not text
-platform_key	git_status	cua	⌘c	git_commit_open	not an allow-listed macOS platform key
 unconventional_modifier	agent	insert	⌃c	agent_ctrl_c	modifier where you type is not an established convention
 unconventional_modifier	agent	insert	⌃j	agent_insert_newline	modifier where you type is not an established convention

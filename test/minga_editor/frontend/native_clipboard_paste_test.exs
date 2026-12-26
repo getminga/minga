@@ -174,52 +174,6 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
     assert buffer_content(ctx) == "abcdxef"
   end
 
-  test "copy path from the displayed Git Status row becomes the newest value", %{
-    clipboard: clipboard
-  } do
-    test_pid = self()
-
-    stub(Minga.Clipboard.Mock, :write, fn text ->
-      send(test_pid, {:write_started, self(), text})
-
-      receive do
-        :release -> :ok
-      end
-    end)
-
-    ctx = start_editor("", clipboard_server: clipboard)
-    path = "nested/file:copy.txt"
-    entry = %Minga.Git.StatusEntry{path: path, status: :modified, staged: false}
-    panel = MingaEditor.GitStatus.Panel.new(%{git_root: File.cwd!(), entries: [entry]})
-
-    Call.replace_state(ctx.editor, fn state ->
-      MingaEditor.Shell.Traditional.SidebarWorkflow.replace_git_status(state, panel)
-    end)
-
-    installed = MingaEditor.Shell.Traditional.SidebarWorkflow.git_status_panel(editor_state(ctx))
-    panel_id = installed.id
-
-    assert :ok = Clipboard.write_async("OLDER", clipboard)
-    assert_receive {:write_started, older, "OLDER"}
-
-    # This stale panel ID must not overwrite the current copy.
-    command(ctx, "copy_git_path:#{panel_id + 1}:1:#{path}")
-    editor_state(ctx)
-    assert Clipboard.read(clipboard) == "OLDER"
-
-    ref =
-      barrier(ctx, 211, fn ->
-        command(ctx, "copy_git_path:#{panel_id}:1:#{path}")
-        paste(ctx)
-      end)
-
-    assert {:ok, %{input_seq: 211}} = HeadlessPort.collect_frame(ref)
-    assert buffer_content(ctx) == path
-    send(older, :release)
-    assert_receive {:write_started, latest, ^path}
-    send(latest, :release)
-  end
-
   test "a dead read worker releases later input", %{clipboard: clipboard} do
     hold_reads()
     ctx = start_editor("", clipboard_server: clipboard)

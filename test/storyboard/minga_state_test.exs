@@ -474,7 +474,7 @@ defmodule Minga.Storyboard.MingaStateTest do
       session =
         Session.click(
           session,
-          {:gui_action, {:hover_open_action, popup.offer_id, {:link, task_link}}}
+          {:gui_action, {:surface_action, 128, popup.offer_id, "link", task_link}}
         )
 
       assert EditorCase.editor_state(ctx).shell_runtime.state.hover_popup.offer_id ==
@@ -522,7 +522,7 @@ defmodule Minga.Storyboard.MingaStateTest do
       Call.replace_state(ctx.editor, &NoticeWorkflow.publish(&1, "Replacement recovery"))
 
       session =
-        Session.click(session, {:gui_action, {:hover_open_action, fresh.offer_id, {:link, 2}}})
+        Session.click(session, {:gui_action, {:surface_action, 128, fresh.offer_id, "link", 2}})
 
       refute Session.model(session).ui.picker.visible?
 
@@ -534,7 +534,7 @@ defmodule Minga.Storyboard.MingaStateTest do
       session =
         Session.click(
           session,
-          {:gui_action, {:hover_open_action, fresh.offer_id, {:link, fresh_link}}}
+          {:gui_action, {:surface_action, 128, fresh.offer_id, "link", fresh_link}}
         )
 
       assert Conversations.focused_id(EditorCase.editor_state(ctx)) == reviewed_id

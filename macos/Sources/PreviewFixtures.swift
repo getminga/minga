@@ -141,24 +141,6 @@ public enum PreviewFixtures {
         )
     }
 
-    public static func populateGitStatus(_ state: GitStatusState) {
-        state.update(
-            repoState: .normal,
-            branchName: "feat/preview-host",
-            ahead: 2,
-            behind: 0,
-            syncing: false,
-            entries: gitStatusEntries(),
-            toast: nil,
-            entryBasePath: "/Users/dev/code/minga",
-            lastCommitMessage: "feat(editor): add preview host target",
-            stashCount: 1,
-            panelID: 1,
-            commitTargetID: 101
-        )
-        state.updateDraft("feat(macos): polish preview snapshots", for: state.snapshot.panelID)
-    }
-
     /// Project home fixture matching what the BEAM builder emits for a project with recents and a task (#4056).
     public static func emptyStateReturningUser() -> [Wire.EmptyStateSection] {
         [
@@ -264,7 +246,7 @@ public enum PreviewFixtures {
                 EmptyStateSectionModel(sectionId: EmptyStateSectionKind.next.rawValue, title: "Next", items: [
                     EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-project_find_file", label: "Find a file", detail: "", jumpKey: "", chord: "SPC SPC", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.search.rawValue),
                     EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-toggle_file_tree", label: "File tree", detail: "", jumpKey: "", chord: "SPC o p", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.tree.rawValue),
-                    EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-git_status", label: "Git status", detail: "", jumpKey: "", chord: "SPC g g", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.git.rawValue),
+                    EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-git_status_toggle", label: "Git status", detail: "", jumpKey: "", chord: "SPC g g", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.git.rawValue),
                     EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-project_switch", label: "Switch project", detail: "", jumpKey: "", chord: "SPC p p", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.switchProject.rawValue),
                 ]),
                 EmptyStateSectionModel(sectionId: EmptyStateSectionKind.recent.rawValue, title: "Recent files", items: [
@@ -400,22 +382,6 @@ public enum PreviewFixtures {
             Wire.CompletionItem(kind: 7, label: "defdelegate", detail: "keyword"),
             Wire.CompletionItem(kind: 2, label: "def", detail: "keyword"),
             Wire.CompletionItem(kind: 1, label: "Document", detail: "Minga.Buffer.Document"),
-        ]
-    }
-
-    public static func gitStatusEntries() -> [GitStatusEntry] {
-        [
-            GitStatusEntry(pathHash: 1, section: .staged, status: .modified, path: "lib/minga/editor.ex"),
-            GitStatusEntry(pathHash: 2, section: .staged, status: .added, path: "lib/minga/preview.ex"),
-            GitStatusEntry(pathHash: 3, section: .staged, status: .deleted, path: "lib/minga/old_module.ex"),
-            GitStatusEntry(pathHash: 4, section: .changed, status: .modified, path: "lib/minga/buffer/document.ex"),
-            GitStatusEntry(pathHash: 5, section: .changed, status: .modified, path: "lib/minga/buffer/process.ex"),
-            GitStatusEntry(pathHash: 6, section: .changed, status: .modified, path: "lib/minga/editor/render_pipeline.ex"),
-            GitStatusEntry(pathHash: 7, section: .changed, status: .modified, path: "test/minga/editor/render_pipeline_test.exs"),
-            GitStatusEntry(pathHash: 8, section: .changed, status: .renamed, path: "macos/Sources/Views/PreviewRegistry.swift"),
-            GitStatusEntry(pathHash: 9, section: .untracked, status: .untracked, path: "lib/minga/new_feature.ex"),
-            GitStatusEntry(pathHash: 10, section: .untracked, status: .untracked, path: "docs/SNAPSHOT_AUDIT.md"),
-            GitStatusEntry(pathHash: 11, section: .untracked, status: .untracked, path: "zig/tests/fixtures/full_editor.bin"),
         ]
     }
 
@@ -989,6 +955,118 @@ public enum PreviewFixtures {
             ai: base.ai,
             finish: finish,
             integrations: integrations
+        )
+    }
+
+    public static func onboardingExtrasSnapshot(
+        theme: String = "catppuccin_frappe",
+        installCli: Bool = true,
+        cliAlreadyInstalled: Bool = false,
+        cliStatusNote: String = "Ready to link minga into /usr/local/bin/minga.",
+        approvalMode: UInt8 = 0,
+        sandboxEnabled: Bool = true,
+        sandboxAvailable: Bool = true,
+        sandboxStatusNote: String = "Seatbelt (sandbox-exec) is available to confine shell commands.",
+        sandboxTooltip: String = "OS sandboxing confines agent shell commands using Seatbelt (sandbox-exec) on macOS or Bubblewrap (bwrap) on Linux.",
+        extensionSource: UInt8 = 0,
+        extensions: [OnboardingExtensionOption]? = nil,
+        finishTasks: [OnboardingFinishTask] = [],
+        finish: OnboardingFinishResult = OnboardingFinishResult()
+    ) -> OnboardingSnapshot {
+        let base = onboardingIntegrationsSnapshot(theme: theme)
+        let steps = [
+            OnboardingStep(id: "keys", label: "Keys", subtitle: "Vim · SPC", completed: true),
+            OnboardingStep(id: "appearance", label: "Appearance", subtitle: "Frappé · 14", completed: true),
+            OnboardingStep(id: "ai", label: "AI and models", subtitle: "1 API key", completed: true),
+            OnboardingStep(id: "integrations", label: "Integrations", subtitle: "MCP RO", completed: true),
+            OnboardingStep(id: "extras", label: "Extras", subtitle: "CLI · Sandbox", completed: false),
+        ]
+        let header = OnboardingHeader(
+            headerSubtitle: base.header.headerSubtitle,
+            configPathDisplay: base.header.configPathDisplay,
+            saveError: "",
+            statusLabel: "5 of 5"
+        )
+        let resolvedExtensions = extensions ?? [
+            OnboardingExtensionOption(
+                id: "git_extended",
+                label: "GitExtended",
+                recommended: true,
+                selected: true,
+                supportsHex: false,
+                supportedSourcesNote: "Git only until a compatible Hex release is confirmed."
+            ),
+            OnboardingExtensionOption(
+                id: "org_mode",
+                label: "Org Mode",
+                recommended: false,
+                selected: false,
+                supportsHex: false,
+                supportedSourcesNote: "Git only until a compatible Hex release is confirmed."
+            ),
+            OnboardingExtensionOption(
+                id: "knowledge_graph",
+                label: "Knowledge Graph",
+                recommended: false,
+                selected: false,
+                supportsHex: false,
+                supportedSourcesNote: "Git only until a compatible Hex release is confirmed."
+            ),
+        ]
+        let extras = OnboardingExtrasSection(
+            installCli: installCli,
+            cliAlreadyInstalled: cliAlreadyInstalled,
+            cliStatusNote: cliStatusNote,
+            approvalMode: approvalMode,
+            sandboxEnabled: sandboxEnabled,
+            sandboxAvailable: sandboxAvailable,
+            sandboxStatusNote: sandboxStatusNote,
+            sandboxTooltip: sandboxTooltip,
+            extensionSource: extensionSource,
+            extensions: resolvedExtensions,
+            finishTasks: finishTasks
+        )
+        let configLines = base.configPreviewLines + [
+            OnboardingConfigPreviewLine(lineNumber: 7, isActiveStep: true, twistKind: 2, tokens: [
+                OnboardingToken(text: "# Agent safety", tone: 21),
+            ]),
+            OnboardingConfigPreviewLine(lineNumber: 8, isActiveStep: true, twistKind: 3, tokens: [
+                OnboardingToken(text: "set", tone: 16),
+                OnboardingToken(text: " :agent_sandbox_enabled", tone: 23),
+                OnboardingToken(text: ", \(sandboxEnabled ? "true" : "false")", tone: 23),
+            ]),
+            OnboardingConfigPreviewLine(lineNumber: 9, isActiveStep: true, twistKind: 4, tokens: [
+                OnboardingToken(text: "extension", tone: 16),
+                OnboardingToken(text: " :minga_git_extended", tone: 23),
+                OnboardingToken(text: ", \(extensionSource == 0 ? "hex" : "git"): \"minga_git_extended\"", tone: 19),
+            ]),
+        ]
+        let nav = OnboardingNav(
+            canBack: finish.phase == 0,
+            canNext: finish.phase == 0,
+            nextLabel: finish.phase == 1 ? "Saving…" : "Finish",
+            nextKey: finish.phase == 1 ? "" : "↩",
+            backLabel: finish.phase == 0 ? "Back" : "",
+            backKey: finish.phase == 0 ? "⌫" : "",
+            skipLabel: "Skip with defaults",
+            skipKey: "esc",
+            footerMoveKey: "j/k",
+            footerMoveLabel: "move",
+            footerNextKey: finish.phase == 1 ? "" : "↩",
+            footerNextLabel: finish.phase == 1 ? "" : "finish"
+        )
+        return OnboardingSnapshot(
+            stepIndex: 4,
+            steps: steps,
+            header: header,
+            keys: base.keys,
+            appearance: base.appearance,
+            configPreviewLines: configLines,
+            nav: nav,
+            ai: base.ai,
+            finish: finish,
+            integrations: base.integrations,
+            extras: extras
         )
     }
 }

@@ -120,9 +120,9 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
 
     # The route is the row's group, so the description starts with the price. Only a capability the
     # model lacks is named; supported and unknown ones are not.
-    assert item.group == "openai API"
+    assert item.group == "OpenAI API"
     assert item.description == "$2.5/10 per MTok · 128k ctx · thinking low · no images"
-    assert item.search_text =~ "openai API"
+    assert item.search_text =~ "OpenAI API"
 
     # The exact endpoint and credential stay searchable without filling the row.
     assert item.search_text =~ "https://api.openai.com/v1/chat/completions"
@@ -363,7 +363,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
       assert Enum.map(items, & &1.label) == ["GPT-4o", "GPT-5", "Connect another provider…"]
       assert connect_row(items).status == nil
       # Each route is a section; the connection row sits in its own trailing section.
-      assert Enum.map(items, & &1.group) == ["openai API", "ChatGPT", "Connections"]
+      assert Enum.map(items, & &1.group) == ["OpenAI API", "ChatGPT", "Connections"]
       refute Enum.at(items, 1).description =~ "ChatGPT"
 
       child = items |> connect_row() |> child_items(ctx)
@@ -427,7 +427,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
       assert labels == ["GPT-4o", "GPT-5", "Cancel connection setup", "Connect another provider…"]
 
       groups = context(connecting, 1) |> AgentModelSource.candidates() |> Enum.map(& &1.group)
-      assert groups == ["openai API", "ChatGPT", "Setup in progress", "Connections"]
+      assert groups == ["OpenAI API", "ChatGPT", "Setup in progress", "Connections"]
     end
 
     test "Escape in the connection picker returns to /model with its query and selection" do
@@ -1532,7 +1532,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
 
     levels = AgentModelLevelSource.candidates(%{ctx | picker_ui: %{context: child}})
     assert Enum.map(levels, & &1.label) == ["Off", "Low", "Medium", "High"]
-    assert Enum.all?(levels, &(&1.group == "Thinking · Claude Sonnet 5 on openai API"))
+    assert Enum.all?(levels, &(&1.group == "Thinking · Claude Sonnet 5 on OpenAI API"))
     assert [%{label: "Medium"}] = Enum.filter(levels, & &1.active)
 
     high = Enum.find(levels, &(&1.id == "high"))

@@ -9,11 +9,11 @@ defmodule MingaEditor.ExtensionInstallWorkflow do
   alias Minga.Extension.InstallChangedEvent
   alias Minga.Extension.InstallJob
   alias MingaEditor.Handlers.Notifications
+  alias MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow
   alias MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Feedback
-  alias MingaEditor.UI.Picker.ExtensionListSource
 
   @doc """
   Reads where the installs stand when the editor starts, since some may have moved before it subscribed, and shows a card for any that already failed.
@@ -37,7 +37,7 @@ defmodule MingaEditor.ExtensionInstallWorkflow do
   def changed(%EditorState{} = state, %InstallChangedEvent{job: nil, jobs: jobs}) do
     %{state | feedback: Feedback.track_extension_installs(state.feedback, jobs)}
     |> InstallOutputDrawerWorkflow.installs_replaced(jobs)
-    |> ExtensionListSource.installs_changed()
+    |> ExtensionsDrawerWorkflow.installs_changed()
     |> MingaEditor.schedule_render(16)
   end
 
@@ -48,7 +48,7 @@ defmodule MingaEditor.ExtensionInstallWorkflow do
     state
     |> present(previous, job)
     |> InstallOutputDrawerWorkflow.install_changed(job)
-    |> ExtensionListSource.installs_changed()
+    |> ExtensionsDrawerWorkflow.installs_changed()
     |> MingaEditor.schedule_render(16)
   end
 

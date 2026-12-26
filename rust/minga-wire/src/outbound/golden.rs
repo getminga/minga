@@ -179,20 +179,6 @@ fn text_position(v: &Json) -> TextPosition {
     }
 }
 
-fn git_file(v: &Json) -> GitFileRef {
-    GitFileRef {
-        panel_id: uint(v, "PanelID"),
-        path: bytes(v, "Path"),
-        section: match uint(v, "Section") {
-            0 => GitSection::Staged,
-            1 => GitSection::Changes,
-            2 => GitSection::Untracked,
-            3 => GitSection::Conflicts,
-            other => panic!("unknown git Section {other}"),
-        },
-    }
-}
-
 fn build(fixture: &Json) -> Option<Outbound> {
     let message = fixture.get("message").and_then(Json::as_str)?;
     let v = fixture.get("expected")?;
@@ -420,21 +406,6 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
         "execute_command" => GuiAction::ExecuteCommand {
             name: bytes(v, "Name"),
         },
-        "git_stage_file" => GuiAction::GitStageFile(git_file(v)),
-        "git_unstage_file" => GuiAction::GitUnstageFile(git_file(v)),
-        "git_discard_file" => GuiAction::GitDiscardFile(git_file(v)),
-        "git_stage_all" => GuiAction::GitStageAll {
-            panel_id: uint(v, "PanelID"),
-        },
-        "git_unstage_all" => GuiAction::GitUnstageAll {
-            panel_id: uint(v, "PanelID"),
-        },
-        "git_commit" => GuiAction::GitCommit {
-            panel_id: uint(v, "PanelID"),
-            amend: flag(v, "Amend"),
-            message: bytes(v, "Msg"),
-        },
-        "git_open_file" => GuiAction::GitOpenFile(git_file(v)),
         "find_pasteboard_search" => GuiAction::FindPasteboardSearch {
             direction: u8_of(v, "Direction"),
             text: bytes(v, "Text"),
@@ -453,22 +424,6 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
         "system_did_wake" => GuiAction::SystemDidWake,
         "cmd_copy" => GuiAction::CmdCopy,
         "cmd_cut" => GuiAction::CmdCut,
-        "git_push" => GuiAction::GitPush {
-            panel_id: uint(v, "PanelID"),
-        },
-        "git_pull" => GuiAction::GitPull {
-            panel_id: uint(v, "PanelID"),
-        },
-        "git_fetch" => GuiAction::GitFetch {
-            panel_id: uint(v, "PanelID"),
-        },
-        "git_commit_amend" => GuiAction::GitCommitAmend {
-            panel_id: uint(v, "PanelID"),
-            message: bytes(v, "Msg"),
-        },
-        "git_pull_and_retry" => GuiAction::GitPullAndRetry {
-            toast_id: uint(v, "ToastID"),
-        },
         "file_tree_drop" => GuiAction::FileTreeDrop {
             target_index: u16_of(v, "TargetIndex"),
             target_path_hash: u32_of(v, "TargetPathHash"),
@@ -484,7 +439,6 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
             generation: uint(v, "Generation"),
             buffer_line: u32_of(v, "BufferLine"),
         },
-        "git_open_diff" => GuiAction::GitOpenDiff(git_file(v)),
         "config_update" => GuiAction::ConfigUpdate {
             key: bytes(v, "Key"),
             value: match uint(v, "TypeTag") {

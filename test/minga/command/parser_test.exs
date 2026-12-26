@@ -205,6 +205,14 @@ defmodule Minga.Command.ParserTest do
     end
   end
 
+  describe "restart command" do
+    test "parses :restart to {:restart_editor, []}" do
+      assert_parse_cases([
+        {"restart", {:restart_editor, []}}
+      ])
+    end
+  end
+
   defp assert_parse_cases(cases) do
     for {input, expected} <- cases do
       assert normalize(Parser.parse(input)) == normalize(expected),

@@ -192,23 +192,13 @@ struct OnboardingAiStepView: View {
             ? theme.roleColor(.focus).opacity(OnboardingMetrics.selectedFillOpacity)
             : theme.roleColor(.surface)
 
-        return VStack(alignment: .leading, spacing: Spacing.sm) {
+        return VStack(alignment: .leading, spacing: Spacing.xs) {
             HStack(alignment: .center, spacing: Spacing.md) {
-                pluginIconWell(plugin)
-
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(plugin.name)
-                        .font(Typography.font(.emphasis, weight: .semibold))
-                        .foregroundStyle(theme.roleColor(.text))
-                        .lineLimit(1)
-                    if !plugin.description.isEmpty {
-                        Text(plugin.description)
-                            .font(Typography.font(.small))
-                            .foregroundStyle(theme.roleColor(.textMuted))
-                            .lineLimit(2)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                Text(plugin.name)
+                    .font(Typography.font(.emphasis, weight: .semibold))
+                    .foregroundStyle(theme.roleColor(.text))
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                 Button {
                     sendAction?(.toggleAiPlugin(pluginID: plugin.id, selected: !plugin.selected))
@@ -253,12 +243,14 @@ struct OnboardingAiStepView: View {
                     Text(plugin.cliStatusText.isEmpty ? "\(plugin.cliName) detected" : plugin.cliStatusText)
                         .font(Typography.font(.small, design: .monospaced))
                         .foregroundStyle(theme.roleColor(.done))
+                        .lineLimit(1)
                 }
             } else if isMissing {
                 Text(plugin.installGuidance.isEmpty ? "○ \(plugin.cliName) not found" : "○ \(plugin.installGuidance)")
-                    .font(Typography.font(.small, design: .monospaced))
+                    .font(Typography.font(.small))
                     .foregroundStyle(theme.roleColor(.textMuted))
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             } else {
                 HStack(spacing: Spacing.xs) {
                     StateMark(state: .working, color: theme.roleColor(.textMuted))
@@ -266,6 +258,7 @@ struct OnboardingAiStepView: View {
                     Text(plugin.cliStatusText.isEmpty ? "Checking \(plugin.cliName)…" : plugin.cliStatusText)
                         .font(Typography.font(.small, design: .monospaced))
                         .foregroundStyle(theme.roleColor(.textMuted))
+                        .lineLimit(1)
                 }
             }
 
@@ -287,21 +280,6 @@ struct OnboardingAiStepView: View {
         .anatomyPart("onboarding.aiPluginCard", text: plugin.name, font: .emphasis)
     }
 
-    private func pluginIconWell(_ plugin: OnboardingAiPlugin) -> some View {
-        let symbolName = plugin.cliName == "claude" ? "terminal" : "sparkles"
-        return ZStack {
-            RoundedRectangle(cornerRadius: Radius.md)
-                .fill(theme.roleColor(.surfaceBar))
-            RoundedRectangle(cornerRadius: Radius.md)
-                .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity), lineWidth: Spacing.pixel)
-            Image(systemName: symbolName)
-                .font(Typography.font(.body, weight: .semibold))
-                .foregroundStyle(theme.roleColor(.text))
-                .accessibilityHidden(true)
-        }
-        .frame(width: OnboardingMetrics.pluginIconWellSize, height: OnboardingMetrics.pluginIconWellSize)
-    }
-
     // MARK: - Apple Intelligence
 
     private var appleIntelligenceRow: some View {
@@ -311,7 +289,9 @@ struct OnboardingAiStepView: View {
         let borderColor = apple.selected
             ? theme.roleColor(.focus).opacity(OnboardingMetrics.choiceSelectedBorderOpacity)
             : theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity)
-        let labelText = apple.label.isEmpty ? "Use Apple Intelligence as default" : apple.label
+        let labelText = (apple.label.isEmpty || apple.label == "Use Apple Intelligence as default")
+            ? "Apple Intelligence (On Device)"
+            : apple.label
 
         return HStack(alignment: .center, spacing: Spacing.md) {
             VStack(alignment: .leading, spacing: Spacing.hairline) {
@@ -526,6 +506,8 @@ struct OnboardingAiStepView: View {
 
     private var apiKeysRow: some View {
         let savedSummary = ai.savedApiKeys.map(\.providerLabel).joined(separator: ", ")
+        let hasSaved = !ai.savedApiKeys.isEmpty
+        let formVisible = !hasSaved || keyboard.showAddApiKeyForm
 
         return VStack(alignment: .leading, spacing: Spacing.md) {
             HStack(alignment: .center, spacing: Spacing.md) {
@@ -544,129 +526,162 @@ struct OnboardingAiStepView: View {
                     }
                 }
                 Spacer(minLength: 0)
-            }
-
-            if !ai.apiKeyProviders.isEmpty {
-                HomeWrapFlowLayout(horizontalSpacing: Spacing.sm, verticalSpacing: Spacing.xs) {
-                    ForEach(ai.apiKeyProviders, id: \.id) { provider in
-                        let isSelected = provider.id == activeProviderID
-                        Button {
-                            selectedApiKeyProviderID = provider.id
-                        } label: {
-                            Text(provider.label)
-                                .font(Typography.font(.small, weight: isSelected ? .semibold : .medium))
-                                .foregroundStyle(isSelected ? theme.roleColor(.surfaceBar) : theme.roleColor(.text))
-                                .padding(.horizontal, Spacing.md)
-                                .frame(height: OnboardingMetrics.compactButtonHeight)
-                                .background(
-                                    isSelected ? theme.roleColor(.focus) : theme.roleColor(.surfaceBar),
-                                    in: RoundedRectangle(cornerRadius: Radius.md)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: Radius.md)
-                                        .stroke(
-                                            isSelected
-                                                ? theme.roleColor(.focus)
-                                                : theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity),
-                                            lineWidth: Spacing.pixel
-                                        )
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .pointingHandCursor(isEnabled: true)
-                        .id(OnboardingKeyboardController.Control.apiKeyProvider(provider.id))
-                        .onboardingFocusRing(
-                            active: keyboard.focusedControl == .apiKeyProvider(provider.id),
-                            cornerRadius: Radius.md,
-                            color: theme.roleColor(.focus)
-                        )
-                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                if hasSaved {
+                    Button {
+                        keyboard.toggleAddApiKeyForm()
+                    } label: {
+                        Text(keyboard.showAddApiKeyForm ? "Hide" : "+ Add another")
+                            .font(Typography.font(.body, weight: .medium))
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                            .padding(.horizontal, Spacing.md + Spacing.hairline)
+                            .frame(height: OnboardingMetrics.compactButtonHeight)
+                            .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: Radius.md))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: Radius.md)
+                                    .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity), lineWidth: Spacing.pixel)
+                            )
                     }
+                    .buttonStyle(.plain)
+                    .pointingHandCursor(isEnabled: true)
+                    .id(OnboardingKeyboardController.Control.apiKeyAddToggle)
+                    .onboardingFocusRing(
+                        active: keyboard.focusedControl == .apiKeyAddToggle,
+                        cornerRadius: Radius.md,
+                        color: theme.roleColor(.focus)
+                    )
                 }
             }
 
-            HStack(spacing: Spacing.md) {
-                OnboardingSecureTextField(
-                    text: $apiKeyDraft,
-                    placeholder: activeProvider?.placeholder ?? "API key",
-                    font: NSFont.monospacedSystemFont(ofSize: Typography.Step.body.rawValue, weight: .regular),
-                    textColor: NSColor(theme.roleColor(.text)),
-                    placeholderColor: NSColor(theme.roleColor(.textMuted)),
-                    alignment: .left,
-                    wantsFocus: keyboard.focusedControl == .apiKeyField,
-                    focusRequestID: keyboard.aiFieldFocusRequestID,
-                    accessibilityLabel: "\(activeProvider?.label ?? "API") key",
-                    accessibilityIdentifier: "onboarding.apiKeyField",
-                    onFocusChange: { editing in
-                        if editing {
-                            keyboard.focusedControl = .apiKeyField
+            if formVisible {
+                if !ai.apiKeyProviders.isEmpty {
+                    HStack(spacing: 0) {
+                        ForEach(Array(ai.apiKeyProviders.enumerated()), id: \.element.id) { index, provider in
+                            let isSelected = provider.id == activeProviderID
+                            let segmentShape = UnevenRoundedRectangle(
+                                topLeadingRadius: index == 0 ? Radius.md : 0,
+                                bottomLeadingRadius: index == 0 ? Radius.md : 0,
+                                bottomTrailingRadius: index == ai.apiKeyProviders.count - 1 ? Radius.md : 0,
+                                topTrailingRadius: index == ai.apiKeyProviders.count - 1 ? Radius.md : 0
+                            )
+                            if index > 0 {
+                                Rectangle()
+                                    .fill(theme.roleColor(.border).opacity(OnboardingMetrics.subtleBorderOpacity))
+                                    .frame(width: Spacing.pixel)
+                            }
+                            Button {
+                                selectedApiKeyProviderID = provider.id
+                            } label: {
+                                Text(provider.label)
+                                    .font(Typography.font(.body, weight: .medium))
+                                    .foregroundStyle(isSelected ? theme.roleColor(.surfaceBar) : theme.roleColor(.textMuted))
+                                    .padding(.horizontal, Spacing.md + Spacing.hairline)
+                                    .frame(maxHeight: .infinity)
+                                    .background(isSelected ? theme.roleColor(.focus) : Color.clear, in: segmentShape)
+                                    .contentShape(segmentShape)
+                            }
+                            .buttonStyle(.plain)
+                            .pointingHandCursor(isEnabled: true)
+                            .id(OnboardingKeyboardController.Control.apiKeyProvider(provider.id))
+                            .onboardingFocusRing(
+                                active: keyboard.focusedControl == .apiKeyProvider(provider.id),
+                                cornerRadius: Radius.md,
+                                color: theme.roleColor(.focus)
+                            )
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
                         }
-                        sendAction?(.aiInputFocus(editing))
-                    },
-                    onTextChange: nil,
-                    onSubmit: {
+                    }
+                    .frame(height: OnboardingMetrics.segmentedHeight)
+                    .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: Radius.md))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Radius.md)
+                            .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity), lineWidth: Spacing.pixel)
+                            .allowsHitTesting(false)
+                    )
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+
+                HStack(spacing: Spacing.md) {
+                    OnboardingSecureTextField(
+                        text: $apiKeyDraft,
+                        placeholder: activeProvider?.placeholder ?? "API key",
+                        font: NSFont.monospacedSystemFont(ofSize: Typography.Step.body.rawValue, weight: .regular),
+                        textColor: NSColor(theme.roleColor(.text)),
+                        placeholderColor: NSColor(theme.roleColor(.textMuted)),
+                        alignment: .left,
+                        wantsFocus: keyboard.focusedControl == .apiKeyField,
+                        focusRequestID: keyboard.aiFieldFocusRequestID,
+                        accessibilityLabel: "\(activeProvider?.label ?? "API") key",
+                        accessibilityIdentifier: "onboarding.apiKeyField",
+                        onFocusChange: { editing in
+                            if editing {
+                                keyboard.focusedControl = .apiKeyField
+                            }
+                            sendAction?(.aiInputFocus(editing))
+                        },
+                        onTextChange: nil,
+                        onSubmit: {
+                            submitApiKey()
+                            sendAction?(.aiInputFocus(false))
+                        },
+                        onCancel: {
+                            keyboard.focusedControl = nil
+                            sendAction?(.aiInputFocus(false))
+                        },
+                        onTab: { backward in
+                            sendAction?(.aiInputFocus(false))
+                            keyboard.advanceFocus(backward: backward)
+                        }
+                    )
+                    .frame(height: Typography.Step.heading.rawValue)
+                    .padding(.horizontal, Spacing.md + Spacing.hairline)
+                    .frame(height: OnboardingMetrics.segmentedHeight)
+                    .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: Radius.md))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Radius.md)
+                            .stroke(
+                                keyboard.focusedControl == .apiKeyField
+                                    ? theme.roleColor(.focus).opacity(OnboardingMetrics.selectedBorderOpacity)
+                                    : theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity),
+                                lineWidth: Spacing.pixel
+                            )
+                    )
+                    .id(OnboardingKeyboardController.Control.apiKeyField)
+                    .onboardingFocusRing(
+                        active: keyboard.focusedControl == .apiKeyField,
+                        cornerRadius: Radius.md,
+                        color: theme.roleColor(.focus)
+                    )
+
+                    Button {
                         submitApiKey()
-                        sendAction?(.aiInputFocus(false))
-                    },
-                    onCancel: {
-                        keyboard.focusedControl = nil
-                        sendAction?(.aiInputFocus(false))
-                    },
-                    onTab: { backward in
-                        sendAction?(.aiInputFocus(false))
-                        keyboard.advanceFocus(backward: backward)
+                    } label: {
+                        Text("Save key")
+                            .font(Typography.font(.body, weight: .medium))
+                            .foregroundStyle(hasNonEmptyApiKeyDraft ? theme.roleColor(.text) : theme.roleColor(.textMuted))
+                            .padding(.horizontal, Spacing.md + Spacing.hairline)
+                            .frame(height: OnboardingMetrics.segmentedHeight)
+                            .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: Radius.md))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: Radius.md)
+                                    .stroke(
+                                        theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity),
+                                        lineWidth: Spacing.pixel
+                                    )
+                            )
                     }
-                )
-                .frame(height: Typography.Step.heading.rawValue)
-                .padding(.horizontal, Spacing.md + Spacing.hairline)
-                .frame(height: OnboardingMetrics.segmentedHeight)
-                .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: Radius.md))
-                .overlay(
-                    RoundedRectangle(cornerRadius: Radius.md)
-                        .stroke(
-                            keyboard.focusedControl == .apiKeyField
-                                ? theme.roleColor(.focus).opacity(OnboardingMetrics.selectedBorderOpacity)
-                                : theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity),
-                            lineWidth: Spacing.pixel
-                        )
-                )
-                .id(OnboardingKeyboardController.Control.apiKeyField)
-                .onboardingFocusRing(
-                    active: keyboard.focusedControl == .apiKeyField,
-                    cornerRadius: Radius.md,
-                    color: theme.roleColor(.focus)
-                )
-
-                Button {
-                    submitApiKey()
-                } label: {
-                    Text("Save key")
-                        .font(Typography.font(.body, weight: .medium))
-                        .foregroundStyle(hasNonEmptyApiKeyDraft ? theme.roleColor(.text) : theme.roleColor(.textMuted))
-                        .padding(.horizontal, Spacing.md + Spacing.hairline)
-                        .frame(height: OnboardingMetrics.segmentedHeight)
-                        .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: Radius.md))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: Radius.md)
-                                .stroke(
-                                    theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity),
-                                    lineWidth: Spacing.pixel
-                                )
-                        )
+                    .buttonStyle(.plain)
+                    .disabled(!hasNonEmptyApiKeyDraft)
+                    .pointingHandCursor(isEnabled: hasNonEmptyApiKeyDraft)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .id(OnboardingKeyboardController.Control.apiKeySave)
+                    .onboardingFocusRing(
+                        active: keyboard.focusedControl == .apiKeySave,
+                        cornerRadius: Radius.md,
+                        color: theme.roleColor(.focus)
+                    )
+                    .accessibilityLabel("Save key")
+                    .anatomyPart("onboarding.apiKeySave", text: "Save key", font: .body)
                 }
-                .buttonStyle(.plain)
-                .disabled(!hasNonEmptyApiKeyDraft)
-                .opacity(hasNonEmptyApiKeyDraft ? 1.0 : OnboardingMetrics.choiceOpacityUnselected)
-                .pointingHandCursor(isEnabled: hasNonEmptyApiKeyDraft)
-                .fixedSize(horizontal: true, vertical: false)
-                .id(OnboardingKeyboardController.Control.apiKeySave)
-                .onboardingFocusRing(
-                    active: keyboard.focusedControl == .apiKeySave,
-                    cornerRadius: Radius.md,
-                    color: theme.roleColor(.focus)
-                )
-                .accessibilityLabel("Save key")
-                .anatomyPart("onboarding.apiKeySave", text: "Save key", font: .body)
             }
 
             if !ai.savedApiKeys.isEmpty {
@@ -677,7 +692,7 @@ struct OnboardingAiStepView: View {
                 }
             }
 
-            if !ai.credentialsNote.isEmpty {
+            if formVisible && !ai.credentialsNote.isEmpty {
                 Text(ai.credentialsNote)
                     .font(Typography.font(.small))
                     .foregroundStyle(theme.roleColor(.textMuted))
@@ -708,9 +723,10 @@ struct OnboardingAiStepView: View {
             Button {
                 sendAction?(.apiKeyDelete(providerID: saved.providerID))
             } label: {
-                Text(verbatim: "×")
-                    .font(Typography.font(.body, weight: .semibold))
+                Image(systemName: "xmark")
+                    .font(Typography.font(.caption, weight: .semibold))
                     .foregroundStyle(theme.roleColor(.textMuted))
+                    .padding(Spacing.xs)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -990,12 +1006,12 @@ struct OnboardingAiStepView: View {
             color: theme.roleColor(.focus)
         )
 
-        HStack(spacing: Spacing.md) {
-            Text("Bearer token saved only in credentials.json on Finish.")
-                .font(Typography.font(.small))
-                .foregroundStyle(theme.roleColor(.textMuted))
-                .fixedSize(horizontal: false, vertical: true)
+        Text("Bearer token saved only in credentials.json on Finish.")
+            .font(Typography.font(.small))
+            .foregroundStyle(theme.roleColor(.textMuted))
+            .fixedSize(horizontal: false, vertical: true)
 
+        HStack(spacing: Spacing.sm) {
             Spacer(minLength: 0)
 
             if gw.hasToken {
@@ -1007,6 +1023,11 @@ struct OnboardingAiStepView: View {
                         .foregroundStyle(theme.roleColor(.textMuted))
                         .padding(.horizontal, Spacing.md)
                         .frame(height: OnboardingMetrics.compactButtonHeight)
+                        .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: Radius.md))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Radius.md)
+                                .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity), lineWidth: Spacing.pixel)
+                        )
                         .contentShape(RoundedRectangle(cornerRadius: Radius.md))
                 }
                 .buttonStyle(.plain)
@@ -1029,6 +1050,11 @@ struct OnboardingAiStepView: View {
                         .foregroundStyle(theme.roleColor(.textMuted))
                         .padding(.horizontal, Spacing.md)
                         .frame(height: OnboardingMetrics.compactButtonHeight)
+                        .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: Radius.md))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Radius.md)
+                                .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity), lineWidth: Spacing.pixel)
+                        )
                         .contentShape(RoundedRectangle(cornerRadius: Radius.md))
                 }
                 .buttonStyle(.plain)
@@ -1062,13 +1088,16 @@ struct OnboardingAiStepView: View {
     @ViewBuilder
     private func gatewayVerifyButton(_ gw: OnboardingGateway, isVerifying: Bool, isVerified: Bool, isFailed: Bool) -> some View {
         if isVerifying {
+            let verifyingLabel = isNarrow ? "Verifying…" : "Verifying /models…"
             HStack(spacing: Spacing.sm) {
                 StateMark(state: .working, color: theme.roleColor(.textMuted))
                     .frame(width: OnboardingMetrics.workingMarkSize, height: OnboardingMetrics.workingMarkSize)
-                Text("Verifying /models…")
+                Text(verifyingLabel)
                     .font(Typography.font(.small, weight: .medium))
                     .foregroundStyle(theme.roleColor(.textMuted))
+                    .lineLimit(1)
             }
+            .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, Spacing.md + Spacing.hairline)
             .frame(height: OnboardingMetrics.compactButtonHeight)
             .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: Radius.md))
@@ -1076,8 +1105,7 @@ struct OnboardingAiStepView: View {
                 RoundedRectangle(cornerRadius: Radius.md)
                     .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.rowBorderOpacity), lineWidth: Spacing.pixel)
             )
-            .opacity(OnboardingMetrics.choiceOpacityUnselected)
-            .anatomyPart("onboarding.gatewayVerifying", text: "Verifying /models…", font: .small)
+            .anatomyPart("onboarding.gatewayVerifying", text: verifyingLabel, font: .small)
         } else {
             let label = isVerified
                 ? "✓ \(gw.discoveredModels.count) models"
@@ -1106,7 +1134,6 @@ struct OnboardingAiStepView: View {
             }
             .buttonStyle(.plain)
             .disabled(!canVerifyGateway)
-            .opacity(canVerifyGateway || isVerified ? 1.0 : OnboardingMetrics.choiceOpacityUnselected)
             .pointingHandCursor(isEnabled: canVerifyGateway)
             .fixedSize(horizontal: true, vertical: false)
             .id(OnboardingKeyboardController.Control.gatewayVerify)
@@ -1287,6 +1314,15 @@ struct OnboardingAiStepView: View {
                         .padding(.horizontal, Spacing.sm)
                         .frame(height: OnboardingMetrics.compactButtonHeight)
                         .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: Radius.sm))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Radius.sm)
+                                .stroke(
+                                    manualModelTools
+                                        ? theme.roleColor(.focus).opacity(OnboardingMetrics.errorBorderOpacity)
+                                        : theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity),
+                                    lineWidth: Spacing.pixel
+                                )
+                        )
                 }
                 .buttonStyle(.plain)
                 .pointingHandCursor(isEnabled: true)

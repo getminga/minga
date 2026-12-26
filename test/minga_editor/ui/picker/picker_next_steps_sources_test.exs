@@ -8,7 +8,8 @@ defmodule MingaEditor.UI.Picker.PickerNextStepsSourcesTest do
   alias Minga.Project.Root
   alias MingaEditor.UI.Picker.BufferSource
   alias MingaEditor.UI.Picker.Empty
-  alias MingaEditor.UI.Picker.ExtensionListSource
+  alias MingaEditor.RenderModel.UI.StructuredListBuilder
+  alias MingaEditor.Shell.Traditional.ExtensionsDrawer
   alias MingaEditor.UI.Picker.FileSource
   alias MingaEditor.UI.Picker.ProjectSearchSource
   alias MingaEditor.UI.Picker.Sources.Diagnostics
@@ -253,24 +254,43 @@ defmodule MingaEditor.UI.Picker.PickerNextStepsSourcesTest do
 
   describe "extensions" do
     test "with none installed, offers documented discovery before configuration" do
-      empty = ExtensionListSource.empty(%{query: "", total: 0, context: nil})
+      drawer = %ExtensionsDrawer{offer: 1, all_rows: [], rows: []}
+      list = StructuredListBuilder.build_extensions(drawer, true)
 
-      assert empty.title == "No extensions installed."
-      assert empty.why == "Extensions add languages, tools and commands."
+      assert list.empty.title == "No extensions installed."
+      assert list.empty.why == "Extensions add languages, tools and commands."
 
-      assert rows(empty) == [
+      assert Enum.map(list.empty.actions, &{&1.key, &1.label}) == [
                {"↩", "Browse documented extensions"},
-               {"SPC f p", "Open your config"}
+               {"e", "Open your config"}
              ]
-
-      refute empty.typing?
     end
 
-    test "filtering installed extensions keeps the query and the config route" do
-      empty = ExtensionListSource.empty(%{query: "other", total: 1, context: nil})
-      assert empty.title == "No extension matches “other”."
-      assert empty.typing?
-      assert rows(empty) == [{"SPC f p", "Open your config"}]
+    test "filtering to none keeps a quick action to return to all extensions" do
+      sample = %{
+        id: 1,
+        name: :sample,
+        group: :installed,
+        install_stage: nil,
+        status: :running,
+        version: "v0.1.0",
+        source: "path · sample",
+        glyph: :done,
+        tone: :success,
+        edge_mark?: false,
+        title: "sample",
+        subtitle: "running · path · sample",
+        meta: "v0.1.0",
+        actions: [{"Config", "config"}]
+      }
+
+      drawer =
+        %ExtensionsDrawer{offer: 1, all_rows: [sample], rows: [sample]}
+        |> ExtensionsDrawer.set_filter(2, :failed)
+
+      list = StructuredListBuilder.build_extensions(drawer, true)
+      assert list.empty.title == "No matching extensions."
+      assert Enum.map(list.empty.actions, &{&1.key, &1.label}) == [{"a", "Show all extensions"}]
     end
   end
 end

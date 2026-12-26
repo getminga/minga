@@ -274,6 +274,60 @@ fn top_edge_clamps_without_negative_offset_debt_and_authoritative_jump_wins() {
 }
 
 #[test]
+fn wrapped_scroll_restores_pending_continuation_after_reflow() {
+    let mut model = Model::new();
+    let mut commit = |frame_seq: u32, has_continuation, anchor_offset, ack| {
+        let mut window = resident_window(&["line0", "line1", "line2", "line3"], 0, 1, 1, ack);
+        window.mode = StoreMode::ResidentWrapped;
+        if has_continuation {
+            window.rows.insert(
+                1,
+                Row {
+                    row_type: 4,
+                    row_id: 2001,
+                    content_hash: 2001,
+                    source_lines: 0,
+                    ..text_row(1, 0, "continuation")
+                },
+            );
+        }
+        let geometry = window.geometry.as_mut().unwrap();
+        geometry.viewport_rows = 3;
+        geometry.viewport_total_visual_rows = window.rows.len() as u32;
+        geometry.viewport_visual_row_offset = u32::from(anchor_offset);
+        let scroll = window.scroll_presentation.as_mut().unwrap();
+        scroll.flags = 0x02;
+        scroll.layout_generation = frame_seq.min(3);
+        scroll.anchor_visual_row_offset = anchor_offset;
+        window.semantics = Some(plain_semantics(&window, 1, 1));
+        let mut commands = vec![theme(1)];
+        commands.extend(window_commands(&window));
+        apply_frame(&mut model, frame_seq, frame_seq - 1, commands);
+        source_of(&model, 1)
+    };
+
+    let narrow = commit(1, true, 0, 0);
+    let mut scroll = VerticalScrollState::default();
+    let intent = scroll.prepare_intent(&narrow, 1, 1);
+    assert_eq!((intent.anchor_line, intent.anchor_offset), (0, 1));
+    assert_eq!(scroll.pending_line_offset(&narrow), 1);
+
+    let wide = commit(2, false, 0, 0);
+    scroll.reconcile(&wide, narrow.window().scroll_presentation());
+    assert_eq!(scroll.pending_line_offset(&wide), 0);
+
+    let narrow_again = commit(3, true, 0, 0);
+    scroll.reconcile(&narrow_again, wide.window().scroll_presentation());
+    assert_eq!(scroll.pending_line_offset(&narrow_again), 1);
+
+    let acknowledged = commit(4, true, 1, intent.seq);
+    scroll.reconcile(&acknowledged, narrow_again.window().scroll_presentation());
+    assert_eq!(acknowledged.committed_rank(), 1);
+    assert_eq!(scroll.pending_line_offset(&acknowledged), 0);
+    assert!(scroll.pending().is_none());
+}
+
+#[test]
 fn wrapped_resident_scroll_target_resolves_visual_offset_and_closed_fold_clears_hidden_target() {
     let mut w = text_window(1, 1, StoreMode::ResidentWrapped, &["line0", "line1"]);
     // Give line 0 two continuation rows (`wrap_continuation`, row_type = 4, source_lines = 0).

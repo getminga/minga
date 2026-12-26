@@ -83,7 +83,6 @@ The cell-paradigm render opcodes (`draw_text`, `set_cursor`, `clear`, and the re
 | `0xB2` | gui_file_location_action | variable | Run a validated Finder or Terminal action on macOS; see [GUI protocol](GUI_PROTOCOL.md#0xb2-gui_file_location_action) |
 | `0xB6` | gui_task_review | variable | Commit a mounted Review pane's semantic document and exact decision offer; see [GUI protocol](GUI_PROTOCOL.md#0xb6-gui_task_review) |
 | `0xB7` | gui_drop_result | variable | Answer one `drop_files` action with its outcome and screen-reader announcement; see [GUI protocol](GUI_PROTOCOL.md#0xb7-gui_drop_result) |
-| `0xBA` | gui_install_output_drawer | variable | Commit one extension's install output drawer: its stage, hints and lines appended by id; see [GUI protocol](GUI_PROTOCOL.md#0xba-gui_install_output_drawer) |
 | `0xBB` | gui_structured_list | variable | Commit a shared resident structured list surface (Diagnostics, Quickfix, Output, Install Output, Observatory, Edit Timeline, Git Status, Extension Sidebars) with controls, banner, hints, optional empty state, retention/append deltas and hierarchical rows; see [GUI protocol](GUI_PROTOCOL.md#0xbb-gui_structured_list) |
 | `0xBC` | gui_popover_card | variable | Commit a shared popover card surface (hover, signature help, float popup, extension panel) with placement, actions and rich content blocks; see [GUI protocol](GUI_PROTOCOL.md#0xbc-gui_popover_card) |
 | `0xBD` | gui_new_project_modal | variable | Commit the window-level New project modal (`ModalOverlay`) with path preview, existing-git notice, submitting state, inline error guardrail, and creation steps; see [GUI protocol](GUI_PROTOCOL.md#0xbd-gui_new_project_modal) |
@@ -1177,6 +1176,8 @@ Version 132 (#6131, #6132) appends `generation(u32)` and `acknowledged_edit_seq(
 
 Version 131 (#6139) appends `font_selection_seq` (`u32`) to `gui_onboarding` (`0xBE`) and lets `surface_action_payload` (`0x8A`) on singleton surface `194` (`"set_font_family"`) carry the correlation sequence in `aux_id` (`0..0xFFFF_FFFF`, echoed back in `gui_onboarding.font_selection_seq`).
 
+Version 135 (#6045) retires `gui_hover_popup` (`0x81`), `gui_signature_help` (`0x82`), `gui_float_popup` (`0x83`), `gui_hover_action` (`0x96`), `gui_extension_panel` (`0x9D`), `gui_output_drawer` (`0xB4`), `gui_install_output_drawer` (`0xBA`), their exclusive structures/enums (`output_drawer_row`, `install_stage`, `install_output_action`, `install_output_hint`, `install_output_line`), popover outbound actions (`0x3F`, `0x50`, `0x59`, `0x7E`), output drawer outbound actions (`0x7C`, `0x87`), and legacy Home/New project/Onboarding outbound actions (`0x8B..0xA2`) in favor of `gui_popover_card` (`0xBC`), `gui_structured_list` (`0xBB`), `surface_action` (`0x89`), and `surface_action_payload` (`0x8A`).
+
 Version 130 (#6045) reserves singleton surface IDs `192..255` on `surface_action` (`0x89`) and `surface_action_payload` (`0x8A`) for Home Hub (`192`, `empty_state`), New project modal (`193`, `new_project_modal`), and `Servus.` onboarding (`194`, `onboarding`), each sent with singleton `offer = 1`, narrows `popover_card_surface` to `128..191`, and switches frontend senders from `0x8B..0xA2` to `0x89`/`0x8A`. Legacy `0x8B..0xA2` decoders stay temporarily until retirement while incompatible `v129` vs `v130` peers are rejected by the `ready` handshake.
 
 Version 127 (#6093) specifies Home Hub v3 on `gui_empty_state` (`0xA5`, payload version `3`, keeping `len16` framing and deprecated version `2` transition compatibility), adds the window-level `gui_new_project_modal` (`0xBD`, `len32`) opcode, and adds outbound Home composer, review, model-pick, and New project modal `gui_action` kinds (`0x8B`–`0x93`).
@@ -1201,7 +1202,7 @@ Version 94 (#5227) appends a file line number (`u32`, `0` for none) to `tasks_dr
 
 Version 93 carries the Minga edit cursor on semantic window content and window deltas, including the exact conversation target for activation.
 
-Version 92 appends `actions_key` to `gui_hover_action` (0x96), so frontends display the resolved source shortcut only when it applies at the caret (see [gui_hover_action](GUI_PROTOCOL.md#0x96-gui_hover_action)).
+Version 92 appends `actions_key` to `gui_hover_action` (0x96, retired in version 135), so frontends display the resolved source shortcut only when it applies at the caret.
 
 Version 91 (#5226) routes Tasks empty-state clicks through `tasks_drawer_action` with the presented command identity, so a stale click cannot run after the drawer changes or a prompt takes focus.
 

@@ -36,6 +36,17 @@ defmodule Minga.Buffer.ReviewHunksTest do
              ReviewHunks.project(Document.new(current), [{0, byte_size(current), before}])
   end
 
+  test "adding or removing a last line after a newline counts no phantom line" do
+    for {live_text, inverse, counts} <- [
+          {"a\nb", {2, 1, ""}, {1, 1, 0}},
+          {"a\n", {2, 0, "b"}, {1, 0, 1}},
+          {"a\n\n", {2, 1, ""}, {1, 1, 0}},
+          {"a\n", {2, 0, "\n"}, {1, 0, 1}}
+        ] do
+      assert ReviewHunks.summarize(Document.new(live_text), [inverse]) == counts
+    end
+  end
+
   test "a final newline change projects the final empty editor row" do
     assert {:ok, [%{type: :added, start_line: 1, count: 1, old_count: 0}]} =
              ReviewHunks.project(Document.new("one\n"), [{3, 1, ""}])

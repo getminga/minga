@@ -15,7 +15,8 @@ defmodule MingaEditor.ExtensionInstallWorkflowTest do
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.State.Feedback
   alias MingaEditor.UI.Panel.MessageStore
-  alias MingaEditor.UI.Picker.ExtensionListSource
+  alias MingaEditor.RenderModel.UI.StructuredListBuilder
+  alias MingaEditor.Shell.Traditional.ExtensionsDrawer
 
   # One installer's identity, the same on every call.
   defp installer, do: :erlang.list_to_ref(~c"#Ref<0.1.2.3>")
@@ -238,14 +239,22 @@ defmodule MingaEditor.ExtensionInstallWorkflowTest do
     assert buffer_content(ctx) == "hello"
   end
 
-  test "the extensions list title counts what is installing and what failed" do
-    assert ExtensionListSource.header([]) == "Extensions"
+  test "the extensions drawer summarizes what is installing and what failed" do
+    ctx = start_editor("hello")
+    state = editor_state(ctx)
 
-    assert ExtensionListSource.header([
-             job(:a, :compiling),
-             job(:b, :waiting),
-             job(:c, :failed, 1),
-             job(:d, :ready)
-           ]) == "Extensions   ◌ 2 installing   ◆ 1 failed"
+    jobs = [
+      job(:a, :compiling),
+      job(:b, :waiting),
+      job(:c, :failed, 1),
+      job(:d, :ready)
+    ]
+
+    drawer = ExtensionsDrawer.new(1, state.extension_surfaces.extension_registry, jobs)
+    list = StructuredListBuilder.build_extensions(drawer, true)
+
+    assert list.title == "Extensions"
+    assert list.surface_id == :install_output
+    assert Bitwise.band(list.flags, 0x20) == 0
   end
 end

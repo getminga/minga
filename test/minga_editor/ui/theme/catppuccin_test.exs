@@ -103,7 +103,10 @@ defmodule MingaEditor.UI.Theme.CatppuccinTest do
         assert theme.search.highlight_bg == p.teal
         assert theme.search.current_bg == p.red
         assert theme.popup.sel_bg == p.surface2
-        assert theme.popup.title_fg == p.blue
+
+        assert theme.popup.title_fg ==
+                 if(unquote(theme_name) == :catppuccin_latte, do: 0x1650C0, else: p.blue)
+
         assert theme.agent.link_fg == p.blue
         assert theme.syntax["markup.link"] == [fg: p.blue]
         assert theme.syntax["function.builtin"] == [fg: p.red]
