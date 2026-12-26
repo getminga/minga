@@ -384,7 +384,6 @@ extension PreviewRegistry {
                 .init(kind: .rowAction, label: "Config", actionID: "config", accessibilityLabel: "Config minga_mcp"),
             ]),
         ]
-        let height: CGFloat = 240
         state.update(Wire.StructuredList(
             surface: .installOutput, offer: 1, focused: true, flags: [.selectionOnlyWhenFocused],
             status: .error, statusLabel: "1 failed", heightPercent: 0,
@@ -394,9 +393,9 @@ extension PreviewRegistry {
         ))
         return VStack(spacing: 0) {
             Spacer()
-            StructuredListView(state: state, sendAction: { _ in }, availableHeight: height * 3.0)
+            StructuredListView(state: state, sendAction: { _ in }, availableHeight: 840)
         }
-        .frame(width: 960, height: 400)
+        .frame(width: 960, height: 340)
         .background(theme.roleColor(.surface))
         .environment(\.themeColors, theme)
     }

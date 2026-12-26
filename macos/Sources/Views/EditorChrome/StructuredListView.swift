@@ -18,6 +18,8 @@ public struct StructuredListView: View {
 
     @Environment(\.themeColors) private var theme
     @Environment(\.editorFocusPolicy) private var focusPolicy
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.motionPaused) private var motionPaused
     @GestureState private var resizeTranslation: CGFloat = 0
     @State private var queryDraft: String = ""
     @State private var pendingQueryDraft: String?
@@ -922,15 +924,23 @@ public struct StructuredListView: View {
                     }
                 }
             }
-            ForEach(Array(filters.enumerated()), id: \.offset) { _, control in
-                controlPill(control, list: list, compact: compact)
+            if !filters.isEmpty {
+                HStack(spacing: Spacing.xs) {
+                    ForEach(Array(filters.enumerated()), id: \.offset) { _, control in
+                        controlPill(control, list: list, compact: compact)
+                    }
+                }
             }
             Spacer(minLength: 0)
-            ForEach(Array(toolbar.enumerated()), id: \.offset) { _, control in
-                if !control.key.isEmpty && (controlSymbol(control) == nil || (list.surface == .installOutput && !list.flags.contains(.resizable))) {
-                    toolbarHintControl(control, list: list, compact: compact)
-                } else {
-                    controlPill(control, list: list, compact: compact)
+            if !toolbar.isEmpty {
+                HStack(spacing: Spacing.lg) {
+                    ForEach(Array(toolbar.enumerated()), id: \.offset) { _, control in
+                        if !control.key.isEmpty && (controlSymbol(control) == nil || (list.surface == .installOutput && !list.flags.contains(.resizable))) {
+                            toolbarHintControl(control, list: list, compact: compact)
+                        } else {
+                            controlPill(control, list: list, compact: compact)
+                        }
+                    }
                 }
             }
         }
@@ -1280,9 +1290,29 @@ public struct StructuredListView: View {
         }
         .padding(.horizontal, ListDrawerMetrics.sideInset)
         .padding(.top, Spacing.sm)
-        .padding(.bottom, Spacing.xs)
+        .padding(.bottom, Spacing.hairline)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
+    }
+
+    private func extensionProgressBar() -> some View {
+        let reduceMotion = systemReduceMotion || motionPaused
+        return TimelineView(.animation(paused: reduceMotion)) { context in
+            let offset: CGFloat = reduceMotion
+                ? 0
+                : CGFloat((context.date.timeIntervalSinceReferenceDate * 0.8).truncatingRemainder(dividingBy: 1.0)) * 40
+            Capsule()
+                .fill(theme.roleColor(.border).opacity(0.28))
+                .frame(width: 64, height: 3)
+                .overlay(alignment: .leading) {
+                    Capsule()
+                        .fill(theme.roleColor(.waiting))
+                        .frame(width: 24, height: 3)
+                        .offset(x: offset)
+                }
+                .clipped()
+        }
+        .accessibilityHidden(true)
     }
 
     private func listRow(_ row: Wire.StructuredListRow, list: Wire.StructuredList, metaWidth: CGFloat, actionsWidth: CGFloat = 0) -> some View {
@@ -1301,44 +1331,76 @@ public struct StructuredListView: View {
             Button {
                 emit(actionID: "visit", rowID: row.id, from: list)
             } label: {
-                HStack(alignment: .center, spacing: isExtensions ? Spacing.md : Spacing.lg) {
-                    leadingMark(row: row, showCurrentArrow: showCurrentArrow, isCurrent: isCurrent, isExtensions: isExtensions, color: color)
-                    Text(row.title)
-                        .font(isExtensions ? Typography.font(.emphasis, weight: isSelected ? .medium : .regular) : Typography.font(.body, weight: .medium))
-                        .foregroundStyle(row.flags.contains(.titleAccent) ? theme.roleColor(.focus) : theme.roleColor(.text))
-                        .lineLimit(1)
-                        .truncationMode(row.flags.contains(.titleTruncateHead) ? .head : .tail)
-                        .anatomyPart("listRow.title", text: row.title, font: isExtensions ? .emphasis : .body)
-                    if !row.subtitle.isEmpty {
-                        Text(row.subtitle)
-                            .font(Typography.font(.body))
-                            .foregroundStyle(row.tone == .error ? theme.roleColor(.failure) : theme.roleColor(.textMuted))
+                if isExtensions {
+                    HStack(alignment: .center, spacing: Spacing.md) {
+                        leadingMark(row: row, showCurrentArrow: false, isCurrent: false, isExtensions: true, color: color)
+                        Text(row.title)
+                            .font(Typography.font(.emphasis, weight: isSelected ? .medium : .regular))
+                            .foregroundStyle(row.flags.contains(.titleAccent) ? theme.roleColor(.focus) : theme.roleColor(.text))
                             .lineLimit(1)
                             .truncationMode(.tail)
-                    }
-                    Spacer(minLength: Spacing.xl)
-                    if !row.badge.isEmpty || !row.meta.isEmpty {
-                        HStack(alignment: .center, spacing: Spacing.lg) {
-                            if !row.badge.isEmpty {
-                                Text(row.badge)
-                                    .font(Typography.font(.small))
-                                    .padding(.horizontal, ListDrawerMetrics.chipSide)
-                                    .padding(.vertical, Spacing.hairline)
-                                    .background(theme.roleColor(.text).opacity(ListDrawerFill.chip), in: RoundedRectangle(cornerRadius: Radius.sm))
-                            }
-                            if !row.meta.isEmpty {
-                                Text(row.meta)
-                                    .font(isExtensions ? Typography.font(.body).monospacedDigit() : Typography.font(.body, design: .monospaced).monospacedDigit())
-                                    .foregroundStyle(row.tone == .none ? theme.roleColor(.textMuted) : color)
-                                    .frame(width: metaWidth, alignment: .trailing)
-                            }
+                            .frame(width: 195, alignment: .leading)
+                            .anatomyPart("listRow.title", text: row.title, font: .emphasis)
+                        if !row.meta.isEmpty {
+                            Text(row.meta)
+                                .font(Typography.font(.body).monospacedDigit())
+                                .foregroundStyle(row.tone == .none ? theme.roleColor(.textMuted) : color)
+                                .lineLimit(1)
+                                .frame(width: metaWidth, alignment: .leading)
                         }
-                        .foregroundStyle(theme.roleColor(.textMuted))
-                        .lineLimit(1)
-                        .layoutPriority(1)
+                        if row.glyph == .working {
+                            extensionProgressBar()
+                        }
+                        if !row.subtitle.isEmpty {
+                            Text(row.subtitle)
+                                .font(Typography.font(.body))
+                                .foregroundStyle(row.tone == .error ? theme.roleColor(.failure) : theme.roleColor(.textMuted))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        Spacer(minLength: Spacing.md)
                     }
+                    .contentShape(Rectangle())
+                } else {
+                    HStack(alignment: .center, spacing: Spacing.lg) {
+                        leadingMark(row: row, showCurrentArrow: showCurrentArrow, isCurrent: isCurrent, isExtensions: false, color: color)
+                        Text(row.title)
+                            .font(Typography.font(.body, weight: .medium))
+                            .foregroundStyle(row.flags.contains(.titleAccent) ? theme.roleColor(.focus) : theme.roleColor(.text))
+                            .lineLimit(1)
+                            .truncationMode(row.flags.contains(.titleTruncateHead) ? .head : .tail)
+                            .anatomyPart("listRow.title", text: row.title, font: .body)
+                        if !row.subtitle.isEmpty {
+                            Text(row.subtitle)
+                                .font(Typography.font(.body))
+                                .foregroundStyle(row.tone == .error ? theme.roleColor(.failure) : theme.roleColor(.textMuted))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        Spacer(minLength: Spacing.xl)
+                        if !row.badge.isEmpty || !row.meta.isEmpty {
+                            HStack(alignment: .center, spacing: Spacing.lg) {
+                                if !row.badge.isEmpty {
+                                    Text(row.badge)
+                                        .font(Typography.font(.small))
+                                        .padding(.horizontal, ListDrawerMetrics.chipSide)
+                                        .padding(.vertical, Spacing.hairline)
+                                        .background(theme.roleColor(.text).opacity(ListDrawerFill.chip), in: RoundedRectangle(cornerRadius: Radius.sm))
+                                }
+                                if !row.meta.isEmpty {
+                                    Text(row.meta)
+                                        .font(Typography.font(.body, design: .monospaced).monospacedDigit())
+                                        .foregroundStyle(row.tone == .none ? theme.roleColor(.textMuted) : color)
+                                        .frame(width: metaWidth, alignment: .trailing)
+                                }
+                            }
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                            .lineLimit(1)
+                            .layoutPriority(1)
+                        }
+                    }
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .frame(maxWidth: .infinity, alignment: .leading)
