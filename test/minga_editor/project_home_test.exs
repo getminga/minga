@@ -15,15 +15,19 @@ defmodule MingaEditor.ProjectHomeTest do
   alias MingaEditor.Input.EmptyState, as: HomeInput
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias MingaEditor.Session.State, as: SessionState
+  alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.Startup
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.AgentConnection
   alias MingaEditor.State.Conversations
   alias MingaEditor.State.ExtensionSurfaces
+  alias MingaEditor.State.FileTree
   alias MingaEditor.State.Frontend
   alias MingaEditor.State.Interaction
   alias MingaEditor.State.Launchpad
+  alias MingaEditor.State.TabBar
   alias MingaEditor.State.Windows
   alias MingaEditor.UI.Picker.FetchEffect
   alias MingaEditor.{VimState, Window, WindowTree}
@@ -138,6 +142,39 @@ defmodule MingaEditor.ProjectHomeTest do
 
   defp decoded_keys(state, keys) do
     Enum.reduce(keys, state, &decoded_input(&2, {:key_press, &1, 0}))
+  end
+
+  defp decoded_ex(state, command) do
+    state |> decoded_keys(~c":#{command}") |> decoded_input({:key_press, 13, 0})
+  end
+
+  defp home_with_recent_open(root) do
+    state = file_home(root)
+    options = state.interaction.options_server
+    assert {:ok, _} = Options.set(options, :persist_known_projects, false)
+
+    project =
+      start_supervised!(
+        {Minga.Project,
+         name: nil,
+         subscribe: false,
+         startup_directory: root,
+         options_server: options,
+         file_find_module: Minga.Project.SlowFileFind,
+         command_frecency: %{}}
+      )
+
+    shell = ShellState.install_tab_bar(Runtime.state(state.shell_runtime), TabBar.new_empty())
+    file_tree = FileTree.set_project_root(state.workspace.file_tree, root)
+
+    state = %{
+      state
+      | interaction: %{state.interaction | project_server: project},
+        shell_runtime: Runtime.install_traditional_state(state.shell_runtime, shell),
+        workspace: SessionState.set_file_tree(state.workspace, file_tree)
+    }
+
+    decoded_keys(state, [?1])
   end
 
   defp command_scheduler do
@@ -645,24 +682,22 @@ defmodule MingaEditor.ProjectHomeTest do
   end
 
   test "SPC p h shows the home over open buffers, and editing keys never reach them", ctx do
-    editor = open_home(ctx)
-    send_keys_sync(editor, "1")
-    buffer = editor_state(editor).workspace.buffers.active
+    opened = home_with_recent_open(ctx.root)
+    buffer = opened.workspace.buffers.active
 
-    send_keys_sync(editor, "<Space>ph")
-    assert showing_home?(editor)
+    home = decoded_keys(opened, ~c" ph")
+    assert HomeInput.showing_home?(home)
 
-    send_keys_sync(editor, "ddx")
-    send_keys_sync(editor, "<Space>fs")
+    after_edit = decoded_keys(home, ~c"ddx fs")
 
     assert Minga.Buffer.content(buffer) == "alpha\nbeta\n"
     refute Minga.Buffer.dirty?(buffer)
-    assert showing_home?(editor)
+    assert HomeInput.showing_home?(after_edit)
 
     # Opening the file again replaces the home with the same buffer.
-    send_ex_command(editor, "e #{Path.join(ctx.root, "lib/a.ex")}")
-    refute showing_home?(editor)
-    assert editor_state(editor).workspace.buffers.active == buffer
+    reopened = decoded_ex(after_edit, "e #{Path.join(ctx.root, "lib/a.ex")}")
+    refute HomeInput.showing_home?(reopened)
+    assert reopened.workspace.buffers.active == buffer
   end
 
   test "j moves the focus and Enter opens the focused row", ctx do
@@ -757,11 +792,10 @@ defmodule MingaEditor.ProjectHomeTest do
 
   test "buffer-mutating and navigation Ex commands on the home leave the files behind it alone",
        ctx do
-    editor = open_home(ctx)
-    send_keys_sync(editor, "1")
-    buffer = editor_state(editor).workspace.buffers.active
+    opened = home_with_recent_open(ctx.root)
+    buffer = opened.workspace.buffers.active
     Minga.Buffer.insert_text(buffer, "edited ")
-    send_keys_sync(editor, "<Space>ph")
+    home = decoded_keys(opened, ~c" ph")
 
     for command <- [
           "%s/alpha/X/",
@@ -777,39 +811,40 @@ defmodule MingaEditor.ProjectHomeTest do
           "bn",
           "bp",
           "close"
-        ] do
-      send_ex_command(editor, command)
+        ],
+        reduce: home do
+      state ->
+        after_command = decoded_ex(state, command)
 
-      assert Minga.Buffer.content(buffer) == "edited alpha\nbeta\n",
-             ":#{command} modified the hidden buffer"
+        assert Minga.Buffer.content(buffer) == "edited alpha\nbeta\n",
+               ":#{command} modified the hidden buffer"
 
-      assert Minga.Buffer.dirty?(buffer), ":#{command} cleared dirty on the hidden buffer"
-      assert showing_home?(editor), ":#{command} dismissed the home"
+        assert Minga.Buffer.dirty?(buffer), ":#{command} cleared dirty on the hidden buffer"
+        assert HomeInput.showing_home?(after_command), ":#{command} dismissed the home"
+        after_command
     end
   end
 
   test "quitting from the home asks about a modified file behind it", ctx do
-    editor = open_home(ctx)
-    send_keys_sync(editor, "1")
-    buffer = editor_state(editor).workspace.buffers.active
+    opened = home_with_recent_open(ctx.root)
+    buffer = opened.workspace.buffers.active
     Minga.Buffer.insert_text(buffer, "edited ")
-    send_keys_sync(editor, "<Space>ph")
 
-    send_keys_sync(editor, ":q<CR>")
+    quitting = opened |> decoded_keys(~c" ph") |> decoded_ex("q")
 
     assert %MingaEditor.State.QuitPrompt{origin: :editor, unsaved: 1} =
-             editor_state(editor).session.pending_quit
+             quitting.session.pending_quit
 
     assert Minga.Buffer.dirty?(buffer)
   end
 
   test "the session saved from the home keeps the splits of the tab behind it", ctx do
-    editor = open_home(ctx)
-    send_keys_sync(editor, "1")
-    send_keys_sync(editor, ":vsplit<CR>")
-    send_keys_sync(editor, "<Space>ph")
-
-    snapshot = editor |> editor_state() |> MingaEditor.Session.Capture.snapshot()
+    snapshot =
+      ctx.root
+      |> home_with_recent_open()
+      |> decoded_ex("vsplit")
+      |> decoded_keys(~c" ph")
+      |> MingaEditor.Session.Capture.snapshot()
 
     assert [_, _] = Minga.Session.Layout.panes(snapshot.layout)
     assert snapshot.active_file == Path.join(ctx.root, "lib/a.ex")
@@ -831,18 +866,16 @@ defmodule MingaEditor.ProjectHomeTest do
   end
 
   test "SPC p h from a split shows the home, and opening the file brings the split back", ctx do
-    editor = open_home(ctx)
-    send_keys_sync(editor, "1")
-    send_keys_sync(editor, ":vsplit<CR>")
-    assert has_split?(editor)
+    split = ctx.root |> home_with_recent_open() |> decoded_ex("vsplit")
+    assert Windows.split?(split.workspace.windows)
 
-    send_keys_sync(editor, "<Space>ph")
-    refute has_split?(editor)
-    assert showing_home?(editor)
+    home = decoded_keys(split, ~c" ph")
+    refute Windows.split?(home.workspace.windows)
+    assert HomeInput.showing_home?(home)
 
-    send_ex_command(editor, "e #{Path.join(ctx.root, "lib/a.ex")}")
-    assert has_split?(editor)
-    refute showing_home?(editor)
+    reopened = decoded_ex(home, "e #{Path.join(ctx.root, "lib/a.ex")}")
+    assert Windows.split?(reopened.workspace.windows)
+    refute HomeInput.showing_home?(reopened)
   end
 
   test "SPC , on the home over a split opens the file in the focused window and brings the split back",
