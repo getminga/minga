@@ -13,6 +13,12 @@ defmodule MingaAgent.ArtifactStorage.SQLite do
   """
   @type synchronous :: :full | :off
 
+  # Exqlite counts elapsed time in signed 32-bit milliseconds, advancing in steps of up to 50ms.
+  @max_busy_timeout_ms 2_147_483_597
+
+  @typedoc "Validated milliseconds to wait for a busy connection, or the SQLite driver's own default."
+  @type busy_timeout :: :driver_default | non_neg_integer()
+
   @enforce_keys [:connection, :path]
   defstruct [:connection, :path]
 
@@ -36,18 +42,29 @@ defmodule MingaAgent.ArtifactStorage.SQLite do
     end
   end
 
+  @doc "Reads the per-connection `:busy_timeout` option without overriding the driver by default."
+  @spec busy_timeout_option(keyword()) :: {:ok, busy_timeout()} | {:error, :invalid_busy_timeout}
+  def busy_timeout_option(opts) when is_list(opts) do
+    case Keyword.get(opts, :busy_timeout, :driver_default) do
+      :driver_default -> {:ok, :driver_default}
+      timeout when timeout in 0..@max_busy_timeout_ms -> {:ok, timeout}
+      _other -> {:error, :invalid_busy_timeout}
+    end
+  end
+
   @doc "Opens a private bounded database, installs schema, and truncates its WAL."
   @spec open(String.t(), [String.t()], synchronous()) :: {:ok, db()} | {:error, term()}
   def open(path, schema, synchronous \\ :full)
       when is_binary(path) and is_list(schema) and synchronous in [:full, :off] do
-    open_with_lock(path, schema, :normal, synchronous)
+    open_with_lock(path, schema, :normal, synchronous, :driver_default)
   end
 
-  @doc "Opens a database under a retained exclusive SQLite lock."
-  @spec open_exclusive(String.t(), [String.t()], synchronous()) :: {:ok, db()} | {:error, term()}
-  def open_exclusive(path, schema, synchronous \\ :full)
+  @doc "Opens a database under a retained exclusive SQLite lock with an optional busy budget."
+  @spec open_exclusive(String.t(), [String.t()], synchronous(), busy_timeout()) ::
+          {:ok, db()} | {:error, term()}
+  def open_exclusive(path, schema, synchronous \\ :full, busy_timeout \\ :driver_default)
       when is_binary(path) and is_list(schema) and synchronous in [:full, :off] do
-    case open_with_lock(path, schema, :exclusive, synchronous) do
+    case open_with_lock(path, schema, :exclusive, synchronous, busy_timeout) do
       {:error, reason} ->
         if lock_conflict?(reason),
           do: {:error, :artifact_root_in_use},
@@ -58,13 +75,19 @@ defmodule MingaAgent.ArtifactStorage.SQLite do
     end
   end
 
-  @spec open_with_lock(String.t(), [String.t()], :normal | :exclusive, synchronous()) ::
+  @spec open_with_lock(
+          String.t(),
+          [String.t()],
+          :normal | :exclusive,
+          synchronous(),
+          busy_timeout()
+        ) ::
           {:ok, db()} | {:error, term()}
-  defp open_with_lock(path, schema, lock, synchronous) do
+  defp open_with_lock(path, schema, lock, synchronous, busy_timeout) do
     with :ok <- Files.ensure_private_directory(Path.dirname(path)),
          :ok <- ensure_private_files(path),
          {:ok, connection} <- Sqlite3.open(path) do
-      setup_opened(connection, path, schema, lock, synchronous)
+      setup_opened(connection, path, schema, lock, synchronous, busy_timeout)
     else
       {:error, reason} -> {:error, normalize_reason(reason)}
     end
@@ -150,9 +173,16 @@ defmodule MingaAgent.ArtifactStorage.SQLite do
     end)
   end
 
-  @spec setup_opened(Sqlite3.db(), String.t(), [String.t()], :normal | :exclusive, synchronous()) ::
+  @spec setup_opened(
+          Sqlite3.db(),
+          String.t(),
+          [String.t()],
+          :normal | :exclusive,
+          synchronous(),
+          busy_timeout()
+        ) ::
           {:ok, db()} | {:error, term()}
-  defp setup_opened(connection, path, schema, lock, synchronous) do
+  defp setup_opened(connection, path, schema, lock, synchronous, busy_timeout) do
     db = %__MODULE__{connection: connection, path: path}
 
     statements = [
@@ -165,7 +195,8 @@ defmodule MingaAgent.ArtifactStorage.SQLite do
     ]
 
     result =
-      with :ok <- execute(db, synchronous_pragma(synchronous)),
+      with :ok <- set_busy_timeout(connection, busy_timeout),
+           :ok <- execute(db, synchronous_pragma(synchronous)),
            :ok <- acquire_lock(db, lock),
            :ok <- execute_all(db, statements),
            :ok <- install_schema(db, schema),
@@ -183,6 +214,10 @@ defmodule MingaAgent.ArtifactStorage.SQLite do
         error
     end
   end
+
+  @spec set_busy_timeout(Sqlite3.db(), busy_timeout()) :: :ok | {:error, term()}
+  defp set_busy_timeout(_connection, :driver_default), do: :ok
+  defp set_busy_timeout(connection, timeout), do: Sqlite3.set_busy_timeout(connection, timeout)
 
   @spec synchronous_pragma(synchronous()) :: String.t()
   defp synchronous_pragma(:full), do: "PRAGMA synchronous=FULL"

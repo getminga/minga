@@ -187,7 +187,7 @@ defmodule MingaAgent.ArtifactQuotaTest do
        %{
          tmp_dir: root
        } do
-    first = start_quota(root, {:first_quota, make_ref()})
+    first = start_quota(root, {:first_quota, make_ref()}, busy_timeout: 0)
     second = start_quota(root, {:second_quota, make_ref()})
     first_namespace = Reference.namespace("first-record")
     second_namespace = Reference.namespace("second-record")
