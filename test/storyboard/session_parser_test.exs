@@ -1,6 +1,6 @@
 defmodule Minga.Storyboard.SessionParserTest do
   @moduledoc """
-  Every storyboard session runs the real tree-sitter parser (#4036): it starts highlighted, and an edit is parsed again, the way it is in the app.
+  Storyboard sessions use the real tree-sitter parser by default (#4036): they start highlighted, and an edit is parsed again, the way it is in the app.
   """
 
   use ExUnit.Case, async: true

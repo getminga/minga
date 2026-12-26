@@ -18,7 +18,12 @@ defmodule MingaEditor.Integration.ModelineClickTest do
 
   test "the keyboard and More inspect the same rich facts without losing a visual selection" do
     session =
-      Registry.drive("edit.modeline.essential", rendering: :disabled, width: 80, height: 24)
+      Registry.drive("edit.modeline.essential",
+        rendering: :disabled,
+        width: 80,
+        height: 24,
+        parser_manager: nil
+      )
 
     try do
       visual = Session.press(session, "v l")
@@ -84,7 +89,12 @@ defmodule MingaEditor.Integration.ModelineClickTest do
 
   test "essential modeline facts keep their targets, selection and focus across compact resize" do
     session =
-      Registry.drive("edit.modeline.essential", rendering: :enabled, width: 150, height: 38)
+      Registry.drive("edit.modeline.essential",
+        rendering: :enabled,
+        width: 150,
+        height: 38,
+        parser_manager: nil
+      )
 
     try do
       visual = Session.press(session, "v")
@@ -128,7 +138,13 @@ defmodule MingaEditor.Integration.ModelineClickTest do
   end
 
   test "the working modeline follows the real change, task, and source across compact resize" do
-    session = Registry.drive("edit.working", rendering: :enabled, width: 120, height: 40)
+    session =
+      Registry.drive("edit.working",
+        rendering: :enabled,
+        width: 120,
+        height: 40,
+        parser_manager: nil
+      )
 
     try do
       before = Session.model(session)
@@ -211,6 +227,8 @@ defmodule MingaEditor.Integration.ModelineClickTest do
   test "the change segment jumps to the next review head and never retargets a stale click" do
     session =
       Session.start(
+        fixture_files: [],
+        parser_manager: nil,
         file_name: "review.txt",
         content: "abc\nseparator\ndef",
         review_edits: [
@@ -242,6 +260,8 @@ defmodule MingaEditor.Integration.ModelineClickTest do
       session =
         Session.start(
           rendering: :disabled,
+          fixture_files: [],
+          parser_manager: nil,
           file_name: "review.txt",
           content: "abc\nhuman\ndef",
           review_edits: [
@@ -327,6 +347,8 @@ defmodule MingaEditor.Integration.ModelineClickTest do
   test "a presented reject reports a stale window or mode without changing the file" do
     session =
       Session.start(
+        fixture_files: [],
+        parser_manager: nil,
         file_name: "review.txt",
         content: "abc",
         review_edits: [{{0, 0}, 3, "ABC", EditSource.minga("task", "first")}]
@@ -382,6 +404,8 @@ defmodule MingaEditor.Integration.ModelineClickTest do
 
       session =
         Session.start(
+          fixture_files: [],
+          parser_manager: nil,
           file_name: "review.txt",
           content: "abc",
           review_edits: [{{0, 0}, 3, "ABC", EditSource.minga("task", "first")}],
@@ -480,6 +504,8 @@ defmodule MingaEditor.Integration.ModelineClickTest do
   test "a presented reject rejects an edit+undo that aliases Buffer.version back to the presented revision" do
     session =
       Session.start(
+        fixture_files: [],
+        parser_manager: nil,
         file_name: "review.txt",
         content: "abc",
         review_edits: [{{0, 0}, 3, "ABC", EditSource.minga("task", "first")}]
