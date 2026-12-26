@@ -186,6 +186,11 @@ public final class MingaEditorSnapshot: @unchecked Sendable {
         read(UInt64(0)) { minga_editor_snapshot_resolve_anchor(handle, windowID, line, offset, &$0) }.map { Int($0) }
     }
 
+    /// The clamped visible rank in this snapshot, or nil if the resident window or displayable target is absent.
+    func residentClampedRank(windowID: UInt16, line: UInt32, offset: UInt16) -> Int? {
+        read(UInt64(0)) { minga_editor_snapshot_resident_clamped_rank(handle, windowID, line, offset, &$0) }.map { Int($0) }
+    }
+
     /// The source line store row `index` of `windowID` is on now: the line it was sent with in a windowed store, the first line of its group in a resident one. Logarithmic in the row count.
     public func rowLine(windowID: UInt16, index: Int) -> UInt32? {
         guard index >= 0 else { return nil }

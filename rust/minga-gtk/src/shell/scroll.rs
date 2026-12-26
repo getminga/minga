@@ -362,6 +362,7 @@ impl VerticalScrollState {
         if source.window().mode() != StoreMode::Windowed {
             // A reflow can temporarily hide a continuation. Keep the requested offset until acknowledgement.
             if source
+                .window()
                 .resident_clamped_rank(pending.anchor_line, pending.anchor_offset)
                 .is_none()
             {
@@ -388,8 +389,9 @@ impl VerticalScrollState {
         }
         let committed = source.committed_rank() as isize;
         if source.window().mode() != StoreMode::Windowed {
-            let Some((rank, _)) =
-                source.resident_clamped_rank(pending.anchor_line, pending.anchor_offset)
+            let Some(rank) = source
+                .window()
+                .resident_clamped_rank(pending.anchor_line, pending.anchor_offset)
             else {
                 return 0;
             };

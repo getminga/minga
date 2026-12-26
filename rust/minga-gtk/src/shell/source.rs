@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::rc::Rc;
 
 use minga_model::pure::anchor::LineCounts;
-use minga_model::pure::rows::{StoreMode, is_hidden};
+use minga_model::pure::rows::StoreMode;
 use minga_model::semantics::ResidentSemantics;
 use minga_model::store::Row as StoreRow;
 use minga_model::window::Window;
@@ -243,45 +243,6 @@ impl ModelSource {
         Some((line, offset))
     }
 
-    /// Resolves `(anchor_line, anchor_offset)` to a presented rank in a resident store, clamping `anchor_offset` when wrapping narrows a line or returning `None` when a fold hides the target.
-    pub fn resident_clamped_rank(&self, line: u32, offset: u16) -> Option<(usize, u16)> {
-        if self.window.mode() == StoreMode::Windowed {
-            return None;
-        }
-        let store = self.window.store();
-        let total_lines = store.line_total();
-        if total_lines == 0 {
-            return None;
-        }
-        let max_line = u32::try_from(total_lines - 1).unwrap_or(u32::MAX);
-        let clamped_line = line.min(max_line);
-        let rows = store.rows();
-        let resolved = store.resolve_anchor(clamped_line, 0)?;
-        if is_hidden(self.window.hidden_rows(), resolved.group.index) {
-            return None;
-        }
-        let first_idx = if resolved.group.lines_before == 0 {
-            0u64
-        } else {
-            resolved.group.index
-        };
-        let clamped_offset = if self.window.mode() == StoreMode::ResidentWrapped
-            || resolved.group.lines_before == 0
-        {
-            let mut probe = resolved.row + 1;
-            while probe < rows.row_count() && rows.source_lines_at(probe) == 0 {
-                probe += 1;
-            }
-            let max_offset = (probe - 1).saturating_sub(first_idx);
-            u64::from(offset).min(max_offset)
-        } else {
-            0u64
-        };
-        let target_store = usize::try_from(first_idx + clamped_offset).ok()?;
-        let rank = self.presented_index(target_store)?;
-        Some((rank, u16::try_from(clamped_offset).unwrap_or(u16::MAX)))
-    }
-
     /// The source line and logical row text for presented row `presented`, when `source_lines > 0`.
     pub fn review_row(&self, presented: usize) -> Option<(u32, &str)> {
         let row = self.store_row(presented)?;
@@ -310,19 +271,7 @@ impl ModelSource {
 
     /// The presented row of a store index, or `None` for a row a fold hides.
     pub fn presented_index(&self, store: usize) -> Option<usize> {
-        let mut hidden = 0usize;
-        for range in self.window.hidden_rows() {
-            let start = range.start_row as usize;
-            let end = start + range.row_count as usize;
-            if store < start {
-                break;
-            }
-            if store < end {
-                return None;
-            }
-            hidden = hidden.saturating_add(range.row_count as usize);
-        }
-        store.checked_sub(hidden)
+        self.window.visible_rank(store)
     }
 
     fn store_row(&self, presented: usize) -> Option<&StoreRow> {
