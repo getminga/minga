@@ -731,6 +731,18 @@ struct OnboardingViewTests {
         controller.focusedControl = .apiKeyAddToggle
         #expect(controller.handleKeyDown(spaceEvent))
         #expect(controller.showAddApiKeyForm)
+        controller.focusedControl = .apiKeySave
+        // Closing the form moves focus back to .apiKeyAddToggle so Return cannot trigger the hidden Save key.
+        #expect(controller.toggleAddApiKeyForm())
+        #expect(!controller.showAddApiKeyForm)
+        #expect(controller.focusedControl == .apiKeyAddToggle)
+        let hideReturnEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+        #expect(controller.handleKeyDown(hideReturnEvent))
+        #expect(controller.pendingAiActivation == nil)
+        #expect(controller.showAddApiKeyForm)
         controller.focusedControl = nil
         let expandedControls = controller.orderedControls()
         #expect(expandedControls.contains(.apiKeyProvider("anthropic")))

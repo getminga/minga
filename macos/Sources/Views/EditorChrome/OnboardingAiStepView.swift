@@ -528,7 +528,7 @@ struct OnboardingAiStepView: View {
                 Spacer(minLength: 0)
                 if hasSaved {
                     Button {
-                        keyboard.showAddApiKeyForm.toggle()
+                        keyboard.toggleAddApiKeyForm()
                     } label: {
                         Text(keyboard.showAddApiKeyForm ? "Hide" : "+ Add another")
                             .font(Typography.font(.body, weight: .medium))

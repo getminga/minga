@@ -783,6 +783,29 @@ final class OnboardingKeyboardController {
         return state.steps[index].id
     }
 
+    @discardableResult
+    func toggleAddApiKeyForm() -> Bool {
+        guard let state, !(state.ai?.savedApiKeys.isEmpty ?? true) else { return false }
+        showAddApiKeyForm.toggle()
+        if !showAddApiKeyForm {
+            switch focusedControl {
+            case .apiKeyProvider, .apiKeyField, .apiKeySave:
+                focusedControl = .apiKeyAddToggle
+            default:
+                break
+            }
+            if let pending = pendingAiActivation {
+                switch pending.control {
+                case .apiKeyProvider, .apiKeyField, .apiKeySave:
+                    pendingAiActivation = nil
+                default:
+                    break
+                }
+            }
+        }
+        return true
+    }
+
     private func activate(_ control: Control, state: OnboardingState) -> Bool {
         guard let appearance = state.appearance, let nav = state.nav else { return false }
         switch control {
@@ -843,9 +866,7 @@ final class OnboardingKeyboardController {
             }
             return true
         case .apiKeyAddToggle:
-            guard !(state.ai?.savedApiKeys.isEmpty ?? true) else { return false }
-            showAddApiKeyForm.toggle()
-            return true
+            return toggleAddApiKeyForm()
         case .apiKeyDelete(let providerID):
             sendAction?(.apiKeyDelete(providerID: providerID))
             return true
