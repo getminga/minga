@@ -911,7 +911,7 @@ struct GUIFrameSwiftUIInvalidationTests {
             ("FeedbackState", "Sources/Views/EditorChrome/FeedbackState.swift", [
                 "@ObservationIgnored private var showTask: Task<Void, Never>?",
                 "@ObservationIgnored private var holdTask: Task<Void, Never>?",
-                "@ObservationIgnored private var spinnerOnTime: ContinuousClock.Instant?",
+                "@ObservationIgnored private var spinnerOnTime: Duration?",
                 "@ObservationIgnored private var lastMessage = \"\"",
             ]),
             ("FrontendExtensionRuntimeRegistry", "Sources/Extensions/FrontendExtensionRuntime.swift", [
@@ -923,7 +923,7 @@ struct GUIFrameSwiftUIInvalidationTests {
             "@ObservationIgnored private var warnedUnknownKinds: Set<String> = []": "cache",
             "@ObservationIgnored private var showTask: Task<Void, Never>?": "task",
             "@ObservationIgnored private var holdTask: Task<Void, Never>?": "task",
-            "@ObservationIgnored private var spinnerOnTime: ContinuousClock.Instant?": "clock",
+            "@ObservationIgnored private var spinnerOnTime: Duration?": "clock",
             "@ObservationIgnored private var lastMessage = \"\"": "cache",
             "@ObservationIgnored private var decoders: [String: Decoder] = [:]": "decoder",
             "@ObservationIgnored private var viewBuilders: [String: ViewBuilder] = [:]": "builder",

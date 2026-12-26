@@ -316,12 +316,7 @@ Retain full-window screenshots and external system accessibility observations fo
 
 ### Testing
 
-Build the shipping application with scheme `Minga`.
-
-```bash
-(cd macos && xcodebuild build -scheme Minga -configuration Debug -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO)
-scripts/test_macos_unit
-```
+Run the native checks with `scripts/test_macos_unit`. The test scheme builds the shipping Debug app, so a separate app build is not needed.
 
 Run the native unit entrypoint from the repository root after generating the Xcode project.
 The `MingaUnitTests` scheme builds `MingaTests` bare and `MingaHostedTests` hosted by `MingaTestHost` in one `xcodebuild build-for-testing` pass and verifies both targets with one `-showBuildSettings -json` probe.
@@ -339,8 +334,8 @@ Native-field AX replay requires application focus to equal the exact `field.cell
 Use `--output-dir PATH` to retain the actual result summaries, test trees, logs, and `.xcresult` bundles.
 Replay coverage requires all seven named passed argument nodes; global xcresult counts represent logical functions, not parameterized executions.
 
-The same entrypoint also verifies the generated Swift protocol inputs and runs `swift test --package-path macos/Packages/MingaProtocol` as the `swift-package` action before building `MingaApprovalGeometry` (a plain Swift observer) and `MingaApprovalHost` (`com.minga.approval-host`), the production-card fixture.
-Both build inside the shared `DerivedData` tree so approval geometry reuses `MingaProtocol`, `MingaUI`, and `MingaCore` without altering `MingaTestHost.app/Contents/PlugIns/MingaHostedTests.xctest` or `.xctestrun` plans needed by later recovery and conformance replay.
+The bare `MingaTests` bundle includes the existing Swift tests from `MingaProtocol` and `MingaRustCore`. Both packages still support standalone `swift test` for focused development. The native gate compiles their tests against the same packages as the app and verifies that both packages ran from the xcresult.
+The same build produces `MingaApprovalGeometry` (a plain Swift observer) and `MingaApprovalHost` (`com.minga.approval-host`), the production-card fixture. Both reuse `MingaProtocol`, `MingaUI`, and `MingaCore` without altering `MingaTestHost.app/Contents/PlugIns/MingaHostedTests.xctest` or `.xctestrun` plans needed by later recovery and conformance replay.
 The entrypoint rechecks previously qualified bare and hosted products and `.xctestrun` plans after geometry before reporting success.
 It does not use an XCTest UI runner, provisioning profile, or Apple account.
 Python alone launches and supervises both children through retained `Popen` handles, holds the host's stdin lifeline, and independently terminates and reaps each created process.

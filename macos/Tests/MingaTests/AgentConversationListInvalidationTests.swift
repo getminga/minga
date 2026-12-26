@@ -73,26 +73,28 @@ struct AgentConversationListInvalidationTests {
             type: 1, selected: 0, anchorLine: 0, anchorCol: 0,
             candidates: [.init(name: "/help", detail: "Show help", id: "help"), .init(name: "/model", detail: "Pick a model", id: "model")]
         )
-        for step in 1...20 {
-            // Typing, caret motion, the composer growing by a line, and the
-            // completion popup opening and closing across multiple cycles.
-            let rows = UInt8(1 + step / 8)
+        // Cross each presentation transition once: type, move the caret without editing, grow a line, open completion, then close it.
+        let frames: [(prompt: String, col: UInt16, rows: UInt8, completing: Bool)] = [
+            ("abc", 3, 1, false), ("abc", 2, 1, false), ("abc\nx", 1, 2, false),
+            ("abc\n/he", 3, 2, true), ("abc\n/help", 5, 2, false),
+        ]
+        for frame in frames {
             state.update(
                 visible: true, status: .idle, model: "test-model", thinkingLevel: "medium",
-                prompt: String(repeating: "x", count: step), promptLineCount: rows,
-                promptCursorLine: UInt16(rows - 1), promptCursorCol: UInt16(step), promptMode: .insert,
-                promptVisibleRows: rows, promptCompletion: step % 8 >= 4 ? completion : nil
+                prompt: frame.prompt, promptLineCount: frame.rows,
+                promptCursorLine: UInt16(frame.rows - 1), promptCursorCol: frame.col, promptMode: .insert,
+                promptVisibleRows: frame.rows, promptCompletion: frame.completing ? completion : nil
             )
             let observed = await carets.next()
-            try #require(observed == UInt16(step), "SwiftUI must process composer frame \(step)")
+            try #require(observed == frame.col, "SwiftUI must process the caret update for \(frame.prompt)")
             hostingView.layoutSubtreeIfNeeded()
         }
         #expect(counter.count == baseline, "Composer frames re-evaluated the conversation list \(counter.count - baseline) times")
 
         // Control: a transcript change re-evaluates the list through the same probe.
-        state.seed(messages: (0...messageCount).map { .assistant(id: $0, text: "Reply \($0)") })
+        state.seed(messages: [.assistant(id: messageCount, text: "A new reply")])
         let replaced = await transcripts.next()
-        try #require(replaced == messageCount + 1)
+        try #require(replaced == 1)
         hostingView.layoutSubtreeIfNeeded()
         #expect(counter.count > baseline)
     }

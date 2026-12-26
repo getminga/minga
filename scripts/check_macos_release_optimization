@@ -9,7 +9,7 @@ if [[ "${1:-}" == "--print-build-settings" ]]; then
 elif [[ $# -eq 1 ]]; then
   settings="$(cat "$1")"
 else
-  settings="$(xcodebuild -project "$project" -scheme Minga -configuration Release -showBuildSettings)"
+  settings="$(xcodebuild -project "$project" -scheme Minga -configuration Release -derivedDataPath "$repo_root/macos/DerivedData" -showBuildSettings)"
 fi
 
 target_count="$(grep -Ec '^[[:space:]]*TARGET_NAME = Minga$' <<<"$settings" || true)"
