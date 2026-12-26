@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'schedule' && 'main' || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -48,7 +48,13 @@ jobs:
       rust_only: ${{ steps.classify.outputs.rust_only }}
       elixir: ${{ steps.classify.outputs.elixir }}
     steps:
-      - name: Skip no-op scheduled runs when main HEAD already passed CI
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Skip scheduled runs already covered by full main CI
         id: skip_check
         env:
           GH_TOKEN: ${{ github.token }}
@@ -57,9 +63,8 @@ jobs:
           IS_DRAFT: ${{ github.event.pull_request.draft }}
         run: |
           python3 - <<'PY'
-          import json
           import os
-          import subprocess
+          import sys
 
           draft_pr = "true" if (os.environ["EVENT_NAME"] == "pull_request" and os.environ.get("IS_DRAFT") == "true") else "false"
           if os.environ["EVENT_NAME"] != "schedule":
@@ -68,37 +73,40 @@ jobs:
                   out.write(f"should_run=true\ndraft_pr={draft_pr}\n")
               raise SystemExit(0)
 
+          sys.path.insert(0, "scripts")
+          from release_ci_coverage import api, is_noop_scheduled_run, list_source_runs, require_coverage
+
           repo = os.environ["GITHUB_REPOSITORY"]
           sha = os.environ["TARGET_SHA"]
-          runs = json.loads(subprocess.check_output([
-              "gh", "api",
-              f"repos/{repo}/actions/workflows/ci.yml/runs?branch=main&head_sha={sha}&status=completed&per_page=20",
-          ], text=True)).get("workflow_runs", [])
+          run_id = int(os.environ["GITHUB_RUN_ID"])
 
-          covered = False
-          for run in runs:
-              if run.get("conclusion") != "success":
-                  continue
-              jobs = json.loads(subprocess.check_output([
-                  "gh", "api",
-                  f"repos/{repo}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100",
-              ], text=True)).get("jobs", [])
-              if any(job.get("name") == "Release coverage" and job.get("conclusion") == "success" for job in jobs):
-                  covered = True
-                  break
+          def has_coverage(commit, *, newer_than=0):
+              candidates = sorted(list_source_runs(repo, commit), key=lambda run: run["id"], reverse=True)
+              for candidate in candidates:
+                  candidate_id = candidate["id"]
+                  if candidate_id == run_id or is_noop_scheduled_run(repo, candidate):
+                      continue
+                  if candidate_id <= newer_than or candidate["conclusion"] != "success":
+                      return False
+                  try:
+                      require_coverage(repo, commit, candidate_id, candidate["run_attempt"])
+                  except ValueError as error:
+                      print(f"Run {candidate_id} does not provide release coverage: {error}")
+                      return False
+                  print(f"Full main CI already covered {commit} in run {candidate_id}.")
+                  return True
+              return False
+
+          covered = has_coverage(sha)
+          if not covered:
+              main_sha = api(f"repos/{repo}/branches/main")["commit"]["sha"]
+              covered = main_sha != sha and has_coverage(main_sha, newer_than=run_id)
 
           should_run = "false" if covered else "true"
           print(f"Scheduled CI for main {sha}: should_run={should_run}")
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               out.write(f"should_run={should_run}\ndraft_pr=false\n")
           PY
-
-      - uses: actions/checkout@v7
-        if: steps.skip_check.outputs.should_run == 'true'
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
 
       - name: Classify changed paths
         if: steps.skip_check.outputs.should_run == 'true'
@@ -2126,13 +2134,36 @@ jobs:
     if: github.ref == 'refs/heads/main'
     concurrency:
       group: pages
-      cancel-in-progress: true
+      queue: max
     permissions:
+      actions: read
       pages: write
       id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - id: deployment
+      - name: Check whether newer docs already deployed
+        id: freshness
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO_ID: ${{ github.repository_id }}
+        run: |
+          created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
+          newer_runs=$(gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f branch=main -f "created=>=$created" -f per_page=100 \
+            --jq ".workflow_runs[] | select(.run_number > $GITHUB_RUN_NUMBER and .head_repository.id == $REPO_ID and (.event == \"push\" or .event == \"schedule\" or .event == \"workflow_dispatch\")) | .id")
+          for run in $newer_runs; do
+            published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?filter=all&per_page=100" \
+              --jq '.jobs[] | select(.name == "Deploy Docs") | .steps[]? | select((.name == "Publish GitHub Pages" or .name == "Run actions/deploy-pages@v4") and .conclusion == "success") | .name')
+            if [[ -n "$published" ]]; then
+              echo "Skipping Pages deploy: newer CI run $run already deployed."
+              echo "superseded=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+
+      - name: Publish GitHub Pages
+        id: deployment
+        if: steps.freshness.outputs.superseded != 'true'
         uses: actions/deploy-pages@v4
