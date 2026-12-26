@@ -156,6 +156,59 @@ pub fn char_offset_of_utf16(text: &str, utf16: u32) -> u32 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn shared_display_column_cases_preserve_graphemes_and_byte_boundaries() {
+        let fixture = include_str!("../../../test/fixtures/unicode/display_columns.tsv");
+        for row in fixture.lines().filter(|line| !line.starts_with('#')) {
+            let (name, tokens) = row.split_once('\t').unwrap();
+            let mut text = String::new();
+            let mut expected = Vec::new();
+            let mut col = 0;
+            for token in tokens.split_whitespace() {
+                let (scalars, width) = token.split_once(':').unwrap();
+                let width = width.parse().unwrap();
+                let byte = text.len();
+                text.extend(
+                    scalars
+                        .split('+')
+                        .map(|hex| char::from_u32(u32::from_str_radix(hex, 16).unwrap()).unwrap()),
+                );
+                assert_eq!(grapheme_width(&text[byte..]), width, "{name}: {token}");
+                expected.push(Cluster {
+                    byte: byte as u32,
+                    len: (text.len() - byte) as u32,
+                    col,
+                    width,
+                });
+                col += u32::from(width);
+            }
+
+            let columns = RowColumns::new(&text);
+            assert_eq!(columns.clusters(), expected, "{name}: grapheme boundaries");
+            assert_eq!(columns.width(), col, "{name}: row width");
+            let mut previous_col = None;
+            for cluster in expected {
+                for byte in cluster.byte..cluster.byte + cluster.len {
+                    assert_eq!(
+                        columns.col_at_byte(byte),
+                        cluster.col,
+                        "{name}: byte {byte}"
+                    );
+                }
+                if previous_col != Some(cluster.col) {
+                    assert_eq!(
+                        columns.byte_at_col(cluster.col, text.len()),
+                        cluster.byte as usize,
+                        "{name}: display column {}",
+                        cluster.col
+                    );
+                }
+                previous_col = Some(cluster.col);
+            }
+            assert_eq!(columns.col_at_byte(text.len() as u32), col, "{name}: end");
+        }
+    }
+
     fn cols(text: &str) -> Vec<(u32, u8)> {
         RowColumns::new(text)
             .clusters()
