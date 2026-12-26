@@ -25,6 +25,7 @@ defmodule Minga.Test.LLMFormatter do
 
     config = %{
       width: 120,
+      cwd: File.cwd!(),
       module_results: %{},
       failures: [],
       failure_counter: 0,
@@ -104,7 +105,7 @@ defmodule Minga.Test.LLMFormatter do
     IO.puts("\n#{formatted}")
     print_logs(test.logs)
 
-    file = Path.relative_to_cwd(test.tags.file)
+    file = Path.relative_to(test.tags.file, config.cwd)
     line = test.tags.line
     name = to_string(test.name)
 
@@ -174,14 +175,14 @@ defmodule Minga.Test.LLMFormatter do
   ## Private
 
   defp update_module_result(config, %ExUnit.Test{module: module, time: time, tags: tags}, result) do
-    file = Path.relative_to_cwd(tags.file)
+    update_in(config.module_results[module], fn
+      nil ->
+        new_module_result(result, time, Path.relative_to(tags.file, config.cwd))
 
-    update_in(config.module_results, fn results ->
-      Map.update(results, module, new_module_result(result, time, file), fn existing ->
+      existing ->
         existing
         |> Map.update!(:time_us, &(&1 + time))
         |> increment_result(result)
-      end)
     end)
   end
 
@@ -205,7 +206,7 @@ defmodule Minga.Test.LLMFormatter do
       Map.update(
         results,
         name,
-        %{passed: 0, failed: failed_count, time_us: 0, file: Path.relative_to_cwd(file)},
+        %{passed: 0, failed: failed_count, time_us: 0, file: Path.relative_to(file, config.cwd)},
         fn result -> Map.update!(result, :failed, &max(&1, failed_count)) end
       )
     end)

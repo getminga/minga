@@ -45,7 +45,10 @@ defmodule MingaEditor.Test.FakeShell do
 
   @impl true
   @spec render(term()) :: term()
-  def render(editor_state), do: editor_state
+  def render(%{shell_runtime: %{state: shell}} = editor_state) do
+    notify_probe(shell, :fake_shell_rendered)
+    editor_state
+  end
 
   @impl true
   @spec input_handlers(term()) :: %{overlay: [module()], surface: [module()]}

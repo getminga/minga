@@ -641,15 +641,17 @@ defmodule MingaEditor.Commands.Onboarding do
     put_onboarding(state, Onboarding.set_oauth_waiting(current, ref, worker_pid))
   end
 
-  @doc "Cancels the active waiting ChatGPT OAuth attempt through the serialized `OAuthOwner`."
-  @spec oauth_cancel(state()) :: state()
-  def oauth_cancel(state) do
-    with_onboarding(state, &do_oauth_cancel(state, &1))
+  @oauth_cancel_timeout 5_000
+
+  @doc "Requests cancellation from the serialized `OAuthOwner`. A reply timeout leaves the attempt waiting for its outcome."
+  @spec oauth_cancel(state(), timeout()) :: state()
+  def oauth_cancel(state, timeout \\ @oauth_cancel_timeout) do
+    with_onboarding(state, &do_oauth_cancel(state, &1, timeout))
   end
 
-  @spec do_oauth_cancel(state(), Onboarding.t()) :: state()
-  defp do_oauth_cancel(state, %Onboarding{oauth_status: :waiting} = onboarding) do
-    case cancel_pending_oauth(onboarding) do
+  @spec do_oauth_cancel(state(), Onboarding.t(), timeout()) :: state()
+  defp do_oauth_cancel(state, %Onboarding{oauth_status: :waiting} = onboarding, timeout) do
+    case cancel_pending_oauth(onboarding, timeout) do
       :already_committed ->
         put_onboarding(state, %{
           onboarding
@@ -670,7 +672,7 @@ defmodule MingaEditor.Commands.Onboarding do
     end
   end
 
-  defp do_oauth_cancel(state, _onboarding), do: state
+  defp do_oauth_cancel(state, _onboarding, _timeout), do: state
 
   @doc "Signs out of ChatGPT OAuth and revokes the stored `oauth.json` credential through `OAuthOwner`."
   @spec oauth_sign_out(state(), keyword()) :: state()
@@ -2140,23 +2142,25 @@ defmodule MingaEditor.Commands.Onboarding do
     :exit, _reason -> :ok
   end
 
-  @spec cancel_pending_oauth(Onboarding.t()) :: :ok | :already_committed | :pending_cancel
-  defp cancel_pending_oauth(%Onboarding{
-         oauth_worker_pid: worker,
-         oauth_owner: owner,
-         oauth_ref: ref
-       })
+  @spec cancel_pending_oauth(Onboarding.t(), timeout()) ::
+          :ok | :already_committed | :pending_cancel
+  defp cancel_pending_oauth(onboarding, timeout \\ @oauth_cancel_timeout)
+
+  defp cancel_pending_oauth(
+         %Onboarding{oauth_worker_pid: worker, oauth_owner: owner, oauth_ref: ref},
+         timeout
+       )
        when is_reference(ref) do
     if is_pid(worker), do: send(worker, {:connection_cancelled, ref})
-    if owner != nil, do: safe_oauth_cancel(owner, ref), else: :ok
+    if owner != nil, do: safe_oauth_cancel(owner, ref, timeout), else: :ok
   end
 
-  defp cancel_pending_oauth(_onboarding), do: :ok
+  defp cancel_pending_oauth(_onboarding, _timeout), do: :ok
 
-  @spec safe_oauth_cancel(GenServer.server(), reference()) ::
+  @spec safe_oauth_cancel(GenServer.server(), reference(), timeout()) ::
           :ok | :already_committed | :pending_cancel
-  defp safe_oauth_cancel(owner, ref) do
-    OAuthOwner.cancel(owner, ref)
+  defp safe_oauth_cancel(owner, ref, timeout) do
+    OAuthOwner.cancel(owner, ref, timeout)
   catch
     :exit, {:timeout, _call} -> :pending_cancel
     :exit, _reason -> :ok

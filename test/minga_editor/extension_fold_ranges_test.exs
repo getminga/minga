@@ -3,7 +3,7 @@ defmodule MingaEditor.ExtensionFoldRangesTest do
   Fold ranges an extension gives a window (`Minga.API.set_fold_ranges/2`) work beside the ranges the buffer's parse reports (#4569).
   """
 
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Editing.Fold.Range, as: FoldRange
   alias MingaEditor.FoldMap

@@ -105,7 +105,7 @@ defmodule MingaEditor.Renderer do
     if visible == state.lsp.visible_buffers do
       state
     else
-      LspSyncServer.set_visible_buffers(visible)
+      LspSyncServer.set_visible_buffers(visible, state.lsp.sync_server)
       %{state | lsp: LSPState.record_visible_buffers(state.lsp, visible)}
     end
   end

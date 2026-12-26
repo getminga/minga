@@ -1,6 +1,5 @@
 defmodule MingaEditor.LspActions.RenameTest do
-  # Registers fake clients in the singleton LSP SyncServer table.
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   alias Minga.Buffer
   alias Minga.Buffer.Process, as: BufferProcess
@@ -17,10 +16,18 @@ defmodule MingaEditor.LspActions.RenameTest do
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.Feedback
+  alias MingaEditor.State.LSP, as: LSPState
   alias MingaEditor.State.OperationFeedback
   alias MingaEditor.State.Windows
   alias MingaEditor.Window
   alias MingaEditor.WindowTree
+
+  @sync __MODULE__.Sync
+  @sync_table __MODULE__.SyncTable
+
+  setup_all do
+    WorkspaceLsp.start_private!(__MODULE__, @sync, @sync_table)
+  end
 
   defp stub_state do
     %EditorState{
@@ -300,7 +307,8 @@ defmodule MingaEditor.LspActions.RenameTest do
       state = file_state(path, @source)
       buffer = state.workspace.buffers.active
       :ok = Buffer.move_to(buffer, {0, 6})
-      :ok = WorkspaceLsp.attach(buffer, Map.get(tags, :encoding, :utf16))
+      :ok = WorkspaceLsp.attach(@sync_table, buffer, Map.get(tags, :encoding, :utf16))
+      state = %{state | lsp: LSPState.new(sync_server: @sync, sync_table: @sync_table)}
       %{state: state, buffer: buffer, path: path, uri: SyncServer.path_to_uri(path)}
     end
 

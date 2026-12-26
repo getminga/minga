@@ -245,6 +245,22 @@ defmodule MingaAgent.WorkingFolderTest do
   end
 
   describe "a saved conversation's folder gets the answer a new conversation would get there today" do
+    test "serializes the exact folder kind and retains the recorded path when it disappears" do
+      for {folder, stored} <- [
+            {{:project, "/work/minga"}, %{"kind" => "project", "root" => "/work/minga"}},
+            {{:folder, "/work/notes"}, %{"kind" => "folder", "root" => "/work/notes"}},
+            {{:scratch, "/work/scratch/s1"},
+             %{"kind" => "scratch", "root" => "/work/scratch/s1"}},
+            {{:unavailable, :none}, %{"kind" => "none"}},
+            {{:unavailable, {:gone, :folder, "/work/gone"}},
+             %{"kind" => "folder", "root" => "/work/gone"}},
+            {{:unavailable, {:gone, :scratch, "/work/scratch/gone"}},
+             %{"kind" => "scratch", "root" => "/work/scratch/gone"}}
+          ] do
+        assert WorkingFolder.stored(folder) == stored
+      end
+    end
+
     test "a project and a plain folder come back as they were saved", %{tmp_dir: dir} do
       {:ok, root} = Minga.Project.Root.canonical_path(dir)
 

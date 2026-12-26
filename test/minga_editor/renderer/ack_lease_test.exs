@@ -46,18 +46,20 @@ defmodule MingaEditor.Renderer.AckLeaseTest do
     refute AckLease.matches_base?(lease, 7, 43, 41, 41)
   end
 
-  test "cancel_timer accepts nil and prevents a lease timeout" do
-    lease = AckLease.start(FrameAttempt.new(intent(), 42, 100), input(7), 25)
+  test "cancel_timer accepts nil and cancels the armed timeout" do
+    lease = AckLease.start(FrameAttempt.new(intent(), 42, 100), input(7), 60_000)
+    assert is_integer(Process.read_timer(lease.timer_ref))
 
     assert AckLease.cancel_timer(nil) == :ok
     assert AckLease.cancel_timer(lease) == :ok
-    refute_receive {:frame_ack_timeout, 7, 42}, 100
+    assert Process.read_timer(lease.timer_ref) == false
+    refute_received {:frame_ack_timeout, 7, 42}
   end
 
   test "start_unadmitted holds nil timer until arm_timer fires on Port admission" do
     lease = AckLease.start_unadmitted(FrameAttempt.new(intent(), 42, 100), input(7))
     assert lease.timer_ref == nil
-    refute_receive {:frame_ack_timeout, 7, 42}, 30
+    refute_received {:frame_ack_timeout, 7, 42}
 
     armed = AckLease.arm_timer(lease, 1)
     assert is_reference(armed.timer_ref)

@@ -5,14 +5,22 @@ defmodule MingaEditor.ProjectSessionTest do
 
   use Minga.Test.EditorCase, async: true
 
+  import MingaAgent.ArtifactRuntimeCase, only: [start_session_manager: 0]
+
+  alias Minga.Buffer
   alias Minga.Session
   alias Minga.Session.BufferEntry
   alias Minga.Session.Pane
   alias Minga.Session.Snapshot
+  alias Minga.Test.Call
+  alias MingaAgent.SessionManager
+  alias MingaEditor.Commands.FileTree, as: FileTreeCommands
+  alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.Session.Capture
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.State.Windows
   alias MingaEditor.State.Conversations
+  alias MingaEditor.State.FileTree, as: FileTreeState
   alias MingaEditor.Window
   alias MingaEditor.WindowTree
 
@@ -22,8 +30,8 @@ defmodule MingaEditor.ProjectSessionTest do
     root = Path.join(dir, "project")
     File.mkdir_p!(Path.join(root, "lib"))
     File.write!(Path.join(root, "mix.exs"), "defmodule P.MixProject do\nend\n")
-    lib_a = Path.join(root, "lib/a.ex")
-    lib_b = Path.join(root, "lib/b.ex")
+    lib_a = Path.join(root, "lib/a.txt")
+    lib_b = Path.join(root, "lib/b.txt")
     File.write!(lib_a, Enum.map_join(1..120, "\n", &"a line #{&1}"))
     File.write!(lib_b, Enum.map_join(1..120, "\n", &"b line #{&1}"))
 
@@ -53,15 +61,17 @@ defmodule MingaEditor.ProjectSessionTest do
   # The next steps the restore notice names; the echo line draws each as a key and a word.
   defp notice_actions(editor), do: editor_state(editor).shell_runtime.state.notice.actions
 
-  defp open_project(ctx) do
-    start_editor("",
+  defp open_project(ctx, opts \\ []) do
+    defaults = [
       empty: true,
       project_root: ctx.root,
       session_dir: ctx.sessions,
       rendering: :disabled,
       width: 120,
       height: 40
-    )
+    ]
+
+    start_editor("", Keyword.merge(defaults, opts))
   end
 
   test "a saved session comes back with its splits, cursors, scroll and an echo note", ctx do
@@ -87,46 +97,65 @@ defmodule MingaEditor.ProjectSessionTest do
              %{id: "session_start_fresh", key: "SPC q n", label: "start fresh"},
              %{id: "project_home", key: "SPC p h", label: "project home"}
            ] = notice_actions(editor)
+
+    a = ctx.lib_a
+    b = ctx.lib_b
+    root = ctx.root
+
+    assert %Snapshot{
+             project_root: ^root,
+             active_pane: 1,
+             layout:
+               {:split, :vertical, {:pane, %Pane{file: ^a, top: 30}},
+                {:pane, %Pane{file: ^b, top: 60}}, 0}
+           } = captured = Capture.snapshot(state)
+
+    assert Enum.sort(Enum.map(captured.buffers, & &1.file)) == Enum.sort([a, b])
   end
 
-  for {before_notice, after_notice} <- [{"", "<SPC>op"}, {"<SPC>", "op"}, {"<SPC>o", "p"}] do
-    test "a missing language server does not interrupt File Tree after #{inspect(before_notice)}",
-         ctx do
-      save_split_session(ctx)
+  test "a missing language server does not interrupt File Tree before or during its key sequence",
+       ctx do
+    save_split_session(ctx)
 
-      project =
-        start_supervised!(
-          {Minga.Project,
-           name: nil,
-           subscribe: false,
-           command_frecency: %{},
-           file_find_module: Minga.Project.SlowFileFind}
-        )
+    project =
+      start_supervised!(
+        {Minga.Project,
+         name: nil,
+         subscribe: false,
+         command_frecency: %{},
+         file_find_module: Minga.Project.SlowFileFind}
+      )
 
-      editor =
-        start_editor("",
-          empty: true,
-          home: [place: :outside, projects: [Path.dirname(ctx.root), ctx.root]],
-          project_server: project,
-          session_dir: ctx.sessions,
-          suppress_tool_prompts: false,
-          rendering: :disabled
-        )
+    editor =
+      start_editor("",
+        empty: true,
+        home: [place: :outside, projects: [Path.dirname(ctx.root), ctx.root]],
+        project_server: project,
+        session_dir: ctx.sessions,
+        suppress_tool_prompts: false,
+        rendering: :disabled
+      )
 
-      send_keys_sync(editor, "2")
-      assert Minga.Project.root(project) == ctx.root
-      assert Minga.Buffer.file_path(active_window_buffer(editor)) == ctx.lib_b
-      refute file_tree_open?(editor)
-      send_keys_sync(editor, unquote(before_notice))
+    send_keys_sync(editor, "2")
+    assert Minga.Project.root(project) == ctx.root
+    assert Buffer.file_path(active_window_buffer(editor)) == ctx.lib_b
 
-      event = %Minga.Events.ToolMissingEvent{command: "pyright-langserver"}
+    for {before_notice, after_notice, command, label} <- [
+          {"", "<SPC>op", "pyright-langserver", "Pyright"},
+          {"<SPC>", "op", "rust-analyzer", "rust-analyzer"},
+          {"<SPC>o", "p", "pyright-langserver", "Pyright"}
+        ] do
+      assert is_nil(FileTreeState.tree(editor_state(editor).workspace.file_tree))
+      send_keys_sync(editor, before_notice)
+      event = %Minga.Events.ToolMissingEvent{command: command}
       send(editor.editor, {:minga_event, :tool_missing, event})
 
-      assert notice_message(editor) == "Language server not found: Pyright"
+      assert notice_message(editor) == "Language server not found: #{label}"
       assert [%{id: "tool_manage", label: "manage tools"}] = notice_actions(editor)
 
-      send_keys_sync(editor, unquote(after_notice))
+      send_keys_sync(editor, after_notice)
       assert file_tree_open?(editor)
+      Call.replace_state(editor.editor, &FileTreeCommands.close/1)
     end
   end
 
@@ -245,40 +274,10 @@ defmodule MingaEditor.ProjectSessionTest do
     assert WindowTree.count(state.workspace.windows.tree) == 1
   end
 
-  test "the session captured from the editor round-trips through restore", ctx do
-    save_split_session(ctx)
-    editor = open_project(ctx)
-    state = wait_until(editor, &match?([_, _], &1.workspace.buffers.list))
-
-    captured = Capture.snapshot(state)
-
-    assert captured.project_root == ctx.root
-
-    assert Enum.map(captured.buffers, & &1.file) |> Enum.sort() ==
-             Enum.sort([ctx.lib_a, ctx.lib_b])
-
-    assert captured.active_pane == 1
-
-    assert {:split, :vertical, {:pane, %Pane{file: a, top: 30}}, {:pane, %Pane{file: b, top: 60}},
-            0} =
-             captured.layout
-
-    assert {a, b} == {ctx.lib_a, ctx.lib_b}
-  end
-
   test "a conversation leaf reuses its exact running session beside the restored source", ctx do
-    id = "session-" <> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
-
-    assert {:ok, ^id, pid} =
-             MingaAgent.SessionManager.start_or_get_session(id,
-               provider: Minga.Test.StubProvider,
-               conversation_title: "Restored task",
-               session_store_dir: Path.join(ctx.tmp_dir, "agent")
-             )
-
-    on_exit(fn -> MingaAgent.SessionManager.stop_session(id) end)
+    {manager, id, pid} = start_running_task(ctx, "Restored task")
     :ok = save_source_and_conversation(ctx, %Pane{session_id: id})
-    editor = open_project(ctx)
+    editor = open_project(ctx, agent_session_manager: manager)
     state = wait_until(editor, &(Conversations.focused_id(&1) == id))
 
     assert Conversations.session(state) == pid
@@ -290,16 +289,7 @@ defmodule MingaEditor.ProjectSessionTest do
   end
 
   test "a missing restored launcher is not replaced by the next saved leaf", ctx do
-    id = "session-" <> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
-
-    assert {:ok, ^id, pid} =
-             MingaAgent.SessionManager.start_or_get_session(id,
-               provider: Minga.Test.StubProvider,
-               conversation_title: "Restored task",
-               session_store_dir: Path.join(ctx.tmp_dir, "agent")
-             )
-
-    on_exit(fn -> MingaAgent.SessionManager.stop_session(id) end)
+    {manager, id, pid} = start_running_task(ctx, "Restored task")
     File.rm!(ctx.lib_a)
 
     snapshot = %Snapshot{
@@ -315,7 +305,7 @@ defmodule MingaEditor.ProjectSessionTest do
     }
 
     :ok = Session.save(snapshot, session_dir: ctx.sessions, project_root: ctx.root)
-    editor = open_project(ctx)
+    editor = open_project(ctx, agent_session_manager: manager)
 
     wait_until(editor, fn state ->
       Conversations.focused_id(state) == id and
@@ -351,16 +341,7 @@ defmodule MingaEditor.ProjectSessionTest do
 
   test "a conversation filling the editor restores full-view while keeping its hidden split",
        ctx do
-    id = "session-" <> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
-
-    assert {:ok, ^id, pid} =
-             MingaAgent.SessionManager.start_or_get_session(id,
-               provider: Minga.Test.StubProvider,
-               conversation_title: "Full-view task",
-               session_store_dir: Path.join(ctx.tmp_dir, "agent")
-             )
-
-    on_exit(fn -> MingaAgent.SessionManager.stop_session(id) end)
+    {manager, id, pid} = start_running_task(ctx, "Full-view task")
 
     :ok =
       save_source_and_conversation(ctx, %Pane{
@@ -369,7 +350,7 @@ defmodule MingaEditor.ProjectSessionTest do
         fills_editor: true
       })
 
-    editor = open_project(ctx)
+    editor = open_project(ctx, agent_session_manager: manager)
 
     state =
       wait_until(editor, fn s ->
@@ -399,6 +380,22 @@ defmodule MingaEditor.ProjectSessionTest do
     assert Minga.Buffer.cursor(source) == {40, 2}
   end
 
+  defp start_running_task(ctx, title) do
+    manager = start_session_manager()
+    id = "restored-task"
+
+    assert {:ok, ^id, pid} =
+             SessionManager.start_or_get_session(manager, id,
+               provider: Minga.Test.StubProvider,
+               conversation_title: title,
+               session_store_dir: Path.join(ctx.tmp_dir, "agent"),
+               persist?: false,
+               start_job_owner?: false
+             )
+
+    {manager, id, pid}
+  end
+
   defp save_source_and_conversation(ctx, pane) do
     source = %Pane{file: ctx.lib_a, cursor_line: 40, cursor_col: 2}
 
@@ -425,8 +422,8 @@ defmodule MingaEditor.ProjectSessionTest do
 
   test "capture focuses the second of two identical saved panes after omitting a non-file window",
        %{lib_a: path} do
-    state = "file" |> start_editor(file_path: path, rendering: :disabled) |> editor_state()
-    buffer = state.workspace.buffers.active
+    buffer = start_supervised!({Buffer, file_path: path, swap_dir: nil})
+    state = TestHelpers.base_state(buffer: buffer, rendering: :disabled)
     tree = {:split, :horizontal, {:leaf, 1}, {:split, :vertical, {:leaf, 2}, {:leaf, 3}, 20}, 0}
 
     windows =
