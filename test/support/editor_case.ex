@@ -187,6 +187,7 @@ defmodule Minga.Test.EditorCase do
       suppress_tool_prompts: Keyword.get(opts, :suppress_tool_prompts, true),
       agent_task_clock: Keyword.get(opts, :agent_task_clock),
       agent_monotonic_clock: Keyword.get(opts, :agent_monotonic_clock),
+      parser_manager: Keyword.get(opts, :parser_manager),
       # The CLI's remembered file argument is global; a test editor never inherits it.
       startup_file: Keyword.get(opts, :startup_file),
       startup_directory: Keyword.get(opts, :startup_directory),
@@ -226,7 +227,7 @@ defmodule Minga.Test.EditorCase do
     editor_opts =
       if shell, do: [{:shell, shell}, {:skip_persistence, true} | editor_opts], else: editor_opts
 
-    editor_opts = Keyword.take(opts, [:parser_manager, :parser_query_timeout]) ++ editor_opts
+    editor_opts = Keyword.take(opts, [:parser_query_timeout]) ++ editor_opts
 
     editor_opts =
       if Keyword.has_key?(opts, :home),
@@ -341,6 +342,7 @@ defmodule Minga.Test.EditorCase do
       clipboard_server: Keyword.get(opts, :clipboard_server, Minga.Clipboard),
       events_registry: events_registry,
       sidebar_registry: sidebar_registry,
+      parser_manager: Keyword.get(opts, :parser_manager),
       suppress_tool_prompts: true
     ]
 
@@ -362,8 +364,7 @@ defmodule Minga.Test.EditorCase do
     editor_opts =
       if project_root, do: [{:project_root, project_root} | editor_opts], else: editor_opts
 
-    editor_opts =
-      Keyword.take(opts, [:keymap_server, :parser_manager, :parser_query_timeout]) ++ editor_opts
+    editor_opts = Keyword.take(opts, [:keymap_server, :parser_query_timeout]) ++ editor_opts
 
     generation =
       start_supervised!(Supervisor.child_spec({MingaEditor, editor_opts}, id: make_ref()))

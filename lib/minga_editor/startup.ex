@@ -609,14 +609,10 @@ defmodule MingaEditor.Startup do
   end
 
   @doc """
-  Subscribes to the parser manager for highlight events.
+  Subscribes to the configured parser for highlight events. `nil` leaves parsing disabled.
   """
   @spec subscribe_to_parser(GenServer.server() | nil) :: :ok
-  def subscribe_to_parser(nil) do
-    Minga.Parser.Manager.subscribe()
-  catch
-    :exit, _ -> :ok
-  end
+  def subscribe_to_parser(nil), do: :ok
 
   def subscribe_to_parser(parser_manager) do
     Minga.Parser.Manager.subscribe(parser_manager)

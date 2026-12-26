@@ -72,6 +72,8 @@ defmodule MingaEditor.HighlightSync do
   Call this after the Editor handles an event; sending is a cast, and an unchanged set sends nothing.
   """
   @spec sync_visible(EditorState.t()) :: EditorState.t()
+  def sync_visible(%EditorState{parser: %{parser_manager: nil}} = state), do: state
+
   def sync_visible(%EditorState{} = state) do
     shown = state |> shown_buffers() |> MapSet.new()
 
@@ -119,6 +121,8 @@ defmodule MingaEditor.HighlightSync do
   end
 
   @spec touch_buffer(EditorState.t(), pid()) :: EditorState.t()
+  defp touch_buffer(%EditorState{parser: %{parser_manager: nil}} = state, _buffer), do: state
+
   defp touch_buffer(state, buffer) do
     ParserManager.touch_buffer(buffer, state.parser.parser_manager)
     state
@@ -234,6 +238,9 @@ defmodule MingaEditor.HighlightSync do
   Used after bulk content changes to non-active buffers. The parser manager requests an atomic full snapshot and schedules it through the parse pump.
   """
   @spec request_reparse_buffer(EditorState.t(), pid()) :: EditorState.t()
+  def request_reparse_buffer(%EditorState{parser: %{parser_manager: nil}} = state, _buffer),
+    do: state
+
   def request_reparse_buffer(%EditorState{} = state, buf_pid) when is_pid(buf_pid) do
     ParserManager.request_parse(buf_pid, state.parser.parser_manager)
     state
@@ -247,6 +254,15 @@ defmodule MingaEditor.HighlightSync do
           MingaEditor.UI.Theme.syntax() | nil,
           [{:announce, boolean()}]
         ) :: EditorState.t()
+  defp register_presentation(
+         %EditorState{parser: %{parser_manager: nil}} = state,
+         buf_pid,
+         _language,
+         custom_syntax,
+         _opts
+       ),
+       do: put_buffer_presentation(state, buf_pid, custom_syntax)
+
   defp register_presentation(state, buf_pid, language, custom_syntax, opts) do
     config = buffer_config(language)
 
@@ -331,7 +347,7 @@ defmodule MingaEditor.HighlightSync do
   defp without_syntax(state, buffer) do
     had_presentation? = Map.has_key?(state.parser.highlighting.highlights, buffer)
 
-    :ok = ParserManager.unregister_buffer(buffer, state.parser.parser_manager)
+    :ok = unregister_buffer(state.parser.parser_manager, buffer)
     state = put_highlight(state, buffer, Highlight.from_theme(state.appearance.theme))
 
     if had_presentation?, do: PrettifySymbolsEffect.schedule(state, buffer), else: state
@@ -342,10 +358,14 @@ defmodule MingaEditor.HighlightSync do
   """
   @spec close_buffer(EditorState.t(), pid()) :: EditorState.t()
   def close_buffer(%EditorState{} = state, buffer_pid) do
-    :ok = ParserManager.unregister_buffer(buffer_pid, state.parser.parser_manager)
+    :ok = unregister_buffer(state.parser.parser_manager, buffer_pid)
 
     %{state | parser: MingaEditor.State.Parser.retire_buffer(state.parser, buffer_pid)}
   end
+
+  @spec unregister_buffer(GenServer.server() | nil, pid()) :: :ok
+  defp unregister_buffer(nil, _buffer), do: :ok
+  defp unregister_buffer(manager, buffer), do: ParserManager.unregister_buffer(buffer, manager)
 
   @spec read_query_text(String.t(), String.t()) :: String.t() | nil
   defp read_query_text(dir, filename) do
@@ -363,10 +383,8 @@ defmodule MingaEditor.HighlightSync do
   @spec request_reparse(EditorState.t()) :: EditorState.t()
   def request_reparse(%EditorState{workspace: %{buffers: %{active: nil}}} = state), do: state
 
-  def request_reparse(%EditorState{} = state) when state.workspace.buffers.active != nil do
-    ParserManager.request_parse(state.workspace.buffers.active, state.parser.parser_manager)
-    state
-  end
+  def request_reparse(%EditorState{workspace: %{buffers: %{active: buffer}}} = state),
+    do: request_reparse_buffer(state, buffer)
 
   # ── LRU eviction ──────────────────────────────────────────────────────────────
 
@@ -387,10 +405,8 @@ defmodule MingaEditor.HighlightSync do
   @spec touch_active(EditorState.t()) :: EditorState.t()
   def touch_active(%EditorState{workspace: %{buffers: %{active: nil}}} = state), do: state
 
-  def touch_active(%EditorState{} = state) do
-    ParserManager.touch_buffer(state.workspace.buffers.active, state.parser.parser_manager)
-    state
-  end
+  def touch_active(%EditorState{workspace: %{buffers: %{active: buffer}}} = state),
+    do: touch_buffer(state, buffer)
 
   @doc """
   Evicts inactive buffer trees from the parser.
@@ -406,7 +422,10 @@ defmodule MingaEditor.HighlightSync do
           {:protected_pids, [pid()]} | {:ttl_ms, non_neg_integer()} | {:now, integer()}
 
   @spec evict_inactive(EditorState.t(), [evict_opt()]) :: EditorState.t()
-  def evict_inactive(%EditorState{} = state, opts \\ []) do
+  def evict_inactive(state, opts \\ [])
+  def evict_inactive(%EditorState{parser: %{parser_manager: nil}} = state, _opts), do: state
+
+  def evict_inactive(%EditorState{} = state, opts) do
     ttl_ms = Keyword.get(opts, :ttl_ms, 300_000)
     protected_pids = Keyword.get(opts, :protected_pids, [])
     active = state.workspace.buffers.active
