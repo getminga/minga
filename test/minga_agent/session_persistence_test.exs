@@ -3434,14 +3434,11 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert saved.continuation.next_boundary_id == state.continuation.next_boundary_id
   end
 
-  test "Session.continue and Session.abort enforce AgentTurn preconditions across idle, failure, active, and blocked states",
-       %{tmp_dir: dir} do
+  test "Session.continue and Session.abort enforce AgentTurn preconditions across idle, failure, active, and blocked states" do
     session =
       start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
-        provider_opts: [test_pid: self()],
-        session_store_dir: dir,
-        persist?: true
+        provider_opts: [test_pid: self()]
       )
 
     session_id = Session.session_id(session)
@@ -3923,32 +3920,9 @@ defmodule MingaAgent.SessionPersistenceTest do
            )
   end
 
-  test "Session cleanly replaces an all-completed checkpoint with a second tool group before Stop, effect failure, and Reload",
+  test "a failed outcome save for the second tool group reconciles it without changing the completed first group",
        %{tmp_dir: dir} do
-    # Path 1: Group 1 completes, Group 2 replaces it cleanly, and Stop reconciles only Group 2.
-    {session, req, cp1_id, cp2_id, assistant2, args2} =
-      start_session_with_second_tool_group(dir, "two groups")
-
-    assert cp2_id != cp1_id
-    assert Call.state(session).continuation.tool_checkpoint.checkpoint_id == cp2_id
-
-    %{stop_target: {_, _} = stop_target} = Session.editor_snapshot(session)
-    assert :ok = Session.stop_turn(session, stop_target)
-    assert_receive {:agent_event, ^session, {:status_changed, :stopped}}
-
-    stopped = Call.state(session)
-    assert stopped.continuation.tool_checkpoint == nil
-    assert [last_result, ^assistant2 | _rest] = Enum.reverse(stopped.continuation.messages)
-    assert last_result.metadata.minga_effect_status == :not_executed
-
-    calls_by_id =
-      Map.new(for {:tool_call, call} <- Session.messages(session), do: {call.id, call})
-
-    assert calls_by_id["g1-call"].status == :complete
-    assert calls_by_id["g2-call"].status == :error
-
-    # Path 2: Group 2 replacement before effect failure retains Group 2 and reconciles on reload.
-    {session2, req2, _cp1, s2_cp2, ^assistant2, ^args2} =
+    {session2, req2, _cp1, s2_cp2, assistant2, args2} =
       start_session_with_second_tool_group(dir, "two groups fail")
 
     session2_id = Session.session_id(session2)
@@ -4007,41 +3981,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     assert g2_reconciled.metadata.minga_effect_status == :indeterminate
 
-    reloaded2_calls =
-      Map.new(for {:tool_call, call} <- Session.messages(reloaded2), do: {call.id, call})
-
-    assert reloaded2_calls["g1-call"].status == :complete
-    assert reloaded2_calls["g2-call"].status == :error
-    assert req.request_id != req2.request_id
-
-    # Path 3: Reload directly after Group 2 replacement before Group 2 starts.
-    {session3, _req3, _cp1, _s3_cp2, ^assistant2, ^args2} =
-      start_session_with_second_tool_group(dir, "two groups reload")
-
-    session3_id = Session.session_id(session3)
-
-    reloaded3 =
-      start_persistence_session(
-        provider: Minga.Test.SessionContinuationProvider,
-        provider_opts: [test_pid: self()],
-        session_store_dir: dir,
-        persist?: true
-      )
-
-    assert :ok = Session.load_session(reloaded3, session3_id)
-    assert Session.status(reloaded3) == :idle
-    assert Call.state(reloaded3).continuation.tool_checkpoint == nil
-
-    assert [g2_reload_result, ^assistant2 | _rest] =
-             Enum.reverse(Call.state(reloaded3).continuation.messages)
-
-    assert g2_reload_result.metadata.minga_effect_status == :not_executed
-
-    reloaded3_calls =
-      Map.new(for {:tool_call, call} <- Session.messages(reloaded3), do: {call.id, call})
-
-    assert reloaded3_calls["g1-call"].status == :complete
-    assert reloaded3_calls["g2-call"].status == :error
+    assert_only_second_tool_group_failed(reloaded2)
   end
 
   test "provider error and end trace without Stop resets clean failures and preserves effect failures until reload",
@@ -4233,8 +4173,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     {session, req, cp1_id, cp2_id, assistant2, args2}
   end
 
-  test "branch_at, switch_branch, and compact clear stopped_request_id and disallow continuing stale history",
-       %{tmp_dir: dir} do
+  test "branch_at, switch_branch, and compact clear stopped_request_id and disallow continuing stale history" do
     options = start_supervised!({Minga.Config.Options, name: nil})
     {:ok, 150} = Minga.Config.Options.set(options, :agent_compaction_keep_recent_tokens, 150)
 
@@ -4242,8 +4181,6 @@ defmodule MingaAgent.SessionPersistenceTest do
       start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
-        session_store_dir: dir,
-        persist?: true,
         options_server: options
       )
 
@@ -4370,10 +4307,8 @@ defmodule MingaAgent.SessionPersistenceTest do
   end
 
   describe "clearing a stopped turn" do
-    test "/clear withdraws the Continue offer and the stopped status before announcing idle", %{
-      tmp_dir: dir
-    } do
-      {session, target} = start_stopped_continuable_session(dir)
+    test "/clear withdraws the Continue offer and the stopped status before announcing idle" do
+      {session, target} = start_stopped_continuable_session()
 
       assert :ok = Session.new_session(session)
 
@@ -4384,11 +4319,8 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert {:error, :stale_turn} = Session.continue_stopped(session, target)
     end
 
-    test "an MCP history clear withdraws the Continue offer and the stopped status before announcing idle",
-         %{
-           tmp_dir: dir
-         } do
-      {session, target} = start_stopped_continuable_session(dir)
+    test "an MCP history clear withdraws the Continue offer and the stopped status before announcing idle" do
+      {session, target} = start_stopped_continuable_session()
       session_id = Session.session_id(session)
 
       req_id = Session.request_clear_mcp_session(session, session_id)
@@ -4402,13 +4334,11 @@ defmodule MingaAgent.SessionPersistenceTest do
     end
   end
 
-  defp start_stopped_continuable_session(dir) do
+  defp start_stopped_continuable_session do
     session =
       start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
-        provider_opts: [test_pid: self()],
-        session_store_dir: dir,
-        persist?: true
+        provider_opts: [test_pid: self()]
       )
 
     assert :ok = Session.subscribe(session)
@@ -4465,8 +4395,10 @@ defmodule MingaAgent.SessionPersistenceTest do
     stopped = Call.state(session)
     stop_boundary = List.last(stopped.continuation.boundaries)
     assert stop_boundary.transcript_id > prior_max_stop
+    assert stopped.continuation.tool_checkpoint == nil
     assert [last_res, ^assistant2 | _] = Enum.reverse(stopped.continuation.messages)
     assert last_res.metadata.minga_effect_status == :not_executed
+    assert_only_second_tool_group_failed(session)
 
     stop_entries = Session.messages_with_ids(session)
 
@@ -4498,8 +4430,10 @@ defmodule MingaAgent.SessionPersistenceTest do
     reloaded_state = Call.state(reloaded)
     reload_boundary = List.last(reloaded_state.continuation.boundaries)
     assert reload_boundary.transcript_id > prior_max_reload
+    assert reloaded_state.continuation.tool_checkpoint == nil
     assert [reload_res, ^assistant2 | _] = Enum.reverse(reloaded_state.continuation.messages)
     assert reload_res.metadata.minga_effect_status == :not_executed
+    assert_only_second_tool_group_failed(reloaded)
 
     reload_entries = Session.messages_with_ids(reloaded)
 
@@ -4511,6 +4445,12 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     assert is_integer(reload_g2_idx)
     assert {:ok, _msg} = Session.branch_at(reloaded, reload_g2_idx)
+  end
+
+  defp assert_only_second_tool_group_failed(session) do
+    calls = Map.new(for {:tool_call, call} <- Session.messages(session), do: {call.id, call})
+    assert %{status: :complete} = calls["g1-call"]
+    assert %{status: :error} = calls["g2-call"]
   end
 
   defp setup_archived_branch_at_group2(dir, prompt) do
@@ -4558,6 +4498,8 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert {:ok, cp2_id} =
              Call.call(session, {:checkpoint_tool_group, req.request_id, group2_messages, calls2})
 
+    assert cp2_id != cp1_id
+    assert Call.state(session).continuation.tool_checkpoint.checkpoint_id == cp2_id
     {req, cp1_id, cp2_id, assistant2, args2}
   end
 
