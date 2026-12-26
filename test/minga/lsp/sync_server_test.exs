@@ -384,20 +384,18 @@ defmodule Minga.LSP.SyncServerTest do
       identity = BufferProcess.file_sync_revision(buf)
       params = %{"textDocument" => %{"uri" => SyncServer.path_to_uri(path)}}
 
-      requester =
-        Task.async(fn ->
-          SyncServer.request_document(
-            buf,
-            self(),
-            identity,
-            "textDocument/definition",
-            params,
-            stalled
-          )
-        end)
+      assert {:error, :sync_timeout} =
+               SyncServer.request_document(
+                 buf,
+                 self(),
+                 identity,
+                 "textDocument/definition",
+                 params,
+                 stalled,
+                 0
+               )
 
       assert_receive :admission_received
-      assert {:error, :sync_timeout} = Task.await(requester, Call.timeout())
       send(stalled, :release)
     end
 
@@ -486,8 +484,8 @@ defmodule Minga.LSP.SyncServerTest do
                         {:did_change, uri, ^buf,
                          %TextSnapshot{content: "😀xa", version: ^revision}}}
 
-        refute_receive {:client_cast, ^client, {:did_change_incremental, _, _, _, _}}
         assert_receive {:client_document_request, ^client, "textDocument/hover", ^ref}
+        refute_received {:client_cast, ^client, {:did_change_incremental, _, _, _, _}}
         assert_received {:client_text, ^client, ^uri, "😀xa"}
         assert context.encoding == encoding
         assert context.buffer_revision == revision
@@ -576,6 +574,7 @@ defmodule Minga.LSP.SyncServerTest do
 
       :ok = BufferProcess.replace_content(buf, "fin ✓")
       replace_revision = BufferProcess.version(buf)
+      flush_buffer(sync, buf)
 
       # The replacement is one edit: the incremental client applies it, and the other takes the whole text.
       assert_receive {:client_cast, ^incremental,

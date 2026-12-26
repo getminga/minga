@@ -11,6 +11,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Editing.Completion
   alias Minga.Test.Call
+  alias Minga.Test.CallCounter
   alias Minga.Test.WorkspaceLsp
   alias MingaEditor.CompletionHandling
   alias MingaEditor.Session.State, as: SessionState
@@ -203,8 +204,10 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       client = start_fake_lsp_client()
       register_lsp_client(buffer, client)
 
-      assert MingaEditor.LspActions.code_lens(state) == state
-      refute_receive {:lsp_request, "textDocument/codeLens", _params, _caller, _ref}
+      assert {0, ^state} =
+               CallCounter.count({Minga.LSP.SyncServer, :request_document_async, 5}, fn ->
+                 MingaEditor.LspActions.code_lens(state)
+               end)
     end
 
     test "L08 stale responses are taken once without touching presentation" do
@@ -1419,12 +1422,14 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       assert state.workspace.document_highlights == nil
 
       for ref <- [incoming_ref, outgoing_ref] do
-        {_state, [:render_now]} =
-          LspEventHandler.handle(state, {:lsp_response, ref, {:ok, [%{"name" => "target"}]}})
+        assert {0, {_state, [:render_now]}} =
+                 CallCounter.count({Minga.LSP.SyncServer, :request_document_async, 5}, fn ->
+                   LspEventHandler.handle(
+                     state,
+                     {:lsp_response, ref, {:ok, [%{"name" => "target"}]}}
+                   )
+                 end)
       end
-
-      refute_receive {:lsp_request, "callHierarchy/incomingCalls", _, _, _}
-      refute_receive {:lsp_request, "callHierarchy/outgoingCalls", _, _, _}
     end
 
     for {prepare, direction, field} <- [
@@ -2704,7 +2709,9 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
       assert effects == []
       assert new_state == state
-      refute_receive {:lsp_request, "completionItem/resolve", _, _, _}, 50
+
+      Call.state(client)
+      refute_received {:lsp_request, "completionItem/resolve", _, _, _}
     end
 
     test "signature help sends and tracks nothing when cursor context capture fails" do
@@ -3559,9 +3566,11 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       buffer = state.workspace.buffers.active
       register_lsp_client(buffer, start_unresponsive_lsp_client(%{"hoverProvider" => true}))
 
-      state = MingaEditor.LspActions.selection_expand(state)
+      assert {0, state} =
+               CallCounter.count({Minga.LSP.SyncServer, :request_document_async, 5}, fn ->
+                 MingaEditor.LspActions.selection_expand(state)
+               end)
 
-      refute_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, _ref}
       # No parser serves this test buffer, so the syntax tree has nothing to offer either.
       assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(state) ==
                "No larger syntax node to select"

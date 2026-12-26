@@ -40,8 +40,8 @@ defmodule MingaEditor.Onboarding.OAuthCancellationTest do
 
     assert_receive {:commit_entered, owner_pid}
 
-    # With the commit held at the writer gate, Cancel must hit the real call deadline.
-    st_cancelling = OnboardingCommands.oauth_cancel(st_waiting)
+    # The owner is still writing, so Cancel stops waiting for a reply without removing the queued request.
+    st_cancelling = OnboardingCommands.oauth_cancel(st_waiting, 0)
     assert current_onboarding(st_cancelling).oauth_status == :waiting
     assert current_onboarding(st_cancelling).oauth_ref == ref
     assert current_onboarding(st_cancelling).oauth_error =~ "Cancelling"
