@@ -16,7 +16,7 @@ defmodule MingaEditor.OnboardingStep5Test do
 
   describe "per-platform step gating and managed-block preservation (AC 1)" do
     test "keeps :extras disabled on :macos and :gtk4 while opt-in steps exposes Step 5" do
-      assert Onboarding.enabled_steps(:macos) == [:keys, :appearance, :ai]
+      assert Onboarding.enabled_steps(:macos) == [:keys, :appearance, :ai, :integrations]
       assert Onboarding.enabled_steps(:gtk4) == [:keys, :appearance, :ai]
 
       ctx = start_editor("")
