@@ -44,6 +44,21 @@ defmodule Minga.Extension.CoreDecouplingGuardrailTest do
     Minga.Frontend.Adapter.GUI.GitStatusEncoder
   ]
 
+  setup_all do
+    # Alias segments can be separated by whitespace. Quoted atoms can also spell module names using escapes.
+    socket_suffixes =
+      Enum.map(@removed_socket_modules, fn module -> module |> Module.split() |> List.last() end)
+
+    pattern =
+      :binary.compile_pattern([
+        @concrete_namespace,
+        Atom.to_string(@extension_registry_key),
+        "\\" | socket_suffixes
+      ])
+
+    %{candidate_pattern: pattern}
+  end
+
   for {files, batch} <- @core_files |> Enum.sort() |> Enum.chunk_every(160) |> Enum.with_index(1) do
     test "core respects GitExtended boundaries in source batch #{batch}", %{
       candidate_pattern: pattern
