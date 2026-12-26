@@ -31,7 +31,7 @@ defmodule MingaEditor.Commands.ErrorCard do
     end
   end
 
-  @spec run_dispatch(EditorState.t(), Notification.id(), Notification.Action.dispatch()) ::
+  @spec run_dispatch(EditorState.t(), String.t(), Notification.Action.dispatch()) ::
           EditorState.t()
   defp run_dispatch(state, id, {:command, command}) do
     state
