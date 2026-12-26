@@ -28,6 +28,8 @@ defmodule MingaEditor.Agent.PromptInputTest do
   alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.Renderer.TextInteractionIndex.Reader
   alias MingaEditor.Renderer.TextPresentations
+  alias MingaEditor.Shell.Traditional.ActMenu
+  alias MingaEditor.Shell.Traditional.ActMenuWorkflow
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.FileTree, as: FileTreeState
@@ -61,7 +63,7 @@ defmodule MingaEditor.Agent.PromptInputTest do
         |> PromptBuffer.set_prompt_text("ab" <> marker <> " ")
 
       state = Workflow.install_agent_ui(state, ui)
-      %{state: panel_keys(state, [27]), marker: marker, regular: regular}
+      %{state: panel_keys(state, [27]), marker: marker, id: id, regular: regular}
     end
 
     test "h and l traverse the entire marker", %{state: state, marker: marker} do
@@ -109,6 +111,38 @@ defmodule MingaEditor.Agent.PromptInputTest do
       state = panel_keys(state, ~c"0llx0P")
       assert composer_text(state) == marker <> "ab "
       refute (NoticeWorkflow.message(state) || "") =~ "already in this message"
+    end
+
+    test "image actions remove an attached marker in one edit and leave unknown markers alone", %{
+      state: state,
+      id: id,
+      marker: marker
+    } do
+      state = GuiActionHandler.dispatch(state, {:inline_object_action, id + 1, :remove})
+      state = GuiActionHandler.dispatch(state, {:inline_object_action, id + 1, :open})
+      assert composer_text(state) == "ab" <> marker <> " "
+      assert NoticeWorkflow.message(state) == nil
+
+      removed = GuiActionHandler.dispatch(state, {:inline_object_action, id, :remove})
+      assert composer_text(removed) == "ab "
+
+      restored = panel_keys(removed, ~c"u")
+      assert composer_text(restored) == "ab" <> marker <> " "
+
+      assert DraftImages.labelled(
+               restored.workspace.agent_ui.panel.draft_images,
+               composer_text(restored)
+             ) ==
+               "ab[Image 1] "
+
+      menu_state = GuiActionHandler.dispatch(restored, {:inline_object_action, id, :menu})
+      model = menu_state |> ActMenuWorkflow.current() |> ActMenu.model()
+      assert model.title == "Image 1"
+      assert Enum.map(model.lead ++ model.rows, & &1.label) == ["Open image", "Remove image"]
+
+      assert menu_state
+             |> GuiActionHandler.dispatch({:act_menu_action, model.id, 2})
+             |> composer_text() == "ab "
     end
 
     test "prompt history stores the label instead of the marker", %{state: state} do

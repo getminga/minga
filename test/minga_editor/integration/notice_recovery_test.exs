@@ -133,37 +133,6 @@ defmodule MingaEditor.Integration.NoticeRecoveryTest do
     end
   end
 
-  test "old empty reference and action offers cannot run after moving the source cursor" do
-    for {scenario, move} <- [{"code.references.none", :key}, {"code.actions.none", :pointer}] do
-      session = Registry.drive(scenario, rendering: :disabled)
-
-      try do
-        buffer = active_window_buffer(session.ctx)
-        [action] = Session.model(session).ui.status_bar.data.message_actions
-        original = Buffer.cursor(buffer)
-
-        session =
-          case move do
-            :key -> Session.press(session, "j")
-            :pointer -> Session.click(session, {:mouse, 0, 15})
-          end
-
-        cursor = Buffer.cursor(buffer)
-        refute cursor == original
-        session = Session.click(session, {:gui_action, {:execute_command, action.id}})
-
-        assert Buffer.cursor(buffer) == cursor
-        refute_receive {:storyboard_lsp_request, ^buffer, "textDocument/definition", _}, 0
-
-        assert editor_state(session.ctx).shell_runtime.state
-               |> MingaEditor.Shell.Traditional.State.inline_asks()
-               |> MingaEditor.State.InlineAsk.active(buffer) == nil
-      after
-        Session.stop(session)
-      end
-    end
-  end
-
   @tag :tmp_dir
   test "empty offers cannot run after a GUI-opened file changes the source or an external edit changes its revision",
        %{tmp_dir: dir} do

@@ -98,15 +98,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
 
     ctx = %{dir: dir, events: events, options: options}
     buffer = file_buffer(ctx, "review.ex", @original)
-    state = base_state(effect_scheduler: scheduler, events_registry: events)
-
-    windows =
-      Windows.new(state.workspace.windows.tree, 1, 2, %{1 => Window.new(1, buffer, 24, 80)})
-
-    workspace =
-      state.workspace
-      |> SessionState.set_buffers(%Buffers{active: buffer, list: [buffer], active_index: 0})
-      |> SessionState.set_windows(windows)
+    state = base_state(buffer: buffer, effect_scheduler: scheduler, events_registry: events)
 
     shell =
       TraditionalState.install_tab_bar(
@@ -116,8 +108,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
 
     state = %{
       state
-      | workspace: workspace,
-        interaction: Interaction.new(options_server: options),
+      | interaction: Interaction.new(options_server: options),
         extension_surfaces:
           ExtensionSurfaces.install_events_registry(state.extension_surfaces, events),
         shell_runtime: Runtime.install_traditional_state(state.shell_runtime, shell)

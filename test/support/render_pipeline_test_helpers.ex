@@ -43,20 +43,15 @@ defmodule MingaEditor.RenderPipeline.TestHelpers do
   * `:cols` — viewport cols (default: 80)
   * `:content` — buffer content (default: "line one\\nline two\\nline three")
   * `:events_registry`: the events registry the buffer publishes on (default: the global one)
+  * `:buffer`: an existing buffer to mount instead of starting another buffer
   """
   @spec base_state(keyword()) :: EditorState.t()
   def base_state(opts \\ []) do
     rows = Keyword.get(opts, :rows, 24)
     cols = Keyword.get(opts, :cols, 80)
-    content = Keyword.get(opts, :content, "line one\nline two\nline three")
-    filetype = Keyword.get(opts, :filetype, :elixir)
-
     sidebar_registry = Keyword.get_lazy(opts, :sidebar_registry, &private_sidebar_registry/0)
 
-    buffer_opts =
-      [content: content, filetype: filetype] ++ Keyword.take(opts, [:events_registry])
-
-    {:ok, buf} = BufferProcess.start_link(buffer_opts)
+    buf = Keyword.get_lazy(opts, :buffer, fn -> start_buffer(opts) end)
 
     win_id = 1
     window = Window.new(win_id, buf, rows, cols)
@@ -105,6 +100,14 @@ defmodule MingaEditor.RenderPipeline.TestHelpers do
       shell_runtime: Runtime.new(Runtime.default_entry(), %ShellState{}),
       appearance: Appearance.select_theme(%Appearance{}, Theme.get!(:catppuccin_frappe))
     }
+  end
+
+  defp start_buffer(opts) do
+    content = Keyword.get(opts, :content, "line one\nline two\nline three")
+    filetype = Keyword.get(opts, :filetype, :elixir)
+    buffer_opts = [content: content, filetype: filetype] ++ Keyword.take(opts, [:events_registry])
+    {:ok, buffer} = BufferProcess.start_link(buffer_opts)
+    buffer
   end
 
   # A name no process owns. Each registry reads a missing table as empty, so no process is needed.

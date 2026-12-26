@@ -2716,6 +2716,7 @@ defmodule MingaAgent.Providers.NativeTest do
     test "hung concurrent calls share one batch deadline and are stopped", %{tmp_dir: dir} do
       test_pid = self()
       gate = make_ref()
+      clock = make_ref()
       timeout_ms = 250
       names = Enum.map(1..8, &"hung_read_#{&1}")
 
@@ -2726,26 +2727,28 @@ defmodule MingaAgent.Providers.NativeTest do
           tmp_dir: dir,
           llm_client: tool_call_batch_client(names),
           tools: tools,
+          tool_deadline_clock: {test_pid, clock, 0},
           config: agent_config(tool_call_timeout_ms: timeout_ms)
         )
 
-      {{events, elapsed, monitors}, log} =
+      {{events, monitors}, log} =
         with_log(fn ->
           assert :ok = send_prompt(pid, "Run hung reads")
+          assert_receive {^clock, :tool_clock_ready, turn}
 
           monitors =
             Enum.map(names, fn name ->
               worker = assert_tool_started(gate, name)
-              {worker, Process.monitor(worker)}
+              monitor = Process.monitor(worker)
+              assert_receive {^clock, :tool_deadline, ^turn, ^worker, ^timeout_ms}
+              {worker, monitor}
             end)
 
-          started_at = System.monotonic_time(:millisecond)
-          events = collect_run_events()
-          {events, System.monotonic_time(:millisecond) - started_at, monitors}
+          assert advance_tool_clock(turn, clock, timeout_ms - 1) == 1
+          assert advance_tool_clock(turn, clock, timeout_ms) == :infinity
+          {collect_run_events(), monitors}
         end)
 
-      # Serial per-call waits would take at least 8 x timeout_ms (2s); one shared deadline ends near timeout_ms.
-      assert elapsed < 6 * timeout_ms
       assert log =~ "{:tool_task_exit, :timeout}"
       assert Enum.any?(events, &match?(%Event.Error{}, &1))
       refute Enum.any?(events, &match?(%Event.ToolEnd{}, &1))
@@ -2753,6 +2756,29 @@ defmodule MingaAgent.Providers.NativeTest do
       for {worker, ref} <- monitors do
         assert_receive {:DOWN, ^ref, :process, ^worker, _reason}
       end
+    end
+
+    test "the production timer ends one hung read without a tool result", %{tmp_dir: dir} do
+      name = "hung_read"
+      tool = declared_tool(name, :read_only, gated_callback(self(), make_ref(), name))
+
+      {:ok, pid} =
+        start_scheduling_provider(
+          tmp_dir: dir,
+          llm_client: tool_call_batch_client([name]),
+          tools: [tool],
+          config: agent_config(tool_call_timeout_ms: 1)
+        )
+
+      {events, log} =
+        with_log(fn ->
+          assert :ok = send_prompt(pid, "Run a hung read")
+          collect_run_events()
+        end)
+
+      assert log =~ "{:tool_task_exit, :timeout}"
+      assert Enum.any?(events, &match?(%Event.Error{}, &1))
+      refute Enum.any?(events, &match?(%Event.ToolEnd{}, &1))
     end
   end
 
@@ -2855,6 +2881,7 @@ defmodule MingaAgent.Providers.NativeTest do
     test "a sequential call runs past the tool-call timeout until it finishes", %{tmp_dir: dir} do
       test_pid = self()
       gate = make_ref()
+      clock = make_ref()
 
       tool = declared_tool("long_write", :mutating, gated_callback(test_pid, gate, "long_write"))
 
@@ -2863,15 +2890,15 @@ defmodule MingaAgent.Providers.NativeTest do
           tmp_dir: dir,
           llm_client: tool_call_batch_client(["long_write"]),
           tools: [tool],
+          tool_deadline_clock: {test_pid, clock, 0},
           config: agent_config(tool_call_timeout_ms: 50)
         )
 
       assert :ok = send_prompt(pid, "Run one long write")
       worker = assert_tool_started(gate, "long_write")
-      worker_ref = Process.monitor(worker)
-
-      # Sequential effects (writes, approvals, questions) are not killed mid-effect by the read timeout.
-      refute_receive {:DOWN, ^worker_ref, :process, ^worker, _reason}, 150
+      assert_receive {^clock, :tool_clock_ready, turn}
+      assert_receive {^clock, :tool_deadline, ^turn, ^worker, nil}
+      assert advance_tool_clock(turn, clock, 150) == :infinity
       release_tool(gate, worker)
 
       events = collect_run_events()

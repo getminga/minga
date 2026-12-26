@@ -24,8 +24,6 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.RenderPipeline.Input
   alias MingaEditor.Renderer.TextPresentations
-  alias MingaEditor.Shell.Traditional.ActMenu
-  alias MingaEditor.Shell.Traditional.ActMenuWorkflow
   alias MingaEditor.Shell.Traditional.Workflow
   alias MingaEditor.State.Render
 
@@ -350,25 +348,6 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       %{id: id, marker: marker, shot: shot}
     end
 
-    test "Remove deletes the marker as one edit and undo brings it and its image back", %{
-      editor_ctx: ctx,
-      id: id,
-      marker: marker
-    } do
-      action(ctx, id, :remove)
-      assert prompt(ctx) == "ab cd "
-
-      send_keys_sync(ctx, "<Esc>u")
-      assert prompt(ctx) == "ab cd" <> marker <> " "
-      assert DraftImages.labelled(draft_images(ctx), prompt(ctx)) == "ab cd[Image 1] "
-    end
-
-    test "an unknown object id does nothing", %{editor_ctx: ctx, marker: marker} do
-      action(ctx, 999, :remove)
-      action(ctx, 999, :open)
-      assert prompt(ctx) == "ab cd" <> marker <> " "
-    end
-
     test "Open writes the stored copy read-only and launches it, after the original is gone", %{
       editor_ctx: ctx,
       id: id,
@@ -447,20 +426,6 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(opened) =~ message
       assert_logged(:warning, message)
       refute_received {:platform_open_file, _path}
-    end
-
-    test "the menu offers Open image and Remove image, and Remove removes", %{
-      editor_ctx: ctx,
-      id: id
-    } do
-      action(ctx, id, :menu)
-      menu = ActMenuWorkflow.current(editor_state(ctx)) || flunk("expected the act menu")
-      model = ActMenu.model(menu)
-      assert model.title == "Image 1"
-      assert Enum.map(model.lead ++ model.rows, & &1.label) == ["Open image", "Remove image"]
-
-      send(ctx.editor, {:minga_input, {:gui_action, {:act_menu_action, model.id, 2}}})
-      assert prompt(ctx) == "ab cd "
     end
 
     @tag :rendered

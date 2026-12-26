@@ -242,10 +242,13 @@ defmodule MingaEditor.Integration.ModelineClickTest do
     assert Buffer.cursor(buffer) == {0, 0}
   end
 
-  test "current source actions keep and reject the same exact changes by key or pointer" do
-    for path <- [:keyboard, :pointer, :act_menu], unsaved? <- [false, true] do
+  test "source actions decide the same exact changes from the keyboard, modeline, and Act menu" do
+    # Only Reject needs a dirty-file case. All three routes dispatch the same confirmation workflow.
+    for {path, unsaved?} <- [keyboard: false, pointer: false, act_menu: true] do
       session =
         Session.start(
+          rendering: :disabled,
+          file_name: "review.txt",
           content: "abc\nhuman\ndef",
           review_edits: [
             {{0, 0}, 3, "ABC", EditSource.minga("task", "first")},

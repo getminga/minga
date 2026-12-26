@@ -120,6 +120,23 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflowTest do
            |> Data.notice_actions() == []
   end
 
+  test "moving the source cursor makes a still-presented action and its inspection stale" do
+    {state, buffer} = sourced_notice()
+    [presented] = Data.notice_actions(state)
+    assert %{id: "search_project"} = NoticeWorkflow.presented_action(state, presented.id)
+    assert {:ok, captured, admitted} = NoticeWorkflow.capture_presented(state, presented.id)
+    cursor = Buffer.cursor(buffer)
+
+    assert :ok = Buffer.move_to(buffer, {0, 1})
+    refute Buffer.cursor(buffer) == cursor
+
+    assert NoticeWorkflow.presented_action(state, presented.id) == nil
+    assert NoticeWorkflow.open_inspection(admitted, captured) == :stale
+    assert GuiActionHandler.dispatch(state, {:execute_command, presented.id}) == state
+    assert Buffer.cursor(buffer) == {0, 1}
+    assert Data.notice_actions(NoticeWorkflow.reconcile_source(state)) == []
+  end
+
   defp sourced_notice do
     state = base_state()
     buffer = state.workspace.buffers.active
