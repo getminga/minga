@@ -9308,11 +9308,13 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec canonical_scope_path(String.t()) :: String.t()
   defp canonical_scope_path(path) do
-    expanded = Path.expand(path)
+    case Root.canonical_path(path) do
+      {:ok, canonical} ->
+        canonical
 
-    case Root.canonical_path(expanded) do
-      {:ok, canonical} -> canonical
-      {:error, _reason} -> canonical_missing_scope_path(expanded, Path.dirname(expanded))
+      {:error, _reason} ->
+        expanded = Path.expand(path)
+        canonical_missing_scope_path(expanded, Path.dirname(expanded))
     end
   end
 
