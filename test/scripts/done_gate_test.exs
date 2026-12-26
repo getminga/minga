@@ -244,14 +244,14 @@ defmodule Minga.DoneGateTest do
   end
 
   @tag :swift_tools
-  test "Swift test failures retain results and report qualified names without raw build output",
+  test "Swift failures report qualified names for a bundle and retain logs when a launch produces no bundle",
        ctx do
     write!(ctx.dir, "macos/project.yml", "changed\n")
-    {output, 1} = gate(ctx, [{"SWIFT_EXIT", "65"}])
+    {output, 1} = gate(ctx, [{"SWIFT_EXIT", "65"}, {"NO_HOSTED_RESULT", "1"}])
 
     assert output =~ "[FAIL] swift.test"
     evidence = native_results(ctx.dir)
-    [ordinary | _] = evidence["actions"]
+    [ordinary, _layout, policy, replay | _] = evidence["actions"]
     results_dir = Path.join(ctx.dir, "results/native-unit")
     bundle = Path.join(results_dir, ordinary["result_bundle"])
     log = Path.join(results_dir, ordinary["log"])
@@ -261,6 +261,25 @@ defmodule Minga.DoneGateTest do
     refute output =~ "NOISY"
     assert File.dir?(bundle)
     assert File.read!(log) =~ "NOISY TEST OUTPUT"
+
+    assert policy["executed"]
+    assert policy["exit_code"] == 65
+    refute replay["executed"]
+
+    for action <- [policy, replay] do
+      refute File.exists?(Path.join(results_dir, action["result_bundle"]))
+    end
+
+    reason = "No xcresult bundle was produced; inspect the retained test log"
+    assert reason in policy["validation_errors"]
+
+    [_, policy_and_replay] = String.split(output, "FAIL focus-policy: xcresult:", parts: 2)
+    [policy_output, _] = String.split(policy_and_replay, "FAIL focus-replay: xcresult:", parts: 2)
+    policy_log = Path.join(results_dir, policy["log"])
+    assert policy_output =~ "Test log: #{policy_log}"
+    assert policy_output =~ reason
+    assert File.read!(policy_log) =~ "NOISY TEST OUTPUT"
+
     refute evidence["success"]
   end
 
@@ -294,37 +313,12 @@ defmodule Minga.DoneGateTest do
   end
 
   @tag :swift_tools
-  test "a failed Swift launch without results names the retained ordinary test log", ctx do
-    write!(ctx.dir, "macos/project.yml", "changed\n")
-    {output, 1} = gate(ctx, [{"SWIFT_EXIT", "65"}, {"NO_RESULT", "1"}])
-
-    assert output =~ "[FAIL] swift.test"
-
-    [ordinary, policy, replay | _] = native_results(ctx.dir)["actions"]
-    results_dir = Path.join(ctx.dir, "results/native-unit")
-
-    for action <- [ordinary, policy, replay] do
-      refute File.exists?(Path.join(results_dir, action["result_bundle"]))
-    end
-
-    assert "No xcresult bundle was produced; inspect the retained test log" in ordinary[
-             "validation_errors"
-           ]
-
-    log = Path.join(results_dir, ordinary["log"])
-    assert output =~ "No xcresult bundle was produced"
-    assert output =~ "Test log: #{log}"
-    refute output =~ "NOISY"
-    assert File.read!(log) =~ "NOISY TEST OUTPUT"
-  end
-
-  @tag :swift_tools
   test "a failed unit build retains its diagnostic log and leaves all test runners unexecuted",
        ctx do
     write!(ctx.dir, "macos/project.yml", "changed\n")
     {output, 1} = gate(ctx, [{"HOSTED_BUILD_EXIT", "65"}])
     evidence = native_results(ctx.dir)
-    [ordinary, policy, replay, geometry] = evidence["actions"]
+    [ordinary, layout, policy, replay, geometry] = evidence["actions"]
     assert output =~ "[FAIL] swift.test"
     assert output =~ "Unit build-for-testing exited 65"
 
@@ -336,7 +330,7 @@ defmodule Minga.DoneGateTest do
     assert geometry["success"]
     assert policy["execution_identity"]["build"]["exit_code"] == 65
 
-    for action <- [ordinary, policy, replay] do
+    for action <- [ordinary, layout, policy, replay] do
       refute action["success"]
       refute action["executed"]
       assert action["exit_code"] == 125
@@ -345,6 +339,21 @@ defmodule Minga.DoneGateTest do
     end
 
     refute evidence["success"]
+  end
+
+  @tag :swift_tools
+  test "a failed isolated layout launch fails the gate but retains the other native results",
+       ctx do
+    write!(ctx.dir, "macos/project.yml", "changed\n")
+    {output, 1} = gate(ctx, [{"ISOLATED_LAYOUT_EXIT", "65"}])
+    evidence = native_results(ctx.dir)
+    [ordinary, layout, policy, replay, geometry] = evidence["actions"]
+    assert output =~ "[FAIL] swift.test"
+    assert layout["executed"]
+    assert layout["exit_code"] == 65
+    refute layout["success"]
+    refute evidence["success"]
+    assert Enum.all?([ordinary, policy, replay, geometry], & &1["success"])
   end
 
   test "site-only changes skip Elixir and Swift gates and run site checks", ctx do
@@ -483,7 +492,8 @@ defmodule Minga.DoneGateTest do
         else:
             print("native linker failure")
         sys.exit(status)
-    bare = "-only-testing:MingaTests" in args
+    layout = any(arg.startswith("-only-testing:MingaTests/") for arg in args)
+    bare = layout or "-only-testing:MingaTests" in args
     if "test-without-building" in args:
         if bare and not bare_bundle.is_dir():
             print("Missing bare test product")
@@ -499,9 +509,9 @@ defmodule Minga.DoneGateTest do
         pid = 4101 if policy else 4102
         print(f"[MingaTestHost] didFinishLaunching pid={pid} bundle=com.minga.test-host executable={host}")
         print(f"[Focus application native fixture] startup pid={pid}")
-    if os.environ.get("NO_RESULT") != "1":
+    if bare or os.environ.get("NO_HOSTED_RESULT") != "1":
         Path(args[args.index("-resultBundlePath") + 1]).mkdir(parents=True)
-    status = int(os.environ.get("SWIFT_EXIT", "0"))
+    status = int(os.environ.get("ISOLATED_LAYOUT_EXIT" if layout else "SWIFT_EXIT", os.environ.get("SWIFT_EXIT", "0")))
     sys.exit(status)
     """
 
@@ -549,6 +559,14 @@ defmodule Minga.DoneGateTest do
 
     write_xcresult!(bin, "focus-policy", policy, "EditorFocusPolicyTests")
     write_xcresult!(bin, "focus-replay", replay, "FocusReplayWindowTests")
+
+    layouts =
+      for suite <-
+            ~w(AgentChatViewTests AgentQuestionCardTests AgentQueueTests AgentWorkspaceNarrowLayoutTests HomeHubViewTests TitleBarTests) do
+        test_case("#{suite}/layout()")
+      end
+
+    write_xcresult!(bin, "isolated-layout", layouts)
 
     packages =
       for suite <- [

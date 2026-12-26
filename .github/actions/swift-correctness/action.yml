@@ -24,44 +24,28 @@ runs:
         macos-build: ${{ inputs.macos-build }}
         macos-core-sources: ${{ inputs.macos-core-sources }}
 
-    - name: Restore BEAM test build cache
-      id: beam-test-cache
-      uses: actions/cache/restore@v6
-      with:
-        path: |
-          deps
-          _build/test
-        key: swift-beam-test-v1-${{ runner.arch }}-${{ inputs.macos-build }}-${{ hashFiles('.tool-versions', 'mix.exs', 'mix.lock', 'config/**') }}
-        restore-keys: swift-beam-test-v1-${{ runner.arch }}-${{ inputs.macos-build }}-
-
     - name: Download compiled BEAM modules from Linux conformance
       uses: actions/download-artifact@v4
       with:
         name: minga-test-ebin-${{ github.sha }}
         path: ${{ runner.temp }}
 
-    - name: Prepare BEAM for native helper tests
+    - name: Install qualified BEAM modules for native helper tests
       id: native-helper-beam
       shell: bash
       run: |
         set -euo pipefail
-        TIMEFORMAT='[timing] Native helper BEAM setup: %3Rs'
-        time bash -c '
-          set -euo pipefail
-          mix deps.get
-          MIX_ENV=test mix deps.loadpaths
-          rm -rf _build/test/lib/minga
-          tar -xf "$RUNNER_TEMP/minga-test-ebin.tar"
-        '
-
-    - name: Save BEAM test build cache
-      if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.beam-test-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v6
-      with:
-        path: |
-          deps
-          _build/test
-        key: ${{ steps.beam-test-cache.outputs.cache-primary-key }}
+        archive="$RUNNER_TEMP/minga-test-ebin.tar"
+        upload="minga-test-ebin-${GITHUB_SHA:?}"
+        if [[ ! -s "$archive" ]]; then
+          echo "::error::Missing minga-test-ebin.tar from the Linux conformance upload $upload"
+          exit 1
+        fi
+        rm -rf _build/test/lib/minga
+        if ! tar -xf "$archive" || [[ ! -s _build/test/lib/minga/ebin/minga.app ]]; then
+          echo "::error::Linux conformance upload $upload did not install a usable _build/test/lib/minga/ebin/minga.app"
+          exit 1
+        fi
 
     - name: Restore built Rust helpers
       id: rust-helpers
@@ -122,10 +106,20 @@ runs:
       env:
         XCODE_XCCONFIG_FILE: ${{ runner.temp }}/swift-cache.xcconfig
       shell: bash
-      run: scripts/test_macos_unit --output-dir macos-unit-evidence
+      run: |
+        set -euo pipefail
+        evidence=$(mktemp -d "$RUNNER_TEMP/macos-unit-evidence.XXXXXX")
+        printf 'evidence=%s\n' "$evidence" >> "$GITHUB_OUTPUT"
+        status=0
+        scripts/test_macos_unit --output-dir "$evidence" || status=$?
+        # The runner pins both plans only after qualifying the build. A test failure does not invalidate those products.
+        if jq -e '.build.ordinary_plan and .build.policy_plan' "$evidence/results.json" > /dev/null; then
+          printf 'qualified-build=true\n' >> "$GITHUB_OUTPUT"
+        fi
+        exit "$status"
 
     - name: Save SwiftPM packages
-      if: github.ref == 'refs/heads/main' && steps.swift-setup.outputs.swiftpm-cache-hit != 'true'
+      if: ${{ !cancelled() && steps.native-units.outputs.qualified-build == 'true' && github.ref == 'refs/heads/main' && steps.swift-setup.outputs.swiftpm-cache-hit != 'true' }}
       uses: actions/cache/save@v6
       with:
         path: macos/DerivedData/SourcePackages
@@ -138,7 +132,8 @@ runs:
       shell: bash
       run: |
         codesign --force --sign - --identifier minga-hook-runner priv/minga-hook-runner
-        mix test --no-compile --warnings-as-errors --trace test/minga/clipboard/system_test.exs --only native_clipboard_contract
+        elixir -pa _build/test/lib/minga/ebin test/macos/run_native_helper_tests.exs \
+          test/minga/clipboard/system_test.exs --only native_clipboard_contract
 
     - name: Upload native unit test summary and logs
       if: ${{ success() }}
@@ -147,24 +142,24 @@ runs:
         name: macos-unit-evidence
         overwrite: ${{ github.run_attempt != '1' }}
         path: |
-          macos-unit-evidence/
-          !macos-unit-evidence/**/*.xcresult
-          !macos-unit-evidence/**/*.xcresult/**
+          ${{ steps.native-units.outputs.evidence }}/
+          !${{ steps.native-units.outputs.evidence }}/**/*.xcresult
+          !${{ steps.native-units.outputs.evidence }}/**/*.xcresult/**
         if-no-files-found: error
 
     - name: Upload full native unit test evidence on failure
-      if: ${{ failure() }}
+      if: ${{ failure() && steps.native-units.outputs.evidence != '' }}
       uses: actions/upload-artifact@v4
       with:
         name: macos-unit-evidence
         overwrite: ${{ github.run_attempt != '1' }}
-        path: macos-unit-evidence/
+        path: ${{ steps.native-units.outputs.evidence }}/
         if-no-files-found: warn
 
     # MingaUnitTests already builds and signs the shipping app with its packaged helper.
-    - name: Build the packaged IPC app when native units did not pass
+    - name: Build the packaged IPC app when the native unit build did not qualify
       id: ipc-app-fallback
-      if: ${{ !cancelled() && steps.native-helper-beam.outcome == 'success' && steps.native-units.outcome != 'success' }}
+      if: ${{ !cancelled() && steps.native-helper-beam.outcome == 'success' && steps.native-units.outputs.qualified-build != 'true' }}
       env:
         XCODE_XCCONFIG_FILE: ${{ runner.temp }}/swift-cache.xcconfig
       shell: bash
@@ -179,7 +174,7 @@ runs:
           CODE_SIGNING_ALLOWED=NO || exit $?
 
     - name: Test real packaged IPC helper against BEAM server
-      if: ${{ !cancelled() && (steps.native-units.outcome == 'success' || steps.ipc-app-fallback.outcome == 'success') }}
+      if: ${{ !cancelled() && (steps.native-units.outputs.qualified-build == 'true' || steps.ipc-app-fallback.outcome == 'success') }}
       shell: bash
       run: |
         set -euo pipefail
@@ -188,9 +183,8 @@ runs:
         "$HELPER" nonce | grep -E '^[0-9a-f-]{36}$'
         export MINGA_IPC_HELPER="$HELPER"
         TIMEFORMAT='[timing] Packaged IPC execution: %3Rs'
-        time env MIX_ENV=test mix test --no-compile \
-          test/macos/native_ipc_helper_integration_test.exs \
-          --include macos_ipc_helper || exit $?
+        time elixir -pa _build/test/lib/minga/ebin test/macos/run_native_helper_tests.exs \
+          test/macos/native_ipc_helper_integration_test.exs || exit $?
 
     - name: Download recovery producer evidence from Linux conformance
       if: inputs.recovery == 'true'
@@ -203,8 +197,11 @@ runs:
       if: inputs.recovery == 'true'
       env:
         XCODE_XCCONFIG_FILE: ${{ runner.temp }}/swift-cache.xcconfig
+        GENERATED_PROJECT_SHA256: ${{ steps.swift-setup.outputs.generated-project-sha256 }}
       shell: bash
-      run: scripts/check_conformance_recovery --replay-from "$RUNNER_TEMP/conformance-recovery-producer"
+      run: |
+        scripts/check_conformance_recovery --replay-from "$RUNNER_TEMP/conformance-recovery-producer" \
+          --generated-project-sha256 "${GENERATED_PROJECT_SHA256:?}"
 
     - name: Upload recovery generation evidence
       if: ${{ !cancelled() && inputs.recovery == 'true' }}
@@ -216,7 +213,7 @@ runs:
         if-no-files-found: warn
 
     - name: Save Debug Xcode compiler results
-      if: github.ref == 'refs/heads/main' && steps.swift-setup.outputs.compiler-cache-hit != 'true'
+      if: ${{ !cancelled() && steps.native-units.outputs.qualified-build == 'true' && github.ref == 'refs/heads/main' && steps.swift-setup.outputs.compiler-cache-hit != 'true' }}
       uses: actions/cache/save@v6
       with:
         path: ${{ runner.temp }}/swift-compiler-cas

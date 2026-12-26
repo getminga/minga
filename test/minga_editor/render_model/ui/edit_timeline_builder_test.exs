@@ -59,13 +59,6 @@ defmodule MingaEditor.RenderModel.UI.EditTimelineBuilderTest do
       timeline = EditTimelineState.recover_files(EditTimelineState.new(), counts)
       model = EditTimelineBuilder.build(context(timeline))
 
-      assert {<<0x9B, size::16, payload::binary>>, _caches} =
-               Minga.Frontend.Adapter.GUI.EditTimelineEncoder.encode(
-                 model,
-                 Minga.Frontend.Adapter.GUI.Caches.new()
-               )
-
-      assert byte_size(payload) == size
       assert length(model.files) < 255
       files = EditTimelineState.file_summaries(timeline)
       shown = MapSet.new(model.files, & &1.path)

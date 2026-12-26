@@ -106,22 +106,6 @@ fn write_array_u16_document_highlight(out: &mut Vec<u8>, items: &[DocumentHighli
     Ok(())
 }
 
-fn write_array_u16_git_status_entry(out: &mut Vec<u8>, items: &[GitStatusEntry]) -> Result<(), TooLarge> {
-    match write_count_u16(out, items.len()) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    let mut index = 0;
-    while index < items.len() {
-        match encode_git_status_entry(&items[index], out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        index += 1;
-    }
-    Ok(())
-}
-
 fn write_array_u16_gutter_authored_label(out: &mut Vec<u8>, items: &[GutterAuthoredLabel]) -> Result<(), TooLarge> {
     match write_count_u16(out, items.len()) {
         Ok(()) => {}
@@ -722,38 +706,6 @@ fn write_array_u8_composer_hint(out: &mut Vec<u8>, items: &[ComposerHint]) -> Re
     let mut index = 0;
     while index < items.len() {
         match encode_composer_hint(&items[index], out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        index += 1;
-    }
-    Ok(())
-}
-
-fn write_array_u8_edit_timeline_entry(out: &mut Vec<u8>, items: &[EditTimelineEntry]) -> Result<(), TooLarge> {
-    match write_count_u8(out, items.len()) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    let mut index = 0;
-    while index < items.len() {
-        match encode_edit_timeline_entry(&items[index], out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        index += 1;
-    }
-    Ok(())
-}
-
-fn write_array_u8_edit_timeline_file(out: &mut Vec<u8>, items: &[EditTimelineFile]) -> Result<(), TooLarge> {
-    match write_count_u8(out, items.len()) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    let mut index = 0;
-    while index < items.len() {
-        match encode_edit_timeline_file(&items[index], out) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
@@ -3181,30 +3133,6 @@ pub fn encode_subagent_peek_pane(value: &SubagentPeekPane, out: &mut Vec<u8>) ->
     Ok(())
 }
 
-/// Encodes one `EditTimelineEntry`.
-pub fn encode_edit_timeline_entry(value: &EditTimelineEntry, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    out.push(value.index);
-    match write_string8(out, &value.tool_name) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    write_u32(out, value.timestamp_delta);
-    Ok(())
-}
-
-/// Encodes one `EditTimelineFile`.
-pub fn encode_edit_timeline_file(value: &EditTimelineFile, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    match write_string16(out, &value.path) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    out.push(value.entry_count);
-    write_u32(out, value.lines_added);
-    write_u32(out, value.lines_removed);
-    out.push(value.review_status);
-    Ok(())
-}
-
 /// Encodes one `NotificationCard`.
 pub fn encode_notification_card(value: &NotificationCard, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     match write_string16(out, &value.id) {
@@ -3275,33 +3203,6 @@ pub fn encode_extension_overlay_entry(value: &ExtensionOverlayEntry, out: &mut V
     match write_string16(out, &value.content) {
         Ok(()) => {}
         Err(e) => return Err(e),
-    }
-    Ok(())
-}
-
-/// Encodes one `GitStatusEntry`.
-pub fn encode_git_status_entry(value: &GitStatusEntry, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    write_u32(out, value.path_hash);
-    out.push(value.section);
-    out.push(value.status.to_wire());
-    match write_string16(out, &value.path) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    Ok(())
-}
-
-/// Encodes one `GitToast`.
-pub fn encode_git_toast(value: &GitToast, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    out.push(value.present);
-    if value.present == 1 {
-        out.push(value.level.to_wire());
-        out.push(value.action.to_wire());
-        match write_string16(out, &value.message) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        write_u64(out, value.id);
     }
     Ok(())
 }
@@ -4270,44 +4171,6 @@ pub fn encode_gui_split_separators_prefix(value: &GuiSplitSeparatorsPrefix, out:
     Ok(())
 }
 
-/// Encodes one `GuiGitStatus`.
-pub fn encode_gui_git_status(value: &GuiGitStatus, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    out.push(value.repo_state.to_wire());
-    out.push(value.syncing);
-    write_u16(out, value.ahead);
-    write_u16(out, value.behind);
-    match write_string16(out, &value.branch) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_array_u16_git_status_entry(out, &value.entries) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match encode_git_toast(&value.toast, out) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_string16(out, &value.entry_base_path) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_string16(out, &value.last_commit_message) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    write_u16(out, value.stash_count);
-    write_u32(out, value.terminal_cursor);
-    out.push(value.terminal_collapsed);
-    write_u64(out, value.panel_id);
-    write_u64(out, value.commit_target_id);
-    match encode_empty_list(&value.empty, out) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    Ok(())
-}
-
 /// Encodes one `GuiGutterSep`.
 pub fn encode_gui_gutter_sep(value: &GuiGutterSep, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     write_u16(out, value.col);
@@ -4697,21 +4560,6 @@ pub fn encode_gui_act_menu(value: &GuiActMenu, out: &mut Vec<u8>) -> Result<(), 
     Ok(())
 }
 
-/// Encodes one `GuiEditTimelinePrefix`.
-pub fn encode_gui_edit_timeline_prefix(value: &GuiEditTimelinePrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    out.push(value.visible);
-    write_u16(out, value.viewing_index);
-    match write_array_u8_edit_timeline_entry(out, &value.entries) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_array_u8_edit_timeline_file(out, &value.files) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    Ok(())
-}
-
 /// Encodes one `GuiNotifications`.
 pub fn encode_gui_notifications(value: &GuiNotifications, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.version);
@@ -4719,13 +4567,6 @@ pub fn encode_gui_notifications(value: &GuiNotifications, out: &mut Vec<u8>) -> 
         Ok(()) => {}
         Err(e) => return Err(e),
     }
-    Ok(())
-}
-
-/// Encodes one `GuiSidebarsPrefix`.
-pub fn encode_gui_sidebars_prefix(value: &GuiSidebarsPrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    out.push(value.visible);
-    write_u16(out, value.sidebar_count);
     Ok(())
 }
 

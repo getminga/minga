@@ -13,9 +13,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Chrome do
   alias Minga.Frontend.Adapter.GUI.FileTreeEncoder
   alias Minga.Frontend.Adapter.GUI.LineSpacingEncoder
   alias Minga.Frontend.Adapter.GUI.MenuBarEncoder
-  alias Minga.Frontend.Adapter.GUI.ObservatoryEncoder
   alias Minga.Frontend.Adapter.GUI.PickerEncoder
-  alias Minga.Frontend.Adapter.GUI.SidebarsEncoder
   alias Minga.Frontend.Adapter.GUI.SplitSeparatorsEncoder
   alias Minga.Frontend.Adapter.GUI.StatusBarEncoder
   alias Minga.Frontend.Adapter.GUI.ThemeEncoder
@@ -30,9 +28,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Chrome do
   alias Minga.RenderModel.UI.FileTree.Row
   alias Minga.RenderModel.UI.HoverPopup
   alias Minga.RenderModel.UI.LineSpacing
-  alias Minga.RenderModel.UI.Observatory
   alias Minga.RenderModel.UI.Picker
-  alias Minga.RenderModel.UI.Sidebars
   alias Minga.RenderModel.UI.SplitSeparators
   alias Minga.RenderModel.UI.StatusBar
   alias Minga.RenderModel.UI.Theme
@@ -49,8 +45,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.Chrome do
       cursor_animation_fixtures() ++
       menu_bar_fixtures() ++
       file_tree_fixtures() ++
-      sidebar_fixtures() ++
-      observatory_fixtures() ++
       config_state_fixtures() ++
       empty_state_fixtures() ++
       completion_selection_fixtures() ++
@@ -456,211 +450,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.Chrome do
       heat_level: u8(if(row.heat_level, do: row.heat_level, else: 0xFF))
     )
   end
-
-  # ── gui_sidebars ──────────────────────────────────────────────────────────
-
-  defp sidebar_fixtures do
-    tree = %Sidebars.Sidebar{
-      id: "file_tree",
-      display_name: "Files",
-      semantic_kind: "file_tree",
-      icon: "",
-      order: 1,
-      visible?: true,
-      focused?: true,
-      preferred_width: 30,
-      badge_count: nil
-    }
-
-    git = %Sidebars.Sidebar{
-      id: "git_status",
-      display_name: "Git — café",
-      semantic_kind: "git_status",
-      icon: "",
-      order: 0,
-      preferred_width: 0xFFFF,
-      badge_count: 12
-    }
-
-    unknown = %Sidebars.Sidebar{
-      id: "x.λ",
-      display_name: "",
-      semantic_kind: "someday",
-      order: 0xFFFF,
-      badge_count: 0
-    }
-
-    for {label, model} <- [
-          {"empty", %Sidebars{active_id: nil, sidebars: []}},
-          {"sorted_by_order", %Sidebars{active_id: "file_tree", sidebars: [tree, git, unknown]}}
-        ] do
-      Messages.inbound(
-        "gui_sidebars",
-        label,
-        SidebarsEncoder.encode_command(model),
-        record(
-          version: u8(1),
-          sidebars_count: {:hidden_count, length(model.sidebars)},
-          active_id: str16(model.active_id || ""),
-          sidebars: list(nil, model.sidebars |> Enum.sort_by(& &1.order) |> Enum.map(&sidebar/1))
-        )
-        |> hoist_counts()
-      )
-    end
-  end
-
-  defp sidebar(%Sidebars.Sidebar{} = s) do
-    record(
-      id: str16(s.id),
-      display_name: str16(s.display_name),
-      semantic_kind: str16(s.semantic_kind),
-      icon: str16(s.icon || ""),
-      order: u16(s.order),
-      flags: u8(if(s.visible?, do: 1, else: 0) + if(s.focused?, do: 2, else: 0)),
-      preferred_width: u16(s.preferred_width),
-      badge_count: u16(s.badge_count || 0xFFFF)
-    )
-  end
-
-  # A `{:hidden_count, n}` entry is a u16 element count that is separated from its list by other fields: framing, not a value.
-  defp hoist_counts({:record, entries}) do
-    {:record,
-     Enum.map(entries, fn
-       {_name, {:hidden_count, n}} -> {nil, u16(n)}
-       other -> other
-     end)}
-  end
-
-  # ── gui_observatory ───────────────────────────────────────────────────────
-
-  @observatory_chunk_bytes 65_000
-
-  defp observatory_fixtures do
-    root = :erlang.list_to_pid(~c"<0.100.0>")
-    child = :erlang.list_to_pid(~c"<0.101.0>")
-
-    node = fn pid, parent, name, class, depth, sparkline ->
-      %Observatory.Node{
-        pid: pid,
-        parent_pid: parent,
-        name: name,
-        process_class: class,
-        depth: depth,
-        memory: 0xFFFF_FFFF,
-        message_queue_len: 7,
-        reductions: 123_456,
-        sparkline_values: sparkline
-      }
-    end
-
-    typical = [
-      node.(root, nil, "Minga.Supervisor", :supervisor, 0, []),
-      node.(child, root, "Buffer café.ex", :buffer, 1, [0.0, 0.5, 1.0])
-    ]
-
-    classes =
-      for {class, n} <-
-            Enum.with_index([
-              :supervisor,
-              :buffer,
-              :agent_session,
-              :lsp,
-              :service,
-              :worker,
-              :unknown_class
-            ]) do
-        node.(:erlang.list_to_pid(~c"<0.#{200 + n}.0>"), root, "p#{n}", class, 2, [0.25])
-      end
-
-    # Three nodes with 30,000-byte names pass one section's 65,000-byte cap, so the nodes section repeats.
-    many =
-      for n <- 1..3,
-          do:
-            node.(
-              :erlang.list_to_pid(~c"<0.#{1000 + n}.0>"),
-              root,
-              String.duplicate("#{n}", 30_000),
-              :worker,
-              3,
-              []
-            )
-
-    hidden =
-      Messages.inbound(
-        "gui_observatory",
-        "hidden",
-        ObservatoryEncoder.encode_command(%Observatory{visible?: false, nodes: typical}),
-        record(header: section(1, 16, record(visible: u8(0), node_count: u16(0))))
-      )
-
-    visible =
-      for {label, nodes} <- [
-            {"empty", []},
-            {"typical", typical},
-            {"every_class", classes},
-            {"repeated_sections", many},
-            # The sample count is a u8, so 255 samples is the most one node carries.
-            {"max_sparkline_samples",
-             [node.(root, nil, "Root", :supervisor, 0, for(n <- 0..254, do: n / 254))]}
-          ] do
-        Messages.inbound(
-          "gui_observatory",
-          label,
-          ObservatoryEncoder.encode_command(%Observatory{visible?: true, nodes: nodes}),
-          record(
-            header: section(1, 16, record(visible: u8(1), node_count: u16(length(nodes)))),
-            nodes: concat(chunked_sections(2, Enum.map(nodes, &observatory_node/1))),
-            sparklines: concat(chunked_sections(3, Enum.map(nodes, &observatory_sparkline/1)))
-          )
-        )
-      end
-
-    [hidden | visible]
-  end
-
-  defp chunked_sections(id, entries) do
-    entries
-    |> Enum.chunk_while(
-      {[], 0},
-      fn entry, {current, size} ->
-        entry_size = byte_size(bytes(entry))
-
-        if current != [] and size + entry_size > @observatory_chunk_bytes,
-          do: {:cont, Enum.reverse(current), {[entry], entry_size}},
-          else: {:cont, {[entry | current], size + entry_size}}
-      end,
-      fn
-        {[], _} -> {:cont, {[], 0}}
-        {current, _} -> {:cont, Enum.reverse(current), {[], 0}}
-      end
-    )
-    |> Enum.map(&section(id, 16, list(nil, &1)))
-  end
-
-  defp observatory_node(%Observatory.Node{} = n) do
-    class = %{supervisor: 0, buffer: 1, agent_session: 2, lsp: 3, service: 4, worker: 5}
-
-    record(
-      pid: str8(pid_text(n.pid)),
-      parent_pid: str8(pid_text(n.parent_pid)),
-      name: str16(n.name),
-      class: u8(Map.get(class, n.process_class, 5)),
-      depth: u8(n.depth),
-      memory: u32(n.memory),
-      message_queue_len: u16(n.message_queue_len),
-      reductions: u32(n.reductions)
-    )
-  end
-
-  defp observatory_sparkline(%Observatory.Node{} = n) do
-    record(
-      pid: str8(pid_text(n.pid)),
-      samples: list(8, Enum.map(n.sparkline_values, &u16(round(&1 * 65_535.0))))
-    )
-  end
-
-  defp pid_text(nil), do: ""
-  defp pid_text(pid), do: pid |> :erlang.pid_to_list() |> List.to_string()
 
   # ── gui_config_state ──────────────────────────────────────────────────────
 

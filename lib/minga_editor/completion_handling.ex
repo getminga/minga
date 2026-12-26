@@ -710,6 +710,8 @@ defmodule MingaEditor.CompletionHandling do
           CursorContext.t()
         ) :: {CompletionTrigger.t(), [CompletionTrigger.tracking_fact()]}
   defp trigger_for_completion(state, bridge, char, buf, context) do
+    bridge = CompletionTrigger.with_sync(bridge, state.lsp.sync_table, state.lsp.sync_server)
+
     case ModalWorkflow.completion(state) do
       %Completion{} -> CompletionTrigger.maybe_retrigger(bridge, char, buf, context)
       nil -> CompletionTrigger.maybe_trigger(bridge, char, buf, context)
@@ -929,7 +931,8 @@ defmodule MingaEditor.CompletionHandling do
       {trigger, session} ->
         prefix = active_completion_prefix(state, fact)
 
-        if is_binary(prefix) and client in SyncServer.clients_for_buffer(buffer) do
+        if is_binary(prefix) and
+             client in SyncServer.clients_for_buffer(buffer, state.lsp.sync_table) do
           start_completion_task(self(), completion_response_mode(role), result, fact)
           state
         else
@@ -1004,7 +1007,8 @@ defmodule MingaEditor.CompletionHandling do
     ModalOverlay.match(state.shell_runtime.state.modal, :completion) and
       completion_admitted?(state) and
       CompletionTrigger.generation(ModalWorkflow.completion_trigger(state)) == gen and
-      state.workspace.buffers.active == buffer and client in SyncServer.clients_for_buffer(buffer)
+      state.workspace.buffers.active == buffer and
+      client in SyncServer.clients_for_buffer(buffer, state.lsp.sync_table)
   end
 
   defp legacy_completion_result_current?(_state, _client, _buffer, _gen), do: false
@@ -1191,7 +1195,7 @@ defmodule MingaEditor.CompletionHandling do
     prefix = active_completion_prefix(state, fact)
 
     if is_binary(prefix) and match?(%ProviderBatch{}, payload) and
-         client in SyncServer.clients_for_buffer(buffer) do
+         client in SyncServer.clients_for_buffer(buffer, state.lsp.sync_table) do
       case CompletionTrigger.accept_batch(trigger, payload) do
         {:ok, trigger} ->
           install_session_completion(
@@ -1455,7 +1459,8 @@ defmodule MingaEditor.CompletionHandling do
           client,
           identity,
           "textDocument/signatureHelp",
-          params
+          params,
+          state.lsp.sync_server
         )
 
       state = track_signature_help_request(state, ref, client, buf, identity, cursor)
@@ -1485,8 +1490,8 @@ defmodule MingaEditor.CompletionHandling do
   end
 
   @spec lsp_client_for(EditorState.t(), pid()) :: pid() | nil
-  defp lsp_client_for(_state, buffer_pid) do
-    case SyncServer.clients_for_buffer(buffer_pid) do
+  defp lsp_client_for(state, buffer_pid) do
+    case SyncServer.clients_for_buffer(buffer_pid, state.lsp.sync_table) do
       [client | _] -> client
       [] -> nil
     end

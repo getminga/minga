@@ -1,0 +1,74 @@
+name: Cancel closed PR workflows
+
+on:
+  pull_request_target:
+    types: [closed]
+
+permissions:
+  actions: write
+  pull-requests: read
+
+jobs:
+  cancel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # This job uses only GitHub metadata. Never check out or run code from the PR.
+      - name: Cancel active runs for the closed PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.number }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          repo = f"repos/{os.environ['GITHUB_REPOSITORY']}"
+          number = int(os.environ["PR_NUMBER"])
+
+          def api(path, *args):
+              return json.loads(subprocess.check_output(["gh", "api", f"{repo}/{path}", *args], text=True))
+
+          pr = api(f"pulls/{number}")
+          if pr["state"] != "closed":
+              print(f"PR #{number} is open; leaving its runs alone.")
+              raise SystemExit(0)
+
+          head = pr["head"]
+          head_repo = head["repo"]
+          unambiguous_head = False
+          if head_repo:
+              pr_pages = api(
+                  "pulls", "--method", "GET", "--paginate", "--slurp", "-f", "state=all",
+                  "-f", f"head={head_repo['owner']['login']}:{head['ref']}", "-f", "per_page=100",
+              )
+              matching_prs = {
+                  other["number"] for page in pr_pages for other in page
+                  if other["head"]["repo"] and other["head"]["repo"]["id"] == head_repo["id"]
+              }
+              unambiguous_head = matching_prs == {number}
+
+          pages = api(
+              "actions/runs", "--method", "GET", "--paginate", "--slurp", "-f", "event=pull_request",
+              "-f", f"branch={head['ref']}", "-f", f"created=<={pr['closed_at']}", "-f", "per_page=100",
+          )
+          failed = []
+          for page in pages:
+              for run in page["workflow_runs"]:
+                  if run["status"] == "completed":
+                      continue
+                  associated = {item["number"] for item in (run.get("pull_requests") or [])}
+                  # An unattributed run can belong to a previous PR from the same head, even if that PR is closed.
+                  same_head = unambiguous_head and run["head_repository"] and run["head_repository"]["id"] == head_repo["id"]
+                  if associated != {number} and (associated or not same_head):
+                      continue
+                  path = f"actions/runs/{run['id']}"
+                  result = subprocess.run(["gh", "api", "--method", "POST", f"{repo}/{path}/cancel", "--silent"])
+                  if result.returncode and api(path)["status"] != "completed":
+                      failed.append(run["id"])
+                  elif not result.returncode:
+                      print(f"Requested cancellation of {run['html_url']}.")
+          if failed:
+              raise SystemExit(f"Could not cancel active runs: {failed}")
+          PY

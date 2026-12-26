@@ -125,8 +125,8 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       minga_edit(buffer, path, {:edit, [{"two", "TWO"}]}, @fixture_task)
       user_edit(buffer, {0, 0}, "> ")
 
-      # Arm a debounced auto-save and park a task edit behind the user's unsaved edit.
-      {:ok, 500} = BufferProcess.set_option(buffer, :auto_save_delay_ms, 500)
+      # Deliver the real timer token below, after formatting asks for it.
+      {:ok, 60_000} = BufferProcess.set_option(buffer, :auto_save_delay_ms, 60_000)
       token = :sys.get_state(buffer, :infinity).auto_save_token
       assert is_reference(token)
 
@@ -293,8 +293,8 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
 
     for scope <- [:complete, :incomplete] do
       test "the #{scope} project prompt releases its observation-only closed-file lease", ctx do
-        {first_path, first} = file_buffer(ctx, "first.txt", "a\n")
-        {closed_path, closed} = file_buffer(ctx, "closed.txt", "b\n")
+        {first_path, first} = file_buffer(ctx, "first.txt", "a\n", swap_dir: ctx.swap_dir)
+        {closed_path, closed} = file_buffer(ctx, "closed.txt", "b\n", swap_dir: ctx.swap_dir)
         minga_edit(first, first_path, {:edit, [{"a", "A"}]}, @fixture_task)
         minga_edit(closed, closed_path, {:edit, [{"b", "B"}]}, @fixture_task)
         assert :ok = GenServer.stop(closed)
@@ -406,9 +406,9 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
     end
 
     test "confirmation cannot reject a new unit or a newly indexed file", ctx do
-      {first_path, first} = file_buffer(ctx, "first.txt", "a\n")
-      {other_path, other} = file_buffer(ctx, "other.txt", "b\nc\n")
-      {late_path, late} = file_buffer(ctx, "late.txt", "z\n")
+      {first_path, first} = file_buffer(ctx, "first.txt", "a\n", swap_dir: ctx.swap_dir)
+      {other_path, other} = file_buffer(ctx, "other.txt", "b\nc\n", swap_dir: ctx.swap_dir)
+      {late_path, late} = file_buffer(ctx, "late.txt", "z\n", swap_dir: ctx.swap_dir)
       minga_edit(first, first_path, {:edit, [{"a", "A"}]}, @fixture_task)
       minga_edit(other, other_path, {:edit, [{"b", "B"}]}, @fixture_task)
       options = [events_registry: ctx.events, swap_opts: [swap_dir: ctx.swap_dir]]
@@ -691,11 +691,13 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       {session, task} = current_task(ctx)
       {pending_path, pending} = paused_reject_file(ctx, "pending.txt", task)
 
-      origin_path = Path.join(ctx.dir, "live-origin.txt")
-      File.write!(origin_path, "a\nb\n")
+      {origin_path, origin} = file_buffer(ctx, "live-origin.txt", "a\nb\n")
 
-      %{editor: editor, buffer: origin} =
-        EditorCase.start_editor("a\nb\n", file_path: origin_path, rendering: :disabled)
+      %{editor: editor} =
+        EditorCase.start_editor_with_buffer(origin,
+          rendering: :disabled,
+          events_registry: ctx.events
+        )
 
       minga_edit(origin, origin_path, {:edit, [{"a", "A"}]}, task)
 
@@ -725,14 +727,22 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       hook = HandledObserver.observe(editor)
 
       try do
-        refute_receive {:handled, ^editor,
-                        {:effect_result, _scheduler,
-                         %Outcome{request: %{handler: TaskRejectWrite}}}, _state},
-                       25
-
         send(editor, {:minga_input, {:key_press, ?i, 0}})
-        assert :insert = Call.call(editor, :api_mode)
         state = Call.state(editor)
+        scheduler = state.effect_scheduler
+        assert EffectScheduler.active?(scheduler, TaskRejectWrite)
+
+        # Check both owners: a candidate can be published before the Editor handles it.
+        refute Enum.any?(Call.state(scheduler).pending, fn {_id, outcome} ->
+                 outcome.request.handler == TaskRejectWrite
+               end)
+
+        assert :insert = Call.call(editor, :api_mode)
+
+        refute_received {:handled, ^editor,
+                         {:effect_result, _scheduler,
+                          %Outcome{request: %{handler: TaskRejectWrite}}}, _state}
+
         assert %{status: :stopped} = AgentSession.editor_snapshot(session)
 
         assert {:error, "Not sent: the editor is rejecting this task's changes."} =
@@ -776,9 +786,10 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
           assert_receive {:DOWN, ^monitor, :process, ^pending, :killed}
           scheduler = state.effect_scheduler
 
-          refute_receive {:effect_result, ^scheduler,
-                          %Outcome{request: %{handler: TaskRejectWrite}}},
-                         25
+          assert EffectScheduler.active?(scheduler, TaskRejectWrite)
+
+          refute_received {:effect_result, ^scheduler,
+                           %Outcome{request: %{handler: TaskRejectWrite}}}
 
           assert {:error, "Not sent: the editor is rejecting this task's changes."} =
                    AgentSession.send_prompt(session, "The backend still owns the write")
@@ -1118,7 +1129,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
   defp file_buffer(ctx, name, content, opts \\ []) do
     path = Path.join(ctx.dir, name)
     File.write!(path, content)
-    opts = [file_path: path, swap_dir: ctx.swap_dir, events_registry: ctx.events] ++ opts
+    opts = [file_path: path, events_registry: ctx.events] ++ Keyword.put_new(opts, :swap_dir, nil)
 
     buffer =
       start_supervised!({BufferProcess, opts}, id: {:buffer, name}, restart: :temporary)

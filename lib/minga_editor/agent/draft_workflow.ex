@@ -5,6 +5,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   alias MingaAgent.DraftAttachment
   alias MingaAgent.DraftSnapshot
   alias MingaAgent.Session
+  alias MingaAgent.Session.ConnectionSnapshot
   alias MingaAgent.Session.TurnExecution
 
   alias MingaEditor.Agent.{
@@ -1236,8 +1237,12 @@ defmodule MingaEditor.Agent.DraftWorkflow do
       when scheduler != nil do
     editor = self()
     selection = shown_model_selection(ui)
+    images_supported? = images_supported?(ui)
     project = state.interaction.project_server
-    read = fn -> send(editor, reply.(safe_resolve_mentions(project, text, selection))) end
+
+    read = fn ->
+      send(editor, reply.(safe_resolve_mentions(project, text, selection, images_supported?)))
+    end
 
     case Task.Supervisor.start_child(EffectScheduler.task_supervisor(scheduler), read) do
       {:ok, _worker} -> :ok
@@ -1249,17 +1254,28 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
   def read_mentions_off_editor(%State{} = state, text, ui, reply) do
     result =
-      safe_resolve_mentions(state.interaction.project_server, text, shown_model_selection(ui))
+      safe_resolve_mentions(
+        state.interaction.project_server,
+        text,
+        shown_model_selection(ui),
+        images_supported?(ui)
+      )
 
     send(self(), reply.(result))
     :ok
   end
 
-  @spec safe_resolve_mentions(GenServer.server(), String.t(), MingaAgent.ModelSelection.t() | nil) ::
+  @spec safe_resolve_mentions(
+          GenServer.server(),
+          String.t(),
+          MingaAgent.ModelSelection.t() | nil,
+          boolean()
+        ) ::
           {:ok, TurnExecution.content()} | {:error, String.t()}
-  defp safe_resolve_mentions(project, text, selection) do
+  defp safe_resolve_mentions(project, text, selection, images_supported?) do
     MingaAgent.FileMention.resolve_prompt(text, Minga.Project.workspace_root(project),
-      model_selection: selection
+      model_selection: selection,
+      images_supported?: images_supported?
     )
   rescue
     _error -> {:error, @unread_mentions}
@@ -1270,6 +1286,12 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   @spec shown_model_selection(UIState.t()) :: MingaAgent.ModelSelection.t() | nil
   defp shown_model_selection(%UIState{connection: %{model_selection: selection}}), do: selection
   defp shown_model_selection(%UIState{}), do: nil
+
+  @spec images_supported?(UIState.t()) :: boolean()
+  defp images_supported?(%UIState{connection: %ConnectionSnapshot{} = connection}),
+    do: ConnectionSnapshot.images?(connection)
+
+  defp images_supported?(%UIState{}), do: false
 
   @doc """
   Installs the content a worker read for a held press, then runs presses in order if the draft is ready. A mention that cannot be read drops its press, keeps its text in the composer and says why.

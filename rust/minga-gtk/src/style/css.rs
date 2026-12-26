@@ -38,7 +38,7 @@ pub fn stylesheet(roles: &RoleColors) -> String {
 /// The rules, which name colours only as `@minga_*`.
 pub fn rules() -> String {
     let mut css = String::new();
-    css.push_str(&format!("/* Values come from {}. */\n", metrics::SOURCE));
+    css.push_str("/* Shared chrome metrics come from docs/design_tokens.toml. */\n");
     css.push_str(&reset_and_base());
     css.push_str(&type_steps());
     css.push_str(&controls());

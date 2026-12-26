@@ -283,6 +283,44 @@ defmodule MingaAgent.FileMentionTest do
       assert message =~ "does not explicitly support image input"
     end
 
+    test "allows image input when an external provider declares images_supported?: true", %{
+      tmp_dir: dir,
+      root: root
+    } do
+      png_data = create_minimal_png()
+      File.write!(Path.join(dir, "ext.png"), png_data)
+
+      assert {:ok, [text_part, image_part]} =
+               FileMention.resolve_prompt("@ext.png inspect", root,
+                 model_selection: nil,
+                 images_supported?: true
+               )
+
+      assert text_part.type == :text
+      assert image_part.type == :image
+      assert image_part.data == png_data
+    end
+
+    test "explicit model_selection without images overrides images_supported?: true", %{
+      tmp_dir: dir,
+      root: root
+    } do
+      File.write!(Path.join(dir, "ext.png"), create_minimal_png())
+
+      no_image_selection =
+        MingaAgent.Test.ModelSelectionFixture.selection(
+          capabilities: %{tools: true, images: false, streaming: true}
+        )
+
+      assert {:error, message} =
+               FileMention.resolve_prompt("@ext.png inspect", root,
+                 model_selection: no_image_selection,
+                 images_supported?: true
+               )
+
+      assert message =~ "does not explicitly support image input"
+    end
+
     test "text-only mentions still return a string", %{tmp_dir: dir, root: root} do
       File.write!(Path.join(dir, "test.ex"), "code")
 

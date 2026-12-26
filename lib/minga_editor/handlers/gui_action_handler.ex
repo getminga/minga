@@ -799,14 +799,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     EditorState.reset_frontend_render_state(state)
   end
 
-  defp dispatch_action(
-         %{shell_runtime: %{state: %MingaEditor.Shell.Traditional.State{}}} = state,
-         {:observatory_inspect, pid_string}
-       ),
-       do: Observatory.inspect_process(state, pid_string)
-
-  defp dispatch_action(state, {:observatory_inspect, _pid_string}), do: state
-
   # Agent-chat pin intents (#2654 slice 2). A frontend that owns its transcript
   # scroll locally reports crossing the bottom threshold; the BEAM tracks the
   # pin flag as the authority without moving the offset, so a round-trip
