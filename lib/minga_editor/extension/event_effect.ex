@@ -19,9 +19,7 @@ defmodule MingaEditor.Extension.EventEffect do
   alias MingaEditor.Extension.EventEffect.Result
   alias MingaEditor.Extension.EventDispatcher
   alias MingaEditor.Extension.EventHandler
-  alias MingaEditor.Extension.RepositoryJob
   alias MingaEditor.Handlers.Notifications
-  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
 
   @resource :extension_editor_events
@@ -226,14 +224,8 @@ defmodule MingaEditor.Extension.EventEffect do
           EditorState.t()
   defp submit_jobs(state, jobs) do
     Enum.reduce(jobs, state, fn {source, job}, acc ->
-      case AsyncJob.cast(job) do
-        {:ok, async_job} ->
-          AsyncJob.submit(acc, source, async_job)
-
-        :error ->
-          {:ok, repo_job} = RepositoryJob.cast(job)
-          RepositoryJob.submit(acc, source, repo_job)
-      end
+      {:ok, async_job} = AsyncJob.cast(job)
+      AsyncJob.submit(acc, source, async_job)
     end)
   end
 
@@ -256,56 +248,12 @@ defmodule MingaEditor.Extension.EventEffect do
 
   @spec terminal_feedback(EditorState.t(), EventHandler.event(), atom(), term()) ::
           EditorState.t()
-  defp terminal_feedback(
-         state,
-         {:editor_action, :open_git_diff_for_path, _arguments},
-         :stale,
-         :editor_state_changed
-       ),
-       do: NoticeWorkflow.publish(state, "Editor context changed; retry opening the Git diff")
-
-  defp terminal_feedback(
-         state,
-         {:editor_action, :git_status_remote, _target},
-         :stale,
-         :editor_state_changed
-       ),
-       do: NoticeWorkflow.publish(state, "Editor context changed; retry the Git operation")
-
-  defp terminal_feedback(
-         state,
-         {:editor_action, :open_git_diff_for_path, _arguments},
-         status,
-         reason
-       ),
-       do: NoticeWorkflow.publish(state, "Git diff #{status}: #{bounded_inspect(reason)}")
-
-  defp terminal_feedback(
-         state,
-         {:editor_action, :git_status_remote, _target},
-         status,
-         reason
-       ),
-       do: NoticeWorkflow.publish(state, "Git operation #{status}: #{bounded_inspect(reason)}")
-
   defp terminal_feedback(state, _event, _status, _reason), do: state
 
   @spec interactive_failure(EditorState.t(), EventHandler.event()) :: EditorState.t()
-  defp interactive_failure(state, {:editor_action, :open_git_diff_for_path, _arguments}),
-    do: NoticeWorkflow.publish_failure(state, "GitExtended callback failed")
-
-  defp interactive_failure(state, {:editor_action, :git_status_remote, _target}),
-    do: NoticeWorkflow.publish_failure(state, "Git operation callback failed")
-
   defp interactive_failure(state, _event), do: state
 
   @spec interactive_unavailable(EditorState.t(), EventHandler.event()) :: EditorState.t()
-  defp interactive_unavailable(state, {:editor_action, :open_git_diff_for_path, _arguments}),
-    do: NoticeWorkflow.publish(state, "GitExtended is disabled or failed to load")
-
-  defp interactive_unavailable(state, {:editor_action, :git_status_remote, _target}),
-    do: NoticeWorkflow.publish(state, "Git operation unavailable")
-
   defp interactive_unavailable(state, _event), do: state
 
   @spec report_callback_failures(EventHandler.event(), [term()]) :: :ok

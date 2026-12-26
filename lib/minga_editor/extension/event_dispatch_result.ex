@@ -5,11 +5,10 @@ defmodule MingaEditor.Extension.EventDispatchResult do
 
   alias Minga.Extension.CallbackInvoker
   alias MingaEditor.Extension.AsyncJob
-  alias MingaEditor.Extension.RepositoryJob
   alias MingaEditor.State, as: EditorState
 
   @type status :: :handled | :not_matched | :callback_failed
-  @type job :: AsyncJob.t() | RepositoryJob.t()
+  @type job :: AsyncJob.t()
   @type scheduled_job :: {CallbackInvoker.source(), job()}
 
   @enforce_keys [:status, :state, :failures]

@@ -24,15 +24,29 @@ defmodule MingaEditor.Commands.ErrorCard do
   def run(%EditorState{} = state, letter) when is_binary(letter) do
     with %Notification{id: id} = card <-
            NotificationCenter.newest_error(state.feedback.notifications),
-         %Action{dispatch: {:command, command}} <- Notification.letter_action(card, letter) do
-      state
-      |> then(&%{&1 | feedback: Feedback.dismiss_notification(&1.feedback, id)})
-      |> MingaEditor.Commands.execute(command)
-      |> settled()
+         %Action{dispatch: dispatch} <- Notification.letter_action(card, letter) do
+      run_dispatch(state, id, dispatch)
     else
       _no_card_or_letter -> state
     end
   end
+
+  @spec run_dispatch(EditorState.t(), String.t(), Notification.Action.dispatch()) ::
+          EditorState.t()
+  defp run_dispatch(state, id, {:command, command}) do
+    state
+    |> then(&%{&1 | feedback: Feedback.dismiss_notification(&1.feedback, id)})
+    |> MingaEditor.Commands.execute(command)
+    |> settled()
+  end
+
+  defp run_dispatch(state, id, {:job, {source, job}}) do
+    state
+    |> then(&%{&1 | feedback: Feedback.dismiss_notification(&1.feedback, id)})
+    |> MingaEditor.Extension.AsyncJob.submit(source, job)
+  end
+
+  defp run_dispatch(state, _id, _dispatch), do: state
 
   @spec settled(EditorState.t() | {EditorState.t(), term()}) :: EditorState.t()
   defp settled({%EditorState{} = state, _action}), do: state

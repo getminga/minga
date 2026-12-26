@@ -223,7 +223,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
             home = model.ui.empty_state
             assert home.composer_focused?
             actions = section(model, :next).items
-            assert Enum.find(actions, &(&1.label == "Git status")).chord == ""
+            refute Enum.any?(actions, &(&1.label == "Git status"))
             assert Enum.find(actions, &(&1.label == "Switch project")).chord == ""
             model
           end)
@@ -278,7 +278,6 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
             &assert_actions(&1, [
               {"SPC SPC", "Find a file"},
               {"SPC o p", "File tree"},
-              {"", "Git status"},
               {"SPC p p", "Switch project"}
             ])
           ),

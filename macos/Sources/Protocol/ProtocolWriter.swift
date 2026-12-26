@@ -378,18 +378,6 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
                 return .invalidPayload("Moving an inline object requires a displayed landing position")
             }
             return nil
-        case .gitCommit(let panelID, let message), .gitCommitAmend(let panelID, let message):
-            guard panelID != 0 else { return .invalidPayload("Git action requires a displayed panel") }
-            return oversizedString(message, limit: Int(UInt16.max))
-        case .gitStageAll(let panelID), .gitUnstageAll(let panelID),
-             .gitPush(let panelID), .gitPull(let panelID), .gitFetch(let panelID):
-            return panelID == 0 ? .invalidPayload("Git action requires a displayed panel") : nil
-        case .gitStageFile(let target), .gitUnstageFile(let target), .gitDiscardFile(let target),
-             .gitOpenFile(let target), .gitOpenDiff(let target):
-            guard target.panelID != 0, target.section <= 3 else {
-                return .invalidPayload("Git action requires a displayed panel and row")
-            }
-            return oversizedString(target.path, limit: Int(UInt16.max))
         case .findPasteboardSearch(let text, _):
             return oversizedString(text, limit: Int(UInt16.max))
         case .configUpdate(let key, let value):
@@ -419,8 +407,6 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
             return inputSeq > 0 ? nil : .invalidPayload("Horizontal pan requires a positive input sequence")
         case .inputBarrier(let sequence):
             return sequence > 0 ? nil : .invalidPayload("Input barrier requires a positive input sequence")
-        case .gitPullAndRetry(let toastID):
-            return toastID > 0 ? nil : .invalidPayload("Git retry requires a positive toast identity")
         case .actMenuTarget(.fileTree(_, let itemID)), .actMenuTarget(.tasksDrawer(let itemID, _)):
             return oversizedString(itemID, limit: Int(UInt16.max))
         case .actMenuTarget(.approval(let sessionID, let requestID, let toolCallID)):

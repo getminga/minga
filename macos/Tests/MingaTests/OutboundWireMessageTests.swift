@@ -33,8 +33,8 @@ struct OutboundWireMessageTests {
         case systemDidWake, systemWillUnmount, powerThermalState, commandCopy, commandCut, agentToolApproval, agentToolToggle
         case agentReadRetainedOutput, agentOpenTranscriptSource, agentFolderRecovery, agentComposerSubmit, agentComposerQueue
         case agentQueueAction, subagentPeek, agentQuestionAction, agentStopTurn, agentReviewOpen, agentContinueTurn, agentStartRemedy, executeCommand
-        case openFile, dropFiles, inlineObjectAction, gitStageFile, gitUnstageFile, gitDiscardFile, gitStageAll, gitUnstageAll, gitCommit
-        case gitOpenFile, gitOpenDiff, gitPush, gitPull, gitFetch, gitCommitAmend, gitPullAndRetry, spaceLeaderGesture, whichKeyPress
+        case openFile, dropFiles, inlineObjectAction
+        case spaceLeaderGesture, whichKeyPress
         case whichKeyBack, findPasteboardSearch, chatScrolledAwayFromBottom, chatReturnedToBottom, chatVisibleAnchor, scrollToLine, scrollToVisualRank
         case foldToggleAtLine, focusWindow, paneRowFit, configQuery, configUpdate, notificationDismiss, notificationAction
         case fontSizeAdjust, searchFocus, searchQuery, searchNext, searchPrevious, searchReplace, searchReplaceAll
@@ -128,19 +128,6 @@ struct OutboundWireMessageTests {
             case .openFile: self = .openFile
             case .dropFiles: self = .dropFiles
             case .inlineObjectAction: self = .inlineObjectAction
-            case .gitStageFile: self = .gitStageFile
-            case .gitUnstageFile: self = .gitUnstageFile
-            case .gitDiscardFile: self = .gitDiscardFile
-            case .gitStageAll: self = .gitStageAll
-            case .gitUnstageAll: self = .gitUnstageAll
-            case .gitCommit: self = .gitCommit
-            case .gitOpenFile: self = .gitOpenFile
-            case .gitOpenDiff: self = .gitOpenDiff
-            case .gitPush: self = .gitPush
-            case .gitPull: self = .gitPull
-            case .gitFetch: self = .gitFetch
-            case .gitCommitAmend: self = .gitCommitAmend
-            case .gitPullAndRetry: self = .gitPullAndRetry
             case .spaceLeaderGesture: self = .spaceLeaderGesture
             case .whichKeyPress: self = .whichKeyPress
             case .whichKeyBack: self = .whichKeyBack
@@ -170,7 +157,6 @@ struct OutboundWireMessageTests {
     }
 
     private static let maxU64 = UInt64.max
-    private static let gitTarget = GitStatusEntryTarget(panelID: 7, path: "lib/a:b/café.ex", section: 0)
     private static let textTarget = EditorTextTarget(windowID: 3, presentationID: 9, rowIndex: 10, rowID: 11, utf16Offset: 12)
     private static let caretTarget = EditorTextTarget(windowID: 3, presentationID: 9, rowIndex: 100, rowID: maxU64, utf16Offset: 4)
     private static let multibyte = "Café λ 日本語 🚀"
@@ -373,20 +359,6 @@ struct OutboundWireMessageTests {
         (.inlineObjectAction(objectID: 7, intent: .remove), .fixture("gui_action.inline_object_action.remove")),
         (.inlineObjectAction(objectID: 7, intent: .actMenu), .fixture("gui_action.inline_object_action.menu")),
         (.inlineObjectAction(objectID: 7, intent: .move(textTarget)), .fixture("gui_action.inline_object_action.move")),
-        (.gitStageFile(gitTarget), .fixture("gui_action.git_stage_file.section_0")),
-        (.gitUnstageFile(gitTarget), .fixture("gui_action.git_unstage_file.section_0")),
-        (.gitDiscardFile(gitTarget), .fixture("gui_action.git_discard_file.section_0")),
-        (.gitOpenFile(gitTarget), .fixture("gui_action.git_open_file.section_0")),
-        (.gitOpenDiff(GitStatusEntryTarget(panelID: 7, path: "lib/a:b/café.ex", section: 3)), .fixture("gui_action.git_open_diff.section_3")),
-        (.gitStageAll(panelID: maxU64), .fixture("gui_action.git_stage_all.typical")),
-        (.gitUnstageAll(panelID: maxU64), .fixture("gui_action.git_unstage_all.typical")),
-        (.gitCommit(panelID: 7, message: "fix: λ\n\nbody"), .fixture("gui_action.git_commit.commit")),
-        // macOS amends through git_commit's amend flag, the form its git panel has always sent.
-        (.gitCommitAmend(panelID: 7, message: ""), .fixture("gui_action.git_commit.amend")),
-        (.gitPush(panelID: maxU64), .fixture("gui_action.git_push.typical")),
-        (.gitPull(panelID: maxU64), .fixture("gui_action.git_pull.typical")),
-        (.gitFetch(panelID: maxU64), .fixture("gui_action.git_fetch.typical")),
-        (.gitPullAndRetry(toastID: maxU64), .fixture("gui_action.git_pull_and_retry.typical")),
         (.spaceLeaderGesture(.begin), .fixture("gui_action.space_leader_gesture.begin")),
         (.spaceLeaderGesture(.tap), .fixture("gui_action.space_leader_gesture.tap")),
         (.spaceLeaderGesture(.repeatInitial), .fixture("gui_action.space_leader_gesture.repeat_initial")),
