@@ -58,6 +58,7 @@ struct Presented {
     text_x: f64,
     top_px: f64,
     scroll_left: u16,
+    metrics: Option<CellMetrics>,
     chip: Option<(graphene::Rect, String)>,
     /// The caret's row and the column it was drawn at, after the end-of-row clamp.
     caret: Option<(usize, u16)>,
@@ -137,6 +138,7 @@ mod imp {
         pub(super) state: RefCell<State>,
         pub(super) grid_callbacks: RefCell<Vec<GridCallback>>,
         pub(super) pointer_callbacks: RefCell<Vec<PointerCallback>>,
+        pub(super) drawn_callback: RefCell<Option<Box<dyn Fn()>>>,
         pub(super) caret_callbacks: RefCell<Vec<CaretCallback>>,
         pub(super) reduce_motion_handler: RefCell<Option<glib::SignalHandlerId>>,
     }
@@ -422,6 +424,11 @@ impl EditorView {
             .pointer_callbacks
             .borrow_mut()
             .push(Box::new(callback));
+    }
+
+    /// Installs the pane's callback for publication of its drawn hit geometry.
+    pub(crate) fn on_drawn(&self, callback: impl Fn() + 'static) {
+        *self.imp().drawn_callback.borrow_mut() = Some(Box::new(callback));
     }
 
     /// Calls `callback` after a draw that moved the caret, with the caret's cell in widget coordinates, or `None` when no caret is drawn. The shell gives it to the input method, so its candidate window opens at the caret.
@@ -754,7 +761,7 @@ impl EditorView {
     pub fn cell_at(&self, x: f64, y: f64) -> PointerCell {
         let state = self.state();
         let presented = &state.presented;
-        let Some(metrics) = state.metrics else {
+        let Some(metrics) = presented.metrics else {
             return PointerCell {
                 row: 0,
                 col: 0,
@@ -784,6 +791,13 @@ impl EditorView {
         bounds
             .contains_point(&graphene::Point::new(x as f32, y as f32))
             .then(|| target.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn draw_for_test(&self) {
+        self.font_changed();
+        self.allocate(640, 400, -1, None);
+        self.draw(&gtk::Snapshot::new());
     }
 
     fn draw(&self, snapshot: &gtk::Snapshot) {
@@ -1279,6 +1293,7 @@ impl EditorView {
             text_x,
             top_px,
             scroll_left,
+            metrics: Some(metrics),
             chip,
             caret: resolved_caret,
         };
@@ -1350,6 +1365,9 @@ impl EditorView {
         let label = state.accessible.label.clone();
         drop(guard);
 
+        if let Some(callback) = self.imp().drawn_callback.borrow().as_ref() {
+            callback();
+        }
         if caret_moved {
             // Outside the draw, so a callback may touch any widget.
             let weak = self.downgrade();
