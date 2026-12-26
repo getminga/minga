@@ -2127,10 +2127,11 @@ defmodule MingaAgent.SessionStoreTest do
             "title" => "Hello, how are you?",
             "model_name" => "claude-sonnet-4",
             "messages" => [
+              %{"type" => "system", "text" => "Session started", "level" => "info"},
               %{"type" => "user", "text" => "Hello, how are you?"},
               %{"type" => "assistant", "text" => "I'm doing great!"}
             ],
-            "message_ids" => [20, 30]
+            "message_ids" => [10, 20, 30]
           })
 
         File.write!(fixture_path(dir, id), JSON.encode!(record))
