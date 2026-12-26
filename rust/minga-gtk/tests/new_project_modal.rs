@@ -263,9 +263,17 @@ fn child() {
 
     let mut measured = Vec::new();
     for (seq, (name, payload)) in (1u32..).zip(states) {
+        let is_submitting = payload.submitting != 0;
         chrome = stage_modal(&mut model, &chrome, seq, &frappe.roles, payload);
         modal.present(&chrome);
         settle(&win);
+
+        if !is_submitting {
+            assert!(
+                modal.entry_has_focus(),
+                "{name}: path entry must hold GTK focus when not submitting"
+            );
+        }
 
         assert_eq!(
             overlay.width(),

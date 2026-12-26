@@ -272,7 +272,7 @@ impl NewProjectModal {
             .propagate_natural_height(true)
             .min_content_width(0)
             .min_content_height(0)
-            .can_focus(false)
+            .focusable(false)
             .overflow(gtk::Overflow::Hidden)
             .halign(gtk::Align::Start)
             .valign(gtk::Align::Start)
