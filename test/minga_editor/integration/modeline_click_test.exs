@@ -207,8 +207,9 @@ defmodule MingaEditor.Integration.ModelineClickTest do
                "limits"
 
       with_drawer = Session.click(still_open, {:gui_action, {:execute_command, "agent_tasks"}})
-      assert Session.model(with_drawer).ui.tasks_drawer.visible?
-      assert Session.model(with_drawer).ui.tasks_drawer.focused?
+      sidebar = Minga.Test.Storyboard.Model.sessions_sidebar(Session.model(with_drawer))
+      assert sidebar != nil and sidebar.offer > 0
+      assert sidebar.focused?
     after
       Session.stop(session)
     end
@@ -335,7 +336,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
       |> Session.press("gg")
 
     try do
-      {inspected, {:hover_open_action, _, {:link, id}}} = source_action(session, :review_reject)
+      {inspected, {:surface_action, 128, _, "link", id}} = source_action(session, :review_reject)
 
       {_, _, {:modeline, %{segment: %{target: target}}}} =
         elem(inspection(inspected).links, id - 2)
@@ -462,7 +463,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
       |> Tuple.to_list()
       |> Enum.find_index(fn {_, _, {:modeline, %{segment: segment}}} -> segment.id == id end)
 
-    {session, {:hover_open_action, popup.offer_id, {:link, index + 2}}}
+    {session, {:surface_action, 128, popup.offer_id, "link", index + 2}}
   end
 
   defp keep_and_wait(session, buffer, keys) do
@@ -486,7 +487,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
       |> Session.press("gg")
 
     try do
-      {inspected, {:hover_open_action, _, {:link, id}}} = source_action(session, :review_reject)
+      {inspected, {:surface_action, 128, _, "link", id}} = source_action(session, :review_reject)
 
       {_, _, {:modeline, %{segment: %{target: target}}}} =
         elem(inspection(inspected).links, id - 2)

@@ -92,7 +92,7 @@ Global agent keys stay flat under `SPC a` with `SPC a x` for buffer context. Swi
 
 ```
 SPC a  Agent
-  a  Switch agent       l  Agents                 t  New background agent
+  a  Sessions           l  Agents                 t  New background agent
   i  Inspect subagent   s  Stop                   n  New agent
   v  Agent split        ?  Ask about this         e  Rewrite selection
   r  Review changes     y  Keep change            d  Reject change
@@ -102,8 +102,8 @@ SPC a  Agent
 
 | Keys | Action | Status |
 |---|---|---|
-| `SPC a a` / `SPC '` | Switch between live, saved, and archived agents | shipped (#5994) |
-| `SPC a l` | Agents drawer | shipped; was `SPC a a` (Tasks) |
+| `SPC a a` / `SPC '` | Switch between live, saved, and archived sessions (`Sessions` switcher) | shipped (#5994), renamed (#6187) |
+| `SPC a l` | Toggle and focus the left `Sessions` sidebar (`StructuredList` sidebar) | target (#6186 / #6189); replaces `*minga-tasks*` drawer on GUI |
 | `SPC a n` | New agent: start a new, empty agent with the composer focused | shipped (#5293); was "New conversation" |
 | `SPC a ]` / `SPC a [` | Next or previous agent, in the order they were opened | shipped (#5335) |
 | `SPC a t` | New background agent (the minibuffer prompt, also from a Visual selection) | shipped (#5293); was `SPC a n` ("New task") |

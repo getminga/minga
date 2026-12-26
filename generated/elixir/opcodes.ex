@@ -7,7 +7,7 @@ defmodule Minga.Protocol.Opcodes do
 
   # Protocol version
   @spec protocol_version() :: non_neg_integer()
-  def protocol_version, do: 132
+  def protocol_version, do: 135
 
   # Input
   @spec key_press() :: non_neg_integer()
@@ -220,12 +220,6 @@ defmodule Minga.Protocol.Opcodes do
   # Gui Semantic
   @spec gui_window_content() :: non_neg_integer()
   def gui_window_content, do: 0x80
-  @spec gui_hover_popup() :: non_neg_integer()
-  def gui_hover_popup, do: 0x81
-  @spec gui_signature_help() :: non_neg_integer()
-  def gui_signature_help, do: 0x82
-  @spec gui_float_popup() :: non_neg_integer()
-  def gui_float_popup, do: 0x83
   @spec gui_split_separators() :: non_neg_integer()
   def gui_split_separators, do: 0x84
   @spec gui_git_status() :: non_neg_integer()
@@ -234,8 +228,6 @@ defmodule Minga.Protocol.Opcodes do
   def gui_agent_transcript, do: 0x86
   @spec gui_request() :: non_neg_integer()
   def gui_request, do: 0x87
-  @spec gui_hover_action() :: non_neg_integer()
-  def gui_hover_action, do: 0x96
   @spec gui_config_state() :: non_neg_integer()
   def gui_config_state, do: 0x97
   @spec gui_menu_bar() :: non_neg_integer()
@@ -248,8 +240,6 @@ defmodule Minga.Protocol.Opcodes do
   def gui_edit_timeline, do: 0x9B
   @spec gui_extension_overlay() :: non_neg_integer()
   def gui_extension_overlay, do: 0x9C
-  @spec gui_extension_panel() :: non_neg_integer()
-  def gui_extension_panel, do: 0x9D
   @spec gui_search_state() :: non_neg_integer()
   def gui_search_state, do: 0x9E
   @spec gui_sidebars() :: non_neg_integer()
@@ -286,8 +276,6 @@ defmodule Minga.Protocol.Opcodes do
   def gui_act_menu, do: 0xB1
   @spec gui_file_location_action() :: non_neg_integer()
   def gui_file_location_action, do: 0xB2
-  @spec gui_output_drawer() :: non_neg_integer()
-  def gui_output_drawer, do: 0xB4
   @spec gui_task_review() :: non_neg_integer()
   def gui_task_review, do: 0xB6
   @spec gui_drop_result() :: non_neg_integer()
@@ -296,8 +284,6 @@ defmodule Minga.Protocol.Opcodes do
   def gui_which_key_panel, do: 0xB8
   @spec gui_agent_transcript_details() :: non_neg_integer()
   def gui_agent_transcript_details, do: 0xB9
-  @spec gui_install_output_drawer() :: non_neg_integer()
-  def gui_install_output_drawer, do: 0xBA
   @spec gui_structured_list() :: non_neg_integer()
   def gui_structured_list, do: 0xBB
   @spec gui_popover_card() :: non_neg_integer()
@@ -365,8 +351,6 @@ defmodule Minga.Protocol.Opcodes do
   def gui_action_git_commit_amend, do: 0x3B
   @spec gui_action_git_pull_and_retry() :: non_neg_integer()
   def gui_action_git_pull_and_retry, do: 0x3C
-  @spec gui_action_hover_open_action() :: non_neg_integer()
-  def gui_action_hover_open_action, do: 0x3F
   @spec gui_action_file_tree_drop() :: non_neg_integer()
   def gui_action_file_tree_drop, do: 0x40
   @spec gui_action_fold_toggle_at_line() :: non_neg_integer()
@@ -387,8 +371,6 @@ defmodule Minga.Protocol.Opcodes do
   def gui_action_observatory_inspect, do: 0x4D
   @spec gui_action_font_size_adjust() :: non_neg_integer()
   def gui_action_font_size_adjust, do: 0x4E
-  @spec gui_action_extension_panel_action() :: non_neg_integer()
-  def gui_action_extension_panel_action, do: 0x50
   @spec gui_action_search_query() :: non_neg_integer()
   def gui_action_search_query, do: 0x51
   @spec gui_action_search_next() :: non_neg_integer()
@@ -403,8 +385,6 @@ defmodule Minga.Protocol.Opcodes do
   def gui_action_search_dismiss, do: 0x56
   @spec gui_action_extension_action() :: non_neg_integer()
   def gui_action_extension_action, do: 0x58
-  @spec gui_action_float_popup_dismiss() :: non_neg_integer()
-  def gui_action_float_popup_dismiss, do: 0x59
   @spec gui_action_system_will_unmount() :: non_neg_integer()
   def gui_action_system_will_unmount, do: 0x5A
   @spec gui_action_empty_state_activate() :: non_neg_integer()
@@ -467,10 +447,6 @@ defmodule Minga.Protocol.Opcodes do
   def gui_action_review_ribbon_act, do: 0x79
   @spec gui_action_act_menu_target() :: non_neg_integer()
   def gui_action_act_menu_target, do: 0x7A
-  @spec gui_action_output_drawer_action() :: non_neg_integer()
-  def gui_action_output_drawer_action, do: 0x7C
-  @spec gui_action_hover_focus() :: non_neg_integer()
-  def gui_action_hover_focus, do: 0x7E
   @spec gui_action_agent_folder_recovery() :: non_neg_integer()
   def gui_action_agent_folder_recovery, do: 0x7F
   @spec gui_action_drop_files() :: non_neg_integer()
@@ -483,62 +459,12 @@ defmodule Minga.Protocol.Opcodes do
   def gui_action_agent_open_transcript_source, do: 0x81
   @spec gui_action_pane_row_fit() :: non_neg_integer()
   def gui_action_pane_row_fit, do: 0x86
-  @spec gui_action_install_output_drawer_action() :: non_neg_integer()
-  def gui_action_install_output_drawer_action, do: 0x87
   @spec gui_action_chat_visible_anchor() :: non_neg_integer()
   def gui_action_chat_visible_anchor, do: 0x88
   @spec gui_action_surface_action() :: non_neg_integer()
   def gui_action_surface_action, do: 0x89
   @spec gui_action_surface_action_payload() :: non_neg_integer()
   def gui_action_surface_action_payload, do: 0x8A
-  @spec gui_action_empty_state_composer_focus() :: non_neg_integer()
-  def gui_action_empty_state_composer_focus, do: 0x8B
-  @spec gui_action_empty_state_composer_change() :: non_neg_integer()
-  def gui_action_empty_state_composer_change, do: 0x8C
-  @spec gui_action_empty_state_composer_submit() :: non_neg_integer()
-  def gui_action_empty_state_composer_submit, do: 0x8D
-  @spec gui_action_empty_state_composer_insert_newline() :: non_neg_integer()
-  def gui_action_empty_state_composer_insert_newline, do: 0x8E
-  @spec gui_action_empty_state_pick_model() :: non_neg_integer()
-  def gui_action_empty_state_pick_model, do: 0x8F
-  @spec gui_action_empty_state_review() :: non_neg_integer()
-  def gui_action_empty_state_review, do: 0x90
-  @spec gui_action_new_project_modal_change() :: non_neg_integer()
-  def gui_action_new_project_modal_change, do: 0x91
-  @spec gui_action_new_project_modal_submit() :: non_neg_integer()
-  def gui_action_new_project_modal_submit, do: 0x92
-  @spec gui_action_new_project_modal_cancel() :: non_neg_integer()
-  def gui_action_new_project_modal_cancel, do: 0x93
-  @spec gui_action_onboarding_select_step() :: non_neg_integer()
-  def gui_action_onboarding_select_step, do: 0x94
-  @spec gui_action_onboarding_next() :: non_neg_integer()
-  def gui_action_onboarding_next, do: 0x95
-  @spec gui_action_onboarding_back() :: non_neg_integer()
-  def gui_action_onboarding_back, do: 0x96
-  @spec gui_action_onboarding_finish() :: non_neg_integer()
-  def gui_action_onboarding_finish, do: 0x97
-  @spec gui_action_onboarding_skip() :: non_neg_integer()
-  def gui_action_onboarding_skip, do: 0x98
-  @spec gui_action_onboarding_cancel() :: non_neg_integer()
-  def gui_action_onboarding_cancel, do: 0x99
-  @spec gui_action_onboarding_set_editing_model() :: non_neg_integer()
-  def gui_action_onboarding_set_editing_model, do: 0x9A
-  @spec gui_action_onboarding_set_theme() :: non_neg_integer()
-  def gui_action_onboarding_set_theme, do: 0x9B
-  @spec gui_action_onboarding_set_font_family() :: non_neg_integer()
-  def gui_action_onboarding_set_font_family, do: 0x9C
-  @spec gui_action_onboarding_custom_font_focus() :: non_neg_integer()
-  def gui_action_onboarding_custom_font_focus, do: 0x9D
-  @spec gui_action_onboarding_custom_font_change() :: non_neg_integer()
-  def gui_action_onboarding_custom_font_change, do: 0x9E
-  @spec gui_action_onboarding_set_font_size() :: non_neg_integer()
-  def gui_action_onboarding_set_font_size, do: 0x9F
-  @spec gui_action_onboarding_set_font_ligatures() :: non_neg_integer()
-  def gui_action_onboarding_set_font_ligatures, do: 0xA0
-  @spec gui_action_onboarding_copy_config_preview() :: non_neg_integer()
-  def gui_action_onboarding_copy_config_preview, do: 0xA1
-  @spec gui_action_onboarding_set_available_fonts() :: non_neg_integer()
-  def gui_action_onboarding_set_available_fonts, do: 0xA2
   @spec gui_action_onboarding_toggle_ai_plugin() :: non_neg_integer()
   def gui_action_onboarding_toggle_ai_plugin, do: 0xA3
   @spec gui_action_onboarding_set_apple_intelligence() :: non_neg_integer()

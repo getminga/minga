@@ -289,9 +289,9 @@ defmodule Minga.Storyboard.MingaStateTest do
 
   test "empty Review's recovery rows and global leaders run the offered commands" do
     for {keys, surface} <- [
-          {"↩", :tasks_drawer},
+          {"↩", :sessions_sidebar},
           {"j ↩", :minibuffer},
-          {"SPC a l", :tasks_drawer},
+          {"SPC a l", :sessions_sidebar},
           {"SPC a t", :minibuffer}
         ] do
       session = Registry.drive("minga.review.empty")
@@ -301,7 +301,7 @@ defmodule Minga.Storyboard.MingaStateTest do
         assert surface in model.surfaces
 
         case surface do
-          :tasks_drawer -> assert model.ui.tasks_drawer.focused?
+          :sessions_sidebar -> assert Model.sessions_sidebar(model).focused?
           :minibuffer -> assert model.minibuffer_prompt =~ "New background agent ›"
         end
       after
@@ -474,7 +474,7 @@ defmodule Minga.Storyboard.MingaStateTest do
       session =
         Session.click(
           session,
-          {:gui_action, {:hover_open_action, popup.offer_id, {:link, task_link}}}
+          {:gui_action, {:surface_action, 128, popup.offer_id, "link", task_link}}
         )
 
       assert EditorCase.editor_state(ctx).shell_runtime.state.hover_popup.offer_id ==
@@ -522,7 +522,7 @@ defmodule Minga.Storyboard.MingaStateTest do
       Call.replace_state(ctx.editor, &NoticeWorkflow.publish(&1, "Replacement recovery"))
 
       session =
-        Session.click(session, {:gui_action, {:hover_open_action, fresh.offer_id, {:link, 2}}})
+        Session.click(session, {:gui_action, {:surface_action, 128, fresh.offer_id, "link", 2}})
 
       refute Session.model(session).ui.picker.visible?
 
@@ -534,7 +534,7 @@ defmodule Minga.Storyboard.MingaStateTest do
       session =
         Session.click(
           session,
-          {:gui_action, {:hover_open_action, fresh.offer_id, {:link, fresh_link}}}
+          {:gui_action, {:surface_action, 128, fresh.offer_id, "link", fresh_link}}
         )
 
       assert Conversations.focused_id(EditorCase.editor_state(ctx)) == reviewed_id

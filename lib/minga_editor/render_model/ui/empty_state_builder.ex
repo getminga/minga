@@ -84,7 +84,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
   @doc """
   Returns true when Home is both the active displayed window and not covered by a modal (such as `:onboarding` or `:new_project`).
   """
-  @spec home_actionable?(Context.t() | EditorState.t()) :: boolean()
+  @spec home_actionable?(EditorState.t()) :: boolean()
   def home_actionable?(state), do: home_displayed?(state) and no_covering_modal?(state)
 
   @spec no_covering_modal?(map()) :: boolean()
@@ -202,6 +202,8 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
       note: truncate_utf8(note, @max_detail_bytes),
       composer_focused?: home.composer_focused?,
       composer_text: "",
+      composer_generation: home.composer_generation,
+      composer_acknowledged_edit_seq: home.composer_acknowledged_edit_seq,
       composer_target_label: composer_target_label,
       composer_is_scratch?: composer_is_scratch?,
       composer_placeholder:

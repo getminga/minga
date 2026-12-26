@@ -27,7 +27,7 @@ defmodule Minga.Remote.SetupUpgradeTest do
 
       assert {:ok,
               %Target{
-                server_name: "alice@devbox",
+                server_name: "alice@devbox:2222",
                 ssh_url: %{user: "alice", host: "devbox", port: 2222},
                 server_entry: nil
               }} = Target.resolve("ssh://alice@devbox:2222", config_path)

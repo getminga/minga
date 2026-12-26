@@ -149,7 +149,7 @@ defmodule Minga.Command.Registry do
     ArgumentError -> []
   end
 
-  @doc "Resets the registry to built-in commands only."
+  @doc "Resets the registry to built-in commands only without interrupting built-in lookups."
   @spec reset() :: :ok
   @spec reset(server()) :: :ok
   def reset, do: reset(__MODULE__)
@@ -170,7 +170,7 @@ defmodule Minga.Command.Registry do
 
   @impl true
   def handle_continue(:populate, table) do
-    populate_from_providers(table)
+    :ets.insert(table, builtin_rows())
     {:noreply, table}
   end
 
@@ -192,8 +192,16 @@ defmodule Minga.Command.Registry do
   end
 
   def handle_call(:reset, _from, table) do
-    :ets.delete_all_objects(table)
-    populate_from_providers(table)
+    rows = builtin_rows()
+    builtin_names = Map.new(rows, fn {name, :builtin, _command} -> {name, true} end)
+
+    # Lookups read ETS directly, so install the defaults before removing other commands.
+    :ets.insert(table, rows)
+
+    :ets.select_delete(table, [
+      {{:"$1", :_, :_}, [{:not, {:is_map_key, :"$1", {:const, builtin_names}}}], [true]}
+    ])
+
     {:reply, :ok, table}
   end
 
@@ -209,13 +217,13 @@ defmodule Minga.Command.Registry do
     end
   end
 
-  @spec populate_from_providers(atom()) :: :ok
-  defp populate_from_providers(table) do
+  @spec builtin_rows() :: [{atom(), :builtin, Command.t()}]
+  defp builtin_rows do
     commands = Enum.flat_map(@command_modules, & &1.__commands__())
 
-    case insert_commands(table, :builtin, commands) do
+    case validate_command_names(commands) do
       :ok ->
-        :ok
+        Enum.map(commands, fn %Command{name: name} = cmd -> {name, :builtin, cmd} end)
 
       {:error, reason} ->
         raise CompileError, description: "Invalid built-in commands: #{inspect(reason)}"

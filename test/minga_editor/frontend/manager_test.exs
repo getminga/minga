@@ -569,7 +569,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       current = Minga.Protocol.Opcodes.protocol_version()
       previous = current - 1
-      assert current == 132
+      assert current == 135
       send_port_data(pid, fake_port, ready_packet(120, 40, previous))
 
       assert_receive {:port_command, <<0x18, msg_len::16, message::binary-size(msg_len)>>}
@@ -2096,16 +2096,10 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       assert_receive {:minga_input, {:ready, 80, 24, 0, :new_connection}}
 
-      # Admit (1, 10) without acknowledging it and without calling report_frame_timeout/3
-      token = Call.state(pid).output_pressure.in_flight_timeout_token
-
+      # Do not acknowledge the frame or report a timeout. The Manager must write the probe on its own.
+      begin_frame = Minga.Protocol.Opcodes.begin_frame()
       assert :accepted = Manager.send_render_commands(name, frame_commands(10, 0, 1))
-      assert_receive {:manager_timeout_write, _}
-      timer_token = Call.state(pid).output_pressure.in_flight_timeout_token
-      assert is_reference(timer_token)
-      assert token == nil
-
-      # Wait deterministically for Manager's own frame_ack_timeout_ms timer to emit the reset probe
+      assert_receive {:manager_timeout_write, <<^begin_frame, _::binary>>}
       assert_receive {:manager_timeout_write, <<0x63, probe_epoch::32>>}
       assert probe_epoch > initial_epoch
 

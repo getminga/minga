@@ -120,9 +120,9 @@ defmodule MingaEditor.OnboardingTest do
   end
 
   describe "steps, drafts, live previews, and rollback" do
-    test "registers [:keys, :appearance], jumps directly preserving drafts, and shows Finish on final step" do
+    test "registers [:keys, :appearance, :ai, :integrations] on macOS, jumps directly preserving drafts, and shows Finish on final step" do
       ctx = start_editor("")
-      st = open_setup(state(ctx))
+      st = open_setup(state(ctx), platform: :macos)
 
       st = OnboardingCommands.set_editing_model(st, :cua)
 
@@ -133,7 +133,49 @@ defmodule MingaEditor.OnboardingTest do
       onb = current_onboarding(st)
       assert onb.active_step == :appearance
       assert onb.editing_model == :cua
+
+      assert OnboardingBuilder.build_model(onb, nil, :macos).nav.next_label ==
+               "Next: AI and models"
+
+      st = OnboardingCommands.select_step(st, "ai")
+      onb = current_onboarding(st)
+      assert onb.active_step == :ai
+      assert onb.editing_model == :cua
+
+      assert OnboardingBuilder.build_model(onb, nil, :macos).nav.next_label ==
+               "Next: Integrations"
+
+      st = OnboardingCommands.select_step(st, "integrations")
+      onb = current_onboarding(st)
+      assert onb.active_step == :integrations
+      assert onb.editing_model == :cua
       assert OnboardingBuilder.build_model(onb, nil, :macos).nav.next_label == "Finish"
+    end
+
+    test "registers [:keys, :appearance, :ai, :integrations] on GTK4 and updates preceding footers" do
+      ctx = start_editor("")
+      st = open_setup(state(ctx), platform: :gtk4)
+
+      assert current_onboarding(st).steps == [:keys, :appearance, :ai, :integrations]
+
+      assert OnboardingBuilder.build_model(current_onboarding(st), nil, :gtk4).nav.next_label ==
+               "Next: Appearance"
+
+      st = OnboardingCommands.select_step(st, "appearance")
+
+      assert OnboardingBuilder.build_model(current_onboarding(st), nil, :gtk4).nav.next_label ==
+               "Next: AI and models"
+
+      st = OnboardingCommands.select_step(st, "ai")
+
+      assert OnboardingBuilder.build_model(current_onboarding(st), nil, :gtk4).nav.next_label ==
+               "Next: Integrations"
+
+      st = OnboardingCommands.select_step(st, "integrations")
+      assert current_onboarding(st).active_step == :integrations
+
+      assert OnboardingBuilder.build_model(current_onboarding(st), nil, :gtk4).nav.next_label ==
+               "Finish"
     end
 
     test "clamps font size to 6..72 pt and computes custom_font_status case-insensitively" do

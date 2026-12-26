@@ -10,7 +10,9 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
   alias Minga.Test.HeadlessPort
   alias MingaEditor.Agent.{PromptBuffer, UIState}
   alias MingaEditor.Frontend.Protocol
+  alias MingaEditor.PromptUI
   alias MingaEditor.Shell.Traditional.Workflow
+  alias MingaEditor.UI.Prompt.ProjectAdd
 
   setup :verify_on_exit!
 
@@ -299,12 +301,14 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
   test "a reopened project prompt rejects the earlier pending paste", %{clipboard: clipboard} do
     hold_reads()
     ctx = start_editor("ordinary document", clipboard_server: clipboard)
-    assert :ok = Call.call(ctx.editor, {:api_execute_command, :project_add})
+    Call.replace_state(ctx.editor, &open_empty_project_prompt/1)
     paste(ctx)
     assert_receive {:read_started, worker}
 
-    _ = Call.replace_state(ctx.editor, &MingaEditor.PromptUI.close/1)
-    assert :ok = Call.call(ctx.editor, {:api_execute_command, :project_add})
+    Call.replace_state(ctx.editor, fn state ->
+      state |> PromptUI.close() |> open_empty_project_prompt()
+    end)
+
     {:prompt, %{prompt_ui: current}} = editor_state(ctx).shell_runtime.state.modal
 
     ref = barrier(ctx, 212, fn -> send(ctx.editor, {:minga_input, {:key_press, ?x, 0, 212}}) end)
@@ -319,7 +323,7 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
   test "a pending paste remains valid for the unchanged project prompt", %{clipboard: clipboard} do
     hold_reads()
     ctx = start_editor("ordinary document", clipboard_server: clipboard)
-    assert :ok = Call.call(ctx.editor, {:api_execute_command, :project_add})
+    Call.replace_state(ctx.editor, &open_empty_project_prompt/1)
     paste(ctx)
     assert_receive {:read_started, worker}
     {:prompt, %{prompt_ui: current}} = editor_state(ctx).shell_runtime.state.modal
@@ -407,11 +411,11 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
     assert Buffer.content(target) == "x"
   end
 
-  test "native paste cannot edit the document while Agents has focus", %{clipboard: clipboard} do
+  test "native paste cannot edit the document while Sessions has focus", %{clipboard: clipboard} do
     stub(Minga.Clipboard.Mock, :read, fn -> "α\nβ" end)
     ctx = start_editor("document", clipboard_server: clipboard)
     send_keys_sync(ctx, " al")
-    assert MingaEditor.FocusOwner.derive(editor_state(ctx)).surface == :tasks
+    assert MingaEditor.FocusOwner.derive(editor_state(ctx)).surface == :sessions_sidebar
 
     ref = barrier(ctx, 214, fn -> paste(ctx) end)
     assert {:ok, %{input_seq: 214}} = HeadlessPort.collect_frame(ref)
@@ -443,13 +447,13 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
     end
   end
 
-  test "native Select All and paste in Agents leave the underlying file alone", %{
+  test "native Select All and paste in Sessions leave the underlying file alone", %{
     clipboard: clipboard
   } do
     stub(Minga.Clipboard.Mock, :read, fn -> "α\nβ" end)
     ctx = start_editor("first\nsecond", clipboard_server: clipboard)
     send_keys_sync(ctx, "l al")
-    assert MingaEditor.FocusOwner.derive(editor_state(ctx)).surface == :tasks
+    assert MingaEditor.FocusOwner.derive(editor_state(ctx)).surface == :sessions_sidebar
     cursor = buffer_cursor(ctx)
 
     ref =
@@ -463,7 +467,7 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
     refute Buffer.dirty?(ctx.buffer)
     assert buffer_cursor(ctx) == cursor
     assert editor_mode(ctx) == :normal
-    assert MingaEditor.FocusOwner.derive(editor_state(ctx)).surface == :tasks
+    assert MingaEditor.FocusOwner.derive(editor_state(ctx)).surface == :sessions_sidebar
 
     send_key_sync(ctx, 7)
     assert MingaEditor.FocusOwner.derive(editor_state(ctx)).surface == :editor
@@ -506,6 +510,9 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
     assert PromptBuffer.input_text(editor_state(ctx).workspace.agent_ui) == "draft text"
     assert buffer_content(ctx) == "document"
   end
+
+  # The project-add command seeds the prompt from the shared project's active root.
+  defp open_empty_project_prompt(state), do: PromptUI.open(state, ProjectAdd)
 
   defp hold_reads do
     test_pid = self()

@@ -21,9 +21,9 @@ defmodule MingaEditor.OnboardingStep3Test do
   alias MingaEditor.State.Onboarding
 
   describe "per-platform step gating (AC 1)" do
-    test "keeps :macos and :gtk4 on [:keys, :appearance] until native Step 3 UIs opt in" do
-      assert Onboarding.enabled_steps(:macos) == [:keys, :appearance]
-      assert Onboarding.enabled_steps(:gtk4) == [:keys, :appearance]
+    test "enables :ai and :integrations on both :macos and :gtk4" do
+      assert Onboarding.enabled_steps(:macos) == [:keys, :appearance, :ai, :integrations]
+      assert Onboarding.enabled_steps(:gtk4) == [:keys, :appearance, :ai, :integrations]
 
       initial = base_state(rendering: :disabled)
       st = open_step3(initial)
@@ -584,6 +584,7 @@ defmodule MingaEditor.OnboardingStep3Test do
                    }
                  },
                  writer_server: writer,
+                 loader_server: nil,
                  route_registry: registry,
                  credential_opts: cred_opts,
                  restart_reason_fun: fn _src -> nil end,
@@ -616,6 +617,7 @@ defmodule MingaEditor.OnboardingStep3Test do
                    changed_extensions: [:claude_bridge]
                  },
                  writer_server: writer,
+                 loader_server: nil,
                  route_registry: registry,
                  credential_opts: cred_opts,
                  restart_reason_fun: fn _src ->
@@ -638,6 +640,7 @@ defmodule MingaEditor.OnboardingStep3Test do
                    overlay_keys: [:editing_model]
                  },
                  writer_server: writer,
+                 loader_server: nil,
                  route_registry: registry,
                  credential_opts: cred_opts,
                  restart_reason_fun: fn _src -> nil end,
@@ -660,6 +663,7 @@ defmodule MingaEditor.OnboardingStep3Test do
                    overlay_keys: [:editing_model]
                  },
                  writer_server: writer,
+                 loader_server: nil,
                  route_registry: registry,
                  credential_opts: cred_opts,
                  restart_reason_fun: fn _src -> nil end,
@@ -728,6 +732,7 @@ defmodule MingaEditor.OnboardingStep3Test do
       st =
         OnboardingCommands.finish(st,
           writer_server: writer,
+          loader_server: nil,
           route_registry: registry,
           credential_opts: cred_opts,
           restart_reason_fun: fn _src -> nil end,
@@ -746,6 +751,7 @@ defmodule MingaEditor.OnboardingStep3Test do
       st_still_rejected =
         OnboardingCommands.retry_failed(st,
           writer_server: writer,
+          loader_server: nil,
           route_registry: registry,
           credential_opts: cred_opts,
           restart_reason_fun: fn _src -> nil end,
@@ -768,6 +774,7 @@ defmodule MingaEditor.OnboardingStep3Test do
       st_ok =
         OnboardingCommands.retry_failed(st_still_rejected,
           writer_server: writer,
+          loader_server: nil,
           route_registry: registry,
           credential_opts: cred_opts,
           restart_reason_fun: fn _src -> nil end,
@@ -983,7 +990,11 @@ defmodule MingaEditor.OnboardingStep3Test do
       assert_receive {:onboarding_finish_result, ref, _outcome, _digest}
       assert ref == current_onboarding(st_key).finish_ref
 
-      st_action = MingaEditor.Handlers.GuiActionHandler.dispatch(st, :onboarding_finish)
+      st_action =
+        MingaEditor.Handlers.GuiActionHandler.dispatch(
+          st,
+          {:surface_action, 194, 1, "finish", 0}
+        )
 
       assert Onboarding.finish_running?(current_onboarding(st_action))
       assert_receive {:onboarding_finish_result, ref2, _outcome2, _digest2}

@@ -423,17 +423,6 @@ pub struct TaskReviewFold {
     pub line: u32,
 }
 
-/// The `output_drawer_row` structure.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct OutputDrawerRow {
-    pub id: u32,
-    pub level: u8,
-    pub subsystem: u8,
-    pub ts_secs: u32,
-    pub has_source: u8,
-    pub text: Vec<u8>,
-}
-
 /// The `tasks_drawer_line` structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TasksDrawerLine {
@@ -454,21 +443,6 @@ pub struct TasksDrawerRow {
     pub detail: Vec<TasksDrawerLine>,
     pub actions: Vec<TasksDrawerHint>,
     pub approval_offer: u64,
-}
-
-/// The `install_output_hint` structure.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct InstallOutputHint {
-    pub action: InstallOutputAction,
-    pub key: Vec<u8>,
-    pub label: Vec<u8>,
-}
-
-/// The `install_output_line` structure.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct InstallOutputLine {
-    pub id: u32,
-    pub text: Vec<u8>,
 }
 
 /// The `structured_list_hint` structure.
@@ -796,6 +770,78 @@ pub struct OnboardingFinishResult {
     pub can_retry: u8,
     pub can_open_home: u8,
     pub can_continue_to_home: u8,
+}
+
+/// The `onboarding_mcp_harness` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingMcpHarness {
+    pub id: Vec<u8>,
+    pub label: Vec<u8>,
+    pub detected: u8,
+    pub selectable: u8,
+    pub selected: u8,
+    pub install_hint: Vec<u8>,
+    pub result: OnboardingMcpHarnessResult,
+    pub result_detail: Vec<u8>,
+}
+
+/// The `onboarding_remote_host` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingRemoteHost {
+    pub id: Vec<u8>,
+    pub display: Vec<u8>,
+    pub host: Vec<u8>,
+    pub user: Vec<u8>,
+    pub has_port: u8,
+    pub port: u16,
+}
+
+/// The `onboarding_integrations_section` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingIntegrationsSection {
+    pub mcp_mode: OnboardingMcpMode,
+    pub mcp_summary: Vec<u8>,
+    pub harnesses: Vec<OnboardingMcpHarness>,
+    pub remote_hosts: Vec<OnboardingRemoteHost>,
+    pub remote_draft: Vec<u8>,
+    pub can_add_remote: u8,
+    pub remote_error: Vec<u8>,
+}
+
+/// The `onboarding_extension_option` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingExtensionOption {
+    pub id: Vec<u8>,
+    pub label: Vec<u8>,
+    pub recommended: u8,
+    pub selected: u8,
+    pub supports_hex: u8,
+    pub supported_sources_note: Vec<u8>,
+}
+
+/// The `onboarding_finish_task` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingFinishTask {
+    pub id: Vec<u8>,
+    pub label: Vec<u8>,
+    pub status: OnboardingFinishTaskStatus,
+    pub detail: Vec<u8>,
+}
+
+/// The `onboarding_extras_section` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingExtrasSection {
+    pub install_cli: u8,
+    pub cli_already_installed: u8,
+    pub cli_status_note: Vec<u8>,
+    pub approval_mode: OnboardingApprovalMode,
+    pub sandbox_enabled: u8,
+    pub sandbox_available: u8,
+    pub sandbox_status_note: Vec<u8>,
+    pub sandbox_tooltip: Vec<u8>,
+    pub extension_source: OnboardingExtensionSource,
+    pub extensions: Vec<OnboardingExtensionOption>,
+    pub finish_tasks: Vec<OnboardingFinishTask>,
 }
 
 /// The `popover_block` structure.
@@ -1580,24 +1626,6 @@ pub struct GuiMinibufferPrefix {
     pub visible: u8,
 }
 
-/// The leading fields of the `gui_hover_popup` command; the rest is decoded by hand in `crate::hand::gui_hover_popup`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiHoverPopupPrefix {
-    pub visible: u8,
-}
-
-/// The leading fields of the `gui_signature_help` command; the rest is decoded by hand in `crate::hand::gui_signature_help`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiSignatureHelpPrefix {
-    pub visible: u8,
-}
-
-/// The leading fields of the `gui_float_popup` command; the rest is decoded by hand in `crate::hand::gui_float_popup`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiFloatPopupPrefix {
-    pub visible: u8,
-}
-
 /// The leading fields of the `gui_split_separators` command; the rest is decoded by hand in `crate::hand::gui_split_separators`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiSplitSeparatorsPrefix {
@@ -1671,24 +1699,6 @@ pub struct GuiTasksDrawer {
     pub has_empty: u8,
     pub empty: EmptyList,
     pub key_offer: u64,
-}
-
-/// The `gui_install_output_drawer` command.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiInstallOutputDrawer {
-    pub offer: u64,
-    pub focused: u8,
-    pub name: Vec<u8>,
-    pub stage: InstallStage,
-    pub stage_label: Vec<u8>,
-    pub caption: Vec<u8>,
-    pub hints: Vec<InstallOutputHint>,
-    pub follow: u8,
-    pub selected_id: u32,
-    pub marked_id: u32,
-    pub replace_lines: u8,
-    pub first_retained_id: u32,
-    pub lines: Vec<InstallOutputLine>,
 }
 
 /// The `gui_structured_list` command.
@@ -1779,6 +1789,8 @@ pub struct GuiOnboarding {
     pub ai: OnboardingAiSection,
     pub finish: OnboardingFinishResult,
     pub font_selection_seq: u32,
+    pub integrations: OnboardingIntegrationsSection,
+    pub extras: OnboardingExtrasSection,
 }
 
 /// The `gui_task_review` command.
@@ -1791,30 +1803,6 @@ pub struct GuiTaskReview {
     pub closed_groups: Vec<TaskReviewFold>,
     pub replace_nodes: u8,
     pub nodes: Vec<TaskReviewNode>,
-}
-
-/// The `gui_output_drawer` command.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiOutputDrawer {
-    pub offer: u64,
-    pub stream_instance: u32,
-    pub focused: u8,
-    pub title: Vec<u8>,
-    pub level_mask: u8,
-    pub subsystem_mask: u8,
-    pub query: Vec<u8>,
-    pub selected_id: u32,
-    pub follow: u8,
-    pub height_percent: u8,
-    pub replace_rows: u8,
-    pub first_retained_id: u32,
-    pub rows: Vec<OutputDrawerRow>,
-    pub anchor_id: u32,
-    pub resume_generation: u32,
-    pub scroll_sequence: u32,
-    pub level_label: Vec<u8>,
-    pub subsystem_label: Vec<u8>,
-    pub filters_changed: u8,
 }
 
 /// The `gui_agent_queue` command.
@@ -1885,12 +1873,6 @@ pub struct GuiSidebarsPrefix {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiExtensionOverlay {
     pub entries: Vec<ExtensionOverlayEntry>,
-}
-
-/// The leading fields of the `gui_extension_panel` command; the rest is decoded by hand in `crate::hand::gui_extension_panel`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiExtensionPanelPrefix {
-    pub panel_count: u8,
 }
 
 /// The leading fields of the `gui_file_tree` command; the rest is decoded by hand in `crate::hand::gui_file_tree`.

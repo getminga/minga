@@ -104,6 +104,9 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     /// without replacing any committed `Wire.FocusOwner.Responder` registration.
     package func registerLocalTextField(_ responder: NSResponder, wantsFocus: Bool) {
         if wantsFocus {
+            if activeNativePanel != nil {
+                clearActiveNativePanel()
+            }
             localTextField = responder
             localTextFieldWantsFocus = true
             applyDecodedOwner()
@@ -129,6 +132,9 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         guard localTextField === responder else { return }
         localTextField = nil
         localTextFieldWantsFocus = false
+        if nativeModalDepth == 0, let window = attachedWindow, hasFocus(responder, in: window) {
+            window.endEditing(for: responder)
+        }
         applyDecodedOwner()
     }
 
@@ -384,6 +390,15 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     /// Reapplies the decoded owner when a pointer interaction returns to the editor.
     package func pointerReturnedToEditor() {
         clearActiveNativePanel()
+        let focusedLocal = localTextField
+        localTextFieldWantsFocus = false
+        if nativeModalDepth == 0,
+           let window = attachedWindow,
+           let focusedLocal,
+           hasFocus(focusedLocal, in: window) {
+            localTextField = nil
+            window.endEditing(for: focusedLocal)
+        }
         applyDecodedOwner()
     }
 

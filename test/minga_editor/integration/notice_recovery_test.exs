@@ -446,7 +446,7 @@ defmodule MingaEditor.Integration.NoticeRecoveryTest do
 
     send_gui_action_sync(editor, {:execute_command, "inspect_modeline_notice:" <> fresh})
     popup = editor_state(editor).shell_runtime.state.hover_popup
-    send_gui_action_sync(editor, {:hover_open_action, popup.offer_id, {:link, 2}})
+    send_gui_action_sync(editor, {:surface_action, 128, popup.offer_id, "link", 2})
 
     assert {[
               %{label: "start fresh", annotation: ""},

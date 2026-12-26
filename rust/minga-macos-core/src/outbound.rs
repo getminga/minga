@@ -13,13 +13,13 @@ use minga_wire::outbound::{
     EvidenceBoundary, FileDialogOutcome, FontSizeAdjustment, FrameApplied, FrameRejected,
     FrontendForeground, GitFileRef, GitSection, GuiAction, HorizontalPan, InlineObjectOperation,
     InputBarrier, KeyPress, LogMessage, MouseEvent, NativeOutcome, NativePresentationObservation,
-    OperationNativeResult, Outbound, PasteEvent, PresentationLifetime, PromptProportionalMetrics,
-    QuestionActionId, QuestionIndex, QuestionStep, QueueKind, QueueRow, QuitDecision, Ready,
-    ReadyBody, RequestKeyframe, Resize, RibbonUnitKind, SINGLETON_OFFER, SURFACE_EMPTY_STATE,
-    SURFACE_NEW_PROJECT_MODAL, SURFACE_ONBOARDING, ScrollBatch, ScrollDirection,
-    SemanticActivation, SpaceLeaderGesture, StartRemedy, SubagentPeekAction, TaskReviewCommand,
-    TaskReviewDecision, TasksDrawerInput, TextCommit, TextPosition, TextPresentationState,
-    WindowRefMiss,
+    OnboardingGatewayUpdate, OperationNativeResult, Outbound, PasteEvent, PresentationLifetime,
+    PromptProportionalMetrics, QuestionActionId, QuestionIndex, QuestionStep, QueueKind, QueueRow,
+    QuitDecision, Ready, ReadyBody, RequestKeyframe, Resize, RibbonUnitKind, SINGLETON_OFFER,
+    SURFACE_EMPTY_STATE, SURFACE_NEW_PROJECT_MODAL, SURFACE_ONBOARDING, ScrollBatch,
+    ScrollDirection, SemanticActivation, SpaceLeaderGesture, StartRemedy, SubagentPeekAction,
+    TaskReviewCommand, TaskReviewDecision, TasksDrawerInput, TextCommit, TextPosition,
+    TextPresentationState, WindowRefMiss,
 };
 
 use crate::encode::default_macos_capabilities;
@@ -504,6 +504,64 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
         // empty_state_activate: bytes[0] item id.
         op::GUI_ACTION_EMPTY_STATE_ACTIVATE => GuiAction::EmptyStateActivate {
             item_id: s.bytes(0),
+        },
+        // onboarding_toggle_ai_plugin: flags[0] selected, bytes[0] plugin id.
+        op::GUI_ACTION_ONBOARDING_TOGGLE_AI_PLUGIN => GuiAction::OnboardingToggleAiPlugin {
+            plugin_id: s.bytes(0),
+            selected: s.flags[0],
+        },
+        // onboarding_set_apple_intelligence: flags[0] selected.
+        op::GUI_ACTION_ONBOARDING_SET_APPLE_INTELLIGENCE => {
+            GuiAction::OnboardingSetAppleIntelligence {
+                selected: s.flags[0],
+            }
+        }
+        op::GUI_ACTION_ONBOARDING_OAUTH_START => GuiAction::OnboardingOauthStart,
+        op::GUI_ACTION_ONBOARDING_OAUTH_CANCEL => GuiAction::OnboardingOauthCancel,
+        op::GUI_ACTION_ONBOARDING_OAUTH_SIGN_OUT => GuiAction::OnboardingOauthSignOut,
+        // onboarding_api_key_save: bytes[0] provider id, bytes[1] api key.
+        op::GUI_ACTION_ONBOARDING_API_KEY_SAVE => GuiAction::OnboardingApiKeySave {
+            provider_id: s.bytes(0),
+            api_key: s.bytes(1),
+        },
+        // onboarding_api_key_delete: bytes[0] provider id.
+        op::GUI_ACTION_ONBOARDING_API_KEY_DELETE => GuiAction::OnboardingApiKeyDelete {
+            provider_id: s.bytes(0),
+        },
+        // onboarding_gateway_toggle: flags[0] expanded.
+        op::GUI_ACTION_ONBOARDING_GATEWAY_TOGGLE => GuiAction::OnboardingGatewayToggle {
+            expanded: s.flags[0],
+        },
+        // onboarding_gateway_update: kind (0 name, 1 base_url, 2 token, 3 toggle_model, 4 upsert_manual_model, 5 remove_manual_model).
+        op::GUI_ACTION_ONBOARDING_GATEWAY_UPDATE => {
+            let update = match s.kind {
+                0 => OnboardingGatewayUpdate::SetName { name: s.bytes(0) },
+                1 => OnboardingGatewayUpdate::SetBaseUrl {
+                    base_url: s.bytes(0),
+                },
+                2 => OnboardingGatewayUpdate::SetToken { token: s.bytes(0) },
+                3 => OnboardingGatewayUpdate::ToggleModel {
+                    model_id: s.bytes(0),
+                    selected: s.flags[0],
+                },
+                4 => OnboardingGatewayUpdate::UpsertManualModel {
+                    model_id: s.bytes(0),
+                    tools: s.flags[0],
+                    context_window: s.u32s[0],
+                    max_output: s.u32s[1],
+                },
+                5 => OnboardingGatewayUpdate::RemoveManualModel {
+                    model_id: s.bytes(0),
+                },
+                _ => return None,
+            };
+            GuiAction::OnboardingGatewayUpdate(update)
+        }
+        op::GUI_ACTION_ONBOARDING_GATEWAY_VERIFY => GuiAction::OnboardingGatewayVerify,
+        op::GUI_ACTION_ONBOARDING_GATEWAY_DISCARD_DRAFT => GuiAction::OnboardingGatewayDiscardDraft,
+        // onboarding_ai_input_focus: flags[0] focused.
+        op::GUI_ACTION_ONBOARDING_AI_INPUT_FOCUS => GuiAction::OnboardingAiInputFocus {
+            focused: s.flags[0],
         },
         op::GUI_ACTION_ONBOARDING_RETRY_FAILED => GuiAction::OnboardingRetryFailed,
         op::GUI_ACTION_ONBOARDING_OPEN_HOME => GuiAction::OnboardingOpenHome,

@@ -837,6 +837,45 @@ pub struct MingaOnboardingFinishResult {
     pub can_continue_to_home: u8,
 }
 
+/// One MCP harness integration row on Step 4 (`gui_onboarding`, 0xBE).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingMcpHarness {
+    pub id: MingaBytes,
+    pub label: MingaBytes,
+    pub detected: u8,
+    pub selectable: u8,
+    pub selected: u8,
+    pub install_hint: MingaBytes,
+    pub result: u8,
+    pub result_detail: MingaBytes,
+}
+
+/// One configured remote SSH host endpoint on Step 4 (`gui_onboarding`, 0xBE).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingRemoteHost {
+    pub id: MingaBytes,
+    pub display: MingaBytes,
+    pub host: MingaBytes,
+    pub user: MingaBytes,
+    pub has_port: u8,
+    pub port: u16,
+}
+
+/// Step 4 (`Integrations`) section of `gui_onboarding` (0xBE).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingIntegrationsSection {
+    pub mcp_mode: u8,
+    pub mcp_summary: MingaBytes,
+    pub harness_count: usize,
+    pub remote_host_count: usize,
+    pub remote_draft: MingaBytes,
+    pub can_add_remote: u8,
+    pub remote_error: MingaBytes,
+}
+
 /// The `Servus.` onboarding wizard (`gui_onboarding`, 0xBE).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -851,6 +890,7 @@ pub struct MingaOnboarding {
     pub nav: MingaOnboardingNav,
     pub ai: MingaOnboardingAiSection,
     pub finish: MingaOnboardingFinishResult,
+    pub integrations: MingaOnboardingIntegrationsSection,
 }
 
 /// Writes the last visible `Servus.` onboarding wizard (`gui_onboarding`, 0xBE). Returns false when hidden or absent.
@@ -963,6 +1003,15 @@ pub unsafe extern "C" fn minga_chrome_snapshot_onboarding(
                     can_retry: o.finish.can_retry,
                     can_open_home: o.finish.can_open_home,
                     can_continue_to_home: o.finish.can_continue_to_home,
+                },
+                integrations: MingaOnboardingIntegrationsSection {
+                    mcp_mode: o.integrations.mcp_mode.to_wire(),
+                    mcp_summary: bytes(&o.integrations.mcp_summary),
+                    harness_count: o.integrations.harnesses.len(),
+                    remote_host_count: o.integrations.remote_hosts.len(),
+                    remote_draft: bytes(&o.integrations.remote_draft),
+                    can_add_remote: o.integrations.can_add_remote,
+                    remote_error: bytes(&o.integrations.remote_error),
                 },
             })
         })
@@ -1364,6 +1413,60 @@ pub unsafe extern "C" fn minga_chrome_snapshot_onboarding_gateway_manual_model(
                 tools: m.tools,
                 context_window: m.context_window,
                 max_output: m.max_output,
+            })
+        })
+    }
+}
+
+/// Writes MCP harness `index` from onboarding Step 4.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_onboarding_mcp_harness(
+    snapshot: *const MingaChromeSnapshot,
+    index: usize,
+    out: *mut MingaOnboardingMcpHarness,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let h = onboarding(c)?.integrations.harnesses.get(index)?;
+            Some(MingaOnboardingMcpHarness {
+                id: bytes(&h.id),
+                label: bytes(&h.label),
+                detected: h.detected,
+                selectable: h.selectable,
+                selected: h.selected,
+                install_hint: bytes(&h.install_hint),
+                result: h.result.to_wire(),
+                result_detail: bytes(&h.result_detail),
+            })
+        })
+    }
+}
+
+/// Writes remote SSH host `index` from onboarding Step 4.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_onboarding_remote_host(
+    snapshot: *const MingaChromeSnapshot,
+    index: usize,
+    out: *mut MingaOnboardingRemoteHost,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let r = onboarding(c)?.integrations.remote_hosts.get(index)?;
+            Some(MingaOnboardingRemoteHost {
+                id: bytes(&r.id),
+                display: bytes(&r.display),
+                host: bytes(&r.host),
+                user: bytes(&r.user),
+                has_port: r.has_port,
+                port: r.port,
             })
         })
     }

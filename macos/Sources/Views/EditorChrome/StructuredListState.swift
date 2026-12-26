@@ -128,6 +128,8 @@ public final class StructuredListState {
     public private(set) var list: Wire.StructuredList
     public private(set) var rows: Rows
     public var focusedKeyboardTarget: StructuredListKeyboardTarget?
+    public private(set) var filterFocusRequestCount: Int = 0
+    public private(set) var clearPendingQueryCount: Int = 0
     public var lastScrolledRowID: UInt64?
     package var lastScrolledControlID: String?
     @ObservationIgnored let viewport = ListDrawerViewport()
@@ -149,6 +151,16 @@ public final class StructuredListState {
     public func update(_ next: Wire.StructuredList, rows nextRows: Rows?) {
         if next != list { list = next }
         if let nextRows { rows = nextRows }
+    }
+
+    /// Asks the mounted view to move keyboard focus into the inline filter text field.
+    public func requestFilterFocus() {
+        filterFocusRequestCount += 1
+    }
+
+    /// Asks the mounted view to drop any queued query draft after Escape/cancel.
+    public func requestClearPendingQuery() {
+        clearPendingQueryCount += 1
     }
 
     /// Clears resident rows when the frontend loses its committed base.

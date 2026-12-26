@@ -1,0 +1,1147 @@
+defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
+  @moduledoc """
+  Pure semantic projection of live, saved, and remote sessions into the generic `StructuredList` sidebar surface (`surface_id: :extension_sidebar`, `instance_id: StructuredList.extension_sidebar_instance_id("sessions")`, `placement: :sidebar`).
+
+  Both `SessionsSidebarWorkflow` and frame rendering call `index/2` / `build_for_editor/2` so row order, numeric row IDs, and logical keys never drift.
+  """
+
+  import Bitwise, only: [bor: 2]
+
+  alias Minga.RenderModel.UI.EmptyList
+  alias Minga.RenderModel.UI.StructuredList
+  alias Minga.RenderModel.UI.StructuredList.{Banner, Control, Row}
+  alias MingaAgent.SessionStore
+  alias MingaAgent.ToolApproval.Preview
+  alias MingaAgent.WorkingFolder
+  alias MingaEditor.Agent.PendingApproval
+  alias MingaEditor.Agent.TaskWorkflow
+  alias MingaEditor.Agent.Tasks
+  alias MingaEditor.Agent.Tasks.Entry
+  alias MingaEditor.Agent.Tasks.Starting
+  alias MingaEditor.Agent.WorkspaceStatus
+  alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Shell.Traditional.State, as: TraditionalState
+  alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.{Conversation, Conversations, SessionsSidebar}
+
+  @sidebar_id "sessions"
+  @instance_id StructuredList.extension_sidebar_instance_id(@sidebar_id)
+
+  @typedoc "Logical row metadata shared between builder projection and workflow dispatch."
+  @type entry_kind :: :session | :subagent | :project_header | :section_header
+  @type state_kind :: :needs_you | :working | :failed | :stopped | :waiting | :done | :idle
+
+  @type row_entry :: %{
+          required(:key) => String.t(),
+          required(:kind) => entry_kind(),
+          required(:row_id) => pos_integer(),
+          required(:title) => String.t(),
+          required(:project) => String.t(),
+          required(:project_path) => String.t() | nil,
+          required(:cross_project?) => boolean(),
+          required(:read_only?) => boolean(),
+          required(:archived?) => boolean(),
+          required(:state) => state_kind(),
+          required(:session_id) => String.t() | nil,
+          required(:pid) => pid() | nil,
+          required(:approval) => PendingApproval.t() | nil,
+          required(:approval_offer) => non_neg_integer(),
+          required(:unreviewed?) => boolean(),
+          required(:child_count) => non_neg_integer(),
+          required(:parent_key) => String.t() | nil,
+          required(:depth) => non_neg_integer(),
+          required(:subtitle) => String.t(),
+          required(:detail) => String.t(),
+          required(:meta) => String.t(),
+          required(:icon) => String.t(),
+          required(:bucket) => :attention | :today | :yesterday | :earlier,
+          required(:sort_at) => integer()
+        }
+
+  @type index :: %{
+          entries: [row_entry()],
+          by_key: %{String.t() => row_entry()},
+          by_id: %{pos_integer() => row_entry()},
+          selectable_keys: [String.t()],
+          active_count: non_neg_integer(),
+          needs_you_count: non_neg_integer(),
+          working_count: non_neg_integer()
+        }
+
+  @doc "Returns the deterministic FNV-1a instance ID for the Sessions sidebar."
+  @spec instance_id() :: pos_integer()
+  def instance_id, do: @instance_id
+
+  @doc "Builds the Sessions sidebar `StructuredList` from full editor state."
+  @spec build_for_editor(EditorState.t(), boolean(), keyword()) :: StructuredList.t()
+  def build_for_editor(state, focused?, opts \\ [])
+
+  def build_for_editor(
+        %EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell}} = state,
+        focused?,
+        opts
+      ) do
+    sidebar = TraditionalState.sessions_sidebar(shell)
+
+    if sidebar.visible? do
+      saved = Keyword.get_lazy(opts, :saved_sessions, fn -> load_saved_sessions(opts) end)
+      now = Keyword.get_lazy(opts, :now, fn -> TaskWorkflow.task_time(state) end)
+      build(state, sidebar, focused?, now, saved)
+    else
+      hidden()
+    end
+  end
+
+  def build_for_editor(%EditorState{}, _focused?, _opts), do: hidden()
+
+  @doc "Returns the hidden `StructuredList` model for the Sessions sidebar."
+  @spec hidden() :: StructuredList.t()
+  def hidden do
+    %StructuredList{
+      surface_id: :extension_sidebar,
+      instance_id: @instance_id,
+      placement: :sidebar,
+      offer: 0,
+      focused?: false
+    }
+  end
+
+  @doc "Builds the logical row index and wire ID map for workflow actions and rendering."
+  @spec index(EditorState.t(), SessionsSidebar.t(), integer(), [map()]) :: index()
+  def index(%EditorState{} = state, %SessionsSidebar{} = sidebar, now, saved_sessions)
+      when is_integer(now) do
+    project_root = current_project_root(state)
+    project_name = project_basename(project_root)
+
+    saved_by_id =
+      Map.new(saved_sessions, fn meta -> {Map.get(meta, :id), meta} end)
+
+    live_entries = collect_live_entries(state, project_root, project_name, now, saved_by_id)
+
+    live_session_ids =
+      live_entries |> Enum.map(& &1.session_id) |> Enum.reject(&is_nil/1) |> MapSet.new()
+
+    saved_entries =
+      saved_sessions
+      |> Enum.reject(&MapSet.member?(live_session_ids, Map.get(&1, :id)))
+      |> Enum.map(&saved_to_entry(&1, project_root, project_name, now))
+
+    all_sessions = live_entries ++ saved_entries
+    needs_you_count = Enum.count(all_sessions, &(&1.state == :needs_you and not &1.archived?))
+    working_count = Enum.count(all_sessions, &(&1.state == :working and not &1.archived?))
+    active_count = Enum.count(all_sessions, &(active_state?(&1.state) and not &1.archived?))
+
+    filtered =
+      all_sessions
+      |> filter_project(sidebar.project_scope, project_name)
+      |> filter_scope(sidebar.scope)
+      |> filter_query(sidebar.query)
+
+    {entries_without_ids, _} =
+      build_grouped_entries(filtered, state, sidebar, project_name, now)
+
+    # Wire contract (`docs/protocol_schema.toml`, `gui_structured_list`) requires strictly
+    # ascending non-zero row IDs. Logical `key` / `selected_key` holds stable identity across
+    # re-sorts, filter changes, and project-group toggles.
+    entries =
+      entries_without_ids
+      |> Enum.with_index(1)
+      |> Enum.map(fn {entry, row_id} ->
+        Map.put(entry, :row_id, row_id)
+      end)
+
+    selectable_keys =
+      entries
+      |> Enum.reject(&(&1.kind == :section_header))
+      |> Enum.map(& &1.key)
+
+    %{
+      entries: entries,
+      by_key: Map.new(entries, &{&1.key, &1}),
+      by_id: Map.new(entries, &{&1.row_id, &1}),
+      selectable_keys: selectable_keys,
+      active_count: active_count,
+      needs_you_count: needs_you_count,
+      working_count: working_count
+    }
+  end
+
+  @doc "Counts active `Needs you` rows across live sessions for the sidebar badge."
+  @spec needs_you_count(EditorState.t()) :: non_neg_integer()
+  def needs_you_count(%EditorState{} = state), do: WorkspaceStatus.needs_you_count(state)
+
+  @spec build(EditorState.t(), SessionsSidebar.t(), boolean(), integer(), [map()]) ::
+          StructuredList.t()
+  defp build(state, sidebar, focused?, now, saved_sessions) do
+    project_root = current_project_root(state)
+    project_name = project_basename(project_root)
+    idx = index(state, sidebar, now, saved_sessions)
+    selected_key = resolve_selected_key(sidebar.selected_key, idx.selectable_keys)
+    selected_id = row_id_for(idx, selected_key)
+    current_id = current_row_id(state, idx)
+
+    status =
+      cond do
+        idx.needs_you_count > 0 -> :waiting
+        idx.working_count > 0 -> :working
+        true -> :ready
+      end
+
+    status_label =
+      cond do
+        idx.needs_you_count > 0 -> "#{idx.needs_you_count} waiting"
+        idx.working_count > 0 -> "#{idx.working_count} working"
+        true -> ""
+      end
+
+    title = if sidebar.project_scope == :all, do: "All projects", else: project_name
+    rows = Enum.map(idx.entries, &to_wire_row(&1, idx, selected_id, focused?))
+    empty = build_empty(idx, sidebar)
+    banner = peek_banner(state, sidebar, idx)
+
+    %StructuredList{
+      surface_id: :extension_sidebar,
+      instance_id: @instance_id,
+      placement: :sidebar,
+      offer: max(sidebar.offer, 1),
+      focused?: focused?,
+      flags: StructuredList.flag_selection_only_when_focused(),
+      status: status,
+      status_label: status_label,
+      selected_id: selected_id,
+      current_id: current_id,
+      title: title,
+      subtitle: "· Sessions",
+      controls: build_controls(sidebar, idx),
+      banner: banner,
+      empty: empty,
+      rows: rows
+    }
+  end
+
+  @spec build_controls(SessionsSidebar.t(), index()) :: [Control.t()]
+  defp build_controls(sidebar, idx) do
+    all_projects_flag =
+      if sidebar.project_scope == :all, do: StructuredList.control_active(), else: 0
+
+    filter_flag =
+      if sidebar.filter_open? or sidebar.query != "", do: StructuredList.control_active(), else: 0
+
+    active_tone = if idx.needs_you_count > 0, do: :warning, else: :accent
+    active_value = if idx.active_count > 0, do: Integer.to_string(idx.active_count), else: ""
+
+    toolbar = [
+      %Control{
+        kind: :toolbar,
+        key: "/",
+        label: "Filter sessions",
+        action_id: "toggle_filter",
+        flags: filter_flag
+      },
+      %Control{
+        kind: :toolbar,
+        key: "F",
+        label: "All projects",
+        action_id: "toggle_projects",
+        flags: all_projects_flag
+      },
+      %Control{kind: :toolbar, key: "c", label: "New session", action_id: "new_session"},
+      %Control{kind: :toolbar, key: "q", label: "Close", action_id: "close"}
+    ]
+
+    filter_query_flag = if sidebar.filter_open?, do: StructuredList.control_active(), else: 0
+
+    filters = [
+      %Control{
+        kind: :filter,
+        label: "Filter sessions...",
+        value: sidebar.query,
+        action_id: "set_query",
+        flags: filter_query_flag
+      },
+      %Control{
+        kind: :filter,
+        label: "All",
+        action_id: "scope_all",
+        flags: scope_flag(sidebar.scope == :all)
+      },
+      %Control{
+        kind: :filter,
+        key: "[",
+        label: "Active",
+        value: active_value,
+        action_id: "scope_active",
+        tone: active_tone,
+        flags: scope_flag(sidebar.scope == :active)
+      },
+      %Control{
+        kind: :filter,
+        key: "]",
+        label: "Archived",
+        action_id: "scope_archived",
+        flags: scope_flag(sidebar.scope == :archived)
+      }
+    ]
+
+    toolbar ++ filters
+  end
+
+  @spec to_wire_row(row_entry(), index(), non_neg_integer(), boolean()) :: Row.t()
+  defp to_wire_row(%{kind: :section_header} = entry, _idx, _selected_id, _focused?) do
+    %Row{
+      id: entry.row_id,
+      parent_id: 0,
+      depth: 0,
+      flags: StructuredList.row_section_header(),
+      title: entry.title,
+      meta: entry.meta
+    }
+  end
+
+  defp to_wire_row(%{kind: :project_header} = entry, _idx, _selected_id, _focused?) do
+    expanded? = entry.detail != "collapsed"
+
+    flags =
+      StructuredList.row_section_header()
+      |> bor(StructuredList.row_expandable())
+      |> bor(if expanded?, do: StructuredList.row_expanded(), else: 0)
+
+    %Row{
+      id: entry.row_id,
+      parent_id: 0,
+      depth: 0,
+      flags: flags,
+      title: entry.title,
+      subtitle: entry.subtitle,
+      meta: entry.meta
+    }
+  end
+
+  defp to_wire_row(entry, idx, selected_id, focused?) do
+    selected? = focused? and selected_id == entry.row_id
+    needs_you_expanded? = selected? and entry.state == :needs_you
+    parent_id = if entry.parent_key, do: row_id_for(idx, entry.parent_key), else: 0
+
+    {glyph, tone, state_flags} = row_presentation(entry.state)
+    expand_flags = expand_flags(entry)
+
+    flags =
+      StructuredList.row_actionable()
+      |> bor(state_flags)
+      |> bor(expand_flags)
+
+    badge =
+      if needs_you_expanded? and entry.detail != "" do
+        entry.detail
+      else
+        ""
+      end
+
+    actions =
+      if needs_you_expanded? do
+        approval_controls(entry.approval)
+      else
+        hover_controls(entry)
+      end
+
+    %Row{
+      id: entry.row_id,
+      parent_id: parent_id,
+      depth: entry.depth,
+      glyph: glyph,
+      tone: tone,
+      flags: flags,
+      icon: entry.icon,
+      title: entry.title,
+      subtitle: entry.subtitle,
+      badge: badge,
+      meta: entry.meta,
+      actions: actions
+    }
+  end
+
+  @spec row_presentation(state_kind()) :: {StructuredList.glyph(), StructuredList.tone(), byte()}
+  defp row_presentation(:needs_you),
+    do: {:waiting, :warning, bor(StructuredList.row_tinted(), StructuredList.row_edge_mark())}
+
+  defp row_presentation(:working),
+    do: {:working, :accent, bor(StructuredList.row_tinted(), StructuredList.row_edge_mark())}
+
+  defp row_presentation(:failed),
+    do: {:failed, :error, bor(StructuredList.row_tinted(), StructuredList.row_edge_mark())}
+
+  defp row_presentation(:done), do: {:done, :success, 0}
+  defp row_presentation(:waiting), do: {:waiting, :muted, 0}
+  defp row_presentation(:stopped), do: {:agent_session, :muted, 0}
+  defp row_presentation(:idle), do: {:agent_session, :info, 0}
+
+  @spec expand_flags(row_entry()) :: byte()
+  defp expand_flags(%{child_count: count, detail: detail}) when count > 0 do
+    expanded? = detail != "collapsed_children"
+
+    bor(
+      StructuredList.row_expandable(),
+      if(expanded?, do: StructuredList.row_expanded(), else: 0)
+    )
+  end
+
+  defp expand_flags(_entry), do: 0
+
+  @spec approval_controls(PendingApproval.t() | nil) :: [Control.t()]
+  defp approval_controls(_approval) do
+    [
+      %Control{
+        kind: :row_action,
+        key: "y",
+        label: "Allow once",
+        action_id: "approve_once",
+        tone: :success
+      },
+      %Control{
+        kind: :row_action,
+        key: "=",
+        label: "Diff",
+        action_id: "view_diff",
+        tone: :none
+      },
+      %Control{
+        kind: :row_action,
+        key: "n",
+        label: "Deny",
+        action_id: "deny_once",
+        tone: :error
+      }
+    ]
+  end
+
+  @spec hover_controls(row_entry()) :: [Control.t()]
+  defp hover_controls(%{session_id: nil}), do: []
+
+  defp hover_controls(entry) do
+    archive_action = if entry.archived?, do: "restore", else: "archive"
+    archive_label = if entry.archived?, do: "Restore session", else: "Archive session"
+
+    [
+      %Control{kind: :toolbar, key: "A", label: archive_label, action_id: archive_action},
+      %Control{kind: :toolbar, key: "g.", label: "Actions", action_id: "act_menu"}
+    ]
+  end
+
+  @spec peek_banner(EditorState.t(), SessionsSidebar.t(), index()) :: Banner.t() | nil
+  defp peek_banner(state, %SessionsSidebar{} = sidebar, idx) do
+    active_id = Conversations.focused_id(state) || state.last_conversation
+
+    key =
+      (is_binary(active_id) && get_in(sidebar.peeked_sessions, [active_id, :key])) ||
+        sidebar.peeking_key
+
+    case key && Map.get(idx.by_key, key) do
+      %{cross_project?: true, project: project, row_id: row_id} ->
+        %Banner{
+          id: row_id,
+          tone: :warning,
+          message: "Read-only peek · belongs to #{project}",
+          action_id: "switch_project",
+          action_label: "Switch to #{project}"
+        }
+
+      _other ->
+        nil
+    end
+  end
+
+  @spec build_empty(index(), SessionsSidebar.t()) :: EmptyList.t() | nil
+  defp build_empty(%{selectable_keys: [_ | _]}, _sidebar), do: nil
+
+  defp build_empty(_idx, %SessionsSidebar{query: query}) when query != "" do
+    %EmptyList{
+      title: "No sessions match \"#{query}\".",
+      why: "Try a different filter or clear the search.",
+      actions: [
+        %EmptyList.Action{id: "clear_filter", key: "esc", label: "Clear filter"},
+        %EmptyList.Action{id: "new_session", key: "c", label: "New session"}
+      ]
+    }
+  end
+
+  defp build_empty(_idx, %SessionsSidebar{scope: :archived}) do
+    %EmptyList{
+      title: "No archived sessions.",
+      why: "Archived sessions appear here when you tuck them away.",
+      actions: [
+        %EmptyList.Action{id: "scope_all", key: "[", label: "Show all sessions"}
+      ]
+    }
+  end
+
+  defp build_empty(_idx, %SessionsSidebar{project_scope: :current}) do
+    %EmptyList{
+      title: "No sessions yet.",
+      why: "Start a session or browse sessions from other projects.",
+      actions: [
+        %EmptyList.Action{id: "new_session", key: "c", label: "New session"},
+        %EmptyList.Action{id: "toggle_projects", key: "F", label: "All projects"}
+      ]
+    }
+  end
+
+  defp build_empty(_idx, _sidebar) do
+    %EmptyList{
+      title: "No sessions yet.",
+      why: "Start a new session to begin a conversation.",
+      actions: [
+        %EmptyList.Action{id: "new_session", key: "c", label: "New session"}
+      ]
+    }
+  end
+
+  @spec collect_live_entries(EditorState.t(), String.t(), String.t(), integer(), %{
+          optional(String.t() | nil) => map()
+        }) :: [row_entry()]
+  defp collect_live_entries(state, project_root, project_name, now, saved_by_id) do
+    tasks = WorkspaceStatus.tasks_for_drawer(state)
+    shown = Tasks.tree(tasks)
+    children_by_parent = Enum.group_by(shown, & &1.parent)
+
+    shown
+    |> Enum.filter(&(&1.depth == 0))
+    |> Enum.flat_map(fn
+      %{item: %Entry{} = entry} ->
+        subagents =
+          children_by_parent
+          |> Map.get(entry.pid, [])
+          |> Enum.filter(&match?(%{item: %Entry{}}, &1))
+
+        session_id = entry.task_id
+        conv = session_id && Map.get(state.conversations, session_id)
+        saved_meta = session_id && Map.get(saved_by_id, session_id)
+
+        {entry_project_path, entry_project_name, cross?, ro?} =
+          entry_project(conv, saved_meta, project_root, project_name)
+
+        state_kind = normalize_entry_state(Entry.state(entry))
+        sort_at = entry.changed_at
+
+        key =
+          if is_binary(session_id),
+            do: "session:#{session_id}",
+            else: "live:#{inspect(entry.pid)}"
+
+        parent_row = %{
+          key: key,
+          kind: :session,
+          row_id: 1,
+          title: entry_title(entry, conv, saved_meta),
+          project: entry_project_name,
+          project_path: entry_project_path,
+          cross_project?: cross?,
+          read_only?: ro?,
+          archived?: live_archived?(entry, saved_by_id),
+          state: state_kind,
+          session_id: session_id,
+          pid: entry.pid,
+          approval: entry.approval,
+          approval_offer: approval_offer(entry.approval),
+          unreviewed?: entry.worked? and state_kind == :done,
+          child_count: length(subagents),
+          parent_key: nil,
+          depth: 0,
+          subtitle: entry_subtitle(entry, state_kind, cross?, entry_project_name),
+          detail: approval_detail(entry.approval),
+          meta: relative_time(sort_at, now),
+          icon: if(ro?, do: "lock", else: ""),
+          bucket: time_bucket(state_kind, sort_at, now),
+          sort_at: sort_at
+        }
+
+        child_rows =
+          Enum.map(subagents, fn %{item: %Entry{} = child} ->
+            child_state = normalize_entry_state(Entry.state(child))
+            child_sort = child.changed_at
+
+            %{
+              key: "subagent:#{key}:#{child.task_id || inspect(child.pid)}",
+              kind: :subagent,
+              row_id: 1,
+              title: child.title || "Subagent",
+              project: entry_project_name,
+              project_path: entry_project_path,
+              cross_project?: cross?,
+              read_only?: ro?,
+              archived?: false,
+              state: child_state,
+              session_id: child.task_id,
+              pid: child.pid,
+              approval: child.approval,
+              approval_offer: approval_offer(child.approval),
+              unreviewed?: false,
+              child_count: 0,
+              parent_key: key,
+              depth: 1,
+              subtitle: state_label(child_state),
+              detail: approval_detail(child.approval),
+              meta: relative_time(child_sort, now),
+              icon: "",
+              bucket: :attention,
+              sort_at: child_sort
+            }
+          end)
+
+        [parent_row | child_rows]
+
+      %{item: %Starting{} = start} ->
+        [starting_row_entry(state, start, saved_by_id, project_root, project_name, now)]
+
+      _other ->
+        []
+    end)
+  end
+
+  @spec starting_row_entry(
+          EditorState.t(),
+          Starting.t(),
+          %{optional(String.t() | nil) => map()},
+          String.t(),
+          String.t(),
+          integer()
+        ) :: row_entry()
+  defp starting_row_entry(
+         state,
+         %Starting{} = start,
+         saved_by_id,
+         project_root,
+         project_name,
+         now
+       ) do
+    state_kind = Starting.state(start)
+    session_id = if is_binary(start.id), do: start.id, else: nil
+    conv = session_id && Map.get(state.conversations, session_id)
+    saved_meta = session_id && Map.get(saved_by_id, session_id)
+
+    {entry_project_path, entry_project_name, cross?, ro?} =
+      entry_project(conv, saved_meta, project_root, project_name)
+
+    key = if is_binary(session_id), do: "session:#{session_id}", else: "starting:#{start.seq}"
+    sort_at = start.started_at || now
+    words = Starting.words(start)
+    subtitle = if cross?, do: "#{words} · #{entry_project_name}", else: words
+
+    title = if start.title != "", do: start.title, else: "Starting agent"
+
+    meta = if is_integer(start.started_at), do: relative_time(start.started_at, now), else: ""
+
+    %{
+      key: key,
+      kind: :session,
+      row_id: 1,
+      title: title,
+      project: entry_project_name,
+      project_path: entry_project_path,
+      cross_project?: cross?,
+      read_only?: ro?,
+      archived?: false,
+      state: state_kind,
+      session_id: session_id,
+      pid: nil,
+      approval: nil,
+      approval_offer: 0,
+      unreviewed?: false,
+      child_count: 0,
+      parent_key: nil,
+      depth: 0,
+      subtitle: subtitle,
+      detail: "",
+      meta: meta,
+      icon: if(ro?, do: "lock", else: ""),
+      bucket: :attention,
+      sort_at: sort_at
+    }
+  end
+
+  @spec live_archived?(Entry.t(), %{optional(String.t() | nil) => map()}) :: boolean()
+  defp live_archived?(%Entry{task_id: id}, saved_by_id) when is_binary(id) do
+    case Map.get(saved_by_id, id) do
+      %{archived?: archived?} -> archived? == true
+      _missing -> false
+    end
+  end
+
+  defp live_archived?(_entry, _saved_by_id), do: false
+
+  @spec saved_to_entry(map(), String.t(), String.t(), integer()) :: row_entry()
+  defp saved_to_entry(meta, project_root, project_name, now) do
+    id = Map.fetch!(meta, :id)
+    folder = Map.get(meta, :project_path) || Map.get(meta, :working_dir)
+    {entry_project, cross?, ro?} = saved_project_info(meta, folder, project_root, project_name)
+    sort_at = parse_unix_ms(Map.get(meta, :last_message_at) || Map.get(meta, :timestamp), now)
+    model = clean_model_name(Map.get(meta, :model_name) || "")
+
+    %{
+      key: "session:#{id}",
+      kind: :session,
+      row_id: 1,
+      title: Map.get(meta, :title) || "Untitled session",
+      project: entry_project,
+      project_path: folder,
+      cross_project?: cross?,
+      read_only?: ro?,
+      archived?: Map.get(meta, :archived?, false),
+      state: :idle,
+      session_id: id,
+      pid: nil,
+      approval: nil,
+      approval_offer: 0,
+      unreviewed?: false,
+      child_count: 0,
+      parent_key: nil,
+      depth: 0,
+      subtitle: saved_subtitle(cross?, entry_project, model),
+      detail: "",
+      meta: relative_time(sort_at, now),
+      icon: if(ro?, do: "lock", else: ""),
+      bucket: time_bucket(:idle, sort_at, now),
+      sort_at: sort_at
+    }
+  end
+
+  @spec saved_subtitle(boolean(), String.t(), String.t()) :: String.t()
+  defp saved_subtitle(true, project, ""), do: project
+  defp saved_subtitle(true, project, model), do: "#{project} · #{model}"
+  defp saved_subtitle(false, _project, model), do: model
+
+  @spec clean_model_name(String.t()) :: String.t()
+  defp clean_model_name("ms2_" <> _opaque), do: ""
+  defp clean_model_name("unknown"), do: ""
+
+  defp clean_model_name(name) when is_binary(name) do
+    if String.starts_with?(name, "ms") and String.length(name) > 20 and
+         String.contains?(name, "_") do
+      ""
+    else
+      name
+    end
+  end
+
+  defp clean_model_name(_other), do: ""
+
+  @spec saved_project_info(map(), term(), String.t(), String.t()) ::
+          {String.t(), boolean(), boolean()}
+  defp saved_project_info(meta, folder, project_root, project_name) do
+    has_folder? = is_binary(folder) and folder != ""
+    entry_project = if has_folder?, do: Path.basename(folder), else: project_name
+    cross? = has_folder? and project_root != "" and folder != project_root
+    ro? = cross? or WorkingFolder.read_only?(Map.get(meta, :working_folder))
+    {entry_project, cross?, ro?}
+  end
+
+  @spec build_grouped_entries(
+          [row_entry()],
+          EditorState.t(),
+          SessionsSidebar.t(),
+          String.t(),
+          integer()
+        ) ::
+          {[row_entry()], map()}
+  defp build_grouped_entries(filtered, _state, sidebar, _project_name, _now) do
+    {roots, subagents} = Enum.split_with(filtered, &(&1.kind == :session))
+    children_by_parent = Enum.group_by(subagents, & &1.parent_key)
+
+    {attention, rest} = Enum.split_with(roots, &(&1.bucket == :attention))
+    sorted_attention = Enum.sort_by(attention, fn e -> {urgency_rank(e.state), -e.sort_at} end)
+
+    attention_rows = expand_subagents(sorted_attention, children_by_parent, sidebar)
+
+    grouped_rows =
+      case sidebar.project_scope do
+        :all ->
+          rest
+          |> Enum.group_by(& &1.project)
+          |> Enum.sort_by(fn {proj, _} -> proj end)
+          |> Enum.flat_map(&project_group_rows(&1, children_by_parent, sidebar))
+
+        :current ->
+          [{:today, "Today"}, {:yesterday, "Yesterday"}, {:earlier, "Earlier"}]
+          |> Enum.flat_map(&time_bucket_rows(&1, rest, children_by_parent, sidebar))
+      end
+
+    {attention_rows ++ grouped_rows, %{}}
+  end
+
+  @spec project_group_rows(
+          {String.t(), [row_entry()]},
+          %{String.t() => [row_entry()]},
+          SessionsSidebar.t()
+        ) :: [row_entry()]
+  defp project_group_rows({proj, items}, children_by_parent, sidebar) do
+    proj_key = "project:#{proj}"
+    collapsed? = MapSet.member?(sidebar.collapsed_projects, proj_key)
+    has_cross? = Enum.any?(items, & &1.cross_project?)
+
+    header = %{
+      key: proj_key,
+      kind: :project_header,
+      row_id: 1,
+      title: proj,
+      project: proj,
+      project_path: nil,
+      cross_project?: has_cross?,
+      read_only?: has_cross?,
+      archived?: false,
+      state: :idle,
+      session_id: nil,
+      pid: nil,
+      approval: nil,
+      approval_offer: 0,
+      unreviewed?: false,
+      child_count: 0,
+      parent_key: nil,
+      depth: 0,
+      subtitle: if(has_cross?, do: "peek", else: ""),
+      detail: if(collapsed?, do: "collapsed", else: "expanded"),
+      meta: Integer.to_string(length(items)),
+      icon: "",
+      bucket: :today,
+      sort_at: 0
+    }
+
+    if collapsed? do
+      [header]
+    else
+      sorted = Enum.sort_by(items, &(-&1.sort_at))
+      [header | expand_subagents(sorted, children_by_parent, sidebar)]
+    end
+  end
+
+  @spec time_bucket_rows(
+          {atom(), String.t()},
+          [row_entry()],
+          %{String.t() => [row_entry()]},
+          SessionsSidebar.t()
+        ) :: [row_entry()]
+  defp time_bucket_rows({bucket, label}, rest, children_by_parent, sidebar) do
+    case Enum.filter(rest, &(&1.bucket == bucket)) do
+      [] ->
+        []
+
+      items ->
+        header = %{
+          key: "section:#{bucket}",
+          kind: :section_header,
+          row_id: 1,
+          title: label,
+          project: "",
+          project_path: nil,
+          cross_project?: false,
+          read_only?: false,
+          archived?: false,
+          state: :idle,
+          session_id: nil,
+          pid: nil,
+          approval: nil,
+          approval_offer: 0,
+          unreviewed?: false,
+          child_count: 0,
+          parent_key: nil,
+          depth: 0,
+          subtitle: "",
+          detail: "",
+          meta: "",
+          icon: "",
+          bucket: bucket,
+          sort_at: 0
+        }
+
+        sorted = Enum.sort_by(items, &(-&1.sort_at))
+        [header | expand_subagents(sorted, children_by_parent, sidebar)]
+    end
+  end
+
+  @spec expand_subagents([row_entry()], %{String.t() => [row_entry()]}, SessionsSidebar.t()) ::
+          [row_entry()]
+  defp expand_subagents(rows, children_by_parent, sidebar) do
+    Enum.flat_map(rows, fn row ->
+      children = Map.get(children_by_parent, row.key, [])
+
+      cond do
+        children == [] ->
+          [row]
+
+        MapSet.member?(sidebar.expanded_subagents, row.key) ->
+          [row | children]
+
+        true ->
+          [%{row | detail: if(row.detail == "", do: "collapsed_children", else: row.detail)}]
+      end
+    end)
+  end
+
+  @spec filter_project([row_entry()], SessionsSidebar.project_scope(), String.t()) :: [
+          row_entry()
+        ]
+  defp filter_project(entries, :all, _project_name), do: entries
+
+  defp filter_project(entries, :current, _project_name),
+    do: Enum.reject(entries, & &1.cross_project?)
+
+  @spec filter_scope([row_entry()], SessionsSidebar.scope()) :: [row_entry()]
+  defp filter_scope(entries, :all), do: Enum.reject(entries, & &1.archived?)
+
+  defp filter_scope(entries, :active),
+    do: Enum.filter(entries, &(active_state?(&1.state) and not &1.archived?))
+
+  defp filter_scope(entries, :archived), do: Enum.filter(entries, & &1.archived?)
+
+  @spec filter_query([row_entry()], String.t()) :: [row_entry()]
+  defp filter_query(entries, ""), do: entries
+
+  defp filter_query(entries, query) do
+    needle = String.downcase(String.trim(query))
+
+    if needle == "" do
+      entries
+    else
+      Enum.filter(entries, fn entry ->
+        haystack = String.downcase("#{entry.title} #{entry.subtitle} #{entry.project}")
+        String.contains?(haystack, needle)
+      end)
+    end
+  end
+
+  @spec active_state?(state_kind()) :: boolean()
+  defp active_state?(state), do: state in [:needs_you, :working, :failed, :waiting]
+
+  @spec urgency_rank(state_kind()) :: non_neg_integer()
+  defp urgency_rank(:needs_you), do: 0
+  defp urgency_rank(:working), do: 1
+  defp urgency_rank(:failed), do: 2
+  defp urgency_rank(:waiting), do: 3
+  defp urgency_rank(_state), do: 4
+
+  @spec normalize_entry_state(atom() | nil) :: state_kind()
+  defp normalize_entry_state(:needs_you), do: :needs_you
+  defp normalize_entry_state(:working), do: :working
+  defp normalize_entry_state(:failed), do: :failed
+  defp normalize_entry_state(:stopped), do: :stopped
+  defp normalize_entry_state(:waiting), do: :waiting
+  defp normalize_entry_state(:done), do: :done
+  defp normalize_entry_state(_other), do: :idle
+
+  @spec time_bucket(state_kind(), integer(), integer()) ::
+          :attention | :today | :yesterday | :earlier
+  defp time_bucket(state, _sort_at, _now) when state in [:needs_you, :working, :failed],
+    do: :attention
+
+  defp time_bucket(_state, sort_at, now) do
+    age_s = max(0, div(now - sort_at, 1_000))
+
+    cond do
+      age_s < 86_400 -> :today
+      age_s < 172_800 -> :yesterday
+      true -> :earlier
+    end
+  end
+
+  @spec relative_time(integer(), integer()) :: String.t()
+  defp relative_time(sort_at, now) do
+    age_s = max(0, div(now - sort_at, 1_000))
+
+    cond do
+      age_s < 60 -> "now"
+      age_s < 3_600 -> "#{div(age_s, 60)}m"
+      age_s < 86_400 -> "#{div(age_s, 3_600)}h"
+      true -> "#{div(age_s, 86_400)}d"
+    end
+  end
+
+  @spec entry_title(Entry.t(), Conversation.t() | nil, map() | nil) :: String.t()
+  defp entry_title(_entry, _conv, %{custom_title: title})
+       when is_binary(title) and title != "",
+       do: title
+
+  defp entry_title(%Entry{title: title}, _conv, _saved_meta)
+       when is_binary(title) and title != "",
+       do: title
+
+  defp entry_title(_entry, _conv, _saved_meta), do: "New session"
+
+  @spec entry_subtitle(Entry.t(), state_kind(), boolean(), String.t()) :: String.t()
+  defp entry_subtitle(%Entry{} = _entry, :needs_you, _cross?, _proj), do: "Needs you"
+
+  defp entry_subtitle(%Entry{failure: reason}, :failed, _cross?, _proj)
+       when is_binary(reason) and reason != "",
+       do: "Failed · #{reason}"
+
+  defp entry_subtitle(_entry, :failed, _cross?, _proj), do: "Failed"
+
+  defp entry_subtitle(%Entry{activity: %{active_action: text}}, :working, _cross?, _proj)
+       when is_binary(text) and text != "",
+       do: text
+
+  defp entry_subtitle(_entry, :working, _cross?, _proj), do: "Working…"
+  defp entry_subtitle(_entry, state, true, proj), do: "#{proj} · #{state_label(state)}"
+  defp entry_subtitle(_entry, state, false, _proj), do: state_label(state)
+
+  @spec state_label(state_kind()) :: String.t()
+  defp state_label(:needs_you), do: "Needs you"
+  defp state_label(:working), do: "Working…"
+  defp state_label(:failed), do: "Failed"
+  defp state_label(:waiting), do: "Waiting"
+  defp state_label(:stopped), do: "Stopped"
+  defp state_label(:done), do: "Done"
+  defp state_label(:idle), do: "Saved"
+
+  @spec approval_offer(PendingApproval.t() | nil) :: non_neg_integer()
+  defp approval_offer(%PendingApproval{offer: offer}) when is_integer(offer), do: offer
+  defp approval_offer(_other), do: 0
+
+  @spec approval_detail(PendingApproval.t() | nil) :: String.t()
+  defp approval_detail(%PendingApproval{approval: %{preview: %Preview{} = preview, name: name}}) do
+    case preview do
+      %Preview{lines: [first | _]} when is_binary(first) and first != "" -> first
+      %Preview{summary: s} when is_binary(s) and s != "" -> s
+      _other -> name
+    end
+  end
+
+  defp approval_detail(_other), do: ""
+
+  @spec entry_project(Conversation.t() | nil, map() | nil, String.t(), String.t()) ::
+          {String.t() | nil, String.t(), boolean(), boolean()}
+  defp entry_project(nil, saved_meta, project_root, project_name) when is_map(saved_meta),
+    do: saved_meta_project(saved_meta, project_root, project_name, false)
+
+  defp entry_project(nil, _saved_meta, project_root, project_name),
+    do: {if(project_root == "", do: nil, else: project_root), project_name, false, false}
+
+  defp entry_project(
+         %Conversation{project_root: conv_root, launch_folder: {folder, _}},
+         _saved_meta,
+         project_root,
+         _project_name
+       )
+       when is_binary(conv_root) and conv_root != "" do
+    cross? = project_root != "" and conv_root != project_root
+    {conv_root, Path.basename(conv_root), cross?, cross? or WorkingFolder.read_only?(folder)}
+  end
+
+  defp entry_project(
+         %Conversation{launch_folder: {{:ok, path}, _}},
+         _saved_meta,
+         project_root,
+         _project_name
+       )
+       when is_binary(path) do
+    cross? = project_root != "" and path != project_root
+    {path, Path.basename(path), cross?, cross?}
+  end
+
+  defp entry_project(
+         %Conversation{launch_folder: {{:unavailable, {:elsewhere, path}}, _}},
+         _saved_meta,
+         _project_root,
+         _project_name
+       )
+       when is_binary(path),
+       do: {path, Path.basename(path), true, true}
+
+  defp entry_project(
+         %Conversation{launch_folder: {folder, _}},
+         saved_meta,
+         project_root,
+         project_name
+       )
+       when is_map(saved_meta),
+       do:
+         saved_meta_project(
+           saved_meta,
+           project_root,
+           project_name,
+           WorkingFolder.read_only?(folder)
+         )
+
+  defp entry_project(
+         %Conversation{launch_folder: {folder, _}},
+         _saved_meta,
+         project_root,
+         project_name
+       ),
+       do:
+         {if(project_root == "", do: nil, else: project_root), project_name, false,
+          WorkingFolder.read_only?(folder)}
+
+  @spec saved_meta_project(map(), String.t(), String.t(), boolean()) ::
+          {String.t() | nil, String.t(), boolean(), boolean()}
+  defp saved_meta_project(saved_meta, project_root, project_name, extra_ro?) do
+    saved_folder = Map.get(saved_meta, :project_path) || Map.get(saved_meta, :working_dir)
+
+    {entry_proj, cross?, ro?} =
+      saved_project_info(saved_meta, saved_folder, project_root, project_name)
+
+    path = if is_binary(saved_folder) and saved_folder != "", do: saved_folder, else: nil
+    {path, entry_proj, cross?, ro? or extra_ro?}
+  end
+
+  @spec current_project_root(EditorState.t()) :: String.t()
+  defp current_project_root(%EditorState{workspace: %{file_tree: %{project_root: root}}})
+       when is_binary(root),
+       do: root
+
+  defp current_project_root(_state), do: ""
+
+  @spec project_basename(String.t()) :: String.t()
+  defp project_basename(""), do: "minga"
+  defp project_basename(root), do: Path.basename(root)
+
+  @spec resolve_selected_key(String.t() | nil, [String.t()]) :: String.t() | nil
+  defp resolve_selected_key(selected, selectable_keys) do
+    if is_binary(selected) and selected in selectable_keys do
+      selected
+    else
+      List.first(selectable_keys)
+    end
+  end
+
+  @spec row_id_for(index(), String.t() | nil) :: non_neg_integer()
+  defp row_id_for(_idx, nil), do: 0
+
+  defp row_id_for(idx, key) do
+    case Map.get(idx.by_key, key) do
+      %{row_id: id} -> id
+      nil -> 0
+    end
+  end
+
+  @spec current_row_id(EditorState.t(), index()) :: non_neg_integer()
+  defp current_row_id(%EditorState{last_conversation: id}, idx) when is_binary(id) do
+    Enum.find_value(idx.entries, 0, fn entry ->
+      if entry.session_id == id, do: entry.row_id
+    end)
+  end
+
+  defp current_row_id(_state, _idx), do: 0
+
+  @spec scope_flag(boolean()) :: byte()
+  defp scope_flag(true), do: StructuredList.control_active()
+  defp scope_flag(false), do: 0
+
+  @spec parse_unix_ms(term(), integer()) :: integer()
+  defp parse_unix_ms(value, _now) when is_integer(value), do: value
+
+  defp parse_unix_ms(value, now) when is_binary(value) do
+    case DateTime.from_iso8601(value) do
+      {:ok, dt, _offset} -> DateTime.to_unix(dt, :millisecond)
+      _other -> now
+    end
+  end
+
+  defp parse_unix_ms(_value, now), do: now
+
+  @doc false
+  @spec load_saved_sessions(keyword()) :: [map()]
+  def load_saved_sessions(opts \\ []) do
+    dir = Keyword.get(opts, :config_dir)
+    SessionStore.list(dir)
+  rescue
+    _ -> []
+  end
+end

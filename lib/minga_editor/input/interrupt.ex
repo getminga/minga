@@ -24,6 +24,7 @@ defmodule MingaEditor.Input.Interrupt do
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
   alias MingaEditor.Shell.Traditional.SidebarWorkflow
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.Shell.Traditional.WhichKeyWorkflow
@@ -135,6 +136,7 @@ defmodule MingaEditor.Input.Interrupt do
       state
       |> maybe_cancel_space_leader()
       |> maybe_blur_drawer()
+      |> maybe_blur_sessions_sidebar()
       |> QueueWorkflow.blur()
       |> maybe_blur_agent_prompt()
       |> maybe_unfocus_file_tree()
@@ -161,6 +163,12 @@ defmodule MingaEditor.Input.Interrupt do
   end
 
   defp maybe_blur_drawer(state), do: state
+
+  defp maybe_blur_sessions_sidebar(%EditorState{} = state) do
+    if SessionsSidebarWorkflow.focused?(state),
+      do: SessionsSidebarWorkflow.release(state),
+      else: state
+  end
 
   defp maybe_blur_agent_prompt(
          %{workspace: %{agent_ui: %{panel: %{input_focused: true}}}} = state

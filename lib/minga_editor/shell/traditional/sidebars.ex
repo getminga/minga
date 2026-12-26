@@ -10,19 +10,22 @@ defmodule MingaEditor.Shell.Traditional.Sidebars do
   alias MingaEditor.GitStatus.Panel, as: GitStatusPanel
   alias MingaEditor.GitStatus.TUIState
   alias MingaEditor.Shell.Traditional.Observatory
+  alias MingaEditor.State.SessionsSidebar
 
   @type git_status_tui_state :: TUIState.t()
   @type t :: %__MODULE__{
           active_id: String.t() | nil,
           git_status_panel: GitStatusPanel.t() | nil,
           git_status_tui_state: git_status_tui_state() | nil,
-          observatory: Observatory.t()
+          observatory: Observatory.t(),
+          sessions_sidebar: SessionsSidebar.t()
         }
 
   defstruct active_id: nil,
             git_status_panel: nil,
             git_status_tui_state: nil,
-            observatory: %Observatory{}
+            observatory: %Observatory{},
+            sessions_sidebar: %SessionsSidebar{}
 
   @doc "Returns the selected native sidebar id."
   @spec active_id(t()) :: String.t() | nil
@@ -30,8 +33,14 @@ defmodule MingaEditor.Shell.Traditional.Sidebars do
 
   @doc "Selects a visible sidebar, or clears selection with nil."
   @spec select(t(), String.t() | nil) :: t()
-  def select(%__MODULE__{} = sidebars, id) when is_binary(id) or is_nil(id),
-    do: %{sidebars | active_id: id}
+  def select(%__MODULE__{} = sidebars, id) when is_binary(id) or is_nil(id) do
+    sessions =
+      if id != "sessions" and sidebars.sessions_sidebar.focused?,
+        do: SessionsSidebar.release_focus(sidebars.sessions_sidebar),
+        else: sidebars.sessions_sidebar
+
+    %{sidebars | active_id: id, sessions_sidebar: sessions}
+  end
 
   @doc "Returns the Git status panel."
   @spec git_status_panel(t()) :: GitStatusPanel.t() | nil
@@ -88,10 +97,16 @@ defmodule MingaEditor.Shell.Traditional.Sidebars do
   @doc "Opens and selects the Observatory surface."
   @spec open_observatory(t(), Observatory.timer() | nil) :: t()
   def open_observatory(%__MODULE__{} = sidebars, timer) do
+    sessions =
+      if sidebars.sessions_sidebar.focused?,
+        do: SessionsSidebar.release_focus(sidebars.sessions_sidebar),
+        else: sidebars.sessions_sidebar
+
     %{
       sidebars
       | active_id: "observatory",
-        observatory: Observatory.open(sidebars.observatory, timer)
+        observatory: Observatory.open(sidebars.observatory, timer),
+        sessions_sidebar: sessions
     }
   end
 
@@ -148,4 +163,21 @@ defmodule MingaEditor.Shell.Traditional.Sidebars do
   @spec refresh_observatory_offer(t()) :: t()
   def refresh_observatory_offer(%__MODULE__{} = sidebars),
     do: %{sidebars | observatory: Observatory.refresh_offer(sidebars.observatory)}
+
+  @doc "Returns the Sessions sidebar presentation state."
+  @spec sessions_sidebar(t()) :: SessionsSidebar.t()
+  def sessions_sidebar(%__MODULE__{sessions_sidebar: sidebar}), do: sidebar
+
+  @doc "Replaces the Sessions sidebar state and keeps `active_id` aligned with visibility."
+  @spec put_sessions_sidebar(t(), SessionsSidebar.t()) :: t()
+  def put_sessions_sidebar(%__MODULE__{} = sidebars, %SessionsSidebar{} = sidebar) do
+    active_id =
+      cond do
+        sidebar.visible? and sidebar.focused? -> "sessions"
+        not sidebar.visible? and sidebars.active_id == "sessions" -> nil
+        true -> sidebars.active_id
+      end
+
+    %{sidebars | active_id: active_id, sessions_sidebar: sidebar}
+  end
 end

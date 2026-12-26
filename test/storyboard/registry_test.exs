@@ -484,13 +484,8 @@ defmodule Minga.Storyboard.RegistryTest do
                  model.ui.agent_chat
 
         session = Session.click(session, hd(entry.click_reach))
-        drawer = Session.model(session).ui.tasks_drawer
-        assert drawer.focused?
-
-        assert %{state: :needs_you, actions: actions} =
-                 Minga.RenderModel.UI.TasksDrawer.selected(drawer)
-
-        assert {"↩", "Answer"} in actions
+        sidebar = Minga.Test.Storyboard.Model.sessions_sidebar(Session.model(session))
+        assert sidebar != nil and sidebar.focused?
 
         session =
           case activate do
@@ -590,7 +585,23 @@ defmodule Minga.Storyboard.RegistryTest do
            ]
 
     assert drive_options("start.onboarding.ai") == [
-             [capabilities: Render.capabilities(:macos)]
+             [capabilities: Render.capabilities(:macos)],
+             [capabilities: Render.capabilities(:gtk4)]
+           ]
+
+    assert drive_options("start.onboarding.integrations") == [
+             [capabilities: Render.capabilities(:macos)],
+             [capabilities: Render.capabilities(:gtk4)]
+           ]
+
+    assert drive_options("start.onboarding.integrations.no_harnesses") == [
+             [capabilities: Render.capabilities(:macos)],
+             [capabilities: Render.capabilities(:gtk4)]
+           ]
+
+    assert drive_options("start.onboarding.integrations.invalid_ssh") == [
+             [capabilities: Render.capabilities(:macos)],
+             [capabilities: Render.capabilities(:gtk4)]
            ]
 
     assert drive_options("edit.plain") == [[]]
@@ -610,7 +621,9 @@ defmodule Minga.Storyboard.RegistryTest do
     if Enum.any?(Inventory.fetch!(entry.id)["states"], &(&1 in @action_states)) do
       assert model.which_key != nil or Model.open?(model, :picker) or
                Model.open?(model, :minibuffer) or composer_ready?(model) or
-               drawer_offers_action?(model) or peek_offers_action?(model) or
+               onboarding_offers_action?(model) or sessions_sidebar_offers_action?(model) or
+               drawer_offers_action?(model) or
+               peek_offers_action?(model) or
                notification_offers_action?(model) or modeline_offers_action?(model) or
                review_offers_action?(model) or transcript_offers_action?(model),
              "#{entry.id} shows a state that needs action without offering one: #{Model.signature(model)}"
@@ -622,6 +635,17 @@ defmodule Minga.Storyboard.RegistryTest do
 
   defp composer_ready?(%Model{focus: %{surface: :agent}, mode: :insert}), do: true
   defp composer_ready?(%Model{}), do: false
+
+  defp onboarding_offers_action?(%Model{ui: %{onboarding: %{visible?: true, nav: nav}}}) do
+    (nav.can_back? and nav.back_label != "") or (nav.can_next? and nav.next_label != "") or
+      nav.skip_label != ""
+  end
+
+  defp onboarding_offers_action?(%Model{}), do: false
+
+  defp sessions_sidebar_offers_action?(model) do
+    match?(%{offer: offer, focused?: true} when offer > 0, Model.sessions_sidebar(model))
+  end
 
   defp drawer_offers_action?(%Model{
          ui: %{tasks_drawer: %{visible?: true, focused?: true, rows: rows}}

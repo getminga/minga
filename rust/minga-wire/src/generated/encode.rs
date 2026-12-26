@@ -282,14 +282,14 @@ fn write_array_u16_onboarding_gateway_model(out: &mut Vec<u8>, items: &[Onboardi
     Ok(())
 }
 
-fn write_array_u16_onboarding_token(out: &mut Vec<u8>, items: &[OnboardingToken]) -> Result<(), TooLarge> {
+fn write_array_u16_onboarding_remote_host(out: &mut Vec<u8>, items: &[OnboardingRemoteHost]) -> Result<(), TooLarge> {
     match write_count_u16(out, items.len()) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }
     let mut index = 0;
     while index < items.len() {
-        match encode_onboarding_token(&items[index], out) {
+        match encode_onboarding_remote_host(&items[index], out) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
@@ -298,14 +298,14 @@ fn write_array_u16_onboarding_token(out: &mut Vec<u8>, items: &[OnboardingToken]
     Ok(())
 }
 
-fn write_array_u16_output_drawer_row(out: &mut Vec<u8>, items: &[OutputDrawerRow]) -> Result<(), TooLarge> {
+fn write_array_u16_onboarding_token(out: &mut Vec<u8>, items: &[OnboardingToken]) -> Result<(), TooLarge> {
     match write_count_u16(out, items.len()) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }
     let mut index = 0;
     while index < items.len() {
-        match encode_output_drawer_row(&items[index], out) {
+        match encode_onboarding_token(&items[index], out) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
@@ -530,22 +530,6 @@ fn write_array_u32_hidden_row_range(out: &mut Vec<u8>, items: &[HiddenRowRange])
     let mut index = 0;
     while index < items.len() {
         match encode_hidden_row_range(&items[index], out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        index += 1;
-    }
-    Ok(())
-}
-
-fn write_array_u32_install_output_line(out: &mut Vec<u8>, items: &[InstallOutputLine]) -> Result<(), TooLarge> {
-    match write_count_u32(out, items.len()) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    let mut index = 0;
-    while index < items.len() {
-        match encode_install_output_line(&items[index], out) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
@@ -826,22 +810,6 @@ fn write_array_u8_hit_region(out: &mut Vec<u8>, items: &[HitRegion]) -> Result<(
     Ok(())
 }
 
-fn write_array_u8_install_output_hint(out: &mut Vec<u8>, items: &[InstallOutputHint]) -> Result<(), TooLarge> {
-    match write_count_u8(out, items.len()) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    let mut index = 0;
-    while index < items.len() {
-        match encode_install_output_hint(&items[index], out) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-        index += 1;
-    }
-    Ok(())
-}
-
 fn write_array_u8_key_hint(out: &mut Vec<u8>, items: &[KeyHint]) -> Result<(), TooLarge> {
     match write_count_u8(out, items.len()) {
         Ok(()) => {}
@@ -938,6 +906,38 @@ fn write_array_u8_onboarding_editing_model_option(out: &mut Vec<u8>, items: &[On
     Ok(())
 }
 
+fn write_array_u8_onboarding_extension_option(out: &mut Vec<u8>, items: &[OnboardingExtensionOption]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_onboarding_extension_option(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn write_array_u8_onboarding_finish_task(out: &mut Vec<u8>, items: &[OnboardingFinishTask]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_onboarding_finish_task(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn write_array_u8_onboarding_key_hint(out: &mut Vec<u8>, items: &[OnboardingKeyHint]) -> Result<(), TooLarge> {
     match write_count_u8(out, items.len()) {
         Ok(()) => {}
@@ -946,6 +946,22 @@ fn write_array_u8_onboarding_key_hint(out: &mut Vec<u8>, items: &[OnboardingKeyH
     let mut index = 0;
     while index < items.len() {
         match encode_onboarding_key_hint(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn write_array_u8_onboarding_mcp_harness(out: &mut Vec<u8>, items: &[OnboardingMcpHarness]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_onboarding_mcp_harness(&items[index], out) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
@@ -2120,20 +2136,6 @@ pub fn encode_task_review_fold(value: &TaskReviewFold, out: &mut Vec<u8>) -> Res
     Ok(())
 }
 
-/// Encodes one `OutputDrawerRow`.
-pub fn encode_output_drawer_row(value: &OutputDrawerRow, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    write_u32(out, value.id);
-    out.push(value.level);
-    out.push(value.subsystem);
-    write_u32(out, value.ts_secs);
-    out.push(value.has_source);
-    match write_string32(out, &value.text) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    Ok(())
-}
-
 /// Encodes one `TasksDrawerLine`.
 pub fn encode_tasks_drawer_line(value: &TasksDrawerLine, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     match write_string16(out, &value.text) {
@@ -2174,30 +2176,6 @@ pub fn encode_tasks_drawer_row(value: &TasksDrawerRow, out: &mut Vec<u8>) -> Res
         Err(e) => return Err(e),
     }
     write_u64(out, value.approval_offer);
-    Ok(())
-}
-
-/// Encodes one `InstallOutputHint`.
-pub fn encode_install_output_hint(value: &InstallOutputHint, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    out.push(value.action.to_wire());
-    match write_string8(out, &value.key) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_string16(out, &value.label) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    Ok(())
-}
-
-/// Encodes one `InstallOutputLine`.
-pub fn encode_install_output_line(value: &InstallOutputLine, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    write_u32(out, value.id);
-    match write_string16(out, &value.text) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
     Ok(())
 }
 
@@ -2864,6 +2842,150 @@ pub fn encode_onboarding_finish_result(value: &OnboardingFinishResult, out: &mut
     out.push(value.can_retry);
     out.push(value.can_open_home);
     out.push(value.can_continue_to_home);
+    Ok(())
+}
+
+/// Encodes one `OnboardingMcpHarness`.
+pub fn encode_onboarding_mcp_harness(value: &OnboardingMcpHarness, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string8(out, &value.id) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.detected);
+    out.push(value.selectable);
+    out.push(value.selected);
+    match write_string16(out, &value.install_hint) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.result.to_wire());
+    match write_string16(out, &value.result_detail) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `OnboardingRemoteHost`.
+pub fn encode_onboarding_remote_host(value: &OnboardingRemoteHost, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string16(out, &value.id) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.display) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.host) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.user) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.has_port);
+    write_u16(out, value.port);
+    Ok(())
+}
+
+/// Encodes one `OnboardingIntegrationsSection`.
+pub fn encode_onboarding_integrations_section(value: &OnboardingIntegrationsSection, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.mcp_mode.to_wire());
+    match write_string16(out, &value.mcp_summary) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u8_onboarding_mcp_harness(out, &value.harnesses) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u16_onboarding_remote_host(out, &value.remote_hosts) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.remote_draft) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.can_add_remote);
+    match write_string16(out, &value.remote_error) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `OnboardingExtensionOption`.
+pub fn encode_onboarding_extension_option(value: &OnboardingExtensionOption, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string8(out, &value.id) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.recommended);
+    out.push(value.selected);
+    out.push(value.supports_hex);
+    match write_string16(out, &value.supported_sources_note) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `OnboardingFinishTask`.
+pub fn encode_onboarding_finish_task(value: &OnboardingFinishTask, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string8(out, &value.id) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.status.to_wire());
+    match write_string16(out, &value.detail) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `OnboardingExtrasSection`.
+pub fn encode_onboarding_extras_section(value: &OnboardingExtrasSection, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.install_cli);
+    out.push(value.cli_already_installed);
+    match write_string16(out, &value.cli_status_note) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.approval_mode.to_wire());
+    out.push(value.sandbox_enabled);
+    out.push(value.sandbox_available);
+    match write_string16(out, &value.sandbox_status_note) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.sandbox_tooltip) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.extension_source.to_wire());
+    match write_array_u8_onboarding_extension_option(out, &value.extensions) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u8_onboarding_finish_task(out, &value.finish_tasks) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
     Ok(())
 }
 
@@ -4138,24 +4260,6 @@ pub fn encode_gui_minibuffer_prefix(value: &GuiMinibufferPrefix, out: &mut Vec<u
     Ok(())
 }
 
-/// Encodes one `GuiHoverPopupPrefix`.
-pub fn encode_gui_hover_popup_prefix(value: &GuiHoverPopupPrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    out.push(value.visible);
-    Ok(())
-}
-
-/// Encodes one `GuiSignatureHelpPrefix`.
-pub fn encode_gui_signature_help_prefix(value: &GuiSignatureHelpPrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    out.push(value.visible);
-    Ok(())
-}
-
-/// Encodes one `GuiFloatPopupPrefix`.
-pub fn encode_gui_float_popup_prefix(value: &GuiFloatPopupPrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    out.push(value.visible);
-    Ok(())
-}
-
 /// Encodes one `GuiSplitSeparatorsPrefix`.
 pub fn encode_gui_split_separators_prefix(value: &GuiSplitSeparatorsPrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     match write_u24(out, value.bg) {
@@ -4288,39 +4392,6 @@ pub fn encode_gui_tasks_drawer(value: &GuiTasksDrawer, out: &mut Vec<u8>) -> Res
         Err(e) => return Err(e),
     }
     write_u64(out, value.key_offer);
-    Ok(())
-}
-
-/// Encodes one `GuiInstallOutputDrawer`.
-pub fn encode_gui_install_output_drawer(value: &GuiInstallOutputDrawer, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    write_u64(out, value.offer);
-    out.push(value.focused);
-    match write_string16(out, &value.name) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    out.push(value.stage.to_wire());
-    match write_string16(out, &value.stage_label) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_string16(out, &value.caption) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_array_u8_install_output_hint(out, &value.hints) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    out.push(value.follow);
-    write_u32(out, value.selected_id);
-    write_u32(out, value.marked_id);
-    out.push(value.replace_lines);
-    write_u32(out, value.first_retained_id);
-    match write_array_u32_install_output_line(out, &value.lines) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
     Ok(())
 }
 
@@ -4510,6 +4581,14 @@ pub fn encode_gui_onboarding(value: &GuiOnboarding, out: &mut Vec<u8>) -> Result
         Err(e) => return Err(e),
     }
     write_u32(out, value.font_selection_seq);
+    match encode_onboarding_integrations_section(&value.integrations, out) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match encode_onboarding_extras_section(&value.extras, out) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
     Ok(())
 }
 
@@ -4528,45 +4607,6 @@ pub fn encode_gui_task_review(value: &GuiTaskReview, out: &mut Vec<u8>) -> Resul
         Ok(()) => {}
         Err(e) => return Err(e),
     }
-    Ok(())
-}
-
-/// Encodes one `GuiOutputDrawer`.
-pub fn encode_gui_output_drawer(value: &GuiOutputDrawer, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    write_u64(out, value.offer);
-    write_u32(out, value.stream_instance);
-    out.push(value.focused);
-    match write_string16(out, &value.title) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    out.push(value.level_mask);
-    out.push(value.subsystem_mask);
-    match write_string16(out, &value.query) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    write_u32(out, value.selected_id);
-    out.push(value.follow);
-    out.push(value.height_percent);
-    out.push(value.replace_rows);
-    write_u32(out, value.first_retained_id);
-    match write_array_u16_output_drawer_row(out, &value.rows) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    write_u32(out, value.anchor_id);
-    write_u32(out, value.resume_generation);
-    write_u32(out, value.scroll_sequence);
-    match write_string16(out, &value.level_label) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    match write_string16(out, &value.subsystem_label) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
-    out.push(value.filters_changed);
     Ok(())
 }
 
@@ -4695,12 +4735,6 @@ pub fn encode_gui_extension_overlay(value: &GuiExtensionOverlay, out: &mut Vec<u
         Ok(()) => {}
         Err(e) => return Err(e),
     }
-    Ok(())
-}
-
-/// Encodes one `GuiExtensionPanelPrefix`.
-pub fn encode_gui_extension_panel_prefix(value: &GuiExtensionPanelPrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-    out.push(value.panel_count);
     Ok(())
 }
 

@@ -1,5 +1,3 @@
-Code.require_file("mix/compiler_manifest.ex", __DIR__)
-
 # Dependencies compile C with no deployment target of their own, so without this their binaries require the build host's macOS.
 System.put_env("MACOSX_DEPLOYMENT_TARGET", "26.0")
 
@@ -394,10 +392,8 @@ defmodule Minga.MixProject do
       {:stream_data, "~> 1.0", only: :test},
       {:propcheck, "~> 1.5", only: :test},
       {:ex_doc, "~> 0.35", only: :dev, runtime: false},
-      {:req_llm, "~> 1.31"},
-      # ReqLLM still constrains the November catalog and Zoi 0.19.
-      {:llm_db, "~> 2026.12.0", override: true},
-      {:zoi, "~> 0.20.0", override: true},
+      {:req_llm, "~> 1.33"},
+      {:llm_db, "~> 2026.12.3"},
       {:jsv, "~> 0.28.0"},
       {:req, "~> 0.7.5"},
       {:vibe_kit, "~> 0.1.1", only: [:dev, :test], runtime: false},
@@ -570,7 +566,7 @@ defmodule Minga.MixProject do
     ] ++ build_aliases()
   end
 
-  # These tools must work before Minga is compiled, but only load when invoked.
+  # These tools must work before Minga is compiled, but only load when invoked so Dependabot can evaluate the root manifest on its own.
   defp build_aliases do
     protocol = ~w(mix/protocol_generator.ex)
     language = ~w(mix/language_alias_generator.ex)
@@ -578,7 +574,7 @@ defmodule Minga.MixProject do
     rust_helpers = ~w(mix/compilers/minga_rust_helpers.ex)
     rust_mcp = ~w(mix/compilers/minga_rust_mcp.ex)
     native = ~w(mix/tasks/native_build/result.ex)
-    apple = ~w(mix/tasks/native_build_apple.ex)
+    apple = ~w(mix/compiler_manifest.ex mix/tasks/native_build_apple.ex)
     dialyzer = ~w(mix/tasks/dialyzer.incremental.runner.ex mix/tasks/dialyzer.incremental.ex)
 
     [

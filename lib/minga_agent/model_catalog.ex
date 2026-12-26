@@ -142,8 +142,14 @@ defmodule MingaAgent.ModelCatalog do
 
   @spec load_packaged_catalog() :: result()
   defp load_packaged_catalog do
-    _providers = LLMDB.providers()
-    MingaAgent.ModelResolver.prepare_catalog()
-    {:ok, :ready}
+    # A provider lookup reads the packaged index but no longer publishes the load epoch.
+    case LLMDB.load() do
+      {:ok, _snapshot} ->
+        MingaAgent.ModelResolver.prepare_catalog()
+        {:ok, :ready}
+
+      {:error, reason} ->
+        raise LLMDB.LoadError, reason: reason
+    end
   end
 end

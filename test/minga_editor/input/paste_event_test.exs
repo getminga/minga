@@ -530,16 +530,16 @@ defmodule MingaEditor.Input.PasteEventTest do
       assert Buffer.content(ctx.buffer) == "document"
     end
 
-    test "focused Tasks drawer does not paste into the document underneath" do
+    test "focused Sessions sidebar does not paste into the document underneath" do
       ctx = start_editor("document", backend: :tui)
       send_keys_sync(ctx, " al")
-      assert MingaEditor.FocusOwner.derive(editor_state(ctx)).surface == :tasks
+      assert MingaEditor.FocusOwner.derive(editor_state(ctx)).surface == :sessions_sidebar
 
       paste(ctx, "α\nβ")
 
       assert buffer_content(ctx) == "document"
       refute Buffer.dirty?(ctx.buffer)
-      assert MingaEditor.FocusOwner.derive(editor_state(ctx)).surface == :tasks
+      assert MingaEditor.FocusOwner.derive(editor_state(ctx)).surface == :sessions_sidebar
 
       send_key_sync(ctx, ?:)
       state = paste(ctx, "echo hello")

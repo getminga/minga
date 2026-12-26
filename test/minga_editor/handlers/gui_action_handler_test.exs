@@ -272,10 +272,10 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     state = OutputDrawerWorkflow.open(base_state(table), :warnings)
     {offer, stream} = OutputDrawerWorkflow.target(state)
 
-    stale = GuiActionHandler.dispatch(state, {:output_drawer_action, offer + 1, stream, :close})
+    stale = GuiActionHandler.dispatch(state, {:surface_action, 2, offer + 1, "close", 0})
     assert OutputDrawerWorkflow.target(stale) == {offer, stream}
 
-    closed = GuiActionHandler.dispatch(state, {:output_drawer_action, offer, stream, :close})
+    closed = GuiActionHandler.dispatch(state, {:surface_action, 2, offer, "close", 0})
     assert OutputDrawerWorkflow.target(closed) == nil
   end
 
@@ -475,11 +475,19 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     refute FocusOwner.derive(focused).surface == :output
   end
 
-  test "output resize clamps through the owner", %{sidebar_registry: table} do
+  test "output resize accepts 10..60 and ignores out-of-range values", %{sidebar_registry: table} do
     state = OutputDrawerWorkflow.open(base_state(table), :messages)
-    {offer, stream} = OutputDrawerWorkflow.target(state)
-    low = GuiActionHandler.dispatch(state, {:output_drawer_action, offer, stream, {:resize, 5}})
-    high = GuiActionHandler.dispatch(state, {:output_drawer_action, offer, stream, {:resize, 80}})
+    {offer, _stream} = OutputDrawerWorkflow.target(state)
+    initial = state.shell_runtime.state.output.height_percent
+
+    assert GuiActionHandler.dispatch(state, {:surface_action, 2, offer, "resize", 5}).shell_runtime.state.output.height_percent ==
+             initial
+
+    assert GuiActionHandler.dispatch(state, {:surface_action, 2, offer, "resize", 80}).shell_runtime.state.output.height_percent ==
+             initial
+
+    low = GuiActionHandler.dispatch(state, {:surface_action, 2, offer, "resize", 10})
+    high = GuiActionHandler.dispatch(state, {:surface_action, 2, offer, "resize", 60})
 
     assert low.shell_runtime.state.output.height_percent == 10
     assert high.shell_runtime.state.output.height_percent == 60
@@ -826,10 +834,11 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     assert activated == state
   end
 
-  test "extension panel actions route semantic registry entries before legacy extensions", %{
-    sidebar_registry: table,
-    semantic_registry: semantic_table
-  } do
+  test "extension panel surface actions route semantic registry entries before legacy extensions",
+       %{
+         sidebar_registry: table,
+         semantic_registry: semantic_table
+       } do
     :ok =
       SemanticUIRegistry.register(semantic_table, {:bundle, :gui_action_test}, %{
         id: "gui-action-test",
@@ -845,33 +854,31 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
       })
 
     state = base_state(table, agent_semantic_ui_registry: semantic_table)
+    surfaces = ExtensionSurfaces.of(state)
+
+    [panel] =
+      MingaEditor.RenderModel.UI.ExtensionPanelBuilder.build(
+        surfaces.extension_panel_registry,
+        surfaces.agent_semantic_ui_registry
+      ).panels
+
+    offer =
+      Minga.RenderModel.UI.PopoverCard.extension_panel_card_id(panel.extension, panel.panel_id)
 
     new_state =
       GuiActionHandler.dispatch(
         state,
-        {:extension_panel_action, "bundle:gui_action_test", "choose_register", %{source: :mouse}}
+        {:surface_action, 131, offer, "choose_register", 0}
       )
 
     assert Editing.active_register(new_state) == "g"
   end
 
-  test "extension panel actions report unavailable extensions", %{sidebar_registry: table} do
+  test "extension panel surface actions ignore unknown offers", %{sidebar_registry: table} do
     state = base_state(table)
 
-    log =
-      capture_log(fn ->
-        new_state =
-          GuiActionHandler.dispatch(
-            state,
-            {:extension_panel_action, "missing_extension_for_gui_action", :refresh, %{}}
-          )
-
-        assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(new_state) ==
-                 "Extension panel action unavailable"
-      end)
-
-    assert log =~ "Extension panel action ignored"
-    assert log =~ "missing_extension_for_gui_action/refresh"
+    assert GuiActionHandler.dispatch(state, {:surface_action, 131, 999_999, "refresh", 0}) ==
+             state
   end
 
   test "font size actions mark retained window state reset-pending", %{sidebar_registry: table} do
@@ -1142,28 +1149,24 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     assert GuiActionHandler.dispatch(state, {:observatory_inspect, "<0.1.0>"}) == state
   end
 
-  test "float_popup_dismiss clears a visible observatory inspection float (#2338)", %{
-    sidebar_registry: table
-  } do
+  test "float popup close surface action clears a visible observatory inspection float (#2338)",
+       %{
+         sidebar_registry: table
+       } do
     # The observatory inspection is the higher-priority float source
     # (FloatPopupBuilder checks it first), so dismissing the float clears it back
     # to nil, the same effect inspect_process(state, "") produces.
-    inspection = %MingaEditor.Observatory.Inspection{
-      visible: true,
-      title: "Process <0.1.0>",
-      lines: ["Class: worker"],
-      width: 82,
-      height: 10
-    }
+    inspection = MingaEditor.Observatory.Inspection.visible("Process <0.1.0>", ["Class: worker"])
 
     state = base_state(table) |> SidebarWorkflow.inspect_observatory(inspection)
 
-    new_state = GuiActionHandler.dispatch(state, :float_popup_dismiss)
+    new_state =
+      GuiActionHandler.dispatch(state, {:surface_action, 130, inspection.offer_id, "close", 0})
 
     assert new_state |> SidebarWorkflow.observatory() |> Observatory.inspection() == nil
   end
 
-  test "float_popup_dismiss closes the open :float popup window (#2338)", %{
+  test "float popup close surface action closes the open :float popup window (#2338)", %{
     sidebar_registry: table
   } do
     # A window carrying a :float popup rule is the second float source; dismissing
@@ -1200,17 +1203,21 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
 
     assert Map.has_key?(state.workspace.windows.map, popup_id)
 
-    new_state = GuiActionHandler.dispatch(state, :float_popup_dismiss)
+    new_state =
+      GuiActionHandler.dispatch(
+        state,
+        {:surface_action, 130, popup_window.popup_meta.offer_id, "close", 0}
+      )
 
     refute Map.has_key?(new_state.workspace.windows.map, popup_id)
   end
 
-  test "float_popup_dismiss is a no-op when no float popup is visible (#2338)", %{
+  test "float popup close surface action is a no-op when no float popup is visible (#2338)", %{
     sidebar_registry: table
   } do
     state = base_state(table)
 
-    assert GuiActionHandler.dispatch(state, :float_popup_dismiss) == state
+    assert GuiActionHandler.dispatch(state, {:surface_action, 130, 1, "close", 0}) == state
   end
 
   test "power thermal gui action updates resource pressure and broadcasts the event", %{

@@ -81,6 +81,15 @@ defmodule MingaEditor.Agent.SessionOrganization do
   @spec receive_result(State.t(), origin(), change(), result()) :: State.t()
   def receive_result(state, displayed, change, result) do
     if origin(state) == displayed do
+      state =
+        if result == :ok or match?({:ok, _}, result) do
+          MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.refresh_after_session_change(
+            state
+          )
+        else
+          state
+        end
+
       state |> NoticeWorkflow.publish(message(change, result)) |> MingaEditor.schedule_render(16)
     else
       state

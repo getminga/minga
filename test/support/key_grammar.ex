@@ -145,6 +145,8 @@ defmodule Minga.Test.KeyGrammar do
     {:quickfix, :cua} => :special_cua,
     {:install_output, :normal} => :special,
     {:install_output, :cua} => :special_cua,
+    {:sessions_sidebar, :normal} => :special,
+    {:sessions_sidebar, :cua} => :special_cua,
     {:tasks, :normal} => :special,
     {:tasks, :cua} => :special_cua
   }

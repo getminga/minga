@@ -73,11 +73,12 @@ defmodule MingaEditor.Input.OrderedParserTest do
     test_pid = self()
     {:ok, parser} = FakeParser.start_link(test_pid)
     on_exit(fn -> send(parser, :stop) end)
+    options = start_supervised!({Minga.Config.Options, name: nil}, id: make_ref())
 
     opts =
       Keyword.merge(
         [
-          filetype: :elixir,
+          options_server: options,
           parser_manager: parser,
           parser_query_timeout: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
         ],

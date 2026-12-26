@@ -21,6 +21,7 @@ defmodule MingaEditor.State.Conversation do
           pending_home_draft_session: pid() | nil,
           restored_home_draft_error: String.t() | nil,
           project_root: String.t() | nil,
+          read_only_peek: String.t() | nil,
           launch_folder: WorkingFolder.launch_selection(),
           pending_catchup_events: [EventRecord.t()]
         }
@@ -38,6 +39,7 @@ defmodule MingaEditor.State.Conversation do
     :pending_home_draft_session,
     :restored_home_draft_error,
     :project_root,
+    :read_only_peek,
     opened_order: 0,
     status: :idle,
     launch_folder: {{:unavailable, :not_recorded}, nil},
@@ -65,6 +67,15 @@ defmodule MingaEditor.State.Conversation do
   def in_project(%__MODULE__{project_root: root} = conversation, root), do: conversation
 
   def in_project(%__MODULE__{} = conversation, root), do: %{conversation | project_root: root}
+
+  @doc "Marks or clears whether this conversation was opened as a cross-project read-only peek."
+  @spec set_read_only_peek(t(), String.t() | nil) :: t()
+  def set_read_only_peek(%__MODULE__{read_only_peek: project} = conversation, project),
+    do: conversation
+
+  def set_read_only_peek(%__MODULE__{} = conversation, project)
+      when is_binary(project) or is_nil(project),
+      do: %{conversation | read_only_peek: project}
 
   @doc "Records the explicit provider ID requested when starting this conversation."
   @spec set_provider_id(t(), String.t() | nil) :: t()

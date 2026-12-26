@@ -430,6 +430,34 @@ defmodule MingaEditor.Agent.ProjectCreationTest do
       assert error =~ "Could not create"
     end
 
+    test "ignores path edits and duplicate submits while creating a project", %{tmp_dir: dir} do
+      first_path = Path.join(dir, "first-app")
+      second_path = Path.join(dir, "second-app")
+
+      submitting =
+        dir
+        |> make_state()
+        |> ProjectCommands.execute(:project_new)
+        |> Launchpad.new_project_modal_change(first_path)
+        |> Launchpad.new_project_modal_submit()
+
+      assert {:new_project,
+              %NewProjectPayload{submitting?: true, path_text: ^first_path} = payload} =
+               submitting.shell_runtime.state.modal
+
+      assert NewProjectPayload.update_path(payload, second_path) == payload
+
+      assert submitting ==
+               submitting
+               |> Launchpad.new_project_modal_change(second_path)
+               |> Launchpad.new_project_modal_submit()
+
+      done = await_event(submitting)
+      assert File.dir?(Path.join(first_path, ".git"))
+      refute File.exists?(second_path)
+      assert done.shell_runtime.state.notice.message =~ "Created project:"
+    end
+
     test "refuses ~, /, relative paths, and existing files", %{tmp_dir: dir} do
       state = make_state(dir)
       file = Path.join(dir, "not-a-dir")

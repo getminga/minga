@@ -645,6 +645,27 @@ defmodule MingaEditor.Shell.Traditional.State do
   def close_observatory(%__MODULE__{} = state),
     do: %{state | sidebars: Sidebars.close_observatory(state.sidebars)}
 
+  @doc "Returns the Sessions sidebar presentation state."
+  @spec sessions_sidebar(t()) :: MingaEditor.State.SessionsSidebar.t()
+  def sessions_sidebar(%__MODULE__{sidebars: sidebars}), do: Sidebars.sessions_sidebar(sidebars)
+
+  @doc "Returns true when the Sessions sidebar is visible."
+  @spec sessions_sidebar_visible?(t()) :: boolean()
+  def sessions_sidebar_visible?(%__MODULE__{} = state),
+    do: sessions_sidebar(state).visible?
+
+  @doc "Returns true when the Sessions sidebar is visible and holds focus."
+  @spec sessions_sidebar_focused?(t()) :: boolean()
+  def sessions_sidebar_focused?(%__MODULE__{} = state) do
+    sidebar = sessions_sidebar(state)
+    sidebar.visible? and sidebar.focused?
+  end
+
+  @doc "Replaces the Sessions sidebar presentation state."
+  @spec put_sessions_sidebar(t(), MingaEditor.State.SessionsSidebar.t()) :: t()
+  def put_sessions_sidebar(%__MODULE__{} = state, %MingaEditor.State.SessionsSidebar{} = sidebar),
+    do: %{state | sidebars: Sidebars.put_sessions_sidebar(state.sidebars, sidebar)}
+
   @doc "Expires a matching Observatory refresh token."
   @spec expire_observatory_refresh(t(), reference()) :: {:collect | :stale, t()}
   def expire_observatory_refresh(%__MODULE__{} = state, token) do

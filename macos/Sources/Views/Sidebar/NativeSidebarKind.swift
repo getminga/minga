@@ -177,10 +177,22 @@ private struct StructuredListSidebarHeader: View {
                 .foregroundStyle(theme.treeDirFg.opacity(0.85))
                 .accessibilityHidden(true)
 
-            Text(list.title)
-                .font(Typography.font(.body, weight: .semibold))
-                .foregroundStyle(theme.tabActiveFg.opacity(0.85))
-                .lineLimit(1)
+            HStack(spacing: Spacing.xs) {
+                Text(list.title)
+                    .font(Typography.font(.body, weight: .semibold))
+                    .foregroundStyle(theme.tabActiveFg.opacity(0.85))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(1)
+
+                if list.surface == .extensionSidebar && !list.subtitle.isEmpty {
+                    Text(list.subtitle)
+                        .font(Typography.font(.body))
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
 
             Spacer(minLength: Spacing.sm)
 

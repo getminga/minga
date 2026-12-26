@@ -143,10 +143,10 @@ defmodule MingaEditor.Commands.ModeLeaderTest do
 
       assert {:picker, %{picker_ui: picker_ui}} = opened.shell_runtime.state.modal
       assert picker_ui.source == AgentSessionSource
-      assert picker_ui.picker.empty.title == "No agent sessions yet."
+      assert picker_ui.picker.empty.title == "No sessions yet."
       assert picker_ui.picker.empty.typing? == false
 
-      assert [%{id: {:next_step, {:command, :agent_new_session}}, label: "New agent"} = row] =
+      assert [%{id: {:next_step, {:command, :agent_new_session}}, label: "New session"} = row] =
                picker_ui.picker.filtered
 
       selected = AgentSessionSource.on_select(row, opened)

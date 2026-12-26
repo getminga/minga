@@ -16,7 +16,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
   alias Minga.Frontend.Adapter.GUI.FocusOwnerEncoder
   alias Minga.Frontend.Adapter.GUI.GitStatusEncoder
   alias Minga.Frontend.Adapter.GUI.GutterSeparatorEncoder
-  alias Minga.Frontend.Adapter.GUI.OutputDrawerEncoder
   alias Minga.Frontend.Adapter.GUI.PickerEncoder
   alias Minga.Frontend.Adapter.GUI.SearchStateEncoder
   alias Minga.Frontend.Adapter.GUI.SubagentPeekEncoder
@@ -31,7 +30,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
   alias Minga.RenderModel.UI.EmptyList.Action
   alias Minga.RenderModel.UI.FocusOwner
   alias Minga.RenderModel.UI.GutterSeparator
-  alias Minga.RenderModel.UI.OutputDrawer
   alias Minga.RenderModel.UI.Picker
   alias Minga.RenderModel.UI.Queue
   alias Minga.RenderModel.UI.SearchState
@@ -67,8 +65,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
       agent_queue_fixtures() ++
       subagent_peek_fixtures() ++
       act_menu_fixtures() ++
-      output_drawer_fixtures() ++
-      install_output_drawer_fixtures() ++
       structured_list_fixtures() ++
       popover_card_fixtures() ++
       new_project_modal_fixtures() ++
@@ -1214,212 +1210,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
     ]
   end
 
-  # ── gui_output_drawer ─────────────────────────────────────────────────────
-
-  defp output_drawer_fixtures do
-    row = %{
-      id: 45,
-      level: 2,
-      subsystem: 2,
-      ts_secs: 86_399,
-      has_source: true,
-      text: "Échec du parseur"
-    }
-
-    earlier = %{row | id: 42, has_source: false, text: "PARSE started λ"}
-
-    view = %OutputDrawer{
-      offer: 4_294_967_297,
-      stream_instance: 7,
-      focused: true,
-      title: "Warnings",
-      level_mask: 12,
-      subsystem_mask: 4,
-      query: "PARSE",
-      level_label: "Warnings and errors",
-      subsystem_label: "Parser only",
-      filters_changed: true,
-      selected_id: 45,
-      follow: false,
-      anchor_id: 42,
-      resume_generation: 3,
-      scroll_sequence: 5,
-      height_percent: 25,
-      first_retained_id: 42,
-      last_id: 45,
-      rows: :gb_trees.from_orddict([{42, earlier}, {45, row}])
-    }
-
-    [
-      Messages.inbound(
-        "gui_output_drawer",
-        "rows",
-        encoded(OutputDrawerEncoder.encode(view, Caches.new())),
-        Schema.command_fields("gui_output_drawer", %{
-          offer: view.offer,
-          stream_instance: 7,
-          focused: 1,
-          title: "Warnings",
-          level_mask: 12,
-          subsystem_mask: 4,
-          query: "PARSE",
-          selected_id: 45,
-          follow: 0,
-          height_percent: 25,
-          replace_rows: 1,
-          first_retained_id: 42,
-          rows: [%{earlier | has_source: 0}, %{row | has_source: 1}],
-          anchor_id: 42,
-          resume_generation: 3,
-          scroll_sequence: 5,
-          level_label: "Warnings and errors",
-          subsystem_label: "Parser only",
-          filters_changed: 1
-        })
-      )
-    ]
-  end
-
-  # ── gui_install_output_drawer ─────────────────────────────────────────────
-
-  # Every fixture follows docs/GUI_PROTOCOL.md (0xBA), which lands before the BEAM encodes the message (#5792). One install run of `minga_knowledge_graph` goes from waiting through a failure and a retry, as on the Batch12_errors_extension_install_failed board.
-
-  @install_stage %{waiting: 0, resolving: 1, downloading: 2, compiling: 3, ready: 4, failed: 5}
-  @install_close %{action: 0, key: "q", label: "close"}
-  @install_retry %{action: 1, key: "r", label: "retry"}
-  @install_lines [
-    %{id: 1, text: "Resolving Hex dependencies..."},
-    %{id: 2, text: "Resolution completed in 0.12s"},
-    %{id: 3, text: "* Getting minga_knowledge_graph (Hex package)"},
-    %{id: 4, text: "** (Mix) httpc request failed: {:failed_connect, repo.hex.pm:443, :timeout}"}
-  ]
-
-  # The longest line text the docs allow: 4,096 UTF-8 bytes, ending on a whole character.
-  @install_longest_line String.duplicate("λ", 2047) <> "ab"
-  # The longest name, stage word and caption the docs allow: 255 UTF-8 bytes each.
-  @install_longest_name String.duplicate("é", 127) <> "x"
-
-  defp install_output(stage, overrides) do
-    Map.merge(
-      %{
-        offer: 7,
-        focused: 1,
-        name: "minga_knowledge_graph",
-        stage: Map.fetch!(@install_stage, stage),
-        stage_label: stage |> Atom.to_string() |> String.capitalize(),
-        caption: "install output",
-        hints: [@install_close],
-        follow: 1,
-        selected_id: 0,
-        marked_id: 0,
-        replace_lines: 0,
-        first_retained_id: 1,
-        lines: []
-      },
-      Map.new(overrides)
-    )
-  end
-
-  defp install_failed(overrides) do
-    install_output(
-      :failed,
-      [hints: [@install_retry, @install_close], follow: 0, selected_id: 4, marked_id: 4] ++
-        overrides
-    )
-  end
-
-  defp install_output_drawer_fixtures do
-    for {label, value} <- [
-          {"hidden",
-           %{
-             offer: 0,
-             focused: 0,
-             name: "",
-             stage: 0,
-             stage_label: "",
-             caption: "",
-             hints: [],
-             follow: 0,
-             selected_id: 0,
-             marked_id: 0,
-             replace_lines: 1,
-             first_retained_id: 0,
-             lines: []
-           }},
-          # A new run with no output yet: the drawer replaces its lines with none.
-          {"waiting_empty", install_output(:waiting, replace_lines: 1)},
-          {"resolving_replace",
-           install_output(:resolving, replace_lines: 1, lines: Enum.take(@install_lines, 2))},
-          # Live output: only the newer line travels, with the id after the frontend's last one.
-          {"downloading_append",
-           install_output(:downloading, lines: [Enum.at(@install_lines, 2)])},
-          {"compiling_append",
-           install_output(:compiling,
-             lines: [
-               %{id: 4, text: "==> minga_knowledge_graph"},
-               %{id: 5, text: "Compiling 42 files (.ex)"}
-             ]
-           )},
-          # Only the header changed: focus moved away, and no line is sent.
-          {"unfocused", install_output(:compiling, focused: 0)},
-          # At the retention limit: line 20,001 arrives and the BEAM keeps exactly 10,000 lines, 10,002 to 20,001, so the frontend drops the lines below 10,002 before it appends.
-          {"pruned_append",
-           install_output(:compiling,
-             first_retained_id: 10_002,
-             lines: [%{id: 20_001, text: "Compiling 43 files (.ex)"}]
-           )},
-          # The installer wrote "\e[1;31m** (Mix)\e[0m\tfailed\r to fetch\x07": the BEAM removes the ANSI sequences, the stray \r and the BEL, and the tab after the 8 columns of "** (Mix)" reaches column 16.
-          {"control_characters",
-           install_failed(
-             selected_id: 5,
-             marked_id: 5,
-             lines: [%{id: 5, text: "** (Mix)        failed to fetch"}]
-           )},
-          {"ready",
-           install_output(:ready, lines: [%{id: 6, text: "Generated minga_knowledge_graph app"}])},
-          # The failing line arrives marked and selected, with the retry hint, and the view stops following.
-          {"failed_append", install_failed(lines: [List.last(@install_lines)])},
-          {"failed_keyframe", install_failed(replace_lines: 1, lines: @install_lines)},
-          # A key or a click moved the selection to line 2; the mark stays on the failing line.
-          {"failed_selection_moved", install_failed(selected_id: 2)},
-          # Retry starts a new run with a new offer, which clears the lines and follows again.
-          {"retry_new_run", install_output(:resolving, offer: 8, replace_lines: 1)},
-          {"unicode_lines",
-           install_failed(
-             name: "café_λ",
-             replace_lines: 1,
-             selected_id: 3,
-             marked_id: 3,
-             lines: [
-               %{id: 1, text: "Café λ 日本語 🚀"},
-               %{id: 2, text: ""},
-               %{id: 3, text: @invalid_utf8}
-             ]
-           )},
-          {"limits",
-           install_failed(
-             offer: 0xFFFF_FFFF_FFFF_FFFF,
-             name: @install_longest_name,
-             stage_label: @install_longest_name,
-             caption: @install_longest_name,
-             replace_lines: 1,
-             selected_id: 0xFFFF_FFFF,
-             marked_id: 0xFFFF_FFFE,
-             first_retained_id: 0xFFFF_FFFE,
-             lines: [
-               %{id: 0xFFFF_FFFE, text: @install_longest_line},
-               %{id: 0xFFFF_FFFF, text: ""}
-             ]
-           )}
-        ] do
-      Messages.documented_inbound(
-        "gui_install_output_drawer",
-        label,
-        Schema.command_fields("gui_install_output_drawer", value)
-      )
-    end
-  end
-
   # ── gui_structured_list ───────────────────────────────────────────────────
 
   defp structured_list_fixtures do
@@ -2436,6 +2226,30 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
       can_continue_to_home: 0
     }
 
+    inactive_integrations = %{
+      mcp_mode: 0,
+      mcp_summary: "",
+      harnesses: [],
+      remote_hosts: [],
+      remote_draft: "",
+      can_add_remote: 0,
+      remote_error: ""
+    }
+
+    inactive_extras = %{
+      install_cli: 0,
+      cli_already_installed: 0,
+      cli_status_note: "",
+      approval_mode: 0,
+      sandbox_enabled: 0,
+      sandbox_available: 0,
+      sandbox_status_note: "",
+      sandbox_tooltip: "",
+      extension_source: 0,
+      extensions: [],
+      finish_tasks: []
+    }
+
     hidden = %{
       visible: 0,
       step_index: 0,
@@ -2489,7 +2303,9 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
       },
       ai: inactive_ai,
       finish: inactive_finish,
-      font_selection_seq: 0
+      font_selection_seq: 0,
+      integrations: inactive_integrations,
+      extras: inactive_extras
     }
 
     keys_vim_macos = %{
@@ -2555,7 +2371,9 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
       },
       ai: inactive_ai,
       finish: inactive_finish,
-      font_selection_seq: 0
+      font_selection_seq: 0,
+      integrations: inactive_integrations,
+      extras: inactive_extras
     }
 
     keys_cua_linux = %{
@@ -2865,6 +2683,248 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         }
     }
 
+    steps_four_integrations = [
+      %{id: "keys", label: "Keys", subtitle: "Vim · SPC", completed: 1},
+      %{id: "appearance", label: "Appearance", subtitle: "Frappé · JetBrains 14", completed: 1},
+      %{id: "ai", label: "AI and models", subtitle: "Claude · Apple", completed: 1},
+      %{id: "integrations", label: "Integrations", subtitle: "MCP · Remote", completed: 0}
+    ]
+
+    integrations_step4_typical = %{
+      ai_restart_pending
+      | step_index: 3,
+        steps: steps_four_integrations,
+        header: %{ai_restart_pending.header | status_label: "4 of 4"},
+        integrations: %{
+          mcp_mode: 2,
+          mcp_summary: "Agents can read open buffers and manage editor sessions over MCP.",
+          harnesses: [
+            %{
+              id: "claude_code",
+              label: "Claude Code",
+              detected: 1,
+              selectable: 1,
+              selected: 1,
+              install_hint: "",
+              result: 1,
+              result_detail: "Updated ~/.claude.json"
+            },
+            %{
+              id: "cursor_mcp",
+              label: "Cursor",
+              detected: 0,
+              selectable: 1,
+              selected: 1,
+              install_hint: "",
+              result: 0,
+              result_detail: ""
+            },
+            %{
+              id: "missing_cli",
+              label: "Example CLI",
+              detected: 0,
+              selectable: 0,
+              selected: 0,
+              install_hint: "Install example-cli to enable automatic MCP setup.",
+              result: 3,
+              result_detail: "CLI not detected"
+            },
+            %{
+              id: "broken_harness",
+              label: "Broken Harness",
+              detected: 1,
+              selectable: 1,
+              selected: 1,
+              install_hint: "",
+              result: 2,
+              result_detail: "Permission denied writing harness config"
+            }
+          ],
+          remote_hosts: [
+            %{
+              id: "dev@box",
+              display: "dev@box",
+              host: "box",
+              user: "dev",
+              has_port: 0,
+              port: 0
+            },
+            %{
+              id: "dev@box:22",
+              display: "dev@box:22",
+              host: "box",
+              user: "dev",
+              has_port: 1,
+              port: 22
+            },
+            %{
+              id: "dev@box:2222",
+              display: "dev@box:2222",
+              host: "box",
+              user: "dev",
+              has_port: 1,
+              port: 2222
+            }
+          ],
+          remote_draft: "ops@staging:2222",
+          can_add_remote: 1,
+          remote_error: ""
+        },
+        finish: %{
+          phase: 2,
+          apply_outcome: 4,
+          status_text: "Configured 1 of 3 harnesses",
+          recovery_text: "Retry failed harnesses or continue to Home.",
+          restart_summary: "Restart Minga to activate MCP session access.",
+          can_retry: 1,
+          can_open_home: 1,
+          can_continue_to_home: 0
+        }
+    }
+
+    integrations_step4_invalid_remote = %{
+      integrations_step4_typical
+      | integrations: %{
+          integrations_step4_typical.integrations
+          | mcp_mode: 1,
+            mcp_summary: "Agents can inspect buffers in read-only mode.",
+            remote_draft: "dev@box:99999",
+            can_add_remote: 0,
+            remote_error: "Port must be between 1 and 65535."
+        }
+    }
+
+    steps_five_extras =
+      steps_four_integrations
+      |> List.replace_at(3, %{
+        id: "integrations",
+        label: "Integrations",
+        subtitle: "MCP · Remote",
+        completed: 1
+      })
+      |> Kernel.++([
+        %{id: "extras", label: "Extras", subtitle: "CLI · Sandbox", completed: 0}
+      ])
+
+    extras_step5_running_and_background = %{
+      integrations_step4_typical
+      | step_index: 4,
+        steps: steps_five_extras,
+        header: %{integrations_step4_typical.header | status_label: "5 of 5"},
+        extras: %{
+          install_cli: 0,
+          cli_already_installed: 1,
+          cli_status_note: "Already installed via Homebrew at /opt/homebrew/bin/minga.",
+          approval_mode: 2,
+          sandbox_enabled: 1,
+          sandbox_available: 0,
+          sandbox_status_note:
+            "Seatbelt/bwrap unavailable; shell commands fall back to approved unconfined runs.",
+          sandbox_tooltip:
+            "When Seatbelt (macOS) or bubblewrap (Linux) is unavailable, Minga asks before running unconfined shell commands instead of silently bypassing confinement.",
+          extension_source: 0,
+          extensions: [
+            %{
+              id: "git_extended",
+              label: "GitExtended",
+              recommended: 1,
+              selected: 1,
+              supports_hex: 1,
+              supported_sources_note: "Available from Hex and Git."
+            },
+            %{
+              id: "org_mode",
+              label: "Org Mode",
+              recommended: 0,
+              selected: 0,
+              supports_hex: 0,
+              supported_sources_note: "Git only until the next Hex release."
+            }
+          ],
+          finish_tasks: [
+            %{
+              id: "write_config",
+              label: "Save config.exs",
+              status: 0,
+              detail: "Waiting to write"
+            },
+            %{
+              id: "register_mcp",
+              label: "Register MCP harnesses",
+              status: 1,
+              detail: "Updating ~/.claude.json"
+            },
+            %{
+              id: "cli_launcher",
+              label: "Install minga CLI",
+              status: 2,
+              detail: "Already installed via Homebrew"
+            },
+            %{
+              id: "ssh_bootstrap",
+              label: "Bootstrap remote host",
+              status: 3,
+              detail: "Continuing in background"
+            },
+            %{
+              id: "ai_plugins",
+              label: "Activate AI plugins",
+              status: 4,
+              detail: "Saved for next launch"
+            },
+            %{
+              id: "hex_ext",
+              label: "Install Org Mode",
+              status: 5,
+              detail: "Switch source to Git to install"
+            },
+            %{
+              id: "broken_hook",
+              label: "Verify extra hook",
+              status: 6,
+              detail: "Permission denied"
+            }
+          ]
+        },
+        finish: %{
+          phase: 1,
+          apply_outcome: 0,
+          status_text: "Applying setup…",
+          recovery_text: "",
+          restart_summary: "Restart Minga to activate selected extensions.",
+          can_retry: 0,
+          can_open_home: 0,
+          can_continue_to_home: 0
+        }
+    }
+
+    extras_step5_git_failed_retry = %{
+      extras_step5_running_and_background
+      | extras: %{
+          extras_step5_running_and_background.extras
+          | install_cli: 1,
+            cli_already_installed: 0,
+            cli_status_note: "Symlinks minga into ~/.local/bin/minga.",
+            approval_mode: 1,
+            sandbox_enabled: 1,
+            sandbox_available: 1,
+            sandbox_status_note: "Commands run confined with Seatbelt or bwrap.",
+            sandbox_tooltip:
+              "Sandbox restricts file writes and network access unless you approve an unconfined run.",
+            extension_source: 1
+        },
+        finish: %{
+          phase: 3,
+          apply_outcome: 3,
+          status_text: "1 setup step failed",
+          recovery_text: "Retry failed steps or continue to Home.",
+          restart_summary: "Restart Minga to activate saved extensions.",
+          can_retry: 1,
+          can_open_home: 0,
+          can_continue_to_home: 1
+        }
+    }
+
     for {label, value} <- [
           {"hidden", hidden},
           {"keys_vim_macos", keys_vim_macos},
@@ -2873,7 +2933,11 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
           {"appearance_linux_custom_font", appearance_linux_custom_font},
           {"save_error_custom_theme", save_error_custom_theme},
           {"ai_restart_pending", ai_restart_pending},
-          {"ai_save_failed_home_disabled", ai_save_failed_home_disabled}
+          {"ai_save_failed_home_disabled", ai_save_failed_home_disabled},
+          {"integrations_step4_typical", integrations_step4_typical},
+          {"integrations_step4_invalid_remote", integrations_step4_invalid_remote},
+          {"extras_step5_running_and_background", extras_step5_running_and_background},
+          {"extras_step5_git_failed_retry", extras_step5_git_failed_retry}
         ] do
       Messages.documented_inbound(
         "gui_onboarding",

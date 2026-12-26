@@ -1516,13 +1516,12 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
         provider_opts: [working_folder: scratch, project_root: scratch_dir]
       )
 
-    # Initialize .git inside Scratch after provider startup so Turn 1 has no git tools yet.
-    {_, 0} = System.cmd("git", ["init", "--template="], cd: scratch_dir)
-
-    assert :ok = Session.send_prompt(session, "turn in scratch before moving git repo")
+    assert :ok = Session.send_prompt(session, "turn in scratch before it has a git repo")
     assert_receive {:transport_request, 1, _req1_messages, req1_options}
     await_idle(session)
     refute "git_status" in Enum.map(req1_options[:tools], & &1.name)
+
+    {_, 0} = System.cmd("git", ["init", "--template="], cd: scratch_dir)
 
     assert {:ok, ^canon_dest, false, true} =
              ProjectMove.execute_move_io(session, scratch, {:existing, canon_dest}, true)

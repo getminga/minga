@@ -27,6 +27,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenu do
              pos_integer() | nil, ChangeLog.sequence()}
           | {:approval, MingaAgent.ToolApproval.Target.t()}
           | {:task, String.t(), {pid(), MingaAgent.ToolApproval.Target.t(), pos_integer()} | nil}
+          | {:sessions_sidebar, String.t(), map()}
           | {:inline_object, pid(), pos_integer()}
   @type action ::
           {:command, atom()}
@@ -61,6 +62,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenu do
           | {:approval, MingaAgent.Session.approval_decision()}
           | {:task, String.t()}
           | {:task_approval, MingaAgent.Session.approval_decision()}
+          | {:sessions_sidebar, atom()}
   @type choice ::
           {String.t(), String.t(), String.t(), String.t(), String.t(), boolean(), action()}
   @type entry :: {Row.t(), action()}

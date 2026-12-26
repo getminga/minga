@@ -437,17 +437,6 @@ pub fn golden_task_review_fold(value: &TaskReviewFold) -> GoldenValue {
     ])
 }
 
-pub fn golden_output_drawer_row(value: &OutputDrawerRow) -> GoldenValue {
-    GoldenValue::Map(vec![
-        ("ID", GoldenValue::Int(u64::from(value.id))),
-        ("Level", GoldenValue::Int(u64::from(value.level))),
-        ("Subsystem", GoldenValue::Int(u64::from(value.subsystem))),
-        ("TsSecs", GoldenValue::Int(u64::from(value.ts_secs))),
-        ("HasSource", GoldenValue::Int(u64::from(value.has_source))),
-        ("Text", GoldenValue::Bytes(value.text.clone())),
-    ])
-}
-
 pub fn golden_tasks_drawer_line(value: &TasksDrawerLine) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Text", GoldenValue::Bytes(value.text.clone())),
@@ -467,21 +456,6 @@ pub fn golden_tasks_drawer_row(value: &TasksDrawerRow) -> GoldenValue {
         ("Detail", GoldenValue::List(value.detail.iter().map(golden_tasks_drawer_line).collect())),
         ("Actions", GoldenValue::List(value.actions.iter().map(golden_tasks_drawer_hint).collect())),
         ("ApprovalOffer", GoldenValue::Int(value.approval_offer)),
-    ])
-}
-
-pub fn golden_install_output_hint(value: &InstallOutputHint) -> GoldenValue {
-    GoldenValue::Map(vec![
-        ("Action", GoldenValue::Int(u64::from(value.action.to_wire()))),
-        ("Key", GoldenValue::Bytes(value.key.clone())),
-        ("Label", GoldenValue::Bytes(value.label.clone())),
-    ])
-}
-
-pub fn golden_install_output_line(value: &InstallOutputLine) -> GoldenValue {
-    GoldenValue::Map(vec![
-        ("ID", GoldenValue::Int(u64::from(value.id))),
-        ("Text", GoldenValue::Bytes(value.text.clone())),
     ])
 }
 
@@ -809,6 +783,78 @@ pub fn golden_onboarding_finish_result(value: &OnboardingFinishResult) -> Golden
         ("CanRetry", GoldenValue::Int(u64::from(value.can_retry))),
         ("CanOpenHome", GoldenValue::Int(u64::from(value.can_open_home))),
         ("CanContinueToHome", GoldenValue::Int(u64::from(value.can_continue_to_home))),
+    ])
+}
+
+pub fn golden_onboarding_mcp_harness(value: &OnboardingMcpHarness) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("ID", GoldenValue::Bytes(value.id.clone())),
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+        ("Detected", GoldenValue::Int(u64::from(value.detected))),
+        ("Selectable", GoldenValue::Int(u64::from(value.selectable))),
+        ("Selected", GoldenValue::Int(u64::from(value.selected))),
+        ("InstallHint", GoldenValue::Bytes(value.install_hint.clone())),
+        ("Result", GoldenValue::Int(u64::from(value.result.to_wire()))),
+        ("ResultDetail", GoldenValue::Bytes(value.result_detail.clone())),
+    ])
+}
+
+pub fn golden_onboarding_remote_host(value: &OnboardingRemoteHost) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("ID", GoldenValue::Bytes(value.id.clone())),
+        ("Display", GoldenValue::Bytes(value.display.clone())),
+        ("Host", GoldenValue::Bytes(value.host.clone())),
+        ("User", GoldenValue::Bytes(value.user.clone())),
+        ("HasPort", GoldenValue::Int(u64::from(value.has_port))),
+        ("Port", GoldenValue::Int(u64::from(value.port))),
+    ])
+}
+
+pub fn golden_onboarding_integrations_section(value: &OnboardingIntegrationsSection) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("McpMode", GoldenValue::Int(u64::from(value.mcp_mode.to_wire()))),
+        ("McpSummary", GoldenValue::Bytes(value.mcp_summary.clone())),
+        ("Harnesses", GoldenValue::List(value.harnesses.iter().map(golden_onboarding_mcp_harness).collect())),
+        ("RemoteHosts", GoldenValue::List(value.remote_hosts.iter().map(golden_onboarding_remote_host).collect())),
+        ("RemoteDraft", GoldenValue::Bytes(value.remote_draft.clone())),
+        ("CanAddRemote", GoldenValue::Int(u64::from(value.can_add_remote))),
+        ("RemoteError", GoldenValue::Bytes(value.remote_error.clone())),
+    ])
+}
+
+pub fn golden_onboarding_extension_option(value: &OnboardingExtensionOption) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("ID", GoldenValue::Bytes(value.id.clone())),
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+        ("Recommended", GoldenValue::Int(u64::from(value.recommended))),
+        ("Selected", GoldenValue::Int(u64::from(value.selected))),
+        ("SupportsHex", GoldenValue::Int(u64::from(value.supports_hex))),
+        ("SupportedSourcesNote", GoldenValue::Bytes(value.supported_sources_note.clone())),
+    ])
+}
+
+pub fn golden_onboarding_finish_task(value: &OnboardingFinishTask) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("ID", GoldenValue::Bytes(value.id.clone())),
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+        ("Status", GoldenValue::Int(u64::from(value.status.to_wire()))),
+        ("Detail", GoldenValue::Bytes(value.detail.clone())),
+    ])
+}
+
+pub fn golden_onboarding_extras_section(value: &OnboardingExtrasSection) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("InstallCli", GoldenValue::Int(u64::from(value.install_cli))),
+        ("CliAlreadyInstalled", GoldenValue::Int(u64::from(value.cli_already_installed))),
+        ("CliStatusNote", GoldenValue::Bytes(value.cli_status_note.clone())),
+        ("ApprovalMode", GoldenValue::Int(u64::from(value.approval_mode.to_wire()))),
+        ("SandboxEnabled", GoldenValue::Int(u64::from(value.sandbox_enabled))),
+        ("SandboxAvailable", GoldenValue::Int(u64::from(value.sandbox_available))),
+        ("SandboxStatusNote", GoldenValue::Bytes(value.sandbox_status_note.clone())),
+        ("SandboxTooltip", GoldenValue::Bytes(value.sandbox_tooltip.clone())),
+        ("ExtensionSource", GoldenValue::Int(u64::from(value.extension_source.to_wire()))),
+        ("Extensions", GoldenValue::List(value.extensions.iter().map(golden_onboarding_extension_option).collect())),
+        ("FinishTasks", GoldenValue::List(value.finish_tasks.iter().map(golden_onboarding_finish_task).collect())),
     ])
 }
 
@@ -1594,24 +1640,6 @@ pub fn golden_gui_minibuffer_prefix(value: &GuiMinibufferPrefix) -> GoldenValue 
     ])
 }
 
-pub fn golden_gui_hover_popup_prefix(value: &GuiHoverPopupPrefix) -> GoldenValue {
-    GoldenValue::Map(vec![
-        ("Visible", GoldenValue::Int(u64::from(value.visible))),
-    ])
-}
-
-pub fn golden_gui_signature_help_prefix(value: &GuiSignatureHelpPrefix) -> GoldenValue {
-    GoldenValue::Map(vec![
-        ("Visible", GoldenValue::Int(u64::from(value.visible))),
-    ])
-}
-
-pub fn golden_gui_float_popup_prefix(value: &GuiFloatPopupPrefix) -> GoldenValue {
-    GoldenValue::Map(vec![
-        ("Visible", GoldenValue::Int(u64::from(value.visible))),
-    ])
-}
-
 pub fn golden_gui_split_separators_prefix(value: &GuiSplitSeparatorsPrefix) -> GoldenValue {
     GoldenValue::Map(vec![
         ("BG", GoldenValue::Int(u64::from(value.bg))),
@@ -1684,24 +1712,6 @@ pub fn golden_gui_tasks_drawer(value: &GuiTasksDrawer) -> GoldenValue {
         ("HasEmpty", GoldenValue::Int(u64::from(value.has_empty))),
         ("Empty", golden_empty_list(&value.empty)),
         ("KeyOffer", GoldenValue::Int(value.key_offer)),
-    ])
-}
-
-pub fn golden_gui_install_output_drawer(value: &GuiInstallOutputDrawer) -> GoldenValue {
-    GoldenValue::Map(vec![
-        ("Offer", GoldenValue::Int(value.offer)),
-        ("Focused", GoldenValue::Int(u64::from(value.focused))),
-        ("Name", GoldenValue::Bytes(value.name.clone())),
-        ("Stage", GoldenValue::Int(u64::from(value.stage.to_wire()))),
-        ("StageLabel", GoldenValue::Bytes(value.stage_label.clone())),
-        ("Caption", GoldenValue::Bytes(value.caption.clone())),
-        ("Hints", GoldenValue::List(value.hints.iter().map(golden_install_output_hint).collect())),
-        ("Follow", GoldenValue::Int(u64::from(value.follow))),
-        ("SelectedID", GoldenValue::Int(u64::from(value.selected_id))),
-        ("MarkedID", GoldenValue::Int(u64::from(value.marked_id))),
-        ("ReplaceLines", GoldenValue::Int(u64::from(value.replace_lines))),
-        ("FirstRetainedID", GoldenValue::Int(u64::from(value.first_retained_id))),
-        ("Lines", GoldenValue::List(value.lines.iter().map(golden_install_output_line).collect())),
     ])
 }
 
@@ -1792,6 +1802,8 @@ pub fn golden_gui_onboarding(value: &GuiOnboarding) -> GoldenValue {
         ("Ai", golden_onboarding_ai_section(&value.ai)),
         ("Finish", golden_onboarding_finish_result(&value.finish)),
         ("FontSelectionSeq", GoldenValue::Int(u64::from(value.font_selection_seq))),
+        ("Integrations", golden_onboarding_integrations_section(&value.integrations)),
+        ("Extras", golden_onboarding_extras_section(&value.extras)),
     ])
 }
 
@@ -1804,30 +1816,6 @@ pub fn golden_gui_task_review(value: &GuiTaskReview) -> GoldenValue {
         ("ClosedGroups", GoldenValue::List(value.closed_groups.iter().map(golden_task_review_fold).collect())),
         ("ReplaceNodes", GoldenValue::Int(u64::from(value.replace_nodes))),
         ("Nodes", GoldenValue::List(value.nodes.iter().map(golden_task_review_node).collect())),
-    ])
-}
-
-pub fn golden_gui_output_drawer(value: &GuiOutputDrawer) -> GoldenValue {
-    GoldenValue::Map(vec![
-        ("Offer", GoldenValue::Int(value.offer)),
-        ("StreamInstance", GoldenValue::Int(u64::from(value.stream_instance))),
-        ("Focused", GoldenValue::Int(u64::from(value.focused))),
-        ("Title", GoldenValue::Bytes(value.title.clone())),
-        ("LevelMask", GoldenValue::Int(u64::from(value.level_mask))),
-        ("SubsystemMask", GoldenValue::Int(u64::from(value.subsystem_mask))),
-        ("Query", GoldenValue::Bytes(value.query.clone())),
-        ("SelectedID", GoldenValue::Int(u64::from(value.selected_id))),
-        ("Follow", GoldenValue::Int(u64::from(value.follow))),
-        ("HeightPercent", GoldenValue::Int(u64::from(value.height_percent))),
-        ("ReplaceRows", GoldenValue::Int(u64::from(value.replace_rows))),
-        ("FirstRetainedID", GoldenValue::Int(u64::from(value.first_retained_id))),
-        ("Rows", GoldenValue::List(value.rows.iter().map(golden_output_drawer_row).collect())),
-        ("AnchorID", GoldenValue::Int(u64::from(value.anchor_id))),
-        ("ResumeGeneration", GoldenValue::Int(u64::from(value.resume_generation))),
-        ("ScrollSequence", GoldenValue::Int(u64::from(value.scroll_sequence))),
-        ("LevelLabel", GoldenValue::Bytes(value.level_label.clone())),
-        ("SubsystemLabel", GoldenValue::Bytes(value.subsystem_label.clone())),
-        ("FiltersChanged", GoldenValue::Int(u64::from(value.filters_changed))),
     ])
 }
 
@@ -1898,12 +1886,6 @@ pub fn golden_gui_sidebars_prefix(value: &GuiSidebarsPrefix) -> GoldenValue {
 pub fn golden_gui_extension_overlay(value: &GuiExtensionOverlay) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Entries", GoldenValue::List(value.entries.iter().map(golden_extension_overlay_entry).collect())),
-    ])
-}
-
-pub fn golden_gui_extension_panel_prefix(value: &GuiExtensionPanelPrefix) -> GoldenValue {
-    GoldenValue::Map(vec![
-        ("PanelCount", GoldenValue::Int(u64::from(value.panel_count))),
     ])
 }
 
@@ -2036,9 +2018,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiCursorlineFields" => decode_gui_cursorline(&mut cursor).map(|v| golden_gui_cursorline(&v)),
         "GuiEditTimelineFields" => decode_gui_edit_timeline_prefix(&mut cursor).map(|v| golden_gui_edit_timeline_prefix(&v)),
         "GuiExtensionOverlayFields" => decode_gui_extension_overlay(&mut cursor).map(|v| golden_gui_extension_overlay(&v)),
-        "GuiExtensionPanelFields" => decode_gui_extension_panel_prefix(&mut cursor).map(|v| golden_gui_extension_panel_prefix(&v)),
         "GuiFileTreeFields" => decode_gui_file_tree_prefix(&mut cursor).map(|v| golden_gui_file_tree_prefix(&v)),
-        "GuiFloatPopupFields" => decode_gui_float_popup_prefix(&mut cursor).map(|v| golden_gui_float_popup_prefix(&v)),
         "GuiFocusOwnerFields" => decode_gui_focus_owner(&mut cursor).map(|v| golden_gui_focus_owner(&v)),
         "GuiGitStatusFields" => decode_gui_git_status(&mut cursor).map(|v| golden_gui_git_status(&v)),
         "GuiGutterAuthorship" => decode_gui_gutter_authorship(&mut cursor).map(|v| golden_gui_gutter_authorship(&v)),
@@ -2055,13 +2035,10 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiGutterReviewMarks" => decode_gui_gutter_review_marks(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_gutter_review_mark).collect())),
         "GuiGutterSepFields" => decode_gui_gutter_sep(&mut cursor).map(|v| golden_gui_gutter_sep(&v)),
         "GuiGutterWindow" => decode_gui_gutter_window(&mut cursor).map(|v| golden_gui_gutter_window(&v)),
-        "GuiHoverPopupFields" => decode_gui_hover_popup_prefix(&mut cursor).map(|v| golden_gui_hover_popup_prefix(&v)),
-        "GuiInstallOutputDrawerFields" => decode_gui_install_output_drawer(&mut cursor).map(|v| golden_gui_install_output_drawer(&v)),
         "GuiMinibufferFields" => decode_gui_minibuffer_prefix(&mut cursor).map(|v| golden_gui_minibuffer_prefix(&v)),
         "GuiNewProjectModalFields" => decode_gui_new_project_modal(&mut cursor).map(|v| golden_gui_new_project_modal(&v)),
         "GuiNotificationsFields" => decode_gui_notifications(&mut cursor).map(|v| golden_gui_notifications(&v)),
         "GuiOnboardingFields" => decode_gui_onboarding(&mut cursor).map(|v| golden_gui_onboarding(&v)),
-        "GuiOutputDrawerFields" => decode_gui_output_drawer(&mut cursor).map(|v| golden_gui_output_drawer(&v)),
         "GuiPickerEmpty" => decode_gui_picker_empty(&mut cursor).map(|v| golden_gui_picker_empty(&v)),
         "GuiPickerEnterSelection" => decode_gui_picker_enter_selection(&mut cursor).map(|v| golden_gui_picker_enter_selection(&v)),
         "GuiPickerHeader" => decode_gui_picker_header(&mut cursor).map(|v| golden_gui_picker_header(&v)),
@@ -2075,7 +2052,6 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiPopoverCardFields" => decode_gui_popover_card(&mut cursor).map(|v| golden_gui_popover_card(&v)),
         "GuiSearchStateFields" => decode_gui_search_state(&mut cursor).map(|v| golden_gui_search_state(&v)),
         "GuiSidebarsFields" => decode_gui_sidebars_prefix(&mut cursor).map(|v| golden_gui_sidebars_prefix(&v)),
-        "GuiSignatureHelpFields" => decode_gui_signature_help_prefix(&mut cursor).map(|v| golden_gui_signature_help_prefix(&v)),
         "GuiSplitSeparatorsFields" => decode_gui_split_separators_prefix(&mut cursor).map(|v| golden_gui_split_separators_prefix(&v)),
         "GuiStatusBarCursor" => decode_gui_status_bar_cursor(&mut cursor).map(|v| golden_gui_status_bar_cursor(&v)),
         "GuiStatusBarDiagnostics" => decode_gui_status_bar_diagnostics(&mut cursor).map(|v| golden_gui_status_bar_diagnostics(&v)),
@@ -2434,18 +2410,6 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
             }
             Err(_) => false,
         }),
-        "GuiExtensionPanelFields" => Some(match decode_gui_extension_panel_prefix(&mut Cursor::new(bytes)) {
-            Ok(v) => {
-                let mut out = Vec::new();
-                if encode_gui_extension_panel_prefix(&v, &mut out).is_err() {
-                    false
-                } else {
-                    let mut again = Cursor::new(&out);
-                    decode_gui_extension_panel_prefix(&mut again) == Ok(v) && again.is_at_end()
-                }
-            }
-            Err(_) => false,
-        }),
         "GuiFileTreeFields" => Some(match decode_gui_file_tree_prefix(&mut Cursor::new(bytes)) {
             Ok(v) => {
                 let mut out = Vec::new();
@@ -2454,18 +2418,6 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_file_tree_prefix(&mut again) == Ok(v) && again.is_at_end()
-                }
-            }
-            Err(_) => false,
-        }),
-        "GuiFloatPopupFields" => Some(match decode_gui_float_popup_prefix(&mut Cursor::new(bytes)) {
-            Ok(v) => {
-                let mut out = Vec::new();
-                if encode_gui_float_popup_prefix(&v, &mut out).is_err() {
-                    false
-                } else {
-                    let mut again = Cursor::new(&out);
-                    decode_gui_float_popup_prefix(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,
@@ -2662,30 +2614,6 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
             }
             Err(_) => false,
         }),
-        "GuiHoverPopupFields" => Some(match decode_gui_hover_popup_prefix(&mut Cursor::new(bytes)) {
-            Ok(v) => {
-                let mut out = Vec::new();
-                if encode_gui_hover_popup_prefix(&v, &mut out).is_err() {
-                    false
-                } else {
-                    let mut again = Cursor::new(&out);
-                    decode_gui_hover_popup_prefix(&mut again) == Ok(v) && again.is_at_end()
-                }
-            }
-            Err(_) => false,
-        }),
-        "GuiInstallOutputDrawerFields" => Some(match decode_gui_install_output_drawer(&mut Cursor::new(bytes)) {
-            Ok(v) => {
-                let mut out = Vec::new();
-                if encode_gui_install_output_drawer(&v, &mut out).is_err() {
-                    false
-                } else {
-                    let mut again = Cursor::new(&out);
-                    decode_gui_install_output_drawer(&mut again) == Ok(v) && again.is_at_end()
-                }
-            }
-            Err(_) => false,
-        }),
         "GuiMinibufferFields" => Some(match decode_gui_minibuffer_prefix(&mut Cursor::new(bytes)) {
             Ok(v) => {
                 let mut out = Vec::new();
@@ -2730,18 +2658,6 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_onboarding(&mut again) == Ok(v) && again.is_at_end()
-                }
-            }
-            Err(_) => false,
-        }),
-        "GuiOutputDrawerFields" => Some(match decode_gui_output_drawer(&mut Cursor::new(bytes)) {
-            Ok(v) => {
-                let mut out = Vec::new();
-                if encode_gui_output_drawer(&v, &mut out).is_err() {
-                    false
-                } else {
-                    let mut again = Cursor::new(&out);
-                    decode_gui_output_drawer(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,
@@ -2898,18 +2814,6 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_sidebars_prefix(&mut again) == Ok(v) && again.is_at_end()
-                }
-            }
-            Err(_) => false,
-        }),
-        "GuiSignatureHelpFields" => Some(match decode_gui_signature_help_prefix(&mut Cursor::new(bytes)) {
-            Ok(v) => {
-                let mut out = Vec::new();
-                if encode_gui_signature_help_prefix(&v, &mut out).is_err() {
-                    false
-                } else {
-                    let mut again = Cursor::new(&out);
-                    decode_gui_signature_help_prefix(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

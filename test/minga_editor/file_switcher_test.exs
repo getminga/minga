@@ -208,10 +208,15 @@ defmodule MingaEditor.FileSwitcherTest do
     anchor = Enum.find(entries, &(&1.text == "Older switcher message")).id
     selected = Enum.find(entries, &(&1.text == "Newer switcher message")).id
     send_keys_sync(editor, "<Space>bm")
-    assert %{offer: offer, stream_instance: stream} = output_drawer(editor)
-    send_gui_action(editor, {:output_drawer_action, offer, stream, {:viewport, anchor, 0}})
+    assert %{offer: offer} = output_drawer(editor)
+
+    send_gui_action(
+      editor,
+      {:surface_action_payload, 2, offer, "observe_viewport", anchor, 0, ""}
+    )
+
     send_keys_sync(editor, "H")
-    send_gui_action(editor, {:output_drawer_action, offer, stream, {:select, selected}})
+    send_gui_action(editor, {:surface_action, 2, offer, "select", selected})
     assert %{anchor_id: ^anchor, selected_id: ^selected, follow: false} = output_drawer(editor)
 
     open_switcher(editor)
@@ -227,7 +232,7 @@ defmodule MingaEditor.FileSwitcherTest do
            } = output_drawer(editor)
 
     refute restored == offer
-    send_gui_action(editor, {:output_drawer_action, offer, stream, :close})
+    send_gui_action(editor, {:surface_action, 2, offer, "close", 0})
     assert %{offer: ^restored} = output_drawer(editor)
 
     open_switcher(editor)
@@ -242,7 +247,7 @@ defmodule MingaEditor.FileSwitcherTest do
            } = output_drawer(editor)
 
     refute activated in [offer, restored]
-    send_gui_action(editor, {:output_drawer_action, restored, stream, :close})
+    send_gui_action(editor, {:surface_action, 2, restored, "close", 0})
     assert %{offer: ^activated} = output_drawer(editor)
   end
 
