@@ -296,6 +296,9 @@ defmodule MingaEditor.State.Onboarding.Extras do
   def preview_tasks(info) do
     info
     |> plan_tasks()
+    |> Enum.reject(fn {id, _label} ->
+      id == "cli_launcher" and info.cli_already_installed? and not info.install_cli?
+    end)
     |> Enum.map(fn {id, label} ->
       %FinishTask{id: id, label: label, status: :pending, detail: ""}
     end)

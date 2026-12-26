@@ -830,9 +830,10 @@ final class OnboardingKeyboardController {
         if mods.isEmpty, event.keyCode == 49, let focusedControl {
             return activate(focusedControl, state: state)
         }
+        let isUnmodified = KeyPressIdentity.modifierBits(from: event.modifierFlags) == 0
         let activeStep = activeStepID(for: state)
         let isReturn = event.keyCode == 36 || event.keyCode == 76
-        if mods.isEmpty, isReturn,
+        if isUnmodified, isReturn,
            activeStep == "extras",
            focusedControl == nil,
            let finish = state.finish,
@@ -843,7 +844,7 @@ final class OnboardingKeyboardController {
             }
             return false
         }
-        if mods.isEmpty, isReturn,
+        if isUnmodified, isReturn,
            let focusedControl,
            focusedControl != .next,
            !focusedControl.isTextField,

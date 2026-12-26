@@ -574,6 +574,13 @@ defmodule MingaEditor.OnboardingStep5Test do
       assert onb.extras.cli_already_installed?
       refute onb.extras.install_cli?
       assert onb.extras.cli_status_note =~ "package manager"
+
+      idle_tasks =
+        onb
+        |> MingaEditor.State.Onboarding.finish_plan_info()
+        |> MingaEditor.State.Onboarding.Extras.preview_tasks()
+
+      refute Enum.any?(idle_tasks, &(&1.id == "cli_launcher"))
     end
   end
 

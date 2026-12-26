@@ -1916,11 +1916,11 @@ struct OnboardingViewTests {
         let controller = OnboardingKeyboardController()
         controller.sync(state: state, sendAction: { sent.append($0) })
 
-        func keyEvent(_ keyCode: UInt16, chars: String = "\r") -> NSEvent {
+        func keyEvent(_ keyCode: UInt16, flags: NSEvent.ModifierFlags = [], chars: String = "\r") -> NSEvent {
             NSEvent.keyEvent(
                 with: .keyDown,
                 location: .zero,
-                modifierFlags: [],
+                modifierFlags: flags,
                 timestamp: 0,
                 windowNumber: 0,
                 context: nil,
@@ -1943,14 +1943,14 @@ struct OnboardingViewTests {
         ))
 
         controller.focusedControl = nil
-        #expect(controller.handleKeyDown(keyEvent(36)))
+        #expect(controller.handleKeyDown(keyEvent(36, flags: [.capsLock])))
         #expect(sent == [.openHome])
 
-        #expect(controller.handleKeyDown(keyEvent(76)))
+        #expect(controller.handleKeyDown(keyEvent(76, flags: [.numericPad])))
         #expect(sent == [.openHome, .openHome])
 
         controller.focusedControl = .retryFailed
-        #expect(controller.handleKeyDown(keyEvent(36)))
+        #expect(controller.handleKeyDown(keyEvent(36, flags: [.capsLock])))
         #expect(sent == [.openHome, .openHome, .retryFailed])
 
         // When neither Home action is allowed, unfocused Return does not send openHome.
