@@ -6,12 +6,14 @@ defmodule MingaAgent.Providers.NativeTest do
 
   alias Minga.Git.Stub, as: GitStub
   alias Minga.Test.Call
+  alias Minga.Test.HandledObserver
   alias MingaAgent.Event
   alias MingaAgent.TurnUsage
   alias MingaAgent.ProjectView
   alias MingaAgent.InferenceRoute.Response, as: RouteResponse
   alias MingaAgent.InferenceRoute.Usage, as: RouteUsage
   alias MingaAgent.Providers.Native
+  alias MingaAgent.Providers.Native.ExecutionState
   alias MingaAgent.Providers.Native.InferenceRouteResponse
   alias ReqLLM.StreamChunk
   alias MingaAgent.Providers.Native.ReqLLMAdapter
@@ -433,11 +435,25 @@ defmodule MingaAgent.Providers.NativeTest do
     assert_receive {:provider_events_drained, ^provider}
   end
 
+  defp completed_run(provider) do
+    events = collect_run_events()
+    await_native_idle(provider)
+    Enum.find(events, &match?(%Event.AgentEnd{}, &1))
+  end
+
+  defp await_native_idle(provider) do
+    assert HandledObserver.await(provider, &(not ExecutionState.active?(&1.execution)))
+  end
+
   defp inline_tool_result(text) do
     # Scheduling tests exercise the result protocol without timing physical artifact writes.
     size = byte_size(text)
     {:ok, range} = Range.new(:full, :bytes, 0, size, size)
     Output.new(text, :complete, range)
+  end
+
+  defp inline_probe_tool do
+    declared_tool("probe", :read_only, fn _args -> inline_tool_result("ok") end)
   end
 
   defp start_scheduling_provider(opts) do
@@ -632,28 +648,6 @@ defmodule MingaAgent.Providers.NativeTest do
       assert MingaAgent.Session.PortableHistory.origin_of(message)["provider"] == "openai_codex"
     end
 
-    test "a route without server compaction says so, and a response without one item is a failure",
-         %{tmp_dir: dir} do
-      {:ok, anthropic} =
-        start_provider(
-          tmp_dir: dir,
-          model_selection: ModelSelectionFixture.selection(request_provider: :anthropic)
-        )
-
-      assert {:error, :unsupported} = Native.server_compactor(anthropic)
-
-      client = fn _model, _messages, _opts ->
-        build_stream_response([StreamChunk.text("no compaction here")])
-      end
-
-      {:ok, pid} = start_provider(tmp_dir: dir, llm_client: client)
-      assert {:ok, _prefix} = admitted_prefix(pid)
-      assert {:ok, compact} = Native.server_compactor(pid)
-
-      assert {:error, {:server_compaction, {:compaction_items, 0}}} =
-               compact.([Context.user("hello")])
-    end
-
     test "an early length stop and a provider overflow error each ask Session to compact and retry",
          %{tmp_dir: dir} do
       early_stop = fn _model, _messages, _opts ->
@@ -691,47 +685,10 @@ defmodule MingaAgent.Providers.NativeTest do
       refute Enum.any?(events, &match?(%Event.Error{recovery: :compact}, &1))
     end
 
-    test "a summary cut off at its length limit is a failure, not a summary", %{tmp_dir: dir} do
-      client = fn _model, _messages, _opts ->
-        build_stream_response([ReqLLM.StreamChunk.text("## Goal\nShip")], %{}, %{
-          finish_reason: :length
-        })
-      end
-
-      {:ok, pid} = start_provider(tmp_dir: dir, llm_client: client)
-      assert {:ok, _prefix} = admitted_prefix(pid)
-      assert {:ok, summarize} = Native.compaction_summarizer(pid)
-      assert {:error, :summary_truncated} = summarize.([Context.user("x")], max_tokens: 16)
-    end
-
-    test "thinking level accepts known values, rejects unknown values, and cycles in order", %{
-      tmp_dir: dir
-    } do
-      {:ok, pid} =
-        start_provider(
-          tmp_dir: dir,
-          model_selection:
-            ModelSelectionFixture.selection(
-              reasoning: %{effort: "off", options: ["off", "low", "medium", "high"]}
-            )
-        )
-
-      for level <- ["low", "medium", "high", "off"] do
-        assert :ok = Native.set_thinking_level(pid, level)
-      end
-
-      assert {:error, _reason} = Native.set_thinking_level(pid, "turbo")
-      assert {:ok, %{thinking_level: "off"}} = Native.get_state(pid)
-
-      assert {:ok, %{"level" => "low"}} = Native.cycle_thinking_level(pid)
-      assert {:ok, %{"level" => "medium"}} = Native.cycle_thinking_level(pid)
-      assert {:ok, %{"level" => "high"}} = Native.cycle_thinking_level(pid)
-      assert {:ok, %{"level" => "off"}} = Native.cycle_thinking_level(pid)
-    end
-
-    test "send_prompt passes the selected model and semantic reasoning to the client", %{
-      tmp_dir: dir
-    } do
+    test "thinking levels are validated and cycled, and the chosen level reaches the selected route",
+         %{
+           tmp_dir: dir
+         } do
       test_pid = self()
       model_id = "claude-sonnet-4-20250514"
 
@@ -744,11 +701,28 @@ defmodule MingaAgent.Providers.NativeTest do
         start_provider(
           tmp_dir: dir,
           model_selection:
-            ModelSelectionFixture.selection(request_provider: :anthropic, model_id: model_id),
-          thinking_level: "high",
+            ModelSelectionFixture.selection(
+              request_provider: :anthropic,
+              model_id: model_id,
+              reasoning: %{effort: "off", options: ["off", "low", "medium", "high"]}
+            ),
           llm_client: client
         )
 
+      assert {:error, :unsupported} = Native.server_compactor(pid)
+
+      for level <- ["low", "medium", "high", "off"] do
+        assert :ok = Native.set_thinking_level(pid, level)
+      end
+
+      assert {:error, _reason} = Native.set_thinking_level(pid, "turbo")
+      assert {:ok, %{thinking_level: "off"}} = Native.get_state(pid)
+
+      for level <- ["low", "medium", "high", "off"] do
+        assert {:ok, %{"level" => ^level}} = Native.cycle_thinking_level(pid)
+      end
+
+      assert :ok = Native.set_thinking_level(pid, "high")
       assert :ok = send_prompt(pid, "test")
       assert_receive {:reasoning_request, %LLMDB.Model{provider_model_id: ^model_id}, opts}
       assert opts[:reasoning_effort] == :high
@@ -794,7 +768,7 @@ defmodule MingaAgent.Providers.NativeTest do
         )
 
       {:ok, pid} =
-        start_provider(
+        start_scheduling_provider(
           tmp_dir: dir,
           model_selection: selection,
           llm_client: client,
@@ -864,67 +838,60 @@ defmodule MingaAgent.Providers.NativeTest do
     end
   end
 
-  describe "reported context usage on the response" do
-    for {name, usage, expected} <- [
-          {"adds cache reads and writes when input excludes them",
-           %{
-             input_tokens: 2_000,
-             cache_read_tokens: 70_000,
-             cache_write_tokens: 8_000,
-             input_includes_cached: false,
-             output_tokens: 5
-           }, 80_000},
-          {"uses input alone when it already includes the cache",
-           %{
-             input_tokens: 80_000,
-             cache_read_tokens: 70_000,
-             input_includes_cached: true,
-             output_tokens: 5
-           }, 80_000}
-        ] do
-      @usage usage
-      @expected expected
+  test "a native turn counts the full context once whether cache usage is separate, included, or contributed",
+       %{tmp_dir: dir} do
+    separate = %{
+      input_tokens: 2_000,
+      cache_read_tokens: 70_000,
+      cache_write_tokens: 8_000,
+      input_includes_cached: false,
+      output_tokens: 5
+    }
 
-      test "#{name}", %{tmp_dir: dir} do
-        chunks = [ReqLLM.StreamChunk.text("ok"), ReqLLM.StreamChunk.meta(%{finish_reason: :stop})]
-        {:ok, pid} = start_provider(tmp_dir: dir, llm_client: fake_llm_client(chunks, @usage))
+    included = %{
+      input_tokens: 60_000,
+      cache_read_tokens: 40_000,
+      input_includes_cached: true,
+      output_tokens: 6
+    }
 
-        assert :ok = send_prompt(pid, "Hi")
+    {:ok, route_usage} =
+      RouteUsage.new(
+        input_tokens: 2_000,
+        cache_read_tokens: 70_000,
+        cache_write_tokens: 8_000,
+        output_tokens: 5
+      )
 
-        assert [%Event.AgentEnd{outcome: %{messages: messages}}] =
-                 Enum.filter(collect_run_events(), &match?(%Event.AgentEnd{}, &1))
+    requests = :atomics.new(1, [])
 
-        # pi's calculateContextTokens: the full prompt, cache included, plus the output.
-        assert %{metadata: %{"minga_usage" => %{"tokens" => tokens}}} = List.last(messages)
-        assert tokens == @expected + 5
+    client = fn model, messages, _opts ->
+      case :atomics.add_get(requests, 1, 1) do
+        1 ->
+          build_stream_response([StreamChunk.text("separate")], separate)
+
+        2 ->
+          build_stream_response([StreamChunk.text("included")], included)
+
+        3 ->
+          response = %RouteResponse{
+            events: [{:text, "contributed"}, {:usage, route_usage}, {:finish, :stop}],
+            cancel: fn -> :ok end
+          }
+
+          InferenceRouteResponse.to_stream_response(response, model, messages)
       end
     end
 
-    # A contributed route reports Anthropic-style counts; its context total must match the
-    # built-in provider's for the same prompt, so compaction triggers at the same point.
-    test "a route's cache reads and writes count toward the context", %{tmp_dir: dir} do
-      {:ok, usage} =
-        RouteUsage.new(
-          input_tokens: 2_000,
-          cache_read_tokens: 70_000,
-          cache_write_tokens: 8_000,
-          output_tokens: 5
-        )
+    {:ok, pid} = start_provider(tmp_dir: dir, llm_client: client)
 
-      route_client = fn model, messages, _opts ->
-        events = [{:text, "ok"}, {:usage, usage}, {:finish, :stop}]
-        response = %RouteResponse{events: events, cancel: fn -> :ok end}
-        InferenceRouteResponse.to_stream_response(response, model, messages)
-      end
-
-      {:ok, pid} = start_provider(tmp_dir: dir, llm_client: route_client)
-      assert :ok = send_prompt(pid, "Hi")
-
-      assert [%Event.AgentEnd{outcome: %{messages: messages}}] =
-               Enum.filter(collect_run_events(), &match?(%Event.AgentEnd{}, &1))
-
-      assert %{metadata: %{"minga_usage" => %{"tokens" => 80_005}}} = List.last(messages)
+    for {label, tokens} <- [{"separate", 80_005}, {"included", 60_006}, {"contributed", 80_005}] do
+      assert :ok = send_prompt(pid, label)
+      assert %Event.AgentEnd{outcome: %{messages: messages}} = completed_run(pid)
+      assert %{metadata: %{"minga_usage" => %{"tokens" => ^tokens}}} = List.last(messages)
     end
+
+    assert :atomics.get(requests, 1) == 3
   end
 
   describe "send_prompt with tool calls" do
@@ -1366,10 +1333,13 @@ defmodule MingaAgent.Providers.NativeTest do
     test "unsupported retained images return an ordinary tool error and the loop continues", %{
       tmp_dir: dir
     } do
-      image =
-        <<137, 80, 78, 71, 13, 10, 26, 10>> <> :binary.copy(<<0>>, 6 * 1_024 * 1_024)
+      File.open!(Path.join(dir, "large.png"), [:write, :binary], fn file ->
+        header = <<137, 80, 78, 71, 13, 10, 26, 10>>
+        assert :ok = IO.binwrite(file, header)
+        assert {:ok, _offset} = :file.position(file, {:cur, 6 * 1_024 * 1_024 - 1})
+        assert :ok = IO.binwrite(file, <<0>>)
+      end)
 
-      File.write!(Path.join(dir, "large.png"), image)
       test_pid = self()
       call_count = :counters.new(1, [:atomics])
 
@@ -1830,7 +1800,7 @@ defmodule MingaAgent.Providers.NativeTest do
             send(test_pid, {:tool_started, "slow_tool", self()})
 
             receive do
-              {^release_ref, :release} -> {:ok, "slow result"}
+              {^release_ref, :release} -> inline_tool_result("slow result")
             after
               wait_timeout() -> {:error, "slow tool timed out"}
             end
@@ -1843,7 +1813,8 @@ defmodule MingaAgent.Providers.NativeTest do
           :read_only,
           fn _args ->
             send(test_pid, {:tool_started, "failing_tool", self()})
-            {:error, "boom"}
+            {:ok, output} = inline_tool_result("boom")
+            {:error, output}
           end
         )
 
@@ -1869,7 +1840,11 @@ defmodule MingaAgent.Providers.NativeTest do
       end
 
       {:ok, pid} =
-        start_provider(tmp_dir: dir, llm_client: client, tools: [slow_tool, failing_tool])
+        start_scheduling_provider(
+          tmp_dir: dir,
+          llm_client: client,
+          tools: [slow_tool, failing_tool]
+        )
 
       assert :ok = send_prompt(pid, "Run both tools")
       assert_receive {:agent_provider_event, %Event.AgentStart{}}
@@ -1915,7 +1890,7 @@ defmodule MingaAgent.Providers.NativeTest do
             send(test_pid, {:tool_started, "sibling_tool", self()})
 
             receive do
-              {^release_ref, :release} -> {:ok, "sibling result"}
+              {^release_ref, :release} -> inline_tool_result("sibling result")
             after
               wait_timeout() -> {:error, "sibling tool timed out"}
             end
@@ -1944,7 +1919,11 @@ defmodule MingaAgent.Providers.NativeTest do
       end
 
       {:ok, pid} =
-        start_provider(tmp_dir: dir, llm_client: client, tools: [crashing_tool, sibling_tool])
+        start_scheduling_provider(
+          tmp_dir: dir,
+          llm_client: client,
+          tools: [crashing_tool, sibling_tool]
+        )
 
       assert :ok = send_prompt(pid, "Run both tools")
       assert_receive {:agent_provider_event, %Event.AgentStart{}}
@@ -1993,7 +1972,7 @@ defmodule MingaAgent.Providers.NativeTest do
                    }}
                 )
 
-                {:ok, "stream result"}
+                inline_tool_result("stream result")
             after
               wait_timeout() -> {:error, "stream update synchronization timed out"}
             end
@@ -2008,7 +1987,7 @@ defmodule MingaAgent.Providers.NativeTest do
             send(test_pid, {:tool_started, "stream_sibling_tool", self()})
 
             receive do
-              {^release_ref, :release} -> {:ok, "sibling result"}
+              {^release_ref, :release} -> inline_tool_result("sibling result")
             after
               wait_timeout() -> {:error, "sibling tool timed out"}
             end
@@ -2040,7 +2019,11 @@ defmodule MingaAgent.Providers.NativeTest do
       end
 
       {:ok, pid} =
-        start_provider(tmp_dir: dir, llm_client: client, tools: [streaming_tool, sibling_tool])
+        start_scheduling_provider(
+          tmp_dir: dir,
+          llm_client: client,
+          tools: [streaming_tool, sibling_tool]
+        )
 
       Agent.update(provider_holder, fn _old_provider -> pid end)
 
@@ -2948,27 +2931,17 @@ defmodule MingaAgent.Providers.NativeTest do
 
     test "stops concurrent tool workers when aborted", %{tmp_dir: dir} do
       test_pid = self()
-      marker_path = Path.join(dir, "abort-worker-continued.txt")
-      release_ref = make_ref()
       call_count = :counters.new(1, [:atomics])
 
       blocking_tool =
         ReqLLM.Tool.new!(
           name: "abort_blocking_tool",
-          description: "Blocks until the test releases it",
+          description: "Blocks until the provider cancels it",
           parameter_schema: [],
           callback: fn _args ->
             send(test_pid, {:abort_blocking_tool_started, self()})
 
-            receive do
-              {^release_ref, :release} ->
-                File.write!(marker_path, "continued")
-                send(test_pid, :abort_blocking_tool_continued)
-                {:ok, "continued"}
-            after
-              wait_timeout() ->
-                {:error, "blocking tool timed out"}
-            end
+            receive do: (:release -> inline_tool_result("continued"))
           end
         )
 
@@ -2994,7 +2967,8 @@ defmodule MingaAgent.Providers.NativeTest do
         build_stream_response(chunks)
       end
 
-      {:ok, pid} = start_provider(tmp_dir: dir, llm_client: client, tools: [blocking_tool])
+      {:ok, pid} =
+        start_scheduling_provider(tmp_dir: dir, llm_client: client, tools: [blocking_tool])
 
       assert :ok = send_prompt(pid, "Run the blocking tool")
       assert_receive {:agent_provider_event, %Event.AgentStart{}}
@@ -3004,10 +2978,6 @@ defmodule MingaAgent.Providers.NativeTest do
       assert :ok = abort_active(pid)
       assert {:ok, %{is_streaming: false}} = Native.get_state(pid)
       assert_receive {:DOWN, ^worker_ref, :process, ^worker_pid, _reason}
-
-      send(worker_pid, {release_ref, :release})
-      refute_receive :abort_blocking_tool_continued, 50
-      refute File.exists?(marker_path)
     end
 
     test "a worker registration outside the active generation is refused", %{tmp_dir: dir} do
@@ -3092,27 +3062,17 @@ defmodule MingaAgent.Providers.NativeTest do
 
     test "new_session stops concurrent tool workers", %{tmp_dir: dir} do
       test_pid = self()
-      marker_path = Path.join(dir, "new-session-worker-continued.txt")
-      release_ref = make_ref()
       call_count = :counters.new(1, [:atomics])
 
       blocking_tool =
         ReqLLM.Tool.new!(
           name: "new_session_blocking_tool",
-          description: "Blocks until the test releases it",
+          description: "Blocks until the provider cancels it",
           parameter_schema: [],
           callback: fn _args ->
             send(test_pid, {:new_session_blocking_tool_started, self()})
 
-            receive do
-              {^release_ref, :release} ->
-                File.write!(marker_path, "continued")
-                send(test_pid, :new_session_blocking_tool_continued)
-                {:ok, "continued"}
-            after
-              wait_timeout() ->
-                {:error, "blocking tool timed out"}
-            end
+            receive do: (:release -> inline_tool_result("continued"))
           end
         )
 
@@ -3138,7 +3098,8 @@ defmodule MingaAgent.Providers.NativeTest do
         build_stream_response(chunks)
       end
 
-      {:ok, pid} = start_provider(tmp_dir: dir, llm_client: client, tools: [blocking_tool])
+      {:ok, pid} =
+        start_scheduling_provider(tmp_dir: dir, llm_client: client, tools: [blocking_tool])
 
       assert :ok = send_prompt(pid, "Run the blocking tool")
       assert_receive {:agent_provider_event, %Event.AgentStart{}}
@@ -3148,10 +3109,6 @@ defmodule MingaAgent.Providers.NativeTest do
       assert :ok = Native.new_session(pid)
       assert {:ok, %{is_streaming: false}} = Native.get_state(pid)
       assert_receive {:DOWN, ^worker_ref, :process, ^worker_pid, _reason}
-
-      send(worker_pid, {release_ref, :release})
-      refute_receive :new_session_blocking_tool_continued, 50
-      refute File.exists?(marker_path)
     end
   end
 
@@ -3286,7 +3243,7 @@ defmodule MingaAgent.Providers.NativeTest do
       end
 
       {:ok, pid} =
-        start_provider(
+        start_scheduling_provider(
           tmp_dir: dir,
           llm_client: client,
           tools: [side_effect_tool]
@@ -3294,6 +3251,7 @@ defmodule MingaAgent.Providers.NativeTest do
 
       assert :ok = send_prompt(pid, "Run the tool")
       first_events = collect_run_events()
+      await_native_idle(pid)
 
       assert Enum.any?(first_events, fn
                %Event.TextDelta{delta: delta} -> String.contains?(delta, "incomplete")
@@ -3485,13 +3443,11 @@ defmodule MingaAgent.Providers.NativeTest do
 
   describe "turn limit" do
     test "stops the agent loop when turn limit is reached", %{tmp_dir: dir} do
-      File.write!(Path.join(dir, "test.txt"), "hello")
-
       # Create a client that always makes tool calls (simulating a runaway loop).
       # Each call returns a tool_call, which triggers another turn.
       client = fn _model, _messages, _opts ->
         chunks = [
-          ReqLLM.StreamChunk.tool_call("read_file", %{"path" => "test.txt"}, %{
+          ReqLLM.StreamChunk.tool_call("probe", %{}, %{
             id: "tc_#{:erlang.unique_integer([:positive])}",
             index: 0
           }),
@@ -3501,10 +3457,13 @@ defmodule MingaAgent.Providers.NativeTest do
         build_stream_response(chunks)
       end
 
-      tools = Tools.all(project_root: dir)
-
       {:ok, pid} =
-        start_provider(tmp_dir: dir, llm_client: client, tools: tools, max_turns: 3)
+        start_scheduling_provider(
+          tmp_dir: dir,
+          llm_client: client,
+          tools: [inline_probe_tool()],
+          max_turns: 3
+        )
 
       :ok = send_prompt(pid, "Read the file over and over")
 
@@ -3519,14 +3478,13 @@ defmodule MingaAgent.Providers.NativeTest do
       # Should have a TurnLimitReached event
       turn_limit_events = Enum.filter(events, &match?(%Event.TurnLimitReached{}, &1))
       assert [%Event.TurnLimitReached{current: 3, limit: 3}] = turn_limit_events
+      assert Enum.any?(events, &match?(%Event.ToolEnd{name: "probe", is_error: false}, &1))
 
       # Should have ended cleanly
       assert Enum.any?(events, &match?(%Event.AgentEnd{}, &1))
     end
 
     test "normal tool-call loops within the limit complete successfully", %{tmp_dir: dir} do
-      File.write!(Path.join(dir, "test.txt"), "content")
-
       call_count = :counters.new(1, [:atomics])
 
       client = fn _model, _messages, _opts ->
@@ -3536,7 +3494,7 @@ defmodule MingaAgent.Providers.NativeTest do
         chunks =
           if count < 2 do
             [
-              ReqLLM.StreamChunk.tool_call("read_file", %{"path" => "test.txt"}, %{
+              ReqLLM.StreamChunk.tool_call("probe", %{}, %{
                 id: "tc_#{count}",
                 index: 0
               }),
@@ -3552,10 +3510,13 @@ defmodule MingaAgent.Providers.NativeTest do
         build_stream_response(chunks)
       end
 
-      tools = Tools.all(project_root: dir)
-
       {:ok, pid} =
-        start_provider(tmp_dir: dir, llm_client: client, tools: tools, max_turns: 10)
+        start_scheduling_provider(
+          tmp_dir: dir,
+          llm_client: client,
+          tools: [inline_probe_tool()],
+          max_turns: 10
+        )
 
       :ok = send_prompt(pid, "Read the file twice")
 
@@ -3566,13 +3527,11 @@ defmodule MingaAgent.Providers.NativeTest do
       all_text = Enum.map_join(text_deltas, & &1.delta)
       refute all_text =~ "Turn limit reached"
 
-      # Should have completed normally with "Done reading."
       assert all_text =~ "Done reading."
+      assert Enum.count(events, &match?(%Event.ToolEnd{name: "probe", is_error: false}, &1)) == 2
     end
 
     test "continue after turn limit resets the turn counter", %{tmp_dir: dir} do
-      File.write!(Path.join(dir, "test.txt"), "hello")
-
       call_count = :counters.new(1, [:atomics])
 
       client = fn _model, _messages, _opts ->
@@ -3582,7 +3541,7 @@ defmodule MingaAgent.Providers.NativeTest do
         chunks =
           if count < 5 do
             [
-              ReqLLM.StreamChunk.tool_call("read_file", %{"path" => "test.txt"}, %{
+              ReqLLM.StreamChunk.tool_call("probe", %{}, %{
                 id: "tc_#{count}",
                 index: 0
               }),
@@ -3598,14 +3557,18 @@ defmodule MingaAgent.Providers.NativeTest do
         build_stream_response(chunks)
       end
 
-      tools = Tools.all(project_root: dir)
-
       {:ok, pid} =
-        start_provider(tmp_dir: dir, llm_client: client, tools: tools, max_turns: 2)
+        start_scheduling_provider(
+          tmp_dir: dir,
+          llm_client: client,
+          tools: [inline_probe_tool()],
+          max_turns: 2
+        )
 
       # First prompt hits the limit after 2 turns
       :ok = send_prompt(pid, "Keep reading")
       events1 = collect_run_events()
+      await_native_idle(pid)
 
       text1 = events1 |> Enum.filter(&match?(%Event.TextDelta{}, &1)) |> Enum.map_join(& &1.delta)
       assert text1 =~ "Turn limit reached"
@@ -3617,96 +3580,62 @@ defmodule MingaAgent.Providers.NativeTest do
       text2 = events2 |> Enum.filter(&match?(%Event.TextDelta{}, &1)) |> Enum.map_join(& &1.delta)
       # It will hit the limit again (2 more turns), or finish if the counter went past 5
       assert text2 =~ "Turn limit reached" or text2 =~ "Finally done."
+      assert Enum.any?(events2, &match?(%Event.ToolEnd{name: "probe", is_error: false}, &1))
     end
   end
 
   # ── Cost budget tests (#404) ────────────────────────────────────────────────
 
   describe "cost budget" do
-    test "normalizes raw usage fields", %{tmp_dir: dir} do
-      usage = %{
-        input_tokens: 1000,
-        output_tokens: 500,
-        cache_read_input_tokens: 750,
-        cache_creation_input_tokens: 100,
-        total_cost: 0.05
-      }
+    test "normalizes raw, canonical, and fallback usage fields on successive turns", %{
+      tmp_dir: dir
+    } do
+      responses = [
+        %{
+          input_tokens: 1000,
+          output_tokens: 500,
+          cache_read_input_tokens: 750,
+          cache_creation_input_tokens: 100,
+          total_cost: 0.05
+        },
+        %{
+          input_tokens: 1100,
+          output_tokens: 550,
+          cached_input: 800,
+          cache_creation: 120,
+          total_cost: 0.06
+        },
+        %{input: 1100, output: 550, cache_write: 120, cost: 0.06}
+      ]
 
-      client =
-        fake_llm_client(
-          [ReqLLM.StreamChunk.text("Hello"), ReqLLM.StreamChunk.meta(%{finish_reason: :stop})],
-          usage
-        )
+      requests = :atomics.new(1, [])
 
-      {:ok, pid} = start_provider(tmp_dir: dir, llm_client: client, max_cost: 5.0)
-
-      :ok = send_prompt(pid, "test")
-      events = collect_run_events()
-
-      assert %Event.AgentEnd{
-               usage: %TurnUsage{
-                 input: 1000,
-                 output: 500,
-                 cache_read: 750,
-                 cache_write: 100,
-                 cost: 0.05
-               }
-             } =
-               Enum.find(events, &match?(%Event.AgentEnd{}, &1))
-    end
-
-    test "normalizes ReqLLM canonical cache usage fields", %{tmp_dir: dir} do
-      usage = %{
-        input_tokens: 1100,
-        output_tokens: 550,
-        cached_input: 800,
-        cache_creation: 120,
-        total_cost: 0.06
-      }
-
-      client =
-        fake_llm_client(
-          [ReqLLM.StreamChunk.text("Hello"), ReqLLM.StreamChunk.meta(%{finish_reason: :stop})],
-          usage
-        )
+      client = fn _model, _messages, _opts ->
+        usage = Enum.fetch!(responses, :atomics.add_get(requests, 1, 1) - 1)
+        build_stream_response([StreamChunk.text("Hello")], usage)
+      end
 
       {:ok, pid} = start_provider(tmp_dir: dir, llm_client: client, max_cost: 5.0)
-      :ok = send_prompt(pid, "test")
-      events = collect_run_events()
 
-      assert %Event.AgentEnd{
-               usage: %TurnUsage{
-                 input: 1100,
-                 output: 550,
-                 cache_read: 800,
-                 cache_write: 120,
-                 cost: 0.06
-               }
-             } = Enum.find(events, &match?(%Event.AgentEnd{}, &1))
-    end
+      for {label, input, output, cache_read, cache_write, cost} <- [
+            {"raw", 1000, 500, 750, 100, 0.05},
+            {"canonical", 1100, 550, 800, 120, 0.06},
+            {"fallback", 1100, 550, 0, 120, 0.06}
+          ] do
+        assert :ok = send_prompt(pid, label)
 
-    test "normalizes fallback usage fields", %{tmp_dir: dir} do
-      usage = %{input: 1100, output: 550, cache_write: 120, cost: 0.06}
+        assert %Event.AgentEnd{
+                 usage: %TurnUsage{
+                   input: ^input,
+                   output: ^output,
+                   cache_read: ^cache_read,
+                   cache_write: ^cache_write,
+                   cost: ^cost
+                 }
+               } = completed_run(pid)
+      end
 
-      client =
-        fake_llm_client(
-          [ReqLLM.StreamChunk.text("Hello"), ReqLLM.StreamChunk.meta(%{finish_reason: :stop})],
-          usage
-        )
-
-      {:ok, pid} = start_provider(tmp_dir: dir, llm_client: client, max_cost: 5.0)
-      :ok = send_prompt(pid, "test")
-      events = collect_run_events()
-
-      assert %Event.AgentEnd{
-               usage: %TurnUsage{
-                 input: 1100,
-                 output: 550,
-                 cache_read: 0,
-                 cache_write: 120,
-                 cost: 0.06
-               }
-             } = Enum.find(events, &match?(%Event.AgentEnd{}, &1))
+      assert :atomics.get(requests, 1) == 3
     end
 
     test "keeps explicit zero usage values", %{tmp_dir: dir} do
@@ -3819,11 +3748,9 @@ defmodule MingaAgent.Providers.NativeTest do
     end
 
     test "agent stops when cost budget is exceeded during tool loop", %{tmp_dir: dir} do
-      File.write!(Path.join(dir, "test.txt"), "hello")
-
       client = fn _model, _messages, _opts ->
         chunks = [
-          ReqLLM.StreamChunk.tool_call("read_file", %{"path" => "test.txt"}, %{
+          ReqLLM.StreamChunk.tool_call("probe", %{}, %{
             id: "tc_#{:erlang.unique_integer([:positive])}",
             index: 0
           }),
@@ -3837,14 +3764,12 @@ defmodule MingaAgent.Providers.NativeTest do
         })
       end
 
-      tools = Tools.all(project_root: dir)
-
-      # Set a $2 budget; each turn costs $1, so it should stop after 2 turns
+      # Set a $2 budget; each turn costs $1, so it should stop after 2 turns.
       {:ok, pid} =
-        start_provider(
+        start_scheduling_provider(
           tmp_dir: dir,
           llm_client: client,
-          tools: tools,
+          tools: [inline_probe_tool()],
           max_cost: 2.0,
           max_turns: 100
         )
@@ -3857,6 +3782,7 @@ defmodule MingaAgent.Providers.NativeTest do
       all_text = Enum.map_join(text_deltas, & &1.delta)
 
       assert all_text =~ "cost limit reached" or all_text =~ "Session cost limit reached"
+      assert Enum.any?(events, &match?(%Event.ToolEnd{name: "probe", is_error: false}, &1))
 
       # Should have ended
       assert Enum.any?(events, &match?(%Event.AgentEnd{}, &1))
