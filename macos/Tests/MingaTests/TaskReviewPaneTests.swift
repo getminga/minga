@@ -346,8 +346,6 @@ struct TaskReviewPaneTests {
         let harness = CoreFrameHarness()
         let dispatcher = harness.makeDispatcher(guiState: gui)
         let recorder = AnatomyPartRecorder()
-        AnatomyPartRecorder.shared = recorder
-        defer { AnatomyPartRecorder.shared = nil }
         func action(_ line: UInt32, key: String, label: String, primary: Bool) -> Node {
             Node(id: "empty-\(line)", parentID: "", kind: .emptyAction, line: line, flags: 0, fields: [
                 Field(role: primary ? .primaryKey : .key, state: 0, action: 3,
@@ -408,7 +406,7 @@ struct TaskReviewPaneTests {
         #expect(!pane.content.cursorVisible)
         var sent: [TaskReviewPaneView.Action] = []
         let view = TaskReviewPaneView(pane: pane, state: state, focused: true, theme: ThemeColors()) { sent.append($0) }
-        let host = NSHostingView(rootView: MountedReview(state: state))
+        let host = NSHostingView(rootView: MountedReview(state: state).environment(\.anatomyPartRecorder, recorder))
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: 180),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
@@ -468,8 +466,6 @@ struct TaskReviewPaneTests {
           arguments: [CGFloat(460), 234])
     func compactDecisionsDraw(width: CGFloat) throws {
         let recorder = AnatomyPartRecorder()
-        AnatomyPartRecorder.shared = recorder
-        defer { AnatomyPartRecorder.shared = nil }
         let original = update()
         var fields: [Field] = []
         var offset: UInt32 = 0
@@ -492,7 +488,8 @@ struct TaskReviewPaneTests {
         let state = TaskReviewPaneState()
         let pane = TaskReviewPane(document: document, content: try committed(try windowContent(anchor: 0, resident: true)))
         state.publish([pane])
-        let host = NSHostingView(rootView: TaskReviewPaneView(pane: pane, state: state, focused: true, theme: ThemeColors(), sendAction: nil))
+        let host = NSHostingView(rootView: TaskReviewPaneView(pane: pane, state: state, focused: true, theme: ThemeColors(), sendAction: nil)
+            .environment(\.anatomyPartRecorder, recorder))
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: 300),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
@@ -512,8 +509,6 @@ struct TaskReviewPaneTests {
     @Test("Direction A header rail (32pt), pinned Task Summary card, plain inline keys, middle path, and grouped diff render cleanly")
     func directionASummaryAndDiffDraw() async throws {
         let recorder = AnatomyPartRecorder()
-        AnatomyPartRecorder.shared = recorder
-        defer { AnatomyPartRecorder.shared = nil }
 
         let nodes: [Node] = [
             Node(id: "header", parentID: "", kind: .header, line: 0xFFFFFFF0, flags: 0, fields: [
@@ -578,9 +573,8 @@ struct TaskReviewPaneTests {
         let pane = TaskReviewPane(document: doc, content: try committed(try windowContent(anchor: 0, resident: true, texts: texts)))
         state.publish([pane])
         var sent: [TaskReviewPaneView.Action] = []
-        let host = NSHostingView(rootView: TaskReviewPaneView(pane: pane, state: state, focused: true, theme: ThemeColors()) {
-            sent.append($0)
-        })
+        let view = TaskReviewPaneView(pane: pane, state: state, focused: true, theme: ThemeColors()) { sent.append($0) }
+        let host = NSHostingView(rootView: view.environment(\.anatomyPartRecorder, recorder))
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 380, height: 500),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host

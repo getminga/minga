@@ -348,7 +348,7 @@ struct DriverHandlerTests {
         drawAtNextPresentationBoundary(editor)
         try completions.completePresentation(0)
         try #require(dispatcher.visibleEditorSnapshot?.frameSeq == 1)
-        let controller = DriverController(session: DriverSession(editor: editor, quit: {}, observedPanelDirectory: { _ in nil }))
+        let controller = DriverController(session: DriverSession(editor: editor, anatomyPartRecorder: nil, quit: {}, observedPanelDirectory: { _ in nil }))
         return Mounted(editor: editor, window: window, spy: spy, controller: controller, completions: completions)
     }
 

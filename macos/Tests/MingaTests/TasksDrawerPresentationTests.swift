@@ -54,11 +54,10 @@ struct TasksDrawerPresentationTests {
           arguments: [CGFloat(1440), 420])
     func rowColumnsAndControls(width: CGFloat) throws {
         let recorder = AnatomyPartRecorder()
-        AnatomyPartRecorder.shared = recorder
-        defer { AnatomyPartRecorder.shared = nil }
         let state = TasksDrawerState(drawer: drawer(focused: true, rows: rows))
         let host = NSHostingView(rootView: TasksDrawerView(state: state, sendAction: nil, availableHeight: 1500)
-            .environment(\.themeColors, PreviewFixtures.theme()))
+            .environment(\.themeColors, PreviewFixtures.theme())
+            .environment(\.anatomyPartRecorder, recorder))
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: 600),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
@@ -107,8 +106,6 @@ struct TasksDrawerPresentationTests {
     @Test("Quickfix drawer shares the 42pt header, 32pt rows, 16pt insets, and omits the raw buffer prefix")
     func quickfixDrawerParity() throws {
         let recorder = AnatomyPartRecorder()
-        AnatomyPartRecorder.shared = recorder
-        defer { AnatomyPartRecorder.shared = nil }
         let drawer = Wire.StructuredList(
             surface: .quickfix, offer: 7, focused: true, flags: [.selectionOnlyWhenFocused, .showCurrentArrow],
             selectedID: 1, currentID: 1,
@@ -127,7 +124,8 @@ struct TasksDrawerPresentationTests {
         let state = StructuredListState(surface: .quickfix)
         state.update(drawer)
         let host = NSHostingView(rootView: StructuredListView(state: state, sendAction: nil, availableHeight: 900)
-            .environment(\.themeColors, PreviewFixtures.theme()))
+            .environment(\.themeColors, PreviewFixtures.theme())
+            .environment(\.anatomyPartRecorder, recorder))
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1000, height: 400),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
@@ -148,8 +146,6 @@ struct TasksDrawerPresentationTests {
           arguments: [Wire.TasksDrawer.View.output, .diff])
     func viewBodyLinePitch(viewMode: Wire.TasksDrawer.View) throws {
         let recorder = AnatomyPartRecorder()
-        AnatomyPartRecorder.shared = recorder
-        defer { AnatomyPartRecorder.shared = nil }
         let drawer = Wire.TasksDrawer(
             visible: true, focused: true,
             name: viewMode == .output ? "*minga-output*" : "*minga-approval*",
@@ -169,7 +165,8 @@ struct TasksDrawerPresentationTests {
         )
         let state = TasksDrawerState(drawer: drawer)
         let host = NSHostingView(rootView: TasksDrawerView(state: state, sendAction: nil, availableHeight: 900)
-            .environment(\.themeColors, PreviewFixtures.theme()))
+            .environment(\.themeColors, PreviewFixtures.theme())
+            .environment(\.anatomyPartRecorder, recorder))
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1000, height: 400),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
@@ -192,11 +189,10 @@ struct TasksDrawerPresentationTests {
                          title: "Run the session test suite", words: "Failed · " + String(repeating: "provider error ", count: 40),
                          age: "11m", detail: [], actions: [.init(key: "o", label: "Output")])
         let recorder = AnatomyPartRecorder()
-        AnatomyPartRecorder.shared = recorder
-        defer { AnatomyPartRecorder.shared = nil }
         let state = TasksDrawerState(drawer: drawer(focused: true, rows: tasks))
         let host = NSHostingView(rootView: TasksDrawerView(state: state, sendAction: nil, availableHeight: 1500)
-            .environment(\.themeColors, PreviewFixtures.theme()))
+            .environment(\.themeColors, PreviewFixtures.theme())
+            .environment(\.anatomyPartRecorder, recorder))
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: 600),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
@@ -296,12 +292,11 @@ struct TasksDrawerPresentationTests {
         let sink = Actions()
         let theme = PreviewFixtures.theme()
         let recorder = AnatomyPartRecorder()
-        AnatomyPartRecorder.shared = recorder
-        defer { AnatomyPartRecorder.shared = nil }
 
         func drawerView(availableHeight: CGFloat) -> some View {
             TasksDrawerView(state: state, sendAction: { sink.values.append($0) }, availableHeight: availableHeight)
                 .environment(\.themeColors, theme)
+                .environment(\.anatomyPartRecorder, recorder)
         }
 
         // Start tall so RetainListDrawerViewport keeps scroll at top and every detail line fits.
@@ -338,8 +333,6 @@ struct TasksDrawerPresentationTests {
         )
         let clippedAvailableHeight = ceil(clippedHeight / ListDrawerMetrics.defaultShare)
 
-        let shortRecorder = AnatomyPartRecorder()
-        AnatomyPartRecorder.shared = shortRecorder
         window.setContentSize(NSSize(width: 720, height: clippedHeight))
         host.rootView = drawerView(availableHeight: clippedAvailableHeight)
         for _ in 0..<10 {
@@ -348,7 +341,7 @@ struct TasksDrawerPresentationTests {
             await Task.yield()
         }
 
-        let shortDrawer = try #require(shortRecorder.frames.last { $0.name == "drawer" })
+        let shortDrawer = try #require(recorder.frames.last { $0.name == "drawer" })
         #expect(tallHeader.frame.maxY <= line0.frame.minY)
         #expect(line0.frame.maxY <= shortDrawer.frame.maxY + 0.5)
         #expect(lastLine.frame.maxY > shortDrawer.frame.maxY + 0.5)
@@ -384,8 +377,6 @@ struct TasksDrawerPresentationTests {
         let sink = Actions()
         let theme = PreviewFixtures.theme()
         let recorder = AnatomyPartRecorder()
-        AnatomyPartRecorder.shared = recorder
-        defer { AnatomyPartRecorder.shared = nil }
 
         func drawerView(availableHeight: CGFloat, targetState: TasksDrawerState) -> some View {
             TasksDrawerView(state: targetState, sendAction: { sink.values.append($0) }, availableHeight: availableHeight)
@@ -394,7 +385,7 @@ struct TasksDrawerPresentationTests {
 
         // Shrink the drawer so the scrollable approval header overflows the viewport while the
         // pinned bottom prompt stays fully visible: the offer must remain actionable (`targetVisible: true`).
-        let host = NSHostingView(rootView: drawerView(availableHeight: 800, targetState: state))
+        let host = NSHostingView(rootView: drawerView(availableHeight: 800, targetState: state).environment(\.anatomyPartRecorder, recorder))
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 720, height: 320),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
@@ -424,9 +415,9 @@ struct TasksDrawerPresentationTests {
 
         let shortPromptState = TasksDrawerState(drawer: moveDiffModel)
         let shortPromptRecorder = AnatomyPartRecorder()
-        AnatomyPartRecorder.shared = shortPromptRecorder
         let shortPromptHost = NSHostingView(
             rootView: drawerView(availableHeight: clippedAvailableHeight, targetState: shortPromptState)
+                .environment(\.anatomyPartRecorder, shortPromptRecorder)
         )
         let shortPromptWindow = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 720, height: clippedHeight),
                                          styleMask: [.borderless], backing: .buffered, defer: false)
@@ -500,15 +491,13 @@ struct TasksDrawerPresentationTests {
             gui.tasksDrawerState.update(drawer)
             let marker = NSView()
             let recorder = AnatomyPartRecorder()
-            AnatomyPartRecorder.shared = recorder
-            defer { AnatomyPartRecorder.shared = nil }
             let root = ContentView(gui: gui, encoder: { nil }, editorGeometry: { .preview }, chrome: .preview,
                                    onAgentChatVisibleChange: { _ in }) {
                 SourceSurface(view: marker)
             }
             let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 700),
                                   styleMask: [.borderless], backing: .buffered, defer: false)
-            let host = NSHostingView(rootView: root)
+            let host = NSHostingView(rootView: root.environment(\.anatomyPartRecorder, recorder))
             window.contentView = host
             defer { window.contentView = nil }
             host.layoutSubtreeIfNeeded()

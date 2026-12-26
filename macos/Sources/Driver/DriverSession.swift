@@ -33,6 +33,7 @@ package final class DriverSession {
     }
 
     private let editor: EditorNSView
+    private let anatomyPartRecorder: AnatomyPartRecorder?
     private let quit: @MainActor () -> Void
     private let observedPanelDirectory: (NSSavePanel) -> URL?
     private let clock = ContinuousClock()
@@ -61,8 +62,9 @@ package final class DriverSession {
         }
     }
 
-    package init(editor: EditorNSView, quit: @escaping @MainActor () -> Void, observedPanelDirectory: @escaping (NSSavePanel) -> URL?) {
+    package init(editor: EditorNSView, anatomyPartRecorder: AnatomyPartRecorder?, quit: @escaping @MainActor () -> Void, observedPanelDirectory: @escaping (NSSavePanel) -> URL?) {
         self.editor = editor
+        self.anatomyPartRecorder = anatomyPartRecorder
         self.quit = quit
         self.observedPanelDirectory = observedPanelDirectory
     }
@@ -183,7 +185,7 @@ package final class DriverSession {
             return ["target": target]
         case .targets(let all):
             let window = try requireWindow()
-            let scan = DriverTargets.scan(editor, in: window)
+            let scan = DriverTargets.scan(editor, in: window, recording: anatomyPartRecorder)
             targetReferences.removeAll(keepingCapacity: true)
             var reply: [String: Any]
             if all {
@@ -251,7 +253,7 @@ package final class DriverSession {
         case .waitFrame(let timeout, let quiet):
             return try await waitFrame(timeout: .milliseconds(timeout), quiet: .milliseconds(quiet))
         case .capture(let path):
-            return try await DriverCapture.write(editor: editor, window: try requireWindow(), to: path)
+            return try await DriverCapture.write(editor: editor, window: try requireWindow(), recording: anatomyPartRecorder, to: path)
         case .captureSummary:
             return DriverCapture.summary(editor: editor, window: try requireWindow())
         case .placement:
@@ -571,7 +573,7 @@ package final class DriverSession {
     private func aim(_ point: DriverPoint?, in window: NSWindow) throws -> (point: DriverPoint?, reply: [String: Any]) {
         guard case .target(let name) = point else { return (point, [:]) }
         do {
-            let scan = DriverTargets.scan(editor, in: window)
+            let scan = DriverTargets.scan(editor, in: window, recording: anatomyPartRecorder)
             let target: DriverTarget
             if name.hasPrefix(Self.targetReferencePrefix) {
                 guard let listed = targetReferences[name], let element = listed.element,
