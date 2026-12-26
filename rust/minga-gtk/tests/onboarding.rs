@@ -3243,14 +3243,63 @@ fn child() {
     // < 840 px collapses Step 4 7:5 grid to stacked single column.
     let int_left_w = int_grid.child_at(0, 0).expect("Step 4 left column");
     let int_right_w = int_grid.child_at(7, 0).expect("Step 4 right column");
-    assert_eq!(int_grid.query_child(&int_left_w), (0, 0, 7, 1));
-    assert_eq!(int_grid.query_child(&int_right_w), (7, 0, 5, 1));
+    assert_eq!(
+        int_grid.query_child(&int_left_w),
+        (0, 0, 7, 1),
+        "wide Step 4 left column (actual root width = {})",
+        root.width()
+    );
+    assert_eq!(
+        int_grid.query_child(&int_right_w),
+        (7, 0, 5, 1),
+        "wide Step 4 right column (actual root width = {})",
+        root.width()
+    );
     window.set_default_size(760, 820);
     settle(&window);
-    assert_eq!(int_grid.query_child(&int_left_w), (0, 0, 12, 1));
-    assert_eq!(int_grid.query_child(&int_right_w), (0, 1, 12, 1));
+    assert_eq!(
+        int_grid.query_child(&int_left_w),
+        (0, 0, 12, 1),
+        "collapsed Step 4 left column (actual root width = {})",
+        root.width()
+    );
+    assert_eq!(
+        int_grid.query_child(&int_right_w),
+        (0, 1, 12, 1),
+        "collapsed Step 4 right column (actual root width = {})",
+        root.width()
+    );
     window.set_default_size(1160, 820);
     settle(&window);
+
+    // Pre-Save failure keeps MCP mode and harness edits editable.
+    let finish_pre_save_failed = OnboardingFinishResult {
+        phase: OnboardingFinishPhase::Failed,
+        apply_outcome: OnboardingApplyOutcome::Pending,
+        status_text: b"Save failed".to_vec(),
+        recovery_text: b"Disk full".to_vec(),
+        can_retry: 1,
+        can_open_home: 0,
+        can_continue_to_home: 0,
+    };
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step4_payload(int_valid.clone(), finish_pre_save_failed),
+    );
+    surface.present(&chrome);
+    flush_events();
+    assert!(seg_off.is_sensitive());
+    assert!(seg_ro.is_sensitive());
+    assert!(seg_sessions.is_sensitive());
+    for btn in find_buttons_by_class(
+        int_grid.upcast_ref(),
+        "minga-onboarding-integrations-harness-btn",
+    ) {
+        assert!(btn.is_sensitive());
+    }
 
     // Step 4 controls become insensitive while Finish is running.
     let finish_running = OnboardingFinishResult {
@@ -3351,6 +3400,18 @@ fn child() {
 
     let continue_home_btn = find_button_by_label(&root, "Continue to Home");
     assert!(continue_home_btn.is_visible());
+    assert!(retry_step4_btn.is_sensitive());
+    assert!(continue_home_btn.is_sensitive());
+    // Post-Save outcome (SavedForNextLaunch) locks MCP mode and harness edits while keeping actions enabled.
+    assert!(!seg_off.is_sensitive());
+    assert!(!seg_ro.is_sensitive());
+    assert!(!seg_sessions.is_sensitive());
+    for btn in find_buttons_by_class(
+        int_grid.upcast_ref(),
+        "minga-onboarding-integrations-harness-btn",
+    ) {
+        assert!(!btn.is_sensitive());
+    }
     sent_actions.borrow_mut().clear();
     continue_home_btn.emit_clicked();
     wait_for_action(&sent_actions, &GuiAction::OnboardingOpenHome);

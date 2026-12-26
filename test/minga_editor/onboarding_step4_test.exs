@@ -1289,6 +1289,103 @@ defmodule MingaEditor.OnboardingStep4Test do
       assert current_onboarding(st).integrations.remote_hosts == []
     end
 
+    test "locks MCP mode and harness edits after Save while keeping them editable after pre-Save failure" do
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      # Pre-Save failure (config_saved? == false) keeps MCP mode and harness edits enabled.
+      pre_save =
+        open_step4(st,
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.select_step(:integrations)
+        |> OnboardingCommands.set_mcp_server(:sessions)
+        |> OnboardingCommands.toggle_mcp_harness("cursor")
+
+      pre_save_failed =
+        update_in(pre_save.shell_runtime.state.modal, fn {:onboarding, onb} ->
+          {:onboarding, Onboarding.finish_save_error(onb, "Disk full")}
+        end)
+
+      refute current_onboarding(pre_save_failed).config_saved?
+
+      pre_save_edited =
+        pre_save_failed
+        |> GuiActionHandler.dispatch({:surface_action, 194, 1, "set_mcp_server", 1})
+        |> GuiActionHandler.dispatch(
+          {:surface_action_payload, 194, 1, "toggle_mcp_harness", 0, 0, "cursor"}
+        )
+
+      assert current_onboarding(pre_save_edited).integrations.mcp_mode == :read_only
+
+      refute Enum.find(
+               current_onboarding(pre_save_edited).integrations.harnesses,
+               &(&1.id == "cursor")
+             ).selected?
+
+      # Post-Save (config_saved? == true) ignores MCP mode and harness surface actions.
+      saved =
+        open_step4(st,
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.select_step(:integrations)
+        |> OnboardingCommands.set_mcp_server(:sessions)
+        |> OnboardingCommands.toggle_mcp_harness("cursor")
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: nil,
+          async?: false,
+          restart_reason_fun: fn _src ->
+            "Extension declarations changed; restart Minga to apply."
+          end,
+          live_mcp_mode_fun: fn -> :sessions end,
+          mcp_apply_fun: fn _targets, _opts ->
+            {:ok,
+             %{
+               "harnesses" => [
+                 %{
+                   "id" => "cursor",
+                   "name" => "Cursor",
+                   "status" => "failed",
+                   "error" => "Permission denied"
+                 }
+               ]
+             }}
+          end
+        )
+
+      assert current_onboarding(saved).config_saved?
+      assert current_onboarding(saved).integrations.mcp_mode == :sessions
+
+      assert Enum.find(current_onboarding(saved).integrations.harnesses, &(&1.id == "cursor")).selected?
+
+      after_ignored =
+        saved
+        |> GuiActionHandler.dispatch({:surface_action, 194, 1, "set_mcp_server", 0})
+        |> GuiActionHandler.dispatch(
+          {:surface_action_payload, 194, 1, "toggle_mcp_harness", 0, 0, "cursor"}
+        )
+
+      assert current_onboarding(after_ignored).integrations.mcp_mode == :sessions
+
+      assert Enum.find(
+               current_onboarding(after_ignored).integrations.harnesses,
+               &(&1.id == "cursor")
+             ).selected?
+
+      assert current_onboarding(after_ignored).finish.can_retry?
+      assert current_onboarding(after_ignored).finish.can_continue_to_home?
+    end
+
     test "Finish hands off added SSH hosts to background bootstrap and surfaces post-Home notices" do
       ctx = start_editor("")
       opts = start_supervised!({Options, name: nil})

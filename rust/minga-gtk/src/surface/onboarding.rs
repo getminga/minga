@@ -14,10 +14,10 @@ use gtk::{cairo, gdk, glib, pango};
 use gtk4 as gtk;
 use minga_model::design_tokens::ColorRole;
 use minga_wire::generated::enums::{
-    OnboardingAiCliStatus, OnboardingAppleIntelligenceStatus, OnboardingCustomFontStatus,
-    OnboardingEditingModel, OnboardingFinishPhase, OnboardingGatewayVerifyStatus,
-    OnboardingMcpHarnessResult, OnboardingMcpMode, OnboardingOauthStatus, OnboardingTone,
-    OnboardingTwistKind,
+    OnboardingAiCliStatus, OnboardingAppleIntelligenceStatus, OnboardingApplyOutcome,
+    OnboardingCustomFontStatus, OnboardingEditingModel, OnboardingFinishPhase,
+    OnboardingGatewayVerifyStatus, OnboardingMcpHarnessResult, OnboardingMcpMode,
+    OnboardingOauthStatus, OnboardingTone, OnboardingTwistKind,
 };
 use minga_wire::generated::messages::{
     GuiOnboarding, OnboardingAiPlugin, OnboardingAiSection, OnboardingApiKeyProvider,
@@ -599,6 +599,12 @@ pub fn is_add_remote_enabled(
     finish_running: bool,
 ) -> bool {
     !finish_running && integrations.can_add_remote != 0
+}
+
+/// Returns true when Step 4 MCP mode and harness edits must stay locked (Finish running or config already saved).
+pub fn is_mcp_editing_locked(finish: &OnboardingFinishResult) -> bool {
+    finish.phase == OnboardingFinishPhase::Running
+        || finish.apply_outcome != OnboardingApplyOutcome::Pending
 }
 
 /// Returns the segmented-control label for a local MCP server mode.
@@ -2124,9 +2130,8 @@ impl OnboardingSurface {
             .css_classes(["minga-onboarding-ai-card"])
             .build();
         let mcp_top = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
+            .orientation(gtk::Orientation::Vertical)
             .spacing(10)
-            .valign(gtk::Align::Center)
             .build();
         let mcp_title_col = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -2165,6 +2170,7 @@ impl OnboardingSurface {
         let mcp_seg_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(0)
+            .halign(gtk::Align::Start)
             .valign(gtk::Align::Center)
             .overflow(gtk::Overflow::Hidden)
             .accessible_role(gtk::AccessibleRole::RadioGroup)
@@ -2262,6 +2268,7 @@ impl OnboardingSurface {
             .build();
         let integrations_remote_entry = gtk::Entry::builder()
             .placeholder_text("user@devbox or user@host:2222")
+            .width_chars(8)
             .hexpand(true)
             .css_classes(["minga-onboarding-ai-entry"])
             .build();
@@ -5135,6 +5142,7 @@ impl OnboardingInner {
     fn render_integrations_step(self: &Rc<Self>, onboarding: &GuiOnboarding) {
         let integrations: &OnboardingIntegrationsSection = &onboarding.integrations;
         let running = onboarding.finish.phase == OnboardingFinishPhase::Running;
+        let mcp_locked = is_mcp_editing_locked(&onboarding.finish);
 
         // 1. Local MCP server segmented control (`Off | Read-only | Sessions`) + BEAM summary.
         let modes = [
@@ -5144,7 +5152,7 @@ impl OnboardingInner {
         ];
         for (btn, mode) in self.integrations_mcp_mode_btns.iter().zip(modes) {
             let active = integrations.mcp_mode == mode;
-            btn.set_sensitive(!running);
+            btn.set_sensitive(!mcp_locked);
             toggle_css_class(btn, "minga-onboarding-integrations-seg-active", active);
             btn.update_state(&[gtk::accessible::State::Checked(accessible_tristate(active))]);
         }
@@ -5174,7 +5182,7 @@ impl OnboardingInner {
         clear_box(&self.integrations_harnesses_box);
         let mut focus_harness_btn: Option<gtk::Button> = None;
         for harness in &integrations.harnesses {
-            let (row_widget, opt_btn) = self.build_integrations_harness_row(harness, running);
+            let (row_widget, opt_btn) = self.build_integrations_harness_row(harness, mcp_locked);
             if let Some(btn) = opt_btn {
                 if focused_harness_id.as_deref() == Some(harness.id.as_slice()) {
                     focus_harness_btn = Some(btn.clone());
@@ -7228,5 +7236,19 @@ mod tests {
         int.can_add_remote = 1;
         assert!(is_add_remote_enabled(&int, false));
         assert!(!is_add_remote_enabled(&int, true));
+
+        let mut finish = OnboardingFinishResult::default();
+        assert!(!is_mcp_editing_locked(&finish));
+        finish.phase = OnboardingFinishPhase::Failed;
+        finish.apply_outcome = OnboardingApplyOutcome::Pending;
+        assert!(!is_mcp_editing_locked(&finish));
+        finish.phase = OnboardingFinishPhase::Running;
+        assert!(is_mcp_editing_locked(&finish));
+        finish.phase = OnboardingFinishPhase::Failed;
+        finish.apply_outcome = OnboardingApplyOutcome::PartiallyApplied;
+        assert!(is_mcp_editing_locked(&finish));
+        finish.phase = OnboardingFinishPhase::Completed;
+        finish.apply_outcome = OnboardingApplyOutcome::SavedForNextLaunch;
+        assert!(is_mcp_editing_locked(&finish));
     }
 }
