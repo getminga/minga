@@ -834,6 +834,42 @@ pub struct OnboardingIntegrationsSection {
     pub remote_error: Vec<u8>,
 }
 
+/// The `onboarding_extension_option` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingExtensionOption {
+    pub id: Vec<u8>,
+    pub label: Vec<u8>,
+    pub recommended: u8,
+    pub selected: u8,
+    pub supports_hex: u8,
+    pub supported_sources_note: Vec<u8>,
+}
+
+/// The `onboarding_finish_task` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingFinishTask {
+    pub id: Vec<u8>,
+    pub label: Vec<u8>,
+    pub status: OnboardingFinishTaskStatus,
+    pub detail: Vec<u8>,
+}
+
+/// The `onboarding_extras_section` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingExtrasSection {
+    pub install_cli: u8,
+    pub cli_already_installed: u8,
+    pub cli_status_note: Vec<u8>,
+    pub approval_mode: OnboardingApprovalMode,
+    pub sandbox_enabled: u8,
+    pub sandbox_available: u8,
+    pub sandbox_status_note: Vec<u8>,
+    pub sandbox_tooltip: Vec<u8>,
+    pub extension_source: OnboardingExtensionSource,
+    pub extensions: Vec<OnboardingExtensionOption>,
+    pub finish_tasks: Vec<OnboardingFinishTask>,
+}
+
 /// The `popover_block` structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PopoverBlock {
@@ -1816,6 +1852,7 @@ pub struct GuiOnboarding {
     pub finish: OnboardingFinishResult,
     pub font_selection_seq: u32,
     pub integrations: OnboardingIntegrationsSection,
+    pub extras: OnboardingExtrasSection,
 }
 
 /// The `gui_task_review` command.

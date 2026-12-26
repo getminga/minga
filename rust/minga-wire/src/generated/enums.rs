@@ -2042,6 +2042,105 @@ impl OnboardingMcpHarnessResult {
     }
 }
 
+/// The `onboarding_approval_mode` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnboardingApprovalMode {
+    #[default]
+    None,
+    Destructive,
+    AllPreserved,
+}
+
+impl OnboardingApprovalMode {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<OnboardingApprovalMode> {
+        match raw {
+            0 => Some(OnboardingApprovalMode::None),
+            1 => Some(OnboardingApprovalMode::Destructive),
+            2 => Some(OnboardingApprovalMode::AllPreserved),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            OnboardingApprovalMode::None => 0,
+            OnboardingApprovalMode::Destructive => 1,
+            OnboardingApprovalMode::AllPreserved => 2,
+        }
+    }
+}
+
+/// The `onboarding_extension_source` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnboardingExtensionSource {
+    #[default]
+    Hex,
+    Git,
+}
+
+impl OnboardingExtensionSource {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<OnboardingExtensionSource> {
+        match raw {
+            0 => Some(OnboardingExtensionSource::Hex),
+            1 => Some(OnboardingExtensionSource::Git),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            OnboardingExtensionSource::Hex => 0,
+            OnboardingExtensionSource::Git => 1,
+        }
+    }
+}
+
+/// The `onboarding_finish_task_status` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnboardingFinishTaskStatus {
+    #[default]
+    Pending,
+    Running,
+    Done,
+    Background,
+    SavedForNextLaunch,
+    Blocked,
+    Failed,
+}
+
+impl OnboardingFinishTaskStatus {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<OnboardingFinishTaskStatus> {
+        match raw {
+            0 => Some(OnboardingFinishTaskStatus::Pending),
+            1 => Some(OnboardingFinishTaskStatus::Running),
+            2 => Some(OnboardingFinishTaskStatus::Done),
+            3 => Some(OnboardingFinishTaskStatus::Background),
+            4 => Some(OnboardingFinishTaskStatus::SavedForNextLaunch),
+            5 => Some(OnboardingFinishTaskStatus::Blocked),
+            6 => Some(OnboardingFinishTaskStatus::Failed),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            OnboardingFinishTaskStatus::Pending => 0,
+            OnboardingFinishTaskStatus::Running => 1,
+            OnboardingFinishTaskStatus::Done => 2,
+            OnboardingFinishTaskStatus::Background => 3,
+            OnboardingFinishTaskStatus::SavedForNextLaunch => 4,
+            OnboardingFinishTaskStatus::Blocked => 5,
+            OnboardingFinishTaskStatus::Failed => 6,
+        }
+    }
+}
+
 /// The `agent_queue_action` vocabulary, sent as a u8.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AgentQueueAction {
