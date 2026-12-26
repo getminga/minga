@@ -55,12 +55,16 @@ defmodule MingaEditor.UI.Picker.DirectorySource do
           {:ok, [Item.t()], map()} | {:error, String.t()}
   def async_fetch(%{picker_ui: %{context: %FilesystemContext{query: query}}} = ctx) do
     caps = Map.get(ctx, :capabilities)
-    gui? = match?(%Capabilities{}, caps) and Capabilities.gui?(caps)
+
+    file_location_actions? =
+      match?(%Capabilities{}, caps) and Capabilities.supports_file_location_actions?(caps)
 
     with {:ok, directory} <- FilesystemQuery.directory(query) do
       case File.ls(directory) do
         {:ok, names} ->
-          items = build_items(query, directory, visible_names(names, query), gui?)
+          items =
+            build_items(query, directory, visible_names(names, query), file_location_actions?)
+
           {:ok, items, %{}}
 
         {:error, :enoent} ->
@@ -342,7 +346,9 @@ defmodule MingaEditor.UI.Picker.DirectorySource do
   @spec actions(Item.t()) :: [MingaEditor.UI.Picker.Source.action_entry()]
   def actions(%Item{id: %FilesystemCandidate{kind: :directory}, meta: meta}) do
     reveal =
-      if Map.get(meta, :gui?, false), do: [{ProjectSource.reveal_label(), :reveal}], else: []
+      if Map.get(meta, :file_location_actions?, false),
+        do: [{ProjectSource.reveal_label(), :reveal}],
+        else: []
 
     [
       {"Open folder", :open},
@@ -353,7 +359,9 @@ defmodule MingaEditor.UI.Picker.DirectorySource do
 
   def actions(%Item{id: %FilesystemCandidate{kind: :file}, meta: meta}) do
     reveal =
-      if Map.get(meta, :gui?, false), do: [{ProjectSource.reveal_label(), :reveal}], else: []
+      if Map.get(meta, :file_location_actions?, false),
+        do: [{ProjectSource.reveal_label(), :reveal}],
+        else: []
 
     [
       {"Open", :open},
@@ -369,11 +377,23 @@ defmodule MingaEditor.UI.Picker.DirectorySource do
   @spec on_action(term(), Item.t(), MingaEditor.State.t()) :: MingaEditor.State.t()
   def on_action(:open, item, state), do: on_select(item, state)
 
-  def on_action(:open_split, item, state) do
-    state
-    |> MingaEditor.Commands.Movement.execute(:split_vertical)
-    |> then(&on_open_split(item, &1))
+  def on_action(
+        :open_split,
+        %Item{id: %FilesystemCandidate{kind: :file} = candidate} = item,
+        state
+      ) do
+    case FilesystemCandidate.resolve_file(candidate) do
+      {:ok, _canonical_path} ->
+        state
+        |> MingaEditor.Commands.Movement.execute(:split_vertical)
+        |> then(&on_open_split(item, &1))
+
+      {:error, reason} ->
+        publish_open_error(state, "Could not open #{candidate.path}: #{format_reason(reason)}")
+    end
   end
+
+  def on_action(:open_split, item, state), do: on_select(item, state)
 
   def on_action(:copy_path, %Item{id: %FilesystemCandidate{path: path}}, state) do
     Clipboard.write_async(path)
@@ -392,7 +412,8 @@ defmodule MingaEditor.UI.Picker.DirectorySource do
   end
 
   def on_action(:reveal, %Item{id: %FilesystemCandidate{path: path}}, state) do
-    if Capabilities.gui?(state.frontend.capabilities) and state.frontend.port_manager do
+    if Capabilities.supports_file_location_actions?(state.frontend.capabilities) and
+         state.frontend.port_manager do
       Frontend.send_commands(state.frontend.port_manager, [
         Protocol.encode_file_location_action(:reveal, path)
       ])
@@ -538,7 +559,7 @@ defmodule MingaEditor.UI.Picker.DirectorySource do
       description: "",
       icon_color: color,
       search_text: name,
-      meta: %{filesystem_kind: kind, gui?: gui?}
+      meta: %{filesystem_kind: kind, file_location_actions?: gui?}
     }
   end
 

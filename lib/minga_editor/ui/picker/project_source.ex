@@ -43,7 +43,7 @@ defmodule MingaEditor.UI.Picker.ProjectSource do
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(%Context{project_server: server, project_root: project_root, capabilities: caps}) do
     active_root = resolve_active_root(project_root, server)
-    gui? = match?(%Capabilities{}, caps) and Capabilities.gui?(caps)
+    file_location_actions? = file_location_actions?(caps)
     known = Project.known_projects(server)
     has_active? = active_root != nil and active_root in known
 
@@ -65,12 +65,18 @@ defmodule MingaEditor.UI.Picker.ProjectSource do
         description: collapse_home(root),
         active: active?,
         group: group,
-        meta: %{gui?: gui?}
+        meta: %{file_location_actions?: file_location_actions?}
       }
     end)
   catch
     :exit, _ -> []
   end
+
+  @spec file_location_actions?(term()) :: boolean()
+  defp file_location_actions?(%Capabilities{} = caps),
+    do: Capabilities.supports_file_location_actions?(caps)
+
+  defp file_location_actions?(_caps), do: false
 
   @doc "Returns the platform-appropriate label for revealing a path in the OS file manager."
   @spec reveal_label({atom(), atom()}) :: String.t()
@@ -99,11 +105,13 @@ defmodule MingaEditor.UI.Picker.ProjectSource do
   """
   @spec project_actions(keyword()) :: [Source.action_entry()]
   def project_actions(opts \\ []) do
-    gui? = Keyword.get(opts, :gui?, false)
+    file_location_actions? =
+      Keyword.get(opts, :file_location_actions?, Keyword.get(opts, :gui?, false))
+
     os_type = Keyword.get_lazy(opts, :os_type, &:os.type/0)
 
     native =
-      if gui? do
+      if file_location_actions? do
         [{reveal_label(os_type), :reveal}, {"Open in Terminal", :terminal}]
       else
         []
@@ -143,7 +151,8 @@ defmodule MingaEditor.UI.Picker.ProjectSource do
 
   def run_project_action(action, root_path, state)
       when action in [:reveal, :terminal] and is_binary(root_path) do
-    if Capabilities.gui?(state.frontend.capabilities) and state.frontend.port_manager do
+    if Capabilities.supports_file_location_actions?(state.frontend.capabilities) and
+         state.frontend.port_manager do
       Frontend.send_commands(state.frontend.port_manager, [
         Protocol.encode_file_location_action(action, root_path)
       ])
@@ -166,7 +175,10 @@ defmodule MingaEditor.UI.Picker.ProjectSource do
   def actions(%Item{id: {:next_step, _step}}), do: []
 
   def actions(%Item{id: root_path, meta: meta}) when is_binary(root_path) do
-    project_actions(gui?: Map.get(meta, :gui?, false))
+    file_location_actions? =
+      Map.get(meta, :file_location_actions?, Map.get(meta, :gui?, false))
+
+    project_actions(file_location_actions?: file_location_actions?)
   end
 
   def actions(%Item{}), do: []

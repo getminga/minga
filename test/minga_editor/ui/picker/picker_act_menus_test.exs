@@ -99,7 +99,7 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
         | interaction: %{base.interaction | project_server: server},
           frontend: %{
             base.frontend
-            | capabilities: %Capabilities{frontend_type: :native_gui}
+            | capabilities: Capabilities.for_backend(:gui)
           }
       }
 
@@ -127,10 +127,52 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
       assert {"⌃.", "actions"} in model.hints
     end
 
-    test "offers platform-aware GUI actions and omits GUI-only actions in TUI" do
-      mac_gui = ProjectSource.project_actions(gui?: true, os_type: {:unix, :darwin})
-      linux_gui = ProjectSource.project_actions(gui?: true, os_type: {:unix, :linux})
-      tui = ProjectSource.project_actions(gui?: false, os_type: {:unix, :darwin})
+    test "offers file-location actions only on macOS and omits them on GTK and TUI" do
+      dir = Minga.Test.TempDir.create!()
+      on_exit(fn -> File.rm_rf!(dir) end)
+      project_a = Path.join(dir, "alpha")
+      File.mkdir_p!(project_a)
+
+      options = start_supervised!({Minga.Config.Options, name: nil})
+      {:ok, false} = Minga.Config.Options.set(options, :persist_known_projects, false)
+
+      server =
+        start_supervised!(
+          {Project, name: nil, subscribe: false, command_frecency: %{}, options_server: options},
+          id: make_ref()
+        )
+
+      {:ok, root_a} = Root.directory(project_a)
+      :ok = Project.add(server, root_a.path)
+
+      base = TestHelpers.base_state()
+
+      for {backend, expect_native?} <- [{:gui, true}, {:gtk, false}, {:tui, false}] do
+        caps = Capabilities.for_backend(backend)
+        assert Capabilities.supports_file_location_actions?(caps) == expect_native?
+
+        state = %{
+          base
+          | interaction: %{base.interaction | project_server: server},
+            frontend: %{base.frontend | capabilities: caps}
+        }
+
+        [item] = ProjectSource.candidates(Context.from_editor_state(state))
+        actions = ProjectSource.actions(item)
+        action_ids = Enum.map(actions, &elem(&1, 1))
+
+        assert :reveal in action_ids == expect_native?, inspect(backend)
+        assert :terminal in action_ids == expect_native?, inspect(backend)
+      end
+
+      mac_gui =
+        ProjectSource.project_actions(file_location_actions?: true, os_type: {:unix, :darwin})
+
+      linux_gui =
+        ProjectSource.project_actions(file_location_actions?: true, os_type: {:unix, :linux})
+
+      tui =
+        ProjectSource.project_actions(file_location_actions?: false, os_type: {:unix, :darwin})
 
       assert mac_gui == [
                {"Switch to project", :switch},
@@ -179,7 +221,7 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
         | interaction: %{base.interaction | project_server: server},
           frontend: %{
             base.frontend
-            | capabilities: %Capabilities{frontend_type: :native_gui}
+            | capabilities: Capabilities.for_backend(:gui)
           }
       }
 
@@ -371,7 +413,7 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
       fs_file = %Item{
         id: FilesystemCandidate.new(make_ref(), tmp_dir, Path.join(tmp_dir, "a.ex"), :file),
         label: "a.ex",
-        meta: %{gui?: true}
+        meta: %{file_location_actions?: true}
       }
 
       dir_actions = DirectorySource.actions(fs_file)
@@ -380,6 +422,9 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
       assert {"Copy path", :copy_path} in dir_actions
       assert {"Copy relative path", :copy_relative} in dir_actions
       assert Enum.any?(dir_actions, &(elem(&1, 1) == :reveal))
+
+      gtk_fs_file = %{fs_file | meta: %{file_location_actions?: false}}
+      refute Enum.any?(DirectorySource.actions(gtk_fs_file), &(elem(&1, 1) == :reveal))
 
       assert BufferSource.actions(%Item{id: {:buffer, self()}, label: "a.ex"}) == [
                {"Switch", :switch},
@@ -456,7 +501,7 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
              ]
     end
 
-    test "AgentSessionSource shares Sessions Sidebar actions for local and cross-project sessions" do
+    test "AgentSessionSource shares Sessions Sidebar actions, omits cross-project Review, and routes background live Rename/Archive to live origin" do
       local_session = %Item{
         id: {"s1", {:disk, nil}},
         label: "Fix auth",
@@ -484,26 +529,73 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
             project_path: "/code/dfiles",
             cross_project?: true,
             archived?: true,
-            unreviewed?: false
+            unreviewed?: true
           }
         }
       }
 
       assert AgentSessionSource.actions(local_session) == [
                {"Open session", :open},
-               {"Open in split", :open_split},
                {"Review changes", :review},
                {"Rename", :rename},
                {"Archive", :archive}
              ]
 
+      # Cross-project sessions omit Review changes since reviewing requires switching projects first.
       assert AgentSessionSource.actions(cross_session) == [
                {"Peek read-only", :peek},
                {"Switch to dfiles", :switch_project},
-               {"Open in split", :open_split},
                {"Rename", :rename},
                {"Restore", :restore}
              ]
+
+      # Background live session Rename resolves the live SessionOrganization origin rather than disk-only fallback.
+      bg_pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> Process.exit(bg_pid, :kill) end)
+
+      target =
+        MingaAgent.Session.ConnectionTarget.new(bg_pid, "bg-live-1", nil, make_ref())
+
+      base = TestHelpers.base_state()
+
+      bg_conv = %MingaEditor.State.Conversation{
+        id: "bg-live-1",
+        session: bg_pid,
+        ui: %MingaEditor.Agent.UIState{
+          connection: %{target: target, persistent_drafts?: true}
+        }
+      }
+
+      state = %{base | conversations: %{"bg-live-1" => bg_conv}}
+
+      bg_item = %Item{
+        id: {"bg-live-1", {:live, bg_pid}},
+        label: "Background session",
+        meta: %{
+          session_action: %{
+            session_id: "bg-live-1",
+            pid: bg_pid,
+            title: "Background session",
+            project: "minga",
+            project_path: "/code/minga",
+            cross_project?: false,
+            archived?: false,
+            unreviewed?: false
+          }
+        }
+      }
+
+      renamed = AgentSessionSource.on_action(:rename, bg_item, state)
+
+      assert {:prompt,
+              %{
+                prompt_ui: %{
+                  handler: MingaEditor.UI.Prompt.AgentSessionRename,
+                  context: %{target: ^target}
+                }
+              }} = renamed.shell_runtime.state.modal
+
+      assert MingaEditor.Agent.SessionOrganization.origin_current?(renamed, %{target: target})
     end
   end
 

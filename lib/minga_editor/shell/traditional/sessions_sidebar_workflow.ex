@@ -647,11 +647,10 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
     lead = if cross?, do: {"Peek read-only", :peek}, else: {"Open session", :open}
     cross = if cross?, do: [{"Switch to #{project}", :switch_project}], else: []
-    review = if unreviewed?, do: [{"Review changes", :review}], else: []
+    review = if unreviewed? and not cross?, do: [{"Review changes", :review}], else: []
     archive = if archived?, do: {"Restore", :restore}, else: {"Archive", :archive}
 
-    [lead] ++
-      cross ++ [{"Open in split", :open_split}] ++ review ++ [{"Rename", :rename}, archive]
+    [lead] ++ cross ++ review ++ [{"Rename", :rename}, archive]
   end
 
   @doc "Executes a shared Session Act Menu action for a session metadata map."
@@ -1220,11 +1219,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   @spec live_organization_origin(EditorState.t(), SessionsSidebarBuilder.row_entry()) ::
           SessionOrganization.origin() | nil
-  defp live_organization_origin(editor, %{pid: pid}) when is_pid(pid) and node(pid) == node() do
-    case SessionOrganization.origin(editor) do
-      %{target: %{session: ^pid}} = origin -> origin
-      _other -> nil
-    end
+  defp live_organization_origin(editor, %{session_id: id, pid: pid})
+       when is_binary(id) and is_pid(pid) and node(pid) == node() do
+    SessionOrganization.origin_for(editor, id, pid)
   end
 
   defp live_organization_origin(_editor, _entry), do: nil

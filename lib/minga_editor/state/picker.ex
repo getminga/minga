@@ -326,7 +326,7 @@ defmodule MingaEditor.State.Picker do
 
   def item_has_act_menu?(%__MODULE__{source: source} = ps, %Item{} = item)
       when is_atom(source) and not is_nil(source) do
-    length(item_actions(ps, item)) > 1 or match_offer(ps, item) != nil
+    match?([_, _ | _], item_actions(ps, item)) or match_offer(ps, item) != nil
   end
 
   def item_has_act_menu?(_ps, _item), do: false
