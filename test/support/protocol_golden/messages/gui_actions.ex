@@ -1139,7 +1139,11 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
           {"quickfix_visit_limits", 1, @max64, "visit", @max64},
           {"onboarding_set_mcp_server", 194, 1, "set_mcp_server", 2},
           {"onboarding_remote_host_focus", 194, 1, "remote_host_focus", 1},
-          {"onboarding_remote_host_add", 194, 1, "remote_host_add", 0}
+          {"onboarding_remote_host_add", 194, 1, "remote_host_add", 0},
+          {"onboarding_set_install_cli", 194, 1, "set_install_cli", 1},
+          {"onboarding_set_agent_approval", 194, 1, "set_agent_approval", 2},
+          {"onboarding_set_sandbox_enabled", 194, 1, "set_sandbox_enabled", 1},
+          {"onboarding_set_extension_source", 194, 1, "set_extension_source", 1}
         ] do
       Messages.documented_gui_action(
         "surface_action",
@@ -1165,7 +1169,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
           {"onboarding_set_font_family_seq", 194, 1, "set_font_family", 0, 7, "JetBrains Mono"},
           {"onboarding_toggle_mcp_harness", 194, 1, "toggle_mcp_harness", 0, 0, "claude_code"},
           {"onboarding_remote_host_change", 194, 1, "remote_host_change", 0, 0, "dev@box:2222"},
-          {"onboarding_remote_host_remove", 194, 1, "remote_host_remove", 0, 0, "dev@box:22"}
+          {"onboarding_remote_host_remove", 194, 1, "remote_host_remove", 0, 0, "dev@box:22"},
+          {"onboarding_toggle_extension", 194, 1, "toggle_extension", 0, 0, "git_extended"}
         ] do
       Messages.documented_gui_action(
         "surface_action_payload",

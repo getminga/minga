@@ -561,6 +561,11 @@ defmodule Minga.Storyboard.RegistryTest do
            ]
 
     assert drive_options("start.onboarding.ai") == [
+             [capabilities: Render.capabilities(:macos)],
+             [capabilities: Render.capabilities(:gtk4)]
+           ]
+
+    assert drive_options("start.onboarding.integrations") == [
              [capabilities: Render.capabilities(:macos)]
            ]
 

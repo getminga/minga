@@ -343,6 +343,7 @@ defmodule Minga.Test.Storyboard.Session do
     session = seed_review_task(session, Keyword.get(opts, :review_task))
     session = seed_home_fixture(session, opts[:home_fixture])
     session = maybe_open_new_project_modal(session, opts[:new_project_modal])
+    session = maybe_seed_onboarding_ai(session, opts[:onboarding_ai])
     install_minga_status(ctx, file, Keyword.get(opts, :minga))
 
     session =
@@ -1647,6 +1648,105 @@ defmodule Minga.Test.Storyboard.Session do
   end
 
   defp maybe_open_new_project_modal(session, _other), do: session
+
+  @spec maybe_seed_onboarding_ai(
+          t(),
+          :oauth_waiting | :oauth_failed | :gateway_verifying | :gateway_failed | nil
+        ) :: t()
+  defp maybe_seed_onboarding_ai(session, nil), do: session
+
+  defp maybe_seed_onboarding_ai(%__MODULE__{ctx: ctx, root: root} = session, mode) do
+    alias MingaEditor.Commands.Onboarding, as: OnboardingCommands
+    alias MingaEditor.Shell.Runtime
+    alias MingaEditor.Shell.Traditional.State, as: ShellState
+    alias MingaEditor.State.Onboarding
+
+    config_path = Path.join(root, "config.exs")
+    gui_settings_path = Path.join(root, "gui_settings.exs")
+
+    Call.replace_state(ctx.editor, fn state ->
+      opened =
+        OnboardingCommands.open(state,
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_settings_path,
+          credential_opts: [path: Path.join(root, "credentials.json")],
+          oauth_path: Path.join(root, "oauth.json"),
+          loader_server: nil
+        )
+
+      updated =
+        case opened.shell_runtime do
+          %Runtime{state: %ShellState{modal: {:onboarding, %Onboarding{} = onb}} = shell} = rt ->
+            seeded =
+              onb
+              |> Onboarding.select_step(:ai)
+              |> Map.put(:cli_probe_ref, nil)
+              |> Map.put(:apple_probe_ref, nil)
+              |> Map.put(:plugin_cli_statuses, %{
+                claude_bridge: :missing,
+                minga_antigravity: :missing
+              })
+              |> Onboarding.set_saved_api_keys([{"anthropic", "sk-ant-••••4f2a"}])
+              |> seed_onboarding_ai_variant(mode)
+
+            %{opened | shell_runtime: %{rt | state: %{shell | modal: {:onboarding, seeded}}}}
+
+          _other ->
+            opened
+        end
+
+      MingaEditor.Renderer.render(updated)
+    end)
+
+    session
+  end
+
+  @spec seed_onboarding_ai_variant(
+          MingaEditor.State.Onboarding.t(),
+          :oauth_waiting | :oauth_failed | :gateway_verifying | :gateway_failed
+        ) :: MingaEditor.State.Onboarding.t()
+  defp seed_onboarding_ai_variant(onb, :oauth_waiting) do
+    MingaEditor.State.Onboarding.set_oauth_waiting(onb, make_ref())
+  end
+
+  defp seed_onboarding_ai_variant(onb, :oauth_failed) do
+    ref = make_ref()
+
+    onb
+    |> MingaEditor.State.Onboarding.set_oauth_waiting(ref)
+    |> MingaEditor.State.Onboarding.apply_oauth_result(ref, {:error, :timeout})
+  end
+
+  defp seed_onboarding_ai_variant(onb, :gateway_verifying) do
+    onb
+    |> MingaEditor.State.Onboarding.toggle_gateway(true)
+    |> MingaEditor.State.Onboarding.set_gateway_name("work")
+    |> MingaEditor.State.Onboarding.set_gateway_base_url("https://llm-proxy.company.internal/v1")
+    |> MingaEditor.State.Onboarding.set_gateway_token("demo-token")
+    |> MingaEditor.State.Onboarding.start_gateway_verify(make_ref())
+  end
+
+  defp seed_onboarding_ai_variant(onb, :gateway_failed) do
+    ref = make_ref()
+
+    draft =
+      onb
+      |> MingaEditor.State.Onboarding.toggle_gateway(true)
+      |> MingaEditor.State.Onboarding.set_gateway_name("work")
+      |> MingaEditor.State.Onboarding.set_gateway_base_url(
+        "https://llm-proxy.company.internal/v1"
+      )
+      |> MingaEditor.State.Onboarding.set_gateway_token("demo-token")
+      |> MingaEditor.State.Onboarding.start_gateway_verify(ref)
+
+    MingaEditor.State.Onboarding.apply_gateway_verify_result(
+      draft,
+      ref,
+      MingaEditor.State.Onboarding.gateway_draft_fingerprint(draft),
+      {:error, "Could not verify /models (HTTP 401): check your bearer token and try again."}
+    )
+  end
 
   @spec seed_home_task(t()) :: t()
   defp seed_home_task(%{root: root, ctx: ctx} = session) do

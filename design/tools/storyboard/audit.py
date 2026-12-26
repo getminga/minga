@@ -639,6 +639,8 @@ def onboarding(audit, frame, parts, mac):
     for form_name, preview_name in (
         ("onboarding.keysForm", "onboarding.keysPreview"),
         ("onboarding.appearanceForm", "onboarding.appearancePreview"),
+        ("onboarding.aiForm", "onboarding.aiPreview"),
+        ("onboarding.integrationsForm", "onboarding.integrationsPreview"),
     ):
         forms = [p for p in by_part(parts, form_name) if not p.get("missing")]
         previews = [p for p in by_part(parts, preview_name) if not p.get("missing")]

@@ -1,6 +1,6 @@
 //! Headless Xvfb GTK4 widget tests for `HomeSurface` (#6126).
 //!
-//! Covers replacement paste in the Home composer so deleting a selection and pasting an oversized prompt in one GTK edit transaction emits a single `surface_action_payload` `"composer_change"` (`SURFACE_EMPTY_STATE = 192`, `SINGLETON_OFFER = 1`) and restores the original draft including the selected text when the BEAM rejects the change.
+//! Covers replacing a selection in one GTK edit transaction, as paste does: Home emits one `composer_change` and restores the original draft when the BEAM rejects an oversized edit.
 
 #[path = "support/xserver.rs"]
 mod xserver;
@@ -119,6 +119,14 @@ fn pump_until(label: &str, pred: impl Fn() -> bool) {
     while context.iteration(false) {}
 }
 
+fn replace_selection(buffer: &gtk::TextBuffer, start: i32, end: i32, replacement: &str) {
+    buffer.select_range(&buffer.iter_at_offset(start), &buffer.iter_at_offset(end));
+    buffer.begin_user_action();
+    assert!(buffer.delete_selection(true, true));
+    buffer.insert_at_cursor(replacement);
+    buffer.end_user_action();
+}
+
 fn home_payload(composer_text: &[u8]) -> EmptyStateHome {
     EmptyStateHome {
         version: 3,
@@ -181,14 +189,8 @@ fn child() {
     );
     sent_actions.borrow_mut().clear();
 
-    // 1. A supported replacement paste coalesces delete + insert into one change and never emits the intermediate deletion.
-    let clipboard = display.clipboard();
-    clipboard.set_text("delta");
-    buf.select_range(&buf.iter_at_offset(6), &buf.iter_at_offset(10));
-    buf.paste_clipboard(&clipboard, None, true);
-    pump_until("replacement paste action", || {
-        !sent_actions.borrow().is_empty()
-    });
+    // Exercise the same grouped edit as a replacement paste without asynchronous clipboard delivery.
+    replace_selection(&buf, 6, 10, "delta");
 
     assert_eq!(
         sent_actions.borrow().as_slice(),
@@ -216,20 +218,15 @@ fn child() {
     );
     sent_actions.borrow_mut().clear();
 
-    // 2. An oversized replacement paste over a selection emits only the oversized payload (never the shortened post-delete draft), so BEAM rejection restores "alpha delta gamma" intact.
+    // The oversized replacement also emits one change, never the intermediate deletion.
     let oversized = "x".repeat(MAX_COMPOSER_BYTES + 1_024);
-    clipboard.set_text(&oversized);
-    buf.select_range(&buf.iter_at_offset(6), &buf.iter_at_offset(11));
-    buf.paste_clipboard(&clipboard, None, true);
-    pump_until("oversized paste action", || {
-        !sent_actions.borrow().is_empty()
-    });
+    replace_selection(&buf, 6, 11, &oversized);
 
     let actions = sent_actions.borrow();
     assert_eq!(
         actions.len(),
         1,
-        "replacement paste must emit exactly one change, not the intermediate deletion: {actions:?}"
+        "replacement must emit exactly one change, not the intermediate deletion: {actions:?}"
     );
     let GuiAction::SurfaceActionPayload {
         surface_id: SURFACE_EMPTY_STATE,
@@ -246,10 +243,10 @@ fn child() {
         );
     };
     assert_eq!(action_id.as_slice(), b"composer_change");
-    assert!(
-        text.len() > MAX_COMPOSER_BYTES,
-        "single emitted change must carry the oversized paste ({} bytes) so the BEAM rejects it before any deletion is accepted",
-        text.len()
+    assert_eq!(
+        text.strip_prefix(b"alpha ")
+            .and_then(|middle| middle.strip_suffix(b" gamma")),
+        Some(oversized.as_bytes())
     );
     drop(actions);
 

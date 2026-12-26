@@ -18,12 +18,15 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoder do
   alias Minga.RenderModel.UI.Onboarding.Gateway
   alias Minga.RenderModel.UI.Onboarding.GatewayModel
   alias Minga.RenderModel.UI.Onboarding.Header
+  alias Minga.RenderModel.UI.Onboarding.IntegrationsSection
   alias Minga.RenderModel.UI.Onboarding.KeyHint
   alias Minga.RenderModel.UI.Onboarding.KeysSection
+  alias Minga.RenderModel.UI.Onboarding.McpHarness
   alias Minga.RenderModel.UI.Onboarding.Nav
   alias Minga.RenderModel.UI.Onboarding.OAuthState
   alias Minga.RenderModel.UI.Onboarding.PaletteItem
   alias Minga.RenderModel.UI.Onboarding.PreviewRow
+  alias Minga.RenderModel.UI.Onboarding.RemoteHost
   alias Minga.RenderModel.UI.Onboarding.SavedApiKey
   alias Minga.RenderModel.UI.Onboarding.Step
   alias Minga.RenderModel.UI.Onboarding.ThemeOption
@@ -121,7 +124,8 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoder do
       ai: inactive_ai(),
       finish: inactive_finish(),
       font_selection_seq: 0,
-      integrations: inactive_integrations()
+      integrations: inactive_integrations(),
+      extras: inactive_extras()
     }
   end
 
@@ -138,7 +142,8 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoder do
       ai: encode_ai(model.ai),
       finish: encode_finish(model.finish),
       font_selection_seq: model.font_selection_seq,
-      integrations: inactive_integrations()
+      integrations: encode_integrations(model.integrations),
+      extras: inactive_extras()
     }
   end
 
@@ -445,6 +450,45 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoder do
     }
   end
 
+  @spec encode_integrations(IntegrationsSection.t()) :: map()
+  defp encode_integrations(%IntegrationsSection{} = integrations) do
+    %{
+      mcp_mode: integrations.mcp_mode,
+      mcp_summary: integrations.mcp_summary,
+      harnesses: Enum.map(integrations.harnesses, &encode_mcp_harness/1),
+      remote_hosts: Enum.map(integrations.remote_hosts, &encode_remote_host/1),
+      remote_draft: integrations.remote_draft,
+      can_add_remote: bool_byte(integrations.can_add_remote?),
+      remote_error: integrations.remote_error
+    }
+  end
+
+  @spec encode_mcp_harness(McpHarness.t()) :: map()
+  defp encode_mcp_harness(%McpHarness{} = harness) do
+    %{
+      id: harness.id,
+      label: harness.label,
+      detected: bool_byte(harness.detected?),
+      selectable: bool_byte(harness.selectable?),
+      selected: bool_byte(harness.selected?),
+      install_hint: harness.install_hint,
+      result: harness.result,
+      result_detail: harness.result_detail
+    }
+  end
+
+  @spec encode_remote_host(RemoteHost.t()) :: map()
+  defp encode_remote_host(%RemoteHost{} = host) do
+    %{
+      id: host.id,
+      display: host.display,
+      host: host.host,
+      user: host.user,
+      has_port: bool_byte(host.has_port?),
+      port: host.port
+    }
+  end
+
   @spec inactive_integrations() :: map()
   defp inactive_integrations do
     %{
@@ -455,6 +499,23 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoder do
       remote_draft: "",
       can_add_remote: 0,
       remote_error: ""
+    }
+  end
+
+  @spec inactive_extras() :: map()
+  defp inactive_extras do
+    %{
+      install_cli: 0,
+      cli_already_installed: 0,
+      cli_status_note: "",
+      approval_mode: :none,
+      sandbox_enabled: 0,
+      sandbox_available: 0,
+      sandbox_status_note: "",
+      sandbox_tooltip: "",
+      extension_source: :hex,
+      extensions: [],
+      finish_tasks: []
     }
   end
 

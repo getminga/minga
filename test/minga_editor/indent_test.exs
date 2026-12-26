@@ -97,7 +97,10 @@ defmodule MingaEditor.IndentTest do
     parser =
       start_supervised!(Supervisor.child_spec({ParserQueryFixture, self()}, id: make_ref()))
 
+    options = start_supervised!({Minga.Config.Options, name: nil}, id: make_ref())
+
     start_editor(text,
+      options_server: options,
       parser_manager: parser,
       parser_query_timeout: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
     )

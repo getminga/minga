@@ -303,6 +303,34 @@ extension MingaChromeSnapshot {
             )
         }
 
+        let mcpHarnesses: [MingaOnboardingMcpHarness] = (0..<raw.integrations.harness_count).compactMap { index in
+            var h = CMingaMacosCore.MingaOnboardingMcpHarness()
+            guard minga_chrome_snapshot_onboarding_mcp_harness(handle, index, &h) else { return nil }
+            return MingaOnboardingMcpHarness(
+                id: MingaText.display(h.id),
+                label: MingaText.display(h.label),
+                detected: h.detected != 0,
+                selectable: h.selectable != 0,
+                selected: h.selected != 0,
+                installHint: MingaText.display(h.install_hint),
+                result: h.result,
+                resultDetail: MingaText.display(h.result_detail)
+            )
+        }
+
+        let remoteHosts: [MingaOnboardingRemoteHost] = (0..<raw.integrations.remote_host_count).compactMap { index in
+            var r = CMingaMacosCore.MingaOnboardingRemoteHost()
+            guard minga_chrome_snapshot_onboarding_remote_host(handle, index, &r) else { return nil }
+            return MingaOnboardingRemoteHost(
+                id: MingaText.display(r.id),
+                display: MingaText.display(r.display),
+                host: MingaText.display(r.host),
+                user: MingaText.display(r.user),
+                hasPort: r.has_port != 0,
+                port: r.port
+            )
+        }
+
         return MingaOnboarding(
             stepIndex: raw.step_index,
             steps: steps,
@@ -399,6 +427,15 @@ extension MingaChromeSnapshot {
                 canRetry: raw.finish.can_retry != 0,
                 canOpenHome: raw.finish.can_open_home != 0,
                 canContinueToHome: raw.finish.can_continue_to_home != 0
+            ),
+            integrations: MingaOnboardingIntegrationsSection(
+                mcpMode: raw.integrations.mcp_mode,
+                mcpSummary: MingaText.display(raw.integrations.mcp_summary),
+                harnesses: mcpHarnesses,
+                remoteHosts: remoteHosts,
+                remoteDraft: MingaText.display(raw.integrations.remote_draft),
+                canAddRemote: raw.integrations.can_add_remote != 0,
+                remoteError: MingaText.display(raw.integrations.remote_error)
             )
         )
     }
@@ -813,6 +850,39 @@ public struct MingaOnboardingFinishResult: Sendable, Equatable {
     public let canContinueToHome: Bool
 }
 
+/// One MCP harness integration row on Step 4 (`gui_onboarding`, 0xBE).
+public struct MingaOnboardingMcpHarness: Sendable, Equatable {
+    public let id: String
+    public let label: String
+    public let detected: Bool
+    public let selectable: Bool
+    public let selected: Bool
+    public let installHint: String
+    public let result: UInt8
+    public let resultDetail: String
+}
+
+/// One configured remote SSH host endpoint on Step 4 (`gui_onboarding`, 0xBE).
+public struct MingaOnboardingRemoteHost: Sendable, Equatable {
+    public let id: String
+    public let display: String
+    public let host: String
+    public let user: String
+    public let hasPort: Bool
+    public let port: UInt16
+}
+
+/// Step 4 (`Integrations`) section of `gui_onboarding` (0xBE).
+public struct MingaOnboardingIntegrationsSection: Sendable, Equatable {
+    public let mcpMode: UInt8
+    public let mcpSummary: String
+    public let harnesses: [MingaOnboardingMcpHarness]
+    public let remoteHosts: [MingaOnboardingRemoteHost]
+    public let remoteDraft: String
+    public let canAddRemote: Bool
+    public let remoteError: String
+}
+
 /// The `Servus.` onboarding wizard (`gui_onboarding`, 0xBE).
 public struct MingaOnboarding: Sendable, Equatable {
     public let stepIndex: UInt8
@@ -824,6 +894,7 @@ public struct MingaOnboarding: Sendable, Equatable {
     public let nav: MingaOnboardingNav
     public let ai: MingaOnboardingAiSection
     public let finish: MingaOnboardingFinishResult
+    public let integrations: MingaOnboardingIntegrationsSection
 }
 
 /// The settings panel's state.

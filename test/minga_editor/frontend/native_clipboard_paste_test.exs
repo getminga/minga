@@ -10,7 +10,9 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
   alias Minga.Test.HeadlessPort
   alias MingaEditor.Agent.{PromptBuffer, UIState}
   alias MingaEditor.Frontend.Protocol
+  alias MingaEditor.PromptUI
   alias MingaEditor.Shell.Traditional.Workflow
+  alias MingaEditor.UI.Prompt.ProjectAdd
 
   setup :verify_on_exit!
 
@@ -299,12 +301,14 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
   test "a reopened project prompt rejects the earlier pending paste", %{clipboard: clipboard} do
     hold_reads()
     ctx = start_editor("ordinary document", clipboard_server: clipboard)
-    assert :ok = Call.call(ctx.editor, {:api_execute_command, :project_add})
+    Call.replace_state(ctx.editor, &open_empty_project_prompt/1)
     paste(ctx)
     assert_receive {:read_started, worker}
 
-    _ = Call.replace_state(ctx.editor, &MingaEditor.PromptUI.close/1)
-    assert :ok = Call.call(ctx.editor, {:api_execute_command, :project_add})
+    Call.replace_state(ctx.editor, fn state ->
+      state |> PromptUI.close() |> open_empty_project_prompt()
+    end)
+
     {:prompt, %{prompt_ui: current}} = editor_state(ctx).shell_runtime.state.modal
 
     ref = barrier(ctx, 212, fn -> send(ctx.editor, {:minga_input, {:key_press, ?x, 0, 212}}) end)
@@ -319,7 +323,7 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
   test "a pending paste remains valid for the unchanged project prompt", %{clipboard: clipboard} do
     hold_reads()
     ctx = start_editor("ordinary document", clipboard_server: clipboard)
-    assert :ok = Call.call(ctx.editor, {:api_execute_command, :project_add})
+    Call.replace_state(ctx.editor, &open_empty_project_prompt/1)
     paste(ctx)
     assert_receive {:read_started, worker}
     {:prompt, %{prompt_ui: current}} = editor_state(ctx).shell_runtime.state.modal
@@ -506,6 +510,9 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
     assert PromptBuffer.input_text(editor_state(ctx).workspace.agent_ui) == "draft text"
     assert buffer_content(ctx) == "document"
   end
+
+  # The project-add command seeds the prompt from the shared project's active root.
+  defp open_empty_project_prompt(state), do: PromptUI.open(state, ProjectAdd)
 
   defp hold_reads do
     test_pid = self()
