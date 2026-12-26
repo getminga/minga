@@ -385,6 +385,7 @@ Fuzzy finder / command palette state. Uses sectioned envelope: `opcode(1) + sect
 | 0x08 | Keys | resolved single-key commands and the local preview each permits |
 | 0x09 | EnterSelection | permission for plain Enter to activate the locally previewed row |
 | 0x0A | Hints | the switcher's resolved action hints when it has no Empty section |
+| 0x0B | PickerPresentation | optional source-declared row column layout, label font style, and filter placeholder |
 
 ```
 When visible:
@@ -437,6 +438,12 @@ EnterSelection section 0x09 payload (protocol_version 54):
 
 Hints section 0x0A payload (protocol_version 84):
   hint_count(1) + key_hint * hint_count
+
+PickerPresentation section 0x0B payload (protocol_version 137):
+  row_layout(1: 0 inline, 1 aligned_rail, 2 aligned_value_rail)
+  + label_style(1: 0 proportional, 1 monospaced)
+  + placeholder(string16)
+  Omitted when all three fields are at their defaults (inline, proportional, "Filter…"). When absent, frontends use those defaults.
 
 icon_color is a 24-bit RGB value for the item's icon.
 flags bits:

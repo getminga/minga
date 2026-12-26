@@ -1415,6 +1415,14 @@ pub fn golden_gui_picker_enter_selection(value: &GuiPickerEnterSelection) -> Gol
     ])
 }
 
+pub fn golden_gui_picker_picker_presentation(value: &GuiPickerPickerPresentation) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("RowLayout", GoldenValue::Int(u64::from(value.row_layout.to_wire()))),
+        ("LabelStyle", GoldenValue::Int(u64::from(value.label_style.to_wire()))),
+        ("Placeholder", GoldenValue::Bytes(value.placeholder.clone())),
+    ])
+}
+
 pub fn golden_gui_agent_chat_header(value: &GuiAgentChatHeader) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Visible", GoldenValue::Int(u64::from(value.visible))),
@@ -1860,6 +1868,9 @@ pub fn golden_gui_picker(value: &GuiPicker) -> GoldenValue {
     if let Some(section) = &value.hints {
         fields.push(("Hints", GoldenValue::List(section.iter().map(golden_key_hint).collect())));
     }
+    if let Some(section) = &value.picker_presentation {
+        fields.push(("PickerPresentation", golden_gui_picker_picker_presentation(section)));
+    }
     GoldenValue::Map(fields)
 }
 
@@ -1972,6 +1983,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiPickerKeys" => decode_gui_picker_keys(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_picker_key).collect())),
         "GuiPickerLoadStatus" => decode_gui_picker_load_status(&mut cursor).map(|v| golden_gui_picker_load_status(&v)),
         "GuiPickerModePrefix" => decode_gui_picker_mode_prefix(&mut cursor).map(|v| golden_gui_picker_mode_prefix(&v)),
+        "GuiPickerPickerPresentation" => decode_gui_picker_picker_presentation(&mut cursor).map(|v| golden_gui_picker_picker_presentation(&v)),
         "GuiPickerPreviewFields" => decode_gui_picker_preview_prefix(&mut cursor).map(|v| golden_gui_picker_preview_prefix(&v)),
         "GuiPickerQuery" => decode_gui_picker_query(&mut cursor).map(|v| golden_gui_picker_query(&v)),
         "GuiPopoverCardFields" => decode_gui_popover_card(&mut cursor).map(|v| golden_gui_popover_card(&v)),
@@ -2654,6 +2666,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_picker_mode_prefix(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiPickerPickerPresentation" => Some(match decode_gui_picker_picker_presentation(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_picker_picker_presentation(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_picker_picker_presentation(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

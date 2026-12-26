@@ -212,6 +212,42 @@ defmodule Minga.Frontend.Adapter.GUI.PickerEncoderTest do
                <<2, byte_size("↩")::16, "↩", 4::16, "open", 3::16, "esc", 5::16, "close">>
     end
 
+    test "emits optional section 0x0B only when presentation fields are non-default" do
+      base = %Picker{visible?: true, title: "Commands"}
+      {default_cmd, caches} = PickerEncoder.encode(base, Caches.new())
+      assert <<@op_gui_picker, 7::8, default_rest::binary>> = default_cmd
+      {default_sections, _preview} = take_sections(default_rest, 7, %{})
+      refute Map.has_key?(default_sections, 0x0B)
+
+      aligned = %{
+        base
+        | row_layout: :aligned_rail,
+          label_style: :monospaced,
+          placeholder: "Search commands…"
+      }
+
+      {cmd, caches} = PickerEncoder.encode(aligned, caches)
+      assert <<@op_gui_picker, 8::8, rest::binary>> = cmd
+      {sections, _preview} = take_sections(rest, 8, %{})
+      placeholder = "Search commands…"
+
+      assert sections[0x0B] == <<1::8, 1::8, byte_size(placeholder)::16, placeholder::binary>>
+
+      # Fingerprint includes presentation fields so changing one re-emits.
+      {value_cmd, _caches} =
+        PickerEncoder.encode(%{aligned | row_layout: :aligned_value_rail}, caches)
+
+      assert <<@op_gui_picker, 8::8, value_rest::binary>> = value_cmd
+      {value_sections, _preview} = take_sections(value_rest, 8, %{})
+
+      assert value_sections[0x0B] ==
+               <<2::8, 1::8, byte_size(placeholder)::16, placeholder::binary>>
+
+      # Oversized placeholder fails with EncodingError on the schema path.
+      oversized = String.duplicate("x", 65_536)
+      assert_encoding_error(%{base | placeholder: oversized}, :placeholder, 65_536, 65_535)
+    end
+
     test "returns nil on second call with same semantic data" do
       model = %Picker{}
 
@@ -373,6 +409,7 @@ defmodule Minga.Frontend.Adapter.GUI.PickerEncoderTest do
   defp picker_schema_path(:item_match_position), do: [:items, 0, :match_positions, 0]
   defp picker_schema_path(:item_status), do: [:items, 0, :status]
   defp picker_schema_path(:item_group), do: [:items, 0, :group]
+  defp picker_schema_path(:placeholder), do: [:picker_presentation, :placeholder]
 
   # Splits `count` self-describing sections (id:1, len:2, payload:len) off the
   # front of the picker payload, returning a section-id => payload map and the
