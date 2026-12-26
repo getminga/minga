@@ -564,7 +564,13 @@ defmodule Minga.Storyboard.RegistryTest do
 
             if variant == 0 do
               assert_reached_frame(entry, model)
-              assert Explorer.way_out(session, replay, model) == :ok, "#{entry.id} has no way out"
+
+              if Registry.selection() == :all do
+                assert_actionable_frame(entry, model)
+
+                assert Explorer.way_out(session, replay, model) == :ok,
+                       "#{entry.id} has no way out"
+              end
             end
           end)
         end
@@ -596,6 +602,11 @@ defmodule Minga.Storyboard.RegistryTest do
       for target <- Render.targets(entry.id), do: Render.fitted_target(target, model)
     end
 
+    :ok
+  end
+
+  @spec assert_actionable_frame(Entry.t(), Model.t()) :: :ok
+  defp assert_actionable_frame(entry, model) do
     if Enum.any?(Inventory.fetch!(entry.id)["states"], &(&1 in @action_states)) do
       assert model.which_key != nil or Model.open?(model, :picker) or
                Model.open?(model, :minibuffer) or composer_ready?(model) or

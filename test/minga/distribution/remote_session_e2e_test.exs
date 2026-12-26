@@ -1576,32 +1576,44 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     assert {:queued, :follow_up} =
              SessionClient.drive(driver, {:volatile_follow_up, "recover after timeout"})
 
-    # Session records the recall, but the response never reaches the editor. Deliver the failed
-    # RPC outcome at the editor boundary so the test doesn't wait for the transport deadline.
-    %{connection: %{conversation: conv}} = Session.editor_snapshot(session)
-    recall_ref = stage_volatile_recall(editor.editor, session, conv)
+    # This case needs the real RPC timeout: the editor must retain the request it issued while Session was suspended.
+    :ok = :sys.suspend(session, Call.timeout())
 
-    assert {:ok, ^recall_ref, ["recover after timeout"]} =
-             SessionClient.drive(driver, {:recall_volatile, conv, recall_ref})
+    {conv, recall_ref} =
+      try do
+        dequeuing =
+          Call.replace_state(editor.editor, &MingaEditor.Commands.Agent.dequeue_to_editor/1)
 
-    assert Session.get_queued_messages(session) == {[], []}
-    assert Map.has_key?(Call.state(session).pending_volatile_recalls, recall_ref)
+        assert {^session, conv, recall_ref} = dequeuing.workspace.agent_ui.pending_volatile_recall
+        assert is_reference(recall_ref)
 
-    send(editor.editor, {
-      :volatile_queue_recall_failed,
-      session,
-      conv,
-      id,
-      [announce?: true, reason: {:remote_unavailable, :timeout}, recall_ref: recall_ref]
-    })
+        notice =
+          "Could not confirm queue recall. Retry dequeue to recover any pending queued input."
 
-    timed_out = Call.state(editor.editor)
+        timed_out =
+          wait_until(
+            editor,
+            fn state -> match?(%{message: ^notice}, state.shell_runtime.state.notice) end,
+            timeout: Call.timeout(),
+            message: "expected remote dequeue timeout notice"
+          )
 
-    assert timed_out.shell_runtime.state.notice.message ==
-             "Could not confirm queue recall. Retry dequeue to recover any pending queued input."
+        assert timed_out.workspace.agent_ui.pending_volatile_recall == {session, conv, recall_ref}
+        assert PromptBuffer.prompt_text(timed_out.workspace.agent_ui) == ""
+        {conv, recall_ref}
+      after
+        :ok = :sys.resume(session, Call.timeout())
+      end
 
-    assert timed_out.workspace.agent_ui.pending_volatile_recall == {session, conv, recall_ref}
-    assert PromptBuffer.prompt_text(timed_out.workspace.agent_ui) == ""
+    wait_until(
+      editor,
+      fn _state ->
+        Session.get_queued_messages(session) == {[], []} and
+          Map.has_key?(Call.state(session).pending_volatile_recalls, recall_ref)
+      end,
+      observe: [session],
+      message: "expected resumed Session to retain recoverable copy under recall_ref"
+    )
 
     # Retrying dequeue reuses the same recall_ref, installs the prompt, and acks Session.
     Call.replace_state(editor.editor, &MingaEditor.Commands.Agent.dequeue_to_editor/1)

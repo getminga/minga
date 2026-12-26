@@ -940,17 +940,26 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         assert EditorState.current_project_move?(prompted_c, session_id, pending_c.request_id)
         assert ProjectMove.pending_tool_moves(prompted_c) == %{}
 
+        move_files? = order == :c_then_b
+        answer = if move_files?, do: "y", else: "n"
+
         final_state =
-          MoveToProjectConfirm.on_submit("n", ModalWorkflow.close(prompted_c), %{
+          MoveToProjectConfirm.on_submit(answer, ModalWorkflow.close(prompted_c), %{
             pending: pending_c
           })
           |> await_event()
 
-        assert GenServer.call(session, :working_folder) == {:project, canon_c}
+        assert Call.call(session, :working_folder) == {:project, canon_c}
         assert final_state.workspace.file_tree.project_root == canon_c
-        assert File.read!(scratch_file) == "from scratch #{order}\n"
         refute File.exists?(Path.join(canon_b, "notes.ex"))
-        refute File.exists?(Path.join(canon_c, "notes.ex"))
+
+        if move_files? do
+          assert File.read!(Path.join(canon_c, "notes.ex")) == "from scratch #{order}\n"
+          refute File.exists?(scratch_dir)
+        else
+          assert File.read!(scratch_file) == "from scratch #{order}\n"
+          refute File.exists?(Path.join(canon_c, "notes.ex"))
+        end
       end
     end
 
@@ -1464,7 +1473,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       File.rename!(destination, Path.join(dir, "moved-away"))
       send(buffer, :proceed_second_buffer)
 
-      assert {:error, {:destination_changed, ^destination}} = Task.await(move)
+      assert {:error, {:destination_changed, ^destination}} = Task.await(move, Call.timeout())
       assert Session.working_folder(session) == {:project, source}
     end
 
@@ -5634,7 +5643,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       send(gate_pid, :proceed_restart)
 
-      assert {:error, {:unreviewed_edits, label}} = Task.await(move_a_task)
+      assert {:error, {:unreviewed_edits, label}} = Task.await(move_a_task, Call.timeout())
       assert label == Path.basename(canon_source_a)
       assert Session.working_folder(session_a) == {:project, canon_source_a}
       assert Session.working_folder(session_b) == {:project, canon_target}
@@ -5756,7 +5765,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       send(buf_2, :proceed_second_buffer)
 
-      assert {:error, {:unreviewed_edits, "mid-scan-source"}} = Task.await(task)
+      assert {:error, {:unreviewed_edits, "mid-scan-source"}} = Task.await(task, Call.timeout())
       assert Session.working_folder(session) == {:project, canon_source}
     end
 
@@ -5904,7 +5913,9 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       send(move_a_task.pid, :proceed_after_restart)
 
-      assert {:error, {:unreviewed_edits, "coord-restart-src-a"}} = Task.await(move_a_task)
+      assert {:error, {:unreviewed_edits, "coord-restart-src-a"}} =
+               Task.await(move_a_task, Call.timeout())
+
       assert Session.working_folder(session_a) == {:project, canon_source_a}
       assert Session.working_folder(session_b) == {:project, canon_target}
       assert File.dir?(canon_target)
@@ -6036,7 +6047,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       send(buf_2, :proceed_second_buffer)
 
-      assert {:ok, ^canon_target, false, false} = Task.await(task)
+      assert {:ok, ^canon_target, false, false} = Task.await(task, Call.timeout())
       assert Session.working_folder(session) == {:project, canon_target}
       assert Minga.Buffer.TaskReject.scope({:minga, session_id}, [buf_1], []).changes == 0
     end
@@ -6148,7 +6159,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       send(buf_2, :proceed_second_buffer)
 
-      assert {:ok, ^canon_target, false, false} = Task.await(task)
+      assert {:ok, ^canon_target, false, false} = Task.await(task, Call.timeout())
       assert Session.working_folder(session) == {:project, canon_target}
       assert Minga.Buffer.TaskReject.scope({:minga, session_id}, [buf_1], []).changes == 0
 

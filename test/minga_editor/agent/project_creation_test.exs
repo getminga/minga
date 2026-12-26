@@ -5,6 +5,7 @@ defmodule MingaEditor.Agent.ProjectCreationTest do
   import Minga.Test.ProjectMoveFixture, only: [make_state: 1, await_event: 1]
 
   alias Minga.Project
+  alias Minga.Test.Call
   alias MingaEditor.Agent.ProjectMove
   alias MingaEditor.Commands.Launchpad
   alias MingaEditor.Commands.Project, as: ProjectCommands
@@ -490,7 +491,7 @@ defmodule MingaEditor.Agent.ProjectCreationTest do
       assert error =~ "Could not coordinate project"
 
       send(holder_pid, :release_modal_lock)
-      assert :ok = Task.await(holder)
+      assert :ok = Task.await(holder, Call.timeout())
 
       # 2. Coordinator exit while waiting for its lock also surfaces the error and returns to editing.
       {:ok, dying_coord} = GenServer.start(Minga.Project.MoveCoordinator, :ok)
@@ -540,7 +541,7 @@ defmodule MingaEditor.Agent.ProjectCreationTest do
 
       GenServer.stop(dying_coord, :normal)
       send(holder_2_pid, :never)
-      assert :ok = Task.await(holder_2)
+      assert :ok = Task.await(holder_2, Call.timeout())
 
       failed_2 = await_event(submitting_2)
 
@@ -644,7 +645,7 @@ defmodule MingaEditor.Agent.ProjectCreationTest do
       assert timeout_error =~ "Could not coordinate project"
 
       send(holder_pid, :release_existing_lock)
-      assert :ok = Task.await(holder)
+      assert :ok = Task.await(holder, Call.timeout())
     end
 
     test "returns missing-directory error in New project dialog when a concurrent rollback deletes the target before adoption acquires its lock",
@@ -700,7 +701,7 @@ defmodule MingaEditor.Agent.ProjectCreationTest do
 
       # Rollback deletes the directory under its lock before releasing to adoption.
       send(holder_pid, :finish_rollback)
-      assert :ok = Task.await(rollback_holder)
+      assert :ok = Task.await(rollback_holder, Call.timeout())
 
       failed = await_event(submitting)
 

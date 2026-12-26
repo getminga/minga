@@ -156,6 +156,17 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
     assert File.read!(last) == "old\n"
   end
 
+  defp trace_settlement(session) do
+    Code.ensure_loaded!(MingaAgent.Session.LiveEffects)
+    trace = :trace.session_create(__MODULE__, self(), [])
+
+    1 =
+      :trace.function(trace, {MingaAgent.Session.LiveEffects, :settle_claimed, 1}, true, [:global])
+
+    1 = :trace.process(trace, session, true, [:call])
+    trace
+  end
+
   test "Stop waits for the admitted ordinary write, then persists its actual receipt", context do
     file = target(context)
     File.write!(file, "before\n")
@@ -182,9 +193,7 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
     assert_receive {:local_save_before_commit, committer, _temporary, _destination}
     assert File.read!(file) == "before\n"
 
-    trace = {MingaAgent.Session.LiveEffects, :settle_claimed, 1}
-    :erlang.trace(session, true, [:call])
-    :erlang.trace_pattern(trace, true, [])
+    trace = trace_settlement(session)
 
     try do
       assert %{stop_target: target} = Session.editor_snapshot(session)
@@ -201,7 +210,7 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
       assert result.metadata.minga_effect_status == :partially_executed
       assert Enum.map_join(result.content, "", & &1.text) =~ "Written: effect.txt"
     after
-      :erlang.trace_pattern(trace, false, [])
+      :trace.session_destroy(trace)
       send(committer, :continue_local_save_commit)
     end
   end
@@ -319,9 +328,7 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
     assert_receive {:local_save_before_commit, committer, _, _}
     commit_monitor = Process.monitor(committer)
     assert %{stop_target: target} = Session.editor_snapshot(session)
-    trace = {MingaAgent.Session.LiveEffects, :settle_claimed, 1}
-    :erlang.trace(session, true, [:call])
-    :erlang.trace_pattern(trace, true, [])
+    trace = trace_settlement(session)
 
     try do
       stop = Session.request_stop_turn(session, target)
@@ -337,7 +344,7 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
       report = Enum.map_join(result.content, "", & &1.text)
       assert report =~ "Written: none\n  Not written: none\n  Unconfirmed files: effect.txt"
     after
-      :erlang.trace_pattern(trace, false, [])
+      :trace.session_destroy(trace)
       Process.exit(buffer, :kill)
       send(committer, :continue_local_save_commit)
       assert_receive {:DOWN, ^commit_monitor, :process, ^committer, :normal}
@@ -369,9 +376,7 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
     assert :ok = Session.send_prompt(session, "Write the file")
     assert_receive {:local_save_before_commit, committer, _, _}
     assert %{stop_target: target} = Session.editor_snapshot(session)
-    trace = {MingaAgent.Session.LiveEffects, :settle_claimed, 1}
-    :erlang.trace(session, true, [:call])
-    :erlang.trace_pattern(trace, true, [])
+    trace = trace_settlement(session)
 
     try do
       stop = Session.request_stop_turn(session, target)
@@ -389,7 +394,7 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
       report = Enum.map_join(result.content, "", & &1.text)
       assert report =~ "Written: none\n  Not written: none\n  Unconfirmed files: effect.txt"
     after
-      :erlang.trace_pattern(trace, false, [])
+      :trace.session_destroy(trace)
       send(committer, :continue_local_save_commit)
     end
   end
