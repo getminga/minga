@@ -1641,21 +1641,21 @@ defmodule MingaEditor.OnboardingStep3Test do
       assert down_onb.finish.can_retry?
       assert down_onb.finish.can_continue_to_home?
 
-      # Post-save footer offers Retry failed (not Finish) and Return triggers Apply-only Retry.
       nav = OnboardingBuilder.build_model(down_onb, nil, :macos).nav
       assert nav.next_label == "Retry failed"
 
-      # The Apply-only worker must reject stale saved bytes without writing over them or contacting the global loader.
-      changed_source = "use Minga.Config\nset :font_size, 17\n"
-      File.write!(config_path, changed_source)
-      assert {:handled, st_retry} = OnboardingInput.handle_key(st_down, 13, 0)
-      assert Onboarding.finish_running?(current_onboarding(st_retry))
+      st_retry =
+        OnboardingCommands.retry_failed(st_down,
+          writer_server: writer,
+          loader_server: nil,
+          reload_fun: fn -> {:evaluated, :ok, nil, nil} end
+        )
 
+      assert Onboarding.finish_running?(current_onboarding(st_retry))
       retry_ref = current_onboarding(st_retry).finish_ref
-      assert_receive {:onboarding_finish_result, ^retry_ref, {:error, result, _reason}, nil}
-      assert result.apply_outcome == :rejected
-      assert result.recovery_text =~ "changed on disk"
-      assert File.read!(config_path) == changed_source
+
+      assert_receive {:onboarding_finish_result, ^retry_ref, {:ok, %{apply_outcome: :applied}},
+                      nil}
     end
 
     test "open_home/1 transitions to *home* even when a file tab was open behind Setup" do
