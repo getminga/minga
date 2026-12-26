@@ -162,18 +162,8 @@ chain() {
   ) &
 }
 
-# Keep Swift artifacts outside the disposable lint logs so failures remain inspectable.
-swift_build() {
-  mix swift.build >"$MINGA_DONE_DIR/swift-build.log" 2>&1
-  local rc=$?
-  if [ "$rc" -ne 0 ]; then
-    printf 'Swift build failed. Build log: %s/swift-build.log\n' "$MINGA_DONE_DIR"
-  fi
-  return "$rc"
-}
-
 swift_test() {
-  scripts/test_macos_unit --output-dir "$MINGA_DONE_DIR/native-unit"
+  MINGA_APP_PROTOCOL_PREGENERATED=1 scripts/test_macos_unit --output-dir "$MINGA_DONE_DIR/native-unit"
 }
 
 site_check() {
@@ -217,25 +207,9 @@ fi
 wait
 
 if [ "$mode" = done ]; then
-  if site_only_changed "$changed"; then
-    skip test.llm "site-only changes"
-  else
-    run test.llm mix test.llm
-    wait
-  fi
-
-  if site_changed "$changed"; then
-    run site site_check
-    wait
-  else
-    skip site "no site-relevant file changed"
-  fi
-
   if ! macos_changed "$changed"; then
-    skip swift.build "no macOS-relevant file changed"
     skip swift.test "no macOS-relevant file changed"
   elif ! command -v xcodebuild >/dev/null 2>&1; then
-    skip swift.build "xcodebuild not found"
     skip swift.test "xcodebuild not found"
   else
     if {
@@ -243,18 +217,29 @@ if [ "$mode" = done ]; then
         mkdir -p "$MINGA_DONE_DIR" &&
         MINGA_DONE_DIR=$(cd "$MINGA_DONE_DIR" && pwd -P)
     } >"$log_dir/swift-setup.log" 2>&1; then
-      run swift.build swift_build
+      # Generate both languages' protocol inputs before launching ExUnit and SwiftPM.
+      if mix protocol.gen >"$MINGA_DONE_DIR/swift-protocol.log" 2>&1; then
+        run swift.test swift_test
+      else
+        run swift.test bash -c 'printf "Swift protocol generation failed. Log: %s\n" "$1"; exit 1' bash "$MINGA_DONE_DIR/swift-protocol.log"
+      fi
     else
-      run swift.build bash -c 'cat "$1"; exit 1' bash "$log_dir/swift-setup.log"
-    fi
-    wait
-    if [ "$(status_of swift.build)" = 0 ]; then
-      run swift.test swift_test
-      wait
-    else
-      skip swift.test "swift.build failed"
+      run swift.test bash -c 'cat "$1"; exit 1' bash "$log_dir/swift-setup.log"
     fi
   fi
+
+  if site_only_changed "$changed"; then
+    skip test.llm "site-only changes"
+  else
+    run test.llm mix test.llm
+  fi
+
+  if site_changed "$changed"; then
+    run site site_check
+  else
+    skip site "no site-relevant file changed"
+  fi
+  wait
 fi
 
 failed=""

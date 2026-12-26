@@ -1464,10 +1464,9 @@ struct AgentChatViewTests {
         // Accessibility values expose exact local time on prompts and time + tokens + cost on closing replies even unhovered.
         let expectedUserMeta = AgentConversationTime.hoverMetadataParts(occurredAtUnixMs: t0, usage: nil).joined(separator: " · ")
         let expectedReplyMeta = AgentConversationTime.hoverMetadataParts(occurredAtUnixMs: t2 + 5_000, usage: usage).joined(separator: " · ")
-        let youCards = body.findAll(ViewType.VStack.self) { (try? $0.accessibilityLabel().string()) == "You" }
-        #expect(youCards.contains { (try? $0.accessibilityValue().string()) == expectedUserMeta })
-        let mingaTurns = body.findAll(ViewType.VStack.self) { (try? $0.accessibilityLabel().string()) == "Minga" }
-        #expect(mingaTurns.contains { (try? $0.accessibilityValue().string()) == expectedReplyMeta })
+        let cards = body.findAll(ViewType.VStack.self)
+        #expect(cards.contains { (try? $0.accessibilityLabel().string()) == "You" && (try? $0.accessibilityValue().string()) == expectedUserMeta })
+        #expect(cards.contains { (try? $0.accessibilityLabel().string()) == "Minga" && (try? $0.accessibilityValue().string()) == expectedReplyMeta })
         #expect(expectedReplyMeta.contains("↑ 571,654 ↓ 2,458"))
         #expect(expectedReplyMeta.contains("$0.045"))
     }
@@ -1563,7 +1562,7 @@ struct AgentChatViewTests {
         state.seed(messages: [entry])
         state.setRailFolded(false, firstMessageID: Int(id), isWorking: false)
         let spy = SpyEncoder()
-        let body = try AgentChatView(state: state, isInsertMode: false, sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) })
+        let body = try AgentConversationList(state: state, sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) })
             .environment(\.themeColors, ThemeColors())
             .inspect()
         let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
@@ -1604,7 +1603,7 @@ struct AgentChatViewTests {
         )
         .environment(\.themeColors, ThemeColors())
         .inspect()
-        let reader = try #require(standalone.findAll(ViewType.Button.self).first { (try? $0.accessibilityLabel().string()) == "Read retained output" })
+        let reader = try standalone.find(ViewType.Button.self) { (try? $0.accessibilityLabel().string()) == "Read retained output" }
         try reader.tap()
         #expect(standaloneSpy.actions == [.agentReadRetainedOutput(messageID: id, offer: retained)])
     }
@@ -2023,7 +2022,7 @@ struct AgentChatViewTests {
             ),
             .assistant(id: 3, text: "Updated.")
         ])
-        let foldedBody = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+        let foldedBody = try AgentConversationList(state: state, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
             .inspect()
         let foldedTexts = foldedBody.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
@@ -2033,7 +2032,7 @@ struct AgentChatViewTests {
         try foldedBody.find(ViewType.Button.self) {
             (try? $0.accessibilityHint().string()) == "Expands activity steps"
         }.tap()
-        let body = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+        let body = try AgentConversationList(state: state, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
             .inspect()
         let texts = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
@@ -2136,37 +2135,37 @@ struct AgentChatViewTests {
 
         let live = chatState(messages: [.user(id: 1, text: "why?"), .thinking(id: 2, text: "a\nb\nc\nd", collapsed: false, durationMs: 0)])
         live.status = .thinking
-        let liveFoldedStrings = try AgentChatView(state: live, isInsertMode: false, sendAction: nil)
+        let liveFoldedStrings = try AgentConversationList(state: live, sendAction: nil)
             .environment(\.themeColors, ThemeColors()).inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         #expect(liveFoldedStrings.contains("Thinking…"))
         #expect(!liveFoldedStrings.contains("b\nc\nd"))
 
         live.setRailFolded(false, firstMessageID: 2, isWorking: true)
-        let liveStrings = try AgentChatView(state: live, isInsertMode: false, sendAction: nil)
+        let liveStrings = try AgentConversationList(state: live, sendAction: nil)
             .environment(\.themeColors, ThemeColors()).inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         #expect(liveStrings.contains("Working…"))
         #expect(liveStrings.contains("Thinking…"))
         #expect(liveStrings.contains("b\nc\nd"))
 
         let folded = chatState(messages: [.user(id: 1, text: "why?"), .thinking(id: 2, text: "a\nb", collapsed: true, durationMs: 6_200), .assistant(id: 3, text: "Because.")])
-        let foldedStrings = try AgentChatView(state: folded, isInsertMode: false, sendAction: nil)
+        let foldedStrings = try AgentConversationList(state: folded, sendAction: nil)
             .environment(\.themeColors, ThemeColors()).inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         #expect(foldedStrings.contains("Thought for 6 s"))
         #expect(!foldedStrings.contains("a\nb"))
 
         let subSecond = chatState(messages: [.user(id: 1, text: "why?"), .thinking(id: 2, text: "quick", collapsed: true, durationMs: 450), .assistant(id: 3, text: "Done.")])
-        let subSecondStrings = try AgentChatView(state: subSecond, isInsertMode: false, sendAction: nil)
+        let subSecondStrings = try AgentConversationList(state: subSecond, sendAction: nil)
             .environment(\.themeColors, ThemeColors()).inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         #expect(subSecondStrings.contains("Thought for <1 s"))
 
         let legacy = chatState(messages: [.user(id: 1, text: "why?"), .thinking(id: 2, text: "old", collapsed: true, durationMs: 0), .assistant(id: 3, text: "Legacy.")])
-        let legacyStrings = try AgentChatView(state: legacy, isInsertMode: false, sendAction: nil)
+        let legacyStrings = try AgentConversationList(state: legacy, sendAction: nil)
             .environment(\.themeColors, ThemeColors()).inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         #expect(legacyStrings.contains("Thought"))
 
         let stopped = chatState(messages: [.user(id: 1, text: "why?"), .thinking(id: 2, text: "stopped mid-thought", collapsed: true, durationMs: 4_500)])
         stopped.status = .idle
-        let stoppedStrings = try AgentChatView(state: stopped, isInsertMode: false, sendAction: nil)
+        let stoppedStrings = try AgentConversationList(state: stopped, sendAction: nil)
             .environment(\.themeColors, ThemeColors()).inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         #expect(stoppedStrings.contains("Thought for 4 s"))
         #expect(!stoppedStrings.contains("Thinking…"))
@@ -2205,7 +2204,7 @@ struct AgentChatViewTests {
             .toolCall(id: 3, name: "read_file", summary: "retry.ex", status: 1, isError: false, collapsed: true, autoApprovedScope: 1, durationMs: 80, result: "ok", previewKind: 0, previewLines: [], step: Wire.ToolStep(text: "Read retry.ex", state: 6)),
             .assistant(id: 4, text: "Done.")
         ])
-        let mixedStrings = try AgentChatView(state: mixedState, isInsertMode: false, sendAction: nil)
+        let mixedStrings = try AgentConversationList(state: mixedState, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
             .inspect()
             .findAll(ViewInspectorQuery.text)
@@ -2486,7 +2485,7 @@ struct AgentChatViewTests {
         let activeState = chatState(messages: entries)
         activeState.status = .executingTool
 
-        let foldedBody = try AgentChatView(state: activeState, isInsertMode: false, sendAction: nil)
+        let foldedBody = try AgentConversationList(state: activeState, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
             .inspect()
         let foldedStrings = foldedBody.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
@@ -2504,7 +2503,7 @@ struct AgentChatViewTests {
         }
         try toggle.tap()
 
-        let expandedBody = try AgentChatView(state: activeState, isInsertMode: false, sendAction: nil)
+        let expandedBody = try AgentConversationList(state: activeState, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
             .inspect()
         let expandedStrings = expandedBody.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
@@ -2536,7 +2535,7 @@ struct AgentChatViewTests {
         )
         let doneState = chatState(messages: [entries[0], completedReads] + Array(entries.suffix(7)))
         doneState.status = .idle
-        let doneBody = try AgentChatView(state: doneState, isInsertMode: false, sendAction: nil)
+        let doneBody = try AgentConversationList(state: doneState, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
             .inspect()
         let doneStrings = doneBody.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }

@@ -825,11 +825,20 @@ struct TemporalOffscreenMetalTests {
         return (image, cellH, layout, geometry?.foldSummaries ?? [], geometry?.foldCapsules ?? [])
     }
 
-    /// Pixels in rows `rows` (in row pitches) whose colour differs between two images of one size.
-    private func differingPixels(_ a: ReadbackImage, _ b: ReadbackImage, rows: Range<Float>, rowPitch: Float) -> Int {
+    /// Whether any pixel in the selected rows differs beyond the RGB tolerance.
+    private func pixelsDiffer(_ a: ReadbackImage, _ b: ReadbackImage, rows: Range<Float>, rowPitch: Float) -> Bool {
         let top = Int(rows.lowerBound * rowPitch), bottom = min(Int(rows.upperBound * rowPitch), a.height)
-        return (top..<bottom).reduce(0) { total, y in
-            total + (0..<a.width).filter { a.pixel(x: $0, y: y).rgbDistanceSquared(to: b.pixel(x: $0, y: y)) > 0.0004 }.count
+        return a.bytes.withUnsafeBufferPointer { aBytes in
+            b.bytes.withUnsafeBufferPointer { bBytes in
+                guard let aStart = aBytes.baseAddress, let bStart = bBytes.baseAddress else { return false }
+                for y in top..<bottom {
+                    if memcmp(aStart + y * a.bytesPerRow, bStart + y * b.bytesPerRow, a.width * 4) == 0 { continue }
+                    for x in 0..<a.width where a.pixel(x: x, y: y).rgbDistanceSquared(to: b.pixel(x: x, y: y)) > 0.0004 {
+                        return true
+                    }
+                }
+                return false
+            }
         }
     }
 
@@ -866,22 +875,22 @@ struct TemporalOffscreenMetalTests {
         }
         let pitch = before.rowPitch, rows = Float(Self.foldStripLines.count)
         // The first frame is the frame the user saw before the change and the last is the committed frame, so starting and ending the motion never jumps.
-        #expect(differingPixels(frames[0], before.image, rows: 0..<rows, rowPitch: pitch) == 0)
-        #expect(differingPixels(frames[4], after.image, rows: 0..<rows, rowPitch: pitch) == 0)
+        #expect(!pixelsDiffer(frames[0], before.image, rows: 0..<rows, rowPitch: pitch))
+        #expect(!pixelsDiffer(frames[4], after.image, rows: 0..<rows, rowPitch: pitch))
         // The row above the header never moves.
         for frame in frames {
-            #expect(differingPixels(frame, after.image, rows: 0..<1, rowPitch: pitch) == 0)
+            #expect(!pixelsDiffer(frame, after.image, rows: 0..<1, rowPitch: pitch))
         }
         // Every frame in between differs from both ends, below the header.
         for frame in frames[1...3] {
-            #expect(differingPixels(frame, before.image, rows: 2..<rows, rowPitch: pitch) > 0)
-            #expect(differingPixels(frame, after.image, rows: 2..<rows, rowPitch: pitch) > 0)
+            #expect(pixelsDiffer(frame, before.image, rows: 2..<rows, rowPitch: pitch))
+            #expect(pixelsDiffer(frame, after.image, rows: 2..<rows, rowPitch: pitch))
         }
         // A fold's own rows sit at their open places: once the gap passes the first body row, that row matches the open frame.
         // The gap is 4.11 rows halfway through an opening and 3.73 rows a quarter into a closing.
         let openImage = opening ? after.image : before.image
         let halfway = opening ? frames[2] : frames[1]
-        #expect(differingPixels(halfway, openImage, rows: 2..<3, rowPitch: pitch) == 0)
+        #expect(!pixelsDiffer(halfway, openImage, rows: 2..<3, rowPitch: pitch))
 
         // With resident semantics, the cursor, cursor line, indent guides, error and annotation on `end` move with their row, so the ends still match.
         let semanticBefore = try foldStripSemantics(for: previous), semanticAfter = try foldStripSemantics(for: next)
@@ -906,9 +915,9 @@ struct TemporalOffscreenMetalTests {
             ) else { return }
             marked.append(frame.image)
         }
-        #expect(differingPixels(marked[0], marksBefore.image, rows: 0..<rows, rowPitch: pitch) == 0)
-        #expect(differingPixels(marked[2], marksAfter.image, rows: 0..<rows, rowPitch: pitch) == 0)
-        #expect(differingPixels(marked[1], marksAfter.image, rows: 2..<rows, rowPitch: pitch) > 0)
+        #expect(!pixelsDiffer(marked[0], marksBefore.image, rows: 0..<rows, rowPitch: pitch))
+        #expect(!pixelsDiffer(marked[2], marksAfter.image, rows: 0..<rows, rowPitch: pitch))
+        #expect(pixelsDiffer(marked[1], marksAfter.image, rows: 2..<rows, rowPitch: pitch))
     }
 
     /// The pixels of row `row`, from `x` rightward, that differ from `background`, as (x, y). Two pixels at each edge of the
@@ -963,14 +972,14 @@ struct TemporalOffscreenMetalTests {
         let lit = CoreTextMetalRenderer.foldCapsuleHoverFill(fill, surface: surface)
         let litColor = PixelColor(r: Double(lit.x), g: Double(lit.y), b: Double(lit.z), a: 1)
         #expect(hoverPixel.rgbDistanceSquared(to: litColor) < 0.002, "the hovered capsule is \(hoverPixel), not \(litColor)")
-        #expect(differingPixels(hovered.image, closedRest.image, rows: 0..<1, rowPitch: pitch) == 0)
-        #expect(differingPixels(hovered.image, closedRest.image, rows: 2..<Float(Self.foldStripLines.count), rowPitch: pitch) == 0)
+        #expect(!pixelsDiffer(hovered.image, closedRest.image, rows: 0..<1, rowPitch: pitch))
+        #expect(!pixelsDiffer(hovered.image, closedRest.image, rows: 2..<Float(Self.foldStripLines.count), rowPitch: pitch))
         // A pointer beside the capsule tints nothing.
         guard let beside = try await renderFoldStripFrame(
             name: "mockup-closed-beside", content: closedContent, gutter: closedGutter, motion: nil,
             capsuleHover: CGPoint(x: capsule.maxX + 4, y: capsule.midY), cols: cols
         ) else { return }
-        #expect(differingPixels(beside.image, closedRest.image, rows: 0..<Float(Self.foldStripLines.count), rowPitch: pitch) == 0)
+        #expect(!pixelsDiffer(beside.image, closedRest.image, rows: 0..<Float(Self.foldStripLines.count), rowPitch: pitch))
 
         // The motion: frames at 0, 40, 80, 120 and 160 ms.
         let previous = opening ? closedContent : openContent
@@ -1003,8 +1012,8 @@ struct TemporalOffscreenMetalTests {
         // The motion starts on the frame the user saw and ends on the committed frame.
         let closedImage = closedRest.image, openImage = openRest.image
         let rows = Float(Self.foldStripLines.count)
-        #expect(differingPixels(frames[0], opening ? closedImage : openImage, rows: 0..<rows, rowPitch: pitch) == 0)
-        #expect(differingPixels(frames[4], opening ? openImage : closedImage, rows: 0..<rows, rowPitch: pitch) == 0)
+        #expect(!pixelsDiffer(frames[0], opening ? closedImage : openImage, rows: 0..<rows, rowPitch: pitch))
+        #expect(!pixelsDiffer(frames[4], opening ? openImage : closedImage, rows: 0..<rows, rowPitch: pitch))
         // The mark turns: its cell differs from both resting marks halfway.
         let markColumns = 0..<Int(6 * cellW)
         func markDiffers(_ a: ReadbackImage, _ b: ReadbackImage) -> Bool {
@@ -1075,9 +1084,9 @@ struct TemporalOffscreenMetalTests {
         else { return }
         let pitch = revealed.rowPitch
         // Inside the open part the cursor and its line show on row 5.
-        #expect(differingPixels(revealed.image, above.image, rows: 5..<gapEnd, rowPitch: pitch) > 0)
+        #expect(pixelsDiffer(revealed.image, above.image, rows: 5..<gapEnd, rowPitch: pitch))
         // Below the edge, where `end` slides up, nothing of them draws; two pixels allow for snapping the cursor to the pixel grid.
-        #expect(differingPixels(revealed.image, above.image, rows: (gapEnd + 2 / pitch)..<6, rowPitch: pitch) == 0)
+        #expect(!pixelsDiffer(revealed.image, above.image, rows: (gapEnd + 2 / pitch)..<6, rowPitch: pitch))
     }
 
     /// The top pixel row of the cursor in `image`, found by its colour, or nil when no cursor pixel shows.
@@ -1522,6 +1531,7 @@ struct TemporalOffscreenMetalTests {
         var capacity: Int?
         var evictions = 0
         let cold = try #require(makeRenderer(factories: factories, fontManager: font))
+        let original = try await draw(0, using: cold)
         let report = ProcessInfo.processInfo.environment["MINGA_GUTTER_METRICS"] != nil
         for (index, offset) in offsets.enumerated() {
             let image = try await draw(offset, using: renderer)
@@ -1543,8 +1553,14 @@ struct TemporalOffscreenMetalTests {
             } else if index == generations || index == generations + 2 {
                 #expect(metrics.textureUploads == 0)
             }
-            cold.setupRenderers(fontManager: font)
-            let reference = try await draw(offset, using: cold)
+            // Offset zero always has the same committed snapshot. Keep one cold image for all returns to it.
+            let reference: ReadbackImage
+            if offset == 0 {
+                reference = original
+            } else {
+                cold.setupRenderers(fontManager: font)
+                reference = try await draw(offset, using: cold)
+            }
             #expect(image.bytes == reference.bytes, "Moved gutter differs from cold rendering at \(offset)")
         }
         #expect(evictions > 0)
@@ -1564,7 +1580,6 @@ struct TemporalOffscreenMetalTests {
         }
         #expect(rejected.phase == .drawable)
         #expect(renderer.lastCompletedPresentationGeneration == goodGeneration)
-        let original = try await draw(0, using: cold)
         for _ in 0..<generations {
             let recovered = try await draw(0, using: renderer)
             #expect(recovered.bytes == original.bytes)

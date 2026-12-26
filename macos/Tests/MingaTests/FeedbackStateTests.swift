@@ -1,8 +1,9 @@
 import Foundation
+import Observation
 @testable import MingaUI
 import Testing
 
-@Suite("FeedbackState")
+@Suite("FeedbackState", .timeLimit(.minutes(1)))
 struct FeedbackStateTests {
 
     // MARK: - isInflight detection
@@ -86,60 +87,72 @@ struct FeedbackStateTests {
     // MARK: - Async spinner behavior
 
     @MainActor
-    private func waitForSpinner(_ state: FeedbackState, timeout: Duration = .seconds(2)) async throws {
-        let deadline = ContinuousClock.now + timeout
-        while !state.showingSpinner && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
+    private func advanceToSpinnerChange(_ state: FeedbackState, clock: ManualClock, by duration: Duration) async {
+        let (changes, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        defer { continuation.finish() }
+        withObservationTracking {
+            _ = state.showingSpinner
+        } onChange: {
+            continuation.yield(())
         }
-    }
-
-    @MainActor
-    private func waitForSpinnerDismiss(_ state: FeedbackState, timeout: Duration = .seconds(2)) async throws {
-        let deadline = ContinuousClock.now + timeout
-        while state.showingSpinner && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        clock.advance(by: duration)
+        var observed = changes.makeAsyncIterator()
+        _ = await observed.next()
     }
 
     @Test("spinner appears after delay threshold")
     @MainActor func spinnerAppearsAfterDelay() async throws {
-        let state = FeedbackState()
+        let clock = ManualClock()
+        let state = FeedbackState(clock: clock)
         state.update(message: "Formatting…")
+        await clock.waitForSleepers(1)
+        clock.advance(by: .milliseconds(99))
+        try #require(clock.sleeperCount == 1)
         #expect(!state.showingSpinner)
-        try await waitForSpinner(state)
+        await advanceToSpinnerChange(state, clock: clock, by: .milliseconds(1))
         #expect(state.showingSpinner)
     }
 
     @Test("spinner holds after fast completion then clears")
     @MainActor func spinnerHoldsAfterCompletion() async throws {
-        let state = FeedbackState()
+        let clock = ManualClock()
+        let state = FeedbackState(clock: clock)
         state.update(message: "Formatting…")
-        try await waitForSpinner(state)
-        #expect(state.showingSpinner)
+        await clock.waitForSleepers(1)
+        await advanceToSpinnerChange(state, clock: clock, by: .milliseconds(100))
+        clock.advance(by: .milliseconds(200))
         state.update(message: "Formatted")
+        await clock.waitForSleepers(1)
+        clock.advance(by: .milliseconds(299))
+        try #require(clock.sleeperCount == 1)
         #expect(state.showingSpinner)
-        try await waitForSpinnerDismiss(state)
+        await advanceToSpinnerChange(state, clock: clock, by: .milliseconds(1))
         #expect(!state.showingSpinner)
     }
 
     @Test("fast completion prevents spinner from appearing")
-    @MainActor func fastCompletionPreventsSpinner() async throws {
-        let state = FeedbackState()
+    @MainActor func fastCompletionPreventsSpinner() async {
+        let clock = ManualClock()
+        let state = FeedbackState(clock: clock)
         state.update(message: "Formatting…")
-        // Complete in the same synchronous turn so the delayed show-task is
-        // cancelled before it can run; a real sleep here flakes on a loaded CI.
+        await clock.waitForSleepers(1)
         state.update(message: "Formatted")
-        try await Task.sleep(for: FeedbackState.spinnerDelay + .milliseconds(100))
+        #expect(clock.sleeperCount == 0, "Completion must cancel the delayed show")
+        clock.advance(by: .seconds(1))
         #expect(!state.showingSpinner)
     }
 
     @Test("cancel during spinner hold clears immediately")
-    @MainActor func cancelDuringSpinnerHold() async throws {
-        let state = FeedbackState()
+    @MainActor func cancelDuringSpinnerHold() async {
+        let clock = ManualClock()
+        let state = FeedbackState(clock: clock)
         state.update(message: "Formatting…")
-        try await waitForSpinner(state)
-        #expect(state.showingSpinner)
+        await clock.waitForSleepers(1)
+        await advanceToSpinnerChange(state, clock: clock, by: .milliseconds(100))
+        state.update(message: "Formatted")
+        await clock.waitForSleepers(1)
         state.cancel()
+        #expect(clock.sleeperCount == 0)
         #expect(!state.showingSpinner)
     }
 }
