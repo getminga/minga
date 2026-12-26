@@ -93,7 +93,7 @@ defmodule Minga.Test.HandledObserver do
   @spec await_any([GenServer.server()], (-> result), keyword()) :: result when result: term()
   def await_any(servers, check, opts \\ []) when is_list(servers) and is_function(check, 0) do
     ref = make_ref()
-    hooks = Enum.map(Enum.uniq(servers), &{&1, install(&1, {__MODULE__, ref})})
+    hooks = Enum.map(Enum.uniq(servers), &{&1, install(&1, {:changed, ref})})
     message = Keyword.get(opts, :message, "no handled message satisfied the condition")
     deadline = deadline(opts)
 
@@ -142,7 +142,7 @@ defmodule Minga.Test.HandledObserver do
     # Calls and casts arrive wrapped; the report carries the request itself. A `handle_continue/2`
     # that follows a callback is reported again, with `:continue` as its message. A waiting test's own
     # calls are skipped, so a check that calls the server does not wake its own wait.
-    own = if tag == __MODULE__, do: test
+    own = if tag != :handled, do: test
 
     hook = fn
       _acc, {:in, {:"$gen_call", {^own, _tag}, _message}}, _name -> :own
@@ -163,6 +163,12 @@ defmodule Minga.Test.HandledObserver do
   end
 
   @spec report(pid(), {term(), term()}, term(), term()) :: :reported
+  defp report(test, {:changed, ref}, _acc, _state) do
+    # await_any checks the current states itself. A snapshot here only copies state into another process.
+    send(test, {__MODULE__, ref, :changed, nil})
+    :reported
+  end
+
   defp report(test, {tag, key}, acc, state) do
     message =
       case acc do
@@ -210,7 +216,7 @@ defmodule Minga.Test.HandledObserver do
           flunk(failure_message(message))
         else
           receive do
-            {__MODULE__, ^ref, _message, _state} -> :ok
+            {__MODULE__, ^ref, :changed, nil} -> :ok
           after
             remaining -> flunk(failure_message(message))
           end
