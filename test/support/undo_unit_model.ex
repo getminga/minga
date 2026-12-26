@@ -13,7 +13,16 @@ defmodule Minga.Test.UndoUnitModel do
   @spec revertable_units(UndoHistory.t()) :: MapSet.t()
   def revertable_units(history) do
     facts = facts(history)
-    nodes = Map.keys(facts.tasks) ++ facts.your_candidates
+    empty = MapSet.new()
+
+    candidates =
+      for {_task, groups} <- facts.tasks,
+          group <- groups,
+          {:you, _id} = node <- overlap_nodes(facts, group, empty),
+          uniq: true,
+          do: node
+
+    nodes = Map.keys(facts.tasks) ++ candidates
 
     exact =
       nodes
@@ -26,14 +35,21 @@ defmodule Minga.Test.UndoUnitModel do
     |> MapSet.new()
   end
 
-  @doc """
-  Returns whether reverting the groups in `groups` together is exact, at group level: every applied Minga group that later deleted text one of them wrote or removed is in the set (your later deletions never block, and text the set both wrote and deleted does not count), every group that edited inside a Minga group's replacement is in the set and no permanent edit did, and every group of yours in the set has no visible text, brings back no other text it deleted, and has its Minga rewriters in the set.
-  """
-  @spec exact_groups?(UndoHistory.t(), [pos_integer()]) :: boolean()
-  def exact_groups?(history, groups) do
-    %{groups: all} = provenance = UndoHistory.provenance(history)
+  @doc "Checks the exactness of a group revert and returns its expected document if it is exact."
+  @spec group_revert(UndoHistory.t(), binary(), [pos_integer()]) :: {:ok, binary()} | :blocked
+  def group_revert(history, text, groups) do
+    provenance = UndoHistory.provenance(history)
     runs = Provenance.runs(provenance)
-    set = MapSet.new(groups)
+    reverted = MapSet.new(groups)
+
+    if exact_groups?(provenance, runs, reverted, groups),
+      do: {:ok, reverted_groups_text(provenance.groups, runs, text, reverted)},
+      else: :blocked
+  end
+
+  # Later Minga rewriters and overlapping edits must revert together. Your groups may join only if they revive nothing and have no visible text.
+  defp exact_groups?(provenance, runs, set, groups) do
+    all = provenance.groups
     applied? = &Map.fetch!(all, &1).applied
 
     Enum.all?(groups, fn group ->
@@ -82,15 +98,12 @@ defmodule Minga.Test.UndoUnitModel do
     end)
   end
 
-  @doc "Returns the text after reverting the groups in `groups` together, by the runs' visibility rule."
-  @spec reverted_groups_text(UndoHistory.t(), binary(), [pos_integer()]) :: binary()
-  def reverted_groups_text(history, text, groups) do
-    %{groups: all} = provenance = UndoHistory.provenance(history)
-    reverted = MapSet.new(groups)
+  # Project visible text from the independent runs model after the specified groups revert.
+  defp reverted_groups_text(all, runs, text, reverted) do
     applied? = &(Map.fetch!(all, &1).applied and not MapSet.member?(reverted, &1))
 
     {pieces, _offset} =
-      Enum.reduce(Provenance.runs(provenance), {[], 0}, fn run, {pieces, offset} ->
+      Enum.reduce(runs, {[], 0}, fn run, {pieces, offset} ->
         bytes = if run.live, do: binary_part(text, offset, run.bytes), else: run.text
         next = if run.live, do: offset + run.bytes, else: offset
 
@@ -250,37 +263,22 @@ defmodule Minga.Test.UndoUnitModel do
       else: edges |> Enum.reject(&MapSet.member?(sources, elem(&1, 0))) |> acyclic_graph?()
   end
 
-  @doc "Returns whether reverting the nodes in `set` together is exact."
-  @spec exact?(UndoHistory.t(), Enumerable.t()) :: boolean()
-  def exact?(history, set), do: exact_set?(facts(history), MapSet.new(set))
+  @doc "Returns the expected result of reverting each requested task on the same history."
+  @spec task_reverts(UndoHistory.t(), binary(), [Author.t()]) ::
+          %{Author.t() => {:ok, binary()} | :blocked}
+  def task_reverts(_history, _text, []), do: %{}
 
-  @doc "Returns the text after reverting every group in `unit` together, from the runs' visibility rule."
-  @spec reverted_text(UndoHistory.t(), binary(), [term()]) :: binary()
-  def reverted_text(history, text, unit) do
+  def task_reverts(history, text, tasks) do
     facts = facts(history)
 
-    reverted =
-      unit
-      |> Enum.flat_map(fn
-        {:you, group} -> [group]
-        task -> Map.fetch!(facts.tasks, task)
-      end)
-      |> MapSet.new()
-
-    applied? = &(Map.fetch!(facts.groups, &1).applied and not MapSet.member?(reverted, &1))
-
-    {pieces, _offset} =
-      Enum.reduce(facts.runs, {[], 0}, fn run, {pieces, offset} ->
-        bytes = if run.live, do: binary_part(text, offset, run.bytes), else: run.text
-        next = if run.live, do: offset + run.bytes, else: offset
-
-        live? =
-          (run.group == nil or applied?.(run.group)) and not Enum.any?(run.deletions, applied?)
-
-        {if(live?, do: [bytes | pieces], else: pieces), next}
-      end)
-
-    pieces |> Enum.reverse() |> IO.iodata_to_binary()
+    Map.new(tasks, fn task ->
+      if exact_set?(facts, MapSet.new([task])) do
+        reverted = MapSet.new(Map.fetch!(facts.tasks, task))
+        {task, {:ok, reverted_groups_text(facts.groups, facts.runs, text, reverted)}}
+      else
+        {task, :blocked}
+      end
+    end)
   end
 
   defp facts(history) do
@@ -305,22 +303,13 @@ defmodule Minga.Test.UndoUnitModel do
         {task, Map.get(started, task, Enum.min(task_groups))}
       end)
 
-    facts = %{
+    %{
       groups: groups,
       runs: runs,
       tasks: tasks,
       starts: starts,
       group_marks: provenance.group_marks
     }
-
-    candidates =
-      for {_task, task_groups} <- tasks,
-          group <- task_groups,
-          {:you, _id} = node <- overlap_nodes(facts, group, MapSet.new()),
-          uniq: true,
-          do: node
-
-    Map.put(facts, :your_candidates, candidates)
   end
 
   defp exact_set?(facts, set) do
