@@ -633,6 +633,60 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     end
   end
 
+  test "send now refuses a queued image when a text-only model is queued, leaving the active turn running",
+       context do
+    vision =
+      ModelSelectionFixture.resolver_opts(model_id: "vision-model")[:models]
+      |> Enum.map(&%{&1 | modalities: %{"input" => ["text", "image"], "output" => ["text"]}})
+
+    text_only =
+      ModelSelectionFixture.resolver_opts(model_id: "text-only-model")[:models]
+      |> Enum.map(&%{&1 | modalities: %{"input" => ["text"], "output" => ["text"]}})
+
+    context = %{
+      context
+      | resolver_opts:
+          Keyword.update!(context.resolver_opts, :models, &Enum.concat(&1, vision ++ text_only))
+    }
+
+    session =
+      start_session(context,
+        model: "openai:vision-model",
+        provider_opts: [llm_client: client(hold: 1)]
+      )
+
+    id = Session.session_id(session)
+    assert :ok = Session.send_prompt(session, "inspect first")
+    assert_receive {:transport_request, 1, "vision-model", _messages}
+
+    image_parts = [
+      ReqLLM.Message.ContentPart.text("Check this screenshot"),
+      ReqLLM.Message.ContentPart.image(<<137, 80, 78, 71>>, "image/png")
+    ]
+
+    assert {:queued, :follow_up} = Session.queue_follow_up(session, image_parts)
+    assert :ok = Session.set_model(session, "openai:text-only-model", Call.timeout())
+
+    assert_receive {:agent_event, ^session,
+                    {:connection_changed,
+                     %{queued_model_selection: %{route: %{model_id: "text-only-model"}}}}}
+
+    # Preflight uses the pending text-only model, refusing Send now without stopping the active turn.
+    assert {:error, {:images_unsupported, 1}} =
+             Session.send_queued_input_now(session, id, {1, 1})
+
+    assert Session.status(session) == :thinking
+    assert Session.model_selection(session).route.model_id == "vision-model"
+    assert Session.get_queued_messages(session) == {[], [image_parts]}
+
+    # Letting the active turn finish applies the queued model switch and keeps the unsupported image queued.
+    send_release(session)
+    assert_receive {:agent_event, ^session, {:error, message}}
+    assert message =~ "images_unsupported"
+    assert Session.model_selection(session).route.model_id == "text-only-model"
+    assert Session.get_queued_messages(session) == {[], [image_parts]}
+  end
+
   # Adds "openai:small-model", which has a 50,000-token window.
   defp with_small_model(context) do
     small =

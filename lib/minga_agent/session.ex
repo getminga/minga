@@ -10072,6 +10072,19 @@ defmodule MingaAgent.Session do
     if images_supported?(state), do: :ok, else: {:error, {:images_unsupported, count}}
   end
 
+  @spec images_accepted_for_queued_send(state(), non_neg_integer()) ::
+          :ok | {:error, {:images_unsupported, pos_integer()}}
+  defp images_accepted_for_queued_send(_state, 0), do: :ok
+
+  defp images_accepted_for_queued_send(
+         %{queued_model_selection: %ModelSelection{} = selection},
+         count
+       ) do
+    if ModelSelection.images?(selection), do: :ok, else: {:error, {:images_unsupported, count}}
+  end
+
+  defp images_accepted_for_queued_send(state, count), do: images_accepted(state, count)
+
   @spec images_supported?(state()) :: boolean()
   defp images_supported?(%{model_selection: %ModelSelection{} = selection}),
     do: ModelSelection.images?(selection)
@@ -10504,7 +10517,7 @@ defmodule MingaAgent.Session do
          :ok <- require_attached_provider(state.provider),
          {:ok, {_id, _rev, content, _attachments, _source}, _popped} <-
            TurnExecution.send_queued_now(state.turn_execution, identity),
-         :ok <- images_accepted(state, resolved_image_count(content)) do
+         :ok <- images_accepted_for_queued_send(state, resolved_image_count(content)) do
       interrupt_and_send_queued_now(state, identity)
     else
       {:error, _reason} = error -> {:reply, error, state}
@@ -10603,7 +10616,7 @@ defmodule MingaAgent.Session do
       end
     else
       {:error, reason} ->
-        {:reply, {:error, reason}, stopped}
+        {:reply, {:error, reason}, %{prepared_source | turn_execution: stopped.turn_execution}}
 
       {:error, reason, failed} ->
         {:reply, {:error, reason}, %{failed | turn_execution: stopped.turn_execution}}
