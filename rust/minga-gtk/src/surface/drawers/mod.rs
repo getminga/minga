@@ -818,8 +818,7 @@ impl RowWidgets {
             &self.main_row
         };
         if self.actions_box.parent().as_ref() != Some(desired_parent.upcast_ref::<gtk::Widget>()) {
-            if self.actions_box.parent().as_ref()
-                == Some(self.main_row.upcast_ref::<gtk::Widget>())
+            if self.actions_box.parent().as_ref() == Some(self.main_row.upcast_ref::<gtk::Widget>())
             {
                 self.main_row.remove(&self.actions_box);
             } else if self.actions_box.parent().as_ref()
