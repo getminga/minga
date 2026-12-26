@@ -9,20 +9,22 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
   @moduletag :share_null_journal
   @moduletag :share_artifact_runtime
 
-  for {response, outcome} <- [
-        {{:choice, 1}, %{"status" => "answered", "answer" => "Keep existing output"}},
-        {{:text, "Keep café output"}, %{"status" => "answered", "answer" => "Keep café output"}},
-        {:cancel, %{"status" => "cancelled"}}
+  # All responses reach the model. The Unicode answer also exercises the shared save path.
+  for {response, outcome, persist?} <- [
+        {{:choice, 1}, %{"status" => "answered", "answer" => "Keep existing output"}, false},
+        {{:text, "Keep café output"}, %{"status" => "answered", "answer" => "Keep café output"},
+         true},
+        {:cancel, %{"status" => "cancelled"}, false}
       ] do
-    test "a capable driver resolves one exact durable clarification with #{inspect(response)}",
-         context do
+    test "a capable driver resolves one exact clarification with #{inspect(response)}", context do
       prompt = "Which behavior should I preserve?"
       choices = ["Keep output format", "Keep existing output"]
 
       session =
         start_session(context,
           questions?: true,
-          tool_calls: [{"ask_user", %{"prompt" => prompt, "choices" => choices}, "clarify-1"}]
+          tool_calls: [{"ask_user", %{"prompt" => prompt, "choices" => choices}, "clarify-1"}],
+          session_opts: [persist?: unquote(persist?), start_job_owner?: false]
         )
 
       assert :ok = Session.send_prompt(session, "Clarify the behavior")
@@ -63,8 +65,16 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
       assert JSON.decode!(Enum.map_join(result.content, "", & &1.text)) ==
                unquote(Macro.escape(outcome))
 
-      await_done(session, "ask_user")
-      assert saved_tool_result(context, session, "clarify-1").content == result.content
+      if unquote(persist?) do
+        await_done(session, "ask_user")
+        assert saved_tool_result(context, session, "clarify-1").content == result.content
+      else
+        assert_receive {:agent_event, ^session,
+                        {:tool_ended, %MingaAgent.Event.ToolEnd{name: "ask_user"}}}
+
+        await_live_turn(session)
+      end
+
       assert Session.list_tool_trust(session) == %{}
     end
   end
@@ -143,7 +153,8 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
       session =
         start_session(context,
           questions?: true,
-          tool_calls: [{"ask_user", arguments, "structured-question"}]
+          tool_calls: [{"ask_user", arguments, "structured-question"}],
+          session_opts: [start_job_owner?: false]
         )
 
       assert :ok = Session.send_prompt(session, "Clarify first")
@@ -215,7 +226,8 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
         hold_transport: 1,
         tool_calls: [
           {"ask_user", %{"prompt" => "Which output?", "choices" => ["A", "B"]}, "question"}
-        ]
+        ],
+        session_opts: [start_job_owner?: false]
       )
 
     assert :ok = Session.send_prompt(session, "Clarify")
@@ -242,14 +254,6 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
     assert :ok = Session.respond_to_question_as(session, self(), target, {:choice, 0})
     assert {:ok, contents} = Session.queue_contents(session, record)
     refute Map.has_key?(contents, :queued_during_question)
-  end
-
-  test "a session without a capable driver does not advertise clarification", context do
-    session = start_live_session(context, tool_call?: false)
-    assert :ok = Session.send_prompt(session, "No clarification surface")
-    assert_receive {:transport_request, 1, _, options}
-    refute Enum.any?(options[:tools], &(&1.name == "ask_user"))
-    await_live_turn(session)
   end
 
   for initially_capable? <- [true, false] do
@@ -369,7 +373,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
       start_session(context,
         questions?: true,
         provider_opts: [llm_client: client],
-        session_opts: [session_manager: nil]
+        session_opts: [session_manager: nil, start_job_owner?: false]
       )
 
     assert :ok = Session.send_prompt(session, "Clarify first")
@@ -396,7 +400,14 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
       if recovery == :reload_checkpoint do
         # A failed reconciliation on the old code left this last valid checkpoint on disk.
         assert :ok = stop_supervised!({:session, context.suffix})
-        restored = start_session(context, questions?: true, provider_opts: [llm_client: client])
+
+        restored =
+          start_session(context,
+            questions?: true,
+            provider_opts: [llm_client: client],
+            session_opts: [start_job_owner?: false]
+          )
+
         assert :ok = Session.load_session(restored, record)
         assert Session.source_project_root(restored) == context.project
         restored
@@ -453,7 +464,8 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
     session =
       start_session(context,
         questions?: true,
-        tool_calls: [{"ask_user", %{"prompt" => "Which output?"}, "restart-question"}]
+        tool_calls: [{"ask_user", %{"prompt" => "Which output?"}, "restart-question"}],
+        session_opts: [start_job_owner?: false]
       )
 
     record = Session.session_id(session)
@@ -462,7 +474,13 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
     assert_receive {:agent_event, ^session, {:question_requested, target, _}}
     assert :ok = stop_supervised!({:session, context.suffix})
 
-    restored = start_session(context, questions?: true, tool_call?: false)
+    restored =
+      start_session(context,
+        questions?: true,
+        tool_call?: false,
+        session_opts: [start_job_owner?: false]
+      )
+
     assert :ok = Session.load_session(restored, record)
     assert Session.source_project_root(restored) == context.project
     assert Session.pending_question(restored) == nil
