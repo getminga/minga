@@ -33,45 +33,57 @@ public struct MinibufferView: View {
     private let candidateHeight: CGFloat = 28
     private let maxCandidateCount: Int = 15
 
+    private var isConfirmationPrompt: Bool {
+        state.mode == .textPrompt && !state.isNewTask && state.hasCandidates
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
-            if !state.isNewTask && state.hasCandidates && state.mode != .reviewConfirm {
+            if isConfirmationPrompt {
+                confirmationHeaderBar
+                Rectangle()
+                    .fill(theme.roleColor(.border).opacity(0.35))
+                    .frame(height: 1)
                 candidateList
-            }
-
-            // Count indicator (when more results exist than visible)
-            if state.totalCandidates > state.candidates.count {
-                HStack {
-                    Spacer()
-                    Text("↕ \(state.candidates.count) of \(state.totalCandidates)")
-                        .font(Typography.font(.body))
-                        .foregroundStyle(theme.popupFg.opacity(0.3))
-                        .padding(.trailing, Spacing.lg)
-                        .padding(.vertical, Spacing.hairline)
-                }
-            }
-
-            // Top border (fully opaque when Increase Contrast is on)
-            Rectangle()
-                .fill(theme.popupBorder.opacity(
-                    colorSchemeContrast == .increased ? 1.0 : 0.3
-                ))
-                .frame(height: 1)
-
-            // Input bar
-            if state.mode == .reviewConfirm {
-                reviewConfirmation
             } else {
-                inputBar
-            }
+                if !state.isNewTask && state.hasCandidates && state.mode != .reviewConfirm {
+                    candidateList
+                }
 
-            // New task asks for the goal first; its attached context and controls follow it.
-            if state.isNewTask {
-                newTaskControls
+                // Count indicator (when more results exist than visible)
+                if state.totalCandidates > state.candidates.count {
+                    HStack {
+                        Spacer()
+                        Text("↕ \(state.candidates.count) of \(state.totalCandidates)")
+                            .font(Typography.font(.body))
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                            .padding(.trailing, Spacing.lg)
+                            .padding(.vertical, Spacing.hairline)
+                    }
+                }
+
+                // Top border (fully opaque when Increase Contrast is on)
+                Rectangle()
+                    .fill(theme.roleColor(.border).opacity(
+                        colorSchemeContrast == .increased ? 1.0 : 0.35
+                    ))
+                    .frame(height: 1)
+
+                // Input bar
+                if state.mode == .reviewConfirm {
+                    reviewConfirmation
+                } else {
+                    inputBar
+                }
+
+                // New task asks for the goal first; its attached context and controls follow it.
+                if state.isNewTask {
+                    newTaskControls
+                }
             }
         }
         .background {
-            theme.popupBg
+            theme.roleColor(.surface)
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Minibuffer")
@@ -191,6 +203,28 @@ public struct MinibufferView: View {
             ApprovalKeyboardDrawProbe(state: state.confirmationPresentation, offer: UInt64(offeredGeneration))
                 .allowsHitTesting(false)
         }
+    }
+
+    private var confirmationHeaderBar: some View {
+        HStack(spacing: 0) {
+            Text(state.prompt)
+                .font(Typography.font(.emphasis, weight: .semibold))
+                .foregroundStyle(theme.roleColor(.text))
+                .padding(.leading, Spacing.lg)
+            Spacer(minLength: Spacing.xs)
+        }
+        .frame(height: barHeight)
+        .background(theme.roleColor(.surfaceBar))
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(theme.roleColor(.border).opacity(
+                    colorSchemeContrast == .increased ? 1.0 : 0.35
+                ))
+                .frame(height: 1)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(state.prompt)
+        .accessibilityAddTraits(.isStaticText)
     }
 
     @ViewBuilder
@@ -393,8 +427,14 @@ public struct MinibufferView: View {
 
             if isPromptAction && !candidate.annotation.isEmpty {
                 Text(candidate.annotation)
-                    .font(Typography.font(.body, design: .monospaced))
-                    .foregroundStyle(theme.popupFg)
+                    .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(theme.roleColor(.focus))
+                    .padding(.horizontal, Spacing.sm)
+                    .padding(.vertical, Spacing.pixel)
+                    .background(
+                        RoundedRectangle(cornerRadius: Radius.sm)
+                            .fill(theme.roleColor(.focus).opacity(0.12))
+                    )
                     .fixedSize()
             }
 

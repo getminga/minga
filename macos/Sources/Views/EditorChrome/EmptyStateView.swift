@@ -115,10 +115,11 @@ public struct EmptyStateView: View {
                     quickActionsStrip(nextSection)
                 }
                 if let primarySection {
-                    primaryCard(primarySection)
+                    primaryCard(primarySection, stretchToFill: true)
                 }
             }
             .frame(width: leftWidth, alignment: .topLeading)
+            .frame(maxHeight: .infinity, alignment: .topLeading)
 
             if let chatsSection {
                 chatsCard(chatsSection, stretchToFill: true)
@@ -134,7 +135,7 @@ public struct EmptyStateView: View {
                 quickActionsStrip(nextSection)
             }
             if let primarySection {
-                primaryCard(primarySection)
+                primaryCard(primarySection, stretchToFill: false)
             }
             if let chatsSection {
                 chatsCard(chatsSection, stretchToFill: false)
@@ -178,15 +179,15 @@ public struct EmptyStateView: View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
             Text(verbatim: "minga")
                 .font(heroWordmarkFont)
-                .foregroundStyle(theme.roleColor(.text))
+                .foregroundStyle(theme.roleColor(.minga))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
 
-            Text(state.path.isEmpty ? "~" : state.path)
+            Text(HomePathFormatter.segmentMiddleTruncated(state.path.isEmpty ? "~" : state.path, maxCharacters: 64))
                 .font(Typography.font(.emphasis, design: .monospaced))
                 .foregroundStyle(theme.roleColor(.textMuted))
                 .lineLimit(1)
-                .truncationMode(.middle)
+                .truncationMode(.head)
         }
         .padding(.horizontal, Spacing.hairline)
         .anatomyPart("home.header", text: "minga", font: .toolbar)
@@ -241,11 +242,11 @@ public struct EmptyStateView: View {
     }
 
     private var projectHeaderPath: some View {
-        Text(state.path)
+        Text(HomePathFormatter.segmentMiddleTruncated(state.path, maxCharacters: 64))
             .font(Typography.font(.small, design: .monospaced))
             .foregroundStyle(theme.roleColor(.textMuted))
             .lineLimit(1)
-            .truncationMode(.middle)
+            .truncationMode(.head)
     }
 
     private var addProjectButton: some View {
@@ -586,6 +587,9 @@ public struct EmptyStateView: View {
                 if state.providerStatusEnum == .none {
                     RoundedRectangle(cornerRadius: Radius.md)
                         .stroke(theme.roleColor(.border).opacity(HomeMetrics.neutralButtonBorderOpacity), lineWidth: Spacing.pixel)
+                } else if state.providerStatusEnum == .connected {
+                    RoundedRectangle(cornerRadius: Radius.md)
+                        .stroke(theme.roleColor(.border).opacity(HomeMetrics.subtleBorderOpacity), lineWidth: Spacing.pixel)
                 }
             }
             .contentShape(RoundedRectangle(cornerRadius: Radius.md))
@@ -606,6 +610,9 @@ public struct EmptyStateView: View {
     private func providerButtonFill(hovered: Bool) -> Color {
         if state.providerStatusEnum == .none {
             return theme.roleColor(.text).opacity(hovered ? HomeMetrics.washOpacity + 0.04 : HomeMetrics.wellFillOpacity)
+        }
+        if state.providerStatusEnum == .connected {
+            return theme.roleColor(.text).opacity(hovered ? HomeMetrics.washOpacity : HomeMetrics.wellFillOpacity)
         }
         return hovered ? theme.roleColor(.text).opacity(HomeMetrics.washOpacity) : Color.clear
     }
@@ -667,7 +674,10 @@ public struct EmptyStateView: View {
 
     private func legendPair(key: String, verb: String) -> some View {
         HStack(spacing: Spacing.xs) {
-            HomeShortcutLabel(chord: key, color: theme.roleColor(.text), uniformWeight: .semibold)
+            Text(key)
+                .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+                .foregroundStyle(theme.roleColor(.text))
+                .fixedSize(horizontal: true, vertical: false)
             Text(verb)
                 .font(Typography.font(.small))
                 .foregroundStyle(theme.roleColor(.textMuted))
@@ -755,12 +765,13 @@ public struct EmptyStateView: View {
 
     // MARK: - Primary List Card (Recent projects / Recent files)
 
-    private func primaryCard(_ section: EmptyStateSectionModel) -> some View {
+    private func primaryCard(_ section: EmptyStateSectionModel, stretchToFill: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             cardHeader(title: section.title, badgeText: section.items.isEmpty ? nil : "\(section.items.count)")
 
             if section.items.isEmpty {
                 emptyCardBody(section.empty)
+                    .frame(maxWidth: .infinity, maxHeight: stretchToFill ? .infinity : nil)
             } else {
                 VStack(alignment: .leading, spacing: Spacing.hairline) {
                     ForEach(section.items) { item in
@@ -772,8 +783,12 @@ public struct EmptyStateView: View {
                     }
                 }
                 .padding(HomeMetrics.cardInnerPadding)
+                if stretchToFill {
+                    Spacer(minLength: 0)
+                }
             }
         }
+        .frame(maxHeight: stretchToFill ? .infinity : nil, alignment: .topLeading)
         .background(theme.roleColor(.surface))
         .clipShape(RoundedRectangle(cornerRadius: HomeMetrics.cardRadius))
         .overlay(
@@ -819,11 +834,11 @@ public struct EmptyStateView: View {
                     }
 
                     HStack(spacing: Spacing.sm) {
-                        Text(item.detail)
+                        Text(HomePathFormatter.segmentMiddleTruncated(item.detail, maxCharacters: 48))
                             .font(Typography.font(.small, design: .monospaced))
                             .foregroundStyle(theme.roleColor(.textMuted))
                             .lineLimit(1)
-                            .truncationMode(.middle)
+                            .truncationMode(.head)
 
                         if item.openFilesCount > 0 {
                             Text("· \(item.openFilesCount) open")
@@ -916,11 +931,11 @@ public struct EmptyStateView: View {
                     }
 
                     if !displayDir.isEmpty {
-                        Text(displayDir)
+                        Text(HomePathFormatter.segmentMiddleTruncated(displayDir, maxCharacters: 48))
                             .font(Typography.font(.small, design: .monospaced))
                             .foregroundStyle(theme.roleColor(.textMuted))
                             .lineLimit(1)
-                            .truncationMode(.middle)
+                            .truncationMode(.head)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1387,6 +1402,30 @@ public struct EmptyStateView: View {
 
 // MARK: - Shared Home Helpers
 
+/// Truncates paths on `/` segment boundaries so `/<basename>` stays intact instead of slicing mid-character.
+enum HomePathFormatter {
+    static func segmentMiddleTruncated(_ path: String, maxCharacters: Int = 56) -> String {
+        guard path.count > maxCharacters else { return path }
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 4 else { return path }
+        let leading = parts[0].isEmpty ? "/\(parts[1])" : parts[0]
+        let trailing = parts.last ?? ""
+        if trailing.isEmpty {
+            return path
+        }
+        var keptTail = trailing
+        for idx in stride(from: parts.count - 2, through: 2, by: -1) {
+            let candidate = "\(parts[idx])/\(keptTail)"
+            if leading.count + 3 + candidate.count <= maxCharacters {
+                keptTail = candidate
+            } else {
+                break
+            }
+        }
+        return "\(leading)/…/\(keptTail)"
+    }
+}
+
 /// Renders shortcuts obeying the inline key glyph rule: macOS modifier clusters use proportional
 /// system text with `2 pt` between glyphs (`⇧ ⌘ N`), and leader chords use semibold monospaced text.
 struct HomeShortcutLabel: View {
@@ -1507,12 +1546,12 @@ private struct HomeColumnsLayout: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard let left = subviews.first else { return }
         let leftSize = left.sizeThatFits(ProposedViewSize(width: leftWidth, height: nil))
+        let rowHeight = max(chatsMinHeight, leftSize.height)
         left.place(
             at: CGPoint(x: bounds.minX, y: bounds.minY),
-            proposal: ProposedViewSize(width: leftWidth, height: leftSize.height)
+            proposal: ProposedViewSize(width: leftWidth, height: rowHeight)
         )
         if subviews.count > 1 {
-            let rowHeight = max(chatsMinHeight, leftSize.height)
             subviews[1].place(
                 at: CGPoint(x: bounds.minX + leftWidth + columnGap, y: bounds.minY),
                 proposal: ProposedViewSize(width: rightWidth, height: rowHeight)

@@ -811,7 +811,7 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
       assert [{"Claude Sonnet 5", "200k context"}, {"GPT-4o", "200k context"}] =
                comp.slash_candidates
 
-      assert Enum.map(comp.slash_presentation, & &1.group) == ["anthropic API", "openai API"]
+      assert Enum.map(comp.slash_presentation, & &1.group) == ["Anthropic API", "OpenAI API"]
     end
 
     test "Right opens a model's thinking levels, Left returns, and Enter switches model and level" do
@@ -903,7 +903,7 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
 
       assert Enum.all?(
                level_comp.slash_presentation,
-               &(&1.group == "Thinking · GPT-4o on openai API")
+               &(&1.group == "Thinking · GPT-4o on OpenAI API")
              )
 
       assert {"←", "back"} in MingaEditor.Agent.MentionCompletion.key_hints(level_comp)
@@ -1132,7 +1132,7 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
       comp = state.workspace.agent_ui.panel.mention_completion
       assert comp.prefix == "model "
 
-      assert [%{group: "anthropic API", tag: claude_tag}, %{group: "openai API", tag: gpt_tag}] =
+      assert [%{group: "Anthropic API", tag: claude_tag}, %{group: "OpenAI API", tag: gpt_tag}] =
                comp.slash_presentation
 
       assert claude_tag =~ ~r/^current · .+ ›$/
@@ -1150,7 +1150,7 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
 
       anth_comp = state.workspace.agent_ui.panel.mention_completion
       assert [{"Claude Sonnet 5", _}] = anth_comp.slash_candidates
-      assert [%{group: "anthropic API", matches: []}] = anth_comp.slash_presentation
+      assert [%{group: "Anthropic API", matches: []}] = anth_comp.slash_presentation
 
       # Typing a model name substring highlights matched letter indices inside the model name.
       state = walk_keys(state, List.duplicate({127, 0}, 4) ++ Enum.map(~c"son", &{&1, 0}))

@@ -813,6 +813,8 @@ impl Minibuffer {
         let focus_rgba = role_rgba(focus_rgb);
 
         let new_task = is_new_task(panel);
+        let is_confirm_prompt =
+            panel.mode == MinibufferMode::TextPrompt && !new_task && !panel.candidates.is_empty();
         let show_candidates = !new_task
             && !panel.candidates.is_empty()
             && panel.mode != MinibufferMode::ReviewConfirm;
@@ -830,7 +832,27 @@ impl Minibuffer {
                 self.select_candidate(panel);
             }
             self.candidate_scroll.set_visible(true);
-            self.bar.add_css_class("minga-mb-divided");
+            if is_confirm_prompt {
+                self.bar.remove_css_class("minga-mb-divided");
+                self.bar.add_css_class("minga-mb-confirm-header");
+                if let Some(root) = self
+                    .bar
+                    .parent()
+                    .and_then(|p| p.downcast::<gtk::Box>().ok())
+                {
+                    root.reorder_child_after(&self.bar, None::<&gtk::Widget>);
+                }
+            } else {
+                self.bar.remove_css_class("minga-mb-confirm-header");
+                self.bar.add_css_class("minga-mb-divided");
+                if let Some(root) = self
+                    .bar
+                    .parent()
+                    .and_then(|p| p.downcast::<gtk::Box>().ok())
+                {
+                    root.reorder_child_after(&self.bar, Some(&self.count_label));
+                }
+            }
         } else {
             clear_list_box(&self.candidate_list);
             self.candidate_ids.borrow_mut().clear();
@@ -838,6 +860,7 @@ impl Minibuffer {
             self.selected_index.set(None);
             self.candidate_scroll.set_visible(false);
             self.bar.remove_css_class("minga-mb-divided");
+            self.bar.remove_css_class("minga-mb-confirm-header");
         }
 
         if show_candidates && usize::from(panel.total_candidates) > panel.candidates.len() {
@@ -1254,7 +1277,7 @@ fn build_candidate_row(
         let ann_widget = gtk::Label::builder()
             .label(ann_str.as_ref())
             .single_line_mode(true)
-            .css_classes(["monospace", "minga-text-body"])
+            .css_classes(["monospace", "minga-text-small", "minga-mb-prompt-key"])
             .build();
         row_box.append(&ann_widget);
     }

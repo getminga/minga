@@ -137,7 +137,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
           place: :outside,
           no_projects: true,
           native_models?: true,
-          home_overrides: [provider_status: :installing]
+          home_overrides: [provider_status: :connected]
         ],
         recognize: fn model ->
           Model.open?(model, :empty_state) and Model.open?(model, :picker) and
@@ -146,11 +146,11 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
         click_reach: [{:gui_action, {:surface_action, 192, 1, "pick_model", 0}}],
         checks: [
           Check.new(
-            "Home model picker opens over Checking models… and lists grouped models",
+            "Home model picker opens over ready Home state and lists grouped models",
             fn model ->
               home = model.ui.empty_state
-              assert home.provider_status == :installing
-              assert home.installing_label == "Checking models…"
+              assert home.provider_status == :connected
+              assert home.installing_label == ""
               assert model.picker_title == "Models and connections"
               assert Enum.any?(model.ui.picker.items, &(&1.label == "Claude Sonnet 4.5"))
               assert Enum.any?(model.ui.picker.items, &(&1.label == "GPT-4o"))

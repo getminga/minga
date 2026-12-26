@@ -1090,6 +1090,8 @@ impl HomeInner {
                 self.chats_card.remove_css_class("minga-home-chats-stacked");
                 self.chats_card
                     .set_height_request(metrics::home::CHATS_MIN_HEIGHT_PX as i32);
+                self.primary_card.set_vexpand(true);
+                self.primary_body.set_vexpand(true);
                 self.chats_scroll.set_propagate_natural_height(false);
                 self.chats_scroll.set_max_content_height(-1);
                 let half_gap_l = (metrics::home::COLUMN_GAP_PX / 2 + 2) as i32;
@@ -1111,6 +1113,8 @@ impl HomeInner {
             HomeLayoutMode::Stacked => {
                 self.chats_card.add_css_class("minga-home-chats-stacked");
                 self.chats_card.set_height_request(-1);
+                self.primary_card.set_vexpand(false);
+                self.primary_body.set_vexpand(false);
                 let max_stacked_scroll = (metrics::home::CHATS_MIN_HEIGHT_PX
                     - metrics::home::CARD_HEADER_HEIGHT_PX
                     - metrics::home::CARD_FOOTER_HEIGHT_PX)
@@ -1550,7 +1554,7 @@ impl HomeInner {
             }
             ProviderDisplay::Connected(label) => {
                 let btn = gtk::Button::builder()
-                    .css_classes(["minga-home-provider-btn"])
+                    .css_classes(["minga-home-provider-btn", "minga-home-provider-pill"])
                     .build();
                 let content = gtk::Box::builder()
                     .orientation(gtk::Orientation::Horizontal)
@@ -2395,12 +2399,12 @@ fn build_legend_pair(key: &str, verb: &str) -> gtk::Box {
         .spacing(metrics::spacing::XS as i32)
         .valign(gtk::Align::Center)
         .build();
-    let key_widget = build_shortcut_label_with_mod_class(
-        key,
-        "minga-home-legend-key",
-        "minga-home-legend-key-mod",
-    );
-    row.append(&key_widget);
+    let key_lbl = gtk::Label::builder()
+        .label(key)
+        .single_line_mode(true)
+        .css_classes(["minga-home-legend-key"])
+        .build();
+    row.append(&key_lbl);
     row.append(&gtk::Label::builder().label(verb).build());
     row
 }
