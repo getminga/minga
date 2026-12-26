@@ -1023,28 +1023,28 @@ public enum PreviewFixtures {
         )
         let resolvedExtensions = extensions ?? [
             OnboardingExtensionOption(
-                id: "minga_git_extended",
+                id: "git_extended",
                 label: "GitExtended",
                 recommended: true,
                 selected: true,
-                supportsHex: true,
-                supportedSourcesNote: ""
+                supportsHex: false,
+                supportedSourcesNote: "Git only until a compatible Hex release is confirmed."
             ),
             OnboardingExtensionOption(
-                id: "minga_org_mode",
+                id: "org_mode",
                 label: "Org Mode",
                 recommended: false,
                 selected: false,
                 supportsHex: false,
-                supportedSourcesNote: "Git only"
+                supportedSourcesNote: "Git only until a compatible Hex release is confirmed."
             ),
             OnboardingExtensionOption(
-                id: "minga_knowledge_graph",
+                id: "knowledge_graph",
                 label: "Knowledge Graph",
                 recommended: false,
                 selected: false,
                 supportsHex: false,
-                supportedSourcesNote: "Git only"
+                supportedSourcesNote: "Git only until a compatible Hex release is confirmed."
             ),
         ]
         let extras = OnboardingExtrasSection(

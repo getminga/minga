@@ -803,8 +803,9 @@ final class OnboardingKeyboardController {
         if state.finish?.phase == 1 {
             let isLockedKey = event.keyCode == 48 // Tab / Shift+Tab
                 || event.keyCode == 49 // Space
-                || event.keyCode == 36 // Return
+                || event.keyCode == 36 || event.keyCode == 76 // Return / Keypad Enter
                 || event.keyCode == 53 // Escape
+                || event.keyCode == 123 || event.keyCode == 124 // Left/Right arrows
                 || event.keyCode == 125 || event.keyCode == 126 // Down/Up arrows
                 || (mods.isEmpty && (event.charactersIgnoringModifiers == "j" || event.charactersIgnoringModifiers == "k"))
             return isLockedKey
@@ -1023,8 +1024,7 @@ final class OnboardingKeyboardController {
             sendAction?(.retryFailed)
             return true
         case .continueToHome:
-            guard state.finish?.phase != 1,
-                  state.finish?.canContinueToHome == true || state.finish?.canOpenHome == true else { return false }
+            guard state.finish?.phase != 1, state.finish?.canContinueToHome == true else { return false }
             sendAction?(.openHome)
             return true
         case .openHome:

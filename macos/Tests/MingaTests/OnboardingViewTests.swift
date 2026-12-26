@@ -1630,15 +1630,20 @@ struct OnboardingViewTests {
             .surfaceAction(surface: surface, offer: offer, actionID: "set_sandbox_enabled", rowID: 1))
         #expect(FrontendActionComposition.outbound(.setExtensionSource(1)) ==
             .surfaceAction(surface: surface, offer: offer, actionID: "set_extension_source", rowID: 1))
-        #expect(FrontendActionComposition.outbound(.toggleExtension(extensionID: "minga_git_extended")) ==
-            .surfaceActionPayload(surface: surface, offer: offer, actionID: "toggle_extension", rowID: 0, auxID: 0, payload: "minga_git_extended"))
+        #expect(FrontendActionComposition.outbound(.toggleExtension(extensionID: "git_extended")) ==
+            .surfaceActionPayload(surface: surface, offer: offer, actionID: "toggle_extension", rowID: 0, auxID: 0, payload: "git_extended"))
     }
 
     @Test("OnboardingKeyboardController traverses every Step 5 control with Tab/Shift+Tab, activates with Space/Return, and honors existing-user states")
     func stepFiveKeyboardTraversal() {
         var sent: [OnboardingView.Action] = []
         let state = OnboardingState()
-        state.update(snapshot: PreviewFixtures.onboardingExtrasSnapshot())
+        let hexCapableExtensions = [
+            OnboardingExtensionOption(id: "git_extended", label: "GitExtended", recommended: true, selected: true, supportsHex: true, supportedSourcesNote: ""),
+            OnboardingExtensionOption(id: "org_mode", label: "Org Mode", recommended: false, selected: false, supportsHex: false, supportedSourcesNote: "Git only"),
+            OnboardingExtensionOption(id: "knowledge_graph", label: "Knowledge Graph", recommended: false, selected: false, supportsHex: false, supportedSourcesNote: "Git only"),
+        ]
+        state.update(snapshot: PreviewFixtures.onboardingExtrasSnapshot(extensions: hexCapableExtensions))
         let controller = OnboardingKeyboardController()
         controller.sync(state: state, sendAction: { sent.append($0) })
 
@@ -1649,9 +1654,9 @@ struct OnboardingViewTests {
         #expect(controls.contains(.sandboxEnabled))
         #expect(controls.contains(.extensionSource(0)))
         #expect(controls.contains(.extensionSource(1)))
-        #expect(controls.contains(.extensionOption("minga_git_extended")))
-        #expect(controls.contains(.extensionOption("minga_org_mode")))
-        #expect(controls.contains(.extensionOption("minga_knowledge_graph")))
+        #expect(controls.contains(.extensionOption("git_extended")))
+        #expect(controls.contains(.extensionOption("org_mode")))
+        #expect(controls.contains(.extensionOption("knowledge_graph")))
         #expect(controls.contains(.copyConfigPreview))
         #expect(controls.contains(.back))
         #expect(controls.contains(.next))
@@ -1707,18 +1712,19 @@ struct OnboardingViewTests {
         #expect(controller.handleKeyDown(ret))
         #expect(sent.last == .setExtensionSource(1))
 
-        controller.focusedControl = .extensionOption("minga_org_mode")
+        controller.focusedControl = .extensionOption("org_mode")
         #expect(controller.handleKeyDown(space))
-        #expect(sent.last == .toggleExtension(extensionID: "minga_org_mode"))
+        #expect(sent.last == .toggleExtension(extensionID: "org_mode"))
 
-        // Already-installed CLI and Git-only extensions omit unavailable controls.
-        state.update(snapshot: PreviewFixtures.onboardingExtrasSnapshot(
+        // Real first launch (all supportsHex == false, BEAM default extensionSource == 0)
+        // displays Git selected and never highlights the disabled Hex segment.
+        let defaultSnapshot = PreviewFixtures.onboardingExtrasSnapshot(
             cliAlreadyInstalled: true,
             cliStatusNote: "Already installed via Homebrew",
-            extensions: [
-                OnboardingExtensionOption(id: "minga_org_mode", label: "Org Mode", recommended: false, selected: false, supportsHex: false, supportedSourcesNote: "Git only"),
-            ]
-        ))
+            extensionSource: 0
+        )
+        #expect(OnboardingExtrasStepView.displayedExtensionSource(for: defaultSnapshot.extras) == 1)
+        state.update(snapshot: defaultSnapshot)
         let restrictedControls = controller.orderedControls()
         #expect(!restrictedControls.contains(.installCli))
         #expect(!restrictedControls.contains(.extensionSource(0)))
@@ -1758,7 +1764,10 @@ struct OnboardingViewTests {
             keyEvent(48, chars: "\t", mods: [.shift]),
             keyEvent(49, chars: " "),
             keyEvent(36, chars: "\r"),
+            keyEvent(76, chars: "\r"),
             keyEvent(53, chars: "\u{1b}"),
+            keyEvent(123, chars: ""),
+            keyEvent(124, chars: ""),
         ] {
             #expect(controller.handleKeyDown(ev))
         }
@@ -1801,7 +1810,7 @@ struct OnboardingViewTests {
         #expect(!postSaveFailControls.contains(.installCli))
         #expect(!postSaveFailControls.contains(.approvalMode(0)))
         #expect(!postSaveFailControls.contains(.sandboxEnabled))
-        #expect(!postSaveFailControls.contains(.extensionOption("minga_git_extended")))
+        #expect(!postSaveFailControls.contains(.extensionOption("git_extended")))
         #expect(postSaveFailControls.contains(.retryFailed))
         #expect(postSaveFailControls.contains(.continueToHome))
 
@@ -1813,7 +1822,7 @@ struct OnboardingViewTests {
         #expect(controller.handleKeyDown(keyEvent(49, chars: " ")))
         #expect(sent.last == .openHome)
 
-        // Completed: Step 5 controls locked, Open Home reachable, Retry omitted.
+        // Completed: Step 5 controls locked, Open Home reachable, Retry omitted, and .continueToHome strictly rejects when canContinueToHome == false.
         state.update(snapshot: PreviewFixtures.onboardingExtrasSnapshot(
             finish: OnboardingFinishResult(
                 phase: 2,
@@ -1828,10 +1837,44 @@ struct OnboardingViewTests {
         let completedControls = controller.orderedControls()
         #expect(!completedControls.contains(.installCli))
         #expect(!completedControls.contains(.retryFailed))
+        #expect(!completedControls.contains(.continueToHome))
         #expect(completedControls.contains(.openHome))
+
+        let sentBefore = sent.count
+        controller.focusedControl = .continueToHome
+        #expect(!controller.handleKeyDown(keyEvent(49, chars: " ")))
+        #expect(sent.count == sentBefore)
 
         controller.focusedControl = .openHome
         #expect(controller.handleKeyDown(keyEvent(36, chars: "\r")))
         #expect(sent.last == .openHome)
+    }
+
+    @Test("OnboardingOnFinishCard keeps combined recoveryText visible and suppresses only exact duplicates")
+    func stepFiveRecoveryNoteSuppression() {
+        let tasks = [
+            OnboardingFinishTask(
+                id: "cli_launcher",
+                label: "Install minga CLI",
+                status: 6,
+                detail: "Permission denied writing /usr/local/bin/minga"
+            ),
+        ]
+
+        // Exact duplicate of a failed task's inline detail is suppressed.
+        let exactFinish = OnboardingFinishResult(
+            phase: 3,
+            applyOutcome: 3,
+            recoveryText: "Permission denied writing /usr/local/bin/minga"
+        )
+        #expect(!OnboardingOnFinishCard.shouldShowRecoveryNote(finish: exactFinish, displayedTasks: tasks))
+
+        // Combined guidance containing the failed task detail stays visible so override/recovery notes are never lost.
+        let combinedFinish = OnboardingFinishResult(
+            phase: 3,
+            applyOutcome: 3,
+            recoveryText: "Effective agent_sandbox_enabled is false from config. CLI install failed: Permission denied writing /usr/local/bin/minga Retry failed or continue to Home."
+        )
+        #expect(OnboardingOnFinishCard.shouldShowRecoveryNote(finish: combinedFinish, displayedTasks: tasks))
     }
 }

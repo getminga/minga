@@ -21,6 +21,11 @@ struct OnboardingExtrasStepView: View {
 
     private static let fallbackSandboxTooltip = "OS sandboxing confines agent shell commands using Seatbelt (sandbox-exec) on macOS or Bubblewrap (bwrap) on Linux."
 
+    /// Resolves the visually selected source segment so a disabled `Hex` option is never highlighted.
+    static func displayedExtensionSource(for extras: OnboardingExtrasSection) -> UInt8 {
+        extras.extensions.contains(where: \.supportsHex) ? extras.extensionSource : 1
+    }
+
     private var anyExtensionSupportsHex: Bool {
         extras.extensions.contains(where: \.supportsHex)
     }
@@ -348,7 +353,7 @@ struct OnboardingExtrasStepView: View {
             }
             .anatomyPart("onboarding.extensionsList")
 
-            if extras.extensionSource == 0, let note = hexLimitationFootnote {
+            if (extras.extensionSource == 0 || !anyExtensionSupportsHex), let note = hexLimitationFootnote {
                 Text(note)
                     .font(Typography.font(.caption))
                     .foregroundStyle(theme.roleColor(.textMuted))
@@ -368,6 +373,7 @@ struct OnboardingExtrasStepView: View {
     }
 
     private func extensionSourceSegmentedControl(locked: Bool) -> some View {
+        let displayedSource = Self.displayedExtensionSource(for: extras)
         let sources: [(value: UInt8, label: String, available: Bool)] = [
             (0, "Hex", anyExtensionSupportsHex),
             (1, "Git", true),
@@ -375,7 +381,7 @@ struct OnboardingExtrasStepView: View {
 
         return HStack(spacing: 0) {
             ForEach(Array(sources.enumerated()), id: \.element.value) { index, item in
-                let isSelected = extras.extensionSource == item.value
+                let isSelected = item.available && displayedSource == item.value
                 let enabled = !locked && item.available
                 let segmentShape = UnevenRoundedRectangle(
                     topLeadingRadius: index == 0 ? Radius.md : 0,
@@ -523,7 +529,7 @@ struct OnboardingExtrasStepView: View {
                     lines: configPreviewLines,
                     keyboard: keyboard,
                     sendAction: sendAction,
-                    autoScrollActive: true
+                    autoScrollActive: false
                 )
             }
 
@@ -586,11 +592,22 @@ struct OnboardingOnFinishCard: View {
         }
     }
 
-    private var showRecoveryNote: Bool {
+    /// Suppresses the recovery banner only when `finish.recoveryText` exactly equals a failed task's inline error detail.
+    static func shouldShowRecoveryNote(
+        finish: OnboardingFinishResult,
+        displayedTasks: [OnboardingFinishTask]
+    ) -> Bool {
         guard finish.phase == 3 else { return false }
         let recovery = finish.recoveryText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !recovery.isEmpty else { return false }
-        return !displayedTasks.contains { !$0.detail.isEmpty && recovery.contains($0.detail) }
+        let failedDetails = displayedTasks
+            .filter { $0.status == 6 && !$0.detail.isEmpty }
+            .map { $0.detail.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return !failedDetails.contains(recovery)
+    }
+
+    private var showRecoveryNote: Bool {
+        Self.shouldShowRecoveryNote(finish: finish, displayedTasks: displayedTasks)
     }
 
     var body: some View {
