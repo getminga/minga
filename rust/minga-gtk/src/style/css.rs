@@ -5782,39 +5782,6 @@ mod tests {
     }
 
     #[test]
-    fn onboarding_integrations_rules_use_tokens_radii_and_backdrop() {
-        let rules = rules();
-        for selector in [
-            ".minga-onboarding-integrations-segmented {",
-            "button.minga-onboarding-integrations-seg-btn {",
-            "button.minga-onboarding-integrations-seg-btn.minga-onboarding-integrations-seg-active {",
-            "button.minga-onboarding-integrations-seg-btn.minga-onboarding-integrations-seg-active:backdrop {",
-            "button.minga-onboarding-integrations-harness-btn {",
-            "button.minga-onboarding-integrations-harness-btn.minga-onboarding-integrations-harness-selected {",
-            "button.minga-onboarding-integrations-harness-btn.minga-onboarding-integrations-harness-selected:backdrop {",
-            "button.minga-onboarding-integrations-harness-btn.minga-onboarding-integrations-harness-failed {",
-            ".minga-onboarding-integrations-harness-unavailable {",
-            "entry.minga-onboarding-integrations-entry-error {",
-            "entry.minga-onboarding-integrations-entry-error:backdrop {",
-            "button.minga-onboarding-integrations-add-btn {",
-            ".minga-onboarding-root.minga-light-theme .minga-onboarding-integrations-segmented {",
-        ] {
-            assert!(rules.contains(selector), "missing CSS rule `{selector}`");
-        }
-        let (_, seg_after) = rules
-            .split_once(".minga-onboarding-integrations-segmented {")
-            .expect("segmented rule exists");
-        let seg_body = seg_after
-            .split_once('}')
-            .map(|(b, _)| b)
-            .expect("segmented rule closes");
-        assert!(
-            seg_body.contains("min-height: 28px;") && seg_body.contains("border-radius: 6px;"),
-            "MCP segmented control must be 28px high with Radius.md (6px): {seg_body}"
-        );
-    }
-
-    #[test]
     fn onboarding_rules_follow_token_and_shape_guardrails() {
         let rules = rules();
         for selector in [

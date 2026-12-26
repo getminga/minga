@@ -3189,7 +3189,7 @@ fn child() {
         &chrome,
         &mut frame_seq,
         &frappe.roles,
-        build_step4_payload(int_valid, OnboardingFinishResult::default()),
+        build_step4_payload(int_valid.clone(), OnboardingFinishResult::default()),
     );
     surface.present(&chrome);
     flush_events();
@@ -3198,7 +3198,22 @@ fn child() {
     add_server_btn.emit_clicked();
     wait_for_action(&sent_actions, &surface_action(b"remote_host_add", 0));
 
-    let remove_btns = find_buttons_by_class(&root, "minga-onboarding-ai-chip-remove");
+    let int_grid = all_widgets(&root)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Grid>().ok())
+        .find(|g| {
+            g.is_visible()
+                && all_widgets(g.upcast_ref())
+                    .iter()
+                    .any(|w| w.has_css_class("minga-onboarding-integrations-segmented"))
+        })
+        .expect("visible Step 4 grid");
+
+    let remove_btns: Vec<gtk::Button> =
+        find_buttons_by_class(int_grid.upcast_ref(), "minga-onboarding-ai-chip-remove")
+            .into_iter()
+            .filter(|b| b.is_visible())
+            .collect();
     assert_eq!(remove_btns.len(), 3);
     sent_actions.borrow_mut().clear();
     remove_btns[1].emit_clicked();
@@ -3226,16 +3241,6 @@ fn child() {
     assert!(window_focus_inside(&window, &seg_off));
 
     // < 840 px collapses Step 4 7:5 grid to stacked single column.
-    let int_grid = all_widgets(&root)
-        .into_iter()
-        .filter_map(|w| w.downcast::<gtk::Grid>().ok())
-        .find(|g| {
-            g.is_visible()
-                && all_widgets(g.upcast_ref())
-                    .iter()
-                    .any(|w| w.has_css_class("minga-onboarding-integrations-segmented"))
-        })
-        .expect("visible Step 4 grid");
     let int_left_w = int_grid.child_at(0, 0).expect("Step 4 left column");
     let int_right_w = int_grid.child_at(7, 0).expect("Step 4 right column");
     assert_eq!(int_grid.query_child(&int_left_w), (0, 0, 7, 1));
@@ -3246,6 +3251,37 @@ fn child() {
     assert_eq!(int_grid.query_child(&int_right_w), (0, 1, 12, 1));
     window.set_default_size(1160, 820);
     settle(&window);
+
+    // Step 4 controls become insensitive while Finish is running.
+    let finish_running = OnboardingFinishResult {
+        phase: OnboardingFinishPhase::Running,
+        apply_outcome: OnboardingApplyOutcome::Pending,
+        status_text: b"Saving setup...".to_vec(),
+        ..OnboardingFinishResult::default()
+    };
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step4_payload(int_valid, finish_running),
+    );
+    surface.present(&chrome);
+    flush_events();
+    assert!(!seg_off.is_sensitive());
+    assert!(!seg_ro.is_sensitive());
+    assert!(!seg_sessions.is_sensitive());
+    assert!(!ssh_entry.is_sensitive());
+    assert!(!add_server_btn.is_sensitive());
+    for btn in find_buttons_by_class(
+        int_grid.upcast_ref(),
+        "minga-onboarding-integrations-harness-btn",
+    ) {
+        assert!(!btn.is_sensitive());
+    }
+    for btn in find_buttons_by_class(int_grid.upcast_ref(), "minga-onboarding-ai-chip-remove") {
+        assert!(!btn.is_sensitive());
+    }
 
     // 4-step Finish with restart-pending mode and partial harness failure.
     let mut int_partial = int_zero;
