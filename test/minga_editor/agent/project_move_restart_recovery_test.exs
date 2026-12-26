@@ -1,11 +1,11 @@
 defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
-  # Restart may resume a real scratch transfer, including the native filesystem copy.
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   import Minga.Test.ProjectMoveFixture
   import Minga.Test.ProjectMoveSessionGate, only: [blocking_session_loop: 3]
 
   alias Minga.Project
+  alias Minga.Project.MoveCoordinator
   alias Minga.Test.Call
   alias MingaAgent.SessionManager
   alias MingaAgent.SessionManager.SessionStoppedEvent
@@ -20,6 +20,15 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
   alias MingaEditor.State.RenderCorrelation
   alias MingaEditor.UI.NotificationCenter
   alias MingaEditor.UI.Prompt.MoveToProjectConfirm
+
+  @move_coordinator __MODULE__.Claims
+
+  setup_all do
+    start_supervised!({MoveCoordinator, name: @move_coordinator})
+    :ok
+  end
+
+  defp recovery_state(dir), do: portable_state(dir, @move_coordinator)
 
   setup do
     %{tmp_dir: Minga.Test.TempDir.create!()}
@@ -71,7 +80,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
   describe "move restart recovery" do
     test "retains approval when preparation sees a dead session before restart or stop arrives",
          %{tmp_dir: dir} do
-      base_state = make_state(dir)
+      base_state = recovery_state(dir)
 
       # 1. Restart path: old_pid dies while preparing, {:error, :session_unavailable} arrives before session_restarted.
       id_r = "session-dead-prep-restart-#{System.unique_integer([:positive])}"
@@ -171,7 +180,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
         replacement = start_recovery_peer({:project, first})
 
         {executing, attempt} =
-          make_state(dir)
+          recovery_state(dir)
           |> attach_session(id, old)
           |> ConversationWorkflow.open(id)
           |> track_execution(id, old, scratch, first, true)
@@ -221,7 +230,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
 
     test "reports stopped executing move and still observes late worker outcome after terminal stop following scratch acceptance",
          %{tmp_dir: dir} do
-      base_state = make_state(dir)
+      base_state = recovery_state(dir)
 
       outside_base =
         Path.join(
@@ -349,7 +358,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
 
     test "retains and reconciles execution outcome when worker reports session exit before restart event arrives",
          %{tmp_dir: dir} do
-      base_state = make_state(dir)
+      base_state = recovery_state(dir)
 
       outside_base =
         Path.join(
@@ -427,7 +436,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
       target_s = Path.join(dir, "exit-before-stop-target")
 
       {stopping, attempt_s} =
-        make_state(dir)
+        recovery_state(dir)
         |> attach_session(id_s, old_s)
         |> ConversationWorkflow.open(id_s)
         |> track_execution(id_s, old_s, scratch_s, target_s, false)
@@ -455,7 +464,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
         replacement = start_recovery_peer({:project, target})
 
         {executing, attempt} =
-          make_state(dir)
+          recovery_state(dir)
           |> attach_session(id, old)
           |> ConversationWorkflow.open(id)
           |> track_execution(id, old, scratch, target, true)
@@ -509,7 +518,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
         replacement = start_recovery_peer({:project, first})
 
         {executing, attempt} =
-          make_state(dir)
+          recovery_state(dir)
           |> attach_session(id, old)
           |> ConversationWorkflow.open(id)
           |> track_execution(id, old, scratch, first, true)
@@ -601,7 +610,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
       ref = make_ref()
 
       after_exit_3 =
-        make_state(dir)
+        recovery_state(dir)
         |> attach_session(id_3, old_3)
         |> ConversationWorkflow.open(id_3)
         |> EditorState.begin_project_move(id_3, ref)
@@ -656,7 +665,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
 
     test "retains accepted scratch transfer intent across a worker crash and second restart before crash-reconcile completes",
          %{tmp_dir: dir} do
-      base_state = make_state(dir)
+      base_state = recovery_state(dir)
 
       outside_base =
         Path.join(
@@ -754,7 +763,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
       ref = make_ref()
 
       after_exit =
-        make_state(dir)
+        recovery_state(dir)
         |> attach_session(id_1, old_1)
         |> ConversationWorkflow.open(id_1)
         |> EditorState.begin_project_move(id_1, ref)
@@ -854,7 +863,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
         ref = make_ref()
 
         restarting =
-          make_state(dir)
+          recovery_state(dir)
           |> attach_session(id, old)
           |> ConversationWorkflow.open(id)
           |> EditorState.begin_project_move(id, ref)
@@ -923,7 +932,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
 
     test "failed watched scratch transfer for an earlier move is published immediately instead of deferred behind a later move's restart",
          %{tmp_dir: dir} do
-      base_state = make_state(dir)
+      base_state = recovery_state(dir)
 
       outside_base =
         Path.join(
@@ -1033,7 +1042,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
 
     test "restart reconciliation reports both an earlier move's unmoved scratch check and a later interrupted move",
          %{tmp_dir: dir} do
-      base_state = make_state(dir)
+      base_state = recovery_state(dir)
 
       outside_base =
         Path.join(
@@ -1135,7 +1144,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
 
     test "stale restart reconcile result is ignored when the replacement session exits and records newer move recovery before the next restart",
          %{tmp_dir: dir} do
-      base_state = make_state(dir)
+      base_state = recovery_state(dir)
 
       outside_base =
         Path.join(
@@ -1247,7 +1256,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
 
     test "deferred folder resync survives a failed subsequent move and retries when the replacement times out transiently",
          %{tmp_dir: dir} do
-      base_state = make_state(dir)
+      base_state = recovery_state(dir)
 
       outside_base =
         Path.join(
@@ -1342,7 +1351,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
         replacement = start_recovery_peer({:project, target}, :nil_always)
 
         {executing, attempt} =
-          make_state(dir)
+          recovery_state(dir)
           |> attach_session(id, old)
           |> ConversationWorkflow.open(id)
           |> track_execution(id, old, scratch, target, true)
@@ -1506,7 +1515,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
 
     test "request-scoped unresolved failure card is retired on folder resync success and replaced cleanly by definitive outcome",
          %{tmp_dir: dir} do
-      base_state = make_state(dir)
+      base_state = recovery_state(dir)
 
       outside_base =
         Path.join(
@@ -1649,7 +1658,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
 
     test "async restart retry exhaustion and stranded queued move notices schedule a render without a pre-existing timer",
          %{tmp_dir: dir} do
-      base_state = make_state(dir)
+      base_state = recovery_state(dir)
 
       outside_base =
         Path.join(
@@ -1763,7 +1772,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
 
     test "stopped replacement chat after exhausted restart reads publishes a terminal failure card instead of clearing the unresolved warning",
          %{tmp_dir: dir} do
-      base_state = make_state(dir)
+      base_state = recovery_state(dir)
 
       outside_base =
         Path.join(
@@ -2191,7 +2200,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
 
     test "displacing a previous folder-only resync warning retires its unresolved card on replacement restart and direct success",
          %{tmp_dir: dir} do
-      base_state = make_state(dir)
+      base_state = recovery_state(dir)
 
       outside_base =
         Path.join(
@@ -2399,7 +2408,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
         File.mkdir!(canon_b)
 
         {in_flight_a, attempt_a} =
-          make_state(dir)
+          recovery_state(dir)
           |> attach_session(id, old_pid)
           |> ConversationWorkflow.open(id)
           |> track_execution(id, old_pid, scratch, canon_a, move_a_files?)
@@ -2503,7 +2512,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
 
     test "consumes restart reconcile sequence captured at start and preserves read authority when path matches cached root",
          %{tmp_dir: dir} do
-      base_state = make_state(dir)
+      base_state = recovery_state(dir)
 
       outside_base =
         Path.join(
@@ -2605,7 +2614,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
 
     test "retires confirmed chat-only watch even after a newer rejected request displaced restart_pending_project_moves",
          %{tmp_dir: dir} do
-      base_state = make_state(dir)
+      base_state = recovery_state(dir)
 
       outside_base =
         Path.join(
@@ -2719,7 +2728,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
         replacement = start_recovery_peer({:project, replacement_root}, :nil_always)
 
         {executing, attempt} =
-          make_state(dir)
+          recovery_state(dir)
           |> attach_session(id, old)
           |> ConversationWorkflow.open(id)
           |> track_execution(id, old, scratch, target, true)

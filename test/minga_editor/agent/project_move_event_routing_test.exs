@@ -24,7 +24,6 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
   alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.State, as: EditorState
-  alias MingaEditor.State.AgentConnection
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.Conversation
   alias MingaEditor.State.Conversations
@@ -44,36 +43,6 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
   alias MingaEditor.Window
   alias MingaEditor.WindowTree
 
-  defmodule GitFixture do
-    @moduledoc false
-
-    @spec init_repo(Path.t()) :: :ok | {:error, String.t()}
-    def init_repo(path) do
-      git = Path.join(path, ".git")
-
-      result =
-        with :ok <- File.mkdir_p(Path.join(git, "objects")),
-             :ok <- File.mkdir_p(Path.join(git, "refs")) do
-          File.write(Path.join(git, "HEAD"), "ref: refs/heads/main\n")
-        end
-
-      case result do
-        :ok -> :ok
-        {:error, reason} -> {:error, inspect(reason)}
-      end
-    end
-
-    @spec root_for(Path.t()) :: {:ok, Path.t()} | :not_git
-    def root_for(path) do
-      git = Path.join(path, ".git")
-
-      if File.regular?(Path.join(git, "HEAD")) and File.dir?(Path.join(git, "objects")) and
-           File.dir?(Path.join(git, "refs")),
-         do: {:ok, path},
-         else: :not_git
-    end
-  end
-
   @move_coordinator __MODULE__.Claims
 
   setup_all do
@@ -81,18 +50,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
     :ok
   end
 
-  defp routing_state(dir) do
-    state = make_state(dir)
-
-    connection =
-      AgentConnection.with_project_move_io(state.agent_connection,
-        git_backend: GitFixture,
-        preserve_darwin_metadata?: false,
-        move_coordinator: @move_coordinator
-      )
-
-    %{state | agent_connection: connection}
-  end
+  defp routing_state(dir), do: portable_state(dir, @move_coordinator)
 
   setup do
     %{tmp_dir: Minga.Test.TempDir.create!()}
