@@ -197,12 +197,15 @@ public struct OnboardingView: View {
                                     }
 
                                     if activeStepID == "integrations" {
+                                        let isFinishRunning = state.finish?.phase == 1
+                                        let isMcpLocked = isFinishRunning || (state.finish.map { $0.applyOutcome != 0 } ?? false)
                                         OnboardingIntegrationsStepView(
                                             integrations: state.integrations ?? OnboardingIntegrationsSection(),
                                             configPreviewLines: state.configPreviewLines,
                                             contentWidth: contentWidth,
                                             isNarrow: isNarrow,
-                                            isFinishRunning: state.finish?.phase == 1,
+                                            isFinishRunning: isFinishRunning,
+                                            isMcpLocked: isMcpLocked,
                                             keyboard: keyboard,
                                             sendAction: sendAction
                                         )
@@ -335,6 +338,16 @@ public struct OnboardingView: View {
             if isRunning && activeStepID == "integrations" {
                 keyboard.focusedControl = nil
                 sendAction?(.remoteHostFocus(false))
+            }
+        }
+        .onChange(of: state.finish?.applyOutcome != 0) { _, isPostSave in
+            if isPostSave, let focused = keyboard.focusedControl {
+                switch focused {
+                case .mcpMode, .mcpHarness:
+                    keyboard.focusedControl = nil
+                default:
+                    break
+                }
             }
         }
         .onDisappear {
@@ -566,11 +579,14 @@ final class OnboardingKeyboardController {
 
         if activeID == "integrations" {
             let integrations = state.integrations ?? OnboardingIntegrationsSection()
-            for mode: UInt8 in 0...2 {
-                controls.append(.mcpMode(mode))
-            }
-            for harness in integrations.harnesses where harness.selectable {
-                controls.append(.mcpHarness(harness.id))
+            let isMcpLocked = state.finish?.phase == 1 || (state.finish.map { $0.applyOutcome != 0 } ?? false)
+            if !isMcpLocked {
+                for mode: UInt8 in 0...2 {
+                    controls.append(.mcpMode(mode))
+                }
+                for harness in integrations.harnesses where harness.selectable {
+                    controls.append(.mcpHarness(harness.id))
+                }
             }
             controls.append(.remoteHostField)
             if integrations.canAddRemote {
@@ -790,10 +806,14 @@ final class OnboardingKeyboardController {
              .gatewayManualID, .gatewayManualContext, .gatewayManualMaxOutput:
             return false
         case .mcpMode(let mode):
+            let isMcpLocked = state.finish?.phase == 1 || (state.finish.map { $0.applyOutcome != 0 } ?? false)
+            guard !isMcpLocked else { return false }
             sendAction?(.setMcpServer(mode))
             return true
         case .mcpHarness(let id):
-            guard let harness = state.integrations?.harnesses.first(where: { $0.id == id }),
+            let isMcpLocked = state.finish?.phase == 1 || (state.finish.map { $0.applyOutcome != 0 } ?? false)
+            guard !isMcpLocked,
+                  let harness = state.integrations?.harnesses.first(where: { $0.id == id }),
                   harness.selectable else { return false }
             sendAction?(.toggleMcpHarness(harnessID: id))
             return true

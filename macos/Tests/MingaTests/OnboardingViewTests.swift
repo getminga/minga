@@ -1378,4 +1378,78 @@ struct OnboardingViewTests {
 
         policy.detach()
     }
+
+    @Test("Post-Save Finish locks MCP controls while keeping Retry/Open Home available; pre-Save failure stays editable")
+    func stepFourPostSaveMcpLockVsPreSaveFailure() {
+        var sent: [OnboardingView.Action] = []
+        let state = OnboardingState()
+        let controller = OnboardingKeyboardController()
+        controller.sync(state: state, sendAction: { sent.append($0) })
+
+        // Post-Save outcome (applyOutcome != 0): MCP segments and harness checkboxes are omitted and activation is rejected.
+        state.update(snapshot: PreviewFixtures.onboardingIntegrationsSnapshot(
+            mcpMode: 2,
+            finish: OnboardingFinishResult(
+                phase: 2,
+                applyOutcome: 4,
+                statusText: "Saved for next launch",
+                restartSummary: "MCP settings written for :sessions.",
+                canRetry: true,
+                canOpenHome: true,
+                canContinueToHome: false
+            )
+        ))
+        let postSaveControls = controller.orderedControls()
+        #expect(!postSaveControls.contains(.mcpMode(0)))
+        #expect(!postSaveControls.contains(.mcpMode(1)))
+        #expect(!postSaveControls.contains(.mcpMode(2)))
+        #expect(!postSaveControls.contains(.mcpHarness("antigravity")))
+        #expect(!postSaveControls.contains(.mcpHarness("cursor")))
+        #expect(postSaveControls.contains(.retryFailed))
+        #expect(postSaveControls.contains(.openHome))
+
+        let space = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: " ",
+            charactersIgnoringModifiers: " ",
+            isARepeat: false,
+            keyCode: 49
+        )!
+        controller.focusedControl = .mcpMode(0)
+        #expect(!controller.handleKeyDown(space))
+        controller.focusedControl = .mcpHarness("cursor")
+        #expect(!controller.handleKeyDown(space))
+        #expect(sent.isEmpty)
+
+        // Pre-Save failure (phase == 3, applyOutcome == 0): MCP controls remain editable and traversable.
+        state.update(snapshot: PreviewFixtures.onboardingIntegrationsSnapshot(
+            mcpMode: 2,
+            finish: OnboardingFinishResult(
+                phase: 3,
+                applyOutcome: 0,
+                statusText: "Could not save config.exs",
+                recoveryText: "Permission denied writing config.exs",
+                canRetry: true,
+                canOpenHome: false,
+                canContinueToHome: false
+            )
+        ))
+        let preSaveFailControls = controller.orderedControls()
+        #expect(preSaveFailControls.contains(.mcpMode(0)))
+        #expect(preSaveFailControls.contains(.mcpMode(1)))
+        #expect(preSaveFailControls.contains(.mcpMode(2)))
+        #expect(preSaveFailControls.contains(.mcpHarness("antigravity")))
+        #expect(preSaveFailControls.contains(.mcpHarness("cursor")))
+        #expect(preSaveFailControls.contains(.retryFailed))
+        #expect(!preSaveFailControls.contains(.openHome))
+
+        controller.focusedControl = .mcpMode(1)
+        #expect(controller.handleKeyDown(space))
+        #expect(sent.last == .setMcpServer(1))
+    }
 }

@@ -14,6 +14,7 @@ struct OnboardingIntegrationsStepView: View {
     let contentWidth: CGFloat
     let isNarrow: Bool
     var isFinishRunning: Bool = false
+    var isMcpLocked: Bool = false
     let keyboard: OnboardingKeyboardController
     let sendAction: ViewActionHandler<OnboardingView.Action>?
 
@@ -120,6 +121,7 @@ struct OnboardingIntegrationsStepView: View {
             RoundedRectangle(cornerRadius: OnboardingMetrics.cardRadius)
                 .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.cardBorderOpacity), lineWidth: Spacing.pixel)
         )
+        .opacity(isMcpLocked && !isFinishRunning ? OnboardingMetrics.choiceOpacityUnselected : 1.0)
         .anatomyPart("onboarding.mcpCard")
     }
 
@@ -150,8 +152,8 @@ struct OnboardingIntegrationsStepView: View {
                         .contentShape(segmentShape)
                 }
                 .buttonStyle(.plain)
-                .disabled(isFinishRunning)
-                .pointingHandCursor(isEnabled: !isFinishRunning)
+                .disabled(isMcpLocked || isFinishRunning)
+                .pointingHandCursor(isEnabled: !(isMcpLocked || isFinishRunning))
                 .id(OnboardingKeyboardController.Control.mcpMode(item.mode))
                 .onboardingFocusRing(
                     active: keyboard.focusedControl == .mcpMode(item.mode),
@@ -262,8 +264,8 @@ struct OnboardingIntegrationsStepView: View {
             .contentShape(RoundedRectangle(cornerRadius: Radius.md))
         }
         .buttonStyle(.plain)
-        .disabled(isFinishRunning)
-        .pointingHandCursor(isEnabled: !isFinishRunning)
+        .disabled(isMcpLocked || isFinishRunning)
+        .pointingHandCursor(isEnabled: !(isMcpLocked || isFinishRunning))
         .id(OnboardingKeyboardController.Control.mcpHarness(harness.id))
         .onboardingFocusRing(
             active: keyboard.focusedControl == .mcpHarness(harness.id),
@@ -326,7 +328,7 @@ struct OnboardingIntegrationsStepView: View {
         let (label, color, state): (String, Color, SpineState) = {
             switch harness.result {
             case 1: return ("Configured", theme.roleColor(.done), .done)
-            case 2: return ("Failed", theme.roleColor(.failure), .failed)
+            case 2: return (SpineState.failed.word, theme.roleColor(.failure), .failed)
             default: return ("Skipped", theme.roleColor(.textMuted), .waiting)
             }
         }()

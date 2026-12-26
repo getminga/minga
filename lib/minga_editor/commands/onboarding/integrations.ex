@@ -53,7 +53,7 @@ defmodule MingaEditor.Commands.Onboarding.Integrations do
 
   def set_mcp_server(%Onboarding{} = onboarding, mode)
       when mode in [:off, :read_only, :sessions] do
-    if Onboarding.finish_running?(onboarding) do
+    if Onboarding.finish_running?(onboarding) or onboarding.config_saved? do
       onboarding
     else
       %{onboarding | integrations: IntegrationsState.set_mcp_mode(onboarding.integrations, mode)}
@@ -63,7 +63,7 @@ defmodule MingaEditor.Commands.Onboarding.Integrations do
   @doc "Toggles selection for a selectable MCP harness by ID."
   @spec toggle_mcp_harness(Onboarding.t(), String.t()) :: Onboarding.t()
   def toggle_mcp_harness(%Onboarding{} = onboarding, harness_id) when is_binary(harness_id) do
-    if Onboarding.finish_running?(onboarding) do
+    if Onboarding.finish_running?(onboarding) or onboarding.config_saved? do
       onboarding
     else
       %{
