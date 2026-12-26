@@ -1317,7 +1317,7 @@ defmodule MingaEditor.Commands.Onboarding do
           "Setup finished saving and applied #{stores}."
 
         {:ok, %FinishResult{apply_outcome: :saved_for_next_launch}} ->
-          "Setup choices were saved in #{stores}. Restart Minga to apply pending changes."
+          "Setup choices were saved in #{stores}. Restart Minga (SPC q r) to apply pending changes."
 
         {:error, %FinishResult{apply_outcome: :pending}, message} ->
           "Setup save failed after Setup closed: #{message}"

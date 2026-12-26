@@ -1650,10 +1650,10 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert agy.cli_name == "agy"
 
       assert OnboardingExtensions.restart_summary([:claude_bridge]) ==
-               "Restart Minga to activate Claude Code before starting a chat from Home."
+               "Restart Minga (SPC q r) to activate Claude Code before starting a chat from Home."
 
       assert OnboardingExtensions.restart_summary([:minga_antigravity]) ==
-               "Restart Minga to activate Antigravity before starting a chat from Home."
+               "Restart Minga (SPC q r) to activate Antigravity before starting a chat from Home."
     end
 
     test "build_gateway validates through ModelGateway.new/2 and rejects duplicate names and invalid manual limits" do

@@ -364,23 +364,16 @@ defmodule Minga.Application do
     if start_editor?() and is_nil(Minga.CLI.startup_file()), do: Minga.CLI.startup_project_root()
   end
 
-  @spec maybe_prepare_cli_startup() :: :ok
-  defp maybe_prepare_cli_startup do
-    if cli_boot?() do
-      Minga.CLI.prepare_startup(Minga.CLI.argv(), boot_launch())
-    else
-      :ok
-    end
-  end
-
   # How this VM was started decides what a start without a file or folder opens.
   # A source launcher records its launch before the application starts, and that record stands.
   # The standalone release uses the caller's directory. Otherwise the app started the VM with no directory.
-  @spec boot_launch() :: Minga.CLI.launch()
-  defp boot_launch do
-    case Application.get_env(:minga, :cli_launch) do
-      nil -> if standalone_cli?(), do: Minga.CLI.terminal_launch(), else: :app
-      recorded -> recorded
+  @spec maybe_prepare_cli_startup() :: :ok
+  defp maybe_prepare_cli_startup do
+    if cli_boot?() and is_nil(Application.get_env(:minga, :cli_launch)) do
+      launch = if standalone_cli?(), do: Minga.CLI.terminal_launch(), else: :app
+      Minga.CLI.prepare_startup(Minga.CLI.argv(), launch)
+    else
+      :ok
     end
   end
 
