@@ -557,6 +557,8 @@ struct WrappedScrollFixture {
     var groups = [3, 1, 4]
     var fittedRows: UInt16 = 3
     var gutterColumns: UInt16 = 0
+    var layoutGeneration: UInt32 = 1
+    var scrollAck: UInt32 = 0
 
     var rows: [GUIVisualRow] {
         var result: [GUIVisualRow] = []
@@ -591,7 +593,8 @@ struct WrappedScrollFixture {
         GUIScrollPresentation(
             windowId: 1, resetRequired: false, anchorTop: top, anchorLeft: 0, anchorVisualRowOffset: continuation,
             visibleStartLine: top, visibleEndLine: UInt32(groups.count), overscanStartLine: 0,
-            overscanEndLine: UInt32(groups.count), contentEpoch: 8, layoutGeneration: 1, scrollSeq: scrollSeq, isWrapped: true
+            overscanEndLine: UInt32(groups.count), contentEpoch: 8, layoutGeneration: layoutGeneration,
+            scrollSeq: scrollSeq, isWrapped: true, scrollAck: scrollAck
         )
     }
 

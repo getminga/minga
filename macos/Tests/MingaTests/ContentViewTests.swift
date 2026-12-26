@@ -1376,6 +1376,67 @@ struct ContentViewTests {
         }
     }
 
+    @Test("wrapped trackpad scroll restores a pending continuation after a reflow round trip")
+    func wrappedScrollRestoresPendingContinuationAfterReflow() throws {
+        let gui = GUIState()
+        var resetHandler: ((UInt16) -> Void)?
+        let dispatcher = CoreFrameHarness().makeDispatcher(
+            cols: 80, rows: 3, guiState: gui,
+            applicationEffectSink: { effect in
+                if case .scrollPresentationReset(let windowId) = effect { resetHandler?(windowId) }
+            }
+        )
+        let spy = SpyEncoder()
+        let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
+        editor.frame = NSRect(x: 0, y: 0, width: 800, height: 300)
+        resetHandler = { [weak editor] windowId in editor?.resetScrollPresentation(windowId: windowId) }
+
+        func commit(_ frameSeq: UInt32, _ fixture: WrappedScrollFixture, continuation: UInt16 = 0) throws -> CommittedEditorSnapshot {
+            dispatcher.deliver(.beginFrame(frameSeq: frameSeq, baseFrameSeq: frameSeq - 1, generation: 1))
+            if frameSeq == 1 { gui.replaceTheme(slots: completeThemeSlots()) }
+            dispatcher.deliver(.guiWindowContent(data: try fixture.content(top: 0, continuation: continuation)))
+            dispatcher.deliver(.guiResidentSemantics(data: fixture.semantics(rows: fixture.rows)))
+            dispatcher.deliver(.commitFrame(frameSeq: frameSeq, seq: 0))
+            let snapshot = try #require(dispatcher.committedEditorSnapshot)
+            try #require(snapshot.frameSeq == frameSeq)
+            return snapshot
+        }
+
+        func displayedRank(_ snapshot: CommittedEditorSnapshot) throws -> Int {
+            let anchor = try #require(snapshot.content(for: 1)?.wrappedResidentAnchor)
+            return anchor + editor.prepareLocalScrollPresentationForTesting(committedSnapshot: snapshot).unconfirmedLines
+        }
+
+        let narrow = WrappedScrollFixture(groups: [2, 1, 1, 1])
+        let start = try commit(1, narrow)
+        dispatcher.promoteVisibleEditorSnapshot(start)
+        let pitch = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: start).cellHeight
+        trackpadSample(editor, points: pitch, phase: .began)
+        guard case let .scrollBatch(_, _, _, _, seq, _, offset, _, _, _, _) = spy.actions.last else {
+            Issue.record("Expected a scroll intent for the wrapped continuation")
+            return
+        }
+        #expect(offset == 1)
+        #expect(try displayedRank(start) == 1)
+
+        let wide = try commit(2, WrappedScrollFixture(groups: [1, 1, 1, 1], layoutGeneration: 2))
+        #expect(try displayedRank(wide) == 0)
+
+        var returned = narrow
+        returned.layoutGeneration = 3
+        let narrowAgain = try commit(3, returned)
+        #expect(try displayedRank(narrowAgain) == 1)
+        dispatcher.promoteVisibleEditorSnapshot(narrowAgain)
+        trackpadSample(editor, phase: .ended)
+        #expect(try displayedRank(narrowAgain) == 1)
+
+        returned.scrollAck = seq
+        let acknowledged = try commit(4, returned, continuation: 1)
+        #expect(try displayedRank(acknowledged) == 1)
+        #expect(editor.prepareLocalScrollPresentationForTesting(committedSnapshot: acknowledged).presentation == nil)
+        #expect(spy.actions.filter { if case .scrollBatch = $0 { true } else { false } }.count == 1)
+    }
+
     @Test("a wrapped trackpad scroll goes past the end until the last line's first row is at the top, and the BEAM's echo keeps the view")
     func wrappedTrackpadScrollsPastTheEnd() throws {
         let gui = GUIState()

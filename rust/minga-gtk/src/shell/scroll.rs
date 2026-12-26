@@ -360,13 +360,14 @@ impl VerticalScrollState {
         pending.last_committed_anchor_top = scroll.anchor_top;
 
         if source.window().mode() != StoreMode::Windowed {
-            let Some((_, clamped_offset)) =
-                source.resident_clamped_rank(pending.anchor_line, pending.anchor_offset)
-            else {
+            // A reflow can temporarily hide a continuation. Keep the requested offset until acknowledgement.
+            if source
+                .resident_clamped_rank(pending.anchor_line, pending.anchor_offset)
+                .is_none()
+            {
                 outcome.reset_remainder = true;
                 return outcome;
-            };
-            pending.anchor_offset = clamped_offset;
+            }
         } else if !pending.windowed_fallback_batches.is_empty() {
             pending
                 .windowed_fallback_batches
