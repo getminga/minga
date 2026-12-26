@@ -5,10 +5,16 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoderTest do
   alias Minga.Frontend.Adapter.GUI.OnboardingEncoder
   alias Minga.RenderModel.UI.Onboarding
   alias Minga.RenderModel.UI.Onboarding.AppearanceSection
+  alias Minga.RenderModel.UI.Onboarding.AiSection
   alias Minga.RenderModel.UI.Onboarding.ConfigPreviewLine
   alias Minga.RenderModel.UI.Onboarding.EditingModelOption
+  alias Minga.RenderModel.UI.Onboarding.ExtensionOption
+  alias Minga.RenderModel.UI.Onboarding.ExtrasSection
+  alias Minga.RenderModel.UI.Onboarding.FinishResult
+  alias Minga.RenderModel.UI.Onboarding.FinishTask
   alias Minga.RenderModel.UI.Onboarding.FontOption
   alias Minga.RenderModel.UI.Onboarding.Header
+  alias Minga.RenderModel.UI.Onboarding.IntegrationsSection
   alias Minga.RenderModel.UI.Onboarding.KeyHint
   alias Minga.RenderModel.UI.Onboarding.KeysSection
   alias Minga.RenderModel.UI.Onboarding.Nav
@@ -392,6 +398,102 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoderTest do
 
     assert_no_raw_secret_keys(running["expected"])
     assert_no_raw_secret_keys(git_failed["expected"])
+  end
+
+  test "encodes active extras section with extension options and all 7 finish task statuses" do
+    model = %Onboarding{
+      visible?: true,
+      step_index: 4,
+      steps: [],
+      header: %Header{status_label: "5 of 5"},
+      keys: %KeysSection{},
+      appearance: %AppearanceSection{},
+      config_preview_lines: [],
+      nav: %Nav{},
+      ai: %AiSection{},
+      finish: %FinishResult{phase: :running},
+      integrations: %IntegrationsSection{},
+      extras: %ExtrasSection{
+        install_cli?: true,
+        cli_already_installed?: false,
+        cli_status_note: "Symlinks minga into ~/.local/bin/minga.",
+        approval_mode: :all_preserved,
+        sandbox_enabled?: true,
+        sandbox_available?: false,
+        sandbox_status_note: "Sandbox unavailable; running unconfined with warning.",
+        sandbox_tooltip: "Uses Seatbelt or bubblewrap.",
+        extension_source: :git,
+        extensions: [
+          %ExtensionOption{
+            id: "git_extended",
+            label: "GitExtended",
+            recommended?: true,
+            selected?: true,
+            supports_hex?: false,
+            supported_sources_note: "Git only until a compatible Hex release is confirmed."
+          }
+        ],
+        finish_tasks: [
+          %FinishTask{
+            id: "save_config",
+            label: "Save config.exs",
+            status: :done,
+            detail: "Saved"
+          },
+          %FinishTask{id: "apply_config", label: "Apply settings", status: :running, detail: ""},
+          %FinishTask{
+            id: "extensions",
+            label: "Save extensions",
+            status: :saved_for_next_launch,
+            detail: "Saved for next launch"
+          },
+          %FinishTask{
+            id: "ssh_bootstrap",
+            label: "Bootstrap remote hosts",
+            status: :background,
+            detail: "Continuing in background"
+          },
+          %FinishTask{
+            id: "mcp_harnesses",
+            label: "Register MCP harnesses",
+            status: :blocked,
+            detail: "Waiting"
+          },
+          %FinishTask{
+            id: "cli_launcher",
+            label: "Install minga CLI",
+            status: :failed,
+            detail: "EACCES"
+          },
+          %FinishTask{id: "queued", label: "Pending task", status: :pending, detail: ""}
+        ]
+      }
+    }
+
+    wire = OnboardingEncoder.to_wire(model)
+    assert wire.extras.install_cli == 1
+    assert wire.extras.cli_already_installed == 0
+    assert wire.extras.approval_mode == :all_preserved
+    assert wire.extras.sandbox_enabled == 1
+    assert wire.extras.sandbox_available == 0
+    assert wire.extras.extension_source == :git
+
+    assert [%{id: "git_extended", recommended: 1, selected: 1, supports_hex: 0}] =
+             wire.extras.extensions
+
+    assert Enum.map(wire.extras.finish_tasks, & &1.status) == [
+             :done,
+             :running,
+             :saved_for_next_launch,
+             :background,
+             :blocked,
+             :failed,
+             :pending
+           ]
+
+    encoded = OnboardingEncoder.encode_command(model)
+    assert is_binary(encoded) and byte_size(encoded) > 5
+    assert_no_raw_secret_keys(wire)
   end
 
   test "encodes active ai and finish sections without raw secrets" do

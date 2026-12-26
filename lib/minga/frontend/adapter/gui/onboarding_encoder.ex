@@ -13,7 +13,10 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoder do
   alias Minga.RenderModel.UI.Onboarding.AppleIntelligence
   alias Minga.RenderModel.UI.Onboarding.ConfigPreviewLine
   alias Minga.RenderModel.UI.Onboarding.EditingModelOption
+  alias Minga.RenderModel.UI.Onboarding.ExtensionOption
+  alias Minga.RenderModel.UI.Onboarding.ExtrasSection
   alias Minga.RenderModel.UI.Onboarding.FinishResult
+  alias Minga.RenderModel.UI.Onboarding.FinishTask
   alias Minga.RenderModel.UI.Onboarding.FontOption
   alias Minga.RenderModel.UI.Onboarding.Gateway
   alias Minga.RenderModel.UI.Onboarding.GatewayModel
@@ -143,7 +146,7 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoder do
       finish: encode_finish(model.finish),
       font_selection_seq: model.font_selection_seq,
       integrations: encode_integrations(model.integrations),
-      extras: inactive_extras()
+      extras: encode_extras(model.extras)
     }
   end
 
@@ -499,6 +502,45 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoder do
       remote_draft: "",
       can_add_remote: 0,
       remote_error: ""
+    }
+  end
+
+  @spec encode_extras(ExtrasSection.t()) :: map()
+  defp encode_extras(%ExtrasSection{} = extras) do
+    %{
+      install_cli: bool_byte(extras.install_cli?),
+      cli_already_installed: bool_byte(extras.cli_already_installed?),
+      cli_status_note: extras.cli_status_note,
+      approval_mode: extras.approval_mode,
+      sandbox_enabled: bool_byte(extras.sandbox_enabled?),
+      sandbox_available: bool_byte(extras.sandbox_available?),
+      sandbox_status_note: extras.sandbox_status_note,
+      sandbox_tooltip: extras.sandbox_tooltip,
+      extension_source: extras.extension_source,
+      extensions: Enum.map(extras.extensions, &encode_extension_option/1),
+      finish_tasks: Enum.map(extras.finish_tasks, &encode_finish_task/1)
+    }
+  end
+
+  @spec encode_extension_option(ExtensionOption.t()) :: map()
+  defp encode_extension_option(%ExtensionOption{} = ext) do
+    %{
+      id: ext.id,
+      label: ext.label,
+      recommended: bool_byte(ext.recommended?),
+      selected: bool_byte(ext.selected?),
+      supports_hex: bool_byte(ext.supports_hex?),
+      supported_sources_note: ext.supported_sources_note
+    }
+  end
+
+  @spec encode_finish_task(FinishTask.t()) :: map()
+  defp encode_finish_task(%FinishTask{} = task) do
+    %{
+      id: task.id,
+      label: task.label,
+      status: task.status,
+      detail: task.detail
     }
   end
 

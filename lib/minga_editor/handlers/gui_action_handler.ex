@@ -630,6 +630,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
       "remote_host_remove" ->
         Commands.Onboarding.remote_host_remove(state, payload)
 
+      "toggle_extension" ->
+        Commands.Onboarding.toggle_extension(state, payload)
+
       _unknown ->
         state
     end
@@ -2285,6 +2288,22 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   defp dispatch_onboarding_surface_action(state, "remote_host_add", 0),
     do: Commands.Onboarding.remote_host_add(state)
+
+  defp dispatch_onboarding_surface_action(state, "set_install_cli", enabled)
+       when enabled in 0..1,
+       do: Commands.Onboarding.set_install_cli(state, enabled)
+
+  defp dispatch_onboarding_surface_action(state, "set_agent_approval", mode)
+       when mode in 0..2,
+       do: Commands.Onboarding.set_agent_approval(state, mode)
+
+  defp dispatch_onboarding_surface_action(state, "set_sandbox_enabled", enabled)
+       when enabled in 0..1,
+       do: Commands.Onboarding.set_sandbox_enabled(state, enabled)
+
+  defp dispatch_onboarding_surface_action(state, "set_extension_source", source)
+       when source in 0..1,
+       do: Commands.Onboarding.set_extension_source(state, source)
 
   defp dispatch_onboarding_surface_action(state, _action_id, _row_id), do: state
 

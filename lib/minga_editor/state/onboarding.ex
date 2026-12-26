@@ -25,10 +25,11 @@ defmodule MingaEditor.State.Onboarding do
   alias MingaAgent.Credentials.Secret
   alias MingaAgent.ModelGateway
 
+  alias MingaEditor.State.Onboarding.Extras
   alias MingaEditor.State.Onboarding.Integrations
 
   @steps [:keys, :appearance]
-  @all_supported_steps [:keys, :appearance, :ai, :integrations]
+  @all_supported_steps [:keys, :appearance, :ai, :integrations, :extras]
   @min_font_size 6
   @max_font_size 72
   @bundled_fonts []
@@ -42,7 +43,7 @@ defmodule MingaEditor.State.Onboarding do
     %ApiKeyProvider{id: "google", label: "Google", placeholder: "Google API key"}
   ]
 
-  @type step_id :: :keys | :appearance | :ai | :integrations
+  @type step_id :: :keys | :appearance | :ai | :integrations | :extras
   @type origin :: :first_run | :setup
   @type platform :: :macos | :gtk4 | atom()
   @type custom_font_status :: AppearanceSection.custom_font_status()
@@ -56,6 +57,8 @@ defmodule MingaEditor.State.Onboarding do
           required(:font_size_override) => pos_integer() | nil,
           optional(:agent_model) => String.t() | nil,
           optional(:mcp_server) => Integrations.mcp_mode(),
+          optional(:agent_tool_approval) => :none | :destructive | :all,
+          optional(:agent_sandbox_enabled) => boolean(),
           optional(:preview_seqs) => %{atom() => pos_integer()}
         }
 
@@ -149,7 +152,9 @@ defmodule MingaEditor.State.Onboarding do
           loader_applied?: boolean(),
           gateway_saved?: boolean(),
           # Integrations state
-          integrations: Integrations.t()
+          integrations: Integrations.t(),
+          # Extras state
+          extras: Extras.t()
         }
 
   @type saved_attempt :: %{
@@ -160,6 +165,7 @@ defmodule MingaEditor.State.Onboarding do
           changed_extensions: [OnboardingExtensions.extension_id()],
           added_extensions: [OnboardingExtensions.extension_id()],
           removed_extensions: [OnboardingExtensions.extension_id()],
+          switched_extensions: [OnboardingExtensions.extension_id()],
           gateway_saved?: boolean()
         }
 
@@ -231,7 +237,8 @@ defmodule MingaEditor.State.Onboarding do
             config_saved?: false,
             loader_applied?: false,
             gateway_saved?: false,
-            integrations: %Integrations{}
+            integrations: %Integrations{},
+            extras: %Extras{}
 
   @doc "Returns the ordered list of steps exposed on desktop platforms by default."
   @spec steps() :: [step_id()]
@@ -349,6 +356,16 @@ defmodule MingaEditor.State.Onboarding do
         remote_hosts: Keyword.get(opts, :remote_hosts, [])
       )
 
+    extras =
+      Extras.new(
+        saved_wizard_approval: Map.get(hydrated.options, :agent_tool_approval),
+        current_approval: Map.get(snapshot, :agent_tool_approval),
+        saved_wizard_sandbox: Map.get(hydrated.options, :agent_sandbox_enabled),
+        current_sandbox: Map.get(snapshot, :agent_sandbox_enabled),
+        sandbox_fail_if_unavailable: Keyword.get(opts, :sandbox_fail_if_unavailable, false),
+        hydrated_extensions: hydrated.extensions
+      )
+
     {font_family, custom_selected?, custom_text} =
       reconcile_font_choice(
         origin,
@@ -404,7 +421,8 @@ defmodule MingaEditor.State.Onboarding do
       gateway_expanded?: false,
       gateway_has_existing?: MapSet.size(existing_gateways) > 0,
       gateway_existing_names: existing_gateways,
-      integrations: integrations
+      integrations: integrations,
+      extras: extras
     }
   end
 
@@ -467,20 +485,26 @@ defmodule MingaEditor.State.Onboarding do
       String.contains?(message, "left in place")
   end
 
-  @doc "Returns true when Finish should run through the shared Step 3/4 `FinishRunner` rather than the pure Slice 1 `OnboardingSave` path."
+  @finish_runner_opts [
+    :loader_server,
+    :hold_finish_result?,
+    :reload_fun,
+    :restart_reason_fun,
+    :claim_gateway_fun,
+    :after_credential_hook,
+    :on_saved_fun,
+    :reconfigure_mcp_fun,
+    :mcp_apply_fun,
+    :cli_install_fun,
+    :cli_inspect_fun,
+    :sandbox_probe_fun
+  ]
+
+  @doc "Returns true when Finish should run through the shared Step 3/4/5 `FinishRunner` rather than the pure Slice 1 `OnboardingSave` path."
   @spec step3_finish?(t(), keyword()) :: boolean()
   def step3_finish?(%__MODULE__{steps: steps}, opts) do
-    :ai in steps or
-      :integrations in steps or
-      Keyword.has_key?(opts, :loader_server) or
-      Keyword.has_key?(opts, :hold_finish_result?) or
-      Keyword.has_key?(opts, :reload_fun) or
-      Keyword.has_key?(opts, :restart_reason_fun) or
-      Keyword.has_key?(opts, :claim_gateway_fun) or
-      Keyword.has_key?(opts, :after_credential_hook) or
-      Keyword.has_key?(opts, :on_saved_fun) or
-      Keyword.has_key?(opts, :reconfigure_mcp_fun) or
-      Keyword.has_key?(opts, :mcp_apply_fun)
+    Enum.any?(steps, &(&1 in [:ai, :integrations, :extras])) or
+      Enum.any?(@finish_runner_opts, &Keyword.has_key?(opts, &1))
   end
 
   @doc "Returns true while Finish is actively running (locking navigation and duplicate submissions)."
@@ -549,6 +573,7 @@ defmodule MingaEditor.State.Onboarding do
     base
     |> maybe_put_agent_model(state)
     |> maybe_put_mcp_server(state)
+    |> maybe_put_extras_options(state)
   end
 
   @spec maybe_put_agent_model(OnboardingWriter.options_map(), t()) ::
@@ -584,6 +609,43 @@ defmodule MingaEditor.State.Onboarding do
     end
   end
 
+  @spec maybe_put_extras_options(OnboardingWriter.options_map(), t()) ::
+          OnboardingWriter.options_map()
+  defp maybe_put_extras_options(base, %__MODULE__{steps: steps, extras: extras} = state) do
+    if :extras in steps do
+      base
+      |> maybe_put_approval(state.origin, extras)
+      |> maybe_put_sandbox(state.origin, extras)
+    else
+      base
+    end
+  end
+
+  @spec maybe_put_approval(OnboardingWriter.options_map(), origin(), Extras.t()) ::
+          OnboardingWriter.options_map()
+  defp maybe_put_approval(base, origin, %Extras{} = extras) do
+    cond do
+      extras.approval_touched? ->
+        Map.put(base, :agent_tool_approval, Extras.approval_mode_to_option(extras.approval_mode))
+
+      origin == :first_run and extras.approval_mode != :all_preserved ->
+        Map.put(base, :agent_tool_approval, Extras.approval_mode_to_option(extras.approval_mode))
+
+      true ->
+        base
+    end
+  end
+
+  @spec maybe_put_sandbox(OnboardingWriter.options_map(), origin(), Extras.t()) ::
+          OnboardingWriter.options_map()
+  defp maybe_put_sandbox(base, origin, %Extras{} = extras) do
+    if extras.sandbox_touched? or origin == :first_run do
+      Map.put(base, :agent_sandbox_enabled, extras.sandbox_enabled?)
+    else
+      base
+    end
+  end
+
   @doc "Returns the complete `OnboardingWriter.managed_changes()` map for preview and Finish."
   @spec draft_changes(t()) :: OnboardingWriter.managed_changes()
   def draft_changes(%__MODULE__{} = state) do
@@ -597,18 +659,9 @@ defmodule MingaEditor.State.Onboarding do
         []
       end
 
-    add_extensions =
-      state.selected_plugins
-      |> MapSet.difference(state.initial_plugins)
-      |> MapSet.to_list()
-      |> Enum.sort()
-
-    remove_extensions =
-      state.initial_plugins
-      |> MapSet.difference(state.selected_plugins)
-      |> MapSet.to_list()
-      |> Enum.sort()
-
+    add_extensions = added_extensions(state)
+    remove_extensions = removed_extensions(state)
+    switch_extensions = switched_extensions(state)
     new_gateway = verified_gateway_struct(state)
 
     %{
@@ -616,12 +669,13 @@ defmodule MingaEditor.State.Onboarding do
       clear_options: clear_options,
       add_extensions: add_extensions,
       remove_extensions: remove_extensions,
-      extension_source: :hex,
+      switch_extensions: switch_extensions,
+      extension_source: state.extras.extension_source,
       new_gateway: new_gateway
     }
   end
 
-  @doc "Returns curated AI extension IDs newly selected in this wizard session."
+  @doc "Returns curated AI/editor extension IDs newly selected in this wizard session."
   @spec added_extensions(t()) :: [OnboardingExtensions.extension_id()]
   def added_extensions(%__MODULE__{} = state) do
     state.selected_plugins
@@ -630,7 +684,7 @@ defmodule MingaEditor.State.Onboarding do
     |> Enum.sort()
   end
 
-  @doc "Returns curated AI extension IDs deselected in this wizard session."
+  @doc "Returns curated AI/editor extension IDs deselected in this wizard session."
   @spec removed_extensions(t()) :: [OnboardingExtensions.extension_id()]
   def removed_extensions(%__MODULE__{} = state) do
     state.initial_plugins
@@ -639,11 +693,16 @@ defmodule MingaEditor.State.Onboarding do
     |> Enum.sort()
   end
 
-  @doc "Returns the sorted union of added and removed curated extension IDs."
+  @doc "Returns existing selected extensions whose source is being switched between Hex and Git."
+  @spec switched_extensions(t()) :: [OnboardingExtensions.extension_id()]
+  def switched_extensions(%__MODULE__{} = state) do
+    Extras.switched_extensions(state.extras, state.initial_plugins, state.selected_plugins)
+  end
+
+  @doc "Returns the sorted union of added, removed, and source-switched curated extension IDs."
   @spec changed_extensions(t()) :: [OnboardingExtensions.extension_id()]
   def changed_extensions(%__MODULE__{} = state) do
-    added_extensions(state)
-    |> Kernel.++(removed_extensions(state))
+    (added_extensions(state) ++ removed_extensions(state) ++ switched_extensions(state))
     |> Enum.uniq()
     |> Enum.sort()
   end
@@ -1543,7 +1602,8 @@ defmodule MingaEditor.State.Onboarding do
       can_continue_to_home?: saved?
     }
 
-    set_finish_result(state, result)
+    %{state | extras: Extras.mark_tasks_after_crash(state.extras, saved?)}
+    |> set_finish_result(result)
   end
 
   @doc "Splits a newline-delimited UTF-8 font list, trims whitespace, and removes empty entries."

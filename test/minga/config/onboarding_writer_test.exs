@@ -6,6 +6,7 @@ defmodule Minga.Config.OnboardingWriterTest do
 
   @moduletag timeout: 30_000
 
+  alias Minga.Config.OnboardingExtensions
   alias Minga.Config.OnboardingWriter
 
   describe "generate_fresh/1" do
@@ -1885,6 +1886,86 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert mcp_line != nil
       assert mcp_line.twist_kind == :single
       assert Enum.map_join(mcp_line.tokens, "", & &1.text) =~ ":mcp_server"
+    end
+  end
+
+  describe "Step 5 Extras options, catalog-driven extensions, and source switching" do
+    test "catalog offers :hex only where a compatible Hex release is confirmed" do
+      assert OnboardingExtensions.supports_hex?(:claude_bridge)
+      refute OnboardingExtensions.supports_hex?(:minga_antigravity)
+      refute OnboardingExtensions.supports_hex?(:minga_git_extended)
+      refute OnboardingExtensions.supports_hex?(:minga_org)
+      refute OnboardingExtensions.supports_hex?(:minga_knowledge_graph)
+
+      assert {:ok, [hex: "minga_claude_bridge", app: :minga_claude_bridge, version: "~> 0.1"]} =
+               OnboardingExtensions.default_opts(:claude_bridge, :hex)
+
+      assert {:ok, [git: "https://github.com/getminga/minga-antigravity"]} =
+               OnboardingExtensions.default_opts(:minga_antigravity, :hex)
+
+      assert {:ok, [git: "https://github.com/getminga/minga-git-extended"]} =
+               OnboardingExtensions.default_opts(:minga_git_extended, :hex)
+    end
+
+    test "hydrates, preserves untouched safety policies, switches extension sources, and computes Step 5 twist" do
+      existing = """
+      use Minga.Config
+
+      # BEGIN minga onboarding (managed by :setup)
+      Elixir.Minga.Config.set(:editing_model, :vim)
+      Elixir.Minga.Config.set(:agent_tool_approval, :all)
+      Elixir.Minga.Config.set(:agent_sandbox_enabled, true)
+      Elixir.Minga.Config.extension(:claude_bridge, hex: "minga_claude_bridge", app: :minga_claude_bridge, version: "~> 0.1")
+      Elixir.Minga.Config.extension(:minga_org, git: "https://github.com/getminga/minga-org")
+      # END minga onboarding
+      """
+
+      hydrated = OnboardingWriter.hydrate_source(existing)
+      assert hydrated.options.agent_tool_approval == :all
+      assert hydrated.options.agent_sandbox_enabled == true
+      assert OnboardingExtensions.source_of_line(hydrated.extensions.claude_bridge) == :hex
+      assert OnboardingExtensions.source_of_line(hydrated.extensions.minga_org) == :git
+
+      # Font-only edit leaves safety policies and extension sources verbatim.
+      {:ok, preserved} = OnboardingWriter.plan_source(existing, %{options: %{font_size: 16}})
+      assert preserved =~ "Elixir.Minga.Config.set(:agent_tool_approval, :all)"
+      assert preserved =~ "Elixir.Minga.Config.set(:agent_sandbox_enabled, true)"
+      assert preserved =~ ~s(hex: "minga_claude_bridge")
+      assert preserved =~ ~s(git: "https://github.com/getminga/minga-org")
+
+      # Explicit source switch replaces only the named extension.
+      {:ok, switched} =
+        OnboardingWriter.plan_source(existing, %{
+          switch_extensions: [:claude_bridge],
+          extension_source: :git,
+          add_extensions: [:minga_git_extended]
+        })
+
+      assert switched =~ ~s(git: "https://github.com/getminga/minga-claude-bridge")
+      refute switched =~ ~s(hex: "minga_claude_bridge")
+      assert switched =~ ~s(git: "https://github.com/getminga/minga-git-extended")
+
+      assert :agent_tool_approval in OnboardingWriter.overlay_keys_to_clear(%{
+               agent_tool_approval: :destructive
+             })
+
+      assert :agent_sandbox_enabled in OnboardingWriter.overlay_keys_to_clear(%{
+               agent_sandbox_enabled: false
+             })
+
+      lines =
+        OnboardingWriter.preview_lines(
+          %{agent_tool_approval: :destructive, agent_sandbox_enabled: true},
+          :extras,
+          changes: %{
+            options: %{agent_tool_approval: :destructive, agent_sandbox_enabled: true},
+            add_extensions: [:minga_git_extended],
+            extension_source: :git
+          }
+        )
+
+      extras_lines = Enum.filter(lines, & &1.is_active_step?)
+      assert Enum.map(extras_lines, & &1.twist_kind) == [:head, :body, :last]
     end
   end
 
