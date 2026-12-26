@@ -39,8 +39,17 @@ defmodule Minga.Distribution.Config do
   @doc "Atomically inserts or updates a host entry in `path` with mode `0600` without clobbering existing hosts."
   @spec upsert(String.t(), server_entry()) :: :ok | {:error, term()}
   def upsert(path, entry) when is_binary(path) do
-    with {:ok, normalized_entry} <- validate_single_entry(entry),
-         {:ok, existing} <- load_strict(path) do
+    with {:ok, normalized_entry} <- validate_single_entry(entry) do
+      lock_id = {{__MODULE__, :upsert, Path.expand(path)}, self()}
+
+      # shortcut: :global.trans serializes read-modify-write within one BEAM node; cross-OS-process locking is out of scope for onboarding
+      :global.trans(lock_id, fn -> upsert_locked(path, normalized_entry) end)
+    end
+  end
+
+  @spec upsert_locked(String.t(), server_entry()) :: :ok | {:error, term()}
+  defp upsert_locked(path, normalized_entry) do
+    with {:ok, existing} <- load_strict(path) do
       updated = upsert_entry(existing, normalized_entry)
       write_atomic_private(path, format_entries(updated))
     end

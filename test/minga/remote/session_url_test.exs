@@ -11,7 +11,28 @@ defmodule Minga.Remote.SessionURLTest do
     assert url.port == 2222
     assert url.path == "/work/app"
     assert SessionURL.ssh_target(url) == "dev@box.example"
-    assert SessionURL.server_name(url) == "dev@box.example"
+    assert SessionURL.server_name(url) == "dev@box.example:2222"
+  end
+
+  test "keeps unspecified port, port 22, and custom port server_name identities distinct" do
+    {:ok, unspecified} = SessionURL.parse("ssh://dev@box", require_path?: false)
+    {:ok, explicit_22} = SessionURL.parse("ssh://dev@box:22", require_path?: false)
+    {:ok, explicit_2222} = SessionURL.parse("ssh://dev@box:2222", require_path?: false)
+    {:ok, host_only} = SessionURL.parse("ssh://box", require_path?: false)
+    {:ok, host_only_port} = SessionURL.parse("ssh://box:2222", require_path?: false)
+
+    assert SessionURL.server_name(unspecified) == "dev@box"
+    assert SessionURL.server_name(explicit_22) == "dev@box:22"
+    assert SessionURL.server_name(explicit_2222) == "dev@box:2222"
+    assert SessionURL.server_name(host_only) == "box"
+    assert SessionURL.server_name(host_only_port) == "box:2222"
+
+    assert Enum.uniq([
+             SessionURL.server_name(unspecified),
+             SessionURL.server_name(explicit_22),
+             SessionURL.server_name(explicit_2222)
+           ])
+           |> length() == 3
   end
 
   test "requires an ssh scheme and host" do

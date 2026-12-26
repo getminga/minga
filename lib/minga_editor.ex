@@ -569,6 +569,7 @@ defmodule MingaEditor do
   defp sensitive_onboarding_message?({:onboarding_finish_saved, _, _, _}), do: true
   defp sensitive_onboarding_message?({:onboarding_finish_result, _, _}), do: true
   defp sensitive_onboarding_message?({:onboarding_finish_result, _, _, _}), do: true
+  defp sensitive_onboarding_message?({:onboarding_finish_result, _, _, _, _}), do: true
   defp sensitive_onboarding_message?({:onboarding_oauth_result, _, _}), do: true
   defp sensitive_onboarding_message?({:onboarding_oauth_outcome, _, _}), do: true
   defp sensitive_onboarding_message?({:onboarding_gateway_verify_result, _, _, _}), do: true
@@ -1769,6 +1770,13 @@ defmodule MingaEditor do
     {:noreply, Renderer.render_or_async(new_state)}
   end
 
+  def handle_info({:onboarding_finish_result, ref, outcome, saved_digest, step_meta}, state) do
+    new_state =
+      Commands.Onboarding.handle_finish_result(state, ref, outcome, [], saved_digest, step_meta)
+
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
   def handle_info({:onboarding_finish_result, ref, outcome, saved_digest}, state) do
     new_state = Commands.Onboarding.handle_finish_result(state, ref, outcome, [], saved_digest)
     {:noreply, Renderer.render_or_async(new_state)}
@@ -1776,6 +1784,18 @@ defmodule MingaEditor do
 
   def handle_info({:onboarding_finish_result, ref, outcome}, state) do
     new_state = Commands.Onboarding.handle_finish_result(state, ref, outcome)
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
+  # ── Onboarding Step 4 async results (#6174) ─────────────────────────────
+
+  def handle_info({:onboarding_mcp_probe, ref, result}, state) do
+    new_state = Commands.Onboarding.handle_mcp_probe(state, ref, result)
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
+  def handle_info({:onboarding_remote_bootstrap_result, host_id, result}, state) do
+    new_state = Commands.Onboarding.handle_remote_bootstrap_result(state, host_id, result)
     {:noreply, Renderer.render_or_async(new_state)}
   end
 

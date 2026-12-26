@@ -37,7 +37,7 @@ defmodule Minga.Remote.Target do
   def from_session_url(%SessionURL{} = url, config_path \\ nil) do
     entries = load_entries(config_path)
     server_name = SessionURL.server_name(url)
-    entry = find_by_name(entries, server_name) || find_by_name(entries, url.host)
+    entry = lookup_entry(entries, url, server_name)
 
     %__MODULE__{
       ssh_url: url,
@@ -66,9 +66,19 @@ defmodule Minga.Remote.Target do
   defp resolve_ssh_input(input, entries) do
     with {:ok, url} <- parse_host_string(input) do
       server_name = SessionURL.server_name(url)
-      entry = find_by_name(entries, server_name) || find_by_name(entries, url.host)
+      entry = lookup_entry(entries, url, server_name)
       {:ok, %__MODULE__{ssh_url: url, server_name: server_name, server_entry: entry}}
     end
+  end
+
+  @spec lookup_entry([Config.server_entry()], SessionURL.t(), String.t()) ::
+          Config.server_entry() | nil
+  defp lookup_entry(entries, %SessionURL{port: nil} = url, server_name) do
+    find_by_name(entries, server_name) || find_by_name(entries, url.host)
+  end
+
+  defp lookup_entry(entries, %SessionURL{}, server_name) do
+    find_by_name(entries, server_name)
   end
 
   @spec parse_host_string(String.t()) :: {:ok, SessionURL.t()} | {:error, term()}

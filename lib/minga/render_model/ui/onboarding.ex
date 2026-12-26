@@ -10,6 +10,7 @@ defmodule Minga.RenderModel.UI.Onboarding do
   alias Minga.RenderModel.UI.Onboarding.ConfigPreviewLine
   alias Minga.RenderModel.UI.Onboarding.FinishResult
   alias Minga.RenderModel.UI.Onboarding.Header
+  alias Minga.RenderModel.UI.Onboarding.IntegrationsSection
   alias Minga.RenderModel.UI.Onboarding.KeysSection
   alias Minga.RenderModel.UI.Onboarding.Nav
   alias Minga.RenderModel.UI.Onboarding.Step
@@ -25,7 +26,8 @@ defmodule Minga.RenderModel.UI.Onboarding do
           nav: Nav.t(),
           ai: AiSection.t(),
           finish: FinishResult.t(),
-          font_selection_seq: non_neg_integer()
+          font_selection_seq: non_neg_integer(),
+          integrations: IntegrationsSection.t()
         }
 
   defstruct visible?: false,
@@ -38,7 +40,8 @@ defmodule Minga.RenderModel.UI.Onboarding do
             nav: %Nav{},
             ai: %AiSection{},
             finish: %FinishResult{},
-            font_selection_seq: 0
+            font_selection_seq: 0,
+            integrations: %IntegrationsSection{}
 
   @doc "Returns the hidden onboarding model."
   @spec hidden() :: t()
