@@ -3,6 +3,7 @@ defmodule MingaAgent.SessionPersistenceTest do
   alias Minga.Frontend.Adapter.GUI.AgentTranscriptEncoder
   alias Minga.Frontend.Adapter.GUI.AgentTranscriptSentState
   alias Minga.Test.Call
+  alias Minga.Test.HandledObserver
   alias MingaAgent.ArtifactStore
   alias MingaAgent.ArtifactStore.CaptureSpec
   alias MingaAgent.ArtifactStores
@@ -11,7 +12,9 @@ defmodule MingaAgent.SessionPersistenceTest do
   alias MingaAgent.DraftSnapshot
   alias MingaAgent.EventLog
   alias MingaAgent.Memory
+  alias MingaAgent.Providers.Native.ExecutionState
   alias MingaAgent.Session.Continuation
+  alias MingaAgent.Session.Persistence
   alias MingaAgent.Session.FileChange
   alias MingaAgent.Session.JobLedger.Record, as: JobRecord
   alias MingaAgent.SessionManager
@@ -4797,7 +4800,8 @@ defmodule MingaAgent.SessionPersistenceTest do
     executed = :atomics.new(1, [])
     injected = :atomics.new(1, [])
     calls_emitted = :atomics.new(1, [])
-    test_pid = self()
+    session_id = "concurrent-admission-fault"
+    path = Path.join(SessionStore.sessions_dir(dir), "#{session_id}.json")
 
     probe_a = build_probe_tool("probe_a", executed)
     probe_b = build_probe_tool("probe_b", executed)
@@ -4806,15 +4810,13 @@ defmodule MingaAgent.SessionPersistenceTest do
       :ok = admit_mock_request!(messages, opts)
 
       chunks =
-        if :atomics.compare_exchange(calls_emitted, 1, 0, 1) == :ok do
+        if :atomics.add_get(calls_emitted, 1, 1) == 1 do
           [
             ReqLLM.StreamChunk.tool_call("probe_a", %{}, %{id: "tc_probe_a", index: 0}),
             ReqLLM.StreamChunk.tool_call("probe_b", %{}, %{id: "tc_probe_b", index: 1}),
             ReqLLM.StreamChunk.meta(%{finish_reason: :tool_use})
           ]
         else
-          send(test_pid, :unexpected_second_llm_round)
-
           [
             ReqLLM.StreamChunk.text("unexpected"),
             ReqLLM.StreamChunk.meta(%{finish_reason: :stop})
@@ -4826,7 +4828,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     fault_injector = fn
       :before_session_snapshot_rename ->
-        if checkpoint_exists_on_disk?(dir) and
+        if :atomics.get(injected, 1) == 0 and checkpoint_exists_on_disk?(path) and
              :atomics.compare_exchange(injected, 1, 0, 1) == :ok do
           {:error, :injected_admission_store_fault}
         else
@@ -4842,6 +4844,7 @@ defmodule MingaAgent.SessionPersistenceTest do
         provider: MingaAgent.Providers.Native,
         persist?: true,
         session_store_dir: dir,
+        session_id: session_id,
         artifact_runtime: start_artifact_runtime(dir),
         options_server: options,
         session_store_fault_injector: fault_injector,
@@ -4860,12 +4863,13 @@ defmodule MingaAgent.SessionPersistenceTest do
         ]
       )
 
-    session_id = Session.session_id(session)
+    provider = Session.get_provider(session)
     assert :ok = Session.subscribe(session)
     assert :ok = Session.send_prompt(session, "run both concurrent probes")
     assert_receive {:agent_event, ^session, {:status_changed, :error}}
-    refute_receive :unexpected_second_llm_round, 100
+    assert HandledObserver.await(provider, &(not ExecutionState.active?(&1.execution)))
 
+    assert :atomics.get(calls_emitted, 1) == 1
     assert :atomics.get(injected, 1) == 1
     assert :atomics.get(executed, 1) == 0
 
@@ -5300,8 +5304,16 @@ defmodule MingaAgent.SessionPersistenceTest do
     owner_ref = Process.monitor(owner)
     job_task_ref = Process.monitor(job_task)
 
-    assert {_token, timer_ref} = Call.state(session).persistence.timer
-    assert is_integer(Process.read_timer(timer_ref))
+    token = make_ref()
+    timer_ref = Process.send_after(session, {:save_session, token}, 60_000)
+
+    # The assertion is about retaining this exact scheduled write, not beating the normal debounce.
+    Call.replace_state(session, fn state ->
+      {dirty, previous} = Persistence.changed(state.persistence)
+      if previous, do: Process.cancel_timer(elem(previous, 1))
+      {:ok, armed} = Persistence.scheduled(dirty, token, timer_ref)
+      %{state | persistence: armed}
+    end)
 
     with_blocked_sessions_dir(dir, "clear-job-refusal", fn ->
       req_id = Session.request_clear_mcp_session(session, session_id)
@@ -5310,14 +5322,13 @@ defmodule MingaAgent.SessionPersistenceTest do
                :gen_server.wait_response(req_id, wait_timeout())
     end)
 
-    refute_receive {:DOWN, ^owner_ref, :process, ^owner, _reason}, 50
-    refute_receive {:DOWN, ^job_task_ref, :process, ^job_task, _reason}, 50
-    refute_receive {:agent_event, ^session, {:jobs_changed, []}}, 50
-    assert Process.alive?(owner)
-    assert Process.alive?(job_task)
     assert [%JobRecord{id: job_id, status: :running}] = Session.jobs(session)
     assert job_id == record.id
+    assert {^token, ^timer_ref} = Call.state(session).persistence.timer
     assert is_integer(Process.read_timer(timer_ref))
+    refute_received {:DOWN, ^owner_ref, :process, ^owner, _reason}
+    refute_received {:DOWN, ^job_task_ref, :process, ^job_task, _reason}
+    refute_received {:agent_event, ^session, {:jobs_changed, []}}
 
     # The surviving job still completes cleanly under the original JobOwner and wakes idle notice delivery.
     send(job_task, :release)
@@ -5636,11 +5647,10 @@ defmodule MingaAgent.SessionPersistenceTest do
     commit_stop_task =
       Task.async(fn -> SessionManager.stop_session(manager, stop_commit_initial_id) end)
 
-    refute_receive {:minga_event, :agent_session_stopped,
-                    %SessionStoppedEvent{pid: ^stop_commit_loader}},
-                   100
+    assert_pending_stop(manager, stop_commit_loader, commit_stop_task.pid)
 
-    assert Process.alive?(stop_commit_loader)
+    refute_received {:minga_event, :agent_session_stopped,
+                     %SessionStoppedEvent{pid: ^stop_commit_loader}}
 
     send(stop_commit_writer, {:release_reload_write, :ok})
     assert :ok = Task.await(commit_stop_load, wait_timeout())
@@ -5677,11 +5687,10 @@ defmodule MingaAgent.SessionPersistenceTest do
     abort_stop_task =
       Task.async(fn -> SessionManager.stop_session(manager, stop_abort_initial_id) end)
 
-    refute_receive {:minga_event, :agent_session_stopped,
-                    %SessionStoppedEvent{pid: ^stop_abort_loader}},
-                   100
+    assert_pending_stop(manager, stop_abort_loader, abort_stop_task.pid)
 
-    assert Process.alive?(stop_abort_loader)
+    refute_received {:minga_event, :agent_session_stopped,
+                     %SessionStoppedEvent{pid: ^stop_abort_loader}}
 
     send(stop_abort_writer, {:release_reload_write, {:error, :disk_full}})
 
@@ -6299,21 +6308,12 @@ defmodule MingaAgent.SessionPersistenceTest do
     )
   end
 
-  defp checkpoint_exists_on_disk?(dir) do
-    sessions_dir = SessionStore.sessions_dir(dir)
-
-    case File.ls(sessions_dir) do
-      {:ok, files} ->
-        Enum.any?(files, fn file ->
-          String.ends_with?(file, ".json") and
-            match?(
-              {:ok, %{"continuation" => %{"tool_checkpoint" => cp}}} when is_map(cp),
-              JSON.decode(File.read!(Path.join(sessions_dir, file)))
-            )
-        end)
-
-      _other ->
-        false
+  defp checkpoint_exists_on_disk?(path) do
+    with {:ok, body} <- File.read(path),
+         {:ok, %{"continuation" => %{"tool_checkpoint" => checkpoint}}} <- JSON.decode(body) do
+      is_map(checkpoint)
+    else
+      _invalid_or_missing -> false
     end
   end
 
@@ -6602,9 +6602,15 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert {:reply, {:error, :effect_reconciliation_required}} =
              :gen_server.wait_response(req_id, wait_timeout())
 
-    refute_receive :provider_new_session_called, 50
+    refute_received :provider_new_session_called
     assert File.read!(record_path) == raw_before
     GenServer.stop(session, :normal)
+  end
+
+  defp assert_pending_stop(manager, owner, waiter) do
+    assert HandledObserver.await(manager, fn state ->
+             match?([%{caller_pid: ^waiter}], Map.get(state.pending_stops, owner))
+           end)
   end
 
   defp start_test_session_manager do
