@@ -190,12 +190,12 @@ else
 fi
 
 if [ "$mode" = full ]; then
-  run ex-dna mix ex_dna --max-clones 0
+  run ex-dna mix ex_dna --cache --max-clones 0
   chain compile "mix compile --warnings-as-errors" \
     dialyzer "mix dialyzer" \
     reach "mix reach.check --arch --smells"
 elif elixir_changed "$changed"; then
-  run ex-dna mix ex_dna --max-clones 0
+  run ex-dna mix ex_dna --cache --max-clones 0
   chain compile "mix compile --warnings-as-errors" \
     dialyzer "mix dialyzer.incremental" \
     reach "mix reach.check --arch"

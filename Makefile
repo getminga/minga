@@ -103,7 +103,7 @@ lint.dialyzer.incremental:
 	mix dialyzer.incremental
 
 lint.ex-dna:
-	mix ex_dna --max-clones 0
+	mix ex_dna --cache --max-clones 0
 
 lint.reach:
 	mix reach.check --arch --smells
