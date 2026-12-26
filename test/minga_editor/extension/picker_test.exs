@@ -118,7 +118,7 @@ defmodule MingaEditor.Extension.PickerTest do
 
     def actions(%Item{id: :first}, args) do
       send(args.test_pid, {:offered_actions, args, :first})
-      [{"Keep", :keep}, {"Inspect", :inspect}]
+      [{"Keep", :keep}]
     end
 
     def actions(%Item{}, _args), do: []
@@ -181,6 +181,7 @@ defmodule MingaEditor.Extension.PickerTest do
     assert selected.shell_runtime.state.modal == :none
 
     state = selected |> open(args) |> apply_result(:picker_fetch)
+    assert {"⌃.", "actions"} in picker_model(state).hints
     menu = PickerUI.handle_key(state, ?., @ctrl)
     assert_receive {:offered_actions, ^args, :first}
     act_menu = menu |> ActMenuWorkflow.current() |> ActMenu.model()

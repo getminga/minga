@@ -600,9 +600,10 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
   end
 
   describe "⌃V and Act Menu :open_split on SymbolSource and JumpListSource" do
-    test "SymbolSource jumps to the symbol in the new split on both ⌃V and Act Menu :open_split" do
+    test "SymbolSource focuses the new split at the target symbol while keeping the original pane at its original cursor" do
       content = "line 0\nline 1\ndef target_fn, do: :ok\nline 3\n"
       state = TestHelpers.base_state(content: content)
+      orig_win = state.workspace.windows.active
       buf = state.workspace.buffers.active
       origin = MingaEditor.Input.ParserQuery.origin(state, buf)
       {_, focus_source} = origin.focus
@@ -613,10 +614,15 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
       after_ctrl_v = PickerUI.handle_key(opened, ?v, @ctrl)
 
       assert map_size(after_ctrl_v.workspace.windows.map) == 2
+      new_win = after_ctrl_v.workspace.windows.active
+      assert new_win != orig_win
+      assert after_ctrl_v.workspace.windows.map[orig_win].cursor == {0, 0}
+      assert after_ctrl_v.workspace.windows.map[new_win].cursor == {2, 4}
       assert Minga.Buffer.cursor(after_ctrl_v.workspace.buffers.active) == {2, 4}
 
       # Act Menu :open_split
       state2 = TestHelpers.base_state(content: content)
+      orig_win2 = state2.workspace.windows.active
       buf2 = state2.workspace.buffers.active
       origin2 = MingaEditor.Input.ParserQuery.origin(state2, buf2)
       {_, focus_source2} = origin2.focus
@@ -630,12 +636,17 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
 
       after_menu = ActMenuWorkflow.click(menu_state, menu.id, split_row.id)
       assert map_size(after_menu.workspace.windows.map) == 2
+      new_win2 = after_menu.workspace.windows.active
+      assert new_win2 != orig_win2
+      assert after_menu.workspace.windows.map[orig_win2].cursor == {0, 0}
+      assert after_menu.workspace.windows.map[new_win2].cursor == {2, 4}
       assert Minga.Buffer.cursor(after_menu.workspace.buffers.active) == {2, 4}
     end
 
-    test "JumpListSource jumps to the target entry in the new split on both ⌃V and Act Menu :open_split" do
+    test "JumpListSource focuses the new split at the target entry while keeping the original pane at its original cursor" do
       content = "line 0\nline 1\nline 2\nline 3\n"
       state = TestHelpers.base_state(content: content)
+      orig_win = state.workspace.windows.active
       buf = state.workspace.buffers.active
       origin = Source.capture_origin(state)
       item = %Item{id: {origin, {buf, {3, 2}}}, label: "buf:4:3"}
@@ -645,10 +656,15 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
       after_ctrl_v = PickerUI.handle_key(opened, ?v, @ctrl)
 
       assert map_size(after_ctrl_v.workspace.windows.map) == 2
+      new_win = after_ctrl_v.workspace.windows.active
+      assert new_win != orig_win
+      assert after_ctrl_v.workspace.windows.map[orig_win].cursor == {0, 0}
+      assert after_ctrl_v.workspace.windows.map[new_win].cursor == {3, 2}
       assert Minga.Buffer.cursor(after_ctrl_v.workspace.buffers.active) == {3, 2}
 
       # Act Menu :open_split
       state2 = TestHelpers.base_state(content: content)
+      orig_win2 = state2.workspace.windows.active
       buf2 = state2.workspace.buffers.active
       origin2 = Source.capture_origin(state2)
       item2 = %Item{id: {origin2, {buf2, {3, 2}}}, label: "buf:4:3"}
@@ -661,7 +677,78 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
 
       after_menu = ActMenuWorkflow.click(menu_state, menu.id, split_row.id)
       assert map_size(after_menu.workspace.windows.map) == 2
+      new_win2 = after_menu.workspace.windows.active
+      assert new_win2 != orig_win2
+      assert after_menu.workspace.windows.map[orig_win2].cursor == {0, 0}
+      assert after_menu.workspace.windows.map[new_win2].cursor == {3, 2}
       assert Minga.Buffer.cursor(after_menu.workspace.buffers.active) == {3, 2}
+    end
+  end
+
+  describe "AgentRetainedOutputSource Copy output confirmed-copy flow" do
+    test "Act Menu Copy output uses the confirmed-copy flow and keeps the picker open when copy fails" do
+      session_pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> Process.exit(session_pid, :kill) end)
+
+      target =
+        MingaAgent.Session.ConnectionTarget.new(session_pid, "ret-1", nil, make_ref())
+
+      base = TestHelpers.base_state()
+
+      state = %{
+        base
+        | workspace: %{
+            base.workspace
+            | agent_ui: %{
+                base.workspace.agent_ui
+                | connection: %{target: target, persistent_drafts?: true}
+              }
+          },
+          conversations: %{
+            "ret-1" => %MingaEditor.State.Conversation{
+              id: "ret-1",
+              session: session_pid,
+              ui: %{base.workspace.agent_ui | connection: %{target: target}}
+            }
+          },
+          last_conversation: "ret-1"
+      }
+
+      source_ctx = %{
+        origin: {"ret-1", target},
+        message_id: 1,
+        reference: %{bytes: 12, media_type: "text/plain"},
+        selection: {:page, 0}
+      }
+
+      item = %Item{
+        id: {:copy, {:page, 0}},
+        label: "Copy bytes 0–12 (end exclusive)",
+        meta: %{source: source_ctx, view: "retained txt", copy: "retained txt"}
+      }
+
+      picker_state =
+        %PickerState{
+          picker: Picker.new([item], title: AgentRetainedOutputSource.title()),
+          source: AgentRetainedOutputSource,
+          context: source_ctx,
+          load_status: :ready
+        }
+        |> PickerState.begin_query_session()
+
+      opened = ModalWorkflow.open(state, {:picker, PickerPayload.new(picker_state)})
+      menu_state = PickerUI.handle_key(opened, ?., @ctrl)
+      menu = ActMenuWorkflow.current(menu_state) |> ActMenu.model()
+      [%{id: copy_id, label: "Copy output"}] = menu.lead
+
+      # Without an effect scheduler, AgentRetainedOutputCopy.start fails scheduling and keeps the
+      # picker open rather than closing it or falsely claiming success.
+      after_copy = ActMenuWorkflow.click(menu_state, menu.id, copy_id)
+
+      assert {:picker, %{picker_ui: %{source: AgentRetainedOutputSource}}} =
+               after_copy.shell_runtime.state.modal
+
+      refute after_copy.shell_runtime.state.notice.message == "Copied retained output."
     end
   end
 end

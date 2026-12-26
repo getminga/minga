@@ -1722,6 +1722,15 @@ defmodule MingaEditor.PickerUI do
 
   defp run_source_action(
          state,
+         %PickerState{source: AgentRetainedOutputSource, callback_source: owner},
+         :copy,
+         item
+       ) do
+    select_single_item(state, item, AgentRetainedOutputSource, owner)
+  end
+
+  defp run_source_action(
+         state,
          %PickerState{
            source: source,
            callback_source: owner,

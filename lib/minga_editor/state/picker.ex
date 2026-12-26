@@ -324,6 +324,16 @@ defmodule MingaEditor.State.Picker do
   @spec item_has_act_menu?(t(), Item.t()) :: boolean()
   def item_has_act_menu?(_ps, %Item{id: {:next_step, _step}}), do: false
 
+  # Extension pickers keep Return selection separate from their `actions/2` list,
+  # so even a single declared action is a real secondary action.
+  def item_has_act_menu?(
+        %__MODULE__{extension: %Extension{}, source: source} = ps,
+        %Item{} = item
+      )
+      when is_atom(source) and not is_nil(source) do
+    item_actions(ps, item) != [] or match_offer(ps, item) != nil
+  end
+
   def item_has_act_menu?(%__MODULE__{source: source} = ps, %Item{} = item)
       when is_atom(source) and not is_nil(source) do
     match?([_, _ | _], item_actions(ps, item)) or match_offer(ps, item) != nil

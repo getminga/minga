@@ -138,15 +138,7 @@ defmodule MingaEditor.UI.Picker.AgentRetainedOutputSource do
 
   @impl true
   @spec on_action(term(), Item.t(), State.t()) :: State.t()
-  def on_action(:copy, %Item{meta: %{source: %{origin: origin}, copy: bytes}}, state)
-      when is_binary(bytes) do
-    if current?(state, origin) do
-      Minga.Clipboard.write_async(bytes)
-      NoticeWorkflow.publish(state, "Copied retained output.")
-    else
-      stale_selection(state)
-    end
-  end
+  def on_action(:copy, item, state), do: on_select(item, state)
 
   def on_action(:read_all, %Item{meta: %{source: %{origin: origin} = source}}, state) do
     if current?(state, origin) do

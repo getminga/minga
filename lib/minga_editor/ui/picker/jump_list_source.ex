@@ -69,15 +69,17 @@ defmodule MingaEditor.UI.Picker.JumpListSource do
   @spec on_open_split(Item.t(), term()) :: term()
   def on_open_split(%Item{id: {_origin, {buffer, position}}}, state) when is_pid(buffer) do
     if buffer in state.workspace.buffers.list and Process.alive?(buffer) do
-      state =
+      focused = focus_new_split(state)
+
+      focused =
         MingaEditor.BufferActivation.activate(
-          state,
-          MingaEditor.State.Buffers.switch_to_pid(state.workspace.buffers, buffer),
+          focused,
+          MingaEditor.State.Buffers.switch_to_pid(focused.workspace.buffers, buffer),
           record_jump?: false
         )
 
       :ok = Buffer.move_to(buffer, position)
-      MingaEditor.WindowFocus.remember_active_cursor(state)
+      MingaEditor.WindowFocus.remember_active_cursor(focused)
     else
       state
     end
@@ -118,6 +120,22 @@ defmodule MingaEditor.UI.Picker.JumpListSource do
     Buffer.file_path(buffer) || Buffer.buffer_name(buffer)
   catch
     :exit, _ -> nil
+  end
+
+  @spec focus_new_split(State.t()) :: State.t()
+  defp focus_new_split(
+         %{workspace: %{windows: %{active: active_id, next_id: next_id, map: map}}} = state
+       ) do
+    new_id = next_id - 1
+
+    if new_id != active_id and Map.has_key?(map, new_id) do
+      case MingaEditor.WindowFocus.focus_result(state, new_id) do
+        {:ok, focused} -> focused
+        {:error, _reason} -> state
+      end
+    else
+      state
+    end
   end
 
   @spec item(PickerState.origin(), JumpList.entry(), boolean()) :: Item.t()
