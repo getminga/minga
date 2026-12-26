@@ -3,9 +3,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
   Handler tests for `MingaEditor.Handlers.LspEventHandler`.
   """
 
-  # async: false because these tests register clients in the singleton LSP SyncServer ETS table
-  # and exercise shell switching through the global shell registry.
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   alias Minga.Buffer
   alias Minga.Buffer.Process, as: BufferProcess
@@ -30,7 +28,8 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
   alias MingaEditor.RenderModel.Window.{SourceOffsetMap, VisualRow}
   alias Minga.RenderModel.Window.Row
   alias MingaEditor.State.Render
-  alias MingaEditor.Shell.Registry, as: ShellRegistry
+  alias MingaEditor.Shell.Entry
+  alias MingaEditor.Shell.Registry.Snapshot
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.CodeHoverWorkflow
   alias MingaEditor.Shell.Traditional.ModalWorkflow
@@ -57,6 +56,29 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
   alias MingaEditor.Window
   alias MingaEditor.WindowTree
 
+  @sync __MODULE__.Sync
+  @sync_table __MODULE__.Clients
+  @events __MODULE__.Events
+
+  setup_all do
+    start_supervised!({Minga.Events, name: @events})
+    start_supervised!({Registry, keys: :unique, name: __MODULE__.Buffers})
+    start_supervised!({Minga.LSP.Supervisor, name: __MODULE__.LSP})
+    options = start_supervised!({Minga.Config.Options, name: nil, events_registry: @events})
+
+    start_supervised!(
+      {Minga.LSP.SyncServer,
+       name: @sync,
+       table: @sync_table,
+       events_registry: @events,
+       buffer_registry: __MODULE__.Buffers,
+       lsp_supervisor: __MODULE__.LSP,
+       options_server: options}
+    )
+
+    :ok
+  end
+
   describe "handle/2" do
     test "scheduled code lens and inlay hint refresh uses the active buffer" do
       {state, _inactive_path, active_path} = two_file_buffer_state()
@@ -67,7 +89,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       register_lsp_client(active_buffer, active_client)
 
       assert {2, {new_state, effects}} =
-               CallCounter.count({Minga.LSP.SyncServer, :request_document_async, 5}, fn ->
+               CallCounter.count({Minga.LSP.SyncServer, :request_document_async, 6}, fn ->
                  result = LspEventHandler.handle(state, :request_code_lens_and_inlay_hints)
 
                  # A request stops if its owner exits, so keep the traced caller alive through admission.
@@ -213,7 +235,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       register_lsp_client(buffer, client)
 
       assert {0, ^state} =
-               CallCounter.count({Minga.LSP.SyncServer, :request_document_async, 5}, fn ->
+               CallCounter.count({Minga.LSP.SyncServer, :request_document_async, 6}, fn ->
                  MingaEditor.LspActions.code_lens(state)
                end)
     end
@@ -238,7 +260,10 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
         )
         |> LSPState.set_code_lenses([%{line: 0, title: "old"}])
 
-      other = start_supervised!({BufferProcess, content: "other"}, id: {:buffer, make_ref()})
+      other =
+        start_supervised!({BufferProcess, content: "other", events_registry: @events},
+          id: {:buffer, make_ref()}
+        )
 
       stale = %{
         state
@@ -568,7 +593,9 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       assert_receive {:lsp_request, "textDocument/rename", _params, _caller, ref}
 
       target =
-        start_supervised!({BufferProcess, file_path: target_path, content: "  active()\n"},
+        start_supervised!(
+          {BufferProcess,
+           file_path: target_path, content: "  active()\n", events_registry: @events},
           id: {:buffer, make_ref()}
         )
 
@@ -647,7 +674,9 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       assert {:ok, ^target_path} = Minga.Buffer.close_if_clean(target)
 
       reopened =
-        start_supervised!({BufferProcess, file_path: target_path, content: "  active()\n"},
+        start_supervised!(
+          {BufferProcess,
+           file_path: target_path, content: "  active()\n", events_registry: @events},
           id: {:buffer, make_ref()}
         )
 
@@ -1270,7 +1299,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       origin = state.workspace.buffers.active
 
       other =
-        start_supervised!({BufferProcess, content: "other\nline two\n"},
+        start_supervised!({BufferProcess, content: "other\nline two\n", events_registry: @events},
           id: {:buffer, make_ref()}
         )
 
@@ -1431,7 +1460,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
       for ref <- [incoming_ref, outgoing_ref] do
         assert {0, {_state, [:render_now]}} =
-                 CallCounter.count({Minga.LSP.SyncServer, :request_document_async, 5}, fn ->
+                 CallCounter.count({Minga.LSP.SyncServer, :request_document_async, 6}, fn ->
                    LspEventHandler.handle(
                      state,
                      {:lsp_response, ref, {:ok, [%{"name" => "target"}]}}
@@ -1489,7 +1518,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       state = file_buffer_state("target\n")
       buffer = state.workspace.buffers.active
       register_lsp_client(buffer, start_fake_lsp_client())
-      sync = Process.whereis(Minga.LSP.SyncServer)
+      sync = Process.whereis(@sync)
 
       :ok = :sys.suspend(sync)
 
@@ -1547,7 +1576,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       cursor = Minga.Buffer.cursor(buffer)
 
       assert {1, {:handled, focused}} =
-               CallCounter.count({Minga.LSP.SyncServer, :request_document_async, 5}, fn ->
+               CallCounter.count({Minga.LSP.SyncServer, :request_document_async, 6}, fn ->
                  result = state |> CodeHoverWorkflow.open_cursor() |> Hover.handle_key(?K, 0)
                  assert_receive {:lsp_document_admitted, _, %{buffer: ^buffer, client: ^client}}
                  result
@@ -1865,7 +1894,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
         assert_receive {:lsp_request, "textDocument/hover", _, _, ref}
         clients = if client_change == :removed, do: [], else: [start_fake_lsp_client(), client]
-        Minga.LSP.SyncServer.put_clients(buffer, clients)
+        Minga.LSP.SyncServer.put_clients(buffer, clients, @sync_table)
 
         {updated, [:render_now]} = LspEventHandler.handle(focused, {:lsp_response, ref, response})
 
@@ -2789,7 +2818,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       state = %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
 
       assert {0, _state} =
-               CallCounter.count({Minga.LSP.SyncServer, :request_document_async, 5}, fn ->
+               CallCounter.count({Minga.LSP.SyncServer, :request_document_async, 6}, fn ->
                  :ok = WorkspaceLsp.queue_after_capture(buffer, [{:move_to, {0, 0}}])
                  CompletionHandling.maybe_handle(state, true, ?(, 0)
                end)
@@ -3197,8 +3226,13 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
         Minga.Test.EditorCase.start_editor("hello world",
           file_path: path,
           rendering: :disabled,
-          clipboard_server: clipboard
+          clipboard_server: clipboard,
+          events_registry: @events
         )
+
+      Call.replace_state(ctx.editor, fn state ->
+        %{state | lsp: LSPState.new(sync_table: @sync_table, sync_server: @sync)}
+      end)
 
       register_lsp_client(ctx.buffer, start_fake_lsp_client())
 
@@ -3383,7 +3417,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
     test "a confirmed selection reply applies while the client mailbox is suspended" do
       {state, buffer} = selection_state("hello world\n")
-      [client] = Minga.LSP.SyncServer.clients_for_buffer(buffer)
+      [client] = Minga.LSP.SyncServer.clients_for_buffer(buffer, @sync_table)
       state = smart_expand(state)
       assert_receive {:lsp_request, "textDocument/selectionRange", _params, worker, ref}
       state = flush_lsp_admitted(state, ref)
@@ -3571,9 +3605,9 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
     test "a current response is accepted from the capable server behind a linter" do
       {state, buffer} = selection_state("hello world\n")
-      [provider] = Minga.LSP.SyncServer.clients_for_buffer(buffer)
+      [provider] = Minga.LSP.SyncServer.clients_for_buffer(buffer, @sync_table)
       linter = start_unresponsive_lsp_client(%{"hoverProvider" => true})
-      Minga.LSP.SyncServer.put_clients(buffer, [linter, provider])
+      Minga.LSP.SyncServer.put_clients(buffer, [linter, provider], @sync_table)
       state = smart_expand(state)
       assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, ref}
       state = selection_reply(state, ref, [selection_result(0, 5)])
@@ -3587,7 +3621,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       register_lsp_client(buffer, start_unresponsive_lsp_client(%{"hoverProvider" => true}))
 
       assert {0, state} =
-               CallCounter.count({Minga.LSP.SyncServer, :request_document_async, 5}, fn ->
+               CallCounter.count({Minga.LSP.SyncServer, :request_document_async, 6}, fn ->
                  MingaEditor.LspActions.selection_expand(state)
                end)
 
@@ -4203,22 +4237,26 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
   end
 
   defp switch_to_fake_shell(state) do
-    source = {:extension, :lsp_handler_fake_shell}
-
-    :ok =
-      ShellRegistry.register(source, %{
-        id: :fake,
-        module: FakeShell,
-        display_name: "Fake",
-        description: "Fake shell",
-        capabilities: [:tui]
-      })
-
-    on_exit(fn -> :ok = ShellRegistry.unregister(source, :fake) end)
+    entry = %Entry{
+      id: :fake,
+      source: {:extension, :lsp_handler_fake_shell},
+      module: FakeShell,
+      display_name: "Fake",
+      description: "Fake shell",
+      capabilities: [:tui],
+      generation: 1
+    }
 
     table = Module.concat(__MODULE__, "Sidebar#{System.unique_integer([:positive])}")
     start_supervised!({Sidebar, name: table, notify: false})
-    extension_surfaces = ExtensionSurfaces.new(sidebar_registry: table)
+
+    extension_surfaces =
+      ExtensionSurfaces.new(
+        sidebar_registry: table,
+        events_registry: @events,
+        shell_registry_snapshot: Snapshot.from_entries([Runtime.default_entry(), entry])
+      )
+
     ShellWorkflow.switch(%{state | extension_surfaces: extension_surfaces}, :fake)
   end
 
@@ -4227,25 +4265,24 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
   end
 
   defp buffer_state(content) do
-    buffer = start_supervised!({BufferProcess, content: content}, id: {:buffer, make_ref()})
+    buffer =
+      start_supervised!({BufferProcess, content: content, events_registry: @events},
+        id: {:buffer, make_ref()}
+      )
+
     workspace = workspace_for(buffer)
 
     %EditorState{
       frontend: %MingaEditor.State.Frontend{port_manager: self()},
+      lsp: LSPState.new(sync_table: @sync_table, sync_server: @sync),
+      extension_surfaces: ExtensionSurfaces.new(events_registry: @events),
       workspace: workspace
     }
   end
 
   defp register_lsp_client(buffer, client) do
-    Minga.LSP.SyncServer.put_clients(buffer, [client])
-
-    on_exit(fn ->
-      try do
-        Minga.LSP.SyncServer.remove_buffer(buffer)
-      rescue
-        ArgumentError -> :ok
-      end
-    end)
+    Minga.LSP.SyncServer.put_clients(buffer, [client], @sync_table)
+    on_exit(fn -> Minga.LSP.SyncServer.remove_buffer(buffer, @sync_table) end)
   end
 
   defp document_context(client, buffer) do
@@ -4435,7 +4472,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
     buffer =
       start_supervised!(
-        {BufferProcess, file_path: path, content: content},
+        {BufferProcess, file_path: path, content: content, events_registry: @events},
         id: {:buffer, make_ref()}
       )
 
@@ -4443,6 +4480,8 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
     %EditorState{
       frontend: %MingaEditor.State.Frontend{port_manager: self()},
+      lsp: LSPState.new(sync_table: @sync_table, sync_server: @sync),
+      extension_surfaces: ExtensionSurfaces.new(events_registry: @events),
       workspace: workspace
     }
   end
@@ -4457,13 +4496,14 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
     inactive_buffer =
       start_supervised!(
-        {BufferProcess, file_path: inactive_path, content: target_content},
+        {BufferProcess,
+         file_path: inactive_path, content: target_content, events_registry: @events},
         id: {:buffer, make_ref()}
       )
 
     active_buffer =
       start_supervised!(
-        {BufferProcess, file_path: active_path, content: "active\n"},
+        {BufferProcess, file_path: active_path, content: "active\n", events_registry: @events},
         id: {:buffer, make_ref()}
       )
 
@@ -4487,6 +4527,8 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
          port_manager: self(),
          terminal_viewport: terminal_viewport
        },
+       lsp: LSPState.new(sync_table: @sync_table, sync_server: @sync),
+       extension_surfaces: ExtensionSurfaces.new(events_registry: @events),
        workspace: workspace
      }, inactive_path, active_path}
   end

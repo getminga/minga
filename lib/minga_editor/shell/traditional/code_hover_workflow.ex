@@ -136,7 +136,7 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
     case ShellState.awaiting_hover(shell, ref) do
       %HoverPopup{pending_code: {^ref, sections}, code_source: source} = popup ->
         if source_current?(state, source) do
-          result = admit_provider_result(source.buffer, client, result)
+          result = admit_provider_result(state.lsp.sync_table, source.buffer, client, result)
 
           popup = HoverPopup.highlight_code(popup, server_range(result, source, encoding))
           finish_current(state, popup, source.trigger, sections, result)
@@ -287,7 +287,7 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
     local_lines = Builder.local_code(sections)
     range = source_character(source.position, line_text)
 
-    case request_docs(source, uri, text, offset) do
+    case request_docs(state.lsp, source, uri, text, offset) do
       {:ok, ref, worker, client, encoding} ->
         popup =
           source.trigger
@@ -625,16 +625,17 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
     do: Diagnostics.at(uri, position, line_text)
 
   @spec request_docs(
+          MingaEditor.State.LSP.t(),
           HoverPopup.code_source(),
           String.t() | nil,
           {binary(), binary()},
           non_neg_integer()
         ) ::
           {:ok, reference(), pid(), pid(), PositionEncoding.encoding()} | :unavailable
-  defp request_docs(_source, nil, _text, _offset), do: :unavailable
+  defp request_docs(_sync, _source, nil, _text, _offset), do: :unavailable
 
-  defp request_docs(source, uri, text, offset) do
-    with [client | _] <- SyncServer.clients_for_buffer(source.buffer),
+  defp request_docs(sync, source, uri, text, offset) do
+    with [client | _] <- SyncServer.clients_for_buffer(source.buffer, sync.sync_table),
          %Metadata{encoding: encoding} <- Metadata.get(client) do
       [position] = TextEdit.positions_at(text, [offset], encoding)
       params = %{"textDocument" => %{"uri" => uri}, "position" => position}
@@ -645,7 +646,8 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
           client,
           source_identity(source),
           "textDocument/hover",
-          params
+          params,
+          sync.sync_server
         )
 
       {:ok, ref, worker, client, encoding}
@@ -668,10 +670,10 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
     :exit, _gone -> false
   end
 
-  @spec admit_provider_result(pid(), pid(), {:ok, term()} | {:error, term()}) ::
+  @spec admit_provider_result(atom(), pid(), pid(), {:ok, term()} | {:error, term()}) ::
           {:ok, term()} | {:error, term()}
-  defp admit_provider_result(buffer, client, result) do
-    if match?([^client | _], SyncServer.clients_for_buffer(buffer)),
+  defp admit_provider_result(table, buffer, client, result) do
+    if match?([^client | _], SyncServer.clients_for_buffer(buffer, table)),
       do: result,
       else: {:error, :hover_provider_changed}
   catch

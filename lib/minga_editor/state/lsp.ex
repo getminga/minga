@@ -71,6 +71,7 @@ defmodule MingaEditor.State.LSP do
           semantic_requests: SemanticRequests.t(),
           semantic_clients: %{pid() => reference()},
           sync_table: atom(),
+          sync_server: GenServer.server(),
           highlight_debounce_timer: reference() | nil,
           inlay_hint_debounce_timer: reference() | nil,
           last_inlay_viewport_top: non_neg_integer() | nil,
@@ -89,6 +90,7 @@ defmodule MingaEditor.State.LSP do
             semantic_requests: %SemanticRequests{},
             semantic_clients: %{},
             sync_table: Minga.LSP.SyncServer.Registry,
+            sync_server: Minga.LSP.SyncServer,
             highlight_debounce_timer: nil,
             inlay_hint_debounce_timer: nil,
             last_inlay_viewport_top: nil,
@@ -97,12 +99,13 @@ defmodule MingaEditor.State.LSP do
   @doc """
   Returns empty LSP state.
 
-  `sync_table` names the `Minga.LSP.SyncServer` table the Editor reads a buffer's language clients from (`Minga.LSP.SyncServer.clients_for_buffer/2`). It defaults to the production table, `Minga.LSP.SyncServer.registry_table/0`; a test passes a private one.
+  `sync_server` owns document requests and `sync_table` names its buffer-to-client table. Both default to the application's SyncServer. An isolated editor can supply a corresponding private server and table.
   """
   @spec new(keyword()) :: t()
   def new(opts \\ []) when is_list(opts),
     do: %__MODULE__{
-      sync_table: Keyword.get(opts, :sync_table, Minga.LSP.SyncServer.Registry)
+      sync_table: Keyword.get(opts, :sync_table, Minga.LSP.SyncServer.Registry),
+      sync_server: Keyword.get(opts, :sync_server, Minga.LSP.SyncServer)
     }
 
   @doc "Records the visible source buffers last sent to the sync server."

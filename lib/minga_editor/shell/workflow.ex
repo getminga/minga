@@ -11,6 +11,7 @@ defmodule MingaEditor.Shell.Workflow do
   alias MingaEditor.Input.CUA.SpaceLeader
   alias MingaEditor.Shell.Entry
   alias MingaEditor.Shell.Registry
+  alias MingaEditor.Shell.Registry.Snapshot
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.DeactivationWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
@@ -20,9 +21,11 @@ defmodule MingaEditor.Shell.Workflow do
   @doc "Ensures the runtime's active registration is still current."
   @spec ensure_available(EditorState.t()) :: EditorState.t()
   def ensure_available(%EditorState{shell_runtime: runtime} = state) do
-    case Registry.get(Runtime.id(runtime)) do
+    snapshot = snapshot(state)
+
+    case Map.get(snapshot.entries, Runtime.id(runtime)) do
       %Entry{} = resolved -> validate_resolved_entry(state, runtime, resolved)
-      nil -> fall_back_from_removed_entry(state, runtime, Registry.default())
+      nil -> fall_back_from_removed_entry(state, runtime, Registry.default(snapshot))
     end
   end
 
@@ -51,14 +54,22 @@ defmodule MingaEditor.Shell.Workflow do
   @doc "Switches to a registry-resolved shell id, preserving exact-identity state restoration."
   @spec switch(EditorState.t(), atom()) :: EditorState.t()
   def switch(%EditorState{} = state, shell_id) when is_atom(shell_id) do
-    Registry.seed_builtin()
-    entries = Registry.list()
-    switch_resolved(state, shell_id, entries)
+    if state.extension_surfaces.shell_registry_snapshot == nil, do: Registry.seed_builtin()
+    switch_resolved(state, shell_id, snapshot(state))
   end
 
-  @doc "Returns current resolved registry entries for stashed event workflows."
-  @spec resolved_entries() :: [Entry.t()]
-  def resolved_entries, do: Registry.list()
+  @doc "Returns the editor's resolved registry entries for stashed event workflows."
+  @spec resolved_entries(EditorState.t()) :: [Entry.t()]
+  def resolved_entries(%EditorState{} = state), do: snapshot(state).ordered
+
+  @spec snapshot(EditorState.t()) :: Snapshot.t()
+  defp snapshot(%EditorState{extension_surfaces: %{shell_registry_snapshot: nil}}),
+    do: Registry.snapshot()
+
+  defp snapshot(%EditorState{
+         extension_surfaces: %{shell_registry_snapshot: %Snapshot{} = snapshot}
+       }),
+       do: snapshot
 
   @spec validate_resolved_entry(EditorState.t(), Runtime.t(), Entry.t()) :: EditorState.t()
   defp validate_resolved_entry(state, runtime, resolved) do
@@ -101,11 +112,11 @@ defmodule MingaEditor.Shell.Workflow do
     NoticeWorkflow.publish(state, "Shell unavailable, switched to #{default.display_name}")
   end
 
-  @spec switch_resolved(EditorState.t(), atom(), [Entry.t()]) :: EditorState.t()
+  @spec switch_resolved(EditorState.t(), atom(), Snapshot.t()) :: EditorState.t()
   defp switch_resolved(
          %EditorState{shell_runtime: %Runtime{entry: %Entry{id: current_id}}} = state,
          shell_id,
-         [_only]
+         %Snapshot{ordered: [_only]}
        )
        when shell_id != current_id do
     NoticeWorkflow.publish(state, "Only one shell is available")
@@ -114,13 +125,13 @@ defmodule MingaEditor.Shell.Workflow do
   defp switch_resolved(
          %EditorState{shell_runtime: %Runtime{entry: %Entry{id: shell_id}}} = state,
          shell_id,
-         _entries
+         snapshot
        ) do
-    NoticeWorkflow.publish(state, "Already using #{display_name(shell_id)}")
+    NoticeWorkflow.publish(state, "Already using #{display_name(snapshot, shell_id)}")
   end
 
-  defp switch_resolved(state, shell_id, _entries) do
-    case Registry.get(shell_id) do
+  defp switch_resolved(state, shell_id, snapshot) do
+    case Map.get(snapshot.entries, shell_id) do
       %Entry{} = target -> activate_resolved(state, target)
       nil -> NoticeWorkflow.publish(state, "Shell #{shell_id} is unavailable")
     end
@@ -159,9 +170,9 @@ defmodule MingaEditor.Shell.Workflow do
 
   defp initialize_shell_state(module, _previous_state), do: module.init([])
 
-  @spec display_name(atom()) :: String.t()
-  defp display_name(shell_id) do
-    case Registry.get(shell_id) do
+  @spec display_name(Snapshot.t(), atom()) :: String.t()
+  defp display_name(snapshot, shell_id) do
+    case Map.get(snapshot.entries, shell_id) do
       %Entry{display_name: name} -> name
       nil -> Atom.to_string(shell_id)
     end

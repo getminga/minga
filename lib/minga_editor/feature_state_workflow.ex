@@ -13,12 +13,12 @@ defmodule MingaEditor.FeatureStateWorkflow do
   @doc "Drops one feature-state source from all Editor-owned live and stashed values."
   @spec drop_source(EditorState.t(), FeatureState.source()) :: EditorState.t()
   def drop_source(%EditorState{} = state, source) do
-    EditorState.drop_feature_state_source(state, ShellWorkflow.resolved_entries(), source)
+    EditorState.drop_feature_state_source(state, ShellWorkflow.resolved_entries(state), source)
   end
 
   @doc "Drops every extension-owned feature-state source from all Editor values."
   @spec drop_extension_sources(EditorState.t()) :: EditorState.t()
   def drop_extension_sources(%EditorState{} = state) do
-    EditorState.drop_extension_feature_state_sources(state, ShellWorkflow.resolved_entries())
+    EditorState.drop_extension_feature_state_sources(state, ShellWorkflow.resolved_entries(state))
   end
 end

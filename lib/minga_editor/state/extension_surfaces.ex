@@ -9,6 +9,7 @@ defmodule MingaEditor.State.ExtensionSurfaces do
   @type t :: %__MODULE__{
           events_registry: Minga.Events.registry(),
           sidebar_registry: MingaEditor.Extension.Sidebar.table(),
+          shell_registry_snapshot: MingaEditor.Shell.Registry.Snapshot.t() | nil,
           agent_semantic_ui_registry: MingaEditor.Agent.SemanticUI.Registry.table(),
           extension_panel_registry: Minga.Extension.Panel.table(),
           extension_overlay_registry: Minga.Extension.Overlay.table(),
@@ -18,6 +19,7 @@ defmodule MingaEditor.State.ExtensionSurfaces do
 
   defstruct events_registry: Minga.EventBus,
             sidebar_registry: nil,
+            shell_registry_snapshot: nil,
             agent_semantic_ui_registry: MingaEditor.Agent.SemanticUI.Registry,
             extension_panel_registry: Minga.Extension.Panel,
             extension_overlay_registry: Minga.Extension.Overlay,
@@ -34,6 +36,7 @@ defmodule MingaEditor.State.ExtensionSurfaces do
     %__MODULE__{
       events_registry: Keyword.get(opts, :events_registry, Minga.EventBus),
       sidebar_registry: Keyword.get(opts, :sidebar_registry),
+      shell_registry_snapshot: Keyword.get(opts, :shell_registry_snapshot),
       agent_semantic_ui_registry:
         Keyword.get(opts, :agent_semantic_ui_registry, MingaEditor.Agent.SemanticUI.Registry),
       extension_panel_registry:

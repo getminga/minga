@@ -5,8 +5,7 @@ defmodule MingaEditor.Renderer.ServerTest do
   Pipeline details are covered in render-pipeline tests. This file checks the server-level contract: coalescing telemetry, crash tolerance, writeback, and async-vs-sync dispatch.
   """
 
-  # Registers a fake shell in the global shell registry for async-render opt-out coverage.
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   alias Minga.Frontend.Adapter.GUI.Caches, as: GUICaches
   alias Minga.Core.Decorations
@@ -32,6 +31,8 @@ defmodule MingaEditor.Renderer.ServerTest do
   alias MingaEditor.RenderPipeline.Intent
   alias MingaEditor.RenderPipeline.WindowIntent
   alias MingaEditor.RenderPipeline.WorkspaceIntent
+  alias MingaEditor.Shell.Entry
+  alias MingaEditor.Shell.Registry.Snapshot
   alias MingaEditor.Shell.Runtime, as: ShellRuntime
   alias MingaEditor.Renderer.Caches
   alias MingaEditor.Renderer.AckLease
@@ -556,14 +557,9 @@ defmodule MingaEditor.Renderer.ServerTest do
       active = start_supervised!({Agent, fn -> false end}, id: make_ref())
 
       opener = fn _spec, _opts ->
-        port =
-          Port.open(
-            {:spawn, "sh -c 'exec 3>&1; exec cat >/dev/null 2>&1'"},
-            [:binary, {:packet, 4}]
-          )
-
-        send(parent, {:recovery_port, port})
-        port
+        endpoint = make_ref()
+        send(parent, {:recovery_port, endpoint})
+        endpoint
       end
 
       commander = fn _port, batch, [:nosuspend] ->
@@ -611,13 +607,13 @@ defmodule MingaEditor.Renderer.ServerTest do
            ]}
       }
 
-      {:ok, supervisor} =
-        Supervisor.start_link([manager_child, renderer_child, forwarder_child],
-          strategy: :rest_for_one
-        )
-
-      Process.unlink(supervisor)
-      on_exit(fn -> if Process.alive?(supervisor), do: Supervisor.stop(supervisor) end)
+      start_supervised!(%{
+        id: :renderer_generation,
+        start:
+          {Supervisor, :start_link,
+           [[manager_child, renderer_child, forwarder_child], [strategy: :rest_for_one]]},
+        type: :supervisor
+      })
 
       assert_receive {:recovery_port, port}
       manager = Process.whereis(manager_name)
@@ -2558,13 +2554,19 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       send(manager_pid, {port, {:data, ready_packet(80, 24, 1)}})
       assert Manager.ready?(manager)
-      renderer = start_readiness_renderer(manager, ack_timeout_ms: 25)
+      renderer = start_readiness_renderer(manager, ack_timeout_ms: 60_000)
 
       RendererServer.cast_snapshot(renderer, Submission.full(revised_intent(1)), 10)
       assert_receive {:readiness_frame, 10, :accepted, 1, true}
       assert_receive {:wire_batch, _first}
 
-      # Deadline fires on lost (1, 10); recovery sends (2, 11) which Manager fences with {:refused, :not_ready}
+      assert {:awaiting_ack, %AckLease{generation: 1, timer_ref: timer}, nil} =
+               Call.state(renderer).frame_credit
+
+      assert is_reference(timer)
+      send(renderer, {:frame_ack_timeout, 1, 10})
+
+      # Recovery sends (2, 11), which Manager fences until the frontend answers the probe.
       assert_receive {:readiness_frame, _seq, {:refused, :not_ready}, 1, true}
       refute Manager.ready?(manager)
       manager_state = Call.state(manager)
@@ -2900,6 +2902,7 @@ defmodule MingaEditor.Renderer.ServerTest do
       visible = MapSet.new([state.workspace.buffers.active])
       assert result.parser.visible_sent == visible
       assert result.lsp == %{state.lsp | visible_buffers: visible}
+      assert_received {:"$gen_cast", {:visible_buffers, ^visible}}
       assert %{result | render: state.render, parser: state.parser, lsp: state.lsp} == state
 
       assert_receive {:render_done, %RenderReceipt{}}
@@ -3121,6 +3124,7 @@ defmodule MingaEditor.Renderer.ServerTest do
       visible = MapSet.new([state.workspace.buffers.active])
       assert result.lsp == %{state.lsp | visible_buffers: visible}
       assert %{result | parser: state.parser, lsp: state.lsp} == state
+      assert_received :fake_shell_rendered
       refute RendererServer.rendering?(renderer)
       refute_received {:render_done, _writeback}
     end
@@ -3603,9 +3607,9 @@ defmodule MingaEditor.Renderer.ServerTest do
     manager = unique_process_name(:readiness_manager)
 
     opener = fn _spec, _opts ->
-      port = Port.open({:spawn, "cat 2>/dev/null"}, [:binary, {:packet, 4}])
-      send(parent, {:readiness_port, port})
-      port
+      endpoint = make_ref()
+      send(parent, {:readiness_port, endpoint})
+      endpoint
     end
 
     recording_commander = fn
@@ -3939,7 +3943,7 @@ defmodule MingaEditor.Renderer.ServerTest do
   end
 
   defp manual_frame_intent do
-    shell_entry = MingaEditor.Shell.Registry.get(:traditional)
+    shell_entry = ShellRuntime.default_entry()
 
     shell_runtime = ShellRuntime.new(shell_entry, %MingaEditor.Shell.Traditional.State{})
     extension_surfaces = MingaEditor.State.ExtensionSurfaces.new()
@@ -3984,26 +3988,25 @@ defmodule MingaEditor.Renderer.ServerTest do
   end
 
   defp build_sync_shell_state(renderer_pid) do
-    source = {:extension, :fake_shell}
+    entry = %Entry{
+      id: :fake,
+      source: {:extension, :fake_shell},
+      module: MingaEditor.Test.FakeShell,
+      display_name: "Fake Shell",
+      description: "Test shell",
+      capabilities: [:tui],
+      generation: 2
+    }
 
-    :ok =
-      MingaEditor.Shell.Registry.register(source, %{
-        id: :fake,
-        module: MingaEditor.Test.FakeShell,
-        display_name: "Fake Shell",
-        description: "Test shell",
-        default?: false,
-        capabilities: []
-      })
-
-    on_exit(fn -> :ok = MingaEditor.Shell.Registry.unregister(source, :fake) end)
-
-    table = Module.concat(__MODULE__, "Sidebar#{System.unique_integer([:positive])}")
-    start_supervised!({MingaEditor.Extension.Sidebar, name: table})
     state = build_editor_state(:tui, renderer_pid)
-    extension_surfaces = MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
 
-    MingaEditor.Shell.Workflow.switch(%{state | extension_surfaces: extension_surfaces}, :fake)
+    extension_surfaces =
+      MingaEditor.State.ExtensionSurfaces.new(
+        shell_registry_snapshot: Snapshot.from_entries([ShellRuntime.default_entry(), entry])
+      )
+
+    shell = ShellRuntime.new(entry, %{name: :fake, events: [], effect_probe: self()})
+    %{state | extension_surfaces: extension_surfaces, shell_runtime: shell}
   end
 
   defp build_editor_state(backend, renderer_pid, content \\ "test") do
@@ -4035,11 +4038,10 @@ defmodule MingaEditor.Renderer.ServerTest do
       frontend: %MingaEditor.State.Frontend{backend: backend, port_manager: port},
       workspace: workspace,
       render: %MingaEditor.State.Render{renderer: renderer_pid},
+      lsp: MingaEditor.State.LSP.new(sync_server: self()),
+      parser: MingaEditor.State.Parser.new(__MODULE__.Parser),
       shell_runtime:
-        MingaEditor.Shell.Runtime.new(
-          MingaEditor.Shell.Registry.get(:traditional),
-          %MingaEditor.Shell.Traditional.State{}
-        )
+        ShellRuntime.new(ShellRuntime.default_entry(), %MingaEditor.Shell.Traditional.State{})
     }
   end
 end
