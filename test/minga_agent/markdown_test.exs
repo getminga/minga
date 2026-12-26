@@ -752,6 +752,21 @@ defmodule MingaAgent.MarkdownTest do
 
       assert [{"https://example.com/italic", {:link, "https://example.com/italic"}}] =
                Markdown.parse_inline("*https://example.com/italic*")
+
+      assert [
+               {"Read ", :bold},
+               {"https://example.com/docs", {:bold_link, "https://example.com/docs"}}
+             ] = Markdown.parse_inline("__Read https://example.com/docs__")
+
+      assert [
+               {"Read ", :italic},
+               {"https://example.com/docs", {:link, "https://example.com/docs"}}
+             ] = Markdown.parse_inline("_Read <https://example.com/docs>_")
+
+      assert [
+               {"see ", :italic},
+               {"https://example.com/a_b", {:link, "https://example.com/a_b"}}
+             ] = Markdown.parse_inline("_see https://example.com/a_b_")
     end
 
     test "does not autolink inline code, word-attached URLs, or malformed URLs" do

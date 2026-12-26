@@ -331,7 +331,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   end
 
   defp unconfirmed?(_ui, %DraftSave{request: {phase, _, _, _, _}})
-       when phase in [:saving, :reconciling_save, :attaching],
+       when phase in [:saving, :reconciling_save, :reconciling_recall, :attaching],
        do: true
 
   defp unconfirmed?(_ui, %DraftSave{request: {:submitting, _, _, _, _, _}}), do: true
@@ -1624,23 +1624,40 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   end
 
   defp reconcile_restarted_phase(
-         {:recalling, ref, _, _, _},
+         {phase, old_ref, _, _, _},
          ui,
          save,
          state,
          owner,
          {_previous, record},
          replacement
-       ) do
-    {:ok, ready} = DraftSave.failed(save, ref, :retryable)
-    rebound = DraftSave.rebind_target(ready, replacement)
+       )
+       when phase in [:recalling, :reconciling_recall] do
+    # The old session may have saved the recalled input before exiting unacknowledged.
+    # Read the replacement's persisted draft before resuming or failing the recall.
+    ref = make_ref()
 
-    ui
-    |> UIState.project_draft_save(rebound)
-    |> arm(owner)
-    |> finish_queue_recall(ref, :recall_refused, {:error, :session_restarted})
-    |> release_held_press(state, owner, {replacement, record})
-    |> release_held_images()
+    case request(state, {replacement, record}, {owner, ref}, :read) do
+      :ok ->
+        pending = DraftSave.reconcile_recall(save, replacement, ref)
+
+        updated =
+          ui
+          |> UIState.project_draft_save(pending)
+          |> UIState.install_queue(QueueSurface.rebind_edit(ui.queue, old_ref, ref))
+
+        {:unchanged, updated}
+
+      {:error, _reason} ->
+        {:ok, blocked} = DraftSave.failed(save, old_ref, :blocked)
+        rebound = DraftSave.rebind_target(blocked, replacement)
+
+        ui
+        |> UIState.project_draft_save(rebound)
+        |> finish_queue_recall(old_ref, :recall_refused, {:error, :session_restarted})
+        |> release_held_press(state, owner, {replacement, record})
+        |> release_held_images()
+    end
   end
 
   defp reconcile_restarted_phase(
@@ -2822,23 +2839,33 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
   defp apply_result(
          ui,
+         %DraftSave{request: {:reconciling_recall, ref, previous_rev, _, initial}} = save,
+         owner,
+         ref,
+         {:ok, revision, draft}
+       )
+       when is_struct(draft, DraftSnapshot) or is_nil(draft) do
+    cond do
+      revision == previous_rev ->
+        ready = DraftSave.recall_uncommitted(save, ref)
+        {:recall_refused, arm(UIState.project_draft_save(ui, ready), owner)}
+
+      revision == previous_rev + 1 and is_struct(draft, DraftSnapshot) ->
+        apply_recalled_snapshot(ui, save, owner, ref, initial, revision, draft)
+
+      true ->
+        fail_result(ui, save, ref, :blocked)
+    end
+  end
+
+  defp apply_result(
+         ui,
          %DraftSave{request: {:recalling, ref, _, _, initial}} = save,
          owner,
          ref,
          {:ok, revision, %DraftSnapshot{} = draft}
-       ) do
-    case install_snapshot(ui, save, initial, draft) do
-      {:ok, restored, restored_save, marker} ->
-        updated =
-          DraftSave.recall_result(restored_save, ref, {:installed, revision, marker, draft})
-
-        {:recalled, arm(UIState.project_draft_save(restored, updated), owner)}
-
-      :edited ->
-        {:recall_conflict,
-         UIState.project_draft_save(ui, DraftSave.recall_result(save, ref, :conflict))}
-    end
-  end
+       ),
+       do: apply_recalled_snapshot(ui, save, owner, ref, initial, revision, draft)
 
   defp apply_result(
          ui,
@@ -3043,6 +3070,29 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     do: fail_result(ui, save, ref, :retryable)
 
   defp apply_result(ui, _save, _owner, _ref, _result), do: {:unchanged, ui}
+
+  @spec apply_recalled_snapshot(
+          UIState.t(),
+          DraftSave.t(),
+          Conversation.id(),
+          reference(),
+          DraftSave.marker(),
+          DraftSave.revision(),
+          DraftSnapshot.t()
+        ) :: {term(), UIState.t()}
+  defp apply_recalled_snapshot(ui, save, owner, ref, initial, revision, draft) do
+    case install_snapshot(ui, save, initial, draft) do
+      {:ok, restored, restored_save, marker} ->
+        updated =
+          DraftSave.recall_result(restored_save, ref, {:installed, revision, marker, draft})
+
+        {:recalled, arm(UIState.project_draft_save(restored, updated), owner)}
+
+      :edited ->
+        {:recall_conflict,
+         UIState.project_draft_save(ui, DraftSave.recall_result(save, ref, :conflict))}
+    end
+  end
 
   @spec settle_submission(
           UIState.t(),

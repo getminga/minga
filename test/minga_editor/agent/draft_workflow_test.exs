@@ -375,7 +375,7 @@ defmodule MingaEditor.Agent.DraftWorkflowTest do
   end
 
   @tag :tmp_dir
-  test "reconcile_restarted_queue settles in-flight recall and rebinds resting states onto replacement",
+  test "reconcile_restarted_queue reconciles uncommitted and committed recalls and rebinds resting states",
        %{tmp_dir: dir} do
     id = "restart-in-flight"
     dead = spawn(fn -> :ok end)
@@ -413,13 +413,99 @@ defmodule MingaEditor.Agent.DraftWorkflowTest do
       }
       |> Conversations.open(conversation)
       |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(ui)
+      |> MingaEditor.Agent.StatusEventWorkflow.queue_target_changed(
+        replacement,
+        {id, "req-recall", 1}
+      )
 
-    rebound = DraftWorkflow.reconcile_restarted_queue(state, id, dead, replacement)
+    # 1. Uncommitted recall (disk still at rev 0) resumes cleanly at rev 0.
+    reconciling = DraftWorkflow.reconcile_restarted_queue(state, id, dead, replacement)
+
+    assert %DraftSave{
+             target: {^replacement, ^id},
+             request: {:reconciling_recall, ref, 0, ^marker, ^marker}
+           } = reconciling.workspace.agent_ui.draft_save
+
+    assert_receive {:composer_draft_result, ^replacement, ^id, {^id, ^ref}, {:ok, 0, nil}} = reply
+    assert {:noreply, resumed} = MingaEditor.handle_info(reply, reconciling)
 
     assert %DraftSave{target: {^replacement, ^id}, request: {:ready, 0, ^marker}} =
-             rebound.workspace.agent_ui.draft_save
+             resumed.workspace.agent_ui.draft_save
 
-    # Resting blocked state also rebinds target onto the replacement session.
+    # 2. Committed recall (disk at rev 1) restores the recalled draft and allows queueing at rev 1.
+    seed_ref = make_ref()
+
+    recalled_snapshot = %MingaAgent.DraftSnapshot{
+      text: "recalled queued text",
+      cursor: {0, 20},
+      paste_blocks: [],
+      attachments: []
+    }
+
+    :ok = Session.request_composer_draft(replacement, id, seed_ref, {:save, 0, recalled_snapshot})
+    assert_receive {:composer_draft_result, ^replacement, ^id, ^seed_ref, {:ok, 1}}
+
+    reconciling_committed = DraftWorkflow.reconcile_restarted_queue(state, id, dead, replacement)
+
+    assert %DraftSave{
+             target: {^replacement, ^id},
+             request: {:reconciling_recall, committed_ref, 0, ^marker, ^marker}
+           } = reconciling_committed.workspace.agent_ui.draft_save
+
+    assert_receive {:composer_draft_result, ^replacement, ^id, {^id, ^committed_ref},
+                    {:ok, 1, %MingaAgent.DraftSnapshot{text: "recalled queued text"}}} =
+                     committed_reply
+
+    assert {:noreply, restored} = MingaEditor.handle_info(committed_reply, reconciling_committed)
+    assert PromptBuffer.input_text(restored.workspace.agent_ui) == "recalled queued text"
+
+    assert %DraftSave{target: {^replacement, ^id}, request: {:ready, 1, _}} =
+             restored.workspace.agent_ui.draft_save
+
+    assert {:saved, queued} = DraftWorkflow.queue(restored, :follow_up, "recalled queued text")
+    assert %DraftSave{request: {:queueing, _, 1, _, _, _}} = queued.workspace.agent_ui.draft_save
+
+    # 3. Committed recall with newer live edits preserves live edits and marks :recall_conflicted on replacement.
+    edited_buffer = start_supervised!({Buffer, content: "original"}, id: {:draft, :edited})
+    initial_marker = Buffer.inspection_marker(edited_buffer)
+
+    {:ok, 0, edited_recalling} =
+      DraftSave.loading({dead, id}, edited_buffer, make_ref(), initial_marker)
+      |> DraftSave.loaded(0, initial_marker, nil)
+      |> DraftSave.begin_recall(make_ref(), initial_marker)
+
+    edited_ui =
+      UIState.new()
+      |> UIState.attach_prompt_buffer(edited_buffer)
+      |> UIState.project_draft_save(edited_recalling)
+      |> PromptBuffer.set_prompt_text("live user typing")
+
+    edited_state =
+      %State{
+        workspace: %Workspace{},
+        frontend: %State.Frontend{rendering: :disabled},
+        last_conversation: id
+      }
+      |> Conversations.open(Conversation.new(id, edited_ui) |> Conversation.attach(replacement))
+      |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(edited_ui)
+
+    reconciling_edited =
+      DraftWorkflow.reconcile_restarted_queue(edited_state, id, dead, replacement)
+
+    assert %DraftSave{request: {:reconciling_recall, edited_ref, 0, _, ^initial_marker}} =
+             reconciling_edited.workspace.agent_ui.draft_save
+
+    assert_receive {:composer_draft_result, ^replacement, ^id, {^id, ^edited_ref},
+                    {:ok, 1, %MingaAgent.DraftSnapshot{text: "recalled queued text"}}} =
+                     edited_reply
+
+    assert {:noreply, conflicted} = MingaEditor.handle_info(edited_reply, reconciling_edited)
+    assert PromptBuffer.input_text(conflicted.workspace.agent_ui) == "live user typing"
+
+    assert %DraftSave{target: {^replacement, ^id}, request: :recall_conflicted} =
+             conflicted.workspace.agent_ui.draft_save
+
+    # 4. Resting blocked state also rebinds target onto the replacement session.
     blocked_ref = make_ref()
 
     {:ok, blocked} =

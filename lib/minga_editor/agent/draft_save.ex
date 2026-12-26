@@ -38,6 +38,7 @@ defmodule MingaEditor.Agent.DraftSave do
           | {:saving, reference(), revision(), marker() | nil, marker()}
           | {:reconciling_save, reference(), revision(), marker() | nil, marker()}
           | {:recalling, reference(), revision(), marker() | nil, marker()}
+          | {:reconciling_recall, reference(), revision(), marker() | nil, marker()}
           | {:queueing, reference(), revision(), marker() | nil, marker(), queue_admission()}
           | :recall_conflicted
           | {:reloading_recall, reference(), marker()}
@@ -214,6 +215,30 @@ defmodule MingaEditor.Agent.DraftSave do
   @spec attachment_identities([DraftSnapshot.attachment()]) :: [DraftAttachment.identity() | nil]
   defp attachment_identities(attachments),
     do: Enum.map(attachments, &DraftAttachment.identity/1)
+
+  @doc "Checks whether a recall in flight before a restart landed on the replacement session."
+  @spec reconcile_recall(t(), pid(), reference()) :: t()
+  def reconcile_recall(
+        %__MODULE__{target: {_, record}, request: {phase, _, revision, previous, initial}} = save,
+        session,
+        ref
+      )
+      when phase in [:recalling, :reconciling_recall] and is_pid(session) and is_reference(ref) do
+    %{
+      save
+      | target: {session, record},
+        request: {:reconciling_recall, ref, revision, previous, initial},
+        timer: nil
+    }
+  end
+
+  @doc "Resumes at the pre-recall revision when reconciliation confirms the recall never committed."
+  @spec recall_uncommitted(t(), reference()) :: t()
+  def recall_uncommitted(
+        %__MODULE__{request: {:reconciling_recall, ref, revision, previous, _initial}} = save,
+        ref
+      ),
+      do: %{save | request: {:ready, revision, previous}}
 
   @doc "Rebinds a resting or failed draft target onto the replacement process of the same saved record."
   @spec rebind_target(t(), pid()) :: t()
@@ -528,10 +553,11 @@ defmodule MingaEditor.Agent.DraftSave do
         ) ::
           t()
   def recall_result(
-        %__MODULE__{request: {:recalling, ref, _, _, _}} = save,
+        %__MODULE__{request: {phase, ref, _, _, _}} = save,
         ref,
         {:installed, revision, marker, draft}
-      ) do
+      )
+      when phase in [:recalling, :reconciling_recall] do
     %{
       save
       | request: {:ready, revision, marker},
@@ -540,8 +566,9 @@ defmodule MingaEditor.Agent.DraftSave do
     }
   end
 
-  def recall_result(%__MODULE__{request: {:recalling, ref, _, _, _}} = save, ref, :conflict),
-    do: %{save | request: :recall_conflicted, offer: next_offer()}
+  def recall_result(%__MODULE__{request: {phase, ref, _, _, _}} = save, ref, :conflict)
+      when phase in [:recalling, :reconciling_recall],
+      do: %{save | request: :recall_conflicted, offer: next_offer()}
 
   @doc "Admits a draft mutation even when the text and caret have not changed."
   @spec begin_attachment(t(), reference(), marker()) :: {:ok, revision(), t()} | :pending
@@ -566,6 +593,7 @@ defmodule MingaEditor.Agent.DraftSave do
         :saving,
         :reconciling_save,
         :recalling,
+        :reconciling_recall,
         :queueing,
         :reloading_recall,
         :attaching,
@@ -776,8 +804,9 @@ defmodule MingaEditor.Agent.DraftSave do
   def submission(%__MODULE__{request: {:queueing, _, _, _, _, _}}),
     do: {:error, "Wait for the saved queue submission to finish."}
 
-  def submission(%__MODULE__{request: {:recalling, _, _, _, _}}),
-    do: {:error, "Wait for the queued input to be recalled."}
+  def submission(%__MODULE__{request: {phase, _, _, _, _}})
+      when phase in [:recalling, :reconciling_recall],
+      do: {:error, "Wait for the queued input to be recalled."}
 
   def submission(%__MODULE__{request: :recall_conflicted}),
     do:
@@ -840,8 +869,9 @@ defmodule MingaEditor.Agent.DraftSave do
   def failed(%__MODULE__{request: {:attaching, ref, _, _, _}} = save, ref, :blocked),
     do: {:ok, %{save | request: :attachment_review_required, timer: nil}}
 
-  def failed(%__MODULE__{request: {:reconciling_save, ref, _, _, _}} = save, ref, _reason),
-    do: {:ok, %{save | request: :blocked, timer: nil, rearm_on_save_failure: false}}
+  def failed(%__MODULE__{request: {phase, ref, _, _, _}} = save, ref, _reason)
+      when phase in [:reconciling_save, :reconciling_recall],
+      do: {:ok, %{save | request: :blocked, timer: nil, rearm_on_save_failure: false}}
 
   def failed(%__MODULE__{request: {phase, ref, _, _, _}} = save, ref, :blocked)
       when phase in [:saving, :recalling],

@@ -962,7 +962,7 @@ defmodule MingaAgent.Markdown do
     else
       case underscore_span(rest, mark) do
         {inner, remaining} ->
-          do_parse_inline(remaining, [{inner, style} | acc], dead)
+          do_parse_inline(remaining, parse_emphasis_inline(style, inner, acc), dead)
 
         # A closing mark for any later opening mark would have closed this one too.
         # So the rest of the text is searched once, not once for each opening mark.
@@ -971,6 +971,10 @@ defmodule MingaAgent.Markdown do
       end
     end
   end
+
+  @spec parse_emphasis_inline(:bold | :italic, String.t(), [segment()]) :: [segment()]
+  defp parse_emphasis_inline(:bold, inner, acc), do: parse_bold_inline(inner, acc)
+  defp parse_emphasis_inline(:italic, inner, acc), do: parse_italic_inline(inner, acc)
 
   @spec underscore_span(String.t(), String.t()) :: {String.t(), String.t()} | nil
   defp underscore_span(rest, "__") do
