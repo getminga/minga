@@ -214,6 +214,48 @@ defmodule MingaEditor.Handlers.GuiActionHandler.AdmissionTest do
     refute Admission.admits?(picker_open, :onboarding_open_home)
   end
 
+  test "quit_all dismisses an open Act Menu and hides it from FrameIntent while quit_prompt is active" do
+    ctx = start_editor("hello")
+    send_keys_sync(ctx, "i!")
+    assert Buffer.dirty?(ctx.buffer)
+
+    state = editor_state(ctx)
+    menu = ActMenu.new("File", :neutral, nil, {:prompt, 1}, [], [])
+
+    with_menu = %{
+      state
+      | shell_runtime:
+          MingaEditor.Shell.Runtime.install_traditional_state(
+            state.shell_runtime,
+            ShellState.put_act_menu(state.shell_runtime.state, menu)
+          )
+    }
+
+    assert FocusOwner.exclusive_modal(with_menu) == :act_menu
+    assert Admission.admits?(with_menu, {:execute_command, "quit_all"})
+
+    prompted = GuiActionHandler.dispatch(with_menu, {:execute_command, "quit_all"})
+    assert prompted.session.pending_quit != nil
+    assert prompted.shell_runtime.state.act_menu == nil
+    assert FocusOwner.exclusive_modal(prompted) == :quit_prompt
+    assert MingaEditor.RenderPipeline.FrameIntent.from_editor_state(prompted).act_menu == :hidden
+
+    # Even if an Act Menu remained attached while a quit prompt is pending, FrameIntent hides it.
+    with_both = %{
+      prompted
+      | shell_runtime:
+          MingaEditor.Shell.Runtime.install_traditional_state(
+            prompted.shell_runtime,
+            ShellState.put_act_menu(prompted.shell_runtime.state, menu)
+          )
+    }
+
+    assert MingaEditor.RenderPipeline.FrameIntent.from_editor_state(with_both).act_menu == :hidden
+
+    canceled = MingaEditor.Commands.execute(prompted, :quit_prompt_cancel)
+    assert canceled.session.pending_quit == nil
+  end
+
   defp lifecycle_port_loop(parent) do
     receive do
       {:"$gen_call", from, {:send_lifecycle_command, command}} ->

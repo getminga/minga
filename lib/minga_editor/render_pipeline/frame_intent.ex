@@ -266,7 +266,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       focus_tree: state.render.focus_tree,
       focus_owner: focus_owner,
       agent_stop_key_hint: MingaEditor.Input.Scoped.agent_stop_key_hint(state, focus_owner),
-      act_menu: act_menu(Runtime.state(state.shell_runtime)),
+      act_menu: act_menu(Runtime.state(state.shell_runtime), state.session.pending_quit),
       diff_views: state.git.diff_views,
       git_syncing: EffectScheduler.active_activity?(state.effect_scheduler, :git_syncing),
       git_clean_tree: MingaEditor.Shell.Traditional.SidebarWorkflow.clean_tree_facts(state),
@@ -364,15 +364,17 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
         do: {id, Entry.title(entry)}
   end
 
-  @spec act_menu(term()) :: Minga.RenderModel.UI.ActMenu.t() | :hidden
-  defp act_menu(%ShellState{act_menu: menu, modal: modal}) when menu != nil do
+  @spec act_menu(term(), term()) :: Minga.RenderModel.UI.ActMenu.t() | :hidden
+  defp act_menu(_shell, pending_quit) when pending_quit != nil, do: :hidden
+
+  defp act_menu(%ShellState{act_menu: menu, modal: modal}, nil) when menu != nil do
     case MingaEditor.State.ModalOverlay.tag(modal) do
       :conflict -> :hidden
       _parent -> ActMenu.model(menu)
     end
   end
 
-  defp act_menu(_shell), do: :hidden
+  defp act_menu(_shell, _pending_quit), do: :hidden
 
   # The tasks the project home lists, from the shared task model; none while the home is not shown.
   @spec home_tasks(EditorState.t()) :: [MingaEditor.State.Launchpad.task()]
