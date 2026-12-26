@@ -16,7 +16,9 @@ defmodule MingaEditor.ProjectHomeTest do
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Startup
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.AgentConnection
   alias MingaEditor.State.Conversations
   alias MingaEditor.State.ExtensionSurfaces
   alias MingaEditor.State.Frontend
@@ -101,6 +103,26 @@ defmodule MingaEditor.ProjectHomeTest do
       | extension_surfaces:
           ExtensionSurfaces.install_events_registry(state.extension_surfaces, events)
     }
+  end
+
+  defp native_home_state(options, provider_opts) do
+    state = home_state(options_server: options)
+
+    connection =
+      AgentConnection.new(
+        MingaAgent.Providers.Native,
+        provider_opts,
+        AgentConnection.default_arrival_budget_ms(),
+        self()
+      )
+
+    Launchpad.refresh_readiness(%{state | agent_connection: connection})
+  end
+
+  defp home_options(overrides \\ []) do
+    options = Keyword.fetch!(with_private_options([]), :options_server)
+    for {key, value} <- overrides, do: assert({:ok, _} = Options.set(options, key, value))
+    options
   end
 
   defp assert_recent_file_open(state, path) do
@@ -1761,64 +1783,49 @@ defmodule MingaEditor.ProjectHomeTest do
   end
 
   describe "Home Native provider readiness, model selection, and first send (#6127)" do
-    test "shows :none when Native has no credentials and :connected when Native credentials are configured without an open conversation",
-         ctx do
+    @tag :no_project_fixture
+    test "shows :none when Native has no credentials and :connected when Native credentials are configured without an open conversation" do
       unconfigured =
-        open_home(ctx,
-          agent_provider_module: MingaAgent.Providers.Native,
-          agent_provider_opts: [
-            credential_opts: [env: %{}, credentials_reader: fn _path -> {:ok, %{}} end],
-            model_resolver_opts: [
-              inference_routes: :"unconfigured_home_routes_#{System.unique_integer([:positive])}",
-              models: [],
-              providers: []
-            ]
+        native_home_state(home_options(),
+          credential_opts: [env: %{}, credentials_reader: fn _path -> {:ok, %{}} end],
+          model_resolver_opts: [
+            inference_routes: __MODULE__.UnconfiguredRoutes,
+            models: [],
+            providers: []
           ]
         )
 
-      configured_options = start_supervised!({Minga.Config.Options, name: nil})
-      Minga.Config.Options.set(configured_options, :agent_model, "openai:gpt-6.1-sol")
-      Minga.Config.Options.set(configured_options, :agent_thinking_level, "medium")
-
-      unconfigured_model = home_empty_state(editor_state(unconfigured))
+      unconfigured_model = home_empty_state(unconfigured)
       assert unconfigured_model.provider_status == :none
       assert unconfigured_model.composer_placeholder =~ "connects a provider"
-      assert editor_state(unconfigured).conversations == %{}
+      assert unconfigured.conversations == %{}
 
-      send(
-        unconfigured.editor,
-        {:minga_input,
-         {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep draft"}}}
-      )
+      with_picker =
+        %{unconfigured | effect_scheduler: command_scheduler()}
+        |> decoded_input(
+          {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep draft"}}
+        )
+        |> decoded_input({:gui_action, {:surface_action, 192, 1, "pick_model", 0}})
+        |> settle_home_picker(MingaEditor.UI.Picker.AgentConnectionSource)
 
-      send(
-        unconfigured.editor,
-        {:minga_input, {:gui_action, {:surface_action, 192, 1, "pick_model", 0}}}
-      )
+      assert with_picker.workspace.launchpad.composer_text == "Keep draft"
 
-      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}} =
-               editor_state(unconfigured).shell_runtime.state.modal
+      configured_options =
+        home_options(agent_model: "openai:gpt-6.1-sol", agent_thinking_level: "medium")
 
-      assert editor_state(unconfigured).workspace.launchpad.composer_text == "Keep draft"
-
-      configured =
-        open_home(ctx,
-          options_server: configured_options,
-          agent_provider_module: MingaAgent.Providers.Native,
-          agent_provider_opts: [
-            credential_opts: [
-              env: %{"OPENAI_API_KEY" => "fixture-openai-key"},
-              credentials_reader: fn _path -> {:ok, %{}} end
-            ],
-            model_resolver_opts:
-              MingaAgent.Test.ModelSelectionFixture.resolver_opts(
-                model_id: "gpt-6.1-sol",
-                display_name: "GPT 6.1 Sol"
-              )
-          ]
+      configured_state =
+        native_home_state(configured_options,
+          credential_opts: [
+            env: %{"OPENAI_API_KEY" => "fixture-openai-key"},
+            credentials_reader: fn _path -> {:ok, %{}} end
+          ],
+          model_resolver_opts:
+            MingaAgent.Test.ModelSelectionFixture.resolver_opts(
+              model_id: "gpt-6.1-sol",
+              display_name: "GPT 6.1 Sol"
+            )
         )
 
-      configured_state = editor_state(configured)
       assert configured_state.conversations == %{}
       configured_model = home_empty_state(configured_state)
       assert configured_model.provider_status == :connected
@@ -2136,8 +2143,8 @@ defmodule MingaEditor.ProjectHomeTest do
                "Preserve on start failure"
     end
 
-    test "FrameIntent returns nil Home fields off Home and reads cached readiness on Home without disk I/O",
-         ctx do
+    @tag :no_project_fixture
+    test "FrameIntent returns nil Home fields off Home and reads cached readiness on Home without disk I/O" do
       off_home =
         MingaEditor.RenderPipeline.TestHelpers.base_state(rendering: :disabled)
         |> MingaEditor.RenderPipeline.FrameIntent.from_editor_state()
@@ -2147,9 +2154,21 @@ defmodule MingaEditor.ProjectHomeTest do
       assert off_home.home_thinking_label == ""
 
       reads = :atomics.new(1, [])
+      sidebar = __MODULE__.FrameIntentSidebar
+      start_supervised!({MingaEditor.Extension.Sidebar, name: sidebar, notify: false})
+      project = start_supervised!({Minga.Project, name: nil, subscribe: false})
 
-      editor =
-        open_home(ctx,
+      startup_opts =
+        with_private_options(
+          rendering: :disabled,
+          port_manager: nil,
+          parser_manager: nil,
+          sidebar_registry: sidebar,
+          project_server: project,
+          editing_model: :vim,
+          startup_file: nil,
+          startup_directory: nil,
+          home: [place: :outside, recents: [], projects: [], recent_chats: [], git: nil],
           agent_provider_module: MingaAgent.Providers.Native,
           agent_provider_opts: [
             credential_opts: [
@@ -2160,15 +2179,18 @@ defmodule MingaEditor.ProjectHomeTest do
               end
             ],
             model_resolver_opts: [
-              inference_routes: :"frame_intent_routes_#{System.unique_integer([:positive])}",
+              inference_routes: __MODULE__.FrameIntentRoutes,
               models: [],
               providers: []
             ]
           ]
         )
 
-      state = editor_state(editor)
+      state = Startup.build_initial_state(startup_opts)
+
       reads_after_open = :atomics.get(reads, 1)
+      assert reads_after_open > 0
+      assert HomeInput.showing_home?(state)
 
       intent = MingaEditor.RenderPipeline.FrameIntent.from_editor_state(state)
       assert intent.home_provider_status == :none
@@ -2693,53 +2715,20 @@ defmodule MingaEditor.ProjectHomeTest do
       assert :ok = Task.await(blocker)
     end
 
-    test "missing configured hosted or contributed model under an otherwise-ready provider reports :none, retains draft, and opens the model picker",
-         ctx do
-      hosted_options =
-        start_supervised!({Minga.Config.Options, name: nil}, id: :missing_hosted_opts)
-
-      {:ok, _} = Minga.Config.Options.set(hosted_options, :agent_model, "openai:gpt-missing")
-
+    @tag :no_project_fixture
+    test "missing configured hosted or contributed model under an otherwise-ready provider reports :none, retains draft, and opens the model picker" do
       hosted =
-        open_home(ctx,
-          options_server: hosted_options,
-          agent_provider_module: MingaAgent.Providers.Native,
-          agent_provider_opts: [
-            credential_opts: [
-              env: %{"OPENAI_API_KEY" => "fixture-openai-key"},
-              credentials_reader: fn _path -> {:ok, %{}} end
-            ],
-            model_resolver_opts:
-              MingaAgent.Test.ModelSelectionFixture.resolver_opts(
-                model_id: "gpt-6.1-sol",
-                display_name: "GPT 6.1 Sol"
-              )
-          ]
+        native_home_state(home_options(agent_model: "openai:gpt-missing"),
+          credential_opts: [
+            env: %{"OPENAI_API_KEY" => "fixture-openai-key"},
+            credentials_reader: fn _path -> {:ok, %{}} end
+          ],
+          model_resolver_opts:
+            MingaAgent.Test.ModelSelectionFixture.resolver_opts(
+              model_id: "gpt-6.1-sol",
+              display_name: "GPT 6.1 Sol"
+            )
         )
-
-      hosted_model = home_empty_state(editor_state(hosted))
-      assert hosted_model.provider_status == :none
-      assert hosted_model.model_label == ""
-      assert MingaEditor.State.Launchpad.any_provider_ready?(editor_state(hosted))
-
-      send(
-        hosted.editor,
-        {:minga_input,
-         {:gui_action,
-          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep stale hosted draft"}}}
-      )
-
-      send(
-        hosted.editor,
-        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
-      )
-
-      hosted_after = editor_state(hosted)
-      assert hosted_after.workspace.launchpad.composer_text == "Keep stale hosted draft"
-      assert hosted_after.shell_runtime.state.notice.message =~ "openai:gpt-missing"
-
-      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource}}} =
-               hosted_after.shell_runtime.state.modal
 
       # Missing contributed route model under a ready contributed route behaves identically.
       route_registry = :"missing_route_model_#{System.unique_integer([:positive])}"
@@ -2771,44 +2760,33 @@ defmodule MingaEditor.ProjectHomeTest do
           {:ready, "acct"}
         )
 
-      route_options =
-        start_supervised!({Minga.Config.Options, name: nil}, id: :missing_route_opts)
-
-      {:ok, _} = Minga.Config.Options.set(route_options, :agent_model, "route_m:model-missing")
-
       route_home =
-        open_home(ctx,
-          options_server: route_options,
-          agent_provider_module: MingaAgent.Providers.Native,
-          agent_provider_opts: [
-            credential_opts: [env: %{}, credentials_reader: fn _path -> {:ok, %{}} end],
-            model_resolver_opts: [inference_routes: route_registry, models: [], providers: []]
-          ]
+        native_home_state(home_options(agent_model: "route_m:model-missing"),
+          credential_opts: [env: %{}, credentials_reader: fn _path -> {:ok, %{}} end],
+          model_resolver_opts: [inference_routes: route_registry, models: [], providers: []]
         )
 
-      route_model = home_empty_state(editor_state(route_home))
-      assert route_model.provider_status == :none
-      assert route_model.model_label == ""
-      assert MingaEditor.State.Launchpad.any_provider_ready?(editor_state(route_home))
+      scheduler = command_scheduler()
 
-      send(
-        route_home.editor,
-        {:minga_input,
-         {:gui_action,
-          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep stale route draft"}}}
-      )
+      for {state, draft, model_id} <- [
+            {hosted, "Keep stale hosted draft", "openai:gpt-missing"},
+            {route_home, "Keep stale route draft", "route_m:model-missing"}
+          ] do
+        assert %{provider_status: :none, model_label: ""} = home_empty_state(state)
+        assert Launchpad.any_provider_ready?(state)
 
-      send(
-        route_home.editor,
-        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
-      )
+        after_submit =
+          %{state | effect_scheduler: scheduler}
+          |> decoded_input(
+            {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, draft}}
+          )
+          |> decoded_input({:gui_action, {:surface_action, 192, 1, "composer_submit", 0}})
+          |> settle_home_picker(MingaEditor.UI.Picker.AgentModelSource)
 
-      route_after = editor_state(route_home)
-      assert route_after.workspace.launchpad.composer_text == "Keep stale route draft"
-      assert route_after.shell_runtime.state.notice.message =~ "route_m:model-missing"
-
-      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource}}} =
-               route_after.shell_runtime.state.modal
+        assert after_submit.workspace.launchpad.composer_text == draft
+        assert NoticeWorkflow.message(after_submit) =~ model_id
+        refute_received {:"$gen_call", _, {:start_session, _}}
+      end
     end
 
     test "returning to Home displays Home's configured default instead of the previous chat's changed model and sends on it",
