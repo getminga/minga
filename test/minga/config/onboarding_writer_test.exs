@@ -1758,7 +1758,7 @@ defmodule Minga.Config.OnboardingWriterTest do
       {:ok, reselected} =
         OnboardingWriter.plan_source(source, %{add_extensions: [:claude_bridge]})
 
-      assert length(Regex.scan(~r/:claude_bridge/, reselected)) == 1
+      assert [_single] = Regex.scan(~r/:claude_bridge/, reselected)
       assert reselected =~ "https://example.com/fork/claude_bridge.git"
 
       {:ok, removed} =
@@ -1857,6 +1857,34 @@ defmodule Minga.Config.OnboardingWriterTest do
 
       assert {:error, :unresolvable_gateway_names} =
                OnboardingWriter.plan_source(apply_source, %{new_gateway: new_gw})
+    end
+  end
+
+  describe "Step 4 :mcp_server managed block and Twist preview" do
+    test "hydrates, preserves when untouched, clears overlay key, and emits Twist tokens on :integrations" do
+      existing = """
+      use Minga.Config
+
+      # BEGIN minga onboarding (managed by :setup)
+      Elixir.Minga.Config.set(:editing_model, :vim)
+      Elixir.Minga.Config.set(:mcp_server, :read_only)
+      # END minga onboarding
+      """
+
+      hydrated = OnboardingWriter.hydrate_source(existing)
+      assert hydrated.options.mcp_server == :read_only
+
+      {:ok, preserved} = OnboardingWriter.plan_source(existing, %{options: %{theme: :astrodark}})
+      assert preserved =~ "Elixir.Minga.Config.set(:mcp_server, :read_only)"
+      assert preserved =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+
+      assert :mcp_server in OnboardingWriter.overlay_keys_to_clear(%{mcp_server: :sessions})
+
+      lines = OnboardingWriter.preview_lines(%{mcp_server: :read_only}, :integrations)
+      mcp_line = Enum.find(lines, & &1.is_active_step?)
+      assert mcp_line != nil
+      assert mcp_line.twist_kind == :single
+      assert Enum.map_join(mcp_line.tokens, "", & &1.text) =~ ":mcp_server"
     end
   end
 

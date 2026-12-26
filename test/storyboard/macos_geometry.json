@@ -17,6 +17,10 @@
           "cols": 153,
           "rows": 45
         },
+        "sessions_sidebar": {
+          "cols": 147,
+          "rows": 45
+        },
         "agent_chat": {
           "cols": 183,
           "rows": 45,
@@ -100,6 +104,9 @@
         },
         "tasks_drawer+new_task": {
           "rows": 23
+        },
+        "new_task": {
+          "rows": 41
         }
       }
     },

@@ -37,10 +37,25 @@ defmodule Minga.Remote.SessionURL do
   def ssh_target(%__MODULE__{user: nil, host: host}), do: host
   def ssh_target(%__MODULE__{user: user, host: host}), do: "#{user}@#{host}"
 
-  @doc "Returns a stable display/server name for this URL."
+  @doc "Returns a stable display/server name for this URL, preserving explicit ports distinctly from omitted ports and bracketing IPv6 literals."
   @spec server_name(t()) :: String.t()
-  def server_name(%__MODULE__{user: nil, host: host}), do: host
-  def server_name(%__MODULE__{user: user, host: host}), do: "#{user}@#{host}"
+  def server_name(%__MODULE__{user: nil, host: host, port: nil}), do: bracket_ipv6(host)
+
+  def server_name(%__MODULE__{user: user, host: host, port: nil}),
+    do: "#{user}@#{bracket_ipv6(host)}"
+
+  def server_name(%__MODULE__{user: nil, host: host, port: port}),
+    do: "#{bracket_ipv6(host)}:#{port}"
+
+  def server_name(%__MODULE__{user: user, host: host, port: port}),
+    do: "#{user}@#{bracket_ipv6(host)}:#{port}"
+
+  @spec bracket_ipv6(String.t()) :: String.t()
+  defp bracket_ipv6(host) do
+    if String.contains?(host, ":") and not String.starts_with?(host, "["),
+      do: "[#{host}]",
+      else: host
+  end
 
   defp validate_scheme(%URI{scheme: "ssh"}), do: :ok
   defp validate_scheme(_uri), do: {:error, :invalid_url}

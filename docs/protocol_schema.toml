@@ -174,7 +174,9 @@ version = "2.0.0"
 # protocol_version 130 (#6045) reserves singleton surface IDs 192..255 on surface_action (0x89) and surface_action_payload (0x8A) (192 empty_state, 193 new_project_modal, 194 onboarding, each using singleton offer = 1), narrows popover_card_surface to 128..191, and switches frontends from 0x8B..0xA2 to 0x89/0x8A while legacy decoders remain until retirement.
 # protocol_version 131 (#6139) appends font_selection_seq (u32) to gui_onboarding (0xBE) and lets surface_action_payload (0x8A) on surface 194 ("set_font_family") carry font_selection_seq in aux_id (0..0xFFFF_FFFF).
 # protocol_version 132 (#6131, #6132) appends generation(u32) and acknowledged_edit_seq(u32) to gui_new_project_modal (0xBD), optional trailing composer_generation(u32) and composer_acknowledged_edit_seq(u32) to gui_empty_state (0xA5, v3), and carries edit_seq (0..0xFFFF_FFFF, 0 = unsequenced default) in surface_action_payload (0x8A) aux_id for Home Hub (192 "composer_change") and New project modal (193 "change"), mirroring gui_picker so delayed echoes and deliberate resets carry distinct identities.
-protocol_version = 132
+# protocol_version 133 (#6182) extends gui_onboarding (0xBE) with Step 4 onboarding_integrations_section (MCP server mode and summary, harness entries with detection/selectability/latest Finish result, remote headless server entries preserving unspecified vs explicit port, draft host text, can_add_remote, and inline remote_error) appended after font_selection_seq, and documents the 6 Step 4 outbound actions on singleton surface 194 (surface_action 0x89 / surface_action_payload 0x8A, offer = 1) with zero new gui_action sub-opcodes.
+# protocol_version 134 (#6183) extends gui_onboarding (0xBE) with Step 5 onboarding_extras_section (Install minga CLI state, Agent safety approval mode preserving :all without silent downgrade, OS sandbox availability/copy/tooltip, optional editor extension catalog rows and Hex/Git source, and ordered ON FINISH task rows across all 7 statuses) appended after integrations, and documents the 5 Step 5 outbound actions on singleton surface 194 (surface_action 0x89 / surface_action_payload 0x8A, offer = 1) with zero new gui_action sub-opcodes, reusing onboarding_retry_failed (0xAF) and onboarding_open_home (0xB0).
+protocol_version = 134
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1922,7 +1924,7 @@ value = 0x88
 # surface_id is disjoint across shared archetypes: 0..127 belong to structured_list_surface, 128..191 belong to popover_card_surface, and 192..255 belong to dedicated singleton surfaces (192 empty_state, 193 new_project_modal, 194 onboarding, each sent with singleton offer = 1).
 # For structured lists, offer(u64) uniquely identifies the displayed list instance among all concurrently displayed instances sharing surface_id (because surface_action omits instance_id); well-known action_id values "close", "lsp_restart", "lsp_info", and "tool_manage" require row_id == 0, "visit" requires row_id > 0, and "resize" requires row_id in 10..60 (clamped integer height percentage for resizable surfaces such as Output).
 # For popover cards, offer(u64) uniquely identifies the displayed card instance among all concurrently displayed cards sharing surface_id (because surface_action omits card_id); well-known action_id values "open", "actions", "focus", "copy", and "close" require row_id == 0, "link" requires row_id > 0, and extension panels may send custom non-empty action_id values with optional row_id.
-# For singleton surfaces (192 empty_state, 193 new_project_modal, 194 onboarding), senders pass offer = 1; Home Hub unit actions ("composer_submit", "composer_insert_newline", "pick_model", "review") require row_id == 0 and "composer_focus" requires row_id in 0..1; New project modal actions ("submit", "cancel") require row_id == 0; onboarding unit actions ("next", "back", "finish", "skip", "cancel", "copy_config_preview") require row_id == 0, boolean/model actions ("set_editing_model", "custom_font_focus", "set_font_ligatures") require row_id in 0..1, and "set_font_size" requires row_id in 0..255.
+# For singleton surfaces (192 empty_state, 193 new_project_modal, 194 onboarding), senders pass offer = 1; Home Hub unit actions ("composer_submit", "composer_insert_newline", "pick_model", "review") require row_id == 0 and "composer_focus" requires row_id in 0..1; New project modal actions ("submit", "cancel") require row_id == 0; onboarding unit actions ("next", "back", "finish", "skip", "cancel", "copy_config_preview", "remote_host_add") require row_id == 0, boolean/model actions ("set_editing_model", "custom_font_focus", "set_font_ligatures", "remote_host_focus", "set_install_cli", "set_sandbox_enabled", "set_extension_source") require row_id in 0..1 (where "set_extension_source" maps to onboarding_extension_source: 0 hex, 1 git), "set_mcp_server" requires row_id in 0..2 (onboarding_mcp_mode: 0 off, 1 read_only, 2 sessions), "set_agent_approval" requires row_id in 0..2 (onboarding_approval_mode: 0 none, 1 destructive, 2 all_preserved), and "set_font_size" requires row_id in 0..255.
 # Payloads with offer == 0, an empty action_id, or a mismatched row_id on a known action are malformed. Unknown non-empty action_id values (including invalid UTF-8) decode and are dropped by the BEAM handler unless the target surface handles them (such as extension panels).
 # The BEAM validates surface_id and offer against the displayed surface and drops stale or unknown actions.
 [[gui_actions]]
@@ -1934,7 +1936,7 @@ value = 0x89
 # surface_id is disjoint across shared archetypes: 0..127 belong to structured_list_surface, 128..191 belong to popover_card_surface, and 192..255 belong to dedicated singleton surfaces (192 empty_state, 193 new_project_modal, 194 onboarding, each sent with singleton offer = 1).
 # Because surface_action_payload omits instance_id (and card_id), (surface_id, offer) uniquely identifies the target instance across all concurrently displayed instances sharing surface_id.
 # Payloads with offer == 0 or an empty action_id are malformed.
-# Used by Output (set_query, scroll_away, observe_viewport), Git Status (commit, amend), custom extension sidebars, Home Hub (composer_change; row_id == 0, aux_id = edit_seq in 0..0xFFFF_FFFF with 0 unsequenced), New project modal (change; row_id == 0, aux_id = edit_seq in 0..0xFFFF_FFFF with 0 unsequenced), and onboarding (select_step with 1..255 byte payload, set_theme, custom_font_change, set_available_fonts require row_id == 0 and aux_id == 0; set_font_family requires row_id == 0 and carries font_selection_seq in aux_id 0..0xFFFF_FFFF).
+# Used by Output (set_query, scroll_away, observe_viewport), Git Status (commit, amend), custom extension sidebars, Home Hub (composer_change; row_id == 0, aux_id = edit_seq in 0..0xFFFF_FFFF with 0 unsequenced), New project modal (change; row_id == 0, aux_id = edit_seq in 0..0xFFFF_FFFF with 0 unsequenced), and onboarding (select_step with 1..255 byte payload, set_theme, custom_font_change, set_available_fonts, toggle_mcp_harness, remote_host_change, remote_host_remove, toggle_extension require row_id == 0 and aux_id == 0; set_font_family requires row_id == 0 and carries font_selection_seq in aux_id 0..0xFFFF_FFFF).
 [[gui_actions]]
 name = "surface_action_payload"
 value = 0x8A
@@ -3748,6 +3750,147 @@ fields = [
   { name = "can_continue_to_home", type = "u8" },
 ]
 
+# MCP server access mode configured on onboarding Step 4 (#6182).
+[[enums]]
+name = "onboarding_mcp_mode"
+repr = "u8"
+default = "off"
+values = [
+  { name = "off", value = 0 },
+  { name = "read_only", value = 1 },
+  { name = "sessions", value = 2 },
+]
+
+# Latest Finish configuration result for one MCP harness entry on Step 4 (#6182).
+[[enums]]
+name = "onboarding_mcp_harness_result"
+repr = "u8"
+default = "none"
+values = [
+  { name = "none", value = 0 },
+  { name = "configured", value = 1 },
+  { name = "failed", value = 2 },
+  { name = "skipped", value = 3 },
+]
+
+# One MCP harness integration row on Step 4 (#6182).
+# File-backed targets remain selectable even when detected == 0; missing CLI-backed targets carry install_hint.
+[[structures]]
+name = "onboarding_mcp_harness"
+fields = [
+  { name = "id", type = "string8" },
+  { name = "label", type = "string16" },
+  { name = "detected", type = "u8" },
+  { name = "selectable", type = "u8" },
+  { name = "selected", type = "u8" },
+  { name = "install_hint", type = "string16" },
+  { name = "result", type = "enum", enum = "onboarding_mcp_harness_result" },
+  { name = "result_detail", type = "string16" },
+]
+
+# One configured remote headless server endpoint on Step 4 (#6182).
+# has_port == 0 represents an unspecified port (e.g. "dev@box"); has_port != 0 represents an explicit port (e.g. "dev@box:22" or "dev@box:2222"), kept distinct by id.
+[[structures]]
+name = "onboarding_remote_host"
+fields = [
+  { name = "id", type = "string16" },
+  { name = "display", type = "string16" },
+  { name = "host", type = "string16" },
+  { name = "user", type = "string16" },
+  { name = "has_port", type = "u8" },
+  { name = "port", type = "u16" },
+]
+
+# Step 4 (Integrations) payload appended to gui_onboarding (#6182).
+[[structures]]
+name = "onboarding_integrations_section"
+fields = [
+  { name = "mcp_mode", type = "enum", enum = "onboarding_mcp_mode" },
+  { name = "mcp_summary", type = "string16" },
+  { name = "harnesses", type = "counted_array", count_type = "u8", element = "onboarding_mcp_harness" },
+  { name = "remote_hosts", type = "counted_array", count_type = "u16", element = "onboarding_remote_host" },
+  { name = "remote_draft", type = "string16" },
+  { name = "can_add_remote", type = "u8" },
+  { name = "remote_error", type = "string16" },
+]
+
+# Agent safety approval mode configured on onboarding Step 5 (#6183).
+# all_preserved preserves an existing :all setting from config.exs without forcing a silent downgrade.
+[[enums]]
+name = "onboarding_approval_mode"
+repr = "u8"
+default = "none"
+values = [
+  { name = "none", value = 0 },
+  { name = "destructive", value = 1 },
+  { name = "all_preserved", value = 2 },
+]
+
+# Source used to install optional editor extensions on onboarding Step 5 (#6183).
+[[enums]]
+name = "onboarding_extension_source"
+repr = "u8"
+default = "hex"
+values = [
+  { name = "hex", value = 0 },
+  { name = "git", value = 1 },
+]
+
+# Per-task status shown in the Step 5 ON FINISH checklist (#6183).
+[[enums]]
+name = "onboarding_finish_task_status"
+repr = "u8"
+default = "pending"
+values = [
+  { name = "pending", value = 0 },
+  { name = "running", value = 1 },
+  { name = "done", value = 2 },
+  { name = "background", value = 3 },
+  { name = "saved_for_next_launch", value = 4 },
+  { name = "blocked", value = 5 },
+  { name = "failed", value = 6 },
+]
+
+# One optional editor extension catalog row on onboarding Step 5 (#6183).
+[[structures]]
+name = "onboarding_extension_option"
+fields = [
+  { name = "id", type = "string8" },
+  { name = "label", type = "string16" },
+  { name = "recommended", type = "u8" },
+  { name = "selected", type = "u8" },
+  { name = "supports_hex", type = "u8" },
+  { name = "supported_sources_note", type = "string16" },
+]
+
+# One ordered ON FINISH checklist row on onboarding Step 5 (#6183).
+[[structures]]
+name = "onboarding_finish_task"
+fields = [
+  { name = "id", type = "string8" },
+  { name = "label", type = "string16" },
+  { name = "status", type = "enum", enum = "onboarding_finish_task_status" },
+  { name = "detail", type = "string16" },
+]
+
+# Step 5 (Extras) and ON FINISH checklist payload appended to gui_onboarding (#6183).
+# Overall Finish phase, apply_outcome, restart summary, retry availability, and Home permissions remain on the top-level finish struct from #6181.
+[[structures]]
+name = "onboarding_extras_section"
+fields = [
+  { name = "install_cli", type = "u8" },
+  { name = "cli_already_installed", type = "u8" },
+  { name = "cli_status_note", type = "string16" },
+  { name = "approval_mode", type = "enum", enum = "onboarding_approval_mode" },
+  { name = "sandbox_enabled", type = "u8" },
+  { name = "sandbox_available", type = "u8" },
+  { name = "sandbox_status_note", type = "string16" },
+  { name = "sandbox_tooltip", type = "string16" },
+  { name = "extension_source", type = "enum", enum = "onboarding_extension_source" },
+  { name = "extensions", type = "counted_array", count_type = "u8", element = "onboarding_extension_option" },
+  { name = "finish_tasks", type = "counted_array", count_type = "u8", element = "onboarding_finish_task" },
+]
+
 # One content block inside a popover card body.
 # Block flags: bit 0 (0x01) selected, bit 1 (0x02) expandable, bit 2 (0x04) expanded, bit 3 (0x08) compact_hide.
 # level is heading level 1..6 for heading and zero-based depth for tree_row.
@@ -5189,7 +5332,7 @@ fields = [
   { name = "acknowledged_edit_seq", type = "u32" },
 ]
 
-# Servus. onboarding wizard (#6085, #6181), extensible across Steps 1-5 on one 0xBE snapshot.
+# Servus. onboarding wizard (#6085, #6181, #6182, #6183), extensible across Steps 1-5 on one 0xBE snapshot.
 # visible == 0 hides the wizard; for hidden commands the BEAM emits zero and empty values for all remaining fields and frontends treat visible == 0 as hidden regardless of trailing fields.
 # Non-zero u8 boolean fields are treated as true.
 # font_zoom_hint is emitted only on :macos and is "" on :gtk4 / Linux and other non-macOS frontends.
@@ -5208,6 +5351,8 @@ fields = [
   { name = "ai", type = "struct", element = "onboarding_ai_section" },
   { name = "finish", type = "struct", element = "onboarding_finish_result" },
   { name = "font_selection_seq", type = "u32" },
+  { name = "integrations", type = "struct", element = "onboarding_integrations_section" },
+  { name = "extras", type = "struct", element = "onboarding_extras_section" },
 ]
 
 # Generation zero hides Review. A new generation or keyframe requires replace_nodes = 1.

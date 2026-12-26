@@ -1,11 +1,11 @@
 import CMingaMacosCore
 import Foundation
 
-// The shell chrome of a chrome snapshot: notifications (0x99), the edit timeline (0x9B), the empty state (0xA5), config state (0x97), the menu bar (0xAD) and the committed theme (0x74).
+// The shell chrome of a chrome snapshot: notifications (0x99), the empty state (0xA5), config state (0x97), the menu bar (0xAD) and the committed theme (0x74).
 //
-// Each command replaces its surface, so each accessor copies the whole surface out. Notifications, the edit timeline and the empty state are `nil` when no frame since the last keyframe sent them; config state and the menu bar are settings a keyframe keeps, `nil` only before the first frame sends them. The theme is the committed model's own. `hasSame…(as:)` says whether this snapshot holds the very command `previous` holds, so no frame between them sent it again; `nil` for `previous` stands for the empty chrome before any frame.
+// Each command replaces its surface, so each accessor copies the whole surface out. Notifications and the empty state are `nil` when no frame since the last keyframe sent them; config state and the menu bar are settings a keyframe keeps, `nil` only before the first frame sends them. The theme is the committed model's own. `hasSame…(as:)` says whether this snapshot holds the very command `previous` holds, so no frame between them sent it again; `nil` for `previous` stands for the empty chrome before any frame.
 //
-// The core refuses a frame whose identifiers made from the BEAM's atoms or counters are not UTF-8: the project home's focused id and item ids, config option names and theme preview atoms, and menu bar paths, commands and platform keys. Those read through `MingaText.string`, the same either way. The other identities are held as sent and read through `MingaText.string` too, so one that is not UTF-8 reads as empty, as Swift's retired decoders read the timeline's: a notification id and its action ids, an edit timeline entry id and file path, and a config option's atom value. Everything else is display text and reads through `MingaText.display`, which shows each invalid byte as U+FFFD.
+// The core refuses a frame whose identifiers made from the BEAM's atoms or counters are not UTF-8: the project home's focused id and item ids, config option names and theme preview atoms, and menu bar paths, commands and platform keys. Those read through `MingaText.string`, the same either way. The other identities are held as sent and read through `MingaText.string` too, so one that is not UTF-8 reads as empty: a notification id and its action ids, and a config option's atom value. Everything else is display text and reads through `MingaText.display`, which shows each invalid byte as U+FFFD.
 
 extension MingaChromeSnapshot {
     // MARK: Notifications
@@ -34,39 +34,6 @@ extension MingaChromeSnapshot {
     /// Whether this snapshot holds the very notification list `previous` holds.
     public func hasSameNotifications(as previous: MingaChromeSnapshot?) -> Bool {
         minga_chrome_snapshot_same_notifications(handle, previous?.handle)
-    }
-
-    // MARK: Edit timeline
-
-    /// The last edit timeline since the last keyframe, hidden or not, or `nil` when no frame since sent one.
-    public var editTimeline: MingaEditTimeline? {
-        var raw = CMingaMacosCore.MingaEditTimeline()
-        guard minga_chrome_snapshot_edit_timeline(handle, &raw) else { return nil }
-        let entries: [MingaEditTimelineEntry] = (0..<raw.entry_count).compactMap { index in
-            var entry = CMingaMacosCore.MingaEditTimelineEntry()
-            guard minga_chrome_snapshot_edit_timeline_entry(handle, index, &entry) else { return nil }
-            return MingaEditTimelineEntry(
-                index: entry.index, toolName: MingaText.display(entry.tool_name),
-                timestampDelta: entry.timestamp_delta, entryID: MingaText.string(entry.entry_id)
-            )
-        }
-        let files: [MingaEditTimelineFile] = (0..<raw.file_count).compactMap { index in
-            var file = CMingaMacosCore.MingaEditTimelineFile()
-            guard minga_chrome_snapshot_edit_timeline_file(handle, index, &file) else { return nil }
-            return MingaEditTimelineFile(
-                path: MingaText.string(file.path), entryCount: file.entry_count,
-                linesAdded: file.lines_added, linesRemoved: file.lines_removed, reviewStatus: file.review_status
-            )
-        }
-        return MingaEditTimeline(
-            visible: raw.visible != 0, viewingIndex: raw.viewing_index, generation: raw.generation,
-            entries: entries, files: files
-        )
-    }
-
-    /// Whether this snapshot holds the very edit timeline `previous` holds.
-    public func hasSameEditTimeline(as previous: MingaChromeSnapshot?) -> Bool {
-        minga_chrome_snapshot_same_edit_timeline(handle, previous?.handle)
     }
 
     // MARK: Empty state
@@ -336,6 +303,34 @@ extension MingaChromeSnapshot {
             )
         }
 
+        let mcpHarnesses: [MingaOnboardingMcpHarness] = (0..<raw.integrations.harness_count).compactMap { index in
+            var h = CMingaMacosCore.MingaOnboardingMcpHarness()
+            guard minga_chrome_snapshot_onboarding_mcp_harness(handle, index, &h) else { return nil }
+            return MingaOnboardingMcpHarness(
+                id: MingaText.display(h.id),
+                label: MingaText.display(h.label),
+                detected: h.detected != 0,
+                selectable: h.selectable != 0,
+                selected: h.selected != 0,
+                installHint: MingaText.display(h.install_hint),
+                result: h.result,
+                resultDetail: MingaText.display(h.result_detail)
+            )
+        }
+
+        let remoteHosts: [MingaOnboardingRemoteHost] = (0..<raw.integrations.remote_host_count).compactMap { index in
+            var r = CMingaMacosCore.MingaOnboardingRemoteHost()
+            guard minga_chrome_snapshot_onboarding_remote_host(handle, index, &r) else { return nil }
+            return MingaOnboardingRemoteHost(
+                id: MingaText.display(r.id),
+                display: MingaText.display(r.display),
+                host: MingaText.display(r.host),
+                user: MingaText.display(r.user),
+                hasPort: r.has_port != 0,
+                port: r.port
+            )
+        }
+
         return MingaOnboarding(
             stepIndex: raw.step_index,
             steps: steps,
@@ -432,6 +427,15 @@ extension MingaChromeSnapshot {
                 canRetry: raw.finish.can_retry != 0,
                 canOpenHome: raw.finish.can_open_home != 0,
                 canContinueToHome: raw.finish.can_continue_to_home != 0
+            ),
+            integrations: MingaOnboardingIntegrationsSection(
+                mcpMode: raw.integrations.mcp_mode,
+                mcpSummary: MingaText.display(raw.integrations.mcp_summary),
+                harnesses: mcpHarnesses,
+                remoteHosts: remoteHosts,
+                remoteDraft: MingaText.display(raw.integrations.remote_draft),
+                canAddRemote: raw.integrations.can_add_remote != 0,
+                remoteError: MingaText.display(raw.integrations.remote_error)
             )
         )
     }
@@ -537,32 +541,6 @@ public struct MingaNotificationCardAction: Sendable, Equatable {
     public let id: String
     public let label: String
     public let key: String
-}
-
-/// The edit timeline. `generation` is 0 while it is hidden.
-public struct MingaEditTimeline: Sendable, Equatable {
-    public let visible: Bool
-    public let viewingIndex: UInt16
-    public let generation: UInt32
-    public let entries: [MingaEditTimelineEntry]
-    public let files: [MingaEditTimelineFile]
-}
-
-/// One edit timeline entry; `entryID` is empty while the timeline is hidden.
-public struct MingaEditTimelineEntry: Sendable, Equatable {
-    public let index: UInt8
-    public let toolName: String
-    public let timestampDelta: UInt32
-    public let entryID: String
-}
-
-/// One file the edit timeline touched.
-public struct MingaEditTimelineFile: Sendable, Equatable {
-    public let path: String
-    public let entryCount: UInt8
-    public let linesAdded: UInt32
-    public let linesRemoved: UInt32
-    public let reviewStatus: UInt8
 }
 
 /// The visible project home.
@@ -872,6 +850,39 @@ public struct MingaOnboardingFinishResult: Sendable, Equatable {
     public let canContinueToHome: Bool
 }
 
+/// One MCP harness integration row on Step 4 (`gui_onboarding`, 0xBE).
+public struct MingaOnboardingMcpHarness: Sendable, Equatable {
+    public let id: String
+    public let label: String
+    public let detected: Bool
+    public let selectable: Bool
+    public let selected: Bool
+    public let installHint: String
+    public let result: UInt8
+    public let resultDetail: String
+}
+
+/// One configured remote SSH host endpoint on Step 4 (`gui_onboarding`, 0xBE).
+public struct MingaOnboardingRemoteHost: Sendable, Equatable {
+    public let id: String
+    public let display: String
+    public let host: String
+    public let user: String
+    public let hasPort: Bool
+    public let port: UInt16
+}
+
+/// Step 4 (`Integrations`) section of `gui_onboarding` (0xBE).
+public struct MingaOnboardingIntegrationsSection: Sendable, Equatable {
+    public let mcpMode: UInt8
+    public let mcpSummary: String
+    public let harnesses: [MingaOnboardingMcpHarness]
+    public let remoteHosts: [MingaOnboardingRemoteHost]
+    public let remoteDraft: String
+    public let canAddRemote: Bool
+    public let remoteError: String
+}
+
 /// The `Servus.` onboarding wizard (`gui_onboarding`, 0xBE).
 public struct MingaOnboarding: Sendable, Equatable {
     public let stepIndex: UInt8
@@ -883,6 +894,7 @@ public struct MingaOnboarding: Sendable, Equatable {
     public let nav: MingaOnboardingNav
     public let ai: MingaOnboardingAiSection
     public let finish: MingaOnboardingFinishResult
+    public let integrations: MingaOnboardingIntegrationsSection
 }
 
 /// The settings panel's state.

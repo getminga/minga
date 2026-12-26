@@ -16,6 +16,75 @@ pub const SURFACE_ONBOARDING: u8 = 194;
 /// Singleton offer id carried by singleton surfaces (`192`, `193`, `194`).
 pub const SINGLETON_OFFER: u64 = 1;
 
+/// The `onboarding_gateway_update` (`0xAB`) discriminator and payload (#6181).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OnboardingGatewayUpdate {
+    SetName {
+        name: Vec<u8>,
+    },
+    SetBaseUrl {
+        base_url: Vec<u8>,
+    },
+    /// Write-only bearer token. Never echoed in `gui_onboarding` and never sent per keystroke or on blur.
+    SetToken {
+        token: Vec<u8>,
+    },
+    ToggleModel {
+        model_id: Vec<u8>,
+        selected: bool,
+    },
+    UpsertManualModel {
+        model_id: Vec<u8>,
+        tools: bool,
+        context_window: u32,
+        max_output: u32,
+    },
+    RemoveManualModel {
+        model_id: Vec<u8>,
+    },
+}
+
+impl OnboardingGatewayUpdate {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+        match self {
+            OnboardingGatewayUpdate::SetName { name } => {
+                out.push(0);
+                check!(write_string16(out, name));
+            }
+            OnboardingGatewayUpdate::SetBaseUrl { base_url } => {
+                out.push(1);
+                check!(write_string16(out, base_url));
+            }
+            OnboardingGatewayUpdate::SetToken { token } => {
+                out.push(2);
+                check!(write_string16(out, token));
+            }
+            OnboardingGatewayUpdate::ToggleModel { model_id, selected } => {
+                out.push(3);
+                check!(write_string16(out, model_id));
+                push_flag(out, *selected);
+            }
+            OnboardingGatewayUpdate::UpsertManualModel {
+                model_id,
+                tools,
+                context_window,
+                max_output,
+            } => {
+                out.push(4);
+                check!(write_string16(out, model_id));
+                push_flag(out, *tools);
+                write_u32(out, *context_window);
+                write_u32(out, *max_output);
+            }
+            OnboardingGatewayUpdate::RemoveManualModel { model_id } => {
+                out.push(5);
+                check!(write_string16(out, model_id));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The git panel section a file was listed in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GitSection {
@@ -815,9 +884,6 @@ pub enum GuiAction {
         low_power: bool,
         thermal_state: u8,
     },
-    ObservatoryInspect {
-        pid: Vec<u8>,
-    },
     FontSizeAdjust {
         adjustment: FontSizeAdjustment,
     },
@@ -847,6 +913,32 @@ pub enum GuiAction {
     },
     EmptyStateActivate {
         item_id: Vec<u8>,
+    },
+    OnboardingToggleAiPlugin {
+        plugin_id: Vec<u8>,
+        selected: bool,
+    },
+    OnboardingSetAppleIntelligence {
+        selected: bool,
+    },
+    OnboardingOauthStart,
+    OnboardingOauthCancel,
+    OnboardingOauthSignOut,
+    OnboardingApiKeySave {
+        provider_id: Vec<u8>,
+        api_key: Vec<u8>,
+    },
+    OnboardingApiKeyDelete {
+        provider_id: Vec<u8>,
+    },
+    OnboardingGatewayToggle {
+        expanded: bool,
+    },
+    OnboardingGatewayUpdate(OnboardingGatewayUpdate),
+    OnboardingGatewayVerify,
+    OnboardingGatewayDiscardDraft,
+    OnboardingAiInputFocus {
+        focused: bool,
     },
     OnboardingRetryFailed,
     OnboardingOpenHome,
@@ -1063,7 +1155,6 @@ impl GuiAction {
             GuiAction::NotificationDismiss { .. } => op::GUI_ACTION_NOTIFICATION_DISMISS,
             GuiAction::NotificationAction { .. } => op::GUI_ACTION_NOTIFICATION_ACTION,
             GuiAction::PowerThermalState { .. } => op::GUI_ACTION_POWER_THERMAL_STATE,
-            GuiAction::ObservatoryInspect { .. } => op::GUI_ACTION_OBSERVATORY_INSPECT,
             GuiAction::FontSizeAdjust { .. } => op::GUI_ACTION_FONT_SIZE_ADJUST,
             GuiAction::SearchQuery { .. } => op::GUI_ACTION_SEARCH_QUERY,
             GuiAction::SearchNext => op::GUI_ACTION_SEARCH_NEXT,
@@ -1074,6 +1165,24 @@ impl GuiAction {
             GuiAction::ExtensionAction { .. } => op::GUI_ACTION_EXTENSION_ACTION,
             GuiAction::SystemWillUnmount { .. } => op::GUI_ACTION_SYSTEM_WILL_UNMOUNT,
             GuiAction::EmptyStateActivate { .. } => op::GUI_ACTION_EMPTY_STATE_ACTIVATE,
+            GuiAction::OnboardingToggleAiPlugin { .. } => {
+                op::GUI_ACTION_ONBOARDING_TOGGLE_AI_PLUGIN
+            }
+            GuiAction::OnboardingSetAppleIntelligence { .. } => {
+                op::GUI_ACTION_ONBOARDING_SET_APPLE_INTELLIGENCE
+            }
+            GuiAction::OnboardingOauthStart => op::GUI_ACTION_ONBOARDING_OAUTH_START,
+            GuiAction::OnboardingOauthCancel => op::GUI_ACTION_ONBOARDING_OAUTH_CANCEL,
+            GuiAction::OnboardingOauthSignOut => op::GUI_ACTION_ONBOARDING_OAUTH_SIGN_OUT,
+            GuiAction::OnboardingApiKeySave { .. } => op::GUI_ACTION_ONBOARDING_API_KEY_SAVE,
+            GuiAction::OnboardingApiKeyDelete { .. } => op::GUI_ACTION_ONBOARDING_API_KEY_DELETE,
+            GuiAction::OnboardingGatewayToggle { .. } => op::GUI_ACTION_ONBOARDING_GATEWAY_TOGGLE,
+            GuiAction::OnboardingGatewayUpdate(_) => op::GUI_ACTION_ONBOARDING_GATEWAY_UPDATE,
+            GuiAction::OnboardingGatewayVerify => op::GUI_ACTION_ONBOARDING_GATEWAY_VERIFY,
+            GuiAction::OnboardingGatewayDiscardDraft => {
+                op::GUI_ACTION_ONBOARDING_GATEWAY_DISCARD_DRAFT
+            }
+            GuiAction::OnboardingAiInputFocus { .. } => op::GUI_ACTION_ONBOARDING_AI_INPUT_FOCUS,
             GuiAction::OnboardingRetryFailed => op::GUI_ACTION_ONBOARDING_RETRY_FAILED,
             GuiAction::OnboardingOpenHome => op::GUI_ACTION_ONBOARDING_OPEN_HOME,
             GuiAction::ChatScrolledAwayFromBottom => op::GUI_ACTION_CHAT_SCROLLED_AWAY_FROM_BOTTOM,
@@ -1235,7 +1344,6 @@ impl GuiAction {
                 push_flag(out, *low_power);
                 out.push(*thermal_state);
             }
-            GuiAction::ObservatoryInspect { pid } => check!(write_string16(out, pid)),
             GuiAction::FontSizeAdjust { adjustment } => match adjustment {
                 FontSizeAdjustment::Decrease => out.push(0),
                 FontSizeAdjustment::Increase => out.push(1),
@@ -1266,7 +1374,34 @@ impl GuiAction {
             }
             GuiAction::SystemWillUnmount { path } => check!(write_string16(out, path)),
             GuiAction::EmptyStateActivate { item_id } => check!(write_string8(out, item_id)),
-            GuiAction::OnboardingRetryFailed | GuiAction::OnboardingOpenHome => {}
+            GuiAction::OnboardingToggleAiPlugin {
+                plugin_id,
+                selected,
+            } => {
+                check!(write_string8(out, plugin_id));
+                push_flag(out, *selected);
+            }
+            GuiAction::OnboardingSetAppleIntelligence { selected } => push_flag(out, *selected),
+            GuiAction::OnboardingOauthStart
+            | GuiAction::OnboardingOauthCancel
+            | GuiAction::OnboardingOauthSignOut
+            | GuiAction::OnboardingGatewayVerify
+            | GuiAction::OnboardingGatewayDiscardDraft
+            | GuiAction::OnboardingRetryFailed
+            | GuiAction::OnboardingOpenHome => {}
+            GuiAction::OnboardingApiKeySave {
+                provider_id,
+                api_key,
+            } => {
+                check!(write_string8(out, provider_id));
+                check!(write_string16(out, api_key));
+            }
+            GuiAction::OnboardingApiKeyDelete { provider_id } => {
+                check!(write_string8(out, provider_id));
+            }
+            GuiAction::OnboardingGatewayToggle { expanded } => push_flag(out, *expanded),
+            GuiAction::OnboardingGatewayUpdate(update) => check!(update.encode(out)),
+            GuiAction::OnboardingAiInputFocus { focused } => push_flag(out, *focused),
             GuiAction::PickerQueryChanged {
                 generation,
                 edit_seq,

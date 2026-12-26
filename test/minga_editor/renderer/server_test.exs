@@ -2609,7 +2609,9 @@ defmodule MingaEditor.Renderer.ServerTest do
 
     test "Manager writes a due reset probe even when a stopped Renderer sends no recovery frame" do
       {manager, manager_pid, port} =
-        start_readiness_manager(fn _port, _batch, _opts -> true end, frame_ack_timeout_ms: 25)
+        start_readiness_manager(fn _port, _batch, _opts -> true end,
+          frame_ack_timeout_ms: :timer.hours(1)
+        )
 
       assert_receive {:wire_reset_probe, 1}
       send(manager_pid, {port, {:data, ready_packet(80, 24, 1)}})
@@ -2623,8 +2625,9 @@ defmodule MingaEditor.Renderer.ServerTest do
       timeout_token = Call.state(manager_pid).output_pressure.in_flight_timeout_token
       assert is_reference(timeout_token)
 
-      # Kill first RendererServer before its AckLease fires, then wait for Manager's own reset probe
+      # Deliver the Manager's deadline only after the Renderer has stopped.
       :ok = GenServer.stop(first_renderer, :normal)
+      send(manager_pid, {:in_flight_frame_timeout, timeout_token, 1, 10})
 
       assert_receive {:wire_reset_probe, probe_epoch}
       assert probe_epoch > 1

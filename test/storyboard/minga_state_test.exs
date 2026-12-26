@@ -289,9 +289,9 @@ defmodule Minga.Storyboard.MingaStateTest do
 
   test "empty Review's recovery rows and global leaders run the offered commands" do
     for {keys, surface} <- [
-          {"↩", :tasks_drawer},
+          {"↩", :sessions_sidebar},
           {"j ↩", :minibuffer},
-          {"SPC a l", :tasks_drawer},
+          {"SPC a l", :sessions_sidebar},
           {"SPC a t", :minibuffer}
         ] do
       session = Registry.drive("minga.review.empty")
@@ -301,7 +301,7 @@ defmodule Minga.Storyboard.MingaStateTest do
         assert surface in model.surfaces
 
         case surface do
-          :tasks_drawer -> assert model.ui.tasks_drawer.focused?
+          :sessions_sidebar -> assert Model.sessions_sidebar(model).focused?
           :minibuffer -> assert model.minibuffer_prompt =~ "New background agent ›"
         end
       after

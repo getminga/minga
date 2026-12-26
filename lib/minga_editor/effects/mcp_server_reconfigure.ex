@@ -67,6 +67,43 @@ defmodule MingaEditor.Effects.McpServerReconfigure do
     :exit, reason -> fail(state, reason)
   end
 
+  @doc "Returns the live MCP mode (`:off` when no server is running) for `generation`."
+  @spec live_mode(Supervisor.supervisor()) :: Minga.CLI.mcp_server_mode()
+  def live_mode(generation \\ GenerationSupervisor) do
+    GenerationSupervisor.live_mcp_mode(generation) || :off
+  catch
+    :exit, _reason -> :off
+  end
+
+  @doc "Reconfigures `generation`'s MCP server synchronously to `mode` and confirms the effective live mode."
+  @spec reconfigure_mode(Supervisor.supervisor(), Minga.CLI.mcp_server_mode(), keyword()) ::
+          {:ok, Minga.CLI.mcp_server_mode()} | {:error, term()}
+  def reconfigure_mode(generation \\ GenerationSupervisor, mode, server_opts \\ [])
+      when mode in [:off, :read_only, :sessions] and is_list(server_opts) do
+    if Process.whereis(generation) do
+      case GenerationSupervisor.ensure_mcp_server(generation, mode, server_opts) do
+        :ok -> {:ok, live_mode(generation)}
+        {:error, reason} -> {:error, reason}
+      end
+    else
+      {:error, :not_running}
+    end
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  @doc "Stops the generation's MCP endpoint immediately so a failed reduction never leaves broader access open."
+  @spec stop_endpoint(Supervisor.supervisor()) :: :ok
+  def stop_endpoint(generation \\ GenerationSupervisor) do
+    if Process.whereis(generation) do
+      _ = GenerationSupervisor.reconfigure_mcp_server(generation, :off)
+    end
+
+    :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
   @impl true
   @spec run(t()) :: {:ok, Minga.CLI.mcp_server_mode()} | {:error, term()}
   def run(%__MODULE__{} = effect) do

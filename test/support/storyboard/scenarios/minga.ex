@@ -19,8 +19,6 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     prompt: "Review the marketing site for unfair claims and unnecessary jargon."
   ]
 
-  @selected_child "Fact-Check Auditor"
-
   # The queue scene starts with finished history. The working and stopped
   # conversation scenes deliver tool events to the actual active request below.
   # A notice longer than any transcript width: its last words say what to do, so
@@ -704,124 +702,89 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           )
         ]
       ),
-      Entry.built("minga.tasks.child_selected",
-        start: [conversation: @peek_conversation],
-        reach: "esc esc SPC a l j j",
-        click_reach: [
-          {:gui_action, {:execute_command, "agent_tasks"}},
-          {:tasks_row, @selected_child, "select"}
-        ],
-        recognize: &child_selected?/1,
+      Entry.built("minga.session_resume",
+        start: [tasks: @settled_tasks],
+        reach: "SPC a a",
+        recognize: &match?(%Model{picker_title: "Sessions"}, &1),
         checks: [
-          Check.new("the second child offers Inspect and its own agent view", fn model ->
-            drawer = model.ui.tasks_drawer
-            assert drawer.focused?
-
-            assert %{
-                     depth: 1,
-                     title: @selected_child,
-                     actions: [{"i", "Inspect"}, {"↩", "Open agent"}]
-                   } = Minga.RenderModel.UI.TasksDrawer.selected(drawer)
-
-            assert Enum.any?(drawer.rows, &(&1.title == "Editorial and Jargon Roaster"))
+          Check.new("the quick switcher is titled Sessions", fn model ->
+            assert model.picker_title == "Sessions"
             model
           end)
         ]
       ),
-      Entry.built("minga.tasks.needs_you",
+      Entry.built("minga.sessions_sidebar",
+        start: [tasks: @settled_tasks],
+        reach: "1 SPC a l",
+        recognize: &sessions_sidebar_list?/1,
+        checks: [
+          Check.new("the Sessions sidebar is open, focused, and uses StructuredList", fn model ->
+            sidebar = Model.sessions_sidebar(model)
+            assert sidebar != nil
+            assert sidebar.focused?
+            assert sidebar.surface_id == :extension_sidebar
+            assert sidebar.placement == :sidebar
+            assert sidebar.subtitle == "· Sessions"
+            assert Enum.any?(sidebar.rows, &(&1.title == @waiting_goal))
+            model
+          end)
+        ]
+      ),
+      Entry.built("minga.sessions_sidebar_needs_you",
         start: [tasks: Enum.drop(@asking_tasks, -1), conversation: @activity_conversation],
         reach: "SPC a l",
-        recognize: &(tasks_selected?(&1, :needs_you) and not tasks_waiting_for_save?(&1)),
+        recognize: &sessions_sidebar_needs_you?/1,
         checks: [
           Check.new(
-            "the drawer has the keyboard and lists needs-you first",
-            &assert_tasks_drawer/1
+            "the selected Needs you row expands its command and inline Allow once / Diff / Deny actions",
+            fn model ->
+              sidebar = Model.sessions_sidebar(model)
+              assert sidebar != nil and sidebar.focused?
+              selected = Enum.find(sidebar.rows, &(&1.id == sidebar.selected_id))
+              assert selected != nil
+              assert selected.glyph == :waiting
+              assert selected.tone == :warning
+              assert selected.badge != ""
+
+              assert Enum.map(selected.actions, &{&1.label, &1.key, &1.tone}) == [
+                       {"Allow once", "y", :success},
+                       {"Diff", "=", :none},
+                       {"Deny", "n", :error}
+                     ]
+
+              model
+            end
           ),
           Check.new(
-            "the needs-you row shows its request and y a t n",
-            &assert_tasks_selected(&1, :needs_you)
-          ),
-          Check.new("the real local approval names the entire edit target", fn model ->
-            selected = Minga.RenderModel.UI.TasksDrawer.selected(model.ui.tasks_drawer)
-            assert selected.title == @activity_goal
-            assert selected.words =~ "wants to edit a file"
-
-            assert Enum.any?(
-                     selected.detail,
-                     &String.contains?(&1, "provider_retry_and_reset_times/retry_classifier.ex")
-                   )
-
-            model
-          end),
-          Check.new("subagents sit beneath their task as a tree", &assert_tasks_tree/1),
-          Check.new("the header counts each state", &assert_tasks_counts/1),
-          Check.new("the modeline says Needs you", &assert_state(&1, :modeline, :needs_you))
+            "the modeline says Minga needs you, in the needs-you role",
+            &assert_state(&1, :modeline, :needs_you)
+          )
         ]
       ),
-      Entry.built("minga.tasks.filter_prompt",
-        start: [tasks: @asking_tasks],
-        reach: "1 SPC a l /audit",
-        click_reach: [
-          {:gui_action, {:execute_command, "agent_tasks"}},
-          {:gui_action, {:tasks_drawer_action, {:click, "", "/"}, {0, false}}}
-        ],
-        recognize: &filter_prompt?/1,
+      Entry.built("minga.sessions_sidebar_all_projects",
+        start: [tasks: @settled_tasks],
+        reach: "1 SPC a l F",
+        recognize: &sessions_sidebar_all_projects?/1,
         checks: [
-          Check.new("text belongs to the filter prompt", fn model ->
-            assert model.minibuffer_prompt =~ "Filter agents"
-            assert model.ui.tasks_drawer.visible?
-            refute model.ui.tasks_drawer.focused?
-            model
-          end)
-        ]
-      ),
-      Entry.built("minga.tasks.filter_child",
-        start: [tasks: @asking_tasks],
-        reach: "1 SPC a l /Fact-check ↩ j",
-        recognize: &filtered_tasks?/1,
-        checks: [
-          Check.new("the matching child remains under its parent", fn model ->
-            assert [
-                     %{depth: 0},
-                     %{depth: 1, title: "Fact-check the reset times", selected?: true}
-                   ] =
-                     model.ui.tasks_drawer.rows
+          Check.new(
+            "All projects mode shows the All projects title and active toggle",
+            fn model ->
+              sidebar = Model.sessions_sidebar(model)
+              assert sidebar != nil and sidebar.focused?
+              assert sidebar.title == "All projects"
 
-            model
-          end)
-        ]
-      ),
-      Entry.built("minga.tasks.filter_empty",
-        start: [tasks: @asking_tasks],
-        reach: "1 SPC a l /yatn ↩",
-        recognize: &filter_empty?/1,
-        checks: [
-          Check.new("no matching agents explains how to clear the query", fn model ->
-            assert %{
-                     rows: [],
-                     empty: %{title: "No matching agents.", why: "Esc clears the filter."}
-                   } =
-                     model.ui.tasks_drawer
+              assert Enum.any?(sidebar.controls, fn c ->
+                       c.action_id == "toggle_projects" and
+                         Bitwise.band(
+                           c.flags,
+                           Minga.RenderModel.UI.StructuredList.control_active()
+                         ) !=
+                           0
+                     end)
 
-            model
-          end)
-        ]
-      ),
-      Entry.built("minga.tasks.waiting_for_save",
-        start: [tasks: [{"Record refunds in the ledger", :waiting_for_save}]],
-        reach: "1 SPC a l",
-        recognize: &tasks_waiting_for_save?/1,
-        checks: [
-          Check.new("the drawer has the keyboard", &assert_tasks_drawer/1),
-          Check.new("the agent needs you and says which file to save", fn model ->
-            selected = Minga.RenderModel.UI.TasksDrawer.selected(model.ui.tasks_drawer)
-
-            assert %{state: :needs_you, words: words, actions: actions} = selected
-            assert words =~ "Waiting for you to save lib/ledger.ex"
-            assert actions == [{"↩", "Open agent"}, {"x", "Stop"}]
-            model
-          end),
-          Check.new("the modeline says Needs you", &assert_state(&1, :modeline, :needs_you))
+              model
+            end
+          )
         ]
       ),
       Entry.built("minga.task.new.context",
@@ -839,69 +802,6 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
             assert_focus(model, :picker)
           end)
-        ]
-      ),
-      Entry.built("minga.tasks.list",
-        start: [tasks: @settled_tasks],
-        reach: "1 SPC a l",
-        recognize: &tasks_list?/1,
-        checks: [
-          Check.new(
-            "the drawer has the keyboard and every row its state",
-            &assert_tasks_drawer/1
-          ),
-          Check.new("the header counts each state", &assert_tasks_counts/1),
-          Check.new(
-            "the selected waiting task retains its identity and complete retry time",
-            fn model ->
-              selected = Minga.RenderModel.UI.TasksDrawer.selected(model.ui.tasks_drawer)
-              assert selected.title == @waiting_goal
-              assert selected.words =~ ~r/retry in \d+ s/
-              model
-            end
-          )
-        ]
-      ),
-      Entry.built("minga.tasks.working",
-        start: [tasks: @settled_tasks, conversation: @activity_conversation],
-        reach: "SPC a l y",
-        recognize: &tasks_selected?(&1, :working),
-        checks: [
-          Check.new("the drawer keeps the keyboard", &assert_tasks_drawer/1),
-          Check.new("the answered task is working again", &assert_tasks_selected(&1, :working)),
-          Check.new(
-            "the task shows its own checklist without claiming that an edit held before execution has started",
-            fn model ->
-              selected = Minga.RenderModel.UI.TasksDrawer.selected(model.ui.tasks_drawer)
-              assert selected.title == @activity_goal
-              assert selected.words =~ "Thinking"
-              refute selected.words =~ "Editing"
-              assert selected.words =~ "step 2 of 3"
-
-              assert Enum.any?(
-                       model.ui.tasks_drawer.rows,
-                       &(&1.title == @waiting_goal and &1.state == :waiting)
-                     )
-
-              model
-            end
-          )
-        ]
-      ),
-      Entry.built("minga.tasks.empty",
-        # An opened conversation that was never prompted is not a task, so the drawer is still empty.
-        start: [tasks: [{"An opened conversation", :opened}]],
-        reach: "1 SPC a l",
-        recognize: &tasks_empty?/1,
-        checks: [
-          Check.new("the drawer has the keyboard", &assert_tasks_drawer/1),
-          Check.new(
-            "it says no one's at the table yet and offers New background agent first",
-            &assert_empty_state(&1,
-              title: "No one's at the table yet.",
-              actions: [{"c", "New background agent"}, {"SPC a a", "Resume an earlier agent"}]
-            )
-          )
         ]
       ),
       Entry.built("minga.task.new",
@@ -924,20 +824,12 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
             model
           end),
-          Check.new("the goal owns the keyboard and the modeline", &assert_new_task_focus/1),
-          Check.new("the task stays selected without the drawer's keyboard hints", fn model ->
-            assert %{visible?: true, focused?: false, hints: []} = drawer = model.ui.tasks_drawer
-
-            assert %{title: @waiting_goal} =
-                     Minga.RenderModel.UI.TasksDrawer.selected(drawer)
-
-            model
-          end)
+          Check.new("the goal owns the keyboard and the modeline", &assert_new_task_focus/1)
         ]
       ),
       Entry.built("minga.task.new.empty",
         start: @new_task_start,
-        reach: "1 SPC a l c f i x",
+        reach: "1 SPC a t f i x",
         recognize: &new_task_without_context?/1,
         checks: [
           Check.new("the goal says no context is attached", fn model ->
@@ -952,72 +844,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
             model
           end),
-          Check.new("the goal owns the keyboard and the modeline", &assert_new_task_focus/1),
-          Check.new("the drawer keeps its task without its keyboard hints", fn model ->
-            assert %{visible?: true, focused?: false, hints: []} = model.ui.tasks_drawer
-            model
-          end)
-        ]
-      ),
-      Entry.built("minga.approval.diff",
-        start: [tasks: [{"Add tests for the usage-limit classifier", :needs_you}]],
-        reach: "1 SPC a l =",
-        recognize: &tasks_view?(&1, :diff),
-        checks: [
-          Check.new(
-            "it needs you, names the operation on the exact path with its exact size, and asks about that file",
-            fn model ->
-              drawer = model.ui.tasks_drawer
-              path = Minga.Test.FakeTaskSession.path()
-              count = Minga.Test.FakeTaskSession.content() |> String.split("\n") |> length()
-              count = count - 1
-              assert drawer.name == "*minga-approval*"
-              assert model.ui.status_bar.data.file.name == drawer.name
-              assert drawer.counts == [needs_you: 1]
-              assert drawer.view_title =~ "Needs you · Add tests for the usage-limit classifier"
-              assert drawer.view_title =~ "wants to create #{path} +#{count}"
-              assert drawer.view_title =~ "new file · #{count} lines"
-              assert drawer.prompt == "Create #{path}?"
-              model
-            end
-          ),
-          Check.new("every written line is shown, numbered, from the real preview", fn model ->
-            drawer = model.ui.tasks_drawer
-            assert length(drawer.view_lines) > 1
-            assert hd(drawer.view_lines) == "+defmodule MingaAgent.UsageLimitTest do"
-            assert drawer.view_numbers == Enum.to_list(1..length(drawer.view_lines))
-            model
-          end),
-          Check.new(
-            "the answers and the way back stay on the keys",
-            &assert_keys_hinted(&1, ["y", "a", "t", "n", "]h", "esc"])
-          )
-        ]
-      ),
-      Entry.built("minga.task.output",
-        start: [tasks: [{"Run the session test suite", :failed_output}]],
-        reach: "1 SPC a l o",
-        recognize: &tasks_view?(&1, :output),
-        checks: [
-          Check.new(
-            "the output names the retained command, exact location and failure",
-            fn model ->
-              drawer = model.ui.tasks_drawer
-              assert drawer.name == "*minga-output*"
-              assert model.ui.status_bar.data.file.name == drawer.name
-              assert drawer.view_title =~ "⊗ Failed"
-              assert drawer.view_title =~ "test/ledger/search/project_search_test.exs:3"
-
-              assert "$ shell: mix test test/ledger/search/project_search_test.exs" in drawer.view_lines
-
-              assert "Test run crashed" in drawer.view_lines
-              model
-            end
-          ),
-          Check.new("the failed run offers a fix and a source jump, not Retry", fn model ->
-            refute List.keymember?(model.ui.tasks_drawer.hints, "r", 0)
-            assert_keys_hinted(model, ["f", "↩", "q"])
-          end)
+          Check.new("the goal owns the keyboard and the modeline", &assert_new_task_focus/1)
         ]
       ),
       Entry.built("minga.question",
@@ -1025,7 +852,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         reach: "esc esc",
         click_reach: [
           {:gui_action, {:execute_command, "agent_tasks"}},
-          {:tasks_row, QuestionProvider.prompt(), "↩"}
+          {:sessions_row, QuestionProvider.prompt()}
         ],
         recognize: &question_focused?/1,
         checks: [
@@ -1792,12 +1619,32 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     ]
   end
 
-  @spec child_selected?(Model.t()) :: boolean()
-  defp child_selected?(%Model{ui: %{tasks_drawer: %{visible?: true, view: :list} = drawer}}) do
-    match?(%{depth: 1, title: @selected_child}, Minga.RenderModel.UI.TasksDrawer.selected(drawer))
+  defp sessions_sidebar_list?(%Model{} = model) do
+    case Model.sessions_sidebar(model) do
+      %{offer: offer, focused?: true} when offer > 0 ->
+        not sessions_sidebar_needs_you?(model) and not sessions_sidebar_all_projects?(model)
+
+      _ ->
+        false
+    end
   end
 
-  defp child_selected?(%Model{}), do: false
+  defp sessions_sidebar_needs_you?(%Model{} = model) do
+    case Model.sessions_sidebar(model) do
+      %{offer: offer, focused?: true, selected_id: sel, rows: rows} when offer > 0 ->
+        Enum.any?(rows, &(&1.id == sel and &1.glyph == :waiting and &1.tone == :warning))
+
+      _ ->
+        false
+    end
+  end
+
+  defp sessions_sidebar_all_projects?(%Model{} = model) do
+    case Model.sessions_sidebar(model) do
+      %{offer: offer, focused?: true, title: "All projects"} when offer > 0 -> true
+      _ -> false
+    end
+  end
 
   @spec act_menu_start(1 | 2) :: keyword()
   defp act_menu_start(1),
@@ -2100,7 +1947,6 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   @spec new_task_context?(Model.t()) :: boolean()
   defp new_task_context?(%Model{
          picker_title: "Draft attachments",
-         ui: %{tasks_drawer: %{visible?: true}},
          focus: %{surface: :picker}
        }),
        do: true

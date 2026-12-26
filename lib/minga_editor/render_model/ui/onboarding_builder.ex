@@ -32,6 +32,7 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State.Onboarding
+  alias MingaEditor.State.Onboarding.Integrations
 
   @theme_metadata %{
     catppuccin_frappe: {"Catppuccin Frappé", "Balanced low-glare dark (default)"},
@@ -104,7 +105,8 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
       nav: build_nav(onboarding, step_index),
       ai: build_ai(onboarding),
       finish: onboarding.finish,
-      font_selection_seq: onboarding.font_selection_seq
+      font_selection_seq: onboarding.font_selection_seq,
+      integrations: Integrations.to_render_model(onboarding.integrations)
     }
   end
 
@@ -124,6 +126,7 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
   defp step_label(:keys), do: "Keys"
   defp step_label(:appearance), do: "Appearance"
   defp step_label(:ai), do: "AI and models"
+  defp step_label(:integrations), do: "Integrations"
 
   @spec step_subtitle(Onboarding.t(), Onboarding.step_id()) :: String.t()
   defp step_subtitle(%Onboarding{editing_model: :vim}, :keys), do: "Vim · SPC"
@@ -153,6 +156,30 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
       ai_subtitle(onboarding)
     else
       "Up next"
+    end
+  end
+
+  defp step_subtitle(%Onboarding{active_step: :integrations} = onboarding, :integrations),
+    do: integrations_subtitle(onboarding.integrations)
+
+  defp step_subtitle(%Onboarding{completed_steps: completed} = onboarding, :integrations) do
+    if MapSet.member?(completed, :integrations) do
+      integrations_subtitle(onboarding.integrations)
+    else
+      "Up next"
+    end
+  end
+
+  @spec integrations_subtitle(Integrations.t()) :: String.t()
+  defp integrations_subtitle(%Integrations{} = integrations) do
+    parts =
+      []
+      |> maybe_append(integrations.remote_hosts != [], "Remote")
+      |> maybe_append(integrations.mcp_mode != :off, "MCP")
+
+    case parts do
+      [] -> "Optional"
+      items -> Enum.join(items, " · ")
     end
   end
 

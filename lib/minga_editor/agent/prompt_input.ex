@@ -239,7 +239,11 @@ defmodule MingaEditor.Agent.PromptInput do
   @spec focus_window(state(), pos_integer()) :: {:ok, state()} | {:error, atom()}
   defp focus_window(state, id) do
     with {:ok, state} <- WindowFocus.focus_result(state, id) do
-      state = MingaEditor.Commands.FileTree.leave_focus(state)
+      state =
+        state
+        |> MingaEditor.Commands.FileTree.leave_focus()
+        |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.release()
+
       state = %{state | workspace: SessionState.set_keymap_scope(state.workspace, :agent)}
       ui = UIState.set_input_focused(state.workspace.agent_ui, true)
       {:ok, Workflow.install_agent_ui(state, ui)}

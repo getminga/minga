@@ -3677,8 +3677,8 @@ defmodule MingaAgent.Session do
 
     title =
       state.custom_title ||
-        readable_title(first_assistant_text(messages)) ||
-        readable_title(first_prompt)
+        readable_title(first_prompt) ||
+        readable_title(first_assistant_text(messages))
 
     meta = %SessionMetadata{
       id: state.session_id,
@@ -17639,8 +17639,8 @@ defmodule MingaAgent.Session do
           created_at: state.created_at,
           last_message_at: last_message_at,
           title:
-            readable_title(first_assistant_text(messages)) ||
-              readable_title(first_user_prompt(messages)),
+            readable_title(first_user_prompt(messages)) ||
+              readable_title(first_assistant_text(messages)),
           custom_title: state.custom_title,
           model_name: state.provider.model_name,
           provider_name: state.provider.provider_name,

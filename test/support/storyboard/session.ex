@@ -93,6 +93,7 @@ defmodule Minga.Test.Storyboard.Session do
           | {:gui_action, term()}
           | {:subagent_started, String.t()}
           | {:tasks_row, String.t(), String.t()}
+          | {:sessions_row, String.t()}
           | {:picker_item, String.t()}
           | {:queue_row, String.t()}
           | {:queue_hint, Minga.RenderModel.UI.Queue.action()}
@@ -342,6 +343,8 @@ defmodule Minga.Test.Storyboard.Session do
     session = seed_review_task(session, Keyword.get(opts, :review_task))
     session = seed_home_fixture(session, opts[:home_fixture])
     session = maybe_open_new_project_modal(session, opts[:new_project_modal])
+    session = maybe_seed_onboarding_ai(session, opts[:onboarding_ai])
+    session = maybe_seed_onboarding_integrations(session, opts[:onboarding_integrations])
     install_minga_status(ctx, file, Keyword.get(opts, :minga))
 
     session =
@@ -1647,6 +1650,172 @@ defmodule Minga.Test.Storyboard.Session do
 
   defp maybe_open_new_project_modal(session, _other), do: session
 
+  @spec maybe_seed_onboarding_ai(
+          t(),
+          :oauth_waiting | :oauth_failed | :gateway_verifying | :gateway_failed | nil
+        ) :: t()
+  defp maybe_seed_onboarding_ai(session, nil), do: session
+
+  defp maybe_seed_onboarding_ai(%__MODULE__{ctx: ctx, root: root} = session, mode) do
+    alias MingaEditor.Commands.Onboarding, as: OnboardingCommands
+    alias MingaEditor.Shell.Runtime
+    alias MingaEditor.Shell.Traditional.State, as: ShellState
+    alias MingaEditor.State.Onboarding
+
+    config_path = Path.join(root, "config.exs")
+    gui_settings_path = Path.join(root, "gui_settings.exs")
+
+    Call.replace_state(ctx.editor, fn state ->
+      opened =
+        OnboardingCommands.open(state,
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_settings_path,
+          credential_opts: [path: Path.join(root, "credentials.json")],
+          oauth_path: Path.join(root, "oauth.json"),
+          loader_server: nil
+        )
+
+      updated =
+        case opened.shell_runtime do
+          %Runtime{state: %ShellState{modal: {:onboarding, %Onboarding{} = onb}} = shell} = rt ->
+            seeded =
+              onb
+              |> Onboarding.select_step(:ai)
+              |> Map.put(:cli_probe_ref, nil)
+              |> Map.put(:apple_probe_ref, nil)
+              |> Map.put(:plugin_cli_statuses, %{
+                claude_bridge: :missing,
+                minga_antigravity: :missing
+              })
+              |> Onboarding.set_saved_api_keys([{"anthropic", "sk-ant-••••4f2a"}])
+              |> seed_onboarding_ai_variant(mode)
+
+            %{opened | shell_runtime: %{rt | state: %{shell | modal: {:onboarding, seeded}}}}
+
+          _other ->
+            opened
+        end
+
+      MingaEditor.Renderer.render(updated)
+    end)
+
+    session
+  end
+
+  @spec seed_onboarding_ai_variant(
+          MingaEditor.State.Onboarding.t(),
+          :oauth_waiting | :oauth_failed | :gateway_verifying | :gateway_failed
+        ) :: MingaEditor.State.Onboarding.t()
+  defp seed_onboarding_ai_variant(onb, :oauth_waiting) do
+    MingaEditor.State.Onboarding.set_oauth_waiting(onb, make_ref())
+  end
+
+  defp seed_onboarding_ai_variant(onb, :oauth_failed) do
+    ref = make_ref()
+
+    onb
+    |> MingaEditor.State.Onboarding.set_oauth_waiting(ref)
+    |> MingaEditor.State.Onboarding.apply_oauth_result(ref, {:error, :timeout})
+  end
+
+  defp seed_onboarding_ai_variant(onb, :gateway_verifying) do
+    onb
+    |> MingaEditor.State.Onboarding.toggle_gateway(true)
+    |> MingaEditor.State.Onboarding.set_gateway_name("work")
+    |> MingaEditor.State.Onboarding.set_gateway_base_url("https://llm-proxy.company.internal/v1")
+    |> MingaEditor.State.Onboarding.set_gateway_token("demo-token")
+    |> MingaEditor.State.Onboarding.start_gateway_verify(make_ref())
+  end
+
+  defp seed_onboarding_ai_variant(onb, :gateway_failed) do
+    ref = make_ref()
+
+    draft =
+      onb
+      |> MingaEditor.State.Onboarding.toggle_gateway(true)
+      |> MingaEditor.State.Onboarding.set_gateway_name("work")
+      |> MingaEditor.State.Onboarding.set_gateway_base_url(
+        "https://llm-proxy.company.internal/v1"
+      )
+      |> MingaEditor.State.Onboarding.set_gateway_token("demo-token")
+      |> MingaEditor.State.Onboarding.start_gateway_verify(ref)
+
+    MingaEditor.State.Onboarding.apply_gateway_verify_result(
+      draft,
+      ref,
+      MingaEditor.State.Onboarding.gateway_draft_fingerprint(draft),
+      {:error, "Could not verify /models (HTTP 401): check your bearer token and try again."}
+    )
+  end
+
+  @spec maybe_seed_onboarding_integrations(t(), :no_harnesses | :invalid_ssh | nil) :: t()
+  defp maybe_seed_onboarding_integrations(session, nil), do: session
+
+  defp maybe_seed_onboarding_integrations(%__MODULE__{ctx: ctx, root: root} = session, mode) do
+    alias MingaEditor.Commands.Onboarding, as: OnboardingCommands
+    alias MingaEditor.Shell.Runtime
+    alias MingaEditor.Shell.Traditional.State, as: ShellState
+    alias MingaEditor.State.Onboarding
+    alias MingaEditor.State.Onboarding.Integrations
+
+    config_path = Path.join(root, "config.exs")
+    gui_settings_path = Path.join(root, "gui_settings.exs")
+
+    Call.replace_state(ctx.editor, fn state ->
+      opened =
+        OnboardingCommands.open(state,
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_settings_path,
+          credential_opts: [path: Path.join(root, "credentials.json")],
+          oauth_path: Path.join(root, "oauth.json"),
+          loader_server: nil,
+          probe_async?: false
+        )
+
+      updated =
+        case opened.shell_runtime do
+          %Runtime{state: %ShellState{modal: {:onboarding, %Onboarding{} = onb}} = shell} = rt ->
+            integrations =
+              onb.integrations
+              |> Map.put(:mcp_probe_ref, nil)
+              |> Map.put(:harnesses, Integrations.default_harnesses())
+              |> Integrations.set_mcp_mode(:read_only)
+              |> seed_onboarding_integrations_variant(mode)
+
+            seeded =
+              onb
+              |> Onboarding.select_step(:integrations)
+              |> Map.put(:cli_probe_ref, nil)
+              |> Map.put(:apple_probe_ref, nil)
+              |> Map.put(:integrations, integrations)
+
+            %{opened | shell_runtime: %{rt | state: %{shell | modal: {:onboarding, seeded}}}}
+
+          _other ->
+            opened
+        end
+
+      MingaEditor.Renderer.render(updated)
+    end)
+
+    session
+  end
+
+  @spec seed_onboarding_integrations_variant(
+          MingaEditor.State.Onboarding.Integrations.t(),
+          :no_harnesses | :invalid_ssh
+        ) :: MingaEditor.State.Onboarding.Integrations.t()
+  defp seed_onboarding_integrations_variant(integrations, :no_harnesses), do: integrations
+
+  defp seed_onboarding_integrations_variant(integrations, :invalid_ssh) do
+    MingaEditor.State.Onboarding.Integrations.set_remote_draft(
+      integrations,
+      "not a valid host!!"
+    )
+  end
+
   @spec seed_home_task(t()) :: t()
   defp seed_home_task(%{root: root, ctx: ctx} = session) do
     {:ok, canonical_root} = Minga.Project.Root.canonical_path(root)
@@ -2796,6 +2965,17 @@ defmodule Minga.Test.Storyboard.Session do
        {:tasks_drawer_action, {:click, row.id, action},
         {row.approval_offer, row.approval_offer != 0}}}
     )
+  end
+
+  def click(%__MODULE__{} = session, {:sessions_row, title}) do
+    sidebar = Minga.Test.Storyboard.Model.sessions_sidebar(model(session))
+    row = sidebar && Enum.find(sidebar.rows, &(&1.title == title))
+
+    unless sidebar && row do
+      raise ExUnit.AssertionError, message: "No displayed sessions row titled #{inspect(title)}"
+    end
+
+    click(session, {:gui_action, {:surface_action, 7, sidebar.offer, "visit", row.id}})
   end
 
   def click(%__MODULE__{} = session, {:subagent_started, label}) do

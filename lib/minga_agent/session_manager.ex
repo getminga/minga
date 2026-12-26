@@ -48,6 +48,7 @@ defmodule MingaAgent.SessionManager do
           identity_reservations_by_owner: %{pid() => String.t()},
           staged_identity_commits: %{reference() => staged_identity_commit_entry()},
           pending_stops: %{pid() => [pending_stop_waiter()]},
+          stop_completion_waiters: %{String.t() => [GenServer.from()]},
           next_id: pos_integer(),
           session_supervisor: GenServer.server(),
           artifact_runtime: ArtifactRuntime.t() | nil,
@@ -302,6 +303,12 @@ defmodule MingaAgent.SessionManager do
     end
   end
 
+  @doc "Blocks until a stopping session ID has been fully removed from the manager."
+  @spec await_stopped(GenServer.server(), String.t(), timeout()) :: :ok
+  def await_stopped(manager, session_id, timeout \\ 5_000) when is_binary(session_id) do
+    GenServer.call(manager, {:await_stopped, session_id}, timeout)
+  end
+
   @doc "Sends a user prompt to a session by ID."
   @spec send_prompt(String.t(), String.t()) :: :ok | {:error, term()}
   def send_prompt(session_id, prompt) when is_binary(session_id) and is_binary(prompt) do
@@ -470,6 +477,7 @@ defmodule MingaAgent.SessionManager do
        identity_reservations_by_owner: %{},
        staged_identity_commits: %{},
        pending_stops: %{},
+       stop_completion_waiters: %{},
        next_id: 1,
        session_supervisor: Keyword.get(opts, :session_supervisor, MingaAgent.Supervisor),
        artifact_runtime: Keyword.get(opts, :artifact_runtime),
@@ -612,6 +620,15 @@ defmodule MingaAgent.SessionManager do
 
       :error ->
         {:reply, {:error, :not_found}, state}
+    end
+  end
+
+  def handle_call({:await_stopped, session_id}, from, state) do
+    if Map.has_key?(state.sessions, session_id) do
+      waiters = Map.update(state.stop_completion_waiters, session_id, [from], &[from | &1])
+      {:noreply, %{state | stop_completion_waiters: waiters}}
+    else
+      {:reply, :ok, state}
     end
   end
 
@@ -1911,7 +1928,16 @@ defmodule MingaAgent.SessionManager do
 
     sessions = Map.delete(state.sessions, session_id)
     background_subagents = Map.delete(state.background_subagents, session_id)
-    state = %{state | sessions: sessions, background_subagents: background_subagents}
+    {waiters, stop_completion_waiters} = Map.pop(state.stop_completion_waiters, session_id, [])
+    Enum.each(waiters, &GenServer.reply(&1, :ok))
+
+    state = %{
+      state
+      | sessions: sessions,
+        background_subagents: background_subagents,
+        stop_completion_waiters: stop_completion_waiters
+    }
+
     drop_drain_pending(state, session_id)
   end
 

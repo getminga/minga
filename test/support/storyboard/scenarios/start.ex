@@ -323,7 +323,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
             onb = model.ui.onboarding
             assert onb.visible?
             assert onb.step_index == 0
-            assert Enum.map(onb.steps, & &1.id) == ["keys", "appearance"]
+            assert Enum.map(onb.steps, & &1.id) == expected_onboarding_steps(onb)
             assert onb.nav.next_label == "Next: Appearance"
             model
           end)
@@ -335,26 +335,227 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
         recognize: &onboarding_step?(&1, "appearance"),
         click_reach: {:pending, 6096},
         checks: [
-          Check.new("Servus. onboarding step 2 shows Appearance and Finish CTA", fn model ->
+          Check.new("Servus. onboarding step 2 shows Appearance and expected CTA", fn model ->
             onb = model.ui.onboarding
             assert onb.visible?
             assert onb.step_index == 1
-            assert Enum.map(onb.steps, & &1.id) == ["keys", "appearance"]
-            assert onb.nav.next_label == "Finish"
+            assert Enum.map(onb.steps, & &1.id) == expected_onboarding_steps(onb)
+            assert onb.nav.next_label == expected_appearance_next_label(onb)
             assert onb.nav.can_back?
             model
           end)
         ]
       ),
-      Entry.pending(
-        "start.onboarding.ai",
-        6084,
-        "Servus. onboarding step 3: AI and models"
+      Entry.built("start.onboarding.ai",
+        reach: "esc : setup ↩ ↩ ↩",
+        start: [place: :outside, no_projects: true, capabilities: Render.capabilities(:macos)],
+        recognize: fn model ->
+          onboarding_step?(model, "ai") and
+            model.ui.onboarding.ai.oauth.status == :idle and
+            model.ui.onboarding.ai.gateway.verify_status == :idle
+        end,
+        click_reach: {:pending, 6173},
+        checks: [
+          Check.new(
+            "Servus. onboarding step 3 shows AI and models, expected CTA, and truthful footnotes",
+            fn model ->
+              onb = model.ui.onboarding
+              assert onb.visible?
+              assert onb.step_index == 2
+              assert Enum.map(onb.steps, & &1.id) == expected_onboarding_steps(onb)
+              assert onb.nav.next_label == expected_ai_next_label(onb)
+              assert onb.nav.can_back?
+              assert onb.ai.credentials_note != ""
+              assert onb.ai.config_preview_footnote =~ "credentials.json"
+              assert onb.ai.config_preview_footnote =~ "oauth.json"
+              model
+            end
+          )
+        ]
       ),
-      Entry.pending(
-        "start.onboarding.integrations",
-        6084,
-        "Servus. onboarding step 4: Integrations"
+      Entry.built("start.onboarding.ai.oauth_waiting",
+        reach: "",
+        start: [
+          place: :outside,
+          no_projects: true,
+          capabilities: Render.capabilities(:macos),
+          onboarding_ai: :oauth_waiting
+        ],
+        recognize: fn model ->
+          onboarding_step?(model, "ai") and model.ui.onboarding.ai.oauth.status == :waiting
+        end,
+        click_reach: {:pending, 6173},
+        checks: [
+          Check.new(
+            "Step 3 OAuth waiting shows live waiting status and Cancel action",
+            fn model ->
+              oauth = model.ui.onboarding.ai.oauth
+              assert oauth.status == :waiting
+              assert oauth.action_label == "Cancel"
+              model
+            end
+          )
+        ]
+      ),
+      Entry.built("start.onboarding.ai.oauth_failed",
+        reach: "",
+        start: [
+          place: :outside,
+          no_projects: true,
+          capabilities: Render.capabilities(:macos),
+          onboarding_ai: :oauth_failed
+        ],
+        recognize: fn model ->
+          onboarding_step?(model, "ai") and model.ui.onboarding.ai.oauth.status == :failed
+        end,
+        click_reach: {:pending, 6173},
+        checks: [
+          Check.new("Step 3 OAuth failed shows inline error and Retry sign-in", fn model ->
+            oauth = model.ui.onboarding.ai.oauth
+            assert oauth.status == :failed
+            assert oauth.error != ""
+            assert oauth.action_label == "Retry sign-in"
+            model
+          end)
+        ]
+      ),
+      Entry.built("start.onboarding.ai.gateway_verifying",
+        reach: "",
+        start: [
+          place: :outside,
+          no_projects: true,
+          capabilities: Render.capabilities(:macos),
+          onboarding_ai: :gateway_verifying
+        ],
+        recognize: fn model ->
+          onboarding_step?(model, "ai") and
+            model.ui.onboarding.ai.gateway.verify_status == :verifying
+        end,
+        click_reach: {:pending, 6173},
+        checks: [
+          Check.new("Step 3 gateway verifying expands card and disables Verify", fn model ->
+            gw = model.ui.onboarding.ai.gateway
+            assert gw.expanded?
+            assert gw.verify_status == :verifying
+            refute gw.can_verify?
+            model
+          end)
+        ]
+      ),
+      Entry.built("start.onboarding.ai.gateway_failed",
+        reach: "",
+        start: [
+          place: :outside,
+          no_projects: true,
+          capabilities: Render.capabilities(:macos),
+          onboarding_ai: :gateway_failed
+        ],
+        recognize: fn model ->
+          onboarding_step?(model, "ai") and
+            model.ui.onboarding.ai.gateway.verify_status == :failed
+        end,
+        click_reach: {:pending, 6173},
+        checks: [
+          Check.new(
+            "Step 3 gateway failed shows inline error and Retry verify for HTTPS endpoint",
+            fn model ->
+              gw = model.ui.onboarding.ai.gateway
+              assert gw.expanded?
+              assert String.starts_with?(gw.base_url, "https://")
+              assert gw.verify_status == :failed
+              assert gw.can_verify?
+              assert gw.verify_error =~ "HTTP 401"
+              model
+            end
+          )
+        ]
+      ),
+      Entry.built("start.onboarding.integrations",
+        reach: "esc : setup ↩ ↩ ↩ ↩",
+        start: [place: :outside, no_projects: true, capabilities: Render.capabilities(:macos)],
+        recognize: fn model ->
+          onboarding_step?(model, "integrations") and
+            model.ui.onboarding.integrations.remote_error == "" and
+            model.ui.onboarding.integrations.mcp_mode == :off
+        end,
+        click_reach: {:pending, 6176},
+        checks: [
+          Check.new(
+            "Servus. onboarding step 4 shows Integrations, Finish CTA, and MCP summary",
+            fn model ->
+              onb = model.ui.onboarding
+              assert onb.visible?
+              assert onb.step_index == 3
+              assert Enum.map(onb.steps, & &1.id) == ["keys", "appearance", "ai", "integrations"]
+              assert onb.nav.next_label == "Finish"
+              assert onb.nav.can_back?
+              assert onb.integrations.mcp_summary != ""
+              assert length(onb.integrations.harnesses) == 4
+              model
+            end
+          )
+        ]
+      ),
+      Entry.built("start.onboarding.integrations.no_harnesses",
+        reach: "",
+        start: [
+          place: :outside,
+          no_projects: true,
+          capabilities: Render.capabilities(:macos),
+          onboarding_integrations: :no_harnesses
+        ],
+        recognize: fn model ->
+          onboarding_step?(model, "integrations") and
+            model.ui.onboarding.integrations.remote_error == "" and
+            model.ui.onboarding.integrations.mcp_mode == :read_only and
+            Enum.all?(model.ui.onboarding.integrations.harnesses, &(not &1.detected?))
+        end,
+        click_reach: {:pending, 6176},
+        checks: [
+          Check.new(
+            "Step 4 with 0 detected harnesses keeps file-backed targets selectable and CLI-backed blocked with install hints",
+            fn model ->
+              harnesses = model.ui.onboarding.integrations.harnesses
+              assert Enum.count(harnesses, & &1.detected?) == 0
+
+              file_backed = Enum.filter(harnesses, &(&1.id in ["antigravity", "cursor"]))
+              cli_backed = Enum.filter(harnesses, &(&1.id in ["claude", "codex"]))
+
+              assert length(file_backed) == 2
+              assert Enum.all?(file_backed, &(&1.selectable? and not &1.detected?))
+
+              assert length(cli_backed) == 2
+              assert Enum.all?(cli_backed, &(not &1.selectable? and &1.install_hint != ""))
+              model
+            end
+          )
+        ]
+      ),
+      Entry.built("start.onboarding.integrations.invalid_ssh",
+        reach: "",
+        start: [
+          place: :outside,
+          no_projects: true,
+          capabilities: Render.capabilities(:macos),
+          onboarding_integrations: :invalid_ssh
+        ],
+        recognize: fn model ->
+          onboarding_step?(model, "integrations") and
+            model.ui.onboarding.integrations.remote_error != ""
+        end,
+        click_reach: {:pending, 6176},
+        checks: [
+          Check.new(
+            "Step 4 invalid SSH target disables Add server and shows inline failure text",
+            fn model ->
+              int = model.ui.onboarding.integrations
+              assert int.remote_draft == "not a valid host!!"
+              refute int.can_add_remote?
+              assert int.remote_error =~ "valid SSH target"
+              model
+            end
+          )
+        ]
       ),
       Entry.pending(
         "start.onboarding.extras",
@@ -454,6 +655,15 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
   end
 
   defp onboarding_step?(%Model{}, _step_id), do: false
+
+  @spec expected_onboarding_steps(map()) :: [String.t()]
+  defp expected_onboarding_steps(_onb), do: ["keys", "appearance", "ai", "integrations"]
+
+  @spec expected_appearance_next_label(map()) :: String.t()
+  defp expected_appearance_next_label(_onb), do: "Next: AI and models"
+
+  @spec expected_ai_next_label(map()) :: String.t()
+  defp expected_ai_next_label(_onb), do: "Next: Integrations"
 
   @doc "True when the frame shows the project home for `place`: a project, a folder without markers, or no project."
   @spec home_view?(Model.t(), :project | :folder | :outside) :: boolean()

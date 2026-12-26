@@ -858,7 +858,8 @@ defmodule MingaEditor.Mouse do
         {:ok,
          focused
          |> MingaEditor.Commands.FileTree.leave_focus()
-         |> MingaEditor.Shell.Traditional.SidebarWorkflow.leave_git_status_focus()}
+         |> MingaEditor.Shell.Traditional.SidebarWorkflow.leave_git_status_focus()
+         |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.release()}
 
       error ->
         error

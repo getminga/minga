@@ -2,7 +2,6 @@
 
 use minga_wire::Command;
 use minga_wire::hand::gui_agent_help::GuiAgentHelp;
-use minga_wire::hand::gui_edit_timeline::TimelineVisibility;
 use minga_wire::hand::gui_empty_state::GuiEmptyState;
 use minga_wire::hand::gui_file_tree::TreeState;
 use minga_wire::hand::gui_minibuffer::GuiMinibuffer;
@@ -20,7 +19,7 @@ pub enum SurfaceKind {
     EmptyState = 2,
     /// The file tree (`gui_file_tree`, `gui_file_tree_selection`).
     FileTree = 3,
-    /// Any other sidebar the BEAM shows (`gui_sidebars`, `gui_git_status`, `gui_observatory`).
+    /// Any other sidebar the BEAM shows (`gui_git_status`, `gui_structured_list`).
     Sidebar = 4,
     /// Diagnostics (`gui_structured_list`).
     DiagnosticsDrawer = 5,
@@ -40,7 +39,7 @@ pub enum SurfaceKind {
     AgentHelp = 12,
     /// Task review (`gui_task_review`).
     TaskReview = 13,
-    /// The edit timeline (`gui_edit_timeline`).
+    /// The edit timeline (`gui_structured_list`).
     EditTimeline = 14,
     /// Extension overlays and panels (`gui_extension_overlay`, `gui_popover_card`).
     Extension = 15,
@@ -128,16 +127,7 @@ impl SurfaceKind {
             ),
             Command::GuiFileTree(tree) => (K::FileTree, Some(tree.tree_state != TreeState::Hidden)),
             Command::GuiFileTreeSelection(_) => (K::FileTree, None),
-            Command::GuiSidebars(sidebars) => (
-                K::Sidebar,
-                Some(
-                    sidebars
-                        .sidebars
-                        .iter()
-                        .any(|s| s.flags & 0x01 != 0 && s.semantic_kind != b"file_tree"),
-                ),
-            ),
-            Command::GuiGitStatus(_) | Command::GuiObservatory(_) => (K::Sidebar, None),
+            Command::GuiGitStatus(_) => (K::Sidebar, None),
             Command::GuiStructuredList(d) => {
                 let kind = match d.surface_id {
                     minga_wire::generated::enums::StructuredListSurface::Diagnostics => {
@@ -190,10 +180,6 @@ impl SurfaceKind {
             Command::GuiTaskReview(review) => (
                 K::TaskReview,
                 Some(review.generation != 0 || review.offer != 0),
-            ),
-            Command::GuiEditTimeline(t) => (
-                K::EditTimeline,
-                Some(matches!(t.visibility, TimelineVisibility::Visible { .. })),
             ),
             Command::GuiExtensionOverlay(o) => (K::Extension, Some(!o.entries.is_empty())),
             Command::GuiConfigState(_) => (K::Settings, None),

@@ -1151,13 +1151,9 @@ struct GUIFrameSwiftUIInvalidationTests {
         }
     }
 
-    /// The bytes only the core reads for the canonical shell: the file tree with `files` and `selectedFile`, and the sidebar host when `sidebars` is set.
-    private static func canonicalTreeBytes(files: [(label: String, path: String)], selectedFile: String, sidebars: Bool = false) -> Data {
-        let host = sidebars ? CoreFrameHarness.sidebars(activeId: "file_tree", sidebars: [Wire.SidebarMetadata(
-            id: "file_tree", displayName: "File Tree", semanticKind: "file_tree", icon: "folder", order: 0,
-            visible: true, focused: true, preferredWidth: 30, badgeCount: nil
-        )]) : Data()
-        return host + CoreFrameHarness.fileTree(
+    /// The bytes only the core reads for the canonical shell: the file tree with `files` and `selectedFile`.
+    private static func canonicalTreeBytes(files: [(label: String, path: String)], selectedFile: String) -> Data {
+        CoreFrameHarness.fileTree(
             treeFlags: 0x23, treeState: FileTreeVisibilityState.ready.rawValue, selectedId: selectedFile, rootPath: "/tmp",
             entries: files.enumerated().map { index, file in
                 Self.fileTreeEntry(index: index, id: file.label, path: file.path, selected: file.label == selectedFile)
@@ -1202,7 +1198,7 @@ struct GUIFrameSwiftUIInvalidationTests {
         harness.send(
             commands, to: dispatcher,
             coreOnly: CoreFrameHarness.shellWitnessMenu(files.map(\.label))
-                + Self.canonicalTreeBytes(files: files, selectedFile: selectedFile, sidebars: true)
+                + Self.canonicalTreeBytes(files: files, selectedFile: selectedFile)
         )
     }
 

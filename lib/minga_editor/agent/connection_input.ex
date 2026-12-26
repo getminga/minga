@@ -6,6 +6,7 @@ defmodule MingaEditor.Agent.ConnectionInput do
   """
 
   alias MingaAgent.Credentials.Secret
+  alias MingaAgent.ModelCatalog
   alias MingaAgent.ModelGateway
   alias MingaAgent.OAuth.Flow
   alias MingaAgent.Session
@@ -253,10 +254,10 @@ defmodule MingaEditor.Agent.ConnectionInput do
 
   @spec prepare_model_catalog() :: :ok | {:error, :model_catalog_unavailable}
   defp prepare_model_catalog do
-    # First use parses the bundled catalog. Do it in the authorized worker before Session refreshes model readiness.
-    _providers = LLMDB.providers()
-    :ok
-  rescue
-    LLMDB.LoadError -> {:error, :model_catalog_unavailable}
+    # Join the catalog load in the authorized worker before Session refreshes model readiness.
+    case ModelCatalog.load() do
+      {:ok, :ready} -> :ok
+      {:error, :model_catalog_unavailable} = error -> error
+    end
   end
 end

@@ -23,6 +23,7 @@ defmodule MingaEditor.Commands.Onboarding do
   alias MingaEditor.AgentLifecycle
   alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.Commands.Launchpad, as: LaunchpadCommands
+  alias MingaEditor.Commands.Onboarding.Integrations, as: IntegrationsCommands
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Effects.OnboardingSave
@@ -139,6 +140,7 @@ defmodule MingaEditor.Commands.Onboarding do
         external_agent_model: external_agent_model
       ]
       |> maybe_put_opt(opts, :steps)
+      |> maybe_put_opt(opts, :remote_hosts)
 
     onboarding = Onboarding.new(onboarding_opts)
 
@@ -151,10 +153,17 @@ defmodule MingaEditor.Commands.Onboarding do
             opened
           end
 
-        if Keyword.get(opts, :probe_async?, true) and :ai in onboarding.steps do
-          opened
-          |> start_cli_probe(opts)
-          |> start_apple_probe(opts)
+        opened =
+          if Keyword.get(opts, :probe_async?, true) and :ai in onboarding.steps do
+            opened
+            |> start_cli_probe(opts)
+            |> start_apple_probe(opts)
+          else
+            opened
+          end
+
+        if Keyword.get(opts, :probe_async?, true) and :integrations in onboarding.steps do
+          start_mcp_probe(opened, opts)
         else
           opened
         end
@@ -405,6 +414,69 @@ defmodule MingaEditor.Commands.Onboarding do
   @spec handle_cli_probe(state(), reference(), map()) :: state()
   def handle_cli_probe(state, ref, statuses) do
     update_onboarding(state, &Onboarding.apply_cli_probe(&1, ref, statuses))
+  end
+
+  # ── Step 4: Integrations (MCP server, harnesses, SSH remotes) ─────────────
+
+  @doc "Updates the drafted `:mcp_server` mode (`:off | :read_only | :sessions` or `0..2`)."
+  @spec set_mcp_server(state(), :off | :read_only | :sessions | 0 | 1 | 2) :: state()
+  def set_mcp_server(state, mode) do
+    update_onboarding(state, &IntegrationsCommands.set_mcp_server(&1, mode))
+  end
+
+  @doc "Toggles selection for a selectable Step 4 MCP harness by ID."
+  @spec toggle_mcp_harness(state(), String.t()) :: state()
+  def toggle_mcp_harness(state, harness_id) when is_binary(harness_id) do
+    update_onboarding(state, &IntegrationsCommands.toggle_mcp_harness(&1, harness_id))
+  end
+
+  @doc "Updates focus on the Step 4 SSH target draft field."
+  @spec remote_host_focus(state(), boolean()) :: state()
+  def remote_host_focus(state, focused?) when is_boolean(focused?) do
+    update_onboarding(state, &IntegrationsCommands.remote_host_focus(&1, focused?))
+  end
+
+  @doc "Updates the Step 4 SSH target draft text and recomputes validation state."
+  @spec remote_host_change(state(), String.t()) :: state()
+  def remote_host_change(state, text) when is_binary(text) do
+    update_onboarding(state, &IntegrationsCommands.remote_host_change(&1, text))
+  end
+
+  @doc "Validates and appends the current Step 4 SSH target draft."
+  @spec remote_host_add(state()) :: state()
+  def remote_host_add(state) do
+    update_onboarding(state, &IntegrationsCommands.remote_host_add/1)
+  end
+
+  @doc "Removes a Step 4 remote host by exact endpoint ID."
+  @spec remote_host_remove(state(), String.t()) :: state()
+  def remote_host_remove(state, host_id) when is_binary(host_id) do
+    update_onboarding(state, &IntegrationsCommands.remote_host_remove(&1, host_id))
+  end
+
+  @doc "Starts an async `MingaEditor.Effects.McpSetup.inspect_setup/1` probe off the Editor GenServer."
+  @spec start_mcp_probe(state(), keyword()) :: state()
+  def start_mcp_probe(state, opts \\ []) do
+    with_onboarding(state, fn onboarding ->
+      put_onboarding(state, IntegrationsCommands.start_mcp_probe(onboarding, opts))
+    end)
+  end
+
+  @doc "Applies an async Step 4 MCP harness probe result."
+  @spec handle_mcp_probe(
+          state(),
+          reference(),
+          {:ok, map(), String.t()} | {:error, String.t()}
+        ) :: state()
+  def handle_mcp_probe(state, ref, result) do
+    update_onboarding(state, &IntegrationsCommands.handle_mcp_probe(&1, ref, result))
+  end
+
+  @doc "Publishes a post-Home per-host completion or failure notice after background `Bootstrap.setup/2` finishes."
+  @spec handle_remote_bootstrap_result(state(), String.t(), {:ok, map()} | {:error, term()}) ::
+          state()
+  def handle_remote_bootstrap_result(state, host_id, result) do
+    IntegrationsCommands.handle_remote_bootstrap_result(state, host_id, result)
   end
 
   # ── Step 3: Apple Intelligence default-model choice ────────────────────────
@@ -892,11 +964,12 @@ defmodule MingaEditor.Commands.Onboarding do
   end
 
   @doc "Closes the wizard and transitions to `*home*` when Finish permits (`can_open_home?` or `can_continue_to_home?`)."
-  @spec open_home(state()) :: state()
-  def open_home(state) do
+  @spec open_home(state(), keyword()) :: state()
+  def open_home(state, opts \\ []) do
     with_onboarding(state, fn onboarding ->
       if onboarding.finish.can_open_home? or onboarding.finish.can_continue_to_home? do
         teardown_oauth(onboarding)
+        onboarding = maybe_dispatch_bootstrap(onboarding, opts)
 
         state
         |> reconcile_on_exit(onboarding)
@@ -906,6 +979,15 @@ defmodule MingaEditor.Commands.Onboarding do
         state
       end
     end)
+  end
+
+  @spec maybe_dispatch_bootstrap(Onboarding.t(), keyword()) :: Onboarding.t()
+  defp maybe_dispatch_bootstrap(%Onboarding{steps: steps} = onboarding, opts) do
+    if :integrations in steps and onboarding.config_saved? do
+      IntegrationsCommands.dispatch_bootstrap_hosts(onboarding, opts)
+    else
+      onboarding
+    end
   end
 
   @spec reconcile_on_exit(state(), Onboarding.t()) :: state()
@@ -969,7 +1051,8 @@ defmodule MingaEditor.Commands.Onboarding do
         monitor_ref: onboarding.finish_monitor_ref,
         config_path_display: onboarding.config_path_display,
         config_saved?: onboarding.config_saved?,
-        gateway_saved?: onboarding.gateway_saved?
+        gateway_saved?: onboarding.gateway_saved?,
+        owns_step4_mcp?: :integrations in onboarding.steps
       }
 
       %{
@@ -1028,11 +1111,26 @@ defmodule MingaEditor.Commands.Onboarding do
           keyword(),
           binary() | nil
         ) :: state()
-  def handle_finish_result(state, ref, outcome, opts \\ [], saved_digest \\ nil) do
+  @spec handle_finish_result(
+          state(),
+          reference(),
+          FinishRunner.outcome(),
+          keyword(),
+          binary() | nil,
+          IntegrationsCommands.mcp_step_meta() | nil
+        ) :: state()
+  def handle_finish_result(
+        state,
+        ref,
+        outcome,
+        opts \\ [],
+        saved_digest \\ nil,
+        step_meta \\ nil
+      ) do
     case current_onboarding(state) do
       %Onboarding{finish_ref: ^ref} = onboarding ->
         demonitor_finish(onboarding.finish_monitor_ref)
-        apply_finish_outcome(state, onboarding, outcome, opts, saved_digest)
+        apply_finish_outcome(state, onboarding, outcome, opts, saved_digest, step_meta)
 
       _other ->
         handle_displaced_finish_result(state, ref, outcome)
@@ -1207,13 +1305,26 @@ defmodule MingaEditor.Commands.Onboarding do
       gateway_saved?: onboarding.gateway_saved? or gateway_commit != nil
     }
 
+    step4_ctx =
+      if :integrations in onboarding.steps do
+        IntegrationsCommands.build_post_save_ctx(
+          onboarding,
+          opts
+          |> Keyword.put(:retry?, false)
+          |> Keyword.put_new(:options_server, state.interaction.options_server)
+        )
+      end
+
     if Keyword.get(opts, :async?, true) do
       spawn_finish_worker(state, onboarding, opts, fn ref, caller ->
-        run_finish_with_milestone(request, opts, ref, caller, saved_snapshot)
+        run_finish_with_milestone(request, opts, ref, caller, saved_snapshot, step4_ctx)
       end)
     else
-      {outcome, saved_digest} = FinishRunner.run_with_digest(request, opts)
-      apply_finish_outcome(state, onboarding, outcome, opts, saved_digest)
+      {base_outcome, saved_digest, pre_apply_reduction} =
+        run_finish_with_reduction(request, opts, step4_ctx)
+
+      {outcome, step_meta} = maybe_run_step4(base_outcome, step4_ctx, pre_apply_reduction)
+      apply_finish_outcome(state, onboarding, outcome, opts, saved_digest, step_meta)
     end
   end
 
@@ -1222,14 +1333,69 @@ defmodule MingaEditor.Commands.Onboarding do
           keyword(),
           reference(),
           pid(),
-          Onboarding.saved_attempt()
-        ) :: {FinishRunner.outcome(), binary() | nil}
-  defp run_finish_with_milestone(request, opts, ref, caller, saved_snapshot) do
-    on_saved = fn digest ->
+          Onboarding.saved_attempt(),
+          IntegrationsCommands.post_save_ctx() | nil
+        ) :: {FinishRunner.outcome(), binary() | nil, IntegrationsCommands.mcp_step_meta() | nil}
+  defp run_finish_with_milestone(request, opts, ref, caller, saved_snapshot, step4_ctx) do
+    caller_on_saved = Keyword.get(opts, :on_saved_fun)
+
+    chained_on_saved = fn digest ->
+      if is_function(caller_on_saved, 1), do: caller_on_saved.(digest)
       send(caller, {:onboarding_finish_saved, ref, digest, saved_snapshot})
     end
 
-    FinishRunner.run_with_digest(request, Keyword.put(opts, :on_saved_fun, on_saved))
+    {base_outcome, saved_digest, pre_apply_reduction} =
+      run_finish_with_reduction(
+        request,
+        Keyword.put(opts, :on_saved_fun, chained_on_saved),
+        step4_ctx
+      )
+
+    {outcome, step_meta} = maybe_run_step4(base_outcome, step4_ctx, pre_apply_reduction)
+    {outcome, saved_digest, step_meta}
+  end
+
+  @spec run_finish_with_reduction(
+          FinishRunner.request(),
+          keyword(),
+          IntegrationsCommands.post_save_ctx() | nil
+        ) ::
+          {FinishRunner.outcome(), binary() | nil, IntegrationsCommands.pre_apply_reduction()}
+  defp run_finish_with_reduction(request, opts, nil) do
+    {base_outcome, saved_digest} = FinishRunner.run_with_digest(request, opts)
+    {base_outcome, saved_digest, :not_needed}
+  end
+
+  defp run_finish_with_reduction(request, opts, step4_ctx) do
+    reduction_key = {__MODULE__, :step4_pre_apply_reduction, make_ref()}
+    caller_on_saved = Keyword.get(opts, :on_saved_fun)
+
+    on_saved = fn digest ->
+      result = IntegrationsCommands.enforce_reduction_on_save(step4_ctx)
+      Process.put(reduction_key, result)
+      if is_function(caller_on_saved, 1), do: caller_on_saved.(digest)
+    end
+
+    try do
+      {base_outcome, saved_digest} =
+        FinishRunner.run_with_digest(request, Keyword.put(opts, :on_saved_fun, on_saved))
+
+      {base_outcome, saved_digest, Process.delete(reduction_key) || :not_needed}
+    after
+      Process.delete(reduction_key)
+    end
+  end
+
+  @spec maybe_run_step4(
+          FinishRunner.outcome(),
+          IntegrationsCommands.post_save_ctx() | nil,
+          IntegrationsCommands.pre_apply_reduction()
+        ) :: {FinishRunner.outcome(), IntegrationsCommands.mcp_step_meta() | nil}
+  defp maybe_run_step4(base_outcome, step4_ctx, pre_apply_reduction \\ :not_needed)
+  defp maybe_run_step4(base_outcome, nil, _pre_apply_reduction), do: {base_outcome, nil}
+
+  defp maybe_run_step4(base_outcome, step4_ctx, pre_apply_reduction) do
+    IntegrationsCommands.run_post_save_integrations(base_outcome, step4_ctx, pre_apply_reduction)
   end
 
   @spec run_retry_apply(state(), Onboarding.t(), keyword()) :: state()
@@ -1247,13 +1413,26 @@ defmodule MingaEditor.Commands.Onboarding do
         (saved && saved.removed_extensions) || Onboarding.removed_extensions(onboarding)
     }
 
+    step4_ctx =
+      if :integrations in onboarding.steps do
+        IntegrationsCommands.build_post_save_ctx(
+          onboarding,
+          opts
+          |> Keyword.put(:retry?, true)
+          |> Keyword.put_new(:options_server, state.interaction.options_server)
+        )
+      end
+
     if Keyword.get(opts, :async?, true) do
       spawn_finish_worker(state, onboarding, opts, fn _ref, _caller ->
-        {FinishRunner.apply_saved(request, opts), nil}
+        base_outcome = FinishRunner.apply_saved(request, opts)
+        {outcome, step_meta} = maybe_run_step4(base_outcome, step4_ctx)
+        {outcome, nil, step_meta}
       end)
     else
-      outcome = FinishRunner.apply_saved(request, opts)
-      apply_finish_outcome(state, onboarding, outcome, opts, nil)
+      base_outcome = FinishRunner.apply_saved(request, opts)
+      {outcome, step_meta} = maybe_run_step4(base_outcome, step4_ctx)
+      apply_finish_outcome(state, onboarding, outcome, opts, nil, step_meta)
     end
   end
 
@@ -1261,7 +1440,8 @@ defmodule MingaEditor.Commands.Onboarding do
           state(),
           Onboarding.t(),
           keyword(),
-          (reference(), pid() -> {FinishRunner.outcome(), binary() | nil})
+          (reference(), pid() ->
+             {FinishRunner.outcome(), binary() | nil, IntegrationsCommands.mcp_step_meta() | nil})
         ) :: state()
   defp spawn_finish_worker(state, onboarding, opts, work_fun) do
     ref = make_ref()
@@ -1270,8 +1450,13 @@ defmodule MingaEditor.Commands.Onboarding do
     {_pid, monitor_ref} =
       spawn_monitor(fn ->
         Process.flag(:sensitive, true)
-        {outcome, saved_digest} = work_fun.(ref, caller)
-        send(caller, {:onboarding_finish_result, ref, outcome, saved_digest})
+        {outcome, saved_digest, step_meta} = work_fun.(ref, caller)
+
+        if step_meta == nil do
+          send(caller, {:onboarding_finish_result, ref, outcome, saved_digest})
+        else
+          send(caller, {:onboarding_finish_result, ref, outcome, saved_digest, step_meta})
+        end
       end)
 
     put_onboarding(state, Onboarding.set_finish_running(onboarding, ref, monitor_ref))
@@ -1282,13 +1467,22 @@ defmodule MingaEditor.Commands.Onboarding do
           Onboarding.t(),
           FinishRunner.outcome(),
           keyword(),
-          binary() | nil
+          binary() | nil,
+          IntegrationsCommands.mcp_step_meta() | nil
         ) :: state()
-  defp apply_finish_outcome(state, onboarding, outcome, opts, saved_digest) do
-    hold_result? = Keyword.get(opts, :hold_finish_result?, :ai in onboarding.steps)
+  defp apply_finish_outcome(state, onboarding, outcome, opts, saved_digest, step_meta) do
+    hold_result? =
+      Keyword.get(
+        opts,
+        :hold_finish_result?,
+        :ai in onboarding.steps or :integrations in onboarding.steps
+      )
+
     loader_server = Keyword.get(opts, :loader_server, Loader)
     loader_ran? = loader_server != nil
     reloaded? = Keyword.get(opts, :reload_fun) != nil or loader_ran?
+
+    {state, onboarding} = apply_step4_finish_meta(state, onboarding, step_meta)
 
     # Preserve the immutable saved snapshot on Save; on Apply-only Retry reuse saved_attempt.
     {apply_options, apply_clear_options, gateway_saved_now?, updated_saved_attempt} =
@@ -1310,6 +1504,8 @@ defmodule MingaEditor.Commands.Onboarding do
           | loader_applied?: true
         }
 
+        updated = maybe_dispatch_finish_bootstrap(updated, opts, hold_result?)
+
         if hold_result? do
           state
           |> put_onboarding(updated)
@@ -1325,11 +1521,14 @@ defmodule MingaEditor.Commands.Onboarding do
 
       {:ok, %FinishResult{} = result} ->
         # Saved for next launch: keep immutable saved options applied and hold on FinishResult.
+        updated =
+          onboarding
+          |> mark_finish_saved(result, gateway_saved_now?, updated_saved_attempt)
+          |> maybe_dispatch_finish_bootstrap(opts, true)
+
         state
         |> apply_committed_draft(apply_options, apply_clear_options, loader_ran?, reloaded?)
-        |> put_onboarding(
-          mark_finish_saved(onboarding, result, gateway_saved_now?, updated_saved_attempt)
-        )
+        |> put_onboarding(updated)
         |> BufferManagement.resume_application_quit_after_onboarding_save(:completed)
 
       {:error, %FinishResult{apply_outcome: :pending} = result, message} ->
@@ -1343,11 +1542,15 @@ defmodule MingaEditor.Commands.Onboarding do
         |> BufferManagement.resume_application_quit_after_onboarding_save(:failed)
 
       {:error, %FinishResult{apply_outcome: :partially_applied} = result, _message} ->
-        # Saved on disk, and Loader partially applied settings: record sticky loader_applied?.
+        loader_applied? =
+          if is_map(step_meta) and result.restart_summary != "",
+            do: onboarding.loader_applied?,
+            else: true
+
         state
         |> put_onboarding(%{
           mark_finish_saved(onboarding, result, gateway_saved_now?, updated_saved_attempt)
-          | loader_applied?: true
+          | loader_applied?: loader_applied?
         })
         |> BufferManagement.resume_application_quit_after_onboarding_save(:failed)
 
@@ -1359,6 +1562,22 @@ defmodule MingaEditor.Commands.Onboarding do
         )
         |> BufferManagement.resume_application_quit_after_onboarding_save(:failed)
     end
+  end
+
+  @spec apply_step4_finish_meta(
+          state(),
+          Onboarding.t(),
+          IntegrationsCommands.mcp_step_meta() | nil
+        ) :: {state(), Onboarding.t()}
+  defp apply_step4_finish_meta(state, onboarding, nil), do: {state, onboarding}
+
+  defp apply_step4_finish_meta(state, onboarding, step_meta) when is_map(step_meta) do
+    updated = IntegrationsCommands.apply_step_meta(onboarding, step_meta)
+
+    next_state =
+      if step_meta.live_mode == :off, do: EditorState.clear_mcp_server(state), else: state
+
+    {next_state, updated}
   end
 
   @spec run_slice1_finish(state(), Onboarding.t(), keyword()) :: state()
@@ -1826,8 +2045,22 @@ defmodule MingaEditor.Commands.Onboarding do
       font_ligatures: safe_option(opts, :font_ligatures, true),
       font_size_override: state.appearance.font_size_override,
       agent_model: safe_option(opts, :agent_model, nil),
+      mcp_server: safe_option(opts, :mcp_server, :off),
       preview_seqs: preview_seqs
     }
+  end
+
+  @spec maybe_dispatch_finish_bootstrap(Onboarding.t(), keyword(), boolean()) :: Onboarding.t()
+  defp maybe_dispatch_finish_bootstrap(%Onboarding{steps: steps} = onboarding, opts, hold_result?) do
+    should_dispatch? =
+      :integrations in steps and
+        (not hold_result? or Keyword.has_key?(opts, :bootstrap_fun))
+
+    if should_dispatch? do
+      IntegrationsCommands.dispatch_bootstrap_hosts(onboarding, opts)
+    else
+      onboarding
+    end
   end
 
   @spec restore_snapshot(state(), Onboarding.rollback_snapshot()) :: state()

@@ -812,6 +812,78 @@ pub fn golden_onboarding_finish_result(value: &OnboardingFinishResult) -> Golden
     ])
 }
 
+pub fn golden_onboarding_mcp_harness(value: &OnboardingMcpHarness) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("ID", GoldenValue::Bytes(value.id.clone())),
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+        ("Detected", GoldenValue::Int(u64::from(value.detected))),
+        ("Selectable", GoldenValue::Int(u64::from(value.selectable))),
+        ("Selected", GoldenValue::Int(u64::from(value.selected))),
+        ("InstallHint", GoldenValue::Bytes(value.install_hint.clone())),
+        ("Result", GoldenValue::Int(u64::from(value.result.to_wire()))),
+        ("ResultDetail", GoldenValue::Bytes(value.result_detail.clone())),
+    ])
+}
+
+pub fn golden_onboarding_remote_host(value: &OnboardingRemoteHost) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("ID", GoldenValue::Bytes(value.id.clone())),
+        ("Display", GoldenValue::Bytes(value.display.clone())),
+        ("Host", GoldenValue::Bytes(value.host.clone())),
+        ("User", GoldenValue::Bytes(value.user.clone())),
+        ("HasPort", GoldenValue::Int(u64::from(value.has_port))),
+        ("Port", GoldenValue::Int(u64::from(value.port))),
+    ])
+}
+
+pub fn golden_onboarding_integrations_section(value: &OnboardingIntegrationsSection) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("McpMode", GoldenValue::Int(u64::from(value.mcp_mode.to_wire()))),
+        ("McpSummary", GoldenValue::Bytes(value.mcp_summary.clone())),
+        ("Harnesses", GoldenValue::List(value.harnesses.iter().map(golden_onboarding_mcp_harness).collect())),
+        ("RemoteHosts", GoldenValue::List(value.remote_hosts.iter().map(golden_onboarding_remote_host).collect())),
+        ("RemoteDraft", GoldenValue::Bytes(value.remote_draft.clone())),
+        ("CanAddRemote", GoldenValue::Int(u64::from(value.can_add_remote))),
+        ("RemoteError", GoldenValue::Bytes(value.remote_error.clone())),
+    ])
+}
+
+pub fn golden_onboarding_extension_option(value: &OnboardingExtensionOption) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("ID", GoldenValue::Bytes(value.id.clone())),
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+        ("Recommended", GoldenValue::Int(u64::from(value.recommended))),
+        ("Selected", GoldenValue::Int(u64::from(value.selected))),
+        ("SupportsHex", GoldenValue::Int(u64::from(value.supports_hex))),
+        ("SupportedSourcesNote", GoldenValue::Bytes(value.supported_sources_note.clone())),
+    ])
+}
+
+pub fn golden_onboarding_finish_task(value: &OnboardingFinishTask) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("ID", GoldenValue::Bytes(value.id.clone())),
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+        ("Status", GoldenValue::Int(u64::from(value.status.to_wire()))),
+        ("Detail", GoldenValue::Bytes(value.detail.clone())),
+    ])
+}
+
+pub fn golden_onboarding_extras_section(value: &OnboardingExtrasSection) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("InstallCli", GoldenValue::Int(u64::from(value.install_cli))),
+        ("CliAlreadyInstalled", GoldenValue::Int(u64::from(value.cli_already_installed))),
+        ("CliStatusNote", GoldenValue::Bytes(value.cli_status_note.clone())),
+        ("ApprovalMode", GoldenValue::Int(u64::from(value.approval_mode.to_wire()))),
+        ("SandboxEnabled", GoldenValue::Int(u64::from(value.sandbox_enabled))),
+        ("SandboxAvailable", GoldenValue::Int(u64::from(value.sandbox_available))),
+        ("SandboxStatusNote", GoldenValue::Bytes(value.sandbox_status_note.clone())),
+        ("SandboxTooltip", GoldenValue::Bytes(value.sandbox_tooltip.clone())),
+        ("ExtensionSource", GoldenValue::Int(u64::from(value.extension_source.to_wire()))),
+        ("Extensions", GoldenValue::List(value.extensions.iter().map(golden_onboarding_extension_option).collect())),
+        ("FinishTasks", GoldenValue::List(value.finish_tasks.iter().map(golden_onboarding_finish_task).collect())),
+    ])
+}
+
 pub fn golden_popover_block(value: &PopoverBlock) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Kind", GoldenValue::Int(u64::from(value.kind.to_wire()))),
@@ -1792,6 +1864,8 @@ pub fn golden_gui_onboarding(value: &GuiOnboarding) -> GoldenValue {
         ("Ai", golden_onboarding_ai_section(&value.ai)),
         ("Finish", golden_onboarding_finish_result(&value.finish)),
         ("FontSelectionSeq", GoldenValue::Int(u64::from(value.font_selection_seq))),
+        ("Integrations", golden_onboarding_integrations_section(&value.integrations)),
+        ("Extras", golden_onboarding_extras_section(&value.extras)),
     ])
 }
 

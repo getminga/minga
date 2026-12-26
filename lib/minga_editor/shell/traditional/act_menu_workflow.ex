@@ -692,6 +692,20 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   defp choose_source(state, {:task, row, nil}, {:task, action}, _snapshot),
     do: TasksDrawerWorkflow.click(state, row, action)
 
+  defp choose_source(
+         state,
+         {:sessions_sidebar, row_key, meta},
+         {:sessions_sidebar, action},
+         _snapshot
+       ),
+       do:
+         MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.run_act_menu_action(
+           state,
+           row_key,
+           meta,
+           action
+         )
+
   defp choose_source(state, {:result_list, source}, {:result_list, action}, _snapshot),
     do: ResultListWorkflow.choose(state, source, action)
 

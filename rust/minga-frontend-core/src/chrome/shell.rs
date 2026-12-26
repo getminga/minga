@@ -1,10 +1,10 @@
-//! The shell chrome a frame leaves around the editor: notifications (`gui_notifications`, 0x99), the edit timeline (`gui_edit_timeline`, 0x9B), the empty state (`gui_empty_state`, 0xA5), config state (`gui_config_state`, 0x97), the menu bar (`gui_menu_bar`, 0xAD), and the committed theme (`gui_theme`, 0x74).
+//! The shell chrome a frame leaves around the editor: notifications (`gui_notifications`, 0x99), the empty state (`gui_empty_state`, 0xA5), config state (`gui_config_state`, 0x97), the menu bar (`gui_menu_bar`, 0xAD), and the committed theme (`gui_theme`, 0x74).
 //!
-//! Each command replaces the whole surface, so the chrome holds the last one sent, as sent. Notifications, the edit timeline and the empty state are frame state: a keyframe starts without them, and the BEAM sends each of them in every keyframe. Config state and the menu bar are settings, which the BEAM sends only when they change, so like the cursor animation and line spacing they are kept until a frame sends them again. The theme is not decoded here: the chrome shares the very theme `minga_model::Committed::theme` holds, which the model keeps across frames and requires in every keyframe.
+//! Each command replaces the whole surface, so the chrome holds the last one sent, as sent. Notifications and the empty state are frame state: a keyframe starts without them, and the BEAM sends each of them in every keyframe. Config state and the menu bar are settings, which the BEAM sends only when they change, so like the cursor animation and line spacing they are kept until a frame sends them again. The theme is not decoded here: the chrome shares the very theme `minga_model::Committed::theme` holds, which the model keeps across frames and requires in every keyframe.
 //!
 //! A refused frame is answered with a keyframe that carries the same content, which the core would refuse again, so the editor would stop updating. The frames refused here are a notification list whose payload version the protocol does not name, and an identifier the BEAM makes from atoms or counters that is not UTF-8: the project home's focused id and item ids, a config option name and theme preview atom, and a menu bar item's path, command and platform key. The shell sends each of these back to the BEAM or keys a view by it, so one that is not UTF-8 is malformed.
 //!
-//! Everything else is held as sent even when it is not UTF-8. Some of it is an identity the shell sends back: a notification id, which can embed an LSP root path or a failure title, a notification action id and an edit timeline entry id, which the BEAM's golden fixtures (`gui_notifications.multibyte_and_invalid_utf8`, `gui_edit_timeline.multibyte_and_invalid_utf8`) send as bytes that are not UTF-8, an edit timeline file path, and a config option's atom value. The rest is display text, which the shell shows with each invalid byte as U+FFFD.
+//! Everything else is held as sent even when it is not UTF-8. Some of it is an identity the shell sends back: a notification id, which can embed an LSP root path or a failure title, a notification action id, which the BEAM's golden fixture (`gui_notifications.multibyte_and_invalid_utf8`) sends as bytes that are not UTF-8, and a config option's atom value. The rest is display text, which the shell shows with each invalid byte as U+FFFD.
 
 use std::sync::{Arc, OnceLock};
 
@@ -14,7 +14,6 @@ use minga_wire::generated::messages::{
     GuiNewProjectModal, GuiNotifications, GuiOnboarding, NotificationCard,
 };
 use minga_wire::hand::gui_config_state::GuiConfigState;
-use minga_wire::hand::gui_edit_timeline::GuiEditTimeline;
 use minga_wire::hand::gui_empty_state::GuiEmptyState;
 use minga_wire::hand::gui_menu_bar::GuiMenuBar;
 
@@ -91,16 +90,6 @@ impl Chrome {
     /// Whether `self` and `other` hold the very notification list one frame sent.
     pub fn same_notifications_command(&self, other: &Chrome) -> bool {
         same_arc(self.notifications.as_ref(), other.notifications.as_ref())
-    }
-
-    /// The last edit timeline a frame sent since the last keyframe, hidden or not, or `None` when none did.
-    pub fn edit_timeline(&self) -> Option<&GuiEditTimeline> {
-        self.edit_timeline.as_deref()
-    }
-
-    /// Whether `self` and `other` hold the very edit timeline one frame sent.
-    pub fn same_edit_timeline_command(&self, other: &Chrome) -> bool {
-        same_arc(self.edit_timeline.as_ref(), other.edit_timeline.as_ref())
     }
 
     /// The last empty state a frame sent since the last keyframe, hidden or not, or `None` when none did.

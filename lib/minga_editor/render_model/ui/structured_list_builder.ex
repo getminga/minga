@@ -845,7 +845,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     |> Sidebar.active_left()
     |> case do
       %Sidebar.Entry{id: id} = active
-      when id not in ["file_tree", "git_status", "observatory"] ->
+      when id not in ["file_tree", "git_status", "observatory", "sessions"] ->
         [project_extension_sidebar(active)]
 
       _ ->

@@ -10,6 +10,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
   alias Minga.Config.WriterHistory
   alias MingaEditor.Commands.Onboarding, as: OnboardingCommands
   alias MingaEditor.Handlers.GuiActionHandler
+  alias MingaEditor.Input.Onboarding, as: OnboardingInput
   alias MingaEditor.RenderModel.UI.OnboardingBuilder
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.State, as: ShellState
@@ -3876,6 +3877,87 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       assert current_onboarding(st_skip) == nil
       assert File.exists?(config2)
       assert File.read!(config2) =~ "use Minga.Config"
+    end
+
+    test "Finish worker crash during Apply preserves config_saved? and Retry runs Apply-only" do
+      ctx = start_editor("")
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+      test_pid = self()
+
+      st =
+        open_setup(state(ctx),
+          steps: [:keys, :appearance, :ai],
+          config_path: config_path,
+          gui_settings_path: gui_path,
+          probe_async?: false
+        )
+        |> OnboardingCommands.select_step(:ai)
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: nil,
+          restart_reason_fun: fn _src -> nil end,
+          reload_fun: fn ->
+            send(test_pid, {:apply_entered, self()})
+
+            receive do
+              :proceed -> {:evaluated, :ok, nil, nil}
+            end
+          end
+        )
+
+      assert_receive {:onboarding_finish_saved, saved_ref, saved_digest, saved_snap}
+      assert saved_ref == current_onboarding(st).finish_ref
+      assert_receive {:apply_entered, worker_pid}
+
+      st_saved =
+        OnboardingCommands.handle_finish_saved(st, saved_ref, saved_digest, saved_snap)
+
+      assert current_onboarding(st_saved).config_saved?
+      assert File.read!(config_path) =~ ":astrodark"
+
+      Process.exit(worker_pid, :kill)
+      assert_receive {:DOWN, mon_ref, :process, ^worker_pid, :killed}
+
+      assert {:handled, st_down} =
+               OnboardingCommands.handle_finish_down(st_saved, mon_ref, :killed)
+
+      down_onb = current_onboarding(st_down)
+      assert down_onb.config_saved?
+      assert down_onb.finish.phase == :failed
+      assert down_onb.finish.can_retry?
+      assert down_onb.finish.can_continue_to_home?
+
+      nav = OnboardingBuilder.build_model(down_onb, nil, :macos).nav
+      assert nav.next_label == "Retry failed"
+
+      st_retry =
+        OnboardingCommands.retry_failed(st_down,
+          writer_server: writer,
+          loader_server: nil,
+          reload_fun: fn -> {:evaluated, :ok, nil, nil} end
+        )
+
+      assert Onboarding.finish_running?(current_onboarding(st_retry))
+      retry_ref = current_onboarding(st_retry).finish_ref
+
+      assert_receive {:onboarding_finish_result, ^retry_ref, {:ok, %{apply_outcome: :applied}},
+                      nil}
+
+      edited = File.read!(config_path) <> "# Edited after Save\n"
+      File.write!(config_path, edited)
+
+      assert {:handled, keyed_retry} = OnboardingInput.handle_key(st_down, 13, 0)
+      keyed_ref = current_onboarding(keyed_retry).finish_ref
+
+      assert_receive {:onboarding_finish_result, ^keyed_ref,
+                      {:error, %{apply_outcome: :rejected}, reason}, nil}
+
+      assert reason =~ "changed on disk after Setup saved it"
+      assert File.read!(config_path) == edited
     end
 
     test "Settings edit accepted after Finish starts survives on both live Options and gui_settings.exs across restart" do

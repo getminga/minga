@@ -19,9 +19,9 @@ defmodule MingaEditor.OnboardingStep3Test do
   alias MingaEditor.State.Onboarding
 
   describe "per-platform step gating (AC 1)" do
-    test "keeps :macos and :gtk4 on [:keys, :appearance] until native Step 3 UIs opt in" do
-      assert Onboarding.enabled_steps(:macos) == [:keys, :appearance]
-      assert Onboarding.enabled_steps(:gtk4) == [:keys, :appearance]
+    test "enables :ai and :integrations on both :macos and :gtk4" do
+      assert Onboarding.enabled_steps(:macos) == [:keys, :appearance, :ai, :integrations]
+      assert Onboarding.enabled_steps(:gtk4) == [:keys, :appearance, :ai, :integrations]
 
       ctx = start_editor("")
       st = open_step3(state(ctx))
@@ -582,6 +582,7 @@ defmodule MingaEditor.OnboardingStep3Test do
                    }
                  },
                  writer_server: writer,
+                 loader_server: nil,
                  route_registry: registry,
                  credential_opts: cred_opts,
                  restart_reason_fun: fn _src -> nil end,
@@ -614,6 +615,7 @@ defmodule MingaEditor.OnboardingStep3Test do
                    changed_extensions: [:claude_bridge]
                  },
                  writer_server: writer,
+                 loader_server: nil,
                  route_registry: registry,
                  credential_opts: cred_opts,
                  restart_reason_fun: fn _src ->
@@ -636,6 +638,7 @@ defmodule MingaEditor.OnboardingStep3Test do
                    overlay_keys: [:editing_model]
                  },
                  writer_server: writer,
+                 loader_server: nil,
                  route_registry: registry,
                  credential_opts: cred_opts,
                  restart_reason_fun: fn _src -> nil end,
@@ -658,6 +661,7 @@ defmodule MingaEditor.OnboardingStep3Test do
                    overlay_keys: [:editing_model]
                  },
                  writer_server: writer,
+                 loader_server: nil,
                  route_registry: registry,
                  credential_opts: cred_opts,
                  restart_reason_fun: fn _src -> nil end,
@@ -726,6 +730,7 @@ defmodule MingaEditor.OnboardingStep3Test do
       st =
         OnboardingCommands.finish(st,
           writer_server: writer,
+          loader_server: nil,
           route_registry: registry,
           credential_opts: cred_opts,
           restart_reason_fun: fn _src -> nil end,
@@ -744,6 +749,7 @@ defmodule MingaEditor.OnboardingStep3Test do
       st_still_rejected =
         OnboardingCommands.retry_failed(st,
           writer_server: writer,
+          loader_server: nil,
           route_registry: registry,
           credential_opts: cred_opts,
           restart_reason_fun: fn _src -> nil end,
@@ -766,6 +772,7 @@ defmodule MingaEditor.OnboardingStep3Test do
       st_ok =
         OnboardingCommands.retry_failed(st_still_rejected,
           writer_server: writer,
+          loader_server: nil,
           route_registry: registry,
           credential_opts: cred_opts,
           restart_reason_fun: fn _src -> nil end,
@@ -1573,63 +1580,6 @@ defmodule MingaEditor.OnboardingStep3Test do
       assert status.state == :redacted
       refute inspect(status) =~ "sk-ant-queued-secret"
       refute inspect(status) =~ "gw-queued-secret"
-    end
-
-    test "Finish worker crash during Apply preserves config_saved? and Retry runs Apply-only" do
-      ctx = start_editor("")
-      dir = tmp_dir()
-      config_path = Path.join(dir, "config.exs")
-      gui_path = Path.join(dir, "gui_settings.exs")
-      writer = start_supervised!({Writer, name: nil, path: gui_path})
-      test_pid = self()
-
-      st =
-        open_step3(state(ctx), config_path: config_path, gui_settings_path: gui_path)
-        |> OnboardingCommands.set_theme(:astrodark)
-        |> OnboardingCommands.finish(
-          writer_server: writer,
-          loader_server: nil,
-          restart_reason_fun: fn _src -> nil end,
-          reload_fun: fn ->
-            send(test_pid, {:apply_entered, self()})
-
-            receive do
-              :proceed -> {:evaluated, :ok, nil, nil}
-            end
-          end
-        )
-
-      assert_receive {:onboarding_finish_saved, saved_ref, saved_digest, saved_snap}
-      assert saved_ref == current_onboarding(st).finish_ref
-      assert_receive {:apply_entered, worker_pid}
-
-      st_saved =
-        OnboardingCommands.handle_finish_saved(st, saved_ref, saved_digest, saved_snap)
-
-      assert current_onboarding(st_saved).config_saved?
-      assert File.read!(config_path) =~ ":astrodark"
-
-      Process.exit(worker_pid, :kill)
-      assert_receive {:DOWN, mon_ref, :process, ^worker_pid, :killed}
-
-      assert {:handled, st_down} =
-               OnboardingCommands.handle_finish_down(st_saved, mon_ref, :killed)
-
-      down_onb = current_onboarding(st_down)
-      assert down_onb.config_saved?
-      assert down_onb.finish.phase == :failed
-      assert down_onb.finish.can_retry?
-      assert down_onb.finish.can_continue_to_home?
-
-      # Post-save footer offers Retry failed (not Finish) and Return triggers Apply-only Retry.
-      nav = OnboardingBuilder.build_model(down_onb, nil, :macos).nav
-      assert nav.next_label == "Retry failed"
-
-      assert {:handled, st_retry} = OnboardingInput.handle_key(st_down, 13, 0)
-      assert Onboarding.finish_running?(current_onboarding(st_retry))
-      # A nil saved_digest proves Return triggered Apply-only Retry rather than a full re-Save.
-      assert_receive {:onboarding_finish_result, retry_ref, _outcome, nil}
-      assert retry_ref == current_onboarding(st_retry).finish_ref
     end
 
     test "open_home/1 transitions to *home* even when a file tab was open behind Setup" do

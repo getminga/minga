@@ -145,6 +145,9 @@ defmodule MingaEditor.Agent.Arrival do
       state
       |> EditorState.install_agent_arrival(%{pending | phase: :forwarded, child_inspect: nil})
       |> AgentLifecycle.report_unavailable_arrival(2)
+      |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.fail_pending_review(
+        pending.conversation
+      )
       |> finish_child_inspect(pending, :unavailable)
       |> MingaEditor.do_render()
     else
@@ -239,6 +242,7 @@ defmodule MingaEditor.Agent.Arrival do
     |> StatusEventWorkflow.display_status_changed(session, snapshot.display_status)
     |> maybe_publish_restored_home_draft_error(id, session, snapshot)
     |> MingaEditor.Agent.SubagentPeekWorkflow.resume_in_workspace()
+    |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.continue_pending_review(id)
   end
 
   @spec maybe_settle_home_draft_from_snapshot(
@@ -363,6 +367,9 @@ defmodule MingaEditor.Agent.Arrival do
     |> EditorState.install_agent_arrival(nil)
     |> fail_arrival(pending, deadline)
     |> MingaEditor.Agent.SubagentPeekWorkflow.resume_in_workspace()
+    |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.fail_pending_review(
+      pending.conversation
+    )
     |> finish_child_inspect(pending, :unavailable)
     |> MingaEditor.schedule_render(16)
   end

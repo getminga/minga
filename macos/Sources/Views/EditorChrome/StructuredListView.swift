@@ -19,6 +19,10 @@ public struct StructuredListView: View {
     @Environment(\.themeColors) private var theme
     @Environment(\.editorFocusPolicy) private var focusPolicy
     @GestureState private var resizeTranslation: CGFloat = 0
+    @State private var queryDraft: String = ""
+    @State private var pendingQueryDraft: String?
+    @State private var lastSentQueryOffer: UInt64 = 0
+    @State private var lastAppliedExternalQuery: String?
 
     public init(state: StructuredListState, sendAction: ViewActionHandler<Action>?, availableHeight: CGFloat) {
         self.state = state
@@ -102,14 +106,18 @@ public struct StructuredListView: View {
     // MARK: - Sidebar placement (`observatory`, `extension_sidebar`)
 
     private func sidebarBody(_ list: Wire.StructuredList) -> some View {
-        let filters = list.controls.filter { $0.kind == .filter }
+        let queryControl = list.controls.first { $0.kind == .filter && $0.actionID == "set_query" }
+        let filters = list.controls.filter { $0.kind == .filter && $0.actionID != "set_query" }
         let toolbar = list.controls.filter { $0.kind == .toolbar }
         let footerControls = list.controls.filter { $0.kind == .footer }
+        let showHeaderSubbar = (list.surface != .extensionSidebar && !list.subtitle.isEmpty)
+            || !list.statusLabel.isEmpty
+            || !toolbar.isEmpty
 
         return VStack(spacing: 0) {
-            if !list.subtitle.isEmpty || !list.statusLabel.isEmpty || !toolbar.isEmpty {
+            if showHeaderSubbar {
                 HStack(spacing: Spacing.sm) {
-                    if !list.subtitle.isEmpty {
+                    if list.surface != .extensionSidebar && !list.subtitle.isEmpty {
                         Label(list.subtitle, systemImage: list.surface == .observatory ? "memorychip" : "sidebar.left")
                             .font(Typography.font(.body))
                             .foregroundStyle(theme.treeMutedFg)
@@ -148,6 +156,74 @@ public struct StructuredListView: View {
                 .padding(.horizontal, Spacing.lg)
                 .padding(.vertical, Spacing.sm)
                 .background(theme.treeFg.opacity(0.045))
+            }
+
+            if let queryControl, queryControl.flags.contains(.active) || !queryControl.value.isEmpty {
+                HStack(spacing: Spacing.xs) {
+                    Image(systemName: "magnifyingglass")
+                        .font(Typography.font(.small))
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                    TextField(queryControl.label.isEmpty ? "Filter..." : queryControl.label, text: $queryDraft)
+                        .textFieldStyle(.plain)
+                        .font(Typography.font(.body))
+                        .foregroundStyle(theme.roleColor(.text))
+                        .onChange(of: queryDraft) { _, next in
+                            handleQueryDraftChange(next, list: list)
+                        }
+                        .onSubmit {
+                            emit(actionID: "finish_filter", rowID: 0, from: list)
+                        }
+                        .onExitCommand {
+                            pendingQueryDraft = nil
+                            lastSentQueryOffer = 0
+                            setQueryDraftSilently("")
+                            emit(actionID: "clear_filter", rowID: 0, from: list)
+                        }
+                        .onAppear {
+                            setQueryDraftSilently(pendingQueryDraft ?? queryControl.value)
+                        }
+                    if !queryDraft.isEmpty {
+                        Button {
+                            pendingQueryDraft = nil
+                            lastSentQueryOffer = 0
+                            setQueryDraftSilently("")
+                            emit(actionID: "clear_filter", rowID: 0, from: list)
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(Typography.font(.small))
+                                .foregroundStyle(theme.roleColor(.textMuted))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear filter")
+                    }
+                }
+                .padding(.horizontal, Spacing.md)
+                .padding(.vertical, Spacing.xs)
+                .background(theme.agentCodeBg, in: RoundedRectangle(cornerRadius: Radius.md))
+                .overlay {
+                    if isFocused(rowID: 0, actionID: "set_query") {
+                        RoundedRectangle(cornerRadius: Radius.md).stroke(theme.accent, lineWidth: 1)
+                    }
+                }
+                .padding(.horizontal, Spacing.lg)
+                .padding(.top, Spacing.sm)
+                .onDisappear {
+                    pendingQueryDraft = nil
+                    lastSentQueryOffer = 0
+                    lastAppliedExternalQuery = nil
+                    queryDraft = ""
+                }
+                .onChange(of: list.offer) { _, nextOffer in
+                    reconcileQueryDraft(control: queryControl, offer: nextOffer, list: list)
+                }
+                .onChange(of: queryControl.value) { _, _ in
+                    reconcileQueryDraft(control: queryControl, offer: list.offer, list: list)
+                }
+                .onChange(of: state.clearPendingQueryCount) { _, _ in
+                    pendingQueryDraft = nil
+                    lastSentQueryOffer = 0
+                    setQueryDraftSilently("")
+                }
             }
 
             if !filters.isEmpty {
@@ -202,6 +278,37 @@ public struct StructuredListView: View {
                 .background(theme.treeFg.opacity(0.03))
             }
 
+            if let banner = list.banner, banner.id != 0 {
+                Button {
+                    emit(actionID: banner.actionID, rowID: 0, from: list)
+                } label: {
+                    HStack(spacing: Spacing.sm) {
+                        Text(banner.message)
+                            .font(Typography.font(.small))
+                            .foregroundStyle(theme.roleColor(.text))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: Spacing.xs)
+                        if !banner.actionLabel.isEmpty {
+                            Text(banner.actionLabel)
+                                .font(Typography.font(.small, weight: .semibold))
+                                .foregroundStyle(theme.roleColor(.needsYou))
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.horizontal, Spacing.md)
+                    .padding(.vertical, Spacing.sm)
+                    .background(theme.roleColor(.needsYou).opacity(0.09), in: RoundedRectangle(cornerRadius: Radius.md))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: Radius.md)
+                            .strokeBorder(theme.roleColor(.needsYou).opacity(0.32), lineWidth: Spacing.pixel)
+                    }
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, Spacing.md)
+                .padding(.top, Spacing.sm)
+            }
+
             if list.status == .loading && state.rows.isEmpty {
                 Text(list.statusLabel.isEmpty ? "Loading..." : list.statusLabel)
                     .font(Typography.font(.body))
@@ -225,10 +332,18 @@ public struct StructuredListView: View {
                         state.lastScrolledRowID = target.rowID
                         proxy.scrollTo(target.rowID)
                     }
+                    .onChange(of: SidebarSelectionRevealKey(focused: list.focused, selectedID: list.selectedID)) { _, reveal in
+                        guard reveal.focused, reveal.selectedID != 0 else { return }
+                        state.lastScrolledRowID = reveal.selectedID
+                        proxy.scrollTo(reveal.selectedID)
+                    }
                     .onAppear {
                         if let target = state.focusedKeyboardTarget, target.rowID != 0 {
                             state.lastScrolledRowID = target.rowID
                             proxy.scrollTo(target.rowID)
+                        } else if list.focused, list.selectedID != 0 {
+                            state.lastScrolledRowID = list.selectedID
+                            proxy.scrollTo(list.selectedID)
                         }
                     }
                 }
@@ -305,7 +420,9 @@ public struct StructuredListView: View {
         statusColor: Color
     ) -> some View {
         HStack(spacing: Spacing.xs) {
-            if let iconName {
+            if list.surface == .extensionSidebar && !isSection && (row.glyph != .none || !row.icon.isEmpty) {
+                extensionLeadingMark(row: row, statusColor: statusColor)
+            } else if let iconName {
                 Image(systemName: iconName)
                     .font(Typography.font(.body))
                     .foregroundStyle(list.surface == .observatory ? observatoryGlyphColor(row.glyph) : statusColor)
@@ -319,14 +436,14 @@ public struct StructuredListView: View {
                         Circle()
                             .fill(statusColor)
                             .frame(width: 6, height: 6)
-                    } else if isCurrent {
+                    } else if isCurrent && (list.surface != .extensionSidebar || (row.glyph == .none && row.icon.isEmpty)) {
                         Circle()
                             .fill(theme.accent)
                             .frame(width: 6, height: 6)
                     }
                     Text(row.title)
                         .font(Typography.font(isSection ? .small : .emphasis, weight: (isSection || isCurrent) ? .semibold : .medium))
-                        .lineLimit(1)
+                        .lineLimit(list.surface == .extensionSidebar && !isSection ? 2 : 1)
                         .foregroundStyle(isSection ? theme.treeMutedFg : (isCurrent ? theme.accent : theme.treeFg))
                 }
                 if !row.subtitle.isEmpty {
@@ -335,10 +452,20 @@ public struct StructuredListView: View {
                         .lineLimit(1)
                         .foregroundStyle(theme.treeMutedFg)
                 }
+                if list.surface == .extensionSidebar && row.flags.contains(.tinted) && !row.badge.isEmpty {
+                    Text(row.badge)
+                        .font(Typography.font(.small, design: .monospaced))
+                        .foregroundStyle(theme.roleColor(.text))
+                        .padding(.horizontal, Spacing.md)
+                        .padding(.vertical, Spacing.sm)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(theme.agentCodeBg, in: RoundedRectangle(cornerRadius: Radius.md))
+                        .padding(.top, Spacing.xs)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            if !row.badge.isEmpty {
+            if !row.badge.isEmpty && !(list.surface == .extensionSidebar && row.flags.contains(.tinted)) {
                 Text(row.badge)
                     .font(Typography.font(.body).monospacedDigit())
                     .lineLimit(1)
@@ -426,8 +553,8 @@ public struct StructuredListView: View {
                     Button {
                         emit(actionID: control.actionID, rowID: row.id, from: list)
                     } label: {
-                        sidebarRowActionLabel(control.label)
-                            .foregroundStyle(isDisabled ? theme.treeMutedFg.opacity(0.45) : theme.treeMutedFg)
+                        sidebarRowActionLabel(control)
+                            .foregroundStyle(isDisabled ? theme.treeMutedFg.opacity(0.45) : (list.surface == .extensionSidebar && control.tone != .none ? toneColor(control.tone) : theme.treeMutedFg))
                             .frame(minWidth: 20, minHeight: 24)
                             .overlay {
                                 if isFocused(rowID: row.id, actionID: control.actionID) {
@@ -445,19 +572,91 @@ public struct StructuredListView: View {
         .padding(.leading, CGFloat(row.depth) * Spacing.lg + Spacing.lg)
         .padding(.trailing, Spacing.lg)
         .padding(.vertical, Spacing.sm)
-        .background(isSelected ? theme.treeSelectionBg.opacity(0.55) : Color.clear, in: RoundedRectangle(cornerRadius: Radius.sm))
+        .background(sidebarRowBackground(row, isSelected: isSelected, statusColor: statusColor), in: RoundedRectangle(cornerRadius: Radius.sm))
         .overlay(alignment: .leading) {
-            if isCurrent && list.surface != .observatory {
+            if row.flags.contains(.edgeMark) && list.surface == .extensionSidebar {
+                Rectangle()
+                    .fill(statusColor)
+                    .frame(width: 2.5)
+                    .allowsHitTesting(false)
+            } else if isCurrent && list.surface != .observatory {
                 RoundedRectangle(cornerRadius: Radius.accent)
                     .fill(theme.accent)
                     .frame(width: 2)
                     .padding(.vertical, Spacing.xs)
             }
         }
+        .overlay {
+            if list.surface == .extensionSidebar && row.flags.contains(.tinted) {
+                RoundedRectangle(cornerRadius: Radius.sm)
+                    .strokeBorder(statusColor.opacity(0.32), lineWidth: Spacing.pixel)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private func sidebarRowBackground(_ row: Wire.StructuredListRow, isSelected: Bool, statusColor: Color) -> Color {
+        if row.flags.contains(.tinted) && row.tone == .warning {
+            return theme.roleColor(.needsYou).opacity(isSelected ? 0.13 : 0.065)
+        }
+        if isSelected {
+            return theme.treeSelectionBg.opacity(0.55)
+        }
+        if row.flags.contains(.tinted) {
+            return statusColor.opacity(0.065)
+        }
+        return Color.clear
     }
 
     @ViewBuilder
-    private func sidebarRowActionLabel(_ label: String) -> some View {
+    private func extensionLeadingMark(row: Wire.StructuredListRow, statusColor: Color) -> some View {
+        Group {
+            switch row.glyph {
+            case .waiting:
+                StateMark(
+                    state: .needsYou,
+                    color: row.tone == .warning ? theme.roleColor(.needsYou) : theme.roleColor(.waiting)
+                )
+                .frame(width: 12, height: 12)
+            case .working:
+                StateMark(state: .working, color: theme.roleColor(.minga))
+                    .frame(width: 12, height: 12)
+            case .failed, .error:
+                StateMark(state: .failed, color: theme.roleColor(.failure))
+                    .frame(width: 12, height: 12)
+            case .done:
+                Circle()
+                    .fill(theme.roleColor(.done))
+                    .frame(width: 8, height: 8)
+            case .agentSession:
+                if !row.icon.isEmpty {
+                    Image(systemName: row.icon)
+                        .font(Typography.font(.small))
+                        .foregroundStyle(statusColor)
+                } else {
+                    Circle()
+                        .fill(theme.roleColor(.textMuted))
+                        .frame(width: 6, height: 6)
+                }
+            default:
+                if !row.icon.isEmpty {
+                    Image(systemName: row.icon)
+                        .font(Typography.font(.small))
+                        .foregroundStyle(statusColor)
+                } else {
+                    Circle()
+                        .fill(theme.roleColor(.textMuted))
+                        .frame(width: 6, height: 6)
+                }
+            }
+        }
+        .frame(width: 16)
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func sidebarRowActionLabel(_ control: Wire.StructuredListControl) -> some View {
+        let label = control.label
         if label.isEmpty {
             Image(systemName: "info.circle")
                 .font(Typography.font(.body))
@@ -465,10 +664,59 @@ public struct StructuredListView: View {
             Image(systemName: label)
                 .font(Typography.font(.body))
         } else {
-            Text(label)
-                .font(Typography.font(.small, weight: .medium))
-                .padding(.horizontal, Spacing.xs)
+            HStack(spacing: Spacing.xs) {
+                Text(label)
+                    .font(Typography.font(.small, weight: .medium))
+                if !control.key.isEmpty {
+                    Text(control.key)
+                        .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                }
+            }
+            .padding(.horizontal, Spacing.xs)
         }
+    }
+
+    private func setQueryDraftSilently(_ value: String) {
+        guard queryDraft != value else { return }
+        lastAppliedExternalQuery = value
+        queryDraft = value
+    }
+
+    private func handleQueryDraftChange(_ next: String, list: Wire.StructuredList) {
+        if let applied = lastAppliedExternalQuery, applied == next {
+            lastAppliedExternalQuery = nil
+            return
+        }
+        lastAppliedExternalQuery = nil
+        pendingQueryDraft = next
+        lastSentQueryOffer = list.offer
+        emitPayload(actionID: "set_query", rowID: 0, payload: next, from: list)
+    }
+
+    private func reconcileQueryDraft(control: Wire.StructuredListControl?, offer: UInt64, list: Wire.StructuredList) {
+        guard let control else {
+            pendingQueryDraft = nil
+            lastSentQueryOffer = 0
+            setQueryDraftSilently("")
+            return
+        }
+        if let pending = pendingQueryDraft {
+            if control.value == pending {
+                pendingQueryDraft = nil
+                lastSentQueryOffer = 0
+            } else if offer != 0 && offer != lastSentQueryOffer {
+                lastSentQueryOffer = offer
+                emitPayload(actionID: "set_query", rowID: 0, payload: pending, from: list)
+            }
+        } else {
+            setQueryDraftSilently(control.value)
+        }
+    }
+
+    private func emitPayload(actionID: String, rowID: UInt64, payload: String, from list: Wire.StructuredList) {
+        guard list.offer != 0 else { return }
+        sendAction?(.triggerPayload(surface: list.surface, offer: list.offer, actionID: actionID, rowID: rowID, auxID: 0, payload: payload))
     }
 
     private func observatoryGlyphColor(_ glyph: Wire.StructuredListGlyph) -> Color {
@@ -1296,6 +1544,11 @@ struct OutputDrawerScroll {
     }
 }
 
+private struct SidebarSelectionRevealKey: Equatable {
+    let focused: Bool
+    let selectedID: UInt64
+}
+
 private struct OutputStructuredRows: View {
     let state: StructuredListState
     let list: Wire.StructuredList
@@ -1610,6 +1863,9 @@ extension StructuredListView {
         }
         if list.placement == Wire.StructuredListPlacement.sidebar.rawValue {
             for control in list.controls where control.kind == .filter && !control.flags.contains(.disabled) {
+                if control.actionID == "set_query" && !(control.flags.contains(.active) || !control.value.isEmpty) {
+                    continue
+                }
                 targets.append(StructuredListKeyboardTarget(
                     stableID: "filter:\(control.actionID)",
                     actionID: control.actionID,
@@ -1722,6 +1978,17 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
     private weak var focusPolicy: (any EditorFocusControlling)?
     private var sendAction: ViewActionHandler<StructuredListView.Action>?
     private var focusedEntry: (surface: Wire.StructuredListSurface, instanceID: UInt64, offer: UInt64, target: StructuredListKeyboardTarget)?
+    private weak var registeredFilterField: NSTextField?
+    private var filterFieldEndEditingObserver: NSObjectProtocol?
+    private var lastQueryControlActive = false
+    private var pendingFilterFocusTask: Task<Void, Never>?
+
+    isolated deinit {
+        pendingFilterFocusTask?.cancel()
+        if let observer = filterFieldEndEditingObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
 
     override package var acceptsFirstResponder: Bool { true }
 
@@ -1737,9 +2004,13 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
         sendAction: ViewActionHandler<StructuredListView.Action>?
     ) {
         if self.focusPolicy !== focusPolicy || self.kind != kind {
+            releaseRegisteredFilterField()
+            lastQueryControlActive = false
             self.focusPolicy?.unregisterNativePanel(self, kind: self.kind)
         }
         if self.state !== state {
+            releaseRegisteredFilterField()
+            lastQueryControlActive = false
             self.state?.focusedKeyboardTarget = nil
         }
         self.state = state
@@ -1748,11 +2019,37 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
         self.sendAction = sendAction
         focusPolicy?.registerNativePanel(self, kind: kind)
 
+        let queryControl = state.list.controls.first { $0.kind == .filter && $0.actionID == "set_query" }
+        let queryActive = queryControl?.flags.contains(.active) ?? false
+        let filterVisible = queryActive || !(queryControl?.value.isEmpty ?? true)
+        if !queryActive {
+            releaseRegisteredFilterField()
+        } else if let field = registeredFilterField,
+                  !filterVisible || field.window == nil || field.isHiddenOrHasHiddenAncestor {
+            releaseRegisteredFilterField()
+        }
+
+        if queryActive && !lastQueryControlActive && state.list.focused {
+            state.requestFilterFocus()
+            pendingFilterFocusTask?.cancel()
+            pendingFilterFocusTask = nil
+            if !focusHostedTextField() {
+                pendingFilterFocusTask = Task { @MainActor [weak self] in
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    self?.focusHostedTextFieldIfFilterActive()
+                }
+            }
+        }
+        lastQueryControlActive = queryActive
+
         let targets = StructuredListView.keyboardTargets(for: state.list, rows: state.rows)
         _ = reconcileFocus(targets: targets, offer: state.list.offer)
     }
 
     func unregisterFromPolicy() {
+        lastQueryControlActive = false
+        releaseRegisteredFilterField()
         focusPolicy?.unregisterNativePanel(self, kind: kind)
     }
 
@@ -1808,6 +2105,8 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
     }
 
     package func exitPanelFocus() {
+        pendingFilterFocusTask?.cancel()
+        pendingFilterFocusTask = nil
         focusedEntry = nil
         state?.focusedKeyboardTarget = nil
     }
@@ -1817,6 +2116,8 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
         if window != nil {
             focusPolicy?.registerNativePanel(self, kind: kind)
         } else {
+            lastQueryControlActive = false
+            releaseRegisteredFilterField()
             focusPolicy?.unregisterNativePanel(self, kind: kind)
         }
     }
@@ -1831,6 +2132,17 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
             return
         }
         if event.keyCode == 53, mods.isEmpty {
+            let queryControl = state.list.controls.first { $0.kind == .filter && $0.actionID == "set_query" }
+            if queryControl?.flags.contains(.active) == true, state.list.offer != 0 {
+                state.requestClearPendingQuery()
+                sendAction?(.trigger(
+                    surface: state.list.surface,
+                    offer: state.list.offer,
+                    actionID: "clear_filter",
+                    rowID: 0
+                ))
+            }
+            releaseRegisteredFilterField()
             focusPolicy?.returnFocusFromNativePanel()
             return
         }
@@ -1859,6 +2171,11 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
             guard state.list.offer != 0,
                   let resolved = reconcileFocus(targets: targets, offer: state.list.offer)
             else { return }
+            if resolved.actionID == "set_query" {
+                state.requestFilterFocus()
+                focusHostedTextField()
+                return
+            }
             sendAction?(.trigger(
                 surface: state.list.surface,
                 offer: state.list.offer,
@@ -1868,6 +2185,88 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
         default:
             break
         }
+    }
+
+    private func releaseRegisteredFilterField() {
+        pendingFilterFocusTask?.cancel()
+        pendingFilterFocusTask = nil
+        if let observer = filterFieldEndEditingObserver {
+            NotificationCenter.default.removeObserver(observer)
+            filterFieldEndEditingObserver = nil
+        }
+        if let field = registeredFilterField {
+            registeredFilterField = nil
+            focusPolicy?.unregisterLocalTextField(field)
+        }
+    }
+
+    private func handleFilterFieldDidEndEditing(movement: NSTextMovement?) {
+        let activeState = state
+        let queryControl = activeState?.list.controls.first { $0.kind == .filter && $0.actionID == "set_query" }
+        let wasActive = queryControl?.flags.contains(.active) ?? false
+        let offer = activeState?.list.offer ?? 0
+        let surface = activeState?.list.surface
+
+        releaseRegisteredFilterField()
+
+        guard wasActive, offer != 0, let surface else { return }
+        if movement == .cancel {
+            activeState?.requestClearPendingQuery()
+        }
+        let actionID = (movement == .cancel) ? "clear_filter" : "finish_filter"
+        sendAction?(.trigger(surface: surface, offer: offer, actionID: actionID, rowID: 0))
+    }
+
+    private func focusHostedTextFieldIfFilterActive() {
+        pendingFilterFocusTask = nil
+        guard let state, state.list.focused else { return }
+        let queryControl = state.list.controls.first { $0.kind == .filter && $0.actionID == "set_query" }
+        guard queryControl?.flags.contains(.active) == true else { return }
+        _ = focusHostedTextField()
+    }
+
+    @discardableResult
+    private func focusHostedTextField() -> Bool {
+        var root: NSView? = self
+        while let parent = root?.superview {
+            root = parent
+            if let field = Self.findEditableTextField(in: parent) {
+                pendingFilterFocusTask?.cancel()
+                pendingFilterFocusTask = nil
+                if registeredFilterField !== field {
+                    releaseRegisteredFilterField()
+                    registeredFilterField = field
+                    filterFieldEndEditingObserver = NotificationCenter.default.addObserver(
+                        forName: NSControl.textDidEndEditingNotification,
+                        object: field,
+                        queue: .main
+                    ) { [weak self] notification in
+                        let movement = (notification.userInfo?["NSTextMovement"] as? Int)
+                            .flatMap(NSTextMovement.init(rawValue:))
+                        MainActor.assumeIsolated {
+                            self?.handleFilterFieldDidEndEditing(movement: movement)
+                        }
+                    }
+                }
+                focusPolicy?.registerLocalTextField(field, wantsFocus: true)
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func findEditableTextField(in view: NSView) -> NSTextField? {
+        if let field = view as? NSTextField,
+           field.isEditable,
+           !field.isHiddenOrHasHiddenAncestor {
+            return field
+        }
+        for subview in view.subviews {
+            if let field = findEditableTextField(in: subview) {
+                return field
+            }
+        }
+        return nil
     }
 
     private func moveFocus(

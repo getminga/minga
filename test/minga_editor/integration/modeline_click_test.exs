@@ -207,8 +207,9 @@ defmodule MingaEditor.Integration.ModelineClickTest do
                "limits"
 
       with_drawer = Session.click(still_open, {:gui_action, {:execute_command, "agent_tasks"}})
-      assert Session.model(with_drawer).ui.tasks_drawer.visible?
-      assert Session.model(with_drawer).ui.tasks_drawer.focused?
+      sidebar = Minga.Test.Storyboard.Model.sessions_sidebar(Session.model(with_drawer))
+      assert sidebar != nil and sidebar.offer > 0
+      assert sidebar.focused?
     after
       Session.stop(session)
     end

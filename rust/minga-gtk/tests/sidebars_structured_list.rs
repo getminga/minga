@@ -76,25 +76,52 @@ fn main() {
 }
 
 type SentAction = (u8, u64, Vec<u8>, u64);
+type SentPayload = (u8, u64, Vec<u8>, u64, u64, Vec<u8>);
+type RecordedSink = (
+    IntentSink,
+    Rc<RefCell<Vec<SentAction>>>,
+    Rc<RefCell<Vec<SentPayload>>>,
+);
 
-fn recording_sink() -> (IntentSink, Rc<RefCell<Vec<SentAction>>>) {
+fn recording_sink() -> RecordedSink {
     let sent = Rc::new(RefCell::new(Vec::new()));
+    let payloads = Rc::new(RefCell::new(Vec::new()));
     let target = Rc::clone(&sent);
+    let payload_target = Rc::clone(&payloads);
     let sink = IntentSink::new(move |message| {
-        if let Outbound::GuiAction(GuiAction::SurfaceAction {
-            surface_id,
-            offer,
-            action_id,
-            row_id,
-        }) = message
-        {
-            target
-                .borrow_mut()
-                .push((*surface_id, *offer, action_id.clone(), *row_id));
+        match message {
+            Outbound::GuiAction(GuiAction::SurfaceAction {
+                surface_id,
+                offer,
+                action_id,
+                row_id,
+            }) => {
+                target
+                    .borrow_mut()
+                    .push((*surface_id, *offer, action_id.clone(), *row_id));
+            }
+            Outbound::GuiAction(GuiAction::SurfaceActionPayload {
+                surface_id,
+                offer,
+                action_id,
+                row_id,
+                aux_id,
+                payload,
+            }) => {
+                payload_target.borrow_mut().push((
+                    *surface_id,
+                    *offer,
+                    action_id.clone(),
+                    *row_id,
+                    *aux_id,
+                    payload.clone(),
+                ));
+            }
+            _ => {}
         }
         true
     });
-    (sink, sent)
+    (sink, sent, payloads)
 }
 
 fn settle(widget: &impl IsA<gtk::Widget>) {
@@ -162,6 +189,22 @@ struct Session {
     model: Model,
     chrome: Chrome,
     frame_seq: u32,
+}
+
+fn find_entry(root: &gtk::Widget) -> Option<gtk::Entry> {
+    if let Ok(entry) = root.clone().downcast::<gtk::Entry>()
+        && WidgetExt::is_visible(&entry)
+    {
+        return Some(entry);
+    }
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        if let Some(found) = find_entry(&widget) {
+            return Some(found);
+        }
+        child = widget.next_sibling();
+    }
+    None
 }
 
 fn find_scrolled_window(root: &gtk::Widget) -> Option<gtk::ScrolledWindow> {
@@ -246,7 +289,7 @@ fn exercise_surfaces() {
     let display = gdk::Display::default().expect("display");
     let _sheet = Stylesheet::install(&display, &roles);
 
-    let (sink, sent) = recording_sink();
+    let (sink, sent, payloads) = recording_sink();
     let file_tree = FileTree::new(sink.clone());
     let sidebar = Rc::new(Panel::new(SurfaceKind::Sidebar, sink.clone()));
     let timeline = Rc::new(Panel::new(SurfaceKind::EditTimeline, sink));
@@ -287,6 +330,9 @@ fn exercise_surfaces() {
     let tl_ref = Rc::clone(&timeline);
     let ed_ref = editor.clone();
     keys.connect_key_pressed(move |_, keyval, _, state| {
+        if sb_ref.text_entry_focused() {
+            return glib::Propagation::Proceed;
+        }
         if let Some(propagation) = panels::route_panel_key_press(
             Some(sb_ref.as_ref()),
             Some(tl_ref.as_ref()),
@@ -2063,5 +2109,595 @@ fn exercise_surfaces() {
     assert!(
         has_label(beta_btn, "●"),
         "current extension row without icon must show accent dot marker"
+    );
+
+    // Inline set_query filter entry owns native typing input and emits SurfaceActionPayload (0x8A),
+    // and banner renders above rows with its own click action.
+    session.apply_cmd(
+        Command::GuiStructuredList(GuiStructuredList {
+            surface_id: StructuredListSurface::ExtensionSidebar,
+            instance_id: 202,
+            placement: StructuredListPlacement::Sidebar,
+            offer: 801,
+            focused: 1,
+            flags: 0,
+            status: StructuredListStatus::Ready,
+            selected_id: 1,
+            current_id: 2,
+            title: b"Sessions".to_vec(),
+            controls: vec![StructuredListControl {
+                kind: StructuredListControlKind::Filter,
+                flags: 0x01,
+                label: b"Filter...".to_vec(),
+                action_id: b"set_query".to_vec(),
+                ..Default::default()
+            }],
+            banner: minga_wire::generated::messages::StructuredListBanner {
+                id: 1,
+                message: b"Read-only peek".to_vec(),
+                action_label: b"Switch project".to_vec(),
+                action_id: b"switch_project".to_vec(),
+                ..Default::default()
+            },
+            replace_rows: 1,
+            rows: vec![StructuredListRow {
+                id: 1,
+                flags: ROW_ACTIONABLE | 0x04 | 0x08,
+                glyph: minga_wire::generated::enums::StructuredListGlyph::Waiting,
+                tone: StructuredListTone::Warning,
+                title: b"Refactor picker".to_vec(),
+                badge: b"mix test --only integration".to_vec(),
+                actions: vec![StructuredListControl {
+                    kind: StructuredListControlKind::RowAction,
+                    key: b"y".to_vec(),
+                    label: b"Allow once".to_vec(),
+                    action_id: b"approve_once".to_vec(),
+                    tone: StructuredListTone::Success,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    settle(&window);
+    assert!(
+        widget_has_visible_label(&sidebar.widget(), "Read-only peek"),
+        "banner message must render above rows"
+    );
+    let entry = find_entry(&sidebar.widget()).expect("visible set_query GtkEntry");
+    entry.grab_focus();
+    settle(&window);
+    assert!(
+        sidebar.text_entry_focused(),
+        "focused set_query GtkEntry must bypass editor key interception"
+    );
+
+    // While the filter entry has focus, normal typing (even a hint key like 'q') and Ctrl+A
+    // must proceed to the entry, while Escape and F6 still run panel focus routing.
+    let restored = std::cell::Cell::new(false);
+    assert_eq!(
+        panels::route_panel_key_press(
+            Some(&sidebar),
+            Some(&timeline),
+            || restored.set(true),
+            gdk::Key::q,
+            gdk::ModifierType::empty(),
+            true,
+        ),
+        Some(glib::Propagation::Proceed),
+        "typing 'q' into focused filter entry must proceed to the entry"
+    );
+    assert!(!restored.get());
+    assert_eq!(
+        panels::route_panel_key_press(
+            Some(&sidebar),
+            Some(&timeline),
+            || restored.set(true),
+            gdk::Key::a,
+            gdk::ModifierType::CONTROL_MASK,
+            true,
+        ),
+        Some(glib::Propagation::Proceed),
+        "Ctrl+A inside focused filter entry must proceed to the entry"
+    );
+    assert!(!restored.get());
+    sent.borrow_mut().clear();
+    entry.set_text("abc");
+    settle(&window);
+    assert_eq!(
+        panels::route_panel_key_press(
+            Some(&sidebar),
+            Some(&timeline),
+            || restored.set(true),
+            gdk::Key::Escape,
+            gdk::ModifierType::empty(),
+            true,
+        ),
+        Some(glib::Propagation::Stop),
+        "Escape inside focused filter entry must stop propagation and restore editor focus"
+    );
+    assert!(restored.get(), "Escape must invoke restore_editor_focus");
+    assert_eq!(
+        entry.text().as_str(),
+        "",
+        "Escape must clear the filter entry text"
+    );
+    assert!(
+        sent.borrow()
+            .iter()
+            .any(|(surface_id, offer, action_id, row_id)| {
+                *surface_id == 7 && *offer == 801 && action_id == b"clear_filter" && *row_id == 0
+            }),
+        "Escape inside focused filter entry must emit clear_filter, got: {:?}",
+        sent.borrow()
+    );
+    assert!(editor.grab_focus());
+    settle(&window);
+    assert_eq!(
+        panels::route_panel_key_press(
+            Some(&sidebar),
+            Some(&timeline),
+            || restored.set(true),
+            gdk::Key::j,
+            gdk::ModifierType::empty(),
+            true,
+        ),
+        None,
+        "after Escape restores editor focus, 'j' must reach the editor/BEAM"
+    );
+
+    // Return inside focused filter entry emits finish_filter, retains text, and restores editor focus.
+    restored.set(false);
+    session.apply_cmd(
+        Command::GuiStructuredList(GuiStructuredList {
+            surface_id: StructuredListSurface::ExtensionSidebar,
+            instance_id: 202,
+            placement: StructuredListPlacement::Sidebar,
+            offer: 800,
+            focused: 1,
+            flags: 0,
+            status: StructuredListStatus::Ready,
+            selected_id: 1,
+            current_id: 2,
+            title: b"Sessions".to_vec(),
+            controls: vec![StructuredListControl {
+                kind: StructuredListControlKind::Filter,
+                flags: 0,
+                label: b"Filter...".to_vec(),
+                value: b"keep".to_vec(),
+                action_id: b"set_query".to_vec(),
+                ..Default::default()
+            }],
+            replace_rows: 1,
+            rows: vec![],
+            ..Default::default()
+        }),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    settle(&window);
+    session.apply_cmd(
+        Command::GuiStructuredList(GuiStructuredList {
+            surface_id: StructuredListSurface::ExtensionSidebar,
+            instance_id: 202,
+            placement: StructuredListPlacement::Sidebar,
+            offer: 801,
+            focused: 1,
+            flags: 0,
+            status: StructuredListStatus::Ready,
+            selected_id: 1,
+            current_id: 2,
+            title: b"Sessions".to_vec(),
+            controls: vec![StructuredListControl {
+                kind: StructuredListControlKind::Filter,
+                flags: 0x01,
+                label: b"Filter...".to_vec(),
+                value: b"keep".to_vec(),
+                action_id: b"set_query".to_vec(),
+                ..Default::default()
+            }],
+            replace_rows: 1,
+            rows: vec![],
+            ..Default::default()
+        }),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    settle(&window);
+    assert!(sidebar.text_entry_focused());
+    sent.borrow_mut().clear();
+    assert_eq!(
+        panels::route_panel_key_press(
+            Some(&sidebar),
+            Some(&timeline),
+            || restored.set(true),
+            gdk::Key::Return,
+            gdk::ModifierType::empty(),
+            true,
+        ),
+        Some(glib::Propagation::Stop),
+        "Return inside focused filter entry must stop propagation and restore editor focus"
+    );
+    assert!(restored.get(), "Return must invoke restore_editor_focus");
+    assert_eq!(
+        entry.text().as_str(),
+        "keep",
+        "Return must retain the filter entry text"
+    );
+    assert!(
+        sent.borrow()
+            .iter()
+            .any(|(surface_id, offer, action_id, row_id)| {
+                *surface_id == 7 && *offer == 801 && action_id == b"finish_filter" && *row_id == 0
+            }),
+        "Return inside focused filter entry must emit finish_filter, got: {:?}",
+        sent.borrow()
+    );
+    assert!(editor.grab_focus());
+    settle(&window);
+    assert_eq!(
+        panels::route_panel_key_press(
+            Some(&sidebar),
+            Some(&timeline),
+            || restored.set(true),
+            gdk::Key::j,
+            gdk::ModifierType::empty(),
+            true,
+        ),
+        None,
+        "after Return restores editor focus, 'j' must reach the editor/BEAM"
+    );
+
+    restored.set(false);
+    // Re-activate filter editing with CONTROL_ACTIVE so query_active is true before F6 blurs it.
+    session.apply_cmd(
+        Command::GuiStructuredList(GuiStructuredList {
+            surface_id: StructuredListSurface::ExtensionSidebar,
+            instance_id: 202,
+            placement: StructuredListPlacement::Sidebar,
+            offer: 800,
+            focused: 1,
+            flags: 0,
+            status: StructuredListStatus::Ready,
+            selected_id: 1,
+            current_id: 2,
+            title: b"Sessions".to_vec(),
+            controls: vec![StructuredListControl {
+                kind: StructuredListControlKind::Filter,
+                flags: 0,
+                label: b"Filter...".to_vec(),
+                value: b"".to_vec(),
+                action_id: b"set_query".to_vec(),
+                ..Default::default()
+            }],
+            replace_rows: 1,
+            rows: vec![],
+            ..Default::default()
+        }),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    settle(&window);
+    session.apply_cmd(
+        Command::GuiStructuredList(GuiStructuredList {
+            surface_id: StructuredListSurface::ExtensionSidebar,
+            instance_id: 202,
+            placement: StructuredListPlacement::Sidebar,
+            offer: 801,
+            focused: 1,
+            flags: 0,
+            status: StructuredListStatus::Ready,
+            selected_id: 1,
+            current_id: 2,
+            title: b"Sessions".to_vec(),
+            controls: vec![StructuredListControl {
+                kind: StructuredListControlKind::Filter,
+                flags: 0x01,
+                label: b"Filter...".to_vec(),
+                value: b"".to_vec(),
+                action_id: b"set_query".to_vec(),
+                ..Default::default()
+            }],
+            replace_rows: 1,
+            rows: vec![],
+            ..Default::default()
+        }),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    settle(&window);
+    assert!(sidebar.text_entry_focused());
+    sent.borrow_mut().clear();
+    assert_eq!(
+        panels::route_panel_key_press(
+            Some(&sidebar),
+            Some(&timeline),
+            || restored.set(true),
+            gdk::Key::F6,
+            gdk::ModifierType::empty(),
+            true,
+        ),
+        Some(glib::Propagation::Stop),
+        "F6 inside focused filter entry must cycle panel focus"
+    );
+    settle(&window);
+    assert!(
+        restored.get() || !sidebar.text_entry_focused(),
+        "F6 must move focus away from the filter entry"
+    );
+    assert_eq!(
+        sent.borrow()
+            .iter()
+            .filter(|(surface_id, offer, action_id, row_id)| {
+                *surface_id == 7 && *offer == 801 && action_id == b"finish_filter" && *row_id == 0
+            })
+            .count(),
+        1,
+        "blurring an active filter entry via F6 must emit finish_filter once, got: {:?}",
+        sent.borrow()
+    );
+
+    entry.grab_focus();
+    settle(&window);
+    assert!(sidebar.text_entry_focused());
+    sent.borrow_mut().clear();
+    payloads.borrow_mut().clear();
+    entry.set_text("picker");
+    settle(&window);
+    assert!(
+        payloads
+            .borrow()
+            .iter()
+            .any(|(surface_id, offer, action_id, row_id, aux_id, payload)| {
+                *surface_id == 7
+                    && *offer == 801
+                    && action_id == b"set_query"
+                    && *row_id == 0
+                    && *aux_id == 0
+                    && payload == b"picker"
+            }),
+        "typing into the sidebar filter entry must emit SurfaceActionPayload set_query, got: {:?}",
+        payloads.borrow()
+    );
+
+    // Two edits before the first filtered frame returns: stale echo "a" on offer 802 must
+    // preserve the local draft "ab" and resend it against offer 802, then clear once 803 echoes "ab".
+    let sessions_with_query = |offer: u64, value: &[u8]| {
+        Command::GuiStructuredList(GuiStructuredList {
+            surface_id: StructuredListSurface::ExtensionSidebar,
+            instance_id: 202,
+            placement: StructuredListPlacement::Sidebar,
+            offer,
+            focused: 1,
+            flags: 0,
+            status: StructuredListStatus::Ready,
+            selected_id: 1,
+            current_id: 2,
+            title: b"Sessions".to_vec(),
+            controls: vec![StructuredListControl {
+                kind: StructuredListControlKind::Filter,
+                flags: 0x01,
+                label: b"Filter...".to_vec(),
+                value: value.to_vec(),
+                action_id: b"set_query".to_vec(),
+                ..Default::default()
+            }],
+            replace_rows: 1,
+            rows: vec![],
+            ..Default::default()
+        })
+    };
+    session.apply_cmd(
+        sessions_with_query(801, b""),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    settle(&window);
+    payloads.borrow_mut().clear();
+    entry.set_text("a");
+    entry.set_text("ab");
+    settle(&window);
+    assert_eq!(entry.text().as_str(), "ab");
+    payloads.borrow_mut().clear();
+
+    session.apply_cmd(
+        sessions_with_query(802, b"a"),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    settle(&window);
+    assert_eq!(
+        entry.text().as_str(),
+        "ab",
+        "stale offer echoing \"a\" must not overwrite local draft \"ab\""
+    );
+    assert!(
+        payloads
+            .borrow()
+            .iter()
+            .any(|(surface_id, offer, action_id, row_id, aux_id, payload)| {
+                *surface_id == 7
+                    && *offer == 802
+                    && action_id == b"set_query"
+                    && *row_id == 0
+                    && *aux_id == 0
+                    && payload == b"ab"
+            }),
+        "stale offer must resend \"ab\" against offer 802, got: {:?}",
+        payloads.borrow()
+    );
+
+    payloads.borrow_mut().clear();
+    session.apply_cmd(
+        sessions_with_query(803, b"ab"),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    settle(&window);
+    assert_eq!(entry.text().as_str(), "ab");
+    assert!(
+        payloads.borrow().is_empty(),
+        "matching echo on offer 803 must not resend set_query, got: {:?}",
+        payloads.borrow()
+    );
+
+    // Transitioning set_query from inactive -> CONTROL_ACTIVE while focused auto-focuses the entry.
+    let sessions_inactive_filter = Command::GuiStructuredList(GuiStructuredList {
+        surface_id: StructuredListSurface::ExtensionSidebar,
+        instance_id: 202,
+        placement: StructuredListPlacement::Sidebar,
+        offer: 804,
+        focused: 1,
+        flags: 0,
+        status: StructuredListStatus::Ready,
+        selected_id: 1,
+        current_id: 2,
+        title: b"Sessions".to_vec(),
+        controls: vec![StructuredListControl {
+            kind: StructuredListControlKind::Filter,
+            flags: 0,
+            label: b"Filter...".to_vec(),
+            value: b"ab".to_vec(),
+            action_id: b"set_query".to_vec(),
+            ..Default::default()
+        }],
+        replace_rows: 1,
+        rows: vec![],
+        ..Default::default()
+    });
+    session.apply_cmd(
+        sessions_inactive_filter,
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    settle(&window);
+    assert!(timeline.focus_first_control());
+    settle(&window);
+    assert!(!sidebar.text_entry_focused());
+
+    session.apply_cmd(
+        sessions_with_query(805, b"ab"),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    settle(&window);
+    assert!(
+        sidebar.text_entry_focused(),
+        "activating set_query on a focused sidebar must auto-focus the native GtkEntry"
+    );
+
+    // Rapid typing followed immediately by Return on the same offer emits both set_query and finish_filter.
+    sent.borrow_mut().clear();
+    payloads.borrow_mut().clear();
+    entry.set_text("fast");
+    assert_eq!(
+        panels::route_panel_key_press(
+            Some(&sidebar),
+            Some(&timeline),
+            || restored.set(true),
+            gdk::Key::Return,
+            gdk::ModifierType::empty(),
+            true,
+        ),
+        Some(glib::Propagation::Stop)
+    );
+    assert!(payloads.borrow().iter().any(|(s, o, a, r, aux, p)| {
+        *s == 7 && *o == 805 && a == b"set_query" && *r == 0 && *aux == 0 && p == b"fast"
+    }));
+    assert!(
+        sent.borrow()
+            .iter()
+            .any(|(s, o, a, r)| { *s == 7 && *o == 805 && a == b"finish_filter" && *r == 0 })
+    );
+
+    // Rapid typing followed immediately by Escape clears entry text and discards pending draft across stale echo.
+    session.apply_cmd(
+        sessions_with_query(806, b"fast"),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    settle(&window);
+    session.apply_cmd(
+        Command::GuiStructuredList(GuiStructuredList {
+            surface_id: StructuredListSurface::ExtensionSidebar,
+            instance_id: 202,
+            placement: StructuredListPlacement::Sidebar,
+            offer: 807,
+            focused: 1,
+            flags: 0,
+            status: StructuredListStatus::Ready,
+            selected_id: 1,
+            current_id: 2,
+            title: b"Sessions".to_vec(),
+            controls: vec![StructuredListControl {
+                kind: StructuredListControlKind::Filter,
+                flags: 0,
+                label: b"Filter...".to_vec(),
+                value: b"fast".to_vec(),
+                action_id: b"set_query".to_vec(),
+                ..Default::default()
+            }],
+            replace_rows: 1,
+            rows: vec![],
+            ..Default::default()
+        }),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    settle(&window);
+    session.apply_cmd(
+        sessions_with_query(808, b"fast"),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    settle(&window);
+    sent.borrow_mut().clear();
+    payloads.borrow_mut().clear();
+    entry.set_text("abort");
+    assert_eq!(
+        panels::route_panel_key_press(
+            Some(&sidebar),
+            Some(&timeline),
+            || restored.set(true),
+            gdk::Key::Escape,
+            gdk::ModifierType::empty(),
+            true,
+        ),
+        Some(glib::Propagation::Stop)
+    );
+    assert_eq!(entry.text().as_str(), "");
+    assert!(
+        sent.borrow()
+            .iter()
+            .any(|(s, o, a, r)| { *s == 7 && *o == 808 && a == b"clear_filter" && *r == 0 })
+    );
+    payloads.borrow_mut().clear();
+    session.apply_cmd(
+        sessions_with_query(809, b"a"),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    settle(&window);
+    assert!(
+        payloads.borrow().is_empty(),
+        "stale echo after Escape must not resend discarded draft, got: {:?}",
+        payloads.borrow()
     );
 }

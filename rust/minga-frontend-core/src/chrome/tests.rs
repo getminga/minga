@@ -3416,10 +3416,6 @@ mod sidebar {
     };
     use minga_wire::hand::gui_file_tree::{FileTreeRow, GuiFileTree, TreeState};
     use minga_wire::hand::gui_file_tree_selection::GuiFileTreeSelection;
-    use minga_wire::hand::gui_observatory::{
-        GuiObservatory, ObservatoryHeader, ObservatoryNode, ObservatorySparkline,
-    };
-    use minga_wire::hand::gui_sidebars::{GuiSidebars, Sidebar};
     use std::sync::Arc;
 
     use super::*;
@@ -3727,117 +3723,6 @@ mod sidebar {
         assert!(cleared.git_status().is_none());
     }
 
-    fn observatory(visible: u8, pids: &[&[u8]], sparklines: &[(&[u8], u16)]) -> GuiObservatory {
-        GuiObservatory {
-            header: Some(ObservatoryHeader {
-                visible,
-                node_count: pids.len() as u16,
-            }),
-            nodes: pids
-                .iter()
-                .map(|pid| ObservatoryNode {
-                    pid: pid.to_vec(),
-                    ..ObservatoryNode::default()
-                })
-                .collect(),
-            sparklines: sparklines
-                .iter()
-                .map(|(pid, sample)| ObservatorySparkline {
-                    pid: pid.to_vec(),
-                    samples: vec![*sample],
-                })
-                .collect(),
-        }
-    }
-
-    #[test]
-    fn sidebars_and_the_observatory_are_one_command_until_the_next_and_a_keyframe_clears_them() {
-        let mut model = Model::new();
-        let sidebars = GuiSidebars {
-            active_id: b"git".to_vec(),
-            sidebars: vec![Sidebar {
-                id: b"git".to_vec(),
-                semantic_kind: b"git_status".to_vec(),
-                flags: 0x01,
-                ..Sidebar::default()
-            }],
-        };
-        let first = stage(
-            &mut model,
-            &Chrome::default(),
-            &keyframe(
-                1,
-                vec![
-                    resident_window(1),
-                    Command::GuiSidebars(sidebars.clone()),
-                    Command::GuiObservatory(observatory(
-                        1,
-                        &[b"<0.1.0>", b"<0.2.0>"],
-                        &[(b"<0.1.0>", 1), (b"<0.9.0>", 2), (b"<0.1.0>", 3)],
-                    )),
-                ],
-            ),
-        )
-        .unwrap()
-        .chrome;
-        assert!(first.is_open(SurfaceKind::Sidebar));
-        assert_eq!(first.sidebars(), Some(&sidebars));
-        // The last sparkline sent for a pid is its node's; a node with none has no samples.
-        let shown = first.observatory().unwrap();
-        assert_eq!((shown.samples(0), shown.samples(1)), (&[3][..], &[][..]));
-
-        let kept = stage(&mut model, &first, &delta(2, vec![])).unwrap().chrome;
-        assert!(kept.same_sidebars_command(&first) && kept.same_observatory_command(&first));
-        let resent = stage(
-            &mut model,
-            &kept,
-            &delta(3, vec![Command::GuiSidebars(sidebars.clone())]),
-        )
-        .unwrap()
-        .chrome;
-        assert!(!resent.same_sidebars_command(&kept) && resent.same_observatory_command(&kept));
-
-        // A hidden Observatory, or one with no header, holds nothing.
-        let mut previous = resent.clone();
-        for (seq, hidden) in [
-            (4, observatory(0, &[], &[])),
-            (5, GuiObservatory::default()),
-        ] {
-            let closed = stage(
-                &mut model,
-                &previous,
-                &delta(seq, vec![Command::GuiObservatory(hidden)]),
-            )
-            .unwrap()
-            .chrome;
-            assert!(closed.observatory().is_none());
-            previous = closed;
-        }
-
-        // A header that counts other than the nodes sent refuses the frame.
-        let mut miscounted = observatory(1, &[b"<0.1.0>"], &[]);
-        miscounted.header.as_mut().unwrap().node_count = 2;
-        assert_eq!(
-            stage(
-                &mut model,
-                &previous,
-                &delta(6, vec![Command::GuiObservatory(miscounted)])
-            )
-            .unwrap_err(),
-            FrameRejectionReason::DecodeFailure
-        );
-
-        let cleared = stage(
-            &mut model,
-            &previous,
-            &keyframe(6, vec![resident_window(1)]),
-        )
-        .unwrap()
-        .chrome;
-        assert!(cleared.sidebars().is_none() && cleared.observatory().is_none());
-        assert!(!cleared.is_open(SurfaceKind::Sidebar));
-    }
-
     /// Bytes that are not UTF-8.
     const NOT_UTF8: &[u8] = &[b'a', 0xFF];
 
@@ -3929,46 +3814,6 @@ mod sidebar {
         }));
     }
 
-    fn sidebars_with(edit: impl FnOnce(&mut GuiSidebars)) -> Command {
-        let mut sidebars = GuiSidebars {
-            active_id: b"git".to_vec(),
-            sidebars: vec![Sidebar {
-                id: b"git".to_vec(),
-                semantic_kind: b"git_status".to_vec(),
-                flags: 0x01,
-                ..Sidebar::default()
-            }],
-        };
-        edit(&mut sidebars);
-        Command::GuiSidebars(sidebars)
-    }
-
-    #[test]
-    fn a_sidebar_host_active_id_that_is_not_utf8_refuses_the_frame() {
-        refuses(sidebars_with(|host| host.active_id = NOT_UTF8.to_vec()));
-    }
-
-    #[test]
-    fn a_sidebar_id_that_is_not_utf8_refuses_the_frame() {
-        refuses(sidebars_with(|host| {
-            host.sidebars[0].id = NOT_UTF8.to_vec()
-        }));
-    }
-
-    #[test]
-    fn an_observatory_pid_that_is_not_utf8_refuses_the_frame() {
-        let mut shown = observatory(1, &[b"<0.1.0>"], &[]);
-        shown.nodes[0].pid = NOT_UTF8.to_vec();
-        refuses(Command::GuiObservatory(shown));
-    }
-
-    #[test]
-    fn an_observatory_parent_pid_that_is_not_utf8_refuses_the_frame() {
-        let mut shown = observatory(1, &[b"<0.1.0>"], &[]);
-        shown.nodes[0].parent_pid = NOT_UTF8.to_vec();
-        refuses(Command::GuiObservatory(shown));
-    }
-
     #[test]
     fn sidebar_display_text_that_is_not_utf8_is_held_as_sent() {
         let tree = tree_with(|tree| {
@@ -3982,37 +3827,17 @@ mod sidebar {
                 label: NOT_UTF8.to_vec(),
             });
         });
-        let host = sidebars_with(|host| {
-            host.sidebars[0].display_name = NOT_UTF8.to_vec();
-            host.sidebars[0].icon = NOT_UTF8.to_vec();
-            host.sidebars[0].semantic_kind = NOT_UTF8.to_vec();
-        });
-        let mut shown = observatory(1, &[b"<0.1.0>"], &[(NOT_UTF8, 4)]);
-        shown.nodes[0].name = NOT_UTF8.to_vec();
         let held = stage(
             &mut Model::new(),
             &Chrome::default(),
-            &keyframe(
-                1,
-                vec![
-                    resident_window(1),
-                    tree.clone(),
-                    host.clone(),
-                    Command::GuiObservatory(shown.clone()),
-                ],
-            ),
+            &keyframe(1, vec![resident_window(1), tree.clone()]),
         )
         .unwrap()
         .chrome;
         let Command::GuiFileTree(tree) = tree else {
             unreachable!()
         };
-        let Command::GuiSidebars(host) = host else {
-            unreachable!()
-        };
         assert_eq!(*held.file_tree().unwrap().tree, tree);
-        assert_eq!(held.sidebars(), Some(&host));
-        assert_eq!(held.observatory().unwrap().observatory, shown);
     }
 }
 
@@ -4399,13 +4224,11 @@ mod drawers {
 mod shell {
     use minga_wire::generated::enums::NotificationLevel;
     use minga_wire::generated::messages::{
-        EditTimelineEntry, EditTimelineFile, GuiNotifications, NotificationCard,
-        NotificationCardAction,
+        GuiNotifications, NotificationCard, NotificationCardAction,
     };
     use minga_wire::hand::gui_config_state::{
         ConfigKeybinding, ConfigOption, GuiConfigState, OptionValue, ThemePreview,
     };
-    use minga_wire::hand::gui_edit_timeline::{GuiEditTimeline, TimelineVisibility};
     use minga_wire::hand::gui_empty_state::{
         EmptyStateHome, EmptyStateItem, EmptyStateSection, GuiEmptyState, ItemKind, SectionId,
     };
@@ -4426,21 +4249,6 @@ mod shell {
                     ..NotificationCard::default()
                 })
                 .collect(),
-        })
-    }
-
-    fn timeline(visible: bool) -> Command {
-        Command::GuiEditTimeline(GuiEditTimeline {
-            viewing_index: 0xFFFF,
-            visibility: if visible {
-                TimelineVisibility::Visible {
-                    generation: 3,
-                    entry_ids: Vec::new(),
-                }
-            } else {
-                TimelineVisibility::Hidden
-            },
-            ..GuiEditTimeline::default()
         })
     }
 
@@ -4489,7 +4297,6 @@ mod shell {
                 1,
                 vec![
                     notifications(2, &[b"n-1"]),
-                    timeline(true),
                     empty_state(true),
                     config(4),
                     menu(b"File"),
@@ -4500,25 +4307,16 @@ mod shell {
         .chrome;
         assert_eq!(first.notification_list().unwrap().len(), 1);
         assert!(matches!(
-            first.edit_timeline().unwrap().visibility,
-            TimelineVisibility::Visible { generation: 3, .. }
-        ));
-        assert!(matches!(
             first.empty_state(),
             Some(GuiEmptyState::Visible(_))
         ));
         assert_eq!(first.config_state().unwrap().options.len(), 1);
         assert_eq!(first.menu_bar().unwrap().items[0].label, b"File");
-        for kind in [
-            SurfaceKind::Notifications,
-            SurfaceKind::EditTimeline,
-            SurfaceKind::EmptyState,
-        ] {
+        for kind in [SurfaceKind::Notifications, SurfaceKind::EmptyState] {
             assert!(first.is_open(kind), "{kind:?} open");
         }
         let empty = Chrome::default();
         assert!(!first.same_notifications_command(&empty));
-        assert!(!first.same_edit_timeline_command(&empty));
         assert!(!first.same_empty_state_command(&empty));
         assert!(!first.same_config_state_command(&empty));
         assert!(!first.same_menu_bar_command(&empty));
@@ -4530,7 +4328,6 @@ mod shell {
         assert!(kept.same_notifications_command(&first));
         // GTK reads the cards through `notifications()`, which keeps the very list too.
         assert!(Arc::ptr_eq(kept.notifications(), first.notifications()));
-        assert!(kept.same_edit_timeline_command(&first));
         assert!(kept.same_empty_state_command(&first));
         assert!(kept.same_config_state_command(&first));
         assert!(kept.same_menu_bar_command(&first));
@@ -4544,7 +4341,6 @@ mod shell {
                 vec![
                     notifications(2, &[b"n-1"]),
                     notifications(2, &[]),
-                    timeline(false),
                     empty_state(false),
                     config(4),
                     config(8),
@@ -4562,16 +4358,8 @@ mod shell {
             OptionValue::Integer(8)
         );
         assert!(!resent.same_menu_bar_command(&kept));
-        assert!(matches!(
-            resent.edit_timeline().unwrap().visibility,
-            TimelineVisibility::Hidden
-        ));
         assert!(matches!(resent.empty_state(), Some(GuiEmptyState::Hidden)));
-        for kind in [
-            SurfaceKind::Notifications,
-            SurfaceKind::EditTimeline,
-            SurfaceKind::EmptyState,
-        ] {
+        for kind in [SurfaceKind::Notifications, SurfaceKind::EmptyState] {
             assert!(!resent.is_open(kind), "{kind:?} closed");
         }
 
@@ -4582,7 +4370,6 @@ mod shell {
         assert!(cleared.notification_list().is_none());
         assert!(cleared.notifications().is_empty());
         assert!(!Arc::ptr_eq(cleared.notifications(), first.notifications()));
-        assert!(cleared.edit_timeline().is_none());
         assert!(cleared.empty_state().is_none());
         assert!(cleared.same_config_state_command(&resent));
         assert!(cleared.same_menu_bar_command(&resent));
@@ -4661,27 +4448,6 @@ mod shell {
                 }],
                 ..NotificationCard::default()
             }],
-        })
-    }
-
-    /// A visible edit timeline with one entry whose id is `entry_id`, and one file at `path`; the tool name is `BAD`.
-    fn timeline_entry(entry_id: &[u8], path: &[u8]) -> Command {
-        Command::GuiEditTimeline(GuiEditTimeline {
-            viewing_index: 0,
-            entries: vec![EditTimelineEntry {
-                index: 0,
-                tool_name: BAD.to_vec(),
-                timestamp_delta: 5,
-            }],
-            files: vec![EditTimelineFile {
-                path: path.to_vec(),
-                entry_count: 1,
-                ..EditTimelineFile::default()
-            }],
-            visibility: TimelineVisibility::Visible {
-                generation: 2,
-                entry_ids: vec![entry_id.to_vec()],
-            },
         })
     }
 
@@ -4791,7 +4557,6 @@ mod shell {
                 1,
                 vec![
                     notification_card(BAD, BAD),
-                    timeline_entry(BAD, BAD),
                     home(b"recent-1", b"recent-1"),
                     settings(b"font_family", b"doom_one"),
                     menu_item(b"f s", b"save", "\u{2318}S".as_bytes()),
@@ -4809,14 +4574,6 @@ mod shell {
         }
         assert_eq!(card.actions[0].label, BAD);
         assert_eq!(card.actions[0].key, BAD);
-
-        let timeline = chrome.edit_timeline().unwrap();
-        assert_eq!(timeline.files[0].path, BAD, "a file path is held as sent");
-        assert!(matches!(
-            &timeline.visibility,
-            TimelineVisibility::Visible { entry_ids, .. } if entry_ids == &[BAD.to_vec()]
-        ));
-        assert_eq!(timeline.entries[0].tool_name, BAD);
 
         let Some(GuiEmptyState::Visible(home)) = chrome.empty_state() else {
             panic!("the project home shows");
