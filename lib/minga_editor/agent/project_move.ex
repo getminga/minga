@@ -8092,7 +8092,10 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec displayed_pending_in_source?(WorkingFolder.t(), review_context()) :: boolean()
   defp displayed_pending_in_source?(source, review_context) do
     case Map.fetch(review_context, :displayed_pending_paths) do
-      {:ok, paths} when is_list(paths) ->
+      {:ok, []} ->
+        false
+
+      {:ok, [_ | _] = paths} ->
         canon_prefixes = source_canon_prefixes(source)
         Enum.any?(paths, &path_in_prefixes?(&1, canon_prefixes))
 
@@ -8120,7 +8123,9 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec check_open_buffers(String.t(), WorkingFolder.t(), [pid()], [TaskReject.option()]) ::
           :ok | {:error, {:unreviewed_edits, String.t()}}
-  defp check_open_buffers(session_id, source, buffers, opts) do
+  defp check_open_buffers(_session_id, _source, [], _opts), do: :ok
+
+  defp check_open_buffers(session_id, source, [_ | _] = buffers, opts) do
     canon_prefixes = source_canon_prefixes(source)
     scoped_buffers = filter_buffers_in_source(buffers, canon_prefixes)
 
@@ -8151,7 +8156,10 @@ defmodule MingaEditor.Agent.ProjectMove do
           :ok | {:error, {:unreviewed_edits, String.t()} | {:review_unavailable, String.t()}}
   defp check_persisted_inventory(session_id, source, acquire_opts, opts) do
     case source_index_files(source, acquire_opts) do
-      {:ok, files} ->
+      {:ok, []} ->
+        :ok
+
+      {:ok, [_ | _] = files} ->
         if scope_blocks?(session_id, files, opts, source_canon_prefixes(source)),
           do: {:error, {:unreviewed_edits, project_label(source)}},
           else: :ok
@@ -8185,7 +8193,6 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp entry_blocks_in_source?(%{path: nil}, _canon_prefixes), do: true
 
   @spec filter_buffers_in_source([pid()], [String.t()]) :: [pid()]
-  defp filter_buffers_in_source([], _canon_prefixes), do: []
   defp filter_buffers_in_source(_buffers, []), do: []
 
   defp filter_buffers_in_source(buffers, canon_prefixes) do
@@ -8216,22 +8223,15 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec source_index_files(WorkingFolder.t(), keyword()) :: {:ok, [String.t()]} | {:error, term()}
   defp source_index_files(source, acquire_opts) do
-    case source_scope(source) do
-      nil ->
-        {:ok, []}
-
-      scope ->
-        case persisted_swap_opts(acquire_opts) do
-          {:ok, swap_opts} ->
-            Recovery.unreviewed_files_result(Keyword.put(swap_opts, :scope, scope))
-
-          :disabled ->
-            {:ok, []}
-        end
+    with {:ok, swap_opts} <- persisted_swap_opts(acquire_opts),
+         {:any, _roots} = scope <- source_scope(source) do
+      Recovery.unreviewed_files_result(Keyword.put(swap_opts, :scope, scope))
+    else
+      absent when absent in [:disabled, nil] -> {:ok, []}
     end
   end
 
-  @spec source_scope(WorkingFolder.t()) :: Recovery.scope() | nil
+  @spec source_scope(WorkingFolder.t()) :: {:any, [{:project, String.t()}]} | nil
   defp source_scope(source) do
     case source_roots(source) do
       [] -> nil
