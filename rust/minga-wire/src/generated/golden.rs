@@ -957,24 +957,6 @@ pub fn golden_subagent_peek_pane(value: &SubagentPeekPane) -> GoldenValue {
     ])
 }
 
-pub fn golden_edit_timeline_entry(value: &EditTimelineEntry) -> GoldenValue {
-    GoldenValue::Map(vec![
-        ("Index", GoldenValue::Int(u64::from(value.index))),
-        ("ToolName", GoldenValue::Bytes(value.tool_name.clone())),
-        ("TimestampDelta", GoldenValue::Int(u64::from(value.timestamp_delta))),
-    ])
-}
-
-pub fn golden_edit_timeline_file(value: &EditTimelineFile) -> GoldenValue {
-    GoldenValue::Map(vec![
-        ("Path", GoldenValue::Bytes(value.path.clone())),
-        ("EntryCount", GoldenValue::Int(u64::from(value.entry_count))),
-        ("LinesAdded", GoldenValue::Int(u64::from(value.lines_added))),
-        ("LinesRemoved", GoldenValue::Int(u64::from(value.lines_removed))),
-        ("ReviewStatus", GoldenValue::Int(u64::from(value.review_status))),
-    ])
-}
-
 pub fn golden_notification_card(value: &NotificationCard) -> GoldenValue {
     GoldenValue::Map(vec![
         ("ID", GoldenValue::Bytes(value.id.clone())),
@@ -1010,25 +992,6 @@ pub fn golden_extension_overlay_entry(value: &ExtensionOverlayEntry) -> GoldenVa
         ("FG", GoldenValue::Int(u64::from(value.fg))),
         ("Opacity", GoldenValue::Int(u64::from(value.opacity))),
         ("Content", GoldenValue::Bytes(value.content.clone())),
-    ])
-}
-
-pub fn golden_git_status_entry(value: &GitStatusEntry) -> GoldenValue {
-    GoldenValue::Map(vec![
-        ("PathHash", GoldenValue::Int(u64::from(value.path_hash))),
-        ("Section", GoldenValue::Int(u64::from(value.section))),
-        ("Status", GoldenValue::Int(u64::from(value.status.to_wire()))),
-        ("Path", GoldenValue::Bytes(value.path.clone())),
-    ])
-}
-
-pub fn golden_git_toast(value: &GitToast) -> GoldenValue {
-    GoldenValue::Map(vec![
-        ("Present", GoldenValue::Int(u64::from(value.present))),
-        ("Level", GoldenValue::Int(u64::from(value.level.to_wire()))),
-        ("Action", GoldenValue::Int(u64::from(value.action.to_wire()))),
-        ("Message", GoldenValue::Bytes(value.message.clone())),
-        ("ID", GoldenValue::Int(value.id)),
     ])
 }
 
@@ -1647,26 +1610,6 @@ pub fn golden_gui_split_separators_prefix(value: &GuiSplitSeparatorsPrefix) -> G
     ])
 }
 
-pub fn golden_gui_git_status(value: &GuiGitStatus) -> GoldenValue {
-    GoldenValue::Map(vec![
-        ("RepoState", GoldenValue::Int(u64::from(value.repo_state.to_wire()))),
-        ("Syncing", GoldenValue::Int(u64::from(value.syncing))),
-        ("Ahead", GoldenValue::Int(u64::from(value.ahead))),
-        ("Behind", GoldenValue::Int(u64::from(value.behind))),
-        ("Branch", GoldenValue::Bytes(value.branch.clone())),
-        ("Entries", GoldenValue::List(value.entries.iter().map(golden_git_status_entry).collect())),
-        ("Toast", golden_git_toast(&value.toast)),
-        ("EntryBasePath", GoldenValue::Bytes(value.entry_base_path.clone())),
-        ("LastCommitMessage", GoldenValue::Bytes(value.last_commit_message.clone())),
-        ("StashCount", GoldenValue::Int(u64::from(value.stash_count))),
-        ("TerminalCursor", GoldenValue::Int(u64::from(value.terminal_cursor))),
-        ("TerminalCollapsed", GoldenValue::Int(u64::from(value.terminal_collapsed))),
-        ("PanelID", GoldenValue::Int(value.panel_id)),
-        ("CommitTargetID", GoldenValue::Int(value.commit_target_id)),
-        ("Empty", golden_empty_list(&value.empty)),
-    ])
-}
-
 pub fn golden_gui_gutter_sep(value: &GuiGutterSep) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Col", GoldenValue::Int(u64::from(value.col))),
@@ -1860,26 +1803,10 @@ pub fn golden_gui_act_menu(value: &GuiActMenu) -> GoldenValue {
     ])
 }
 
-pub fn golden_gui_edit_timeline_prefix(value: &GuiEditTimelinePrefix) -> GoldenValue {
-    GoldenValue::Map(vec![
-        ("Visible", GoldenValue::Int(u64::from(value.visible))),
-        ("ViewingIndex", GoldenValue::Int(u64::from(value.viewing_index))),
-        ("Entries", GoldenValue::List(value.entries.iter().map(golden_edit_timeline_entry).collect())),
-        ("Files", GoldenValue::List(value.files.iter().map(golden_edit_timeline_file).collect())),
-    ])
-}
-
 pub fn golden_gui_notifications(value: &GuiNotifications) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Version", GoldenValue::Int(u64::from(value.version))),
         ("Notifications", GoldenValue::List(value.notifications.iter().map(golden_notification_card).collect())),
-    ])
-}
-
-pub fn golden_gui_sidebars_prefix(value: &GuiSidebarsPrefix) -> GoldenValue {
-    GoldenValue::Map(vec![
-        ("Visible", GoldenValue::Int(u64::from(value.visible))),
-        ("SidebarCount", GoldenValue::Int(u64::from(value.sidebar_count))),
     ])
 }
 
@@ -2016,11 +1943,9 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiAgentTranscriptDetailsFields" => decode_gui_agent_transcript_details(&mut cursor).map(|v| golden_gui_agent_transcript_details(&v)),
         "GuiCompletionFields" => decode_gui_completion(&mut cursor).map(|v| golden_gui_completion(&v)),
         "GuiCursorlineFields" => decode_gui_cursorline(&mut cursor).map(|v| golden_gui_cursorline(&v)),
-        "GuiEditTimelineFields" => decode_gui_edit_timeline_prefix(&mut cursor).map(|v| golden_gui_edit_timeline_prefix(&v)),
         "GuiExtensionOverlayFields" => decode_gui_extension_overlay(&mut cursor).map(|v| golden_gui_extension_overlay(&v)),
         "GuiFileTreeFields" => decode_gui_file_tree_prefix(&mut cursor).map(|v| golden_gui_file_tree_prefix(&v)),
         "GuiFocusOwnerFields" => decode_gui_focus_owner(&mut cursor).map(|v| golden_gui_focus_owner(&v)),
-        "GuiGitStatusFields" => decode_gui_git_status(&mut cursor).map(|v| golden_gui_git_status(&v)),
         "GuiGutterAuthorship" => decode_gui_gutter_authorship(&mut cursor).map(|v| golden_gui_gutter_authorship(&v)),
         "GuiGutterAuthorshipAdded" => decode_gui_gutter_authorship_added(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_gutter_authored_region).collect())),
         "GuiGutterAuthorshipLabels" => decode_gui_gutter_authorship_labels(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_gutter_authored_label).collect())),
@@ -2051,7 +1976,6 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiPickerQuery" => decode_gui_picker_query(&mut cursor).map(|v| golden_gui_picker_query(&v)),
         "GuiPopoverCardFields" => decode_gui_popover_card(&mut cursor).map(|v| golden_gui_popover_card(&v)),
         "GuiSearchStateFields" => decode_gui_search_state(&mut cursor).map(|v| golden_gui_search_state(&v)),
-        "GuiSidebarsFields" => decode_gui_sidebars_prefix(&mut cursor).map(|v| golden_gui_sidebars_prefix(&v)),
         "GuiSplitSeparatorsFields" => decode_gui_split_separators_prefix(&mut cursor).map(|v| golden_gui_split_separators_prefix(&v)),
         "GuiStatusBarCursor" => decode_gui_status_bar_cursor(&mut cursor).map(|v| golden_gui_status_bar_cursor(&v)),
         "GuiStatusBarDiagnostics" => decode_gui_status_bar_diagnostics(&mut cursor).map(|v| golden_gui_status_bar_diagnostics(&v)),
@@ -2386,18 +2310,6 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
             }
             Err(_) => false,
         }),
-        "GuiEditTimelineFields" => Some(match decode_gui_edit_timeline_prefix(&mut Cursor::new(bytes)) {
-            Ok(v) => {
-                let mut out = Vec::new();
-                if encode_gui_edit_timeline_prefix(&v, &mut out).is_err() {
-                    false
-                } else {
-                    let mut again = Cursor::new(&out);
-                    decode_gui_edit_timeline_prefix(&mut again) == Ok(v) && again.is_at_end()
-                }
-            }
-            Err(_) => false,
-        }),
         "GuiExtensionOverlayFields" => Some(match decode_gui_extension_overlay(&mut Cursor::new(bytes)) {
             Ok(v) => {
                 let mut out = Vec::new();
@@ -2430,18 +2342,6 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_focus_owner(&mut again) == Ok(v) && again.is_at_end()
-                }
-            }
-            Err(_) => false,
-        }),
-        "GuiGitStatusFields" => Some(match decode_gui_git_status(&mut Cursor::new(bytes)) {
-            Ok(v) => {
-                let mut out = Vec::new();
-                if encode_gui_git_status(&v, &mut out).is_err() {
-                    false
-                } else {
-                    let mut again = Cursor::new(&out);
-                    decode_gui_git_status(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,
@@ -2802,18 +2702,6 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_search_state(&mut again) == Ok(v) && again.is_at_end()
-                }
-            }
-            Err(_) => false,
-        }),
-        "GuiSidebarsFields" => Some(match decode_gui_sidebars_prefix(&mut Cursor::new(bytes)) {
-            Ok(v) => {
-                let mut out = Vec::new();
-                if encode_gui_sidebars_prefix(&v, &mut out).is_err() {
-                    false
-                } else {
-                    let mut again = Cursor::new(&out);
-                    decode_gui_sidebars_prefix(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

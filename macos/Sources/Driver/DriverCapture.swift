@@ -9,11 +9,11 @@ import ScreenCaptureKit
 /// The PNG is the window as the compositor draws it, Metal editor included, captured from this process's own window with ScreenCaptureKit, so it works while other windows cover it and needs no Screen Recording permission. An alert, sheet or popover over the editor window is captured from its own window and drawn over it where it sits (#4742), so the PNG shows what a user sees; a part of a popover outside the editor window is cut off. The JSON carries the anatomy parts and accessibility tree the storyboard export carries (`AnatomyExport`), plus the editor panes as the last presented frame drew them: the committed scroll anchor, the local scroll offset, and the text of every visible row with its buffer line.
 @MainActor
 package enum DriverCapture {
-    static func write(editor: EditorNSView, window: NSWindow, to path: String) async throws -> [String: Any] {
+    static func write(editor: EditorNSView, window: NSWindow, recording recorder: AnatomyPartRecorder?, to path: String) async throws -> [String: Any] {
         guard let host = window.contentView else { throw DriverSession.Failure.noWindow }
         let scale = window.backingScaleFactor
-        let scan = DriverTargets.scan(editor, in: window)
-        let png = try await png(scan.tree.layers, editor: window, scale: scale)
+        // Finish all live inspection before screen capture yields to AppKit.
+        let scan = DriverTargets.scan(editor, in: window, recording: recorder)
         let editorState = editorPanes(editor: editor)
         var object: [String: Any] = [
             "version": 1,
@@ -21,7 +21,7 @@ package enum DriverCapture {
             "window": ["width": window.frame.width, "height": window.frame.height],
             "content": ["width": host.bounds.width, "height": host.bounds.height],
             "backing_scale": scale,
-            "parts": AnatomyExport.parts(AnatomyPartRecorder.shared?.frames ?? []),
+            "parts": AnatomyExport.parts(scan.parts),
             "elements": elements(scan.tree.nodes),
             "targets": DriverTargets.listed(scan, in: window).map(\.json),
             "warnings": scan.tree.swiftUIProblem.map { [$0] } ?? [],
@@ -30,6 +30,7 @@ package enum DriverCapture {
         ]
         object["grid"] = ["cols": Int(editor.reportedGrid.cols), "rows": Int(editor.reportedGrid.rows)]
         let json = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+        let png = try await png(scan.tree.layers, editor: window, scale: scale)
         let base = URL(fileURLWithPath: path)
         do {
             try FileManager.default.createDirectory(at: base.deletingLastPathComponent(), withIntermediateDirectories: true)

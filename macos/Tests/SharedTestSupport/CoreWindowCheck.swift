@@ -132,7 +132,15 @@ enum CoreWindowCheck {
             let core = "\(row.rowID) \(row.rowType) \(sourceNumbered ? row.bufLine : row.sentBufLine) \(row.contentHash) \(row.sourceLineCount)"
             let expected = "\(built.rowId) \(built.rowType.rawValue) \(built.bufLine) \(built.contentHash) \(built.sourceLineCount)"
             if core != expected { differences.append("row \(index): core \(core) != built \(expected)") }
-            if row.withText({ Array($0) }) != Array(built.text.utf8) { differences.append("row \(index) text: core \(row.text) != built \(built.text)") }
+            var expectedText = built.text
+            let sameText = expectedText.withUTF8 { expectedBytes in
+                row.withText { coreBytes in
+                    guard coreBytes.count == expectedBytes.count else { return false }
+                    guard let coreStart = coreBytes.baseAddress, let expectedStart = expectedBytes.baseAddress else { return coreBytes.isEmpty }
+                    return memcmp(coreStart, expectedStart, coreBytes.count) == 0
+                }
+            }
+            if !sameText { differences.append("row \(index) text: core \(row.text) != built \(built.text)") }
             let spans = row.spans.map { [UInt32($0.startCol), UInt32($0.endCol), $0.fg, $0.bg, UInt32($0.attrs), UInt32($0.fontWeight), UInt32($0.fontID)] }
             let builtSpans = built.spans.map { [UInt32($0.startCol), UInt32($0.endCol), $0.fg, $0.bg, UInt32($0.attrs), UInt32($0.fontWeight), UInt32($0.fontId)] }
             if spans != builtSpans { differences.append("row \(index) spans: core \(spans) != built \(builtSpans)") }

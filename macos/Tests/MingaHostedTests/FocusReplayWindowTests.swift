@@ -141,9 +141,7 @@ struct FocusReplayWindowTests {
         let application = try await FocusTestApplicationScope("switcher_drawer_\(covered)")
         defer { application.close() }
         let recorder = AnatomyPartRecorder()
-        AnatomyPartRecorder.shared = recorder
-        defer { AnatomyPartRecorder.shared = nil }
-        let context = try FocusReplayWindowContext()
+        let context = try FocusReplayWindowContext(anatomyPartRecorder: recorder)
         defer { context.close() }
         try await context.waitUntilAttached()
         let dispatcher = context.dispatcher
@@ -2398,9 +2396,6 @@ struct FocusReplayWindowTests {
         let box = OnboardingTitleChromeBox(WindowChrome(isFullScreen: false, title: "retry.ex — minga_agent", backgroundIsDark: true))
 
         let recorder = AnatomyPartRecorder()
-        AnatomyPartRecorder.shared = recorder
-        defer { AnatomyPartRecorder.shared = nil }
-
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 960, height: 640),
             styleMask: [.titled, .closable, .resizable],
@@ -2408,7 +2403,7 @@ struct FocusReplayWindowTests {
             defer: false
         )
         window.isReleasedWhenClosed = false
-        let controller = NSHostingController(rootView: HostedTitleRoot(gui: gui, box: box))
+        let controller = NSHostingController(rootView: HostedTitleRoot(gui: gui, box: box).environment(\.anatomyPartRecorder, recorder))
         let host = controller.view
         window.contentViewController = controller
         window.makeKeyAndOrderFront(nil)
@@ -2459,8 +2454,10 @@ struct FocusReplayWindowTests {
         let application = try await FocusTestApplicationScope("onboarding_narrow_overflow_warnings")
         defer { application.close() }
 
+        let recorder = AnatomyPartRecorder()
         let context = try FocusReplayWindowContext(
-            chrome: WindowChrome(isFullScreen: false, title: "minga · Setup", backgroundIsDark: true)
+            chrome: WindowChrome(isFullScreen: false, title: "minga · Setup", backgroundIsDark: true),
+            anatomyPartRecorder: recorder
         )
         defer { context.close() }
         let gui = context.gui
@@ -2470,10 +2467,6 @@ struct FocusReplayWindowTests {
         window.setContentSize(NSSize(width: 1200, height: 700))
         host.frame = NSRect(origin: .zero, size: NSSize(width: 1200, height: 700))
         try await context.waitUntilAttached()
-
-        let recorder = AnatomyPartRecorder()
-        AnatomyPartRecorder.shared = recorder
-        defer { AnatomyPartRecorder.shared = nil }
 
         func seg(_ id: Int, _ text: String, kind: String, compact: String? = nil, state: SpineState? = nil, label: String = "", icon: String = "") -> Wire.StatusBarSegment {
             Wire.StatusBarSegment(
@@ -2592,10 +2585,11 @@ struct FocusReplayWindowTests {
         let application = try await FocusTestApplicationScope("switcher_narrow_width_\(scenario)")
         defer { application.close() }
         let recorder = AnatomyPartRecorder()
-        AnatomyPartRecorder.shared = recorder
-        defer { AnatomyPartRecorder.shared = nil }
         // Isolate the drawer's minimum width from the windowed title bar's clearance.
-        let context = try FocusReplayWindowContext(chrome: WindowChrome(isFullScreen: true, title: "Minga", backgroundIsDark: true))
+        let context = try FocusReplayWindowContext(
+            chrome: WindowChrome(isFullScreen: true, title: "Minga", backgroundIsDark: true),
+            anatomyPartRecorder: recorder
+        )
         defer { context.close() }
         try await context.waitUntilAttached()
         let dispatcher = context.dispatcher
@@ -2634,6 +2628,8 @@ struct FocusReplayWindowTests {
         var names = ["drawer", "modeline", "drawer.header", "drawer.title", "prompt.query", "drawer.count", "drawer.hints"]
         if !prefix.isEmpty { names.append("drawer.modePrefix") }
         func parts(at width: CGFloat) async throws -> [String: AnatomyPartFrame] {
+            var previous: [AnatomyPartFrame]?
+            var settled: [AnatomyPartFrame]?
             for _ in 0..<100 {
                 host.layoutSubtreeIfNeeded()
                 window.displayIfNeeded()
@@ -2641,12 +2637,18 @@ struct FocusReplayWindowTests {
                 if Set(parts.map(\.name)).count == names.count, parts.count == names.count,
                    parts.filter({ ["drawer", "modeline", "drawer.header"].contains($0.name) })
                     .allSatisfy({ abs($0.frame.minX) < 0.5 && abs($0.frame.width - width) < 0.5 }) {
-                    return Dictionary(uniqueKeysWithValues: parts.map { ($0.name, $0) })
+                    // The enclosing frames can reach the new width before SwiftUI reports every child's final geometry.
+                    if parts == previous {
+                        settled = parts
+                        break
+                    }
+                    previous = parts
+                } else {
+                    previous = nil
                 }
                 try await Task.sleep(for: .milliseconds(10))
             }
-            let parts = recorder.frames.filter { names.contains($0.name) }
-            try #require(Set(parts.map(\.name)).count == names.count && parts.count == names.count)
+            let parts = try #require(settled, "Switcher anatomy did not settle at \(width)pt: \(recorder.frames)")
             return Dictionary(uniqueKeysWithValues: parts.map { ($0.name, $0) })
         }
 
@@ -2923,7 +2925,7 @@ private final class FocusReplayWindowContext {
     let window: NSWindow
     var firstFrameRendered = false
 
-    init(chrome: WindowChrome = .preview, onOutboundAction: (@Sendable (OutboundAction) -> Void)? = nil) throws {
+    init(chrome: WindowChrome = .preview, anatomyPartRecorder: AnatomyPartRecorder? = nil, onOutboundAction: (@Sendable (OutboundAction) -> Void)? = nil) throws {
         _ = NSApplication.shared
         let gui = GUIState()
         let bridge = FocusReplayBridge()
@@ -2954,6 +2956,7 @@ private final class FocusReplayWindowContext {
             gui: gui, encoder: { encoder }, editorGeometry: { .preview }, chrome: chrome,
             onAgentChatVisibleChange: { editor.setAgentChatVisible($0) }
         ) { FocusReplayEditorSurface(editor: editor) }
+            .environment(\.anatomyPartRecorder, anatomyPartRecorder)
             .environment(\.editorFocusPolicy, editor.focusPolicy)
             .focusable(false)
         let host = NSHostingView(rootView: root)

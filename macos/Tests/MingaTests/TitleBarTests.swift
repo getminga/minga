@@ -58,12 +58,10 @@ struct TitleBarTests {
                 nativeHeight: nativeHeight, trafficLightFrame: CGRect(x: 9, y: 11, width: 61, height: 14)
             )
             let recorder = AnatomyPartRecorder()
-            AnatomyPartRecorder.shared = recorder
-            defer { AnatomyPartRecorder.shared = nil }
             let chrome = WindowChrome(isFullScreen: isFullScreen, nativeTitleBar: native, title: "Minga",
                                       backgroundIsDark: true)
             let bounds = NSRect(x: 0, y: 0, width: 480, height: 300)
-            let host = NSHostingView(rootView: contentView(gui, chrome: chrome))
+            let host = NSHostingView(rootView: contentView(gui, chrome: chrome).environment(\.anatomyPartRecorder, recorder))
             host.frame = bounds
             host.layoutSubtreeIfNeeded()
 
@@ -96,9 +94,7 @@ struct TitleBarTests {
         let widths: [CGFloat] = [200, 240]
         for width in widths {
             let recorder = AnatomyPartRecorder()
-            AnatomyPartRecorder.shared = recorder
-            defer { AnatomyPartRecorder.shared = nil }
-            let host = NSHostingView(rootView: contentView(gui, chrome: .preview))
+            let host = NSHostingView(rootView: contentView(gui, chrome: .preview).environment(\.anatomyPartRecorder, recorder))
             host.frame = NSRect(x: 0, y: 0, width: width, height: 480)
             host.layoutSubtreeIfNeeded()
 
@@ -113,15 +109,29 @@ struct TitleBarTests {
         let gui = GUIState()
         gui.presentFocusedFile(GUIFileIdentity(basename: "mix.exs", directory: "", isFocused: true))
         let recorder = AnatomyPartRecorder()
-        AnatomyPartRecorder.shared = recorder
-        defer { AnatomyPartRecorder.shared = nil }
-        let host = NSHostingView(rootView: contentView(gui, chrome: .preview))
+        let host = NSHostingView(rootView: contentView(gui, chrome: .preview).environment(\.anatomyPartRecorder, recorder))
         host.frame = NSRect(x: 0, y: 0, width: 480, height: 300)
         host.layoutSubtreeIfNeeded()
 
         let basename = try #require(recorder.frames.first { $0.name == "titleBar.basename" })
         #expect(abs(basename.frame.midX - host.bounds.midX) < 0.5)
         #expect(!recorder.frames.contains { $0.name == "titleBar.directory" })
+    }
+
+    @Test("anatomy recording keeps mounted subtrees separate")
+    func anatomyRecordingIsScoped() {
+        let left = AnatomyPartRecorder()
+        let right = AnatomyPartRecorder()
+        let host = NSHostingView(rootView: HStack {
+            Text("Left").anatomyPart("test.left", text: "Left").environment(\.anatomyPartRecorder, left)
+            Text("Right").anatomyPart("test.right", text: "Right").environment(\.anatomyPartRecorder, right)
+            Text("Unrecorded").anatomyPart("test.unrecorded", text: "Unrecorded")
+        })
+        host.frame = CGRect(x: 0, y: 0, width: 480, height: 100)
+        host.layoutSubtreeIfNeeded()
+
+        #expect(left.frames.map(\.name) == ["test.left"])
+        #expect(right.frames.map(\.name) == ["test.right"])
     }
 
     @Test("the focused title passes hits through to the AppKit window drag region")

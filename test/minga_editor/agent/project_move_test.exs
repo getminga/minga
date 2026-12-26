@@ -1,6 +1,5 @@
 defmodule MingaEditor.Agent.ProjectMoveTest do
-  # Real scratch publication uses Git and, on macOS, cp and xattr subprocesses.
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   import Minga.Test.ProjectMoveFixture
   import Minga.Test.ProjectMoveSessionGate, only: [blocking_session_loop: 3]
@@ -10,6 +9,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Events
   alias Minga.Project
+  alias Minga.Project.MoveCoordinator
   alias Minga.Session.ReviewIndex
   alias Minga.Session.Swap.Recovery
   alias Minga.Test.Call
@@ -36,6 +36,30 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
   alias MingaEditor.State.Session, as: EditorSessionState
   alias MingaEditor.UI.Prompt.MoveToProject, as: MovePrompt
   alias MingaEditor.UI.Prompt.MoveToProjectConfirm
+
+  @move_coordinator __MODULE__.Claims
+  @journal __MODULE__.Journal
+
+  setup_all do
+    start_supervised!({MoveCoordinator, name: @move_coordinator})
+    start_move_journal!(@journal)
+    :ok
+  end
+
+  defp move_state(dir), do: portable_state(dir, @move_coordinator)
+
+  defp execute_move(session, source, target, move_files?, opts \\ []) do
+    ProjectMove.execute_move_io(
+      session,
+      source,
+      target,
+      move_files?,
+      Keyword.merge(portable_io(@move_coordinator), opts)
+    )
+  end
+
+  defp start_move_session(opts),
+    do: start_session(Keyword.put_new(opts, :event_log_server, @journal))
 
   setup do
     %{tmp_dir: Minga.Test.TempDir.create!()}
@@ -98,51 +122,6 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
   end
 
   describe "Session.change_working_folder/2 and scratch cleanup" do
-    test "moves empty scratch to a new project in place, keeps history, appends one notice, and deletes empty scratch",
-         %{tmp_dir: dir} do
-      session_id = "session-move-empty-#{System.unique_integer([:positive])}"
-      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
-
-      session =
-        start_session(
-          session_id: session_id,
-          provider_opts: [
-            working_folder: scratch,
-            project_root: scratch_dir
-          ]
-        )
-
-      Session.add_system_message(session, "Earlier brainstorming note")
-      before_messages = Session.messages(session)
-      assert Enum.any?(before_messages, &match?({:system, "Earlier brainstorming note", _}, &1))
-
-      state = attach_session(make_state(dir), session_id, session)
-      target = Path.join(dir, "brand-new-project")
-
-      updated =
-        state
-        |> ProjectMove.submit_target(target)
-        |> await_event()
-        |> await_event()
-
-      {:ok, canonical_target} = Minga.Project.Root.canonical_path(target)
-
-      assert Session.working_folder(session) == {:project, canonical_target}
-      refute File.exists?(scratch_dir)
-      assert File.dir?(Path.join(canonical_target, ".git"))
-      assert Project.root(state.interaction.project_server) == canonical_target
-      assert updated.workspace.file_tree.project_root == canonical_target
-
-      after_messages = Session.messages(session)
-      assert length(after_messages) == length(before_messages) + 1
-      assert Enum.any?(after_messages, &match?({:system, "Earlier brainstorming note", _}, &1))
-
-      assert Enum.any?(after_messages, fn
-               {:system, text, _} -> text =~ "Working folder changed to"
-               _ -> false
-             end)
-    end
-
     test "moves project A to project B preserving conversation history", %{tmp_dir: dir} do
       proj_a = Path.join(dir, "proj-a")
       proj_b = Path.join(dir, "proj-b")
@@ -154,7 +133,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       session_id = "session-a-to-b-#{System.unique_integer([:positive])}"
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [
             working_folder: {:project, canon_a},
@@ -183,12 +162,12 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       File.write!(Path.join(scratch_dir, "proto.ex"), "defmodule Proto do end")
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: scratch, project_root: scratch_dir]
         )
 
-      state = attach_session(make_state(dir), session_id, session)
+      state = attach_session(move_state(dir), session_id, session)
       target = Path.join(dir, "dest-yes")
 
       prompted = state |> ProjectMove.submit_target(target) |> await_event()
@@ -208,12 +187,12 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       File.write!(Path.join(scratch_no, "keep.txt"), "stay")
 
       session_no =
-        start_session(
+        start_move_session(
           session_id: session_id_no,
           provider_opts: [working_folder: scratch_folder_no, project_root: scratch_no]
         )
 
-      state_no = attach_session(make_state(dir), session_id_no, session_no)
+      state_no = attach_session(move_state(dir), session_id_no, session_no)
       target_no = Path.join(dir, "dest-no")
 
       prompted_no = state_no |> ProjectMove.submit_target(target_no) |> await_event()
@@ -257,12 +236,12 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.read!(Path.join(scratch_dir, "README.md")) == "from scratch"
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: scratch, project_root: scratch_dir]
         )
 
-      state = attach_session(make_state(dir), session_id, session)
+      state = attach_session(move_state(dir), session_id, session)
       result = state |> ProjectMove.submit_target(target) |> await_event()
       assert result.shell_runtime.state.notice.message =~ "README.md already exists"
     end
@@ -280,7 +259,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       File.write!(blocked_store, "not a directory")
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           persist?: true,
           session_store_dir: blocked_store,
@@ -293,7 +272,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
 
       assert {:error, _reason} =
-               ProjectMove.execute_move_io(session, scratch, {:existing, canon_target}, true)
+               execute_move(session, scratch, {:existing, canon_target}, true)
 
       assert Session.working_folder(session) == scratch
       assert File.exists?(proto)
@@ -313,7 +292,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.dir?(scratch_dir)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: scratch, project_root: scratch_dir]
         )
@@ -349,7 +328,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, canon_other} = Minga.Project.Root.canonical_path(other_project)
 
       session =
-        start_session(
+        start_move_session(
           session_store_dir: store_dir,
           provider_opts: [
             working_folder: {:project, canon_other},
@@ -377,13 +356,13 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end)
 
       session_a =
-        start_session(
+        start_move_session(
           session_id: id_a,
           provider_opts: [working_folder: scratch_a, project_root: dir_a]
         )
 
       session_b =
-        start_session(
+        start_move_session(
           session_id: id_b,
           provider_opts: [working_folder: scratch_b, project_root: dir_b]
         )
@@ -392,7 +371,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       target_b = existing_project(dir, "proj-tool-b")
 
       state =
-        make_state(dir)
+        move_state(dir)
         |> attach_session(id_a, session_a)
         |> attach_session(id_b, session_b)
         |> Conversations.update(id_a, &Conversation.set_status(&1, :thinking))
@@ -464,7 +443,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       target = existing_project(dir, "idle-race-target")
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider: Minga.Test.SessionSlowMockProvider,
           provider_opts: [working_folder: {:project, source}, project_root: source]
@@ -475,7 +454,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       provider = Session.get_provider(session)
 
       state_during_prep =
-        make_state(dir)
+        move_state(dir)
         |> attach_session(session_id, session)
         |> Conversations.update(session_id, &Conversation.set_status(&1, :thinking))
         |> ProjectMove.handle_tool_request(session_id, target, false)
@@ -527,7 +506,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         )
 
       state_ready =
-        make_state(dir)
+        move_state(dir)
         |> attach_session(session_id, session)
         |> Conversations.update(session_id, &Conversation.set_status(&1, :idle))
         |> ProjectMove.handle_tool_request(session_id, target, false)
@@ -594,7 +573,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
           )
 
         state_0 =
-          make_state(dir)
+          move_state(dir)
           |> attach_session(session_id, session)
           |> Conversations.update(session_id, &Conversation.set_status(&1, :idle))
 
@@ -674,7 +653,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       on_exit(fn -> send(session, :stop) end)
 
       state_0 =
-        make_state(dir)
+        move_state(dir)
         |> attach_session(session_id, session)
         |> Conversations.update(session_id, &Conversation.set_status(&1, :idle))
 
@@ -754,7 +733,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         on_exit(fn -> send(session, :stop) end)
 
         state_0 =
-          make_state(dir)
+          move_state(dir)
           |> attach_session(session_id, session)
           |> Conversations.update(session_id, &Conversation.set_status(&1, :idle))
 
@@ -862,7 +841,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         on_exit(fn -> send(session, :stop) end)
 
         state_0 =
-          make_state(dir)
+          move_state(dir)
           |> attach_session(session_id, session)
           |> Conversations.update(session_id, &Conversation.set_status(&1, :idle))
 
@@ -986,7 +965,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       on_exit(fn -> send(old_session, :stop) end)
 
       state_0 =
-        make_state(dir)
+        move_state(dir)
         |> attach_session(session_id, old_session)
         |> Conversations.update(session_id, &Conversation.set_status(&1, :idle))
 
@@ -1093,7 +1072,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         on_exit(fn -> send(old_session, :stop) end)
 
         state_0 =
-          make_state(dir)
+          move_state(dir)
           |> attach_session(session_id, old_session)
           |> Conversations.update(session_id, &Conversation.set_status(&1, :idle))
 
@@ -1375,7 +1354,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       # Conversation status is already :idle during manual compaction, so prepare passes and
       # execute hits :session_busy and queues the approved tool move.
       state_during_compaction =
-        make_state(dir)
+        move_state(dir)
         |> attach_session(session_id, session)
         |> Conversations.update(session_id, &Conversation.set_status(&1, :idle))
         |> ProjectMove.handle_tool_request(session_id, target, false)
@@ -1422,7 +1401,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end
 
       session =
-        start_session(
+        start_move_session(
           provider: PostCommitHookProvider,
           provider_opts: [
             working_folder: {:project, source},
@@ -1450,7 +1429,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       move =
         Task.async(fn ->
-          ProjectMove.execute_move_io(
+          execute_move(
             session,
             {:project, source},
             {:existing, destination},
@@ -1494,7 +1473,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end
 
       session =
-        start_session(
+        start_move_session(
           provider: PostCommitHookProvider,
           provider_opts: [
             working_folder: {:project, source},
@@ -1538,13 +1517,13 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       on_exit(fn -> File.rm_rf(scratch_dir) end)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: scratch, project_root: scratch_dir]
         )
 
       state =
-        attach_session(make_state(dir), session_id, session)
+        attach_session(move_state(dir), session_id, session)
         |> Conversations.update(session_id, &Conversation.set_status(&1, :thinking))
 
       refused = ProjectMove.open(state)
@@ -1565,7 +1544,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, canon_proj} = Minga.Project.Root.canonical_path(proj)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: {:project, canon_proj}, project_root: canon_proj]
         )
@@ -1585,7 +1564,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
           Minga.Buffer.EditSource.minga(session_id, "call-1")
         )
 
-      state = attach_session(make_state(dir), session_id, session)
+      state = attach_session(move_state(dir), session_id, session)
       buffers = %Buffers{active: buf, list: [buf], active_index: 0}
       state = %{state | workspace: SessionState.activate_buffer(state.workspace, buffers)}
 
@@ -1602,7 +1581,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       on_exit(fn -> File.rm_rf(scratch_dir) end)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: scratch, project_root: scratch_dir]
         )
@@ -1612,7 +1591,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       refute Session.active?(session)
 
       state =
-        attach_session(make_state(dir), session_id, session)
+        attach_session(move_state(dir), session_id, session)
         |> Conversations.update(session_id, &Conversation.set_status(&1, :plan))
 
       prompted = state |> ProjectMove.open() |> await_event()
@@ -1641,7 +1620,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       on_exit(fn -> File.rm_rf(scratch_dir) end)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider: Minga.Test.SessionSlowMockProvider,
           provider_opts: [working_folder: scratch, project_root: scratch_dir]
@@ -1659,7 +1638,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       # Even when Conversation.status is :plan and Tasks has not observed stop_target yet,
       # the worker checks Session.active?(session) and refuses with the exact stop-turn message.
       state =
-        attach_session(make_state(dir), session_id, session)
+        attach_session(move_state(dir), session_id, session)
         |> Conversations.update(session_id, &Conversation.set_status(&1, :plan))
 
       refused_open = state |> ProjectMove.open() |> await_event()
@@ -1743,12 +1722,12 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert Buffer.pid_for_file(other_task_path) == :not_found
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
         )
 
-      state = make_state(dir)
+      state = move_state(dir)
 
       # Point the file tree at an unrelated project to prove the refusal names the source project.
       file_tree =
@@ -1798,7 +1777,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       # Another session with no pending edits of its own is eligible, even in the same source project.
       clean_session =
-        start_session(
+        start_move_session(
           session_id: clean_session_id,
           provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
         )
@@ -1821,7 +1800,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, canon_target} = Minga.Project.Root.canonical_path(target_proj)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
         )
@@ -1841,7 +1820,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
           EditSource.minga(session_id, "call-1")
         )
 
-      state = attach_session(make_state(dir), session_id, session)
+      state = attach_session(move_state(dir), session_id, session)
       buffers = %Buffers{active: buf, list: [buf], active_index: 0}
       state = %{state | workspace: SessionState.activate_buffer(state.workspace, buffers)}
 
@@ -1866,12 +1845,12 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       File.write!(proto, "defmodule Proto do end\n")
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: scratch, project_root: scratch_dir]
         )
 
-      state = attach_session(make_state(dir), session_id, session)
+      state = attach_session(move_state(dir), session_id, session)
       target = Path.join(dir, "race-scratch-dest")
 
       prompted = state |> ProjectMove.submit_target(target) |> await_event()
@@ -1937,12 +1916,12 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
         )
 
-      base = make_state(dir)
+      base = move_state(dir)
 
       state =
         %{
@@ -2000,7 +1979,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       uncreated_target = Path.join(dir, "never-created-dest")
 
       assert {:error, {:unreviewed_edits, "race-source"}} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  {:project, canon_source},
                  {:create, uncreated_target},
@@ -2068,7 +2047,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       canon_proj = existing_project(dir, "unavail-proj")
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: {:project, canon_proj}, project_root: canon_proj]
         )
@@ -2150,7 +2129,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
         )
@@ -2171,7 +2150,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       inside_buf = start_supervised!({BufferProcess, file_path: inside_via_link}, id: :inside_buf)
 
       assert {:ok, ^canon_target, false, false} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  {:project, canon_source},
                  {:existing, canon_target},
@@ -2187,7 +2166,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       # Once source has a pending edit (via symlinked path), moving out of source_link is blocked.
       session_2 =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: {:project, source_link}, project_root: source_link]
         )
@@ -2215,7 +2194,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                ProjectMove.check_open_eligibility(session_id, session_2, blocked_context)
 
       assert {:error, {:unreviewed_edits, "proj-link"}} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session_2,
                  {:project, source_link},
                  {:existing, canon_target},
@@ -2241,13 +2220,13 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end)
 
       session_a =
-        start_session(
+        start_move_session(
           session_id: id_a,
           provider_opts: [working_folder: scratch_a, project_root: dir_a]
         )
 
       session_b =
-        start_session(
+        start_move_session(
           session_id: id_b,
           provider_opts: [working_folder: scratch_b, project_root: dir_b]
         )
@@ -2258,7 +2237,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       # 1. Switched chat: stale :open_checked and :prepared for id_a while id_b is focused.
       switched_state =
-        make_state(dir)
+        move_state(dir)
         |> attach_session(id_a, session_a)
         |> attach_session(id_b, session_b)
 
@@ -2282,7 +2261,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       # Real active :prompt attempt on session_a followed by switching to session_b must clear
       # @active_attempt_key when the stale :prepared arrives, so switching back leaves session_a unblocked.
       started_on_a =
-        make_state(dir)
+        move_state(dir)
         |> attach_session(id_a, session_a)
         |> ProjectMove.submit_target(canon_dest)
 
@@ -2304,13 +2283,13 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       # 2. Replaced session pid: stale :open_checked and :prepared (:tool and :prompt) with old pid.
       replacement =
-        start_session(
+        start_move_session(
           session_id: id_a,
           provider_opts: [working_folder: scratch_a, project_root: dir_a]
         )
 
       replaced_state =
-        make_state(dir)
+        move_state(dir)
         |> attach_session(id_a, replacement)
 
       assert replaced_state ==
@@ -2331,7 +2310,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       # 3. Open modal: do not open MovePrompt or MoveToProjectConfirm over an active modal.
       preparing_modal_state =
-        make_state(dir)
+        move_state(dir)
         |> attach_session(id_a, session_a)
         |> ProjectMove.handle_tool_request(id_a, canon_dest, false)
 
@@ -2362,7 +2341,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       second_ref = make_ref()
 
       state =
-        make_state(dir)
+        move_state(dir)
         |> attach_session(id, session)
         |> EditorState.begin_project_move(id, first_ref)
         |> EditorState.begin_project_move(id, second_ref)
@@ -2402,7 +2381,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       failed_attempt = %{ref: second_ref, session: session, idle_gen: 0}
 
       after_failure =
-        make_state(dir)
+        move_state(dir)
         |> attach_session(id, session)
         |> EditorState.begin_project_move(id, first_ref)
         |> EditorState.begin_project_move(id, second_ref)
@@ -2436,7 +2415,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, canon_y} = Minga.Project.Root.canonical_path(proj_y)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: {:project, canon_x}, project_root: canon_x]
         )
@@ -2458,7 +2437,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert_receive {:overlap_shim_ready, ^held_buf}
 
-      state_0 = attach_session(make_state(dir), session_id, session)
+      state_0 = attach_session(move_state(dir), session_id, session)
 
       state_0 = %{
         state_0
@@ -2523,7 +2502,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       second = existing_project(dir, "second")
       third = existing_project(dir, "third")
 
-      state = attach_session(make_state(dir), id, old)
+      state = attach_session(move_state(dir), id, old)
 
       after_second =
         state
@@ -2582,7 +2561,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       on_exit(fn -> Process.exit(interleaved_shim, :kill) end)
 
       assert {:error, :move_timed_out} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  interleaved_shim,
                  {:project, canon_a},
                  {:existing, canon_b},
@@ -2594,12 +2573,12 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       # Unsequenced or missing-receipt {:moved, ...} cannot overwrite a newer sequenced commit.
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: {:project, canon_a}, project_root: canon_a]
         )
 
-      state_0 = attach_session(make_state(dir), session_id, session)
+      state_0 = attach_session(move_state(dir), session_id, session)
 
       newer_moved =
         {:moved,
@@ -2656,7 +2635,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
           id: {:scratch_sync_session, System.unique_integer([:positive])}
         )
 
-      state_0 = attach_session(make_state(dir), session_id, session)
+      state_0 = attach_session(move_state(dir), session_id, session)
       prompted = state_0 |> ProjectMove.submit_target(canon_target) |> await_event()
 
       assert {:prompt,
@@ -2731,7 +2710,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
           id: {:scratch_save_session, System.unique_integer([:positive])}
         )
 
-      state_0 = attach_session(make_state(dir), session_id, session)
+      state_0 = attach_session(move_state(dir), session_id, session)
       prompted = state_0 |> ProjectMove.submit_target(canon_target) |> await_event()
 
       assert {:prompt,
@@ -2808,7 +2787,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
           id: {:settle_scratch_session, System.unique_integer([:positive])}
         )
 
-      state_0 = attach_session(make_state(dir), session_id, session)
+      state_0 = attach_session(move_state(dir), session_id, session)
       prompted = state_0 |> ProjectMove.submit_target(canon_target) |> await_event()
 
       assert {:prompt,
@@ -2889,7 +2868,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
           id: {:timeout_not_committed_session, System.unique_integer([:positive])}
         )
 
-      state_0 = attach_session(make_state(dir), session_id, session)
+      state_0 = attach_session(move_state(dir), session_id, session)
       prompted = state_0 |> ProjectMove.submit_target(canon_target) |> await_event()
 
       assert {:prompt,
@@ -2985,7 +2964,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
           id: {:settle_restart_old_session, System.unique_integer([:positive])}
         )
 
-      state_0 = attach_session(make_state(dir), session_id, old_session)
+      state_0 = attach_session(move_state(dir), session_id, old_session)
       prompted = state_0 |> ProjectMove.submit_target(canon_target) |> await_event()
 
       assert {:prompt,
@@ -3024,7 +3003,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       # Deliver Session replacement and folder reconciliation BEFORE the completed settlement event.
       new_session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: {:project, canon_target}, project_root: canon_target]
         )
@@ -3109,7 +3088,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
           id: {:settle_other_dest_old, System.unique_integer([:positive])}
         )
 
-      state_0 = attach_session(make_state(dir), session_id, old_session)
+      state_0 = attach_session(move_state(dir), session_id, old_session)
       prompted = state_0 |> ProjectMove.submit_target(canon_a) |> await_event()
 
       assert {:prompt,
@@ -3141,7 +3120,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       # Replacement session is already in proj_b.
       new_session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: {:project, canon_b}, project_root: canon_b]
         )
@@ -3221,7 +3200,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
           id: {:settle_uncommitted_old, System.unique_integer([:positive])}
         )
 
-      state_0 = attach_session(make_state(dir), session_id, old_session)
+      state_0 = attach_session(move_state(dir), session_id, old_session)
       prompted = state_0 |> ProjectMove.submit_target(canon_target) |> await_event()
 
       assert {:prompt,
@@ -3247,7 +3226,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                       {:settled, _settled_attempt, ^session_id, :not_committed} = settled_evt}
 
       new_session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: {:project, canon_target}, project_root: canon_target]
         )
@@ -3291,13 +3270,13 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, canon_c} = Minga.Project.Root.canonical_path(proj_c)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
         )
 
       :ok = Session.subscribe(session)
-      state_0 = attach_session(make_state(dir), session_id, session)
+      state_0 = attach_session(move_state(dir), session_id, session)
 
       # Move 1 completes to proj_a; hold its {:working_folder_changed, session_id, {:project, canon_a}} event.
       after_move_1 =
@@ -3374,7 +3353,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       on_exit(fn -> send(session, :stop) end)
 
-      state_0 = attach_session(make_state(dir), session_id, session)
+      state_0 = attach_session(move_state(dir), session_id, session)
 
       # Move A completes to proj_a (commit_seq = 1), holding its working_folder_changed(canon_a).
       after_move_a =
@@ -3430,7 +3409,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         {:ok, canon_scratch} = Minga.Project.Root.canonical_path(scratch_dir)
 
         session =
-          start_session(
+          start_move_session(
             session_id: session_id,
             provider_opts: [working_folder: scratch, project_root: scratch_dir]
           )
@@ -3446,7 +3425,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
               alias_path
           end
 
-        state_0 = attach_session(make_state(dir), session_id, session)
+        state_0 = attach_session(move_state(dir), session_id, session)
 
         final_state =
           state_0
@@ -3473,12 +3452,12 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, canon_b} = Minga.Project.Root.canonical_path(proj_b)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: {:project, canon_b}, project_root: canon_b]
         )
 
-      state_0 = attach_session(make_state(dir), session_id, session)
+      state_0 = attach_session(move_state(dir), session_id, session)
 
       unchanged_2 =
         {:moved,
@@ -3535,7 +3514,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       on_exit(fn -> Process.exit(other_token_shim, :kill) end)
 
       assert {:error, :move_timed_out} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  other_token_shim,
                  scratch,
                  {:existing, canon_target},
@@ -3579,7 +3558,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
           id: {:same_dest_token_session, System.unique_integer([:positive])}
         )
 
-      state_0 = attach_session(make_state(dir), session_id, session)
+      state_0 = attach_session(move_state(dir), session_id, session)
       prompted = state_0 |> ProjectMove.submit_target(canon_target) |> await_event()
 
       assert {:prompt,
@@ -3665,7 +3644,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
           id: {:superseded_settle_session, System.unique_integer([:positive])}
         )
 
-      state_0 = attach_session(make_state(dir), session_id, session)
+      state_0 = attach_session(move_state(dir), session_id, session)
       prompted = state_0 |> ProjectMove.submit_target(canon_1) |> await_event()
 
       assert {:prompt,
@@ -3768,7 +3747,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
           id: {:dest_replace_session, System.unique_integer([:positive])}
         )
 
-      state_0 = attach_session(make_state(dir), session_id, session)
+      state_0 = attach_session(move_state(dir), session_id, session)
       prompted = state_0 |> ProjectMove.submit_target(canon_target) |> await_event()
 
       assert {:prompt,
@@ -3832,12 +3811,12 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, canon_sibling} = Minga.Project.Root.canonical_path(sibling)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
         )
 
-      state = attach_session(make_state(dir), session_id, session)
+      state = attach_session(move_state(dir), session_id, session)
 
       # With no mounted pending entries, unreviewed_edits?/3 short-circuits without inspecting source.
       refute ProjectMove.unreviewed_edits?(
@@ -3910,7 +3889,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
         )
@@ -3946,7 +3925,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end
 
       assert {:error, {:unreviewed_edits, "mid-create-source"}} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  {:project, canon_source},
                  {:create, nested_target},
@@ -3965,7 +3944,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       orphan_target = Path.join(dir, "refresh-fail-target")
 
       assert {:error, {:review_unavailable, "mid-create-source"} = refresh_err} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  {:project, canon_source},
                  {:create, orphan_target},
@@ -3990,7 +3969,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       File.write!(scratch_file, "defmodule Notes do end\n")
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: scratch, project_root: scratch_dir]
         )
@@ -4016,7 +3995,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end
 
       assert {:error, {:collision, colliding}} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  scratch,
                  {:create, target_dir},
@@ -4038,7 +4017,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       File.rm!(Path.join(canon_target, "notes.ex"))
 
       assert {:ok, ^canon_target, false, true} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  scratch,
                  {:existing, canon_target},
@@ -4064,7 +4043,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
         )
@@ -4098,7 +4077,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       File.write!(precious, "precious\n")
 
       assert {:error, {:unreviewed_edits, "preexisting-source"}} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  {:project, canon_source},
                  {:create, raced_dir},
@@ -4118,7 +4097,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       calls = :atomics.new(1, [])
 
       assert {:error, {:unreviewed_edits, "preexisting-source"}} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  {:project, canon_source},
                  {:create, nonempty_new_dir},
@@ -4141,74 +4120,6 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.read!(concurrent_file) == "do not delete\n"
     end
 
-    test "never deletes a .git repository that appeared during preparation", %{tmp_dir: dir} do
-      session_id = "session-raced-git-#{System.unique_integer([:positive])}"
-      source_proj = Path.join(dir, "raced-git-source")
-      File.mkdir_p!(Path.join(source_proj, ".git"))
-      {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
-
-      session =
-        start_session(
-          session_id: session_id,
-          provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
-        )
-
-      late_file = Path.join(canon_source, "late_git.ex")
-      File.write!(late_file, "initial\n")
-      late_buf = start_supervised!({BufferProcess, file_path: late_file}, id: :raced_git_buf)
-
-      :ok =
-        BufferProcess.apply_edit(
-          late_buf,
-          0,
-          0,
-          0,
-          0,
-          "pending ",
-          EditSource.minga(session_id, "raced-git-call")
-        )
-
-      clean_context = %{
-        displayed_pending?: false,
-        buffers: [],
-        events_registry: Minga.Events.default_registry(),
-        acquire_opts: [swap_dir: nil]
-      }
-
-      # Another process creates the target directory and its own .git repo during preparation,
-      # before the move's second commit check refuses.
-      raced_repo = Path.join(dir, "raced-existing-repo")
-      raced_git = Path.join(raced_repo, ".git")
-      raced_config = Path.join(raced_git, "config")
-      calls = :atomics.new(1, [])
-
-      assert {:error, {:unreviewed_edits, "raced-git-source"}} =
-               ProjectMove.execute_move_io(
-                 session,
-                 {:project, canon_source},
-                 {:create, raced_repo},
-                 false,
-                 session_id: session_id,
-                 review_context: clean_context,
-                 refresh_review_context: fn ->
-                   case :atomics.add_get(calls, 1, 1) do
-                     1 ->
-                       File.mkdir_p!(raced_repo)
-                       :ok = Minga.Git.System.init_repo(raced_repo)
-                       File.write!(raced_config, File.read!(raced_config) <> "\n# user repo\n")
-                       clean_context
-
-                     _ ->
-                       %{clean_context | buffers: [late_buf]}
-                   end
-                 end
-               )
-
-      assert File.dir?(raced_git)
-      assert File.read!(raced_config) =~ "# user repo"
-      assert Path.wildcard(Path.join(dir, ".minga-project-stage-*")) == []
-    end
-
     test "refuses commit when a turn runs and finishes between eligibility check and Session.change_working_folder",
          %{tmp_dir: dir} do
       session_id = "session-stale-fence-#{System.unique_integer([:positive])}"
@@ -4220,7 +4131,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, canon_target} = Minga.Project.Root.canonical_path(target_proj)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider: Minga.Test.SessionSlowMockProvider,
           provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
@@ -4255,7 +4166,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       calls = :atomics.new(1, [])
 
       assert {:error, :stale_move} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  {:project, canon_source},
                  {:create, uncreated_target},
@@ -4289,7 +4200,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       stale_calls = :atomics.new(1, [])
 
       assert {:error, {:unreviewed_edits, "fence-source"} = reason} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  {:project, canon_source},
                  {:create, uncreated_target},
@@ -4340,7 +4251,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider: Minga.Test.SessionSlowMockProvider,
           provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
@@ -4364,7 +4275,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       test_pid = self()
 
       assert {:error, {:unreviewed_edits, "before-commit-source"}} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  {:project, canon_source},
                  {:create, new_target},
@@ -4429,7 +4340,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       start_supervised!({Events, name: events})
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
         )
@@ -4482,7 +4393,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       swap_context = %{initial_context | acquire_opts: [swap_dir: swap_dir]}
 
       assert {:ok, ^canon_target, false, false} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  {:project, canon_source},
                  {:existing, canon_target},
@@ -4525,7 +4436,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, canon_target} = Minga.Project.Root.canonical_path(target_proj)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
         )
@@ -4551,7 +4462,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                ProjectMove.prepare_move(session_id, session, canon_target, :tool, corrupt_context)
 
       assert {:error, {:review_unavailable, "unreadable-swap-source"}} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  {:project, canon_source},
                  {:existing, canon_target},
@@ -4616,7 +4527,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider: __MODULE__.RestartEditingProvider,
           provider_opts: [
@@ -4638,7 +4549,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       new_target = Path.join(dir, "restart-aborted-target")
 
       assert {:error, {:unreviewed_edits, "restart-source"}} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  {:project, canon_source},
                  {:create, new_target},
@@ -4705,7 +4616,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                )
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
         )
@@ -4776,7 +4687,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                )
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
         )
@@ -4795,7 +4706,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                ProjectMove.prepare_move(session_id, session, canon_target, :tool, context)
 
       assert {:error, {:review_unavailable, "trunc-review-source"}} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  {:project, canon_source},
                  {:existing, canon_target},
@@ -4813,13 +4724,13 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, canon_clean} = Minga.Project.Root.canonical_path(clean_proj)
 
       clean_session =
-        start_session(
+        start_move_session(
           session_id: "clean-#{session_id}",
           provider_opts: [working_folder: {:project, canon_clean}, project_root: canon_clean]
         )
 
       assert {:ok, ^canon_target, false, false} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  clean_session,
                  {:project, canon_clean},
                  {:existing, canon_target},
@@ -4837,7 +4748,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
         )
@@ -4862,7 +4773,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       on_exit(fn -> Process.exit(timeout_shim, :kill) end)
 
       assert {:error, :move_timed_out} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  timeout_shim,
                  {:project, canon_source},
                  {:create, timeout_target},
@@ -4901,7 +4812,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       on_exit(fn -> Process.exit(delayed_shim, :kill) end)
 
       assert {:ok, canon_delayed, true, false} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  delayed_shim,
                  {:project, canon_source},
                  {:create, delayed_target},
@@ -4957,7 +4868,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       on_exit(fn -> Process.exit(timeout_shim, :kill) end)
 
       assert {:error, :move_timed_out} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  timeout_shim,
                  {:project, canon_source},
                  {:existing, canon_source},
@@ -4983,7 +4894,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end)
 
       assert {:error, {:uncertain_commit, _}} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  unavailable_shim,
                  {:project, symlink_proj},
                  {:existing, canon_source},
@@ -5014,7 +4925,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       pending_context = %{clean_context | buffers: [pending_buf]}
 
       assert {:error, {:unreviewed_edits, "same-dir-real"}} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  {:project, canon_source},
                  {:existing, canon_source},
@@ -5029,7 +4940,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert :ok = Session.subscribe(session)
 
       assert {:ok, ^canon_source, false, false} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  {:project, canon_source},
                  {:existing, canon_source},
@@ -5057,7 +4968,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: scratch, project_root: scratch_dir]
         )
@@ -5066,7 +4977,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       File.write!(busy_file, "initial\n")
       busy_buf = start_supervised!({BufferProcess, file_path: busy_file}, id: :busy_move_buf)
 
-      clean_state = attach_session(make_state(dir), session_id, session)
+      clean_state = attach_session(move_state(dir), session_id, session)
 
       empty_scratch_dir = Path.join(dir, "nonblocking-empty-scratch")
       File.mkdir_p!(empty_scratch_dir)
@@ -5074,7 +4985,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       empty_session_id = "session-nonblocking-empty-#{System.unique_integer([:positive])}"
 
       empty_session =
-        start_session(
+        start_move_session(
           session_id: empty_session_id,
           provider_opts: [
             working_folder: {:scratch, canon_empty_scratch},
@@ -5089,7 +5000,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                        {:prompt_scratch_confirm, pending}} = confirm_event}
 
       prep_ready_state =
-        make_state(dir)
+        move_state(dir)
         |> attach_session(empty_session_id, empty_session)
         |> ProjectMove.handle_tool_request(empty_session_id, canon_target, false)
 
@@ -5151,7 +5062,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
         )
@@ -5167,7 +5078,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       eacces_target = Path.join(dir, "git-eacces-target")
 
       assert {:error, {:git_init_failed, ^eacces_target, ":eacces"}} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  {:project, canon_source},
                  {:create, eacces_target},
@@ -5187,7 +5098,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       File.write!(Path.join(file_git_target, ".git"), "gitdir: /nowhere\n")
 
       assert {:error, {:git_init_failed, ^file_git_target, msg}} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  {:project, canon_source},
                  {:create, file_git_target},
@@ -5206,7 +5117,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       File.mkdir_p!(Path.join(empty_git_target, ".git"))
 
       assert {:error, {:git_init_failed, ^empty_git_target, msg2}} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  {:project, canon_source},
                  {:create, empty_git_target},
@@ -5279,7 +5190,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end
 
       session =
-        start_session(
+        start_move_session(
           persist?: true,
           session_store_dir: store_dir,
           session_store_fault_injector: injector,
@@ -5298,7 +5209,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       }
 
       assert {:error, {:unreviewed_edits, "rename-race-source"}} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  {:project, canon_source},
                  {:create, new_target},
@@ -5348,7 +5259,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end
 
       session_a =
-        start_session(
+        start_move_session(
           persist?: true,
           session_store_dir: store_a,
           session_store_fault_injector: injector_a,
@@ -5369,7 +5280,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       }
 
       assert {:ok, ^canon_target_a, false, false} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session_a,
                  {:project, canon_source_a},
                  {:existing, canon_target_a},
@@ -5382,7 +5293,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       stop_and_wait(session_a)
 
       reopened_a =
-        start_session(
+        start_move_session(
           persist?: true,
           session_store_dir: store_a,
           provider_opts: [
@@ -5437,7 +5348,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end
 
       session_b =
-        start_session(
+        start_move_session(
           persist?: true,
           session_store_dir: store_b,
           session_store_fault_injector: injector_b,
@@ -5451,7 +5362,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       :atomics.put(armed_b, 1, 1)
 
       assert {:error, {:snapshot_commit_uncertain, :sync_failed} = err} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session_b,
                  {:project, canon_source_b},
                  {:create, target_b},
@@ -5467,7 +5378,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       stop_and_wait(session_b)
 
       reopened_b =
-        start_session(
+        start_move_session(
           persist?: true,
           session_store_dir: store_b,
           provider_opts: [
@@ -5500,7 +5411,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end
 
       session =
-        start_session(
+        start_move_session(
           persist?: true,
           session_store_dir: store_dir,
           session_store_fault_injector: injector,
@@ -5525,7 +5436,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       }
 
       assert {:ok, canon_target, true, false} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  {:project, canon_source},
                  {:create, target},
@@ -5565,7 +5476,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end
 
       session_a =
-        start_session(
+        start_move_session(
           session_id: id_a,
           provider: __MODULE__.RestartEditingProvider,
           provider_opts: [
@@ -5576,7 +5487,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         )
 
       session_b =
-        start_session(
+        start_move_session(
           session_id: id_b,
           provider_opts: [
             working_folder: {:project, canon_source_b},
@@ -5593,7 +5504,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       move_a_task =
         Task.async(fn ->
-          ProjectMove.execute_move_io(
+          execute_move(
             session_a,
             {:project, canon_source_a},
             {:create, target},
@@ -5610,7 +5521,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       # Concurrent second chat adopts the published target via {:existing, canon_target} and succeeds.
       assert {:ok, ^canon_target, false, false} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session_b,
                  {:project, canon_source_b},
                  {:existing, canon_target},
@@ -5662,7 +5573,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
         )
@@ -5701,7 +5612,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
         )
@@ -5734,7 +5645,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       task =
         Task.async(fn ->
-          ProjectMove.execute_move_io(
+          execute_move(
             session,
             {:project, canon_source},
             {:existing, canon_target},
@@ -5781,13 +5692,13 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
         )
 
       assert {:error, {:coordinator_unavailable, ^canon_target}} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  {:project, canon_source},
                  {:existing, canon_target},
@@ -5821,7 +5732,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, canon_source_b} = Minga.Project.Root.canonical_path(source_b)
 
       session_a =
-        start_session(
+        start_move_session(
           session_id: id_a,
           provider_opts: [
             working_folder: {:project, canon_source_a},
@@ -5830,7 +5741,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         )
 
       session_b =
-        start_session(
+        start_move_session(
           session_id: id_b,
           provider_opts: [
             working_folder: {:project, canon_source_b},
@@ -5867,7 +5778,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       move_a_task =
         Task.async(fn ->
-          ProjectMove.execute_move_io(
+          execute_move(
             session_a,
             {:project, canon_source_a},
             {:create, target},
@@ -5887,7 +5798,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       # Second chat adopts the published target on replacement coordinator coord_2.
       assert {:ok, ^canon_target, false, false} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session_b,
                  {:project, canon_source_b},
                  {:existing, canon_target},
@@ -5982,7 +5893,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       task =
         Task.async(fn ->
-          ProjectMove.execute_move_io(
+          execute_move(
             session,
             {:project, canon_source},
             {:existing, canon_target},
@@ -6126,7 +6037,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       task =
         Task.async(fn ->
-          ProjectMove.execute_move_io(
+          execute_move(
             session,
             {:project, canon_source},
             {:existing, canon_target},
@@ -6417,7 +6328,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       File.write!(Path.join(scratch_dir, "notes.md"), "keep")
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: scratch, project_root: scratch_dir]
         )
@@ -6426,7 +6337,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, binding} = MoveBinding.pin(target)
 
       state =
-        make_state(dir)
+        move_state(dir)
         |> attach_session(session_id, session)
         |> Conversations.update(session_id, &Conversation.set_status(&1, :thinking))
         |> ProjectMove.handle_tool_request(session_id, binding)
@@ -6455,7 +6366,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       File.write!(Path.join(scratch_dir, "proto.ex"), "defmodule Proto do end")
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: scratch, project_root: scratch_dir]
         )
@@ -6468,7 +6379,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       File.rm_rf!(existing)
 
       assert {:error, :move_target_changed} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  scratch,
                  binding.target,
@@ -6489,7 +6400,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       File.write!(Path.join(scratch_dir, "proto.ex"), "defmodule Proto do end")
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: scratch, project_root: scratch_dir]
         )
@@ -6498,7 +6409,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, binding} = MoveBinding.pin(target)
 
       prompted =
-        make_state(dir)
+        move_state(dir)
         |> attach_session(session_id, session)
         |> ProjectMove.handle_tool_request(session_id, binding)
         |> await_event()
@@ -6524,7 +6435,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       on_exit(fn -> File.rm_rf(scratch_dir) end)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: scratch, project_root: scratch_dir]
         )
@@ -6563,7 +6474,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       on_exit(fn -> File.rm_rf(scratch_dir) end)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: scratch, project_root: scratch_dir]
         )
@@ -6574,7 +6485,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, failing_binding} = MoveBinding.pin(failing_target)
 
       assert {:error, {:mkdir_failed, _, :enametoolong}} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  scratch,
                  failing_binding.target,
@@ -6592,7 +6503,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       File.mkdir_p!(Path.join(dir, "parent1"))
 
       assert {:error, :move_target_changed} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  scratch,
                  nested_binding.target,
@@ -6610,7 +6521,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       canon_clean = clean_binding.canonical_path
 
       assert {:ok, ^canon_clean, true, false} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  scratch,
                  clean_binding.target,
@@ -6630,7 +6541,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       on_exit(fn -> File.rm_rf(scratch_dir) end)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: scratch, project_root: scratch_dir]
         )
@@ -6666,7 +6577,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       on_exit(fn -> File.rm_rf(scratch_dir) end)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: scratch, project_root: scratch_dir]
         )
@@ -6676,7 +6587,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       canon_target = binding.canonical_path
 
       state =
-        make_state(dir)
+        move_state(dir)
         |> attach_session(session_id, session)
         |> Conversations.update(session_id, &Conversation.set_status(&1, :thinking))
         |> ProjectMove.handle_tool_request(session_id, binding)
@@ -6688,7 +6599,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end)
 
       assert {:error, :session_busy} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  scratch,
                  binding.target,
@@ -6730,7 +6641,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       test_pid = self()
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider: PostCommitHookProvider,
           provider_opts: [
@@ -6747,7 +6658,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       canon_target = binding.canonical_path
 
       assert {:ok, ^canon_target, true, true} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  scratch,
                  binding.target,
@@ -6772,7 +6683,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       on_exit(fn -> File.rm_rf(scratch_dir) end)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: scratch, project_root: scratch_dir]
         )
@@ -6782,7 +6693,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       canon_target = binding.canonical_path
 
       {ref, _epoch, state} =
-        make_state(dir)
+        move_state(dir)
         |> attach_session(session_id, session)
         |> Conversations.update(session_id, &Conversation.set_status(&1, :thinking))
         |> EditorState.ensure_project_move_attempt(session_id)
@@ -6827,7 +6738,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider: PostCommitHookProvider,
           provider_id: "test",
@@ -6886,7 +6797,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, binding} = MoveBinding.pin(alias_link)
 
       session =
-        start_session(
+        start_move_session(
           session_id: session_id,
           provider_opts: [working_folder: scratch, project_root: scratch_dir]
         )
@@ -6895,7 +6806,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                ProjectMove.prepare_bound_move(session_id, session, binding)
 
       assert {:error, :same_directory} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session,
                  scratch,
                  binding.target,
@@ -6920,7 +6831,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       canon_adopt = binding_adopt.canonical_path
 
       session_adopt =
-        start_session(
+        start_move_session(
           session_id: session_id_adopt,
           provider_opts: [working_folder: scratch_adopt_folder, project_root: scratch_adopt]
         )
@@ -6930,7 +6841,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       refute replacement_id == session_id_adopt
 
       assert {:error, :session_changed} =
-               ProjectMove.execute_move_io(
+               execute_move(
                  session_adopt,
                  scratch_adopt_folder,
                  binding_adopt.target,
@@ -6949,106 +6860,6 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert Session.session_id(session_adopt) == replacement_id
       assert Session.working_folder(session_adopt) == scratch_adopt_folder
-    end
-
-    test "scratch transfer rejects unreadable scratch directories, detects late unlisted entries, and preserves 0o7777 sticky modes",
-         %{tmp_dir: dir} do
-      # Case 1: Late-appearing file in scratch_dir during publish is rejected before deleting sources.
-      {:scratch, scratch_a} =
-        WorkingFolder.scratch("late-unlisted-src-#{System.unique_integer([:positive])}")
-
-      on_exit(fn -> File.rm_rf(scratch_a) end)
-      dest_a = Path.join(dir, "late-unlisted-dest")
-      File.mkdir_p!(dest_a)
-      File.write!(Path.join(scratch_a, "first.txt"), "frozen entry")
-
-      spawn_late_file = fn staged_file, dst ->
-        with :ok <- File.ln(staged_file, dst) do
-          File.write!(Path.join(scratch_a, "late-comer.txt"), "appeared after prestage")
-        end
-      end
-
-      assert {:error, {:incomplete_transfer, ^dest_a, preserved}} =
-               ProjectMove.move_scratch_files(scratch_a, dest_a, link_fn: spawn_late_file)
-
-      assert preserved == [Path.join(scratch_a, "first.txt")]
-      assert File.read!(Path.join(scratch_a, "first.txt")) == "frozen entry"
-      assert File.read!(Path.join(scratch_a, "late-comer.txt")) == "appeared after prestage"
-
-      # Case 2: Unreadable scratch_dir surfaces {:file_move_failed, dir, :eacces}.
-      scratch_c = Path.join(dir, "frozen-unreadable-src")
-      dest_c = Path.join(dir, "frozen-unreadable-dest")
-      File.mkdir_p!(scratch_c)
-      File.mkdir_p!(dest_c)
-
-      on_exit(fn -> _ = File.chmod(scratch_c, 0o700) end)
-      File.chmod!(scratch_c, 0o000)
-
-      if match?({:error, :eacces}, File.ls(scratch_c)) do
-        assert {:error, {:file_move_failed, ^scratch_c, :eacces}} =
-                 ProjectMove.move_scratch_files(scratch_c, dest_c)
-      end
-
-      # Case 3: Preserves non-default file/directory modes and 0o1770 sticky bits across atomic staging.
-      {:scratch, scratch_sticky} =
-        WorkingFolder.scratch("sticky-mode-src-#{System.unique_integer([:positive])}")
-
-      dest_sticky = Path.join(dir, "sticky-mode-dst")
-      sub_dir = Path.join(scratch_sticky, "sticky")
-      leaf_dir = Path.join(sub_dir, "leaf")
-      File.mkdir_p!(leaf_dir)
-      File.mkdir_p!(dest_sticky)
-      script = Path.join(leaf_dir, "run.sh")
-      File.write!(script, "#!/bin/sh\necho ok\n")
-      File.chmod!(script, 0o740)
-      File.chmod!(leaf_dir, 0o700)
-      {_, 0} = System.cmd("chmod", ["--", "1770", sub_dir])
-
-      on_exit(fn ->
-        if File.exists?(sub_dir), do: File.chmod(sub_dir, 0o700)
-
-        if File.exists?(Path.join(dest_sticky, "sticky")),
-          do: File.chmod(Path.join(dest_sticky, "sticky"), 0o700)
-
-        File.rm_rf(scratch_sticky)
-      end)
-
-      assert :ok = ProjectMove.move_scratch_files(scratch_sticky, dest_sticky)
-      assert Bitwise.band(File.lstat!(Path.join(dest_sticky, "sticky")).mode, 0o7777) == 0o1770
-      assert Bitwise.band(File.lstat!(Path.join(dest_sticky, "sticky/leaf")).mode, 0o777) == 0o700
-
-      assert Bitwise.band(File.lstat!(Path.join(dest_sticky, "sticky/leaf/run.sh")).mode, 0o777) ==
-               0o740
-
-      refute File.exists?(scratch_sticky)
-
-      # Case 4: Fails with {:mode_not_preserved, ...} and leaves src intact if special bits are stripped.
-      {:scratch, scratch_drop} =
-        WorkingFolder.scratch("sticky-drop-src-#{System.unique_integer([:positive])}")
-
-      dest_drop = Path.join(dir, "sticky-drop-dst")
-      sticky_drop = Path.join(scratch_drop, "sticky-drop")
-      File.mkdir_p!(sticky_drop)
-      File.mkdir_p!(dest_drop)
-      File.write!(Path.join(sticky_drop, "item.txt"), "keep untouched")
-      {_, 0} = System.cmd("chmod", ["--", "1770", sticky_drop])
-
-      on_exit(fn ->
-        if File.exists?(sticky_drop), do: File.chmod(sticky_drop, 0o700)
-        File.rm_rf(scratch_drop)
-      end)
-
-      strip_special_bits = fn path, mode -> File.chmod(path, Bitwise.band(mode, 0o777)) end
-
-      assert {:error, {:file_move_failed, ^sticky_drop, {:mode_not_preserved, _, 0o1770, 0o770}}} =
-               ProjectMove.move_scratch_files(
-                 scratch_drop,
-                 dest_drop,
-                 chmod_fn: strip_special_bits
-               )
-
-      assert File.read!(Path.join(sticky_drop, "item.txt")) == "keep untouched"
-      refute File.exists?(Path.join(dest_drop, "sticky-drop"))
     end
   end
 

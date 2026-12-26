@@ -109,9 +109,8 @@ struct AgentQuestionCardTests {
                      promptVisibleRows: 1, promptCompletion: nil, question: card(typed: "my separate answer"))
         state.publishConversationPaneGeometry(.init(cellWidth: 8, rowPitch: 20, columns: 42, rows: 22, verticalSeparators: []))
         let recorder = AnatomyPartRecorder()
-        AnatomyPartRecorder.shared = recorder
-        defer { AnatomyPartRecorder.shared = nil }
         let root = AgentChatView(state: state, isInsertMode: false, sendAction: { _ in })
+            .environment(\.anatomyPartRecorder, recorder)
             .environment(\.themeColors, PreviewFixtures.theme())
             .environment(\.agentPromptSurface, AgentPromptSurface { _ in AnyView(Color.clear.frame(height: 20)) })
         let host = NSHostingView(rootView: root)

@@ -28,7 +28,6 @@ defmodule Minga.Test.ProtocolGolden do
   alias Minga.Frontend.Adapter.GUI.Caches
   alias Minga.Frontend.Adapter.GUI.CompletionEncoder
   alias Minga.Frontend.Adapter.GUI.FocusOwnerEncoder
-  alias Minga.Frontend.Adapter.GUI.GitStatusEncoder
   alias Minga.Frontend.Adapter.GUI.PickerEncoder
   alias Minga.Frontend.Adapter.GUI.SearchStateEncoder
   alias Minga.Protocol.Encode
@@ -37,13 +36,11 @@ defmodule Minga.Test.ProtocolGolden do
   alias Minga.RenderModel.UI.ActMenu.Row, as: ActMenuRow
   alias Minga.RenderModel.UI.Completion
   alias Minga.RenderModel.UI.FocusOwner
-  alias Minga.RenderModel.UI.GitStatus
   alias Minga.RenderModel.UI.EmptyList
   alias Minga.RenderModel.UI.EmptyList.Action
   alias Minga.RenderModel.UI.Queue
   alias Minga.RenderModel.UI.Picker
   alias Minga.RenderModel.UI.SearchState
-  alias MingaEditor.RenderModel.UI.GitStatusBuilder
 
   @picker_opcode Minga.Protocol.Opcodes.gui_picker()
 
@@ -72,7 +69,6 @@ defmodule Minga.Test.ProtocolGolden do
       picker_key_fixtures() ++
       picker_hint_fixtures() ++
       picker_query_fixtures() ++
-      git_status_fixtures() ++
       search_state_fixtures() ++
       focus_owner_fixtures() ++
       queue_fixtures() ++
@@ -876,183 +872,6 @@ defmodule Minga.Test.ProtocolGolden do
             0x0A
           ),
         expected: Enum.map(hints, fn {keys, word} -> %{keys: keys, word: word} end)
-      }
-    ]
-  end
-
-  # ── Fixtures: gui_git_status (GuiGitStatusFields) ─────────────────────────
-
-  # gui_git_status is custom-framed: opcode(1) then the full GuiGitStatusFields
-  # payload (header, entries, toast, and panel presentation tail). Strip
-  # the opcode byte.
-  @spec git_status_payload(GitStatus.t()) :: binary()
-  defp git_status_payload(model) do
-    {cmd, _caches} = GitStatusEncoder.encode(model, Caches.new())
-    <<_op::8, payload::binary>> = cmd
-    payload
-  end
-
-  @spec git_path_hash(String.t()) :: non_neg_integer()
-  defp git_path_hash(path), do: :erlang.phash2(path, 0xFFFFFFFF)
-
-  @spec absent_toast() :: map()
-  defp absent_toast, do: %{present: 0, level: 0, action: 0, message: "", id: 0}
-
-  # A tree that is not clean carries an empty_list with an empty title.
-  @spec absent_empty() :: map()
-  defp absent_empty, do: %{glyph: "", title: "", why: "", selected: 0, actions: []}
-
-  @spec git_status_fixtures() :: [fixture()]
-  defp git_status_fixtures do
-    # not_a_repo with an absent toast: presence-byte == 0 path.
-    not_repo = GitStatusBuilder.build(nil, false, nil)
-
-    # loading repo at the u16 ahead/behind boundary.
-    loading =
-      GitStatusBuilder.build(
-        %{id: 1, commit_target_id: 1, repo_state: :loading, ahead: 65_535, behind: 65_535},
-        false,
-        nil
-      )
-
-    # Normal repo exercising the section predicate (staged/untracked/conflict/
-    # other), the per-entry path_hash, and a present error toast.
-    entries = [
-      %{path: "lib/a.ex", status: :modified, staged: true},
-      %{path: "lib/b.ex", status: :untracked, staged: false},
-      %{path: "lib/c.ex", status: :conflict, staged: false},
-      %{path: "lib/d.ex", status: :added, staged: false}
-    ]
-
-    normal =
-      GitStatusBuilder.build(
-        %{
-          id: 0x2_0000_002A,
-          commit_target_id: 0x3_0000_002A,
-          repo_state: :normal,
-          branch: "main",
-          ahead: 2,
-          behind: 1,
-          entries: entries,
-          entry_base_path: "/repo",
-          last_commit_message: "fix: λ café→",
-          stash_count: 5
-        },
-        true,
-        %{message: "Pull failed", level: :error, action: :pull_and_retry, id: 0x1_0000_002A}
-      )
-      |> then(&%{&1 | terminal_cursor: 3, terminal_collapsed: 8})
-
-    # Boundary case: the largest valid u16 count and string remain byte-exact.
-    max_message = String.duplicate("x", 65_535)
-
-    boundary =
-      GitStatusBuilder.build(
-        %{
-          id: 2,
-          commit_target_id: 2,
-          repo_state: :normal,
-          branch: "b",
-          stash_count: 65_535,
-          last_commit_message: max_message
-        },
-        true,
-        %{message: "Done", level: :success, action: nil}
-      )
-
-    [
-      %{
-        name: "git_status_not_repo_no_toast",
-        decoder: "GuiGitStatusFields",
-        payload: git_status_payload(not_repo),
-        expected: %{
-          repo_state: 1,
-          syncing: 0,
-          ahead: 0,
-          behind: 0,
-          branch: "",
-          entries: [],
-          toast: absent_toast(),
-          entry_base_path: "",
-          last_commit_message: "",
-          stash_count: 0,
-          terminal_cursor: 0,
-          terminal_collapsed: 0,
-          panel_id: 0,
-          commit_target_id: 0,
-          empty: absent_empty()
-        }
-      },
-      %{
-        name: "git_status_loading_max",
-        decoder: "GuiGitStatusFields",
-        payload: git_status_payload(loading),
-        expected: %{
-          repo_state: 2,
-          syncing: 0,
-          ahead: 65_535,
-          behind: 65_535,
-          branch: "",
-          entries: [],
-          toast: absent_toast(),
-          entry_base_path: "",
-          last_commit_message: "",
-          stash_count: 0,
-          terminal_cursor: 0,
-          terminal_collapsed: 0,
-          panel_id: 1,
-          commit_target_id: 1,
-          empty: absent_empty()
-        }
-      },
-      %{
-        name: "git_status_normal_entries_toast",
-        decoder: "GuiGitStatusFields",
-        payload: git_status_payload(normal),
-        expected: %{
-          repo_state: 0,
-          syncing: 1,
-          ahead: 2,
-          behind: 1,
-          branch: "main",
-          entries: [
-            %{path_hash: git_path_hash("lib/a.ex"), section: 0, status: 1, path: "lib/a.ex"},
-            %{path_hash: git_path_hash("lib/b.ex"), section: 2, status: 6, path: "lib/b.ex"},
-            %{path_hash: git_path_hash("lib/c.ex"), section: 3, status: 7, path: "lib/c.ex"},
-            %{path_hash: git_path_hash("lib/d.ex"), section: 1, status: 2, path: "lib/d.ex"}
-          ],
-          toast: %{present: 1, level: 1, action: 1, message: "Pull failed", id: 0x1_0000_002A},
-          entry_base_path: "/repo",
-          last_commit_message: "fix: λ café→",
-          stash_count: 5,
-          terminal_cursor: 3,
-          terminal_collapsed: 8,
-          panel_id: 0x2_0000_002A,
-          commit_target_id: 0x3_0000_002A,
-          empty: absent_empty()
-        }
-      },
-      %{
-        name: "git_status_max_boundary",
-        decoder: "GuiGitStatusFields",
-        payload: git_status_payload(boundary),
-        expected: %{
-          repo_state: 0,
-          syncing: 1,
-          ahead: 0,
-          behind: 0,
-          branch: "b",
-          entries: [],
-          toast: %{present: 1, level: 0, action: 0, message: "Done", id: 0},
-          entry_base_path: "",
-          last_commit_message: max_message,
-          stash_count: 65_535,
-          terminal_cursor: 0,
-          terminal_collapsed: 0,
-          panel_id: 2,
-          commit_target_id: 2,
-          empty: absent_empty()
-        }
       }
     ]
   end

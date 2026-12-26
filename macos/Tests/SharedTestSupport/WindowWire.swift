@@ -287,9 +287,11 @@ enum WindowWire {
         appendU32(row.contentHash, to: &body)
         let sourceLines: UInt32 = if case .foldStart(let lines) = row.kind { lines } else { UInt32(row.sourceLineCount) }
         appendU32(sourceLines, to: &body)
-        let text = Data(row.text.utf8)
-        appendU32(UInt32(text.count), to: &body)
-        body.append(text)
+        var text = row.text
+        text.withUTF8 { bytes in
+            appendU32(UInt32(bytes.count), to: &body)
+            body.append(contentsOf: bytes)
+        }
         appendU16(UInt16(row.spans.count), to: &body)
         for span in row.spans {
             appendU16(span.startCol, to: &body)

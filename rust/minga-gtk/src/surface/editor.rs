@@ -4,7 +4,7 @@
 //!
 //! **Row fit** belongs to the frontend (ADR-0001). The pane area reports the rows and columns that fit it, `floor(height / row pitch)` and the columns left after the gutter's pixel margins (`GridFit.swift`, as the widget computes it for one pane), through [`EditorSurface::connect_grid`]; the shell sends them in `ready` and `resize`. The BEAM lays out windows on that grid, so a pane's pixel rectangle is its cell rectangle times the cell size, plus the gutter margins the grid left over.
 //!
-//! **Presentations.** Pointer input names the presentation the user saw. When a window's `gui_text_presentation` identity changes the surface reports the new one active and the old one discarded (`text_presentation_state`), in that order, and it discards a window's identity when the window goes.
+//! **Presentations.** Pointer hits use the last drawn source. A committed candidate can replace it only when the widget publishes matching hit geometry. The surface discards an identity only when neither source can use it.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -52,8 +52,22 @@ struct Pane {
     origin: PaneOrigin,
     remainder: ScrollRemainder,
     vertical_scroll: VerticalScrollState,
-    /// The presentation the BEAM was last told is active.
-    presentation: Option<u64>,
+    /// The source and pane origin paired with the widget's last drawn hit geometry.
+    drawn: Option<(Rc<ModelSource>, PaneOrigin)>,
+}
+
+impl Pane {
+    fn drawn_id(&self) -> Option<u64> {
+        self.drawn
+            .as_ref()
+            .and_then(|(source, _)| source.presentation_id())
+    }
+
+    fn committed_id(&self) -> Option<u64> {
+        self.source
+            .as_ref()
+            .and_then(|source| source.presentation_id())
+    }
 }
 
 struct State {
@@ -293,6 +307,12 @@ impl EditorSurface {
             }
         });
         let weak = Rc::downgrade(self);
+        view.on_drawn(move || {
+            if let Some(surface) = weak.upgrade() {
+                surface.publish_drawn(window_id);
+            }
+        });
+        let weak = Rc::downgrade(self);
         view.connect_caret_moved(move |rect| {
             if let Some(surface) = weak.upgrade()
                 && let Some(view) = surface.view(window_id)
@@ -314,7 +334,40 @@ impl EditorSurface {
             origin: PaneOrigin::default(),
             remainder: ScrollRemainder::default(),
             vertical_scroll: VerticalScrollState::default(),
-            presentation: None,
+            drawn: None,
+        }
+    }
+
+    fn publish_drawn(&self, window_id: u16) {
+        let (old, new) = {
+            let mut state = self.state.borrow_mut();
+            let Some(pane) = state.panes.get_mut(&window_id) else {
+                return;
+            };
+            let Some(source) = &pane.source else {
+                return;
+            };
+            if pane
+                .drawn
+                .as_ref()
+                .is_some_and(|(drawn, _)| Rc::ptr_eq(drawn, source))
+            {
+                return;
+            }
+            let old = pane.drawn_id();
+            let new = source.presentation_id();
+            pane.drawn = Some((Rc::clone(source), pane.origin));
+            (old, new)
+        };
+        if old != new {
+            if let Some(id) = new {
+                self.sink
+                    .presentation(window_id, id, PresentationLifetime::Active);
+            }
+            if let Some(id) = old {
+                self.sink
+                    .presentation(window_id, id, PresentationLifetime::Discarded);
+            }
         }
     }
 
@@ -330,10 +383,18 @@ impl EditorSurface {
             let Some(pane) = state.panes.get_mut(&window_id) else {
                 return;
             };
-            let Some(source) = pane.source.clone() else {
-                return;
+            let (source, origin) = if matches!(event, PointerEvent::Scroll { .. }) {
+                let Some(source) = &pane.source else {
+                    return;
+                };
+                (Rc::clone(source), pane.origin)
+            } else {
+                let Some((source, origin)) = &pane.drawn else {
+                    return;
+                };
+                (Rc::clone(source), *origin)
             };
-            let translated = translate(event, &source, pane.origin, &mut pane.remainder);
+            let translated = translate(event, &source, origin, &mut pane.remainder);
             let mut next_seq = self.sink.peek_scroll_seq();
             let mut out = Vec::with_capacity(translated.len());
             for intent in translated {
@@ -642,6 +703,9 @@ pub fn fit(width: f64, height: f64, metrics: &CellMetrics) -> GridSize {
     }
 }
 
+#[cfg(test)]
+mod tests;
+
 impl Surface for Rc<EditorSurface> {
     fn kind(&self) -> SurfaceKind {
         SurfaceKind::Editor
@@ -686,8 +750,12 @@ impl Surface for Rc<EditorSurface> {
                     self.fixed.remove(&pane.view);
                     self.fixed.remove(&pane.header.widget());
                     state.last_pane_row_fits.remove(&window_id);
-                    if let Some(id) = pane.presentation {
-                        leases.push((window_id, id, PresentationLifetime::Discarded));
+                    let drawn = pane.drawn_id();
+                    if let Some(id) = drawn {
+                        leases.push((window_id, id));
+                    }
+                    if let Some(id) = pane.committed_id().filter(|id| Some(*id) != drawn) {
+                        leases.push((window_id, id));
                     }
                 }
             }
@@ -736,15 +804,11 @@ impl Surface for Rc<EditorSurface> {
                         col: geometry.total_rect.col,
                     };
                 }
-                let presentation = source.presentation_id();
-                if presentation != pane.presentation {
-                    if let Some(id) = presentation {
-                        leases.push((*window_id, id, PresentationLifetime::Active));
-                    }
-                    if let Some(old) = pane.presentation {
-                        leases.push((*window_id, old, PresentationLifetime::Discarded));
-                    }
-                    pane.presentation = presentation;
+                if let Some(id) = pane.committed_id()
+                    && Some(id) != pane.drawn_id()
+                    && Some(id) != source.presentation_id()
+                {
+                    leases.push((*window_id, id));
                 }
                 pane.view.set_source(source.clone());
                 pane.source = Some(source);
@@ -754,8 +818,9 @@ impl Surface for Rc<EditorSurface> {
             review_focused = state.suppressed_review_window.is_some()
                 && state.suppressed_review_window == state.active;
         }
-        for (window_id, presentation_id, state) in leases {
-            self.sink.presentation(window_id, presentation_id, state);
+        for (window_id, id) in leases {
+            self.sink
+                .presentation(window_id, id, PresentationLifetime::Discarded);
         }
         for (scroll_ack, pan_ack) in acks {
             if scroll_ack > 0 {
