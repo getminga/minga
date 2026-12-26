@@ -12,6 +12,8 @@ public struct StructuredListView: View {
         )
     }
 
+    private static let extensionMarkSlotWidth: CGFloat = 18
+
     private let state: StructuredListState
     private let sendAction: ViewActionHandler<Action>?
     private let availableHeight: CGFloat
@@ -313,7 +315,7 @@ public struct StructuredListView: View {
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: list.surface == .extensionSidebar ? 2 : Spacing.hairline) {
+                        LazyVStack(alignment: .leading, spacing: Spacing.hairline) {
                             ForEach(state.rows.refs) { ref in
                                 sidebarRow(state.rows[ref.index], list: list)
                                     .id(ref.id)
@@ -488,49 +490,65 @@ public struct StructuredListView: View {
     }
 
     private func extensionScopeTabs(_ filters: [Wire.StructuredListControl], list: Wire.StructuredList) -> some View {
-        HStack(spacing: Spacing.xl) {
-            ForEach(Array(filters.enumerated()), id: \.offset) { _, control in
-                let isDisabled = sendAction == nil || list.offer == 0 || control.flags.contains(.disabled)
-                let isActive = control.flags.contains(.active)
-                let filterID = "filter:\(control.actionID)"
-                Button {
-                    emit(actionID: control.actionID, rowID: 0, from: list)
-                } label: {
-                    HStack(spacing: Spacing.xs) {
-                        Text(control.label)
-                            .font(Typography.font(.body, weight: isActive ? .medium : .regular))
-                            .foregroundStyle(isDisabled ? theme.roleColor(.textMuted).opacity(0.45) : (isActive ? theme.roleColor(.text) : theme.roleColor(.textMuted)))
-                        if !control.value.isEmpty {
-                            Text(control.value)
-                                .font(Typography.font(.small).monospacedDigit())
-                                .foregroundStyle(extensionToneColor(control.tone))
+        ScrollViewReader { filterProxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Spacing.xl) {
+                    ForEach(Array(filters.enumerated()), id: \.offset) { _, control in
+                        let isDisabled = sendAction == nil || list.offer == 0 || control.flags.contains(.disabled)
+                        let isActive = control.flags.contains(.active)
+                        let filterID = "filter:\(control.actionID)"
+                        Button {
+                            emit(actionID: control.actionID, rowID: 0, from: list)
+                        } label: {
+                            HStack(spacing: Spacing.xs) {
+                                Text(control.label)
+                                    .font(Typography.font(.body, weight: isActive ? .medium : .regular))
+                                    .foregroundStyle(isDisabled ? theme.roleColor(.textMuted).opacity(0.45) : (isActive ? theme.roleColor(.text) : theme.roleColor(.textMuted)))
+                                if !control.value.isEmpty {
+                                    Text(control.value)
+                                        .font(Typography.font(.small).monospacedDigit())
+                                        .foregroundStyle(extensionToneColor(control.tone))
+                                }
+                            }
+                            .frame(maxHeight: .infinity)
+                            .overlay(alignment: .bottom) {
+                                if isActive {
+                                    Rectangle()
+                                        .fill(theme.roleColor(.text).opacity(0.65))
+                                        .frame(height: 1.5)
+                                }
+                            }
+                            .overlay {
+                                if isFocused(rowID: 0, actionID: control.actionID) {
+                                    RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.roleColor(.focus), lineWidth: 1)
+                                }
+                            }
+                            .contentShape(Rectangle())
                         }
+                        .id(filterID)
+                        .buttonStyle(.plain)
+                        .disabled(isDisabled)
+                        .accessibilityLabel(control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel)
+                        .accessibilityValue(control.value)
                     }
-                    .frame(maxHeight: .infinity)
-                    .overlay(alignment: .bottom) {
-                        if isActive {
-                            Rectangle()
-                                .fill(theme.roleColor(.text).opacity(0.65))
-                                .frame(height: 1.5)
-                        }
-                    }
-                    .overlay {
-                        if isFocused(rowID: 0, actionID: control.actionID) {
-                            RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.roleColor(.focus), lineWidth: 1)
-                        }
-                    }
-                    .contentShape(Rectangle())
+                    Spacer(minLength: 0)
                 }
-                .id(filterID)
-                .buttonStyle(.plain)
-                .disabled(isDisabled)
-                .accessibilityLabel(control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel)
-                .accessibilityValue(control.value)
+                .padding(.horizontal, Spacing.lg)
+                .frame(minHeight: 28)
             }
-            Spacer(minLength: 0)
+            .onChange(of: state.focusedKeyboardTarget) { _, target in
+                guard let target, target.rowID == 0, target.stableID.hasPrefix("filter:") else { return }
+                state.lastScrolledControlID = target.stableID
+                filterProxy.scrollTo(target.stableID, anchor: .center)
+            }
+            .onAppear {
+                if let target = state.focusedKeyboardTarget, target.rowID == 0, target.stableID.hasPrefix("filter:") {
+                    state.lastScrolledControlID = target.stableID
+                    filterProxy.scrollTo(target.stableID, anchor: .center)
+                }
+            }
         }
         .frame(height: 28)
-        .padding(.horizontal, Spacing.lg)
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(theme.treeSeparatorFg.opacity(0.22))
@@ -782,7 +800,7 @@ public struct StructuredListView: View {
                     .buttonStyle(.plain)
                     .accessibilityHidden(true)
 
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: Spacing.hairline) {
                         Button {
                             emit(actionID: "visit", rowID: row.id, from: list)
                         } label: {
@@ -902,7 +920,7 @@ public struct StructuredListView: View {
                             extensionApprovalButton(control, row: row, list: list)
                         }
                     }
-                    .padding(.leading, 18 + Spacing.sm)
+                    .padding(.leading, Self.extensionMarkSlotWidth + Spacing.sm)
                     .padding(.top, Spacing.md)
                 }
             }

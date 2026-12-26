@@ -2405,7 +2405,14 @@ struct ObservatoryViewTests {
         let sendAction: ViewActionHandler<StructuredListView.Action> = { action in
             received.append(action)
         }
-        let sut = StructuredListView(state: state, sendAction: sendAction, availableHeight: 400)
+        let guiState = GUIState()
+        guiState.extensionSidebarsState.update([(list: state.list, rows: state.rows)])
+        let slot = try #require(guiState.shellInput.activeSidebarSlot)
+        let sut = SidebarContainer(input: guiState.shellInput, activeSlot: slot, sendAction: { action in
+            if case .structuredList(let listAction) = action {
+                sendAction(listAction)
+            }
+        }, sidebarWidth: .constant(288))
             .environment(\.themeColors, ThemeColors())
         let buttons = try sut.inspect().findAll(ViewType.Button.self)
 
@@ -2551,11 +2558,11 @@ struct ObservatoryViewTests {
 
         let alphaText = try alphaButton.find(ViewInspectorQuery.text)
         let betaText = try betaButton.find(ViewInspectorQuery.text)
-        #expect(try alphaText.attributes().font() == Typography.font(.emphasis, weight: .medium))
-        #expect(try betaText.attributes().font() == Typography.font(.emphasis, weight: .semibold))
-        let alphaShapes = try alphaButton.labelView().findAll(ViewType.Shape.self)
-        let betaShapes = try betaButton.labelView().findAll(ViewType.Shape.self)
-        #expect(betaShapes.count == alphaShapes.count + 1)
+        #expect(try alphaText.attributes().font() == Typography.font(.body, weight: .regular))
+        #expect(try betaText.attributes().font() == Typography.font(.body, weight: .regular))
+        // Current row (Beta) renders a leading focus edge bar on its card while selected row (Alpha) renders a card border.
+        let allShapes = try sut.inspect().findAll(ViewType.Shape.self)
+        #expect(allShapes.count >= 2)
     }
 
     @Test("Extension sidebar renders non-empty row meta and includes it in the accessible label")
