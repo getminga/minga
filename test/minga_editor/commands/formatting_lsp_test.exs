@@ -7,6 +7,7 @@ defmodule MingaEditor.Commands.FormattingLSPTest do
   alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.Commands.Formatting
   alias MingaEditor.Handlers.LspEventHandler
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.LSP, as: LSPState
@@ -158,6 +159,56 @@ defmodule MingaEditor.Commands.FormattingLSPTest do
       assert File.read!(new_path) == "hello\n"
       assert BufferProcess.dirty?(buffer)
       assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(state) =~ "Save skipped"
+    end
+  end
+
+  for {description, reply} <- [
+        edits:
+          {:ok,
+           [
+             %{
+               "range" => %{
+                 "start" => %{"line" => 0, "character" => 0},
+                 "end" => %{"line" => 0, "character" => 5}
+               },
+               "newText" => "formatted"
+             }
+           ]},
+        request_failed: {:error, :request_failed}
+      ] do
+    test "format-on-save skips #{description} while Reject owns the writer" do
+      state = base_state("hello\n")
+      buffer = state.workspace.buffers.active
+      path = BufferProcess.file_path(buffer)
+      assert {:ok, 0} = BufferProcess.set_option(buffer, :auto_save_delay_ms, 0)
+      assert :ok = BufferProcess.insert_text(buffer, "unsaved ")
+      identity = BufferProcess.file_sync_revision(buffer)
+      client = fake_client(self())
+      register_client(buffer, client)
+      continuation = {:save_after_format, buffer, identity, :save}
+
+      assert {:pending, state} = Formatting.format_for_save(state, buffer, continuation)
+      assert_receive {:format_request, ref, _caller}
+      state = admit_format(state, ref)
+      state = EditorState.reserve_review_writer(state, make_ref(), %{buffer => path})
+
+      # A real Reject can be inside a write. A reply must not call into its parked Buffer.
+      :ok = :sys.suspend(buffer, Minga.Test.Call.timeout())
+
+      settled =
+        try do
+          {settled, _effects} =
+            LspEventHandler.handle(state, {:lsp_response, ref, unquote(Macro.escape(reply))})
+
+          settled
+        after
+          :ok = :sys.resume(buffer, Minga.Test.Call.timeout())
+        end
+
+      assert LSPState.fetch_format(settled.lsp, ref) == :error
+      assert NoticeWorkflow.message(settled) =~ "Save skipped"
+      assert File.read!(path) == "hello\n"
+      assert BufferProcess.content(buffer) == "unsaved hello\n"
     end
   end
 

@@ -3,6 +3,8 @@ defmodule MingaAgent.SessionTranscriptTest do
 
   alias Minga.Test.Call
 
+  @moduletag share_session_artifacts: true
+
   describe "toggle_tool_collapse/2" do
     test "toggles collapsed state of tool call messages" do
       session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())

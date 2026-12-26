@@ -44,127 +44,126 @@ defmodule Minga.Extension.CoreDecouplingGuardrailTest do
     Minga.Frontend.Adapter.GUI.GitStatusEncoder
   ]
 
+  setup_all do
+    # Alias segments can be separated by whitespace. Quoted atoms can also spell module names using escapes.
+    socket_suffixes =
+      Enum.map(@removed_socket_modules, fn module -> module |> Module.split() |> List.last() end)
+
+    pattern =
+      :binary.compile_pattern([
+        @concrete_namespace,
+        Atom.to_string(@extension_registry_key),
+        "\\" | socket_suffixes
+      ])
+
+    %{candidate_pattern: pattern}
+  end
+
   for {files, batch} <- @core_files |> Enum.sort() |> Enum.chunk_every(160) |> Enum.with_index(1) do
-    test "core respects GitExtended boundaries in source batch #{batch}" do
+    test "core respects GitExtended boundaries in source batch #{batch}", %{
+      candidate_pattern: pattern
+    } do
       violations =
         Enum.flat_map(unquote(files), fn file ->
-          ast = file |> File.read!() |> Code.string_to_quoted!(file: file, columns: true)
-          namespace = collect_namespace_violations(ast, file)
-
-          registry_violations =
-            if file in @registry_key_allowlist do
-              []
-            else
-              collect_registry_key_violations(ast, file)
-            end
-
-          socket_violations =
-            if file in @golden_oracle_allowlist do
-              []
-            else
-              collect_removed_socket_violations(ast, file)
-            end
-
-          namespace ++ registry_violations ++ socket_violations
+          collect_violations(File.read!(file), file, pattern)
         end)
 
       assert violations == [], format_violations(violations)
     end
   end
 
-  @spec collect_namespace_violations(Macro.t(), String.t()) :: [tuple()]
-  defp collect_namespace_violations(ast, file) do
-    {_ast, violations} =
-      Macro.prewalk(ast, [], fn
-        {{:., _, [receiver, function]}, meta, arguments} = node, acc
-        when function in [:ensure_loaded?, :function_exported?] ->
-          violation =
-            if concrete_extension_term?(receiver) or
-                 Enum.any?(arguments, &concrete_extension_term?/1) do
-              [{file, Keyword.get(meta, :line, 0), :optional_extension_probe}]
-            else
-              []
-            end
+  test "checks escaped atoms without treating comments or strings as aliases", %{
+    candidate_pattern: pattern
+  } do
+    source = ~S'''
+    # MingaGitExtended.Feature and MingaEditor.Extension.GitStatus
+    "MingaGitExtended.Feature"
+    "MingaEditor.Extension.GitStatus"
+    '''
 
-          {node, violation ++ acc}
+    assert [] = collect_violations(source, "fixture.ex", pattern)
 
-        {:__aliases__, meta, parts} = node, acc ->
-          violation =
-            if Enum.all?(parts, &is_atom/1) and concrete_namespace?(Module.concat(parts)) do
-              [{file, Keyword.get(meta, :line, 0), :concrete_extension_namespace}]
-            else
-              []
-            end
-
-          {node, violation ++ acc}
-
-        atom, acc when is_atom(atom) ->
-          violation =
-            if concrete_namespace?(atom),
-              do: [{file, 0, :concrete_extension_namespace}],
-              else: []
-
-          {atom, violation ++ acc}
-
-        node, acc ->
-          {node, acc}
-      end)
-
-    Enum.uniq(violations)
+    for {escaped_only, kind} <- [
+          {~S(:"Elixir.MingaGitExten\x64ed.Feature"), :concrete_extension_namespace},
+          {~S(:"minga_git_exten\x64ed"), :extension_registry_key},
+          {~S(:"Elixir.MingaEditor.Extension.Git\x53tatus"),
+           {:removed_git_status_socket, MingaEditor.Extension.GitStatus}}
+        ] do
+      assert [{"fixture.ex", 0, ^kind}] = collect_violations(escaped_only, "fixture.ex", pattern)
+    end
   end
 
-  @spec collect_registry_key_violations(Macro.t(), String.t()) :: [tuple()]
-  defp collect_registry_key_violations(ast, file) do
-    {_ast, violations} =
-      Macro.prewalk(ast, [], fn
-        @extension_registry_key = node, acc ->
-          {node, [{file, 0, :extension_registry_key} | acc]}
-
-        node, acc ->
-          {node, acc}
-      end)
-
-    Enum.uniq(violations)
+  test "checks aliases split across lines and keeps the golden oracle exemption", %{
+    candidate_pattern: pattern
+  } do
+    source = "alias MingaEditor.Extension.\n  GitStatus"
+    kind = {:removed_git_status_socket, MingaEditor.Extension.GitStatus}
+    assert [{"fixture.ex", _line, ^kind}] = collect_violations(source, "fixture.ex", pattern)
+    assert [] = collect_violations(source, hd(@golden_oracle_allowlist), pattern)
   end
 
-  @spec collect_removed_socket_violations(Macro.t(), String.t()) :: [tuple()]
-  defp collect_removed_socket_violations(ast, file) do
-    {_ast, violations} =
-      Macro.prewalk(ast, [], fn
-        {:__aliases__, meta, parts} = node, acc ->
-          violation =
-            if Enum.all?(parts, &is_atom/1) and removed_socket_module?(Module.concat(parts)) do
-              [
-                {file, Keyword.get(meta, :line, 0),
-                 {:removed_git_status_socket, Module.concat(parts)}}
-              ]
-            else
-              []
-            end
-
-          {node, violation ++ acc}
-
-        atom, acc when is_atom(atom) ->
-          violation =
-            if removed_socket_module?(atom),
-              do: [{file, 0, {:removed_git_status_socket, atom}}],
-              else: []
-
-          {atom, violation ++ acc}
-
-        node, acc ->
-          {node, acc}
-      end)
-
-    Enum.uniq(violations)
+  @spec collect_violations(String.t(), String.t(), :binary.cp()) :: [tuple()]
+  defp collect_violations(source, file, pattern) do
+    if :binary.match(source, pattern) == :nomatch do
+      []
+    else
+      collect_ast_violations(Code.string_to_quoted!(source, file: file), file)
+    end
   end
 
-  @spec removed_socket_module?(atom()) :: boolean()
-  defp removed_socket_module?(module) when is_atom(module), do: module in @removed_socket_modules
+  @spec collect_ast_violations(Macro.t(), String.t()) :: [tuple()]
+  defp collect_ast_violations(ast, file) do
+    permit_registry_key? = file in @registry_key_allowlist
+    permit_socket? = file in @golden_oracle_allowlist
+
+    ast
+    |> Macro.prewalker()
+    |> Enum.reduce([], fn
+      {{:., _, [receiver, function]}, meta, arguments}, acc
+      when function in [:ensure_loaded?, :function_exported?] ->
+        if concrete_extension_term?(receiver) or Enum.any?(arguments, &concrete_extension_term?/1),
+          do: [{file, Keyword.get(meta, :line, 0), :optional_extension_probe} | acc],
+          else: acc
+
+      {:__aliases__, meta, parts} = node, acc ->
+        line = Keyword.get(meta, :line, 0)
+
+        cond do
+          concrete_extension_term?(node) ->
+            [{file, line, :concrete_extension_namespace} | acc]
+
+          not permit_socket? and Enum.all?(parts, &is_atom/1) ->
+            collect_socket_violation(Module.concat(parts), file, line, acc)
+
+          true ->
+            acc
+        end
+
+      @extension_registry_key, acc when not permit_registry_key? ->
+        [{file, 0, :extension_registry_key} | acc]
+
+      atom, acc when is_atom(atom) ->
+        cond do
+          concrete_namespace?(atom) -> [{file, 0, :concrete_extension_namespace} | acc]
+          permit_socket? -> acc
+          true -> collect_socket_violation(atom, file, 0, acc)
+        end
+
+      _node, acc ->
+        acc
+    end)
+    |> Enum.uniq()
+  end
+
+  @spec collect_socket_violation(atom(), String.t(), non_neg_integer(), [tuple()]) :: [tuple()]
+  defp collect_socket_violation(module, file, line, acc) when module in @removed_socket_modules,
+    do: [{file, line, {:removed_git_status_socket, module}} | acc]
+
+  defp collect_socket_violation(_module, _file, _line, acc), do: acc
 
   @spec concrete_extension_term?(Macro.t()) :: boolean()
   defp concrete_extension_term?({:__aliases__, _meta, parts}) do
-    Enum.all?(parts, &is_atom/1) and concrete_namespace?(Module.concat(parts))
+    Enum.all?(parts, &is_atom/1) and Enum.any?(parts, &concrete_namespace?/1)
   end
 
   defp concrete_extension_term?(atom) when is_atom(atom), do: concrete_namespace?(atom)

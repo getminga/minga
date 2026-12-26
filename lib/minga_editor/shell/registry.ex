@@ -103,8 +103,8 @@ defmodule MingaEditor.Shell.Registry do
 
   @doc "Returns the default shell entry, falling back to Traditional when the registry is empty."
   @spec default() :: Entry.t()
-  def default do
-    current = snapshot()
+  @spec default(snapshot()) :: Entry.t()
+  def default(current \\ snapshot()) do
     Map.get(current.entries, current.default_id) || builtin_traditional_entry()
   end
 
