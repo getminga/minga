@@ -1432,7 +1432,7 @@ defmodule MingaEditor.State.LaunchpadTest do
     assert after_parent.git_statuses[Path.join(canonical_nested, "lib/a.ex")] == "M"
   end
 
-  test "accept_git/2 filters recent statuses to visible recents and handles 2,500 entries quickly" do
+  test "accept_git/2 filters 2,500 entries to visible recents within its work budget" do
     entries =
       for i <- 1..2_500 do
         path = if i == 1_234, do: "lib/target.ex", else: "lib/other_#{i}.ex"
@@ -1450,12 +1450,15 @@ defmodule MingaEditor.State.LaunchpadTest do
 
     lp = home(recents: ["lib/target.ex"])
 
-    {elapsed_us, updated} = :timer.tc(fn -> Launchpad.accept_git(lp, event) end)
+    # Count work in this BEAM process, not time spent waiting for a busy CI scheduler.
+    {:reductions, before} = Process.info(self(), :reductions)
+    updated = Launchpad.accept_git(lp, event)
+    {:reductions, after_update} = Process.info(self(), :reductions)
 
     assert updated.git == %{branch: "main", changed: 2_500}
     assert updated.git_statuses == %{"/work/minga/lib/target.ex" => "M"}
     assert updated.git_status_roots == %{"/work/minga/lib/target.ex" => "/work/minga"}
-    assert elapsed_us < 100_000
+    assert after_update - before < 1_600_000
   end
 
   test "accept_git/2 clears file badges in an incomplete scope without dropping unrelated nested repos and restores on recovery" do
