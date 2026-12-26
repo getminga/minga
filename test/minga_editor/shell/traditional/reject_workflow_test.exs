@@ -125,8 +125,8 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       minga_edit(buffer, path, {:edit, [{"two", "TWO"}]}, @fixture_task)
       user_edit(buffer, {0, 0}, "> ")
 
-      # Arm a debounced auto-save and park a task edit behind the user's unsaved edit.
-      {:ok, 500} = BufferProcess.set_option(buffer, :auto_save_delay_ms, 500)
+      # Deliver the real timer token below, after formatting asks for it.
+      {:ok, 60_000} = BufferProcess.set_option(buffer, :auto_save_delay_ms, 60_000)
       token = :sys.get_state(buffer, :infinity).auto_save_token
       assert is_reference(token)
 
@@ -725,14 +725,22 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       hook = HandledObserver.observe(editor)
 
       try do
-        refute_receive {:handled, ^editor,
-                        {:effect_result, _scheduler,
-                         %Outcome{request: %{handler: TaskRejectWrite}}}, _state},
-                       25
-
         send(editor, {:minga_input, {:key_press, ?i, 0}})
-        assert :insert = Call.call(editor, :api_mode)
         state = Call.state(editor)
+        scheduler = state.effect_scheduler
+        assert EffectScheduler.active?(scheduler, TaskRejectWrite)
+
+        # Check both owners: a candidate can be published before the Editor handles it.
+        refute Enum.any?(Call.state(scheduler).pending, fn {_id, outcome} ->
+                 outcome.request.handler == TaskRejectWrite
+               end)
+
+        assert :insert = Call.call(editor, :api_mode)
+
+        refute_received {:handled, ^editor,
+                         {:effect_result, _scheduler,
+                          %Outcome{request: %{handler: TaskRejectWrite}}}, _state}
+
         assert %{status: :stopped} = AgentSession.editor_snapshot(session)
 
         assert {:error, "Not sent: the editor is rejecting this task's changes."} =
@@ -776,9 +784,10 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
           assert_receive {:DOWN, ^monitor, :process, ^pending, :killed}
           scheduler = state.effect_scheduler
 
-          refute_receive {:effect_result, ^scheduler,
-                          %Outcome{request: %{handler: TaskRejectWrite}}},
-                         25
+          assert EffectScheduler.active?(scheduler, TaskRejectWrite)
+
+          refute_received {:effect_result, ^scheduler,
+                           %Outcome{request: %{handler: TaskRejectWrite}}}
 
           assert {:error, "Not sent: the editor is rejecting this task's changes."} =
                    AgentSession.send_prompt(session, "The backend still owns the write")

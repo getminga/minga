@@ -58,7 +58,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
   test "the blocked inspector names the file when a Reject commit receipt is lost", %{
     tmp_dir: dir
   } do
-    {editor, path} = blocked_file_editor(dir)
+    {editor, path} = blocked_file_editor(dir, rendering: :disabled)
     buffer = editor.buffer
 
     Call.replace_state(buffer, fn state ->
@@ -219,7 +219,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
   end
 
   defp assert_settlement_owner(dir, surface) do
-    {editor, path} = blocked_file_editor(dir)
+    {editor, path} = blocked_file_editor(dir, rendering: :disabled)
     buffer = editor.buffer
     test = self()
 
@@ -1126,17 +1126,22 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
     end
 
     keymap = start_supervised!({Active, name: nil})
-    options = start_supervised!({Minga.Config.Options, name: nil})
+    registry = :"notice_actions_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: registry}, id: registry)
+    options = start_supervised!({Minga.Config.Options, name: nil, events_registry: registry})
 
     buffer =
       start_supervised!(
         {Buffer,
          file_path: path,
-         swap_dir: Path.join(dir, "swap"),
+         swap_dir: nil,
+         options_server: options,
+         events_registry: registry,
          persistence_file_system: Minga.Buffer.ControllableFileSystem}
       )
 
     assert {:ok, 0} = Buffer.set_option(buffer, :auto_save_delay_ms, 0)
+    # The user's edit is the history entry that the unreviewed Minga change blocks.
     assert :ok = Buffer.insert_text(buffer, Keyword.get(opts, :content, "hello world"))
     assert :ok = Buffer.save(buffer)
     {text, version} = Buffer.content_with_version(buffer)
@@ -1158,6 +1163,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
         [
           keymap_server: keymap,
           options_server: options,
+          events_registry: registry,
           rendering: Keyword.get(opts, :rendering, :enabled),
           width: 80,
           height: 24
