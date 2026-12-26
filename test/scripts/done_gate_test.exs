@@ -18,8 +18,7 @@ defmodule Minga.DoneGateTest do
   ]
 
   setup_all do
-    {root, 0} = System.cmd("pwd", ["-P"], cd: TempDir.create!())
-    root = String.trim(root)
+    root = TempDir.create!()
     template = Path.join(root, "template")
     swift_bin = Path.join(root, "swift-bin")
     build_fixture!(template)
@@ -120,7 +119,18 @@ defmodule Minga.DoneGateTest do
     write!(dir, "lib/line\nbreak.ex", "untracked\n")
 
     {nul, 0} = shell(dir, "source scripts/lib/changed_files.sh; changed_files_z")
-    {lines, 0} = shell(dir, "source scripts/lib/changed_files.sh; changed_files")
+
+    {lines, 0} =
+      shell(dir, """
+      source scripts/lib/changed_files.sh
+      paths=$(changed_files) &&
+        elixir_changed "$paths" &&
+        macos_changed "$paths" &&
+        ! macos_changed 'macos-not-relevant.swift' &&
+        elixir_changed 'docs/protocol_schema.toml' &&
+        macos_changed 'docs/protocol_schema.toml' &&
+        printf '%s\\n' "$paths"
+      """)
 
     assert MapSet.new(String.split(nul, <<0>>, trim: true)) ==
              MapSet.new([
@@ -132,22 +142,6 @@ defmodule Minga.DoneGateTest do
              ])
 
     assert lines == String.replace(nul, <<0>>, "\n")
-
-    assert {"", 0} =
-             shell(dir, """
-             source scripts/lib/changed_files.sh
-             paths=$(changed_files)
-             elixir_changed "$paths" && macos_changed "$paths"
-             """)
-
-    assert {"", 0} =
-             shell(dir, """
-             source scripts/lib/changed_files.sh
-             paths=$(changed_files)
-             ! macos_changed 'macos-not-relevant.swift' &&
-               elixir_changed 'docs/protocol_schema.toml' &&
-               macos_changed 'docs/protocol_schema.toml'
-             """)
   end
 
   test "base override works and an invalid base fails instead of omitting changes", %{dir: dir} do
@@ -171,23 +165,27 @@ defmodule Minga.DoneGateTest do
   end
 
   test "renames out of macOS inputs retain both old and new paths", %{dir: dir} do
-    for {source, destination} <- [
-          {"macos/source.swift", "moved.swift"},
-          {"docs/protocol_schema.toml", "schema.toml"}
-        ] do
-      git!(dir, ["mv", source, destination])
+    renames = [
+      {"macos/source.swift", "moved.swift"},
+      {"docs/protocol_schema.toml", "schema.toml"}
+    ]
 
-      for base <- ["HEAD", "HEAD~1"] do
-        if base == "HEAD~1", do: commit!(dir)
+    for {source, destination} <- renames do
+      File.rename!(Path.join(dir, source), Path.join(dir, destination))
+    end
 
-        {paths, 0} =
-          shell(dir, "source scripts/lib/changed_files.sh; changed_files_z", [
-            {"CREDO_CHANGED_BASE_REF", base}
-          ])
+    git!(dir, ["add", "-A"])
+    expected = MapSet.new(Enum.flat_map(renames, &Tuple.to_list/1))
 
-        assert MapSet.new(String.split(paths, <<0>>, trim: true)) ==
-                 MapSet.new([source, destination])
-      end
+    for base <- ["HEAD", "HEAD~1"] do
+      if base == "HEAD~1", do: git!(dir, ["commit", "-m", "rename files"])
+
+      {paths, 0} =
+        shell(dir, "source scripts/lib/changed_files.sh; changed_files_z", [
+          {"CREDO_CHANGED_BASE_REF", base}
+        ])
+
+      assert MapSet.new(String.split(paths, <<0>>, trim: true)) == expected
     end
   end
 

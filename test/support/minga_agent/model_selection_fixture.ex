@@ -13,6 +13,34 @@ defmodule MingaAgent.Test.ModelSelectionFixture do
   alias MingaAgent.Providers.Native
   @model_id "test-model"
 
+  @spec oauth_fixture_opts(Path.t()) :: keyword()
+  def oauth_fixture_opts(dir) do
+    credentials_dir = Path.join(dir, "credentials")
+    oauth_path = Path.join(credentials_dir, "oauth.json")
+
+    unless File.exists?(oauth_path) do
+      File.mkdir_p!(credentials_dir)
+
+      payload =
+        MingaAgent.OAuth.oauth_file_payload(%{
+          access: "fixture-access",
+          refresh: "fixture-refresh",
+          expires: System.system_time(:millisecond) + 3_600_000,
+          account_id: "fixture-account"
+        })
+
+      File.write!(oauth_path, JSON.encode!(payload))
+      File.chmod!(oauth_path, 0o600)
+    end
+
+    env =
+      Map.new(MingaAgent.Credentials.known_providers(), fn provider ->
+        {MingaAgent.Credentials.env_var_for(provider), nil}
+      end)
+
+    [config_dir: credentials_dir, env: env, oauth_path: oauth_path]
+  end
+
   @spec model_intent() :: String.t()
   def model_intent, do: "openai:#{@model_id}"
 

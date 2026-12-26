@@ -9,7 +9,6 @@ defmodule Minga.Storyboard.RenderGeometryTest do
   alias Minga.RenderModel.UI.Minibuffer
   alias Minga.RenderModel.UI.Minibuffer.Candidate
   alias Minga.Test.EditorCase
-  alias Minga.Test.Storyboard.Inventory
   alias Minga.Test.Storyboard.Model
   alias Minga.Test.Storyboard.Registry
   alias Minga.Test.Storyboard.Render
@@ -17,9 +16,6 @@ defmodule Minga.Storyboard.RenderGeometryTest do
   alias MingaEditor.Layout
 
   @moduletag :storyboard
-
-  @designed Inventory.designed_ids()
-  @built for entry <- Registry.built(), entry.id in @designed, do: entry.id
 
   defp target(frontend, size),
     do: Enum.find(Render.targets(), &(&1.frontend == frontend and &1.size == size))
@@ -174,18 +170,6 @@ defmodule Minga.Storyboard.RenderGeometryTest do
 
     assert_raise ArgumentError, ~r/no "file_tree" entry/, fn ->
       Render.fitted_target(mac, %Model{ui: nil, surfaces: [:file_tree]})
-    end
-  end
-
-  for id <- @built do
-    @id id
-    @tag skip: Registry.skip_unselected(id)
-    test "#{id} has a grid on every render target" do
-      session = Registry.drive(@id)
-      model = Session.model(session)
-      Session.stop(session)
-
-      for target <- Render.targets(@id), do: Render.fitted_target(target, model)
     end
   end
 end

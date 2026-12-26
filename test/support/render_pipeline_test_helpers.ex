@@ -18,7 +18,6 @@ defmodule MingaEditor.RenderPipeline.TestHelpers do
   alias MingaEditor.Renderer.BufferChanges
   alias MingaEditor.Renderer.State, as: RendererState
   alias MingaEditor.Session.State, as: SessionState
-  alias MingaEditor.Shell.Registry, as: ShellRegistry
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State, as: EditorState
@@ -63,8 +62,6 @@ defmodule MingaEditor.RenderPipeline.TestHelpers do
     window = Window.new(win_id, buf, rows, cols)
 
     vp = Viewport.new(rows, cols)
-    ShellRegistry.seed_builtin()
-    shell_entry = ShellRegistry.get(:traditional)
 
     %EditorState{
       frontend:
@@ -105,7 +102,7 @@ defmodule MingaEditor.RenderPipeline.TestHelpers do
         }
       },
       interaction: Interaction.new(),
-      shell_runtime: Runtime.new(shell_entry, %ShellState{}),
+      shell_runtime: Runtime.new(Runtime.default_entry(), %ShellState{}),
       appearance: Appearance.select_theme(%Appearance{}, Theme.get!(:catppuccin_frappe))
     }
   end

@@ -11,11 +11,15 @@ defmodule Minga.FileWatcherTest do
   alias Minga.Test.Call
 
   @moduletag :tmp_dir
+  @manual_debounce_ms :timer.hours(1)
+
+  # Synthetic events need watch intent, not a native listener. FileWatcher only starts one for existing directories.
+  setup %{tmp_dir: dir}, do: %{watch_root: Path.join(dir, "not-created")}
 
   defp start_watcher(opts \\ []) do
     opts =
       opts
-      |> Keyword.put_new(:debounce_ms, 10)
+      |> Keyword.put_new(:debounce_ms, @manual_debounce_ms)
       |> Keyword.put(:name, :"watcher_#{:erlang.unique_integer([:positive])}")
       |> Keyword.put_new(
         :events_registry,
@@ -25,7 +29,7 @@ defmodule Minga.FileWatcherTest do
     start_supervised!({FileWatcher, opts}, id: opts[:name])
   end
 
-  test "watch and unwatch calls are safe", %{tmp_dir: dir} do
+  test "watch and unwatch calls are safe", %{watch_root: dir} do
     watcher = start_watcher()
     file = Path.join(dir, "test.txt")
     project = Path.join(dir, "project")
@@ -38,35 +42,42 @@ defmodule Minga.FileWatcherTest do
     assert :ok == FileWatcher.unwatch_directory_tree(watcher, dir)
   end
 
-  test "file events are debounced", %{tmp_dir: dir} do
-    watcher = start_watcher(subscriber: self(), debounce_ms: 10)
+  test "file events are debounced", %{watch_root: dir} do
+    watcher = start_watcher(subscriber: self())
     path = Path.join(dir, "debounce_test.txt")
     FileWatcher.watch_path(watcher, path)
 
-    for _ <- 1..5 do
+    send(watcher, {:file_event, nil, {path, [:modified]}})
+    assert %{pending: %{^path => first_timer}} = Call.state(watcher)
+
+    for _ <- 1..4 do
       send(watcher, {:file_event, nil, {path, [:modified]}})
     end
 
-    sync_watcher(watcher)
+    assert %{pending: %{^path => timer}} = Call.state(watcher)
+    assert Process.read_timer(first_timer) == false
+    assert is_integer(Process.read_timer(timer))
+    refute_received {:file_changed_on_disk, ^path}
 
-    assert_receive {:file_changed_on_disk, ^path}
-    refute_receive {:file_changed_on_disk, ^path}, 100
+    fire_debounces(watcher, [path, path])
+    assert_received {:file_changed_on_disk, ^path}
+    refute_received {:file_changed_on_disk, ^path}
   end
 
-  test "events under watched project directories are forwarded", %{tmp_dir: dir} do
-    watcher = start_watcher(subscriber: self(), debounce_ms: 10)
+  test "events under watched project directories are forwarded", %{watch_root: dir} do
+    watcher = start_watcher(subscriber: self())
     root = Path.join(dir, "project-tree-watch")
     path = Path.join(root, "new_file.ex")
 
     FileWatcher.watch_directory(watcher, root)
     send(watcher, {:file_event, nil, {path, [:created]}})
-    sync_watcher(watcher)
+    fire_debounces(watcher, [path])
 
-    assert_receive {:file_changed_on_disk, ^path}
+    assert_received {:file_changed_on_disk, ^path}
   end
 
-  test "unwatch_directory_tree stops nested project directory events", %{tmp_dir: dir} do
-    watcher = start_watcher(subscriber: self(), debounce_ms: 10)
+  test "unwatch_directory_tree stops nested project directory events", %{watch_root: dir} do
+    watcher = start_watcher(subscriber: self())
     root = Path.join(dir, "project-tree-root-unwatch")
     nested = Path.join(root, "lib")
     path = Path.join(nested, "new_file.ex")
@@ -75,14 +86,14 @@ defmodule Minga.FileWatcherTest do
     FileWatcher.watch_directory(watcher, nested)
     FileWatcher.unwatch_directory_tree(watcher, root)
     send(watcher, {:file_event, nil, {path, [:created]}})
-    sync_watcher(watcher)
+    fire_debounces(watcher, [path])
 
-    refute_receive {:file_changed_on_disk, ^path}, 50
+    refute_received {:file_changed_on_disk, ^path}
   end
 
   test "releasing subtree coverage drops only uncovered pending events with unchanged native dirs",
-       %{tmp_dir: dir} do
-    watcher = start_watcher(subscriber: self(), debounce_ms: 60_000)
+       %{watch_root: dir} do
+    watcher = start_watcher(subscriber: self())
     root = Path.join(dir, "project")
     explicit = Path.join(root, "open.txt")
     descendant = Path.join(root, "lib/new.ex")
@@ -91,12 +102,10 @@ defmodule Minga.FileWatcherTest do
     FileWatcher.watch_path(watcher, explicit)
     FileWatcher.watch_directory(watcher, root)
 
-    for path <- [root, descendant, neighbor] do
-      send(watcher, {:file_event, nil, {path, [:modified]}})
-      send(watcher, {:debounce_fire, path})
-    end
+    for path <- [root, descendant, neighbor],
+        do: send(watcher, {:file_event, nil, {path, [:modified]}})
 
-    sync_watcher(watcher)
+    fire_debounces(watcher, [root, descendant, neighbor])
     assert_received {:file_changed_on_disk, ^root}
     assert_received {:file_changed_on_disk, ^descendant}
     refute_received {:file_changed_on_disk, ^neighbor}
@@ -114,18 +123,16 @@ defmodule Minga.FileWatcherTest do
     assert is_integer(Process.read_timer(explicit_timer))
     assert Process.read_timer(descendant_timer) == false
 
-    send(watcher, {:debounce_fire, explicit})
-    send(watcher, {:debounce_fire, descendant})
-    sync_watcher(watcher)
+    fire_debounces(watcher, [explicit, descendant])
 
     assert_received {:file_changed_on_disk, ^explicit}
     refute_received {:file_changed_on_disk, ^descendant}
   end
 
   test "repeated file registration is idempotent and one release removes its watch", %{
-    tmp_dir: dir
+    watch_root: dir
   } do
-    watcher = start_watcher(subscriber: self(), debounce_ms: 100)
+    watcher = start_watcher(subscriber: self())
     first = Path.join(dir, "first.txt")
     second = Path.join(dir, "second.txt")
 
@@ -134,57 +141,58 @@ defmodule Minga.FileWatcherTest do
     FileWatcher.watch_path(watcher, second)
     FileWatcher.unwatch_path(watcher, first)
 
-    state = :sys.get_state(watcher, wait_timeout())
+    state = Call.state(watcher)
     assert state.intent.files == MapSet.new([second])
     assert state.watched_dirs == MapSet.new([dir])
 
     send(watcher, {:file_event, nil, {second, [:modified]}})
-    sync_watcher(watcher)
-    assert_receive {:file_changed_on_disk, ^second}
+    fire_debounces(watcher, [second])
+    assert_received {:file_changed_on_disk, ^second}
 
     send(watcher, {:file_event, nil, {second, [:modified]}})
-    sync_watcher(watcher)
+    assert %{pending: %{^second => timer}} = Call.state(watcher)
     FileWatcher.unwatch_path(watcher, second)
 
-    state = :sys.get_state(watcher, wait_timeout())
+    state = Call.state(watcher)
     assert state.intent.files == MapSet.new()
     assert state.watched_dirs == MapSet.new()
-    assert state.watcher == nil
     assert state.pending == %{}
-    refute_receive {:file_changed_on_disk, ^second}, 150
+    assert Process.read_timer(timer) == false
+
+    fire_debounces(watcher, [second])
+    refute_received {:file_changed_on_disk, ^second}
   end
 
   test "authority restore monitors the subscriber before reconstructed events publish", %{
-    tmp_dir: dir
+    watch_root: dir
   } do
-    watcher = start_watcher(debounce_ms: 10)
+    watcher = start_watcher()
     file = Path.join(dir, "restored.txt")
     project = Path.join(dir, "project")
     project_file = Path.join(project, "created.txt")
 
     send(watcher, {:file_event, nil, {file, [:modified]}})
-    sync_watcher(watcher)
-
     FileWatcher.restore_authority(watcher, self(), [file, file], [project, project])
-    state = :sys.get_state(watcher, wait_timeout())
+    state = Call.state(watcher)
 
     assert state.subscriber == self()
     assert is_reference(state.subscriber_monitor)
     assert state.intent.files == MapSet.new([file])
     assert state.intent.project_dirs == MapSet.new([project])
     assert watcher in elem(Process.info(self(), :monitored_by), 1)
-    refute_receive {:file_changed_on_disk, ^file}, 50
+    fire_debounces(watcher, [file])
+    refute_received {:file_changed_on_disk, ^file}
 
     send(watcher, {:file_event, nil, {file, [:modified]}})
     send(watcher, {:file_event, nil, {project_file, [:created]}})
-    sync_watcher(watcher)
+    fire_debounces(watcher, [file, project_file])
 
-    assert_receive {:file_changed_on_disk, ^file}
-    assert_receive {:file_changed_on_disk, ^project_file}
+    assert_received {:file_changed_on_disk, ^file}
+    assert_received {:file_changed_on_disk, ^project_file}
   end
 
   test "replacement watcher announces readiness and accepts reconstructed authority", %{
-    tmp_dir: dir
+    watch_root: dir
   } do
     registry = start_events_registry()
     Minga.Events.subscribe(:file_watcher_ready, registry)
@@ -195,7 +203,7 @@ defmodule Minga.FileWatcherTest do
 
     watcher =
       start_supervised!(
-        {FileWatcher, name: name, debounce_ms: 10, events_registry: registry},
+        {FileWatcher, name: name, debounce_ms: @manual_debounce_ms, events_registry: registry},
         id: name
       )
 
@@ -212,10 +220,10 @@ defmodule Minga.FileWatcherTest do
     FileWatcher.restore_authority(replacement, self(), [file], [project])
     send(replacement, {:file_event, nil, {file, [:modified]}})
     send(replacement, {:file_event, nil, {project_file, [:created]}})
-    sync_watcher(replacement)
+    fire_debounces(replacement, [file, project_file])
 
-    assert_receive {:file_changed_on_disk, ^file}
-    assert_receive {:file_changed_on_disk, ^project_file}
+    assert_received {:file_changed_on_disk, ^file}
+    assert_received {:file_changed_on_disk, ^project_file}
   end
 
   defp start_events_registry do
@@ -224,10 +232,8 @@ defmodule Minga.FileWatcherTest do
     registry
   end
 
-  defp sync_watcher(watcher) do
-    :sys.get_state(watcher, wait_timeout())
-    :ok
+  defp fire_debounces(watcher, paths) do
+    Enum.each(paths, &send(watcher, {:debounce_fire, &1}))
+    Call.state(watcher)
   end
-
-  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

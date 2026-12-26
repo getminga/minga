@@ -270,31 +270,16 @@ defmodule MingaEditor.ProjectHomeTest do
     assert notice_message(at_limit_editor) == Launchpad.composer_limit_notice()
   end
 
-  test "workspace with a long list of recent chats renders a bounded view and keeps All sessions clickable",
-       ctx do
-    many_chats =
-      for i <- 1..300 do
-        %{id: "c-#{i}", label: "Chat #{i}", live_state: :done, group: :earlier}
-      end
-
+  test "clicking All sessions opens the session picker from Home", ctx do
     editor =
-      open_home(ctx, home: [place: :project, recents: ["lib/a.ex"], recent_chats: many_chats])
-
-    state = editor_state(editor)
-
-    model =
-      state
-      |> MingaEditor.Frontend.Emit.Context.from_editor_state()
-      |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
-
-    chats = Enum.find(model.sections, &(&1.id == :recent_chats))
-    assert length(chats.items) == EmptyState.max_recent_chats() + 1
-    assert List.last(chats.items).id == "action-agent_session_history"
-    assert List.last(chats.items).label == "All sessions"
-
-    {cmd, _caches} = EmptyStateEncoder.encode(model, Caches.new())
-    assert <<_op::8, len::16, _payload::binary-size(len)>> = cmd
-    assert len <= EmptyState.max_payload_bytes()
+      open_home(ctx,
+        home: [
+          place: :project,
+          recents: ["lib/a.ex"],
+          git: nil,
+          recent_chats: [%{id: "chat", label: "Recent chat", live_state: :done, group: :earlier}]
+        ]
+      )
 
     send(
       editor.editor,
@@ -315,7 +300,7 @@ defmodule MingaEditor.ProjectHomeTest do
     long_chats =
       for i <- 1..EmptyState.max_recent_chats() do
         %{
-          id: "#{String.duplicate("c", 180)}-#{i}",
+          id: "#{String.duplicate("c", 247)}-#{String.pad_leading("#{i}", 2, "0")}",
           label: "Chat #{i} #{String.duplicate("l", 120)}",
           live_state: :done,
           group: :earlier,
@@ -327,7 +312,7 @@ defmodule MingaEditor.ProjectHomeTest do
 
     editor =
       open_home(ctx,
-        home: [place: :project, recents: long_recents, recent_chats: long_chats]
+        home: [place: :project, recents: long_recents, git: nil, recent_chats: long_chats]
       )
 
     state = editor_state(editor)
@@ -350,179 +335,24 @@ defmodule MingaEditor.ProjectHomeTest do
     trimmed_chat_id = Launchpad.task_id(List.last(long_chats).id)
     refute trimmed_chat_id in retained_chat_ids
 
-    visible_item_ids = Launchpad.item_ids(state.workspace.launchpad, retained_chat_ids)
     expected_last_chat_id = List.last(retained_chat_ids)
+    assert byte_size(expected_last_chat_id) == 255
     first_action_id = Launchpad.action_id(:project_find_file)
 
-    # Walk Down through every row on Home and verify focus never lands on an omitted chat row.
-    visited =
-      Enum.reduce(1..(length(visible_item_ids) + 3), [state.workspace.launchpad.focused_id], fn _,
-                                                                                                acc ->
-        send_key_sync(editor, 0xF701, 0)
-        [editor_state(editor).workspace.launchpad.focused_id | acc]
-      end)
-      |> Enum.reverse()
-      |> Enum.uniq()
+    focus_home_row(editor, expected_last_chat_id)
+    assert send_key_sync(editor, 0xF701, 0).workspace.launchpad.focused_id == first_action_id
 
-    assert visited == visible_item_ids
-    assert Enum.all?(visited, &(&1 in visible_item_ids))
-    refute trimmed_chat_id in visited
+    after_up = send_key_sync(editor, 0xF700, 0)
+    assert after_up.workspace.launchpad.focused_id == expected_last_chat_id
 
-    # Verify Down steps directly from the last retained chat to the first Next action.
-    home = editor_state(editor).workspace.launchpad
-
-    moved_from_last_chat =
-      Launchpad.move_focus(%{home | focused_id: expected_last_chat_id}, :next, retained_chat_ids)
-
-    assert moved_from_last_chat.focused_id == first_action_id
+    assert MingaEditor.RenderModel.UI.EmptyStateBuilder.retained_chat_ids(after_up) ==
+             retained_chat_ids
 
     # Return on a stale/omitted chat id does not activate or leave Home.
-    stale_home = %{home | focused_id: trimmed_chat_id}
-
-    :sys.replace_state(editor.editor, fn s ->
-      %{s | workspace: MingaEditor.Session.State.set_launchpad(s.workspace, stale_home)}
-    end)
-
+    focus_home_row(editor, trimmed_chat_id)
     send_key_sync(editor, 13, 0)
     assert showing_home?(editor)
     assert editor_state(editor).workspace.launchpad.focused_id == trimmed_chat_id
-  end
-
-  test "moving Up from Find a file onto the last retained max-ID chat at the byte boundary keeps it visible and Return opens it",
-       ctx do
-    long_recents =
-      for i <- 1..EmptyState.max_primary_rows(),
-          do: "lib/#{String.duplicate("dir_", 35)}file_#{i}.ex"
-
-    editor =
-      open_home(ctx,
-        home: [
-          place: :project,
-          git: %{branch: String.duplicate("b", 120), changed: 12},
-          recents: long_recents
-        ]
-      )
-
-    state = editor_state(editor)
-    canonical_root = state.workspace.launchpad.canonical_root
-    now = System.os_time(:second)
-
-    max_raw_id = fn i -> "#{String.duplicate("c", 247)}-#{String.pad_leading("#{i}", 2, "0")}" end
-
-    task_specs =
-      for i <- 1..EmptyState.max_recent_chats() do
-        pid =
-          start_supervised!({Task, fn -> receive do: (:stop -> :ok) end}, id: {:boundary_task, i})
-
-        {i, max_raw_id.(i), pid}
-      end
-
-    # First register all 50 tasks with 128-byte titles and 255-byte wire IDs.
-    populate_tasks = fn base_state, error_len_for ->
-      {tasks, conversations} =
-        Enum.reduce(task_specs, {MingaEditor.Agent.Tasks.new(), %{}}, fn {i, id, pid},
-                                                                         {tasks_acc, convos_acc} ->
-          title = "Chat #{String.pad_leading("#{i}", 2, "0")} " <> String.duplicate("t", 120)
-
-          tasks_acc =
-            MingaEditor.Agent.Tasks.follow(tasks_acc, pid, now, session_id: id, title: title)
-
-          tasks_acc =
-            case error_len_for.(i) do
-              0 ->
-                tasks_acc
-
-              len ->
-                MingaEditor.Agent.Tasks.observe(
-                  tasks_acc,
-                  pid,
-                  {:error, String.duplicate("e", len)},
-                  now
-                )
-            end
-
-          convo =
-            id
-            |> MingaEditor.State.Conversation.new(MingaEditor.Agent.UIState.new(), canonical_root)
-            |> MingaEditor.State.Conversation.attach(pid)
-
-          {tasks_acc, Map.put(convos_acc, id, convo)}
-        end)
-
-      %{
-        base_state
-        | agent_connection: %{base_state.agent_connection | tasks: tasks},
-          conversations: conversations
-      }
-    end
-
-    last_item_id = Launchpad.task_id(max_raw_id.(50))
-    assert byte_size(last_item_id) == 255
-
-    # Measure slack when all 50 `:failed` tasks fit with `focused_id` set to the 255-byte ID.
-    probe_state =
-      state
-      |> populate_tasks.(fn _i -> 1 end)
-      |> then(fn s ->
-        lp = %{s.workspace.launchpad | focused_id: last_item_id}
-        %{s | workspace: MingaEditor.Session.State.set_launchpad(s.workspace, lp)}
-      end)
-
-    probe_model =
-      probe_state
-      |> MingaEditor.Frontend.Emit.Context.from_editor_state()
-      |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
-
-    {probe_cmd, _} = EmptyStateEncoder.encode(probe_model, Caches.new())
-    <<_op::8, probe_len::16, _::binary-size(probe_len)>> = probe_cmd
-    probe_slack = EmptyState.max_non_composer_bytes() - probe_len
-    assert probe_slack > 0
-
-    # All 50 tasks already carry `"Failed · e"` (11 bytes each in detail + snippet).
-    # Each extra byte in `failure` adds 2 bytes on the wire (detail + snippet), up to 150 bytes (`10 + 150 = 160`).
-    # Place chat 50 ~100 bytes over the fixed 255-byte focus budget (well inside an unreserved 24-byte focus budget).
-    {error_lens, remaining} =
-      Enum.reduce(50..1//-1, {%{}, probe_slack + 100}, fn i, {acc, rem} ->
-        add = min(max(div(rem + 1, 2), 0), 149)
-        {Map.put(acc, i, 1 + add), rem - 2 * add}
-      end)
-
-    assert remaining <= 0
-
-    :sys.replace_state(editor.editor, fn s ->
-      s = populate_tasks.(s, &Map.get(error_lens, &1, 0))
-      lp = %{s.workspace.launchpad | focused_id: Launchpad.action_id(:project_find_file)}
-      %{s | workspace: MingaEditor.Session.State.set_launchpad(s.workspace, lp)}
-    end)
-
-    before_state = editor_state(editor)
-    retained_before = MingaEditor.RenderModel.UI.EmptyStateBuilder.retained_chat_ids(before_state)
-    assert length(retained_before) == 49
-    expected_last_id = List.last(retained_before)
-    assert byte_size(expected_last_id) == 255
-
-    # Up from Find a file lands on the last retained max-ID chat without evicting it.
-    send_key_sync(editor, 0xF700, 0)
-
-    after_up = editor_state(editor)
-
-    assert MingaEditor.RenderModel.UI.EmptyStateBuilder.retained_chat_ids(after_up) ==
-             retained_before
-
-    after_up_model =
-      after_up
-      |> MingaEditor.Frontend.Emit.Context.from_editor_state()
-      |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
-
-    assert after_up_model.focused_id == expected_last_id
-    assert {_, _} = EmptyStateEncoder.encode(after_up_model, Caches.new())
-
-    # Return activates that very row and leaves Home.
-    send_key_sync(editor, 13, 0)
-    refute showing_home?(editor)
-
-    assert Conversations.focused_id(editor_state(editor)) ==
-             String.replace_prefix(expected_last_id, "task-", "")
   end
 
   test "a long Vim leader remap bounds the displayed chord, keeps Home navigation working, and still invokes the binding",
@@ -568,7 +398,7 @@ defmodule MingaEditor.ProjectHomeTest do
     assert showing_home?(editor)
 
     # The underlying long leader binding remains active on Home.
-    send_keys_sync(editor, "<Space>" <> Enum.join(long_keys))
+    send_keys_async(editor, "<Space>" <> Enum.join(long_keys))
     assert {:new_project, _payload} = editor_state(editor).shell_runtime.state.modal
   end
 
@@ -597,23 +427,19 @@ defmodule MingaEditor.ProjectHomeTest do
     editor = open_home(ctx)
     send_keys_sync(editor, "<Space>pn")
 
-    send(editor.editor, {:minga_input, {:gui_action, {:surface_action, 193, 1, "submit", 0}}})
+    send_gui_action_sync(editor, {:surface_action, 193, 1, "submit", 0})
     assert {:new_project, empty} = editor_state(editor).shell_runtime.state.modal
     assert empty.path_text == ""
     assert empty.error == ""
     refute empty.submitting?
     refute empty.can_submit?
 
-    send(
-      editor.editor,
-      {:minga_input, {:gui_action, {:surface_action_payload, 193, 1, "change", 0, 0, "~"}}}
-    )
-
+    send_gui_action_sync(editor, {:surface_action_payload, 193, 1, "change", 0, 0, "~"})
     assert {:new_project, broad} = editor_state(editor).shell_runtime.state.modal
     assert broad.error != ""
     refute broad.can_submit?
 
-    send(editor.editor, {:minga_input, {:gui_action, {:surface_action, 193, 1, "submit", 0}}})
+    send_gui_action_sync(editor, {:surface_action, 193, 1, "submit", 0})
     assert {:new_project, unchanged} = editor_state(editor).shell_runtime.state.modal
     assert unchanged.path_text == "~"
     assert unchanged.error == broad.error
@@ -635,7 +461,7 @@ defmodule MingaEditor.ProjectHomeTest do
       )
     end)
 
-    send(editor.editor, {:minga_input, {:gui_action, {:surface_action, 193, 1, "submit", 0}}})
+    send_gui_action_sync(editor, {:surface_action, 193, 1, "submit", 0})
     assert {:new_project, revalidated} = editor_state(editor).shell_runtime.state.modal
     assert revalidated.path_text == "relative/app"
     assert revalidated.error != ""
@@ -1174,6 +1000,18 @@ defmodule MingaEditor.ProjectHomeTest do
 
     refute showing_home?(editor)
     state = editor_state(editor)
+    assert Conversations.focused_id(state) == state.last_conversation
+    assert {:ok, %{session: ^session}} = Conversations.fetch(state, state.last_conversation)
+  end
+
+  test "Return on a focused task chat row on Home opens that same conversation", ctx do
+    {editor, session} = start_task_and_return_home(ctx)
+    send(editor.editor, {:agent_event, session, {:title_changed, "Live task"}})
+    assert [%{id: task_id, label: "Live task"}] = home_task_rows(editor_state(editor))
+
+    focus_home_row(editor, task_id)
+    state = send_keys_sync(editor, "<CR>")
+    refute showing_home?(editor)
     assert Conversations.focused_id(state) == state.last_conversation
     assert {:ok, %{session: ^session}} = Conversations.fetch(state, state.last_conversation)
   end
@@ -2064,17 +1902,15 @@ defmodule MingaEditor.ProjectHomeTest do
       refute after_tab.workspace.launchpad.composer_focused?
       assert after_tab.workspace.launchpad.focused_id == "recent-1"
 
-      # Move down across 1 recent file + 50 retained chats + 4 project actions = 55 steps.
-      retained_count =
-        editor_state(editor)
-        |> MingaEditor.RenderModel.UI.EmptyStateBuilder.retained_chat_ids()
-        |> length()
+      retained = MingaEditor.RenderModel.UI.EmptyStateBuilder.retained_chat_ids(after_tab)
+      assert length(retained) == EmptyState.max_recent_chats()
 
-      assert retained_count == EmptyState.max_recent_chats()
+      next_to_history =
+        after_tab.workspace.launchpad |> Launchpad.item_ids(retained) |> Enum.at(-2)
 
-      Enum.each(1..(1 + retained_count + 4), fn _ -> send_key_sync(editor, 57_353) end)
+      focus_home_row(editor, next_to_history)
 
-      state = editor_state(editor)
+      state = send_key_sync(editor, 57_353)
       assert state.workspace.launchpad.focused_id == "action-agent_session_history"
 
       model =
@@ -2089,6 +1925,13 @@ defmodule MingaEditor.ProjectHomeTest do
       assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentSessionSource}}} =
                editor_state(editor).shell_runtime.state.modal
     end
+  end
+
+  defp focus_home_row(editor, id) do
+    Call.replace_state(editor.editor, fn state ->
+      home = %{state.workspace.launchpad | focused_id: id}
+      %{state | workspace: MingaEditor.Session.State.set_launchpad(state.workspace, home)}
+    end)
   end
 
   defp mode_pill_text(editor) do

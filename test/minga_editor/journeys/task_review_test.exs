@@ -1302,6 +1302,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
       start_editor(@original,
         file_path: path,
         project_root: dir,
+        rendering: :disabled,
         shell: :traditional,
         options_server: options,
         keep_observer: fn _, _ -> :unproven end,
@@ -1376,7 +1377,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     %Windows{active: source, map: map} = split.workspace.windows
     [other] = Map.keys(Map.delete(map, source))
 
-    send_gui_action(ctx, {:focus_window, other, map[other].accessibility_generation})
+    send_gui_action_sync(ctx, {:focus_window, other, map[other].accessibility_generation})
 
     Call.replace_state(ctx.editor, fn state ->
       buffers = Buffers.switch_to_pid(state.workspace.buffers, sibling)
@@ -1388,7 +1389,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
 
     state = editor_state(ctx)
     generation = state.workspace.windows.map[source].accessibility_generation
-    send_gui_action(ctx, {:focus_window, source, generation})
+    send_gui_action_sync(ctx, {:focus_window, source, generation})
     assert active_window_buffer(ctx) == buffer
     {%{ctx | buffer: buffer}, source, other, sibling}
   end

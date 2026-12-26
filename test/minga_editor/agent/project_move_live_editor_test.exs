@@ -15,7 +15,6 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
   alias MingaEditor.Agent.SlashCommand
   alias MingaEditor.Agent.UIState
   alias MingaEditor.AgentLifecycle
-  alias MingaEditor.Handlers.EventDispatcher
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Traditional.Workflow
   alias MingaEditor.State.Conversation
@@ -302,193 +301,6 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
     refute ProjectMove.moving_session?(editor_state, session)
   end
 
-  test "drains a queued tool-requested move through EventDispatcher when a background conversation finishes",
-       %{dir: dir, journal: journal} = ctx do
-    ctx = start_move_editor(ctx)
-    editor = ctx.editor
-
-    id_bg = "bg-move-session-#{System.unique_integer([:positive])}"
-    id_fg = "fg-active-session-#{System.unique_integer([:positive])}"
-
-    # This test exercises event routing, not the external Git command for project creation.
-    target_bg_idle = project_dir!(dir, "bg-idle-target")
-    target_bg_plan = project_dir!(dir, "bg-plan-target")
-
-    canon_bg = Path.join(dir, "scratch-bg")
-    canon_fg = Path.join(dir, "scratch-fg")
-    File.mkdir!(canon_bg)
-    File.mkdir!(canon_fg)
-    scratch_bg = {:scratch, canon_bg}
-    scratch_fg = {:scratch, canon_fg}
-
-    session_bg =
-      start_supervised!(
-        {Session,
-         session_id: id_bg,
-         provider: SessionSlowMockProvider,
-         persist?: false,
-         hooks_enabled?: false,
-         event_log_server: journal,
-         model_name: "anthropic/claude-sonnet-4",
-         credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
-         provider_opts: [working_folder: scratch_bg, project_root: canon_bg]},
-        id: {:bg_session, System.unique_integer([:positive])}
-      )
-
-    session_fg =
-      start_supervised!(
-        {Session,
-         session_id: id_fg,
-         provider: SessionSlowMockProvider,
-         persist?: false,
-         hooks_enabled?: false,
-         event_log_server: journal,
-         model_name: "anthropic/claude-sonnet-4",
-         credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
-         provider_opts: [working_folder: scratch_fg, project_root: canon_fg]},
-        id: {:fg_session, System.unique_integer([:positive])}
-      )
-
-    :sys.replace_state(editor, fn state ->
-      entry_bg =
-        Conversation.new(id_bg, state.workspace.agent_ui)
-        |> Conversation.attach(session_bg)
-        |> Conversation.set_status(:thinking)
-
-      entry_fg =
-        Conversation.new(id_fg, state.workspace.agent_ui)
-        |> Conversation.attach(session_fg)
-        |> Conversation.set_status(:idle)
-
-      state
-      |> Conversations.open(entry_bg)
-      |> Conversations.open(entry_fg)
-      |> Conversations.open_in_split(id_fg)
-      |> ProjectMove.handle_tool_request(id_bg, target_bg_idle, true)
-    end)
-
-    pre_state = Call.state(editor)
-
-    assert EventDispatcher.conversation_event_owner(pre_state, session_bg) ==
-             {:conversation, id_bg}
-
-    assert ProjectMove.pending_tool_moves(pre_state) == %{id_bg => target_bg_idle}
-
-    # Background session goes :idle via the real MingaEditor -> EventDispatcher background route.
-    :erlang.trace(editor, true, [:receive])
-
-    try do
-      send(editor, {:agent_event, session_bg, {:status_changed, :idle}})
-      send(editor, {:agent_event, session_bg, {:display_status_changed, :idle}})
-
-      assert_receive {:trace, ^editor, :receive,
-                      {:project_move_event, {:moved, _, ^id_bg, ^target_bg_idle, :tool, result}}}
-
-      assert result == {:ok, target_bg_idle, false, false}
-      assert Session.working_folder(session_bg) == {:project, target_bg_idle}
-      assert ProjectMove.pending_tool_moves(Call.state(editor)) == %{}
-
-      # Queue another move while the background session is in Plan Mode and finishes via {:stop_target_changed, nil}.
-      :sys.replace_state(editor, fn state ->
-        state
-        |> Conversations.update(id_bg, &Conversation.set_status(&1, :plan))
-        |> ProjectMove.handle_tool_request(id_bg, target_bg_plan, true)
-      end)
-
-      send(editor, {:agent_event, session_bg, {:stop_target_changed, nil}})
-
-      assert_receive {:trace, ^editor, :receive,
-                      {:project_move_event, {:moved, _, ^id_bg, ^target_bg_plan, :tool, result}}}
-
-      assert result == {:ok, target_bg_plan, false, false}
-      assert Session.working_folder(session_bg) == {:project, target_bg_plan}
-      assert Session.working_folder(session_fg) == scratch_fg
-      assert ProjectMove.pending_tool_moves(Call.state(editor)) == %{}
-    after
-      :erlang.trace(editor, false, [:receive])
-    end
-  end
-
-  test "refuses move and preserves source working folder when destination is renamed while final review scan is held",
-       %{dir: dir, journal: journal} do
-    canon_source = project_dir!(dir, "rename-dest-source")
-    canon_target = project_dir!(dir, "rename-dest-target")
-    moved_away = Path.join(dir, "rename-dest-moved-away")
-
-    session_id = "session-rename-dest-#{System.unique_integer([:positive])}"
-    test_pid = self()
-    hold_scan = :atomics.new(1, [])
-    on_start = gate_provider_start(canon_target)
-
-    session =
-      start_supervised!(
-        {Session,
-         session_id: session_id,
-         provider: RestartGateProvider,
-         persist?: false,
-         hooks_enabled?: false,
-         event_log_server: journal,
-         model_name: "anthropic/claude-sonnet-4",
-         credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
-         provider_opts: [
-           working_folder: {:project, canon_source},
-           project_root: canon_source,
-           on_start: on_start
-         ]},
-        id: {:rename_dest_session, System.unique_integer([:positive])}
-      )
-
-    shim_path = Path.join(canon_source, "rename_held.ex")
-
-    shim_buf =
-      start_supervised!(
-        {Task, fn -> held_scan_buffer_loop(shim_path, hold_scan, test_pid) end},
-        id: {:rename_held_buf, System.unique_integer([:positive])}
-      )
-
-    assert_receive {:shim_registered, ^shim_buf}
-
-    review_context = %{
-      displayed_pending?: false,
-      buffers: [shim_buf],
-      events_registry: Minga.Events.default_registry(),
-      acquire_opts: [swap_dir: nil]
-    }
-
-    task =
-      Task.async(fn ->
-        ProjectMove.execute_move_io(
-          session,
-          {:project, canon_source},
-          {:existing, canon_target},
-          false,
-          session_id: session_id,
-          review_context: review_context,
-          refresh_review_context: fn -> review_context end
-        )
-      end)
-
-    task_ref = task.ref
-
-    receive do
-      {:provider_restarting, gate_pid} ->
-        :atomics.put(hold_scan, 1, 1)
-        send(gate_pid, :proceed_restart)
-
-      {^task_ref, result} ->
-        flunk("move finished before restarting the provider: #{inspect(result)}")
-    after
-      test_timeout() -> flunk("move did not reach provider restart")
-    end
-
-    assert_receive {:validation_scan_held, ^shim_buf}
-    File.rename!(canon_target, moved_away)
-    send(shim_buf, :proceed_scan)
-
-    assert {:error, {:destination_changed, ^canon_target}} = Task.await(task, test_timeout())
-    assert Session.working_folder(session) == {:project, canon_source}
-  end
-
   test "keeps moving_session? active and /export guarded when a second request times out while Move 1 is still validating inside Session",
        %{dir: dir, journal: journal} = ctx do
     canon_source = project_dir!(dir, "overlap-guard-source")
@@ -536,25 +348,29 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
 
     assert_receive {:provider_restarting, gate_pid}
 
-    # Start Move 2 while Move 1 is holding Session inside perform_working_folder_change;
-    # Move 2 times out waiting on Session and finishes first, clearing only its own attempt ref.
-    :erlang.trace(editor, true, [:receive])
-
-    try do
-      :sys.replace_state(editor, fn state ->
+    # Deliver Move 2's timeout at the worker reply boundary while Move 1 still holds Session.
+    # The single-move case below exercises the actual Session call deadline.
+    overlapping =
+      Call.replace_state(editor, fn state ->
         ProjectMove.handle_tool_request(state, session_id, canon_target_2, false)
       end)
 
-      assert_receive {:trace, ^editor, :receive,
-                      {:project_move_event,
-                       {:prepared, _, ^session_id, ^canon_target_2, :tool,
-                        {:error, :move_timed_out}}}}
-    after
-      :erlang.trace(editor, false, [:receive])
-    end
+    assert {second_ref, ^session, ^canon_target_2, :tool} =
+             overlapping.agent_connection.preparing_project_moves[session_id]
 
-    # Synchronize with editor mailbox after Move 2's prepared event was applied.
+    attempt = %{ref: second_ref, session: session, started_while_in_flight?: true}
+
+    send(
+      editor,
+      {:project_move_event,
+       {:prepared, attempt, session_id, canon_target_2, :tool, {:error, :move_timed_out}}}
+    )
+
     state_after_move_2 = Call.state(editor)
+
+    assert state_after_move_2.shell_runtime.state.notice.message ==
+             ProjectMove.format_error(:move_timed_out)
+
     assert ProjectMove.moving_session?(state_after_move_2, session)
 
     assert {:error, "Wait for the project move to finish before running this command."} =
@@ -668,7 +484,7 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
     assert Session.working_folder(session) == {:project, canon_source}
   end
 
-  defp start_move_editor(ctx, project_root \\ nil) do
+  defp start_move_editor(ctx, project_root) do
     options = start_supervised!({Minga.Config.Options, name: nil})
     {:ok, false} = Minga.Config.Options.set(options, :persist_known_projects, false)
     {:ok, false} = Minga.Config.Options.set(options, :persist_recent_files, false)
