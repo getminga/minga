@@ -11,13 +11,25 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
   alias Minga.Config.Options
   alias Minga.Test.{Call, ScopedInputHelpers, TurnRequestDriver}
   alias MingaAgent.Session
-  alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget}
+  alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget, QueuedInputSummary}
   alias MingaAgent.Test.ModelSelectionFixture
   alias MingaAgent.ToolApproval.{Preview, Public, Target}
-  alias MingaEditor.Agent.{DraftSave, PromptBuffer, QueueSurface, QueueWorkflow, Tasks, UIState}
+
+  alias MingaEditor.Agent.{
+    DraftSave,
+    PromptBuffer,
+    QueueSurface,
+    QueueWorkflow,
+    Tasks,
+    TurnRequest,
+    UIState
+  }
+
+  alias MingaEditor.CommandStateHelpers
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.FocusOwner
+  alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Input.Router
   alias MingaEditor.State.{Conversations, Interaction}
   alias MingaEditor.Shell.Traditional.{Modeline, Workflow}
@@ -284,220 +296,162 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
              MingaEditor.Shell.Traditional.State.agent(editor_state(ctx).shell_runtime.state)
   end
 
-  test "a pending dd never removes the next row if the first row leaves", %{
-    editor_ctx: ctx,
-    session: session
-  } do
-    send_keys_async(ctx, "start")
-    send_key_sync(ctx, 13, @cmd)
-    await_working(ctx)
-    queue(ctx, "first")
-    queue(ctx, "second")
-    send_keys_sync(ctx, "<Esc><Esc><SPC>mq")
-    state = await_queue(ctx, ["first", "second"], [])
+  @tag :input_boundary
+  test "a pending dd never removes the next row if the first row leaves" do
+    first = queue_row(1, :follow_up, "first")
+    second = queue_row(2, :follow_up, "second")
 
-    %{origin: {_, ^session, record}, contents: %{pending: [first, _]}} =
-      state.workspace.agent_ui.queue
+    state =
+      input_queue()
+      |> open_input_queue([first, second])
+      |> press(["d"])
+      |> refresh_input_queue([second], [first])
+      |> press(["d"])
 
-    send_keys_sync(ctx, "d")
-    assert {:ok, 0} = Session.change_queued_input(session, record, first.identity, :remove)
-    await_queue(ctx, ["second"], ["first"])
+    assert state.shell_runtime.state.notice.message ==
+             "That queued message changed. Review it before trying again."
 
-    send_keys_sync(ctx, "d")
-    assert notice_message(ctx) == "That queued message changed. Review it before trying again."
-    assert Session.get_queued_messages(session) == {[], ["second"]}
+    assert QueueSurface.selected(state.workspace.agent_ui.queue) == second
+    refute EffectScheduler.active?(state.effect_scheduler, QueueWorkflow)
   end
 
-  test "q returns from an empty queue to the transcript and Enter returns to the composer", %{
-    editor_ctx: ctx
-  } do
-    send_keys_sync(ctx, "<Esc><Esc><SPC>mq")
-    assert FocusOwner.derive(await_queue(ctx, [], [])).surface == :queue
+  @tag :input_boundary
+  test "q returns from an empty queue to the transcript and Enter returns to the composer" do
+    queue = input_queue() |> open_input_queue([])
+    assert FocusOwner.derive(queue).surface == :queue
 
-    send_keys_sync(ctx, "q")
-    state = editor_state(ctx)
-    assert FocusOwner.derive(state).surface == :agent
-    refute state.workspace.agent_ui.panel.input_focused
+    transcript = press(queue, ["q"])
+    assert FocusOwner.derive(transcript).surface == :agent
+    refute transcript.workspace.agent_ui.panel.input_focused
 
-    send_keys_sync(ctx, "<SPC>mq<CR>")
-    state = editor_state(ctx)
-    assert FocusOwner.derive(state).surface == :agent
-    assert state.workspace.agent_ui.panel.input_focused
+    composer = transcript |> press([" mq"]) |> read_input_queue([], []) |> press([13])
+    assert FocusOwner.derive(composer).surface == :agent
+    assert composer.workspace.agent_ui.panel.input_focused
   end
 
-  @tag :rendered
-  test "clicking select on an unfocused queue focuses *minga-queue* and q returns to the composer",
-       %{editor_ctx: ctx, session: session} do
-    send_keys_async(ctx, "start")
-    send_key_sync(ctx, 13, @cmd)
-    await_working(ctx)
+  @tag :input_boundary
+  test "clicking select on an unfocused queue focuses *minga-queue* and q returns to the composer" do
+    first = queue_row(1, :follow_up, "first")
+    second = queue_row(2, :follow_up, "second")
+    state = input_queue() |> refresh_input_queue([first, second], [])
+    refute QueueSurface.focused?(state.workspace.agent_ui.queue)
 
-    queue(ctx, "first")
-    queue(ctx, "second")
+    focused = click_queue(state, :select, second.identity)
+    assert FocusOwner.derive(focused).surface == :queue
+    assert QueueSurface.selected(focused.workspace.agent_ui.queue) == second
 
-    %{
-      origin: {_, ^session, _} = origin,
-      contents: %{pending: [first, _second]}
-    } =
-      wait_until(
-        ctx,
-        fn s ->
-          match?(%{contents: %{pending: [_, _]}}, s.workspace.agent_ui.queue)
-        end,
-        message: "expected two queued messages in unfocused queue"
-      ).workspace.agent_ui.queue
-
-    {workspace, record} = QueueSurface.control_origin(origin)
-
-    send_gui_action(
-      ctx,
-      {:agent_queue_action, {workspace, record}, :select, first.identity, nil}
-    )
-
-    focused_state =
-      wait_until(
-        ctx,
-        fn s ->
-          QueueSurface.focused?(s.workspace.agent_ui.queue) and
-            s.workspace.agent_ui.queue.selected_id == elem(first.identity, 0)
-        end,
-        message: "expected :select click on unfocused queue to focus *minga-queue*"
-      )
-
-    assert FocusOwner.derive(focused_state).surface == :queue
-
-    send_keys_sync(ctx, "q")
-
-    returned_state =
-      wait_until(
-        ctx,
-        fn s -> not QueueSurface.focused?(s.workspace.agent_ui.queue) end,
-        message: "expected q to return focus from queue to composer"
-      )
-
-    assert FocusOwner.derive(returned_state).surface == :agent
-    assert returned_state.workspace.agent_ui.panel.input_focused
+    returned = press(focused, ["q"])
+    assert FocusOwner.derive(returned).surface == :agent
+    assert returned.workspace.agent_ui.panel.input_focused
   end
 
-  @tag :rendered
-  test "a queue click cannot remove a row with a stale conversation or revision", %{
-    editor_ctx: ctx,
-    session: session
-  } do
-    send_keys_async(ctx, "start")
-    send_key_sync(ctx, 13, @cmd)
-    await_working(ctx)
-    queue(ctx, "first")
-    queue(ctx, "second")
-    queue(ctx, "third")
-    send_keys_sync(ctx, "<Esc><Esc><SPC>mq")
+  @tag :input_boundary
+  test "a queue click cannot remove a row with a stale conversation or revision" do
+    first = queue_row(1, :follow_up, "first")
+    second = queue_row(2, :follow_up, "second")
+    third = queue_row(3, :follow_up, "third")
+    state = input_queue() |> open_input_queue([first, second, third])
+    assert QueueSurface.selected(state.workspace.agent_ui.queue) == first
 
-    state = await_queue(ctx, ["first", "second", "third"], [])
-
-    %{
-      origin: {_, ^session, _} = origin,
-      contents: %{pending: [first, second, _third]}
-    } = state.workspace.agent_ui.queue
-
-    {first_id, _revision} = first.identity
-    assert state.workspace.agent_ui.queue.selected_id == first_id
-
+    {workspace, record} = queue_control_origin(state)
     {id, revision} = second.identity
-    {workspace, record} = QueueSurface.control_origin(origin)
 
-    send_gui_action(
-      ctx,
-      {:agent_queue_action, {workspace, record <> "-stale"}, :remove, {id, revision}, nil}
-    )
+    assert GuiActionHandler.dispatch(
+             state,
+             {:agent_queue_action, {workspace, record <> "-stale"}, :remove, second.identity, nil}
+           ) == state
 
-    send_gui_action(
-      ctx,
-      {:agent_queue_action, {workspace, record}, :remove, {id, revision + 1}, nil}
-    )
+    assert click_queue(state, :remove, {id, revision + 1}) == state
+    refute EffectScheduler.active?(state.effect_scheduler, QueueWorkflow)
 
-    assert Session.get_queued_messages(session) == {[], ["first", "second", "third"]}
+    state =
+      state
+      |> click_queue(:remove, second.identity)
+      |> finish_queue_call({:change_queued_input, record, second.identity, :remove}, {:ok, 0})
+      |> refresh_input_queue([first, third], [second])
 
-    send_gui_action(ctx, {:agent_queue_action, {workspace, record}, :remove, {id, revision}, nil})
-    state = await_queue(ctx, ["first", "third"], ["second"])
-    assert state.workspace.agent_ui.queue.selected_id == first_id
-    assert Session.get_queued_messages(session) == {[], ["first", "third"]}
+    assert QueueSurface.selected(state.workspace.agent_ui.queue) == first
+
+    assert state.workspace.agent_ui.queue.contents == %{
+             pending: [first, third],
+             removed: [second]
+           }
   end
 
-  @tag :rendered
-  test "keyboard and pointer put a message back into its empty queue from the other queue", %{
-    editor_ctx: ctx,
-    session: session
-  } do
-    send_keys_async(ctx, "start")
-    send_key_sync(ctx, 13, @cmd)
-    await_working(ctx)
-    assert {:queued, :steering} = Session.send_prompt(session, "steer")
-    queue(ctx, "later")
-    send_keys_sync(ctx, "<Esc><Esc><SPC>mq")
-    await_queue(ctx, ["steer", "later"], [])
+  @tag :input_boundary
+  test "keyboard and pointer put a message back into its empty queue from the other queue" do
+    anchor = queue_row(1, :steering, "steer")
+    later = queue_row(2, :follow_up, "later")
+    state = input_queue() |> open_input_queue([anchor, later])
+    record = Conversations.focused_id(state)
+    remove = {:change_queued_input, record, later.identity, :remove}
 
-    send_keys_sync(ctx, "jdd")
-    await_queue(ctx, ["steer"], ["later"])
-    send_keys_sync(ctx, "P")
-    await_queue(ctx, ["steer", "later"], [])
+    place =
+      {:place_queued_input, record, later.identity, {:removed, {:empty_queue, anchor.identity}}}
 
-    send_keys_sync(ctx, "jdd")
+    state =
+      state
+      |> press(["jdd"])
+      |> finish_queue_call(remove, {:ok, 0})
+      |> refresh_input_queue([anchor], [later])
+      |> press(["P"])
+      |> finish_queue_call(place, :ok)
+      |> refresh_input_queue([anchor, later], [])
+      |> press(["jdd"])
+      |> finish_queue_call(remove, {:ok, 0})
+      |> refresh_input_queue([anchor], [later])
 
-    assert %{
-             origin: {_, ^session, _} = origin,
-             contents: %{pending: [anchor], removed: [removed]}
-           } = await_queue(ctx, ["steer"], ["later"]).workspace.agent_ui.queue
+    restored =
+      state
+      |> click_queue(:paste_after, anchor.identity, later.identity)
+      |> finish_queue_call(place, :ok)
+      |> refresh_input_queue([anchor, later], [])
 
-    target = QueueSurface.control_origin(origin)
-
-    send_gui_action(
-      ctx,
-      {:agent_queue_action, target, :paste_after, anchor.identity, removed.identity}
-    )
-
-    await_queue(ctx, ["steer", "later"], [])
-    assert Session.get_queued_messages(session) == {["steer"], ["later"]}
+    assert restored.workspace.agent_ui.queue.contents == %{pending: [anchor, later], removed: []}
+    refute EffectScheduler.active?(restored.effect_scheduler, TurnRequest)
   end
 
-  @tag :rendered
-  test "clicking put back with nothing waiting restores only the exact removed message", %{
-    editor_ctx: ctx,
-    session: session
-  } do
-    send_keys_async(ctx, "start")
-    send_key_sync(ctx, 13, @cmd)
-    await_working(ctx)
-    queue(ctx, "only")
-    send_keys_sync(ctx, "<Esc><Esc><SPC>mq")
-    await_queue(ctx, ["only"], [])
-    send_keys_sync(ctx, "dd")
+  @tag :input_boundary
+  test "clicking put back with nothing waiting restores only the exact removed message" do
+    only = queue_row(1, :follow_up, "only")
+    state = input_queue() |> open_input_queue([only])
+    {workspace, record} = queue_control_origin(state)
 
-    %{origin: origin, contents: %{removed: [removed]}} =
-      queue = await_queue(ctx, [], ["only"]).workspace.agent_ui.queue
+    state =
+      state
+      |> press(["dd"])
+      |> finish_queue_call({:change_queued_input, record, only.identity, :remove}, {:ok, 0})
+      |> refresh_input_queue([], [only])
 
+    queue = state.workspace.agent_ui.queue
     assert QueueSurface.selected(queue) == nil
-    assert QueueSurface.restorable(queue) == removed
+    assert QueueSurface.restorable(queue) == only
 
-    target = QueueSurface.control_origin(origin)
-    {id, revision} = removed.identity
+    {id, revision} = only.identity
 
     for stale <- [{id, revision + 1}, {id + 100, revision}] do
-      send_gui_action(ctx, {:agent_queue_action, target, :paste_after, nil, stale})
+      assert click_queue(state, :paste_after, nil, stale) == state
     end
 
-    send_gui_action(
-      ctx,
-      {:agent_queue_action, {elem(target, 0), "other"}, :paste_after, nil, removed.identity}
-    )
+    assert GuiActionHandler.dispatch(
+             state,
+             {:agent_queue_action, {workspace, "other"}, :paste_after, nil, only.identity}
+           ) == state
 
-    assert Session.get_queued_messages(session) == {[], []}
-    await_queue(ctx, [], ["only"])
+    refute EffectScheduler.active?(state.effect_scheduler, QueueWorkflow)
 
-    send_gui_action(ctx, {:agent_queue_action, target, :paste_before, nil, removed.identity})
-    state = await_queue(ctx, ["only"], [])
-    assert Session.get_queued_messages(session) == {[], ["only"]}
-    assert FocusOwner.derive(state).surface == :queue
-    assert user_messages(session) == ["start"]
+    restored =
+      state
+      |> click_queue(:paste_before, nil, only.identity)
+      |> finish_queue_call(
+        {:place_queued_input, record, only.identity, {:removed, {:empty_queue, nil}}},
+        :ok
+      )
+      |> refresh_input_queue([only], [])
+
+    assert restored.workspace.agent_ui.queue.contents == %{pending: [only], removed: []}
+    assert FocusOwner.derive(restored).surface == :queue
+    refute EffectScheduler.active?(restored.effect_scheduler, TurnRequest)
   end
 
   test "after a stop, put back before and after restore the exact message and q returns to the unchanged composer",
@@ -739,6 +693,10 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     owner = self()
     session = spawn_link(fn -> composer_peer(owner) end)
     on_exit(fn -> send(session, :stop) end)
+    input_composer_state(options, session)
+  end
+
+  defp input_composer_state(options, session) do
     selection = ModelSelectionFixture.selection()
 
     state =
@@ -766,6 +724,57 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     Workflow.install_agent_ui(state, ui)
   end
 
+  defp input_queue do
+    tasks = start_supervised!(Task.Supervisor)
+    scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
+    :ok = EffectScheduler.attach(scheduler, self())
+    options = start_supervised!({Options, name: nil})
+    state = input_composer_state(options, self())
+    ui = state.workspace.agent_ui
+    ui = UIState.project_connection(ui, %{ui.connection | persistent_drafts?: true})
+
+    state
+    |> Map.put(:effect_scheduler, scheduler)
+    |> Workflow.install_agent_ui(ui)
+    |> load_input_draft()
+  end
+
+  defp queue_row(id, kind, text) do
+    %QueuedInputSummary{identity: {id, 1}, kind: kind, preview: text, attachment_count: 0}
+  end
+
+  defp open_input_queue(state, pending),
+    do: state |> press([27, 27, " mq"]) |> read_input_queue(pending, [])
+
+  defp refresh_input_queue(state, pending, removed),
+    do: state |> QueueWorkflow.refresh(self()) |> read_input_queue(pending, removed)
+
+  defp read_input_queue(state, pending, removed) do
+    record = Conversations.focused_id(state)
+
+    finish_queue_call(
+      state,
+      {:queue_contents, record},
+      {:ok, %{pending: pending, removed: removed}}
+    )
+  end
+
+  defp finish_queue_call(state, request, reply) do
+    assert_receive {:"$gen_call", from, ^request}
+    GenServer.reply(from, reply)
+    CommandStateHelpers.settle_effects(state, QueueWorkflow)
+  end
+
+  defp queue_control_origin(state),
+    do: QueueSurface.control_origin(state.workspace.agent_ui.queue.origin)
+
+  defp click_queue(state, action, row, source \\ nil) do
+    GuiActionHandler.dispatch(
+      state,
+      {:agent_queue_action, queue_control_origin(state), action, row, source}
+    )
+  end
+
   defp press(state, keys) do
     Enum.reduce(keys, state, fn
       {cp, mods}, acc ->
@@ -790,24 +799,26 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
       |> press(["start", {13, @cmd}])
       |> acknowledge_send(:prompt, "start", {:sent, {record, "turn", 1}})
 
-    ui = started.workspace.agent_ui
+    assert {:noreply, working} =
+             MingaEditor.handle_info(
+               {:agent_event, session, {:status_changed, :thinking}},
+               load_input_draft(started)
+             )
+
+    working
+  end
+
+  defp load_input_draft(state) do
+    ui = state.workspace.agent_ui
     buffer = ui.panel.prompt_buffer
     marker = Buffer.inspection_marker(buffer)
 
     save =
-      {session, record}
+      {Conversations.session(state), Conversations.focused_id(state)}
       |> DraftSave.loading(buffer, make_ref(), marker)
       |> DraftSave.loaded(0, marker, nil)
 
-    started = Workflow.install_agent_ui(started, UIState.project_draft_save(ui, save))
-
-    assert {:noreply, working} =
-             MingaEditor.handle_info(
-               {:agent_event, session, {:status_changed, :thinking}},
-               started
-             )
-
-    working
+    Workflow.install_agent_ui(state, UIState.project_draft_save(ui, save))
   end
 
   defp acknowledge_queue(state, kind, text, sequence, revision) do
