@@ -79,6 +79,7 @@ runs:
       id: erts-cache
       uses: actions/cache/restore@v6
       with:
+        # Cache versions include the exact paths and their order. Keep these aligned with release.yml.
         path: |
           ${{ runner.temp }}/erts-input/erts.tar.gz
           ${{ runner.temp }}/erts-input/receipt.json
