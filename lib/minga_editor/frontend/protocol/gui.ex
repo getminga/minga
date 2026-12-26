@@ -2122,10 +2122,10 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
     do: row_id > 0 and aux_id in 0..0xFFFF_FFFF and payload == ""
 
   defp valid_surface_action_payload?(192, "composer_change", row_id, aux_id, _payload),
-    do: row_id == 0 and aux_id == 0
+    do: row_id == 0 and aux_id in 0..0xFFFF_FFFF
 
   defp valid_surface_action_payload?(193, "change", row_id, aux_id, _payload),
-    do: row_id == 0 and aux_id == 0
+    do: row_id == 0 and aux_id in 0..0xFFFF_FFFF
 
   defp valid_surface_action_payload?(194, "select_step", row_id, aux_id, payload),
     do: row_id == 0 and aux_id == 0 and byte_size(payload) in 1..255

@@ -202,6 +202,8 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
       note: truncate_utf8(note, @max_detail_bytes),
       composer_focused?: home.composer_focused?,
       composer_text: "",
+      composer_generation: home.composer_generation,
+      composer_acknowledged_edit_seq: home.composer_acknowledged_edit_seq,
       composer_target_label: composer_target_label,
       composer_is_scratch?: composer_is_scratch?,
       composer_placeholder:

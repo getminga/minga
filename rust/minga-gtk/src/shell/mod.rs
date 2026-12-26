@@ -10,6 +10,7 @@
 
 pub mod chrome;
 pub mod composition;
+pub mod focus;
 pub mod intents;
 pub mod keys;
 pub mod notifications;

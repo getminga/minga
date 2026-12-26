@@ -590,6 +590,166 @@ defmodule MingaEditor.ProjectHomeTest do
     assert editor_state(editor).shell_runtime.state.modal == :none
   end
 
+  test "new_project_modal_submit validates empty, invalid, unchanged, and stale payloads safely",
+       ctx do
+    editor = open_home(ctx)
+    send_keys_sync(editor, "<Space>pn")
+
+    send(editor.editor, {:minga_input, {:gui_action, :new_project_modal_submit}})
+    assert {:new_project, empty} = editor_state(editor).shell_runtime.state.modal
+    assert empty.path_text == ""
+    assert empty.error == ""
+    refute empty.submitting?
+    refute empty.can_submit?
+
+    send(editor.editor, {:minga_input, {:gui_action, {:new_project_modal_change, "~"}}})
+    assert {:new_project, broad} = editor_state(editor).shell_runtime.state.modal
+    assert broad.error != ""
+    refute broad.can_submit?
+
+    send(editor.editor, {:minga_input, {:gui_action, :new_project_modal_submit}})
+    assert {:new_project, unchanged} = editor_state(editor).shell_runtime.state.modal
+    assert unchanged.path_text == "~"
+    assert unchanged.error == broad.error
+    refute unchanged.submitting?
+    refute unchanged.can_submit?
+
+    # Even if cached error/can_submit? fields are stale, submit re-validates payload.path_text.
+    stale_payload = %MingaEditor.State.ModalOverlay.NewProject{
+      path_text: "relative/app",
+      error: "",
+      can_submit?: false,
+      submitting?: false
+    }
+
+    Call.replace_state(editor.editor, fn state ->
+      MingaEditor.Shell.Traditional.ModalWorkflow.transition(
+        state,
+        {:new_project, stale_payload}
+      )
+    end)
+
+    send(editor.editor, {:minga_input, {:gui_action, :new_project_modal_submit}})
+    assert {:new_project, revalidated} = editor_state(editor).shell_runtime.state.modal
+    assert revalidated.path_text == "relative/app"
+    assert revalidated.error != ""
+    refute revalidated.submitting?
+    refute revalidated.can_submit?
+  end
+
+  test "surface_action_payload aux_id echoes edit_seq for Home and New project modal and bumps generation on resets",
+       ctx do
+    editor = open_home(ctx)
+    lp0 = editor_state(editor).workspace.launchpad
+    assert lp0.composer_generation == 0
+    assert lp0.composer_acknowledged_edit_seq == 0
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 5, "hello"}}}
+    )
+
+    lp1 = editor_state(editor).workspace.launchpad
+    assert lp1.composer_text == "hello"
+    assert lp1.composer_generation == 0
+    assert lp1.composer_acknowledged_edit_seq == 5
+
+    oversized = String.duplicate("a", Minga.RenderModel.UI.EmptyState.max_composer_bytes() + 1)
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 6, oversized}}}
+    )
+
+    lp2 = editor_state(editor).workspace.launchpad
+    assert lp2.composer_text == "hello"
+    assert lp2.composer_generation == 1
+    assert lp2.composer_acknowledged_edit_seq == 0
+
+    # Clearing the composer bumps generation and resets acknowledged_edit_seq.
+    cleared = MingaEditor.State.Launchpad.clear_composer(lp2)
+    assert cleared.composer_generation == 2
+    assert cleared.composer_acknowledged_edit_seq == 0
+
+    send_keys_sync(editor, "<Space>pn")
+    assert {:new_project, modal0} = editor_state(editor).shell_runtime.state.modal
+    assert modal0.generation > 0
+    assert modal0.acknowledged_edit_seq == 0
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action_payload, 193, 1, "change", 0, 3, "/"}}}
+    )
+
+    assert {:new_project, modal1} = editor_state(editor).shell_runtime.state.modal
+    assert modal1.path_text == "/"
+    assert modal1.error != ""
+    assert modal1.generation == modal0.generation
+    assert modal1.acknowledged_edit_seq == 3
+
+    # Validation failure on submit keeps generation and acknowledged_edit_seq unchanged.
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 193, 1, "submit", 0}}}
+    )
+
+    assert {:new_project, modal2} = editor_state(editor).shell_runtime.state.modal
+    assert modal2.generation == modal0.generation
+    assert modal2.acknowledged_edit_seq == 3
+
+    # Async submit failure bumps generation and resets acknowledged_edit_seq.
+    failed = MingaEditor.State.ModalOverlay.NewProject.fail(modal2, "Could not create /.")
+    assert failed.generation == modal0.generation + 1
+    assert failed.acknowledged_edit_seq == 0
+  end
+
+  test "show_home/1, enter_home/2, and enter_empty_state/2 bump composer_generation when replacing an active Home",
+       ctx do
+    editor = open_home(ctx)
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 5, "hello"}}}
+    )
+
+    state = editor_state(editor)
+    assert state.workspace.launchpad.composer_generation == 0
+    assert state.workspace.launchpad.composer_acknowledged_edit_seq == 5
+
+    # show_home/1 replacing an active Home bumps composer_generation so visible frontends adopt "".
+    replaced = MingaEditor.State.show_home(state)
+    assert replaced.workspace.launchpad.composer_text == ""
+    assert replaced.workspace.launchpad.composer_generation == 1
+    assert replaced.workspace.launchpad.composer_acknowledged_edit_seq == 0
+
+    # enter_home/2 and enter_empty_state/2 bump further when replacing again, and wrap u32 max to 1.
+    wrapped_ws =
+      MingaEditor.Session.State.set_launchpad(replaced.workspace, %{
+        replaced.workspace.launchpad
+        | composer_generation: 0xFFFF_FFFF,
+          composer_acknowledged_edit_seq: 9
+      })
+
+    wrapped_home = MingaEditor.Session.State.enter_home(wrapped_ws, project_root: ctx.root)
+    assert wrapped_home.launchpad.composer_generation == 1
+    assert wrapped_home.launchpad.composer_acknowledged_edit_seq == 0
+
+    wrapped_empty =
+      MingaEditor.Session.State.enter_empty_state(wrapped_ws, project_root: ctx.root)
+
+    assert wrapped_empty.launchpad.composer_generation == 1
+    assert wrapped_empty.launchpad.composer_acknowledged_edit_seq == 0
+
+    # Cold start (nil launchpad) stays at generation 0 so initial frames omit trailing bytes.
+    cold_ws = MingaEditor.Session.State.set_launchpad(state.workspace, nil)
+    cold_home = MingaEditor.Session.State.enter_home(cold_ws, project_root: ctx.root)
+    assert cold_home.launchpad.composer_generation == 0
+    assert cold_home.launchpad.composer_acknowledged_edit_seq == 0
+  end
+
   test "mismatched offer on singleton surfaces 192 and 193 leaves Home and New project modal unchanged",
        ctx do
     editor = open_home(ctx)

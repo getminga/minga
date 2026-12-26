@@ -112,7 +112,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
                       (tuple_size(action) == 7 and elem(action, 0) == :surface_action_payload and
                          elem(action, 1) == 193 and elem(action, 2) == 1 and
                          elem(action, 3) == "change" and elem(action, 4) == 0 and
-                         elem(action, 5) == 0))
+                         elem(action, 5) in 0..0xFFFF_FFFF))
 
   @doc """
   Dispatches a GUI action to the appropriate handler clause.
@@ -629,10 +629,11 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   defp dispatch_action(
          state,
-         {:surface_action_payload, 192, 1, "composer_change", 0, 0, text}
-       ) do
+         {:surface_action_payload, 192, 1, "composer_change", 0, aux_id, text}
+       )
+       when aux_id in 0..0xFFFF_FFFF do
     if EmptyStateBuilder.home_actionable?(state) do
-      Commands.Launchpad.change_composer(state, text)
+      Commands.Launchpad.change_composer(state, text, aux_id)
     else
       state
     end
@@ -648,9 +649,10 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   defp dispatch_action(
          state,
-         {:surface_action_payload, 193, 1, "change", 0, 0, path_text}
-       ),
-       do: Commands.Launchpad.new_project_modal_change(state, path_text)
+         {:surface_action_payload, 193, 1, "change", 0, aux_id, path_text}
+       )
+       when aux_id in 0..0xFFFF_FFFF,
+       do: Commands.Launchpad.new_project_modal_change(state, path_text, aux_id)
 
   defp dispatch_action(state, {:surface_action, 194, 1, action_id, row_id}),
     do: dispatch_onboarding_surface_action(state, action_id, row_id)

@@ -127,21 +127,24 @@ defmodule MingaEditor.Commands.Launchpad do
   def toggle_composer_focus(state), do: state
 
   @doc "Replaces the `*home*` prompt composer draft text."
-  @spec change_composer(state(), String.t()) :: state()
-  def change_composer(%{workspace: %{launchpad: %Launchpad{} = home}} = state, text)
-      when is_binary(text) do
-    case Launchpad.set_composer_text_checked(home, text) do
+  @spec change_composer(state(), String.t(), non_neg_integer()) :: state()
+  def change_composer(state, text, edit_seq \\ 0)
+
+  def change_composer(%{workspace: %{launchpad: %Launchpad{} = home}} = state, text, edit_seq)
+      when is_binary(text) and is_integer(edit_seq) and edit_seq in 0..0xFFFF_FFFF do
+    case Launchpad.set_composer_text_checked(home, text, edit_seq) do
       {:ok, updated} ->
         put_home(state, updated)
 
       {:error, :composer_limit_exceeded} ->
         state
+        |> put_home(Launchpad.bump_composer_generation(home))
         |> NoticeWorkflow.publish(Launchpad.composer_limit_notice())
         |> EditorState.reset_frontend_render_state()
     end
   end
 
-  def change_composer(state, _text), do: state
+  def change_composer(state, _text, _edit_seq), do: state
 
   @doc "Appends a newline to the `*home*` prompt composer draft text."
   @spec insert_composer_newline(state()) :: state()
@@ -317,24 +320,27 @@ defmodule MingaEditor.Commands.Launchpad do
   @spec review(state()) :: state()
   def review(state), do: Commands.execute(state, :task_review)
 
-  @doc "Updates `path_text` on the open window-level New project modal."
-  @spec new_project_modal_change(state(), String.t()) :: state()
+  @doc "Updates `path_text` on the open window-level New project modal while not submitting."
+  @spec new_project_modal_change(state(), String.t(), non_neg_integer()) :: state()
+  def new_project_modal_change(state, path_text, edit_seq \\ 0)
+
   def new_project_modal_change(
         %{
           shell_runtime: %Runtime{
             state: %{modal: {:new_project, %NewProjectPayload{submitting?: false} = payload}}
           }
         } = state,
-        path_text
+        path_text,
+        edit_seq
       )
-      when is_binary(path_text) do
+      when is_binary(path_text) and is_integer(edit_seq) and edit_seq in 0..0xFFFF_FFFF do
     ModalWorkflow.transition(
       state,
-      {:new_project, NewProjectPayload.update_path(payload, path_text)}
+      {:new_project, NewProjectPayload.update_path(payload, path_text, edit_seq)}
     )
   end
 
-  def new_project_modal_change(state, _path_text), do: state
+  def new_project_modal_change(state, _path_text, _edit_seq), do: state
 
   @doc "Submits the open window-level New project modal via `ProjectMove.start_create_project/2`."
   @spec new_project_modal_submit(state()) :: state()
