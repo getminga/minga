@@ -91,25 +91,33 @@ defmodule MingaAgent.ModelGateway.ChatCompletionsTest do
     send(server, :close)
   end
 
+  @tag timeout: 3_000
   test "a catalog deadline cannot be extended by continued body data" do
+    test = self()
+
     base_url =
       gateway(fn conn ->
-        conn = conn |> send_chunked(200) |> write_chunk(~s({"data":[]}))
-
-        Enum.reduce_while(1..5, conn, fn _, conn ->
-          Process.send_after(self(), :catalog_tick, 1_000)
-
-          receive do
-            :catalog_tick ->
-              case chunk(conn, " ") do
-                {:ok, conn} -> {:cont, conn}
-                {:error, _reason} -> {:halt, conn}
-              end
-          end
-        end)
+        conn = conn |> send_chunked(200) |> write_chunk(~s({"data":[]})) |> write_chunk(" ")
+        send(test, {:catalog_streaming, self()})
+        continue_catalog(conn)
       end)
 
-    assert ChatCompletions.list_models(base_url, @token) == {:error, :unavailable}
+    # The socket timeout remains four seconds. Only the overall deadline can end this request first.
+    assert ChatCompletions.list_models(base_url, @token, 500) == {:error, :unavailable}
+    assert_received {:catalog_streaming, server}
+    send(server, :close)
+  end
+
+  defp continue_catalog(conn) do
+    receive do
+      :close -> conn
+    after
+      25 ->
+        case chunk(conn, " ") do
+          {:ok, conn} -> continue_catalog(conn)
+          {:error, _reason} -> conn
+        end
+    end
   end
 
   test "streams text and reassembles interleaved tool calls, then sends their results" do

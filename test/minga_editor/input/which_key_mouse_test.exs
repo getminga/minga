@@ -5,7 +5,7 @@ defmodule MingaEditor.Input.WhichKeyMouseTest do
   The frontends send these as `gui_action`s; the BEAM checks each against the open panel's path, so a click on a panel that has changed does nothing.
   """
 
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Test.Call
   alias MingaEditor.Shell.Runtime
@@ -43,7 +43,7 @@ defmodule MingaEditor.Input.WhichKeyMouseTest do
   test "the mode pill opens top-level which-key at once, without waiting for the pause" do
     ctx = start_editor("hello")
 
-    send_gui_action(ctx, {:execute_command, "which_key_open"})
+    send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
     assert shown_path(ctx) == "SPC"
 
     # The keys typed next walk the leader the pill opened.
@@ -54,29 +54,29 @@ defmodule MingaEditor.Input.WhichKeyMouseTest do
 
   test "a row presses its key, the breadcrumb goes back up, and a stale click does nothing" do
     ctx = start_editor("hello")
-    send_gui_action(ctx, {:execute_command, "which_key_open"})
+    send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
 
-    send_gui_action(ctx, {:which_key_press, "SPC", ?a, 0})
+    send_gui_action_sync(ctx, {:which_key_press, "SPC", ?a, 0})
     assert shown_path(ctx) == "SPC a"
 
     # A row from the SPC panel, clicked after the panel moved on: nothing happens.
-    send_gui_action(ctx, {:which_key_press, "SPC", ?f, 0})
+    send_gui_action_sync(ctx, {:which_key_press, "SPC", ?f, 0})
     assert shown_path(ctx) == "SPC a"
 
-    send_gui_action(ctx, {:which_key_press, "SPC a", ?x, 0})
+    send_gui_action_sync(ctx, {:which_key_press, "SPC a", ?x, 0})
     assert shown_path(ctx) == "SPC a x"
 
-    send_gui_action(ctx, {:which_key_back, "SPC"})
+    send_gui_action_sync(ctx, {:which_key_back, "SPC"})
     assert shown_path(ctx) == "SPC"
     assert buffer_content(ctx) == "hello"
   end
 
   test "a command row runs its command and closes which-key" do
     ctx = start_editor("hello")
-    send_gui_action(ctx, {:execute_command, "which_key_open"})
+    send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
 
-    send_gui_action(ctx, {:which_key_press, "SPC", ?f, 0})
-    send_gui_action(ctx, {:which_key_press, "SPC f", ?f, 0})
+    send_gui_action_sync(ctx, {:which_key_press, "SPC", ?f, 0})
+    send_gui_action_sync(ctx, {:which_key_press, "SPC f", ?f, 0})
 
     assert picker_open?(ctx)
     assert shown_path(ctx) == nil
@@ -86,7 +86,7 @@ defmodule MingaEditor.Input.WhichKeyMouseTest do
     ctx = start_editor("hello")
     send_keys_sync(ctx, "i")
 
-    send_gui_action(ctx, {:execute_command, "which_key_open"})
+    send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
     assert shown_path(ctx) == "SPC"
 
     send_keys_sync(ctx, "f")
@@ -102,7 +102,7 @@ defmodule MingaEditor.Input.WhichKeyMouseTest do
     send_keys_sync(ctx, "<SPC>ff")
     assert picker_open?(ctx)
 
-    send_gui_action(ctx, {:execute_command, "which_key_open"})
+    send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
     assert shown_path(ctx) == "Picker"
 
     labels = whichkey_labels(ctx)
@@ -112,8 +112,8 @@ defmodule MingaEditor.Input.WhichKeyMouseTest do
     assert shown_path(ctx) == nil
     assert picker_open?(ctx)
 
-    send_gui_action(ctx, {:execute_command, "which_key_open"})
-    send_gui_action(ctx, {:which_key_press, "Picker", 27, 0})
+    send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
+    send_gui_action_sync(ctx, {:which_key_press, "Picker", 27, 0})
     assert shown_path(ctx) == nil
     refute picker_open?(ctx)
   end
@@ -122,7 +122,7 @@ defmodule MingaEditor.Input.WhichKeyMouseTest do
     ctx = start_editor("hello")
     send_keys_sync(ctx, "<SPC>")
 
-    send_gui_action(ctx, {:execute_command, "which_key_open"})
+    send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
 
     assert shown_path(ctx) == "SPC"
     refute picker_open?(ctx)
@@ -133,7 +133,7 @@ defmodule MingaEditor.Input.WhichKeyMouseTest do
       ctx = start_editor("hello world")
       send_keys_sync(ctx, pending)
 
-      send_gui_action(ctx, {:execute_command, "which_key_open"})
+      send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
 
       assert shown_path(ctx) == "SPC"
       assert buffer_content(ctx) == "hello world"
@@ -144,7 +144,7 @@ defmodule MingaEditor.Input.WhichKeyMouseTest do
   test "over a picker, a typed key goes to the picker and closes the picker's keys" do
     ctx = start_editor("hello")
     send_keys_sync(ctx, "<SPC>ff")
-    send_gui_action(ctx, {:execute_command, "which_key_open"})
+    send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
     assert shown_path(ctx) == "Picker"
 
     send_keys_sync(ctx, "x")
@@ -156,16 +156,16 @@ defmodule MingaEditor.Input.WhichKeyMouseTest do
 
   test "when its picker closes without a key, the picker's keys close with it" do
     ctx = start_editor("hello")
-    send_gui_action(ctx, {:execute_command, "buffer_list"})
+    send_gui_action_sync(ctx, {:execute_command, "buffer_list"})
     await_picker_fetch(ctx)
-    send_gui_action(ctx, {:execute_command, "which_key_open"})
+    send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
     assert shown_path(ctx) == "Picker"
 
     # A click on a picker row picks it with no key press, so only the modal closing can close the panel.
     {:picker, %{picker_ui: picker_ui}} = Runtime.state(editor_state(ctx).shell_runtime).modal
     {activation_id, _index, _item} = hd(picker_ui.activation_offer.items)
 
-    send_gui_action(
+    send_gui_action_sync(
       ctx,
       {:picker_item_activate, picker_ui.activation_offer.generation, activation_id}
     )
@@ -178,7 +178,7 @@ defmodule MingaEditor.Input.WhichKeyMouseTest do
     ctx = start_editor("hello")
     send_keys_sync(ctx, ":")
 
-    send_gui_action(ctx, {:execute_command, "which_key_open"})
+    send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
     assert shown_path(ctx) == "Command line"
 
     send_keys_sync(ctx, "w")
@@ -225,7 +225,7 @@ defmodule MingaEditor.Input.WhichKeyMouseTest do
       ctx = start_editor("hello")
       if unquote(keys) != "", do: send_keys_sync(ctx, unquote(keys))
 
-      send_gui_action(ctx, {:execute_command, "which_key_open"})
+      send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
       assert shown_path(ctx) == "SPC"
 
       send_keys_sync(ctx, "f")
@@ -242,7 +242,7 @@ defmodule MingaEditor.Input.WhichKeyMouseTest do
     ctx = start_editor("hello")
     send_keys_sync(ctx, "/")
 
-    send_gui_action(ctx, {:execute_command, "which_key_open"})
+    send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
     assert shown_path(ctx) == nil
     assert editor_mode(ctx) == :search
 
@@ -276,7 +276,7 @@ defmodule MingaEditor.Input.WhichKeyMouseTest do
 
     assert completion_visible?(ctx)
 
-    send_gui_action(ctx, {:execute_command, "which_key_open"})
+    send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
 
     assert completion_visible?(ctx)
     assert shown_path(ctx) == nil
@@ -295,7 +295,7 @@ defmodule MingaEditor.Input.WhichKeyMouseTest do
       &MingaEditor.Shell.Traditional.ModalWorkflow.open(&1, {:completion, payload})
     )
 
-    send_gui_action(ctx, {:execute_command, "which_key_open"})
+    send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
 
     assert Runtime.state(editor_state(ctx).shell_runtime).modal == :none
     assert shown_path(ctx) == "SPC"
@@ -304,7 +304,7 @@ defmodule MingaEditor.Input.WhichKeyMouseTest do
   test "a macro that cancelled an operator with the mode pill replays the cancel" do
     ctx = start_editor("one\ntwo\nthree")
     send_keys_sync(ctx, "qad")
-    send_gui_action(ctx, {:execute_command, "which_key_open"})
+    send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
     send_keys_sync(ctx, "<Esc>jq")
     assert buffer_content(ctx) == "one\ntwo\nthree"
 
@@ -320,7 +320,7 @@ defmodule MingaEditor.Input.WhichKeyMouseTest do
     File.write!(path, "defmodule Demo do\nend\n")
     ctx = start_editor("defmodule Demo do\nend\n", file_path: path, project_root: dir)
 
-    send_gui_action(ctx, {:execute_command, "which_key_open"})
+    send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
     assert "Filetype ›" in whichkey_labels(ctx)
     send_keys_sync(ctx, "m")
 
@@ -343,7 +343,7 @@ defmodule MingaEditor.Input.WhichKeyMouseTest do
   test "in Insert mode, a key the leader does not know closes which-key, types itself and arms completion",
        %{tmp_dir: dir} do
     ctx = config_buffer(dir)
-    send_gui_action(ctx, {:execute_command, "which_key_open"})
+    send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
 
     send_keys_sync(ctx, "e")
 
@@ -357,7 +357,7 @@ defmodule MingaEditor.Input.WhichKeyMouseTest do
     tmp_dir: dir
   } do
     ctx = config_buffer(dir)
-    send_gui_action(ctx, {:execute_command, "which_key_open"})
+    send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
 
     send_keys_sync(ctx, "<Esc>")
 

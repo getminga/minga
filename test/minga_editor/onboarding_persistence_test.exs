@@ -1,17 +1,20 @@
 defmodule MingaEditor.OnboardingPersistenceTest do
-  # Spawns the real minga-atomic-save executable through a Port during Finish and rollback checks.
-  use Minga.Test.EditorCase, async: false
+  # The real Loader can reconcile application extension contributions while preparing a config.
+  use Minga.Test.EditorCase, async: false, rendering: :disabled
 
   import Bitwise, only: [band: 2]
 
+  alias Minga.Config.Loader
   alias Minga.Config.OnboardingWriter
   alias Minga.Config.Options
   alias Minga.Config.Writer
   alias Minga.Config.WriterHistory
   alias MingaEditor.Commands.Onboarding, as: OnboardingCommands
+  alias MingaEditor.EffectScheduler
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Input.Onboarding, as: OnboardingInput
   alias MingaEditor.RenderModel.UI.OnboardingBuilder
+  alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State.Onboarding
@@ -20,8 +23,8 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
   describe "persistence, rollback, and recovery" do
     test "font stepper and menu zoom increments save cumulative font_size on Finish" do
-      ctx = start_editor("")
-      st = open_setup(state(ctx), available_fonts: ["JetBrains Mono", "SF Mono"])
+      wizard_base = persistence_state()
+      st = open_setup(wizard_base, available_fonts: ["JetBrains Mono", "SF Mono"])
 
       writer =
         start_supervised!(
@@ -43,10 +46,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       gui_path = Path.join(dir, "gui_settings.exs")
       writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
 
-      ctx = start_editor("")
+      wizard_base = persistence_state()
       opts = start_supervised!({Options, name: nil})
       assert Options.get(opts, :font_family) == "Menlo"
-      base = sync_state(ctx)
+      base = wizard_base
       st = %{base | interaction: %{base.interaction | options_server: opts}}
 
       st =
@@ -85,9 +88,9 @@ defmodule MingaEditor.OnboardingPersistenceTest do
     end
 
     test "first-run with pre-populated available_fonts and zero-font fallback both match preview and saved setting" do
-      ctx = start_editor("")
+      wizard_base = persistence_state()
       opts = start_supervised!({Options, name: nil})
-      base = sync_state(ctx)
+      base = wizard_base
       st = %{base | interaction: %{base.interaction | options_server: opts}}
 
       st_with_fonts =
@@ -207,9 +210,9 @@ defmodule MingaEditor.OnboardingPersistenceTest do
     test "marks no coding font bundled when the distribution does not ship it" do
       assert Onboarding.bundled_fonts() == []
 
-      ctx = start_editor("")
+      wizard_base = persistence_state()
       opts = start_supervised!({Options, name: nil})
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = %{wizard_base | interaction: %{wizard_base.interaction | options_server: opts}}
 
       st =
         open_setup(st)
@@ -229,9 +232,9 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       gui_path = Path.join(dir, "gui_settings.exs")
       writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
 
-      ctx = start_editor("")
+      wizard_base = persistence_state()
       opts = start_supervised!({Options, name: nil})
-      base = sync_state(ctx)
+      base = wizard_base
       st = %{base | interaction: %{base.interaction | options_server: opts}}
 
       st =
@@ -290,9 +293,9 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       gui_path = Path.join(dir, "gui_settings.exs")
       writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
 
-      ctx = start_editor("")
+      wizard_base = persistence_state()
       opts = start_supervised!({Options, name: nil})
-      base = sync_state(ctx)
+      base = wizard_base
       st = %{base | interaction: %{base.interaction | options_server: opts}}
 
       st =
@@ -334,11 +337,11 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       original = "use Minga.Config\nset :theme, :catppuccin_frappe\n"
       File.write!(config_path, original)
 
-      ctx = start_editor("")
+      wizard_base = persistence_state()
       opts = start_supervised!({Options, name: nil})
       {:ok, _} = Options.set(opts, :editing_model, :vim)
       {:ok, _} = Options.set(opts, :font_size, 13)
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = %{wizard_base | interaction: %{wizard_base.interaction | options_server: opts}}
 
       st =
         OnboardingCommands.open(st,
@@ -365,10 +368,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
 
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       st =
-        OnboardingCommands.open(state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :first_run,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -390,10 +393,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       )
 
       writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       st =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -425,10 +428,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       gui_path = Path.join(blocker, "gui_settings.exs")
       writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
 
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       st =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -454,10 +457,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       bad_gui_path = Path.join(blocker, "gui_settings.exs")
       bad_writer = start_supervised!({Writer, name: nil, path: bad_gui_path, debounce_ms: 10_000})
 
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       st_preflight_fail =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: bad_gui_path
@@ -475,7 +478,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       gated = start_gated_writer(self(), gui_path)
 
       setup_state =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -526,10 +529,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       File.ln_s!("../dotfiles/gui_settings.exs", gui_link)
 
       writer = start_supervised!({Writer, name: nil, path: gui_link, debounce_ms: 10_000})
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       st =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_link,
           gui_settings_path: gui_link
@@ -581,10 +584,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       on_exit(fn -> File.chmod(gui_target, 0o644) end)
 
       writer = start_supervised!({Writer, name: nil, path: gui_link, debounce_ms: 10_000})
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       st =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_link,
           gui_settings_path: gui_link
@@ -629,14 +632,14 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       config_inode = File.stat!(config_path).inode
 
       writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       # Permissions break after Writer loaded cleanly.
       File.chmod!(gui_path, 0o400)
       on_exit(fn -> File.chmod(gui_path, 0o600) end)
 
       st1 =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -676,10 +679,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       on_exit(fn -> File.chmod(gui_path, 0o600) end)
 
       writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       st =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -700,7 +703,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
     test "Finish preserves parenthesized set(:wrap, true) and declines unsupported hand-written gui_settings.exs" do
       dir = tmp_dir()
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       # Valid parenthesized directive already in gui_settings.exs at Writer startup is preserved.
       config1 = Path.join(dir, "config1.exs")
@@ -710,7 +713,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       writer1 = start_supervised!({Writer, name: nil, path: gui1, debounce_ms: 10_000}, id: :p1)
 
       st1 =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config1,
           gui_settings_path: gui1
@@ -737,7 +740,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       writer2 = start_supervised!({Writer, name: nil, path: gui2, debounce_ms: 10_000}, id: :p2)
 
       st2 =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config2,
           gui_settings_path: gui2
@@ -768,10 +771,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       GenServer.stop(stopped_writer, :normal)
       assert_receive {:DOWN, ^ref, :process, ^stopped_writer, :normal}
 
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       st =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -789,7 +792,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         start_supervised!({Writer, name: nil, path: other_gui_path, debounce_ms: 10_000})
 
       st2 =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -815,10 +818,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       original_inode = File.stat!(config_path).inode
 
       writer = start_supervised!({Writer, name: nil, path: gui_link, debounce_ms: 10_000})
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       st =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_link
@@ -844,10 +847,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       inode = File.stat!(config_a).inode
 
       writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       st =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_b,
           gui_settings_path: gui_path
@@ -873,10 +876,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
       test_pid = self()
       gated_writer = start_gated_writer(test_pid, gui_path)
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       initial_state =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -909,10 +912,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
       test_pid = self()
       gated_writer = start_gated_writer(test_pid, gui_path)
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       initial_state =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -953,10 +956,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
       test_pid = self()
       gated_writer = start_gated_writer(test_pid, gui_path)
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       initial_state =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -1003,13 +1006,13 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       )
 
       test_pid = self()
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       # Case 1: Writer exits before starting NativeAtomicSave (no commit participant spawned).
       gated_writer_early = start_gated_writer(test_pid, gui_path)
 
       initial_state =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -1062,10 +1065,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       {:ok, _writer} = Writer.start_link(name: writer_name, path: gui_path, debounce_ms: 10_000)
 
       external_gui = "use Minga.Config\n\nset :tab_width, 4\n"
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       st =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -1089,7 +1092,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
     test "Finish reconciles unconfirmed rollback rename when original config.exs snapshot is restored" do
       dir = tmp_dir()
-      ctx = start_editor("")
+      wizard_base = persistence_state()
       test_pid = self()
 
       # Case 1: Rollback helper atomically restores the symlinked 0o600 config.exs and loses ack.
@@ -1111,7 +1114,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       gated1 = start_gated_writer(test_pid, gui1)
 
       init1 =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config1,
           gui_settings_path: gui1
@@ -1157,7 +1160,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       gated2 = start_gated_writer(test_pid, gui2)
 
       init2 =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config2,
           gui_settings_path: gui2
@@ -1199,7 +1202,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       gated3 = start_gated_writer(test_pid, gui3)
 
       init3 =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config3,
           gui_settings_path: gui3
@@ -1238,7 +1241,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       gui4 = Path.join(dir, "gui4.exs")
 
       repeat_draft_state =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config4,
           gui_settings_path: gui4
@@ -1293,7 +1296,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       File.write!(gui5, "use Minga.Config\n\nset :theme, :catppuccin_latte\n")
 
       repeat_staging_state =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config5_link,
           gui_settings_path: gui5
@@ -1334,7 +1337,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       gated6 = start_gated_writer(test_pid, gui6)
 
       missing_conflict_state =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config6,
           gui_settings_path: gui6
@@ -1381,7 +1384,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       gated7 = start_gated_writer(test_pid, gui7_link)
 
       retarget_state =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config7,
           gui_settings_path: gui7_link
@@ -1428,7 +1431,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       gated7b = start_gated_writer(test_pid, gui7b_link)
 
       retarget_term_state =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config7b,
           gui_settings_path: gui7b_link
@@ -1472,7 +1475,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       on_exit(fn -> File.chmod(config8, 0o644) end)
 
       ro_replace_state =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config8,
           gui_settings_path: gui8
@@ -1529,7 +1532,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         end)
 
       st9a =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config9_link,
           gui_settings_path: gui9
@@ -1567,7 +1570,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         end)
 
       st9b_conflict =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config9_link,
           gui_settings_path: gui9
@@ -1601,7 +1604,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         end)
 
       st9b =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config9_link,
           gui_settings_path: gui9
@@ -1645,7 +1648,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         end)
 
       st9c =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config9_link,
           gui_settings_path: gui9
@@ -1682,7 +1685,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         end)
 
       st10 =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config10,
           gui_settings_path: gui10
@@ -1729,7 +1732,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         end)
 
       st11 =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config11,
           gui_settings_path: gui11_link
@@ -1763,7 +1766,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         end)
 
       st11_exit =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config11,
           gui_settings_path: gui11_link
@@ -1816,7 +1819,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         end)
 
       st12 =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config12_link,
           gui_settings_path: gui12_link
@@ -1849,10 +1852,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
       test_pid = self()
       gated_writer = start_gated_writer(test_pid, gui_path)
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       initial_state =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -1881,7 +1884,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
     test "Finish rejects identical-bytes external gui_settings.exs replacement on :worker_lost and preserves Writer clear_receipt across exit" do
       dir = tmp_dir()
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       # Subcase A: External identical-copy replacement on :worker_lost fails staged_identity verification ->
       # stays :ambiguous instead of claiming ownership or falsely reporting success.
@@ -1920,7 +1923,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         end)
 
       st_a =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_a,
           gui_settings_path: gui_a
@@ -1965,7 +1968,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         end)
 
       st_b =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_b,
           gui_settings_path: gui_b_link
@@ -1995,10 +1998,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
       test_pid = self()
       gated_writer = start_gated_writer(test_pid, gui_path)
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       initial_state =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -2050,10 +2053,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
           proxy_inplace_edit_writer_loop(real_writer, gui_path, edited_gui)
         end)
 
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       st =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -2088,10 +2091,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       edited_gui = "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :tab_width, 4\n"
       File.write!(gui_path, edited_gui)
 
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       st =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -2111,7 +2114,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       assert Writer.pending?(writer)
 
       st_queued =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -2151,10 +2154,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
           proxy_unconfirmed_committed_clear_loop(real_writer)
         end)
 
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       st =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -2198,10 +2201,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
           end)
         end)
 
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       st =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -2221,7 +2224,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
     test "Finish reconciles config.exs helper failure after replacement and preserves unrelated concurrent changes" do
       dir = tmp_dir()
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       # Subcase 1: helper fails unconfirmed (:helper_terminated) after replacing config.exs with intended bytes.
       config1 = Path.join(dir, "config1.exs")
@@ -2231,7 +2234,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       writer1 = start_supervised!({Writer, name: nil, path: gui1, debounce_ms: 10_000}, id: :w1)
 
       st1 =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config1,
           gui_settings_path: gui1
@@ -2270,7 +2273,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         "use Minga.Config\n# concurrent unrelated change\nset :tab_width, 6\nset :theme, :astrodark\n"
 
       st2 =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config2,
           gui_settings_path: gui2
@@ -2311,7 +2314,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       # Reconcile when post-write stamp lookup fails transiently while config3 stays committed,
       # then verify rollback still succeeds if gui_settings clear returns :eacces.
       initial3 =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config3,
           gui_settings_path: gui3
@@ -2344,7 +2347,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       writer4 = start_supervised!({Writer, name: nil, path: gui4, debounce_ms: 10_000}, id: :w4)
 
       st4_worker_lost =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config4,
           gui_settings_path: gui4
@@ -2367,7 +2370,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       assert File.read!(gui4) =~ "set :theme, :catppuccin_latte"
 
       st4_helper_exit =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config4,
           gui_settings_path: gui4
@@ -2397,7 +2400,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
     test "Finish omits config secrets from logs, rejects unowned copies, and restores retargeted config" do
       dir = tmp_dir()
-      ctx = start_editor("")
+      wizard_base = persistence_state()
       test_pid = self()
 
       # 1. Pair divergence + config rollback conflict never leaks config file bytes (secrets) to warning log.
@@ -2431,7 +2434,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       log =
         ExUnit.CaptureLog.capture_log(fn ->
           st1 =
-            OnboardingCommands.open(sync_state(ctx),
+            OnboardingCommands.open(wizard_base,
               origin: :setup,
               config_path: config1,
               gui_settings_path: gui1
@@ -2459,7 +2462,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         start_supervised!({Writer, name: nil, path: gui2, debounce_ms: 10_000}, id: :w_ext)
 
       st2 =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config2,
           gui_settings_path: gui2
@@ -2508,7 +2511,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       gated3a = start_gated_writer(test_pid, gui3)
 
       init3a =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config3_link,
           gui_settings_path: gui3
@@ -2540,7 +2543,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       gated3b = start_gated_writer(test_pid, gui3)
 
       init3b =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config3_link,
           gui_settings_path: gui3
@@ -2586,7 +2589,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         start_supervised!({Writer, name: nil, path: gui4_link, debounce_ms: 10_000}, id: :w4_r)
 
       st4a =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config4_link,
           gui_settings_path: gui4_link
@@ -2632,7 +2635,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       gated5 = start_gated_writer(test_pid, gui5_link)
 
       init5 =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config5,
           gui_settings_path: gui5_link
@@ -2696,16 +2699,18 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
       assert_receive {:clear_options_called, ^gated_writer}
 
-      # Editor GenServer is NOT frozen while Finish is awaiting writer_server.
+      # The editor can answer while the writer is held, and a duplicate admits no new work.
       live_state = state(ctx)
-      assert %Onboarding{saving?: true} = current_onboarding(live_state)
+      assert %Onboarding{saving?: true, save_request_id: save_id} = current_onboarding(live_state)
+      assert EffectScheduler.admitted?(live_state.effect_scheduler, save_id)
+      before_duplicate = EffectScheduler.stats(live_state.effect_scheduler)
 
-      # Duplicate Finish while saving is ignored (no second clear_options message).
       Minga.Test.Call.replace_state(ctx.editor, fn st ->
         OnboardingCommands.finish(st, writer_server: gated_writer)
       end)
 
-      refute_receive {:clear_options_called, ^gated_writer}, 50
+      assert EffectScheduler.stats(live_state.effect_scheduler) == before_duplicate
+      assert %Onboarding{save_request_id: ^save_id} = current_onboarding(state(ctx))
 
       send(gated_writer, {:reply_clear, :ok})
 
@@ -2728,10 +2733,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
       test_pid = self()
       gated_writer = start_gated_writer(test_pid, gui_path)
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       initial_state =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -2757,8 +2762,8 @@ defmodule MingaEditor.OnboardingPersistenceTest do
     end
 
     test "Ctrl-G does not dismiss the onboarding modal while saving?: true" do
-      ctx = start_editor("")
-      st = open_setup(state(ctx))
+      wizard_base = persistence_state()
+      st = open_setup(wizard_base)
 
       saving_onb = Onboarding.begin_save(current_onboarding(st), make_ref())
 
@@ -2786,10 +2791,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       base_state =
-        OnboardingCommands.open(state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -2958,10 +2963,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
       File.write!(config_path, initial)
       writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       st =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -3008,10 +3013,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       File.write!(config_path, original)
 
       writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       st =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -3045,10 +3050,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       File.write!(config_path, original)
 
       writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       st =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -3063,7 +3068,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
     test "Finish pair compensation hands off queued edits across Writer restart and surfaces lost edits when Writer stays unavailable" do
       dir = tmp_dir()
-      ctx = start_editor("")
+      wizard_base = persistence_state()
       original_config = "use Minga.Config\nset :theme, :catppuccin_latte\n"
       original_gui = "use Minga.Config\n\nset :theme, :catppuccin_latte\n"
 
@@ -3090,7 +3095,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         end)
 
       st_a =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_a,
           gui_settings_path: gui_a
@@ -3149,7 +3154,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       end)
 
       st_b =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_b,
           gui_settings_path: gui_b
@@ -3167,7 +3172,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
     test "Finish pair compensation preserves restored queued edits across a second replacement Writer restart before debounce" do
       dir = tmp_dir()
-      ctx = start_editor("")
+      wizard_base = persistence_state()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui.exs")
 
@@ -3214,7 +3219,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       end)
 
       st =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -3247,7 +3252,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
     test "Finish pair compensation carries verified_restored? across harmless post-restore edits on former retargeted file" do
       dir = tmp_dir()
-      ctx = start_editor("")
+      wizard_base = persistence_state()
       config_path = Path.join(dir, "config.exs")
       gui_a = Path.join(dir, "gui_a.exs")
       gui_b = Path.join(dir, "gui_b.exs")
@@ -3285,7 +3290,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         end)
 
       st =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_link
@@ -3304,7 +3309,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
     test "Finish reconciles against pre-commit clear intent when an unrelated setting is queued between preflight and clear and post-commit receipt is lost" do
       dir = tmp_dir()
-      ctx = start_editor("")
+      wizard_base = persistence_state()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
 
@@ -3330,7 +3335,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         end)
 
       st =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -3366,7 +3371,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         end)
 
       st2 =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config2,
           gui_settings_path: gui2
@@ -3382,7 +3387,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
     test "Finish pair compensation surfaces lost queued edits when Writer stops cleanly before restore_cleared_overlay runs" do
       dir = tmp_dir()
-      ctx = start_editor("")
+      wizard_base = persistence_state()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
 
@@ -3420,7 +3425,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       end)
 
       st =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -3437,7 +3442,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
     test "Finish replays or reports clear_intent queued settings after Writer exits without committing" do
       dir = tmp_dir()
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       # Case 1: Writer exits after emitting clear_intent while helper aborts; replacement Writer replays :font_size.
       config1 = Path.join(dir, "config1.exs")
@@ -3472,7 +3477,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       end)
 
       st1 =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config1,
           gui_settings_path: gui1
@@ -3525,7 +3530,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       end)
 
       st2 =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config2,
           gui_settings_path: gui2
@@ -3584,10 +3589,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         if Process.alive?(proxy), do: Process.exit(proxy, :kill)
       end)
 
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       st =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_link
@@ -3609,7 +3614,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
     test "stopping real Writer inside before_commit preserves accepted pre-clear edits onto replacement or reports them" do
       dir = tmp_dir()
-      ctx = start_editor("")
+      wizard_base = persistence_state()
       original_cfg = "use Minga.Config\nset :theme, :catppuccin_latte\n"
       original_gui = "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :wrap, true\n"
 
@@ -3644,7 +3649,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       end)
 
       st1 =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config1,
           gui_settings_path: gui1
@@ -3695,7 +3700,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       end)
 
       st2 =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config2,
           gui_settings_path: gui2
@@ -3754,10 +3759,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         if Process.alive?(proxy), do: Process.exit(proxy, :kill)
       end)
 
-      ctx = start_editor("")
+      wizard_base = persistence_state()
 
       st =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_link
@@ -3779,13 +3784,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       assert File.read!(gui_a) =~ "set :tab_width, 8"
     end
 
-    test "normal Finish, first-run Skip, and config rollback succeed while Minga.Config.Loader is running" do
-      original_loader_state = :sys.get_state(Minga.Config.Loader)
-
-      on_exit(fn ->
-        :sys.replace_state(Minga.Config.Loader, fn _ -> original_loader_state end)
-      end)
-
+    test "normal Finish, first-run Skip, and config rollback succeed with a running Loader" do
       # Case 1: Normal Finish with Loader.config_path() matching config1.
       dir1 = tmp_dir()
       cfg_home1 = Path.join(dir1, "minga")
@@ -3798,26 +3797,17 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       File.chmod!(config1, 0o600)
       File.chmod!(gui1, 0o600)
 
-      :sys.replace_state(Minga.Config.Loader, fn state ->
-        put_in(state.report.config_path, config1)
-      end)
-
-      assert Minga.Config.Loader.config_path() == config1
-
-      opts1 = start_supervised!({Options, name: nil}, id: :loader_opts1)
+      base1 = persistence_state()
+      loader1 = start_private_loader(dir1, base1.interaction.options_server)
+      assert Loader.config_path(loader1) == config1
       writer1 = start_supervised!({Writer, name: nil, path: gui1, debounce_ms: 10_000}, id: :w_l1)
-      ctx = start_editor("")
-
-      base1 = %{
-        sync_state(ctx)
-        | interaction: %{sync_state(ctx).interaction | options_server: opts1}
-      }
 
       st1 =
         OnboardingCommands.open(base1,
           origin: :setup,
           config_path: config1,
-          gui_settings_path: gui1
+          gui_settings_path: gui1,
+          loader_server: loader1
         )
         |> OnboardingCommands.set_theme(:astrodark)
         |> OnboardingCommands.finish(writer_server: writer1)
@@ -3836,7 +3826,8 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         OnboardingCommands.open(base1,
           origin: :setup,
           config_path: config1,
-          gui_settings_path: gui1
+          gui_settings_path: gui1,
+          loader_server: loader1
         )
         |> OnboardingCommands.set_theme(:catppuccin_frappe)
         |> OnboardingCommands.finish(writer_server: writer1)
@@ -3853,24 +3844,16 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       config2 = Path.join(cfg_home2, "config.exs")
       gui2 = Path.join(cfg_home2, "gui_settings.exs")
 
-      :sys.replace_state(Minga.Config.Loader, fn state ->
-        put_in(state.report.config_path, config2)
-      end)
-
-      assert Minga.Config.Loader.config_path() == config2
-
-      opts2 = start_supervised!({Options, name: nil}, id: :loader_opts2)
-
-      base2 = %{
-        sync_state(ctx)
-        | interaction: %{sync_state(ctx).interaction | options_server: opts2}
-      }
+      base2 = persistence_state()
+      loader2 = start_private_loader(dir2, base2.interaction.options_server)
+      assert Loader.config_path(loader2) == config2
 
       st_skip =
         OnboardingCommands.open(base2,
           origin: :first_run,
           config_path: config2,
-          gui_settings_path: gui2
+          gui_settings_path: gui2,
+          loader_server: loader2
         )
         |> OnboardingCommands.skip()
 
@@ -4039,7 +4022,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
     test "restarting Writer between preflight_clear and clear_options refuses :writer_restarted, rolls back config, and preserves or reports edits" do
       dir = tmp_dir()
-      ctx = start_editor("")
+      wizard_base = persistence_state()
       original_cfg = "use Minga.Config\nset :theme, :catppuccin_latte\n"
       original_gui = "use Minga.Config\n\nset :theme, :catppuccin_latte\n"
 
@@ -4074,7 +4057,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       end)
 
       st1 =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config1,
           gui_settings_path: gui1
@@ -4126,7 +4109,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       end)
 
       st2 =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config2,
           gui_settings_path: gui2
@@ -4177,7 +4160,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       end)
 
       st3 =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config3,
           gui_settings_path: gui3
@@ -4243,7 +4226,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       end)
 
       st4 =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config4,
           gui_settings_path: gui4
@@ -4306,7 +4289,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       end)
 
       st5 =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config5,
           gui_settings_path: gui5
@@ -4371,7 +4354,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       end)
 
       st6 =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config6,
           gui_settings_path: gui6
@@ -4461,7 +4444,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       end)
 
       st7 =
-        OnboardingCommands.open(sync_state(ctx),
+        OnboardingCommands.open(wizard_base,
           origin: :setup,
           config_path: config7,
           gui_settings_path: gui7
@@ -4481,6 +4464,105 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       assert [{replacement7, _}] = Registry.lookup(reg7, :writer)
       if Process.alive?(replacement7), do: GenServer.stop(replacement7, :normal, 1_000)
     end
+  end
+
+  test "saved config.exs with cleared gui_settings.exs persists across a fresh BEAM process" do
+    dir = tmp_dir()
+    xdg_config = Path.join(dir, "xdg")
+    minga_cfg_dir = Path.join(xdg_config, "minga")
+    File.mkdir_p!(minga_cfg_dir)
+    cfg_file = Path.join(minga_cfg_dir, "config.exs")
+    gui_file = Path.join(minga_cfg_dir, "gui_settings.exs")
+
+    File.write!(
+      gui_file,
+      "use Minga.Config\nset :theme, :catppuccin_latte\nset :agent_sandbox_enabled, false\n"
+    )
+
+    writer = start_supervised!({Writer, name: nil, path: gui_file})
+
+    st =
+      open_setup(persistence_state(),
+        origin: :first_run,
+        config_path: cfg_file,
+        gui_settings_path: gui_file,
+        steps: Onboarding.enabled_steps(:macos),
+        loader_server: nil,
+        route_registry: nil,
+        credential_opts: [config_dir: dir],
+        oauth_path: Path.join(dir, "oauth.json"),
+        probe_async?: false
+      )
+      |> OnboardingCommands.set_editing_model(:cua)
+      |> OnboardingCommands.set_theme(:astrodark)
+      |> OnboardingCommands.set_font_size(15)
+      |> OnboardingCommands.set_mcp_server(:read_only)
+      |> OnboardingCommands.set_agent_approval(:destructive)
+      |> OnboardingCommands.set_sandbox_enabled(true)
+      |> OnboardingCommands.toggle_extension("git_extended")
+      |> OnboardingCommands.finish(
+        writer_server: writer,
+        loader_server: nil,
+        async?: false,
+        live_mcp_mode_fun: fn -> :off end,
+        restart_reason_fun: fn _src ->
+          "Extension declarations changed; restart Minga to apply."
+        end
+      )
+
+    assert current_onboarding(st).finish.apply_outcome == :saved_for_next_launch
+    overlay = File.read!(gui_file)
+    refute overlay =~ "catppuccin_latte"
+    refute overlay =~ "agent_sandbox_enabled"
+
+    ebins =
+      Path.wildcard(Path.join(File.cwd!(), "_build/test/lib/*/ebin"))
+      |> Enum.flat_map(fn dir_path -> ["-pa", dir_path] end)
+
+    script = """
+    Application.put_env(:minga, :start_editor, false)
+    Application.put_env(:minga, :backend, :headless)
+    Application.put_env(:minga, :start_extension_installs, false)
+    {:ok, _} = Minga.Config.Options.start_link([])
+    {:ok, _} = Minga.Command.Registry.start_link([])
+    {:ok, _} = Minga.Keymap.Active.start_link([])
+    {:ok, _} = Minga.Keymap.Scope.Registry.start_link([])
+    {:ok, _} = Minga.Tool.Recipe.Registry.start_link([])
+    {:ok, _} = Minga.Extension.ContributionCleanup.start_link([])
+    {:ok, _} = Minga.Config.ThemeRegistry.start_link([])
+    :ok = Minga.Config.ThemeRegistry.register_themes(%{astrodark: :builtin_stub}, :builtin)
+    {:ok, _} = Minga.Extension.ArtifactGenerationState.start_link([])
+    {:ok, _} = Minga.Extension.ArtifactAdmission.start_link([])
+    {:ok, _} = Minga.Extension.Registry.start_link([])
+    {:ok, _} = Minga.Config.Loader.start_link([])
+    result = %{
+      editing_model: Minga.Config.Options.get(:editing_model),
+      theme: Minga.Config.Options.get(:theme),
+      font_size: Minga.Config.Options.get(:font_size),
+      mcp_server: Minga.Config.Options.get(:mcp_server),
+      agent_tool_approval: Minga.Config.Options.get(:agent_tool_approval),
+      agent_sandbox_enabled: Minga.Config.Options.get(:agent_sandbox_enabled),
+      has_git_extended: match?({:ok, _}, Minga.Extension.Registry.get(:minga_git_extended)),
+      load_error: Minga.Config.Loader.load_error()
+    }
+    IO.puts("PERSIST:" <> inspect(result))
+    """
+
+    {output, exit_code} =
+      System.cmd("elixir", ebins ++ ["-e", script],
+        stderr_to_stdout: true,
+        env: [{"XDG_CONFIG_HOME", xdg_config}]
+      )
+
+    assert exit_code == 0, "fresh process failed: #{output}"
+    assert output =~ "editing_model: :cua"
+    assert output =~ "theme: :astrodark"
+    assert output =~ "font_size: 15"
+    assert output =~ "mcp_server: :read_only"
+    assert output =~ "agent_tool_approval: :destructive"
+    assert output =~ "agent_sandbox_enabled: true"
+    assert output =~ "has_git_extended: true"
+    assert output =~ "load_error: nil"
   end
 
   describe "first-run Home composer focus" do
@@ -4623,7 +4705,21 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
   defp state(ctx), do: Minga.Test.Call.state(ctx.editor)
 
-  defp sync_state(ctx), do: %{state(ctx) | effect_scheduler: nil}
+  defp persistence_state do
+    options = start_supervised!({Options, name: nil}, id: make_ref())
+    state = TestHelpers.base_state(content: "", rendering: :disabled, port_manager: nil)
+    %{state | interaction: %{state.interaction | options_server: options}}
+  end
+
+  defp start_private_loader(config_home, options) do
+    keymap = start_supervised!({Minga.Keymap.Active, name: nil}, id: make_ref())
+
+    start_supervised!(
+      {Loader,
+       name: nil, config_home: config_home, options_server: options, keymap_server: keymap},
+      id: make_ref()
+    )
+  end
 
   defp open_setup(st, opts \\ []) do
     dir = tmp_dir()

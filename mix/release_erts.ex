@@ -349,7 +349,9 @@ defmodule Minga.ReleaseERTS do
     end
   end
 
-  defp verify_layout!(parent, root) do
+  @doc "Checks the runtime layout in a private staging directory after archive extraction."
+  @spec verify_layout!(Path.t(), String.t()) :: [:ok]
+  def verify_layout!(parent, root) do
     ensure!(Enum.sort(File.ls!(parent)) == [root], "archive must contain exactly one OTP root")
     otp = Path.join(parent, root)
 

@@ -6,6 +6,9 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
   alias MingaAgent.Session
   alias MingaAgent.SessionStore
 
+  @moduletag :share_null_journal
+  @moduletag :share_artifact_runtime
+
   for {response, outcome} <- [
         {{:choice, 1}, %{"status" => "answered", "answer" => "Keep existing output"}},
         {{:text, "Keep café output"}, %{"status" => "answered", "answer" => "Keep café output"}},
@@ -82,7 +85,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
     }
 
     session =
-      start_session(context,
+      start_live_session(context,
         questions?: true,
         tool_calls: [{"ask_user", arguments, "invalid-question"}]
       )
@@ -242,23 +245,23 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
   end
 
   test "a session without a capable driver does not advertise clarification", context do
-    session = start_session(context, tool_call?: false)
+    session = start_live_session(context, tool_call?: false)
     assert :ok = Session.send_prompt(session, "No clarification surface")
     assert_receive {:transport_request, 1, _, options}
     refute Enum.any?(options[:tools], &(&1.name == "ask_user"))
-    await_idle(session)
+    await_live_turn(session)
   end
 
   for initially_capable? <- [true, false] do
     test "retained native history does not change its tool schema when driver capability was #{initially_capable?}",
          context do
       initial = unquote(initially_capable?)
-      session = start_session(context, questions?: initial, tool_call?: false)
+      session = start_live_session(context, questions?: initial, tool_call?: false)
 
       assert :ok = Session.send_prompt(session, "Before capability change")
       assert_receive {:transport_request, 1, _, before}
       assert Enum.any?(before[:tools], &(&1.name == "ask_user")) == initial
-      await_idle(session)
+      await_live_turn(session)
 
       assert :ok = Session.unsubscribe(session)
       assert :ok = Session.subscribe(session, self(), questions?: not initial)
@@ -266,7 +269,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
       assert :ok = Session.send_prompt(session, "After capability change")
       assert_receive {:transport_request, 2, _, current}
       assert Enum.any?(current[:tools], &(&1.name == "ask_user")) == initial
-      await_idle(session)
+      await_live_turn(session)
     end
   end
 
@@ -274,7 +277,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
     test "a dead clarification worker cannot answer or open the next question, answer queued first: #{answer_queued_first?}",
          context do
       session =
-        start_session(context,
+        start_live_session(context,
           questions?: true,
           tool_calls: [
             {"ask_user", %{"prompt" => "Which output?"}, "first-question"},
@@ -324,7 +327,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
 
   test "aborting a waiting clarification retires its exact target without answering", context do
     session =
-      start_session(context,
+      start_live_session(context,
         questions?: true,
         tool_calls: [{"ask_user", %{"prompt" => "Which output?"}, "interrupted-question"}]
       )
@@ -477,7 +480,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
 
   test "AgentEnd while ask_user is active does not retire the pending question", context do
     session =
-      start_session(context,
+      start_live_session(context,
         questions?: true,
         tool_calls: [{"ask_user", %{"prompt" => "Which output?"}, "active-question"}]
       )
@@ -494,7 +497,11 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
 
     assert :ok = Session.respond_to_question_as(session, self(), target, {:text, "Keep output"})
     assert_receive {:transport_request, 2, _, _}
-    await_done(session, "ask_user")
+
+    assert_receive {:agent_event, ^session,
+                    {:tool_ended, %MingaAgent.Event.ToolEnd{name: "ask_user"}}}
+
+    await_live_turn(session)
   end
 
   defp load_continuation(context, record) do

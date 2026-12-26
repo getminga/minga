@@ -1,5 +1,4 @@
 defmodule MingaEditor.Integration.MatchItemTest do
-  # Uses the global ParserManager because commands request match items through the production parser.
   use Minga.Test.EditorCase, async: false
 
   alias Minga.Buffer
@@ -9,18 +8,13 @@ defmodule MingaEditor.Integration.MatchItemTest do
   # Parser-backed structural navigation remains a focused integration contract.
   @moduletag :heavy
 
-  setup do
-    if Process.whereis(Minga.Parser.Manager) == nil do
-      start_supervised!({Minga.Parser.Pool, []})
-    end
-
-    :ok
-  end
+  @parser Minga.Test.Storyboard.Parser
 
   describe "% match item motion" do
+    @tag :parser_binary
     test "jumps from Elixir def to matching end" do
       content = "def foo do\n  :ok\nend\n"
-      ctx = start_editor(content, file_path: tmp_file("match_item.ex", content))
+      ctx = open_parsed_file("match_item.ex", content)
       assert Minga.Buffer.Process.filetype(ctx.buffer) == :elixir
       wait_for_highlight(ctx)
 
@@ -29,9 +23,10 @@ defmodule MingaEditor.Integration.MatchItemTest do
       assert buffer_cursor(ctx) == {2, 0}
     end
 
+    @tag :parser_binary
     test "jumps between string delimiters" do
       content = "message = \"hello\"\n"
-      ctx = start_editor(content, file_path: tmp_file("match_item.js", content))
+      ctx = open_parsed_file("match_item.js", content)
       wait_for_highlight(ctx)
       assert editor_mode(ctx) == :normal
       assert buffer_content(ctx) == content
@@ -43,9 +38,10 @@ defmodule MingaEditor.Integration.MatchItemTest do
       assert buffer_cursor(ctx) == {0, 16}
     end
 
+    @tag :parser_binary
     test "delete operator with match item deletes through keyword" do
       content = "def foo do\n  :ok\nend\n"
-      ctx = start_editor(content, file_path: tmp_file("match_item_delete.ex", content))
+      ctx = open_parsed_file("match_item_delete.ex", content)
       wait_for_highlight(ctx)
 
       keys(ctx, "d%")
@@ -53,9 +49,10 @@ defmodule MingaEditor.Integration.MatchItemTest do
       assert buffer_content(ctx) == "\n"
     end
 
+    @tag :parser_binary
     test "delete operator with reverse match item deletes the full keyword range" do
       content = "def foo do\n  :ok\nend\n"
-      ctx = start_editor(content, file_path: tmp_file("match_item_reverse_delete.ex", content))
+      ctx = open_parsed_file("match_item_reverse_delete.ex", content)
       wait_for_highlight(ctx)
 
       keys(ctx, "3Gd%")
@@ -63,9 +60,10 @@ defmodule MingaEditor.Integration.MatchItemTest do
       assert buffer_content(ctx) == "\n"
     end
 
+    @tag :parser_binary
     test "a counted delete commits adjacent match pairs from one exact syntax tree" do
       content = "[1][2]\n"
-      ctx = start_editor(content, file_path: tmp_file("match_item_counted.js", content))
+      ctx = open_parsed_file("match_item_counted.js", content)
       wait_for_highlight(ctx)
 
       keys(ctx, "2d%")
@@ -74,9 +72,10 @@ defmodule MingaEditor.Integration.MatchItemTest do
       assert buffer_content(ctx) == content
     end
 
+    @tag :parser_binary
     test "counted yank still copies the same pair without advancing the cursor" do
       content = "(a)(b)\n"
-      ctx = start_editor(content, file_path: tmp_file("match_item_yank.js", content))
+      ctx = open_parsed_file("match_item_yank.js", content)
       wait_for_highlight(ctx)
 
       keys(ctx, "2y%")
@@ -88,9 +87,10 @@ defmodule MingaEditor.Integration.MatchItemTest do
       assert buffer_content(ctx) == content
     end
 
+    @tag :parser_binary
     test "counted shift changes the matched lines by the full number of levels" do
       content = "(a)\n"
-      ctx = start_editor(content, file_path: tmp_file("match_item_shift.js", content))
+      ctx = open_parsed_file("match_item_shift.js", content)
       Buffer.set_option(ctx.buffer, :indent_with, :spaces)
       Buffer.set_option(ctx.buffer, :tab_width, 2)
       wait_for_highlight(ctx)
@@ -114,9 +114,10 @@ defmodule MingaEditor.Integration.MatchItemTest do
       assert buffer_cursor(ctx) == {0, 0}
     end
 
+    @tag :parser_binary
     test "comment operator with match item comments the matched keyword range" do
       content = "def foo do\n  :ok\nend\n"
-      ctx = start_editor(content, file_path: tmp_file("match_item_comment.ex", content))
+      ctx = open_parsed_file("match_item_comment.ex", content)
       wait_for_highlight(ctx)
 
       keys(ctx, "gc%")
@@ -124,9 +125,10 @@ defmodule MingaEditor.Integration.MatchItemTest do
       assert buffer_content(ctx) == "# def foo do\n#   :ok\n# end\n"
     end
 
+    @tag :parser_binary
     test "delete operator with tag match item deletes the full tag name token" do
       content = "<h1>x</h1>\n"
-      ctx = start_editor(content, file_path: tmp_file("match_item_tag_delete.html", content))
+      ctx = open_parsed_file("match_item_tag_delete.html", content)
       wait_for_highlight(ctx)
 
       keys(ctx, "ld%")
@@ -134,9 +136,10 @@ defmodule MingaEditor.Integration.MatchItemTest do
       assert buffer_content(ctx) == "<>\n"
     end
 
+    @tag :parser_binary
     test "visual match item extends selection cursor to match" do
       content = "def foo do\n  :ok\nend\n"
-      ctx = start_editor(content, file_path: tmp_file("match_item_visual.ex", content))
+      ctx = open_parsed_file("match_item_visual.ex", content)
       wait_for_highlight(ctx)
 
       keys(ctx, "v%")
@@ -169,6 +172,10 @@ defmodule MingaEditor.Integration.MatchItemTest do
         |> MingaEditor.UI.Highlight.has_line_spans?()
       end
     )
+  end
+
+  defp open_parsed_file(name, content) do
+    start_editor(content, file_path: tmp_file(name, content), parser_manager: @parser)
   end
 
   defp tmp_file(name, content) do

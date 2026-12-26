@@ -90,20 +90,22 @@ defmodule MingaEditor.FocusOwnerTest do
              "missing focus agreement row for registered scope #{inspect(scope)}"
     end
 
-    for tag <- tags, scope <- scopes, not Map.has_key?(@unreachable_tags, tag) do
-      path = Path.join(root, "#{tag}-#{scope}.txt")
+    for tag <- tags, not Map.has_key?(@unreachable_tags, tag) do
+      path = Path.join(root, "#{tag}.txt")
       File.write!(path, "original\nsecond")
       ctx = start_editor("original\nsecond", file_path: path, project_root: root)
-      state = ctx |> activate_modal(tag, path) |> activate_scope(scope, root)
-      assert ModalOverlay.tag(state.shell_runtime.state.modal) == tag
+      modal_state = activate_modal(ctx, tag, path)
+      assert ModalOverlay.tag(modal_state.shell_runtime.state.modal) == tag
 
-      # Every scope, including agent, yields command-line keys (Escape
-      # included) to the mode FSM, so modal rows have no scope exceptions.
+      # Scope only changes what gets to claim the key. Inspect every scope against the same workflow-produced modal.
       {responder, expected_surface} = Map.fetch!(@modal_rows, tag)
-
-      surface = resolve_surface(expected_surface, scope)
       probe = probe_key(tag)
-      assert_owner_agrees(state, responder, surface, probe, {tag, scope})
+
+      for scope <- scopes do
+        state = activate_scope(modal_state, scope, root)
+        surface = resolve_surface(expected_surface, scope)
+        assert_owner_agrees(state, responder, surface, probe, {tag, scope})
+      end
     end
   end
 
@@ -111,14 +113,16 @@ defmodule MingaEditor.FocusOwnerTest do
   test "ordinary prompts own the keyboard above inline edit and ask in every scope", %{
     tmp_dir: root
   } do
-    for variant <- [:inline_edit, :inline_ask], scope <- Scope.surface_scopes() do
-      path = Path.join(root, "#{variant}-#{scope}.txt")
+    for variant <- [:inline_edit, :inline_ask] do
+      path = Path.join(root, "#{variant}.txt")
       File.write!(path, "original\nsecond")
       ctx = start_editor("original\nsecond", file_path: path, project_root: root)
-      state = activate_inline(ctx, variant)
-      state = PromptUI.open(state, ProjectAdd)
-      state = activate_scope(state, scope, root)
-      assert_owner_agrees(state, :editor_view, :prompt, 27, {variant, scope})
+      prompted = ctx |> activate_inline(variant) |> PromptUI.open(ProjectAdd)
+
+      for scope <- Scope.surface_scopes() do
+        state = activate_scope(prompted, scope, root)
+        assert_owner_agrees(state, :editor_view, :prompt, 27, {variant, scope})
+      end
     end
   end
 
@@ -141,11 +145,13 @@ defmodule MingaEditor.FocusOwnerTest do
   test "active native search owns its field in every scope and yields to a modal", %{
     tmp_dir: root
   } do
+    ctx = start_editor("search me", project_root: root)
+    state = editor_state(ctx)
+    search = Search.focus_gui_search(state.workspace.search, false)
+    searching = %{state | workspace: SessionState.set_search(state.workspace, search)}
+
     for scope <- Scope.surface_scopes() do
-      ctx = start_editor("search me", project_root: root)
-      state = ctx |> editor_state() |> activate_scope(scope, root)
-      search = Search.focus_gui_search(state.workspace.search, false)
-      state = %{state | workspace: SessionState.set_search(state.workspace, search)}
+      state = activate_scope(searching, scope, root)
 
       # Search-field keys never reach Input.Router; only the ownership half of
       # agreement applies to this row. Native query edits use gui_action instead.
@@ -520,26 +526,27 @@ defmodule MingaEditor.FocusOwnerTest do
 
   @tag :tmp_dir
   test "Vim :search claims keys across scopes and blocks WhichKey", %{tmp_dir: root} do
+    ctx = start_editor("search me", project_root: root)
+    state = editor_state(ctx)
+
+    wk_trie =
+      Minga.Keymap.Bindings.new() |> Minga.Keymap.Bindings.bind([{?a, 0}], :list_buffers, "a")
+
+    searching =
+      %{
+        state
+        | workspace:
+            SessionState.transition_mode(
+              state.workspace,
+              :search,
+              %Minga.Mode.SearchState{direction: :forward, original_cursor: {0, 0}}
+            )
+      }
+      |> WhichKeyWorkflow.begin(wk_trie, ["SPC"])
+      |> reveal_whichkey()
+
     for scope <- Scope.surface_scopes() do
-      ctx = start_editor("search me", project_root: root)
-      state = ctx |> editor_state() |> activate_scope(scope, root)
-
-      wk_trie =
-        Minga.Keymap.Bindings.new() |> Minga.Keymap.Bindings.bind([{?a, 0}], :list_buffers, "a")
-
-      vim_search =
-        %{
-          state
-          | workspace:
-              SessionState.transition_mode(
-                state.workspace,
-                :search,
-                %Minga.Mode.SearchState{direction: :forward, original_cursor: {0, 0}}
-              )
-        }
-        |> WhichKeyWorkflow.begin(wk_trie, ["SPC"])
-        |> reveal_whichkey()
-
+      vim_search = activate_scope(searching, scope, root)
       assert Input.WhichKey.open(vim_search) == vim_search
       assert %{responder: :editor_view, surface: :search} = FocusOwner.derive(vim_search)
       assert Router.claiming_handler(vim_search, ?a, 0) == Input.ModeFSM
@@ -685,7 +692,8 @@ defmodule MingaEditor.FocusOwnerTest do
     do: MingaEditor.Commands.Project.execute(editor_state(ctx), :project_new)
 
   defp activate_modal(ctx, :onboarding, _path),
-    do: MingaEditor.Commands.Onboarding.open(editor_state(ctx), origin: :setup)
+    do:
+      MingaEditor.Commands.Onboarding.open(editor_state(ctx), origin: :setup, probe_async?: false)
 
   defp activate_modal(ctx, :picker, _path), do: PickerUI.open(editor_state(ctx), CommandSource)
 

@@ -8,6 +8,40 @@ defmodule Minga.Test.WorkspaceLsp do
   alias Minga.LSP.Client.{Metadata, OpenDocument}
   alias Minga.LSP.DocumentContext
   alias Minga.LSP.SyncServer
+  alias Minga.Test.Call
+  alias MingaEditor.State.LSP, as: LSPState
+
+  @spec start_private!(module(), atom(), atom()) :: :ok
+  def start_private!(owner, server, table) do
+    events = Module.concat(owner, LspEvents)
+    buffers = Module.concat(owner, LspBuffers)
+    supervisor = Module.concat(owner, LspClients)
+    start_supervised!({Minga.Events, name: events})
+    start_supervised!({Registry, keys: :unique, name: buffers})
+    start_supervised!({Minga.LSP.Supervisor, name: supervisor})
+    options = start_supervised!({Minga.Config.Options, name: nil, events_registry: events})
+
+    start_supervised!(
+      {SyncServer,
+       name: server,
+       table: table,
+       events_registry: events,
+       buffer_registry: buffers,
+       lsp_supervisor: supervisor,
+       options_server: options}
+    )
+
+    :ok
+  end
+
+  @spec bind_editor(pid(), GenServer.server(), atom()) :: :ok
+  def bind_editor(editor, server, table) do
+    Call.replace_state(editor, fn state ->
+      %{state | lsp: LSPState.new(sync_server: server, sync_table: table)}
+    end)
+
+    :ok
+  end
 
   @spec attach(pid(), Minga.LSP.PositionEncoding.encoding() | :initializing, map()) :: :ok
   def attach(buffer, encoding \\ :utf16, capabilities \\ %{}) do

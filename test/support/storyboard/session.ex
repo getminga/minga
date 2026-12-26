@@ -68,7 +68,7 @@ defmodule Minga.Test.Storyboard.Session do
           file: Path.t(),
           peek_parent: {GenServer.server(), MingaEditor.Agent.Tasks.Subagent.identity()} | nil,
           home_window: pos_integer(),
-          parser: GenServer.server(),
+          parser: GenServer.server() | nil,
           staged: pid() | nil,
           path: [String.t()]
         }
@@ -104,13 +104,13 @@ defmodule Minga.Test.Storyboard.Session do
 
   Options: `:file_name` (the start file, relative to the project root, default `#{@default_file}`), `:content` (replaces that file's text), `:cursor` (a 0-indexed `{line, byte_col}`: where the start file opens, as if you left it there), `:width` and `:height` (default 120 by 36), and `:rendering` (`:disabled` by default).
 
-  Every project is a copy of the fixture project (`fixture_project/0`). Without `:file_name` and `:content`, the start file opens mid-file at `default_cursor/0`; otherwise it opens at `:cursor`, or on the first line when none is given.
+  Projects copy the fixture project (`fixture_project/0`) by default. Set `:fixture_files` to a list of relative fixture paths to copy, or to `[]` for tests that supply their own `:content`. Without `:file_name` and `:content`, the start file opens mid-file at `default_cursor/0`; otherwise it opens at `:cursor`, or on the first line when none is given.
 
   `:initial_file` starts with the fixture file already open, as when launching with a file argument. `:log_messages` delivers typed events on the editor's private registry before the first input.
 
   `:place` says where `minga` was started: `:project` (default, the project home), `:folder` (a directory without project markers) or `:outside` (no project; the home lists the project as a recent project). `:no_projects` with `place: :outside` is a profile that has never opened a project: the home lists no recent projects and the editor's private project service knows none. `:restored` (default false) gives the project a saved session that shows the file in a vertical split, so the start is `minga .` picking up where you left off.
 
-  Every session runs the real tree-sitter parser, and `settle/1` returns only once an open file's highlights are applied, so parser-dependent keys (structural motions, text objects, folds) behave as in the app and every frame is highlighted. The parser is the suite's shared one (`shared_parser/0`) unless `:parser_manager` names another running `Minga.Parser.Pool` or `Minga.Parser.Worker`.
+  Sessions default to the suite's real tree-sitter parser, and `settle/1` waits for syntax and any rendered frame before proceeding. Set `:parser_manager` to another running pool or worker, or to `nil` for tests that do not exercise syntax. Tests without a parser still wait for their rendered frames.
 
   `:minga` seeds a named background conversation and reports its status through normal editor events before the first key. Use `{:thinking, :in_file}` to make the fixture file the task's last edited file.
 
@@ -169,6 +169,7 @@ defmodule Minga.Test.Storyboard.Session do
     content = Keyword.get(opts, :content)
     file_name = Keyword.get(opts, :file_name, @default_file)
     cursor = Keyword.get_lazy(opts, :cursor, fn -> start_cursor(opts) end)
+    fixture_files = Keyword.get_lazy(opts, :fixture_files, &fixture_files/0)
 
     private_edit? =
       get_in(opts, [:conversation, :verified_source?]) == true or
@@ -179,7 +180,8 @@ defmodule Minga.Test.Storyboard.Session do
         opts[:root],
         file_name,
         content,
-        opts[:review_created] != nil or private_edit? or opts[:home_fixture] == true
+        opts[:review_created] != nil or private_edit? or opts[:home_fixture] == true,
+        fixture_files
       )
 
     root =
@@ -326,11 +328,13 @@ defmodule Minga.Test.Storyboard.Session do
       parser: parser,
       peek_parent: peek_parent,
       staged: staged,
-      children: [
-        relay
-        | option_children ++
-            project_children ++ conversation_children ++ command_children ++ extension_children
-      ]
+      children:
+        relay ++
+          option_children ++
+          project_children ++
+          conversation_children ++
+          command_children ++
+          extension_children
     }
 
     session =
@@ -3843,7 +3847,7 @@ defmodule Minga.Test.Storyboard.Session do
   end
 
   # File and special buffers wait for the final render. Only a supported grammar waits for the parser.
-  @spec settle_highlights(EditorCase.editor_ctx(), GenServer.server()) :: :ok
+  @spec settle_highlights(EditorCase.editor_ctx(), GenServer.server() | nil) :: :ok
   defp settle_highlights(ctx, parser) do
     if EditorCase.editor_state(ctx).workspace.buffers.active,
       do: await_highlights!(ctx, parser),
@@ -3855,17 +3859,25 @@ defmodule Minga.Test.Storyboard.Session do
   # fold ranges, ends the parse. A session is ready when the newest parse is complete and, when it renders, the frame
   # that shows all of it has reached the headless frontend (#4314). The editor adopts each step and records each render
   # receipt in a handled message, so the check runs again after each message the editor handles.
-  @spec await_highlights!(EditorCase.editor_ctx(), GenServer.server()) :: :ok
-  defp await_highlights!(ctx, _parser) do
+  @spec await_highlights!(EditorCase.editor_ctx(), GenServer.server() | nil) :: :ok
+  defp await_highlights!(%{rendering: :disabled}, nil), do: :ok
+
+  defp await_highlights!(ctx, parser) do
+    message =
+      if parser do
+        "the storyboard parser applied no highlights, or never completed the parse; " <>
+          "is priv/minga-parser built and current (mix native.build.support)?"
+      else
+        "the storyboard frame did not reach the headless frontend"
+      end
+
     HandledObserver.await_any(
       [ctx.editor],
       fn ->
         state = EditorCase.editor_state(ctx)
-        highlights_settled?(state) and rendered?(ctx, state)
+        (is_nil(parser) or highlights_settled?(state)) and rendered?(ctx, state)
       end,
-      message:
-        "the storyboard parser applied no highlights, or never completed the parse; " <>
-          "is priv/minga-parser built and current (mix native.build.support)?"
+      message: message
     )
 
     :ok
@@ -3992,7 +4004,9 @@ defmodule Minga.Test.Storyboard.Session do
       )
 
   # The relay is a supervised child of the test, stopped with the session.
-  @spec start_relay(EditorCase.editor_ctx(), GenServer.server()) :: term()
+  @spec start_relay(EditorCase.editor_ctx(), GenServer.server() | nil) :: [term()]
+  defp start_relay(_ctx, nil), do: []
+
   defp start_relay(ctx, parser) do
     id = {:storyboard_parser_relay, make_ref()}
 
@@ -4001,7 +4015,7 @@ defmodule Minga.Test.Storyboard.Session do
       id: id
     )
 
-    id
+    [id]
   end
 
   @spec fixture_options(keyword()) :: {keyword(), [term()]}
@@ -4036,27 +4050,33 @@ defmodule Minga.Test.Storyboard.Session do
 
   # A review creation writes a new file to disk, so it must not use the fixed render root a later theme or another
   # capture will open.
-  @spec make_project(Path.t() | nil, Path.t(), String.t() | nil, boolean()) :: Path.t()
+  @spec make_project(Path.t() | nil, Path.t(), String.t() | nil, boolean(), [Path.t()]) ::
+          Path.t()
   # Under `tmp/MingaEditor.*`, the project registry treats the root as a test fixture and never remembers it, so a
   # session that opens its project (the home's recent-project row) cannot add it to another session's project list.
-  defp make_project(root, file_name, content, private?) when is_nil(root) or private? do
+  defp make_project(root, file_name, content, private?, files) when is_nil(root) or private? do
     name = if root, do: Path.basename(root), else: "project"
     private_root = Path.join([TempDir.create!(), "tmp", "MingaEditor.Storyboard", name])
-    write_project(private_root, file_name, content, :private)
+    write_project(private_root, file_name, content, :private, files)
   end
 
-  defp make_project(root, file_name, content, false) do
-    write_project(root, file_name, content, :shared)
+  defp make_project(root, file_name, content, false, files) do
+    write_project(root, file_name, content, :shared, files)
   end
 
-  @spec write_project(Path.t(), Path.t(), String.t() | nil, :private | :shared) :: Path.t()
-  defp write_project(root, file_name, content, sharing) do
-    Enum.each(fixture_files(), fn relative ->
+  @spec write_project(Path.t(), Path.t(), String.t() | nil, :private | :shared, [Path.t()]) ::
+          Path.t()
+  defp write_project(root, file_name, content, sharing, files) do
+    Enum.each(files, fn relative ->
       contents = File.read!(Path.join(@fixture_project, relative))
       write_fixture!(Path.join(root, relative), contents, sharing)
     end)
 
-    if content, do: write_fixture!(Path.join(root, file_name), content, sharing)
+    cond do
+      content -> write_fixture!(Path.join(root, file_name), content, sharing)
+      files == [] -> File.mkdir_p!(root)
+      true -> :ok
+    end
 
     # The scenarios search for words the project does not hold, so the search answers from memory, never ripgrep.
     :ok = Minga.Test.ProjectSearchStub.set_results(root, [])

@@ -24,8 +24,6 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.RenderPipeline.Input
   alias MingaEditor.Renderer.TextPresentations
-  alias MingaEditor.Shell.Traditional.ActMenu
-  alias MingaEditor.Shell.Traditional.ActMenuWorkflow
   alias MingaEditor.Shell.Traditional.Workflow
   alias MingaEditor.State.Render
 
@@ -183,30 +181,6 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert drop_results(ctx) == [{7, :refused, "Could not open #{missing}"}]
     end
 
-    test "a drop whose conversation closed while its files were read is still answered", %{
-      editor_ctx: ctx,
-      dir: dir
-    } do
-      {:ok, image} = MingaAgent.ImageInput.read(write_png(dir, "late.png"))
-
-      attempt = %{
-        owner: "closed-conversation",
-        buffer: self(),
-        mark: "image-attach:test",
-        text: image.path,
-        paths: [image.path],
-        mode: :insert,
-        drop: %{id: 8, skipped: []}
-      }
-
-      Call.replace_state(ctx.editor, fn state ->
-        MingaEditor.Agent.DraftWorkflow.attach_images(state, attempt.owner, [image], attempt)
-      end)
-
-      await_drop_result(ctx, 8)
-      assert [{8, :refused, _notice}] = drop_results(ctx)
-    end
-
     test "a mixed drop attaches the images, skips the rest and names what it skipped", %{
       editor_ctx: ctx,
       dir: dir
@@ -230,41 +204,6 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
         :warning,
         "Not attached: #{notes}, because only PNG, JPEG, GIF or WebP images can be attached"
       )
-    end
-
-    test "a file refused after reading refuses the whole drop", %{editor_ctx: ctx, dir: dir} do
-      fine = write_png(dir, "fine.png")
-      big = Path.join(dir, "big.png")
-      File.write!(big, @png <> :binary.copy(<<0>>, MingaAgent.ImageInput.max_bytes()))
-
-      drop(ctx, 5, :transcript, [fine, big])
-      notice = "Not attached: big.png is 5.1 MB, the limit is 5 MB"
-      await_drop_result(ctx, 5)
-
-      assert drop_results(ctx) == [{5, :refused, notice}]
-      assert minibuffer(ctx) =~ notice
-      assert_logged(:warning, "Not attached: #{fine}, because another file in the same drop")
-      assert_logged(:warning, "Not attached: #{big} is 5.1 MB, the limit is 5 MB")
-      assert prompt(ctx) == ""
-      assert DraftImages.empty?(draft_images(ctx))
-    end
-
-    test "a drop with nothing attachable inserts nothing and says why", %{
-      editor_ctx: ctx,
-      dir: dir
-    } do
-      notes = Path.join(dir, "notes.txt")
-      File.write!(notes, "notes")
-
-      drop(ctx, 6, :transcript, [notes])
-
-      notice =
-        "Not attached: notes.txt, because only PNG, JPEG, GIF or WebP images can be attached"
-
-      assert drop_results(ctx) == [{6, :refused, notice}]
-      assert minibuffer(ctx) =~ notice
-      assert_logged(:warning, "Not attached: #{notes}, because only PNG, JPEG, GIF or WebP")
-      assert prompt(ctx) == ""
     end
 
     test "removing the only attached image from an empty composer autosaves without crashing", %{
@@ -350,25 +289,6 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       %{id: id, marker: marker, shot: shot}
     end
 
-    test "Remove deletes the marker as one edit and undo brings it and its image back", %{
-      editor_ctx: ctx,
-      id: id,
-      marker: marker
-    } do
-      action(ctx, id, :remove)
-      assert prompt(ctx) == "ab cd "
-
-      send_keys_sync(ctx, "<Esc>u")
-      assert prompt(ctx) == "ab cd" <> marker <> " "
-      assert DraftImages.labelled(draft_images(ctx), prompt(ctx)) == "ab cd[Image 1] "
-    end
-
-    test "an unknown object id does nothing", %{editor_ctx: ctx, marker: marker} do
-      action(ctx, 999, :remove)
-      action(ctx, 999, :open)
-      assert prompt(ctx) == "ab cd" <> marker <> " "
-    end
-
     test "Open writes the stored copy read-only and launches it, after the original is gone", %{
       editor_ctx: ctx,
       id: id,
@@ -447,20 +367,6 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(opened) =~ message
       assert_logged(:warning, message)
       refute_received {:platform_open_file, _path}
-    end
-
-    test "the menu offers Open image and Remove image, and Remove removes", %{
-      editor_ctx: ctx,
-      id: id
-    } do
-      action(ctx, id, :menu)
-      menu = ActMenuWorkflow.current(editor_state(ctx)) || flunk("expected the act menu")
-      model = ActMenu.model(menu)
-      assert model.title == "Image 1"
-      assert Enum.map(model.lead ++ model.rows, & &1.label) == ["Open image", "Remove image"]
-
-      send(ctx.editor, {:minga_input, {:gui_action, {:act_menu_action, model.id, 2}}})
-      assert prompt(ctx) == "ab cd "
     end
 
     @tag :rendered

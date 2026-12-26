@@ -722,12 +722,13 @@ defmodule Minga.Buffer.UndoHistoryTest do
     # Compare reductions over a tenfold increase in steps. The bound allows the tree's log
     # factor but rejects quadratic growth.
     test "recording repeated Minga rewrites stays linear as tombstones pile up" do
-      {small, _world} = work(fn -> minga_rewrites(300) end)
-      {large, world} = work(fn -> minga_rewrites(3_000) end)
+      {small, prefix} =
+        work(fn -> minga_rewrites(world("let x = foo;\n", shadow: false), 1..300) end)
+
+      {tail, world} = work(fn -> minga_rewrites(prefix, 301..3_000) end)
 
       assert text(world) == "let x = w3000;\n"
-
-      assert large < 30 * small
+      assert small + tail < 30 * small
     end
 
     # The cascade a held press could repeat: one task rewrites the same word T times and you retype one letter inside
@@ -735,8 +736,13 @@ defmodule Minga.Buffer.UndoHistoryTest do
     # walks stay at two whatever T is (the held steps leave the set once), and a closure stops at the first held step,
     # so the work for 10T stays linear, not walks times a quadratic chain.
     test "a press over a held cascade of rewrites stays linear in its walks and its work" do
-      {small_rounds, small, _text} = held_cascade(300)
-      {large_rounds, large, text} = held_cascade(3_000)
+      prefix =
+        world("let x = foo; y = bar;\n", shadow: false)
+        |> edit({:minga, "task-1", "s0"}, 17, 3, "BAR")
+        |> minga_rewrites(1..300)
+
+      {small_rounds, small, _text} = press_held_cascade(prefix)
+      {large_rounds, large, text} = prefix |> minga_rewrites(301..3_000) |> press_held_cascade()
 
       assert text == "let x = wQ000; y = bar;\n"
       assert large_rounds < 10 * small_rounds
@@ -744,12 +750,17 @@ defmodule Minga.Buffer.UndoHistoryTest do
     end
 
     test "repeated retypes over a word Minga replaced stay linear" do
-      {small, _world} = work(fn -> your_retypes(300) end)
-      {large, world} = work(fn -> your_retypes(3_000) end)
+      {small, prefix} =
+        work(fn ->
+          world("let x = foo;\n", shadow: false)
+          |> edit(@step_one, 8, 3, "bar")
+          |> your_retypes(1..300)
+        end)
+
+      {tail, world} = work(fn -> your_retypes(prefix, 301..3_000) end)
 
       assert text(world) == "let x = v3000;\n"
-
-      assert large < 30 * small
+      assert small + tail < 30 * small
     end
 
     test "reload keeps Minga's steps and records the disk change as unattributed" do
@@ -1031,15 +1042,24 @@ defmodule Minga.Buffer.UndoHistoryTest do
     property "your u never changes text Minga wrote, and redo only removes Minga text you deleted" do
       check all(commands <- StreamData.list_of(command(), max_length: 40), max_runs: runs(200)) do
         Enum.reduce(commands, world("abc\ndef\n"), fn command, world ->
-          before = live_minga_runs(world)
-          world = run(command, world)
-          removed = MapSet.difference(before, live_minga_runs(world))
+          world =
+            case elem(command, 0) do
+              action when action in [:undo, :redo] ->
+                before = live_minga_runs(world)
+                updated = run(command, world)
+                removed = MapSet.difference(before, live_minga_runs(updated))
 
-          case elem(command, 0) do
-            :undo -> assert removed == MapSet.new()
-            :redo -> assert Enum.all?(removed, &deleted_by_you?(world, &1))
-            _edit -> :ok
-          end
+                if action == :undo do
+                  assert removed == MapSet.new()
+                else
+                  assert Enum.all?(removed, &deleted_by_you?(updated, &1))
+                end
+
+                updated
+
+              _edit ->
+                run(command, world)
+            end
 
           assert Provenance.size(UndoHistory.provenance(world.history)) == byte_size(text(world))
           world
@@ -2557,17 +2577,18 @@ defmodule Minga.Buffer.UndoHistoryTest do
   # The model costs O(n) per byte, so the long benchmarks run without it (`shadow: false`).
   defp world(text, opts \\ []) do
     {shadow?, opts} = Keyword.pop(opts, :shadow, true)
-    history = UndoHistory.new(Document.new(text), opts)
+    doc = Document.new(text)
+    history = UndoHistory.new(doc, opts)
 
     if shadow? do
       %{
         history: %{history | provenance: Provenance.start_trace(history.provenance)},
-        doc: Document.new(text),
+        doc: doc,
         version: 0,
-        shadow: %{model: ProvenanceModel.new(text), merged: false, merges: []}
+        shadow: %{model: ProvenanceModel.new(text), merges: []}
       }
     else
-      %{history: history, doc: Document.new(text), version: 0, shadow: nil}
+      %{history: history, doc: doc, version: 0, shadow: nil}
     end
   end
 
@@ -2592,8 +2613,6 @@ defmodule Minga.Buffer.UndoHistoryTest do
       assert class |> Enum.map(&Provenance.applied?(provenance, &1)) |> Enum.uniq() |> length() ==
                1
     end
-
-    Process.put(:merged_pairs, Process.get(:merged_pairs, 0) + length(merges))
   end
 
   # Replays what the history did into the never-drop model. Until a compaction merges two steps, the model's text is the
@@ -2607,30 +2626,25 @@ defmodule Minga.Buffer.UndoHistoryTest do
 
       {operations, provenance} ->
         merges = for({:absorb, old, new} <- operations, do: {old, new}) ++ world.shadow.merges
-        merged = world.shadow.merged or merges != []
 
-        # Once two steps merged, a press may take the older half with it, so the model, which never merges, may stop
-        # following the document; it is then left behind and only the invariants are checked.
+        # After a merge, the model cannot predict a press that takes the whole merged step.
         model =
-          if world.shadow.model && not (merged and world.shadow.merged and stale_model?(world)),
-            do: ProvenanceModel.replay(world.shadow.model, operations)
+          if merges == [] do
+            replayed = ProvenanceModel.replay(world.shadow.model, operations)
+            assert ProvenanceModel.text(replayed) == text(world)
+            replayed
+          end
 
         assert_merged_steps_move_together(world.history, merges)
         assert UnitModel.held_components(world.history) == []
 
-        if model && not merged, do: assert(ProvenanceModel.text(model) == text(world))
-        Process.put(:shadowed, Process.get(:shadowed, 0) + length(operations))
-
         %{
           world
           | history: %{world.history | provenance: provenance},
-            shadow: %{model: model, merged: merged, merges: merges}
+            shadow: %{model: model, merges: merges}
         }
     end
   end
-
-  defp stale_model?(%{shadow: %{model: model}} = world),
-    do: ProvenanceModel.text(model) != text(world)
 
   defp edit(world, source, start, removed_bytes, inserted, opts \\ []) do
     at = Keyword.get(opts, :at, @t0)
@@ -2746,7 +2760,8 @@ defmodule Minga.Buffer.UndoHistoryTest do
 
       if compacted_outcome == plain_outcome and text(compacted) == text(plain) and
            reverted == taken and
-           not absorbed_left?(left_behind(plain_before, plain), taken, absorbed) do
+           (map_size(absorbed) == 0 or MapSet.size(taken) == 0 or
+              not absorbed_left?(left_behind(plain_before, plain), taken, absorbed)) do
         {:cont, {plain, compacted}}
       else
         assert command == :press and
@@ -3168,27 +3183,8 @@ defmodule Minga.Buffer.UndoHistoryTest do
     |> edit(:user, 1, 2, "", at: @t0 + 2 * @window)
   end
 
-  # One task renames "bar" once, then rewrites "foo" T times; you retype one letter inside the newest rewrite, which
-  # holds every rewrite (each older one needs the next); the press reverts the rename. Returns the walks it took and the
-  # text after it.
-  defp held_cascade(steps) do
-    world =
-      Enum.reduce(
-        1..steps,
-        edit(
-          world("let x = foo; y = bar;\n", shadow: false),
-          {:minga, "task-1", "s0"},
-          17,
-          3,
-          "BAR"
-        ),
-        fn
-          n, world ->
-            old = if n == 1, do: 3, else: byte_size("w#{n - 1}")
-            edit(world, {:minga, "task-1", "s#{n}"}, 8, old, "w#{n}")
-        end
-      )
-
+  # Retyping one letter in the newest rewrite holds the whole cascade, so the press only reverts the separate rename.
+  defp press_held_cascade(world) do
     world = edit(world, :user, 9, 1, "Q", at: @t0 + 10 * @window)
 
     {press_work, {:ok, restore, _history, summary}} =
@@ -3197,17 +3193,15 @@ defmodule Minga.Buffer.UndoHistoryTest do
     {summary.rounds, press_work, Document.content(restore.document)}
   end
 
-  defp minga_rewrites(steps) do
-    Enum.reduce(1..steps, world("let x = foo;\n", shadow: false), fn n, world ->
+  defp minga_rewrites(world, steps) do
+    Enum.reduce(steps, world, fn n, world ->
       old = if n == 1, do: 3, else: byte_size("w#{n - 1}")
       edit(world, {:minga, "task-1", "s#{n}"}, 8, old, "w#{n}")
     end)
   end
 
-  defp your_retypes(steps) do
-    world = edit(world("let x = foo;\n", shadow: false), @step_one, 8, 3, "bar")
-
-    Enum.reduce(1..steps, world, fn n, world ->
+  defp your_retypes(world, steps) do
+    Enum.reduce(steps, world, fn n, world ->
       old = if n == 1, do: 3, else: byte_size("v#{n - 1}")
       edit(world, :user, 8, old, "v#{n}", at: @t0 + n * @window)
     end)

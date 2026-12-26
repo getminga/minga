@@ -30,6 +30,33 @@ defmodule Minga.Test.HandledObserverTest do
   end
 
   describe "await_any/3" do
+    test "an update to the second server wakes a check spanning both servers" do
+      left = start_supervised!(Supervisor.child_spec({Agent, fn -> :left end}, id: :left))
+      right = start_supervised!(Supervisor.child_spec({Agent, fn -> :waiting end}, id: :right))
+      parent = self()
+
+      waiter =
+        spawn_link(fn ->
+          result =
+            HandledObserver.await_any([left, right], fn ->
+              case {Agent.get(left, & &1), Agent.get(right, & &1)} do
+                {:left, :ready} ->
+                  :ready
+
+                {:left, :waiting} ->
+                  send(parent, {:waiting, self()})
+                  false
+              end
+            end)
+
+          send(parent, {:result, self(), result})
+        end)
+
+      assert_receive {:waiting, ^waiter}
+      Agent.update(right, fn :waiting -> :ready end)
+      assert_receive {:result, ^waiter, :ready}
+    end
+
     test "fails at its deadline with the caller's message even under periodic ticks" do
       server = start_server(:waiting, :waiting)
 

@@ -220,7 +220,7 @@ defmodule MingaEditor.LspActions do
         references_without_server(state)
 
       client ->
-        case queue_navigation(buf, client, "textDocument/references") do
+        case queue_navigation(state.lsp.sync_server, buf, client, "textDocument/references") do
           {:ok, ref, worker, document, cursor} ->
             {operation_feedback, operation} =
               OperationFeedback.start(
@@ -477,7 +477,8 @@ defmodule MingaEditor.LspActions do
           client,
           identity,
           "textDocument/prepareRename",
-          params
+          params,
+          state.lsp.sync_server
         )
 
       target = %{buffer: buffer, client: client, identity: identity, position: position}
@@ -670,7 +671,14 @@ defmodule MingaEditor.LspActions do
     open_targets = capture_open_targets(state)
 
     {ref, worker} =
-      SyncServer.request_document_async(buf, client, identity, method, params)
+      SyncServer.request_document_async(
+        buf,
+        client,
+        identity,
+        method,
+        params,
+        state.lsp.sync_server
+      )
 
     context = %DocumentContext{
       client: client,
@@ -760,7 +768,8 @@ defmodule MingaEditor.LspActions do
             client,
             snapshot,
             "textDocument/documentSymbol",
-            params
+            params,
+            state.lsp.sync_server
           )
 
         track_response_request(state, ref, :document_symbol, client, buf, snapshot, tab_id, nil)
@@ -806,7 +815,7 @@ defmodule MingaEditor.LspActions do
   def selection_range(%{workspace: %{buffers: %{active: buf}}} = state) do
     state = drop_pending_selection(state)
 
-    case selection_range_client(buf) do
+    case selection_range_client(state, buf) do
       nil -> NoticeWorkflow.publish(state, "No language server")
       {client, encoding} -> request_selection_range(state, buf, client, encoding, :lsp_only)
     end
@@ -835,7 +844,8 @@ defmodule MingaEditor.LspActions do
             client,
             identity,
             "textDocument/selectionRange",
-            params
+            params,
+            state.lsp.sync_server
           )
 
         document = %DocumentContext{
@@ -1034,7 +1044,7 @@ defmodule MingaEditor.LspActions do
   end
 
   defp shrink_selection(%{workspace: %{buffers: %{active: buf}}} = state) when is_pid(buf) do
-    if selection_range_client(buf) do
+    if selection_range_client(state, buf) do
       NoticeWorkflow.publish(state, "No selection ranges to shrink")
     else
       origin = ParserQuery.file_origin(state, buf)
@@ -1054,7 +1064,7 @@ defmodule MingaEditor.LspActions do
   # The language server answers when one serves the buffer; otherwise the syntax tree does.
   @spec start_selection_chain(state()) :: state()
   defp start_selection_chain(%{workspace: %{buffers: %{active: buf}}} = state) when is_pid(buf) do
-    case selection_range_client(buf) do
+    case selection_range_client(state, buf) do
       nil -> start_syntax_selection(state, ParserQuery.file_origin(state, buf))
       {client, encoding} -> request_selection_range(state, buf, client, encoding, :smart)
     end
@@ -1100,9 +1110,9 @@ defmodule MingaEditor.LspActions do
 
   # The first language server on the buffer that answers selectionRange.
   # Linters and other servers without it do not count.
-  @spec selection_range_client(pid()) :: {pid(), PositionEncoding.encoding()} | nil
-  defp selection_range_client(buf) do
-    Enum.find_value(SyncServer.clients_for_buffer(buf), fn client ->
+  @spec selection_range_client(state(), pid()) :: {pid(), PositionEncoding.encoding()} | nil
+  defp selection_range_client(state, buf) do
+    Enum.find_value(SyncServer.clients_for_buffer(buf, state.lsp.sync_table), fn client ->
       case Metadata.get(client) do
         %Metadata{selection_range?: true, encoding: encoding} -> {client, encoding}
         _not_capable_or_ready -> nil
@@ -1211,7 +1221,8 @@ defmodule MingaEditor.LspActions do
             client,
             snapshot,
             "textDocument/codeLens",
-            params
+            params,
+            state.lsp.sync_server
           )
 
         track_response_request(state, ref, :code_lens, client, buf, snapshot, tab_id, nil)
@@ -1274,7 +1285,8 @@ defmodule MingaEditor.LspActions do
             client,
             snapshot,
             "textDocument/inlayHint",
-            params
+            params,
+            state.lsp.sync_server
           )
 
         %{state | lsp: LSPState.remember_inlay_viewport(state.lsp, top)}
@@ -2023,7 +2035,7 @@ defmodule MingaEditor.LspActions do
         ) :: {Ordered.outcome(), state()}
   def settle_selection_range_response(state, response, %{document: document} = origin) do
     if selection_origin_current?(state, origin) and
-         document.client in SyncServer.clients_for_buffer(document.buffer) and
+         document.client in SyncServer.clients_for_buffer(document.buffer, state.lsp.sync_table) and
          Metadata.context_current?(document) do
       apply_selection_range_response(state, response, origin)
     else
@@ -2039,7 +2051,7 @@ defmodule MingaEditor.LspActions do
           {Ordered.outcome(), state()}
   def settle_selection_range_rejection(state, reason, %{document: document} = origin) do
     if selection_origin_current?(state, origin) and
-         (document.client in SyncServer.clients_for_buffer(document.buffer) or
+         (document.client in SyncServer.clients_for_buffer(document.buffer, state.lsp.sync_table) or
             selection_syntax_fallback?(reason, origin) or
             reason in [:client_replaced, :client_unavailable] or
             match?({:client_exited, _}, reason)) do
@@ -2602,7 +2614,7 @@ defmodule MingaEditor.LspActions do
 
   defp validate_workspace_origin(state, %DocumentContext{} = context) do
     if state.workspace.buffers.active == context.buffer and Metadata.context_current?(context) and
-         context.client in SyncServer.clients_for_buffer(context.buffer) and
+         context.client in SyncServer.clients_for_buffer(context.buffer, state.lsp.sync_table) and
          Buffer.sync_revision(context.buffer) ==
            {context.buffer_revision, context.buffer_sequence} do
       :ok
@@ -2884,8 +2896,8 @@ defmodule MingaEditor.LspActions do
   end
 
   @spec lsp_client_for(state(), pid()) :: pid() | nil
-  defp lsp_client_for(_state, buffer_pid) do
-    case SyncServer.clients_for_buffer(buffer_pid) do
+  defp lsp_client_for(state, buffer_pid) do
+    case SyncServer.clients_for_buffer(buffer_pid, state.lsp.sync_table) do
       [client | _] -> client
       [] -> nil
     end
@@ -2911,7 +2923,7 @@ defmodule MingaEditor.LspActions do
   @spec send_navigation_request(state(), pid(), pid(), String.t(), LSPState.navigation_kind()) ::
           state()
   defp send_navigation_request(state, client, buffer, method, kind) do
-    case queue_navigation(buffer, client, method) do
+    case queue_navigation(state.lsp.sync_server, buffer, client, method) do
       {:ok, ref, worker, document, cursor} ->
         track_navigation(state, ref, worker, kind, document, cursor)
 
@@ -2920,9 +2932,9 @@ defmodule MingaEditor.LspActions do
     end
   end
 
-  @spec queue_navigation(pid(), pid(), String.t()) ::
+  @spec queue_navigation(GenServer.server(), pid(), pid(), String.t()) ::
           {:ok, reference(), pid(), DocumentContext.t(), Buffer.position()} | {:error, atom()}
-  defp queue_navigation(buffer, client, method) do
+  defp queue_navigation(sync_server, buffer, client, method) do
     with {{path, version, sequence} = identity, cursor, text, [point]} when is_binary(path) <-
            Buffer.cursor_offsets(buffer),
          {:ok, encoding} <- ready_client_encoding(client) do
@@ -2935,7 +2947,8 @@ defmodule MingaEditor.LspActions do
           do: Map.put(params, "context", %{"includeDeclaration" => true}),
           else: params
 
-      {ref, worker} = SyncServer.request_document_async(buffer, client, identity, method, params)
+      {ref, worker} =
+        SyncServer.request_document_async(buffer, client, identity, method, params, sync_server)
 
       document = %DocumentContext{
         client: client,
@@ -3136,7 +3149,8 @@ defmodule MingaEditor.LspActions do
         origin.client,
         origin.identity,
         method,
-        params
+        params,
+        state.lsp.sync_server
       )
 
     track_document_attempt(state, ref, worker, {:positioned_response, kind, origin})

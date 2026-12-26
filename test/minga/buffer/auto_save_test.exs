@@ -2,7 +2,7 @@ defmodule Minga.Buffer.AutoSaveTest do
   @moduledoc """
   Observable auto-save behavior for file-backed buffers.
 
-  These tests intentionally avoid asserting on debounce tokens or timer refs. The public contract is whether the buffer writes, stays dirty, and reports user-visible events.
+  A real debounce covers the saved event and logs. Cases that need exact event order deliver the Buffer’s scheduled message themselves.
   """
 
   use ExUnit.Case, async: true
@@ -15,14 +15,20 @@ defmodule Minga.Buffer.AutoSaveTest do
   alias Minga.Test.Call
 
   @moduletag :tmp_dir
-  @delay_ms 100
-  @no_event_timeout 150
+  @events __MODULE__.Events
+  @delay_ms 1
+  @controlled_delay_ms 60_000
+
+  setup_all do
+    start_supervised!({Events, name: @events})
+    :ok
+  end
 
   test "a debounced auto-save archives the notice once in both logs", %{tmp_dir: dir} do
     unique = System.unique_integer([:positive])
     path = Path.join(dir, "auto-save-#{unique}.txt")
     File.write!(path, "hello")
-    pid = start_buffer(file_path: path)
+    pid = start_buffer(file_path: path, events_registry: Events.default_registry())
     assert {:ok, @delay_ms} = BufferProcess.set_option(pid, :auto_save_delay_ms, @delay_ms)
     debug_path = Path.join(dir, "debug-#{unique}.log")
     debug_log = start_supervised!({Minga.DebugLog, path: debug_path, name: nil})
@@ -45,6 +51,7 @@ defmodule Minga.Buffer.AutoSaveTest do
       assert :ok = Minga.DebugLog.flush(debug_log)
       assert [_] = :binary.matches(File.read!(debug_path), entry)
 
+      assert {:ok, 0} = BufferProcess.set_option(pid, :auto_save_delay_ms, 0)
       assert :ok = BufferProcess.insert_text(pid, "?")
       assert :ok = BufferProcess.save(pid)
       assert :ok = Minga.DebugLog.flush(debug_log)
@@ -58,24 +65,35 @@ defmodule Minga.Buffer.AutoSaveTest do
     path = Path.join(dir, "latest-content.txt")
     File.write!(path, "base")
     pid = start_buffer(file_path: path)
-    assert {:ok, @delay_ms} = BufferProcess.set_option(pid, :auto_save_delay_ms, @delay_ms)
 
-    Events.subscribe(:buffer_saved)
+    assert {:ok, @controlled_delay_ms} =
+             BufferProcess.set_option(pid, :auto_save_delay_ms, @controlled_delay_ms)
+
+    Events.subscribe(:buffer_saved, registry: @events)
 
     try do
       assert :ok = BufferProcess.insert_text(pid, "A")
+      assert %{auto_save_token: stale} = Call.state(pid)
       assert :ok = BufferProcess.insert_text(pid, "B")
+      assert %{auto_save_token: current} = Call.state(pid)
+      assert is_reference(stale) and is_reference(current) and stale != current
 
+      send(pid, {:auto_save, stale})
+      assert BufferProcess.dirty?(pid)
+      assert File.read!(path) == "base"
+      refute_received {:minga_event, :buffer_saved, %Events.BufferEvent{path: ^path}}
+
+      send(pid, {:auto_save, current})
       assert_buffer_saved(path)
       assert File.read!(path) == "ABbase"
       refute BufferProcess.dirty?(pid)
     after
-      Events.unsubscribe(:buffer_saved)
+      Events.unsubscribe(:buffer_saved, registry: @events)
     end
   end
 
   test "non-file buffers do not auto-save", %{tmp_dir: dir} do
-    Events.subscribe(:buffer_saved)
+    Events.subscribe(:buffer_saved, registry: @events)
 
     try do
       for buffer_type <- [:nofile, :nowrite, :prompt, :terminal] do
@@ -91,7 +109,7 @@ defmodule Minga.Buffer.AutoSaveTest do
         assert BufferProcess.dirty?(pid)
       end
     after
-      Events.unsubscribe(:buffer_saved)
+      Events.unsubscribe(:buffer_saved, registry: @events)
     end
   end
 
@@ -101,16 +119,16 @@ defmodule Minga.Buffer.AutoSaveTest do
     pid = start_buffer(file_path: path)
     assert {:ok, 0} = BufferProcess.set_option(pid, :auto_save_delay_ms, 0)
 
-    Events.subscribe(:buffer_saved)
+    Events.subscribe(:buffer_saved, registry: @events)
 
     try do
       assert :ok = BufferProcess.insert_text(pid, "!")
 
-      refute_buffer_saved(path)
+      refute_buffer_saved(pid, path)
       assert File.read!(path) == "hello"
       assert BufferProcess.dirty?(pid)
     after
-      Events.unsubscribe(:buffer_saved)
+      Events.unsubscribe(:buffer_saved, registry: @events)
     end
   end
 
@@ -118,12 +136,13 @@ defmodule Minga.Buffer.AutoSaveTest do
     path = Path.join(dir, "undo-dirty.txt")
     File.write!(path, "hello")
     pid = start_buffer(file_path: path)
-    assert {:ok, @delay_ms} = BufferProcess.set_option(pid, :auto_save_delay_ms, @delay_ms)
+    assert {:ok, 0} = BufferProcess.set_option(pid, :auto_save_delay_ms, 0)
     assert :ok = BufferProcess.insert_text(pid, "!")
     assert :ok = BufferProcess.save(pid)
     refute BufferProcess.dirty?(pid)
+    assert {:ok, @delay_ms} = BufferProcess.set_option(pid, :auto_save_delay_ms, @delay_ms)
 
-    Events.subscribe(:buffer_saved)
+    Events.subscribe(:buffer_saved, registry: @events)
 
     try do
       assert :ok = BufferProcess.undo(pid)
@@ -132,7 +151,7 @@ defmodule Minga.Buffer.AutoSaveTest do
       assert File.read!(path) == "hello"
       refute BufferProcess.dirty?(pid)
     after
-      Events.unsubscribe(:buffer_saved)
+      Events.unsubscribe(:buffer_saved, registry: @events)
     end
   end
 
@@ -144,8 +163,8 @@ defmodule Minga.Buffer.AutoSaveTest do
     pid = start_buffer(file_path: path)
     assert {:ok, 0} = BufferProcess.set_option(pid, :auto_save_delay_ms, 0)
 
-    Events.subscribe(:log_message)
-    Events.subscribe(:buffer_save_conflict)
+    Events.subscribe(:log_message, registry: @events)
+    Events.subscribe(:buffer_save_conflict, registry: @events)
 
     try do
       assert :ok = BufferProcess.insert_text(pid, "buffer")
@@ -168,8 +187,8 @@ defmodule Minga.Buffer.AutoSaveTest do
       assert File.read!(path) == "external"
       assert BufferProcess.dirty?(pid)
     after
-      Events.unsubscribe(:buffer_save_conflict)
-      Events.unsubscribe(:log_message)
+      Events.unsubscribe(:buffer_save_conflict, registry: @events)
+      Events.unsubscribe(:log_message, registry: @events)
     end
   end
 
@@ -180,8 +199,8 @@ defmodule Minga.Buffer.AutoSaveTest do
     pid = start_buffer(file_path: path)
     assert {:ok, 0} = BufferProcess.set_option(pid, :auto_save_delay_ms, 0)
 
-    Events.subscribe(:log_message)
-    Events.subscribe(:buffer_save_conflict)
+    Events.subscribe(:log_message, registry: @events)
+    Events.subscribe(:buffer_save_conflict, registry: @events)
 
     try do
       assert :ok = BufferProcess.insert_text(pid, "!")
@@ -204,8 +223,8 @@ defmodule Minga.Buffer.AutoSaveTest do
       assert File.read!(path) == "HELLO"
       assert BufferProcess.dirty?(pid)
     after
-      Events.unsubscribe(:buffer_save_conflict)
-      Events.unsubscribe(:log_message)
+      Events.unsubscribe(:buffer_save_conflict, registry: @events)
+      Events.unsubscribe(:log_message, registry: @events)
     end
   end
 
@@ -218,8 +237,8 @@ defmodule Minga.Buffer.AutoSaveTest do
     pid = start_buffer(file_path: path)
     assert {:ok, 0} = BufferProcess.set_option(pid, :auto_save_delay_ms, 0)
 
-    Events.subscribe(:log_message)
-    Events.subscribe(:buffer_save_conflict)
+    Events.subscribe(:log_message, registry: @events)
+    Events.subscribe(:buffer_save_conflict, registry: @events)
 
     try do
       assert :ok = BufferProcess.insert_text(pid, "!")
@@ -242,8 +261,8 @@ defmodule Minga.Buffer.AutoSaveTest do
       refute File.exists?(path)
       assert BufferProcess.dirty?(pid)
     after
-      Events.unsubscribe(:buffer_save_conflict)
-      Events.unsubscribe(:log_message)
+      Events.unsubscribe(:buffer_save_conflict, registry: @events)
+      Events.unsubscribe(:log_message, registry: @events)
     end
   end
 
@@ -254,26 +273,12 @@ defmodule Minga.Buffer.AutoSaveTest do
     pid = start_buffer(file_path: path)
     assert {:ok, 0} = BufferProcess.set_option(pid, :auto_save_delay_ms, 0)
 
-    Events.subscribe(:buffer_save_conflict)
+    Events.subscribe(:buffer_save_conflict, registry: @events)
 
     try do
       assert :ok = BufferProcess.insert_text(pid, "!")
-      {content, version} = BufferProcess.content_with_version(pid)
-      expected_rev = FileMutation.revision(content, version, {:buffer, path})
-      source = Minga.Buffer.EditSource.minga("task-conflict", "step-1")
+      waiting = park_mutation(pid, path, {:edit, [{"hello", "HELLO"}]}, "task-conflict")
 
-      waiting =
-        Task.async(fn ->
-          BufferProcess.conditional_mutate(
-            pid,
-            expected_rev,
-            {:edit, [{"hello", "HELLO"}]},
-            {:buffer, path},
-            source
-          )
-        end)
-
-      :sys.get_state(pid, :infinity)
       File.write!(path, "external")
 
       assert {:ok, @delay_ms} = BufferProcess.set_option(pid, :auto_save_delay_ms, @delay_ms)
@@ -287,15 +292,15 @@ defmodule Minga.Buffer.AutoSaveTest do
       assert :ok = BufferProcess.insert_text(pid, "+")
       assert :sys.get_state(pid, :infinity).auto_save_timer == nil
 
-      refute_receive {:minga_event, :buffer_save_conflict, %Events.BufferSaveConflictEvent{}},
-                     @no_event_timeout
+      refute_received {:minga_event, :buffer_save_conflict,
+                       %Events.BufferSaveConflictEvent{buffer: ^pid}}
 
       assert :ok = BufferProcess.force_save(pid)
       refute BufferProcess.save_conflict_blocked?(pid)
       assert {:ok, _receipt} = Task.await(waiting, :infinity)
       assert File.read!(path) == "!+HELLO"
     after
-      Events.unsubscribe(:buffer_save_conflict)
+      Events.unsubscribe(:buffer_save_conflict, registry: @events)
     end
   end
 
@@ -307,26 +312,12 @@ defmodule Minga.Buffer.AutoSaveTest do
     pid = start_buffer(file_path: path)
     assert {:ok, 0} = BufferProcess.set_option(pid, :auto_save_delay_ms, 0)
 
-    Events.subscribe(:buffer_save_conflict)
+    Events.subscribe(:buffer_save_conflict, registry: @events)
 
     try do
       assert :ok = BufferProcess.insert_text(pid, "!")
-      {content, version} = BufferProcess.content_with_version(pid)
-      expected_rev = FileMutation.revision(content, version, {:buffer, path})
-      source = Minga.Buffer.EditSource.minga("task-del-conflict", "step-1")
+      waiting = park_mutation(pid, path, {:edit, [{"!", "?"}]}, "task-del-conflict")
 
-      waiting =
-        Task.async(fn ->
-          BufferProcess.conditional_mutate(
-            pid,
-            expected_rev,
-            {:edit, [{"!", "?"}]},
-            {:buffer, path},
-            source
-          )
-        end)
-
-      :sys.get_state(pid, :infinity)
       File.rm!(path)
 
       assert {:ok, @delay_ms} = BufferProcess.set_option(pid, :auto_save_delay_ms, @delay_ms)
@@ -340,7 +331,7 @@ defmodule Minga.Buffer.AutoSaveTest do
       assert {:ok, _receipt} = Task.await(waiting, :infinity)
       assert File.read!(path) == "?hello"
     after
-      Events.unsubscribe(:buffer_save_conflict)
+      Events.unsubscribe(:buffer_save_conflict, registry: @events)
     end
   end
 
@@ -351,26 +342,12 @@ defmodule Minga.Buffer.AutoSaveTest do
     pid = start_buffer(file_path: path)
     assert {:ok, 0} = BufferProcess.set_option(pid, :auto_save_delay_ms, 0)
 
-    Events.subscribe(:buffer_save_conflict)
+    Events.subscribe(:buffer_save_conflict, registry: @events)
 
     try do
       assert :ok = BufferProcess.insert_text(pid, "!")
-      {content, version} = BufferProcess.content_with_version(pid)
-      expected_rev = FileMutation.revision(content, version, {:buffer, path})
-      source = Minga.Buffer.EditSource.minga("task-reload-conflict", "step-1")
+      waiting = park_mutation(pid, path, {:edit, [{"world", "WORLD"}]}, "task-reload-conflict")
 
-      waiting =
-        Task.async(fn ->
-          BufferProcess.conditional_mutate(
-            pid,
-            expected_rev,
-            {:edit, [{"world", "WORLD"}]},
-            {:buffer, path},
-            source
-          )
-        end)
-
-      :sys.get_state(pid, :infinity)
       File.write!(path, "external world")
 
       assert {:ok, @delay_ms} = BufferProcess.set_option(pid, :auto_save_delay_ms, @delay_ms)
@@ -384,7 +361,7 @@ defmodule Minga.Buffer.AutoSaveTest do
       assert {:ok, _receipt} = Task.await(waiting, :infinity)
       assert File.read!(path) == "external WORLD"
     after
-      Events.unsubscribe(:buffer_save_conflict)
+      Events.unsubscribe(:buffer_save_conflict, registry: @events)
     end
   end
 
@@ -395,8 +372,8 @@ defmodule Minga.Buffer.AutoSaveTest do
     pid = start_buffer(file_path: path)
     assert {:ok, 0} = BufferProcess.set_option(pid, :auto_save_delay_ms, 0)
 
-    Events.subscribe(:buffer_save_conflict)
-    Events.subscribe(:buffer_saved)
+    Events.subscribe(:buffer_save_conflict, registry: @events)
+    Events.subscribe(:buffer_saved, registry: @events)
 
     try do
       assert :ok = BufferProcess.insert_text(pid, "local ")
@@ -414,7 +391,7 @@ defmodule Minga.Buffer.AutoSaveTest do
       # Subsequent edits do not re-arm auto-save or silently recreate the deleted file.
       assert :ok = BufferProcess.insert_text(pid, "+")
       assert :sys.get_state(pid, :infinity).auto_save_timer == nil
-      refute_buffer_saved(path)
+      refute_buffer_saved(pid, path)
       refute File.exists?(path)
 
       # Plain :w also refuses while deletion conflict remains unforced; :w! resolves it.
@@ -425,8 +402,8 @@ defmodule Minga.Buffer.AutoSaveTest do
       refute BufferProcess.save_conflict_blocked?(pid)
       assert File.read!(path) == "local +original"
     after
-      Events.unsubscribe(:buffer_saved)
-      Events.unsubscribe(:buffer_save_conflict)
+      Events.unsubscribe(:buffer_saved, registry: @events)
+      Events.unsubscribe(:buffer_save_conflict, registry: @events)
     end
   end
 
@@ -441,7 +418,7 @@ defmodule Minga.Buffer.AutoSaveTest do
     saved_mtime = BufState.mtime(saved_state)
     saved_size = BufState.file_size(saved_state)
 
-    Events.subscribe(:buffer_save_conflict)
+    Events.subscribe(:buffer_save_conflict, registry: @events)
 
     try do
       assert :ok = BufferProcess.insert_text(pid, "local ")
@@ -463,8 +440,8 @@ defmodule Minga.Buffer.AutoSaveTest do
       assert :ok = BufferProcess.insert_text(pid, "more ")
       assert Call.state(pid).auto_save_timer == nil
 
-      refute_receive {:minga_event, :buffer_save_conflict, %Events.BufferSaveConflictEvent{}},
-                     @no_event_timeout
+      refute_received {:minga_event, :buffer_save_conflict,
+                       %Events.BufferSaveConflictEvent{buffer: ^pid}}
 
       assert {:error, :file_changed} = BufferProcess.save(pid)
       assert File.read!(path) == "external modification"
@@ -472,7 +449,7 @@ defmodule Minga.Buffer.AutoSaveTest do
       refute BufferProcess.save_conflict_blocked?(pid)
       assert File.read!(path) == "local more original"
     after
-      Events.unsubscribe(:buffer_save_conflict)
+      Events.unsubscribe(:buffer_save_conflict, registry: @events)
     end
   end
 
@@ -482,8 +459,8 @@ defmodule Minga.Buffer.AutoSaveTest do
     pid = start_buffer(file_path: path)
     assert {:ok, 0} = BufferProcess.set_option(pid, :auto_save_delay_ms, 0)
 
-    Events.subscribe(:buffer_save_conflict)
-    Events.subscribe(:buffer_saved)
+    Events.subscribe(:buffer_save_conflict, registry: @events)
+    Events.subscribe(:buffer_saved, registry: @events)
 
     try do
       assert :ok = BufferProcess.insert_text(pid, "buffer ")
@@ -505,7 +482,7 @@ defmodule Minga.Buffer.AutoSaveTest do
       # Neither auto-save nor plain :w can overwrite the externally created file.
       assert :ok = BufferProcess.insert_text(pid, "more")
       assert Call.state(pid).auto_save_timer == nil
-      refute_buffer_saved(path)
+      refute_buffer_saved(pid, path)
       assert File.read!(path) == "external"
 
       assert {:error, :file_changed} = BufferProcess.save(pid)
@@ -515,13 +492,34 @@ defmodule Minga.Buffer.AutoSaveTest do
       refute BufferProcess.save_conflict_blocked?(pid)
       assert File.read!(path) == "buffer more"
     after
-      Events.unsubscribe(:buffer_saved)
-      Events.unsubscribe(:buffer_save_conflict)
+      Events.unsubscribe(:buffer_saved, registry: @events)
+      Events.unsubscribe(:buffer_save_conflict, registry: @events)
     end
   end
 
   defp start_buffer(opts) do
+    opts = Keyword.merge([events_registry: @events, swap_dir: nil], opts)
     start_supervised!({BufferProcess, opts}, id: {:buffer, make_ref()})
+  end
+
+  defp park_mutation(buffer, path, operation, task) do
+    target = {:buffer, path}
+    {content, version} = BufferProcess.content_with_version(buffer)
+    expected = FileMutation.revision(content, version, target)
+    source = Minga.Buffer.EditSource.minga(task, "step-1")
+    test = self()
+
+    waiter =
+      Task.async(fn ->
+        caller = self()
+
+        BufferProcess.conditional_mutate(buffer, expected, operation, target, source,
+          on_wait: fn waiting_on -> send(test, {:parked, caller, waiting_on}) end
+        )
+      end)
+
+    assert_receive {:parked, caller, ^buffer} when caller == waiter.pid
+    waiter
   end
 
   defp assert_log_contains(text) do
@@ -548,9 +546,9 @@ defmodule Minga.Buffer.AutoSaveTest do
     end
   end
 
-  defp refute_buffer_saved(path) do
-    refute_receive {:minga_event, :buffer_saved, %Events.BufferEvent{path: ^path}},
-                   @no_event_timeout
+  defp refute_buffer_saved(buffer, path) do
+    assert %{auto_save_timer: nil} = Call.state(buffer)
+    refute_received {:minga_event, :buffer_saved, %Events.BufferEvent{path: ^path}}
   end
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)

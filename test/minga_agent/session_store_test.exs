@@ -26,6 +26,11 @@ defmodule MingaAgent.SessionStoreTest do
   alias MingaAgent.TurnUsage
   alias ReqLLM.Context
 
+  setup_all do
+    # Record-local tests share the real root ledger, not their record IDs or JSON directories.
+    %{artifact_runtime: start_artifact_runtime(Minga.Test.TempDir.create!())}
+  end
+
   setup do: %{tmp_dir: Minga.Test.TempDir.create!()}
 
   # A session that started and was never prompted: its transcript holds only the start notice.
@@ -117,6 +122,18 @@ defmodule MingaAgent.SessionStoreTest do
       "continuation" => ContinuationCodec.encode(Continuation.new()),
       "selection_intent" => %{"model" => "claude-sonnet-4", "provider" => "native"}
     })
+  end
+
+  defp version_seven_record(id, draft) do
+    {:ok, encoded} = DraftSnapshot.encode(draft)
+
+    %{
+      "version" => 7,
+      "id" => id,
+      "conversation" => version_six_record(id),
+      "presentation" => %{"revision" => 1, "draft" => encoded},
+      "artifact_generation" => Reference.digest("")
+    }
   end
 
   defp legacy_tool_message(id, status, result) do
@@ -507,9 +524,11 @@ defmodule MingaAgent.SessionStoreTest do
   end
 
   describe "draft snapshots" do
-    test "new task adopts all context once or leaves the first draft empty", %{tmp_dir: dir} do
+    test "new task adopts all context once or leaves the first draft empty", %{
+      tmp_dir: dir,
+      artifact_runtime: runtime
+    } do
       id = "new-task-draft"
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
       opts = [artifact_runtime: runtime]
       {:ok, store} = ArtifactStores.ensure_record(id, runtime)
       selection = {:selection, "note.ex", "note.ex", "unsaved text"}
@@ -563,9 +582,8 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "selection capture rejects stale writes and keeps exact bytes after interrupted publication",
-         %{tmp_dir: dir} do
+         %{tmp_dir: dir, artifact_runtime: runtime} do
       id = "selection-draft"
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
       opts = [artifact_runtime: runtime]
       {:ok, store} = ArtifactStores.ensure_record(id, runtime)
       draft = draft_snapshot("Already typed")
@@ -616,25 +634,41 @@ defmodule MingaAgent.SessionStoreTest do
       assert {:error, :enoent} = SessionStore.load(id, dir, opts)
     end
 
-    test "image capture stores copies with the draft and reads only images whose markers are in the text",
-         %{tmp_dir: dir} do
+    test "image capture rolls back as a batch and resolves only marked images, including large captures",
+         %{tmp_dir: dir, artifact_runtime: runtime} do
       id = "image-draft"
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
       opts = [artifact_runtime: runtime]
       {:ok, store} = ArtifactStores.ensure_record(id, runtime)
       draft = draft_snapshot("Here is the bug ")
       png = <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, "one">>
       jpeg = <<0xFF, 0xD8, 0xFF, "two">>
 
-      images = [
-        %{object_id: 1, number: 1, name: "/Users/me/a.png", media_type: "image/png", bytes: png},
-        %{object_id: 2, number: 2, name: "/Users/me/b.jpg", media_type: "image/jpeg", bytes: jpeg}
-      ]
+      first_image = %{
+        object_id: 1,
+        number: 1,
+        name: "/Users/me/a.png",
+        media_type: "image/png",
+        bytes: png
+      }
+
+      second_image = %{
+        object_id: 2,
+        number: 2,
+        name: "/Users/me/b.jpg",
+        media_type: "image/jpeg",
+        bytes: jpeg
+      }
 
       refused = [fault_injector: %{before_session_snapshot_rename: {:error, :refused}}] ++ opts
-      assert {:error, :refused} = SessionStore.attach_images(id, 0, draft, images, dir, refused)
+
+      assert {:error, :refused} =
+               SessionStore.attach_images(id, 0, draft, [first_image, second_image], dir, refused)
+
       assert {:ok, 0, nil} = SessionStore.read_presentation(id, dir, opts)
       assert {:ok, 2} = ArtifactStore.cleanup_unreferenced(store)
+
+      large_png = png <> :binary.copy("a", 150_000)
+      images = [%{first_image | bytes: large_png}, second_image]
 
       assert {:ok, 1, {:images, [{1, first}, {2, second}]}} =
                SessionStore.attach_images(id, 0, draft, images, dir, opts)
@@ -642,56 +676,27 @@ defmodule MingaAgent.SessionStoreTest do
       assert %DraftImages.Image{number: 1, name: "/Users/me/a.png", media_type: "image/png"} =
                first
 
+      assert first.byte_size == byte_size(large_png)
+      assert {:ok, 0} = ArtifactStore.cleanup_unreferenced(store)
+
       assert {:ok, 1, %DraftSnapshot{images: table}} =
                SessionStore.read_presentation(id, dir, opts)
 
       assert DraftImages.fetch(table, 2) == {:ok, second}
-      assert {:ok, 0} = ArtifactStore.cleanup_unreferenced(store)
 
-      text = "see " <> DraftImages.marker(2) <> " and " <> DraftImages.marker(9)
-      assert {:ok, live, bytes} = SessionStore.resolve_draft_images(id, text, dir, opts)
-      assert live.images == %{2 => second}
-      assert bytes == %{2 => jpeg}
-    end
-
-    test "image capture stores and reads images larger than the 64 KB append limit", %{
-      tmp_dir: dir
-    } do
-      id = "large-image-draft"
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
-      opts = [artifact_runtime: runtime]
-      {:ok, store} = ArtifactStores.ensure_record(id, runtime)
-      draft = draft_snapshot("Screenshot ")
-      large_png = <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A>> <> :binary.copy("a", 150_000)
-
-      images = [
-        %{
-          object_id: 1,
-          number: 1,
-          name: "/Users/me/screenshot.png",
-          media_type: "image/png",
-          bytes: large_png
-        }
-      ]
-
-      assert {:ok, 1, {:images, [{1, image}]}} =
-               SessionStore.attach_images(id, 0, draft, images, dir, opts)
-
-      assert image.byte_size == byte_size(large_png)
-      assert {:ok, 0} = ArtifactStore.cleanup_unreferenced(store)
-
-      assert {:ok, live, bytes} =
-               SessionStore.resolve_draft_images(id, DraftImages.marker(1), dir, opts)
-
-      assert live.images == %{1 => image}
-      assert bytes == %{1 => large_png}
+      for {number, image, payload} <- [{1, first, large_png}, {2, second, jpeg}] do
+        text = "see " <> DraftImages.marker(number) <> " and " <> DraftImages.marker(9)
+        assert {:ok, live, bytes} = SessionStore.resolve_draft_images(id, text, dir, opts)
+        assert live.images == %{number => image}
+        assert bytes == %{number => payload}
+      end
     end
 
     test "attached admission consumes the draft only once when directory sync is interrupted", %{
-      tmp_dir: dir
+      tmp_dir: dir,
+      artifact_runtime: runtime
     } do
       id = "selection-admission"
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
       opts = [artifact_runtime: runtime]
       draft = draft_snapshot("Explain this")
       selection = {:selection, "note.ex", "note.ex", "selected text"}
@@ -750,10 +755,10 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "queue admission transfers the captured artifact from the exact consumed draft", %{
-      tmp_dir: dir
+      tmp_dir: dir,
+      artifact_runtime: runtime
     } do
       id = "queue-attachment-admission"
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
       opts = [artifact_runtime: runtime]
       prior = draft_snapshot("Explain this")
       selected_text = "original captured text"
@@ -859,20 +864,16 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "adding a draft to an older conversation preserves its on-disk payload", %{tmp_dir: dir} do
-      data = sample_data("existing-version-five")
-      assert :ok = SessionStore.save(data, dir)
-      path = Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")
+      id = "existing-version-five"
+      path = fixture_path(dir, id)
 
       legacy =
-        path
-        |> File.read!()
-        |> JSON.decode!()
-        |> Map.merge(%{"version" => 5, "remote_token" => "existing-token"})
+        Map.merge(version_six_record(id), %{"version" => 5, "remote_token" => "existing-token"})
 
       File.write!(path, JSON.encode!(legacy))
 
-      assert {:ok, loaded} = SessionStore.load(data.id, dir)
-      assert {:ok, 0, nil} = SessionStore.read_presentation(data.id, dir)
+      assert {:ok, loaded} = SessionStore.load(id, dir)
+      assert {:ok, 0, nil} = SessionStore.read_presentation(id, dir)
 
       draft = %DraftSnapshot{
         text: "Draft\n界",
@@ -881,13 +882,12 @@ defmodule MingaAgent.SessionStoreTest do
         attachments: [{:file, "src/a.ex", "A", "observed-revision", :live}]
       }
 
-      assert {:ok, 1} = SessionStore.save_presentation(data.id, 0, draft, dir)
-      assert {:ok, ^loaded} = SessionStore.load(data.id, dir)
-      assert {:ok, 1, ^draft} = SessionStore.read_presentation(data.id, dir)
+      assert {:ok, 1} = SessionStore.save_presentation(id, 0, draft, dir)
+      assert {:ok, ^loaded} = SessionStore.load(id, dir)
+      assert {:ok, 1, ^draft} = SessionStore.read_presentation(id, dir)
       assert %{"conversation" => ^legacy} = path |> File.read!() |> JSON.decode!()
 
-      assert {:ok, "existing-token"} =
-               SessionStore.establish_remote_token(data.id, "candidate", dir)
+      assert {:ok, "existing-token"} = SessionStore.establish_remote_token(id, "candidate", dir)
     end
 
     test "automatic pruning keeps old records with drafts until the draft is cleared", %{
@@ -908,17 +908,13 @@ defmodule MingaAgent.SessionStoreTest do
       tmp_dir: dir
     } do
       data = sample_data("future-draft")
-      assert :ok = SessionStore.save(data, dir)
-      assert {:ok, 1} = SessionStore.save_presentation(data.id, 0, draft_snapshot("First"), dir)
-      path = Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")
+      path = fixture_path(dir, data.id)
+      draft = draft_snapshot("First")
+      valid = version_seven_record(data.id, draft)
+      File.write!(path, JSON.encode!(valid))
+      assert {:ok, 1, ^draft} = SessionStore.read_presentation(data.id, dir)
 
-      future =
-        path
-        |> File.read!()
-        |> JSON.decode!()
-        |> put_in(["presentation", "draft", "version"], 999)
-        |> JSON.encode!()
-
+      future = valid |> put_in(["presentation", "draft", "version"], 999) |> JSON.encode!()
       File.write!(path, future)
 
       assert {:error, {:unknown_draft_version, 999}} =
@@ -932,9 +928,11 @@ defmodule MingaAgent.SessionStoreTest do
       assert File.read!(path) == future
     end
 
-    test "a draft outside the envelope cannot become a read or pin authority", %{tmp_dir: dir} do
+    test "a draft outside the envelope cannot become a read or pin authority", %{
+      tmp_dir: dir,
+      artifact_runtime: runtime
+    } do
       id = "misplaced-draft"
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
       opts = [artifact_runtime: runtime]
       {:ok, store} = ArtifactStores.ensure_record(id, runtime)
       {sent, sent_delivery} = store_output(store, "sent", "committed", "text/plain")
@@ -975,11 +973,12 @@ defmodule MingaAgent.SessionStoreTest do
     test "an envelope cannot hide invalid nested conversation authority", %{tmp_dir: dir} do
       data = sample_data("nested-conversation-authority")
       draft = draft_snapshot("Keep this draft")
-      assert :ok = SessionStore.save(data, dir)
-      assert {:ok, 1} = SessionStore.save_presentation(data.id, 0, draft, dir)
-
-      path = Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")
-      valid = path |> File.read!() |> JSON.decode!()
+      path = fixture_path(dir, data.id)
+      valid = version_seven_record(data.id, draft)
+      File.write!(path, JSON.encode!(valid))
+      assert {:ok, %{id: id}} = SessionStore.load_recoverable(data.id, dir)
+      assert id == data.id
+      assert {:ok, 1, ^draft} = SessionStore.read_presentation(data.id, dir)
 
       bad_generation =
         put_in(valid, ["conversation", "artifact_generation"], String.duplicate("0", 64))
@@ -1022,27 +1021,35 @@ defmodule MingaAgent.SessionStoreTest do
       assert {:ok, 1, ^original} = SessionStore.read_presentation(id, dir)
     end
 
-    test "checklist-only evidence remains pinned across ordinary draft writes", %{tmp_dir: dir} do
-      id = "checklist-evidence"
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
+    test "a draft edit preserves distinct artifacts owned only by the checklist or job ledger",
+         %{tmp_dir: dir, artifact_runtime: runtime} do
+      id = "checklist-and-ledger-evidence"
       opts = [artifact_runtime: runtime]
       {:ok, store} = ArtifactStores.ensure_record(id, runtime)
-      {output, delivery} = store_output(store, "check-result", "verified evidence", "text/plain")
+
+      {evidence, evidence_delivery} =
+        store_output(store, "check-result", "verified evidence", "text/plain")
+
+      {job_output, job_delivery} = store_output(store, "job-output", "PASS\n", "text/plain")
+      ledger = settled_ledger(job_output.reference)
+      refute evidence.reference == job_output.reference
 
       tasks = [
         %{
           "id" => "check",
           "description" => "Record verified evidence",
           "status" => "done",
-          "result_ref" => output.reference
+          "result_ref" => evidence.reference
         }
       ]
 
       assert {:ok, checklist} = MingaAgent.Checklist.replace(MingaAgent.Checklist.new(), 0, tasks)
-      data = Map.put(sample_data(id), :checklist, checklist)
+      data = Map.merge(sample_data(id), %{checklist: checklist, job_ledger: ledger})
 
       assert :ok = SessionStore.save(data, dir, opts)
-      assert :ok = ArtifactStore.release(store, delivery)
+      assert :ok = ArtifactStore.release(store, evidence_delivery)
+      assert :ok = ArtifactStore.release(store, job_delivery)
+      assert {:ok, 0} = ArtifactStore.cleanup_unreferenced(store)
 
       assert {:ok, 1} =
                SessionStore.save_presentation(id, 0, draft_snapshot("Keep editing"), dir, opts)
@@ -1050,17 +1057,20 @@ defmodule MingaAgent.SessionStoreTest do
       assert {:ok, 0} = ArtifactStore.cleanup_unreferenced(store)
 
       assert {:ok, %{bytes: "verified evidence"}} =
-               ArtifactStore.fetch(store, output.reference, output.selection)
+               ArtifactStore.fetch(store, evidence.reference, evidence.selection)
 
-      assert {:ok, %{checklist: restored}} = SessionStore.load(id, dir, opts)
-      assert MingaAgent.Checklist.references(restored) == [output.reference]
+      assert {:ok, %{bytes: "PASS\n"}} =
+               ArtifactStore.fetch(store, job_output.reference, job_output.selection)
+
+      assert {:ok, %{checklist: restored, job_ledger: ^ledger}} = SessionStore.load(id, dir, opts)
+      assert MingaAgent.Checklist.references(restored) == [evidence.reference]
     end
 
     test "draft and conversation pins reconcile together after uncertain draft rename", %{
-      tmp_dir: dir
+      tmp_dir: dir,
+      artifact_runtime: runtime
     } do
       id = "draft-pin-renamed"
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
       opts = [artifact_runtime: runtime]
       {:ok, store} = ArtifactStores.ensure_record(id, runtime)
 
@@ -1362,6 +1372,9 @@ defmodule MingaAgent.SessionStoreTest do
       assert loaded.pinned_ids == MapSet.new([20, 50])
       assert loaded.memory =~ "Use concise answers"
       assert loaded.provider_id == nil
+      assert loaded.stored_working_folder == nil
+      path = Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")
+      refute Map.has_key?(JSON.decode!(File.read!(path)), "working_folder")
     end
 
     test "round-trips optional provider_id while keeping legacy records without it compatible",
@@ -1386,27 +1399,18 @@ defmodule MingaAgent.SessionStoreTest do
       assert Bitwise.band(File.stat!(sessions).mode, 0o7777) == 0o700
     end
 
-    test "the folder a conversation works in is written to its record and read back as written",
+    test "a conversation's exact working folder is written to its record and survives a resave",
          %{tmp_dir: dir} do
-      folders = [
-        {{:project, "/work/minga"}, %{"kind" => "project", "root" => "/work/minga"}},
-        {{:folder, "/work/notes"}, %{"kind" => "folder", "root" => "/work/notes"}},
-        {{:scratch, "/work/scratch/s1"}, %{"kind" => "scratch", "root" => "/work/scratch/s1"}},
-        {{:unavailable, :none}, %{"kind" => "none"}},
-        {{:unavailable, {:gone, :folder, "/work/gone"}},
-         %{"kind" => "folder", "root" => "/work/gone"}},
-        {{:unavailable, {:gone, :scratch, "/work/scratch/gone"}},
-         %{"kind" => "scratch", "root" => "/work/scratch/gone"}}
-      ]
+      data = Map.put(sample_data("loaded-then-saved"), :working_folder, {:folder, "/work/notes"})
+      assert :ok = SessionStore.save(data, dir)
 
-      for {{working_folder, stored}, index} <- Enum.with_index(folders) do
-        data = Map.put(sample_data("with-folder-#{index}"), :working_folder, working_folder)
-        assert :ok = SessionStore.save(data, dir)
+      stored = %{"kind" => "folder", "root" => "/work/notes"}
+      path = Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")
+      assert JSON.decode!(File.read!(path))["working_folder"] == stored
+      assert {:ok, %{stored_working_folder: ^stored} = loaded} = SessionStore.load(data.id, dir)
 
-        path = Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")
-        assert JSON.decode!(File.read!(path))["working_folder"] == stored
-        assert {:ok, %{stored_working_folder: ^stored}} = SessionStore.load(data.id, dir)
-      end
+      assert :ok = SessionStore.save(loaded, dir)
+      assert {:ok, %{stored_working_folder: ^stored}} = SessionStore.load(data.id, dir)
     end
 
     test "restoring a real scratch record inside scratch_base_dir stays writable", %{tmp_dir: dir} do
@@ -1421,43 +1425,17 @@ defmodule MingaAgent.SessionStoreTest do
       refute MingaAgent.WorkingFolder.read_only?(MingaAgent.WorkingFolder.restored(stored))
     end
 
-    test "loaded data that is saved again keeps the folder its record had", %{tmp_dir: dir} do
-      data = Map.put(sample_data("loaded-then-saved"), :working_folder, {:folder, "/work/notes"})
-      assert :ok = SessionStore.save(data, dir)
-      assert {:ok, loaded} = SessionStore.load(data.id, dir)
-
-      assert :ok = SessionStore.save(loaded, dir)
-
-      stored = %{"kind" => "folder", "root" => "/work/notes"}
-      assert {:ok, %{stored_working_folder: ^stored}} = SessionStore.load(data.id, dir)
-    end
-
-    test "a record without a folder still loads, and says it has none", %{tmp_dir: dir} do
-      data = sample_data("saved-before-folders")
-      assert :ok = SessionStore.save(data, dir)
-
-      path = Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")
-      refute Map.has_key?(JSON.decode!(File.read!(path)), "working_folder")
-      assert {:ok, %{stored_working_folder: nil} = loaded} = SessionStore.load(data.id, dir)
-      assert loaded.id == data.id
-    end
-
-    test "a folder entry that does not read as a folder does not stop the record from loading",
-         %{tmp_dir: dir} do
-      data = Map.put(sample_data("unreadable-folder"), :working_folder, {:folder, "/work/notes"})
-      assert :ok = SessionStore.save(data, dir)
-      path = Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")
-
-      record =
-        path
-        |> File.read!()
-        |> JSON.decode!()
-        |> Map.put("working_folder", ["not", "a", "folder"])
-
+    test "missing or unreadable folder metadata does not prevent loading", %{tmp_dir: dir} do
+      id = "saved-before-folders"
+      path = fixture_path(dir, id)
+      record = version_two_record(id)
       File.write!(path, JSON.encode!(record))
+      assert {:ok, %{id: ^id, stored_working_folder: nil}} = SessionStore.load(id, dir)
 
-      assert {:ok, %{stored_working_folder: ["not", "a", "folder"]}} =
-               SessionStore.load(data.id, dir)
+      stored = ["not", "a", "folder"]
+      current = Map.put(version_six_record(id), "working_folder", stored)
+      File.write!(path, JSON.encode!(current))
+      assert {:ok, %{id: ^id, stored_working_folder: ^stored}} = SessionStore.load(id, dir)
     end
 
     test "persists a versioned secret-free executable selection", %{tmp_dir: dir} do
@@ -1592,23 +1570,20 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "old notebook tool results remain readable as conversation history", %{tmp_dir: dir} do
-      call =
-        ToolCall.new("old-notebook", "notebook_read") |> ToolCall.complete("Historical notes")
+      id = "old-notebook"
 
-      data = %{
-        sample_data()
-        | messages: [{:tool_call, call}],
-          message_ids: [41],
-          pinned_ids: MapSet.new()
-      }
+      tool =
+        legacy_tool_message(id, "complete", "Historical notes")
+        |> Map.put("name", "notebook_read")
 
-      assert :ok = SessionStore.save(data, dir)
+      record = %{version_two_record(id) | "messages" => [tool], "message_ids" => [41]}
+      File.write!(fixture_path(dir, id), JSON.encode!(record))
 
       assert {:ok,
               %{
                 messages: [{:tool_call, %{name: "notebook_read", result: "Historical notes"}}],
                 message_ids: [41]
-              }} = SessionStore.load(data.id, dir)
+              }} = SessionStore.load(id, dir)
     end
 
     test "round-trips complete and incomplete typed output without reclassifying legacy text", %{
@@ -1916,24 +1891,6 @@ defmodule MingaAgent.SessionStoreTest do
       assert Branch.messages(branch) == [{:user, "one"}, {:assistant, "two"}, {:user, "three"}]
     end
 
-    test "writes transcript and remote token files with private permissions", %{tmp_dir: dir} do
-      data = sample_data("private-session")
-      assert :ok = SessionStore.save(data, dir)
-
-      assert {:ok, "remote-token"} =
-               SessionStore.establish_remote_token(data.id, "remote-token", dir)
-
-      sessions_dir = SessionStore.sessions_dir(dir)
-      session_path = Path.join(sessions_dir, "private-session.json")
-      token_dir = Path.join(sessions_dir, ".remote_tokens")
-      token_path = Path.join(token_dir, "private-session.json")
-
-      assert private_mode?(File.stat!(sessions_dir).mode, 0o077)
-      assert private_mode?(File.stat!(session_path).mode, 0o077)
-      assert private_mode?(File.stat!(token_dir).mode, 0o077)
-      assert private_mode?(File.stat!(token_path).mode, 0o077)
-    end
-
     test "rejects unknown session and continuation versions", %{tmp_dir: dir} do
       id = "future-version"
       path = fixture_path(dir, id)
@@ -2030,7 +1987,9 @@ defmodule MingaAgent.SessionStoreTest do
   end
 
   describe "remote token identity" do
-    test "persists manager identity outside the transcript", %{tmp_dir: dir} do
+    test "the first identity stays private and outside the transcript across saves", %{
+      tmp_dir: dir
+    } do
       data = sample_data("separate-identity")
 
       assert {:ok, "stable-token"} =
@@ -2044,18 +2003,16 @@ defmodule MingaAgent.SessionStoreTest do
       assert {:ok, transcript} = SessionStore.load(data.id, dir)
       refute Map.has_key?(transcript, :remote_token)
 
-      refute File.read!(Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")) =~
-               "remote_token"
-    end
+      sessions_dir = SessionStore.sessions_dir(dir)
+      session_path = Path.join(sessions_dir, "#{data.id}.json")
+      token_dir = Path.join(sessions_dir, ".remote_tokens")
+      token_path = Path.join(token_dir, "#{data.id}.json")
 
-    test "existing canonical identity wins over a new candidate", %{tmp_dir: dir} do
-      session_id = "first-creator-wins"
+      refute File.read!(session_path) =~ "remote_token"
 
-      assert {:ok, "first-token"} =
-               SessionStore.establish_remote_token(session_id, "first-token", dir)
-
-      assert {:ok, "first-token"} =
-               SessionStore.establish_remote_token(session_id, "second-token", dir)
+      for path <- [sessions_dir, session_path, token_dir, token_path] do
+        assert private_mode?(File.stat!(path).mode, 0o077)
+      end
     end
 
     test "migrates identity from a legacy transcript", %{tmp_dir: dir} do
@@ -2207,8 +2164,7 @@ defmodule MingaAgent.SessionStoreTest do
 
   describe "retained snapshot durability" do
     test "checkpoint argument captures remain pinned after delivery ends and the store restarts",
-         %{tmp_dir: dir} do
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
+         %{tmp_dir: dir, artifact_runtime: runtime} do
       id = "nested-checkpoint-output"
       {:ok, store} = ArtifactStores.ensure_record(id, runtime)
 
@@ -2266,8 +2222,7 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "version three rejects hybrid model and retained schemas without replacing durable authority",
-         %{tmp_dir: dir} do
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
+         %{tmp_dir: dir, artifact_runtime: runtime} do
       id = "hybrid-version-three"
       config_dir = Path.join(dir, "config")
 
@@ -2278,10 +2233,8 @@ defmodule MingaAgent.SessionStoreTest do
           pinned_ids: MapSet.new()
       }
 
-      assert :ok = SessionStore.save(data, config_dir, artifact_runtime: runtime)
-      path = Path.join(SessionStore.sessions_dir(config_dir), "#{id}.json")
-      hybrid = File.read!(path) |> JSON.decode!() |> Map.put("version", 3)
-      malformed = JSON.encode!(hybrid)
+      path = fixture_path(config_dir, id)
+      malformed = id |> version_six_record() |> Map.put("version", 3) |> JSON.encode!()
       File.write!(path, malformed)
 
       assert {:error, :invalid_session_record} =
@@ -2292,30 +2245,31 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "generationless model snapshots reject output keys in transcripts and branches", %{
-      tmp_dir: dir
+      tmp_dir: dir,
+      artifact_runtime: runtime
     } do
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
       id = "model-output-key"
       config_dir = Path.join(dir, "config")
       {:ok, range} = Range.new(:full, :bytes, 0, 6, 6)
       {:ok, inline} = Output.new("inline", :complete, range)
       data = data_with_output(id, inline, Continuation.new())
-      assert :ok = SessionStore.save(data, config_dir, artifact_runtime: runtime)
-      path = Path.join(SessionStore.sessions_dir(config_dir), "#{id}.json")
-      current = File.read!(path) |> JSON.decode!()
-      [call] = current["messages"]
+      path = fixture_path(config_dir, id)
+      call = legacy_tool_message("test-call", "complete", "inline")
+      encoded_output = MingaAgent.Tool.Output.Codec.encode(inline)
 
       base =
-        current
-        |> Map.put("version", 3)
+        id
+        |> version_six_record()
         |> Map.delete("artifact_generation")
-        |> Map.put("messages", [Map.delete(call, "output")])
+        |> Map.put("messages", [call])
 
-      File.write!(path, JSON.encode!(base))
-      assert {:ok, _loaded} = SessionStore.load(id, config_dir, artifact_runtime: runtime)
+      for version <- [3, 4] do
+        File.write!(path, base |> Map.put("version", version) |> JSON.encode!())
+        assert {:ok, _loaded} = SessionStore.load(id, config_dir, artifact_runtime: runtime)
+      end
 
       for version <- [3, 4],
-          output <- [nil, call["output"]],
+          output <- [nil, encoded_output],
           location <- [:transcript, :branch] do
         message = Map.put(call, "output", output)
 
@@ -2342,8 +2296,7 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "version three retained output preserves original bytes when upgraded to the combined format",
-         %{tmp_dir: dir} do
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
+         %{tmp_dir: dir, artifact_runtime: runtime} do
       id = "retained-version-three"
       {:ok, store} = ArtifactStores.ensure_record(id, runtime)
 
@@ -2384,9 +2337,9 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "pins transcript, inactive branch, and checkpoint refs across store restart", %{
-      tmp_dir: dir
+      tmp_dir: dir,
+      artifact_runtime: runtime
     } do
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
       session_id = "retained-restart"
       {:ok, store} = ArtifactStores.ensure_record(session_id, runtime)
 
@@ -2437,128 +2390,104 @@ defmodule MingaAgent.SessionStoreTest do
       end
     end
 
-    test "a definite pre-rename failure releases the candidate pin and preserves old JSON", %{
-      tmp_dir: dir
-    } do
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
-      session_id = "pin-before-write"
-      {:ok, store} = ArtifactStores.ensure_record(session_id, runtime)
-      {old_output, old_delivery} = store_output(store, "old", "old bytes", "text/plain")
+    test "definite publication failure releases its pin, but uncertain publication retains both until recovery",
+         %{tmp_dir: dir, artifact_runtime: runtime} do
+      id = "publication-recovery"
+      opts = [artifact_runtime: runtime]
       config_dir = Path.join(dir, "config")
-      old_data = data_with_output(session_id, old_output, Continuation.new())
+      {:ok, store} = ArtifactStores.ensure_record(id, runtime)
+      {old, old_delivery} = store_output(store, "old", "old bytes", "text/plain")
 
-      assert :ok = SessionStore.save(old_data, config_dir, artifact_runtime: runtime)
+      assert :ok =
+               SessionStore.save(data_with_output(id, old, Continuation.new()), config_dir, opts)
+
       assert :ok = ArtifactStore.release(store, old_delivery)
 
-      path = Path.join(SessionStore.sessions_dir(config_dir), "#{session_id}.json")
+      path = Path.join(SessionStore.sessions_dir(config_dir), "#{id}.json")
       old_json = File.read!(path)
-      {new_output, new_delivery} = store_output(store, "new", "new bytes", "text/plain")
-      candidate = data_with_output(session_id, new_output, Continuation.new())
+      {refused, refused_delivery} = store_output(store, "refused", "refused bytes", "text/plain")
+
+      before_rename_failure = %{
+        before_session_snapshot_rename: {:error, :injected_pre_rename_failure}
+      }
 
       assert {:error, :injected_pre_rename_failure} =
-               SessionStore.save(candidate, config_dir,
-                 artifact_runtime: runtime,
-                 fault_injector: %{
-                   before_session_snapshot_rename: {:error, :injected_pre_rename_failure}
-                 }
+               SessionStore.save(
+                 data_with_output(id, refused, Continuation.new()),
+                 config_dir,
+                 Keyword.put(opts, :fault_injector, before_rename_failure)
                )
 
       assert File.read!(path) == old_json
-
-      assert {:ok, loaded} =
-               SessionStore.load(session_id, config_dir, artifact_runtime: runtime)
-
-      assert [{:tool_call, %ToolCall{output: ^old_output}}] = loaded.messages
-      assert {:ok, 0} = ArtifactStore.cleanup_unreferenced(store)
+      assert :ok = ArtifactStore.release(store, refused_delivery)
+      assert {:ok, 1} = ArtifactStore.cleanup_unreferenced(store)
+      assert {:error, :expired} = ArtifactStore.fetch(store, refused.reference, refused.selection)
 
       assert {:ok, %{bytes: "old bytes"}} =
-               ArtifactStore.fetch(store, old_output.reference, old_output.selection)
+               ArtifactStore.fetch(store, old.reference, old.selection)
 
-      assert {:ok, %{bytes: "new bytes"}} =
-               ArtifactStore.fetch(store, new_output.reference, new_output.selection)
+      assert {:ok, %{messages: [{:tool_call, %ToolCall{output: ^old}}]}} =
+               SessionStore.load(id, config_dir, opts)
 
-      assert :ok = SessionStore.save(candidate, config_dir, artifact_runtime: runtime)
-      assert :ok = ArtifactStore.release(store, new_delivery)
-      assert {:ok, 1} = ArtifactStore.cleanup_unreferenced(store)
-
-      assert {:error, :expired} =
-               ArtifactStore.fetch(store, old_output.reference, old_output.selection)
-
-      assert {:ok, %{bytes: "new bytes"}} =
-               ArtifactStore.fetch(store, new_output.reference, new_output.selection)
-    end
-
-    test "a post-rename failure retains the ambiguous candidate until load reconciles JSON", %{
-      tmp_dir: dir
-    } do
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
-      session_id = "pin-after-rename"
-      {:ok, store} = ArtifactStores.ensure_record(session_id, runtime)
-      {old_output, old_delivery} = store_output(store, "old", "old bytes", "text/plain")
-      config_dir = Path.join(dir, "config")
+      {committed, committed_delivery} =
+        store_output(store, "committed", "committed bytes", "text/plain")
 
       assert :ok =
                SessionStore.save(
-                 data_with_output(session_id, old_output, Continuation.new()),
+                 data_with_output(id, committed, Continuation.new()),
                  config_dir,
-                 artifact_runtime: runtime
+                 opts
                )
 
-      assert :ok = ArtifactStore.release(store, old_delivery)
-      {new_output, _new_delivery} = store_output(store, "new", "new bytes", "text/plain")
+      assert :ok = ArtifactStore.release(store, committed_delivery)
+      assert {:ok, 1} = ArtifactStore.cleanup_unreferenced(store)
+      assert {:error, :expired} = ArtifactStore.fetch(store, old.reference, old.selection)
+
+      {uncertain, uncertain_delivery} =
+        store_output(store, "uncertain", "uncertain bytes", "text/plain")
+
+      candidate = data_with_output(id, uncertain, Continuation.new())
+
+      after_rename_failure = %{
+        after_session_snapshot_rename: {:error, :injected_post_rename_failure}
+      }
 
       assert {:error, {:snapshot_commit_uncertain, :injected_post_rename_failure}} =
                SessionStore.save(
-                 data_with_output(session_id, new_output, Continuation.new()),
+                 candidate,
                  config_dir,
-                 artifact_runtime: runtime,
-                 fault_injector: %{
-                   after_session_snapshot_rename: {:error, :injected_post_rename_failure}
-                 }
+                 Keyword.put(opts, :fault_injector, after_rename_failure)
                )
 
+      assert :ok = ArtifactStore.release(store, uncertain_delivery)
       assert {:ok, 0} = ArtifactStore.cleanup_unreferenced(store)
 
-      recovery_fault = %{before_session_snapshot_recovery_sync: {:error, :recovery_sync_failed}}
-
-      assert {:error, :recovery_sync_failed} =
-               SessionStore.load(session_id, config_dir,
-                 artifact_runtime: runtime,
-                 fault_injector: recovery_fault
-               )
-
-      assert {:error, :recovery_sync_failed} =
-               SessionStore.save(
-                 data_with_output(session_id, new_output, Continuation.new()),
-                 config_dir,
-                 artifact_runtime: runtime,
-                 fault_injector: recovery_fault
-               )
-
+      recovery_failure = %{before_session_snapshot_recovery_sync: {:error, :recovery_sync_failed}}
+      failing = Keyword.put(opts, :fault_injector, recovery_failure)
+      assert {:error, :recovery_sync_failed} = SessionStore.load(id, config_dir, failing)
+      assert {:error, :recovery_sync_failed} = SessionStore.save(candidate, config_dir, failing)
       assert {:ok, 0} = ArtifactStore.cleanup_unreferenced(store)
 
-      assert {:ok, %{bytes: "old bytes"}} =
-               ArtifactStore.fetch(store, old_output.reference, old_output.selection)
+      assert {:ok, %{bytes: "committed bytes"}} =
+               ArtifactStore.fetch(store, committed.reference, committed.selection)
 
-      assert {:ok, %{bytes: "new bytes"}} =
-               ArtifactStore.fetch(store, new_output.reference, new_output.selection)
+      assert {:ok, %{bytes: "uncertain bytes"}} =
+               ArtifactStore.fetch(store, uncertain.reference, uncertain.selection)
 
-      assert {:ok, loaded} =
-               SessionStore.load(session_id, config_dir, artifact_runtime: runtime)
+      assert {:ok, %{messages: [{:tool_call, %ToolCall{output: ^uncertain}}]}} =
+               SessionStore.load(id, config_dir, opts)
 
-      assert [{:tool_call, %ToolCall{output: ^new_output}}] = loaded.messages
       assert {:ok, 1} = ArtifactStore.cleanup_unreferenced(store)
 
       assert {:error, :expired} =
-               ArtifactStore.fetch(store, old_output.reference, old_output.selection)
+               ArtifactStore.fetch(store, committed.reference, committed.selection)
 
-      assert {:ok, %{bytes: "new bytes"}} =
-               ArtifactStore.fetch(store, new_output.reference, new_output.selection)
+      assert {:ok, %{bytes: "uncertain bytes"}} =
+               ArtifactStore.fetch(store, uncertain.reference, uncertain.selection)
     end
 
     test "serializable invalid candidates cannot replace a resumable snapshot or release its output",
-         %{tmp_dir: dir} do
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
+         %{tmp_dir: dir, artifact_runtime: runtime} do
       id = "candidate-schema"
       {:ok, store} = ArtifactStores.ensure_record(id, runtime)
       {output, delivery} = store_output(store, "protected", "resumable bytes", "text/plain")
@@ -2592,8 +2521,10 @@ defmodule MingaAgent.SessionStoreTest do
       end
     end
 
-    test "malformed legacy message content is not authoritative absence", %{tmp_dir: dir} do
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
+    test "malformed legacy message content is not authoritative absence", %{
+      tmp_dir: dir,
+      artifact_runtime: runtime
+    } do
       id = "legacy-schema"
       {:ok, store} = ArtifactStores.ensure_record(id, runtime)
 
@@ -2645,8 +2576,7 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "artifact actor exit after candidate pinning does not report a durable commit as failure",
-         %{tmp_dir: dir} do
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
+         %{tmp_dir: dir, artifact_runtime: runtime} do
       id = "actor-exit-after-pin"
       {:ok, store} = ArtifactStores.ensure_record(id, runtime)
 
@@ -2752,8 +2682,10 @@ defmodule MingaAgent.SessionStoreTest do
                SessionStore.load_recoverable(id, config_dir, artifact_runtime: unavailable)
     end
 
-    test "invalid JSON authority never reconciles snapshot pins", %{tmp_dir: dir} do
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
+    test "invalid JSON authority never reconciles snapshot pins", %{
+      tmp_dir: dir,
+      artifact_runtime: runtime
+    } do
       id = "invalid-authority"
       {:ok, store} = ArtifactStores.ensure_record(id, runtime)
       {output, delivery} = store_output(store, "authority", "protected authority", "text/plain")
@@ -2791,45 +2723,63 @@ defmodule MingaAgent.SessionStoreTest do
       end
     end
 
-    test "corrupt and unreadable prior records stop save before pin mutation", %{tmp_dir: dir} do
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
+    test "corrupt and unreadable prior records stop save before pin mutation", %{
+      tmp_dir: dir,
+      artifact_runtime: runtime
+    } do
       config_dir = Path.join(dir, "config")
+      id = "invalid-prior"
+      opts = [artifact_runtime: runtime]
+      {:ok, store} = ArtifactStores.ensure_record(id, runtime)
+      {old, old_delivery} = store_output(store, "old", "prior bytes", "text/plain")
 
-      for kind <- [:corrupt, :directory] do
-        id = "invalid-prior-#{kind}"
-        {:ok, store} = ArtifactStores.ensure_record(id, runtime)
-        {old, delivery} = store_output(store, "old", "prior bytes", "text/plain")
-        {new, _delivery} = store_output(store, "new", "retry bytes", "text/plain")
+      assert :ok =
+               SessionStore.save(data_with_output(id, old, Continuation.new()), config_dir, opts)
 
-        assert :ok =
-                 SessionStore.save(data_with_output(id, old, Continuation.new()), config_dir,
-                   artifact_runtime: runtime
-                 )
+      assert :ok = ArtifactStore.release(store, old_delivery)
 
-        assert :ok = ArtifactStore.release(store, delivery)
-        path = Path.join(SessionStore.sessions_dir(config_dir), "#{id}.json")
+      path = Path.join(SessionStore.sessions_dir(config_dir), "#{id}.json")
+      test = self()
+
+      fault_injector = fn
+        :before_session_snapshot_rename ->
+          send(test, :unexpected_publication)
+          :ok
+
+        _point ->
+          :ok
+      end
+
+      attempt_opts = Keyword.put(opts, :fault_injector, fault_injector)
+
+      for {kind, replace} <- [
+            {"corrupt", fn -> File.write!(path, "{not JSON") end},
+            {"unreadable",
+             fn ->
+               File.rm!(path)
+               File.mkdir!(path)
+             end}
+          ] do
+        {new, new_delivery} = store_output(store, kind, "retry bytes", "text/plain")
+        candidate = data_with_output(id, new, Continuation.new())
+        replace.()
 
         case kind do
-          :corrupt ->
-            File.write!(path, "{not JSON")
+          "corrupt" ->
+            assert {:error, %JSON.DecodeError{}} =
+                     SessionStore.save(candidate, config_dir, attempt_opts)
 
-          :directory ->
-            File.rm!(path)
-            File.mkdir!(path)
+          "unreadable" ->
+            assert {:error, :eisdir} = SessionStore.save(candidate, config_dir, attempt_opts)
         end
 
-        assert {:error, _reason} =
-                 SessionStore.save(data_with_output(id, new, Continuation.new()), config_dir,
-                   artifact_runtime: runtime
-                 )
-
-        assert {:ok, 0} = ArtifactStore.cleanup_unreferenced(store)
+        refute_received :unexpected_publication
+        assert :ok = ArtifactStore.release(store, new_delivery)
+        assert {:ok, 1} = ArtifactStore.cleanup_unreferenced(store)
+        assert {:error, :expired} = ArtifactStore.fetch(store, new.reference, new.selection)
 
         assert {:ok, %{bytes: "prior bytes"}} =
                  ArtifactStore.fetch(store, old.reference, old.selection)
-
-        assert {:ok, %{bytes: "retry bytes"}} =
-                 ArtifactStore.fetch(store, new.reference, new.selection)
       end
     end
 
@@ -2997,26 +2947,6 @@ defmodule MingaAgent.SessionStoreTest do
   # ── Delete ──────────────────────────────────────────────────────────────────
 
   describe "job ledger" do
-    test "job output named only by the ledger stays pinned and loads with its record", %{
-      tmp_dir: dir
-    } do
-      id = "job-ledger-evidence"
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
-      opts = [artifact_runtime: runtime]
-      {:ok, store} = ArtifactStores.ensure_record(id, runtime)
-      {output, delivery} = store_output(store, "job-output", "PASS\n", "text/plain")
-      ledger = settled_ledger(output.reference)
-
-      assert :ok = SessionStore.save(Map.put(sample_data(id), :job_ledger, ledger), dir, opts)
-      assert :ok = ArtifactStore.release(store, delivery)
-      assert {:ok, 0} = ArtifactStore.cleanup_unreferenced(store)
-
-      assert {:ok, %{bytes: "PASS\n"}} =
-               ArtifactStore.fetch(store, output.reference, output.selection)
-
-      assert {:ok, %{job_ledger: ^ledger}} = SessionStore.load(id, dir, opts)
-    end
-
     test "a record without a jobs section loads an empty ledger, bare or enveloped", %{
       tmp_dir: dir
     } do

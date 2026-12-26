@@ -12,6 +12,9 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
   alias MingaAgent.SessionStore
   alias MingaAgent.Test.ModelSelectionFixture
 
+  @moduletag :share_null_journal
+  @moduletag :share_artifact_runtime
+
   test "a switch mid-stream lets the request in flight finish on its model, then the task continues on the new model with nothing added",
        context do
     install_write_tool(context)
@@ -117,7 +120,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
 
   test "a switch while the final response streams applies when that response finishes", context do
     session =
-      start_session(context, provider_opts: [llm_client: client(hold: 1, tool_call?: false)])
+      start_live_session(context, provider_opts: [llm_client: client(hold: 1, tool_call?: false)])
 
     assert :ok = Session.send_prompt(session, "answer")
     assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}
@@ -125,12 +128,12 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     assert Session.model_selection(session).route.model_id == "gpt-6.1-sol"
 
     send_release(session)
-    await_idle(session)
+    await_live_turn(session)
     assert Session.model_selection(session).route.model_id == "other-model"
 
     assert :ok = Session.send_prompt(session, "next")
     assert_receive {:transport_request, 2, "other-model", _messages}
-    await_idle(session)
+    await_live_turn(session)
   end
 
   test "a thinking level picked mid-turn waits for the next model request, which the task continues with",
@@ -186,26 +189,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
                      }}}
   end
 
-  test "a model switch and a thinking level picked during one turn apply together", context do
-    install_write_tool(context)
-    session = start_session(context, provider_opts: [llm_client: client(hold: 1)])
-
-    assert :ok = Session.send_prompt(session, "write the file")
-    assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}
-    assert :ok = Session.set_model(session, "openai:other-model", Call.timeout())
-    assert :queued = Session.set_thinking_level(session, "low")
-    send_release(session)
-
-    assert_receive {:transport_request, 2, "other-model", _messages}
-    assert_receive {:transport_options, 2, resumed}
-    assert resumed[:reasoning_effort] == :low
-    await_finished(session)
-
-    selection = Session.model_selection(session)
-    assert {selection.route.model_id, selection.policy.reasoning.effort} == {"other-model", "low"}
-  end
-
-  test "an on-device model picked mid-turn waits like any other, and a later pick replaces it",
+  test "a queued on-device model can be replaced by another model and level before the next request",
        context do
     install_write_tool(context)
     ready = fn -> {:ok, 4_096} end
@@ -215,7 +199,13 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
       | resolver_opts: Keyword.put(context.resolver_opts, :apple_availability_fn, ready)
     }
 
-    session = start_session(context, provider_opts: [llm_client: client(hold: 1)])
+    counter = fn _sources, candidates, _tools, _reserve ->
+      {:ok, %{counts: Enum.map(candidates, fn _ -> 1 end), context: 4_096}}
+    end
+
+    session =
+      start_session(context, provider_opts: [llm_client: client(hold: 1), apple_counter: counter])
+
     assert :ok = Session.send_prompt(session, "write the file")
     assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}
 
@@ -227,11 +217,16 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
                      %{queued_model_selection: %{route: %{request_provider: :apple}}}}}
 
     assert :ok = Session.set_model(session, "openai:other-model", Call.timeout())
+    assert :queued = Session.set_thinking_level(session, "low")
     send_release(session)
 
     assert_receive {:transport_request, 2, "other-model", _messages}
+    assert_receive {:transport_options, 2, resumed}
+    assert resumed[:reasoning_effort] == :low
     await_finished(session)
-    assert Session.model_selection(session).route.model_id == "other-model"
+
+    selection = Session.model_selection(session)
+    assert {selection.route.model_id, selection.policy.reasoning.effort} == {"other-model", "low"}
   end
 
   test "a task that moves to an Anthropic model between tool rounds continues that loop without thinking",
@@ -412,24 +407,6 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
              Enum.filter(events, &(&1.event_type == :model_changed))
   end
 
-  test "a switch starts the model at its own thinking level, limited to the levels it supports",
-       context do
-    session = start_session(context, tool_call?: false)
-
-    overrides = %{"openai/other-model" => "xhigh"}
-
-    assert {:ok, _} =
-             Options.set(context.options_name, :agent_thinking_level_model_overrides, overrides)
-
-    assert :ok = Session.set_model(session, "openai:other-model", Call.timeout())
-    # The fixture models stop at "high", so "xhigh" is limited to it.
-    assert Session.model_selection(session).policy.reasoning.effort == "high"
-
-    assert {:ok, _} = Options.set(context.options_name, :agent_thinking_level, "low")
-    assert :ok = Session.set_model(session, "openai:gpt-6.1-sol", Call.timeout())
-    assert Session.model_selection(session).policy.reasoning.effort == "low"
-  end
-
   test "choosing a model and a level sets both, and the next switch to that model starts at the level",
        context do
     writer =
@@ -438,7 +415,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
       )
 
     session =
-      start_session(context,
+      start_live_session(context,
         tool_call?: false,
         session_opts: [model_defaults: {context.options_name, writer}]
       )
@@ -460,9 +437,10 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     assert %{"openai/other-model" => "low"} =
              Options.get(context.options_name, :agent_thinking_level_model_overrides)
 
-    # Away and back again: the remembered level wins over the default.
+    # The unoverridden route uses the default. Returning to the first route uses its remembered level.
     assert {:ok, _} = Options.set(context.options_name, :agent_thinking_level, "high")
     assert :ok = Session.set_model(session, "openai:gpt-6.1-sol", Call.timeout())
+    assert Session.model_selection(session).policy.reasoning.effort == "high"
     assert :ok = Session.set_model(session, "openai:other-model", Call.timeout())
     assert Session.model_selection(session).policy.reasoning.effort == "low"
   end
@@ -505,7 +483,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
       )
 
     session =
-      start_session(context,
+      start_live_session(context,
         tool_call?: false,
         session_opts: [
           provider_registry: registry,

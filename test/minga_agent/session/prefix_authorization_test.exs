@@ -24,6 +24,9 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
   alias MingaAgent.ToolApproval.Target
   alias ReqLLM.StreamChunk
 
+  @moduletag :share_null_journal
+  @moduletag :share_artifact_runtime
+
   @source {:extension, :prefix_authority_fixture}
 
   setup do
@@ -576,6 +579,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     refute preview =~ "[exit code: 42]"
   end
 
+  @tag :private_journal
   test "a root replaced after durable admission never reaches inference", context do
     {folder, launch, view} = pinned_task_view(context)
 

@@ -321,6 +321,42 @@ defmodule MingaAgent.Providers.Native.ReqLLMAdapterTest do
     end
   end
 
+  test "a truncated response is not a usable summary" do
+    client = fn _model, _messages, _opts ->
+      {:ok,
+       build_stream_response([ReqLLM.StreamChunk.text("## Goal\nShip")], %{}, %{
+         finish_reason: :length
+       })}
+    end
+
+    summarize =
+      ReqLLMAdapter.summary_client(client, selection(), %AgentConfig{}, fn -> {:ok, []} end)
+
+    assert {:error, :summary_truncated} =
+             summarize.([ReqLLM.Context.user("Summarize")], max_tokens: 16)
+  end
+
+  test "a server compaction response without a compaction item is rejected" do
+    client = fn _model, _messages, _opts ->
+      {:ok, build_stream_response([ReqLLM.StreamChunk.text("no compaction here")])}
+    end
+
+    selection = ModelSelectionFixture.selection(request_provider: :openai_codex)
+
+    compact =
+      ReqLLMAdapter.server_compaction_client(
+        client,
+        selection,
+        %AgentConfig{},
+        fn -> {:ok, []} end,
+        [],
+        fn -> [] end
+      )
+
+    assert {:error, {:server_compaction, {:compaction_items, 0}}} =
+             compact.([ReqLLM.Context.user("hello")])
+  end
+
   test "compaction preserves JSON-looking text instead of returning an empty summary" do
     json = ~s({ "summary": "keep these facts" })
 

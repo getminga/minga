@@ -171,7 +171,7 @@ defmodule Minga.LSP.SyncServer do
 
   Flushes pending synchronization and gives the matching Buffer snapshot to the Client, which sends any missing text before writing the request. The return acknowledges local admission, not a language server reply. Change events still queued here are flushed later; the Client skips them if the admitted text already contained them.
 
-  If SyncServer exits or times out before acknowledging admission, no request reference is returned, even if the Client already sent the request.
+  If SyncServer exits or times out before acknowledging admission, no request reference is returned, even if the Client already sent the request. `timeout` is the caller's admission budget and defaults to five seconds.
   """
   @spec request_document(
           pid(),
@@ -179,11 +179,20 @@ defmodule Minga.LSP.SyncServer do
           TextSnapshot.identity(),
           String.t(),
           map(),
-          GenServer.server()
+          GenServer.server(),
+          timeout()
         ) :: {:ok, reference(), Minga.LSP.DocumentContext.t()} | {:error, atom()}
-  def request_document(buffer, client, {_, _, _} = identity, method, params, server \\ __MODULE__)
+  def request_document(
+        buffer,
+        client,
+        {_, _, _} = identity,
+        method,
+        params,
+        server \\ __MODULE__,
+        timeout \\ 5_000
+      )
       when is_pid(buffer) and is_pid(client) and is_binary(method) and is_map(params) do
-    GenServer.call(server, {:request_document, buffer, client, identity, method, params})
+    GenServer.call(server, {:request_document, buffer, client, identity, method, params}, timeout)
   catch
     :exit, {:timeout, {GenServer, :call, _args}} -> {:error, :sync_timeout}
     :exit, {_reason, {GenServer, :call, _args}} -> {:error, :sync_unavailable}

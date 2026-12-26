@@ -35,14 +35,21 @@ defmodule MingaEditor.CompletionTrigger do
           | {:pending, position()}
 
   @typep attempts :: %{reference() => pid()}
-  defstruct phase: :idle, gen: 0, session: nil, attempts: %{}
+  defstruct phase: :idle,
+            gen: 0,
+            session: nil,
+            attempts: %{},
+            sync_table: Minga.LSP.SyncServer.Registry,
+            sync_server: SyncServer
 
   @typedoc "Completion bridge state tracked in the Editor."
   @type t :: %__MODULE__{
           phase: phase(),
           gen: non_neg_integer(),
           session: Session.t() | nil,
-          attempts: attempts()
+          attempts: attempts(),
+          sync_table: atom(),
+          sync_server: GenServer.server()
         }
 
   @doc "Returns initial completion bridge state."
@@ -67,10 +74,15 @@ defmodule MingaEditor.CompletionTrigger do
   def finish_attempt(%__MODULE__{} = bridge, ref),
     do: %{bridge | attempts: Map.delete(bridge.attempts, ref)}
 
+  @doc "Uses the same document coordinator for client selection and request admission."
+  @spec with_sync(t(), atom(), GenServer.server()) :: t()
+  def with_sync(%__MODULE__{} = bridge, table, server),
+    do: %{bridge | sync_table: table, sync_server: server}
+
   @doc "Checks whether the given character should trigger completion."
   @spec maybe_trigger(t(), String.t(), pid(), CursorContext.t()) :: {t(), [tracking_fact()]}
   def maybe_trigger(%__MODULE__{} = bridge, char, buffer_pid, %CursorContext{} = context) do
-    clients = SyncServer.clients_for_buffer(buffer_pid)
+    clients = SyncServer.clients_for_buffer(buffer_pid, bridge.sync_table)
 
     case clients do
       [] ->
@@ -86,7 +98,7 @@ defmodule MingaEditor.CompletionTrigger do
   @doc "Continues an active session, refreshing only incomplete providers for identifier input."
   @spec maybe_retrigger(t(), String.t(), pid(), CursorContext.t()) :: {t(), [tracking_fact()]}
   def maybe_retrigger(%__MODULE__{} = bridge, char, buffer_pid, %CursorContext{} = context) do
-    clients = SyncServer.clients_for_buffer(buffer_pid)
+    clients = SyncServer.clients_for_buffer(buffer_pid, bridge.sync_table)
     trigger_chars = clients |> Enum.flat_map(&get_trigger_characters/1) |> Enum.uniq()
 
     continue_char(
@@ -321,6 +333,7 @@ defmodule MingaEditor.CompletionTrigger do
         cursor = CursorContext.position(context)
         trigger_pos = captured_trigger_pos || cursor
         identity = CursorContext.identity(context)
+        point = {identity, cursor, context.line_text}
 
         bridge = supersede_session(bridge)
         session = session_for_request(bridge, gen, buffer_pid, version, trigger_pos)
@@ -331,11 +344,10 @@ defmodule MingaEditor.CompletionTrigger do
               provider_id(client),
               client,
               buffer_pid,
-              identity,
-              cursor,
-              context.line_text,
+              point,
               request_context,
-              attempts
+              attempts,
+              bridge.sync_server
             )
           end)
 
@@ -362,21 +374,19 @@ defmodule MingaEditor.CompletionTrigger do
           Item.provider_id(),
           pid(),
           pid(),
-          TextSnapshot.identity(),
-          position(),
-          String.t(),
+          {TextSnapshot.identity(), position(), String.t()},
           map() | nil,
-          attempts()
+          attempts(),
+          GenServer.server()
         ) :: {[{Item.provider_id(), pid(), reference()}], attempts()}
   defp queue_request(
          provider_id,
          client,
          buffer,
-         {path, _, _} = identity,
-         cursor,
-         line_text,
+         {{path, _, _} = identity, cursor, line_text},
          request_context,
-         attempts
+         attempts,
+         sync_server
        ) do
     case Metadata.get(client) do
       %Metadata{encoding: encoding} ->
@@ -390,7 +400,8 @@ defmodule MingaEditor.CompletionTrigger do
             client,
             identity,
             "textDocument/completion",
-            params
+            params,
+            sync_server
           )
 
         {[{provider_id, client, ref}], Map.put(attempts, ref, worker)}
@@ -523,6 +534,7 @@ defmodule MingaEditor.CompletionTrigger do
     generation = session.generation + 1
     identity = CursorContext.identity(context)
     cursor = CursorContext.position(context)
+    point = {identity, cursor, context.line_text}
 
     {requests, attempts} =
       Enum.flat_map_reduce(providers, %{}, fn {provider_id, client}, attempts ->
@@ -530,11 +542,10 @@ defmodule MingaEditor.CompletionTrigger do
           provider_id,
           client,
           session.buffer,
-          identity,
-          cursor,
-          context.line_text,
+          point,
           %{"triggerKind" => 3},
-          attempts
+          attempts,
+          bridge.sync_server
         )
       end)
 

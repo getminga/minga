@@ -6,13 +6,61 @@ defmodule Minga.Test.ProjectMoveFixture do
 
   alias Minga.Project
   alias Minga.Test.SessionMockProvider
+  alias MingaAgent.EventLog
   alias MingaAgent.Session
+  alias MingaAgent.Test.NullEventLogBackend
   alias MingaAgent.WorkingFolder
   alias MingaEditor.Agent.ProjectMove
   alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.State
+  alias MingaEditor.State.AgentConnection
   alias MingaEditor.State.Conversation
   alias MingaEditor.State.Conversations
+
+  defmodule GitFixture do
+    @moduledoc false
+
+    @spec init_repo(Path.t()) :: :ok | {:error, String.t()}
+    def init_repo(path) do
+      git = Path.join(path, ".git")
+
+      result =
+        with :ok <- File.mkdir_p(Path.join(git, "objects")),
+             :ok <- File.mkdir_p(Path.join(git, "refs")) do
+          File.write(Path.join(git, "HEAD"), "ref: refs/heads/main\n")
+        end
+
+      case result do
+        :ok -> :ok
+        {:error, reason} -> {:error, inspect(reason)}
+      end
+    end
+
+    @spec root_for(Path.t()) :: {:ok, Path.t()} | :not_git
+    def root_for(path) do
+      git = Path.join(path, ".git")
+
+      if File.regular?(Path.join(git, "HEAD")) and File.dir?(Path.join(git, "objects")) and
+           File.dir?(Path.join(git, "refs")),
+         do: {:ok, path},
+         else: :not_git
+    end
+  end
+
+  @spec portable_io(GenServer.server()) :: AgentConnection.project_move_io()
+  def portable_io(coordinator) do
+    [git_backend: GitFixture, preserve_darwin_metadata?: false, move_coordinator: coordinator]
+  end
+
+  @spec portable_state(Path.t(), GenServer.server()) :: State.t()
+  def portable_state(tmp_dir, coordinator) do
+    state = make_state(tmp_dir)
+
+    connection =
+      AgentConnection.with_project_move_io(state.agent_connection, portable_io(coordinator))
+
+    %{state | agent_connection: connection}
+  end
 
   @spec make_state(Path.t()) :: State.t()
   def make_state(tmp_dir) do
@@ -38,15 +86,29 @@ defmodule Minga.Test.ProjectMoveFixture do
       persist?: false,
       hooks_enabled?: false,
       session_start_hook_enabled?: false,
+      recover_interrupted_work?: false,
       model_name: "anthropic/claude-sonnet-4",
       credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end
     ]
 
     opts = Keyword.put_new_lazy(opts, :session_store_dir, &Minga.Test.TempDir.create!/0)
+    opts = Keyword.put_new_lazy(opts, :event_log_server, fn -> start_journal(opts) end)
 
     start_supervised!(
       {Session, Keyword.merge(base_opts, opts)},
       id: {:session, System.unique_integer([:positive])}
+    )
+  end
+
+  defp start_journal(opts) do
+    start_supervised!(
+      {EventLog,
+       name: nil,
+       db_dir: Keyword.fetch!(opts, :session_store_dir),
+       retention_sweep?: false,
+       health_check: :none,
+       store_backend: NullEventLogBackend},
+      id: {:project_move_journal, make_ref()}
     )
   end
 

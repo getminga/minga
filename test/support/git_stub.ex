@@ -27,6 +27,8 @@ defmodule Minga.Git.Stub do
 
   @table __MODULE__
 
+  @typep untracked_result :: {:ok, [String.t()]} | {:error, String.t()} | :unsupported
+
   # ── Table lifecycle ────────────────────────────────────────────────────
 
   @doc "Creates the ETS table. Call once from test_helper.exs."
@@ -71,11 +73,9 @@ defmodule Minga.Git.Stub do
     :ok
   end
 
-  @doc "Sets the result returned by `untracked_files/3` for `git_root`."
-  @spec set_untracked_files(
-          String.t(),
-          {:ok, [String.t()]} | {:error, String.t()} | :unsupported
-        ) :: :ok
+  @doc "Sets a fixed result or a callback receiving the requested directories for `git_root`."
+  @spec set_untracked_files(String.t(), untracked_result() | ([String.t()] -> untracked_result())) ::
+          :ok
   def set_untracked_files(git_root, result) do
     :ets.insert(@table, {{:untracked_files, Path.expand(git_root)}, result})
     :ok
@@ -333,8 +333,7 @@ defmodule Minga.Git.Stub do
   end
 
   @impl true
-  @spec untracked_files(String.t(), [String.t()], keyword()) ::
-          {:ok, [String.t()]} | {:error, String.t()} | :unsupported
+  @spec untracked_files(String.t(), [String.t()], keyword()) :: untracked_result()
   def untracked_files(git_root, dirs, opts \\ []) do
     expanded = Path.expand(git_root)
 
@@ -342,6 +341,7 @@ defmodule Minga.Git.Stub do
       Minga.Git.System.untracked_files(git_root, dirs, opts)
     else
       case :ets.lookup(@table, {:untracked_files, expanded}) do
+        [{_, callback}] when is_function(callback, 1) -> callback.(dirs)
         [{_, result}] -> result
         [] -> :unsupported
       end

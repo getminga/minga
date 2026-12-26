@@ -20,7 +20,8 @@ defmodule MingaAgent.ArtifactQuota.State do
           total_open_captures: non_neg_integer(),
           blocked: boolean(),
           fault_injector: FaultInjector.t(),
-          synchronous: SQLite.synchronous()
+          synchronous: SQLite.synchronous(),
+          busy_timeout: SQLite.busy_timeout()
         }
 
   @typep release_operation ::
@@ -39,7 +40,8 @@ defmodule MingaAgent.ArtifactQuota.State do
     :total_open_captures,
     :blocked,
     :fault_injector,
-    :synchronous
+    :synchronous,
+    :busy_timeout
   ]
   defstruct @enforce_keys
 
@@ -50,6 +52,7 @@ defmodule MingaAgent.ArtifactQuota.State do
 
     with true <- is_binary(root) and String.trim(root) != "",
          {:ok, synchronous} <- SQLite.synchronous_option(opts),
+         {:ok, busy_timeout} <- SQLite.busy_timeout_option(opts),
          {:ok, limits} <- normalize_limits(Keyword.get(opts, :limits)),
          true <- limits.root_bytes >= Limits.sqlite_envelope_bytes() do
       {:ok,
@@ -64,7 +67,8 @@ defmodule MingaAgent.ArtifactQuota.State do
          total_open_captures: 0,
          blocked: false,
          fault_injector: Keyword.get(opts, :fault_injector),
-         synchronous: synchronous
+         synchronous: synchronous,
+         busy_timeout: busy_timeout
        }}
     else
       false -> {:error, :invalid_quota_root}
@@ -408,7 +412,7 @@ defmodule MingaAgent.ArtifactQuota.State do
 
     with :ok <- Files.ensure_private_directory(state.root),
          :ok <- validate_ledger_presence(state.root, ledger_path),
-         {:ok, db} <- Ledger.open(ledger_path, state.synchronous) do
+         {:ok, db} <- Ledger.open(ledger_path, state.synchronous, state.busy_timeout) do
       load_opened(state, db)
     end
   end

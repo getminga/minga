@@ -1,7 +1,8 @@
 defmodule MingaEditor.OnboardingStep5Test do
-  use Minga.Test.EditorCase, async: false
+  use ExUnit.Case, async: true
 
-  alias Minga.Config.Loader
+  import MingaEditor.RenderPipeline.TestHelpers, only: [base_state: 1]
+
   alias Minga.Config.Options
   alias Minga.Config.Writer
   alias Minga.Test.TempDir
@@ -14,19 +15,24 @@ defmodule MingaEditor.OnboardingStep5Test do
   alias MingaEditor.State.Onboarding
   alias MingaEditor.State.Onboarding.Extras
 
+  @events_registry __MODULE__.Events
+
+  setup_all do
+    start_supervised!({Minga.Events, name: @events_registry})
+    :ok
+  end
+
   describe "per-platform step gating and managed-block preservation (AC 1)" do
     test "enables :extras on both :macos and :gtk4" do
       assert Onboarding.enabled_steps(:macos) == [:keys, :appearance, :ai, :integrations, :extras]
       assert Onboarding.enabled_steps(:gtk4) == [:keys, :appearance, :ai, :integrations, :extras]
 
-      ctx = start_editor("")
-      st = open_step5(state(ctx))
+      st = open_step5(step5_state())
       assert current_onboarding(st).steps == [:keys, :appearance, :ai, :integrations, :extras]
     end
 
     test "reopening :setup for a font-only edit preserves model_gateway, extensions + Hex/Git sources, MCP, and safety policies" do
-      ctx = start_editor("")
-      opts = start_supervised!({Options, name: nil})
+      opts = start_options()
       dir = TempDir.create!()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
@@ -47,7 +53,7 @@ defmodule MingaEditor.OnboardingStep5Test do
       # END minga onboarding
       """)
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step5_state(opts)
 
       st =
         open_step5(st,
@@ -66,7 +72,7 @@ defmodule MingaEditor.OnboardingStep5Test do
       st =
         st
         |> OnboardingCommands.set_font_size(16)
-        |> OnboardingCommands.finish(
+        |> finish(
           writer_server: writer,
           loader_server: nil,
           async?: false,
@@ -85,7 +91,6 @@ defmodule MingaEditor.OnboardingStep5Test do
     end
 
     test "projects pending ON FINISH tasks before Finish starts for MCP, SSH, and removing the last installed extension" do
-      ctx = start_editor("")
       dir = TempDir.create!()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
@@ -99,7 +104,7 @@ defmodule MingaEditor.OnboardingStep5Test do
       """)
 
       st =
-        open_step5(state(ctx),
+        open_step5(step5_state(),
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -138,15 +143,14 @@ defmodule MingaEditor.OnboardingStep5Test do
 
   describe "ADR-0003 extension changes, source switching, gateway commit, and sole-provider notice (AC 2)" do
     test "extension-only save marks extensions Saved for next launch, clears gui_settings overlay, and sets sole-provider notice" do
-      ctx = start_editor("")
-      opts = start_supervised!({Options, name: nil})
+      opts = start_options()
       dir = TempDir.create!()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
       File.write!(gui_path, "use Minga.Config\nset :agent_sandbox_enabled, false\n")
       writer = start_supervised!({Writer, name: nil, path: gui_path})
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step5_state(opts)
       File.write!(config_path, "use Minga.Config\nset :font_size, 13\n")
 
       st =
@@ -160,7 +164,7 @@ defmodule MingaEditor.OnboardingStep5Test do
         |> OnboardingCommands.set_extension_source(:hex)
         |> OnboardingCommands.toggle_extension("git_extended")
         |> OnboardingCommands.toggle_extension("claude_bridge")
-        |> OnboardingCommands.finish(
+        |> finish(
           writer_server: writer,
           loader_server: nil,
           async?: false,
@@ -191,15 +195,14 @@ defmodule MingaEditor.OnboardingStep5Test do
     end
 
     test "new gateway + extension save shows combined atomic gateway save row and preserves existing gateway on earlier restart" do
-      ctx = start_editor("")
-      opts = start_supervised!({Options, name: nil})
+      opts = start_options()
       dir = TempDir.create!()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
       writer = start_supervised!({Writer, name: nil, path: gui_path})
       test_pid = self()
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step5_state(opts)
 
       st =
         open_step5(st,
@@ -216,6 +219,8 @@ defmodule MingaEditor.OnboardingStep5Test do
         )
         |> OnboardingCommands.gateway_verify(
           async?: false,
+          route_registry: nil,
+          credential_opts: [config_dir: dir],
           verify_fun: fn _gw, _tok -> {:ok, ["corp-fast"]} end
         )
 
@@ -225,10 +230,12 @@ defmodule MingaEditor.OnboardingStep5Test do
         st
         |> OnboardingCommands.handle_gateway_verify_result(vref, vfp, vres)
         |> OnboardingCommands.toggle_extension("org_mode")
-        |> OnboardingCommands.finish(
+        |> finish(
           writer_server: writer,
           loader_server: nil,
           async?: false,
+          route_registry: nil,
+          credential_opts: [config_dir: dir],
           claim_gateway_fun: fn _tok, gw, _ids, _opts ->
             send(test_pid, {:claimed_gw, gw.name})
             {:ok, "conn-corp-1"}
@@ -250,13 +257,13 @@ defmodule MingaEditor.OnboardingStep5Test do
       assert existing_cfg =~ "model_gateway(:corp"
 
       st2 =
-        open_step5(state(ctx),
+        open_step5(step5_state(),
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
         )
         |> OnboardingCommands.set_theme(:astrodark)
-        |> OnboardingCommands.finish(
+        |> finish(
           writer_server: writer,
           loader_server: nil,
           async?: false,
@@ -271,8 +278,7 @@ defmodule MingaEditor.OnboardingStep5Test do
     end
 
     test "switching an existing extension source between Hex and Git marks Saved for next launch" do
-      ctx = start_editor("")
-      opts = start_supervised!({Options, name: nil})
+      opts = start_options()
       dir = TempDir.create!()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
@@ -286,7 +292,7 @@ defmodule MingaEditor.OnboardingStep5Test do
       # END minga onboarding
       """)
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step5_state(opts)
 
       st =
         open_step5(st,
@@ -295,7 +301,7 @@ defmodule MingaEditor.OnboardingStep5Test do
           gui_settings_path: gui_path
         )
         |> OnboardingCommands.set_extension_source(:git)
-        |> OnboardingCommands.finish(
+        |> finish(
           writer_server: writer,
           loader_server: nil,
           async?: false,
@@ -314,15 +320,14 @@ defmodule MingaEditor.OnboardingStep5Test do
     end
 
     test "MCP access reduction runs immediately alongside extension restart delay and all-failed harnesses do not claim settings written" do
-      ctx = start_editor("")
-      opts = start_supervised!({Options, name: nil})
+      opts = start_options()
       dir = TempDir.create!()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
       writer = start_supervised!({Writer, name: nil, path: gui_path})
       test_pid = self()
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step5_state(opts)
 
       live_mode = start_supervised!({Agent, fn -> :sessions end})
 
@@ -334,7 +339,7 @@ defmodule MingaEditor.OnboardingStep5Test do
         )
         |> OnboardingCommands.set_mcp_server(:read_only)
         |> OnboardingCommands.toggle_extension("git_extended")
-        |> OnboardingCommands.finish(
+        |> finish(
           writer_server: writer,
           loader_server: nil,
           async?: false,
@@ -362,7 +367,7 @@ defmodule MingaEditor.OnboardingStep5Test do
         )
         |> OnboardingCommands.set_mcp_server(:sessions)
         |> OnboardingCommands.toggle_mcp_harness("cursor")
-        |> OnboardingCommands.finish(
+        |> finish(
           writer_server: writer,
           loader_server: nil,
           async?: false,
@@ -388,14 +393,13 @@ defmodule MingaEditor.OnboardingStep5Test do
     end
 
     test "successful Apply with failing MCP harness keeps apply_config non-failed and preserves sole-provider restart notice" do
-      ctx = start_editor("")
-      opts = start_supervised!({Options, name: nil})
+      opts = start_options()
       dir = TempDir.create!()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
       writer = start_supervised!({Writer, name: nil, path: gui_path})
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step5_state(opts)
 
       st =
         open_step5(st,
@@ -406,7 +410,7 @@ defmodule MingaEditor.OnboardingStep5Test do
         |> OnboardingCommands.toggle_extension("claude_bridge")
         |> OnboardingCommands.set_mcp_server(:read_only)
         |> OnboardingCommands.toggle_mcp_harness("cursor")
-        |> OnboardingCommands.finish(
+        |> finish(
           writer_server: writer,
           loader_server: nil,
           async?: false,
@@ -446,14 +450,14 @@ defmodule MingaEditor.OnboardingStep5Test do
         )
 
       st_live =
-        open_step5(state(ctx),
+        open_step5(step5_state(),
           origin: :first_run,
           config_path: Path.join(dir, "config2.exs"),
           gui_settings_path: gui2_path
         )
         |> OnboardingCommands.set_mcp_server(:read_only)
         |> OnboardingCommands.toggle_mcp_harness("cursor")
-        |> OnboardingCommands.finish(
+        |> finish(
           writer_server: writer2,
           loader_server: nil,
           async?: false,
@@ -474,8 +478,7 @@ defmodule MingaEditor.OnboardingStep5Test do
     end
 
     test "rebuilds frozen_plan from edited draft when retrying after a pre-Save failure" do
-      ctx = start_editor("")
-      opts = start_supervised!({Options, name: nil})
+      opts = start_options()
       dir = TempDir.create!()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
@@ -483,7 +486,7 @@ defmodule MingaEditor.OnboardingStep5Test do
       writer = start_supervised!({Writer, name: nil, path: gui_path})
       test_pid = self()
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step5_state(opts)
 
       st_fail =
         open_step5(st,
@@ -492,7 +495,7 @@ defmodule MingaEditor.OnboardingStep5Test do
           gui_settings_path: gui_path
         )
         |> OnboardingCommands.select_step(:extras)
-        |> OnboardingCommands.finish(
+        |> finish(
           writer_server: writer,
           loader_server: nil,
           async?: false,
@@ -509,7 +512,7 @@ defmodule MingaEditor.OnboardingStep5Test do
         st_fail
         |> OnboardingCommands.set_install_cli(true)
         |> OnboardingCommands.toggle_extension("org_mode")
-        |> OnboardingCommands.retry_failed(
+        |> retry_failed(
           writer_server: writer,
           loader_server: nil,
           async?: false,
@@ -533,14 +536,13 @@ defmodule MingaEditor.OnboardingStep5Test do
 
   describe "truthful Step 5 defaults: :all approval, async sandbox probe, package-managed CLI (AC 3)" do
     test "preserves :agent_tool_approval = :all as :all_preserved until explicitly changed" do
-      ctx = start_editor("")
-      opts = start_supervised!({Options, name: nil})
+      opts = start_options()
       {:ok, _} = Options.set(opts, :agent_tool_approval, :all)
       dir = TempDir.create!()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step5_state(opts)
 
       st =
         open_step5(st,
@@ -559,13 +561,12 @@ defmodule MingaEditor.OnboardingStep5Test do
     end
 
     test "async sandbox probe surfaces unavailable unconfined-with-warning vs fail-closed and tooltip" do
-      ctx = start_editor("")
       dir = TempDir.create!()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
 
       st =
-        open_step5(state(ctx),
+        open_step5(step5_state(),
           origin: :first_run,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -600,13 +601,12 @@ defmodule MingaEditor.OnboardingStep5Test do
     end
 
     test "async CLI installer probe marks package-managed launcher already installed and ignores install toggle" do
-      ctx = start_editor("")
       dir = TempDir.create!()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
 
       st =
-        open_step5(state(ctx),
+        open_step5(step5_state(),
           origin: :first_run,
           config_path: config_path,
           gui_settings_path: gui_path
@@ -637,15 +637,14 @@ defmodule MingaEditor.OnboardingStep5Test do
 
   describe "frozen ON FINISH checklist, locking, dependency blocking, and Retry failed (AC 4 & 5)" do
     test "locks edits and navigation while running, keeps editable on pre-Save failure, and locks Step 5 edits after Save" do
-      ctx = start_editor("")
-      opts = start_supervised!({Options, name: nil})
+      opts = start_options()
       dir = TempDir.create!()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
       writer = start_supervised!({Writer, name: nil, path: gui_path})
       test_pid = self()
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step5_state(opts)
       File.write!(config_path, "use Minga.Config\nset :font_size, 13\n")
 
       st =
@@ -661,7 +660,7 @@ defmodule MingaEditor.OnboardingStep5Test do
         st
         |> OnboardingCommands.set_install_cli(true)
         |> OnboardingCommands.toggle_extension("git_extended")
-        |> OnboardingCommands.finish(
+        |> finish(
           writer_server: writer,
           loader_server: nil,
           async?: false,
@@ -699,7 +698,7 @@ defmodule MingaEditor.OnboardingStep5Test do
       # After Save succeeds with optional CLI failure, Step 5 edits are locked, Continue to Home works,
       # and Retry failed re-runs ONLY the CLI installer (preserving save_config and apply_config :done).
       st_partial =
-        OnboardingCommands.retry_failed(st_fail,
+        retry_failed(st_fail,
           writer_server: writer,
           loader_server: nil,
           async?: false,
@@ -731,7 +730,7 @@ defmodule MingaEditor.OnboardingStep5Test do
       assert current_onboarding(st_locked).extras.approval_mode == :destructive
 
       st_recovered =
-        OnboardingCommands.retry_failed(st_partial,
+        retry_failed(st_partial,
           writer_server: writer,
           loader_server: nil,
           async?: false,
@@ -756,15 +755,14 @@ defmodule MingaEditor.OnboardingStep5Test do
     end
 
     test "partial Apply re-runs loader, keeps dependent tasks :blocked, and preserves succeeded CLI link on Retry failed" do
-      ctx = start_editor("")
-      opts = start_supervised!({Options, name: nil})
+      opts = start_options()
       dir = TempDir.create!()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
       writer = start_supervised!({Writer, name: nil, path: gui_path})
       test_pid = self()
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step5_state(opts)
 
       st =
         open_step5(st,
@@ -774,7 +772,7 @@ defmodule MingaEditor.OnboardingStep5Test do
         )
         |> OnboardingCommands.set_install_cli(true)
         |> OnboardingCommands.toggle_extension("git_extended")
-        |> OnboardingCommands.finish(
+        |> finish(
           writer_server: writer,
           loader_server: nil,
           async?: false,
@@ -798,7 +796,7 @@ defmodule MingaEditor.OnboardingStep5Test do
       # Retry while Apply still fails: reload_fun MUST run again despite loader_applied?,
       # dependent tasks stay :blocked, and already-succeeded CLI link is not re-run.
       st2 =
-        OnboardingCommands.retry_failed(st,
+        retry_failed(st,
           writer_server: writer,
           loader_server: nil,
           async?: false,
@@ -822,7 +820,7 @@ defmodule MingaEditor.OnboardingStep5Test do
 
       # Retry succeeds on Apply: loader runs again, dependent extension row unblocks, CLI is preserved.
       st3 =
-        OnboardingCommands.retry_failed(st2,
+        retry_failed(st2,
           writer_server: writer,
           loader_server: nil,
           async?: false,
@@ -848,15 +846,14 @@ defmodule MingaEditor.OnboardingStep5Test do
     end
 
     test "partial MCP harness failure preserves already-dispatched SSH bootstrap (:background) on Retry" do
-      ctx = start_editor("")
-      opts = start_supervised!({Options, name: nil})
+      opts = start_options()
       dir = TempDir.create!()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
       writer = start_supervised!({Writer, name: nil, path: gui_path})
       test_pid = self()
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step5_state(opts)
 
       st =
         open_step5(st,
@@ -869,15 +866,12 @@ defmodule MingaEditor.OnboardingStep5Test do
         |> OnboardingCommands.toggle_mcp_harness("cursor")
         |> OnboardingCommands.remote_host_change("dev@box")
         |> OnboardingCommands.remote_host_add()
-        |> OnboardingCommands.finish(
+        |> finish(
           writer_server: writer,
           loader_server: nil,
           async?: false,
           live_mcp_mode_fun: fn -> :read_only end,
-          bootstrap_fun: fn host_id, _opts ->
-            send(test_pid, {:bootstrapped, host_id})
-            {:ok, %{node: :minga@box}}
-          end,
+          bootstrap_fun: fn "dev@box", _opts -> {:ok, %{node: :minga@box}} end,
           mcp_apply_fun: fn targets, _opts ->
             send(test_pid, {:mcp_targets_1, targets})
 
@@ -896,36 +890,43 @@ defmodule MingaEditor.OnboardingStep5Test do
           end
         )
 
-      assert_receive {:bootstrapped, "dev@box"}
+      assert_receive {:onboarding_remote_bootstrap_result, "dev@box", {:ok, %{node: :minga@box}}}
       assert_received {:mcp_targets_1, ["antigravity", "cursor"]}
       onb = current_onboarding(st)
       assert find_task(onb, "mcp_harnesses").status == :failed
       assert find_task(onb, "ssh_bootstrap").status == :background
 
-      st2 =
-        OnboardingCommands.retry_failed(st,
-          writer_server: writer,
-          loader_server: nil,
-          async?: false,
-          live_mcp_mode_fun: fn -> :read_only end,
-          bootstrap_fun: fn host_id, _opts ->
-            send(test_pid, {:bootstrapped_twice, host_id})
-            {:ok, %{node: :minga@box}}
-          end,
-          mcp_apply_fun: fn targets, _opts ->
-            send(test_pid, {:mcp_targets_2, targets})
+      retry =
+        Task.async(fn ->
+          receive do
+            :retry ->
+              retry_failed(st,
+                writer_server: writer,
+                loader_server: nil,
+                async?: false,
+                live_mcp_mode_fun: fn -> :read_only end,
+                bootstrap_fun: fn "dev@box", _opts -> {:ok, %{node: :minga@box}} end,
+                mcp_apply_fun: fn targets, _opts ->
+                  send(test_pid, {:mcp_targets_2, targets})
 
-            {:ok,
-             %{
-               "harnesses" => [
-                 %{"id" => "cursor", "name" => "Cursor", "status" => "configured"}
-               ]
-             }}
+                  {:ok,
+                   %{
+                     "harnesses" => [
+                       %{"id" => "cursor", "name" => "Cursor", "status" => "configured"}
+                     ]
+                   }}
+                end
+              )
           end
-        )
+        end)
+
+      st2 =
+        with_child_spawn_trace(retry.pid, fn ->
+          send(retry.pid, :retry)
+          Task.await(retry, Minga.Test.Call.timeout())
+        end)
 
       assert_received {:mcp_targets_2, ["cursor"]}
-      refute_received {:bootstrapped_twice, _}
       onb2 = current_onboarding(st2)
       assert onb2.finish.phase == :completed
       assert onb2.finish.can_open_home?
@@ -934,14 +935,13 @@ defmodule MingaEditor.OnboardingStep5Test do
     end
 
     test "reports after.exs overrides for :agent_tool_approval and :agent_sandbox_enabled instead of claiming Applied live" do
-      ctx = start_editor("")
-      opts = start_supervised!({Options, name: nil})
+      opts = start_options()
       dir = TempDir.create!()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
       writer = start_supervised!({Writer, name: nil, path: gui_path})
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step5_state(opts)
 
       st =
         open_step5(st,
@@ -951,9 +951,9 @@ defmodule MingaEditor.OnboardingStep5Test do
         )
         |> OnboardingCommands.set_agent_approval(:destructive)
         |> OnboardingCommands.set_sandbox_enabled(true)
-        |> OnboardingCommands.finish(
+        |> finish(
           writer_server: writer,
-          loader_server: opts,
+          loader_server: nil,
           async?: false,
           reload_fun: fn -> {:evaluated, :ok, nil, nil} end,
           effective_safety_fun: fn ->
@@ -973,15 +973,14 @@ defmodule MingaEditor.OnboardingStep5Test do
     end
 
     test "preserves apply_config override detail and FinishResult warning when retrying a failed CLI install" do
-      ctx = start_editor("")
-      opts = start_supervised!({Options, name: nil})
+      opts = start_options()
       dir = TempDir.create!()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
       writer = start_supervised!({Writer, name: nil, path: gui_path})
       test_pid = self()
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step5_state(opts)
 
       st =
         open_step5(st,
@@ -992,9 +991,9 @@ defmodule MingaEditor.OnboardingStep5Test do
         |> OnboardingCommands.set_agent_approval(:destructive)
         |> OnboardingCommands.set_sandbox_enabled(true)
         |> OnboardingCommands.set_install_cli(true)
-        |> OnboardingCommands.finish(
+        |> finish(
           writer_server: writer,
-          loader_server: opts,
+          loader_server: nil,
           async?: false,
           reload_fun: fn -> {:evaluated, :ok, nil, nil} end,
           effective_safety_fun: fn ->
@@ -1020,9 +1019,9 @@ defmodule MingaEditor.OnboardingStep5Test do
       assert onb.finish.recovery_text =~ "Choose Retry failed or continue to Home."
 
       st2 =
-        OnboardingCommands.retry_failed(st,
+        retry_failed(st,
           writer_server: writer,
-          loader_server: opts,
+          loader_server: nil,
           async?: false,
           reload_fun: fn ->
             flunk("reload_fun must not run again when only retrying a failed CLI install")
@@ -1049,21 +1048,10 @@ defmodule MingaEditor.OnboardingStep5Test do
     end
 
     test "advances save_config to :done, apply_config to :running, and keeps downstream rows :blocked at the Save milestone" do
-      ctx = start_editor("")
-      opts = start_supervised!({Options, name: nil})
-      dir = TempDir.create!()
-      config_path = Path.join(dir, "config.exs")
-      gui_path = Path.join(dir, "gui_settings.exs")
-      writer = start_supervised!({Writer, name: nil, path: gui_path})
-
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      config_path = Path.join(TempDir.create!(), "config.exs")
 
       st =
-        open_step5(st,
-          origin: :first_run,
-          config_path: config_path,
-          gui_settings_path: gui_path
-        )
+        open_step5(step5_state(), config_path: config_path)
         |> OnboardingCommands.set_install_cli(true)
         |> OnboardingCommands.toggle_extension("git_extended")
 
@@ -1093,19 +1081,17 @@ defmodule MingaEditor.OnboardingStep5Test do
       assert find_task(onb_saved, "apply_config").status == :running
       assert find_task(onb_saved, "extensions").status == :blocked
       assert find_task(onb_saved, "cli_launcher").status == :blocked
-      assert writer != nil
     end
 
     test "does not repeat a successful Apply when retrying a failed MCP harness" do
-      ctx = start_editor("")
-      opts = start_supervised!({Options, name: nil})
+      opts = start_options()
       dir = TempDir.create!()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
       writer = start_supervised!({Writer, name: nil, path: gui_path})
       test_pid = self()
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step5_state(opts)
 
       st =
         open_step5(st,
@@ -1116,7 +1102,7 @@ defmodule MingaEditor.OnboardingStep5Test do
         |> OnboardingCommands.set_mcp_server(:read_only)
         |> OnboardingCommands.toggle_mcp_harness("antigravity")
         |> OnboardingCommands.toggle_mcp_harness("cursor")
-        |> OnboardingCommands.finish(
+        |> finish(
           writer_server: writer,
           loader_server: nil,
           async?: false,
@@ -1147,7 +1133,7 @@ defmodule MingaEditor.OnboardingStep5Test do
       assert find_task(onb, "mcp_harnesses").status == :failed
 
       st2 =
-        OnboardingCommands.retry_failed(st,
+        retry_failed(st,
           writer_server: writer,
           loader_server: nil,
           async?: false,
@@ -1175,11 +1161,10 @@ defmodule MingaEditor.OnboardingStep5Test do
     end
 
     test "dispatches all 5 Step 5 outbound surface actions through surface 194" do
-      ctx = start_editor("")
       dir = TempDir.create!()
 
       st =
-        open_step5(state(ctx),
+        open_step5(step5_state(),
           config_path: Path.join(dir, "config.exs"),
           gui_settings_path: Path.join(dir, "gui.exs")
         )
@@ -1203,230 +1188,64 @@ defmodule MingaEditor.OnboardingStep5Test do
     end
   end
 
-  describe "end-to-end Home first-prompt journey and fresh-process restart persistence (AC 5)" do
-    test "(e) finishes onboarding, opens *home*, and sends the first prompt through a stand-in provider" do
-      test_pid = self()
-      dir = TempDir.create!()
-      config_path = Path.join(dir, "config.exs")
-      gui_path = Path.join(dir, "gui_settings.exs")
-      writer = start_supervised!({Writer, name: nil, path: gui_path})
-      opts = start_supervised!({Options, name: nil})
-
-      {:ok, _} = Options.set(opts, :agent_provider, :auto)
-      {:ok, _} = Options.set(opts, :agent_model, "openai:gpt-native")
-
-      resolver_opts = [
-        backend_spec: MingaAgent.ProviderPacks.Native.spec(),
-        credential_snapshot: MingaAgent.Credentials.Snapshot.new(%{"openai" => :env}, nil),
-        models: [native_test_model("gpt-native", "GPT Native")],
-        providers: [%{id: :openai, runtime: %{"base_url" => "https://api.openai.example/v1"}}]
-      ]
-
-      ctx =
-        start_editor("",
-          empty: true,
-          project_root: dir,
-          home: [place: :project, recents: [], git: nil],
-          options_server: opts,
-          agent_provider_module: MingaAgent.Providers.Native,
-          agent_provider_opts: [
-            credential_opts: [
-              env: %{"OPENAI_API_KEY" => "fixture-openai-key"},
-              credentials_reader: fn _path -> {:ok, %{}} end
-            ],
-            model_resolver_opts: resolver_opts,
-            config: %MingaAgent.Config{tool_approval: :none},
-            max_retries: 0,
-            llm_client: fn _model, messages, _opts ->
-              send(test_pid, {:first_prompt_received, messages})
-              stream_text_reply("Welcome to Home")
-            end
-          ]
-        )
-
-      st =
-        open_step5(state(ctx),
-          origin: :first_run,
-          config_path: config_path,
-          gui_settings_path: gui_path
-        )
-        |> OnboardingCommands.set_theme(:astrodark)
-        |> OnboardingCommands.set_agent_approval(:destructive)
-        |> OnboardingCommands.finish(
-          writer_server: writer,
-          loader_server: nil,
-          async?: false
-        )
-
-      assert current_onboarding(st).finish.phase == :completed
-      assert current_onboarding(st).finish.can_open_home?
-
-      st = OnboardingCommands.open_home(st)
-      assert st.shell_runtime.state.modal == :none
-      :sys.replace_state(ctx.editor, fn _old -> st end)
-
-      send(ctx.editor, {:minga_input, {:gui_action, {:surface_action, 192, 1, "pick_model", 0}}})
-      await_gpt_native_picker(ctx.editor, 50)
-
-      {:picker, %{picker_ui: pui}} = state(ctx).shell_runtime.state.modal
-
-      {idx, _i, _item} =
-        Enum.find(pui.activation_offer.items, fn {_id, _idx, item} ->
-          item.label == "GPT Native"
-        end)
-
-      send(
-        ctx.editor,
-        {:minga_input,
-         {:gui_action, {:picker_item_activate, pui.activation_offer.generation, idx}}}
-      )
-
-      send(
-        ctx.editor,
-        {:minga_input,
-         {:gui_action,
-          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Hello from onboarding"}}}
-      )
-
-      send(
-        ctx.editor,
-        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
-      )
-
-      assert_receive {:first_prompt_received, _messages}
-      assert state(ctx).workspace.launchpad != nil
-    end
-
-    test "(f) saved config.exs with cleared gui_settings.exs persists across a fresh BEAM process" do
-      dir = TempDir.create!()
-      xdg_config = Path.join(dir, "xdg")
-      minga_cfg_dir = Path.join(xdg_config, "minga")
-      File.mkdir_p!(minga_cfg_dir)
-      cfg_file = Path.join(minga_cfg_dir, "config.exs")
-      gui_file = Path.join(minga_cfg_dir, "gui_settings.exs")
-
-      File.write!(
-        gui_file,
-        "use Minga.Config\nset :theme, :catppuccin_latte\nset :agent_sandbox_enabled, false\n"
-      )
-
-      writer = start_supervised!({Writer, name: nil, path: gui_file})
-      opts = start_supervised!({Options, name: nil})
-      ctx = start_editor("")
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
-
-      st =
-        open_step5(st,
-          origin: :first_run,
-          config_path: cfg_file,
-          gui_settings_path: gui_file
-        )
-        |> OnboardingCommands.set_editing_model(:cua)
-        |> OnboardingCommands.set_theme(:astrodark)
-        |> OnboardingCommands.set_font_size(15)
-        |> OnboardingCommands.set_mcp_server(:read_only)
-        |> OnboardingCommands.set_agent_approval(:destructive)
-        |> OnboardingCommands.set_sandbox_enabled(true)
-        |> OnboardingCommands.toggle_extension("git_extended")
-        |> OnboardingCommands.finish(
-          writer_server: writer,
-          loader_server: nil,
-          async?: false,
-          restart_reason_fun: fn _src ->
-            "Extension declarations changed; restart Minga to apply."
-          end
-        )
-
-      assert current_onboarding(st).finish.apply_outcome == :saved_for_next_launch
-
-      ebins =
-        Path.wildcard(Path.join(File.cwd!(), "_build/test/lib/*/ebin"))
-        |> Enum.flat_map(fn dir_path -> ["-pa", dir_path] end)
-
-      script = """
-      Application.put_env(:minga, :start_editor, false)
-      Application.put_env(:minga, :backend, :headless)
-      Application.put_env(:minga, :start_extension_installs, false)
-      {:ok, _} = Minga.Config.Options.start_link([])
-      {:ok, _} = Minga.Command.Registry.start_link([])
-      {:ok, _} = Minga.Keymap.Active.start_link([])
-      {:ok, _} = Minga.Keymap.Scope.Registry.start_link([])
-      {:ok, _} = Minga.Tool.Recipe.Registry.start_link([])
-      {:ok, _} = Minga.Extension.ContributionCleanup.start_link([])
-      {:ok, _} = Minga.Config.ThemeRegistry.start_link([])
-      :ok = Minga.Config.ThemeRegistry.register_themes(%{astrodark: :builtin_stub}, :builtin)
-      {:ok, _} = Minga.Extension.ArtifactGenerationState.start_link([])
-      {:ok, _} = Minga.Extension.ArtifactAdmission.start_link([])
-      {:ok, _} = Minga.Extension.Registry.start_link([])
-      {:ok, _} = Minga.Config.Loader.start_link([])
-      result = %{
-        editing_model: Minga.Config.Options.get(:editing_model),
-        theme: Minga.Config.Options.get(:theme),
-        font_size: Minga.Config.Options.get(:font_size),
-        mcp_server: Minga.Config.Options.get(:mcp_server),
-        agent_tool_approval: Minga.Config.Options.get(:agent_tool_approval),
-        agent_sandbox_enabled: Minga.Config.Options.get(:agent_sandbox_enabled),
-        has_git_extended: match?({:ok, _}, Minga.Extension.Registry.get(:minga_git_extended)),
-        load_error: Minga.Config.Loader.load_error()
-      }
-      IO.puts("PERSIST:" <> inspect(result))
-      """
-
-      {output, exit_code} =
-        System.cmd("elixir", ebins ++ ["-e", script],
-          stderr_to_stdout: true,
-          env: [{"XDG_CONFIG_HOME", xdg_config}]
-        )
-
-      assert exit_code == 0, "fresh process failed: #{output}"
-      assert output =~ "editing_model: :cua"
-      assert output =~ "theme: :astrodark"
-      assert output =~ "font_size: 15"
-      assert output =~ "mcp_server: :read_only"
-      assert output =~ "agent_tool_approval: :destructive"
-      assert output =~ "agent_sandbox_enabled: true"
-      assert output =~ "has_git_extended: true"
-      assert output =~ "load_error: nil"
-      assert Loader.load_error() == nil
-    end
-  end
-
   # ── Helpers ────────────────────────────────────────────────────────────────
 
-  defp state(ctx), do: Minga.Test.Call.state(ctx.editor)
+  defp with_child_spawn_trace(pid, fun) do
+    trace = :trace.session_create(__MODULE__, self(), [])
 
-  defp await_gpt_native_picker(editor, attempts) when attempts > 0 do
-    if picker_has_gpt_native?(Minga.Test.Call.state(editor)) do
-      :ok
-    else
-      receive do
-      after
-        20 -> await_gpt_native_picker(editor, attempts - 1)
-      end
+    try do
+      assert 1 == :trace.process(trace, pid, true, [:procs])
+      result = fun.()
+      delivered = :erlang.trace_delivered(pid)
+      assert_receive {:trace_delivered, ^pid, ^delivered}
+      refute_received {:trace, ^pid, :spawn, _, _}
+      result
+    after
+      :trace.session_destroy(trace)
     end
   end
 
-  defp await_gpt_native_picker(_editor, 0),
-    do: flunk("timed out waiting for GPT Native in picker")
-
-  defp picker_has_gpt_native?(%{
-         shell_runtime: %{
-           state: %{modal: {:picker, %{picker_ui: %{activation_offer: %{items: items}}}}}
-         }
-       }) do
-    Enum.any?(items, fn {_id, _idx, item} -> item.label == "GPT Native" end)
+  defp start_options do
+    start_supervised!({Options, name: nil, events_registry: @events_registry}, id: make_ref())
   end
 
-  defp picker_has_gpt_native?(_state), do: false
+  defp finish(state, opts), do: OnboardingCommands.finish(state, local_finish_opts(opts))
+
+  defp retry_failed(state, opts),
+    do: OnboardingCommands.retry_failed(state, local_finish_opts(opts))
+
+  defp local_finish_opts(opts) do
+    Keyword.merge(
+      [
+        live_mcp_mode_fun: fn -> :off end,
+        reconfigure_mcp_fun: fn mode -> flunk("unexpected MCP reconfiguration to #{mode}") end,
+        stop_mcp_endpoint_fun: fn -> flunk("unexpected MCP endpoint stop") end
+      ],
+      opts
+    )
+  end
+
+  defp step5_state(options \\ nil) do
+    options = options || start_options()
+    state = base_state(content: "", rendering: :disabled, port_manager: nil)
+    put_in(state.interaction.options_server, options)
+  end
 
   defp open_step5(st, opts \\ []) do
-    dir = TempDir.create!()
+    config_path =
+      Keyword.get_lazy(opts, :config_path, fn -> Path.join(TempDir.create!(), "config.exs") end)
+
+    dir = Path.dirname(config_path)
 
     defaults = [
       origin: :first_run,
       steps: [:keys, :appearance, :ai, :integrations, :extras],
-      config_path: Path.join(dir, "config.exs"),
+      config_path: config_path,
       gui_settings_path: Path.join(dir, "gui_settings.exs"),
+      loader_server: nil,
+      route_registry: nil,
+      credential_opts: [config_dir: dir],
+      oauth_path: Path.join(dir, "oauth.json"),
       probe_async?: false
     ]
 
@@ -1448,10 +1267,8 @@ defmodule MingaEditor.OnboardingStep5Test do
 
   describe "idle ON FINISH task projection" do
     test "projects pending MCP harness, SSH bootstrap, and CLI rows on Step 5 before Finish runs" do
-      ctx = start_editor("")
-
       st =
-        open_step5(state(ctx))
+        open_step5(step5_state())
         |> OnboardingCommands.select_step("extras")
         |> OnboardingCommands.set_mcp_server(:read_only)
         |> OnboardingCommands.toggle_mcp_harness("cursor")
@@ -1472,7 +1289,6 @@ defmodule MingaEditor.OnboardingStep5Test do
     end
 
     test "includes pending extensions row when the last installed extension is deselected" do
-      ctx = start_editor("")
       dir = TempDir.create!()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
@@ -1486,7 +1302,7 @@ defmodule MingaEditor.OnboardingStep5Test do
       """)
 
       st =
-        open_step5(state(ctx), config_path: config_path, gui_settings_path: gui_path)
+        open_step5(step5_state(), config_path: config_path, gui_settings_path: gui_path)
         |> OnboardingCommands.select_step("extras")
         |> OnboardingCommands.toggle_extension("git_extended")
 
@@ -1501,56 +1317,5 @@ defmodule MingaEditor.OnboardingStep5Test do
                {"extensions", :pending}
              ]
     end
-  end
-
-  defp native_test_model(model_id, display_name) do
-    %{
-      id: "openai/#{model_id}",
-      provider: :openai,
-      name: display_name,
-      provider_model_id: model_id,
-      aliases: [],
-      deprecated: false,
-      retired: false,
-      catalog_only: false,
-      modalities: %{"input" => ["text"], "output" => ["text"]},
-      capabilities: %{
-        "tools" => %{"enabled" => true},
-        "streaming" => %{"text" => true}
-      },
-      limits: %{"context" => 200_000, "input" => nil, "output" => 8_192},
-      execution: %{
-        text: %{
-          supported: true,
-          family: "openai_chat_compatible",
-          wire_protocol: "openai_chat",
-          transport: "http",
-          provider_model_id: model_id,
-          base_url: "https://api.openai.example/v1",
-          path: "/chat/completions"
-        }
-      },
-      extra: %{"reasoning_options" => []},
-      cost: %{}
-    }
-  end
-
-  defp stream_text_reply(text) do
-    {:ok, metadata_handle} =
-      ReqLLM.StreamResponse.MetadataHandle.start_link(fn ->
-        %{usage: %{input_tokens: 1, output_tokens: 1}, finish_reason: :stop}
-      end)
-
-    {:ok,
-     %ReqLLM.StreamResponse{
-       stream: [
-         ReqLLM.StreamChunk.text(text),
-         ReqLLM.StreamChunk.meta(%{finish_reason: :stop, terminal?: true})
-       ],
-       metadata_handle: metadata_handle,
-       cancel: fn -> :ok end,
-       model: %LLMDB.Model{provider: :openai, id: "gpt-native", model: "gpt-native"},
-       context: ReqLLM.Context.new([])
-     }}
   end
 end

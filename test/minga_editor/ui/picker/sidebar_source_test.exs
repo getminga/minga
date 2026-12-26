@@ -1,5 +1,5 @@
 defmodule MingaEditor.UI.Picker.SidebarSourceTest do
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Extension.CodeLease
   alias Minga.Extension.InvocationContext
@@ -63,13 +63,13 @@ defmodule MingaEditor.UI.Picker.SidebarSourceTest do
     assert %{id: @id} = Sidebar.active_left(ctx.sidebar_registry)
     refute picker_open?(ctx)
 
-    send_gui_action(ctx, {:execute_command, "which_key_open"})
-    send_gui_action(ctx, {:which_key_press, "SPC", ?o, 0})
-    send_gui_action(ctx, {:which_key_press, "SPC o", ?s, 0})
+    send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
+    send_gui_action_sync(ctx, {:which_key_press, "SPC", ?o, 0})
+    send_gui_action_sync(ctx, {:which_key_press, "SPC o", ?s, 0})
 
     {generation, activation_id, item} = offered_outline(ctx, source)
     assert %Item{annotation: nil, active: true} = item
-    send_gui_action(ctx, {:picker_item_activate, generation, activation_id})
+    send_gui_action_sync(ctx, {:picker_item_activate, generation, activation_id})
 
     assert_receive {:sidebar_action, ^source, "toggle"}
     assert %{visible?: false} = Sidebar.get(ctx.sidebar_registry, @id)
@@ -193,7 +193,7 @@ defmodule MingaEditor.UI.Picker.SidebarSourceTest do
                    })
       end
 
-      send_gui_action(ctx, {:picker_item_activate, generation, activation_id})
+      send_gui_action_sync(ctx, {:picker_item_activate, generation, activation_id})
 
       assert notice_message(ctx) == "Sidebar Extension Outline is no longer available"
       refute_received {:sidebar_action, _source, _action}

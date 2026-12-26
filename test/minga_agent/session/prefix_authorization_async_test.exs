@@ -14,6 +14,8 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
   alias MingaAgent.ToolCall
   alias ReqLLM.StreamChunk
 
+  @moduletag :share_null_journal
+  @moduletag :share_artifact_runtime
   @source {:extension, :prefix_authority_fixture}
 
   test "the broker requires private driver proof and preserves the exact question across detach",
@@ -174,7 +176,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
 
     assert {:ok, _} = Options.set(context.options_name, :agent_tool_approval, :destructive)
     assert {:ok, _} = Options.set(context.options_name, :agent_destructive_tools, [])
-    session = start_session(context)
+    session = start_live_session(context, [])
     assert :ok = Session.send_prompt(session, "write")
 
     assert_receive {:agent_event, ^session,
@@ -182,7 +184,8 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
 
     refute File.exists?(target(context))
     assert :ok = Session.respond_to_approval(session, approval_target, :approve)
-    await_done(session)
+    assert_receive {:agent_event, ^session, {:tool_ended, %Event.ToolEnd{name: "prefix_write"}}}
+    await_live_turn(session)
     assert File.read!(target(context)) == "written\n"
   end
 
@@ -562,7 +565,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
     end
 
     session =
-      start_session(context,
+      start_live_session(context,
         provider_opts: [
           config: approval_config(context, agent_hooks: [hook]),
           hook_runner: runner
@@ -609,13 +612,17 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
                Session.editor_snapshot(session)
 
       send(worker, :finish_callback)
-      await_done(session)
+
+      assert_receive {:agent_event, ^session,
+                      {:tool_ended, %Event.ToolEnd{tool_call_id: "prefix-call"}}}
+
+      await_live_turn(session)
       assert File.read!(target(context)) == "written\n"
     else
       assert_receive {:agent_event, ^session,
                       {:tool_ended, %Event.ToolEnd{tool_call_id: "prefix-call", outcome: :denied}}}
 
-      await_idle(session)
+      await_live_turn(session)
 
       assert [
                %ToolCall{
@@ -924,19 +931,18 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
     refute File.exists?(Path.join(context.project, "later.txt"))
   end
 
-  test "an unanswered approval ends as an approval timeout, not a tool timeout", context do
+  test "Native approval can expire without starting the tool", context do
     install_write_tool(context)
     assert {:ok, _} = Options.set(context.options_name, :agent_tool_approval, :all)
 
+    # The held-approval test covers a visible prompt that outlasts the tool budget.
+    # With immediate expiry, Session may retire the approval before showing it.
     session =
       start_session(context,
-        provider_opts: [
-          config: approval_config(context, approval_timeout_ms: 300, tool_call_timeout_ms: 50)
-        ]
+        provider_opts: [config: approval_config(context, approval_timeout_ms: 0)]
       )
 
     assert :ok = Session.send_prompt(session, "write")
-    assert_receive {:agent_event, ^session, {:approval_pending, %Public{}}}
 
     assert_receive {:agent_event, ^session,
                     {:tool_ended,
@@ -945,6 +951,10 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
                        outcome: :error,
                        reason: :approval_timeout
                      }}}
+
+    assert [
+             %ToolCall{terminal_reason: :approval_timeout, started_at: nil, duration_ms: nil}
+           ] = for({:tool_call, tool} <- Session.messages(session), do: tool)
 
     refute File.exists?(target(context))
   end

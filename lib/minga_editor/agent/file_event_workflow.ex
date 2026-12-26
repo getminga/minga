@@ -246,7 +246,7 @@ defmodule MingaEditor.Agent.FileEventWorkflow do
     runtime =
       Runtime.track_agent_file(
         state.shell_runtime,
-        Workflow.resolved_entries(),
+        Workflow.resolved_entries(state),
         session,
         path
       )

@@ -73,8 +73,9 @@ defmodule MingaAgent.ToolApprovalTest do
 
       args = %{"path" => path, "mode" => "replace", "content" => "new\n"}
 
-      first_args = Map.put(args, "expected_revision", revision(first, path))
-      second_args = Map.put(args, "expected_revision", revision(second, path))
+      capture_revision = revision_probe(first)
+      first_args = Map.put(args, "expected_revision", capture_revision.(first, path))
+      second_args = Map.put(args, "expected_revision", capture_revision.(second, path))
       first_preview = ToolApproval.build_preview("write_file", first_args, first)
       second_preview = ToolApproval.build_preview("write_file", second_args, second)
 
@@ -115,11 +116,13 @@ defmodule MingaAgent.ToolApprovalTest do
         context =
           if @route == :project, do: project_context(root), else: Context.new(project_root: root)
 
+        capture_revision = revision_probe(context)
+
         args = %{
           "path" => path,
           "mode" => "replace",
           "content" => "replacement",
-          "expected_revision" => revision(context, path)
+          "expected_revision" => capture_revision.(context, path)
         }
 
         assert :ok = Buffer.replace_content(buffer, "unapproved live text")
@@ -132,7 +135,7 @@ defmodule MingaAgent.ToolApprovalTest do
                  "No diff is available: stale revision; read the file again"
                ]
 
-        fresh = %{args | "expected_revision" => revision(context, path)}
+        fresh = %{args | "expected_revision" => capture_revision.(context, path)}
 
         assert {%Preview{kind: :diff, lines: lines}, {:ok, _binding}} =
                  ToolApproval.prepare_preview("write_file", fresh, context)
@@ -503,24 +506,16 @@ defmodule MingaAgent.ToolApprovalTest do
       assert Enum.drop(preview.numbers, 4_999) == [4_999, 0]
     end
 
-    test "an edit's removed lines keep their number in the current file and its added lines take their number in the edited one" do
+    test "edit previews number the original and edited file even when a later edit inserts above an earlier one" do
       {context, path} = edit_target("one\ntwo\nthree\nfour\n")
+      expected_revision = revision(context, path)
 
-      args = %{
-        "path" => path,
-        "expected_revision" => revision(context, path),
-        "edits" => [
-          %{"old_text" => "two\n", "new_text" => "2\n2b\n"},
-          %{"old_text" => "four", "new_text" => "4"}
-        ]
-      }
-
-      preview = ToolApproval.build_preview("edit_file", args, context)
-
-      assert {preview.added, preview.removed} == {3, 2}
-
-      # "four" is line 4 of the file on disk; after the first edit adds a line, "4" lands on line 5.
-      assert Enum.zip(preview.numbers, preview.lines) |> tl() == [
+      for {edits, numbered_lines, counts} <- [
+            {[
+               %{"old_text" => "two\n", "new_text" => "2\n2b\n"},
+               %{"old_text" => "four", "new_text" => "4"}
+             ],
+             [
                {1, " one"},
                {2, "-two"},
                {2, "+2"},
@@ -528,31 +523,18 @@ defmodule MingaAgent.ToolApprovalTest do
                {4, " three"},
                {4, "-four"},
                {5, "+4"}
-             ]
-    end
-
-    test "a later edit above an earlier one moves the earlier edit's added lines down" do
-      {context, path} = edit_target("one\ntwo\nthree\nfour\n")
-
-      args = %{
-        "path" => path,
-        "expected_revision" => revision(context, path),
-        "edits" => [
-          %{"old_text" => "four", "new_text" => "4"},
-          %{"old_text" => "one\n", "new_text" => "zero\none\n"}
-        ]
-      }
-
-      preview = ToolApproval.build_preview("edit_file", args, context)
-
-      assert Enum.zip(preview.numbers, preview.lines) |> tl() == [
-               {1, "+zero"},
-               {2, " one"},
-               {3, " two"},
-               {4, " three"},
-               {4, "-four"},
-               {5, "+4"}
-             ]
+             ], {3, 2}},
+            {[
+               %{"old_text" => "four", "new_text" => "4"},
+               %{"old_text" => "one\n", "new_text" => "zero\none\n"}
+             ], [{1, "+zero"}, {2, " one"}, {3, " two"}, {4, " three"}, {4, "-four"}, {5, "+4"}],
+             {2, 1}}
+          ] do
+        args = %{"path" => path, "expected_revision" => expected_revision, "edits" => edits}
+        preview = ToolApproval.build_preview("edit_file", args, context)
+        assert Enum.zip(preview.numbers, preview.lines) |> tl() == numbered_lines
+        assert {preview.added, preview.removed} == counts
+      end
     end
 
     test "an edit with an empty old text shows the append where the mutation will place it" do
@@ -1181,11 +1163,18 @@ defmodule MingaAgent.ToolApprovalTest do
     Context.new(project_root: root, project_view: view)
   end
 
-  defp revision(context, path) do
-    retained = RetainedContextFixture.new(context.project_root, "approval-source")
-    context = Context.for_tool_call(context, retained.artifact_store, "approval", "source")
-    {context, path} = Context.for_path(context, path)
-    assert {:ok, %Output{revision: revision}} = Context.capture_file(context, path)
-    Revision.token(revision)
+  defp revision(context, path), do: revision_probe(context).(context, path)
+
+  defp revision_probe(context) do
+    %{artifact_store: store} = RetainedContextFixture.new(context.project_root, "approval-source")
+    calls = :atomics.new(1, [])
+
+    fn context, path ->
+      id = Integer.to_string(:atomics.add_get(calls, 1, 1))
+      context = Context.for_tool_call(context, store, "approval", id)
+      {context, path} = Context.for_path(context, path)
+      assert {:ok, %Output{revision: revision}} = Context.capture_file(context, path)
+      Revision.token(revision)
+    end
   end
 end

@@ -9,21 +9,51 @@ defmodule MingaEditor.UI.Picker.MatchEffectTest do
 
   @moduletag :tmp_dir
 
-  test "export includes matches beyond the navigation limit, but not nonmatches", %{tmp_dir: dir} do
-    {:ok, root} = Root.directory(dir)
-    names = for i <- 101..301, do: "retry_#{i}.txt"
+  test "export includes locations beyond the navigation limit, but not nonmatches", %{
+    tmp_dir: dir
+  } do
+    path = Path.join(dir, "target.txt")
+    lines = ["unrelated" | for(i <- 101..301, do: "retry_#{i}")]
+    File.write!(path, Enum.join(lines, "\n"))
 
     items =
-      for name <- ["unrelated.txt" | names] do
-        File.write!(Path.join(dir, name), "")
-        {:ok, candidate} = ProjectFileCandidate.new(root, name)
-        %Item{id: candidate, label: name}
+      for {text, line} <- Enum.with_index(lines, 1) do
+        %Item{
+          id: %{file: path, line: line, col: 0, text: text},
+          label: text,
+          description: text
+        }
       end
 
-    picker = items |> Picker.new(title: "Find file") |> Picker.filter("retry")
-    assert Picker.count(picker) < length(names)
-    assert {:ok, {:result_list, _list, content}} = run(picker, :project_files, :export)
-    assert content |> String.split("\n") |> Enum.sort() == names
+    picker = items |> Picker.new(title: "Search project") |> Picker.filter("retry")
+    assert Picker.count(picker) < Picker.match_count(picker)
+    assert {:ok, {:result_list, _list, content}} = run(picker, :locations, :export)
+
+    assert Enum.sort(String.split(content, "\n")) ==
+             lines
+             |> Enum.with_index(1)
+             |> tl()
+             |> Enum.map(fn {text, line} -> "#{path}:#{line}:1  #{text}" end)
+             |> Enum.sort()
+  end
+
+  test "project export resolves the matched file in its captured root", %{tmp_dir: dir} do
+    {:ok, root} = Root.directory(dir)
+    File.write!(Path.join(dir, "retry.txt"), "")
+    {:ok, candidate} = ProjectFileCandidate.new(root, "retry.txt")
+    {:ok, missing} = ProjectFileCandidate.new(root, "unrelated.txt")
+
+    picker =
+      [
+        %Item{id: missing, label: "unrelated.txt"},
+        %Item{id: candidate, label: "retry.txt"}
+      ]
+      |> Picker.new(title: "Find file")
+      |> Picker.filter("retry")
+
+    assert {:ok, {:result_list, list, "retry.txt"}} = run(picker, :project_files, :export)
+    canonical = Path.join(root.path, "retry.txt")
+    assert [{^canonical, {0, 0}, {:picker_file, ^candidate}}] = ResultList.targets(list)
   end
 
   test "directory export and Quickfix use the match text and omit matching folders", %{

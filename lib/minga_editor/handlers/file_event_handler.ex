@@ -532,6 +532,7 @@ defmodule MingaEditor.Handlers.FileEventHandler do
   # opens without waiting for its queries (MingaEditor.SyntaxPrewarm).
   @spec prewarm_project_languages(EditorState.t()) :: EditorState.t()
   defp prewarm_project_languages(%EditorState{effect_scheduler: nil} = state), do: state
+  defp prewarm_project_languages(%EditorState{parser: %{parser_manager: nil}} = state), do: state
 
   defp prewarm_project_languages(%EditorState{} = state) do
     request =

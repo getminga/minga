@@ -1,7 +1,7 @@
 defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
-  @moduledoc "Tests FileSource behavior that does not mutate the global project singleton."
+  @moduledoc "Tests FileSource against privately owned Project inventories."
 
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   alias Minga.Git.Repo, as: GitRepo
   alias Minga.Git.StatusEntry
@@ -10,6 +10,7 @@ defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
   alias Minga.Project.Root
   alias Minga.Project.SlowFileFind
   alias Minga.Test.Call
+  alias Minga.Test.PickerProjectFixture, as: Workspace
   alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.State.FileTree
@@ -22,15 +23,10 @@ defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
 
   @moduletag :tmp_dir
 
-  setup do
-    original_workspace = Project.snapshot()
-    on_exit(fn -> restore_project(original_workspace) end)
-    :ok
-  end
-
   test "no-workspace picker returns no candidates without a cwd fallback" do
     context =
       TestHelpers.base_state(content: "loose file")
+      |> Workspace.attach(Workspace.start())
       |> Context.from_editor_state(%{project_root: nil})
 
     assert FileSource.candidates(context) == []
@@ -44,6 +40,7 @@ defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
 
     context =
       TestHelpers.base_state(content: "loose file")
+      |> Workspace.attach(Workspace.start())
       |> Context.from_editor_state(%{project_root: root})
 
     assert FileSource.candidates(context) == []
@@ -59,27 +56,17 @@ defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
 
   test "inventory errors take precedence over a replaced activation of the same root",
        %{tmp_dir: project} do
-    events = :"picker_events_#{System.unique_integer([:positive])}"
-    start_supervised!({Registry, keys: :duplicate, name: events})
+    %{project_server: server, events_registry: events} = workspace = Workspace.start()
     Minga.Events.subscribe(:project_rebuild_failed, events)
-    Minga.Events.subscribe(:project_rebuilt, events)
-
-    server =
-      start_supervised!(
-        {Project,
-         name: nil,
-         subscribe: false,
-         command_frecency: %{},
-         file_find_module: SlowFileFind,
-         events_registry: events}
-      )
 
     {:ok, root} = Root.directory(project)
     {:ok, first} = Project.activate(server, root)
     session = FindFileSession.new(project, project, first)
-    state = TestHelpers.base_state(content: "initial")
-    context = Context.from_editor_state(state, FindFileSession.project_context(session))
-    pinned = %{context | project_server: server}
+
+    pinned =
+      TestHelpers.base_state(content: "initial")
+      |> Workspace.attach(workspace)
+      |> Context.from_editor_state(FindFileSession.project_context(session))
 
     {:ok, current} = Project.activate(server, root)
     assert FileSource.async_fetch(pinned) == {:error, "Project file inventory is loading"}
@@ -113,28 +100,18 @@ defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
     files = ~w(z-git.ex plain.ex z-visited.ex b-git.ex a-visited.ex)
     Enum.each(["off-list.ex" | files], &File.write!(Path.join(project, &1), "text"))
 
-    events = :"picker_events_#{System.unique_integer([:positive])}"
-    start_supervised!({Registry, keys: :duplicate, name: events})
-    Minga.Events.subscribe(:project_rebuilt, events)
-
-    server =
-      start_supervised!(
-        {Project,
-         name: nil,
-         subscribe: false,
-         command_frecency: %{},
-         file_find_module: SlowFileFind,
-         events_registry: events}
-      )
-
+    %{project_server: server, events_registry: events} = workspace = Workspace.start()
     {:ok, root} = Root.directory(project)
     {:ok, _snapshot} = Project.activate(server, root)
     %{rebuild_pid: worker} = Call.state(server)
     :ok = SlowFileFind.complete(worker, {:ok, files})
     assert_receive {:minga_event, :project_rebuilt, %{root: ^project}}
 
-    context = TestHelpers.base_state(content: "initial") |> Context.from_editor_state()
-    context = %{context | project_server: server}
+    context =
+      TestHelpers.base_state(content: "initial")
+      |> Workspace.attach(workspace)
+      |> Context.from_editor_state()
+
     assert Enum.map(FileSource.candidates(context), & &1.id.path) == files
 
     :ok = Project.record_file_for_root(server, root, "off-list.ex")
@@ -187,20 +164,7 @@ defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
     File.write!(Path.join(app_b, "lib/sibling.ex"), "")
     File.write!(Path.join(app_a_extra, "lib/adjacent.ex"), "")
 
-    events = :"picker_widen_events_#{System.unique_integer([:positive])}"
-    start_supervised!({Minga.Events, name: events})
-    Minga.Events.subscribe(:project_rebuilt, events)
-
-    server =
-      start_supervised!(
-        {Project,
-         name: nil,
-         subscribe: false,
-         command_frecency: %{},
-         file_find_module: SlowFileFind,
-         events_registry: events}
-      )
-
+    %{project_server: server, events_registry: events} = workspace = Workspace.start()
     {:ok, root} = Root.directory(app_a)
     {:ok, _snapshot} = Project.activate(server, root)
     %{rebuild_pid: worker} = Call.state(server)
@@ -229,8 +193,10 @@ defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
       for p <- [app_b, app_a, mono], do: GitStub.clear(p)
     end)
 
-    context = TestHelpers.base_state(content: "initial") |> Context.from_editor_state()
-    context = %{context | project_server: server}
+    context =
+      TestHelpers.base_state(content: "initial")
+      |> Workspace.attach(workspace)
+      |> Context.from_editor_state()
 
     assert ProjectFileSignals.git_status(app_a) == %{"lib/target.ex" => :modified}
 
@@ -258,10 +224,12 @@ defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
     File.write!(Path.join(original_root, "same.txt"), "original")
     File.write!(Path.join(current_tree_root, "same.txt"), "current")
     {:ok, root} = Root.directory(original_root)
-    activation_id = activate_project!(root).activation_id
+    workspace = Workspace.start()
+    activation_id = Workspace.activate!(workspace, root).activation_id
 
     state =
       TestHelpers.base_state(content: "initial")
+      |> Workspace.attach(workspace)
       |> set_file_tree(%FileTree{project_root: current_tree_root})
 
     initial_pids = state.workspace.buffers.list
@@ -346,14 +314,8 @@ defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
       {:ok, root_a} = Root.directory(dir_a)
       {:ok, root_b} = Root.directory(dir_b)
 
-      server =
-        start_supervised!(
-          {Project,
-           name: nil, subscribe: false, command_frecency: %{}, file_find_module: SlowFileFind}
-        )
-
-      base = TestHelpers.base_state(content: "chat")
-      base = %{base | interaction: %{base.interaction | project_server: server}}
+      %{project_server: server} = workspace = Workspace.start()
+      base = TestHelpers.base_state(content: "chat") |> Workspace.attach(workspace)
 
       assert FileSource.conversation_context(base, "conv-1") == :no_workspace
 
@@ -428,34 +390,6 @@ defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
   defp candidate!(root, path, activation_id \\ nil) do
     {:ok, candidate} = ProjectFileCandidate.new(root, path, activation_id)
     candidate
-  end
-
-  @spec activate_project!(Root.t()) :: Minga.Project.WorkspaceSnapshot.t()
-  defp activate_project!(%Root{path: path} = root) do
-    Minga.Events.subscribe(:project_rebuilt)
-    assert {:ok, snapshot} = Project.activate(root)
-
-    if snapshot.rebuilding? do
-      assert_receive {:minga_event, :project_rebuilt,
-                      %Minga.Events.ProjectRebuiltEvent{root: ^path}}
-    end
-
-    _ = Call.state(Project)
-    Project.snapshot()
-  end
-
-  @spec restore_project(Minga.Project.WorkspaceSnapshot.t() | nil) :: :ok
-  defp restore_project(nil) do
-    Project.close()
-    _ = Call.state(Project)
-    :ok
-  end
-
-  defp restore_project(%Minga.Project.WorkspaceSnapshot{root: root}) do
-    Project.close()
-    _ = Call.state(Project)
-    _ = Project.activate(root)
-    :ok
   end
 
   @spec set_file_tree(MingaEditor.State.t(), FileTree.t()) :: MingaEditor.State.t()

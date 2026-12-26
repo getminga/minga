@@ -38,6 +38,12 @@ defmodule MingaEditor.State.AgentConnection do
   @typedoc "Queued or preparing tool move target: either a canonical path or a pinned MoveBinding."
   @type pending_move_input :: String.t() | MoveBinding.t()
 
+  @type project_move_io :: [
+          {:git_backend, module()}
+          | {:preserve_darwin_metadata?, boolean()}
+          | {:move_coordinator, GenServer.server()}
+        ]
+
   @type t :: %__MODULE__{
           agent_ingest: pid() | nil,
           agent_provider_module: module() | nil,
@@ -57,6 +63,7 @@ defmodule MingaEditor.State.AgentConnection do
           task_receipts: TaskReceipts.t(),
           mcp_sessions: MCPSessions.t(),
           tasks: Tasks.t(),
+          project_move_io: project_move_io(),
           pending_project_moves: %{optional(String.t()) => pending_move_input()},
           pending_project_move_confirms: %{optional(String.t()) => map()},
           project_move_requests: %{optional(String.t()) => {reference(), non_neg_integer()}},
@@ -128,6 +135,7 @@ defmodule MingaEditor.State.AgentConnection do
             task_receipts: %TaskReceipts{},
             mcp_sessions: %MCPSessions{},
             tasks: %Tasks{},
+            project_move_io: [],
             pending_project_moves: %{},
             pending_project_move_confirms: %{},
             project_move_requests: %{},
@@ -194,6 +202,11 @@ defmodule MingaEditor.State.AgentConnection do
       monotonic_clock: monotonic_clock
     }
   end
+
+  @doc "Selects the repository, metadata, and claim owners for this editor's project moves."
+  @spec with_project_move_io(t(), project_move_io()) :: t()
+  def with_project_move_io(%__MODULE__{} = connection, opts) when is_list(opts),
+    do: %{connection | project_move_io: opts}
 
   @doc "Records the supervised stream-ingest process serving this editor."
   @spec connect_ingest(t(), pid() | nil) :: t()

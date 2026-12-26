@@ -3196,7 +3196,7 @@ defmodule MingaEditor do
     {runtime, workspace, persistence_changes} =
       MingaEditor.Shell.Runtime.route_stashed_agent_event(
         state.shell_runtime,
-        MingaEditor.Shell.Workflow.resolved_entries(),
+        MingaEditor.Shell.Workflow.resolved_entries(state),
         state.workspace,
         session_pid,
         event

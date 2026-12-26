@@ -3,7 +3,10 @@ defmodule MingaAgent.SessionLifecycleTest do
 
   alias Minga.Test.Call
   alias Minga.Test.HandledObserver
+  alias Minga.Test.SessionDeferredMockProvider
   alias MingaAgent.Session.SubscriberLifecycle
+
+  @moduletag share_session_artifacts: true
 
   @tag :tmp_dir
   test "a finished or stopped turn retires its live file cursor", %{tmp_dir: dir} do
@@ -224,7 +227,7 @@ defmodule MingaAgent.SessionLifecycleTest do
 
       session =
         start_test_session(
-          provider: Minga.Test.SessionDeferredMockProvider,
+          provider: SessionDeferredMockProvider,
           provider_opts: [test_pid: self()],
           session_store_dir: session_store_dir,
           idle_gc_timeout_ms: 60_000
@@ -246,14 +249,14 @@ defmodule MingaAgent.SessionLifecycleTest do
 
       send(session, {:timeout, timer_ref, :idle_gc})
       assert Session.status(session) == :idle
-      refute_receive {:DOWN, ^ref, :process, ^session, :normal}, 50
+      refute_received {:DOWN, ^ref, :process, ^session, :normal}
 
-      assert :ok = Minga.Test.SessionDeferredMockProvider.release_start(provider)
+      assert :ok = SessionDeferredMockProvider.release_start(provider)
       assert Session.status(session) == :thinking
 
-      assert :ok = Minga.Test.SessionDeferredMockProvider.release_end(provider)
+      assert :ok = SessionDeferredMockProvider.release_end(provider)
       assert Session.status(session) == :idle
-      refute_receive {:DOWN, ^ref, :process, ^session, :normal}, 50
+      refute_received {:DOWN, ^ref, :process, ^session, :normal}
     end
 
     test "active plan-mode turns reschedule idle GC after finishing" do
@@ -657,15 +660,19 @@ defmodule MingaAgent.SessionLifecycleTest do
 
   describe "subscribe/unsubscribe" do
     test "stops receiving events after unsubscribe" do
-      session = start_subscribed_session()
+      session = start_subscribed_session(SessionDeferredMockProvider, test_pid: self())
       assert_receive {:agent_event, ^session, {:credentials_status, :configured}}
       assert_receive {:agent_event, ^session, {:connection_changed, _snapshot}}
 
-      :ok = Session.unsubscribe(session)
+      assert :ok = Session.unsubscribe(session)
+      assert :ok = Session.send_prompt(session, "Test")
+      provider = Session.get_provider(session)
+      assert_receive {:deferred_provider_prompt_received, ^provider, "Test"}
+      assert :ok = SessionDeferredMockProvider.release_start(provider)
+      assert :ok = SessionDeferredMockProvider.release_end(provider)
+      assert Session.status(session) == :idle
 
-      :ok = Session.send_prompt(session, "Test")
-
-      refute_receive {:agent_event, _, _}, 100
+      refute_received {:agent_event, ^session, _}
     end
 
     test "a subscriber that arrives during a turn learns which turn it can stop" do

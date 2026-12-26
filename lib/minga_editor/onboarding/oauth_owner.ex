@@ -41,9 +41,9 @@ defmodule MingaEditor.Onboarding.OAuthOwner do
   end
 
   @doc "Cancels the attempt identified by `ref` if it is still active, or returns `:already_committed` if its write already completed."
-  @spec cancel(GenServer.server(), reference()) :: :ok | :already_committed
-  def cancel(owner, ref) when is_reference(ref) do
-    GenServer.call(owner, {:cancel, ref})
+  @spec cancel(GenServer.server(), reference(), timeout()) :: :ok | :already_committed
+  def cancel(owner, ref, timeout \\ 5_000) when is_reference(ref) do
+    GenServer.call(owner, {:cancel, ref}, timeout)
   end
 
   @doc "Marks the attempt identified by `ref` as failed if it is still active."

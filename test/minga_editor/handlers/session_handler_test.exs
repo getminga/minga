@@ -35,6 +35,37 @@ defmodule MingaEditor.Handlers.SessionHandlerTest do
       assert opts[:project_root] == "/tmp/project"
     end
 
+    test "the first autosave preserves disk pins and later saves use the pins already loaded" do
+      dir = Minga.Test.TempDir.create!()
+      root = Path.join(dir, "project")
+      File.mkdir!(root)
+      saved_pin = Path.join(root, "first.txt")
+      external_pin = Path.join(root, "second.txt")
+      File.write!(saved_pin, "first")
+      File.write!(external_pin, "second")
+
+      state =
+        base_state()
+        |> in_project(root)
+        |> Map.put(:session, SessionState.new(session_dir: Path.join(dir, "sessions")))
+
+      opts = SessionHandler.project_session_opts(state)
+      snapshot = %Snapshot{version: 1, buffers: [], active_file: nil, pins: [saved_pin]}
+      assert :ok = Session.save(snapshot, opts)
+
+      assert {loaded, effects} = SessionHandler.handle(state, :save_session)
+
+      assert {:save_session_async, %Snapshot{pins: [^saved_pin]}, ^opts} =
+               Enum.find(effects, &match?({:save_session_async, _, _}, &1))
+
+      assert :ok = Session.save(%{snapshot | pins: [external_pin]}, opts)
+
+      assert {_already_loaded, effects} = SessionHandler.handle(loaded, :save_session)
+
+      assert {:save_session_async, %Snapshot{pins: [^saved_pin]}, ^opts} =
+               Enum.find(effects, &match?({:save_session_async, _, _}, &1))
+    end
+
     test "outside a project there is no session to save" do
       state = %{base_state() | session: SessionState.new(session_dir: "/tmp/test_session")}
 

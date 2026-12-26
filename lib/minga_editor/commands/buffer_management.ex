@@ -1791,7 +1791,7 @@ defmodule MingaEditor.Commands.BufferManagement do
     state = Workflow.ensure_available(state)
 
     owned? =
-      Runtime.owns_agent_session?(state.shell_runtime, Workflow.resolved_entries(), old_pid)
+      Runtime.owns_agent_session?(state.shell_runtime, Workflow.resolved_entries(state), old_pid)
 
     session_restart_ownership(state, owned?)
   end
@@ -1808,7 +1808,7 @@ defmodule MingaEditor.Commands.BufferManagement do
     {runtime, _handled?, persistence_changes} =
       Runtime.route_session_restarted(
         state.shell_runtime,
-        Workflow.resolved_entries(),
+        Workflow.resolved_entries(state),
         old_pid,
         new_pid,
         reason
@@ -1848,7 +1848,7 @@ defmodule MingaEditor.Commands.BufferManagement do
     {runtime, handled?, persistence_changes} =
       Runtime.route_stashed_session_down(
         state.shell_runtime,
-        Workflow.resolved_entries(),
+        Workflow.resolved_entries(state),
         session_pid,
         reason
       )
@@ -1886,7 +1886,7 @@ defmodule MingaEditor.Commands.BufferManagement do
     {runtime, handled?, persistence_changes} =
       Runtime.route_stashed_remote_session_disconnected(
         state.shell_runtime,
-        Workflow.resolved_entries(),
+        Workflow.resolved_entries(state),
         session_pid
       )
 
