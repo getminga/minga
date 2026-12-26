@@ -5112,7 +5112,9 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       {:ok, canon_1} = Minga.Project.Root.canonical_path(proj_1)
       {:ok, canon_2} = Minga.Project.Root.canonical_path(proj_2)
 
-      session = spawn(fn -> blocking_session_loop(parent, {:scratch, scratch_dir}, false) end)
+      session =
+        spawn(fn -> blocking_session_loop(parent, {:scratch, scratch_dir}, :nil_always) end)
+
       on_exit(fn -> send(session, :stop) end)
 
       {ref_1, in_flight_1} =
@@ -6118,7 +6120,9 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       File.write!(Path.join(scratch_dir, "proto.ex"), "defmodule DisplacedA do end")
       on_exit(fn -> File.rm_rf(scratch_dir) end)
 
-      session = spawn(fn -> blocking_session_loop(parent, {:scratch, scratch_dir}, false) end)
+      session =
+        spawn(fn -> blocking_session_loop(parent, {:scratch, scratch_dir}, :nil_always) end)
+
       on_exit(fn -> send(session, :stop) end)
 
       # Move to A times out (leaving ref_a in early_exit_scratch_checks & pending_folder_resyncs).
@@ -6310,7 +6314,9 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       File.write!(Path.join(scratch_dir, "proto.ex"), "defmodule RetryRetained do end")
       on_exit(fn -> File.rm_rf(scratch_dir) end)
 
-      session = spawn(fn -> blocking_session_loop(parent, {:scratch, scratch_dir}, false) end)
+      session =
+        spawn(fn -> blocking_session_loop(parent, {:scratch, scratch_dir}, :nil_always) end)
+
       on_exit(fn -> send(session, :stop) end)
 
       # Time out Move 1 to canon_1 (move_files?: true).
@@ -6408,7 +6414,9 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       File.write!(Path.join(scratch_dir, "proto.ex"), "defmodule ReconcileDefer do end")
       on_exit(fn -> File.rm_rf(scratch_dir) end)
 
-      old_session = spawn(fn -> blocking_session_loop(parent, {:scratch, scratch_dir}, false) end)
+      old_session =
+        spawn(fn -> blocking_session_loop(parent, {:scratch, scratch_dir}, :nil_always) end)
+
       on_exit(fn -> send(old_session, :stop) end)
 
       # Time out Move 1 and Move 2 to canon_1 (move_files?: true).
@@ -6612,7 +6620,9 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       File.write!(Path.join(scratch_dir, "proto.ex"), "defmodule RetryFailDeferred do end")
       on_exit(fn -> File.rm_rf(scratch_dir) end)
 
-      session = spawn(fn -> blocking_session_loop(parent, {:scratch, scratch_dir}, false) end)
+      session =
+        spawn(fn -> blocking_session_loop(parent, {:scratch, scratch_dir}, :nil_always) end)
+
       on_exit(fn -> send(session, :stop) end)
 
       # Time out Move 1 and Move 2 to canon_1 (move_files?: true).
