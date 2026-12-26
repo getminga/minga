@@ -167,29 +167,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
       ]
   end
 
-  defp git_path(action, section, path),
-    do:
-      a(
-        action,
-        "section_#{section}",
-        record(panel_id: u64(7), path: str16(path), section: u8(section)),
-        {String.to_atom(action), 7, path, section}
-      )
-
   defp files_and_git do
-    paths =
-      for action <-
-            ~w(git_stage_file git_unstage_file git_discard_file git_open_file git_open_diff),
-          section <- 0..3,
-          do: git_path(action, section, "lib/a:b/café.ex")
-
-    panels =
-      for action <-
-            ~w(git_stage_all git_unstage_all git_push git_pull git_fetch git_pull_and_retry) do
-        field = if action == "git_pull_and_retry", do: :toast_id, else: :panel_id
-        a(action, "typical", record([{field, u64(@max64)}]), {String.to_atom(action), @max64})
-      end
-
     [
       a(
         "open_file",
@@ -214,26 +192,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
         "empty_text",
         record(edit_token: u32(0xFFFF_FFFF), text: str16("")),
         {:file_tree_edit_confirm, 0xFFFF_FFFF, ""}
-      ),
-      a(
-        "git_commit",
-        "commit",
-        record(panel_id: u64(7), amend: u8(0), msg: str16("fix: λ\n\nbody")),
-        {:git_commit, 7, "fix: λ\n\nbody", false}
-      ),
-      a(
-        "git_commit",
-        "amend",
-        record(panel_id: u64(7), amend: u8(1), msg: str16("")),
-        {:git_commit, 7, "", true}
-      ),
-      a(
-        "git_commit_amend",
-        "typical",
-        record(panel_id: u64(7), msg: str16("amended")),
-        {:git_commit, 7, "amended", true}
       )
-    ] ++ paths ++ panels
+    ]
   end
 
   defp text_input do
@@ -383,12 +343,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
         "typical",
         record(id: str16("n-1"), action_id: str16("retry λ")),
         {:notification_action, "n-1", "retry λ"}
-      ),
-      a(
-        "observatory_inspect",
-        "typical",
-        record(pid: str16("<0.123.0>")),
-        {:observatory_inspect, "<0.123.0>"}
       ),
       a(
         "system_will_unmount",

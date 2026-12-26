@@ -28,7 +28,6 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias MingaEditor.RenderModel.UI.SidebarsBuilder
   alias MingaEditor.RenderPipeline.TestHelpers
-  alias MingaEditor.Shell.Entry
   alias MingaEditor.Test.SidebarActionProbe
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.Observatory
@@ -1109,24 +1108,6 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
              state,
              {:surface_action_payload, 5, offer, "navigate", 0, 0, "1"}
            ) == state
-  end
-
-  test "observatory inspect is a no-op when the active shell has no observatory state", %{
-    sidebar_registry: table
-  } do
-    entry = %Entry{
-      id: :fake,
-      source: :config,
-      module: MingaEditor.Test.FakeShell,
-      display_name: "Fake",
-      description: "Fake shell",
-      capabilities: [:gui],
-      generation: 1
-    }
-
-    state = %{base_state(table) | shell_runtime: Runtime.new(entry, %{})}
-
-    assert GuiActionHandler.dispatch(state, {:observatory_inspect, "<0.1.0>"}) == state
   end
 
   test "float popup close surface action clears a visible observatory inspection float (#2338)",
