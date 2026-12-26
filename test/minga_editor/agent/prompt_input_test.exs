@@ -2,6 +2,8 @@ defmodule MingaEditor.Agent.PromptInputTest do
   use ExUnit.Case, async: true
 
   alias Minga.Buffer
+  alias Minga.Events
+  alias Minga.Events.LogMessageEvent
   alias Minga.Frontend.Adapter.GUI
   alias Minga.Frontend.Adapter.GUI.Caches
   alias Minga.Frontend.Adapter.GUI.WindowEncoder
@@ -9,6 +11,7 @@ defmodule MingaEditor.Agent.PromptInputTest do
   alias Minga.Protocol.Opcodes
   alias MingaAgent.DraftImages
   alias MingaAgent.DraftImages.Image
+  alias MingaAgent.ImageInput
   alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget}
   alias MingaAgent.Tool.Output.Reference
   alias MingaEditor.Agent.DraftSave
@@ -19,9 +22,11 @@ defmodule MingaEditor.Agent.PromptInputTest do
   alias MingaEditor.Agent.View.PromptProjection
   alias MingaEditor.Agent.View.PromptRenderWindow
   alias MingaEditor.Agent.ViewContext
+  alias MingaEditor.EffectScheduler
   alias MingaEditor.Frontend.Protocol
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Input.AgentPanel
+  alias MingaEditor.MinibufferData
   alias MingaEditor.Mouse
   alias MingaEditor.Mouse.TextEvent
   alias MingaEditor.RenderPipeline.Input
@@ -39,6 +44,92 @@ defmodule MingaEditor.Agent.PromptInputTest do
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.Workflow
   alias MingaEditor.Window
+
+  @png <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, "pixels">>
+
+  describe "pasting file paths without storing images" do
+    @describetag :tmp_dir
+
+    setup do
+      tasks = start_supervised!(Task.Supervisor)
+      scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
+      {state, _regular} = prompt_state("", effect_scheduler: scheduler, rendering: :disabled)
+      Events.subscribe(:log_message)
+      %{state: state}
+    end
+
+    test "a file over 5 MB inserts nothing and says why", %{state: state, tmp_dir: dir} do
+      path = Path.join(dir, "big.png")
+
+      :ok =
+        File.open!(path, [:write, :binary], fn file ->
+          :ok = IO.binwrite(file, @png)
+          {:ok, _offset} = :file.position(file, ImageInput.max_bytes() + byte_size(@png) - 1)
+          IO.binwrite(file, <<0>>)
+        end)
+
+      state = paste_image_paths(state, path)
+
+      refute MinibufferData.from_state(state).visible
+      assert NoticeWorkflow.message(state) == "Not attached: big.png is 5.1 MB, the limit is 5 MB"
+      message = "[agent/warning] Not attached: #{path} is 5.1 MB, the limit is 5 MB"
+
+      assert_received {:minga_event, :log_message,
+                       %LogMessageEvent{level: :warning, text: ^message}}
+
+      assert composer_text(state) == ""
+    end
+
+    test "an unsupported image refuses the entire paste and reports each path in order", %{
+      state: state,
+      tmp_dir: dir
+    } do
+      bmp = Path.join(dir, "notes.bmp")
+      good = Path.join(dir, "fine.png")
+      File.write!(bmp, "BM......")
+      File.write!(good, @png)
+
+      state = paste_image_paths(state, "#{good} #{bmp}")
+
+      refute MinibufferData.from_state(state).visible
+
+      assert NoticeWorkflow.message(state) ==
+               "Not attached: notes.bmp isn't a PNG, JPEG, GIF or WebP image"
+
+      skipped =
+        "[agent/warning] Not attached: #{good}, because another file in the same paste could not be attached"
+
+      refused = "[agent/warning] Not attached: #{bmp} isn't a PNG, JPEG, GIF or WebP image"
+      {:messages, messages} = Process.info(self(), :messages)
+
+      assert [^skipped, ^refused] =
+               for(
+                 {:minga_event, :log_message, %LogMessageEvent{level: :warning, text: text}} <-
+                   messages,
+                 text in [skipped, refused],
+                 do: text
+               )
+
+      assert composer_text(state) == ""
+    end
+
+    test "a path that names no file stays ordinary pasted text", %{state: state, tmp_dir: dir} do
+      missing = Path.join(dir, "missing.png")
+      state = paste_image_paths(state, missing)
+
+      assert composer_text(state) == missing
+      assert DraftImages.empty?(state.workspace.agent_ui.panel.draft_images)
+    end
+  end
+
+  defp paste_image_paths(state, paths) do
+    assert {:noreply, state} =
+             MingaEditor.handle_info({:minga_input, {:paste_event, paths}}, state)
+
+    assert_receive {:composer_images_read, %{text: ^paths}, _result} = reply
+    assert {:noreply, state} = MingaEditor.handle_info(reply, state)
+    state
+  end
 
   describe "editing an attached image marker" do
     setup do

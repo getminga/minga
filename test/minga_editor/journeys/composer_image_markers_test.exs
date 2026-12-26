@@ -84,53 +84,6 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
     assert_logged(:info, "Attached #{second} as Image 2 · PNG · 14 bytes")
   end
 
-  test "a file over 5 MB inserts nothing and says why", %{editor_ctx: ctx, dir: dir} do
-    big = Path.join(dir, "big.png")
-    File.write!(big, @png <> :binary.copy(<<0>>, MingaAgent.ImageInput.max_bytes()))
-
-    paste(ctx, big)
-
-    wait_until(ctx, fn _state -> minibuffer(ctx) =~ "Not attached" end,
-      message: "expected the refusal notice"
-    )
-
-    assert minibuffer(ctx) =~ "Not attached: big.png is 5.1 MB, the limit is 5 MB"
-    assert_logged(:warning, "Not attached: #{big} is 5.1 MB, the limit is 5 MB")
-    assert prompt(ctx) == ""
-  end
-
-  test "a known image type Minga cannot send inserts nothing and says why", %{
-    editor_ctx: ctx,
-    dir: dir
-  } do
-    bmp = Path.join(dir, "notes.bmp")
-    File.write!(bmp, "BM......")
-    good = write_png(dir, "fine.png")
-
-    paste(ctx, "#{good} #{bmp}")
-
-    wait_until(ctx, fn _state -> minibuffer(ctx) =~ "Not attached" end,
-      message: "expected the refusal notice"
-    )
-
-    assert minibuffer(ctx) =~ "Not attached: notes.bmp isn't a PNG, JPEG, GIF or WebP image"
-    # One line per file, in paste order.
-    assert_logged(:warning, "Not attached: #{good}, because another file in the same paste")
-    assert_logged(:warning, "Not attached: #{bmp} isn't a PNG, JPEG, GIF or WebP image")
-    assert prompt(ctx) == ""
-  end
-
-  test "a path that names no file stays ordinary pasted text", %{editor_ctx: ctx, dir: dir} do
-    missing = Path.join(dir, "missing.png")
-    paste(ctx, missing)
-
-    wait_until(ctx, fn _state -> prompt(ctx) == missing end,
-      message: "expected the paste to go in as text"
-    )
-
-    assert DraftImages.empty?(draft_images(ctx))
-  end
-
   test "the system clipboard gets the label, and a put still brings the image back", %{
     editor_ctx: ctx,
     clipboard: clipboard,
