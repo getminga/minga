@@ -219,6 +219,7 @@ jobs:
           RECOVERY = ALWAYS + [
               "scripts/check_conformance_recovery",
               ".github/actions/swift-correctness/**",
+              "lib/minga_editor/renderer.ex",
               "lib/minga_editor/renderer/**",
               "lib/minga_editor/frontend/**",
               "lib/minga/frontend/**",
@@ -226,7 +227,7 @@ jobs:
               "lib/minga_editor/render_model/**",
               "lib/mix/tasks/conformance.gen.ex",
               "lib/mix/tasks/conformance/recovery_*.ex",
-              "test/minga_editor/renderer/**",
+              "test/minga_editor/renderer/recovery_decision_test.exs",  # Used by scripts/check_conformance_recovery.
               "test/conformance/**",
               "docs/protocol_schema.toml",
               "macos/Sources/Renderer/**",
