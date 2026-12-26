@@ -179,6 +179,7 @@ defmodule MingaEditor.Commands.Onboarding.Extras do
   @spec freeze_for_finish(Onboarding.t()) :: {Onboarding.t(), ExtrasState.frozen_plan()}
   def freeze_for_finish(%Onboarding{} = onboarding) do
     info = %{
+      reuse_plan?: onboarding.config_saved?,
       has_gateway?: Onboarding.gateway_commit(onboarding) != nil,
       changed_extensions: Onboarding.changed_extensions(onboarding),
       added_extensions: Onboarding.added_extensions(onboarding),
@@ -191,7 +192,26 @@ defmodule MingaEditor.Commands.Onboarding.Extras do
     }
 
     {plan, tasks} = ExtrasState.freeze_plan(onboarding.extras, info)
-    updated_extras = %{onboarding.extras | frozen_plan: plan, finish_tasks: tasks}
+
+    updated_extras =
+      if onboarding.config_saved? do
+        %{onboarding.extras | frozen_plan: plan, finish_tasks: tasks}
+      else
+        %{
+          onboarding.extras
+          | frozen_plan: plan,
+            finish_tasks: tasks,
+            completed_task_ids: MapSet.new(),
+            background_task_ids: MapSet.new(),
+            saved_launch_task_ids: MapSet.new(),
+            cli_completed?: false,
+            cli_last_error: nil,
+            last_apply_done?: false,
+            last_restart_pending?: false,
+            last_restart_summary: ""
+        }
+      end
+
     {%{onboarding | extras: updated_extras}, plan}
   end
 
@@ -259,7 +279,8 @@ defmodule MingaEditor.Commands.Onboarding.Extras do
           ExtrasState.frozen_plan(),
           cli_result(),
           map() | nil,
-          boolean()
+          boolean(),
+          FinishRunner.outcome() | nil
         ) :: {FinishRunner.outcome(), ExtrasState.t()}
   def finalize_finish(
         %Onboarding{} = onboarding,
@@ -267,11 +288,17 @@ defmodule MingaEditor.Commands.Onboarding.Extras do
         plan,
         cli_result,
         step4_meta,
-        ssh_dispatched?
+        ssh_dispatched?,
+        base_outcome \\ nil
       ) do
-    {base_result, save_ok?, save_detail, apply_status, apply_detail, restart_pending?,
-     restart_summary} =
+    apply_source = base_outcome || outcome
+
+    {base_result, _s_ok, _s_detail, _a_status, _a_detail, _r_pending, restart_summary} =
       decompose_outcome(outcome, plan, onboarding.extras)
+
+    {_ignored_res, save_ok?, save_detail, apply_status, apply_detail, restart_pending?,
+     _ignored_sum} =
+      decompose_outcome(apply_source, plan, onboarding.extras)
 
     restart_summary =
       maybe_append_sole_provider_note(restart_summary, onboarding, plan, restart_pending?)

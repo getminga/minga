@@ -332,6 +332,151 @@ defmodule MingaEditor.OnboardingStep5Test do
 
       refute current_onboarding(st2).finish.restart_summary =~ "Harness settings were written"
       assert current_onboarding(st2).finish.restart_summary =~ "Live MCP server remains off"
+      assert find_task(current_onboarding(st2), "apply_config").status == :saved_for_next_launch
+      assert find_task(current_onboarding(st2), "mcp_harnesses").status == :failed
+    end
+
+    test "successful Apply with failing MCP harness keeps apply_config non-failed and preserves sole-provider restart notice" do
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      dir = TempDir.create!()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st =
+        open_step5(st,
+          origin: :first_run,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.toggle_extension("claude_bridge")
+        |> OnboardingCommands.set_mcp_server(:read_only)
+        |> OnboardingCommands.toggle_mcp_harness("cursor")
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: nil,
+          async?: false,
+          live_mcp_mode_fun: fn -> :off end,
+          restart_reason_fun: fn _src ->
+            "Extension declarations changed; restart Minga to apply."
+          end,
+          mcp_apply_fun: fn targets, _opts ->
+            {:ok,
+             %{
+               "harnesses" =>
+                 Enum.map(targets, fn id ->
+                   %{"id" => id, "name" => id, "status" => "failed", "error" => "EACCES"}
+                 end)
+             }}
+          end
+        )
+
+      onb = current_onboarding(st)
+      assert onb.finish.phase == :failed
+      assert onb.finish.apply_outcome == :partially_applied
+      assert onb.finish.can_retry?
+      assert onb.finish.can_continue_to_home?
+      assert find_task(onb, "save_config").status == :done
+      assert find_task(onb, "apply_config").status == :saved_for_next_launch
+      assert find_task(onb, "mcp_harnesses").status == :failed
+
+      assert onb.finish.restart_summary =~
+               "Claude Code will be available after Minga restarts and finishes installing."
+
+      # Also confirm live :applied reload + failing MCP harness keeps apply_config :done.
+      gui2_path = Path.join(dir, "gui2.exs")
+
+      writer2 =
+        start_supervised!(
+          Supervisor.child_spec({Writer, name: nil, path: gui2_path}, id: :writer2)
+        )
+
+      st_live =
+        open_step5(state(ctx),
+          origin: :first_run,
+          config_path: Path.join(dir, "config2.exs"),
+          gui_settings_path: gui2_path
+        )
+        |> OnboardingCommands.set_mcp_server(:read_only)
+        |> OnboardingCommands.toggle_mcp_harness("cursor")
+        |> OnboardingCommands.finish(
+          writer_server: writer2,
+          loader_server: nil,
+          async?: false,
+          live_mcp_mode_fun: fn -> :read_only end,
+          mcp_apply_fun: fn targets, _opts ->
+            {:ok,
+             %{
+               "harnesses" =>
+                 Enum.map(targets, fn id ->
+                   %{"id" => id, "name" => id, "status" => "failed", "error" => "EACCES"}
+                 end)
+             }}
+          end
+        )
+
+      assert find_task(current_onboarding(st_live), "apply_config").status == :done
+      assert find_task(current_onboarding(st_live), "mcp_harnesses").status == :failed
+    end
+
+    test "rebuilds frozen_plan from edited draft when retrying after a pre-Save failure" do
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      dir = TempDir.create!()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      File.write!(config_path, "use Minga.Config\nset :font_size, 13\n")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+      test_pid = self()
+
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st_fail =
+        open_step5(st,
+          origin: :first_run,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.select_step(:extras)
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: nil,
+          async?: false,
+          after_credential_hook: fn -> {:error, :simulated_save_failure} end
+        )
+
+      onb_fail = current_onboarding(st_fail)
+      refute onb_fail.config_saved?
+      assert find_task(onb_fail, "cli_launcher") == nil
+      assert find_task(onb_fail, "extensions") == nil
+
+      # Edit Step 5 choices before retrying the failed Save.
+      st_retried =
+        st_fail
+        |> OnboardingCommands.set_install_cli(true)
+        |> OnboardingCommands.toggle_extension("org_mode")
+        |> OnboardingCommands.retry_failed(
+          writer_server: writer,
+          loader_server: nil,
+          async?: false,
+          restart_reason_fun: fn _src ->
+            "Extension declarations changed; restart Minga to apply."
+          end,
+          cli_install_fun: fn _opts ->
+            send(test_pid, :rebuilt_cli_installed)
+            {:ok, {:installed, "/home/dev/.local/bin/minga", "/Applications/Minga.app/minga"}}
+          end
+        )
+
+      assert_received :rebuilt_cli_installed
+      onb_retried = current_onboarding(st_retried)
+      assert onb_retried.finish.phase == :completed
+      assert find_task(onb_retried, "cli_launcher").status == :done
+      assert find_task(onb_retried, "extensions").status == :saved_for_next_launch
+      assert File.read!(config_path) =~ ~s(git: "https://github.com/getminga/minga-org")
     end
   end
 

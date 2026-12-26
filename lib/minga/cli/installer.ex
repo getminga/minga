@@ -41,7 +41,7 @@ defmodule Minga.CLI.Installer do
 
   @launcher_name "minga"
   @package_prefixes ["/usr/bin", "/usr/lib", "/usr/share", "/nix/store", "/snap"]
-  @homebrew_markers ["/Cellar/minga", "/opt/homebrew/", "/linuxbrew/", "/usr/local/Cellar/"]
+  @homebrew_markers ["/Cellar/minga", "/opt/homebrew/", "/linuxbrew/", "/usr/local/Cellar/minga"]
 
   @doc "Inspects `PATH` and the target install directory without modifying disk."
   @spec inspect_cli(opts()) :: status()
@@ -382,11 +382,8 @@ defmodule Minga.CLI.Installer do
 
   @spec atomic_replace_symlink(String.t(), String.t(), map()) :: :ok | {:error, error_reason()}
   defp atomic_replace_symlink(target, path, ctx) do
-    tmp_path =
-      Path.join(
-        Path.dirname(path),
-        ".#{@launcher_name}.#{System.unique_integer([:positive])}.tmp"
-      )
+    suffix = Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    tmp_path = Path.join(Path.dirname(path), ".#{@launcher_name}.#{suffix}.tmp")
 
     case ctx.ln_s_fun.(target, tmp_path) do
       :ok ->

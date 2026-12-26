@@ -1566,7 +1566,8 @@ defmodule MingaEditor.Commands.Onboarding do
         frozen_plan,
         cli_result,
         step4_meta,
-        ssh_dispatched?
+        ssh_dispatched?,
+        base_outcome
       )
 
     combined_meta =

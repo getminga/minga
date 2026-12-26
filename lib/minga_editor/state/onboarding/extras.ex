@@ -270,9 +270,9 @@ defmodule MingaEditor.State.Onboarding.Extras do
     |> Enum.sort()
   end
 
-  @doc "Freezes the ordered `ON FINISH` task graph at the start of a Finish attempt."
+  @doc "Freezes the ordered `ON FINISH` task graph at the start of a Finish attempt, reusing the prior plan only when `reuse_plan?: true` (post-Save retry)."
   @spec freeze_plan(t(), map()) :: {frozen_plan(), [FinishTask.t()]}
-  def freeze_plan(%__MODULE__{frozen_plan: %{} = plan} = state, _info) do
+  def freeze_plan(%__MODULE__{frozen_plan: %{} = plan} = state, %{reuse_plan?: true}) do
     tasks = running_tasks_for_retry(plan, state)
     {plan, tasks}
   end
