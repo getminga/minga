@@ -362,6 +362,8 @@ pub mod home {
     pub const DIALOG_RADIUS_PX: u32 = radius::XL;
     /// `HomeMetrics.dialogButtonHeight`: 28 px compact dialog button height.
     pub const DIALOG_BUTTON_HEIGHT_PX: u32 = 28;
+    /// `HomeMetrics.dialogTopOffset`: 42 px vertical top offset for dialogs and popup pickers.
+    pub const DIALOG_TOP_OFFSET_PX: u32 = 42;
     /// `HomeMetrics.modifierGap`: 2 px gap between stacked CUA modifier glyphs (`⌃⇧N` on Linux).
     pub const MODIFIER_GAP_PX: u32 = spacing::HAIRLINE;
     /// Outer top padding inside the Home pane.

@@ -408,6 +408,11 @@ label.minga-mode-pill {{
   border-radius: {dot_radius}px;
   background-color: @minga_you;
 }}
+.minga-modeline-unsaved-dot {{
+  min-width: 5px;
+  min-height: 5px;
+  background-color: transparent;
+}}
 
 .minga-modeline button.minga-review-btn {{
   min-height: {pitch}px;

@@ -34,7 +34,7 @@ public struct MinibufferView: View {
     private let maxCandidateCount: Int = 15
 
     private var isConfirmationPrompt: Bool {
-        state.mode == .textPrompt && !state.isNewTask && state.hasCandidates
+        state.mode == .textPrompt && !state.showCursor && !state.isNewTask && state.hasCandidates
     }
 
     public var body: some View {

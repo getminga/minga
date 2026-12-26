@@ -1634,9 +1634,19 @@ impl ModelineInner {
                 row.append(&word_label);
             }
             if is_unsaved {
-                let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                let fixed_rgb = match fg {
+                    SegmentForeground::BeamRgb(rgb) => Some(rgb),
+                    SegmentForeground::Role(_) => None,
+                };
+                let dot = build_icon_area_with_color(
+                    |cr| {
+                        cr.arc(8.0, 8.0, 7.2, 0.0, TAU);
+                        let _ = cr.fill();
+                    },
+                    5,
+                    fixed_rgb,
+                );
                 dot.add_css_class("minga-modeline-unsaved-dot");
-                dot.set_valign(gtk::Align::Center);
                 if let SegmentForeground::Role(role) = fg {
                     dot.add_css_class(&role_class(role));
                 }

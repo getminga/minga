@@ -19,7 +19,6 @@ struct OnboardingAiStepView: View {
     @Environment(\.themeColors) private var theme
     @State private var selectedApiKeyProviderID: String = ""
     @State private var apiKeyDraft: String = ""
-    @State private var showAddApiKeyForm: Bool = false
     @State private var gatewayNameDraft: String = ""
     @State private var gatewayBaseURLDraft: String = ""
     @State private var gatewayTokenDraft: String = ""
@@ -508,7 +507,7 @@ struct OnboardingAiStepView: View {
     private var apiKeysRow: some View {
         let savedSummary = ai.savedApiKeys.map(\.providerLabel).joined(separator: ", ")
         let hasSaved = !ai.savedApiKeys.isEmpty
-        let formVisible = !hasSaved || showAddApiKeyForm
+        let formVisible = !hasSaved || keyboard.showAddApiKeyForm
 
         return VStack(alignment: .leading, spacing: Spacing.md) {
             HStack(alignment: .center, spacing: Spacing.md) {
@@ -529,9 +528,9 @@ struct OnboardingAiStepView: View {
                 Spacer(minLength: 0)
                 if hasSaved {
                     Button {
-                        showAddApiKeyForm.toggle()
+                        keyboard.showAddApiKeyForm.toggle()
                     } label: {
-                        Text(showAddApiKeyForm ? "Hide" : "+ Add another")
+                        Text(keyboard.showAddApiKeyForm ? "Hide" : "+ Add another")
                             .font(Typography.font(.body, weight: .medium))
                             .foregroundStyle(theme.roleColor(.textMuted))
                             .padding(.horizontal, Spacing.md + Spacing.hairline)
@@ -544,6 +543,12 @@ struct OnboardingAiStepView: View {
                     }
                     .buttonStyle(.plain)
                     .pointingHandCursor(isEnabled: true)
+                    .id(OnboardingKeyboardController.Control.apiKeyAddToggle)
+                    .onboardingFocusRing(
+                        active: keyboard.focusedControl == .apiKeyAddToggle,
+                        cornerRadius: Radius.md,
+                        color: theme.roleColor(.focus)
+                    )
                 }
             }
 

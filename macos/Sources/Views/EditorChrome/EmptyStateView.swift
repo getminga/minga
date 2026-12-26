@@ -1408,19 +1408,26 @@ enum HomePathFormatter {
         guard path.count > maxCharacters else { return path }
         let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard parts.count >= 4 else { return path }
-        let leading = parts[0].isEmpty ? "/\(parts[1])" : parts[0]
+        let isAbsolute = parts[0].isEmpty
+        let leading = isAbsolute ? "/\(parts[1])" : parts[0]
+        let firstTailIndex = isAbsolute ? 2 : 1
         let trailing = parts.last ?? ""
-        if trailing.isEmpty {
+        if trailing.isEmpty || firstTailIndex >= parts.count - 1 {
             return path
         }
+        var keptStart = parts.count - 1
         var keptTail = trailing
-        for idx in stride(from: parts.count - 2, through: 2, by: -1) {
+        for idx in stride(from: parts.count - 2, through: firstTailIndex, by: -1) {
             let candidate = "\(parts[idx])/\(keptTail)"
             if leading.count + 3 + candidate.count <= maxCharacters {
                 keptTail = candidate
+                keptStart = idx
             } else {
                 break
             }
+        }
+        if keptStart == firstTailIndex {
+            return path
         }
         return "\(leading)/…/\(keptTail)"
     }

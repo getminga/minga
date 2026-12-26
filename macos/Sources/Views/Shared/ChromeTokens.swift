@@ -354,8 +354,8 @@ public enum TaskReviewMetrics {
 public enum HomeMetrics {
     /// 1100pt: resting max content width centered inside the Home pane.
     public static let maxWidth: CGFloat = 1100
-    /// 6:5 leading-to-trailing column ratio so `retry.ex` fits without clipping `do` at 1440pt.
-    public static let columnLeadingRatio: CGFloat = 6
+    /// 7:5 leading-to-trailing column ratio in two-column desktop layout.
+    public static let columnLeadingRatio: CGFloat = 7
     public static let columnTrailingRatio: CGFloat = 5
     /// 20pt: gap between the two columns (`xxl`).
     public static let columnGap: CGFloat = Spacing.xxl

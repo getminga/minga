@@ -534,6 +534,53 @@ struct OnboardingViewTests {
         #expect(OnboardingView.formattedPaletteTitle("Docked which-key (C-S-k)") == "DOCKED WHICH-KEY (C-S-k)")
     }
 
+    @Test("OnboardingKeyboardController omits copyConfigPreview on Step 2 when only boilerplate line exists")
+    func stepTwoOmitsCopyConfigPreviewForSingleLine() {
+        let singleLine = OnboardingConfigPreviewLine(
+            lineNumber: 1,
+            isActiveStep: false,
+            twistKind: 0,
+            tokens: [OnboardingToken(text: "use Minga.Config", tone: 0)]
+        )
+        let secondLine = OnboardingConfigPreviewLine(
+            lineNumber: 2,
+            isActiveStep: true,
+            twistKind: 1,
+            tokens: [OnboardingToken(text: "set :theme, :astrodark", tone: 0)]
+        )
+        let base = PreviewFixtures.onboardingSnapshot(stepIndex: 1)
+        let state = OnboardingState()
+        state.update(snapshot: OnboardingSnapshot(
+            stepIndex: base.stepIndex,
+            steps: base.steps,
+            header: base.header,
+            keys: base.keys,
+            appearance: base.appearance,
+            configPreviewLines: [singleLine],
+            nav: base.nav,
+            ai: base.ai,
+            finish: base.finish,
+            integrations: base.integrations
+        ))
+        let controller = OnboardingKeyboardController()
+        controller.sync(state: state, sendAction: nil)
+        #expect(!controller.orderedControls().contains(.copyConfigPreview))
+
+        state.update(snapshot: OnboardingSnapshot(
+            stepIndex: base.stepIndex,
+            steps: base.steps,
+            header: base.header,
+            keys: base.keys,
+            appearance: base.appearance,
+            configPreviewLines: [singleLine, secondLine],
+            nav: base.nav,
+            ai: base.ai,
+            finish: base.finish,
+            integrations: base.integrations
+        ))
+        #expect(controller.orderedControls().contains(.copyConfigPreview))
+    }
+
     @Test("OnboardingView renders Step 3 AI and models across themes, widths, OAuth states, Apple states, and gateway states")
     func stepThreeVariants() {
         let themes = ["catppuccin_frappe", "catppuccin_latte", "astrodark"]
@@ -670,24 +717,39 @@ struct OnboardingViewTests {
         #expect(controls.contains(.aiPlugin("minga_antigravity")))
         #expect(controls.contains(.appleIntelligence))
         #expect(controls.contains(.oauthAction))
-        #expect(controls.contains(.apiKeyProvider("anthropic")))
-        #expect(controls.contains(.apiKeyField))
-        #expect(controls.contains(.apiKeySave))
+        // Saved key collapses the add-key form behind .apiKeyAddToggle until toggled open.
+        #expect(controls.contains(.apiKeyAddToggle))
+        #expect(!controls.contains(.apiKeyProvider("anthropic")))
+        #expect(!controls.contains(.apiKeyField))
+        #expect(!controls.contains(.apiKeySave))
         #expect(controls.contains(.apiKeyDelete("anthropic")))
-        #expect(controls.contains(.gatewayToggle))
-        #expect(controls.contains(.gatewayName))
-        #expect(controls.contains(.gatewayBaseURL))
-        #expect(controls.contains(.gatewayToken))
-        #expect(controls.contains(.gatewayDiscard))
-        #expect(controls.contains(.gatewayVerify))
-        #expect(controls.contains(.gatewayModel("m1")))
-        #expect(controls.contains(.gatewayManualRemove("m2")))
-        #expect(controls.contains(.gatewayManualID))
-        #expect(controls.contains(.gatewayManualContext))
-        #expect(controls.contains(.gatewayManualMaxOutput))
-        #expect(controls.contains(.gatewayManualTools))
-        #expect(controls.contains(.gatewayManualAdd))
-        #expect(controls.contains(.copyConfigPreview))
+
+        let spaceEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+            context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49
+        ))
+        controller.focusedControl = .apiKeyAddToggle
+        #expect(controller.handleKeyDown(spaceEvent))
+        #expect(controller.showAddApiKeyForm)
+        controller.focusedControl = nil
+        let expandedControls = controller.orderedControls()
+        #expect(expandedControls.contains(.apiKeyProvider("anthropic")))
+        #expect(expandedControls.contains(.apiKeyField))
+        #expect(expandedControls.contains(.apiKeySave))
+        #expect(expandedControls.contains(.gatewayToggle))
+        #expect(expandedControls.contains(.gatewayName))
+        #expect(expandedControls.contains(.gatewayBaseURL))
+        #expect(expandedControls.contains(.gatewayToken))
+        #expect(expandedControls.contains(.gatewayDiscard))
+        #expect(expandedControls.contains(.gatewayVerify))
+        #expect(expandedControls.contains(.gatewayModel("m1")))
+        #expect(expandedControls.contains(.gatewayManualRemove("m2")))
+        #expect(expandedControls.contains(.gatewayManualID))
+        #expect(expandedControls.contains(.gatewayManualContext))
+        #expect(expandedControls.contains(.gatewayManualMaxOutput))
+        #expect(expandedControls.contains(.gatewayManualTools))
+        #expect(expandedControls.contains(.gatewayManualAdd))
+        #expect(expandedControls.contains(.copyConfigPreview))
 
         let tabEvent = try #require(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
@@ -696,10 +758,6 @@ struct OnboardingViewTests {
         let shiftTabEvent = try #require(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [.shift], timestamp: 0, windowNumber: 0,
             context: nil, characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48
-        ))
-        let spaceEvent = try #require(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
-            context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49
         ))
         let returnEvent = try #require(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,

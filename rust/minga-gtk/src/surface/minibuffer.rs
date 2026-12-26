@@ -72,6 +72,14 @@ pub fn is_new_task(panel: &MinibufferPanel) -> bool {
             .is_some_and(|id| id.as_slice() == b"Start")
 }
 
+/// Whether `panel` is a non-editable confirmation prompt (`quit_prompt` / `:confirm`) with `cursor_pos == NO_CURSOR`.
+pub fn is_confirmation_prompt(panel: &MinibufferPanel) -> bool {
+    panel.mode == MinibufferMode::TextPrompt
+        && panel.cursor_pos == NO_CURSOR
+        && !is_new_task(panel)
+        && !panel.candidates.is_empty()
+}
+
 /// Whether `context` in `mode` represents an error rather than a neutral count or status.
 pub fn is_error_context(mode: MinibufferMode, context: &str) -> bool {
     matches!(
@@ -813,8 +821,7 @@ impl Minibuffer {
         let focus_rgba = role_rgba(focus_rgb);
 
         let new_task = is_new_task(panel);
-        let is_confirm_prompt =
-            panel.mode == MinibufferMode::TextPrompt && !new_task && !panel.candidates.is_empty();
+        let is_confirm_prompt = is_confirmation_prompt(panel);
         let show_candidates = !new_task
             && !panel.candidates.is_empty()
             && panel.mode != MinibufferMode::ReviewConfirm;
@@ -863,7 +870,10 @@ impl Minibuffer {
             self.bar.remove_css_class("minga-mb-confirm-header");
         }
 
-        if show_candidates && usize::from(panel.total_candidates) > panel.candidates.len() {
+        if show_candidates
+            && !is_confirm_prompt
+            && usize::from(panel.total_candidates) > panel.candidates.len()
+        {
             self.count_label.set_label(&format!(
                 "↕ {} of {}",
                 panel.candidates.len(),
@@ -883,7 +893,7 @@ impl Minibuffer {
         } else {
             self.review_box.set_visible(false);
             self.bar.set_visible(true);
-            self.update_input_bar(panel, new_task, focus_rgba);
+            self.update_input_bar(panel, new_task, is_confirm_prompt, focus_rgba);
             if new_task {
                 self.rebuild_new_task_controls(panel);
                 self.new_task_box.set_visible(true);
@@ -896,11 +906,17 @@ impl Minibuffer {
         self.revealer.set_reveal_child(true);
     }
 
-    fn update_input_bar(&self, panel: &MinibufferPanel, new_task: bool, focus_rgba: gdk::RGBA) {
+    fn update_input_bar(
+        &self,
+        panel: &MinibufferPanel,
+        new_task: bool,
+        is_confirm_prompt: bool,
+        focus_rgba: gdk::RGBA,
+    ) {
         let prompt = checked_text(&panel.prompt);
         let input_text = checked_text(&panel.input);
         let context = checked_text(&panel.context);
-        let accepts = accepts_text_input(panel.mode);
+        let accepts = accepts_text_input(panel.mode) && !is_confirm_prompt;
         let show_cursor = accepts && panel.cursor_pos != NO_CURSOR;
 
         self.prompt_label.set_label(prompt.as_ref());
@@ -1413,6 +1429,41 @@ mod tests {
         ));
         assert!(!is_error_context(MinibufferMode::SearchForward, "1 of 4"));
         assert!(!is_error_context(MinibufferMode::Command, "no matches"));
+    }
+
+    #[test]
+    fn confirmation_prompt_requires_no_cursor_so_editable_text_prompts_keep_input_bar() {
+        let candidate = |label: &[u8]| Candidate {
+            match_score: 100,
+            label: label.to_vec(),
+            description: Vec::new(),
+            annotation: Vec::new(),
+            match_positions: Vec::new(),
+        };
+        let mut panel = MinibufferPanel {
+            mode: MinibufferMode::TextPrompt,
+            cursor_pos: NO_CURSOR,
+            prompt: b"Quit Minga? 1 unsaved file".to_vec(),
+            input: Vec::new(),
+            context: Vec::new(),
+            selected_index: 0,
+            total_candidates: 2,
+            generation: 1,
+            candidates: vec![candidate(b"Save all and quit"), candidate(b"Cancel")],
+            candidate_ids: vec![b"Save all and quit".to_vec(), b"Cancel".to_vec()],
+        };
+        assert!(is_confirmation_prompt(&panel));
+
+        // Editable :text and :review_value prompts carry a real cursor index.
+        panel.cursor_pos = 0;
+        assert!(!is_confirmation_prompt(&panel));
+        panel.cursor_pos = 4;
+        assert!(!is_confirmation_prompt(&panel));
+
+        // New-task prompts stay on the new-task layout even without a cursor.
+        panel.cursor_pos = NO_CURSOR;
+        panel.candidate_ids = vec![b"Start".to_vec(), b"Cancel".to_vec()];
+        assert!(!is_confirmation_prompt(&panel));
     }
 
     #[test]

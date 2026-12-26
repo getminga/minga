@@ -396,6 +396,7 @@ final class OnboardingKeyboardController {
         case aiPlugin(String)
         case appleIntelligence
         case oauthAction
+        case apiKeyAddToggle
         case apiKeyProvider(String)
         case apiKeyField
         case apiKeySave
@@ -433,7 +434,7 @@ final class OnboardingKeyboardController {
             case .editingModel, .theme, .ligatures, .fontPicker,
                  .fontSizeDecrease, .fontSizeField, .fontSizeIncrease,
                  .customFontField, .aiPlugin, .appleIntelligence, .oauthAction,
-                 .apiKeyProvider, .apiKeyField, .apiKeySave, .apiKeyDelete,
+                 .apiKeyAddToggle, .apiKeyProvider, .apiKeyField, .apiKeySave, .apiKeyDelete,
                  .gatewayToggle, .gatewayName, .gatewayBaseURL, .gatewayToken,
                  .gatewayVerify, .gatewayClearToken, .gatewayDiscard, .gatewayModel,
                  .gatewayManualID, .gatewayManualContext, .gatewayManualMaxOutput,
@@ -472,6 +473,7 @@ final class OnboardingKeyboardController {
     var remoteHostFocusRequestID: Int = 0
     var pendingAiActivation: AiActivation?
     var copyConfigTriggerID: Int = 0
+    var showAddApiKeyForm: Bool = false
 
     @ObservationIgnored private let handlerID = UUID()
     @ObservationIgnored private var state: OnboardingState?
@@ -602,12 +604,18 @@ final class OnboardingKeyboardController {
                 controls.append(.appleIntelligence)
             }
             controls.append(.oauthAction)
-            for provider in ai.apiKeyProviders {
-                controls.append(.apiKeyProvider(provider.id))
+            let apiKeyFormVisible = ai.savedApiKeys.isEmpty || showAddApiKeyForm
+            if !ai.savedApiKeys.isEmpty {
+                controls.append(.apiKeyAddToggle)
             }
-            controls.append(.apiKeyField)
-            if hasApiKeyDraft {
-                controls.append(.apiKeySave)
+            if apiKeyFormVisible {
+                for provider in ai.apiKeyProviders {
+                    controls.append(.apiKeyProvider(provider.id))
+                }
+                controls.append(.apiKeyField)
+                if hasApiKeyDraft {
+                    controls.append(.apiKeySave)
+                }
             }
             for saved in ai.savedApiKeys {
                 controls.append(.apiKeyDelete(saved.providerID))
@@ -657,7 +665,7 @@ final class OnboardingKeyboardController {
             if appearance.customFontSelected {
                 controls.append(.customFontField)
             }
-            if !state.configPreviewLines.isEmpty {
+            if state.configPreviewLines.count > 1 {
                 controls.append(.copyConfigPreview)
             }
         } else {
@@ -833,6 +841,10 @@ final class OnboardingKeyboardController {
             case 2: sendAction?(.oauthSignOut)
             default: sendAction?(.oauthStart)
             }
+            return true
+        case .apiKeyAddToggle:
+            guard !(state.ai?.savedApiKeys.isEmpty ?? true) else { return false }
+            showAddApiKeyForm.toggle()
             return true
         case .apiKeyDelete(let providerID):
             sendAction?(.apiKeyDelete(providerID: providerID))
