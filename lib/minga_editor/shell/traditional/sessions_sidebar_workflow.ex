@@ -514,7 +514,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
     cond do
       filter_exit_action?(action_id, row_id) and filter_offer_matches?(sidebar, offer) ->
-        dispatch_surface_action(editor, sidebar, action_id, nil, %{}, opts)
+        dispatch_filter_exit(editor, action_id, opts)
 
       sidebar.visible? and offer == sidebar.offer and offer > 0 ->
         idx = current_index(editor, opts)
@@ -575,6 +575,10 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       editor
     end
   end
+
+  @spec dispatch_filter_exit(EditorState.t(), String.t(), keyword()) :: EditorState.t()
+  defp dispatch_filter_exit(editor, "finish_filter", opts), do: finish_filter(editor, opts)
+  defp dispatch_filter_exit(editor, "clear_filter", opts), do: clear_filter(editor, opts)
 
   @spec filter_exit_action?(String.t(), non_neg_integer()) :: boolean()
   defp filter_exit_action?(action_id, 0) when action_id in ["finish_filter", "clear_filter"],
@@ -1362,7 +1366,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
             _other -> 0
           end
 
-        sort_at = entry.changed_at || entry.started_at || 0
+        sort_at = entry.changed_at
         attention_rank = if state_kind in [:needs_you, :working, :failed], do: 0, else: 1
         sort_key = {attention_rank, live_urgency_rank(state_kind), -sort_at, entry.seq}
         {sort_key, {pid, entry.task_id, state_kind, approval_offer, entry.parent}}

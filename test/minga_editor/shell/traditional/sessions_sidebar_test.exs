@@ -20,8 +20,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
   alias MingaEditor.State.SessionsSidebar
 
   setup do
-    ctx = start_editor("hello world")
-    {:ok, editor: ctx.editor, port: ctx.port, ctx: ctx}
+    project_server = start_supervised!({Minga.Project, name: nil, subscribe: false})
+    ctx = start_editor("hello world", project_server: project_server)
+    {:ok, editor: ctx.editor, port: ctx.port, ctx: ctx, project_server: project_server}
   end
 
   defp session(%{ctx: ctx}),

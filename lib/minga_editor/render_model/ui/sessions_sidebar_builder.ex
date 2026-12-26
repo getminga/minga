@@ -520,7 +520,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
           entry_project(conv, saved_meta, project_root, project_name)
 
         state_kind = normalize_entry_state(Entry.state(entry))
-        sort_at = entry.changed_at || entry.started_at || now
+        sort_at = entry.changed_at
 
         key =
           if is_binary(session_id),
@@ -557,7 +557,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
         child_rows =
           Enum.map(subagents, fn %{item: %Entry{} = child} ->
             child_state = normalize_entry_state(Entry.state(child))
-            child_sort = child.changed_at || child.started_at || now
+            child_sort = child.changed_at
 
             %{
               key: "subagent:#{key}:#{child.task_id || inspect(child.pid)}",
@@ -968,13 +968,13 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   @spec entry_subtitle(Entry.t(), state_kind(), boolean(), String.t()) :: String.t()
   defp entry_subtitle(%Entry{} = _entry, :needs_you, _cross?, _proj), do: "Needs you"
 
-  defp entry_subtitle(%Entry{failure: %{headline: h}}, :failed, _cross?, _proj)
-       when is_binary(h) and h != "",
-       do: "Failed · #{h}"
+  defp entry_subtitle(%Entry{failure: reason}, :failed, _cross?, _proj)
+       when is_binary(reason) and reason != "",
+       do: "Failed · #{reason}"
 
   defp entry_subtitle(_entry, :failed, _cross?, _proj), do: "Failed"
 
-  defp entry_subtitle(%Entry{activity: %{text: text}}, :working, _cross?, _proj)
+  defp entry_subtitle(%Entry{activity: %{active_action: text}}, :working, _cross?, _proj)
        when is_binary(text) and text != "",
        do: text
 
@@ -1000,7 +1000,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     case preview do
       %Preview{lines: [first | _]} when is_binary(first) and first != "" -> first
       %Preview{summary: s} when is_binary(s) and s != "" -> s
-      _other -> name || ""
+      _other -> name
     end
   end
 
