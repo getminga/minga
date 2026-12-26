@@ -274,8 +274,6 @@ impl NewProjectModal {
             .min_content_height(0)
             .focusable(false)
             .overflow(gtk::Overflow::Hidden)
-            .halign(gtk::Align::Start)
-            .valign(gtk::Align::Start)
             .child(&card)
             .build();
         root.add_overlay(&card_scroll);
