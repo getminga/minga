@@ -196,7 +196,7 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoderTest do
     assert bytes1 != bytes2
   end
 
-  test "to_wire/1 supplies inactive ai, finish, and integrations defaults with zero raw secret keys" do
+  test "to_wire/1 supplies inactive ai, finish, integrations, and extras defaults with zero raw secret keys" do
     for model <- [
           Onboarding.hidden(),
           %Onboarding{visible?: true, step_index: 0}
@@ -260,6 +260,20 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoderTest do
                remote_draft: "",
                can_add_remote: 0,
                remote_error: ""
+             }
+
+      assert wire.extras == %{
+               install_cli: 0,
+               cli_already_installed: 0,
+               cli_status_note: "",
+               approval_mode: :none,
+               sandbox_enabled: 0,
+               sandbox_available: 0,
+               sandbox_status_note: "",
+               sandbox_tooltip: "",
+               extension_source: :hex,
+               extensions: [],
+               finish_tasks: []
              }
 
       assert_no_raw_secret_keys(wire)
@@ -336,6 +350,48 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoderTest do
     assert invalid["expected"]["Integrations"]["RemoteError"] != ""
     assert_no_raw_secret_keys(typical["expected"])
     assert_no_raw_secret_keys(invalid["expected"])
+  end
+
+  test "golden Step 5 fixtures cover CLI state, safety modes, extensions, and all 7 ON FINISH task statuses" do
+    running = golden_entry("gui_onboarding.extras_step5_running_and_background")
+    assert running["expected"]["StepIndex"] == 4
+    assert [_, _, _, _, _] = running["expected"]["Steps"]
+
+    extras = running["expected"]["Extras"]
+    assert extras["InstallCli"] == 0
+    assert extras["CliAlreadyInstalled"] == 1
+    assert extras["CliStatusNote"] != ""
+    assert extras["ApprovalMode"] == 2
+    assert extras["SandboxEnabled"] == 1
+    assert extras["SandboxAvailable"] == 0
+    assert extras["SandboxStatusNote"] != ""
+    assert extras["SandboxTooltip"] != ""
+    assert extras["ExtensionSource"] == 0
+
+    extensions = extras["Extensions"]
+    assert [_, _] = extensions
+    assert Enum.any?(extensions, &(&1["SupportsHex"] == 1 and &1["Recommended"] == 1))
+    assert Enum.any?(extensions, &(&1["SupportsHex"] == 0 and &1["SupportedSourcesNote"] != ""))
+
+    tasks = extras["FinishTasks"]
+    assert Enum.map(tasks, & &1["Status"]) == [0, 1, 2, 3, 4, 5, 6]
+    assert Enum.all?(tasks, &(&1["ID"] != "" and &1["Label"] != ""))
+
+    git_failed = golden_entry("gui_onboarding.extras_step5_git_failed_retry")
+    git_extras = git_failed["expected"]["Extras"]
+    assert git_extras["InstallCli"] == 1
+    assert git_extras["CliAlreadyInstalled"] == 0
+    assert git_extras["ApprovalMode"] == 1
+    assert git_extras["SandboxAvailable"] == 1
+    assert git_extras["ExtensionSource"] == 1
+    assert git_failed["expected"]["Finish"]["Phase"] == 3
+    assert git_failed["expected"]["Finish"]["ApplyOutcome"] == 3
+    assert git_failed["expected"]["Finish"]["CanRetry"] == 1
+    assert git_failed["expected"]["Finish"]["CanOpenHome"] == 0
+    assert git_failed["expected"]["Finish"]["CanContinueToHome"] == 1
+
+    assert_no_raw_secret_keys(running["expected"])
+    assert_no_raw_secret_keys(git_failed["expected"])
   end
 
   test "encodes active ai and finish sections without raw secrets" do

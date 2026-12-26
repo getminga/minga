@@ -87,7 +87,7 @@ The cell-paradigm render opcodes (`draw_text`, `set_cursor`, `clear`, and the re
 | `0xBB` | gui_structured_list | variable | Commit a shared resident structured list surface (Diagnostics, Quickfix, Output, Install Output, Observatory, Edit Timeline, Git Status, Extension Sidebars) with controls, banner, hints, optional empty state, retention/append deltas and hierarchical rows; see [GUI protocol](GUI_PROTOCOL.md#0xbb-gui_structured_list) |
 | `0xBC` | gui_popover_card | variable | Commit a shared popover card surface (hover, signature help, float popup, extension panel) with placement, actions and rich content blocks; see [GUI protocol](GUI_PROTOCOL.md#0xbc-gui_popover_card) |
 | `0xBD` | gui_new_project_modal | variable | Commit the window-level New project modal (`ModalOverlay`) with path preview, existing-git notice, submitting state, inline error guardrail, and creation steps; see [GUI protocol](GUI_PROTOCOL.md#0xbd-gui_new_project_modal) |
-| `0xBE` | gui_onboarding | variable | Commit the `Servus.` onboarding wizard with ordered step list, draft options, live workflow preview, Step 3 AI and models state, shared Finish result, Step 4 Integrations state, `ConfigPreviewLine`, macOS-only `font_zoom_hint`, and inline `save_error`; see [GUI protocol](GUI_PROTOCOL.md#0xbe-gui_onboarding) |
+| `0xBE` | gui_onboarding | variable | Commit the `Servus.` onboarding wizard with ordered step list, draft options, live workflow preview, Step 3 AI and models state, shared Finish result, Step 4 Integrations state, Step 5 Extras and `ON FINISH` checklist rows, `ConfigPreviewLine`, macOS-only `font_zoom_hint`, and inline `save_error`; see [GUI protocol](GUI_PROTOCOL.md#0xbe-gui_onboarding) |
 
 ### BEAM → Frontend (Config Commands)
 
@@ -1168,6 +1168,8 @@ Total size: 4 + msg_len bytes.
 ## Protocol Version Negotiation
 
 The schema (`docs/protocol_schema.toml`) carries a `protocol_version` integer. `mix protocol.gen` emits it as a constant on every side: `Minga.Protocol.Opcodes.protocol_version()` (Elixir), `PROTOCOL_VERSION` (Swift), `opcodes::PROTOCOL_VERSION` (`rust/minga-wire/src/generated/opcodes.rs`). Bump it whenever the wire contract changes incompatibly.
+
+Version 134 (#6183) extends `gui_onboarding` (`0xBE`) with the Step 5 `onboarding_extras_section` (`Install minga CLI` state, `Agent safety` approval mode preserving `:all` without silent downgrade, OS sandbox availability/copy/tooltip, optional editor extension catalog rows and Hex/Git source, and ordered `ON FINISH` task rows across all 7 statuses) appended after `integrations`, and documents the 5 Step 5 outbound actions on singleton surface `194` (`surface_action` `0x89` / `surface_action_payload` `0x8A`, `offer = 1`), allocating zero new `gui_action` sub-opcodes and reusing `onboarding_retry_failed` (`0xAF`) and `onboarding_open_home` (`0xB0`).
 
 Version 133 (#6182) extends `gui_onboarding` (`0xBE`) with the Step 4 `onboarding_integrations_section` (MCP server mode and plain-English summary, harness entries with detection/selectability/latest Finish result, remote headless server entries preserving unspecified vs explicit ports as distinct identities, draft host text, `can_add_remote`, and inline SSH validation `remote_error`) appended after `font_selection_seq`, and documents the 6 Step 4 outbound actions on singleton surface `194` (`surface_action` `0x89` / `surface_action_payload` `0x8A`, `offer = 1`), allocating zero new `gui_action` sub-opcodes.
 

@@ -2446,6 +2446,20 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
       remote_error: ""
     }
 
+    inactive_extras = %{
+      install_cli: 0,
+      cli_already_installed: 0,
+      cli_status_note: "",
+      approval_mode: 0,
+      sandbox_enabled: 0,
+      sandbox_available: 0,
+      sandbox_status_note: "",
+      sandbox_tooltip: "",
+      extension_source: 0,
+      extensions: [],
+      finish_tasks: []
+    }
+
     hidden = %{
       visible: 0,
       step_index: 0,
@@ -2500,7 +2514,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
       ai: inactive_ai,
       finish: inactive_finish,
       font_selection_seq: 0,
-      integrations: inactive_integrations
+      integrations: inactive_integrations,
+      extras: inactive_extras
     }
 
     keys_vim_macos = %{
@@ -2567,7 +2582,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
       ai: inactive_ai,
       finish: inactive_finish,
       font_selection_seq: 0,
-      integrations: inactive_integrations
+      integrations: inactive_integrations,
+      extras: inactive_extras
     }
 
     keys_cua_linux = %{
@@ -2988,6 +3004,137 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         }
     }
 
+    steps_five_extras =
+      steps_four_integrations
+      |> List.replace_at(3, %{
+        id: "integrations",
+        label: "Integrations",
+        subtitle: "MCP · Remote",
+        completed: 1
+      })
+      |> Kernel.++([
+        %{id: "extras", label: "Extras", subtitle: "CLI · Sandbox", completed: 0}
+      ])
+
+    extras_step5_running_and_background = %{
+      integrations_step4_typical
+      | step_index: 4,
+        steps: steps_five_extras,
+        header: %{integrations_step4_typical.header | status_label: "5 of 5"},
+        extras: %{
+          install_cli: 0,
+          cli_already_installed: 1,
+          cli_status_note: "Already installed via Homebrew at /opt/homebrew/bin/minga.",
+          approval_mode: 2,
+          sandbox_enabled: 1,
+          sandbox_available: 0,
+          sandbox_status_note:
+            "Seatbelt/bwrap unavailable; shell commands fall back to approved unconfined runs.",
+          sandbox_tooltip:
+            "When Seatbelt (macOS) or bubblewrap (Linux) is unavailable, Minga asks before running unconfined shell commands instead of silently bypassing confinement.",
+          extension_source: 0,
+          extensions: [
+            %{
+              id: "git_extended",
+              label: "GitExtended",
+              recommended: 1,
+              selected: 1,
+              supports_hex: 1,
+              supported_sources_note: "Available from Hex and Git."
+            },
+            %{
+              id: "org_mode",
+              label: "Org Mode",
+              recommended: 0,
+              selected: 0,
+              supports_hex: 0,
+              supported_sources_note: "Git only until the next Hex release."
+            }
+          ],
+          finish_tasks: [
+            %{
+              id: "write_config",
+              label: "Save config.exs",
+              status: 0,
+              detail: "Waiting to write"
+            },
+            %{
+              id: "register_mcp",
+              label: "Register MCP harnesses",
+              status: 1,
+              detail: "Updating ~/.claude.json"
+            },
+            %{
+              id: "cli_launcher",
+              label: "Install minga CLI",
+              status: 2,
+              detail: "Already installed via Homebrew"
+            },
+            %{
+              id: "ssh_bootstrap",
+              label: "Bootstrap remote host",
+              status: 3,
+              detail: "Continuing in background"
+            },
+            %{
+              id: "ai_plugins",
+              label: "Activate AI plugins",
+              status: 4,
+              detail: "Saved for next launch"
+            },
+            %{
+              id: "hex_ext",
+              label: "Install Org Mode",
+              status: 5,
+              detail: "Switch source to Git to install"
+            },
+            %{
+              id: "broken_hook",
+              label: "Verify extra hook",
+              status: 6,
+              detail: "Permission denied"
+            }
+          ]
+        },
+        finish: %{
+          phase: 1,
+          apply_outcome: 0,
+          status_text: "Applying setup…",
+          recovery_text: "",
+          restart_summary: "Restart Minga to activate selected extensions.",
+          can_retry: 0,
+          can_open_home: 0,
+          can_continue_to_home: 0
+        }
+    }
+
+    extras_step5_git_failed_retry = %{
+      extras_step5_running_and_background
+      | extras: %{
+          extras_step5_running_and_background.extras
+          | install_cli: 1,
+            cli_already_installed: 0,
+            cli_status_note: "Symlinks minga into ~/.local/bin/minga.",
+            approval_mode: 1,
+            sandbox_enabled: 1,
+            sandbox_available: 1,
+            sandbox_status_note: "Commands run confined with Seatbelt or bwrap.",
+            sandbox_tooltip:
+              "Sandbox restricts file writes and network access unless you approve an unconfined run.",
+            extension_source: 1
+        },
+        finish: %{
+          phase: 3,
+          apply_outcome: 3,
+          status_text: "1 setup step failed",
+          recovery_text: "Retry failed steps or continue to Home.",
+          restart_summary: "Restart Minga to activate saved extensions.",
+          can_retry: 1,
+          can_open_home: 0,
+          can_continue_to_home: 1
+        }
+    }
+
     for {label, value} <- [
           {"hidden", hidden},
           {"keys_vim_macos", keys_vim_macos},
@@ -2998,7 +3145,9 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
           {"ai_restart_pending", ai_restart_pending},
           {"ai_save_failed_home_disabled", ai_save_failed_home_disabled},
           {"integrations_step4_typical", integrations_step4_typical},
-          {"integrations_step4_invalid_remote", integrations_step4_invalid_remote}
+          {"integrations_step4_invalid_remote", integrations_step4_invalid_remote},
+          {"extras_step5_running_and_background", extras_step5_running_and_background},
+          {"extras_step5_git_failed_retry", extras_step5_git_failed_retry}
         ] do
       Messages.documented_inbound(
         "gui_onboarding",

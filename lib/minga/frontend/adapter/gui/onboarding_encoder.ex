@@ -124,7 +124,8 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoder do
       ai: inactive_ai(),
       finish: inactive_finish(),
       font_selection_seq: 0,
-      integrations: inactive_integrations()
+      integrations: inactive_integrations(),
+      extras: inactive_extras()
     }
   end
 
@@ -141,7 +142,8 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoder do
       ai: encode_ai(model.ai),
       finish: encode_finish(model.finish),
       font_selection_seq: model.font_selection_seq,
-      integrations: encode_integrations(model.integrations)
+      integrations: encode_integrations(model.integrations),
+      extras: inactive_extras()
     }
   end
 
@@ -497,6 +499,23 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoder do
       remote_draft: "",
       can_add_remote: 0,
       remote_error: ""
+    }
+  end
+
+  @spec inactive_extras() :: map()
+  defp inactive_extras do
+    %{
+      install_cli: 0,
+      cli_already_installed: 0,
+      cli_status_note: "",
+      approval_mode: :none,
+      sandbox_enabled: 0,
+      sandbox_available: 0,
+      sandbox_status_note: "",
+      sandbox_tooltip: "",
+      extension_source: :hex,
+      extensions: [],
+      finish_tasks: []
     }
   end
 
