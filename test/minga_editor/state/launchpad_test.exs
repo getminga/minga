@@ -3,8 +3,6 @@ defmodule MingaEditor.State.LaunchpadTest do
 
   alias MingaEditor.State.Launchpad
 
-  @moduletag :tmp_dir
-
   defp home(opts) do
     defaults = [project_root: "/work/minga", place: :project, git: nil, recents: [], projects: []]
     Launchpad.new(Keyword.merge(defaults, opts))
@@ -131,6 +129,7 @@ defmodule MingaEditor.State.LaunchpadTest do
   end
 
   describe "new/1 reads the root" do
+    @tag :tmp_dir
     test "a root with a project marker is a project, any other directory a folder", %{
       tmp_dir: dir
     } do
@@ -169,6 +168,7 @@ defmodule MingaEditor.State.LaunchpadTest do
       assert listed(tasks, conversations, home([])) == ["a", "c"]
     end
 
+    @tag :tmp_dir
     test "an aliased home lists the project's tasks and keeps its open path", %{tmp_dir: dir} do
       project = Path.join(dir, "project")
       alias_root = Path.join(dir, "alias")
@@ -186,6 +186,7 @@ defmodule MingaEditor.State.LaunchpadTest do
       assert Launchpad.numbered_activation(home, 1) == {:edit, Path.join(alias_root, "note.txt")}
     end
 
+    @tag :tmp_dir
     test "remote task associations still use the original local tree spelling", %{tmp_dir: dir} do
       project = Path.join(dir, "project")
       alias_root = Path.join(dir, "alias")
@@ -228,6 +229,7 @@ defmodule MingaEditor.State.LaunchpadTest do
   end
 
   describe "mark_waiting/2" do
+    @tag :tmp_dir
     test "marks the recent projects with unsaved text waiting, comparing canonical roots", %{
       tmp_dir: dir
     } do
@@ -248,6 +250,7 @@ defmodule MingaEditor.State.LaunchpadTest do
     end
   end
 
+  @tag :tmp_dir
   test "a cold project Home with no open buffer learns the repository's real status", %{
     tmp_dir: dir
   } do
@@ -293,6 +296,7 @@ defmodule MingaEditor.State.LaunchpadTest do
              expected
   end
 
+  @tag :tmp_dir
   test "a cold Folder Home inside a Git repository discovers and tracks its enclosing repo for recent file badges across subdirectories",
        %{tmp_dir: dir} do
     repo = Path.join(dir, "repo")
@@ -370,6 +374,7 @@ defmodule MingaEditor.State.LaunchpadTest do
            }
   end
 
+  @tag :tmp_dir
   test "Folder Home widens a pending enclosing Git.Repo scoped to one subdirectory so sibling recent files receive badges",
        %{tmp_dir: dir} do
     repo = Path.join(dir, "pending-folder-repo")
@@ -474,6 +479,7 @@ defmodule MingaEditor.State.LaunchpadTest do
            }
   end
 
+  @tag :tmp_dir
   test "Folder Home widens a warm enclosing Git.Repo scoped to docs/one/deep so recents in docs/one and docs/two receive badges",
        %{tmp_dir: dir} do
     repo = Path.join(dir, "warm-folder-repo")
@@ -651,6 +657,7 @@ defmodule MingaEditor.State.LaunchpadTest do
              }
     end
 
+    @tag :tmp_dir
     test "parent GitStatusEvent does not overwrite a nested git repository's Project Home header or recent project row",
          %{tmp_dir: dir} do
       parent = Path.join(dir, "mono")
@@ -773,6 +780,8 @@ defmodule MingaEditor.State.LaunchpadTest do
   end
 
   describe "monorepo seeding from cached Git.Repo" do
+    @describetag :tmp_dir
+
     test "repository-wide Git.Repo seeds filtered counts for parent and sibling rows", %{
       tmp_dir: dir
     } do
@@ -995,6 +1004,7 @@ defmodule MingaEditor.State.LaunchpadTest do
     end
   end
 
+  @tag :tmp_dir
   test "Launchpad.new reads resident Git status without waiting on a stalled Git.Repo process", %{
     tmp_dir: dir
   } do
@@ -1051,6 +1061,7 @@ defmodule MingaEditor.State.LaunchpadTest do
            }
   end
 
+  @tag :tmp_dir
   test "Launchpad.new finds cached Git.Repo status through a symlinked project path", %{
     tmp_dir: dir
   } do
@@ -1103,6 +1114,7 @@ defmodule MingaEditor.State.LaunchpadTest do
     assert abs_recent_home.git_statuses == %{canonical_file => "M"}
   end
 
+  @tag :tmp_dir
   test "in-repo directory symlink resolves to its canonical subproject scope without dropping changes",
        %{tmp_dir: dir} do
     repo = Path.join(dir, "inrepo-symlink-repo")
@@ -1159,6 +1171,7 @@ defmodule MingaEditor.State.LaunchpadTest do
     assert updated.git_statuses == %{Path.join(canonical_docs, "guide.md") => "M"}
   end
 
+  @tag :tmp_dir
   test "outside Home snapshots cached branch and change count for tracked recent Git projects", %{
     tmp_dir: dir
   } do
@@ -1193,6 +1206,7 @@ defmodule MingaEditor.State.LaunchpadTest do
            }
   end
 
+  @tag :tmp_dir
   test "parent Home resolves recent file Git statuses from nested owning repositories on entry and live updates",
        %{tmp_dir: dir} do
     parent = Path.join(dir, "parent-repo")
@@ -1287,6 +1301,7 @@ defmodule MingaEditor.State.LaunchpadTest do
     assert after_parent.git_statuses[Path.join(canonical_nested, "lib/b.ex")] == "?"
   end
 
+  @tag :tmp_dir
   test "symlinked parent Home discovers and requests untracked nested Git repo for recent files",
        %{tmp_dir: dir} do
     real_parent = Path.join(dir, "real-parent")
@@ -1350,6 +1365,7 @@ defmodule MingaEditor.State.LaunchpadTest do
     assert updated.git_statuses[Path.join(canonical_nested, "lib/a.ex")] == "M"
   end
 
+  @tag :tmp_dir
   test "discovers and requests untracked nested Git repo while parent repo is still pending initial refresh",
        %{tmp_dir: dir} do
     parent = Path.join(dir, "pending-parent")
