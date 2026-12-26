@@ -2,14 +2,19 @@ defmodule MingaEditor.Input.PasteEventTest do
   use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Buffer
+  alias Minga.Buffer.Process, as: BufferProcess
+  alias Minga.Config.Options
   alias Minga.Test.Call
   alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
   alias MingaEditor.Extension.Sidebar
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.UIState
+  alias MingaEditor.CommandStateHelpers
   alias MingaEditor.Frontend.Protocol
   alias MingaEditor.PickerUI
   alias MingaEditor.PromptUI
+  alias MingaEditor.RenderPipeline.TestHelpers
+  alias MingaEditor.State.{ExtensionSurfaces, Interaction}
   alias MingaEditor.Shell.Traditional.Workflow
   alias MingaEditor.UI.Picker.Item
 
@@ -44,67 +49,85 @@ defmodule MingaEditor.Input.PasteEventTest do
     def handle_key(state, _codepoint, _modifiers), do: {:handled, state}
   end
 
+  @events __MODULE__.Events
+
+  setup_all do
+    start_supervised!({Minga.Events, name: @events})
+    %{paste_options: start_supervised!({Options, name: nil})}
+  end
+
   describe "document insertion" do
-    test "inserts at line start, middle, and EOF without deleting adjacent text" do
+    test "inserts at line start, middle, and EOF without deleting adjacent text", %{
+      paste_options: options
+    } do
       for {position, expected} <- [{{0, 0}, "Zabc"}, {{0, 1}, "aZbc"}, {{0, 3}, "abcZ"}] do
-        ctx = start_editor("abc")
-        Buffer.move_to(ctx.buffer, position)
+        ctx = paste_state(options, "abc")
+        Buffer.move_to(active(ctx), position)
 
-        paste(ctx, "Z")
+        ctx = paste(ctx, "Z")
 
-        assert Buffer.content(ctx.buffer) == expected
+        assert Buffer.content(active(ctx)) == expected
       end
     end
 
-    test "inserts into an empty buffer and preserves a trailing newline" do
-      empty = start_editor("")
-      paste(empty, "Z")
-      assert Buffer.content(empty.buffer) == "Z"
+    test "inserts into an empty buffer and preserves a trailing newline", %{
+      paste_options: options
+    } do
+      empty = paste_state(options, "")
+      empty = paste(empty, "Z")
+      assert Buffer.content(active(empty)) == "Z"
 
-      trailing = start_editor("abc\n")
-      Buffer.move_to(trailing.buffer, {1, 0})
-      paste(trailing, "Z\n")
-      assert Buffer.content(trailing.buffer) == "abc\nZ\n"
+      trailing = paste_state(options, "abc\n")
+      Buffer.move_to(active(trailing), {1, 0})
+      trailing = paste(trailing, "Z\n")
+      assert Buffer.content(active(trailing)) == "abc\nZ\n"
     end
 
-    test "uses byte-positioned Unicode grapheme boundaries" do
-      ctx = start_editor("a😀b")
-      Buffer.move_to(ctx.buffer, {0, 1})
+    test "uses byte-positioned Unicode grapheme boundaries", %{paste_options: options} do
+      ctx = paste_state(options, "a😀b")
+      Buffer.move_to(active(ctx), {0, 1})
 
-      paste(ctx, "é")
+      ctx = paste(ctx, "é")
 
-      assert Buffer.content(ctx.buffer) == "aé😀b"
-      assert Buffer.cursor(ctx.buffer) == {0, 3}
+      assert Buffer.content(active(ctx)) == "aé😀b"
+      assert Buffer.cursor(active(ctx)) == {0, 3}
     end
 
-    test "empty input is an exact no-op" do
-      ctx = start_editor("abc")
-      Buffer.move_to(ctx.buffer, {0, 1})
-      version = Buffer.version(ctx.buffer)
+    test "empty input is an exact no-op", %{paste_options: options} do
+      ctx = paste_state(options, "abc")
+      Buffer.move_to(active(ctx), {0, 1})
+      version = Buffer.version(active(ctx))
 
-      paste(ctx, "")
+      ctx = paste(ctx, "")
 
-      assert Buffer.content(ctx.buffer) == "abc"
-      assert Buffer.cursor(ctx.buffer) == {0, 1}
-      assert Buffer.version(ctx.buffer) == version
+      assert Buffer.content(active(ctx)) == "abc"
+      assert Buffer.cursor(active(ctx)) == {0, 1}
+      assert Buffer.version(active(ctx)) == version
     end
 
-    test "keeps Normal and Insert model transitions consistent" do
-      normal = start_editor("abc")
-      Buffer.move_to(normal.buffer, {0, 1})
-      paste(normal, "Z")
-      assert editor_mode(normal) == :normal
+    test "keeps Normal and Insert model transitions consistent", %{paste_options: options} do
+      normal = paste_state(options, "abc")
+      Buffer.move_to(active(normal), {0, 1})
+      normal = paste(normal, "Z")
+      assert normal.workspace.editing.mode == :normal
 
-      insert = start_editor("abc")
-      Buffer.move_to(insert.buffer, {0, 1})
-      send_key_sync(insert, ?i)
-      paste(insert, "Z")
-      assert editor_mode(insert) == :insert
-      send_key_sync(insert, ?Q)
-      assert Buffer.content(insert.buffer) == "aZQbc"
-      send_key_sync(insert, 27)
-      assert editor_mode(insert) == :normal
-      assert Buffer.cursor(insert.buffer) == {0, 2}
+      insert = paste_state(options, "abc")
+      Buffer.move_to(active(insert), {0, 1})
+      insert = press(insert, ?i)
+      insert = paste(insert, "Z")
+      assert insert.workspace.editing.mode == :insert
+      insert = press(insert, ?Q)
+      assert Buffer.content(active(insert)) == "aZQbc"
+      insert = press(insert, 27)
+      assert insert.workspace.editing.mode == :normal
+      assert Buffer.cursor(active(insert)) == {0, 2}
+
+      paste_only = paste_state(options, "abc")
+      :ok = Buffer.move_to(active(paste_only), {0, 1})
+      escaped = paste_only |> press(?i) |> paste("Z") |> press(27)
+      assert escaped.workspace.editing.mode == :normal
+      assert Buffer.content(active(escaped)) == "aZbc"
+      assert Buffer.cursor(active(escaped)) == {0, 1}
     end
 
     test "uses the shared decoded route for the terminal frontend" do
@@ -118,52 +141,54 @@ defmodule MingaEditor.Input.PasteEventTest do
   end
 
   describe "selection replacement" do
-    test "replaces a partial character selection and exits Visual mode" do
-      ctx = start_editor("abcd")
-      select(ctx, {0, 1}, {0, 2}, :char)
+    test "replaces a partial character selection and exits Visual mode", %{paste_options: options} do
+      ctx = paste_state(options, "abcd")
+      ctx = select(ctx, {0, 1}, {0, 2}, :char)
 
-      paste(ctx, "Z")
+      ctx = paste(ctx, "Z")
 
-      assert Buffer.content(ctx.buffer) == "aZd"
-      assert editor_mode(ctx) == :normal
-      assert Buffer.cursor(ctx.buffer) == {0, 2}
+      assert Buffer.content(active(ctx)) == "aZd"
+      assert ctx.workspace.editing.mode == :normal
+      assert Buffer.cursor(active(ctx)) == {0, 2}
     end
 
-    test "replaces a multiline character selection exactly" do
-      ctx = start_editor("one\ntwo\nthree")
-      select(ctx, {0, 1}, {1, 1}, :char)
+    test "replaces a multiline character selection exactly", %{paste_options: options} do
+      ctx = paste_state(options, "one\ntwo\nthree")
+      ctx = select(ctx, {0, 1}, {1, 1}, :char)
 
-      paste(ctx, "Z")
+      ctx = paste(ctx, "Z")
 
-      assert Buffer.content(ctx.buffer) == "oZo\nthree"
-      assert editor_mode(ctx) == :normal
+      assert Buffer.content(active(ctx)) == "oZo\nthree"
+      assert ctx.workspace.editing.mode == :normal
     end
 
-    test "replaces a reversed selection with multiline Unicode text" do
-      ctx = start_editor("abcd")
-      select(ctx, {0, 3}, {0, 1}, :char)
+    test "replaces a reversed selection with multiline Unicode text", %{paste_options: options} do
+      ctx = paste_state(options, "abcd")
+      ctx = select(ctx, {0, 3}, {0, 1}, :char)
 
-      paste(ctx, "😀\nβ")
+      ctx = paste(ctx, "😀\nβ")
 
-      assert Buffer.content(ctx.buffer) == "a😀\nβ"
-      assert editor_mode(ctx) == :normal
-      assert Buffer.cursor(ctx.buffer) == {1, 2}
+      assert Buffer.content(active(ctx)) == "a😀\nβ"
+      assert ctx.workspace.editing.mode == :normal
+      assert Buffer.cursor(active(ctx)) == {1, 2}
     end
 
-    test "replaces a linewise selection without deleting surrounding lines" do
-      ctx = start_editor("zero\none\ntwo\nthree")
-      select(ctx, {1, 0}, {2, 0}, :line)
+    test "replaces a linewise selection without deleting surrounding lines", %{
+      paste_options: options
+    } do
+      ctx = paste_state(options, "zero\none\ntwo\nthree")
+      ctx = select(ctx, {1, 0}, {2, 0}, :line)
 
-      paste(ctx, "Z")
+      ctx = paste(ctx, "Z")
 
-      assert Buffer.content(ctx.buffer) == "zero\nZ\nthree"
-      assert editor_mode(ctx) == :normal
-      assert Buffer.cursor(ctx.buffer) == {1, 1}
+      assert Buffer.content(active(ctx)) == "zero\nZ\nthree"
+      assert ctx.workspace.editing.mode == :normal
+      assert Buffer.cursor(active(ctx)) == {1, 1}
 
-      send_key_sync(ctx, ?i)
-      send_key_sync(ctx, ?Q)
+      ctx = press(ctx, ?i)
+      ctx = press(ctx, ?Q)
 
-      assert Buffer.content(ctx.buffer) == "zero\nZQ\nthree"
+      assert Buffer.content(active(ctx)) == "zero\nZQ\nthree"
     end
 
     @tag :tmp_dir
@@ -183,186 +208,213 @@ defmodule MingaEditor.Input.PasteEventTest do
       assert Buffer.content(ctx.buffer) == source
     end
 
-    test "does not duplicate the separator after a linewise replacement ending in newline" do
-      ctx = start_editor("zero\none\nthree")
-      select(ctx, {1, 0}, {1, 0}, :line)
+    test "does not duplicate the separator after a linewise replacement ending in newline", %{
+      paste_options: options
+    } do
+      ctx = paste_state(options, "zero\none\nthree")
+      ctx = select(ctx, {1, 0}, {1, 0}, :line)
 
-      paste(ctx, "Z\n")
+      ctx = paste(ctx, "Z\n")
 
-      assert Buffer.content(ctx.buffer) == "zero\nZ\nthree"
-      assert editor_mode(ctx) == :normal
+      assert Buffer.content(active(ctx)) == "zero\nZ\nthree"
+      assert ctx.workspace.editing.mode == :normal
     end
 
-    test "replaces a selected empty middle line without joining the following line" do
-      ctx = start_editor("zero\n\nthree")
-      select(ctx, {1, 0}, {1, 0}, :line)
+    test "replaces a selected empty middle line without joining the following line", %{
+      paste_options: options
+    } do
+      ctx = paste_state(options, "zero\n\nthree")
+      ctx = select(ctx, {1, 0}, {1, 0}, :line)
 
-      paste(ctx, "Z")
+      ctx = paste(ctx, "Z")
 
-      assert Buffer.content(ctx.buffer) == "zero\nZ\nthree"
-      assert editor_mode(ctx) == :normal
+      assert Buffer.content(active(ctx)) == "zero\nZ\nthree"
+      assert ctx.workspace.editing.mode == :normal
     end
 
-    test "preserves the following line when the last selected line is empty" do
-      ctx = start_editor("zero\none\n\nthree")
-      select(ctx, {1, 0}, {2, 0}, :line)
+    test "preserves the following line when the last selected line is empty", %{
+      paste_options: options
+    } do
+      ctx = paste_state(options, "zero\none\n\nthree")
+      ctx = select(ctx, {1, 0}, {2, 0}, :line)
 
-      paste(ctx, "Z")
+      ctx = paste(ctx, "Z")
 
-      assert Buffer.content(ctx.buffer) == "zero\nZ\nthree"
-      assert editor_mode(ctx) == :normal
+      assert Buffer.content(active(ctx)) == "zero\nZ\nthree"
+      assert ctx.workspace.editing.mode == :normal
     end
 
-    test "replaces reversed linewise selections with multiline Unicode text" do
-      ctx = start_editor("zero\none\ntwo\nthree")
-      select(ctx, {2, 0}, {1, 0}, :line)
+    test "replaces reversed linewise selections with multiline Unicode text", %{
+      paste_options: options
+    } do
+      ctx = paste_state(options, "zero\none\ntwo\nthree")
+      ctx = select(ctx, {2, 0}, {1, 0}, :line)
 
-      paste(ctx, "λ\nβ")
+      ctx = paste(ctx, "λ\nβ")
 
-      assert Buffer.content(ctx.buffer) == "zero\nλ\nβ\nthree"
-      assert editor_mode(ctx) == :normal
+      assert Buffer.content(active(ctx)) == "zero\nλ\nβ\nthree"
+      assert ctx.workspace.editing.mode == :normal
     end
 
-    test "replaces a linewise selection at EOF without adding a separator" do
-      without_newline = start_editor("zero\none")
-      select(without_newline, {1, 0}, {1, 0}, :line)
-      paste(without_newline, "Z")
-      assert Buffer.content(without_newline.buffer) == "zero\nZ"
+    test "replaces a linewise selection at EOF without adding a separator", %{
+      paste_options: options
+    } do
+      without_newline = paste_state(options, "zero\none")
+      without_newline = select(without_newline, {1, 0}, {1, 0}, :line)
+      without_newline = paste(without_newline, "Z")
+      assert Buffer.content(active(without_newline)) == "zero\nZ"
 
-      with_newline = start_editor("zero\none")
-      select(with_newline, {1, 0}, {1, 0}, :line)
-      paste(with_newline, "Z\n")
-      assert Buffer.content(with_newline.buffer) == "zero\nZ\n"
+      with_newline = paste_state(options, "zero\none")
+      with_newline = select(with_newline, {1, 0}, {1, 0}, :line)
+      with_newline = paste(with_newline, "Z\n")
+      assert Buffer.content(active(with_newline)) == "zero\nZ\n"
     end
 
-    test "replaces an empty final line without changing the preceding separator" do
-      ctx = start_editor("zero\n")
-      select(ctx, {1, 0}, {1, 0}, :line)
+    test "replaces an empty final line without changing the preceding separator", %{
+      paste_options: options
+    } do
+      ctx = paste_state(options, "zero\n")
+      ctx = select(ctx, {1, 0}, {1, 0}, :line)
 
-      paste(ctx, "é")
+      ctx = paste(ctx, "é")
 
-      assert Buffer.content(ctx.buffer) == "zero\né"
-      assert editor_mode(ctx) == :normal
+      assert Buffer.content(active(ctx)) == "zero\né"
+      assert ctx.workspace.editing.mode == :normal
     end
 
-    test "select all replaces the whole document, including a trailing newline and Unicode" do
-      ctx = start_editor("a😀b\n")
-      Call.replace_state(ctx.editor, &MingaEditor.Commands.execute(&1, :select_all))
-      assert editor_mode(ctx) == :visual
+    test "select all replaces the whole document, including a trailing newline and Unicode", %{
+      paste_options: options
+    } do
+      ctx = paste_state(options, "a😀b\n")
+      ctx = MingaEditor.Commands.execute(ctx, :select_all)
+      assert ctx.workspace.editing.mode == :visual
 
-      paste(ctx, "Z")
+      ctx = paste(ctx, "Z")
 
-      assert Buffer.content(ctx.buffer) == "Z"
-      assert editor_mode(ctx) == :normal
+      assert Buffer.content(active(ctx)) == "Z"
+      assert ctx.workspace.editing.mode == :normal
     end
 
-    test "linewise selection in an empty buffer accepts replacement text" do
-      ctx = start_editor("")
-      select(ctx, {0, 0}, {0, 0}, :line)
+    test "linewise selection in an empty buffer accepts replacement text", %{
+      paste_options: options
+    } do
+      ctx = paste_state(options, "")
+      ctx = select(ctx, {0, 0}, {0, 0}, :line)
 
-      paste(ctx, "Z")
+      ctx = paste(ctx, "Z")
 
-      assert Buffer.content(ctx.buffer) == "Z"
-      assert editor_mode(ctx) == :normal
+      assert Buffer.content(active(ctx)) == "Z"
+      assert ctx.workspace.editing.mode == :normal
     end
 
-    test "empty paste preserves the active selection" do
-      ctx = start_editor("abc")
-      select(ctx, {0, 0}, {0, 2}, :char)
+    test "empty paste preserves the active selection", %{paste_options: options} do
+      ctx = paste_state(options, "abc")
+      ctx = select(ctx, {0, 0}, {0, 2}, :char)
 
-      paste(ctx, "")
+      ctx = paste(ctx, "")
 
-      assert Buffer.content(ctx.buffer) == "abc"
-      assert Buffer.cursor(ctx.buffer) == {0, 2}
-      assert editor_mode(ctx) == :visual
+      assert Buffer.content(active(ctx)) == "abc"
+      assert Buffer.cursor(active(ctx)) == {0, 2}
+      assert ctx.workspace.editing.mode == :visual
     end
 
-    test "CUA select all uses the active selection and leaves a typing caret" do
-      ctx = start_editor("abc", editing_model: :cua)
-      send_key_sync(ctx, ?a, 0x08)
-      assert editor_mode(ctx) == :visual
+    test "CUA select all uses the active selection and leaves a typing caret", %{
+      paste_options: options
+    } do
+      ctx = paste_state(options, "abc", editing_model: :cua)
+      ctx = press(ctx, ?a, 0x08)
+      assert ctx.workspace.editing.mode == :visual
 
-      paste(ctx, "Z")
-      send_key_sync(ctx, ?Q)
+      ctx = paste(ctx, "Z")
+      ctx = press(ctx, ?Q)
 
-      assert Buffer.content(ctx.buffer) == "ZQ"
-      assert editor_mode(ctx) == :normal
+      assert Buffer.content(active(ctx)) == "ZQ"
+      assert ctx.workspace.editing.mode == :normal
     end
 
-    test "read-only failure preserves content, cursor, and selection with no undo entry" do
-      ctx = start_editor("abc")
-      select(ctx, {0, 0}, {0, 2}, :char)
-      Buffer.set_read_only(ctx.buffer, true)
-      version = Buffer.version(ctx.buffer)
+    test "read-only failure preserves content, cursor, and selection with no undo entry", %{
+      paste_options: options
+    } do
+      ctx = paste_state(options, "abc")
+      ctx = select(ctx, {0, 0}, {0, 2}, :char)
+      Buffer.set_read_only(active(ctx), true)
+      version = Buffer.version(active(ctx))
 
-      paste(ctx, "Z")
+      ctx = paste(ctx, "Z")
 
-      assert Buffer.content(ctx.buffer) == "abc"
-      assert Buffer.cursor(ctx.buffer) == {0, 2}
-      assert editor_mode(ctx) == :visual
-      assert Buffer.version(ctx.buffer) == version
+      assert Buffer.content(active(ctx)) == "abc"
+      assert Buffer.cursor(active(ctx)) == {0, 2}
+      assert ctx.workspace.editing.mode == :visual
+      assert Buffer.version(active(ctx)) == version
+      assert BufferProcess.last_undo_source(active(ctx)) == nil
     end
 
-    test "a replacement the buffer rejects keeps content and selection and shows why" do
-      ctx = start_editor("abc")
-      select(ctx, {0, 0}, {0, 1}, :char)
-      version = Buffer.version(ctx.buffer)
+    test "a replacement the buffer rejects keeps content and selection and shows why", %{
+      paste_options: options
+    } do
+      ctx = paste_state(options, "abc")
+      ctx = select(ctx, {0, 0}, {0, 1}, :char)
+      version = Buffer.version(active(ctx))
 
       # Not valid UTF-8, so the buffer rejects the replacement.
-      state = MingaEditor.Input.Paste.handle(editor_state(ctx), <<0xFF>>)
+      state = MingaEditor.Input.Paste.handle(ctx, <<0xFF>>)
 
-      assert Buffer.content(ctx.buffer) == "abc"
-      assert Buffer.version(ctx.buffer) == version
+      assert Buffer.content(active(ctx)) == "abc"
+      assert Buffer.version(active(ctx)) == version
       assert state.workspace.editing.mode == :visual
+      assert BufferProcess.last_undo_source(active(ctx)) == nil
 
       assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(state) ==
                "Paste failed: :invalid_utf8"
     end
 
-    test "read-only failure preserves a linewise selection with no undo entry" do
-      ctx = start_editor("zero\none\nthree")
-      select(ctx, {1, 0}, {1, 0}, :line)
-      Buffer.set_read_only(ctx.buffer, true)
-      version = Buffer.version(ctx.buffer)
+    test "read-only failure preserves a linewise selection with no undo entry", %{
+      paste_options: options
+    } do
+      ctx = paste_state(options, "zero\none\nthree")
+      ctx = select(ctx, {1, 0}, {1, 0}, :line)
+      Buffer.set_read_only(active(ctx), true)
+      version = Buffer.version(active(ctx))
 
-      paste(ctx, "Z\n")
+      ctx = paste(ctx, "Z\n")
 
-      assert Buffer.content(ctx.buffer) == "zero\none\nthree"
-      assert Buffer.cursor(ctx.buffer) == {1, 0}
-      assert editor_mode(ctx) == :visual
-      assert Buffer.version(ctx.buffer) == version
+      assert Buffer.content(active(ctx)) == "zero\none\nthree"
+      assert Buffer.cursor(active(ctx)) == {1, 0}
+      assert ctx.workspace.editing.mode == :visual
+      assert Buffer.version(active(ctx)) == version
+      assert BufferProcess.last_undo_source(active(ctx)) == nil
     end
 
-    test "paste is one isolated Undo and Redo step" do
-      ctx = start_editor("abcd")
-      select(ctx, {0, 1}, {0, 2}, :char)
+    test "paste is one isolated Undo and Redo step", %{paste_options: options} do
+      ctx = paste_state(options, "abcd")
+      ctx = select(ctx, {0, 1}, {0, 2}, :char)
 
-      paste(ctx, "XYZ")
-      assert Buffer.content(ctx.buffer) == "aXYZd"
+      ctx = paste(ctx, "XYZ")
+      assert Buffer.content(active(ctx)) == "aXYZd"
 
-      assert Buffer.undo(ctx.buffer) == :ok
-      assert Buffer.content(ctx.buffer) == "abcd"
-      assert Buffer.cursor(ctx.buffer) == {0, 2}
+      assert Buffer.undo(active(ctx)) == :ok
+      assert Buffer.content(active(ctx)) == "abcd"
+      assert Buffer.cursor(active(ctx)) == {0, 2}
 
-      assert Buffer.redo(ctx.buffer) == :ok
-      assert Buffer.content(ctx.buffer) == "aXYZd"
-      assert Buffer.cursor(ctx.buffer) == {0, 4}
+      assert Buffer.redo(active(ctx)) == :ok
+      assert Buffer.content(active(ctx)) == "aXYZd"
+      assert Buffer.cursor(active(ctx)) == {0, 4}
     end
 
-    test "linewise paste is one isolated Undo and Redo step" do
-      ctx = start_editor("zero\none\nthree")
-      select(ctx, {1, 0}, {1, 0}, :line)
+    test "linewise paste is one isolated Undo and Redo step", %{paste_options: options} do
+      ctx = paste_state(options, "zero\none\nthree")
+      ctx = select(ctx, {1, 0}, {1, 0}, :line)
 
-      paste(ctx, "Z\n")
-      assert Buffer.content(ctx.buffer) == "zero\nZ\nthree"
+      ctx = paste(ctx, "Z\n")
+      assert Buffer.content(active(ctx)) == "zero\nZ\nthree"
 
-      assert Buffer.undo(ctx.buffer) == :ok
-      assert Buffer.content(ctx.buffer) == "zero\none\nthree"
-      assert Buffer.cursor(ctx.buffer) == {1, 0}
+      assert Buffer.undo(active(ctx)) == :ok
+      assert Buffer.content(active(ctx)) == "zero\none\nthree"
+      assert Buffer.cursor(active(ctx)) == {1, 0}
 
-      assert Buffer.redo(ctx.buffer) == :ok
-      assert Buffer.content(ctx.buffer) == "zero\nZ\nthree"
-      assert Buffer.cursor(ctx.buffer) == {2, 0}
+      assert Buffer.redo(active(ctx)) == :ok
+      assert Buffer.content(active(ctx)) == "zero\nZ\nthree"
+      assert Buffer.cursor(active(ctx)) == {2, 0}
     end
   end
 
@@ -585,22 +637,54 @@ defmodule MingaEditor.Input.PasteEventTest do
     end
   end
 
+  defp paste(%MingaEditor.State{} = state, text), do: input(state, decoded_paste(text))
+
   defp paste(ctx, text) do
-    payload = <<0x06, byte_size(text)::16, text::binary>>
-    assert {:ok, event} = Protocol.decode_event(payload)
-    send(ctx.editor, {:minga_input, event})
+    send(ctx.editor, {:minga_input, decoded_paste(text)})
     editor_state(ctx)
   end
 
-  defp select(ctx, anchor, cursor, :char) do
-    Buffer.move_to(ctx.buffer, anchor)
-    send_key_sync(ctx, ?v)
-    Buffer.move_to(ctx.buffer, cursor)
+  defp decoded_paste(text) do
+    assert {:ok, event} = Protocol.decode_event(<<0x06, byte_size(text)::16, text::binary>>)
+    event
   end
 
-  defp select(ctx, anchor, cursor, :line) do
-    Buffer.move_to(ctx.buffer, anchor)
-    send_key_sync(ctx, ?V)
-    Buffer.move_to(ctx.buffer, cursor)
+  defp select(state, anchor, cursor, type) do
+    buffer = active(state)
+    :ok = Buffer.move_to(buffer, anchor)
+    selected = press(state, if(type == :char, do: ?v, else: ?V))
+    :ok = Buffer.move_to(buffer, cursor)
+    selected
+  end
+
+  defp paste_state(options, content, opts \\ []) do
+    buffer =
+      CommandStateHelpers.start_buffer(content,
+        options_server: options,
+        events_registry: @events,
+        swap_dir: nil
+      )
+
+    state = TestHelpers.base_state(buffer: buffer, rendering: :disabled, port_manager: nil)
+
+    %{
+      state
+      | interaction:
+          Interaction.new(
+            options_server: options,
+            editing_model: Keyword.get(opts, :editing_model, :vim)
+          ),
+        extension_surfaces:
+          ExtensionSurfaces.install_events_registry(state.extension_surfaces, @events)
+    }
+  end
+
+  defp active(state), do: state.workspace.buffers.active
+
+  defp press(state, key, modifiers \\ 0), do: input(state, {:key_press, key, modifiers})
+
+  defp input(state, event) do
+    assert {:noreply, updated} = MingaEditor.handle_info({:minga_input, event}, state)
+    updated
   end
 end
