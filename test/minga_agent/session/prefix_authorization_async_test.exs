@@ -155,12 +155,14 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
                "prefix_write" => :allow
              })
 
-    session = start_session(context)
+    session = start_live_session(context, [])
     assert :ok = Session.send_prompt(session, "write")
-    await_done(session)
+
+    assert [%{tool_call_id: "prefix-call", metadata: %{is_error: false}}] =
+             await_live_tool_results(session, "prefix_write")
+
     assert File.read!(target(context)) == "written\n"
     refute_received {:agent_event, ^session, {:approval_pending, _approval}}
-    assert saved_tool_result(context, session).metadata.is_error == false
   end
 
   test "extension ask is honored in destructive mode even with an empty destructive name list",
@@ -196,7 +198,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
     assert {:ok, _} = Options.set(context.options_name, :agent_destructive_tools, ["read_file"])
 
     session =
-      start_session(context,
+      start_live_session(context,
         tool_calls: [{"read_file", %{"path" => "effect.txt"}, "prefix-call"}]
       )
 
@@ -206,10 +208,11 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
                     {:approval_pending, %Public{target: %Target{} = approval_target}}}
 
     assert :ok = Session.respond_to_approval(session, approval_target, :reject)
-    await_done(session, "read_file")
-    result = saved_tool_result(context, session)
-    assert result.metadata.is_error == true
-    refute Enum.map_join(result.content, "", & &1.text) =~ "sensitive fixture"
+
+    assert [%{tool_call_id: "prefix-call", metadata: %{is_error: true}, content: content}] =
+             await_live_tool_results(session, "read_file")
+
+    refute Enum.map_join(content, "", & &1.text) =~ "sensitive fixture"
     assert File.read!(target(context)) == "sensitive fixture"
   end
 
@@ -236,7 +239,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
     assert {:ok, _} = Options.set(context.options_name, :agent_destructive_tools, [])
 
     session =
-      start_session(context,
+      start_live_session(context,
         tool_calls: [
           {"read_file", %{"path" => "effect.txt"}, "prefix-call"},
           {"list_directory", %{"path" => "."}, "directory-call"}
@@ -244,8 +247,12 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
       )
 
     assert :ok = Session.send_prompt(session, "read")
-    await_done(session, "read_file")
-    assert saved_tool_result(context, session).metadata.is_error == false
+
+    assert [
+             %{tool_call_id: "prefix-call", metadata: %{is_error: false}},
+             %{tool_call_id: "directory-call", metadata: %{is_error: false}}
+           ] = await_live_tool_results(session, "read_file")
+
     assert File.read!(target(context)) == "read fixture"
     refute_received {:agent_event, ^session, {:approval_pending, _approval}}
   end
@@ -429,7 +436,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
              })
 
     session =
-      start_session(context,
+      start_live_session(context,
         provider_opts: [
           config:
             approval_config(context,
@@ -521,10 +528,13 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
     assert is_integer(second_unix)
     refute File.exists?(Path.join(context.project, "allowed.txt"))
     send(worker, :settle)
-    await_done(session, "allowed_write")
+
+    assert [
+             %{tool_call_id: "prefix-call", metadata: %{is_error: false}},
+             %{tool_call_id: "allowed-call", metadata: %{is_error: false}}
+           ] = await_live_tool_results(session, "allowed_write")
 
     assert File.read!(Path.join(context.project, "allowed.txt")) == "allowed\n"
-    assert saved_tool_result(context, session).metadata.is_error == false
   end
 
   for {permission, resolution} <- [allow: :veto, ask: :execute, allow: :revoke] do
@@ -668,7 +678,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
     }
 
     session =
-      start_session(context,
+      start_live_session(context,
         provider_opts: [config: config],
         tool_calls: [
           {"prefix_write", %{"path" => "effect.txt"}, "prefix-call"},
@@ -677,6 +687,11 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
       )
 
     assert :ok = Session.send_prompt(session, "write")
+
+    assert_receive {:agent_event, ^session,
+                    {:tool_started,
+                     %Event.ToolStart{invocation_key: {request_id, _, "prefix-call"}}}}
+
     assert_receive {:allowed_started, worker}
 
     assert_receive {:agent_event, ^session,
@@ -689,18 +704,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
                      }}}
 
     assert result =~ "approval timed out"
-
-    assert {:ok, saved} =
-             SessionStore.load(Session.session_id(session), context.store_dir,
-               artifact_runtime: context.runtime
-             )
-
-    target =
-      Target.new(
-        Session.session_id(session),
-        saved.continuation.tool_checkpoint.request_id,
-        "prefix-call"
-      )
+    target = Target.new(Session.session_id(session), request_id, "prefix-call")
 
     assert Session.editor_snapshot(session).pending_approval == nil
 
@@ -715,9 +719,13 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
     refute File.exists?(target(context))
     refute File.exists?(Path.join(context.project, "allowed.txt"))
     send(worker, :settle)
-    await_done(session, "allowed_write")
+
+    assert [
+             %{tool_call_id: "prefix-call", metadata: %{is_error: true}},
+             %{tool_call_id: "allowed-call", metadata: %{is_error: false}}
+           ] = await_live_tool_results(session, "allowed_write")
+
     assert File.read!(Path.join(context.project, "allowed.txt")) == "allowed\n"
-    assert saved_tool_result(context, session).metadata.is_error
   end
 
   test "Native retries saving expiry without reopening its effect or granting trust",
@@ -851,7 +859,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
             %{status: :cancelled, terminal_reason: :before_execution, duration_ms: nil}} =
              Enum.find(Session.messages(session), &match?({:tool_call, _}, &1))
 
-    assert {:ok, %{messages: messages}} =
+    assert {:ok, %{messages: messages, continuation: continuation}} =
              SessionStore.load(Session.session_id(session), context.store_dir,
                artifact_runtime: context.runtime
              )
@@ -860,7 +868,9 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
             %{status: :cancelled, terminal_reason: :before_execution, duration_ms: nil}} =
              Enum.find(messages, &match?({:tool_call, _}, &1))
 
-    result = saved_tool_result(context, session)
+    assert [%{tool_call_id: "prefix-call"} = result] =
+             Enum.filter(continuation.messages, &(&1.role == :tool))
+
     assert result.metadata.tool_outcome == :cancelled
     assert result.metadata.is_error
     assert result.metadata.minga_effect_status == :not_executed
@@ -985,7 +995,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
 
     # The provider schedules the read as a concurrent batch; the Session's live policy still gates it.
     session =
-      start_session(context,
+      start_live_session(context,
         tool_calls: [{"gated_read", %{}, "read-call"}],
         provider_opts: [config: approval_config(context, tool_approval: :none)]
       )
@@ -996,9 +1006,11 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
 
     refute_received :gated_read_ran
     assert :ok = Session.respond_to_approval(session, approval_target, :approve)
-    await_done(session, "gated_read")
+
+    assert [%{tool_call_id: "read-call", metadata: %{is_error: false}}] =
+             await_live_tool_results(session, "gated_read")
+
     assert_received :gated_read_ran
-    assert saved_tool_result(context, session, "read-call").metadata.is_error == false
   end
 
   test "a rejected approval settles before a later allowed write runs",
@@ -1036,9 +1048,14 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
     assert_receive {:agent_event, ^session, {:tool_ended, %Event.ToolEnd{name: first_finished}}}
 
     assert first_finished == "prefix_write"
+
+    assert [
+             %{tool_call_id: "prefix-call", metadata: %{is_error: true}},
+             %{tool_call_id: "allowed-call", metadata: %{is_error: false}}
+           ] = transport_tool_results()
+
     await_done(session, "allowed_write")
     assert File.read!(Path.join(context.project, "allowed.txt")) == "allowed\n"
-    assert saved_tool_result(context, session).metadata.is_error == true
 
     assert {:ok, saved} =
              SessionStore.load(Session.session_id(session), context.store_dir,
@@ -1075,12 +1092,26 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
         end
       )
 
-    session = start_session(context, provider_opts: [tools: [tool]])
+    session = start_live_session(context, provider_opts: [tools: [tool]])
     assert :ok = Session.send_prompt(session, "write")
-    await_done(session)
+
+    assert [%{tool_call_id: "prefix-call", metadata: %{is_error: false}}] =
+             await_live_tool_results(session, "prefix_write")
+
     assert_receive {:normalized_arguments, %{path: "effect.txt", label: "normalized"}}
     assert File.read!(target(context)) == "normalized"
-    assert saved_tool_result(context, session).metadata.is_error == false
+  end
+
+  defp await_live_tool_results(session, tool_name) do
+    assert_receive {:agent_event, ^session, {:tool_ended, %Event.ToolEnd{name: ^tool_name}}}
+    results = transport_tool_results()
+    await_live_turn(session)
+    results
+  end
+
+  defp transport_tool_results do
+    assert_receive {:transport_request, 2, messages, _options}
+    Enum.filter(messages, &(&1.role == :tool))
   end
 
   defp assert_refused(context, session) do
