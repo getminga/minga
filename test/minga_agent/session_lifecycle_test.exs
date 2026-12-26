@@ -6,6 +6,8 @@ defmodule MingaAgent.SessionLifecycleTest do
   alias Minga.Test.SessionDeferredMockProvider
   alias MingaAgent.Session.SubscriberLifecycle
 
+  @moduletag share_session_artifacts: true
+
   @tag :tmp_dir
   test "a finished or stopped turn retires its live file cursor", %{tmp_dir: dir} do
     for outcome <- [:finish, :stop] do
