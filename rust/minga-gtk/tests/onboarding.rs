@@ -3531,7 +3531,21 @@ fn child() {
     ];
 
     // Initial Step 5 frame: preserved `:all` approval, missing `bubblewrap`, package-managed CLI,
-    // Hex selected with unconfirmed Hex support.
+    // Hex selected with unconfirmed Hex support, and pre-Finish pending checklist rows.
+    let idle_pending_tasks = vec![
+        OnboardingFinishTask {
+            id: b"save_config".to_vec(),
+            label: b"Save config.exs".to_vec(),
+            status: OnboardingFinishTaskStatus::Pending,
+            detail: Vec::new(),
+        },
+        OnboardingFinishTask {
+            id: b"apply_config".to_vec(),
+            label: b"Apply settings".to_vec(),
+            status: OnboardingFinishTaskStatus::Pending,
+            detail: Vec::new(),
+        },
+    ];
     let extras_initial = OnboardingExtrasSection {
         install_cli: 0,
         cli_already_installed: 1,
@@ -3547,7 +3561,7 @@ fn child() {
                 .to_vec(),
         extension_source: OnboardingExtensionSource::Hex,
         extensions: base_extensions.clone(),
-        finish_tasks: Vec::new(),
+        finish_tasks: idle_pending_tasks.clone(),
     };
     let chrome = stage_chrome(
         &mut model,
@@ -3558,6 +3572,54 @@ fn child() {
     );
     surface.present(&chrome);
     settle(&window);
+
+    // Pre-Finish idle pending checklist rows render visibly with accessible ListItem labels.
+    let idle_labels = visible_labels(&root);
+    assert!(
+        idle_labels
+            .iter()
+            .any(|l| l.label().as_str() == "ON FINISH"),
+        "idle ON FINISH heading must render when pending tasks are present"
+    );
+    assert!(
+        idle_labels
+            .iter()
+            .any(|l| l.label().as_str() == "Save config.exs"),
+        "idle pending Save config.exs row must render before Finish starts"
+    );
+    let task_list_items: Vec<gtk::Box> = all_widgets(&root)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Box>().ok())
+        .filter(|b| {
+            widget_tree_visible(b.upcast_ref())
+                && b.accessible_role() == gtk::AccessibleRole::ListItem
+        })
+        .collect();
+    assert_eq!(task_list_items.len(), 2);
+    for item in &task_list_items {
+        assert!(gtk::test_accessible_has_property(
+            item,
+            gtk::AccessibleProperty::Label
+        ));
+    }
+    let a11y_pending =
+        minga_gtk::surface::onboarding::finish_task_accessible_label(&idle_pending_tasks[0]);
+    let a11y_done =
+        minga_gtk::surface::onboarding::finish_task_accessible_label(&OnboardingFinishTask {
+            status: OnboardingFinishTaskStatus::Done,
+            ..idle_pending_tasks[0].clone()
+        });
+    let a11y_failed =
+        minga_gtk::surface::onboarding::finish_task_accessible_label(&OnboardingFinishTask {
+            status: OnboardingFinishTaskStatus::Failed,
+            detail: b"Disk full".to_vec(),
+            ..idle_pending_tasks[0].clone()
+        });
+    assert!(a11y_pending.contains("Pending"));
+    assert!(a11y_done.contains("Done"));
+    assert!(a11y_failed.contains("Failed") && a11y_failed.contains("Disk full"));
+    assert_ne!(a11y_pending, a11y_done);
+    assert_ne!(a11y_done, a11y_failed);
 
     // Zero raw backticks in visible Step 5 labels.
     let step5_labels = visible_labels(&root);
@@ -4026,6 +4088,38 @@ fn child() {
     );
     surface.present(&chrome);
     settle(&window);
+    let retry_partial_btn = find_visible_button_by_class_and_text(
+        &root,
+        "minga-onboarding-btn-secondary",
+        "Retry failed",
+    );
+    // Unfocused Return / KP_Enter follows the footer Home action (0xB0) on partial failure.
+    root.grab_focus();
+    flush_events();
+    sent_actions.borrow_mut().clear();
+    assert_eq!(
+        surface.route_key_press(gdk::Key::Return, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Stop)
+    );
+    wait_for_action(&sent_actions, &GuiAction::OnboardingOpenHome);
+    sent_actions.borrow_mut().clear();
+    assert_eq!(
+        surface.route_key_press(gdk::Key::KP_Enter, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Stop)
+    );
+    wait_for_action(&sent_actions, &GuiAction::OnboardingOpenHome);
+
+    // Focused Retry failed button still activates Retry (0xAF).
+    retry_partial_btn.grab_focus();
+    flush_events();
+    assert_eq!(
+        surface.route_key_press(gdk::Key::Return, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Proceed)
+    );
+    sent_actions.borrow_mut().clear();
+    assert!(retry_partial_btn.activate());
+    wait_for_action(&sent_actions, &GuiAction::OnboardingRetryFailed);
+
     let continue_step5_btn = find_visible_button_by_class_and_text(
         &root,
         "minga-onboarding-btn-primary",
@@ -4040,9 +4134,9 @@ fn child() {
     continue_step5_btn.emit_clicked();
     wait_for_action(&sent_actions, &GuiAction::OnboardingOpenHome);
 
-    // Completed state with `restart_required` (`SavedForNextLaunch`) shows `✓ Setup saved`,
+    // Completed state with `restart_required` (`SavedForNextLaunch`) shows BEAM status text,
     // `restart_summary` banner, and `Open Home`.
-    let mut extras_done = extras_installable;
+    let mut extras_done = extras_installable.clone();
     extras_done.finish_tasks = vec![
         OnboardingFinishTask {
             id: b"save_config".to_vec(),
@@ -4080,8 +4174,8 @@ fn child() {
     assert!(
         done_labels
             .iter()
-            .any(|l| l.label().as_str() == "✓ Setup saved"),
-        "completed footer must show ✓ Setup saved"
+            .any(|l| l.label().as_str() == "✓ Saved for next launch"),
+        "completed footer must show BEAM status text when non-empty"
     );
     assert!(
         done_labels.iter().any(|l| l
@@ -4096,6 +4190,58 @@ fn child() {
     sent_actions.borrow_mut().clear();
     open_home_btn.emit_clicked();
     wait_for_action(&sent_actions, &GuiAction::OnboardingOpenHome);
+
+    // Completed state with `after.exs` config override renders BOTH status_text and recovery_text.
+    let mut extras_override = extras_installable;
+    extras_override.finish_tasks = vec![
+        OnboardingFinishTask {
+            id: b"save_config".to_vec(),
+            label: b"Save config.exs".to_vec(),
+            status: OnboardingFinishTaskStatus::Done,
+            detail: Vec::new(),
+        },
+        OnboardingFinishTask {
+            id: b"apply_config".to_vec(),
+            label: b"Apply settings".to_vec(),
+            status: OnboardingFinishTaskStatus::Done,
+            detail: Vec::new(),
+        },
+    ];
+    let finish_override = OnboardingFinishResult {
+        phase: OnboardingFinishPhase::Completed,
+        apply_outcome: OnboardingApplyOutcome::Applied,
+        status_text: b"Setup saved (config override active)".to_vec(),
+        recovery_text:
+            b"Effective agent_tool_approval is :all from config (overriding requested :none)."
+                .to_vec(),
+        restart_summary: Vec::new(),
+        can_retry: 0,
+        can_open_home: 1,
+        can_continue_to_home: 0,
+    };
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step5_payload(extras_override, finish_override),
+    );
+    surface.present(&chrome);
+    settle(&window);
+    let override_labels = visible_labels(&root);
+    assert!(
+        override_labels
+            .iter()
+            .any(|l| l.label().as_str() == "✓ Setup saved (config override active)"),
+        "completed override status_text must render in footer"
+    );
+    assert!(
+        override_labels.iter().any(|l| l
+            .label()
+            .as_str()
+            .contains("Effective agent_tool_approval is :all from config")),
+        "completed override recovery_text must render visibly"
+    );
 }
 
 #[allow(clippy::field_reassign_with_default)]

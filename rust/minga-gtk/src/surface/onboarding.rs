@@ -698,10 +698,17 @@ pub fn footer_status_summary(
             };
             Some((label, "minga-onboarding-extras-footer-failed"))
         }
-        OnboardingFinishPhase::Completed => Some((
-            "✓ Setup saved".to_owned(),
-            "minga-onboarding-extras-footer-done",
-        )),
+        OnboardingFinishPhase::Completed => {
+            let status = strip_backticks(&decode_utf8(&finish.status_text));
+            let label = if status.is_empty() {
+                "✓ Setup saved".to_owned()
+            } else if status.starts_with('✓') {
+                status
+            } else {
+                format!("✓ {status}")
+            };
+            Some((label, "minga-onboarding-extras-footer-done"))
+        }
     }
 }
 
@@ -727,22 +734,67 @@ pub fn effective_extension_source(extras: &OnboardingExtrasSection) -> Onboardin
     }
 }
 
-/// Returns true when `finish.recovery_text` should render alongside checklist rows (suppressed only when it exactly equals a failed task's inline detail).
+/// Returns the human-readable status word exposed to screen readers for an `ON FINISH` task row.
+pub fn finish_task_status_word(status: OnboardingFinishTaskStatus) -> &'static str {
+    match status {
+        OnboardingFinishTaskStatus::Pending => "Pending",
+        OnboardingFinishTaskStatus::Running => "Running",
+        OnboardingFinishTaskStatus::Done => "Done",
+        OnboardingFinishTaskStatus::Background => "Background",
+        OnboardingFinishTaskStatus::SavedForNextLaunch => "Saved for next launch",
+        OnboardingFinishTaskStatus::Blocked => "Blocked",
+        OnboardingFinishTaskStatus::Failed => "Failed",
+    }
+}
+
+/// Builds the accessible label for an `ON FINISH` checklist row so screen readers announce status changes alongside the task name.
+pub fn finish_task_accessible_label(task: &OnboardingFinishTask) -> String {
+    let label = strip_backticks(&decode_utf8(&task.label));
+    let status_word = finish_task_status_word(task.status);
+    let detail = strip_backticks(&decode_utf8(&task.detail));
+    if matches!(
+        task.status,
+        OnboardingFinishTaskStatus::Failed | OnboardingFinishTaskStatus::Blocked
+    ) && !detail.is_empty()
+    {
+        format!("{label}, {status_word}: {detail}")
+    } else {
+        format!("{label}, {status_word}")
+    }
+}
+
+/// Returns the outbound action for an unfocused `Return` or `KP_Enter` key press.
+/// On Step 5 partial failure, follows the footer's displayed Home button when Home is permitted so explicit activation of `Retry failed` stays distinct.
+pub fn unfocused_return_action(onboarding: &GuiOnboarding) -> GuiAction {
+    let step_id = active_step_id(onboarding);
+    let finish = &onboarding.finish;
+    if step_id == "extras"
+        && finish.phase == OnboardingFinishPhase::Failed
+        && finish_home_label(finish).is_some()
+    {
+        return open_home_action();
+    }
+    primary_action(onboarding)
+}
+
+/// Returns true when `finish.recovery_text` should render alongside checklist rows.
+/// Always shown on `Completed` (e.g. `after.exs` effective safety override notes); on `Failed`, suppressed only when it exactly equals a failed task's inline detail.
 pub fn should_show_recovery_text(
     finish: &OnboardingFinishResult,
     tasks: &[OnboardingFinishTask],
 ) -> bool {
-    if finish.phase != OnboardingFinishPhase::Failed {
-        return false;
-    }
     let recovery = strip_backticks(&decode_utf8(&finish.recovery_text));
     if recovery.is_empty() {
         return false;
     }
-    !tasks.iter().any(|t| {
-        t.status == OnboardingFinishTaskStatus::Failed
-            && strip_backticks(&decode_utf8(&t.detail)) == recovery
-    })
+    match finish.phase {
+        OnboardingFinishPhase::Completed => true,
+        OnboardingFinishPhase::Failed => !tasks.iter().any(|t| {
+            t.status == OnboardingFinishTaskStatus::Failed
+                && strip_backticks(&decode_utf8(&t.detail)) == recovery
+        }),
+        _ => false,
+    }
 }
 
 /// Returns true when Step 5 must display BEAM's restart summary banner.
@@ -2936,7 +2988,10 @@ impl OnboardingSurface {
         let extras_checklist_rows_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(metrics::spacing::SM as i32)
+            .accessible_role(gtk::AccessibleRole::List)
             .build();
+        extras_checklist_rows_box
+            .update_property(&[gtk::accessible::Property::Label("On finish tasks")]);
         extras_checklist_box.append(&extras_checklist_rows_box);
 
         let extras_restart_banner = gtk::Box::builder()
@@ -4982,7 +5037,7 @@ impl OnboardingInner {
             (
                 p.finish.phase == OnboardingFinishPhase::Running,
                 p.nav.skip_label.clone(),
-                primary_action(p),
+                unfocused_return_action(p),
                 p.nav.can_back != 0,
                 active_step_id(p),
                 p.keys.editing_model,
@@ -6648,10 +6703,13 @@ impl OnboardingInner {
 
         clear_box(&self.extras_checklist_rows_box);
         for task in tasks {
+            let a11y_label = finish_task_accessible_label(task);
             let wrapper = gtk::Box::builder()
                 .orientation(gtk::Orientation::Vertical)
                 .spacing(2)
+                .accessible_role(gtk::AccessibleRole::ListItem)
                 .build();
+            wrapper.update_property(&[gtk::accessible::Property::Label(&a11y_label)]);
             let row = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
                 .spacing(metrics::spacing::MD as i32)
@@ -6748,17 +6806,35 @@ impl OnboardingInner {
             self.extras_checklist_rows_box.append(&wrapper);
         }
 
-        // Show recovery_text unless it exactly matches a failed task row's inline detail.
+        // Show recovery_text on Completed (e.g. after.exs override note) and on Failed unless it
+        // exactly matches a failed task row's inline detail.
         if should_show_recovery_text(finish, tasks) {
             let recovery = strip_backticks(&decode_utf8(&finish.recovery_text));
-            self.extras_checklist_rows_box.append(
-                &gtk::Label::builder()
-                    .label(&recovery)
-                    .xalign(0.0)
-                    .wrap(true)
-                    .css_classes(["minga-onboarding-extras-task-error"])
-                    .build(),
-            );
+            if finish.phase == OnboardingFinishPhase::Completed {
+                let note_box = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Horizontal)
+                    .spacing(metrics::spacing::SM as i32)
+                    .css_classes(["minga-onboarding-extras-restart-banner"])
+                    .build();
+                note_box.append(
+                    &gtk::Label::builder()
+                        .label(&recovery)
+                        .xalign(0.0)
+                        .wrap(true)
+                        .hexpand(true)
+                        .build(),
+                );
+                self.extras_checklist_rows_box.append(&note_box);
+            } else {
+                self.extras_checklist_rows_box.append(
+                    &gtk::Label::builder()
+                        .label(&recovery)
+                        .xalign(0.0)
+                        .wrap(true)
+                        .css_classes(["minga-onboarding-extras-task-error"])
+                        .build(),
+                );
+            }
         }
 
         let restart_summary = strip_backticks(&decode_utf8(&finish.restart_summary));
@@ -9040,5 +9116,76 @@ mod tests {
         rec_finish.recovery_text = b"Permission denied".to_vec();
         // Exact equality suppresses duplicate line.
         assert!(!should_show_recovery_text(&rec_finish, &exact_task));
+
+        // Completed override notes always render.
+        let completed_override = OnboardingFinishResult {
+            phase: OnboardingFinishPhase::Completed,
+            status_text: b"Setup saved (config override active)".to_vec(),
+            recovery_text: b"Effective agent_tool_approval is :all from config.".to_vec(),
+            ..Default::default()
+        };
+        assert_eq!(
+            footer_status_summary(&completed_override, &[]).map(|(s, _)| s),
+            Some("✓ Setup saved (config override active)".to_owned())
+        );
+        assert!(should_show_recovery_text(&completed_override, &[]));
+
+        // Unfocused Return on Step 5 partial failure follows Home when permitted.
+        let mut partial_payload = GuiOnboarding {
+            step_index: 0,
+            steps: vec![OnboardingStep {
+                id: b"extras".to_vec(),
+                ..Default::default()
+            }],
+            finish: OnboardingFinishResult {
+                phase: OnboardingFinishPhase::Failed,
+                can_retry: 1,
+                can_continue_to_home: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            unfocused_return_action(&partial_payload),
+            open_home_action()
+        );
+        partial_payload.finish.can_continue_to_home = 0;
+        assert_eq!(
+            unfocused_return_action(&partial_payload),
+            retry_failed_action()
+        );
+
+        // Task status words distinguish Pending, Done, and Failed for screen readers.
+        let pending_task = OnboardingFinishTask {
+            id: b"save_config".to_vec(),
+            label: b"Save config.exs".to_vec(),
+            status: OnboardingFinishTaskStatus::Pending,
+            detail: Vec::new(),
+        };
+        let done_task = OnboardingFinishTask {
+            status: OnboardingFinishTaskStatus::Done,
+            ..pending_task.clone()
+        };
+        let failed_task = OnboardingFinishTask {
+            status: OnboardingFinishTaskStatus::Failed,
+            detail: b"Disk full".to_vec(),
+            ..pending_task.clone()
+        };
+        assert_eq!(
+            finish_task_accessible_label(&pending_task),
+            "Save config.exs, Pending"
+        );
+        assert_eq!(
+            finish_task_accessible_label(&done_task),
+            "Save config.exs, Done"
+        );
+        assert_eq!(
+            finish_task_accessible_label(&failed_task),
+            "Save config.exs, Failed: Disk full"
+        );
+        assert_ne!(
+            finish_task_accessible_label(&pending_task),
+            finish_task_accessible_label(&done_task)
+        );
     }
 }

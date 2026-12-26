@@ -83,6 +83,57 @@ defmodule MingaEditor.OnboardingStep5Test do
       assert saved =~ "model_gateway(:acme"
       assert current_onboarding(st).finish.phase == :completed
     end
+
+    test "projects pending ON FINISH tasks before Finish starts for MCP, SSH, and removing the last installed extension" do
+      ctx = start_editor("")
+      dir = TempDir.create!()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+
+      File.write!(config_path, """
+      use Minga.Config
+
+      # BEGIN minga onboarding (managed by :setup)
+      Elixir.Minga.Config.extension(:minga_git_extended, git: "https://github.com/getminga/minga-git-extended")
+      # END minga onboarding
+      """)
+
+      st =
+        open_step5(state(ctx),
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_mcp_server(:read_only)
+        |> OnboardingCommands.toggle_mcp_harness("cursor")
+        |> OnboardingCommands.remote_host_change("dev@box.tailnet")
+        |> OnboardingCommands.remote_host_add()
+        |> OnboardingCommands.select_step(:extras)
+
+      model_with_integrations = OnboardingBuilder.build_model(current_onboarding(st), nil, :gtk4)
+      assert model_with_integrations.finish.phase == :idle
+
+      ids_with_integrations = Enum.map(model_with_integrations.extras.finish_tasks, & &1.id)
+      assert "save_config" in ids_with_integrations
+      assert "apply_config" in ids_with_integrations
+      assert "mcp_harnesses" in ids_with_integrations
+      assert "ssh_bootstrap" in ids_with_integrations
+      refute "extensions" in ids_with_integrations
+
+      assert Enum.all?(
+               model_with_integrations.extras.finish_tasks,
+               &(&1.status == :pending)
+             )
+
+      # Deselecting the last installed extension still projects Save extensions.
+      st_removed = OnboardingCommands.toggle_extension(st, "git_extended")
+      model_removed = OnboardingBuilder.build_model(current_onboarding(st_removed), nil, :gtk4)
+      ids_removed = Enum.map(model_removed.extras.finish_tasks, & &1.id)
+      assert "extensions" in ids_removed
+
+      assert Enum.find(model_removed.extras.finish_tasks, &(&1.id == "extensions")).status ==
+               :pending
+    end
   end
 
   describe "ADR-0003 extension changes, source switching, gateway commit, and sole-provider notice (AC 2)" do
