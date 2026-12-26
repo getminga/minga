@@ -717,8 +717,9 @@ defmodule Minga.Test.EditorCase do
   @spec sync_editor(pid()) :: atom()
   defp sync_editor(editor), do: GenServer.call(editor, :api_mode, @sync_timeout)
 
-  @spec sync_port(pid()) :: HeadlessPort.screen()
-  defp sync_port(port), do: HeadlessPort.get_screen(port)
+  # Call the port to order prior frames without copying its entire screen back to the test.
+  @spec sync_port(pid()) :: boolean()
+  defp sync_port(port), do: HeadlessPort.ready?(port)
 
   @doc "Returns the current editor mode."
   @spec editor_mode(editor_ctx()) :: atom()

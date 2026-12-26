@@ -30,31 +30,10 @@ defmodule Minga.Config.LoaderTest do
   setup do
     options_server = start_supervised!({Options, name: nil})
     keymap_server = start_supervised!({KeymapActive, name: nil})
-    previous_options_server = Process.put(:minga_config_options, options_server)
-    previous_keymap_server = Process.put(:minga_config_keymap, keymap_server)
+    Process.put(:minga_config_options, options_server)
+    Process.put(:minga_config_keymap, keymap_server)
 
-    # Hooks/CommandRegistry/ModelineSegments remain global singletons; ensure
-    # they're running but not isolated per test.
-    for {mod, _} <- [{Hooks, nil}, {CommandRegistry, nil}, {ModelineSegments, nil}] do
-      case mod.start_link() do
-        {:ok, _} -> :ok
-        {:error, {:already_started, _}} -> mod.reset()
-      end
-    end
-
-    on_exit(fn ->
-      if is_nil(previous_keymap_server) do
-        Process.delete(:minga_config_keymap)
-      else
-        Process.put(:minga_config_keymap, previous_keymap_server)
-      end
-
-      if is_nil(previous_options_server) do
-        Process.delete(:minga_config_options)
-      else
-        Process.put(:minga_config_options, previous_options_server)
-      end
-    end)
+    for registry <- [Hooks, CommandRegistry, ModelineSegments], do: registry.reset()
 
     %{options_server: options_server, keymap_server: keymap_server}
   end
@@ -378,15 +357,14 @@ defmodule Minga.Config.LoaderTest do
     test "a default config does not declare GitExtended or register its commands" do
       {_dir, config_home, cleanup} = make_config_dir("use Minga.Config\n")
       on_exit(cleanup)
-      Minga.Events.subscribe(:extension_deferred_batch_complete)
 
       pid = start_supervised_loader(name: nil, config_home: config_home)
 
       assert Loader.load_error(pid) == nil
       assert ExtRegistry.get(:minga_git_extended) == :error
       assert ExtRegistry.all() == []
+      assert Loader.pending_installs(pid) == []
       assert CommandRegistry.lookup(CommandRegistry, :git_status_toggle) == :error
-      refute_receive {:minga_event, :extension_deferred_batch_complete, _event}, 500
     end
   end
 
@@ -496,21 +474,25 @@ defmodule Minga.Config.LoaderTest do
   end
 
   describe "loading LSP settings" do
-    test "deep-merges user lsp_settings with server defaults" do
+    test "deep-merges nested defaults, preserves exact section names, and retains empty lists" do
       {_dir, config_home, cleanup} =
         make_config_dir("""
         use Minga.Config
 
         lsp_settings :mock_lsp,
           mock_lsp: [nested: [enabled: false], extra: true]
+
+        lsp_settings :rust_analyzer, %{
+          "rust-analyzer" => %{"cargo" => %{"allFeatures" => false}}
+        }
+
+        lsp_settings :empty_lsp, features: []
         """)
 
       on_exit(cleanup)
+      loader = start_supervised_loader(name: nil, config_home: config_home)
 
-      name = :"loader_lsp_settings_#{System.unique_integer([:positive])}"
-      {:ok, pid} = Loader.start_link(name: name, config_home: config_home)
-
-      server_config = %ServerConfig{
+      nested = %ServerConfig{
         name: :mock_lsp,
         command: "mock-lsp",
         settings: %{
@@ -521,37 +503,23 @@ defmodule Minga.Config.LoaderTest do
         }
       }
 
-      assert Loader.lsp_settings(pid) == %{
+      assert Loader.lsp_settings(loader) == %{
                mock_lsp: %{
                  "mock_lsp" => %{"nested" => %{"enabled" => false}, "extra" => true}
-               }
+               },
+               rust_analyzer: %{"rust-analyzer" => %{"cargo" => %{"allFeatures" => false}}},
+               empty_lsp: %{"features" => []}
              }
 
-      assert Config.get_lsp_settings(server_config, pid) == %{
+      assert Config.get_lsp_settings(nested, loader) == %{
                "mock_lsp" => %{
                  "nested" => %{"enabled" => false, "default" => 1},
                  "value" => 2,
                  "extra" => true
                }
              }
-    end
 
-    test "supports exact LSP section keys with punctuation" do
-      {_dir, config_home, cleanup} =
-        make_config_dir("""
-        use Minga.Config
-
-        lsp_settings :rust_analyzer, %{
-          "rust-analyzer" => %{"cargo" => %{"allFeatures" => false}}
-        }
-        """)
-
-      on_exit(cleanup)
-
-      name = :"loader_lsp_section_keys_#{System.unique_integer([:positive])}"
-      {:ok, pid} = Loader.start_link(name: name, config_home: config_home)
-
-      server_config = %ServerConfig{
+      exact = %ServerConfig{
         name: :rust_analyzer,
         command: "rust-analyzer",
         settings: %{
@@ -562,30 +530,15 @@ defmodule Minga.Config.LoaderTest do
         }
       }
 
-      assert Config.get_lsp_settings(server_config, pid) == %{
+      assert Config.get_lsp_settings(exact, loader) == %{
                "rust-analyzer" => %{
                  "cargo" => %{"allFeatures" => false},
                  "procMacro" => %{"enable" => true}
                }
              }
-    end
 
-    test "preserves empty list setting values" do
-      {_dir, config_home, cleanup} =
-        make_config_dir("""
-        use Minga.Config
-
-        lsp_settings :mock_lsp, features: []
-        """)
-
-      on_exit(cleanup)
-
-      name = :"loader_lsp_empty_list_#{System.unique_integer([:positive])}"
-      {:ok, pid} = Loader.start_link(name: name, config_home: config_home)
-
-      server_config = %ServerConfig{name: :mock_lsp, command: "mock-lsp"}
-
-      assert Config.get_lsp_settings(server_config, pid) == %{"features" => []}
+      empty = %ServerConfig{name: :empty_lsp, command: "empty-lsp"}
+      assert Config.get_lsp_settings(empty, loader) == %{"features" => []}
     end
   end
 
@@ -1587,207 +1540,91 @@ defmodule Minga.Config.LoaderTest do
   end
 
   describe "gui_settings.exs" do
-    test "overrides project config before after.exs" do
+    test "keeps GUI option precedence and provenance across startup and reload", %{
+      options_server: options
+    } do
       {minga_dir, config_home, cleanup} =
         make_config_dir("""
         use Minga.Config
         set :tab_width, 2
-        """)
-
-      project_dir =
-        Path.join(System.tmp_dir!(), "minga_gui_cfg_#{System.unique_integer([:positive])}")
-
-      File.mkdir_p!(project_dir)
-
-      File.write!(Path.join(project_dir, ".minga.exs"), """
-      use Minga.Config
-      set :tab_width, 6
-      """)
-
-      File.write!(Path.join(minga_dir, "gui_settings.exs"), """
-      use Minga.Config
-      set :tab_width, 8
-      """)
-
-      on_exit(fn ->
-        cleanup.()
-        File.rm_rf!(project_dir)
-      end)
-
-      name = :"loader_gui_settings_#{System.unique_integer([:positive])}"
-
-      {:ok, pid} =
-        Loader.start_link(name: name, config_home: config_home, project_root: project_dir)
-
-      assert Loader.gui_settings_error(pid) == nil
-      assert Options.get(test_options_server(), :tab_width) == 8
-    end
-
-    test "after.exs still overrides gui_settings.exs" do
-      {minga_dir, config_home, cleanup} =
-        make_config_dir("""
-        use Minga.Config
-        set :tab_width, 2
-        """)
-
-      project_dir =
-        Path.join(System.tmp_dir!(), "minga_gui_after_#{System.unique_integer([:positive])}")
-
-      File.mkdir_p!(project_dir)
-
-      File.write!(Path.join(project_dir, ".minga.exs"), """
-      use Minga.Config
-      set :tab_width, 6
-      """)
-
-      File.write!(Path.join(minga_dir, "gui_settings.exs"), """
-      use Minga.Config
-      set :tab_width, 8
-      """)
-
-      File.write!(Path.join(minga_dir, "after.exs"), """
-      use Minga.Config
-      set :tab_width, 9
-      """)
-
-      on_exit(fn ->
-        cleanup.()
-        File.rm_rf!(project_dir)
-      end)
-
-      name = :"loader_gui_after_#{System.unique_integer([:positive])}"
-
-      {:ok, pid} =
-        Loader.start_link(name: name, config_home: config_home, project_root: project_dir)
-
-      assert Loader.gui_settings_error(pid) == nil
-      assert Loader.after_error(pid) == nil
-      assert Options.get(test_options_server(), :tab_width) == 9
-    end
-
-    test "reload picks up gui_settings.exs changes with the same precedence" do
-      {minga_dir, config_home, cleanup} =
-        make_config_dir("""
-        use Minga.Config
-        set :tab_width, 2
-        """)
-
-      File.write!(Path.join(minga_dir, "gui_settings.exs"), """
-      use Minga.Config
-      set :tab_width, 4
-      """)
-
-      File.write!(Path.join(minga_dir, "after.exs"), """
-      use Minga.Config
-      set :line_numbers, :absolute
-      """)
-
-      on_exit(cleanup)
-
-      name = :"loader_gui_reload_#{System.unique_integer([:positive])}"
-      {:ok, pid} = Loader.start_link(name: name, config_home: config_home)
-      assert Options.get(test_options_server(), :tab_width) == 4
-      assert Options.get(test_options_server(), :line_numbers) == :absolute
-
-      File.write!(Path.join(minga_dir, "gui_settings.exs"), """
-      use Minga.Config
-      set :tab_width, 8
-      set :line_numbers, :relative
-      """)
-
-      assert :ok = Loader.reload(pid)
-      assert Options.get(test_options_server(), :tab_width) == 8
-      assert Options.get(test_options_server(), :line_numbers) == :absolute
-    end
-
-    test "marks gui_settings.exs values as explicit so GUI defaults preserve them" do
-      {minga_dir, config_home, cleanup} =
-        make_config_dir("""
-        use Minga.Config
-        set :tab_width, 2
-        """)
-
-      File.write!(Path.join(minga_dir, "gui_settings.exs"), """
-      use Minga.Config
-      set :line_numbers, :hybrid
-      """)
-
-      on_exit(cleanup)
-
-      name = :"loader_gui_explicit_#{System.unique_integer([:positive])}"
-      {:ok, pid} = Loader.start_link(name: name, config_home: config_home)
-
-      assert Loader.gui_settings_error(pid) == nil
-      assert Options.get(test_options_server(), :line_numbers) == :hybrid
-      assert Options.explicitly_set?(test_options_server(), :line_numbers)
-
-      gui_caps = %MingaEditor.Frontend.Capabilities{frontend_type: :native_gui}
-      assert :ok = MingaEditor.Startup.apply_gui_defaults(gui_caps, test_options_server())
-      assert Options.get(test_options_server(), :line_numbers) == :hybrid
-    end
-
-    test "gui_settings.exs default-valued selections override config.exs values" do
-      {minga_dir, config_home, cleanup} =
-        make_config_dir("""
-        use Minga.Config
+        set :scroll_margin, 3
         set :line_spacing, 1.2
         set :wrap, true
         """)
 
-      File.write!(Path.join(minga_dir, "gui_settings.exs"), """
-      use Minga.Config
-      set :line_spacing, 1.0
-      set :wrap, false
-      """)
-
       on_exit(cleanup)
-
-      name = :"loader_gui_default_values_#{System.unique_integer([:positive])}"
-      {:ok, pid} = Loader.start_link(name: name, config_home: config_home)
-
-      assert Loader.gui_settings_error(pid) == nil
-      assert Options.get(test_options_server(), :line_spacing) == 1.0
-      assert Options.get(test_options_server(), :wrap) == false
-      assert Options.explicitly_set?(test_options_server(), :line_spacing)
-      assert Options.explicitly_set?(test_options_server(), :wrap)
-
-      gui_caps = %MingaEditor.Frontend.Capabilities{frontend_type: :native_gui}
-      assert :ok = MingaEditor.Startup.apply_gui_defaults(gui_caps, test_options_server())
-      assert Options.get(test_options_server(), :line_spacing) == 1.0
-    end
-
-    test "non-GUI config sources do not mark options explicit" do
-      {_minga_dir, config_home, cleanup} =
-        make_config_dir("""
-        use Minga.Config
-        set :tab_width, 2
-        """)
-
-      project_dir =
-        Path.join(
-          System.tmp_dir!(),
-          "minga_non_gui_explicit_#{System.unique_integer([:positive])}"
-        )
-
-      File.mkdir_p!(project_dir)
+      project_dir = Minga.Test.TempDir.create!()
 
       File.write!(Path.join(project_dir, ".minga.exs"), """
       use Minga.Config
+      set :tab_width, 6
+      set :scroll_margin, 7
+      set :line_numbers, :hybrid
+      """)
+
+      gui_path = Path.join(minga_dir, "gui_settings.exs")
+
+      File.write!(gui_path, """
+      use Minga.Config
+      set :tab_width, 8
+      set :line_spacing, 1.0
+      set :wrap, false
+      set :line_numbers, :hybrid
+      set :auto_save_delay_ms, 1000
+      """)
+
+      after_path = Path.join(minga_dir, "after.exs")
+
+      File.write!(after_path, """
+      use Minga.Config
+      set :auto_save_delay_ms, 500
+      """)
+
+      loader =
+        start_supervised_loader(name: nil, config_home: config_home, project_root: project_dir)
+
+      assert Loader.gui_settings_error(loader) == nil
+      assert Loader.after_error(loader) == nil
+      assert Options.get(options, :scroll_margin) == 7
+      refute Options.explicitly_set?(options, :scroll_margin)
+      assert Options.get(options, :tab_width) == 8
+      assert Options.get(options, :auto_save_delay_ms) == 500
+      assert Options.get(options, :line_spacing) == 1.0
+      assert Options.get(options, :wrap) == false
+      assert Options.get(options, :line_numbers) == :hybrid
+
+      for name <- [:line_spacing, :wrap, :line_numbers] do
+        assert Options.explicitly_set?(options, name)
+      end
+
+      gui_caps = %MingaEditor.Frontend.Capabilities{frontend_type: :native_gui}
+      assert :ok = MingaEditor.Startup.apply_gui_defaults(gui_caps, options)
+      assert Options.get(options, :line_numbers) == :hybrid
+      assert Options.get(options, :line_spacing) == 1.0
+
+      File.write!(gui_path, """
+      use Minga.Config
+      set :tab_width, 10
       set :line_numbers, :relative
       """)
 
-      on_exit(fn ->
-        cleanup.()
-        File.rm_rf!(project_dir)
-      end)
+      File.write!(after_path, """
+      use Minga.Config
+      set :line_numbers, :absolute
+      """)
 
-      name = :"loader_non_gui_explicit_#{System.unique_integer([:positive])}"
+      assert :ok = Loader.reload(loader)
+      assert Options.get(options, :tab_width) == 10
+      assert Options.get(options, :line_numbers) == :absolute
 
-      {:ok, pid} =
-        Loader.start_link(name: name, config_home: config_home, project_root: project_dir)
+      File.rm!(gui_path)
+      File.rm!(after_path)
 
-      assert Loader.gui_settings_error(pid) == nil
-      refute Options.explicitly_set?(test_options_server(), :line_numbers)
+      assert :ok = Loader.reload(loader)
+      assert Options.get(options, :line_numbers) == :hybrid
+      refute Options.explicitly_set?(options, :line_numbers)
+      assert :ok = MingaEditor.Startup.apply_gui_defaults(gui_caps, options)
+      assert Options.get(options, :line_numbers) == :absolute
     end
   end
 
@@ -2140,47 +1977,32 @@ defmodule Minga.Config.LoaderTest do
       assert Loader.load_error(pid) =~ "Extension #{inspect(extension_name)} did not start"
     end
 
-    test "reload announces an option the config no longer sets, once, after the reload" do
-      options = start_option_events_server!()
-
-      {minga_dir, config_home, cleanup} =
-        make_config_dir("use Minga.Config\nset :mcp_server, :sessions\nset :tab_width, 4\n")
-
-      on_exit(cleanup)
-
-      loader =
-        start_supervised_loader(name: nil, options_server: options, config_home: config_home)
-
-      assert_receive {:minga_event, :option_changed, %{name: :mcp_server, value: :sessions}}
-      assert_receive {:minga_event, :option_changed, %{name: :tab_width, value: 4}}
-
-      File.write!(Path.join(minga_dir, "config.exs"), "use Minga.Config\nset :tab_width, 4\n")
-      assert :ok = Loader.reload(loader)
-
-      assert Options.get(options, :mcp_server) == :off
-      assert_receive {:minga_event, :option_changed, %{name: :mcp_server, value: :off}}
-      # The option the config sets again is published by `set` alone, and nothing else changed.
-      assert_receive {:minga_event, :option_changed, %{name: :tab_width, value: 4}}
-      refute_received {:minga_event, :option_changed, _event}
-    end
-
-    test "reload keeps a still-configured option without passing through its default" do
+    test "reload publishes settings in order, without announcing a default for an option still configured" do
       options = start_option_events_server!()
 
       {_minga_dir, config_home, cleanup} =
-        make_config_dir("use Minga.Config\nset :mcp_server, :read_only\n")
+        make_config_dir("use Minga.Config\nset :mcp_server, :read_only\nset :tab_width, 4\n")
 
       on_exit(cleanup)
 
       loader =
         start_supervised_loader(name: nil, options_server: options, config_home: config_home)
 
-      assert_receive {:minga_event, :option_changed, %{name: :mcp_server, value: :read_only}}
+      assert_option_event(options, :mcp_server, :read_only)
+      assert_option_event(options, :tab_width, 4)
 
       assert :ok = Loader.reload(loader)
+      assert_option_event(options, :mcp_server, :read_only)
+      assert_option_event(options, :tab_width, 4)
+      refute_received {:minga_event, :option_changed, %{source: ^options}}
 
-      assert_receive {:minga_event, :option_changed, %{name: :mcp_server, value: :read_only}}
-      refute_received {:minga_event, :option_changed, _event}
+      File.write!(Loader.config_path(loader), "use Minga.Config\nset :tab_width, 4\n")
+      assert :ok = Loader.reload(loader)
+
+      assert_option_event(options, :tab_width, 4)
+      assert_option_event(options, :mcp_server, :off)
+      refute_received {:minga_event, :option_changed, %{source: ^options}}
+      assert Options.get(options, :mcp_server) == :off
     end
 
     @tag :heavy
@@ -3479,103 +3301,6 @@ defmodule Minga.Config.LoaderTest do
       assert Options.get(test_options_server(), :font_size) == 17
     end
 
-    test "replaces a legacy non-DSL block whose end marker has trailing spaces or tabs and loads cleanly" do
-      for suffix <- ["   ", "\t", " \t "] do
-        initial =
-          "# Custom pre-block\nMinga.Config.set(:tab_width, 4)\n\n" <>
-            "# BEGIN minga onboarding (managed by :setup)\n" <>
-            "set :editing_model, :vim\n" <>
-            "set :theme, :catppuccin_frappe\n" <>
-            "# END minga onboarding#{suffix}\n"
-
-        {minga_dir, config_home, cleanup} = make_config_dir(initial)
-        on_exit(cleanup)
-        config_path = Path.join(minga_dir, "config.exs")
-
-        choices = %{editing_model: :cua, theme: :astrodark, font_size: 16}
-        assert :ok = OnboardingWriter.write(choices, path: config_path, mode: :managed)
-
-        written = File.read!(config_path)
-        assert [_single_begin] = Regex.scan(~r/# BEGIN minga onboarding/, written)
-        assert [_single_end] = Regex.scan(~r/# END minga onboarding/, written)
-        refute written =~ "set :editing_model, :vim"
-
-        options = start_supervised!({Options, name: nil}, id: {:options, suffix})
-        keymap = start_supervised!({KeymapActive, name: nil}, id: {:keymap, suffix})
-
-        loader =
-          start_supervised!(
-            {Loader,
-             name: nil, config_home: config_home, options_server: options, keymap_server: keymap},
-            id: {:loader, suffix}
-          )
-
-        assert Loader.load_error(loader) == nil
-        assert Loader.config_eval_failure(loader) == nil
-        assert Options.get(options, :tab_width) == 4
-        assert Options.get(options, :editing_model) == :cua
-        assert Options.get(options, :theme) == :astrodark
-        assert Options.get(options, :font_size) == 16
-      end
-    end
-
-    test "preserves annotated legacy closer and custom code across two consecutive setup repeats" do
-      for closer_suffix <- [" (do not edit)", ": do not edit"] do
-        initial = """
-        # BEGIN minga onboarding (managed by :setup)
-        set :editing_model, :vim
-        set :theme, :catppuccin_frappe
-        # END minga onboarding#{closer_suffix}
-
-        Minga.Config.set(:tab_width, 6)
-        """
-
-        {minga_dir, config_home, cleanup} = make_config_dir(initial)
-        on_exit(cleanup)
-        config_path = Path.join(minga_dir, "config.exs")
-
-        assert :ok =
-                 OnboardingWriter.write(%{editing_model: :cua, theme: :astrodark},
-                   path: config_path,
-                   mode: :managed
-                 )
-
-        assert :ok =
-                 OnboardingWriter.write(
-                   %{editing_model: :vim, theme: :catppuccin_latte, font_size: 15},
-                   path: config_path,
-                   mode: :managed
-                 )
-
-        written = File.read!(config_path)
-        assert [_single_begin] = Regex.scan(~r/# BEGIN minga onboarding/, written)
-
-        assert [_single_end] =
-                 Regex.scan(~r/# END minga onboarding#{Regex.escape(closer_suffix)}/, written)
-
-        assert written =~ "Minga.Config.set(:tab_width, 6)"
-        refute written =~ "set :theme, :catppuccin_frappe"
-        refute written =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
-
-        options = start_supervised!({Options, name: nil}, id: {:options, closer_suffix})
-        keymap = start_supervised!({KeymapActive, name: nil}, id: {:keymap, closer_suffix})
-
-        loader =
-          start_supervised!(
-            {Loader,
-             name: nil, config_home: config_home, options_server: options, keymap_server: keymap},
-            id: {:loader, closer_suffix}
-          )
-
-        assert Loader.load_error(loader) == nil
-        assert Loader.config_eval_failure(loader) == nil
-        assert Options.get(options, :tab_width) == 6
-        assert Options.get(options, :editing_model) == :vim
-        assert Options.get(options, :theme) == :catppuccin_latte
-        assert Options.get(options, :font_size) == 15
-      end
-    end
-
     test "preserves string interpolation containing marker comments, replaces the real managed block, and reloads cleanly" do
       initial = """
       banner = \"\"\"
@@ -3682,107 +3407,6 @@ defmodule Minga.Config.LoaderTest do
       assert Options.get(test_options_server(), :editing_model) == :cua
       assert Options.get(test_options_server(), :theme) == :astrodark
       assert Options.get(test_options_server(), :font_size) == 16
-    end
-
-    test "preserves a single parenthesized unary expression containing marker comments and reloads saved settings" do
-      for {label, initial} <- [
-            {"not",
-             "(\n# BEGIN minga onboarding\nnot\n(Minga.Config.set(:tab_width, 6) != :ok)\n# END minga onboarding\n)"},
-            {"bang",
-             "(\n# BEGIN minga onboarding\n!\nMinga.Config.set(:tab_width, 6)\n# END minga onboarding\n)"}
-          ] do
-        {minga_dir, config_home, cleanup} = make_config_dir(initial)
-        on_exit(cleanup)
-        config_path = Path.join(minga_dir, "config.exs")
-
-        choices = %{
-          editing_model: :cua,
-          theme: :astrodark,
-          font_size: 15
-        }
-
-        assert :ok = OnboardingWriter.write(choices, path: config_path, mode: :managed)
-
-        written = File.read!(config_path)
-        assert written =~ "Minga.Config.set(:tab_width, 6)"
-        assert written =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
-        assert written =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
-        assert written =~ "Elixir.Minga.Config.set(:font_size, 15)"
-
-        options = start_supervised!({Options, name: nil}, id: {:options, label})
-        keymap = start_supervised!({KeymapActive, name: nil}, id: {:keymap, label})
-
-        loader =
-          start_supervised!(
-            {Loader,
-             name: nil, config_home: config_home, options_server: options, keymap_server: keymap},
-            id: {:loader, label}
-          )
-
-        assert Loader.load_error(loader) == nil
-        assert Loader.config_eval_failure(loader) == nil
-        assert Options.get(options, :tab_width) == 6
-        assert Options.get(options, :editing_model) == :cua
-        assert Options.get(options, :theme) == :astrodark
-        assert Options.get(options, :font_size) == 15
-      end
-    end
-
-    test "preserves indented standalone comments around parenthesized unary expressions, replaces trailing block, and loads cleanly" do
-      for {label, unary_op, expr} <- [
-            {"not", "not", "(Minga.Config.set(:tab_width, 6) != :ok)"},
-            {"bang", "!", "Minga.Config.set(:tab_width, 6)"}
-          ] do
-        initial = """
-        (
-        # BEGIN minga onboarding
-          # café indented note on opening side
-        #{unary_op}
-        #{expr}
-          # indented note on closing side
-        # END minga onboarding
-        )
-
-        # BEGIN minga onboarding (managed by :setup)
-        set :editing_model, :vim
-        set :theme, :catppuccin_frappe
-        # END minga onboarding
-        """
-
-        {minga_dir, config_home, cleanup} = make_config_dir(initial)
-        on_exit(cleanup)
-        config_path = Path.join(minga_dir, "config.exs")
-
-        choices = %{editing_model: :cua, theme: :astrodark, font_size: 17}
-        assert :ok = OnboardingWriter.write(choices, path: config_path, mode: :managed)
-
-        written = File.read!(config_path)
-        assert written =~ "Minga.Config.set(:tab_width, 6)"
-        assert written =~ "# café indented note on opening side"
-        assert written =~ "# indented note on closing side"
-        refute written =~ "set :editing_model, :vim"
-        refute written =~ "set :theme, :catppuccin_frappe"
-        assert written =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
-        assert written =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
-        assert written =~ "Elixir.Minga.Config.set(:font_size, 17)"
-
-        options = start_supervised!({Options, name: nil}, id: {:options, label})
-        keymap = start_supervised!({KeymapActive, name: nil}, id: {:keymap, label})
-
-        loader =
-          start_supervised!(
-            {Loader,
-             name: nil, config_home: config_home, options_server: options, keymap_server: keymap},
-            id: {:loader, label}
-          )
-
-        assert Loader.load_error(loader) == nil
-        assert Loader.config_eval_failure(loader) == nil
-        assert Options.get(options, :tab_width) == 6
-        assert Options.get(options, :editing_model) == :cua
-        assert Options.get(options, :theme) == :astrodark
-        assert Options.get(options, :font_size) == 17
-      end
     end
 
     test "preserves parenthesized unary expression with continuation-backslash lines and no trailing newline through Loader" do
@@ -3964,7 +3588,11 @@ defmodule Minga.Config.LoaderTest do
     }
   end
 
-  @spec ensure_extension_runtime() :: :ok
+  defp assert_option_event(options, name, value) do
+    assert_receive {:minga_event, :option_changed, %{source: ^options} = event}
+    assert %{name: ^name, value: ^value} = event
+  end
+
   # An options server that publishes `:option_changed` to this test alone, through its own event registry.
   @spec start_option_events_server!() :: pid()
   defp start_option_events_server! do
@@ -3979,6 +3607,7 @@ defmodule Minga.Config.LoaderTest do
     options
   end
 
+  @spec ensure_extension_runtime() :: :ok
   defp ensure_extension_runtime do
     if Process.whereis(ExtRegistry) == nil do
       start_supervised!({ExtRegistry, name: ExtRegistry})

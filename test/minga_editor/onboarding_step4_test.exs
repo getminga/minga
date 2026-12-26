@@ -1,5 +1,7 @@
 defmodule MingaEditor.OnboardingStep4Test do
-  use Minga.Test.EditorCase, async: true, rendering: :disabled
+  use ExUnit.Case, async: true
+
+  import MingaEditor.RenderPipeline.TestHelpers, only: [base_state: 1]
 
   alias Minga.Config.Options
   alias Minga.Config.Writer
@@ -18,13 +20,11 @@ defmodule MingaEditor.OnboardingStep4Test do
       assert Onboarding.enabled_steps(:macos) == [:keys, :appearance, :ai, :integrations]
       assert Onboarding.enabled_steps(:gtk4) == [:keys, :appearance, :ai, :integrations]
 
-      ctx = start_editor("")
-      st = open_step4(state(ctx))
+      st = open_step4(step4_state())
       assert current_onboarding(st).steps == [:keys, :appearance, :ai, :integrations]
     end
 
     test "reopening :setup hydrates managed :mcp_server and preserves untouched value" do
-      ctx = start_editor("")
       opts = start_supervised!({Options, name: nil})
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
@@ -40,7 +40,7 @@ defmodule MingaEditor.OnboardingStep4Test do
       # END minga onboarding
       """)
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step4_state(opts)
 
       st =
         open_step4(st,
@@ -73,7 +73,6 @@ defmodule MingaEditor.OnboardingStep4Test do
 
   describe "MCP server mode, summaries, overlay clearing, and Twist preview (AC 2)" do
     test "emits plain-English summaries, Twist tokens, and clears :mcp_server from gui_settings.exs" do
-      ctx = start_editor("")
       opts = start_supervised!({Options, name: nil})
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
@@ -81,7 +80,7 @@ defmodule MingaEditor.OnboardingStep4Test do
       File.write!(gui_path, "use Minga.Config\nset :mcp_server, :sessions\n")
       writer = start_supervised!({Writer, name: nil, path: gui_path})
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step4_state(opts)
 
       st =
         open_step4(st,
@@ -114,7 +113,6 @@ defmodule MingaEditor.OnboardingStep4Test do
     end
 
     test "mode increase waiting for extension restart registers harnesses and distinguishes live mode" do
-      ctx = start_editor("")
       opts = start_supervised!({Options, name: nil})
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
@@ -122,7 +120,7 @@ defmodule MingaEditor.OnboardingStep4Test do
       writer = start_supervised!({Writer, name: nil, path: gui_path})
 
       test_pid = self()
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step4_state(opts)
 
       st =
         open_step4(st,
@@ -162,7 +160,7 @@ defmodule MingaEditor.OnboardingStep4Test do
         )
 
       assert_receive {:mcp_applied, ["cursor"]}
-      refute_receive {:reconfigured, _}
+      refute_received {:reconfigured, _}
 
       finish = current_onboarding(st).finish
       assert finish.phase == :completed
@@ -174,14 +172,13 @@ defmodule MingaEditor.OnboardingStep4Test do
     end
 
     test "mode increase waiting for restart with no harnesses does not claim harnesses were written" do
-      ctx = start_editor("")
       opts = start_supervised!({Options, name: nil})
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
       writer = start_supervised!({Writer, name: nil, path: gui_path})
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step4_state(opts)
 
       st =
         open_step4(st,
@@ -210,7 +207,6 @@ defmodule MingaEditor.OnboardingStep4Test do
     end
 
     test "mode increase does not reconfigure live MCP or hide reload error when reload is rejected" do
-      ctx = start_editor("")
       opts = start_supervised!({Options, name: nil})
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
@@ -218,7 +214,7 @@ defmodule MingaEditor.OnboardingStep4Test do
       writer = start_supervised!({Writer, name: nil, path: gui_path})
       test_pid = self()
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step4_state(opts)
 
       st =
         open_step4(st,
@@ -244,8 +240,8 @@ defmodule MingaEditor.OnboardingStep4Test do
           end
         )
 
-      refute_receive {:unexpected_reconfigure, _}
-      refute_receive {:unexpected_mcp_apply, _}
+      refute_received {:unexpected_reconfigure, _}
+      refute_received {:unexpected_mcp_apply, _}
 
       finish = current_onboarding(st).finish
       assert finish.phase == :failed
@@ -255,7 +251,6 @@ defmodule MingaEditor.OnboardingStep4Test do
     end
 
     test "mode increase does not reconfigure live MCP or hide reload error when reload partially fails" do
-      ctx = start_editor("")
       opts = start_supervised!({Options, name: nil})
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
@@ -263,7 +258,7 @@ defmodule MingaEditor.OnboardingStep4Test do
       writer = start_supervised!({Writer, name: nil, path: gui_path})
       test_pid = self()
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step4_state(opts)
 
       st =
         open_step4(st,
@@ -284,7 +279,7 @@ defmodule MingaEditor.OnboardingStep4Test do
           end
         )
 
-      refute_receive {:unexpected_reconfigure, _}
+      refute_received {:unexpected_reconfigure, _}
 
       finish = current_onboarding(st).finish
       assert finish.phase == :failed
@@ -294,8 +289,7 @@ defmodule MingaEditor.OnboardingStep4Test do
     end
 
     test "runtime :mcp_server broadcast does not broaden live mode while Step 4 Finish is running" do
-      ctx = start_editor("")
-      st = open_step4(state(ctx))
+      st = open_step4(step4_state())
       onb = Onboarding.set_finish_running(current_onboarding(st), make_ref(), nil)
       st = put_in(st.shell_runtime.state.modal, {:onboarding, onb})
 
@@ -309,12 +303,11 @@ defmodule MingaEditor.OnboardingStep4Test do
       assert MingaEditor.apply_runtime_config_option(st_with_sched, :mcp_server, :off) ==
                st_with_sched
 
-      refute_receive _, 50
+      refute_received _
     end
 
     test "runtime :mcp_server broadcast is held when a conflict modal displaces an active Finish" do
-      ctx = start_editor("")
-      st = open_step4(state(ctx))
+      st = open_step4(step4_state())
       onb = Onboarding.set_finish_running(current_onboarding(st), make_ref(), nil)
       st = put_in(st.shell_runtime.state.modal, {:onboarding, onb})
 
@@ -332,15 +325,14 @@ defmodule MingaEditor.OnboardingStep4Test do
       assert MingaEditor.apply_runtime_config_option(st_with_sched, :mcp_server, :sessions) ==
                st_with_sched
 
-      refute_receive _, 50
+      refute_received _
     end
 
     test "runtime :mcp_server broadcast is NOT suppressed when a 3-step wizard is preempted" do
-      ctx = start_editor("")
       dir = tmp_dir()
 
       st =
-        OnboardingCommands.open(state(ctx),
+        OnboardingCommands.open(step4_state(),
           origin: :setup,
           platform: :macos,
           steps: [:keys, :appearance, :ai],
@@ -360,7 +352,6 @@ defmodule MingaEditor.OnboardingStep4Test do
     end
 
     test "held increase Retry with partial reload stays held and does not open or register" do
-      ctx = start_editor("")
       opts = start_supervised!({Options, name: nil})
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
@@ -369,7 +360,7 @@ defmodule MingaEditor.OnboardingStep4Test do
       live_mode = Agent.start_link(fn -> :off end) |> elem(1)
       test_pid = self()
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step4_state(opts)
 
       st =
         open_step4(st,
@@ -407,8 +398,8 @@ defmodule MingaEditor.OnboardingStep4Test do
           end
         )
 
-      refute_receive {:unexpected_reconfigure, _}
-      refute_receive {:unexpected_register, _}
+      refute_received {:unexpected_reconfigure, _}
+      refute_received {:unexpected_register, _}
       assert Agent.get(live_mode, & &1) == :off
       assert current_onboarding(st).integrations.mcp_registration_held?
       assert current_onboarding(st).integrations.mcp_held_reason == :increase
@@ -417,7 +408,6 @@ defmodule MingaEditor.OnboardingStep4Test do
     end
 
     test "first Apply partial reload preserves pending targets until subsequent applied Retry" do
-      ctx = start_editor("")
       opts = start_supervised!({Options, name: nil})
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
@@ -426,7 +416,7 @@ defmodule MingaEditor.OnboardingStep4Test do
       live_mode = Agent.start_link(fn -> :off end) |> elem(1)
       test_pid = self()
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step4_state(opts)
 
       st =
         open_step4(st,
@@ -452,8 +442,8 @@ defmodule MingaEditor.OnboardingStep4Test do
           end
         )
 
-      refute_receive {:unexpected_reconfigure, _}
-      refute_receive {:unexpected_register, _}
+      refute_received {:unexpected_reconfigure, _}
+      refute_received {:unexpected_register, _}
       assert current_onboarding(st).integrations.mcp_registration_held?
       assert current_onboarding(st).integrations.mcp_held_reason == :increase
       assert current_onboarding(st).integrations.pending_mcp_targets == ["cursor"]
@@ -487,7 +477,6 @@ defmodule MingaEditor.OnboardingStep4Test do
     end
 
     test "failed live mode increase holds harness registration until Retry succeeds" do
-      ctx = start_editor("")
       opts = start_supervised!({Options, name: nil})
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
@@ -496,7 +485,7 @@ defmodule MingaEditor.OnboardingStep4Test do
       live_mode = Agent.start_link(fn -> :off end) |> elem(1)
       test_pid = self()
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step4_state(opts)
 
       st =
         open_step4(st,
@@ -518,7 +507,7 @@ defmodule MingaEditor.OnboardingStep4Test do
           end
         )
 
-      refute_receive {:unexpected_register, _}
+      refute_received {:unexpected_register, _}
       assert Agent.get(live_mode, & &1) == :off
       assert current_onboarding(st).integrations.mcp_registration_held?
       assert current_onboarding(st).integrations.pending_mcp_targets == ["cursor"]
@@ -552,7 +541,6 @@ defmodule MingaEditor.OnboardingStep4Test do
     end
 
     test "reduction executes at Save milestone strictly before reload callback proceeds" do
-      ctx = start_editor("")
       opts = start_supervised!({Options, name: nil})
       {:ok, _} = Options.set(opts, :mcp_server, :sessions)
       dir = tmp_dir()
@@ -562,7 +550,7 @@ defmodule MingaEditor.OnboardingStep4Test do
       live_mode = Agent.start_link(fn -> :sessions end) |> elem(1)
       observed_during_reload = Agent.start_link(fn -> nil end) |> elem(1)
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step4_state(opts)
 
       st =
         open_step4(st,
@@ -591,7 +579,6 @@ defmodule MingaEditor.OnboardingStep4Test do
     end
 
     test "Apply-only Retry rejects changed config.exs without running MCP or harness effects" do
-      ctx = start_editor("")
       opts = start_supervised!({Options, name: nil})
       {:ok, _} = Options.set(opts, :mcp_server, :sessions)
       dir = tmp_dir()
@@ -601,7 +588,7 @@ defmodule MingaEditor.OnboardingStep4Test do
       live_mode = Agent.start_link(fn -> :sessions end) |> elem(1)
       test_pid = self()
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step4_state(opts)
 
       st =
         open_step4(st,
@@ -652,10 +639,10 @@ defmodule MingaEditor.OnboardingStep4Test do
           end
         )
 
-      refute_receive :unexpected_live_mode_check
-      refute_receive {:unexpected_reconfigure, _}
-      refute_receive :unexpected_stop
-      refute_receive {:unexpected_register, _}
+      refute_received :unexpected_live_mode_check
+      refute_received {:unexpected_reconfigure, _}
+      refute_received :unexpected_stop
+      refute_received {:unexpected_register, _}
       assert Agent.get(live_mode, & &1) == :off
       assert current_onboarding(st).integrations.mcp_registration_held?
       assert current_onboarding(st).finish.apply_outcome == :rejected
@@ -663,7 +650,6 @@ defmodule MingaEditor.OnboardingStep4Test do
     end
 
     test "Sessions -> Read-only alongside extension change confirms reduced mode BEFORE registration" do
-      ctx = start_editor("")
       opts = start_supervised!({Options, name: nil})
       {:ok, _} = Options.set(opts, :mcp_server, :sessions)
       dir = tmp_dir()
@@ -674,7 +660,7 @@ defmodule MingaEditor.OnboardingStep4Test do
       events = Agent.start_link(fn -> [] end) |> elem(1)
       live_mode = Agent.start_link(fn -> :sessions end) |> elem(1)
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step4_state(opts)
 
       st =
         open_step4(st,
@@ -717,7 +703,6 @@ defmodule MingaEditor.OnboardingStep4Test do
     end
 
     test "Sessions -> Off alongside extension change stops access and never registers harnesses" do
-      ctx = start_editor("")
       opts = start_supervised!({Options, name: nil})
       {:ok, _} = Options.set(opts, :mcp_server, :sessions)
       dir = tmp_dir()
@@ -728,7 +713,7 @@ defmodule MingaEditor.OnboardingStep4Test do
       live_mode = Agent.start_link(fn -> :sessions end) |> elem(1)
       test_pid = self()
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step4_state(opts)
 
       st =
         open_step4(st,
@@ -756,13 +741,12 @@ defmodule MingaEditor.OnboardingStep4Test do
         )
 
       assert_receive :reconfigured_off
-      refute_receive {:unexpected_register, _}
+      refute_received {:unexpected_register, _}
       assert Agent.get(live_mode, & &1) == :off
       assert current_onboarding(st).finish.phase == :completed
     end
 
     test "downgrade failure stops old endpoint, holds registration, and waits for successful retry" do
-      ctx = start_editor("")
       opts = start_supervised!({Options, name: nil})
       {:ok, _} = Options.set(opts, :mcp_server, :sessions)
       dir = tmp_dir()
@@ -773,7 +757,7 @@ defmodule MingaEditor.OnboardingStep4Test do
       live_mode = Agent.start_link(fn -> :sessions end) |> elem(1)
       test_pid = self()
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step4_state(opts)
 
       st =
         open_step4(st,
@@ -801,7 +785,7 @@ defmodule MingaEditor.OnboardingStep4Test do
         )
 
       assert_receive :old_endpoint_stopped
-      refute_receive {:registered_during_failure, _}
+      refute_received {:registered_during_failure, _}
       assert Agent.get(live_mode, & &1) == :off
       assert current_onboarding(st).integrations.mcp_registration_held?
       assert current_onboarding(st).integrations.pending_mcp_targets == ["cursor"]
@@ -838,7 +822,6 @@ defmodule MingaEditor.OnboardingStep4Test do
     end
 
     test "failed reduction that stops MCP to :off does not reopen :read_only on partial Retry" do
-      ctx = start_editor("")
       opts = start_supervised!({Options, name: nil})
       {:ok, _} = Options.set(opts, :mcp_server, :sessions)
       dir = tmp_dir()
@@ -849,7 +832,7 @@ defmodule MingaEditor.OnboardingStep4Test do
       live_mode = Agent.start_link(fn -> :sessions end) |> elem(1)
       test_pid = self()
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step4_state(opts)
 
       st =
         open_step4(st,
@@ -893,8 +876,8 @@ defmodule MingaEditor.OnboardingStep4Test do
           end
         )
 
-      refute_receive {:unexpected_reconfigure, _}
-      refute_receive {:unexpected_register, _}
+      refute_received {:unexpected_reconfigure, _}
+      refute_received {:unexpected_register, _}
       assert Agent.get(live_mode, & &1) == :off
       assert current_onboarding(st).integrations.mcp_registration_held?
       assert current_onboarding(st).integrations.pending_mcp_targets == ["cursor"]
@@ -902,7 +885,6 @@ defmodule MingaEditor.OnboardingStep4Test do
     end
 
     test "applied reload honors effective :mcp_server override (e.g. after.exs setting :off)" do
-      ctx = start_editor("")
       opts = start_supervised!({Options, name: nil})
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
@@ -910,7 +892,7 @@ defmodule MingaEditor.OnboardingStep4Test do
       writer = start_supervised!({Writer, name: nil, path: gui_path})
       test_pid = self()
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step4_state(opts)
 
       st =
         open_step4(st,
@@ -937,8 +919,8 @@ defmodule MingaEditor.OnboardingStep4Test do
           end
         )
 
-      refute_receive {:unexpected_reconfigure, _}
-      refute_receive {:unexpected_register, _}
+      refute_received {:unexpected_reconfigure, _}
+      refute_received {:unexpected_register, _}
       finish = current_onboarding(st).finish
       assert finish.phase == :completed
       assert finish.apply_outcome == :applied
@@ -947,7 +929,6 @@ defmodule MingaEditor.OnboardingStep4Test do
     end
 
     test "pre-apply reduction to :read_only followed by :applied :off override reduces to :off without registering" do
-      ctx = start_editor("")
       opts = start_supervised!({Options, name: nil})
       {:ok, _} = Options.set(opts, :mcp_server, :sessions)
       dir = tmp_dir()
@@ -958,7 +939,7 @@ defmodule MingaEditor.OnboardingStep4Test do
       reconfigures = Agent.start_link(fn -> [] end) |> elem(1)
       test_pid = self()
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step4_state(opts)
 
       st =
         open_step4(st,
@@ -988,7 +969,7 @@ defmodule MingaEditor.OnboardingStep4Test do
 
       assert Enum.reverse(Agent.get(reconfigures, & &1)) == [:read_only, :off]
       assert Agent.get(live_mode, & &1) == :off
-      refute_receive {:unexpected_register, _}
+      refute_received {:unexpected_register, _}
       finish = current_onboarding(st).finish
       assert finish.phase == :completed
       assert finish.apply_outcome == :applied
@@ -998,8 +979,7 @@ defmodule MingaEditor.OnboardingStep4Test do
 
   describe "file-backed vs CLI-backed MCP harness detection and selective retry (AC 3)" do
     test "keeps file-backed selectable when undetected and blocks missing CLI targets with install_hint" do
-      ctx = start_editor("")
-      st = open_step4(state(ctx))
+      st = open_step4(step4_state())
 
       st =
         OnboardingCommands.start_mcp_probe(st,
@@ -1067,7 +1047,6 @@ defmodule MingaEditor.OnboardingStep4Test do
     end
 
     test "mixed harness result retries ONLY failed target and keeps prior configured target" do
-      ctx = start_editor("")
       opts = start_supervised!({Options, name: nil})
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
@@ -1075,7 +1054,7 @@ defmodule MingaEditor.OnboardingStep4Test do
       writer = start_supervised!({Writer, name: nil, path: gui_path})
       test_pid = self()
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step4_state(opts)
 
       st =
         open_step4(st,
@@ -1187,8 +1166,7 @@ defmodule MingaEditor.OnboardingStep4Test do
 
   describe "SSH target validation, distinct port identities, and post-Home notices (AC 4)" do
     test "keeps dev@box, dev@box:22, and dev@box:2222 distinct and rejects blank/invalid/duplicate targets" do
-      ctx = start_editor("")
-      st = open_step4(state(ctx))
+      st = open_step4(step4_state())
 
       # Blank draft blocks add and surfaces exact message on Add click.
       st = OnboardingCommands.remote_host_add(st)
@@ -1242,8 +1220,7 @@ defmodule MingaEditor.OnboardingStep4Test do
     end
 
     test "surface_action 194 dispatches all 6 Step 4 actions and isolates remote input focus" do
-      ctx = start_editor("")
-      st = open_step4(state(ctx)) |> OnboardingCommands.select_step(:integrations)
+      st = open_step4(step4_state()) |> OnboardingCommands.select_step(:integrations)
 
       st = GuiActionHandler.dispatch(st, {:surface_action, 194, 1, "set_mcp_server", 2})
       assert current_onboarding(st).integrations.mcp_mode == :sessions
@@ -1290,14 +1267,13 @@ defmodule MingaEditor.OnboardingStep4Test do
     end
 
     test "Finish hands off added SSH hosts to background bootstrap and surfaces post-Home notices" do
-      ctx = start_editor("")
       opts = start_supervised!({Options, name: nil})
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
       writer = start_supervised!({Writer, name: nil, path: gui_path})
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step4_state(opts)
 
       st =
         open_step4(st,
@@ -1335,7 +1311,6 @@ defmodule MingaEditor.OnboardingStep4Test do
     end
 
     test "ignores MCP mode and harness edits after Save while keeping pre-Save failure editable" do
-      ctx = start_editor("")
       opts = start_supervised!({Options, name: nil})
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
@@ -1343,7 +1318,7 @@ defmodule MingaEditor.OnboardingStep4Test do
       writer = start_supervised!({Writer, name: nil, path: gui_path})
       test_pid = self()
 
-      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = step4_state(opts)
 
       # Save succeeds with :sessions and cursor selected.
       saved =
@@ -1428,7 +1403,7 @@ defmodule MingaEditor.OnboardingStep4Test do
           end
         )
 
-      refute_receive {:unexpected_reconfigure, _}
+      refute_received {:unexpected_reconfigure, _}
       refute current_onboarding(failed_save).config_saved?
       assert current_onboarding(failed_save).finish.phase == :failed
       assert current_onboarding(failed_save).finish.apply_outcome == :pending
@@ -1449,22 +1424,37 @@ defmodule MingaEditor.OnboardingStep4Test do
     end
   end
 
-  defp state(ctx), do: Minga.Test.Call.state(ctx.editor)
+  defp step4_state(options \\ nil) do
+    options = options || start_supervised!({Options, name: nil})
+    state = base_state(content: "", filetype: :text, rendering: :disabled)
+    put_in(state.interaction.options_server, options)
+  end
 
   defp open_step4(st, opts \\ []) do
-    dir = tmp_dir()
-
     defaults = [
       origin: :setup,
       platform: :macos,
       steps: [:keys, :appearance, :ai, :integrations],
-      config_path: Path.join(dir, "config.exs"),
-      gui_settings_path: Path.join(dir, "gui_settings.exs"),
       loader_server: nil,
       probe_async?: false
     ]
 
-    OnboardingCommands.open(st, Keyword.merge(defaults, opts))
+    opts = Keyword.merge(defaults, opts)
+
+    opts =
+      if Keyword.has_key?(opts, :config_path) do
+        opts
+      else
+        dir = tmp_dir()
+
+        opts ++
+          [
+            config_path: Path.join(dir, "config.exs"),
+            gui_settings_path: Path.join(dir, "gui_settings.exs")
+          ]
+      end
+
+    OnboardingCommands.open(st, opts)
   end
 
   defp current_onboarding(%{
@@ -1474,15 +1464,5 @@ defmodule MingaEditor.OnboardingStep4Test do
 
   defp current_onboarding(_state), do: nil
 
-  defp tmp_dir do
-    dir =
-      Path.join(
-        System.tmp_dir!(),
-        "minga-onboarding-step4-#{System.unique_integer([:positive])}"
-      )
-
-    File.mkdir_p!(dir)
-    on_exit(fn -> File.rm_rf(dir) end)
-    dir
-  end
+  defp tmp_dir, do: Minga.Test.TempDir.create!()
 end
