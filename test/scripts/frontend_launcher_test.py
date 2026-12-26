@@ -162,6 +162,44 @@ print(json.dumps({"bin": sys.argv[0], "args": sys.argv[1:], "cwd": os.getcwd()})
             self.check_launch(command, "attach", "ssh://example.test/repo", backend="mac", MINGA_APP_PATH=str(app))
             self.check_launch(command, "--headless", backend="cli", MINGA_APP_PATH=str(app))
 
+    def test_interactive_launchers_export_restart_support_and_loop_on_exit_75(self):
+        self.install_renderer_file()
+        state_file = self.root / "restart-count"
+        final_code_file = self.root / "final-exit-code"
+        script = f"""#!/usr/bin/env python3
+import os, pathlib, sys
+count_file = pathlib.Path({str(state_file)!r})
+final_file = pathlib.Path({str(final_code_file)!r})
+count = int(count_file.read_text()) if count_file.exists() else 0
+count += 1
+count_file.write_text(str(count))
+print(f"{{count}}:{{os.environ.get('MINGA_RESTART_SUPPORTED', 'unset')}}", flush=True)
+if count == 1:
+    sys.exit(75)
+sys.exit(int(final_file.read_text()) if final_file.exists() else 0)
+"""
+        self.put(self.release / "bin/minga", script, executable=True)
+        self.put(self.bin / "mix", script, executable=True)
+
+        for command in self.commands:
+            if state_file.exists():
+                state_file.unlink()
+            final_code_file.write_text("0")
+            result = self.run_launcher(command, FILE, WAYLAND_DISPLAY="wayland-1")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), ["1:1", "2:1"])
+
+            state_file.unlink()
+            final_code_file.write_text("1")
+            failure = self.run_launcher(command, FILE, WAYLAND_DISPLAY="wayland-1")
+            self.assertEqual(failure.returncode, 1)
+            self.assertEqual(failure.stdout.splitlines(), ["1:1", "2:1"])
+
+        state_file.unlink()
+        headless = self.run_launcher(self.bin / "minga", "--headless")
+        self.assertEqual(headless.returncode, 75, headless.stderr)
+        self.assertEqual(headless.stdout.splitlines(), ["1:unset"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -113,8 +113,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler.Admission do
   def action_scope({:open_file, _path}), do: :document_open
   def action_scope({:execute_command, "open_file_dialog"}), do: :document_open
 
-  def action_scope({:execute_command, cmd}) when cmd in ["quit_all", "quit", "force_quit"],
-    do: :quit_command
+  def action_scope({:execute_command, cmd})
+      when cmd in ["quit_all", "quit", "force_quit", "restart_editor"],
+      do: :quit_command
 
   def action_scope({:focus_window, _, _}), do: :picker_background
   def action_scope({:scroll_to_line, _, _, _}), do: :picker_background

@@ -267,13 +267,13 @@ defmodule Minga.Config.OnboardingExtensions do
         ""
 
       {added, []} ->
-        "Restart Minga to activate #{format_extension_names(added)} before starting a chat from Home."
+        "Restart Minga (SPC q r) to activate #{format_extension_names(added)} before starting a chat from Home."
 
       {[], removed} ->
-        "Restart Minga to finish removing #{format_extension_names(removed)} before starting a chat from Home."
+        "Restart Minga (SPC q r) to finish removing #{format_extension_names(removed)} before starting a chat from Home."
 
       {added, removed} ->
-        "Restart Minga to activate #{format_extension_names(added)} and finish removing #{format_extension_names(removed)} before starting a chat from Home."
+        "Restart Minga (SPC q r) to activate #{format_extension_names(added)} and finish removing #{format_extension_names(removed)} before starting a chat from Home."
     end
   end
 
@@ -314,13 +314,13 @@ defmodule Minga.Config.OnboardingExtensions do
         ""
 
       [single] ->
-        "Restart Minga to #{single} before starting a chat from Home."
+        "Restart Minga (SPC q r) to #{single} before starting a chat from Home."
 
       [first, second] ->
-        "Restart Minga to #{first} and #{second} before starting a chat from Home."
+        "Restart Minga (SPC q r) to #{first} and #{second} before starting a chat from Home."
 
       rest ->
-        "Restart Minga to #{Enum.join(rest, ", ")} before starting a chat from Home."
+        "Restart Minga (SPC q r) to #{Enum.join(rest, ", ")} before starting a chat from Home."
     end
   end
 

@@ -60,7 +60,7 @@ fi
 
 enter_source_tree
 
-unset MINGA_LAUNCH_BACKEND
+unset MINGA_LAUNCH_BACKEND MINGA_RESTART_SUPPORTED
 if [ "$purpose" = cli ]; then
   exec mix minga -- "$@"
 fi
@@ -92,4 +92,9 @@ fi
 # shellcheck source=bin/lib/erl-flags.sh
 source "$PROJECT_DIR/bin/lib/erl-flags.sh"
 
-exec mix minga -- "$@"
+export MINGA_RESTART_SUPPORTED=1
+while true; do
+  status=0
+  mix minga -- "$@" || status=$?
+  [ "$status" -eq 75 ] || exit "$status"
+done

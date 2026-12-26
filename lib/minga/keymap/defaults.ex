@@ -86,6 +86,7 @@ defmodule Minga.Keymap.Defaults do
 
     # ── Quit ──────────────────────────────────────────────────────────────────
     {~k(q q), :quit_all, "Quit editor"},
+    {~k(q r), :restart_editor, "Restart editor"},
     {~k(q n), :session_start_fresh, "Start fresh"},
     {~k(q u), :unsaved_text, "Unsaved text"},
 
@@ -298,6 +299,7 @@ defmodule Minga.Keymap.Defaults do
     split_horizontal: "windows",
     window_close: "stop",
     quit_all: "quit",
+    restart_editor: "quit",
     session_start_fresh: "spark",
     unsaved_text: "edit",
     apropos: "help",

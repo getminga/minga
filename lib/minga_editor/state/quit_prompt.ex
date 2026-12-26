@@ -4,11 +4,12 @@ defmodule MingaEditor.State.QuitPrompt do
 
   It is shown only when you have unsaved files or Minga is working on a task. It says what is at stake and offers three answers: `s` saves every unsaved file and quits, `d` drops your unsaved edits and quits, and `esc` cancels. Neither answer discards Minga's unreviewed changes: they wait for review the next time the project opens. The one exception is a prompt `:q!` asked, because `:q!` always gives those changes up.
 
-  `origin` says who asked. `:editor` is a quit command typed in Minga (`SPC q q`, `:q`, `:qa`). `{:force_quit, buffer}` is `:q!` on the last window, which gives up `buffer`'s unsaved edits, so the prompt neither counts nor saves it. `{:application, request_id}` is the native application Quit (⌘Q, the window close button), whose correlated request waits for the answer.
+  `origin` says who asked. `:editor` is a quit command typed in Minga (`SPC q q`, `:q`, `:qa`). `:restart` is a restart command (`SPC q r`, `:restart`, or the `Restart Minga` menu item). `{:force_quit, buffer}` is `:q!` on the last window, which gives up `buffer`'s unsaved edits, so the prompt neither counts nor saves it. `{:application, request_id}` is the native application Quit (⌘Q, the window close button), whose correlated request waits for the answer.
   """
 
   @typedoc "Who asked to quit."
-  @type origin :: :editor | {:force_quit, pid() | nil} | {:application, non_neg_integer()}
+  @type origin ::
+          :editor | :restart | {:force_quit, pid() | nil} | {:application, non_neg_integer()}
 
   @typedoc "An answer to the prompt."
   @type choice :: :save | :discard | :cancel
@@ -26,6 +27,12 @@ defmodule MingaEditor.State.QuitPrompt do
   @choices [
     {:save, "Save all and quit", "s"},
     {:discard, "Discard and quit", "d"},
+    {:cancel, "Cancel", "esc"}
+  ]
+
+  @restart_choices [
+    {:save, "Save all and restart", "s"},
+    {:discard, "Discard and restart", "d"},
     {:cancel, "Cancel", "esc"}
   ]
 
@@ -51,9 +58,10 @@ defmodule MingaEditor.State.QuitPrompt do
   The question with what is at stake, for example "Quit Minga? 2 unsaved files · Minga is working on Fix the parser."
   """
   @spec question(t()) :: String.t()
-  def question(%__MODULE__{unsaved: unsaved, working: working}) do
+  def question(%__MODULE__{origin: origin, unsaved: unsaved, working: working}) do
     stakes = Enum.reject([unsaved_text(unsaved), working_text(working)], &is_nil/1)
-    base = "Quit Minga? " <> Enum.join(stakes, " · ")
+    verb = if origin == :restart, do: "Restart Minga? ", else: "Quit Minga? "
+    base = verb <> Enum.join(stakes, " · ")
 
     case working do
       [] -> base
@@ -65,6 +73,11 @@ defmodule MingaEditor.State.QuitPrompt do
   @spec choices() :: [{choice(), String.t(), String.t()}]
   def choices, do: @choices
 
+  @doc "The answers for the given prompt in the order they are offered: `{choice, label, key}`."
+  @spec choices(t()) :: [{choice(), String.t(), String.t()}]
+  def choices(%__MODULE__{origin: :restart}), do: @restart_choices
+  def choices(%__MODULE__{}), do: @choices
+
   @doc "Resolves a clicked answer only for the exact prompt that offered it."
   @spec resolve_activation(t(), non_neg_integer(), binary()) ::
           {:ok, choice()} | {:error, :not_found | :stale_generation}
@@ -72,8 +85,8 @@ defmodule MingaEditor.State.QuitPrompt do
       when current != generation,
       do: {:error, :stale_generation}
 
-  def resolve_activation(%__MODULE__{}, _generation, item_id) do
-    case List.keyfind(@choices, item_id, 1) do
+  def resolve_activation(%__MODULE__{} = prompt, _generation, item_id) do
+    case List.keyfind(choices(prompt), item_id, 1) do
       {choice, _label, _key} -> {:ok, choice}
       nil -> {:error, :not_found}
     end

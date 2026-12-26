@@ -212,6 +212,7 @@ package struct BEAMLaunchConfiguration: Equatable, Sendable {
         environment["PWD"] = workingDirectoryURL.path
         environment["RELEASE_COOKIE"] = inputs.releaseCookie
         environment["MINGA_RANDOM_RELEASE_COOKIE"] = "1"
+        environment["MINGA_RESTART_SUPPORTED"] = "1"
 
         if let launchNonce = inputs.launchNonce {
             environment["MINGA_LAUNCH_NONCE"] = launchNonce

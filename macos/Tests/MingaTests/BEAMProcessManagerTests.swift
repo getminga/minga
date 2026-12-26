@@ -448,6 +448,47 @@ struct BEAMProcessManagerTerminationTests {
         #expect(outcome == .giveUp)
     }
 
+    @Test("intentional restart exit code bypasses crash budget and defers to shutdown/startupFailed")
+    func intentionalRestartOutcome() {
+        #expect(
+            BEAMProcessManager.terminationOutcome(
+                status: BEAMProcessManager.restartExitCode,
+                exitIntent: .running,
+                recentRestartCount: 3,
+                maxRestarts: 3
+            ) == .intentionalRestart
+        )
+        #expect(
+            BEAMProcessManager.terminationOutcome(
+                status: BEAMProcessManager.restartExitCode,
+                exitIntent: .appShutdown,
+                recentRestartCount: 0,
+                maxRestarts: 3
+            ) == .normalExit
+        )
+        #expect(
+            BEAMProcessManager.terminationOutcome(
+                status: BEAMProcessManager.restartExitCode,
+                exitIntent: .startupFailed,
+                recentRestartCount: 0,
+                maxRestarts: 3
+            ) == .normalExit
+        )
+    }
+
+    @Test("intentional restart resets crash budget and invokes onIntentionalRestart")
+    @MainActor func intentionalRestartInvokesCallbackAndResetsBudget() {
+        let manager = BEAMProcessManager()
+        manager.primeRestartHistoryForTesting(count: 3)
+        var callbackCount = 0
+        var crashCount = 0
+        manager.onIntentionalRestart = { callbackCount += 1 }
+        manager.onCrash = { crashCount += 1 }
+        manager.handleTermination(status: BEAMProcessManager.restartExitCode, reason: .exit)
+        #expect(callbackCount == 1)
+        #expect(crashCount == 0)
+    }
+
     @Test("transport recovery disposition follows process and restart state", arguments: [
         TransportRestartCase(
             managedProcessPresent: true,

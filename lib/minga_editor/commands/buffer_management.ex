@@ -9,6 +9,7 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   use MingaEditor.Commands.Provider
 
+  alias MingaEditor.Shell.Traditional.ActMenuWorkflow
   alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias Minga.Buffer
@@ -87,6 +88,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   @typep kill_intent :: :ordinary | :force
 
   @application_quit_retry_ms 10
+  @restart_exit_code 75
 
   @spec execute(state(), Mode.command()) :: state()
 
@@ -462,6 +464,8 @@ defmodule MingaEditor.Commands.BufferManagement do
   def execute(state, :kill_all_buffers), do: kill_all_buffers(state)
   def execute(state, :quit_all), do: maybe_confirm_quit(state, :quit_all)
 
+  def execute(state, :restart_editor), do: maybe_confirm_restart(state)
+
   def execute(state, :force_quit_all) do
     case require_onboarding_save_idle(state) do
       {:ok, state} ->
@@ -586,6 +590,9 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   def execute(state, {:execute_ex_command, {:quit_all, []}}),
     do: execute(state, :quit_all)
+
+  def execute(state, {:execute_ex_command, {:restart_editor, []}}),
+    do: execute(state, :restart_editor)
 
   def execute(state, {:execute_ex_command, {:force_quit_all, []}}),
     do: execute(state, :force_quit_all)
@@ -1960,6 +1967,37 @@ defmodule MingaEditor.Commands.BufferManagement do
     end
   end
 
+  @spec maybe_confirm_restart(state()) :: state()
+  defp maybe_confirm_restart(%MingaEditor.State{} = state) do
+    if restart_supported?() do
+      with {:ok, state} <- FileTreeMutation.require_idle(state),
+           {:ok, state} <- require_onboarding_save_idle(state) do
+        ask_or_quit(
+          state,
+          :restart_editor,
+          :restart,
+          &with_durable_drafts(&1, :all, fn s -> restart_editor_now(s) end)
+        )
+      else
+        {_refused, state} ->
+          state
+      end
+    else
+      NoticeWorkflow.publish(
+        state,
+        "This launcher cannot restart Minga automatically. Quit with SPC q q and reopen Minga."
+      )
+    end
+  end
+
+  @spec restart_supported?() :: boolean()
+  defp restart_supported? do
+    case Application.get_env(:minga, :restart_supported_fn) do
+      fun when is_function(fun, 0) -> fun.()
+      _other -> System.get_env("MINGA_RESTART_SUPPORTED") == "1"
+    end
+  end
+
   # `:q!` on the last window gives up the unsaved edits in the buffer in front, as in Vim, but not the edits in
   # your other buffers or the tasks Minga is working on: those still ask, and `s` saves every other file.
   @spec force_quit_editor(state()) :: state()
@@ -2013,11 +2051,11 @@ defmodule MingaEditor.Commands.BufferManagement do
     {if(tab, do: tab.id), state.workspace.windows.active, state.workspace.buffers.active}
   end
 
-  @spec ask_or_quit(state(), term(), (state() -> state())) :: state()
-  defp ask_or_quit(state, key, quit) do
+  @spec ask_or_quit(state(), term(), QuitPrompt.origin(), (state() -> state())) :: state()
+  defp ask_or_quit(state, key, origin \\ :editor, quit) do
     after_review_inventory(state, key, fn current ->
       if current_quit_target?(current, key) do
-        case quit_prompt(current, :editor, confirm_quit_enabled?(current)) do
+        case quit_prompt(current, origin, confirm_quit_enabled?(current)) do
           nil -> quit.(current)
           %QuitPrompt{} = prompt -> show_quit_prompt(current, prompt)
         end
@@ -2032,6 +2070,7 @@ defmodule MingaEditor.Commands.BufferManagement do
     do: active_quit_target(state) == target and quit_would_exit_editor?(state)
 
   defp current_quit_target?(_state, :quit_all), do: true
+  defp current_quit_target?(_state, :restart_editor), do: true
 
   @spec after_review_inventory(state(), term(), (state() -> state())) :: state()
   defp after_review_inventory(state, key, operation) do
@@ -2073,7 +2112,7 @@ defmodule MingaEditor.Commands.BufferManagement do
         state =
           state
           |> MingaEditor.CompletionHandling.dismiss()
-          |> MingaEditor.Shell.Traditional.ActMenuWorkflow.replace(nil)
+          |> ActMenuWorkflow.replace(nil)
 
         %{state | session: SessionState.request_quit(state.session, prompt)}
 
@@ -2081,12 +2120,12 @@ defmodule MingaEditor.Commands.BufferManagement do
         state =
           state
           |> MingaEditor.Shell.Traditional.ModalWorkflow.close()
-          |> MingaEditor.Shell.Traditional.ActMenuWorkflow.replace(nil)
+          |> ActMenuWorkflow.replace(nil)
 
         %{state | session: SessionState.request_quit(state.session, prompt)}
 
       :none ->
-        state = MingaEditor.Shell.Traditional.ActMenuWorkflow.replace(state, nil)
+        state = ActMenuWorkflow.replace(state, nil)
         %{state | session: SessionState.request_quit(state.session, prompt)}
 
       tag when tag in [:onboarding, :new_project] ->
@@ -2149,6 +2188,9 @@ defmodule MingaEditor.Commands.BufferManagement do
   defp answer_quit(state, :editor, :cancel),
     do: MingaEditor.Agent.ProjectMove.resume_pending_confirm(state, notify_if_blocked?: false)
 
+  defp answer_quit(state, :restart, :cancel),
+    do: MingaEditor.Agent.ProjectMove.resume_pending_confirm(state, notify_if_blocked?: false)
+
   defp answer_quit(state, {:force_quit, _abandoned}, :cancel),
     do: MingaEditor.Agent.ProjectMove.resume_pending_confirm(state, notify_if_blocked?: false)
 
@@ -2164,12 +2206,23 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   defp answer_quit(state, :editor, :save), do: save_quit_buffers(state, :editor, [])
 
+  defp answer_quit(state, :restart, :save), do: save_quit_buffers(state, :restart, [])
+
   defp answer_quit(state, :editor, :discard) do
     after_review_inventory(state, :discard_quit, fn current ->
       if any_buffer_dirty?(current),
         do: WaitRequests.cancel_all("discarded after quit confirmation")
 
       current |> transition_quit_to_normal() |> with_durable_drafts(:all, &shutdown_editor/1)
+    end)
+  end
+
+  defp answer_quit(state, :restart, :discard) do
+    after_review_inventory(state, :discard_restart, fn current ->
+      if any_buffer_dirty?(current),
+        do: WaitRequests.cancel_all("discarded after restart confirmation")
+
+      current |> transition_quit_to_normal() |> with_durable_drafts(:all, &restart_editor_now/1)
     end)
   end
 
@@ -2595,7 +2648,8 @@ defmodule MingaEditor.Commands.BufferManagement do
           String.t()
         ) :: state()
   defp fail_quit_save(state, origin, buffer_name, detail) do
-    state = NoticeWorkflow.publish(state, "Quit cancelled: #{buffer_name}: #{detail}")
+    verb = if origin == :restart, do: "Restart", else: "Quit"
+    state = NoticeWorkflow.publish(state, "#{verb} cancelled: #{buffer_name}: #{detail}")
 
     case origin do
       {:application, request_id} ->
@@ -2624,6 +2678,9 @@ defmodule MingaEditor.Commands.BufferManagement do
   @spec finish_quit_save(state(), QuitPrompt.origin()) :: state()
   defp finish_quit_save(state, :editor),
     do: state |> transition_quit_to_normal() |> with_durable_drafts(:all, &shutdown_editor/1)
+
+  defp finish_quit_save(state, :restart),
+    do: state |> transition_quit_to_normal() |> with_durable_drafts(:all, &restart_editor_now/1)
 
   defp finish_quit_save(state, {:force_quit, _abandoned}),
     do: state |> transition_quit_to_normal() |> shutdown_editor()
@@ -2906,13 +2963,23 @@ defmodule MingaEditor.Commands.BufferManagement do
     end
   end
 
+  @spec restart_editor_now(state()) :: state()
+  defp restart_editor_now(state) do
+    with {:ok, state} <- FileTreeMutation.require_idle(state),
+         {:ok, state} <- require_onboarding_save_idle(state) do
+      exit_editor(state, @restart_exit_code)
+    else
+      {_refused, state} -> state
+    end
+  end
+
   # The shutdown function is injectable via application config so the chaos
   # fuzzer can prevent `System.stop/1` from killing the VM mid-test.
-  @spec exit_editor(state(), 0) :: state()
-  defp exit_editor(state, 0) do
+  @spec exit_editor(state(), 0 | 75) :: state()
+  defp exit_editor(state, requested_status) do
     # The next `minga .` in this project picks up exactly where this quit left off.
     :ok = MingaEditor.Handlers.SessionHandler.save_now(state)
-    exit_status = release_swap_exit_status(state, 0)
+    exit_status = release_swap_exit_status(state, requested_status)
 
     if any_buffer_dirty?(state) do
       :ok = WaitRequests.cancel_all("editor closed with unsaved changes")
@@ -2928,7 +2995,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   # A quit is the user's decision about every open buffer: its changes are saved, or given up.
   # The supervisor stops buffers without running their `terminate/2`, so their swap files are released here.
   # After a crash, a kill or a lost frontend nobody decided, and the swap files stay for the next start.
-  @spec release_swap_exit_status(state(), 0 | 1) :: 0 | 1
+  @spec release_swap_exit_status(state(), 0 | 1 | 75) :: 0 | 1 | 75
   defp release_swap_exit_status(state, requested) do
     case Keyword.get(MingaEditor.State.Session.swap_opts(state.session), :swap_dir) do
       swap_dir when is_binary(swap_dir) ->
@@ -3904,6 +3971,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   command(:kill_other_buffers, "Close the other buffers", requires_buffer: false)
   command(:kill_all_buffers, "Close all buffers", requires_buffer: false)
   command(:quit_all, "Quit the editor", requires_buffer: false)
+  command(:restart_editor, "Restart the editor", requires_buffer: false)
   command(:force_quit_all, "Force quit the editor", requires_buffer: false)
   command(:abort_quit, "Abort and quit with error exit code", requires_buffer: false)
   command(:quit_prompt_save, "Quit prompt: save all and quit", requires_buffer: false)
