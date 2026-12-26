@@ -56,7 +56,8 @@ defmodule Minga.Test.PickerProjectFixture do
     }
   end
 
-  @spec activate!(t(), Root.t()) :: WorkspaceSnapshot.t()
+  @spec activate!(%{required(:project_server) => pid(), optional(atom()) => term()}, Root.t()) ::
+          WorkspaceSnapshot.t()
   def activate!(%{project_server: project}, %Root{path: path} = root) do
     assert {:ok, %WorkspaceSnapshot{activation_id: activation_id} = workspace} =
              Project.activate(project, root)

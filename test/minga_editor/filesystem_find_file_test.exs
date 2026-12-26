@@ -1,6 +1,5 @@
 defmodule MingaEditor.FilesystemFindFileTest do
-  # Uses the shared Project inventory and changes the VM cwd in the projectless cases.
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   @moduletag :tmp_dir
 
@@ -13,6 +12,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
   alias Minga.Project.WorkspaceSnapshot
   alias Minga.Protocol.Opcodes
   alias Minga.Test.Call
+  alias Minga.Test.PickerProjectFixture, as: ProjectFixture
   alias Minga.Test.ScopedInputHelpers
   alias Minga.Test.SessionCase
   alias MingaAgent.DraftSnapshot
@@ -539,7 +539,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
   test "a project result captured before another activation is rejected before publication", %{
     tmp_dir: tmp_dir
   } do
-    original_workspace = Project.snapshot()
+    project = ProjectFixture.start()
     project_a = Path.join(tmp_dir, "project-a")
     project_b = Path.join(tmp_dir, "project-b")
     File.mkdir!(project_a)
@@ -548,13 +548,12 @@ defmodule MingaEditor.FilesystemFindFileTest do
     File.write!(Path.join(project_b, "b.txt"), "B")
     {:ok, root_a} = Root.directory(project_a)
     {:ok, root_b} = Root.directory(project_b)
-    snapshot_a = activate_project!(root_a)
-    on_exit(fn -> restore_project(original_workspace) end)
+    snapshot_a = ProjectFixture.activate!(project, root_a)
 
     session = FindFileSession.new(project_a, tmp_dir, snapshot_a)
-    {loading, request} = loading_project_state(session)
+    {loading, request} = loading_project_state(session, project)
     {:ok, result} = FetchEffect.run(request.effect)
-    snapshot_b = activate_project!(root_b)
+    snapshot_b = ProjectFixture.activate!(project, root_b)
     outcome = Outcome.completed(request, result)
 
     assert snapshot_b.activation_id != snapshot_a.activation_id
@@ -568,7 +567,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
   test "an installed project candidate is rejected after another workspace activates", %{
     tmp_dir: tmp_dir
   } do
-    original_workspace = Project.snapshot()
+    project = ProjectFixture.start()
     project_a = Path.join(tmp_dir, "project-a")
     project_b = Path.join(tmp_dir, "project-b")
     File.mkdir!(project_a)
@@ -578,11 +577,10 @@ defmodule MingaEditor.FilesystemFindFileTest do
     File.write!(Path.join(project_b, "b.txt"), "B")
     {:ok, root_a} = Root.directory(project_a)
     {:ok, root_b} = Root.directory(project_b)
-    snapshot_a = activate_project!(root_a)
-    on_exit(fn -> restore_project(original_workspace) end)
+    snapshot_a = ProjectFixture.activate!(project, root_a)
 
     session = FindFileSession.new(project_a, tmp_dir, snapshot_a)
-    {loading, request} = loading_project_state(session)
+    {loading, request} = loading_project_state(session, project)
     {:ok, result} = FetchEffect.run(request.effect)
     {ready, _outcome} = FetchEffect.apply(loading, Outcome.completed(request, result))
 
@@ -590,7 +588,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
              picker_state(ready).picker.items
 
     assert activation_id == snapshot_a.activation_id
-    _snapshot_b = activate_project!(root_b)
+    _snapshot_b = ProjectFixture.activate!(project, root_b)
     rejected = PickerUI.handle_key(ready, 13, 0)
 
     assert {:picker, %{picker_ui: rejected_picker}} = rejected.shell_runtime.state.modal
@@ -600,50 +598,45 @@ defmodule MingaEditor.FilesystemFindFileTest do
     assert Minga.Buffer.pid_for_path(path_a) == :not_found
   end
 
-  test "projectless workflow starts at captured cwd even when the file tree was never opened", %{
-    tmp_dir: tmp_dir
-  } do
-    original_workspace = Project.snapshot()
-    previous_cwd = File.cwd!()
-    Project.close()
-    _ = Call.state(Project)
-    File.cd!(tmp_dir)
+  test "projectless workflow starts at captured cwd even when the file tree was never opened" do
+    cwd = File.cwd!()
 
-    on_exit(fn ->
-      File.cd!(previous_cwd)
-      restore_project(original_workspace)
-    end)
+    initial =
+      TestHelpers.base_state(content: "initial") |> ProjectFixture.attach(ProjectFixture.start())
 
-    state = FindFileWorkflow.open(TestHelpers.base_state(content: "initial"))
+    state = FindFileWorkflow.open(initial)
     assert {:picker, %{picker_ui: picker_state}} = state.shell_runtime.state.modal
     assert picker_state.source == DirectorySource
-    assert picker_state.context.query.resolution == {:browse, tmp_dir, ""}
+    assert picker_state.context.query.resolution == {:browse, cwd, ""}
 
-    expected_session = FindFileSession.new(tmp_dir, Path.expand("~"), nil)
+    expected_session = FindFileSession.new(cwd, Path.expand("~"), nil)
 
-    assert picker_state.picker.query ==
-             FilesystemQuery.for_directory(expected_session, tmp_dir).text
+    assert picker_state.picker.query == FilesystemQuery.for_directory(expected_session, cwd).text
   end
 
   test "general and project-specific finders keep distinct project source contexts", %{
     tmp_dir: tmp_dir
   } do
-    original_workspace = Project.snapshot()
+    fixture = ProjectFixture.start()
     project = Path.join(tmp_dir, "project")
     File.mkdir!(project)
     {:ok, root} = Root.directory(project)
-    assert {:ok, %WorkspaceSnapshot{activation_id: activation_id}} = Project.activate(root)
+    %WorkspaceSnapshot{activation_id: activation_id} = ProjectFixture.activate!(fixture, root)
 
-    on_exit(fn -> restore_project(original_workspace) end)
+    general =
+      TestHelpers.base_state(content: "general")
+      |> ProjectFixture.attach(fixture)
+      |> FindFileWorkflow.open()
 
-    general = FindFileWorkflow.open(TestHelpers.base_state(content: "general"))
     assert picker_state(general).source == FileSource
 
     assert %FindFileSession{project_root: ^root, project_activation_id: ^activation_id} =
              picker_state(general).context.find_file_session
 
     project_only =
-      ProjectCommands.execute(TestHelpers.base_state(content: "project"), :project_find_file)
+      TestHelpers.base_state(content: "project")
+      |> ProjectFixture.attach(fixture)
+      |> ProjectCommands.execute(:project_find_file)
 
     assert picker_state(project_only).source == FileSource
     assert picker_state(project_only).context == nil
@@ -738,7 +731,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
       state = dir |> project_home() |> BufferRegistry.retain_open_file(buffer)
       {conversation, b, draft} = add_conversation(state, "Hold this draft")
       ready = conversation |> open_project_picker() |> select_project_file("replace.txt")
-      history = Project.recent_files()
+      history = Project.recent_files(ready.interaction.project_server)
       File.rm!(path)
       File.mkdir!(path)
 
@@ -747,7 +740,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
       assert refused.workspace.agent_ui.panel.prompt_buffer == draft
       assert NoticeWorkflow.message(refused) == "Could not open replace.txt"
       assert Buffer.content(buffer) == "dirty kept in memory"
-      assert Project.recent_files() == history
+      assert Project.recent_files(ready.interaction.project_server) == history
     end
 
     for change <- [:close, :retarget] do
@@ -761,7 +754,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
         manual = dir |> project_home() |> manual_split(sibling, target)
         {conversation, b, draft} = add_conversation(manual, "Stay here")
         ready = conversation |> open_project_picker() |> select_project_file("target.txt")
-        history = Project.recent_files()
+        history = Project.recent_files(ready.interaction.project_server)
 
         refused =
           confirm_during_final_project_check(ready, target, target_path, fn ->
@@ -771,7 +764,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
         assert Conversations.focused_id(refused) == b
         assert refused.workspace.agent_ui.panel.prompt_buffer == draft
         assert NoticeWorkflow.message(refused) == "Could not open target.txt"
-        assert Project.recent_files() == history
+        assert Project.recent_files(ready.interaction.project_server) == history
       end
     end
 
@@ -788,12 +781,12 @@ defmodule MingaEditor.FilesystemFindFileTest do
       manual = dir |> project_home() |> manual_split(sibling, target)
       {conversation, b, draft} = add_conversation(manual, "Do not leave")
       ready = conversation |> open_project_picker() |> select_project_file("target.txt")
-      history = Project.recent_files()
+      history = Project.recent_files(ready.interaction.project_server)
       ref = pause_buffer_call(target, {:validate_local_file_navigation, path})
 
       task = Task.async(fn -> keys(ready, "\r") end)
       assert_receive {:before_focus_commit, ^ref}
-      assert {:ok, _snapshot} = Project.activate(other)
+      assert {:ok, _snapshot} = Project.activate(ready.interaction.project_server, other)
       send(target, {:resume_focus, ref})
       refused = Task.await(task, wait_timeout())
 
@@ -801,7 +794,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
       assert refused.workspace.agent_ui.panel.prompt_buffer == draft
       assert NoticeWorkflow.message(refused) =~ "Project changed"
       assert Buffer.cursor(target) == {0, 3}
-      assert Project.recent_files() == history
+      assert Project.recent_files(ready.interaction.project_server) == history
     end
 
     for change <- [:delete, :retarget_symlink, :retarget_buffer_and_symlink] do
@@ -817,7 +810,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
         manual = dir |> project_home() |> manual_split(sibling, target)
         {conversation, b, draft} = add_conversation(manual, "Stay here")
         ready = conversation |> open_project_picker() |> select_project_file("target.txt")
-        history = Project.recent_files()
+        history = Project.recent_files(ready.interaction.project_server)
         events = ready.extension_surfaces.events_registry
         :ok = Events.subscribe(:buffer_opened, events)
 
@@ -832,7 +825,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
         assert NoticeWorkflow.message(refused) == "Could not open target.txt"
         assert Buffer.cursor(target) == {0, 3}
         assert Buffer.content(target) == "dirty target"
-        assert Project.recent_files() == history
+        assert Project.recent_files(ready.interaction.project_server) == history
         refute_received {:minga_event, :buffer_opened, %Events.BufferEvent{path: ^path}}
       end
     end
@@ -846,12 +839,16 @@ defmodule MingaEditor.FilesystemFindFileTest do
         {:ok, other} = Root.directory(other_dir)
         {conversation, b, draft} = dir |> project_home() |> add_conversation("Do not leave")
         ready = open_project_picker(conversation)
-        history = Project.recent_files()
+        history = Project.recent_files(ready.interaction.project_server)
         events = ready.extension_surfaces.events_registry
         :ok = Events.subscribe(:buffer_opened, events)
         :ok = Events.subscribe(:buffer_closed, events)
 
-        {proxy, ref} = proxy_project_snapshot(self(), fn -> Buffer.pid_for_path(path) end)
+        {proxy, ref} =
+          proxy_project_snapshot(ready.interaction.project_server, fn ->
+            Buffer.pid_for_path(path)
+          end)
+
         state = %{ready | interaction: %{ready.interaction | project_server: proxy}}
         task = Task.async(fn -> keys(state, "\r") end)
         assert_receive {:staged_file, ^ref, buffer}
@@ -859,14 +856,14 @@ defmodule MingaEditor.FilesystemFindFileTest do
         refute_received {:minga_event, :buffer_opened, %Events.BufferEvent{path: ^path}}
 
         prepare_rejected_file(unquote(disposition), buffer)
-        assert {:ok, _snapshot} = Project.activate(other)
+        assert {:ok, _snapshot} = Project.activate(ready.interaction.project_server, other)
         send(proxy, {:resume_focus, ref})
         refused = Task.await(task, wait_timeout())
 
         assert Conversations.focused_id(refused) == b
         assert refused.workspace.agent_ui.panel.prompt_buffer == draft
         assert NoticeWorkflow.message(refused) =~ "Project changed"
-        assert Project.recent_files() == history
+        assert Project.recent_files(ready.interaction.project_server) == history
         assert_rejected_file(unquote(disposition), refused, buffer, path, monitor)
         refute_received {:minga_event, :buffer_opened, %Events.BufferEvent{path: ^path}}
         refute_received {:minga_event, :buffer_closed, %Events.BufferClosedEvent{path: ^path}}
@@ -903,7 +900,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
       other = Path.join(dir, "other-project")
       File.mkdir!(other)
       {:ok, other_root} = Root.directory(other)
-      _snapshot = activate_project!(other_root)
+      ProjectFixture.activate!(%{project_server: ready.interaction.project_server}, other_root)
       stale = ready |> select_project_file("will-vanish.txt") |> keys("\r")
       assert NoticeWorkflow.message(stale) =~ "Project changed"
       assert Conversations.focused_id(stale) == b
@@ -927,7 +924,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
       refute File.exists?(Path.join(old, "new-file.txt"))
 
       {:ok, other_root} = Root.directory(new)
-      _snapshot = activate_project!(other_root)
+      ProjectFixture.activate!(%{project_server: ready.interaction.project_server}, other_root)
       refreshed = PickerUI.refresh_items(ready)
       {refused, _outcome} = apply_project_fetch(refreshed)
 
@@ -1376,20 +1373,8 @@ defmodule MingaEditor.FilesystemFindFileTest do
 
     test "Find a File from a conversation without an active directory browses the filesystem and opens beside it",
          %{tmp_dir: dir} do
-      original_workspace = Project.snapshot()
-      previous_cwd = File.cwd!()
-      Project.close()
-      _ = Call.state(Project)
-
       browse_dir = Path.join(dir, "browse")
-      File.mkdir_p!(browse_dir)
       note_path = project_file!(browse_dir, "note.txt", "from filesystem")
-      File.cd!(browse_dir)
-
-      on_exit(fn ->
-        File.cd!(previous_cwd)
-        restore_project(original_workspace)
-      end)
 
       tasks = start_supervised!(Task.Supervisor)
       scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
@@ -1397,11 +1382,12 @@ defmodule MingaEditor.FilesystemFindFileTest do
 
       empty =
         TestHelpers.gui_state(effect_scheduler: scheduler, port_manager: nil)
+        |> ProjectFixture.attach(ProjectFixture.start())
         |> EditorState.enter_empty_state()
 
       {conversation, b, draft} = add_conversation(empty, "Keep my chat draft")
 
-      loading = keys(conversation, " pf")
+      loading = open_directory_picker(conversation, browse_dir)
       assert picker_state(loading).source == DirectorySource
 
       ready = complete_directory_fetch(loading, scheduler)
@@ -1433,27 +1419,18 @@ defmodule MingaEditor.FilesystemFindFileTest do
 
     test "closing or toggling away from the originating conversation while DirectorySource is open rejects file confirmation",
          %{tmp_dir: dir} do
-      original_workspace = Project.snapshot()
-      previous_cwd = File.cwd!()
-      Project.close()
-      _ = Call.state(Project)
-
       subdir = Path.join(dir, "nested")
       File.mkdir_p!(subdir)
       existing_path = project_file!(dir, "existing.txt", "keep existing pane")
       target_path = project_file!(subdir, "target.txt", "should not open")
-      File.cd!(dir)
-
-      on_exit(fn ->
-        File.cd!(previous_cwd)
-        restore_project(original_workspace)
-      end)
 
       tasks = start_supervised!(Task.Supervisor)
       scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
       :ok = EffectScheduler.attach(scheduler, self())
 
-      base0 = TestHelpers.gui_state(effect_scheduler: scheduler, port_manager: nil)
+      base0 =
+        TestHelpers.gui_state(effect_scheduler: scheduler, port_manager: nil)
+        |> ProjectFixture.attach(ProjectFixture.start())
 
       assert {:ok, base, existing_buffer, _status} =
                BufferRegistry.open_or_activate_path(base0, existing_path)
@@ -1462,7 +1439,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
 
       {conversation, b, _draft} = add_conversation(base, "Chat before toggle")
 
-      loading = keys(conversation, " pf")
+      loading = open_directory_picker(conversation, dir)
       assert picker_state(loading).source == DirectorySource
       assert picker_state(loading).context.query.session.conversation_origin == b
 
@@ -1578,7 +1555,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
         PickerUI.replace_query(
           %{stale_open | effect_scheduler: nil},
           picker_state(stale_open).query_generation,
-          1,
+          picker_state(stale_open).acknowledged_query_edit_seq + 1,
           "/"
         )
 
@@ -1591,27 +1568,18 @@ defmodule MingaEditor.FilesystemFindFileTest do
 
     test "toggling away while a DirectorySource MatchEffect or FetchEffect is in flight rejects the result",
          %{tmp_dir: dir} do
-      original_workspace = Project.snapshot()
-      previous_cwd = File.cwd!()
-      Project.close()
-      _ = Call.state(Project)
-
       subdir = Path.join(dir, "nested")
       File.mkdir_p!(subdir)
       existing_path = project_file!(dir, "existing.txt", "keep existing pane")
       target_path = project_file!(subdir, "target.txt", "should not open")
-      File.cd!(dir)
-
-      on_exit(fn ->
-        File.cd!(previous_cwd)
-        restore_project(original_workspace)
-      end)
 
       tasks = start_supervised!(Task.Supervisor)
       scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
       :ok = EffectScheduler.attach(scheduler, self())
 
-      base0 = TestHelpers.gui_state(effect_scheduler: scheduler, port_manager: nil)
+      base0 =
+        TestHelpers.gui_state(effect_scheduler: scheduler, port_manager: nil)
+        |> ProjectFixture.attach(ProjectFixture.start())
 
       assert {:ok, base, existing_buffer, _status} =
                BufferRegistry.open_or_activate_path(base0, existing_path)
@@ -1622,10 +1590,15 @@ defmodule MingaEditor.FilesystemFindFileTest do
 
       # Receive the fetch result without applying it so cancellation and stale claim rejection
       # are deterministic regardless of task scheduling.
-      loading = keys(conversation, " pf")
+      loading = open_directory_picker(conversation, dir)
+      revision = picker_state(loading).fetch_revision
 
       assert_receive {:effect_result, ^scheduler,
-                      %Outcome{request: %{effect: %FetchEffect{source: DirectorySource}}} =
+                      %Outcome{
+                        request: %{
+                          effect: %FetchEffect{source: DirectorySource, revision: ^revision}
+                        }
+                      } =
                         fetch_outcome}
 
       toggled_during_fetch = AgentCommands.toggle_agent_split(loading)
@@ -1635,7 +1608,9 @@ defmodule MingaEditor.FilesystemFindFileTest do
 
       assert_receive {:effect_lifecycle,
                       %Outcome{
-                        request: %{effect: %FetchEffect{source: DirectorySource}},
+                        request: %{
+                          effect: %FetchEffect{source: DirectorySource, revision: ^revision}
+                        },
                         value: {:canceled, _reason}
                       }}
 
@@ -1649,7 +1624,8 @@ defmodule MingaEditor.FilesystemFindFileTest do
 
       # Even if a DirectorySource fetch completes while still open on a stale focus,
       # FetchEffect.apply rejects it and dismisses the loading picker.
-      loading_stale = keys(conversation, " pf")
+      loading_stale = open_directory_picker(conversation, dir)
+      stale_revision = picker_state(loading_stale).fetch_revision
 
       {existing_win_id, _} =
         Windows.find_by_buffer(loading_stale.workspace.windows, existing_buffer)
@@ -1660,7 +1636,11 @@ defmodule MingaEditor.FilesystemFindFileTest do
       }
 
       assert_receive {:effect_result, ^scheduler,
-                      %Outcome{request: %{effect: %FetchEffect{source: DirectorySource}}} =
+                      %Outcome{
+                        request: %{
+                          effect: %FetchEffect{source: DirectorySource, revision: ^stale_revision}
+                        }
+                      } =
                         stale_fetch_outcome}
 
       assert :ok = EffectScheduler.claim(scheduler, stale_fetch_outcome)
@@ -1674,7 +1654,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
       assert after_stale_fetch.workspace.buffers.active == existing_buffer
 
       # In-flight MatchEffect is rejected as stale if conversation closes before apply.
-      ready = conversation |> keys(" pf") |> complete_directory_fetch(scheduler)
+      ready = conversation |> open_directory_picker(dir) |> complete_directory_fetch(scheduler)
       dir_item = Enum.find(picker_state(ready).picker.filtered, &(&1.search_text == "nested"))
       assert dir_item != nil
 
@@ -2038,14 +2018,14 @@ defmodule MingaEditor.FilesystemFindFileTest do
 
     test "gf offers resident occurrences, rejects an evicted choice and returns to B's draft",
          %{tmp_dir: dir} do
-      options_server = start_supervised!({Options, name: nil})
+      %{options_server: options_server} = project = ProjectFixture.start()
       Process.put(:minga_config_options, options_server)
       api_path = project_file!(dir, "api/settings.txt", "API")
       web_path = project_file!(dir, "web/settings.txt", "WEB")
       web = start_supervised!({BufferProcess, file_path: web_path})
       assert :ok = Buffer.insert_text(web, "dirty ")
       assert :ok = Buffer.move_to(web, {0, 6})
-      manual = dir |> project_home() |> manual_split(web, web)
+      manual = dir |> project_home(project) |> manual_split(web, web)
       assert :ok = Buffer.move_to(web, {0, 2})
       manual = MingaEditor.WindowFocus.focus(manual, 2)
       {first, _a, _draft_a} = add_conversation(manual, "Draft A")
@@ -2095,7 +2075,9 @@ defmodule MingaEditor.FilesystemFindFileTest do
           acc + Minga.Frontend.Adapter.GUI.AgentChatMessageCodec.resident_entry_size(msg)
         end)
 
-      assert :ok = Minga.Config.set(:agent_transcript_resident_max_bytes, retained_bytes)
+      assert {:ok, ^retained_bytes} =
+               Options.set(options_server, :agent_transcript_resident_max_bytes, retained_bytes)
+
       rejected = keys(picked, "\r")
       assert Conversations.focused_id(rejected) == b
       assert NoticeWorkflow.message(rejected) =~ "source step changed"
@@ -2168,7 +2150,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
 
       picked = keys(rejected, "gf")
       {:ok, directory} = Root.directory(dir)
-      assert {:ok, _} = Project.activate(directory)
+      assert {:ok, _} = Project.activate(picked.interaction.project_server, directory)
       rejected = keys(picked, "\r")
       assert Conversations.focused_id(rejected) == b
       assert Buffer.content(draft) == "Stay in B"
@@ -2240,7 +2222,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
                AgentChatResident.resident_messages(remote_root)
 
       {:ok, directory} = Root.directory(dir)
-      assert {:ok, _} = Project.activate(directory)
+      assert {:ok, _} = Project.activate(state.interaction.project_server, directory)
       assert {:error, :stale_source} = TranscriptSourceTarget.resolve(state, target)
 
       intent = Intent.from_editor_state(state)
@@ -2283,7 +2265,12 @@ defmodule MingaEditor.FilesystemFindFileTest do
       {conversation, b, draft_b} = add_conversation(first, "Draft B")
 
       assert {:ok, opened} =
-               BufferRegistry.open_verified_source(conversation, path, project_scope(), b)
+               BufferRegistry.open_verified_source(
+                 conversation,
+                 path,
+                 project_scope(conversation),
+                 b
+               )
 
       assert %Window{id: 2, content: {:buffer, ^file}} = active_window(opened)
       assert Buffer.cursor(file) == {0, 6}
@@ -2397,12 +2384,12 @@ defmodule MingaEditor.FilesystemFindFileTest do
       state = %{conversation | workspace: workspace}
 
       assert {:error, ^state, :source_pane_unavailable} =
-               BufferRegistry.open_verified_source(state, target_path, project_scope(), b)
+               BufferRegistry.open_verified_source(state, target_path, project_scope(state), b)
 
       assert %Window{content: {:buffer, ^sibling}} = state.workspace.windows.map[2]
 
       assert {:ok, opened} =
-               BufferRegistry.open_verified_source(state, sibling_path, project_scope(), b)
+               BufferRegistry.open_verified_source(state, sibling_path, project_scope(state), b)
 
       assert %Window{id: 2, content: {:buffer, ^sibling}} = active_window(opened)
     end
@@ -2468,7 +2455,12 @@ defmodule MingaEditor.FilesystemFindFileTest do
       {conversation, b, _draft} = add_conversation(manual, "Keep both")
 
       assert {:ok, opened} =
-               BufferRegistry.open_verified_source(conversation, web_path, project_scope(), b)
+               BufferRegistry.open_verified_source(
+                 conversation,
+                 web_path,
+                 project_scope(conversation),
+                 b
+               )
 
       assert %Window{id: 2, content: {:buffer, ^web}} = active_window(opened)
       assert %Window{content: {:buffer, ^api}} = opened.workspace.windows.map[1]
@@ -2493,7 +2485,12 @@ defmodule MingaEditor.FilesystemFindFileTest do
       cursor = Buffer.cursor(launcher)
 
       assert {:error, ^conversation, :source_pane_unavailable} =
-               BufferRegistry.open_verified_source(conversation, path, project_scope(), b)
+               BufferRegistry.open_verified_source(
+                 conversation,
+                 path,
+                 project_scope(conversation),
+                 b
+               )
 
       tool = source_call("request", path)
       offered = install_source_projection(conversation, [{:tool_call, tool}])
@@ -2534,7 +2531,12 @@ defmodule MingaEditor.FilesystemFindFileTest do
       conversation = BufferRegistry.retain_open_file(conversation, remote)
 
       assert {:ok, opened} =
-               BufferRegistry.open_verified_source(conversation, path, project_scope(), b)
+               BufferRegistry.open_verified_source(
+                 conversation,
+                 path,
+                 project_scope(conversation),
+                 b
+               )
 
       on_exit(fn -> stop_added_buffers(opened, conversation) end)
       assert %Window{id: 1, content: {:buffer, local}} = active_window(opened)
@@ -2558,18 +2560,18 @@ defmodule MingaEditor.FilesystemFindFileTest do
       binary = project_file!(dir, "unavailable.dat", <<255, 254, 253>>)
       {first, a, _draft_a} = dir |> project_home() |> add_conversation("A")
       {conversation, b, draft_b} = add_conversation(first, "B")
-      scope = project_scope()
+      scope = project_scope(conversation)
 
       assert {:error, ^conversation, :conversation_unavailable} =
                BufferRegistry.open_verified_source(conversation, path, scope, a)
 
       {:ok, root} = Root.directory(dir)
-      {:ok, _snapshot} = Project.activate(root)
+      {:ok, _snapshot} = Project.activate(conversation.interaction.project_server, root)
 
       assert {:error, ^conversation, :project_changed} =
                BufferRegistry.open_verified_source(conversation, path, scope, b)
 
-      current_scope = project_scope()
+      current_scope = project_scope(conversation)
       File.rm!(path)
 
       assert {:error, ^conversation, :enoent} =
@@ -2586,8 +2588,10 @@ defmodule MingaEditor.FilesystemFindFileTest do
       path = project_file!(dir, "source.txt", "on disk")
       {:ok, canonical_dir} = Root.canonical_path(dir)
       File.mkdir_p!(Path.join(canonical_dir, ".git"))
-      events_registry = :"conv_watch_events_#{System.unique_integer([:positive])}"
-      start_supervised!({Events, name: events_registry})
+
+      %{events_registry: events_registry, project_server: server} =
+        project = ProjectFixture.start()
+
       tracker_table = :"conv_watch_table_#{System.unique_integer([:positive])}"
 
       Minga.Git.Stub.set_root(canonical_dir, canonical_dir)
@@ -2604,7 +2608,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
            name: nil,
            events_registry: events_registry,
            registry_table: tracker_table,
-           project_server: Minga.Project}
+           project_server: server}
         )
 
       on_exit(fn ->
@@ -2615,13 +2619,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
         Minga.Git.Stub.clear(canonical_dir)
       end)
 
-      home =
-        dir
-        |> project_home()
-        |> then(fn s ->
-          %{s | extension_surfaces: %{s.extension_surfaces | events_registry: events_registry}}
-        end)
-        |> EditorState.enter_empty_state()
+      home = project_home(dir, project)
 
       {conversation, b, _draft} = add_conversation(home, "Keep watch")
       assert %MingaEditor.State.Launchpad{} = conversation.workspace.launchpad
@@ -2631,7 +2629,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
 
       assert is_pid(Minga.Git.Repo.lookup(canonical_dir))
 
-      stale_scope = {"/other/project", project_scope() |> elem(1)}
+      stale_scope = {"/other/project", project_scope(conversation) |> elem(1)}
 
       assert {:error, ^conversation, :project_changed} =
                BufferRegistry.open_verified_source(conversation, path, stale_scope, b)
@@ -2640,7 +2638,12 @@ defmodule MingaEditor.FilesystemFindFileTest do
       assert is_pid(Minga.Git.Repo.lookup(canonical_dir))
 
       assert {:ok, opened} =
-               BufferRegistry.open_verified_source(conversation, path, project_scope(), b)
+               BufferRegistry.open_verified_source(
+                 conversation,
+                 path,
+                 project_scope(conversation),
+                 b
+               )
 
       on_exit(fn -> stop_added_buffers(opened, conversation) end)
       assert :sys.get_state(tracker).home_watches == %{}
@@ -2658,11 +2661,11 @@ defmodule MingaEditor.FilesystemFindFileTest do
         manual = dir |> project_home() |> manual_split(launcher, target)
         {conversation, b, _draft} = add_conversation(manual, "Stay here")
         assert :ok = Buffer.move_to(target, {0, 1})
-        scope = project_scope()
+        scope = project_scope(conversation)
         gate = :atomics.new(1, [])
 
         {proxy, snapshot_ref} =
-          proxy_project_snapshot(self(), fn ->
+          proxy_project_snapshot(conversation.interaction.project_server, fn ->
             if :atomics.get(gate, 1) == 1, do: {:ok, target}, else: :not_found
           end)
 
@@ -2678,7 +2681,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
           case unquote(change) do
             :activation ->
               {:ok, root} = Root.directory(dir)
-              assert {:ok, _} = Project.activate(root)
+              assert {:ok, _} = Project.activate(conversation.interaction.project_server, root)
               :project_changed
 
             :delete ->
@@ -2703,7 +2706,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
       assert is_nil(Windows.first_ordinary(only_chat.workspace.windows))
 
       assert {:ok, opened} =
-               BufferRegistry.open_verified_source(only_chat, path, project_scope(), b)
+               BufferRegistry.open_verified_source(only_chat, path, project_scope(only_chat), b)
 
       on_exit(fn -> stop_added_buffers(opened, only_chat) end)
       assert %Window{id: source, content: {:buffer, buffer}} = active_window(opened)
@@ -2738,21 +2741,25 @@ defmodule MingaEditor.FilesystemFindFileTest do
     {root, projection}
   end
 
-  defp project_scope do
-    %WorkspaceSnapshot{root: %{path: root}, activation_id: activation} = Project.snapshot()
+  defp project_scope(state) do
+    %WorkspaceSnapshot{root: %{path: root}, activation_id: activation} =
+      Project.snapshot(state.interaction.project_server)
+
     {root, activation}
   end
 
-  defp project_home(dir) do
-    original = Project.snapshot()
-    on_exit(fn -> restore_project(original) end)
+  defp project_home(dir, project \\ ProjectFixture.start()) do
     {:ok, root} = Root.directory(dir)
-    _snapshot = activate_project!(root)
+    ProjectFixture.activate!(project, root)
 
     tasks = start_supervised!(Task.Supervisor)
     scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
     :ok = EffectScheduler.attach(scheduler, self())
-    initial = TestHelpers.gui_state(effect_scheduler: scheduler, port_manager: nil)
+
+    initial =
+      TestHelpers.gui_state(effect_scheduler: scheduler, port_manager: nil)
+      |> ProjectFixture.attach(project)
+
     file_tree = FileTreeState.set_project_root(initial.workspace.file_tree, root.path)
     initial = %{initial | workspace: SessionState.set_file_tree(initial.workspace, file_tree)}
 
@@ -2832,7 +2839,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
     gate = :atomics.new(1, [])
 
     {proxy, snapshot_ref} =
-      proxy_project_snapshot(self(), fn ->
+      proxy_project_snapshot(ready.interaction.project_server, fn ->
         if :atomics.get(gate, 1) == 1, do: {:ok, target}, else: :not_found
       end)
 
@@ -2871,9 +2878,23 @@ defmodule MingaEditor.FilesystemFindFileTest do
     {ready, applied}
   end
 
+  defp open_directory_picker(state, directory) do
+    opened = keys(state, " pf")
+    picker = picker_state(opened)
+    assert picker.source == DirectorySource
+    PickerUI.replace_query(opened, picker.query_generation, 1, directory <> "/")
+  end
+
   defp complete_directory_fetch(state, scheduler) do
+    revision = picker_state(state).fetch_revision
+
     assert_receive {:effect_result, ^scheduler,
-                    %Outcome{request: %{effect: %FetchEffect{source: DirectorySource}}} = outcome}
+                    %Outcome{
+                      request: %{
+                        effect: %FetchEffect{source: DirectorySource, revision: ^revision}
+                      }
+                    } =
+                      outcome}
 
     assert :ok = EffectScheduler.claim(scheduler, outcome)
     {ready, applied} = FetchEffect.apply(state, outcome)
@@ -2942,16 +2963,19 @@ defmodule MingaEditor.FilesystemFindFileTest do
     ref
   end
 
-  defp proxy_project_snapshot(owner, lookup_buffer) do
+  defp proxy_project_snapshot(server, lookup_buffer) do
     ref = make_ref()
+    owner = self()
 
     pid =
-      start_supervised!({Task, fn -> project_snapshot_requests(owner, lookup_buffer, ref) end})
+      start_supervised!(
+        {Task, fn -> project_snapshot_requests(owner, server, lookup_buffer, ref) end}
+      )
 
     {pid, ref}
   end
 
-  defp project_snapshot_requests(owner, lookup_buffer, ref) do
+  defp project_snapshot_requests(owner, server, lookup_buffer, ref) do
     receive do
       {:"$gen_call", caller, :snapshot} ->
         with {:ok, buffer} <- lookup_buffer.() do
@@ -2962,8 +2986,8 @@ defmodule MingaEditor.FilesystemFindFileTest do
           end
         end
 
-        GenServer.reply(caller, Project.snapshot())
-        project_snapshot_requests(owner, lookup_buffer, ref)
+        GenServer.reply(caller, Project.snapshot(server))
+        project_snapshot_requests(owner, server, lookup_buffer, ref)
     end
   end
 
@@ -3087,13 +3111,12 @@ defmodule MingaEditor.FilesystemFindFileTest do
     {loading, request}
   end
 
-  @spec loading_project_state(FindFileSession.t()) ::
+  @spec loading_project_state(FindFileSession.t(), ProjectFixture.t()) ::
           {MingaEditor.State.t(), MingaEditor.Effect.Request.t()}
-  defp loading_project_state(session) do
+  defp loading_project_state(session, project) do
     context = FindFileSession.project_context(session)
-
-    {:ok, loading, revision} =
-      PickerUI.open_loading(TestHelpers.base_state(content: "initial"), FileSource, context)
+    state = TestHelpers.base_state(content: "initial") |> ProjectFixture.attach(project)
+    {:ok, loading, revision} = PickerUI.open_loading(state, FileSource, context)
 
     current = picker_state(loading)
 
@@ -3160,17 +3183,15 @@ defmodule MingaEditor.FilesystemFindFileTest do
 
   @spec assert_filesystem_symlink_dedup(String.t(), :target_first | :alias_first) :: :ok
   defp assert_filesystem_symlink_dedup(tmp_dir, order) do
-    original_workspace = Project.snapshot()
-    known_projects = Project.known_projects()
-    Project.close()
-    _ = Call.state(Project)
-    on_exit(fn -> restore_project(original_workspace) end)
+    project = ProjectFixture.start()
+    server = project.project_server
+    known_projects = Project.known_projects(server)
 
     target = Path.join(tmp_dir, "canonical.txt")
     alias_path = Path.join(tmp_dir, "canonical-link.txt")
     File.write!(target, "canonical")
     File.ln_s!(target, alias_path)
-    initial = TestHelpers.base_state(content: "initial")
+    initial = TestHelpers.base_state(content: "initial") |> ProjectFixture.attach(project)
     {first_path, second_path} = symlink_open_order(order, target, alias_path)
 
     first = initial |> ready_for_file(first_path, tmp_dir) |> PickerUI.handle_key(13, 0)
@@ -3183,8 +3204,8 @@ defmodule MingaEditor.FilesystemFindFileTest do
     assert length(second.workspace.buffers.list) == first_count
     assert Minga.Buffer.content(first_pid) == "canonical"
     assert Minga.Buffer.file_path(first_pid) == target
-    assert Project.snapshot() == nil
-    assert Project.known_projects() == known_projects
+    assert Project.snapshot(server) == nil
+    assert Project.known_projects(server) == known_projects
     assert second.workspace.file_tree == initial.workspace.file_tree
     :ok
   end
@@ -3193,34 +3214,6 @@ defmodule MingaEditor.FilesystemFindFileTest do
           {String.t(), String.t()}
   defp symlink_open_order(:target_first, target, alias_path), do: {target, alias_path}
   defp symlink_open_order(:alias_first, target, alias_path), do: {alias_path, target}
-
-  @spec activate_project!(Root.t()) :: WorkspaceSnapshot.t()
-  defp activate_project!(%Root{path: path} = root) do
-    Minga.Events.subscribe(:project_rebuilt)
-    assert {:ok, snapshot} = Project.activate(root)
-
-    if snapshot.rebuilding? do
-      assert_receive {:minga_event, :project_rebuilt,
-                      %Minga.Events.ProjectRebuiltEvent{root: ^path}}
-    end
-
-    _ = Call.state(Project)
-    Project.snapshot()
-  end
-
-  @spec restore_project(WorkspaceSnapshot.t() | nil) :: :ok
-  defp restore_project(nil) do
-    Project.close()
-    _ = Call.state(Project)
-    :ok
-  end
-
-  defp restore_project(%WorkspaceSnapshot{root: root}) do
-    Project.close()
-    _ = Call.state(Project)
-    _ = Project.activate(root)
-    :ok
-  end
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 
