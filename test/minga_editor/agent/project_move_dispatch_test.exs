@@ -1,7 +1,8 @@
 defmodule MingaEditor.Agent.ProjectMoveDispatchTest do
   use ExUnit.Case, async: true
 
-  import Minga.Test.ProjectMoveFixture
+  import Minga.Test.ProjectMoveFixture, only: [dispatch_editor_event: 2, make_state: 1]
+  import Minga.Test.ProjectMoveSessionGate, only: [blocking_session_loop: 3]
 
   alias MingaAgent.Session
   alias MingaEditor.Agent.ProjectMove
@@ -24,17 +25,14 @@ defmodule MingaEditor.Agent.ProjectMoveDispatchTest do
       bg_folder = {:scratch, source}
       fg_folder = {:scratch, foreground}
 
-      bg =
-        start_session(
-          session_id: "background",
-          provider_opts: [working_folder: bg_folder, project_root: source]
-        )
+      owner = self()
+      bg = spawn_link(fn -> blocking_session_loop(owner, bg_folder, false) end)
+      fg = spawn_link(fn -> blocking_session_loop(owner, fg_folder, false) end)
 
-      fg =
-        start_session(
-          session_id: "foreground",
-          provider_opts: [working_folder: fg_folder, project_root: foreground]
-        )
+      on_exit(fn ->
+        send(bg, :stop)
+        send(fg, :stop)
+      end)
 
       state = make_state(dir)
 
@@ -59,15 +57,26 @@ defmodule MingaEditor.Agent.ProjectMoveDispatchTest do
       queued =
         Conversations.update(queued, "background", &Conversation.set_status(&1, unquote(status)))
 
-      moved =
+      drained =
         Enum.reduce(unquote(Macro.escape(events)), queued, fn event, acc ->
           dispatch_editor_event(acc, {:agent_event, bg, event})
         end)
-        |> await_editor_move_event()
-        |> await_editor_move_event()
+
+      assert_receive {:project_move_event,
+                      {:prepared, %{ref: ref, session: ^bg}, "background", ^target, :tool,
+                       {:ready, ^bg_folder, {:existing, ^target}}}} = prepared
+
+      executing = dispatch_editor_event(drained, prepared)
+
+      assert_receive {:project_move_event,
+                      {:moved, %{ref: ^ref, session: ^bg}, "background", ^target, :tool,
+                       {:ok, ^target, false, false}}} = committed
+
+      moved = dispatch_editor_event(executing, committed)
 
       assert Session.working_folder(bg) == {:project, target}
       assert Session.working_folder(fg) == fg_folder
+      assert {:ok, %{project_root: ^target}} = Conversations.fetch(moved, "background")
       assert Conversations.focused_id(moved) == "foreground"
       assert ProjectMove.pending_tool_moves(moved) == %{}
     end

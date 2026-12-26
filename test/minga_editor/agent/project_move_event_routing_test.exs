@@ -63,19 +63,21 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
 
     store = Path.join(dir, "session-store")
 
-    session_a =
-      start_session(
-        session_id: id_a,
-        session_store_dir: store,
-        provider_opts: [working_folder: scratch_a, project_root: dir_a]
-      )
-
-    session_b =
-      start_session(
-        session_id: id_b,
-        session_store_dir: store,
-        provider_opts: [working_folder: scratch_b, project_root: dir_b]
-      )
+    {session_a, session_b} =
+      if Keyword.get(opts, :protocol_peers, false) do
+        {start_move_peer(scratch_a), start_move_peer(scratch_b)}
+      else
+        {start_session(
+           session_id: id_a,
+           session_store_dir: store,
+           provider_opts: [working_folder: scratch_a, project_root: dir_a]
+         ),
+         start_session(
+           session_id: id_b,
+           session_store_dir: store,
+           provider_opts: [working_folder: scratch_b, project_root: dir_b]
+         )}
+      end
 
     state =
       make_state(dir)
@@ -96,6 +98,13 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       dir_a: dir_a,
       dir_b: dir_b
     }
+  end
+
+  defp start_move_peer(folder) do
+    owner = self()
+    peer = spawn_link(fn -> blocking_session_loop(owner, folder, false) end)
+    on_exit(fn -> send(peer, :stop) end)
+    peer
   end
 
   describe "editor event routing across two conversations" do
@@ -302,7 +311,11 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         state: state,
         id_a: id_a,
         session_a: session_a
-      } = setup_two_scratch_conversations(dir, files_a: [{"draft.txt", "hello"}])
+      } =
+        setup_two_scratch_conversations(dir,
+          protocol_peers: true,
+          files_a: [{"draft.txt", "hello"}]
+        )
 
       target_a = Path.join(dir, "scratch-confirm-modal-blocked")
 
@@ -370,7 +383,11 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         state: state,
         id_a: id_a,
         session_a: session_a
-      } = setup_two_scratch_conversations(dir, files_a: [{"notes.md", "notes"}])
+      } =
+        setup_two_scratch_conversations(dir,
+          protocol_peers: true,
+          files_a: [{"notes.md", "notes"}]
+        )
 
       target_a = Path.join(dir, "scratch-confirm-quit-conflict")
 
@@ -426,7 +443,11 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         state: state,
         id_a: id_a,
         session_a: session_a
-      } = setup_two_scratch_conversations(dir, files_a: [{"notes.md", "notes"}])
+      } =
+        setup_two_scratch_conversations(dir,
+          protocol_peers: true,
+          files_a: [{"notes.md", "notes"}]
+        )
 
       target_a = Path.join(dir, "stale-conflict-resume")
 
@@ -547,7 +568,11 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         state: state,
         id_a: id_a,
         session_a: session_a
-      } = setup_two_scratch_conversations(dir, files_a: [{"proto.ex", "defmodule Proto do end"}])
+      } =
+        setup_two_scratch_conversations(dir,
+          protocol_peers: true,
+          files_a: [{"proto.ex", "defmodule Proto do end"}]
+        )
 
       target_a = Path.join(dir, "scratch-app-quit-cancel")
 
@@ -3338,6 +3363,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         id_b: id_b
       } =
         setup_two_scratch_conversations(dir,
+          protocol_peers: true,
           files_a: [{"proto.ex", "defmodule ProtoBgStop do end"}]
         )
 
@@ -3397,6 +3423,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         id_a: id_a
       } =
         setup_two_scratch_conversations(dir,
+          protocol_peers: true,
           files_a: [{"proto.ex", "defmodule ProtoDeletePrompt do end"}]
         )
 
