@@ -234,6 +234,8 @@ enum StoryboardCapture {
                 })
         window.contentView = host
         window.setContentSize(NSSize(width: size.width, height: size.height))
+        host.layoutSubtreeIfNeeded()
+        host.displayIfNeeded()
         if tooltip {
             try await presentTooltipWindow(window)
         } else {
