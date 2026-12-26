@@ -4466,6 +4466,105 @@ defmodule MingaEditor.OnboardingPersistenceTest do
     end
   end
 
+  test "saved config.exs with cleared gui_settings.exs persists across a fresh BEAM process" do
+    dir = tmp_dir()
+    xdg_config = Path.join(dir, "xdg")
+    minga_cfg_dir = Path.join(xdg_config, "minga")
+    File.mkdir_p!(minga_cfg_dir)
+    cfg_file = Path.join(minga_cfg_dir, "config.exs")
+    gui_file = Path.join(minga_cfg_dir, "gui_settings.exs")
+
+    File.write!(
+      gui_file,
+      "use Minga.Config\nset :theme, :catppuccin_latte\nset :agent_sandbox_enabled, false\n"
+    )
+
+    writer = start_supervised!({Writer, name: nil, path: gui_file})
+
+    st =
+      open_setup(persistence_state(),
+        origin: :first_run,
+        config_path: cfg_file,
+        gui_settings_path: gui_file,
+        steps: Onboarding.enabled_steps(:macos),
+        loader_server: nil,
+        route_registry: nil,
+        credential_opts: [config_dir: dir],
+        oauth_path: Path.join(dir, "oauth.json"),
+        probe_async?: false
+      )
+      |> OnboardingCommands.set_editing_model(:cua)
+      |> OnboardingCommands.set_theme(:astrodark)
+      |> OnboardingCommands.set_font_size(15)
+      |> OnboardingCommands.set_mcp_server(:read_only)
+      |> OnboardingCommands.set_agent_approval(:destructive)
+      |> OnboardingCommands.set_sandbox_enabled(true)
+      |> OnboardingCommands.toggle_extension("git_extended")
+      |> OnboardingCommands.finish(
+        writer_server: writer,
+        loader_server: nil,
+        async?: false,
+        live_mcp_mode_fun: fn -> :off end,
+        restart_reason_fun: fn _src ->
+          "Extension declarations changed; restart Minga to apply."
+        end
+      )
+
+    assert current_onboarding(st).finish.apply_outcome == :saved_for_next_launch
+    overlay = File.read!(gui_file)
+    refute overlay =~ "catppuccin_latte"
+    refute overlay =~ "agent_sandbox_enabled"
+
+    ebins =
+      Path.wildcard(Path.join(File.cwd!(), "_build/test/lib/*/ebin"))
+      |> Enum.flat_map(fn dir_path -> ["-pa", dir_path] end)
+
+    script = """
+    Application.put_env(:minga, :start_editor, false)
+    Application.put_env(:minga, :backend, :headless)
+    Application.put_env(:minga, :start_extension_installs, false)
+    {:ok, _} = Minga.Config.Options.start_link([])
+    {:ok, _} = Minga.Command.Registry.start_link([])
+    {:ok, _} = Minga.Keymap.Active.start_link([])
+    {:ok, _} = Minga.Keymap.Scope.Registry.start_link([])
+    {:ok, _} = Minga.Tool.Recipe.Registry.start_link([])
+    {:ok, _} = Minga.Extension.ContributionCleanup.start_link([])
+    {:ok, _} = Minga.Config.ThemeRegistry.start_link([])
+    :ok = Minga.Config.ThemeRegistry.register_themes(%{astrodark: :builtin_stub}, :builtin)
+    {:ok, _} = Minga.Extension.ArtifactGenerationState.start_link([])
+    {:ok, _} = Minga.Extension.ArtifactAdmission.start_link([])
+    {:ok, _} = Minga.Extension.Registry.start_link([])
+    {:ok, _} = Minga.Config.Loader.start_link([])
+    result = %{
+      editing_model: Minga.Config.Options.get(:editing_model),
+      theme: Minga.Config.Options.get(:theme),
+      font_size: Minga.Config.Options.get(:font_size),
+      mcp_server: Minga.Config.Options.get(:mcp_server),
+      agent_tool_approval: Minga.Config.Options.get(:agent_tool_approval),
+      agent_sandbox_enabled: Minga.Config.Options.get(:agent_sandbox_enabled),
+      has_git_extended: match?({:ok, _}, Minga.Extension.Registry.get(:minga_git_extended)),
+      load_error: Minga.Config.Loader.load_error()
+    }
+    IO.puts("PERSIST:" <> inspect(result))
+    """
+
+    {output, exit_code} =
+      System.cmd("elixir", ebins ++ ["-e", script],
+        stderr_to_stdout: true,
+        env: [{"XDG_CONFIG_HOME", xdg_config}]
+      )
+
+    assert exit_code == 0, "fresh process failed: #{output}"
+    assert output =~ "editing_model: :cua"
+    assert output =~ "theme: :astrodark"
+    assert output =~ "font_size: 15"
+    assert output =~ "mcp_server: :read_only"
+    assert output =~ "agent_tool_approval: :destructive"
+    assert output =~ "agent_sandbox_enabled: true"
+    assert output =~ "has_git_extended: true"
+    assert output =~ "load_error: nil"
+  end
+
   describe "first-run Home composer focus" do
     test "completing first-run setup with CUA focuses the Home composer for immediate typing" do
       dir = tmp_dir()

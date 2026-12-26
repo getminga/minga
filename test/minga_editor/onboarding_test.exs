@@ -8,7 +8,6 @@ defmodule MingaEditor.OnboardingTest do
   alias Minga.Protocol.Opcodes
   alias MingaEditor.Commands
   alias MingaEditor.Commands.Onboarding, as: OnboardingCommands
-  alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Frontend.Protocol.GUI, as: ProtocolGUI
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Input.Onboarding, as: OnboardingInput
@@ -1337,6 +1336,186 @@ defmodule MingaEditor.OnboardingTest do
       assert onb_unsequenced.font_family == "JetBrains Mono"
       refute onb_unsequenced.custom_font_selected?
     end
+  end
+
+  test "finishes onboarding, opens *home*, and sends the first prompt through a stand-in provider" do
+    test_pid = self()
+    dir = tmp_dir()
+    config_path = Path.join(dir, "config.exs")
+    gui_path = Path.join(dir, "gui_settings.exs")
+    writer = start_supervised!({Writer, name: nil, path: gui_path})
+    events = __MODULE__.HomeJourneyEvents
+    start_supervised!({Minga.Events, name: events})
+    opts = start_supervised!({Options, name: nil, events_registry: events})
+    sessions = start_supervised!({DynamicSupervisor, strategy: :one_for_one})
+
+    manager =
+      start_supervised!({MingaAgent.SessionManager, name: nil, session_supervisor: sessions})
+
+    {:ok, _} = Options.set(opts, :agent_provider, :auto)
+    {:ok, _} = Options.set(opts, :agent_model, "openai:gpt-other")
+
+    resolver_opts = [
+      backend_spec: MingaAgent.ProviderPacks.Native.spec(),
+      credential_snapshot: MingaAgent.Credentials.Snapshot.new(%{"openai" => :env}, nil),
+      models: [
+        native_test_model("gpt-other", "GPT Other"),
+        native_test_model("gpt-native", "GPT Native")
+      ],
+      providers: [%{id: :openai, runtime: %{"base_url" => "https://api.openai.example/v1"}}]
+    ]
+
+    ctx =
+      start_editor("",
+        empty: true,
+        project_root: dir,
+        home: [place: :project, recents: [], git: nil],
+        options_server: opts,
+        events_registry: events,
+        agent_session_manager: manager,
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: [
+          credential_opts: [
+            env: %{"OPENAI_API_KEY" => "fixture-openai-key"},
+            credentials_reader: fn _path -> {:ok, %{}} end
+          ],
+          model_resolver_opts: resolver_opts,
+          config: %MingaAgent.Config{tool_approval: :none},
+          max_retries: 0,
+          llm_client: fn model, messages, _opts ->
+            send(test_pid, {:first_prompt_received, model, messages})
+            stream_text_reply("Welcome to Home")
+          end
+        ]
+      )
+
+    st =
+      open_setup(state(ctx),
+        origin: :first_run,
+        config_path: config_path,
+        gui_settings_path: gui_path,
+        steps: Onboarding.enabled_steps(:macos),
+        loader_server: nil,
+        route_registry: nil,
+        credential_opts: [config_dir: dir],
+        oauth_path: Path.join(dir, "oauth.json"),
+        probe_async?: false
+      )
+      |> OnboardingCommands.set_theme(:astrodark)
+      |> OnboardingCommands.set_agent_approval(:destructive)
+      |> OnboardingCommands.finish(
+        writer_server: writer,
+        loader_server: nil,
+        async?: false
+      )
+
+    assert current_onboarding(st).finish.phase == :completed
+    assert current_onboarding(st).finish.can_open_home?
+
+    st = OnboardingCommands.open_home(st)
+    assert st.shell_runtime.state.modal == :none
+    Minga.Test.Call.replace_state(ctx.editor, fn _old -> st end)
+
+    send_gui_action_sync(ctx, {:surface_action, 192, 1, "pick_model", 0})
+
+    picker_state =
+      wait_until(ctx, &picker_has_gpt_native?/1, message: "GPT Native did not appear")
+
+    {:picker, %{picker_ui: pui}} = picker_state.shell_runtime.state.modal
+
+    {idx, _i, _item} =
+      Enum.find(pui.activation_offer.items, fn {_id, _idx, item} ->
+        item.label == "GPT Native"
+      end)
+
+    send_gui_action_sync(ctx, {:picker_item_activate, pui.activation_offer.generation, idx})
+
+    send_gui_action_sync(
+      ctx,
+      {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Hello from onboarding"}
+    )
+
+    send_gui_action_sync(ctx, {:surface_action, 192, 1, "composer_submit", 0})
+
+    assert_receive {:first_prompt_received, %LLMDB.Model{provider_model_id: "gpt-native"},
+                    messages}
+
+    assert Enum.any?(messages, fn
+             %ReqLLM.Message{role: :user, content: parts} ->
+               Enum.any?(
+                 parts,
+                 &match?(
+                   %ReqLLM.Message.ContentPart{type: :text, text: "Hello from onboarding"},
+                   &1
+                 )
+               )
+
+             _ ->
+               false
+           end)
+
+    assert state(ctx).workspace.launchpad != nil
+  end
+
+  defp picker_has_gpt_native?(%{
+         shell_runtime: %{
+           state: %{modal: {:picker, %{picker_ui: %{activation_offer: %{items: items}}}}}
+         }
+       }) do
+    Enum.any?(items, fn {_id, _idx, item} -> item.label == "GPT Native" end)
+  end
+
+  defp picker_has_gpt_native?(_state), do: false
+
+  defp native_test_model(model_id, display_name) do
+    %{
+      id: "openai/#{model_id}",
+      provider: :openai,
+      name: display_name,
+      provider_model_id: model_id,
+      aliases: [],
+      deprecated: false,
+      retired: false,
+      catalog_only: false,
+      modalities: %{"input" => ["text"], "output" => ["text"]},
+      capabilities: %{
+        "tools" => %{"enabled" => true},
+        "streaming" => %{"text" => true}
+      },
+      limits: %{"context" => 200_000, "input" => nil, "output" => 8_192},
+      execution: %{
+        text: %{
+          supported: true,
+          family: "openai_chat_compatible",
+          wire_protocol: "openai_chat",
+          transport: "http",
+          provider_model_id: model_id,
+          base_url: "https://api.openai.example/v1",
+          path: "/chat/completions"
+        }
+      },
+      extra: %{"reasoning_options" => []},
+      cost: %{}
+    }
+  end
+
+  defp stream_text_reply(text) do
+    {:ok, metadata_handle} =
+      ReqLLM.StreamResponse.MetadataHandle.start_link(fn ->
+        %{usage: %{input_tokens: 1, output_tokens: 1}, finish_reason: :stop}
+      end)
+
+    {:ok,
+     %ReqLLM.StreamResponse{
+       stream: [
+         ReqLLM.StreamChunk.text(text),
+         ReqLLM.StreamChunk.meta(%{finish_reason: :stop, terminal?: true})
+       ],
+       metadata_handle: metadata_handle,
+       cancel: fn -> :ok end,
+       model: %LLMDB.Model{provider: :openai, id: "gpt-native", model: "gpt-native"},
+       context: ReqLLM.Context.new([])
+     }}
   end
 
   defp state(ctx), do: Minga.Test.Call.state(ctx.editor)
