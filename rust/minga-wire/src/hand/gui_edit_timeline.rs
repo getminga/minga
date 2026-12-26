@@ -2,11 +2,27 @@
 //!
 //! The agent's changed-file timeline (docs/GUI_PROTOCOL.md, 0x9B): `visible(u8) + viewing_index(u16)`, `entry_count(u8)` entries of `index(u8) + tool_name(string8) + timestamp_delta(u32)`, `file_count(u8)` files of `path(string16) + entry_count(u8) + lines_added(u32) + lines_removed(u32) + review_status(u8)`, and, only when `visible` is 1, `generation(u32)` and one `entry_id(string16)` per entry, in the same order. A hidden timeline keeps its entries and files and omits the identity trailer, so `visible` decodes to `TimelineVisibility`.
 //!
-//! Its `command_fields` entry is marked `prefix = true` and describes everything before the trailer, which `generated::decode::decode_gui_edit_timeline_prefix` reads. The schema format cannot say that the entry ids are counted by the entries array, so the trailer is read here.
+//! Prefix fields and entry/file lists are read directly here so the decoder does not depend on generated prefix decoders.
 
 use crate::codec::{Cursor, ErrorKind};
-use crate::generated::decode::decode_gui_edit_timeline_prefix;
-use crate::generated::messages::{EditTimelineEntry, EditTimelineFile};
+
+/// One entry in the edit timeline.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EditTimelineEntry {
+    pub index: u8,
+    pub tool_name: Vec<u8>,
+    pub timestamp_delta: u32,
+}
+
+/// One file summarized in the edit timeline.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EditTimelineFile {
+    pub path: Vec<u8>,
+    pub entry_count: u8,
+    pub lines_added: u32,
+    pub lines_removed: u32,
+    pub review_status: u8,
+}
 
 /// One decoded `gui_edit_timeline` command.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -36,23 +52,127 @@ pub enum TimelineVisibility {
 /// Decodes the body of one `gui_edit_timeline` command. `cursor` starts after the opcode and its length, and its bytes end where the command ends; a decoder that stops short of that end fails with `ErrorKind::TrailingBytes`.
 pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiEditTimeline, ErrorKind> {
     let start = cursor.pos;
-    let prefix = match decode_gui_edit_timeline_prefix(cursor) {
+    let visible = match cursor.read_u8() {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    if prefix.visible > 1 {
+    let viewing_index = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let entries = match read_entries(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let files = match read_files(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    if visible > 1 {
         cursor.pos = start;
         return Err(ErrorKind::UnknownEnumValue);
     }
-    let visibility = match read_visibility(cursor, prefix.visible == 1, prefix.entries.len()) {
+    let visibility = match read_visibility(cursor, visible == 1, entries.len()) {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
     Ok(GuiEditTimeline {
-        viewing_index: prefix.viewing_index,
-        entries: prefix.entries,
-        files: prefix.files,
+        viewing_index,
+        entries,
+        files,
         visibility,
+    })
+}
+
+fn read_entries(cursor: &mut Cursor<'_>) -> Result<Vec<EditTimelineEntry>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    // An entry is at least index(1) + tool_name len(1) + timestamp_delta(4).
+    if count > cursor.remaining() / 6 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut entries = Vec::with_capacity(count);
+    let mut index = 0;
+    while index < count {
+        match decode_entry(cursor) {
+            Ok(v) => entries.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(entries)
+}
+
+fn decode_entry(cursor: &mut Cursor<'_>) -> Result<EditTimelineEntry, ErrorKind> {
+    let index = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let tool_name = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let timestamp_delta = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(EditTimelineEntry {
+        index,
+        tool_name,
+        timestamp_delta,
+    })
+}
+
+fn read_files(cursor: &mut Cursor<'_>) -> Result<Vec<EditTimelineFile>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    // A file is at least path len(2) + entry_count(1) + lines_added(4) + lines_removed(4) + review_status(1).
+    if count > cursor.remaining() / 12 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut files = Vec::with_capacity(count);
+    let mut index = 0;
+    while index < count {
+        match decode_file(cursor) {
+            Ok(v) => files.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(files)
+}
+
+fn decode_file(cursor: &mut Cursor<'_>) -> Result<EditTimelineFile, ErrorKind> {
+    let path = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let entry_count = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let lines_added = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let lines_removed = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let review_status = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(EditTimelineFile {
+        path,
+        entry_count,
+        lines_added,
+        lines_removed,
+        review_status,
     })
 }
 
@@ -98,8 +218,25 @@ fn read_entry_ids(cursor: &mut Cursor<'_>, count: usize) -> Result<Vec<Vec<u8>>,
 /// The decoded command as the golden fixtures key it: `Generation` and `EntryIds` appear only when visible. The counts are framing and stay out.
 #[cfg(test)]
 pub fn golden(value: &GuiEditTimeline) -> crate::generated::golden::GoldenValue {
-    use crate::generated::golden::{
-        GoldenValue, golden_edit_timeline_entry, golden_edit_timeline_file,
+    use crate::generated::golden::GoldenValue;
+    let entry = |e: &EditTimelineEntry| {
+        GoldenValue::Map(vec![
+            ("Index", GoldenValue::Int(u64::from(e.index))),
+            ("ToolName", GoldenValue::Bytes(e.tool_name.clone())),
+            (
+                "TimestampDelta",
+                GoldenValue::Int(u64::from(e.timestamp_delta)),
+            ),
+        ])
+    };
+    let file = |f: &EditTimelineFile| {
+        GoldenValue::Map(vec![
+            ("Path", GoldenValue::Bytes(f.path.clone())),
+            ("EntryCount", GoldenValue::Int(u64::from(f.entry_count))),
+            ("LinesAdded", GoldenValue::Int(u64::from(f.lines_added))),
+            ("LinesRemoved", GoldenValue::Int(u64::from(f.lines_removed))),
+            ("ReviewStatus", GoldenValue::Int(u64::from(f.review_status))),
+        ])
     };
     let mut fields = vec![
         (
@@ -115,17 +252,11 @@ pub fn golden(value: &GuiEditTimeline) -> crate::generated::golden::GoldenValue 
         ),
         (
             "Entries",
-            GoldenValue::List(
-                value
-                    .entries
-                    .iter()
-                    .map(golden_edit_timeline_entry)
-                    .collect(),
-            ),
+            GoldenValue::List(value.entries.iter().map(entry).collect()),
         ),
         (
             "Files",
-            GoldenValue::List(value.files.iter().map(golden_edit_timeline_file).collect()),
+            GoldenValue::List(value.files.iter().map(file).collect()),
         ),
     ];
     if let TimelineVisibility::Visible {
