@@ -281,6 +281,49 @@ defmodule Minga.Git.RepoTest do
     end
   end
 
+  test "expands 5,001 collapsed directories into a complete snapshot and Home count", %{
+    tmp_dir: dir
+  } do
+    events_registry = start_events_registry()
+    directories = Enum.map(0..5_000, &"dir_#{&1}/")
+    files = Enum.map(directories, &(&1 <> "f.ex"))
+
+    GitStub.set_root(dir, dir)
+    GitStub.set_branch(dir, "main")
+
+    GitStub.set_status(
+      dir,
+      Enum.map(directories, &%StatusEntry{path: &1, status: :untracked, staged: false})
+    )
+
+    GitStub.set_untracked_files(dir, fn requested ->
+      {:ok, Enum.map(requested, &(&1 <> "f.ex"))}
+    end)
+
+    on_exit(fn -> GitStub.clear(dir) end)
+
+    repo = start_repo(dir, events_registry: events_registry)
+    assert :ok = Repo.await_refresh(repo)
+
+    assert %StatusSnapshot{entries: entries, entries_complete?: true, degraded?: false} =
+             Repo.status_snapshot(repo)
+
+    assert Enum.sort(Enum.map(entries, &{&1.path, &1.status})) ==
+             Enum.sort(Enum.map(files, &{&1, :untracked}))
+
+    home =
+      MingaEditor.State.Launchpad.new(
+        project_root: dir,
+        place: :project,
+        recents: ["dir_1/f.ex"],
+        projects: [],
+        events_registry: events_registry
+      )
+
+    assert %{branch: "main", changed: 5_001} = home.git
+    assert home.git_statuses[Path.join(dir, "dir_1/f.ex")] == "?"
+  end
+
   describe "summary" do
     setup %{tmp_dir: dir} do
       events_registry = start_events_registry()

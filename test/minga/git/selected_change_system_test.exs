@@ -19,8 +19,14 @@ defmodule Minga.Git.SelectedChangeSystemTest do
     {"GIT_COMMITTER_EMAIL", "test@test.com"}
   ]
 
-  setup %{tmp_dir: root} do
+  setup_all do
+    root = Minga.Test.TempDir.create!()
     git!(root, ["init", "-q"])
+    %{git_template: Path.join(root, ".git")}
+  end
+
+  setup %{tmp_dir: root, git_template: git_template} do
+    File.cp_r!(git_template, Path.join(root, ".git"))
     :ok
   end
 
