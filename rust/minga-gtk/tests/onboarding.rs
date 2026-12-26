@@ -3278,6 +3278,7 @@ fn child() {
         apply_outcome: OnboardingApplyOutcome::Pending,
         status_text: b"Save failed".to_vec(),
         recovery_text: b"Disk full".to_vec(),
+        restart_summary: Vec::new(),
         can_retry: 1,
         can_open_home: 0,
         can_continue_to_home: 0,
