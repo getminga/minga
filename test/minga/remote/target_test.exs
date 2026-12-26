@@ -67,4 +67,37 @@ defmodule Minga.Remote.TargetTest do
     assert %Target{server_name: "dev@box", server_entry: %{name: "box"}} =
              Target.from_session_url(no_port_url, config_path)
   end
+
+  test "round-trips IPv6 hosts with explicit ports and refuses bare-host fallback", %{
+    tmp_dir: dir
+  } do
+    config_path = Path.join(dir, "servers.exs")
+    cookie = String.duplicate("c", 32) |> String.to_atom()
+
+    :ok =
+      Config.upsert(config_path, %{
+        name: "::1",
+        node: :"minga_server@100.64.0.1",
+        cookie: cookie
+      })
+
+    :ok =
+      Config.upsert(config_path, %{
+        name: "dev@[::1]:2222",
+        node: :"minga_server@100.64.0.2",
+        cookie: cookie
+      })
+
+    # Explicit port 22 must not fall back to bare IPv6 host "::1".
+    assert {:ok, %Target{server_name: "dev@[::1]:22", server_entry: nil}} =
+             Target.resolve("ssh://dev@[::1]:22", config_path)
+
+    # Exact match for bracketed IPv6 host with explicit port resolves cleanly.
+    assert {:ok,
+            %Target{
+              server_name: "dev@[::1]:2222",
+              ssh_url: %SessionURL{user: "dev", host: "::1", port: 2222},
+              server_entry: %{name: "dev@[::1]:2222"}
+            }} = Target.resolve("dev@[::1]:2222", config_path)
+  end
 end

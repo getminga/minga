@@ -198,16 +198,29 @@ defmodule MingaEditor.Commands.Onboarding.Integrations do
     targets = resolve_targets(ctx, saved_mode)
     reduction_needed? = IntegrationsState.reduction?(live_mode, saved_mode)
     confirm_held? = ctx.retry? and ctx.mcp_registration_held?
+    increase? = IntegrationsState.increase?(live_mode, saved_mode)
+    applied? = match?({:ok, %FinishResult{apply_outcome: :applied}}, base_outcome)
 
     cond do
       reduction_needed? or confirm_held? ->
         enforce_and_maybe_register(base_outcome, ctx, saved_mode, targets)
 
-      IntegrationsState.increase?(live_mode, saved_mode) and restart_pending? ->
+      increase? and restart_pending? ->
         register_with_restart_note(base_outcome, ctx, live_mode, saved_mode, targets)
 
-      IntegrationsState.increase?(live_mode, saved_mode) ->
+      increase? and applied? ->
         apply_live_increase_and_register(base_outcome, ctx, live_mode, saved_mode, targets)
+
+      increase? ->
+        # Reload was rejected or partially applied: keep live MCP access unchanged and preserve the reload error.
+        {base_outcome,
+         %{
+           harness_entries: [],
+           live_mode: live_mode,
+           error: nil,
+           held?: false,
+           pending_targets: []
+         }}
 
       true ->
         maybe_register_harnesses(
@@ -265,12 +278,14 @@ defmodule MingaEditor.Commands.Onboarding.Integrations do
     node_label = Map.get(info, :node, "remote node")
     message = "Connected remote host #{host_id} (#{node_label})."
     Minga.Log.info(:distribution, message)
+    Minga.API.message(message)
     NoticeWorkflow.publish(state, message)
   end
 
   def handle_remote_bootstrap_result(state, host_id, {:error, reason}) when is_binary(host_id) do
     message = "Remote setup failed for #{host_id}: #{format_bootstrap_error(reason)}"
     Minga.Log.warning(:distribution, message)
+    Minga.API.message(message)
     NoticeWorkflow.publish(state, message)
   end
 
@@ -407,7 +422,14 @@ defmodule MingaEditor.Commands.Onboarding.Integrations do
         ) :: {FinishRunner.outcome(), mcp_step_meta()}
   defp register_with_restart_note(base_outcome, ctx, live_mode, saved_mode, targets) do
     {harness_entries, counts} = run_harness_apply(ctx, targets)
-    restart_note = restart_mode_summary(live_mode, saved_mode, base_restart_summary(base_outcome))
+
+    restart_note =
+      restart_mode_summary(
+        live_mode,
+        saved_mode,
+        base_restart_summary(base_outcome),
+        targets != []
+      )
 
     outcome =
       build_combined_outcome(base_outcome, counts, restart_note, true, live_mode, saved_mode)
@@ -672,11 +694,16 @@ defmodule MingaEditor.Commands.Onboarding.Integrations do
   @spec restart_mode_summary(
           IntegrationsState.mcp_mode(),
           IntegrationsState.mcp_mode(),
-          String.t()
+          String.t(),
+          boolean()
         ) :: String.t()
-  defp restart_mode_summary(live_mode, saved_mode, existing) do
+  defp restart_mode_summary(live_mode, saved_mode, existing, wrote_harnesses?) do
     mcp_note =
-      "Harness settings were written for #{IntegrationsState.mode_label(saved_mode)} mode, while the live MCP server remains #{IntegrationsState.mode_label(live_mode)} until restart."
+      if wrote_harnesses? do
+        "Harness settings were written for #{IntegrationsState.mode_label(saved_mode)} mode, while the live MCP server remains #{IntegrationsState.mode_label(live_mode)} until restart."
+      else
+        "Live MCP server remains #{IntegrationsState.mode_label(live_mode)} until restart (requested #{IntegrationsState.mode_label(saved_mode)} mode)."
+      end
 
     if existing == "", do: mcp_note, else: "#{mcp_note} #{existing}"
   end

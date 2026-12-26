@@ -15,7 +15,7 @@ defmodule MingaEditor.OnboardingStep4Test do
 
   describe "per-platform step gating and managed-block hydration (AC 1)" do
     test "keeps :integrations out of default enabled_steps on :macos and :gtk4 while opt-in works" do
-      assert Onboarding.enabled_steps(:macos) == [:keys, :appearance]
+      assert Onboarding.enabled_steps(:macos) == [:keys, :appearance, :ai]
       assert Onboarding.enabled_steps(:gtk4) == [:keys, :appearance, :ai]
 
       ctx = start_editor("")
@@ -171,6 +171,126 @@ defmodule MingaEditor.OnboardingStep4Test do
       assert finish.restart_summary =~ "remains off until restart"
       assert finish.restart_summary =~ "read-only"
       assert finish.can_open_home?
+    end
+
+    test "mode increase waiting for restart with no harnesses does not claim harnesses were written" do
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st =
+        open_step4(st,
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_mcp_server(:read_only)
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: nil,
+          async?: false,
+          restart_reason_fun: fn _src ->
+            "Extension declarations changed; restart Minga to apply."
+          end,
+          live_mcp_mode_fun: fn -> :off end,
+          reconfigure_mcp_fun: fn _mode -> {:ok, :read_only} end
+        )
+
+      finish = current_onboarding(st).finish
+      assert finish.phase == :completed
+      assert finish.apply_outcome == :saved_for_next_launch
+      refute finish.restart_summary =~ "Harness settings were written"
+      assert finish.restart_summary =~ "remains off until restart"
+      assert finish.restart_summary =~ "read-only"
+    end
+
+    test "mode increase does not reconfigure live MCP or hide reload error when reload is rejected" do
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+      test_pid = self()
+
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st =
+        open_step4(st,
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_mcp_server(:sessions)
+        |> OnboardingCommands.toggle_mcp_harness("cursor")
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: nil,
+          async?: false,
+          reload_fun: fn -> {:rejected, "syntax error in after.exs"} end,
+          live_mcp_mode_fun: fn -> :off end,
+          reconfigure_mcp_fun: fn mode ->
+            send(test_pid, {:unexpected_reconfigure, mode})
+            {:ok, mode}
+          end,
+          mcp_apply_fun: fn targets, _opts ->
+            send(test_pid, {:unexpected_mcp_apply, targets})
+            {:ok, %{"harnesses" => []}}
+          end
+        )
+
+      refute_receive {:unexpected_reconfigure, _}
+      refute_receive {:unexpected_mcp_apply, _}
+
+      finish = current_onboarding(st).finish
+      assert finish.phase == :failed
+      assert finish.apply_outcome == :rejected
+      assert finish.recovery_text =~ "syntax error in after.exs"
+      assert current_onboarding(st).integrations.mcp_live_mode == :off
+    end
+
+    test "mode increase does not reconfigure live MCP or hide reload error when reload partially fails" do
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+      test_pid = self()
+
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st =
+        open_step4(st,
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_mcp_server(:sessions)
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: nil,
+          async?: false,
+          reload_fun: fn -> {:evaluated, {:error, "route boom"}, :eval_failed, nil} end,
+          live_mcp_mode_fun: fn -> :off end,
+          reconfigure_mcp_fun: fn mode ->
+            send(test_pid, {:unexpected_reconfigure, mode})
+            {:ok, mode}
+          end
+        )
+
+      refute_receive {:unexpected_reconfigure, _}
+
+      finish = current_onboarding(st).finish
+      assert finish.phase == :failed
+      assert finish.apply_outcome == :partially_applied
+      assert finish.recovery_text =~ "route boom"
+      assert current_onboarding(st).integrations.mcp_live_mode == :off
     end
 
     test "Sessions -> Read-only alongside extension change confirms reduced mode BEFORE registration" do
