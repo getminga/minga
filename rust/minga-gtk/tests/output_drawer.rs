@@ -91,7 +91,7 @@ impl Session {
         let minga_reference::FrameEnd::Commit(end) = frame.end() else {
             unreachable!("committed test frame")
         };
-        let (status, staged) = self.model.apply_checked(
+        let (status, staged) = self.model.apply_staged(
             &Frame {
                 begin: frame.begin(),
                 commands: frame.commands(),

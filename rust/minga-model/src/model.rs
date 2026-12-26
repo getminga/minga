@@ -8,7 +8,9 @@ use imbl::OrdMap;
 
 use crate::connection::{Delivery, FailureCause};
 use crate::conversation::Conversation;
-use crate::frame::{Decision, Frame, FrameEnd, Status, status, validate};
+use crate::frame::{
+    Decision, Fault, Frame, FrameEnd, Status, missing_reference, resource_refusal, status, validate,
+};
 use crate::pure::text::checked_text;
 use crate::window::Window;
 use minga_wire::generated::enums::FrameRejectionReason;
@@ -179,6 +181,31 @@ impl Model {
         (answer, kept)
     }
 
+    /// Publishes the model and companion frontend state together. Unlike a plain rejection, a typed retained-reference miss names the window for delta recovery.
+    pub fn apply_staged<T>(
+        &mut self,
+        incoming: &Frame<'_>,
+        stage: impl FnOnce(&Committed, &Frame<'_>) -> Result<T, Fault>,
+    ) -> (Option<Status>, Option<T>) {
+        let last_applied = self.committed.last_applied_frame_seq();
+        let (decision, checked, kept) = match validate(&self.committed, incoming) {
+            Decision::Publish(next) => match stage(&next, incoming) {
+                Ok(kept) => (Decision::Publish(next), Ok(()), Some(kept)),
+                Err(Fault::Reject(reason)) => (Decision::Publish(next), Err(reason), None),
+                Err(Fault::MissingReference { window_id }) => (
+                    missing_reference(incoming.is_keyframe(), window_id),
+                    Ok(()),
+                    None,
+                ),
+            },
+            other => (other, Ok(()), None),
+        };
+        (
+            self.publish(incoming, last_applied, decision, checked),
+            kept,
+        )
+    }
+
     #[cfg(test)]
     pub(crate) fn apply_with_limits(
         &mut self,
@@ -218,21 +245,21 @@ impl Model {
         answer
     }
 
-    /// Handles one item from the connection (`crate::connection::Delivery`) and returns the message to queue for it. A frame is applied; a transaction that did not decode goes through `apply` too, so it gets the same answer as any broken frame, including no answer when its generation is older; commands outside a transaction change nothing the model holds.
+    /// Handles one item from the connection (`crate::connection::Delivery`) and returns the message to queue for it. A failed transaction is answered on the committed base, including no answer when its generation is older. Commands outside a transaction change nothing the model holds.
     ///
     /// A frontend with no state beside the model can use `connection.deliver(|item| Handled::new(model.handle(&item)))`. The GTK app calls `handle_checked` instead, with `Chrome::stage` as the check (`rust/minga-gtk/src/app.rs`), so its chrome publishes with the model or not at all.
     pub fn handle(&mut self, delivery: &Delivery) -> Option<Outbound> {
         self.handle_checked(delivery, |_, _| Ok(())).0
     }
 
-    /// Handles one item as `handle` does, running `check` as `apply_checked` does for a frame that would publish. The second value is `Some` exactly when a frame was published; a transaction that did not decode and commands outside a transaction never run `check`.
+    /// Handles one item as `handle` does, running `check` as `apply_staged` does for a frame that would publish. The second value is `Some` exactly when a frame was published; failed transactions and commands outside a transaction never run `check`.
     pub fn handle_checked<T>(
         &mut self,
         delivery: &Delivery,
-        check: impl FnOnce(&Committed, &Frame<'_>) -> Result<T, FrameRejectionReason>,
+        check: impl FnOnce(&Committed, &Frame<'_>) -> Result<T, Fault>,
     ) -> (Option<Outbound>, Option<T>) {
         let (status, kept) = match delivery {
-            Delivery::Frame(frame) => self.apply_checked(
+            Delivery::Frame(frame) => self.apply_staged(
                 &Frame {
                     begin: &frame.begin,
                     commands: &frame.commands,
@@ -244,15 +271,20 @@ impl Model {
                 let Some(begin) = failure.begin.as_ref() else {
                     return (None, None);
                 };
-                let end = match failure.cause {
-                    FailureCause::Decode(_) => FrameEnd::DecodeFailure,
-                    FailureCause::Truncated => FrameEnd::Truncated,
-                };
-                let status = self.apply(&Frame {
+                let frame = Frame {
                     begin,
                     commands: &[],
-                    end,
-                });
+                    end: match failure.cause {
+                        FailureCause::Decode(_) => FrameEnd::DecodeFailure,
+                        FailureCause::Truncated | FailureCause::ResourcePolicy => {
+                            FrameEnd::Truncated
+                        }
+                    },
+                };
+                let status = match failure.cause {
+                    FailureCause::ResourcePolicy => resource_refusal(&self.committed, &frame),
+                    _ => self.apply(&frame),
+                };
                 (status, None)
             }
             Delivery::Commands(_) => (None, None),

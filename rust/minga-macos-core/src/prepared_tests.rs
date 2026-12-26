@@ -1,7 +1,9 @@
 //! Settling a packet ahead of time on a fork (the reader thread) and installing it into the session (the main thread) must leave the session exactly where settling it the ordinary way would, and must refuse a step settled on any other state.
 
 use minga_frontend_core::Effect;
-use minga_model::connection::Delivery;
+use minga_model::connection::{Delivery, TransactionLimits};
+use minga_wire::MAX_PACKET_BYTES;
+use minga_wire::generated::enums::{FrameRejectionDisposition, FrameRejectionReason};
 
 use crate::state::{MingaCore, PreparedPacket, SettleStep, SettledStatus};
 use crate::stream::PacketAssembler;
@@ -24,14 +26,14 @@ fn delta(frame_seq: u32, base: u32, text: &[u8]) -> Vec<u8> {
     frame
 }
 
-fn deliveries(payload: &[u8]) -> (Vec<Delivery>, Vec<(u32, u32)>) {
+fn deliveries(payload: &[u8]) -> Vec<Delivery> {
     let mut framer = PacketAssembler::default();
     framer.push(&packet4(payload));
     let packet = framer
         .next_packet()
         .expect("frames")
         .expect("a whole packet");
-    (packet.deliveries, packet.over_budget)
+    packet.deliveries
 }
 
 /// What one settlement produced, comparable across the two paths.
@@ -44,8 +46,7 @@ struct Outcome {
 
 /// Settles `payload` the ordinary way: received, then stepped until exhausted.
 fn settle_ordinarily(core: &mut MingaCore, payload: &[u8]) -> Vec<Outcome> {
-    let (deliveries, over_budget) = deliveries(payload);
-    core.receive_packet(deliveries, over_budget);
+    core.receive(deliveries(payload));
     let mut outcomes = Vec::new();
     loop {
         let step = core.settle_step();
@@ -62,8 +63,7 @@ fn settle_ordinarily(core: &mut MingaCore, payload: &[u8]) -> Vec<Outcome> {
 
 /// Prepares `payload` on a fork of `core` and installs every step, as the main thread does on the fast path.
 fn prepare_and_install(core: &mut MingaCore, payload: &[u8]) -> (PreparedPacket, Vec<Outcome>) {
-    let (deliveries, over_budget) = deliveries(payload);
-    let mut packet = core.fork().prepare(deliveries, over_budget);
+    let mut packet = core.fork().prepare(deliveries(payload));
     let mut outcomes = Vec::new();
     for index in 0..packet.steps().len() {
         assert!(
@@ -122,8 +122,7 @@ fn preparing_on_a_fork_commits_nothing_in_the_session() {
     let mut core = MingaCore::new();
     settle_ordinarily(&mut core, &keyframe(1));
     let token = core.token();
-    let (deliveries, over_budget) = deliveries(&delta(2, 1, b"world"));
-    let packet = core.fork().prepare(deliveries, over_budget);
+    let packet = core.fork().prepare(deliveries(&delta(2, 1, b"world")));
     assert_eq!(packet.steps().len(), 1);
     assert_eq!(packet.steps()[0].base(), token);
     assert_eq!(core.token(), token);
@@ -137,11 +136,10 @@ fn preparing_on_a_fork_commits_nothing_in_the_session() {
 fn a_step_settled_on_another_state_is_refused_and_settles_the_ordinary_way() {
     let mut core = MingaCore::new();
     settle_ordinarily(&mut core, &keyframe(1));
-    let (deliveries, over_budget) = deliveries(&packet_of(&[
+    let mut packet = core.fork().prepare(deliveries(&packet_of(&[
         delta(2, 1, b"world"),
         set_title_cmd(b"after"),
-    ]));
-    let mut packet = core.fork().prepare(deliveries, over_budget);
+    ])));
 
     // The session moved on after the fork: commands out of band settle on it.
     settle_ordinarily(&mut core, &set_title_cmd(b"moved on"));
@@ -167,19 +165,60 @@ fn a_step_settled_on_another_state_is_refused_and_settles_the_ordinary_way() {
 }
 
 #[test]
+fn an_oversized_prepared_step_is_settled_against_the_current_base_on_fallback() {
+    let mut core = MingaCore::new();
+    settle_ordinarily(&mut core, &keyframe(1));
+    let limits = TransactionLimits {
+        commands: 1,
+        ..TransactionLimits::DEFAULT
+    };
+    let mut framer = PacketAssembler::with_limits(MAX_PACKET_BYTES, limits);
+    let payload = [
+        begin_frame(3, 1, 1),
+        set_title_cmd(b"retained until refused"),
+        set_title_cmd(b"over the limit"),
+        commit_frame(3, 0),
+    ]
+    .concat();
+    framer.push(&packet4(&payload));
+    let mut packet = core
+        .fork()
+        .prepare(framer.next_packet_deliveries().unwrap().unwrap());
+    let [step] = packet.steps() else {
+        panic!("the oversized frame must produce one settlement");
+    };
+    let terminal = SettledStatus::Rejected {
+        reason: FrameRejectionReason::ResourcePolicy.to_wire(),
+        disposition: FrameRejectionDisposition::TerminalFrontendFailure.to_wire(),
+    };
+    assert!(matches!(step.step(), SettleStep::Settled(s) if s.status == terminal));
+
+    settle_ordinarily(&mut core, &delta(2, 1, b"new base"));
+    assert!(!core.install(&packet.steps()[0]));
+    core.receive_prepared(&mut packet, 0);
+    let wrong_base = SettledStatus::Rejected {
+        reason: FrameRejectionReason::BaseSequenceMismatch.to_wire(),
+        disposition: FrameRejectionDisposition::RetryableRecovery.to_wire(),
+    };
+    assert!(
+        matches!(core.settle_step(), SettleStep::Settled(s) if s.status == wrong_base && s.frame_seq == 3)
+    );
+    assert_eq!(core.committed().last_applied_frame_seq(), 2);
+    assert_eq!(core.take_effect(), None);
+    assert_eq!(core.settle_step(), SettleStep::Exhausted);
+}
+
+#[test]
 fn a_step_is_refused_while_a_delivery_waits_and_after_a_replaced_connection() {
     let mut core = MingaCore::new();
     settle_ordinarily(&mut core, &keyframe(1));
-    let (deliveries_a, over_a) = deliveries(&delta(2, 1, b"world"));
-    let packet = core.fork().prepare(deliveries_a, over_a);
+    let packet = core.fork().prepare(deliveries(&delta(2, 1, b"world")));
 
-    let (waiting, over_waiting) = deliveries(&set_title_cmd(b"waiting"));
-    core.receive_packet(waiting, over_waiting);
+    core.receive(deliveries(&set_title_cmd(b"waiting")));
     assert!(!core.install(&packet.steps()[0]));
     while core.settle_step() != SettleStep::Exhausted {}
 
-    let (deliveries_b, over_b) = deliveries(&delta(2, 1, b"world"));
-    let packet = core.fork().prepare(deliveries_b, over_b);
+    let packet = core.fork().prepare(deliveries(&delta(2, 1, b"world")));
     core.replace_connection();
     assert!(!core.install(&packet.steps()[0]));
     assert_eq!(core.committed().identity(), None);
@@ -188,8 +227,7 @@ fn a_step_is_refused_while_a_delivery_waits_and_after_a_replaced_connection() {
 #[test]
 fn a_prepared_step_installs_once() {
     let mut core = MingaCore::new();
-    let (deliveries, over_budget) = deliveries(&keyframe(1));
-    let packet = core.fork().prepare(deliveries, over_budget);
+    let packet = core.fork().prepare(deliveries(&keyframe(1)));
     assert!(core.install(&packet.steps()[0]));
     assert!(
         !core.install(&packet.steps()[0]),

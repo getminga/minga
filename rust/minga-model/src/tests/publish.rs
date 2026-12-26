@@ -13,7 +13,7 @@ use minga_wire::outbound::{FrameApplied, FrameRejected, Outbound};
 use minga_wire::{DecodeError, ErrorKind};
 
 use super::{applied, apply, delta, keyframe, neutral, rejected, row, splice, splice_delta};
-use crate::connection::{DecodeFailure, Delivery, FailureCause, Frame as Transaction};
+use crate::connection::{AssemblyFailure, Delivery, FailureCause, Frame as Transaction};
 use crate::frame::Status;
 use crate::model::Model;
 use crate::pure::rows::ROW_NORMAL;
@@ -220,7 +220,7 @@ fn connection_items_are_answered_with_their_frame() {
     );
 
     let failure = |generation, cause| {
-        Delivery::Failed(DecodeFailure {
+        Delivery::Failed(AssemblyFailure {
             begin: Some(begin(generation, 11, 10)),
             cause,
         })
@@ -252,7 +252,7 @@ fn connection_items_are_answered_with_their_frame() {
     );
     assert_eq!(model.handle(&failure(3, undecoded)), None);
     assert_eq!(
-        model.handle(&Delivery::Failed(DecodeFailure {
+        model.handle(&Delivery::Failed(AssemblyFailure {
             begin: None,
             cause: FailureCause::Truncated
         })),
@@ -295,7 +295,7 @@ fn a_caller_check_can_refuse_a_frame_before_it_is_published() {
             FrameRejectionDisposition::RetryableRecovery,
         ),
     ] {
-        let (status, kept) = model.handle_checked(&second, |_, _| Err::<(), _>(reason));
+        let (status, kept) = model.handle_checked(&second, |_, _| Err::<(), _>(reason.into()));
         assert_eq!(
             status,
             Some(Outbound::FrameRejected(FrameRejected {
@@ -326,7 +326,7 @@ fn resource_policy_rejection_uses_terminal_frontend_failure_disposition() {
     let mut model = Model::new();
     let frame = keyframe(1, vec![full_window(&window)]);
     let (status, kept) = model.handle_checked(&transaction(&frame), |_, _| {
-        Err::<(), _>(FrameRejectionReason::ResourcePolicy)
+        Err::<(), _>(FrameRejectionReason::ResourcePolicy.into())
     });
     assert_eq!(kept, None);
     assert_eq!(

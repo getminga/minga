@@ -129,7 +129,7 @@ fn dismissal_waits_for_the_committed_frame() {
         let minga_reference::FrameEnd::Commit(end) = frame.end() else {
             unreachable!("committed frame")
         };
-        let (status, staged) = model.apply_checked(
+        let (status, staged) = model.apply_staged(
             &Frame {
                 begin: frame.begin(),
                 commands: frame.commands(),

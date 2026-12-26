@@ -49,7 +49,7 @@ pub fn default_macos_capabilities() -> Capabilities {
         text_rendering: 1,          // TEXT_PROPORTIONAL
         semantic_ui: 1,             // SEMANTIC_UI_ENABLED
         resource_policy_version: 1, // RESOURCE_POLICY_VERSION
-        max_frame_bytes: crate::weight::MAX_FRAME_BYTES,
+        max_frame_bytes: minga_model::connection::TransactionLimits::DEFAULT.wire_bytes as u32,
         max_frame_commands: 0,
         max_window_rows: 0,
         v3: None,

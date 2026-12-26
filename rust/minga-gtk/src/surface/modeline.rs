@@ -2688,7 +2688,7 @@ mod tests {
         let minga_reference::FrameEnd::Commit(c1) = kf.end() else {
             panic!()
         };
-        let (st1, staged1) = model.apply_checked(
+        let (st1, staged1) = model.apply_staged(
             &minga_model::Frame {
                 begin: kf.begin(),
                 commands: kf.commands(),
@@ -2706,7 +2706,7 @@ mod tests {
         let minga_reference::FrameEnd::Commit(c2) = df.end() else {
             panic!()
         };
-        let (_, staged2) = model.apply_checked(
+        let (_, staged2) = model.apply_staged(
             &minga_model::Frame {
                 begin: df.begin(),
                 commands: df.commands(),
@@ -2723,7 +2723,7 @@ mod tests {
         let minga_reference::FrameEnd::Commit(c3) = kf2.end() else {
             panic!()
         };
-        let (_, staged3) = model.apply_checked(
+        let (_, staged3) = model.apply_staged(
             &minga_model::Frame {
                 begin: kf2.begin(),
                 commands: kf2.commands(),
