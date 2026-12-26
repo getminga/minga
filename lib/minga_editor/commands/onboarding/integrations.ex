@@ -18,11 +18,12 @@ defmodule MingaEditor.Commands.Onboarding.Integrations do
   @type state :: EditorState.t()
 
   @type mcp_step_meta :: %{
-          harness_entries: [map()],
-          live_mode: IntegrationsState.mcp_mode() | nil,
-          error: String.t() | nil,
-          held?: boolean(),
-          pending_targets: [String.t()]
+          required(:harness_entries) => [map()],
+          required(:live_mode) => IntegrationsState.mcp_mode() | nil,
+          required(:error) => String.t() | nil,
+          required(:held?) => boolean(),
+          required(:pending_targets) => [String.t()],
+          optional(:held_reason) => :reduction | :increase | nil
         }
 
   @type post_save_ctx :: %{
@@ -32,6 +33,8 @@ defmodule MingaEditor.Commands.Onboarding.Integrations do
           required(:retry?) => boolean(),
           required(:mcp_registration_held?) => boolean(),
           required(:pending_mcp_targets) => [String.t()],
+          optional(:mcp_held_reason) => :reduction | :increase | nil,
+          optional(:mcp_reconfigure_error) => String.t() | nil,
           required(:live_mcp_mode_fun) => (-> IntegrationsState.mcp_mode()),
           required(:reconfigure_mcp_fun) => (IntegrationsState.mcp_mode() ->
                                                {:ok, IntegrationsState.mcp_mode()}
@@ -162,6 +165,8 @@ defmodule MingaEditor.Commands.Onboarding.Integrations do
       failed_harness_ids: IntegrationsState.failed_harness_ids(integrations),
       retry?: retry?,
       mcp_registration_held?: integrations.mcp_registration_held?,
+      mcp_held_reason: integrations.mcp_held_reason,
+      mcp_reconfigure_error: integrations.mcp_reconfigure_error,
       pending_mcp_targets: integrations.pending_mcp_targets,
       live_mcp_mode_fun: Keyword.get(opts, :live_mcp_mode_fun, &McpServerReconfigure.live_mode/0),
       reconfigure_mcp_fun:
@@ -260,44 +265,75 @@ defmodule MingaEditor.Commands.Onboarding.Integrations do
   def run_post_save_integrations(base_outcome, ctx, :not_needed) do
     saved_mode = ctx.saved_mcp_mode
     live_mode = safe_live_mode(ctx.live_mcp_mode_fun)
-    restart_pending? = restart_pending_outcome?(base_outcome)
     targets = resolve_targets(ctx, saved_mode)
-    reduction_needed? = IntegrationsState.reduction?(live_mode, saved_mode)
-    confirm_held? = ctx.retry? and ctx.mcp_registration_held?
-    increase? = IntegrationsState.increase?(live_mode, saved_mode)
-    applied? = match?({:ok, %FinishResult{apply_outcome: :applied}}, base_outcome)
+    held_reason = Map.get(ctx, :mcp_held_reason)
+    held_retry? = ctx.retry? and ctx.mcp_registration_held?
 
-    cond do
-      reduction_needed? or confirm_held? ->
-        enforce_and_maybe_register(base_outcome, ctx, saved_mode, targets)
+    flags = %{
+      saved_mode: saved_mode,
+      live_mode: live_mode,
+      targets: targets,
+      restart_pending?: restart_pending_outcome?(base_outcome),
+      applied?: match?({:ok, %FinishResult{apply_outcome: :applied}}, base_outcome),
+      reduction?:
+        IntegrationsState.reduction?(live_mode, saved_mode) or
+          (held_retry? and held_reason == :reduction),
+      increase?:
+        IntegrationsState.increase?(live_mode, saved_mode) or
+          (held_retry? and held_reason == :increase)
+    }
 
-      increase? and restart_pending? ->
-        register_with_restart_note(base_outcome, ctx, live_mode, saved_mode, targets)
+    dispatch_post_save(base_outcome, ctx, flags)
+  end
 
-      increase? and applied? ->
-        apply_live_increase_and_register(base_outcome, ctx, live_mode, saved_mode, targets)
+  @spec dispatch_post_save(FinishRunner.outcome(), post_save_ctx(), map()) ::
+          {FinishRunner.outcome(), mcp_step_meta()}
+  defp dispatch_post_save(base_outcome, ctx, %{reduction?: true} = flags) do
+    enforce_and_maybe_register(base_outcome, ctx, flags.saved_mode, flags.targets)
+  end
 
-      increase? ->
-        # Reload was rejected or partially applied: keep live MCP access unchanged and preserve the reload error.
-        {base_outcome,
-         %{
-           harness_entries: [],
-           live_mode: live_mode,
-           error: nil,
-           held?: false,
-           pending_targets: []
-         }}
+  defp dispatch_post_save(base_outcome, ctx, %{increase?: true, restart_pending?: true} = flags) do
+    register_with_restart_note(
+      base_outcome,
+      ctx,
+      flags.live_mode,
+      flags.saved_mode,
+      flags.targets
+    )
+  end
 
-      true ->
-        maybe_register_harnesses(
-          base_outcome,
-          ctx,
-          live_mode,
-          saved_mode,
-          targets,
-          restart_pending?
-        )
-    end
+  defp dispatch_post_save(base_outcome, ctx, %{increase?: true, applied?: true} = flags) do
+    apply_live_increase_and_register(
+      base_outcome,
+      ctx,
+      flags.live_mode,
+      flags.saved_mode,
+      flags.targets
+    )
+  end
+
+  defp dispatch_post_save(base_outcome, ctx, %{increase?: true} = flags) do
+    # Reload was rejected or partially applied: keep live MCP access unchanged and preserve unattempted targets.
+    {base_outcome,
+     %{
+       harness_entries: [],
+       live_mode: flags.live_mode,
+       error: Map.get(ctx, :mcp_reconfigure_error),
+       held?: true,
+       held_reason: :increase,
+       pending_targets: flags.targets
+     }}
+  end
+
+  defp dispatch_post_save(base_outcome, ctx, flags) do
+    maybe_register_harnesses(
+      base_outcome,
+      ctx,
+      flags.live_mode,
+      flags.saved_mode,
+      flags.targets,
+      flags.restart_pending?
+    )
   end
 
   @doc "Spawns background `Bootstrap.setup/2` tasks for any newly added SSH hosts not yet dispatched."
@@ -365,7 +401,8 @@ defmodule MingaEditor.Commands.Onboarding.Integrations do
         meta.live_mode,
         meta.error,
         meta.held?,
-        meta.pending_targets
+        meta.pending_targets,
+        Map.get(meta, :held_reason)
       )
 
     %{onboarding | integrations: updated}
@@ -414,6 +451,7 @@ defmodule MingaEditor.Commands.Onboarding.Integrations do
       live_mode: :off,
       error: error,
       held?: true,
+      held_reason: :reduction,
       pending_targets: targets
     }
 
@@ -491,6 +529,7 @@ defmodule MingaEditor.Commands.Onboarding.Integrations do
           live_mode: live_mode,
           error: error,
           held?: true,
+          held_reason: :increase,
           pending_targets: targets
         }
 

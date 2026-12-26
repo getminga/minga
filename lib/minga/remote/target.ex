@@ -74,12 +74,25 @@ defmodule Minga.Remote.Target do
   @spec lookup_entry([Config.server_entry()], SessionURL.t(), String.t()) ::
           Config.server_entry() | nil
   defp lookup_entry(entries, %SessionURL{port: nil} = url, server_name) do
-    find_by_name(entries, server_name) || find_by_name(entries, url.host)
+    find_by_name(entries, server_name) ||
+      find_legacy_unbracketed_ipv6(entries, url) ||
+      find_by_name(entries, url.host)
   end
 
   defp lookup_entry(entries, %SessionURL{}, server_name) do
     find_by_name(entries, server_name)
   end
+
+  @spec find_legacy_unbracketed_ipv6([Config.server_entry()], SessionURL.t()) ::
+          Config.server_entry() | nil
+  defp find_legacy_unbracketed_ipv6(entries, %SessionURL{user: user, host: host})
+       when is_binary(user) and user != "" do
+    if String.contains?(host, ":") do
+      find_by_name(entries, "#{user}@#{host}")
+    end
+  end
+
+  defp find_legacy_unbracketed_ipv6(_entries, _url), do: nil
 
   @spec parse_host_string(String.t()) :: {:ok, SessionURL.t()} | {:error, term()}
   defp parse_host_string(""), do: {:error, :invalid_url}

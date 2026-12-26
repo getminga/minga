@@ -2955,7 +2955,7 @@ defmodule MingaEditor do
 
   def apply_runtime_config_option(state, :mcp_server, mode)
       when mode in [:off, :read_only, :sessions] do
-    if hold_mcp_increase_during_onboarding?(state, mode) do
+    if onboarding_finish_in_flight?(state) do
       state
     else
       MingaEditor.Effects.McpServerReconfigure.schedule(state)
@@ -2964,27 +2964,22 @@ defmodule MingaEditor do
 
   def apply_runtime_config_option(state, _name, _value), do: state
 
-  @spec hold_mcp_increase_during_onboarding?(EditorState.t(), atom()) :: boolean()
-  defp hold_mcp_increase_during_onboarding?(
-         %EditorState{
-           shell_runtime: %MingaEditor.Shell.Runtime{
-             state: %MingaEditor.Shell.Traditional.State{
-               modal: {:onboarding, %MingaEditor.State.Onboarding{steps: steps} = onb}
-             }
-           },
-           session: session
-         },
-         target_mode
-       ) do
-    if :integrations in steps and MingaEditor.State.Onboarding.finish_running?(onb) do
-      live_mode = MingaEditor.State.Session.mcp_mode(session) || :off
-      MingaEditor.State.Onboarding.Integrations.increase?(live_mode, target_mode)
-    else
-      false
-    end
+  @spec onboarding_finish_in_flight?(EditorState.t()) :: boolean()
+  defp onboarding_finish_in_flight?(%EditorState{
+         interaction: interaction,
+         shell_runtime: %MingaEditor.Shell.Runtime{
+           state: %MingaEditor.Shell.Traditional.State{
+             modal: {:onboarding, %MingaEditor.State.Onboarding{steps: steps} = onb}
+           }
+         }
+       }) do
+    (:integrations in steps and MingaEditor.State.Onboarding.finish_running?(onb)) or
+      MingaEditor.State.Interaction.onboarding_save?(interaction)
   end
 
-  defp hold_mcp_increase_during_onboarding?(_state, _target_mode), do: false
+  defp onboarding_finish_in_flight?(%EditorState{interaction: interaction}) do
+    MingaEditor.State.Interaction.onboarding_save?(interaction)
+  end
 
   @spec runtime_config_buffers(EditorState.t()) :: [pid()]
   defp runtime_config_buffers(state) do

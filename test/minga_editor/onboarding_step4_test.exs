@@ -299,14 +299,164 @@ defmodule MingaEditor.OnboardingStep4Test do
       onb = Onboarding.set_finish_running(current_onboarding(st), make_ref(), nil)
       st = put_in(st.shell_runtime.state.modal, {:onboarding, onb})
 
-      # With an active scheduler, holding the increase returns state unchanged without scheduling.
+      # Both increased (:sessions) and equal-mode (:off) broadcasts are held while Finish runs.
       scheduler_pid = self()
       st_with_sched = %{st | effect_scheduler: scheduler_pid}
 
       assert MingaEditor.apply_runtime_config_option(st_with_sched, :mcp_server, :sessions) ==
                st_with_sched
 
+      assert MingaEditor.apply_runtime_config_option(st_with_sched, :mcp_server, :off) ==
+               st_with_sched
+
       refute_receive _, 50
+    end
+
+    test "runtime :mcp_server broadcast is held when a conflict modal displaces an active Finish" do
+      ctx = start_editor("")
+      st = open_step4(state(ctx))
+      onb = Onboarding.set_finish_running(current_onboarding(st), make_ref(), nil)
+      st = put_in(st.shell_runtime.state.modal, {:onboarding, onb})
+
+      # Simulate a conflict modal preempting onboarding while Finish stays in flight.
+      st = OnboardingCommands.teardown_for_preemption(st, onb)
+      st = put_in(st.shell_runtime.state.modal, :none)
+      st_with_sched = %{st | effect_scheduler: self()}
+
+      assert MingaEditor.apply_runtime_config_option(st_with_sched, :mcp_server, :off) ==
+               st_with_sched
+
+      assert MingaEditor.apply_runtime_config_option(st_with_sched, :mcp_server, :sessions) ==
+               st_with_sched
+
+      refute_receive _, 50
+    end
+
+    test "held increase Retry with partial reload stays held and does not open or register" do
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+      live_mode = Agent.start_link(fn -> :off end) |> elem(1)
+      test_pid = self()
+
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st =
+        open_step4(st,
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_mcp_server(:read_only)
+        |> OnboardingCommands.toggle_mcp_harness("cursor")
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: nil,
+          async?: false,
+          live_mcp_mode_fun: fn -> Agent.get(live_mode, & &1) end,
+          reconfigure_mcp_fun: fn _mode -> {:error, :bind_failed} end
+        )
+
+      assert current_onboarding(st).integrations.mcp_registration_held?
+      assert current_onboarding(st).integrations.mcp_held_reason == :increase
+      assert current_onboarding(st).integrations.pending_mcp_targets == ["cursor"]
+
+      st =
+        OnboardingCommands.retry_failed(st,
+          loader_server: nil,
+          async?: false,
+          reload_fun: fn -> {:evaluated, {:error, "partial boom"}, :eval_failed, nil} end,
+          live_mcp_mode_fun: fn -> Agent.get(live_mode, & &1) end,
+          reconfigure_mcp_fun: fn mode ->
+            send(test_pid, {:unexpected_reconfigure, mode})
+            {:ok, mode}
+          end,
+          mcp_apply_fun: fn targets, _opts ->
+            send(test_pid, {:unexpected_register, targets})
+            {:ok, %{"harnesses" => []}}
+          end
+        )
+
+      refute_receive {:unexpected_reconfigure, _}
+      refute_receive {:unexpected_register, _}
+      assert Agent.get(live_mode, & &1) == :off
+      assert current_onboarding(st).integrations.mcp_registration_held?
+      assert current_onboarding(st).integrations.mcp_held_reason == :increase
+      assert current_onboarding(st).integrations.pending_mcp_targets == ["cursor"]
+      assert current_onboarding(st).finish.recovery_text =~ "partial boom"
+    end
+
+    test "first Apply partial reload preserves pending targets until subsequent applied Retry" do
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+      live_mode = Agent.start_link(fn -> :off end) |> elem(1)
+      test_pid = self()
+
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st =
+        open_step4(st,
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_mcp_server(:read_only)
+        |> OnboardingCommands.toggle_mcp_harness("cursor")
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: nil,
+          async?: false,
+          reload_fun: fn -> {:evaluated, {:error, "partial boom"}, :eval_failed, nil} end,
+          live_mcp_mode_fun: fn -> Agent.get(live_mode, & &1) end,
+          reconfigure_mcp_fun: fn mode ->
+            send(test_pid, {:unexpected_reconfigure, mode})
+            {:ok, mode}
+          end,
+          mcp_apply_fun: fn targets, _opts ->
+            send(test_pid, {:unexpected_register, targets})
+            {:ok, %{"harnesses" => []}}
+          end
+        )
+
+      refute_receive {:unexpected_reconfigure, _}
+      refute_receive {:unexpected_register, _}
+      assert current_onboarding(st).integrations.mcp_registration_held?
+      assert current_onboarding(st).integrations.mcp_held_reason == :increase
+      assert current_onboarding(st).integrations.pending_mcp_targets == ["cursor"]
+
+      st =
+        OnboardingCommands.retry_failed(st,
+          loader_server: nil,
+          async?: false,
+          reload_fun: fn -> {:evaluated, :ok, nil, nil} end,
+          live_mcp_mode_fun: fn -> Agent.get(live_mode, & &1) end,
+          reconfigure_mcp_fun: fn :read_only ->
+            Agent.update(live_mode, fn _ -> :read_only end)
+            {:ok, :read_only}
+          end,
+          mcp_apply_fun: fn targets, _opts ->
+            send(test_pid, {:registered_after_retry, targets, Agent.get(live_mode, & &1)})
+
+            {:ok,
+             %{
+               "harnesses" => [
+                 %{"id" => "cursor", "name" => "Cursor", "status" => "configured"}
+               ]
+             }}
+          end
+        )
+
+      assert_receive {:registered_after_retry, ["cursor"], :read_only}
+      refute current_onboarding(st).integrations.mcp_registration_held?
+      assert current_onboarding(st).finish.phase == :completed
+      assert current_onboarding(st).finish.can_open_home?
     end
 
     test "failed live mode increase holds harness registration until Retry succeeds" do

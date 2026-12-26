@@ -68,6 +68,7 @@ defmodule MingaEditor.State.Onboarding.Integrations do
           mcp_live_mode: mcp_mode() | nil,
           mcp_reconfigure_error: String.t() | nil,
           mcp_registration_held?: boolean(),
+          mcp_held_reason: :reduction | :increase | nil,
           pending_mcp_targets: [String.t()]
         }
 
@@ -87,6 +88,7 @@ defmodule MingaEditor.State.Onboarding.Integrations do
             mcp_live_mode: nil,
             mcp_reconfigure_error: nil,
             mcp_registration_held?: false,
+            mcp_held_reason: nil,
             pending_mcp_targets: []
 
   @doc "Constructs initial Step 4 state hydrated from existing managed `:mcp_server` and optional saved remote hosts."
@@ -385,15 +387,29 @@ defmodule MingaEditor.State.Onboarding.Integrations do
     }
   end
 
-  @doc "Records the outcome of an MCP access reduction attempt."
-  @spec record_mcp_reconfigure(t(), mcp_mode() | nil, String.t() | nil, boolean(), [String.t()]) ::
-          t()
-  def record_mcp_reconfigure(%__MODULE__{} = state, live_mode, error, held?, pending_targets) do
+  @doc "Records the outcome of an MCP access reduction or increase attempt."
+  @spec record_mcp_reconfigure(
+          t(),
+          mcp_mode() | nil,
+          String.t() | nil,
+          boolean(),
+          [String.t()],
+          :reduction | :increase | nil
+        ) :: t()
+  def record_mcp_reconfigure(
+        %__MODULE__{} = state,
+        live_mode,
+        error,
+        held?,
+        pending_targets,
+        held_reason \\ nil
+      ) do
     %{
       state
       | mcp_live_mode: live_mode,
         mcp_reconfigure_error: error,
         mcp_registration_held?: held?,
+        mcp_held_reason: if(held?, do: held_reason, else: nil),
         pending_mcp_targets: pending_targets
     }
   end

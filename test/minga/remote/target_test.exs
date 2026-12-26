@@ -125,4 +125,27 @@ defmodule Minga.Remote.TargetTest do
               server_entry: %{name: "dev@[2001:db8::1]"}
             }} = Target.resolve(name, config_path)
   end
+
+  test "resolves legacy unbracketed user-qualified IPv6 entry when port is omitted but refuses on explicit port",
+       %{tmp_dir: dir} do
+    config_path = Path.join(dir, "servers.exs")
+    cookie = String.duplicate("e", 32) |> String.to_atom()
+
+    :ok =
+      Config.upsert(config_path, %{
+        name: "dev@2001:db8::1",
+        node: :"minga_server@100.64.0.4",
+        cookie: cookie
+      })
+
+    assert {:ok,
+            %Target{
+              server_name: "dev@[2001:db8::1]",
+              ssh_url: %SessionURL{user: "dev", host: "2001:db8::1", port: nil},
+              server_entry: %{name: "dev@2001:db8::1"}
+            }} = Target.resolve("dev@[2001:db8::1]", config_path)
+
+    assert {:ok, %Target{server_name: "dev@[2001:db8::1]:22", server_entry: nil}} =
+             Target.resolve("ssh://dev@[2001:db8::1]:22", config_path)
+  end
 end
