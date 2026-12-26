@@ -391,8 +391,7 @@ boards = { macos = "Chrome_Onboarding_Full.dc.html" }
 transient = true
 exits = [
   { key = "⌫", click = "Back", to = "start.onboarding.appearance" },
-  { key = "↩", click = "Finish", to = "start.empty" },
-  { key = "↩ (planned)", click = "Next: Integrations (planned)", to = "start.onboarding.integrations" },
+  { key = "↩", click = "Next: Integrations", to = "start.onboarding.integrations" },
   { key = "esc", click = "Skip with defaults", to = "start.empty", back = true },
 ]
 notes = "Step 3 of the Servus. shell (#6084, #6173, #6175): official AI plugins, Apple Intelligence default, ChatGPT OAuth, Direct API keys, company LLM gateway draft, and config.exs Twist preview with credentials.json and oauth.json footnotes."
@@ -482,10 +481,47 @@ boards = { macos = "Chrome_Onboarding_Full.dc.html" }
 transient = true
 exits = [
   { key = "⌫", click = "Back", to = "start.onboarding.ai" },
-  { key = "↩", click = "Next: Extras", to = "start.onboarding.extras" },
+  { key = "↩", click = "Finish", to = "start.empty" },
+  { key = "↩ (planned)", click = "Next: Extras (planned)", to = "start.onboarding.extras" },
   { key = "esc", click = "Skip with defaults", to = "start.empty", back = true },
 ]
-notes = "Step 4 of the full 5-step Servus. shell (#6084): Local MCP server segmented control, 0 detected harnesses state, and remote SSH host validation."
+notes = "Step 4 of the Servus. shell (#6084, #6176, #6178): Local MCP server segmented control, truthful file-backed vs CLI-backed harness rows, and remote SSH host validation."
+
+[[scenario]]
+id = "start.onboarding.integrations.no_harnesses"
+journey = "start"
+title = "Servus. onboarding step 4: 0 detected harnesses"
+surfaces = ["onboarding", "modeline"]
+states = ["empty"]
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
+status = "designed"
+boards = { macos = "Chrome_Onboarding_Full.dc.html" }
+reached_by = "opening Step 4 when MCP harness detection finds 0 harnesses"
+transient = true
+exits = [
+  { key = "⌫", click = "Back", to = "start.onboarding.ai" },
+  { key = "esc", click = "Skip with defaults", to = "start.empty", back = true },
+]
+notes = "Deterministic desktop-only capture of Step 4 with 0 detected harnesses: file-backed Antigravity and Cursor stay selectable without done dots, while CLI-backed Claude Code and Codex are non-selectable with BEAM install hints (#6176, #6178)."
+
+[[scenario]]
+id = "start.onboarding.integrations.invalid_ssh"
+journey = "start"
+title = "Servus. onboarding step 4: Invalid SSH host"
+surfaces = ["onboarding", "modeline"]
+states = ["failed"]
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
+status = "designed"
+boards = { macos = "Chrome_Onboarding_Full.dc.html" }
+reached_by = "typing an invalid SSH target on Step 4"
+transient = true
+exits = [
+  { key = "⌫", click = "Back", to = "start.onboarding.ai" },
+  { key = "esc", click = "Skip with defaults", to = "start.empty", back = true },
+]
+notes = "Deterministic desktop-only capture of Step 4 showing the disabled + Add server button and inline failure banner for an invalid SSH host (#6176, #6178)."
 
 [[scenario]]
 id = "start.onboarding.extras"

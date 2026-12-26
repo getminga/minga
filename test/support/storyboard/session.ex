@@ -343,6 +343,7 @@ defmodule Minga.Test.Storyboard.Session do
     session = seed_home_fixture(session, opts[:home_fixture])
     session = maybe_open_new_project_modal(session, opts[:new_project_modal])
     session = maybe_seed_onboarding_ai(session, opts[:onboarding_ai])
+    session = maybe_seed_onboarding_integrations(session, opts[:onboarding_integrations])
     install_minga_status(ctx, file, Keyword.get(opts, :minga))
 
     session =
@@ -1744,6 +1745,73 @@ defmodule Minga.Test.Storyboard.Session do
       ref,
       MingaEditor.State.Onboarding.gateway_draft_fingerprint(draft),
       {:error, "Could not verify /models (HTTP 401): check your bearer token and try again."}
+    )
+  end
+
+  @spec maybe_seed_onboarding_integrations(t(), :no_harnesses | :invalid_ssh | nil) :: t()
+  defp maybe_seed_onboarding_integrations(session, nil), do: session
+
+  defp maybe_seed_onboarding_integrations(%__MODULE__{ctx: ctx, root: root} = session, mode) do
+    alias MingaEditor.Commands.Onboarding, as: OnboardingCommands
+    alias MingaEditor.Shell.Runtime
+    alias MingaEditor.Shell.Traditional.State, as: ShellState
+    alias MingaEditor.State.Onboarding
+    alias MingaEditor.State.Onboarding.Integrations
+
+    config_path = Path.join(root, "config.exs")
+    gui_settings_path = Path.join(root, "gui_settings.exs")
+
+    Call.replace_state(ctx.editor, fn state ->
+      opened =
+        OnboardingCommands.open(state,
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_settings_path,
+          credential_opts: [path: Path.join(root, "credentials.json")],
+          oauth_path: Path.join(root, "oauth.json"),
+          loader_server: nil,
+          probe_async?: false
+        )
+
+      updated =
+        case opened.shell_runtime do
+          %Runtime{state: %ShellState{modal: {:onboarding, %Onboarding{} = onb}} = shell} = rt ->
+            integrations =
+              onb.integrations
+              |> Map.put(:mcp_probe_ref, nil)
+              |> Map.put(:harnesses, Integrations.default_harnesses())
+              |> Integrations.set_mcp_mode(:read_only)
+              |> seed_onboarding_integrations_variant(mode)
+
+            seeded =
+              onb
+              |> Onboarding.select_step(:integrations)
+              |> Map.put(:cli_probe_ref, nil)
+              |> Map.put(:apple_probe_ref, nil)
+              |> Map.put(:integrations, integrations)
+
+            %{opened | shell_runtime: %{rt | state: %{shell | modal: {:onboarding, seeded}}}}
+
+          _other ->
+            opened
+        end
+
+      MingaEditor.Renderer.render(updated)
+    end)
+
+    session
+  end
+
+  @spec seed_onboarding_integrations_variant(
+          MingaEditor.State.Onboarding.Integrations.t(),
+          :no_harnesses | :invalid_ssh
+        ) :: MingaEditor.State.Onboarding.Integrations.t()
+  defp seed_onboarding_integrations_variant(integrations, :no_harnesses), do: integrations
+
+  defp seed_onboarding_integrations_variant(integrations, :invalid_ssh) do
+    MingaEditor.State.Onboarding.Integrations.set_remote_draft(
+      integrations,
+      "not a valid host!!"
     )
   end
 

@@ -328,6 +328,16 @@ defmodule Minga.Storyboard.RenderTest do
       assert "start.onboarding.ai.oauth_failed" in manifest["platform_dependent_scenarios"]
       assert "start.onboarding.ai.gateway_verifying" in manifest["platform_dependent_scenarios"]
       assert "start.onboarding.ai.gateway_failed" in manifest["platform_dependent_scenarios"]
+      assert "start.onboarding.integrations" in manifest["platform_dependent_scenarios"]
+
+      assert "start.onboarding.integrations.no_harnesses" in manifest[
+               "platform_dependent_scenarios"
+             ]
+
+      assert "start.onboarding.integrations.invalid_ssh" in manifest[
+               "platform_dependent_scenarios"
+             ]
+
       assert_manifest_journeys(manifest, Registry.selection())
     end
   end
@@ -360,7 +370,10 @@ defmodule Minga.Storyboard.RenderTest do
           "start.onboarding.ai.oauth_waiting",
           "start.onboarding.ai.oauth_failed",
           "start.onboarding.ai.gateway_verifying",
-          "start.onboarding.ai.gateway_failed"
+          "start.onboarding.ai.gateway_failed",
+          "start.onboarding.integrations",
+          "start.onboarding.integrations.no_harnesses",
+          "start.onboarding.integrations.invalid_ssh"
         ] do
       assert Render.desktop_only?(scenario)
       assert Render.tui_sizes(scenario) == []
@@ -384,10 +397,10 @@ defmodule Minga.Storyboard.RenderTest do
       assert MapSet.member?(gtk4_keys, {:catppuccin_frappe, "480"})
     end
 
-    assert Render.desktop_only?("start.onboarding.integrations")
-    assert Render.tui_sizes("start.onboarding.integrations") == []
-    assert Render.desktop_frontends("start.onboarding.integrations") == [:macos]
-    assert Enum.all?(Render.targets("start.onboarding.integrations"), &(&1.frontend == :macos))
+    assert Render.desktop_only?("start.onboarding.extras")
+    assert Render.tui_sizes("start.onboarding.extras") == []
+    assert Render.desktop_frontends("start.onboarding.extras") == [:macos]
+    assert Enum.all?(Render.targets("start.onboarding.extras"), &(&1.frontend == :macos))
 
     for scenario <- ["edit.whichkey.leader", "edit.plain"] do
       refute Render.desktop_only?(scenario)
