@@ -66,6 +66,7 @@ SPC p i	Invalidate project cache	SPC p i	project_invalidate	matches	Same key, sa
 SPC p r	Recent project files	SPC p r	project_recent_files	matches	Same key, same meaning
 SPC p T	Test project	SPC p T	test_all	matches	Same key, same meaning
 SPC q q	Quit Emacs	SPC q q	quit_all	matches	Same key, same meaning
+SPC q r	Restart and restore Emacs	SPC q r	restart_editor	matches	Same key, same meaning
 SPC t l	Line numbers	SPC t l	cycle_line_numbers	matches	Same key, same meaning
 SPC t w	Soft line wrapping	SPC t w	toggle_wrap	matches	Same key, same meaning
 SPC TAB n	New workspace	-	-	diverges	Unbound; Minga uses the ordinary editor and splits

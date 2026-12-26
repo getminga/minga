@@ -127,7 +127,6 @@ impl SurfaceKind {
             ),
             Command::GuiFileTree(tree) => (K::FileTree, Some(tree.tree_state != TreeState::Hidden)),
             Command::GuiFileTreeSelection(_) => (K::FileTree, None),
-            Command::GuiGitStatus(_) => (K::Sidebar, None),
             Command::GuiStructuredList(d) => {
                 let kind = match d.surface_id {
                     minga_wire::generated::enums::StructuredListSurface::Diagnostics => {

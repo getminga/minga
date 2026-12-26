@@ -1071,11 +1071,11 @@ extension EditorNSView {
         }
 
         if content.rowStoreMode.isResident {
-            guard let resolved = content.residentClampedRank(
+            // A reflow can temporarily hide a continuation. Keep the requested offset until acknowledgement.
+            guard content.residentClampedRank(
                 anchorLine: pending.anchorLine,
                 visualRowOffset: Int(pending.anchorOffset)
-            ) else { return nil }
-            pending.anchorOffset = resolved.clampedOffset
+            ) != nil else { return nil }
         } else if !pending.windowedFallbackBatches.isEmpty {
             pending.windowedFallbackBatches.removeAll { $0.seq <= scroll.scrollAck }
         }

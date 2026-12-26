@@ -233,7 +233,7 @@ bind <span class="tok-atom">:normal</span>, <span class="tok-str">"SPC o h"</spa
           <h2>Trust, reloads and where your data goes</h2>
           <ul>
             <li><strong>Trust.</strong> Config and packages run inside Minga, in the same Erlang VM, with your user's permissions and are not sandboxed, the same model as Emacs and Vim, so read a package before you install it. <a href="/docs/extension_api.html#trust-model">Trust model</a></li>
-            <li><strong>Reloads.</strong> <kbd>SPC h r</kbd> reloads options, key bindings, hooks and advice in place; changed package code loads only when Minga restarts, and the reload tells you when a restart is needed. <a href="/docs/0003-extension-code-updates-require-a-new-vm-generation.html">Why a restart (ADR-0003)</a></li>
+            <li><strong>Reloads.</strong> <kbd>SPC h r</kbd> reloads options, key bindings, hooks and advice in place; changed package code loads only when Minga restarts (<kbd>SPC q r</kbd>), and the reload tells you when a restart is needed. <a href="/docs/0003-extension-code-updates-require-a-new-vm-generation.html">Why a restart (ADR-0003)</a></li>
             <li><strong>Where your data goes.</strong> A model route receives the conversation text and never runs a tool on your machine, and its token belongs in <code>~/.config/minga/credentials.json</code>, not in <code>config.exs</code>. <a href="/docs/extension_api.html#model-routes">Model routes</a></li>
           </ul>
           <p class="section-foot-link">Next: <a href="/docs/configuration.html">the configuration guide</a> for every option, or <a href="/docs/extension_api.html#your-first-extension">Your first extension</a> to build the package above.</p>

@@ -176,6 +176,26 @@ class ClassifyChangedPathsTest(unittest.TestCase):
         self.assertEqual(decisions["swift"], "false")
         self.assertEqual(decisions["release"], "false")
 
+    def test_renderer_unit_tests_only_run_elixir(self):
+        decisions = self.classify(
+            "test/minga_editor/renderer/ack_lease_test.exs",
+            "test/minga_editor/renderer/server_test.exs",
+        )
+        self.assertEqual(decisions["elixir"], "true")
+        self.assertEqual(decisions["swift"], "false")
+        self.assertEqual(decisions["recovery"], "false")
+
+    def test_renderer_source_and_unit_test_run_native_recovery(self):
+        decisions = self.classify("lib/minga_editor/renderer.ex", "test/minga_editor/renderer/server_test.exs")
+        self.assertEqual(decisions["elixir"], "true")
+        self.assertEqual(decisions["swift"], "true")
+        self.assertEqual(decisions["recovery"], "true")
+
+    def test_recovery_decision_test_runs_native_recovery(self):
+        decisions = self.classify("test/minga_editor/renderer/recovery_decision_test.exs")
+        self.assertEqual(decisions["swift"], "true")
+        self.assertEqual(decisions["recovery"], "true")
+
     def test_paths_read_by_elixir_tests_keep_elixir_enabled(self):
         for path in (
             "macos/Resources/bin/minga",

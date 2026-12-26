@@ -811,7 +811,7 @@ defmodule MingaEditor.Commands.Onboarding.Integrations do
           apply_outcome: :saved_for_next_launch,
           status_text: written_note,
           recovery_text:
-            "Your config.exs changes were saved. Restart Minga to apply pending changes.",
+            "Your config.exs changes were saved. Restart Minga (SPC q r) to apply pending changes.",
           restart_summary: restart_summary,
           can_retry?: false,
           can_open_home?: true,

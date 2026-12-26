@@ -24,7 +24,11 @@ defmodule Mix.Tasks.Minga do
 
   @impl true
   @spec run([String.t()]) :: :ok
-  def run(args) do
+  def run(args), do: run(args, [])
+
+  @doc false
+  @spec run([String.t()], keyword()) :: :ok
+  def run(args, opts) when is_list(args) and is_list(opts) do
     {gui?, remaining_args} = extract_gui_flag(args)
     headless? = CLI.headless_args?(remaining_args)
     terminal_command? = CLI.terminal_command_args?(remaining_args)
@@ -46,11 +50,18 @@ defmodule Mix.Tasks.Minga do
     end
 
     install_protocol_stdio_guard(gui?, headless?, terminal_command?, help_args?(args))
-    Mix.Task.run("app.start")
-    CLI.main(remaining_args)
+    CLI.prepare_startup(remaining_args, CLI.terminal_launch())
+    Keyword.get(opts, :app_start, fn -> Mix.Task.run("app.start") end).()
+    Keyword.get(opts, :main, &CLI.main/1).(remaining_args)
 
     unless help_args?(args) or terminal_command? do
-      receive do
+      case Keyword.fetch(opts, :wait) do
+        {:ok, wait} ->
+          wait.()
+
+        :error ->
+          receive do
+          end
       end
     end
 
