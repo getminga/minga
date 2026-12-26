@@ -2478,9 +2478,9 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       assert_receive {:readiness_frame, 10, {:refused, :not_ready}, _revision, true}
 
-      refute RendererServer.rendering?(renderer)
-      # A started lease would time out after 1 ms and re-render as recovery.
-      refute_receive {:readiness_frame, _seq, _admission, _revision, _keyframe?}, 100
+      # Recovery can only advance a live frame lease. The refused frame owns no credit.
+      assert %{frame_credit: :idle} = Call.state(renderer)
+      refute_received {:readiness_frame, _seq, _admission, _revision, _keyframe?}
       refute_received {:wire_batch, _batch}
       refute_received {:render_done, _receipt}
     end
@@ -2498,9 +2498,9 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       assert_receive {:readiness_frame, 10, {:refused, :not_ready}, _revision, true}
 
-      refute RendererServer.rendering?(renderer)
-      # A started lease would time out after 1 ms and re-render as recovery.
-      refute_receive {:readiness_frame, _seq, _admission, _revision, _keyframe?}, 100
+      # Recovery can only advance a live frame lease. The refused frame owns no credit.
+      assert %{frame_credit: :idle} = Call.state(renderer)
+      refute_received {:readiness_frame, _seq, _admission, _revision, _keyframe?}
       refute_received {:wire_batch, _batch}
     end
 
