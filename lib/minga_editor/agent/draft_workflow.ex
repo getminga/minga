@@ -1523,7 +1523,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   defp keep_outcome({:unchanged, ui}, outcome), do: {outcome, ui}
   defp keep_outcome(result, _outcome), do: result
 
-  @doc "Checks a pending local admission against the recovered owner without submitting it again."
+  @doc "Rebinds a saved local composer and checks any pending queue admission against the recovered owner."
   @spec reconcile_restarted_queue(State.t(), String.t(), pid(), pid()) :: State.t()
   def reconcile_restarted_queue(state, record, previous, replacement)
       when node(previous) == node() and node(replacement) == node() do
@@ -1532,7 +1532,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
         update_origin(
           state,
           record,
-          &request_queue_receipt(&1, state, record, {previous, record}, replacement)
+          &reconcile_restarted_draft(&1, state, record, {previous, record}, replacement)
         )
 
       _not_registered ->
@@ -1541,6 +1541,203 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   end
 
   def reconcile_restarted_queue(state, _record, _previous, _replacement), do: state
+
+  @spec reconcile_restarted_draft(
+          UIState.t(),
+          State.t(),
+          Conversation.id(),
+          DraftSave.target(),
+          pid()
+        ) :: {term(), UIState.t()}
+  defp reconcile_restarted_draft(
+         %UIState{
+           draft_save: %DraftSave{target: origin, buffer: buffer, request: pending} = save,
+           panel: %{prompt_buffer: buffer}
+         } = ui,
+         state,
+         owner,
+         origin,
+         replacement
+       ) do
+    reconcile_restarted_phase(pending, ui, save, state, owner, origin, replacement)
+  end
+
+  defp reconcile_restarted_draft(ui, _state, _owner, _origin, _replacement), do: {:unchanged, ui}
+
+  @spec reconcile_restarted_phase(
+          DraftSave.request(),
+          UIState.t(),
+          DraftSave.t(),
+          State.t(),
+          Conversation.id(),
+          DraftSave.target(),
+          pid()
+        ) :: {term(), UIState.t()}
+  defp reconcile_restarted_phase(
+         {:queueing, _, _, _, _, _},
+         ui,
+         _save,
+         state,
+         owner,
+         origin,
+         replacement
+       ),
+       do: request_queue_receipt(ui, state, owner, origin, replacement)
+
+  defp reconcile_restarted_phase({:ready, _, _}, ui, save, _state, owner, _origin, replacement) do
+    rebound =
+      ui
+      |> UIState.project_draft_save(DraftSave.rebind_writer(save, replacement))
+      |> arm(owner)
+
+    {:unchanged, rebound}
+  end
+
+  defp reconcile_restarted_phase(
+         {:saving, _, _, _, _},
+         ui,
+         save,
+         state,
+         owner,
+         {_previous, record},
+         replacement
+       ) do
+    # The dead session never answers the old save, so rebind onto the restarted
+    # session, re-arm autosave, and release presses or images waiting behind it.
+    rebound =
+      ui
+      |> UIState.project_draft_save(DraftSave.rebind_writer(save, replacement))
+      |> arm(owner)
+
+    {:unchanged, rebound}
+    |> release_held_press(state, owner, {replacement, record})
+    |> release_held_images()
+  end
+
+  defp reconcile_restarted_phase(
+         {:recalling, ref, _, _, _},
+         ui,
+         save,
+         state,
+         owner,
+         {_previous, record},
+         replacement
+       ) do
+    {:ok, ready} = DraftSave.failed(save, ref, :retryable)
+    rebound = DraftSave.rebind_target(ready, replacement)
+
+    ui
+    |> UIState.project_draft_save(rebound)
+    |> arm(owner)
+    |> finish_queue_recall(ref, :recall_refused, {:error, :session_restarted})
+    |> release_held_press(state, owner, {replacement, record})
+    |> release_held_images()
+  end
+
+  defp reconcile_restarted_phase(
+         {:attaching, ref, _, _, _},
+         ui,
+         save,
+         state,
+         owner,
+         {_previous, record},
+         replacement
+       ) do
+    {:ok, failed} = DraftSave.failed(save, ref, :blocked)
+    rebound = DraftSave.rebind_target(failed, replacement)
+
+    ui
+    |> UIState.project_draft_save(rebound)
+    |> ImageAttach.settle(ref, :failed, {:error, :session_restarted})
+    |> release_held_press(state, owner, {replacement, record})
+    |> release_held_images()
+  end
+
+  defp reconcile_restarted_phase(
+         {:removing, ref, _, _, _, _},
+         ui,
+         save,
+         state,
+         owner,
+         {_previous, record},
+         replacement
+       ) do
+    {:ok, failed} = DraftSave.failed(save, ref, :blocked)
+    rebound = DraftSave.rebind_target(failed, replacement)
+
+    {:failed, UIState.project_draft_save(ui, rebound)}
+    |> release_held_press(state, owner, {replacement, record})
+    |> release_held_images()
+  end
+
+  defp reconcile_restarted_phase(
+         {:reloading_recall, ref, marker},
+         ui,
+         save,
+         state,
+         owner,
+         {_previous, record},
+         replacement
+       ) do
+    {:ok, conflicted} = DraftSave.failed(save, ref, :blocked)
+    rebound = DraftSave.rebind_target(conflicted, replacement)
+
+    reread_restarted_draft(ui, rebound, state, {replacement, record}, owner, fn new_ref ->
+      DraftSave.reload_recall(rebound, new_ref, marker)
+    end)
+  end
+
+  defp reconcile_restarted_phase(
+         {:reviewing_attachments, ref},
+         ui,
+         save,
+         state,
+         owner,
+         {_previous, record},
+         replacement
+       ) do
+    {:ok, review} = DraftSave.failed(save, ref, :blocked)
+    rebound = DraftSave.rebind_target(review, replacement)
+
+    reread_restarted_draft(ui, rebound, state, {replacement, record}, owner, fn new_ref ->
+      DraftSave.review_attachments(rebound, new_ref)
+    end)
+  end
+
+  defp reconcile_restarted_phase(
+         pending,
+         ui,
+         %DraftSave{buffer: buffer} = save,
+         state,
+         owner,
+         {_previous, record},
+         replacement
+       ) do
+    case initial_read_marker(pending) do
+      {:ok, marker} ->
+        load_remote_draft(ui, state, owner, {replacement, record}, buffer, marker)
+
+      :not_initial ->
+        {:unchanged, UIState.project_draft_save(ui, DraftSave.rebind_target(save, replacement))}
+    end
+  end
+
+  @spec reread_restarted_draft(
+          UIState.t(),
+          DraftSave.t(),
+          State.t(),
+          DraftSave.target(),
+          Conversation.id(),
+          (reference() -> DraftSave.t())
+        ) :: {term(), UIState.t()}
+  defp reread_restarted_draft(ui, fallback, state, target, owner, build_pending) do
+    ref = make_ref()
+
+    case request(state, target, {owner, ref}, :read) do
+      :ok -> {:unchanged, UIState.project_draft_save(ui, build_pending.(ref))}
+      {:error, _reason} -> {:failed, UIState.project_draft_save(ui, fallback)}
+    end
+  end
 
   @spec request_queue_receipt(
           UIState.t(),

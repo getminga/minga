@@ -11,7 +11,7 @@ defmodule MingaAgent.Markdown do
   - `**bold**` and `__bold__`
   - `*italic*` and `_italic_`
   - `` `inline code` ``
-  - `[link text](https://example.com)`
+  - `[link text](https://example.com)` and bare / angle-bracket `http(s)://` autolinks
   - Fenced code blocks (``` with optional language tag)
   - Indented code blocks (4 spaces, outside list continuations)
   - `# Headers` (levels 1-3)
@@ -25,6 +25,15 @@ defmodule MingaAgent.Markdown do
   `line_segments` is a list of `{text, style}` pairs and `line_type`
   indicates the block context.
   """
+
+  @url_prefixes ["http://", "https://", "HTTP://", "HTTPS://"]
+  @inline_needles ["`", "*", "_", "[", "<" | @url_prefixes]
+  @bold_inline_needles ["`", "[", "<" | @url_prefixes]
+  @bold_inline_needles_no_links ["`", "<" | @url_prefixes]
+  @italic_inline_needles ["`", "[", "<" | @url_prefixes]
+  @italic_inline_needles_no_links ["`", "<" | @url_prefixes]
+  @bare_url_stop_bytes [" ", "\t", "\r", "\n", "<", ">", "\"", "`"]
+  @angle_autolink_stops [" ", "\t", "\r", "\n", "<", ">"]
 
   @typedoc "Style attributes for a text segment."
   @type style ::
@@ -662,6 +671,30 @@ defmodule MingaAgent.Markdown do
     end
   end
 
+  # Angle-bracket autolink: <https://...>, <http://...>, <mailto:...>
+  defp do_parse_inline("<" <> rest, acc, dead) do
+    case match_angle_autolink(rest) do
+      {:ok, url, remaining} ->
+        do_parse_inline(remaining, [{url, {:link, url}} | acc], dead)
+
+      :nomatch ->
+        do_parse_inline(rest, [{"<", :plain} | acc], dead)
+    end
+  end
+
+  # Bare URL autolink: http://... or https://...
+  defp do_parse_inline(text, acc, dead)
+       when binary_part(text, 0, 7) in ["http://", "HTTP://"] or
+              binary_part(text, 0, 8) in ["https://", "HTTPS://"] do
+    case match_bare_url(text, acc) do
+      {:ok, url, remaining} ->
+        do_parse_inline(remaining, [{url, {:link, url}} | acc], dead)
+
+      {:skip, prefix, remaining} ->
+        do_parse_inline(remaining, [{prefix, :plain} | acc], dead)
+    end
+  end
+
   # Bold: **...**
   defp do_parse_inline("**" <> rest, acc, dead) do
     case split_emphasis_span(rest, "**", [], "[" in dead) do
@@ -692,16 +725,20 @@ defmodule MingaAgent.Markdown do
   defp do_parse_inline("_" <> rest, acc, dead),
     do: parse_underscore_span(rest, "_", :italic, acc, dead)
 
-  # Regular character: consume up to next special character
+  # Regular character: consume up to next special delimiter or URL prefix
   defp do_parse_inline(text, acc, dead) do
-    case Regex.run(~r/^([^`*_\[]+)(.*)$/s, text) do
-      [_, plain, rest] ->
-        do_parse_inline(rest, [{plain, :plain} | acc], dead)
-
-      nil ->
-        # Single special char that didn't match a pattern
+    case :binary.match(text, @inline_needles) do
+      {0, _len} ->
         {char, rest} = String.split_at(text, 1)
         do_parse_inline(rest, [{char, :plain} | acc], dead)
+
+      {pos, _len} ->
+        plain = binary_part(text, 0, pos)
+        rest = binary_part(text, pos, byte_size(text) - pos)
+        do_parse_inline(rest, [{plain, :plain} | acc], dead)
+
+      :nomatch ->
+        [{text, :plain} | acc]
     end
   end
 
@@ -774,73 +811,89 @@ defmodule MingaAgent.Markdown do
   end
 
   # Parses embedded inline code and links inside a **...** bold span.
-  @spec parse_bold_inline(String.t(), [segment()]) :: [segment()]
-  defp parse_bold_inline("", acc), do: acc
+  @spec parse_bold_inline(String.t(), [segment()], boolean()) :: [segment()]
+  defp parse_bold_inline(text, acc, no_links? \\ false)
+  defp parse_bold_inline("", acc, _no_links?), do: acc
 
-  defp parse_bold_inline("`" <> rest, acc) do
+  defp parse_bold_inline("`" <> rest, acc, no_links?) do
     case String.split(rest, "`", parts: 2) do
       [code, remaining] ->
-        parse_bold_inline(remaining, [{code, :bold_code} | acc])
+        parse_bold_inline(remaining, [{code, :bold_code} | acc], no_links?)
 
       [_no_close] ->
-        parse_bold_inline(rest, [{"`", :bold} | acc])
+        parse_bold_inline(rest, [{"`", :bold} | acc], no_links?)
     end
   end
 
-  defp parse_bold_inline("[" <> rest, acc) do
+  defp parse_bold_inline("[" <> rest, acc, false) do
     case match_link(rest) do
       {:ok, label, url, remaining} ->
-        parse_bold_inline(remaining, [parse_bold_link_segment(label, url) | acc])
+        parse_bold_inline(remaining, [parse_bold_link_segment(label, url) | acc], false)
 
       :nomatch ->
-        parse_bold_inline(rest, [{"[", :bold} | acc])
+        parse_bold_inline(rest, [{"[", :bold} | acc], false)
 
       :no_links ->
-        parse_bold_code_only(rest, [{"[", :bold} | acc])
+        parse_bold_inline(rest, [{"[", :bold} | acc], true)
     end
   end
 
-  defp parse_bold_inline(text, acc) do
-    case :binary.match(text, ["`", "["]) do
+  defp parse_bold_inline("<" <> rest, acc, no_links?) do
+    case match_angle_autolink(rest) do
+      {:ok, url, remaining} ->
+        parse_bold_inline(remaining, [{url, {:bold_link, url}} | acc], no_links?)
+
+      :nomatch ->
+        parse_bold_inline(rest, [{"<", :bold} | acc], no_links?)
+    end
+  end
+
+  defp parse_bold_inline(text, acc, no_links?)
+       when binary_part(text, 0, 7) in ["http://", "HTTP://"] or
+              binary_part(text, 0, 8) in ["https://", "HTTPS://"] do
+    case match_bare_url(text, acc) do
+      {:ok, url, remaining} ->
+        parse_bold_inline(remaining, [{url, {:bold_link, url}} | acc], no_links?)
+
+      {:skip, prefix, remaining} ->
+        parse_bold_inline(remaining, [{prefix, :bold} | acc], no_links?)
+    end
+  end
+
+  defp parse_bold_inline(text, acc, no_links?) do
+    needles = if no_links?, do: @bold_inline_needles_no_links, else: @bold_inline_needles
+
+    case :binary.match(text, needles) do
+      {0, _len} ->
+        {char, rest} = String.split_at(text, 1)
+        parse_bold_inline(rest, [{char, :bold} | acc], no_links?)
+
       {pos, _len} ->
         prefix = binary_part(text, 0, pos)
         rest = binary_part(text, pos, byte_size(text) - pos)
-        parse_bold_inline(rest, [{prefix, :bold} | acc])
+        parse_bold_inline(rest, [{prefix, :bold} | acc], no_links?)
 
       :nomatch ->
         [{text, :bold} | acc]
     end
   end
 
-  # Once no closing link delimiter remains in a bold span, only scan for inline code.
-  @spec parse_bold_code_only(String.t(), [segment()]) :: [segment()]
-  defp parse_bold_code_only("", acc), do: acc
+  # Parses embedded inline code and links inside a *...* italic span.
+  @spec parse_italic_inline(String.t(), [segment()], boolean()) :: [segment()]
+  defp parse_italic_inline(text, acc, no_links? \\ false)
+  defp parse_italic_inline("", acc, _no_links?), do: acc
 
-  defp parse_bold_code_only("`" <> rest, acc) do
+  defp parse_italic_inline("`" <> rest, acc, no_links?) do
     case String.split(rest, "`", parts: 2) do
       [code, remaining] ->
-        parse_bold_code_only(remaining, [{code, :bold_code} | acc])
+        parse_italic_inline(remaining, [{code, :code} | acc], no_links?)
 
       [_no_close] ->
-        parse_bold_code_only(rest, [{"`", :bold} | acc])
+        parse_italic_inline(rest, [{"`", :italic} | acc], no_links?)
     end
   end
 
-  defp parse_bold_code_only(text, acc) do
-    case String.split(text, "`", parts: 2) do
-      [plain, remaining] ->
-        parse_bold_code_only("`" <> remaining, [{plain, :bold} | acc])
-
-      [plain] ->
-        [{plain, :bold} | acc]
-    end
-  end
-
-  # Parses embedded links inside a *...* italic span.
-  @spec parse_italic_inline(String.t(), [segment()]) :: [segment()]
-  defp parse_italic_inline("", acc), do: acc
-
-  defp parse_italic_inline("[" <> rest, acc) do
+  defp parse_italic_inline("[" <> rest, acc, false) do
     case match_link(rest) do
       {:ok, label, url, remaining} ->
         segment =
@@ -848,22 +901,50 @@ defmodule MingaAgent.Markdown do
             do: parse_link_segment(label, url),
             else: {strip_link_label_delimiters(label), :italic}
 
-        parse_italic_inline(remaining, [segment | acc])
+        parse_italic_inline(remaining, [segment | acc], false)
 
       :nomatch ->
-        parse_italic_inline(rest, [{"[", :italic} | acc])
+        parse_italic_inline(rest, [{"[", :italic} | acc], false)
 
       :no_links ->
-        [{"[" <> rest, :italic} | acc]
+        parse_italic_inline(rest, [{"[", :italic} | acc], true)
     end
   end
 
-  defp parse_italic_inline(text, acc) do
-    case :binary.match(text, "[") do
+  defp parse_italic_inline("<" <> rest, acc, no_links?) do
+    case match_angle_autolink(rest) do
+      {:ok, url, remaining} ->
+        parse_italic_inline(remaining, [{url, {:link, url}} | acc], no_links?)
+
+      :nomatch ->
+        parse_italic_inline(rest, [{"<", :italic} | acc], no_links?)
+    end
+  end
+
+  defp parse_italic_inline(text, acc, no_links?)
+       when binary_part(text, 0, 7) in ["http://", "HTTP://"] or
+              binary_part(text, 0, 8) in ["https://", "HTTPS://"] do
+    case match_bare_url(text, acc) do
+      {:ok, url, remaining} ->
+        parse_italic_inline(remaining, [{url, {:link, url}} | acc], no_links?)
+
+      {:skip, prefix, remaining} ->
+        parse_italic_inline(remaining, [{prefix, :italic} | acc], no_links?)
+    end
+  end
+
+  defp parse_italic_inline(text, acc, no_links?) do
+    needles = if no_links?, do: @italic_inline_needles_no_links, else: @italic_inline_needles
+
+    case :binary.match(text, needles) do
+      {0, _len} ->
+        {char, rest} = String.split_at(text, 1)
+        parse_italic_inline(rest, [{char, :italic} | acc], no_links?)
+
       {pos, _len} ->
         prefix = binary_part(text, 0, pos)
         rest = binary_part(text, pos, byte_size(text) - pos)
-        parse_italic_inline(rest, [{prefix, :italic} | acc])
+        parse_italic_inline(rest, [{prefix, :italic} | acc], no_links?)
 
       :nomatch ->
         [{text, :italic} | acc]
@@ -908,10 +989,122 @@ defmodule MingaAgent.Markdown do
 
   # Whether the text parsed so far ends in a letter or a digit.
   @spec word_before?([segment()]) :: boolean()
-  defp word_before?([{text, :plain} | _earlier]), do: String.match?(text, ~r/[\p{L}\p{N}]$/u)
+  defp word_before?([{text, style} | _earlier]) when style in [:plain, :bold, :italic],
+    do: String.match?(text, ~r/[\p{L}\p{N}]$/u)
+
   defp word_before?(_acc), do: false
 
   # ── Helpers ─────────────────────────────────────────────────────────────────
+
+  @spec match_angle_autolink(String.t()) :: {:ok, String.t(), String.t()} | :nomatch
+  defp match_angle_autolink(rest) do
+    case :binary.match(rest, @angle_autolink_stops) do
+      {pos, 1} when pos > 0 ->
+        angle_autolink_at(rest, pos, :binary.at(rest, pos))
+
+      _other ->
+        :nomatch
+    end
+  end
+
+  @spec angle_autolink_at(String.t(), pos_integer(), byte()) ::
+          {:ok, String.t(), String.t()} | :nomatch
+  defp angle_autolink_at(rest, pos, ?>) do
+    candidate = binary_part(rest, 0, pos)
+
+    if safe_url?(candidate) do
+      {:ok, candidate, binary_part(rest, pos + 1, byte_size(rest) - pos - 1)}
+    else
+      :nomatch
+    end
+  end
+
+  defp angle_autolink_at(_rest, _pos, _byte), do: :nomatch
+
+  @spec match_bare_url(String.t(), [segment()]) ::
+          {:ok, String.t(), String.t()} | {:skip, String.t(), String.t()}
+  defp match_bare_url(text, acc) do
+    scheme_len = if binary_part(text, 0, 7) in ["http://", "HTTP://"], do: 7, else: 8
+    scheme = binary_part(text, 0, scheme_len)
+    after_scheme = binary_part(text, scheme_len, byte_size(text) - scheme_len)
+
+    if word_before?(acc) do
+      {:skip, scheme, after_scheme}
+    else
+      raw_end =
+        case :binary.match(text, @bare_url_stop_bytes) do
+          {pos, _len} -> pos
+          :nomatch -> byte_size(text)
+        end
+
+      raw = binary_part(text, 0, raw_end)
+      url = trim_url_trailing(raw)
+
+      if byte_size(url) > scheme_len and safe_url?(url) do
+        remaining = binary_part(text, byte_size(url), byte_size(text) - byte_size(url))
+        {:ok, url, remaining}
+      else
+        {:skip, scheme, after_scheme}
+      end
+    end
+  end
+
+  # Trims GFM-style trailing sentence punctuation and unmatched closing brackets from a bare URL in O(N).
+  @spec trim_url_trailing(String.t()) :: String.t()
+  defp trim_url_trailing(url) do
+    {open_p, close_p, open_b, close_b} = count_delimiters(url, 0, 0, 0, 0)
+    trim_url_end(url, byte_size(url), open_p, close_p, open_b, close_b)
+  end
+
+  @spec trim_url_end(
+          String.t(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer()
+        ) :: String.t()
+  defp trim_url_end(_url, 0, _op, _cp, _ob, _cb), do: ""
+
+  defp trim_url_end(url, len, op, cp, ob, cb) do
+    case :binary.at(url, len - 1) do
+      byte when byte in [?., ?,, ?;, ?:, ?!, ??, ?*, ?~, ?'] ->
+        trim_url_end(url, len - 1, op, cp, ob, cb)
+
+      ?) when cp > op ->
+        trim_url_end(url, len - 1, op, cp - 1, ob, cb)
+
+      ?] when cb > ob ->
+        trim_url_end(url, len - 1, op, cp, ob, cb - 1)
+
+      _other ->
+        binary_part(url, 0, len)
+    end
+  end
+
+  @spec count_delimiters(
+          binary(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer()
+        ) :: {non_neg_integer(), non_neg_integer(), non_neg_integer(), non_neg_integer()}
+  defp count_delimiters(<<>>, op, cp, ob, cb), do: {op, cp, ob, cb}
+
+  defp count_delimiters(<<?(, rest::binary>>, op, cp, ob, cb),
+    do: count_delimiters(rest, op + 1, cp, ob, cb)
+
+  defp count_delimiters(<<?), rest::binary>>, op, cp, ob, cb),
+    do: count_delimiters(rest, op, cp + 1, ob, cb)
+
+  defp count_delimiters(<<?[, rest::binary>>, op, cp, ob, cb),
+    do: count_delimiters(rest, op, cp, ob + 1, cb)
+
+  defp count_delimiters(<<?], rest::binary>>, op, cp, ob, cb),
+    do: count_delimiters(rest, op, cp, ob, cb + 1)
+
+  defp count_delimiters(<<_, rest::binary>>, op, cp, ob, cb),
+    do: count_delimiters(rest, op, cp, ob, cb)
 
   @spec header_segment(segment(), :header1 | :header2 | :header3) :: segment()
   defp header_segment({text, {:link, url}}, _style), do: {text, {:bold_link, url}}

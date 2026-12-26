@@ -153,6 +153,13 @@ defmodule MingaEditor.Agent.DraftSave do
           rearm_on_save_failure: false
       }
 
+  @doc "Rebinds a resting or failed draft target onto the replacement process of the same saved record."
+  @spec rebind_target(t(), pid()) :: t()
+  def rebind_target(%__MODULE__{target: {session, _}} = save, session), do: save
+
+  def rebind_target(%__MODULE__{target: {_, record}} = save, session) when is_pid(session),
+    do: %{save | target: {session, record}, timer: nil}
+
   @doc "Correlates receipt retirement separately from ongoing draft edits and saves."
   @spec retire_queue_receipt(t(), reference(), TurnExecution.queue_receipt()) :: t()
   def retire_queue_receipt(%__MODULE__{} = save, ref, receipt),
