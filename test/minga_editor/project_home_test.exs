@@ -427,19 +427,19 @@ defmodule MingaEditor.ProjectHomeTest do
     editor = open_home(ctx)
     send_keys_sync(editor, "<Space>pn")
 
-    send(editor.editor, {:minga_input, {:gui_action, :new_project_modal_submit}})
+    send_gui_action_sync(editor, {:surface_action, 193, 1, "submit", 0})
     assert {:new_project, empty} = editor_state(editor).shell_runtime.state.modal
     assert empty.path_text == ""
     assert empty.error == ""
     refute empty.submitting?
     refute empty.can_submit?
 
-    send(editor.editor, {:minga_input, {:gui_action, {:new_project_modal_change, "~"}}})
+    send_gui_action_sync(editor, {:surface_action_payload, 193, 1, "change", 0, 0, "~"})
     assert {:new_project, broad} = editor_state(editor).shell_runtime.state.modal
     assert broad.error != ""
     refute broad.can_submit?
 
-    send(editor.editor, {:minga_input, {:gui_action, :new_project_modal_submit}})
+    send_gui_action_sync(editor, {:surface_action, 193, 1, "submit", 0})
     assert {:new_project, unchanged} = editor_state(editor).shell_runtime.state.modal
     assert unchanged.path_text == "~"
     assert unchanged.error == broad.error
@@ -461,7 +461,7 @@ defmodule MingaEditor.ProjectHomeTest do
       )
     end)
 
-    send(editor.editor, {:minga_input, {:gui_action, :new_project_modal_submit}})
+    send_gui_action_sync(editor, {:surface_action, 193, 1, "submit", 0})
     assert {:new_project, revalidated} = editor_state(editor).shell_runtime.state.modal
     assert revalidated.path_text == "relative/app"
     assert revalidated.error != ""
