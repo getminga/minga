@@ -1704,9 +1704,6 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
     assert Conversations.focused_id(on_b) == id_b
     assert on_b.last_conversation == id_b
 
-    # Drain any pre-crash events from session A before killing its Native provider.
-    drain_agent_events(session_a)
-
     # Kill session A's Native provider while admission is pending and chat B is open.
     provider_a = Session.get_provider(session_a)
     assert is_pid(provider_a)
@@ -1732,26 +1729,18 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
 
     assert PromptBuffer.prompt_text(crashed_ui_a) == "Held prefix draft"
 
-    # Deliver the subsequent {:error, crash_message} broadcast and wait for Native recovery.
-    assert_receive {:agent_event, ^session_a, {:error, _crash_message}} = crash_event
+    crash_event = await_provider_crash(session_a)
     {:noreply, after_crash_event} = MingaEditor.handle_info(crash_event, settled_reply)
 
-    after_recovery =
-      receive do
-        {:agent_event, ^session_a, {:connection_changed, %{provider_phase: :running}}} =
-            recovered_conn ->
-          {:noreply, next} = MingaEditor.handle_info(recovered_conn, after_crash_event)
+    assert_receive {:agent_event, ^session_a, {:display_status_changed, :idle}} = recovered_idle
+    {:noreply, after_idle} = MingaEditor.handle_info(recovered_idle, after_crash_event)
 
-          receive do
-            {:agent_event, ^session_a, {:display_status_changed, :idle}} = recovered_idle ->
-              {:noreply, idle_state} = MingaEditor.handle_info(recovered_idle, next)
-              idle_state
-          after
-            wait_timeout() -> next
-          end
-      after
-        wait_timeout() -> flunk("expected session A Native provider to recover")
-      end
+    assert_receive {:agent_event, ^session_a, {:connection_changed, %{provider_phase: :running}}} =
+                     recovered_conn
+
+    recovered_provider = Session.get_provider(session_a)
+    assert is_pid(recovered_provider) and recovered_provider != provider_a
+    {:noreply, after_recovery} = MingaEditor.handle_info(recovered_conn, after_idle)
 
     # Dismiss the temporary notice while still on chat B (simulating notice timeout expiry).
     expired_on_b = MingaEditor.Shell.Traditional.NoticeWorkflow.dismiss(after_recovery)
@@ -2325,6 +2314,16 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
   end
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
+
+  # Consume earlier startup events in order so they cannot satisfy the later recovery assertions.
+  defp await_provider_crash(session) do
+    assert_receive {:agent_event, ^session, event} = message
+
+    case event do
+      {:error, "Agent provider crashed" <> _} -> message
+      _ -> await_provider_crash(session)
+    end
+  end
 
   defp drain_agent_events(session) do
     receive do
