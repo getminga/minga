@@ -287,10 +287,9 @@ defmodule MingaEditor.Commands.AgentSession do
     Minga.Log.error(:agent, "[Agent] #{failure.message}")
     state = fail_drawer_task(state, failure)
 
-    TraditionalWorkflow.install_agent_ui(
-      state,
-      UIState.fail_start(state.workspace.agent_ui, failure)
-    )
+    state
+    |> TraditionalWorkflow.install_agent_ui(UIState.fail_start(state.workspace.agent_ui, failure))
+    |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.refresh_after_conversation_change()
   end
 
   # A start the tasks drawer asked for shows its failure on the drawer's row too.
@@ -312,6 +311,7 @@ defmodule MingaEditor.Commands.AgentSession do
     state
     |> update_workspace_ui(id, &UIState.fail_start(&1, failure))
     |> TaskWorkflow.retire_refused_start(id)
+    |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.refresh_after_conversation_change()
   end
 
   @doc "Restores an unsent Home draft into conversation `id`'s composer if start or send failed."

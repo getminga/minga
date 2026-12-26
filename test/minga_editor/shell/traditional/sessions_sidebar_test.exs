@@ -3128,4 +3128,94 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert (MingaEditor.State.Conversations.focused_id(clicked) || clicked.last_conversation) ==
              id2
   end
+
+  test "completed session stays clickable after pressing c fails before attaching", ctx do
+    now = System.os_time(:millisecond)
+    id1 = "completed-before-rejected-new"
+    pid1 = spawn(fn -> Process.sleep(:infinity) end)
+
+    rejecting_manager =
+      spawn(fn ->
+        receive do
+          {:"$gen_call", from, _request} ->
+            GenServer.reply(from, {:error, :provider_unavailable})
+        end
+      end)
+
+    on_exit(fn ->
+      for pid <- [pid1, rejecting_manager], Process.alive?(pid), do: Process.exit(pid, :kill)
+    end)
+
+    base = editor_state(ctx)
+    root = base.workspace.file_tree.project_root
+
+    conv1 =
+      id1
+      |> MingaEditor.State.Conversation.new(MingaEditor.Agent.UIState.new())
+      |> MingaEditor.State.Conversation.attach(pid1)
+      |> MingaEditor.State.Conversation.in_project(root)
+
+    state0 =
+      %{base | conversations: %{id1 => conv1}}
+      |> put_in(
+        [Access.key!(:agent_connection), Access.key!(:session_manager)],
+        rejecting_manager
+      )
+      |> put_in([Access.key!(:agent_connection), Access.key!(:tasks), Access.key!(:entries)], %{
+        pid1 => %Entry{
+          pid: pid1,
+          seq: 1,
+          task_id: id1,
+          title: "Completed before new",
+          started_at: now - 5_000,
+          changed_at: now - 1_000,
+          status: :idle,
+          worked?: true
+        }
+      })
+      |> SessionsSidebarWorkflow.open(now: now)
+
+    old_offer = SessionsSidebarWorkflow.state(state0).offer
+
+    started =
+      SessionsSidebarWorkflow.run(state0, :sessions_new, now: now, now_ms: 10_000)
+
+    started =
+      if SessionsSidebarWorkflow.focused?(started),
+        do: started,
+        else: SessionsSidebarWorkflow.open(started, now: now)
+
+    reply =
+      receive do
+        msg -> msg
+      after
+        2_000 -> flunk("expected start rejection reply from mock session_manager")
+      end
+
+    assert {:handled, after_fail} = MingaEditor.Agent.SessionStart.response(started, reply)
+    assert SessionsSidebarWorkflow.state(after_fail).offer > old_offer
+
+    list_after = SessionsSidebarBuilder.build_for_editor(after_fail, true, now: now)
+    failed_idx = Enum.find_index(list_after.rows, &(&1.glyph == :failed))
+    completed_idx = Enum.find_index(list_after.rows, &(&1.title == "Completed before new"))
+    refute is_nil(failed_idx)
+    refute is_nil(completed_idx)
+    assert failed_idx < completed_idx
+
+    completed_row = Enum.at(list_after.rows, completed_idx)
+
+    clicked =
+      SessionsSidebarWorkflow.handle_surface_action(
+        after_fail,
+        list_after.offer,
+        "visit",
+        completed_row.id,
+        now: now
+      )
+
+    assert SessionsSidebarWorkflow.state(clicked).selected_key == "session:#{id1}"
+
+    assert (MingaEditor.State.Conversations.focused_id(clicked) || clicked.last_conversation) ==
+             id1
+  end
 end
