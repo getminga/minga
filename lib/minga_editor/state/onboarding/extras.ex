@@ -274,6 +274,36 @@ defmodule MingaEditor.State.Onboarding.Extras do
     |> Enum.sort()
   end
 
+  @doc "Computes the ordered `ON FINISH` `{id, label}` task list shared by idle preview and Finish execution."
+  @spec plan_tasks(map()) :: [{String.t(), String.t()}]
+  def plan_tasks(info) do
+    save_label =
+      if info.has_gateway?, do: "Save config.exs and gateway credential", else: "Save config.exs"
+
+    [{"apply_config", "Apply settings"}, {"save_config", save_label}]
+    |> maybe_add_task(info.changed_extensions != [], {"extensions", "Save extensions"})
+    |> maybe_add_task(info.has_mcp_harnesses?, {"mcp_harnesses", "Register MCP harnesses"})
+    |> maybe_add_task(info.has_ssh_bootstrap?, {"ssh_bootstrap", "Bootstrap remote hosts"})
+    |> maybe_add_task(
+      info.install_cli? or info.cli_already_installed?,
+      {"cli_launcher", "Install minga CLI"}
+    )
+    |> Enum.reverse()
+  end
+
+  @doc "Projects pending `ON FINISH` checklist rows for display before Finish runs."
+  @spec preview_tasks(map()) :: [FinishTask.t()]
+  def preview_tasks(info) do
+    info
+    |> plan_tasks()
+    |> Enum.reject(fn {id, _label} ->
+      id == "cli_launcher" and info.cli_already_installed? and not info.install_cli?
+    end)
+    |> Enum.map(fn {id, label} ->
+      %FinishTask{id: id, label: label, status: :pending, detail: ""}
+    end)
+  end
+
   @doc "Freezes the ordered `ON FINISH` task graph at the start of a Finish attempt, reusing the prior plan only when `reuse_plan?: true` (post-Save retry)."
   @spec freeze_plan(t(), map()) :: {frozen_plan(), [FinishTask.t()]}
   def freeze_plan(%__MODULE__{frozen_plan: %{} = plan} = state, %{reuse_plan?: true}) do
@@ -282,19 +312,7 @@ defmodule MingaEditor.State.Onboarding.Extras do
   end
 
   def freeze_plan(%__MODULE__{} = state, info) do
-    save_label =
-      if info.has_gateway?, do: "Save config.exs and gateway credential", else: "Save config.exs"
-
-    tasks =
-      [{"apply_config", "Apply settings"}, {"save_config", save_label}]
-      |> maybe_add_task(info.changed_extensions != [], {"extensions", "Save extensions"})
-      |> maybe_add_task(info.has_mcp_harnesses?, {"mcp_harnesses", "Register MCP harnesses"})
-      |> maybe_add_task(info.has_ssh_bootstrap?, {"ssh_bootstrap", "Bootstrap remote hosts"})
-      |> maybe_add_task(
-        info.install_cli? or info.cli_already_installed?,
-        {"cli_launcher", "Install minga CLI"}
-      )
-      |> Enum.reverse()
+    tasks = plan_tasks(info)
 
     plan = %{
       has_gateway?: info.has_gateway?,
@@ -419,9 +437,13 @@ defmodule MingaEditor.State.Onboarding.Extras do
   def retry_needs_cli?(%__MODULE__{}), do: false
 
   @doc "Builds the semantic `ExtrasSection` render model for `gui_onboarding` (`0xBE`)."
-  @spec to_render_model(t(), MapSet.t(OnboardingExtensions.extension_id()), boolean()) ::
-          ExtrasSection.t()
-  def to_render_model(%__MODULE__{} = state, selected_plugins, active_step?) do
+  @spec to_render_model(
+          t(),
+          MapSet.t(OnboardingExtensions.extension_id()),
+          boolean(),
+          [FinishTask.t()]
+        ) :: ExtrasSection.t()
+  def to_render_model(%__MODULE__{} = state, selected_plugins, active_step?, preview_tasks \\ []) do
     extensions =
       Enum.map(OnboardingExtensions.extras(), fn entry ->
         %ExtensionOption{
@@ -435,10 +457,10 @@ defmodule MingaEditor.State.Onboarding.Extras do
       end)
 
     tasks =
-      if state.finish_tasks != [] do
-        state.finish_tasks
-      else
-        if active_step?, do: [], else: []
+      cond do
+        state.finish_tasks != [] -> state.finish_tasks
+        active_step? -> preview_tasks
+        true -> []
       end
 
     %ExtrasSection{

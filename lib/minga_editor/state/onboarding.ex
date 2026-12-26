@@ -247,10 +247,10 @@ defmodule MingaEditor.State.Onboarding do
   @doc """
   Returns the ordered list of steps exposed to frontends on `platform`.
 
-  Both `:macos` and `:gtk4` enable `:ai` (`#6173`, `#6175`) and `:integrations` (`#6176`, `#6178`).
+  `:macos` enables all five steps (`#6173`, `#6176`, `#6179`); `:gtk4` stays on `:integrations` until `#6180` flips `:extras`.
   """
   @spec enabled_steps(platform()) :: [step_id()]
-  def enabled_steps(:macos), do: [:keys, :appearance, :ai, :integrations]
+  def enabled_steps(:macos), do: [:keys, :appearance, :ai, :integrations, :extras]
   def enabled_steps(:gtk4), do: [:keys, :appearance, :ai, :integrations]
   def enabled_steps(_other), do: [:keys, :appearance]
 
@@ -511,6 +511,28 @@ defmodule MingaEditor.State.Onboarding do
   @spec finish_running?(t()) :: boolean()
   def finish_running?(%__MODULE__{finish: %FinishResult{phase: :running}}), do: true
   def finish_running?(%__MODULE__{}), do: false
+
+  @doc "Builds the shared Finish task-plan input map used for both idle `ON FINISH` preview and execution."
+  @spec finish_plan_info(t()) :: map()
+  def finish_plan_info(%__MODULE__{} = onboarding) do
+    has_mcp_harnesses? =
+      :integrations in onboarding.steps and
+        onboarding.integrations.mcp_mode != :off and
+        Integrations.selected_harness_ids(onboarding.integrations) != []
+
+    %{
+      reuse_plan?: onboarding.config_saved?,
+      has_gateway?: gateway_commit(onboarding) != nil,
+      changed_extensions: changed_extensions(onboarding),
+      added_extensions: added_extensions(onboarding),
+      removed_extensions: removed_extensions(onboarding),
+      switched_extensions: switched_extensions(onboarding),
+      install_cli?: onboarding.extras.install_cli?,
+      cli_already_installed?: onboarding.extras.cli_already_installed?,
+      has_mcp_harnesses?: has_mcp_harnesses?,
+      has_ssh_bootstrap?: Integrations.pending_bootstrap_hosts(onboarding.integrations) != []
+    }
+  end
 
   @doc "Returns the 0-based index of the active step."
   @spec active_step_index(t()) :: non_neg_integer()

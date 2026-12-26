@@ -481,13 +481,21 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
         click_reach: {:pending, 6176},
         checks: [
           Check.new(
-            "Servus. onboarding step 4 shows Integrations, Finish CTA, and MCP summary",
+            "Servus. onboarding step 4 shows Integrations, Next: Extras CTA, and MCP summary",
             fn model ->
               onb = model.ui.onboarding
               assert onb.visible?
               assert onb.step_index == 3
-              assert Enum.map(onb.steps, & &1.id) == ["keys", "appearance", "ai", "integrations"]
-              assert onb.nav.next_label == "Finish"
+
+              assert Enum.map(onb.steps, & &1.id) == [
+                       "keys",
+                       "appearance",
+                       "ai",
+                       "integrations",
+                       "extras"
+                     ]
+
+              assert onb.nav.next_label == "Next: Extras"
               assert onb.nav.can_back?
               assert onb.integrations.mcp_summary != ""
               assert length(onb.integrations.harnesses) == 4
@@ -657,7 +665,13 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
   defp onboarding_step?(%Model{}, _step_id), do: false
 
   @spec expected_onboarding_steps(map()) :: [String.t()]
-  defp expected_onboarding_steps(_onb), do: ["keys", "appearance", "ai", "integrations"]
+  defp expected_onboarding_steps(onb) do
+    if onb.appearance.font_zoom_hint != "" do
+      ["keys", "appearance", "ai", "integrations", "extras"]
+    else
+      ["keys", "appearance", "ai", "integrations"]
+    end
+  end
 
   @spec expected_appearance_next_label(map()) :: String.t()
   defp expected_appearance_next_label(_onb), do: "Next: AI and models"

@@ -15,8 +15,8 @@ defmodule MingaEditor.OnboardingStep5Test do
   alias MingaEditor.State.Onboarding.Extras
 
   describe "per-platform step gating and managed-block preservation (AC 1)" do
-    test "keeps :extras disabled on :macos and :gtk4 while opt-in steps exposes Step 5" do
-      assert Onboarding.enabled_steps(:macos) == [:keys, :appearance, :ai, :integrations]
+    test "enables :extras on :macos while keeping :gtk4 disabled until #6180" do
+      assert Onboarding.enabled_steps(:macos) == [:keys, :appearance, :ai, :integrations, :extras]
       assert Onboarding.enabled_steps(:gtk4) == [:keys, :appearance, :ai, :integrations]
 
       ctx = start_editor("")
@@ -574,6 +574,13 @@ defmodule MingaEditor.OnboardingStep5Test do
       assert onb.extras.cli_already_installed?
       refute onb.extras.install_cli?
       assert onb.extras.cli_status_note =~ "package manager"
+
+      idle_tasks =
+        onb
+        |> MingaEditor.State.Onboarding.finish_plan_info()
+        |> MingaEditor.State.Onboarding.Extras.preview_tasks()
+
+      refute Enum.any?(idle_tasks, &(&1.id == "cli_launcher"))
     end
   end
 
@@ -1382,6 +1389,63 @@ defmodule MingaEditor.OnboardingStep5Test do
 
   defp find_task(%Onboarding{extras: %Extras{finish_tasks: tasks}}, id) do
     Enum.find(tasks, &(&1.id == id))
+  end
+
+  describe "idle ON FINISH task projection" do
+    test "projects pending MCP harness, SSH bootstrap, and CLI rows on Step 5 before Finish runs" do
+      ctx = start_editor("")
+
+      st =
+        open_step5(state(ctx))
+        |> OnboardingCommands.select_step("extras")
+        |> OnboardingCommands.set_mcp_server(:read_only)
+        |> OnboardingCommands.toggle_mcp_harness("cursor")
+        |> OnboardingCommands.remote_host_change("alice@devbox")
+        |> OnboardingCommands.remote_host_add()
+        |> OnboardingCommands.set_install_cli(true)
+
+      onb = current_onboarding(st)
+      model = OnboardingBuilder.build_model(onb, nil, :macos)
+
+      assert Enum.map(model.extras.finish_tasks, &{&1.id, &1.status}) == [
+               {"save_config", :pending},
+               {"apply_config", :pending},
+               {"mcp_harnesses", :pending},
+               {"ssh_bootstrap", :pending},
+               {"cli_launcher", :pending}
+             ]
+    end
+
+    test "includes pending extensions row when the last installed extension is deselected" do
+      ctx = start_editor("")
+      dir = TempDir.create!()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+
+      File.write!(config_path, """
+      use Minga.Config
+
+      # BEGIN minga onboarding (managed by :setup)
+      extension(:minga_git_extended, git: "https://github.com/getminga/minga-git-extended")
+      # END minga onboarding
+      """)
+
+      st =
+        open_step5(state(ctx), config_path: config_path, gui_settings_path: gui_path)
+        |> OnboardingCommands.select_step("extras")
+        |> OnboardingCommands.toggle_extension("git_extended")
+
+      onb = current_onboarding(st)
+      assert Onboarding.removed_extensions(onb) == [:minga_git_extended]
+
+      model = OnboardingBuilder.build_model(onb, nil, :macos)
+
+      assert Enum.map(model.extras.finish_tasks, &{&1.id, &1.status}) == [
+               {"save_config", :pending},
+               {"apply_config", :pending},
+               {"extensions", :pending}
+             ]
+    end
   end
 
   defp native_test_model(model_id, display_name) do

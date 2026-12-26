@@ -47,6 +47,11 @@ public struct OnboardingView: View {
         case remoteHostChange(String)
         case remoteHostAdd
         case remoteHostRemove(hostID: String)
+        case setInstallCli(Bool)
+        case setAgentApproval(UInt8)
+        case setSandboxEnabled(Bool)
+        case setExtensionSource(UInt8)
+        case toggleExtension(extensionID: String)
     }
 
     public static let minFontSize: Int = 6
@@ -74,6 +79,12 @@ public struct OnboardingView: View {
         self.state = state
         self.statusBarState = statusBarState
         self.sendAction = sendAction
+    }
+
+    /// Returns the completed Step 5 footer label, honoring BEAM's `statusText` (for example config override active).
+    package static func completedFooterLabel(for finish: OnboardingFinishResult) -> String {
+        let trimmed = finish.statusText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Setup saved" : trimmed
     }
 
     /// Uppercases the section heading while preserving the exact case of any trailing ` (<shortcut>)` suffix.
@@ -196,7 +207,21 @@ public struct OnboardingView: View {
                                         )
                                     }
 
-                                    if activeStepID == "integrations" {
+                                    if activeStepID == "extras" {
+                                        let isFinishRunning = state.finish?.phase == 1
+                                        let isExtrasLocked = isFinishRunning || (state.finish.map { $0.applyOutcome != 0 } ?? false)
+                                        OnboardingExtrasStepView(
+                                            extras: state.extras ?? OnboardingExtrasSection(),
+                                            finish: state.finish ?? OnboardingFinishResult(),
+                                            configPreviewLines: state.configPreviewLines,
+                                            contentWidth: contentWidth,
+                                            isNarrow: isNarrow,
+                                            isFinishRunning: isFinishRunning,
+                                            isExtrasLocked: isExtrasLocked,
+                                            keyboard: keyboard,
+                                            sendAction: sendAction
+                                        )
+                                    } else if activeStepID == "integrations" {
                                         let isFinishRunning = state.finish?.phase == 1
                                         let isMcpLocked = isFinishRunning || (state.finish.map { $0.applyOutcome != 0 } ?? false)
                                         OnboardingIntegrationsStepView(
@@ -330,15 +355,19 @@ public struct OnboardingView: View {
             }
         }
         .onChange(of: state.finish?.phase == 1) { _, isRunning in
-            if isRunning && activeStepID == "integrations" {
+            if isRunning {
                 keyboard.focusedControl = nil
-                sendAction?(.remoteHostFocus(false))
+                if activeStepID == "integrations" {
+                    sendAction?(.remoteHostFocus(false))
+                }
             }
         }
         .onChange(of: state.finish?.applyOutcome != 0) { _, isPostSave in
             if isPostSave, let focused = keyboard.focusedControl {
                 switch focused {
-                case .mcpMode, .mcpHarness:
+                case .mcpMode, .mcpHarness,
+                     .installCli, .approvalMode, .sandboxEnabled,
+                     .extensionSource, .extensionOption:
                     keyboard.focusedControl = nil
                 default:
                     break
@@ -420,10 +449,16 @@ final class OnboardingKeyboardController {
         case remoteHostField
         case remoteHostAdd
         case remoteHostRemove(String)
+        case installCli
+        case approvalMode(UInt8)
+        case sandboxEnabled
+        case extensionSource(UInt8)
+        case extensionOption(String)
         case copyConfigPreview
         case back
         case next
         case retryFailed
+        case continueToHome
         case openHome
         case step(String)
         case skip
@@ -440,9 +475,10 @@ final class OnboardingKeyboardController {
                  .gatewayManualID, .gatewayManualContext, .gatewayManualMaxOutput,
                  .gatewayManualTools, .gatewayManualAdd, .gatewayManualRemove,
                  .mcpMode, .mcpHarness, .remoteHostField, .remoteHostAdd, .remoteHostRemove,
+                 .installCli, .approvalMode, .sandboxEnabled, .extensionSource, .extensionOption,
                  .copyConfigPreview, .statusWarnings:
                 return true
-            case .back, .next, .retryFailed, .openHome, .step, .skip:
+            case .back, .next, .retryFailed, .continueToHome, .openHome, .step, .skip:
                 return false
             }
         }
@@ -558,14 +594,6 @@ final class OnboardingKeyboardController {
             return []
         }
         var controls: [Control] = []
-        if let finish = state.finish, finish.phase != 0 {
-            if finish.canRetry {
-                controls.append(.retryFailed)
-            }
-            if finish.canOpenHome || finish.canContinueToHome {
-                controls.append(.openHome)
-            }
-        }
         let activeID: String
         let stepIndex = Int(state.stepIndex)
         if state.steps.indices.contains(stepIndex) {
@@ -574,7 +602,37 @@ final class OnboardingKeyboardController {
             activeID = "keys"
         }
 
-        if activeID == "integrations" {
+        if let finish = state.finish, finish.phase != 0, activeID != "extras" {
+            if finish.canRetry {
+                controls.append(.retryFailed)
+            }
+            if finish.canOpenHome || finish.canContinueToHome {
+                controls.append(.openHome)
+            }
+        }
+
+        if activeID == "extras" {
+            let extras = state.extras ?? OnboardingExtrasSection()
+            let isExtrasLocked = state.finish?.phase == 1 || (state.finish.map { $0.applyOutcome != 0 } ?? false)
+            if !isExtrasLocked {
+                if !extras.cliAlreadyInstalled {
+                    controls.append(.installCli)
+                }
+                controls.append(.approvalMode(0))
+                controls.append(.approvalMode(1))
+                controls.append(.sandboxEnabled)
+                if extras.extensions.contains(where: \.supportsHex) {
+                    controls.append(.extensionSource(0))
+                }
+                controls.append(.extensionSource(1))
+                for ext in extras.extensions {
+                    controls.append(.extensionOption(ext.id))
+                }
+            }
+            if !state.configPreviewLines.isEmpty {
+                controls.append(.copyConfigPreview)
+            }
+        } else if activeID == "integrations" {
             let integrations = state.integrations ?? OnboardingIntegrationsSection()
             let isMcpLocked = state.finish?.phase == 1 || (state.finish.map { $0.applyOutcome != 0 } ?? false)
             if !isMcpLocked {
@@ -674,11 +732,28 @@ final class OnboardingKeyboardController {
             }
         }
 
-        if nav.canBack && !nav.backLabel.isEmpty {
-            controls.append(.back)
-        }
-        if nav.canNext {
-            controls.append(.next)
+        if activeID == "extras", let finish = state.finish, finish.phase != 0 {
+            if finish.phase == 3 {
+                if finish.canRetry {
+                    controls.append(.retryFailed)
+                }
+                if finish.canContinueToHome {
+                    controls.append(.continueToHome)
+                } else if finish.canOpenHome {
+                    controls.append(.openHome)
+                }
+            } else if finish.phase == 2 {
+                if finish.canOpenHome || finish.canContinueToHome {
+                    controls.append(.openHome)
+                }
+            }
+        } else {
+            if nav.canBack && !nav.backLabel.isEmpty {
+                controls.append(.back)
+            }
+            if nav.canNext {
+                controls.append(.next)
+            }
         }
         for step in state.steps {
             controls.append(.step(step.id))
@@ -729,6 +804,19 @@ final class OnboardingKeyboardController {
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let forbiddenMods: NSEvent.ModifierFlags = [.command, .control, .option]
 
+        // Strict mid-flight lock while Finish is running: consume navigation and activation keys
+        // without changing focus or dispatching any action.
+        if state.finish?.phase == 1 {
+            let isLockedKey = event.keyCode == 48 // Tab / Shift+Tab
+                || event.keyCode == 49 // Space
+                || event.keyCode == 36 || event.keyCode == 76 // Return / Keypad Enter
+                || event.keyCode == 53 // Escape
+                || event.keyCode == 123 || event.keyCode == 124 // Left/Right arrows
+                || event.keyCode == 125 || event.keyCode == 126 // Down/Up arrows
+                || (mods.isEmpty && (event.charactersIgnoringModifiers == "j" || event.charactersIgnoringModifiers == "k"))
+            return isLockedKey
+        }
+
         // Tab / Shift+Tab traverses all interactive controls on the active step.
         if event.keyCode == 48, mods.intersection(forbiddenMods).isEmpty {
             let backward = mods.contains(.shift)
@@ -736,17 +824,31 @@ final class OnboardingKeyboardController {
             return true
         }
 
-        // Space activates the currently focused control; Return also activates focused
-        // Step 3 controls (outside .next and native text fields) so keyboard users can
-        // toggle plugins, OAuth, API keys, gateway controls, and Copy with Return.
+        // Space activates the currently focused control; Return/keypad Enter follows the
+        // Step 5 footer default after a partial failure when nothing is focused, and activates
+        // focused Step 3/4/5 controls (outside .next and native text fields).
         if mods.isEmpty, event.keyCode == 49, let focusedControl {
             return activate(focusedControl, state: state)
         }
-        if mods.isEmpty, event.keyCode == 36,
+        let isUnmodified = KeyPressIdentity.modifierBits(from: event.modifierFlags) == 0
+        let activeStep = activeStepID(for: state)
+        let isReturn = event.keyCode == 36 || event.keyCode == 76
+        if isUnmodified, isReturn,
+           activeStep == "extras",
+           focusedControl == nil,
+           let finish = state.finish,
+           finish.phase == 3 {
+            if finish.canContinueToHome || finish.canOpenHome {
+                sendAction?(.openHome)
+                return true
+            }
+            return false
+        }
+        if isUnmodified, isReturn,
            let focusedControl,
            focusedControl != .next,
            !focusedControl.isTextField,
-           activeStepID(for: state) == "ai" || activeStepID(for: state) == "integrations" {
+           activeStep == "ai" || activeStep == "integrations" || activeStep == "extras" {
             return activate(focusedControl, state: state)
         }
 
@@ -850,6 +952,35 @@ final class OnboardingKeyboardController {
         case .remoteHostRemove(let id):
             sendAction?(.remoteHostRemove(hostID: id))
             return true
+        case .installCli:
+            let isExtrasLocked = state.finish?.phase == 1 || (state.finish.map { $0.applyOutcome != 0 } ?? false)
+            guard !isExtrasLocked, let extras = state.extras, !extras.cliAlreadyInstalled else { return false }
+            sendAction?(.setInstallCli(!extras.installCli))
+            return true
+        case .approvalMode(let mode):
+            let isExtrasLocked = state.finish?.phase == 1 || (state.finish.map { $0.applyOutcome != 0 } ?? false)
+            guard !isExtrasLocked else { return false }
+            sendAction?(.setAgentApproval(mode))
+            return true
+        case .sandboxEnabled:
+            let isExtrasLocked = state.finish?.phase == 1 || (state.finish.map { $0.applyOutcome != 0 } ?? false)
+            guard !isExtrasLocked, let extras = state.extras else { return false }
+            sendAction?(.setSandboxEnabled(!extras.sandboxEnabled))
+            return true
+        case .extensionSource(let source):
+            let isExtrasLocked = state.finish?.phase == 1 || (state.finish.map { $0.applyOutcome != 0 } ?? false)
+            guard !isExtrasLocked else { return false }
+            if source == 0, !(state.extras?.extensions.contains(where: \.supportsHex) ?? false) {
+                return false
+            }
+            sendAction?(.setExtensionSource(source))
+            return true
+        case .extensionOption(let id):
+            let isExtrasLocked = state.finish?.phase == 1 || (state.finish.map { $0.applyOutcome != 0 } ?? false)
+            guard !isExtrasLocked,
+                  state.extras?.extensions.contains(where: { $0.id == id }) == true else { return false }
+            sendAction?(.toggleExtension(extensionID: id))
+            return true
         case .aiPlugin(let id):
             let selected = state.ai?.plugins.first(where: { $0.id == id })?.selected ?? false
             sendAction?(.toggleAiPlugin(pluginID: id, selected: !selected))
@@ -891,9 +1022,11 @@ final class OnboardingKeyboardController {
             sendAction?(.copyConfigPreview)
             return true
         case .back:
+            guard state.finish?.phase != 1 else { return false }
             sendAction?(.back)
             return true
         case .next:
+            guard state.finish?.phase != 1 else { return false }
             if let finish = state.finish, finish.phase != 0 {
                 if finish.phase == 3 && finish.canRetry {
                     sendAction?(.retryFailed)
@@ -907,15 +1040,24 @@ final class OnboardingKeyboardController {
             sendAction?(isFinal ? .finish : .next)
             return true
         case .retryFailed:
+            guard state.finish?.phase != 1, state.finish?.canRetry == true else { return false }
             sendAction?(.retryFailed)
             return true
+        case .continueToHome:
+            guard state.finish?.phase != 1, state.finish?.canContinueToHome == true else { return false }
+            sendAction?(.openHome)
+            return true
         case .openHome:
+            guard state.finish?.phase != 1,
+                  state.finish?.canOpenHome == true || state.finish?.canContinueToHome == true else { return false }
             sendAction?(.openHome)
             return true
         case .step(let id):
+            guard state.finish?.phase != 1 else { return false }
             sendAction?(.selectStep(id))
             return true
         case .skip:
+            guard state.finish?.phase != 1 else { return false }
             sendAction?(nav.skipLabel == "Cancel" ? .cancel : .skip)
             return true
         case .statusWarnings:
@@ -1090,11 +1232,19 @@ private struct OnboardingHeaderZone: View {
 
     @Environment(\.themeColors) private var theme
 
+    private var isExtrasActive: Bool {
+        let index = Int(state.stepIndex)
+        guard state.steps.indices.contains(index) else { return false }
+        return state.steps[index].id == "extras"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.lg) {
             titleRow
             if let finish = state.finish, finish.phase != 0 {
-                finishBanner(finish)
+                if !isExtrasActive {
+                    finishBanner(finish)
+                }
             } else if !header.saveError.isEmpty {
                 saveErrorBanner
             }
@@ -1103,6 +1253,7 @@ private struct OnboardingHeaderZone: View {
                     steps: state.steps,
                     activeIndex: Int(state.stepIndex),
                     contentWidth: contentWidth,
+                    isFinishRunning: isFinishRunning,
                     keyboard: keyboard,
                     sendAction: sendAction
                 )
@@ -1187,6 +1338,7 @@ private struct OnboardingHeaderZone: View {
         }
         .buttonStyle(.plain)
         .disabled(isFinishRunning)
+        .opacity(isFinishRunning ? OnboardingMetrics.choiceOpacityUnselected : 1.0)
         .pointingHandCursor(isEnabled: !isFinishRunning)
         .fixedSize(horizontal: true, vertical: false)
         .onboardingFocusRing(active: keyboard.focusedControl == .skip, cornerRadius: Radius.md, color: theme.roleColor(.focus))
@@ -1407,6 +1559,7 @@ private struct OnboardingStepperView: View {
     let steps: [OnboardingStep]
     let activeIndex: Int
     var contentWidth: CGFloat = OnboardingMetrics.maxWidth
+    var isFinishRunning: Bool = false
     let keyboard: OnboardingKeyboardController
     let sendAction: ViewActionHandler<OnboardingView.Action>?
 
@@ -1440,6 +1593,7 @@ private struct OnboardingStepperView: View {
                 : theme.roleColor(.border).opacity(OnboardingMetrics.futureBorderOpacity))
 
         return Button {
+            guard !isFinishRunning else { return }
             sendAction?(.selectStep(step.id))
         } label: {
             HStack(spacing: showText ? OnboardingMetrics.previewRowPaddingV + Spacing.hairline : 0) {
@@ -1476,7 +1630,8 @@ private struct OnboardingStepperView: View {
             .contentShape(RoundedRectangle(cornerRadius: OnboardingMetrics.cardRadius))
         }
         .buttonStyle(.plain)
-        .pointingHandCursor(isEnabled: true)
+        .disabled(isFinishRunning)
+        .pointingHandCursor(isEnabled: !isFinishRunning)
         .onboardingFocusRing(active: keyboard.focusedControl == .step(step.id), cornerRadius: OnboardingMetrics.cardRadius, color: theme.roleColor(.focus))
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
         .anatomyPart("onboarding.step", text: step.label, font: .body)
@@ -3164,9 +3319,184 @@ private struct OnboardingFooterZone: View {
 
     @Environment(\.themeColors) private var theme
 
+    private var isExtrasActive: Bool {
+        let index = Int(state.stepIndex)
+        guard state.steps.indices.contains(index) else { return false }
+        return state.steps[index].id == "extras"
+    }
+
     var body: some View {
-        let showBack = nav.canBack && !nav.backLabel.isEmpty
+        Group {
+            if isExtrasActive, let finish = state.finish, finish.phase != 0 {
+                extrasFinishFooter(finish)
+            } else {
+                defaultFooter
+            }
+        }
+        .frame(width: contentWidth)
+        .padding(.horizontal, OnboardingMetrics.shellPaddingH)
+        .padding(.vertical, OnboardingMetrics.footerPaddingV)
+        .frame(maxWidth: .infinity, alignment: .center)
+        .background(theme.roleColor(.surface))
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(theme.roleColor(.border).opacity(OnboardingMetrics.subtleBorderOpacity))
+                .frame(height: Spacing.pixel)
+        }
+        .anatomyPart("onboarding.footer")
+    }
+
+    private func extrasFinishFooter(_ finish: OnboardingFinishResult) -> some View {
         HStack(spacing: Spacing.lg) {
+            switch finish.phase {
+            case 1:
+                Text("Applying setup…")
+                    .font(Typography.font(.body))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .lineLimit(1)
+                    .anatomyPart("onboarding.finishStatus", text: "Applying setup…", font: .body)
+
+                Spacer(minLength: 0)
+
+                Text("Setting up…")
+                    .font(Typography.font(.body, weight: .semibold))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .padding(.horizontal, OnboardingMetrics.buttonPaddingH)
+                    .frame(height: OnboardingMetrics.buttonHeight)
+                    .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: Radius.md))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Radius.md)
+                            .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity), lineWidth: Spacing.pixel)
+                    )
+                    .opacity(OnboardingMetrics.choiceOpacityUnselected)
+                    .accessibilityLabel("Setting up…")
+                    .anatomyPart("onboarding.settingUp", text: "Setting up…", font: .body)
+
+            case 3:
+                let failedCount = state.extras?.finishTasks.filter { $0.status == 6 }.count ?? 0
+                let summaryText: String = {
+                    if failedCount == 1 {
+                        return "1 step failed"
+                    } else if failedCount > 1 {
+                        return "\(failedCount) steps failed"
+                    }
+                    return finish.statusText.isEmpty ? SpineState.failed.word : finish.statusText
+                }()
+
+                HStack(spacing: Spacing.sm) {
+                    FailureMark(color: theme.roleColor(.failure))
+                        .frame(width: Typography.Step.body.rawValue, height: Typography.Step.body.rawValue)
+                    Text(summaryText)
+                        .font(Typography.font(.body, weight: .medium))
+                        .foregroundStyle(theme.roleColor(.failure))
+                        .lineLimit(1)
+                }
+                .anatomyPart("onboarding.finishStatus", text: summaryText, font: .body)
+
+                Spacer(minLength: 0)
+
+                HStack(spacing: Spacing.md) {
+                    if finish.canRetry {
+                        Button {
+                            sendAction?(.retryFailed)
+                        } label: {
+                            Text("Retry failed")
+                                .font(Typography.font(.body, weight: .medium))
+                                .foregroundStyle(theme.roleColor(.text))
+                                .padding(.horizontal, OnboardingMetrics.buttonPaddingH)
+                                .frame(height: OnboardingMetrics.buttonHeight)
+                                .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: Radius.md))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: Radius.md)
+                                        .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity), lineWidth: Spacing.pixel)
+                                )
+                                .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+                        }
+                        .buttonStyle(.plain)
+                        .pointingHandCursor(isEnabled: true)
+                        .id(OnboardingKeyboardController.Control.retryFailed)
+                        .onboardingFocusRing(active: keyboard.focusedControl == .retryFailed, cornerRadius: Radius.md, color: theme.roleColor(.focus))
+                        .anatomyPart("onboarding.retryFailed", text: "Retry failed", font: .body)
+                    }
+
+                    if finish.canContinueToHome {
+                        Button {
+                            sendAction?(.openHome)
+                        } label: {
+                            HStack(spacing: Spacing.md) {
+                                Text("Continue to Home")
+                                    .font(Typography.font(.body, weight: .semibold))
+                                    .foregroundStyle(theme.roleColor(.surfaceBar))
+                                OnboardingShortcutLabel(
+                                    chord: "↩",
+                                    color: theme.roleColor(.surfaceBar).opacity(OnboardingMetrics.primaryShortcutOpacity)
+                                )
+                            }
+                            .padding(.horizontal, OnboardingMetrics.buttonPaddingH)
+                            .frame(height: OnboardingMetrics.buttonHeight)
+                            .background(theme.roleColor(.focus), in: RoundedRectangle(cornerRadius: Radius.md))
+                            .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+                        }
+                        .buttonStyle(.plain)
+                        .pointingHandCursor(isEnabled: true)
+                        .id(OnboardingKeyboardController.Control.continueToHome)
+                        .onboardingFocusRing(active: keyboard.focusedControl == .continueToHome, cornerRadius: Radius.md, color: theme.roleColor(.focus))
+                        .anatomyPart("onboarding.continueToHome", text: "Continue to Home", font: .body)
+                    } else if finish.canOpenHome {
+                        openHomeButton(control: .openHome)
+                    }
+                }
+
+            default:
+                let savedLabel = OnboardingView.completedFooterLabel(for: finish)
+                HStack(spacing: Spacing.sm) {
+                    Image(systemName: "checkmark")
+                        .font(Typography.font(.small, weight: .bold))
+                        .foregroundStyle(theme.roleColor(.done))
+                    Text(savedLabel)
+                        .font(Typography.font(.body, weight: .medium))
+                        .foregroundStyle(theme.roleColor(.done))
+                        .lineLimit(1)
+                }
+                .anatomyPart("onboarding.finishStatus", text: savedLabel, font: .body)
+
+                Spacer(minLength: 0)
+
+                if finish.canOpenHome || finish.canContinueToHome {
+                    openHomeButton(control: .openHome)
+                }
+            }
+        }
+    }
+
+    private func openHomeButton(control: OnboardingKeyboardController.Control) -> some View {
+        Button {
+            sendAction?(.openHome)
+        } label: {
+            HStack(spacing: Spacing.md) {
+                Text("Open Home")
+                    .font(Typography.font(.body, weight: .semibold))
+                    .foregroundStyle(theme.roleColor(.surfaceBar))
+                OnboardingShortcutLabel(
+                    chord: "↩",
+                    color: theme.roleColor(.surfaceBar).opacity(OnboardingMetrics.primaryShortcutOpacity)
+                )
+            }
+            .padding(.horizontal, OnboardingMetrics.buttonPaddingH)
+            .frame(height: OnboardingMetrics.buttonHeight)
+            .background(theme.roleColor(.focus), in: RoundedRectangle(cornerRadius: Radius.md))
+            .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+        }
+        .buttonStyle(.plain)
+        .pointingHandCursor(isEnabled: true)
+        .id(control)
+        .onboardingFocusRing(active: keyboard.focusedControl == control, cornerRadius: Radius.md, color: theme.roleColor(.focus))
+        .anatomyPart("onboarding.openHome", text: "Open Home", font: .body)
+    }
+
+    private var defaultFooter: some View {
+        let showBack = nav.canBack && !nav.backLabel.isEmpty
+        return HStack(spacing: Spacing.lg) {
             if showBack {
                 Button {
                     sendAction?(.back)
@@ -3185,6 +3515,7 @@ private struct OnboardingFooterZone: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(isFinishRunning)
+                .opacity(isFinishRunning ? OnboardingMetrics.choiceOpacityUnselected : 1.0)
                 .pointingHandCursor(isEnabled: !isFinishRunning)
                 .onboardingFocusRing(active: keyboard.focusedControl == .back, cornerRadius: Radius.md, color: theme.roleColor(.focus))
                 .anatomyPart("onboarding.back", text: nav.backLabel, font: .body)
@@ -3248,17 +3579,6 @@ private struct OnboardingFooterZone: View {
                 .anatomyPart("onboarding.next", text: nav.nextLabel, font: .body)
             }
         }
-        .frame(width: contentWidth)
-        .padding(.horizontal, OnboardingMetrics.shellPaddingH)
-        .padding(.vertical, OnboardingMetrics.footerPaddingV)
-        .frame(maxWidth: .infinity, alignment: .center)
-        .background(theme.roleColor(.surface))
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(theme.roleColor(.border).opacity(OnboardingMetrics.subtleBorderOpacity))
-                .frame(height: Spacing.pixel)
-        }
-        .anatomyPart("onboarding.footer")
     }
 
     private var isFinishRunning: Bool {

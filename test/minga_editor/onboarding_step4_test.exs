@@ -14,8 +14,8 @@ defmodule MingaEditor.OnboardingStep4Test do
   alias MingaEditor.State.Onboarding.Integrations
 
   describe "per-platform step gating and managed-block hydration (AC 1)" do
-    test "enables :integrations on both :macos and :gtk4" do
-      assert Onboarding.enabled_steps(:macos) == [:keys, :appearance, :ai, :integrations]
+    test "enables :extras on :macos while keeping :gtk4 on :integrations" do
+      assert Onboarding.enabled_steps(:macos) == [:keys, :appearance, :ai, :integrations, :extras]
       assert Onboarding.enabled_steps(:gtk4) == [:keys, :appearance, :ai, :integrations]
 
       ctx = start_editor("")

@@ -108,13 +108,27 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
       finish: onboarding.finish,
       font_selection_seq: onboarding.font_selection_seq,
       integrations: Integrations.to_render_model(onboarding.integrations),
-      extras:
-        Extras.to_render_model(
-          onboarding.extras,
-          onboarding.selected_plugins,
-          onboarding.active_step == :extras
-        )
+      extras: build_extras(onboarding)
     }
+  end
+
+  @spec build_extras(Onboarding.t()) :: Minga.RenderModel.UI.Onboarding.ExtrasSection.t()
+  defp build_extras(%Onboarding{} = onboarding) do
+    active? = onboarding.active_step == :extras
+
+    preview_tasks =
+      if active? and onboarding.extras.finish_tasks == [] do
+        onboarding |> Onboarding.finish_plan_info() |> Extras.preview_tasks()
+      else
+        []
+      end
+
+    Extras.to_render_model(
+      onboarding.extras,
+      onboarding.selected_plugins,
+      active?,
+      preview_tasks
+    )
   end
 
   @spec build_steps(Onboarding.t()) :: [Step.t()]

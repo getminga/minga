@@ -178,18 +178,7 @@ defmodule MingaEditor.Commands.Onboarding.Extras do
   @doc "Freezes the `ON FINISH` task graph onto `onboarding` before starting a Finish or Retry attempt."
   @spec freeze_for_finish(Onboarding.t()) :: {Onboarding.t(), ExtrasState.frozen_plan()}
   def freeze_for_finish(%Onboarding{} = onboarding) do
-    info = %{
-      reuse_plan?: onboarding.config_saved?,
-      has_gateway?: Onboarding.gateway_commit(onboarding) != nil,
-      changed_extensions: Onboarding.changed_extensions(onboarding),
-      added_extensions: Onboarding.added_extensions(onboarding),
-      removed_extensions: Onboarding.removed_extensions(onboarding),
-      switched_extensions: Onboarding.switched_extensions(onboarding),
-      install_cli?: onboarding.extras.install_cli?,
-      cli_already_installed?: onboarding.extras.cli_already_installed?,
-      has_mcp_harnesses?: selected_mcp_harnesses?(onboarding),
-      has_ssh_bootstrap?: IntegrationsState.pending_bootstrap_hosts(onboarding.integrations) != []
-    }
+    info = Onboarding.finish_plan_info(onboarding)
 
     {plan, tasks} = ExtrasState.freeze_plan(onboarding.extras, info)
 
