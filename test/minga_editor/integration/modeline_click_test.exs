@@ -17,7 +17,8 @@ defmodule MingaEditor.Integration.ModelineClickTest do
   alias MingaEditor.StatusBar.Data
 
   test "the keyboard and More inspect the same rich facts without losing a visual selection" do
-    session = Registry.drive("edit.modeline.essential", width: 80, height: 24)
+    session =
+      Registry.drive("edit.modeline.essential", rendering: :disabled, width: 80, height: 24)
 
     try do
       visual = Session.press(session, "v l")
@@ -59,35 +60,26 @@ defmodule MingaEditor.Integration.ModelineClickTest do
 
   @tag :tmp_dir
   test "clicking the file segment opens the switcher, as SPC , does", %{tmp_dir: root} do
-    clicked =
+    editor =
       EditorCase.start_editor("body",
-        file_path: Path.join(root, "clicked.txt"),
+        file_path: Path.join(root, "source.txt"),
         rendering: :disabled
       )
 
-    pressed =
-      EditorCase.start_editor("body",
-        file_path: Path.join(root, "pressed.txt"),
-        rendering: :disabled
-      )
-
-    state = EditorCase.editor_state(clicked)
+    state = EditorCase.editor_state(editor)
     data = state |> Data.from_state() |> Data.with_modeline_segments(state.appearance.theme)
     %{left: left, right: right} = data.common.status.modeline_segments
     file = Enum.find(left ++ right, &(&1.id == :filename))
     assert %{target: :buffer_list, key: "SPC ,"} = file
-    refute EditorCase.picker_state(clicked)
+    refute EditorCase.picker_state(editor)
 
-    send(
-      clicked.editor,
-      {:minga_input, {:gui_action, {:execute_command, Atom.to_string(file.target)}}}
-    )
+    EditorCase.send_gui_action_sync(editor, {:execute_command, Atom.to_string(file.target)})
+    assert %{title: title} = EditorCase.picker_state(editor)
 
-    _ = EditorCase.editor_state(clicked)
-    EditorCase.send_keys_sync(pressed, "<Space>,")
-
-    assert %{title: title} = EditorCase.picker_state(clicked)
-    assert %{title: ^title} = EditorCase.picker_state(pressed)
+    EditorCase.send_keys_sync(editor, "<Esc>")
+    refute EditorCase.picker_state(editor)
+    EditorCase.send_keys_sync(editor, "<Space>,")
+    assert %{title: ^title} = EditorCase.picker_state(editor)
   end
 
   test "essential modeline facts keep their targets, selection and focus across compact resize" do
@@ -107,6 +99,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
       _ = EditorCase.editor_state(session.ctx)
       after_resize = Session.model(compact)
 
+      assert after_resize.window.text_cols < before.window.text_cols
       assert after_resize.mode == :visual
       assert after_resize.focus == before.focus
       assert after_resize.window.cursor == before.window.cursor
@@ -218,6 +211,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
   test "the change segment jumps to the next review head and never retargets a stale click" do
     session =
       Session.start(
+        file_name: "review.txt",
         content: "abc\nseparator\ndef",
         review_edits: [
           {{0, 0}, 3, "ABC", EditSource.minga("task", "first")},
@@ -333,6 +327,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
   test "a presented reject reports a stale window or mode without changing the file" do
     session =
       Session.start(
+        file_name: "review.txt",
         content: "abc",
         review_edits: [{{0, 0}, 3, "ABC", EditSource.minga("task", "first")}]
       )
@@ -387,6 +382,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
 
       session =
         Session.start(
+          file_name: "review.txt",
           content: "abc",
           review_edits: [{{0, 0}, 3, "ABC", EditSource.minga("task", "first")}],
           editing_model: model,
@@ -484,6 +480,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
   test "a presented reject rejects an edit+undo that aliases Buffer.version back to the presented revision" do
     session =
       Session.start(
+        file_name: "review.txt",
         content: "abc",
         review_edits: [{{0, 0}, 3, "ABC", EditSource.minga("task", "first")}]
       )

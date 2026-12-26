@@ -1,5 +1,5 @@
 defmodule MingaEditor.OnboardingStep4Test do
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Config.Options
   alias Minga.Config.Writer

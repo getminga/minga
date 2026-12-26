@@ -1,5 +1,5 @@
 defmodule MingaEditor.Commands.ReviewMovementTest do
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Buffer
   alias Minga.Buffer.EditSource
@@ -517,7 +517,7 @@ defmodule MingaEditor.Commands.ReviewMovementTest do
 
     send_keys_sync(ctx, "<SPC>ay.")
     assert_receive {:reading_keep, observer}
-    send_gui_action(ctx, {:execute_command, target})
+    send_gui_action_sync(ctx, {:execute_command, target})
     assert buffer_cursor(ctx) == {0, 0}
     send(observer, :publish)
 

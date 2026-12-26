@@ -1,5 +1,5 @@
 defmodule MingaEditor.OnboardingTest do
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Config.OnboardingWriter
   alias Minga.Config.Options
@@ -111,7 +111,7 @@ defmodule MingaEditor.OnboardingTest do
     test "typing :setup from *home* opens onboarding wizard" do
       ctx = start_home_editor()
       assert state(ctx).workspace.buffers.active == nil
-      send_keys(ctx, ":setup<CR>")
+      send_keys_sync(ctx, ":setup<CR>")
 
       assert %Onboarding{} = onb = current_onboarding(state(ctx))
       assert onb.origin == :setup

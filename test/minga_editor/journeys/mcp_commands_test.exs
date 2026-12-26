@@ -5,7 +5,7 @@ defmodule MingaEditor.Journeys.MCPCommandsTest do
   Each command goes through the Editor's `{:mcp_run_command, ...}` call, as the MCP server's tool does, and must do what the same key does by hand. The opt-in is off until the test turns it on, and the screen the command returns is read from the semantic UI both frontends render.
   """
 
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   import ExUnit.CaptureLog
 

@@ -1,14 +1,10 @@
 defmodule MingaEditor.Integration.SearchOriginTest do
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Buffer
 
-  @tag :tmp_dir
-  test "failed confirmation and cancellation restore the active pane's origin; a match commits",
-       %{
-         tmp_dir: dir
-       } do
-    path = Path.join(dir, "search.txt")
+  test "failed confirmation and cancellation restore the active pane's origin; a match commits" do
+    path = Path.join(Minga.Test.TempDir.create!(), "search.txt")
     File.write!(path, "éclair\nmatching prefix")
     ctx = start_editor("first\nlast", width: 120, height: 40)
     send_keys_sync(ctx, "G0")
@@ -17,7 +13,7 @@ defmodule MingaEditor.Integration.SearchOriginTest do
     search_pane = active_window_id(ctx)
     refute search_pane == origin_pane
     send_keys_sync(ctx, ":e #{path}<CR>")
-    search_buffer = active_window_buffer(ctx)
+    search_buffer = own_opened_buffer(ctx)
     assert active_window_id(ctx) == search_pane
     refute search_buffer == ctx.buffer
 
@@ -45,8 +41,7 @@ defmodule MingaEditor.Integration.SearchOriginTest do
   end
 
   for ownership <- [:same_buffer, :different_buffer] do
-    @tag :tmp_dir
-    test "switching panes during search cancels its preview (#{ownership})", %{tmp_dir: dir} do
+    test "switching panes during search cancels its preview (#{ownership})" do
       content = "éclair\nmatching prefix\nother"
       ctx = start_editor(content, width: 120, height: 40)
       send_keys_sync(ctx, "G02l")
@@ -55,13 +50,16 @@ defmodule MingaEditor.Integration.SearchOriginTest do
       source = active_window_id(ctx)
       refute destination == source
 
-      if unquote(ownership) == :different_buffer do
-        path = Path.join(dir, "search.txt")
-        File.write!(path, content)
-        send_keys_sync(ctx, ":e #{path}<CR>")
-      end
+      source_buffer =
+        if unquote(ownership) == :different_buffer do
+          path = Path.join(Minga.Test.TempDir.create!(), "search.txt")
+          File.write!(path, content)
+          send_keys_sync(ctx, ":e #{path}<CR>")
+          own_opened_buffer(ctx)
+        else
+          active_window_buffer(ctx)
+        end
 
-      source_buffer = active_window_buffer(ctx)
       send_keys_sync(ctx, "gg0l/matchingZ")
       assert editor_mode(ctx) == :search
       assert Buffer.cursor(source_buffer) == {1, 0}
@@ -91,8 +89,18 @@ defmodule MingaEditor.Integration.SearchOriginTest do
     end
   end
 
+  defp own_opened_buffer(ctx) do
+    buffer = active_window_buffer(ctx)
+
+    on_exit({:opened_buffer, buffer}, fn ->
+      DynamicSupervisor.terminate_child(Buffer.Supervisor, buffer)
+    end)
+
+    buffer
+  end
+
   defp focus(ctx, id) do
     pane = editor_state(ctx).workspace.windows.map[id]
-    send_gui_action(ctx, {:focus_window, id, pane.accessibility_generation})
+    send_gui_action_sync(ctx, {:focus_window, id, pane.accessibility_generation})
   end
 end

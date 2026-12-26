@@ -10,13 +10,19 @@ defmodule MingaEditor.Integration.NoticeRecoveryTest do
   alias MingaEditor.State.Search, as: SearchData
   alias MingaEditor.StatusBar.Data
 
+  @definition_position {24, 2}
+  @recovery_source "Workspace\n\n  normalize_path\n" <>
+                     String.duplicate("body\n", 21) <>
+                     "  normalize_path definition\n" <>
+                     String.duplicate("body\n", 21)
+
   for {scenario, method, chord} <- [
         {"code.actions.none", "textDocument/codeAction", "SPC a ?"},
         {"code.references.none", "textDocument/references", "SPC c d"}
       ],
       gesture <- [:keyboard, :pointer] do
     test "#{scenario} runs the same recovery by #{gesture} on the requesting source" do
-      session = Registry.drive(unquote(scenario), rendering: :disabled, width: 80, height: 24)
+      session = drive_notice(unquote(scenario), width: 80, height: 24)
 
       try do
         buffer = active_window_buffer(session.ctx)
@@ -66,9 +72,7 @@ defmodule MingaEditor.Integration.NoticeRecoveryTest do
             assert_receive {:storyboard_lsp_request, ^buffer, "textDocument/definition",
                             %{"textDocument" => %{"uri" => ^uri}, "position" => ^position}}
 
-            definition = Session.fixture_position(Session.default_file(), 404, "normalize_path")
-
-            wait_until(session.ctx, fn _ -> Buffer.cursor(buffer) == definition end,
+            wait_until(session.ctx, fn _ -> Buffer.cursor(buffer) == @definition_position end,
               observe: [buffer]
             )
         end
@@ -85,7 +89,7 @@ defmodule MingaEditor.Integration.NoticeRecoveryTest do
           {"code.actions.none", :direct},
           {"code.references.none", :inspected}
         ] do
-      session = Registry.drive(scenario, rendering: :disabled)
+      session = drive_notice(scenario)
 
       try do
         buffer = active_window_buffer(session.ctx)
@@ -143,7 +147,7 @@ defmodule MingaEditor.Integration.NoticeRecoveryTest do
           {"code.actions.none", :open_file},
           {"code.references.none", :external_edit}
         ] do
-      session = Registry.drive(scenario, rendering: :disabled)
+      session = drive_notice(scenario)
 
       try do
         buffer = active_window_buffer(session.ctx)
@@ -193,7 +197,7 @@ defmodule MingaEditor.Integration.NoticeRecoveryTest do
   end
 
   test "an inspected reference offer cannot navigate after an external edit" do
-    session = Registry.drive("code.references.none", rendering: :disabled)
+    session = drive_notice("code.references.none")
 
     try do
       buffer = active_window_buffer(session.ctx)
@@ -217,8 +221,7 @@ defmodule MingaEditor.Integration.NoticeRecoveryTest do
 
   test "unavailable reference recovery searches the exact word by key or pointer" do
     for gesture <- [:keyboard, :pointer] do
-      session =
-        Registry.drive("code.references.no_server", rendering: :disabled, width: 80, height: 24)
+      session = drive_notice("code.references.no_server", width: 80, height: 24)
 
       try do
         buffer = active_window_buffer(session.ctx)
@@ -263,7 +266,7 @@ defmodule MingaEditor.Integration.NoticeRecoveryTest do
 
   test "failed search closes its prompt and both offered routes reuse the exact query" do
     for route <- [:keyboard, :pointer] do
-      session = Registry.drive("search.buffer.no_results", rendering: :disabled)
+      session = drive_notice("search.buffer.no_results")
 
       try do
         before = Session.model(session)
@@ -297,6 +300,33 @@ defmodule MingaEditor.Integration.NoticeRecoveryTest do
         Session.stop(session)
       end
     end
+  end
+
+  defp drive_notice(scenario, geometry \\ []) do
+    opts = [
+      file_name: "recovery.txt",
+      content: @recovery_source,
+      cursor: {2, 4},
+      rendering: :disabled
+    ]
+
+    opts =
+      if scenario == "code.references.none" do
+        Keyword.put(opts, :lsp_replies, %{
+          "textDocument/references" => [],
+          "textDocument/definition" => &recovery_definition/1
+        })
+      else
+        opts
+      end
+
+    Registry.drive(scenario, opts ++ geometry)
+  end
+
+  defp recovery_definition(%{"textDocument" => %{"uri" => uri}}) do
+    {line, col} = @definition_position
+    position = %{"line" => line, "character" => col}
+    [%{"uri" => uri, "range" => %{"start" => position, "end" => position}}]
   end
 
   defp start_search_notice do

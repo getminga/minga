@@ -1,5 +1,5 @@
 defmodule MingaEditor.UI.Picker.ExtensionListSourceTest do
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Buffer
   alias MingaEditor.State.Picker.ActivationOffer
@@ -47,7 +47,7 @@ defmodule MingaEditor.UI.Picker.ExtensionListSourceTest do
         item.label == "Browse documented extensions"
       end)
 
-    send_gui_action(ctx, {:picker_item_activate, offer.generation, activation_id})
+    send_gui_action_sync(ctx, {:picker_item_activate, offer.generation, activation_id})
     refute picker_open?(ctx)
     assert Buffer.content(active_window_buffer(ctx)) == content
     assert Buffer.read_only?(active_window_buffer(ctx))

@@ -3,7 +3,7 @@ defmodule MingaEditor.Input.WhichKeyCUATest do
   The CUA space leader names its own prefix, so which-key shows the group's sections and counts and Backspace goes back up, the same as in Vim.
   """
 
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Config.Options
   alias MingaEditor.FocusOwner
@@ -31,8 +31,8 @@ defmodule MingaEditor.Input.WhichKeyCUATest do
 
   test "a SPC a chord opens SPC › a Agent with its sections; Backspace goes up to SPC, then closes",
        %{ctx: ctx} do
-    send_gui_action(ctx, {:space_leader_gesture, :begin})
-    send_gui_action(ctx, {:space_leader_gesture, {:chord, ?a, 0}})
+    send_gui_action_sync(ctx, {:space_leader_gesture, :begin})
+    send_gui_action_sync(ctx, {:space_leader_gesture, {:chord, ?a, 0}})
 
     whichkey = whichkey(ctx)
     assert whichkey.prefix_keys == ["SPC", "a"]
@@ -56,16 +56,16 @@ defmodule MingaEditor.Input.WhichKeyCUATest do
   test "over a picker, a typed key and Backspace edit the query and close the picker's keys", %{
     ctx: ctx
   } do
-    send_gui_action(ctx, {:execute_command, "find_file"})
+    send_gui_action_sync(ctx, {:execute_command, "find_file"})
     assert picker_open?(ctx)
 
-    send_gui_action(ctx, {:execute_command, "which_key_open"})
+    send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
     assert WhichKey.path(whichkey(ctx)) == "Picker"
     send_keys_sync(ctx, "x")
     assert whichkey(ctx).node == nil
     assert String.ends_with?(picker_state(ctx).query, "x")
 
-    send_gui_action(ctx, {:execute_command, "which_key_open"})
+    send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
     send_keys_sync(ctx, "<BS>")
     assert whichkey(ctx).node == nil
     assert picker_open?(ctx)
@@ -78,10 +78,10 @@ defmodule MingaEditor.Input.WhichKeyCUATest do
     :ok = MingaEditor.open_file(ctx.editor, other_path)
     assert active_content(ctx) == "other"
 
-    send_gui_action(ctx, {:execute_command, "buffer_list"})
+    send_gui_action_sync(ctx, {:execute_command, "buffer_list"})
     await_picker_fetch(ctx)
     send_keys_sync(ctx, "cua.txt")
-    send_gui_action(ctx, {:execute_command, "which_key_open"})
+    send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
     assert WhichKey.path(whichkey(ctx)) == "Picker"
 
     send_keys_sync(ctx, "<CR>")
@@ -104,7 +104,7 @@ defmodule MingaEditor.Input.WhichKeyCUATest do
     assert minibuffer(ctx) == "/te"
     assert buffer_cursor(ctx) == {0, 0}
 
-    send_gui_action(ctx, {:text_commit, :ordered, "xz"})
+    send_gui_action_sync(ctx, {:text_commit, :ordered, "xz"})
     assert minibuffer(ctx) =~ "/texz"
     assert minibuffer(ctx) =~ "no matches in this buffer"
     assert buffer_content(ctx) == "text"
@@ -120,7 +120,7 @@ defmodule MingaEditor.Input.WhichKeyCUATest do
     assert [%{id: action, label: "search the project", key: ""}] =
              MingaEditor.StatusBar.Data.notice_actions(editor_state(ctx))
 
-    send_gui_action(ctx, {:execute_command, action})
+    send_gui_action_sync(ctx, {:execute_command, action})
     assert FocusOwner.derive(editor_state(ctx)).surface == :picker
 
     assert {:picker, %{picker_ui: %{picker: %{query: "texz"}}}} =
@@ -131,7 +131,7 @@ defmodule MingaEditor.Input.WhichKeyCUATest do
     assert buffer_content(ctx) == "text"
 
     open_buffer_search(ctx)
-    send_gui_action(ctx, {:text_commit, :ordered, "te"})
+    send_gui_action_sync(ctx, {:text_commit, :ordered, "te"})
     assert buffer_cursor(ctx) == {0, 0}
     send_keys_sync(ctx, "<Esc>")
     assert editor_mode(ctx) == :normal
@@ -145,7 +145,7 @@ defmodule MingaEditor.Input.WhichKeyCUATest do
     assert buffer_cursor(ctx) == {0, 0}
     assert buffer_content(ctx) == "text"
     send_keys_sync(ctx, "/")
-    send_gui_action(ctx, {:text_commit, :ordered, "a"})
+    send_gui_action_sync(ctx, {:text_commit, :ordered, "a"})
     assert buffer_content(ctx) == "/atext"
   end
 
@@ -195,7 +195,7 @@ defmodule MingaEditor.Input.WhichKeyCUATest do
       assert minibuffer(ctx) =~ "1 of 4"
       assert buffer_content(ctx) == source
 
-      send_gui_action(ctx, {:text_commit, :ordered, "y"})
+      send_gui_action_sync(ctx, {:text_commit, :ordered, "y"})
       assert minibuffer(ctx) =~ "2 of 4"
       send_keys_sync(ctx, "n")
       assert minibuffer(ctx) =~ "3 of 4"
@@ -219,9 +219,9 @@ defmodule MingaEditor.Input.WhichKeyCUATest do
   end
 
   defp open_search_command(ctx, key) do
-    send_gui_action(ctx, {:execute_command, "which_key_open"})
-    send_gui_action(ctx, {:which_key_press, "SPC", ?s, 0})
-    send_gui_action(ctx, {:which_key_press, "SPC s", key, 0})
+    send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
+    send_gui_action_sync(ctx, {:which_key_press, "SPC", ?s, 0})
+    send_gui_action_sync(ctx, {:which_key_press, "SPC s", key, 0})
   end
 
   defp whichkey(ctx), do: Runtime.state(editor_state(ctx).shell_runtime).whichkey

@@ -1,5 +1,5 @@
 defmodule MingaEditor.Handlers.ExtensionUpdatesModalTest do
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Editing.Completion
   alias Minga.Extension.UpdatesAvailableEvent
@@ -13,7 +13,7 @@ defmodule MingaEditor.Handlers.ExtensionUpdatesModalTest do
 
       case owner do
         :picker ->
-          send_gui_action(ctx, {:execute_command, "find_file"})
+          send_gui_action_sync(ctx, {:execute_command, "find_file"})
           assert picker_open?(ctx)
 
         :conflict ->

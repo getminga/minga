@@ -5,7 +5,7 @@ defmodule MingaEditor.Input.WhichKeyTimingTest do
   The suite runs with the reveal timer off (`whichkey_timeout_ms: :infinity` in config/test.exs), so the tests deliver the timer message themselves, the way `Process.send_after/3` would.
   """
 
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias MingaEditor.Shell.Runtime
 
@@ -55,7 +55,7 @@ defmodule MingaEditor.Input.WhichKeyTimingTest do
 
     send_keys_sync(ctx, "Gg")
     assert fire_reveal(ctx, whichkey(ctx).generation)
-    send_gui_action(ctx, {:which_key_press, "g", ?g, 0})
+    send_gui_action_sync(ctx, {:which_key_press, "g", ?g, 0})
     assert buffer_cursor(ctx) == {0, 0}
     refute whichkey(ctx).show
   end
