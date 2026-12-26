@@ -9,12 +9,6 @@ defmodule Minga.Extension.CoreDecouplingGuardrailTest do
     "lib/minga/config/onboarding_extensions.ex",
     "lib/minga_editor/startup.ex"
   ]
-  # Golden parity oracle kept only until Wave 2 retires `gui_git_status` (0x85) from the protocol schema.
-  @golden_oracle_allowlist [
-    "lib/minga/render_model/ui/git_status.ex",
-    "lib/minga_editor/render_model/ui/git_status_builder.ex",
-    "lib/minga/frontend/adapter/gui/git_status_encoder.ex"
-  ]
   @concrete_namespace "MingaGitExtended"
   @extension_registry_key :minga_git_extended
   @removed_socket_modules [
@@ -93,13 +87,14 @@ defmodule Minga.Extension.CoreDecouplingGuardrailTest do
     end
   end
 
-  test "checks aliases split across lines and keeps the golden oracle exemption", %{
+  test "checks aliases split across lines", %{
     candidate_pattern: pattern
   } do
     source = "alias MingaEditor.Extension.\n  GitStatus"
     kind = {:removed_git_status_socket, MingaEditor.Extension.GitStatus}
     assert [{"fixture.ex", _line, ^kind}] = collect_violations(source, "fixture.ex", pattern)
-    assert [] = collect_violations(source, hd(@golden_oracle_allowlist), pattern)
+    assert [{"lib/minga/render_model/ui/git_status.ex", _line, ^kind}] =
+             collect_violations(source, "lib/minga/render_model/ui/git_status.ex", pattern)
   end
 
   @spec collect_violations(String.t(), String.t(), :binary.cp()) :: [tuple()]
@@ -114,7 +109,6 @@ defmodule Minga.Extension.CoreDecouplingGuardrailTest do
   @spec collect_ast_violations(Macro.t(), String.t()) :: [tuple()]
   defp collect_ast_violations(ast, file) do
     permit_registry_key? = file in @registry_key_allowlist
-    permit_socket? = file in @golden_oracle_allowlist
 
     ast
     |> Macro.prewalker()
@@ -132,7 +126,7 @@ defmodule Minga.Extension.CoreDecouplingGuardrailTest do
           concrete_extension_term?(node) ->
             [{file, line, :concrete_extension_namespace} | acc]
 
-          not permit_socket? and Enum.all?(parts, &is_atom/1) ->
+          Enum.all?(parts, &is_atom/1) ->
             collect_socket_violation(Module.concat(parts), file, line, acc)
 
           true ->
@@ -143,11 +137,9 @@ defmodule Minga.Extension.CoreDecouplingGuardrailTest do
         [{file, 0, :extension_registry_key} | acc]
 
       atom, acc when is_atom(atom) ->
-        cond do
-          concrete_namespace?(atom) -> [{file, 0, :concrete_extension_namespace} | acc]
-          permit_socket? -> acc
-          true -> collect_socket_violation(atom, file, 0, acc)
-        end
+        if concrete_namespace?(atom),
+          do: [{file, 0, :concrete_extension_namespace} | acc],
+          else: collect_socket_violation(atom, file, 0, acc)
 
       _node, acc ->
         acc
