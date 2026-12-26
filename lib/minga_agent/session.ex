@@ -9567,7 +9567,8 @@ defmodule MingaAgent.Session do
     combined = combine_queued_prompts(contents)
     {user_message, send_content} = build_user_message(combined)
 
-    with {:ok, prepared} <- prepare_provider_request(state),
+    with :ok <- images_accepted(state, resolved_image_count(send_content)),
+         {:ok, prepared} <- prepare_provider_request(state),
          candidate = append_msg(%{prepared | turn_execution: execution}, user_message),
          {:ok, request, admitted} <-
            admit_fresh_prompt(prepared, candidate, {send_content, authored_text}) do
@@ -10501,7 +10502,9 @@ defmodule MingaAgent.Session do
          :ok <- require_restored_route(state),
          :ok <- require_active_turn(state.turn_execution),
          :ok <- require_attached_provider(state.provider),
-         {:ok, _entry, _popped} <- TurnExecution.send_queued_now(state.turn_execution, identity) do
+         {:ok, {_id, _rev, content, _attachments, _source}, _popped} <-
+           TurnExecution.send_queued_now(state.turn_execution, identity),
+         :ok <- images_accepted(state, resolved_image_count(content)) do
       interrupt_and_send_queued_now(state, identity)
     else
       {:error, _reason} = error -> {:reply, error, state}
@@ -10571,7 +10574,8 @@ defmodule MingaAgent.Session do
     prepared_source = apply_queued_model(popped_state)
     {user_message, send_content} = build_user_message(content)
 
-    with {:ok, prepared} <- prepare_provider_request(prepared_source),
+    with :ok <- images_accepted(prepared_source, resolved_image_count(send_content)),
+         {:ok, prepared} <- prepare_provider_request(prepared_source),
          candidate = append_msg(prepared, user_message),
          {:ok, request, admitted} <-
            admit_fresh_prompt(prepared, candidate, {send_content, authored_text}) do

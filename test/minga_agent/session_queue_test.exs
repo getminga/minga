@@ -928,6 +928,84 @@ defmodule MingaAgent.SessionQueueTest do
       assert separator == ContentPart.text("\n\n")
       finish_slow_turn(session)
     end
+
+    test "queued image is not dispatched to a text-only provider via auto-send or send now, and remains recallable",
+         %{tmp_dir: dir} do
+      suffix = System.unique_integer([:positive])
+      events = Module.concat(__MODULE__, "ImgQueueEvents#{suffix}")
+      registry = Module.concat(__MODULE__, "ImgQueueRegistry#{suffix}")
+      start_supervised!({Registry, name: events, keys: :duplicate})
+      start_supervised!({MingaAgent.ProviderRegistry, name: registry, events: events})
+
+      {:ok, img_reporter} =
+        MingaAgent.ProviderRegistry.register_with_reporter(registry,
+          id: "vision_ext",
+          source: :config,
+          module: SessionSlowMockProvider,
+          display_name: "Vision Ext",
+          capabilities: [:streaming, :images]
+        )
+
+      :ok = MingaAgent.ProviderRegistry.report_status(registry, img_reporter, {:ready, "ok"})
+
+      {:ok, text_reporter} =
+        MingaAgent.ProviderRegistry.register_with_reporter(registry,
+          id: "text_ext",
+          source: :config,
+          module: SessionSlowMockProvider,
+          display_name: "Text Ext",
+          capabilities: [:streaming]
+        )
+
+      :ok = MingaAgent.ProviderRegistry.report_status(registry, text_reporter, {:ready, "ok"})
+
+      session =
+        start_test_session(
+          provider: SessionSlowMockProvider,
+          provider_id: "vision_ext",
+          provider_registry: registry,
+          events_registry: events,
+          persist?: true,
+          session_store_dir: dir
+        )
+
+      Session.subscribe(session)
+      id = Session.session_id(session)
+      assert :ok = Session.send_prompt(session, "Start on vision")
+      assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
+
+      image_parts = [
+        ContentPart.text("Check this screenshot"),
+        ContentPart.image(<<137, 80, 78, 71>>, "image/png")
+      ]
+
+      assert {:queued, :follow_up} = Session.queue_follow_up(session, image_parts)
+
+      # Stop keeps the queued image, then switch to the text-only provider.
+      %{stop_target: stop_target} = Session.editor_snapshot(session)
+      assert :ok = Session.stop_turn(session, stop_target)
+      assert Session.get_queued_messages(session) == {[], [image_parts]}
+      assert :ok = Session.set_provider(session, "text_ext")
+
+      # Start a text turn on the text-only provider.
+      assert :ok = Session.send_prompt(session, "Plain text turn")
+      assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
+
+      # Send now refuses the queued image without aborting the turn or dropping the entry.
+      assert {:error, {:images_unsupported, 1}} =
+               Session.send_queued_input_now(session, id, {1, 1})
+
+      assert Session.get_queued_messages(session) == {[], [image_parts]}
+
+      # Finishing the text turn must not auto-send the queued image to the text-only provider.
+      SessionSlowMockProvider.proceed(Session.get_provider(session))
+      assert_receive {:agent_event, ^session, {:error, message}}
+      assert message =~ "images_unsupported"
+      assert Session.status(session) == :error
+
+      # The entry stays in the queue, available to recall or remove.
+      assert Session.get_queued_messages(session) == {[], [image_parts]}
+    end
   end
 
   # ── Stable message IDs ───────────────────────────────────────────────────
