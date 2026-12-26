@@ -1245,7 +1245,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       retained_commands = frame_commands(81, 80, 1)
       assert :unwritable = Manager.send_render_commands(name, retained_commands)
       assert :unwritable = Manager.send_render_commands(name, frame_commands(82, 81, 1))
-      refute_receive {:context_write, _, _}, 30
+      refute_received {:context_write, _, _}
 
       # The admitted frame has not acknowledged: its sequence still fences the
       # replacement. Retained frames never crossed the wire and are revoked.
@@ -1259,7 +1259,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       # An old-generation write ordered after reservation is rejected while the genuine
       # late acknowledgement for the already-admitted (1, 80) flight settles last_applied.
       assert :unwritable = Manager.send_render_commands(name, frame_commands(999, 0, 1))
-      refute_receive {:context_write, _, _}, 30
+      refute_received {:context_write, _, _}
       send_port_data(pid, fake_port, <<0x0A, 1::32, 80::32>>)
       assert_receive {:minga_input, {:frame_applied, 1, 80}}
       pressure = Call.state(pid).output_pressure
@@ -1280,7 +1280,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       Agent.update(writable, fn _ -> true end)
       send(pid, {:retry_frontend_output, retry_token})
       _state = Call.state(pid)
-      refute_receive {:context_write, _, _}, 30
+      refute_received {:context_write, _, _}
 
       replacement_commands = frame_commands(81, 0, 3)
       replacement_batch = IO.iodata_to_binary(replacement_commands)
@@ -1705,9 +1705,13 @@ defmodule MingaEditor.Frontend.ManagerTest do
         Port.command(port, batch, [:nosuspend])
       end
 
-      {_pid, _port} = start_connected(name, port_commander: commander)
-      :ok = stop_supervised(name)
+      {_pid, _port} =
+        start_connected(name,
+          port_opener: real_connected_port_opener(),
+          port_commander: commander
+        )
 
+      :ok = stop_supervised(name)
       refute_received {:port_command, <<0x14>>}
     end
   end
@@ -1856,24 +1860,13 @@ defmodule MingaEditor.Frontend.ManagerTest do
         true
       end
 
-      opener = fn _spec, _opts ->
-        port =
-          Port.open(
-            {:spawn, "sh -c 'exec 3>&1; exec cat >/dev/null 2>&1'"},
-            [:binary, {:packet, 4}]
-          )
-
-        send(parent, {:fake_port, port})
-        port
-      end
-
       pid =
         start_supervised!(
           {Manager,
            name: name,
            renderer_path: "/nonexistent",
            port_mode: :connected,
-           port_opener: opener,
+           port_opener: fake_port_opener(),
            port_commander: commander},
           id: name
         )
@@ -1888,7 +1881,8 @@ defmodule MingaEditor.Frontend.ManagerTest do
       send_port_data(pid, fake_port, <<0x0B, 1::32, 10::32, 0::32, 1, 1>>)
       send_port_data(pid, fake_port, <<0x0C, 1::32, 10::32, 0::32, 2::16>>)
       send_port_data(pid, fake_port, <<0x08, 0::32, 1::32>>)
-      refute_receive {:minga_input, _}, 30
+      refute Manager.ready?(name)
+      refute_received {:minga_input, _}
 
       # Un-epoched matching-version Ready and wrong-epoch Ready are dropped
       send_port_data(pid, fake_port, ready_packet(80, 24))
@@ -1900,7 +1894,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       )
 
       refute Manager.ready?(name)
-      refute_receive {:minga_input, {:ready, _, _, _, _}}, 30
+      refute_received {:minga_input, {:ready, _, _, _, _}}
 
       # Incompatible-version Ready still receives protocol_error instead of hanging on the epoch guard
       bad_version = Minga.Protocol.Opcodes.protocol_version() + 99
@@ -1925,8 +1919,8 @@ defmodule MingaEditor.Frontend.ManagerTest do
         ready_packet(120, 40, Minga.Protocol.Opcodes.protocol_version(), epoch)
       )
 
-      refute_receive {:minga_input, {:ready, _, _, _, _}}, 30
       assert Manager.terminal_size(name) == {100, 30}
+      refute_received {:minga_input, {:ready, _, _, _, _}}
     end
 
     test "a queued result cancels a due probe, but a lost result writes it after retained controls" do
@@ -2067,24 +2061,13 @@ defmodule MingaEditor.Frontend.ManagerTest do
         true
       end
 
-      opener = fn _spec, _opts ->
-        port =
-          Port.open(
-            {:spawn, "sh -c 'exec 3>&1; exec cat >/dev/null 2>&1'"},
-            [:binary, {:packet, 4}]
-          )
-
-        send(parent, {:fake_port, port})
-        port
-      end
-
       pid =
         start_supervised!(
           {Manager,
            name: name,
            renderer_path: "/nonexistent",
            port_mode: :connected,
-           port_opener: opener,
+           port_opener: fake_port_opener(),
            port_commander: commander,
            frame_ack_timeout_ms: 25},
           id: name
@@ -2173,7 +2156,18 @@ defmodule MingaEditor.Frontend.ManagerTest do
     end
   end
 
+  # Tests that supply their own writes and packets only need an endpoint identity.
   defp fake_port_opener do
+    test_pid = self()
+
+    fn _spec, _opts ->
+      endpoint = make_ref()
+      send(test_pid, {:fake_port, endpoint})
+      endpoint
+    end
+  end
+
+  defp real_connected_port_opener do
     test_pid = self()
 
     fn _spec, _opts ->
@@ -2189,10 +2183,9 @@ defmodule MingaEditor.Frontend.ManagerTest do
   end
 
   defp start_connected(name, extra_opts \\ []) do
-    opener = fake_port_opener()
-
-    wrapped_opts =
-      Keyword.update(extra_opts, :port_commander, admit_probe(&Port.command/3), &admit_probe/1)
+    {opener, extra_opts} = Keyword.pop_lazy(extra_opts, :port_opener, &fake_port_opener/0)
+    accepted = fn _port, _batch, [:nosuspend] -> true end
+    wrapped_opts = Keyword.update(extra_opts, :port_commander, accepted, &admit_probe/1)
 
     opts =
       [
