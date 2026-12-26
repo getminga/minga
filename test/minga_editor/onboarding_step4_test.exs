@@ -20,11 +20,12 @@ defmodule MingaEditor.OnboardingStep4Test do
       assert Onboarding.enabled_steps(:macos) == [:keys, :appearance, :ai, :integrations, :extras]
       assert Onboarding.enabled_steps(:gtk4) == [:keys, :appearance, :ai, :integrations, :extras]
 
-      st = open_step4(step4_state())
-      assert current_onboarding(st).steps == [:keys, :appearance, :ai, :integrations]
+      initial = step4_state()
+      st = open_step4(initial, platform: :macos, steps: Onboarding.enabled_steps(:macos))
+      assert current_onboarding(st).steps == [:keys, :appearance, :ai, :integrations, :extras]
 
       gtk_st =
-        open_step4(state(ctx),
+        open_step4(initial,
           platform: :gtk4,
           steps: Onboarding.enabled_steps(:gtk4)
         )
