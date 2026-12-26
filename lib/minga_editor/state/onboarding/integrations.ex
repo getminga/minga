@@ -25,8 +25,7 @@ defmodule MingaEditor.State.Onboarding.Integrations do
       id: "claude",
       label: "Claude Code",
       kind: :cli,
-      install_hint:
-        "Install the Claude Code CLI (`claude` on PATH) to enable automatic MCP setup."
+      install_hint: "Install the Claude Code CLI (claude on PATH) to enable automatic MCP setup."
     },
     %{
       id: "antigravity",
@@ -38,7 +37,7 @@ defmodule MingaEditor.State.Onboarding.Integrations do
       id: "codex",
       label: "Codex",
       kind: :cli,
-      install_hint: "Install the Codex CLI (`codex` on PATH) to enable automatic MCP setup."
+      install_hint: "Install the Codex CLI (codex on PATH) to enable automatic MCP setup."
     },
     %{
       id: "cursor",

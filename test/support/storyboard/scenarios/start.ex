@@ -470,10 +470,92 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
           )
         ]
       ),
-      Entry.pending(
-        "start.onboarding.integrations",
-        6084,
-        "Servus. onboarding step 4: Integrations"
+      Entry.built("start.onboarding.integrations",
+        reach: "esc : setup ↩ ↩ ↩ ↩",
+        start: [place: :outside, no_projects: true, capabilities: Render.capabilities(:macos)],
+        recognize: fn model ->
+          onboarding_step?(model, "integrations") and
+            model.ui.onboarding.integrations.remote_error == "" and
+            model.ui.onboarding.integrations.mcp_mode == :off
+        end,
+        click_reach: {:pending, 6176},
+        checks: [
+          Check.new(
+            "Servus. onboarding step 4 shows Integrations, Finish CTA, and MCP summary",
+            fn model ->
+              onb = model.ui.onboarding
+              assert onb.visible?
+              assert onb.step_index == 3
+              assert Enum.map(onb.steps, & &1.id) == ["keys", "appearance", "ai", "integrations"]
+              assert onb.nav.next_label == "Finish"
+              assert onb.nav.can_back?
+              assert onb.integrations.mcp_summary != ""
+              assert length(onb.integrations.harnesses) == 4
+              model
+            end
+          )
+        ]
+      ),
+      Entry.built("start.onboarding.integrations.no_harnesses",
+        reach: "",
+        start: [
+          place: :outside,
+          no_projects: true,
+          capabilities: Render.capabilities(:macos),
+          onboarding_integrations: :no_harnesses
+        ],
+        recognize: fn model ->
+          onboarding_step?(model, "integrations") and
+            model.ui.onboarding.integrations.remote_error == "" and
+            model.ui.onboarding.integrations.mcp_mode == :read_only and
+            Enum.all?(model.ui.onboarding.integrations.harnesses, &(not &1.detected?))
+        end,
+        click_reach: {:pending, 6176},
+        checks: [
+          Check.new(
+            "Step 4 with 0 detected harnesses keeps file-backed targets selectable and CLI-backed blocked with install hints",
+            fn model ->
+              harnesses = model.ui.onboarding.integrations.harnesses
+              assert Enum.count(harnesses, & &1.detected?) == 0
+
+              file_backed = Enum.filter(harnesses, &(&1.id in ["antigravity", "cursor"]))
+              cli_backed = Enum.filter(harnesses, &(&1.id in ["claude", "codex"]))
+
+              assert length(file_backed) == 2
+              assert Enum.all?(file_backed, &(&1.selectable? and not &1.detected?))
+
+              assert length(cli_backed) == 2
+              assert Enum.all?(cli_backed, &(not &1.selectable? and &1.install_hint != ""))
+              model
+            end
+          )
+        ]
+      ),
+      Entry.built("start.onboarding.integrations.invalid_ssh",
+        reach: "",
+        start: [
+          place: :outside,
+          no_projects: true,
+          capabilities: Render.capabilities(:macos),
+          onboarding_integrations: :invalid_ssh
+        ],
+        recognize: fn model ->
+          onboarding_step?(model, "integrations") and
+            model.ui.onboarding.integrations.remote_error != ""
+        end,
+        click_reach: {:pending, 6176},
+        checks: [
+          Check.new(
+            "Step 4 invalid SSH target disables Add server and shows inline failure text",
+            fn model ->
+              int = model.ui.onboarding.integrations
+              assert int.remote_draft == "not a valid host!!"
+              refute int.can_add_remote?
+              assert int.remote_error =~ "valid SSH target"
+              model
+            end
+          )
+        ]
       ),
       Entry.pending(
         "start.onboarding.extras",
@@ -575,16 +657,12 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
   defp onboarding_step?(%Model{}, _step_id), do: false
 
   @spec expected_onboarding_steps(map()) :: [String.t()]
-  defp expected_onboarding_steps(%{appearance: %{font_zoom_hint: ""}}),
-    do: ["keys", "appearance", "ai"]
-
   defp expected_onboarding_steps(_onb), do: ["keys", "appearance", "ai", "integrations"]
 
   @spec expected_appearance_next_label(map()) :: String.t()
   defp expected_appearance_next_label(_onb), do: "Next: AI and models"
 
   @spec expected_ai_next_label(map()) :: String.t()
-  defp expected_ai_next_label(%{appearance: %{font_zoom_hint: ""}}), do: "Finish"
   defp expected_ai_next_label(_onb), do: "Next: Integrations"
 
   @doc "True when the frame shows the project home for `place`: a project, a folder without markers, or no project."

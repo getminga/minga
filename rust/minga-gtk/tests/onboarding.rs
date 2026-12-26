@@ -26,15 +26,17 @@ use minga_wire::Command;
 use minga_wire::generated::enums::{
     OnboardingAiCliStatus, OnboardingApplyOutcome, OnboardingCustomFontStatus,
     OnboardingEditingModel, OnboardingFinishPhase, OnboardingGatewayVerifyStatus,
-    OnboardingOauthStatus, OnboardingTone, OnboardingTwistKind,
+    OnboardingMcpHarnessResult, OnboardingMcpMode, OnboardingOauthStatus, OnboardingTone,
+    OnboardingTwistKind,
 };
 use minga_wire::generated::messages::{
     GuiOnboarding, OnboardingAiPlugin, OnboardingAiSection, OnboardingApiKeyProvider,
     OnboardingAppearanceSection, OnboardingAppleIntelligence, OnboardingConfigPreviewLine,
     OnboardingEditingModelOption, OnboardingFinishResult, OnboardingFontOption, OnboardingGateway,
-    OnboardingGatewayModel, OnboardingHeader, OnboardingKeyHint, OnboardingKeysSection,
-    OnboardingNav, OnboardingOauthState, OnboardingPaletteItem, OnboardingPreviewRow,
-    OnboardingSavedApiKey, OnboardingStep, OnboardingThemeOption, OnboardingToken,
+    OnboardingGatewayModel, OnboardingHeader, OnboardingIntegrationsSection, OnboardingKeyHint,
+    OnboardingKeysSection, OnboardingMcpHarness, OnboardingNav, OnboardingOauthState,
+    OnboardingPaletteItem, OnboardingPreviewRow, OnboardingRemoteHost, OnboardingSavedApiKey,
+    OnboardingStep, OnboardingThemeOption, OnboardingToken,
 };
 use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
 use minga_wire::outbound::{
@@ -2825,4 +2827,685 @@ fn child() {
         gw_token_pw.text().is_empty(),
         "closing and reopening onboarding must clear unsubmitted gateway bearer token"
     );
+
+    // 16. Step 4 Integrations: 4-step shell, segmented MCP mode control, 0-detected file-backed vs
+    //     CLI-backed harness rows, detected dot, SSH entry focus isolation, invalid/duplicate errors,
+    //     distinct port-aware chips, live config.exs Twist preview, < 840 px collapse, Tab/Shift+Tab,
+    //     and Finish restart-pending + partial harness failure states.
+    window.set_default_size(1160, 820);
+    let zero_detected_harnesses = vec![
+        OnboardingMcpHarness {
+            id: b"claude".to_vec(),
+            label: b"Claude Code".to_vec(),
+            detected: 0,
+            selectable: 0,
+            selected: 0,
+            install_hint:
+                b"Install the Claude Code CLI (claude on PATH) to enable automatic MCP setup."
+                    .to_vec(),
+            result: OnboardingMcpHarnessResult::None,
+            result_detail: Vec::new(),
+        },
+        OnboardingMcpHarness {
+            id: b"antigravity".to_vec(),
+            label: b"Antigravity".to_vec(),
+            detected: 0,
+            selectable: 1,
+            selected: 0,
+            install_hint: Vec::new(),
+            result: OnboardingMcpHarnessResult::None,
+            result_detail: Vec::new(),
+        },
+        OnboardingMcpHarness {
+            id: b"codex".to_vec(),
+            label: b"Codex".to_vec(),
+            detected: 0,
+            selectable: 0,
+            selected: 0,
+            install_hint: b"Install the Codex CLI (codex on PATH) to enable automatic MCP setup."
+                .to_vec(),
+            result: OnboardingMcpHarnessResult::None,
+            result_detail: Vec::new(),
+        },
+        OnboardingMcpHarness {
+            id: b"cursor".to_vec(),
+            label: b"Cursor".to_vec(),
+            detected: 0,
+            selectable: 1,
+            selected: 0,
+            install_hint: Vec::new(),
+            result: OnboardingMcpHarnessResult::None,
+            result_detail: Vec::new(),
+        },
+    ];
+    let int_zero = OnboardingIntegrationsSection {
+        mcp_mode: OnboardingMcpMode::ReadOnly,
+        mcp_summary:
+            b"Agents can inspect open buffers, diagnostics, and project files in read-only mode."
+                .to_vec(),
+        harnesses: zero_detected_harnesses,
+        remote_hosts: Vec::new(),
+        remote_draft: Vec::new(),
+        can_add_remote: 0,
+        remote_error: Vec::new(),
+    };
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step4_payload(int_zero.clone(), OnboardingFinishResult::default()),
+    );
+    surface.present(&chrome);
+    settle(&window);
+
+    let int_labels = visible_labels(&root);
+    assert!(
+        int_labels
+            .iter()
+            .any(|l| l.label().as_str() == ":mcp_server"),
+        "Step 4 must display :mcp_server tag"
+    );
+    assert!(
+        int_labels
+            .iter()
+            .any(|l| l.label().as_str() == "minga remote setup"),
+        "Step 4 must display minga remote setup tag"
+    );
+    assert!(
+        int_labels
+            .iter()
+            .any(|l| l.label().as_str() == "Auto-register (0 detected):"),
+        "0-detected harness count label must render"
+    );
+    assert!(
+        int_labels
+            .iter()
+            .any(|l| l.label().as_str().contains("read-only mode")),
+        "BEAM plain-English MCP summary must render"
+    );
+    assert!(
+        int_labels
+            .iter()
+            .any(|l| l.label().as_str()
+                == "Install claude or codex on PATH to enable auto-register."),
+        "compact single footnote must render beneath inline harness row without backticks"
+    );
+    assert_eq!(
+        find_buttons_by_class(&root, "minga-onboarding-integrations-harness-btn").len(),
+        2,
+        "only file-backed undetected harnesses (Antigravity, Cursor) may be selectable"
+    );
+    let unavailable_rows: Vec<gtk::Widget> = all_widgets(&root)
+        .into_iter()
+        .filter(|w| w.has_css_class("minga-onboarding-integrations-harness-unavailable"))
+        .collect();
+    assert_eq!(
+        unavailable_rows.len(),
+        2,
+        "CLI-backed undetected harnesses must render as non-selectable inline items"
+    );
+    assert!(
+        unavailable_rows.iter().all(|w| {
+            w.tooltip_text()
+                .is_some_and(|t| t.as_str().contains("on PATH") && !t.as_str().contains('`'))
+        }),
+        "unavailable inline items must expose plain-text install hint tooltips without backticks"
+    );
+    let harness_btns = find_buttons_by_class(&root, "minga-onboarding-integrations-harness-btn");
+    for btn in &harness_btns {
+        assert_eq!(btn.accessible_role(), gtk::AccessibleRole::Checkbox);
+        let dots = all_widgets(btn.upcast_ref())
+            .into_iter()
+            .filter(|w| w.has_css_class("minga-onboarding-ai-chip-dot"))
+            .count();
+        assert_eq!(
+            dots, 0,
+            "undetected file-backed harness rows must not display a done dot"
+        );
+    }
+
+    // Live config.exs Twist preview highlights Step 4 :mcp_server lines.
+    assert!(
+        all_widgets(&root)
+            .iter()
+            .any(|w| { w.is_visible() && w.has_css_class("minga-onboarding-code-row-active") }),
+        "Step 4 config.exs preview must highlight :mcp_server lines"
+    );
+    assert!(
+        all_widgets(&root)
+            .iter()
+            .any(|w| { w.is_visible() && w.has_css_class("minga-onboarding-line-num-active") }),
+        "Step 4 config.exs preview must mark active Twist line numbers"
+    );
+
+    // Segmented control: Off | Read-only | Sessions emits set_mcp_server (0/1/2) and preserves focus.
+    let seg_off = find_button_by_label(&root, "Off");
+    let seg_ro = find_button_by_label(&root, "Read-only");
+    let seg_sessions = find_button_by_label(&root, "Sessions");
+    assert!(seg_ro.has_css_class("minga-onboarding-integrations-seg-active"));
+    assert!(!seg_off.has_css_class("minga-onboarding-integrations-seg-active"));
+    assert!(!seg_sessions.has_css_class("minga-onboarding-integrations-seg-active"));
+    seg_sessions.grab_focus();
+    flush_events();
+    sent_actions.borrow_mut().clear();
+    assert!(seg_sessions.activate());
+    wait_for_action(&sent_actions, &surface_action(b"set_mcp_server", 2));
+
+    let mut int_sessions = int_zero.clone();
+    int_sessions.mcp_mode = OnboardingMcpMode::Sessions;
+    int_sessions.mcp_summary =
+        b"Agents can read open buffers and manage editor sessions over local MCP.".to_vec();
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step4_payload(int_sessions, OnboardingFinishResult::default()),
+    );
+    surface.present(&chrome);
+    flush_events();
+    assert!(seg_sessions.has_css_class("minga-onboarding-integrations-seg-active"));
+    assert!(window_focus_inside(&window, &seg_sessions));
+
+    // Toggle file-backed undetected harness and verify detected dot when BEAM marks harnesses detected.
+    let cursor_btn = find_buttons_by_class(&root, "minga-onboarding-integrations-harness-btn")
+        .into_iter()
+        .find(|b| button_has_text(b, "Cursor"))
+        .expect("Cursor harness button");
+    sent_actions.borrow_mut().clear();
+    assert!(cursor_btn.activate());
+    wait_for_action(
+        &sent_actions,
+        &surface_payload(b"toggle_mcp_harness", 0, b"cursor"),
+    );
+
+    let mut int_detected = int_zero.clone();
+    int_detected.harnesses[0].detected = 1;
+    int_detected.harnesses[0].selectable = 1;
+    int_detected.harnesses[0].install_hint = Vec::new();
+    int_detected.harnesses[3].detected = 1;
+    int_detected.harnesses[3].selected = 1;
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step4_payload(int_detected, OnboardingFinishResult::default()),
+    );
+    surface.present(&chrome);
+    flush_events();
+    assert!(
+        visible_labels(&root)
+            .iter()
+            .any(|l| l.label().as_str() == "Auto-register (2 detected):"),
+        "detected count must update from BEAM payload"
+    );
+    let cursor_btn_detected =
+        find_buttons_by_class(&root, "minga-onboarding-integrations-harness-btn")
+            .into_iter()
+            .find(|b| button_has_text(b, "Cursor"))
+            .expect("Cursor harness button after detect");
+    assert!(cursor_btn_detected.has_css_class("minga-onboarding-integrations-harness-selected"));
+    let detected_dots = all_widgets(cursor_btn_detected.upcast_ref())
+        .into_iter()
+        .filter(|w| w.has_css_class("minga-onboarding-ai-chip-dot"))
+        .count();
+    assert_eq!(detected_dots, 1, "detected harness row must show done dot");
+
+    // Remote headless servers: SSH entry focus isolation, disabled + Add server, invalid/duplicate errors.
+    let add_server_btn = find_button_by_label(&root, "+ Add server");
+    assert!(
+        !add_server_btn.is_sensitive(),
+        "+ Add server must stay disabled when can_add_remote is 0"
+    );
+    let ssh_entry = find_entry_by_placeholder(&root, "user@devbox");
+    ssh_entry.grab_focus();
+    flush_events();
+    sent_actions.borrow_mut().clear();
+    assert_eq!(
+        surface.route_key_press(gdk::Key::j, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Proceed)
+    );
+    assert_eq!(
+        surface.route_key_press(gdk::Key::k, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Proceed)
+    );
+    assert_eq!(
+        surface.route_key_press(gdk::Key::BackSpace, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Proceed)
+    );
+    assert_eq!(
+        surface.route_key_press(gdk::Key::g, gdk::ModifierType::CONTROL_MASK),
+        Some(glib::Propagation::Proceed)
+    );
+    assert!(
+        sent_actions.borrow().is_empty(),
+        "wizard shortcuts must bypass focused SSH host entry"
+    );
+    assert_eq!(
+        surface.route_key_press(gdk::Key::Escape, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Stop)
+    );
+    assert!(
+        sent_actions
+            .borrow()
+            .contains(&surface_action(b"remote_host_focus", 0)),
+        "Esc inside SSH entry blurs without cancelling onboarding"
+    );
+    assert!(
+        !sent_actions.borrow().iter().any(|a| matches!(
+            a,
+            GuiAction::SurfaceAction { action_id, .. } if action_id == b"skip" || action_id == b"cancel"
+        )),
+        "Esc inside SSH entry must not dismiss onboarding"
+    );
+
+    // Invalid SSH target error rendering.
+    let mut int_invalid = int_zero.clone();
+    int_invalid.remote_draft = b"not a valid host!!".to_vec();
+    int_invalid.can_add_remote = 0;
+    int_invalid.remote_error =
+        b"Enter a valid SSH target like user@devbox or user@host.tailnet.".to_vec();
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step4_payload(int_invalid, OnboardingFinishResult::default()),
+    );
+    surface.present(&chrome);
+    flush_events();
+    assert!(ssh_entry.has_css_class("minga-onboarding-integrations-entry-error"));
+    assert!(!add_server_btn.is_sensitive());
+    assert!(
+        visible_labels(&root)
+            .iter()
+            .any(|l| l.label().as_str().contains("Enter a valid SSH target")),
+        "invalid SSH inline error must render"
+    );
+
+    // Duplicate SSH target error rendering + distinct port-aware chips (`dev@box`, `dev@box:22`, `dev@box:2222`).
+    let distinct_hosts = vec![
+        OnboardingRemoteHost {
+            id: b"dev@box".to_vec(),
+            display: b"dev@box".to_vec(),
+            host: b"box".to_vec(),
+            user: b"dev".to_vec(),
+            has_port: 0,
+            port: 0,
+        },
+        OnboardingRemoteHost {
+            id: b"dev@box:22".to_vec(),
+            display: b"dev@box:22".to_vec(),
+            host: b"box".to_vec(),
+            user: b"dev".to_vec(),
+            has_port: 1,
+            port: 22,
+        },
+        OnboardingRemoteHost {
+            id: b"dev@box:2222".to_vec(),
+            display: b"dev@box:2222".to_vec(),
+            host: b"box".to_vec(),
+            user: b"dev".to_vec(),
+            has_port: 1,
+            port: 2222,
+        },
+    ];
+    let mut int_hosts = int_zero.clone();
+    int_hosts.remote_hosts = distinct_hosts.clone();
+    int_hosts.remote_draft = b"dev@box:22".to_vec();
+    int_hosts.can_add_remote = 0;
+    int_hosts.remote_error = b"Server dev@box:22 is already added.".to_vec();
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step4_payload(int_hosts, OnboardingFinishResult::default()),
+    );
+    surface.present(&chrome);
+    flush_events();
+    let chip_labels = visible_labels(&root);
+    for expected_id in ["dev@box", "dev@box:22", "dev@box:2222"] {
+        assert!(
+            chip_labels
+                .iter()
+                .any(|l| l.label().as_str() == expected_id),
+            "chip `{expected_id}` must render distinctly"
+        );
+    }
+    assert!(
+        chip_labels
+            .iter()
+            .any(|l| l.label().as_str().contains("already added")),
+        "duplicate SSH error must render inline"
+    );
+
+    // Valid draft enables + Add server and clicking emits remote_host_add; removing dev@box:22 sends exact ID.
+    let mut int_valid = int_zero.clone();
+    int_valid.remote_hosts = distinct_hosts;
+    int_valid.remote_draft = b"ops@stage:2200".to_vec();
+    int_valid.can_add_remote = 1;
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step4_payload(int_valid.clone(), OnboardingFinishResult::default()),
+    );
+    surface.present(&chrome);
+    flush_events();
+    assert!(add_server_btn.is_sensitive());
+    sent_actions.borrow_mut().clear();
+    add_server_btn.emit_clicked();
+    wait_for_action(&sent_actions, &surface_action(b"remote_host_add", 0));
+
+    let int_grid = all_widgets(&root)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Grid>().ok())
+        .find(|g| {
+            g.is_visible()
+                && all_widgets(g.upcast_ref())
+                    .iter()
+                    .any(|w| w.has_css_class("minga-onboarding-integrations-segmented"))
+        })
+        .expect("visible Step 4 grid");
+
+    let remove_btns: Vec<gtk::Button> =
+        find_buttons_by_class(int_grid.upcast_ref(), "minga-onboarding-ai-chip-remove")
+            .into_iter()
+            .filter(|b| b.is_visible())
+            .collect();
+    assert_eq!(remove_btns.len(), 3);
+    sent_actions.borrow_mut().clear();
+    remove_btns[1].emit_clicked();
+    wait_for_action(
+        &sent_actions,
+        &surface_payload(b"remote_host_remove", 0, b"dev@box:22"),
+    );
+
+    // Tab and Shift+Tab keyboard traversal across Step 4 controls.
+    assert_eq!(
+        surface.route_key_press(gdk::Key::Tab, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Proceed)
+    );
+    assert_eq!(
+        surface.route_key_press(gdk::Key::ISO_Left_Tab, gdk::ModifierType::SHIFT_MASK),
+        Some(glib::Propagation::Proceed)
+    );
+    seg_off.grab_focus();
+    flush_events();
+    assert!(window.child_focus(gtk::DirectionType::TabForward));
+    flush_events();
+    assert!(window_focus_inside(&window, &seg_ro));
+    assert!(window.child_focus(gtk::DirectionType::TabBackward));
+    flush_events();
+    assert!(window_focus_inside(&window, &seg_off));
+
+    // < 840 px collapses Step 4 7:5 grid to stacked single column.
+    let int_left_w = int_grid.child_at(0, 0).expect("Step 4 left column");
+    let int_right_w = int_grid.child_at(7, 0).expect("Step 4 right column");
+    assert_eq!(
+        int_grid.query_child(&int_left_w),
+        (0, 0, 7, 1),
+        "wide Step 4 left column (actual root width = {})",
+        root.width()
+    );
+    assert_eq!(
+        int_grid.query_child(&int_right_w),
+        (7, 0, 5, 1),
+        "wide Step 4 right column (actual root width = {})",
+        root.width()
+    );
+    window.set_default_size(760, 820);
+    settle(&window);
+    assert_eq!(
+        int_grid.query_child(&int_left_w),
+        (0, 0, 12, 1),
+        "collapsed Step 4 left column (actual root width = {})",
+        root.width()
+    );
+    assert_eq!(
+        int_grid.query_child(&int_right_w),
+        (0, 1, 12, 1),
+        "collapsed Step 4 right column (actual root width = {})",
+        root.width()
+    );
+    window.set_default_size(1160, 820);
+    settle(&window);
+
+    // Pre-Save failure keeps MCP mode and harness edits editable.
+    let finish_pre_save_failed = OnboardingFinishResult {
+        phase: OnboardingFinishPhase::Failed,
+        apply_outcome: OnboardingApplyOutcome::Pending,
+        status_text: b"Save failed".to_vec(),
+        recovery_text: b"Disk full".to_vec(),
+        restart_summary: Vec::new(),
+        can_retry: 1,
+        can_open_home: 0,
+        can_continue_to_home: 0,
+    };
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step4_payload(int_valid.clone(), finish_pre_save_failed),
+    );
+    surface.present(&chrome);
+    flush_events();
+    assert!(seg_off.is_sensitive());
+    assert!(seg_ro.is_sensitive());
+    assert!(seg_sessions.is_sensitive());
+    for btn in find_buttons_by_class(
+        int_grid.upcast_ref(),
+        "minga-onboarding-integrations-harness-btn",
+    ) {
+        assert!(btn.is_sensitive());
+    }
+
+    // Step 4 controls become insensitive while Finish is running.
+    let finish_running = OnboardingFinishResult {
+        phase: OnboardingFinishPhase::Running,
+        apply_outcome: OnboardingApplyOutcome::Pending,
+        status_text: b"Saving setup...".to_vec(),
+        ..OnboardingFinishResult::default()
+    };
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step4_payload(int_valid, finish_running),
+    );
+    surface.present(&chrome);
+    flush_events();
+    assert!(!seg_off.is_sensitive());
+    assert!(!seg_ro.is_sensitive());
+    assert!(!seg_sessions.is_sensitive());
+    assert!(!ssh_entry.is_sensitive());
+    assert!(!add_server_btn.is_sensitive());
+    for btn in find_buttons_by_class(
+        int_grid.upcast_ref(),
+        "minga-onboarding-integrations-harness-btn",
+    ) {
+        assert!(!btn.is_sensitive());
+    }
+    for btn in find_buttons_by_class(int_grid.upcast_ref(), "minga-onboarding-ai-chip-remove") {
+        assert!(!btn.is_sensitive());
+    }
+
+    // 4-step Finish with restart-pending mode and partial harness failure.
+    let mut int_partial = int_zero;
+    int_partial.harnesses[1].detected = 1;
+    int_partial.harnesses[1].selected = 1;
+    int_partial.harnesses[1].result = OnboardingMcpHarnessResult::Configured;
+    int_partial.harnesses[1].result_detail = b"Updated ~/.gemini/antigravity/mcp.json".to_vec();
+    int_partial.harnesses[3].detected = 1;
+    int_partial.harnesses[3].selected = 1;
+    int_partial.harnesses[3].result = OnboardingMcpHarnessResult::Failed;
+    int_partial.harnesses[3].result_detail =
+        b"Permission denied writing ~/.cursor/mcp.json".to_vec();
+    let finish_partial = OnboardingFinishResult {
+        phase: OnboardingFinishPhase::Failed,
+        apply_outcome: OnboardingApplyOutcome::SavedForNextLaunch,
+        status_text: b"Setup saved; 1 MCP harness failed".to_vec(),
+        recovery_text: b"Fix permissions and retry failed harnesses.".to_vec(),
+        restart_summary: b"MCP server remains off until restart; saved setting is read-only."
+            .to_vec(),
+        can_retry: 1,
+        can_open_home: 0,
+        can_continue_to_home: 1,
+    };
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step4_payload(int_partial, finish_partial),
+    );
+    surface.present(&chrome);
+    settle(&window);
+
+    let partial_labels = visible_labels(&root);
+    assert!(
+        partial_labels.iter().any(|l| l
+            .label()
+            .as_str()
+            .contains("Setup saved; 1 MCP harness failed")),
+        "overall Finish status text must render on 4-step shell"
+    );
+    assert!(
+        partial_labels
+            .iter()
+            .any(|l| l.label().as_str().contains("remains off until restart")),
+        "effective vs restart-pending summary must render"
+    );
+    assert!(
+        partial_labels.iter().any(|l| l
+            .label()
+            .as_str()
+            .contains("Updated ~/.gemini/antigravity/mcp.json")),
+        "configured harness detail must render"
+    );
+    assert!(
+        partial_labels.iter().any(|l| l
+            .label()
+            .as_str()
+            .contains("Permission denied writing ~/.cursor/mcp.json")),
+        "failed harness detail must render"
+    );
+    let retry_step4_btn = find_button_by_label(&root, "Retry failed");
+    assert!(retry_step4_btn.is_visible());
+    sent_actions.borrow_mut().clear();
+    retry_step4_btn.emit_clicked();
+    wait_for_action(&sent_actions, &GuiAction::OnboardingRetryFailed);
+
+    let continue_home_btn = find_button_by_label(&root, "Continue to Home");
+    assert!(continue_home_btn.is_visible());
+    assert!(retry_step4_btn.is_sensitive());
+    assert!(continue_home_btn.is_sensitive());
+    // Post-Save outcome (SavedForNextLaunch) locks MCP mode and harness edits while keeping actions enabled.
+    assert!(!seg_off.is_sensitive());
+    assert!(!seg_ro.is_sensitive());
+    assert!(!seg_sessions.is_sensitive());
+    for btn in find_buttons_by_class(
+        int_grid.upcast_ref(),
+        "minga-onboarding-integrations-harness-btn",
+    ) {
+        assert!(!btn.is_sensitive());
+    }
+    sent_actions.borrow_mut().clear();
+    continue_home_btn.emit_clicked();
+    wait_for_action(&sent_actions, &GuiAction::OnboardingOpenHome);
+}
+
+#[allow(clippy::field_reassign_with_default)]
+fn build_step4_payload(
+    integrations: OnboardingIntegrationsSection,
+    finish: OnboardingFinishResult,
+) -> GuiOnboarding {
+    let mut payload = GuiOnboarding::default();
+    payload.visible = 1;
+    payload.step_index = 3;
+    payload.steps = vec![
+        OnboardingStep {
+            id: b"keys".to_vec(),
+            label: b"Keys".to_vec(),
+            subtitle: b"Vim".to_vec(),
+            completed: 1,
+        },
+        OnboardingStep {
+            id: b"appearance".to_vec(),
+            label: b"Appearance".to_vec(),
+            subtitle: b"Frappe".to_vec(),
+            completed: 1,
+        },
+        OnboardingStep {
+            id: b"ai".to_vec(),
+            label: b"AI and models".to_vec(),
+            subtitle: b"Optional".to_vec(),
+            completed: 1,
+        },
+        OnboardingStep {
+            id: b"integrations".to_vec(),
+            label: b"Integrations".to_vec(),
+            subtitle: b"Optional".to_vec(),
+            completed: 0,
+        },
+    ];
+    payload.header = OnboardingHeader {
+        header_subtitle: b"Set up once, edit anytime in ~/.config/minga/config.exs.".to_vec(),
+        config_path_display: b"~/.config/minga/config.exs".to_vec(),
+        save_error: Vec::new(),
+        status_label: b"4 of 4".to_vec(),
+    };
+    payload.appearance = sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b"");
+    payload.config_preview_lines = vec![
+        OnboardingConfigPreviewLine {
+            line_number: 1,
+            is_active_step: 0,
+            twist_kind: OnboardingTwistKind::None,
+            tokens: vec![OnboardingToken {
+                text: b"use Minga.Config".to_vec(),
+                tone: OnboardingTone::SyntaxKeyword,
+            }],
+        },
+        OnboardingConfigPreviewLine {
+            line_number: 2,
+            is_active_step: 1,
+            twist_kind: OnboardingTwistKind::Head,
+            tokens: vec![OnboardingToken {
+                text: b"# Local MCP server for external harnesses".to_vec(),
+                tone: OnboardingTone::SyntaxComment,
+            }],
+        },
+        OnboardingConfigPreviewLine {
+            line_number: 3,
+            is_active_step: 1,
+            twist_kind: OnboardingTwistKind::Last,
+            tokens: vec![OnboardingToken {
+                text: b"set :mcp_server, :read_only".to_vec(),
+                tone: OnboardingTone::SyntaxFunction,
+            }],
+        },
+    ];
+    payload.nav = OnboardingNav {
+        can_back: 1,
+        can_next: 1,
+        next_label: b"Finish".to_vec(),
+        next_key: "\u{21a9}".as_bytes().to_vec(),
+        back_label: b"Back".to_vec(),
+        back_key: "\u{232b}".as_bytes().to_vec(),
+        skip_label: b"Skip with defaults".to_vec(),
+        skip_key: b"esc".to_vec(),
+        footer_move_key: b"j/k".to_vec(),
+        footer_move_label: b"move".to_vec(),
+        footer_next_key: "\u{21a9}".as_bytes().to_vec(),
+        footer_next_label: b"finish".to_vec(),
+    };
+    payload.integrations = integrations;
+    payload.finish = finish;
+    payload
 }

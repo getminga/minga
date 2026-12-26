@@ -1045,7 +1045,7 @@ struct OnboardingViewTests {
             harnesses: [
                 OnboardingMcpHarness(id: "claude", label: "Claude Code", detected: true, selectable: true, selected: true),
                 OnboardingMcpHarness(id: "antigravity", label: "Antigravity", detected: false, selectable: true, selected: false),
-                OnboardingMcpHarness(id: "codex", label: "Codex", detected: false, selectable: false, selected: false, installHint: "Install the Codex CLI (`codex` on PATH) to enable automatic MCP setup."),
+                OnboardingMcpHarness(id: "codex", label: "Codex", detected: false, selectable: false, selected: false, installHint: "Install the Codex CLI (codex on PATH) to enable automatic MCP setup."),
                 OnboardingMcpHarness(id: "cursor", label: "Cursor", detected: true, selectable: true, selected: true),
             ],
             remoteHosts: [
@@ -1256,7 +1256,7 @@ struct OnboardingViewTests {
             harnesses: [
                 OnboardingMcpHarness(id: "claude", label: "Claude Code", detected: true, selectable: true, selected: true, result: 1, resultDetail: "Updated ~/.claude.json"),
                 OnboardingMcpHarness(id: "antigravity", label: "Antigravity", detected: false, selectable: true, selected: false),
-                OnboardingMcpHarness(id: "codex", label: "Codex", detected: false, selectable: false, selected: false, installHint: "Install the Codex CLI (`codex` on PATH) to enable automatic MCP setup."),
+                OnboardingMcpHarness(id: "codex", label: "Codex", detected: false, selectable: false, selected: false, installHint: "Install the Codex CLI (codex on PATH) to enable automatic MCP setup."),
                 OnboardingMcpHarness(id: "cursor", label: "Cursor", detected: true, selectable: true, selected: true, result: 2, resultDetail: "Permission denied writing ~/.cursor/mcp.json"),
             ],
             finish: OnboardingFinishResult(
