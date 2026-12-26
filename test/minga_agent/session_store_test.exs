@@ -26,6 +26,11 @@ defmodule MingaAgent.SessionStoreTest do
   alias MingaAgent.TurnUsage
   alias ReqLLM.Context
 
+  setup_all do
+    # Record-local tests share the real root ledger, not their record IDs or JSON directories.
+    %{artifact_runtime: start_artifact_runtime(Minga.Test.TempDir.create!())}
+  end
+
   setup do: %{tmp_dir: Minga.Test.TempDir.create!()}
 
   # A session that started and was never prompted: its transcript holds only the start notice.
@@ -519,9 +524,11 @@ defmodule MingaAgent.SessionStoreTest do
   end
 
   describe "draft snapshots" do
-    test "new task adopts all context once or leaves the first draft empty", %{tmp_dir: dir} do
+    test "new task adopts all context once or leaves the first draft empty", %{
+      tmp_dir: dir,
+      artifact_runtime: runtime
+    } do
       id = "new-task-draft"
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
       opts = [artifact_runtime: runtime]
       {:ok, store} = ArtifactStores.ensure_record(id, runtime)
       selection = {:selection, "note.ex", "note.ex", "unsaved text"}
@@ -575,9 +582,8 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "selection capture rejects stale writes and keeps exact bytes after interrupted publication",
-         %{tmp_dir: dir} do
+         %{tmp_dir: dir, artifact_runtime: runtime} do
       id = "selection-draft"
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
       opts = [artifact_runtime: runtime]
       {:ok, store} = ArtifactStores.ensure_record(id, runtime)
       draft = draft_snapshot("Already typed")
@@ -629,9 +635,8 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "image capture rolls back as a batch and resolves only marked images, including large captures",
-         %{tmp_dir: dir} do
+         %{tmp_dir: dir, artifact_runtime: runtime} do
       id = "image-draft"
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
       opts = [artifact_runtime: runtime]
       {:ok, store} = ArtifactStores.ensure_record(id, runtime)
       draft = draft_snapshot("Here is the bug ")
@@ -688,10 +693,10 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "attached admission consumes the draft only once when directory sync is interrupted", %{
-      tmp_dir: dir
+      tmp_dir: dir,
+      artifact_runtime: runtime
     } do
       id = "selection-admission"
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
       opts = [artifact_runtime: runtime]
       draft = draft_snapshot("Explain this")
       selection = {:selection, "note.ex", "note.ex", "selected text"}
@@ -750,10 +755,10 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "queue admission transfers the captured artifact from the exact consumed draft", %{
-      tmp_dir: dir
+      tmp_dir: dir,
+      artifact_runtime: runtime
     } do
       id = "queue-attachment-admission"
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
       opts = [artifact_runtime: runtime]
       prior = draft_snapshot("Explain this")
       selected_text = "original captured text"
@@ -923,9 +928,11 @@ defmodule MingaAgent.SessionStoreTest do
       assert File.read!(path) == future
     end
 
-    test "a draft outside the envelope cannot become a read or pin authority", %{tmp_dir: dir} do
+    test "a draft outside the envelope cannot become a read or pin authority", %{
+      tmp_dir: dir,
+      artifact_runtime: runtime
+    } do
       id = "misplaced-draft"
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
       opts = [artifact_runtime: runtime]
       {:ok, store} = ArtifactStores.ensure_record(id, runtime)
       {sent, sent_delivery} = store_output(store, "sent", "committed", "text/plain")
@@ -1015,9 +1022,8 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "a draft edit preserves distinct artifacts owned only by the checklist or job ledger",
-         %{tmp_dir: dir} do
+         %{tmp_dir: dir, artifact_runtime: runtime} do
       id = "checklist-and-ledger-evidence"
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
       opts = [artifact_runtime: runtime]
       {:ok, store} = ArtifactStores.ensure_record(id, runtime)
 
@@ -1061,10 +1067,10 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "draft and conversation pins reconcile together after uncertain draft rename", %{
-      tmp_dir: dir
+      tmp_dir: dir,
+      artifact_runtime: runtime
     } do
       id = "draft-pin-renamed"
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
       opts = [artifact_runtime: runtime]
       {:ok, store} = ArtifactStores.ensure_record(id, runtime)
 
@@ -2158,8 +2164,7 @@ defmodule MingaAgent.SessionStoreTest do
 
   describe "retained snapshot durability" do
     test "checkpoint argument captures remain pinned after delivery ends and the store restarts",
-         %{tmp_dir: dir} do
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
+         %{tmp_dir: dir, artifact_runtime: runtime} do
       id = "nested-checkpoint-output"
       {:ok, store} = ArtifactStores.ensure_record(id, runtime)
 
@@ -2217,8 +2222,7 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "version three rejects hybrid model and retained schemas without replacing durable authority",
-         %{tmp_dir: dir} do
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
+         %{tmp_dir: dir, artifact_runtime: runtime} do
       id = "hybrid-version-three"
       config_dir = Path.join(dir, "config")
 
@@ -2241,9 +2245,9 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "generationless model snapshots reject output keys in transcripts and branches", %{
-      tmp_dir: dir
+      tmp_dir: dir,
+      artifact_runtime: runtime
     } do
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
       id = "model-output-key"
       config_dir = Path.join(dir, "config")
       {:ok, range} = Range.new(:full, :bytes, 0, 6, 6)
@@ -2292,8 +2296,7 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "version three retained output preserves original bytes when upgraded to the combined format",
-         %{tmp_dir: dir} do
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
+         %{tmp_dir: dir, artifact_runtime: runtime} do
       id = "retained-version-three"
       {:ok, store} = ArtifactStores.ensure_record(id, runtime)
 
@@ -2334,9 +2337,9 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "pins transcript, inactive branch, and checkpoint refs across store restart", %{
-      tmp_dir: dir
+      tmp_dir: dir,
+      artifact_runtime: runtime
     } do
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
       session_id = "retained-restart"
       {:ok, store} = ArtifactStores.ensure_record(session_id, runtime)
 
@@ -2388,8 +2391,7 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "definite publication failure releases its pin, but uncertain publication retains both until recovery",
-         %{tmp_dir: dir} do
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
+         %{tmp_dir: dir, artifact_runtime: runtime} do
       id = "publication-recovery"
       opts = [artifact_runtime: runtime]
       config_dir = Path.join(dir, "config")
@@ -2485,8 +2487,7 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "serializable invalid candidates cannot replace a resumable snapshot or release its output",
-         %{tmp_dir: dir} do
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
+         %{tmp_dir: dir, artifact_runtime: runtime} do
       id = "candidate-schema"
       {:ok, store} = ArtifactStores.ensure_record(id, runtime)
       {output, delivery} = store_output(store, "protected", "resumable bytes", "text/plain")
@@ -2520,8 +2521,10 @@ defmodule MingaAgent.SessionStoreTest do
       end
     end
 
-    test "malformed legacy message content is not authoritative absence", %{tmp_dir: dir} do
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
+    test "malformed legacy message content is not authoritative absence", %{
+      tmp_dir: dir,
+      artifact_runtime: runtime
+    } do
       id = "legacy-schema"
       {:ok, store} = ArtifactStores.ensure_record(id, runtime)
 
@@ -2573,8 +2576,7 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "artifact actor exit after candidate pinning does not report a durable commit as failure",
-         %{tmp_dir: dir} do
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
+         %{tmp_dir: dir, artifact_runtime: runtime} do
       id = "actor-exit-after-pin"
       {:ok, store} = ArtifactStores.ensure_record(id, runtime)
 
@@ -2680,8 +2682,10 @@ defmodule MingaAgent.SessionStoreTest do
                SessionStore.load_recoverable(id, config_dir, artifact_runtime: unavailable)
     end
 
-    test "invalid JSON authority never reconciles snapshot pins", %{tmp_dir: dir} do
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
+    test "invalid JSON authority never reconciles snapshot pins", %{
+      tmp_dir: dir,
+      artifact_runtime: runtime
+    } do
       id = "invalid-authority"
       {:ok, store} = ArtifactStores.ensure_record(id, runtime)
       {output, delivery} = store_output(store, "authority", "protected authority", "text/plain")
@@ -2719,8 +2723,10 @@ defmodule MingaAgent.SessionStoreTest do
       end
     end
 
-    test "corrupt and unreadable prior records stop save before pin mutation", %{tmp_dir: dir} do
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
+    test "corrupt and unreadable prior records stop save before pin mutation", %{
+      tmp_dir: dir,
+      artifact_runtime: runtime
+    } do
       config_dir = Path.join(dir, "config")
       id = "invalid-prior"
       opts = [artifact_runtime: runtime]
