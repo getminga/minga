@@ -878,6 +878,38 @@ impl Panel {
         }
     }
 
+    /// Returns true while `*home*` is open and the BEAM expects its composer to hold focus.
+    pub fn home_composer_wants_focus(&self) -> bool {
+        match &self.inner {
+            PanelInner::Home(home) => home.composer_wants_focus(),
+            _ => false,
+        }
+    }
+
+    /// Returns true while the `*home*` composer `gtk::TextView` has active input-method preedit.
+    pub fn home_composer_composing(&self) -> bool {
+        match &self.inner {
+            PanelInner::Home(home) => home.composer_composing(),
+            _ => false,
+        }
+    }
+
+    /// Restores GTK focus to the `*home*` composer when applicable.
+    pub fn grab_home_composer_focus(&self) -> bool {
+        match &self.inner {
+            PanelInner::Home(home) => home.grab_composer_focus(),
+            _ => false,
+        }
+    }
+
+    /// Returns the `*home*` composer `gtk::TextView` when this panel is `SurfaceKind::EmptyState`.
+    pub fn home_composer_view(&self) -> Option<&gtk::TextView> {
+        match &self.inner {
+            PanelInner::Home(home) => Some(home.composer_view()),
+            _ => None,
+        }
+    }
+
     /// Updates available height for docked extension panel extents.
     pub fn set_available_height(&self, height: i32) {
         if let PanelInner::ExtensionCards(view) = &self.inner {

@@ -99,6 +99,10 @@ name = "onboarding"
 harness = false
 
 [[test]]
+name = "home_new_project_keyboard"
+harness = false
+
+[[test]]
 name = "home"
 harness = false
 

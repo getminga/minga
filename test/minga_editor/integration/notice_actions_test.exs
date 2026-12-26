@@ -428,7 +428,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
     assert [reject.key, keep.key] == ["SPC a d", "SPC a y"]
 
     popup = open_blocked_inspection(editor, reject.id)
-    send_gui_action(editor, {:hover_open_action, popup.offer_id, {:link, 2}})
+    send_gui_action(editor, {:surface_action, 128, popup.offer_id, "link", 2})
 
     assert {[
               %{label: "Reject", annotation: "SPC a d"},
@@ -1552,7 +1552,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
   defp open_blocked_picker(editor) do
     [reject, _keep] = Data.notice_actions(editor_state(editor))
     popup = open_blocked_inspection(editor, reject.id)
-    send_gui_action(editor, {:hover_open_action, popup.offer_id, {:link, 2}})
+    send_gui_action(editor, {:surface_action, 128, popup.offer_id, "link", 2})
   end
 
   defp blocked_file_editor(root, opts \\ []) do
@@ -1716,7 +1716,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
 
     send_gui_action_sync(editor, {:execute_command, "inspect_modeline_notice:" <> fresh})
     popup = editor_state(editor).shell_runtime.state.hover_popup
-    send_gui_action_sync(editor, {:hover_open_action, popup.offer_id, {:link, 2}})
+    send_gui_action_sync(editor, {:surface_action, 128, popup.offer_id, "link", 2})
 
     assert {[
               %{label: "start fresh", annotation: ""},

@@ -20,7 +20,9 @@ defmodule Minga.RenderModel.UI.NewProjectModal do
           submit_key: String.t(),
           cancel_label: String.t(),
           cancel_key: String.t(),
-          steps: [String.t()]
+          steps: [String.t()],
+          generation: non_neg_integer(),
+          acknowledged_edit_seq: non_neg_integer()
         }
 
   defstruct visible?: false,
@@ -37,7 +39,9 @@ defmodule Minga.RenderModel.UI.NewProjectModal do
             submit_key: "",
             cancel_label: "",
             cancel_key: "",
-            steps: []
+            steps: [],
+            generation: 0,
+            acknowledged_edit_seq: 0
 
   @doc "Returns the hidden modal model."
   @spec hidden() :: t()

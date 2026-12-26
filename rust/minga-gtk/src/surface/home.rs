@@ -19,6 +19,7 @@ use minga_wire::hand::gui_empty_state::{
 };
 use minga_wire::outbound::{GuiAction, SINGLETON_OFFER, SURFACE_EMPTY_STATE};
 
+use super::picker::{PickerQueryReconciler, adopted_caret_position};
 use super::which_key::is_light_rgb;
 use super::{IntentSink, Presented, Surface, SurfaceKind};
 use crate::style::{self, metrics};
@@ -484,10 +485,13 @@ struct HomeInner {
     pane_width: Cell<i32>,
     layout_mode: Cell<HomeLayoutMode>,
     composer_focused: Cell<bool>,
+    composing: Cell<bool>,
     composer_over_limit: Cell<bool>,
     user_action_depth: Cell<u32>,
     pending_user_action_change: Cell<bool>,
     applying_text: Cell<bool>,
+    composer_reconciler: RefCell<PickerQueryReconciler>,
+    composer_last_adopted: RefCell<String>,
     applying_focus: Cell<bool>,
     pending_outer_scroll: Cell<bool>,
     pending_chat_scroll: Cell<bool>,
@@ -506,7 +510,6 @@ impl HomeSurface {
             .css_classes(["minga-home-surface"])
             .visible(false)
             .build();
-        root.update_property(&[gtk::accessible::Property::Label("Home")]);
 
         let scroller = gtk::ScrolledWindow::builder()
             .hexpand(true)
@@ -777,10 +780,13 @@ impl HomeSurface {
             pane_width: Cell::new(0),
             layout_mode: Cell::new(HomeLayoutMode::TwoColumn),
             composer_focused: Cell::new(false),
+            composing: Cell::new(false),
             composer_over_limit: Cell::new(false),
             user_action_depth: Cell::new(0),
             pending_user_action_change: Cell::new(false),
             applying_text: Cell::new(false),
+            composer_reconciler: RefCell::new(PickerQueryReconciler::new()),
+            composer_last_adopted: RefCell::new(String::new()),
             applying_focus: Cell::new(false),
             pending_outer_scroll: Cell::new(false),
             pending_chat_scroll: Cell::new(false),
@@ -800,6 +806,33 @@ impl HomeSurface {
         self.inner.root.is_visible()
             && self.inner.composer_focused.get()
             && self.inner.composer_view.has_focus()
+    }
+
+    /// Returns true while `*home*` is visible and the BEAM expects its composer to hold focus.
+    pub fn composer_wants_focus(&self) -> bool {
+        self.inner.root.is_visible() && self.inner.composer_focused.get()
+    }
+
+    /// Returns true while the `*home*` composer `gtk::TextView` has active input-method preedit.
+    pub fn composer_composing(&self) -> bool {
+        self.inner.composing.get()
+    }
+
+    /// Restores GTK focus to the `*home*` composer when `*home*` is open and BEAM focus is on the composer.
+    pub fn grab_composer_focus(&self) -> bool {
+        if self.composer_wants_focus() && !self.inner.composer_view.has_focus() {
+            self.inner.applying_focus.set(true);
+            let focused = self.inner.composer_view.grab_focus();
+            self.inner.applying_focus.set(false);
+            focused
+        } else {
+            false
+        }
+    }
+
+    /// Composer `gtk::TextView` widget.
+    pub fn composer_view(&self) -> &gtk::TextView {
+        &self.inner.composer_view
     }
 
     /// Forces a pane width measurement (useful in tests and Storyboard sizing).
@@ -909,7 +942,16 @@ impl HomeInner {
             }
         });
 
-        // Composer focus enter -> surface_action "composer_focus" (1)
+        // Preedit tracking on composer_view so Return/Escape/Tab commit or cancel IM composition first
+        let weak = Rc::downgrade(self);
+        self.composer_view
+            .connect_preedit_changed(move |_, preedit| {
+                if let Some(inner) = weak.upgrade() {
+                    inner.composing.set(!preedit.is_empty());
+                }
+            });
+
+        // Composer focus enter -> surface_action "composer_focus" (1); leave -> clear stale preedit flag
         let focus_ctrl = gtk::EventControllerFocus::new();
         let weak = Rc::downgrade(self);
         focus_ctrl.connect_enter(move |_| {
@@ -918,6 +960,12 @@ impl HomeInner {
             };
             if !inner.applying_focus.get() && !inner.composer_focused.get() {
                 inner.sink.action(home_surface_action(b"composer_focus", 1));
+            }
+        });
+        let weak = Rc::downgrade(self);
+        focus_ctrl.connect_leave(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.composing.set(false);
             }
         });
         self.composer_view.add_controller(focus_ctrl);
@@ -930,6 +978,9 @@ impl HomeInner {
             let Some(inner) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
+            if inner.composing.get() {
+                return glib::Propagation::Proceed;
+            }
             let is_return = matches!(keyval, gdk::Key::Return | gdk::Key::KP_Enter);
             let is_tab = matches!(keyval, gdk::Key::Tab | gdk::Key::ISO_Left_Tab);
             if keyval == gdk::Key::Escape || is_tab {
@@ -938,9 +989,8 @@ impl HomeInner {
             }
             if is_return {
                 if state.intersects(gdk::ModifierType::ALT_MASK | gdk::ModifierType::SHIFT_MASK) {
-                    inner
-                        .sink
-                        .action(home_surface_action(b"composer_insert_newline", 0));
+                    let buf = inner.composer_view.buffer();
+                    let _ = buf.insert_interactive_at_cursor("\n", true);
                     return glib::Propagation::Stop;
                 }
                 if !state
@@ -957,17 +1007,47 @@ impl HomeInner {
         self.composer_view.add_controller(key_ctrl);
     }
 
+    fn replace_composer_text(&self, previous: &str, next: &str) {
+        let buf = self.composer_view.buffer();
+        let prev_pos = buf.cursor_position();
+        let caret = adopted_caret_position(prev_pos, previous, next);
+        self.applying_text.set(true);
+        self.pending_user_action_change.set(false);
+        buf.set_text(next);
+        let iter = buf.iter_at_offset(caret);
+        buf.place_cursor(&iter);
+        self.pending_user_action_change.set(false);
+        self.applying_text.set(false);
+    }
+
     fn publish_composer_change(&self, text: &str) {
         let (payload, over_limit) = outbound_composer_change_bytes(text);
         self.composer_over_limit.set(over_limit);
-        self.sink.action(GuiAction::SurfaceActionPayload {
+        let mut next = self.composer_reconciler.borrow().clone();
+        let aux_id = if over_limit {
+            0
+        } else {
+            let Some(edit) = next.record_local_edit(text) else {
+                return;
+            };
+            u64::from(edit.sequence)
+        };
+        if self.sink.action(GuiAction::SurfaceActionPayload {
             surface_id: SURFACE_EMPTY_STATE,
             offer: SINGLETON_OFFER,
             action_id: b"composer_change".to_vec(),
             row_id: 0,
-            aux_id: 0,
+            aux_id,
             payload,
-        });
+        }) {
+            if !over_limit {
+                *self.composer_reconciler.borrow_mut() = next;
+            }
+        } else {
+            self.composer_over_limit.set(false);
+            let revert = self.composer_last_adopted.borrow().clone();
+            self.replace_composer_text(text, &revert);
+        }
     }
 
     fn apply_pane_width(&self, width: i32) {
@@ -1047,7 +1127,12 @@ impl HomeInner {
         }
     }
 
-    fn render_home(self: &Rc<Self>, home: &EmptyStateHome) {
+    fn render_home(
+        self: &Rc<Self>,
+        home: &EmptyStateHome,
+        allow_composer_focus: bool,
+        force_authoritative: bool,
+    ) {
         let next_focus_key = (home.composer_focused, home.focused_id.clone());
         let focus_changed = self.last_focus_key.borrow().as_ref() != Some(&next_focus_key);
         *self.last_focus_key.borrow_mut() = Some(next_focus_key);
@@ -1055,7 +1140,7 @@ impl HomeInner {
         *self.focused_chat_target.borrow_mut() = None;
 
         self.render_header(home);
-        self.render_composer(home);
+        self.render_composer(home, allow_composer_focus, force_authoritative);
         self.render_actions(home);
         self.render_primary_card(home);
         self.render_chats_card(home);
@@ -1333,7 +1418,12 @@ impl HomeInner {
         }
     }
 
-    fn render_composer(&self, home: &EmptyStateHome) {
+    fn render_composer(
+        &self,
+        home: &EmptyStateHome,
+        allow_composer_focus: bool,
+        force_authoritative: bool,
+    ) {
         let focused = home.composer_focused != 0;
         self.composer_focused.set(focused);
         if focused {
@@ -1347,23 +1437,35 @@ impl HomeInner {
         let text = decode_utf8(&home.composer_text);
         let placeholder = decode_utf8(&home.composer_placeholder);
         self.composer_placeholder.set_label(&placeholder);
-        self.composer_placeholder.set_visible(text.is_empty());
-        if focused && text.is_empty() {
+
+        let buf = self.composer_view.buffer();
+        let adopted = {
+            let mut reconciler = self.composer_reconciler.borrow_mut();
+            if force_authoritative {
+                reconciler.reset();
+            }
+            reconciler.reconcile(
+                home.composer_generation,
+                home.composer_acknowledged_edit_seq,
+                &text,
+            )
+        };
+        if let Some(adopted) = adopted {
+            *self.composer_last_adopted.borrow_mut() = adopted.clone();
+            let current = buf.text(&buf.start_iter(), &buf.end_iter(), false);
+            if current.as_str() != adopted {
+                self.replace_composer_text(current.as_str(), &adopted);
+            }
+        }
+        let displayed = buf.text(&buf.start_iter(), &buf.end_iter(), false);
+        let displayed_empty = displayed.is_empty();
+        self.composer_placeholder.set_visible(displayed_empty);
+        if focused && displayed_empty {
             self.composer_placeholder
                 .add_css_class("minga-home-placeholder-caret-gap");
         } else {
             self.composer_placeholder
                 .remove_css_class("minga-home-placeholder-caret-gap");
-        }
-
-        let buf = self.composer_view.buffer();
-        let current = buf.text(&buf.start_iter(), &buf.end_iter(), false);
-        if current.as_str() != text {
-            self.applying_text.set(true);
-            self.pending_user_action_change.set(false);
-            buf.set_text(&text);
-            self.pending_user_action_change.set(false);
-            self.applying_text.set(false);
         }
         let line_count = buf.line_count().max(1) as usize;
         self.composer_scroll
@@ -1371,13 +1473,16 @@ impl HomeInner {
 
         self.applying_focus.set(true);
         if focused {
-            if !self.composer_view.has_focus() {
+            if allow_composer_focus && !self.composer_view.has_focus() {
                 self.composer_view.grab_focus();
             }
-        } else if self.composer_view.has_focus()
-            && let Some(root) = self.composer_view.root()
-        {
-            root.set_focus(None::<&gtk::Widget>);
+        } else {
+            self.composing.set(false);
+            if self.composer_view.has_focus()
+                && let Some(root) = self.composer_view.root()
+            {
+                root.set_focus(None::<&gtk::Widget>);
+            }
         }
         self.applying_focus.set(false);
 
@@ -1506,7 +1611,7 @@ impl HomeInner {
         self.composer_controls_box.append(&spacer);
 
         let send_btn = gtk::Button::builder()
-            .sensitive(!text.trim().is_empty())
+            .sensitive(!displayed.trim().is_empty())
             .css_classes(["minga-home-send"])
             .build();
         send_btn.update_property(&[gtk::accessible::Property::Label("Send prompt")]);
@@ -2215,7 +2320,10 @@ impl Surface for HomeSurface {
             if self.inner.root.is_visible() {
                 self.inner.root.set_visible(false);
             }
+            self.inner.composing.set(false);
             self.inner.composer_focused.set(false);
+            self.inner.composer_reconciler.borrow_mut().reset();
+            self.inner.composer_last_adopted.borrow_mut().clear();
             self.inner.pending_outer_scroll.set(false);
             self.inner.pending_chat_scroll.set(false);
             self.inner.focused_outer_target.borrow_mut().take();
@@ -2228,7 +2336,10 @@ impl Surface for HomeSurface {
             if self.inner.root.is_visible() {
                 self.inner.root.set_visible(false);
             }
+            self.inner.composing.set(false);
             self.inner.composer_focused.set(false);
+            self.inner.composer_reconciler.borrow_mut().reset();
+            self.inner.composer_last_adopted.borrow_mut().clear();
             self.inner.pending_outer_scroll.set(false);
             self.inner.pending_chat_scroll.set(false);
             self.inner.focused_outer_target.borrow_mut().take();
@@ -2239,13 +2350,20 @@ impl Surface for HomeSurface {
         if !self.inner.root.is_visible() {
             self.inner.root.set_visible(true);
         }
+        let overlay_owns_focus = model.chrome.picker_query_owns_focus()
+            || model
+                .chrome
+                .new_project_modal()
+                .is_some_and(|m| m.visible != 0)
+            || model.chrome.onboarding().is_some_and(|o| o.visible != 0);
         let changed = self.inner.last_home.borrow().as_ref() != Some(home);
         if changed {
-            self.inner.composer_over_limit.set(false);
-            self.inner.render_home(home);
+            let force_authoritative = self.inner.composer_over_limit.replace(false);
+            self.inner
+                .render_home(home, !overlay_owns_focus, force_authoritative);
             *self.inner.last_home.borrow_mut() = Some(home.clone());
         } else if self.inner.composer_over_limit.replace(false) {
-            self.inner.render_composer(home);
+            self.inner.render_composer(home, !overlay_owns_focus, true);
         }
     }
 }

@@ -703,6 +703,38 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert error =~ "Could not create"
     end
 
+    test "ignores path edits and duplicate submits while creating a project", %{tmp_dir: dir} do
+      state = make_state(dir)
+      opened = ProjectCommands.execute(state, :project_new)
+      first_path = Path.join(dir, "first-app")
+      second_path = Path.join(dir, "second-app")
+
+      submitting =
+        opened
+        |> MingaEditor.Commands.Launchpad.new_project_modal_change(first_path)
+        |> MingaEditor.Commands.Launchpad.new_project_modal_submit()
+
+      assert {:new_project, %{submitting?: true, path_text: ^first_path} = payload} =
+               submitting.shell_runtime.state.modal
+
+      assert MingaEditor.State.ModalOverlay.NewProject.update_path(payload, second_path) ==
+               payload
+
+      after_edit_and_resubmit =
+        submitting
+        |> MingaEditor.Commands.Launchpad.new_project_modal_change(second_path)
+        |> MingaEditor.Commands.Launchpad.new_project_modal_submit()
+
+      assert {:new_project, %{submitting?: true, path_text: ^first_path}} =
+               after_edit_and_resubmit.shell_runtime.state.modal
+
+      done = await_event(after_edit_and_resubmit)
+      assert File.dir?(Path.join(first_path, ".git"))
+      refute File.exists?(second_path)
+      refute_receive {:project_move_event, _}
+      assert done.shell_runtime.state.notice.message =~ "Created project:"
+    end
+
     test "refuses ~, /, relative paths, and existing files", %{tmp_dir: dir} do
       state = make_state(dir)
       file = Path.join(dir, "not-a-dir")

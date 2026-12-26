@@ -4,7 +4,7 @@ defmodule Minga.RenderModel.UI.EmptyState do
 
   Carries Home Hub v3 state: where you are (`place`, `title`, `path`, `project_icon`, git state, `folder_note`, `needs_you_count`, `working_count`, `review_label`, `review_shortcut`), BEAM-owned prompt composer state (`composer_focused?`, `composer_text`, `composer_target_label`, `composer_is_scratch?`, `composer_placeholder`, `composer_focus_hint`), active model/provider summary (`model_label`, `thinking_label`, `provider_status`, `installing_label`), and sections (`:next`, `:projects`, `:recent`, `:recent_chats`, `:tasks`).
 
-  Every displayed shortcut is resolved exclusively by the BEAM from the active live keymap via `Minga.Keymap.ShortcutDisplay`. Frontends own layout and send semantic intents (`empty_state_activate`, `empty_state_composer_*`, `empty_state_pick_model`, `empty_state_review`).
+  Every displayed shortcut is resolved exclusively by the BEAM from the active live keymap via `Minga.Keymap.ShortcutDisplay`. Frontends own layout and send semantic intents (`empty_state_activate` and singleton `surface_action` / `surface_action_payload` on surface `192` with `offer = 1`).
   """
 
   alias Minga.RenderModel.UI.EmptyState.Item
@@ -47,6 +47,8 @@ defmodule Minga.RenderModel.UI.EmptyState do
           note: String.t(),
           composer_focused?: boolean(),
           composer_text: String.t(),
+          composer_generation: non_neg_integer(),
+          composer_acknowledged_edit_seq: non_neg_integer(),
           composer_target_label: String.t(),
           composer_is_scratch?: boolean(),
           composer_placeholder: String.t(),
@@ -76,6 +78,8 @@ defmodule Minga.RenderModel.UI.EmptyState do
             note: "",
             composer_focused?: false,
             composer_text: "",
+            composer_generation: 0,
+            composer_acknowledged_edit_seq: 0,
             composer_target_label: "Scratch",
             composer_is_scratch?: true,
             composer_placeholder: "",

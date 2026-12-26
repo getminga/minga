@@ -213,7 +213,10 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
     assert Protocol.decode_event(encode_payload.(192, 1, "composer_change", 1, 0, "")) ==
              {:error, :malformed}
 
-    assert Protocol.decode_event(encode_payload.(192, 1, "composer_change", 0, 1, "")) ==
+    assert Protocol.decode_event(encode_payload.(192, 1, "composer_change", 0, 1, "a")) ==
+             {:ok, {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 1, "a"}}}
+
+    assert Protocol.decode_event(encode_payload.(192, 1, "composer_change", 0, 0x1_0000_0000, "")) ==
              {:error, :malformed}
 
     assert Protocol.decode_event(encode.(193, 1, "submit", 0)) ==
@@ -232,7 +235,10 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
     assert Protocol.decode_event(encode_payload.(193, 1, "change", 1, 0, "")) ==
              {:error, :malformed}
 
-    assert Protocol.decode_event(encode_payload.(193, 1, "change", 0, 1, "")) ==
+    assert Protocol.decode_event(encode_payload.(193, 1, "change", 0, 1, "~/a")) ==
+             {:ok, {:gui_action, {:surface_action_payload, 193, 1, "change", 0, 1, "~/a"}}}
+
+    assert Protocol.decode_event(encode_payload.(193, 1, "change", 0, 0x1_0000_0000, "")) ==
              {:error, :malformed}
 
     for verb <- ["next", "back", "finish", "skip", "cancel", "copy_config_preview"] do

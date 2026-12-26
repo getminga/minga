@@ -7,8 +7,14 @@
 //! - **⌃⇧C and ⌃⇧V** copy and paste before the keymap sees them, as in every Linux terminal.
 //! - **Text** goes through the input method, so dead keys and compose sequences work; what it commits is routed by [`commit`].
 
-use gtk::gdk;
+use gtk::prelude::*;
+use gtk::{gdk, glib};
 use gtk4 as gtk;
+
+use crate::overlay::{Notice, ResyncOverlay, route_overlay_key_press};
+use crate::surface::new_project_modal::NewProjectModal;
+use crate::surface::onboarding::OnboardingSurface;
+use crate::surface::panels::Panel;
 
 pub use minga_frontend_core::keys::{CommitOwner, mods};
 
@@ -145,6 +151,138 @@ pub fn route(key: gdk::Key, unshifted: Option<gdk::Key>, state: gdk::ModifierTyp
         },
         _ => KeyRoute::Ignore,
     }
+}
+
+/// References to the window's overlays, modals, and `*home*` panel for Capture-phase key routing.
+pub struct WindowCaptureContext<'a> {
+    pub halted: bool,
+    pub picker_owns_query_input: bool,
+    pub notice: &'a Notice,
+    pub resync: &'a ResyncOverlay,
+    pub onboarding: &'a OnboardingSurface,
+    pub new_project_modal: &'a NewProjectModal,
+    pub home_panel: Option<&'a Panel>,
+}
+
+/// Event details passed into [`route_window_capture_key`].
+pub struct WindowKeyPress<'a> {
+    pub controller: &'a gtk::EventControllerKey,
+    pub keyval: gdk::Key,
+    pub keycode: u32,
+    pub state: gdk::ModifierType,
+    pub require_event_for_translate: bool,
+}
+
+/// Translates `keycode` to its unshifted keyval using `controller`'s keyboard group.
+pub fn unshifted_key(
+    controller: &gtk::EventControllerKey,
+    keycode: u32,
+    require_event: bool,
+) -> Option<gdk::Key> {
+    let widget = controller.widget();
+    let widget = if require_event {
+        widget.filter(|_| controller.current_event().is_some())
+    } else {
+        widget
+    };
+    widget
+        .and_then(|w| {
+            w.display().translate_key(
+                keycode,
+                gdk::ModifierType::empty(),
+                controller.group() as i32,
+            )
+        })
+        .map(|(key, ..)| key)
+}
+
+/// Production Capture-phase window key routing before editor IME and keymap dispatch.
+///
+/// Returns `Some(propagation)` when an overlay, onboarding, modal dialog, or the focused `*home*` prompt composer claims or propagates the key, or `None` when the key should fall through to editor IME and keymap handling.
+pub fn route_window_capture_key(
+    ctx: &WindowCaptureContext<'_>,
+    press: WindowKeyPress<'_>,
+    restore_focus: impl FnOnce(),
+    send_key: impl FnOnce(char, u8),
+) -> Option<glib::Propagation> {
+    if let Some(propagation) = route_overlay_key_press(
+        ctx.halted,
+        ctx.picker_owns_query_input,
+        ctx.notice,
+        ctx.resync,
+        restore_focus,
+        press.keyval,
+        press.state,
+    ) {
+        return Some(propagation);
+    }
+    if ctx.onboarding.owns_input() {
+        if ctx.onboarding.focus_inside() {
+            return Some(glib::Propagation::Proceed);
+        }
+        if let Some(propagation) = ctx.onboarding.route_key_press(press.keyval, press.state) {
+            return Some(propagation);
+        }
+    }
+    if let Some(propagation) = ctx
+        .new_project_modal
+        .route_key_press(press.keyval, press.state)
+    {
+        return Some(propagation);
+    }
+    if ctx
+        .home_panel
+        .is_some_and(|panel| panel.home_composer_owns_input())
+    {
+        if ctx
+            .home_panel
+            .is_some_and(|panel| panel.home_composer_composing())
+        {
+            return Some(glib::Propagation::Proceed);
+        }
+        let unshifted = unshifted_key(
+            press.controller,
+            press.keycode,
+            press.require_event_for_translate,
+        );
+        if let Some((codepoint, modifiers)) =
+            home_composer_editor_chord(route(press.keyval, unshifted, press.state))
+        {
+            send_key(codepoint, modifiers);
+            return Some(glib::Propagation::Stop);
+        }
+        return Some(glib::Propagation::Proceed);
+    }
+    None
+}
+
+/// Returns true when window-level `Ime::key_released` should observe a key release rather than a native GTK widget surface or modal owning the key.
+pub fn should_forward_key_release_to_ime(ctx: &WindowCaptureContext<'_>) -> bool {
+    !ctx.picker_owns_query_input
+        && !ctx.onboarding.owns_input()
+        && !ctx.new_project_modal.owns_input()
+        && !ctx
+            .home_panel
+            .is_some_and(|panel| panel.home_composer_owns_input())
+        && !ctx.resync.retry_has_focus()
+}
+
+/// Returns `Some((codepoint, modifiers))` when a key routed while the `*home*` prompt composer owns GTK focus is a registered editor command chord that must bypass the `gtk::TextView` and reach the BEAM.
+///
+/// Desktop workspace chords (`Ctrl+P`, `Ctrl+Shift+P`, `Ctrl+N`, `Ctrl+Shift+N`, `Ctrl+B`, `Ctrl+Shift+R`), global bindings (`Ctrl+S`, `Ctrl+Q`), and the bound `Super` bindings (`Super+S`, `Super+.`) return `Some`. Text entry, clipboard/undo/selection shortcuts (`Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `Ctrl+A`, `Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`), and input-method composition keys (`Ctrl+Shift+U`, `Ctrl+Shift+E`, `Ctrl+Space`, dead keys) return `None` so the `gtk::TextView` handles them natively.
+pub fn home_composer_editor_chord(route: KeyRoute) -> Option<(char, u8)> {
+    let KeyRoute::Key {
+        codepoint,
+        modifiers,
+    } = route
+    else {
+        return None;
+    };
+    let matches_ctrl = (modifiers == mods::CTRL
+        && matches!(codepoint, 'p' | 'n' | 'b' | 's' | 'q'))
+        || (modifiers == (mods::CTRL | mods::SHIFT) && matches!(codepoint, 'p' | 'n' | 'r'));
+    let matches_super = modifiers == mods::SUPER && matches!(codepoint, 's' | '.');
+    (matches_ctrl || matches_super).then_some((codepoint, modifiers))
 }
 
 /// What to send for one input method commit (`IMEComposition.commitDisposition`).
@@ -391,5 +529,64 @@ mod tests {
             commit("é", true, CommitOwner::ActMenuBound { offer_id: 0 }),
             Commit::Discard
         );
+    }
+
+    #[test]
+    fn home_composer_editor_chord_routes_registered_command_chords_and_leaves_editing_to_text_view()
+    {
+        for (k, unshifted, state, expected) in [
+            (
+                K::N,
+                Some(K::n),
+                M::CONTROL_MASK | M::SHIFT_MASK,
+                Some(('n', mods::CTRL | mods::SHIFT)),
+            ),
+            (K::p, Some(K::p), M::CONTROL_MASK, Some(('p', mods::CTRL))),
+            (
+                K::P,
+                Some(K::p),
+                M::CONTROL_MASK | M::SHIFT_MASK,
+                Some(('p', mods::CTRL | mods::SHIFT)),
+            ),
+            (K::n, Some(K::n), M::CONTROL_MASK, Some(('n', mods::CTRL))),
+            (K::b, Some(K::b), M::CONTROL_MASK, Some(('b', mods::CTRL))),
+            (
+                K::R,
+                Some(K::r),
+                M::CONTROL_MASK | M::SHIFT_MASK,
+                Some(('r', mods::CTRL | mods::SHIFT)),
+            ),
+            (K::s, Some(K::s), M::CONTROL_MASK, Some(('s', mods::CTRL))),
+            (K::q, Some(K::q), M::CONTROL_MASK, Some(('q', mods::CTRL))),
+            (K::s, Some(K::s), M::SUPER_MASK, Some(('s', mods::SUPER))),
+            (
+                K::period,
+                Some(K::period),
+                M::SUPER_MASK,
+                Some(('.', mods::SUPER)),
+            ),
+            (K::p, Some(K::p), M::SUPER_MASK, None),
+            // Text editing, clipboard, undo, and IM shortcuts stay in the GtkTextView.
+            (K::c, Some(K::c), M::CONTROL_MASK, None),
+            (K::v, Some(K::v), M::CONTROL_MASK, None),
+            (K::x, Some(K::x), M::CONTROL_MASK, None),
+            (K::a, Some(K::a), M::CONTROL_MASK, None),
+            (K::z, Some(K::z), M::CONTROL_MASK, None),
+            (K::Z, Some(K::z), M::CONTROL_MASK | M::SHIFT_MASK, None),
+            (K::y, Some(K::y), M::CONTROL_MASK, None),
+            (K::U, Some(K::u), M::CONTROL_MASK | M::SHIFT_MASK, None),
+            (K::E, Some(K::e), M::CONTROL_MASK | M::SHIFT_MASK, None),
+            (K::space, Some(K::space), M::CONTROL_MASK, None),
+            (K::C, Some(K::c), M::CONTROL_MASK | M::SHIFT_MASK, None),
+            (K::V, Some(K::v), M::CONTROL_MASK | M::SHIFT_MASK, None),
+            (K::a, Some(K::a), M::empty(), None),
+            (K::Return, None, M::empty(), None),
+        ] {
+            assert_eq!(
+                home_composer_editor_chord(route(k, unshifted, state)),
+                expected,
+                "unexpected chord decision for {k:?} ({state:?})"
+            );
+        }
     }
 }

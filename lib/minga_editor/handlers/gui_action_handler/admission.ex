@@ -72,8 +72,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler.Admission do
       when action_id in ["submit", "cancel"],
       do: {:modal, :new_project}
 
-  def action_scope({:surface_action_payload, 193, 1, "change", 0, 0, _}),
-    do: {:modal, :new_project}
+  def action_scope({:surface_action_payload, 193, 1, "change", 0, aux_id, _})
+      when aux_id in 0..0xFFFF_FFFF,
+      do: {:modal, :new_project}
 
   def action_scope({:onboarding_select_step, _}), do: {:modal, :onboarding}
   def action_scope(:onboarding_next), do: {:modal, :onboarding}
