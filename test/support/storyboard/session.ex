@@ -1682,8 +1682,12 @@ defmodule Minga.Test.Storyboard.Session do
             seeded =
               onb
               |> Onboarding.select_step(:ai)
+              |> Map.put(:config_path_display, "~/.config/minga/config.exs")
+              |> Map.put(:completed_steps, MapSet.new([:keys, :appearance]))
               |> Map.put(:cli_probe_ref, nil)
               |> Map.put(:apple_probe_ref, nil)
+              |> Map.put(:apple_status, :unavailable)
+              |> Map.put(:apple_reason, "Requires Apple Silicon on supported Mac")
               |> Map.put(:plugin_cli_statuses, %{
                 claude_bridge: :missing,
                 minga_antigravity: :missing
@@ -1787,8 +1791,12 @@ defmodule Minga.Test.Storyboard.Session do
             seeded =
               onb
               |> Onboarding.select_step(:integrations)
+              |> Map.put(:config_path_display, "~/.config/minga/config.exs")
+              |> Map.put(:completed_steps, MapSet.new([:keys, :appearance, :ai]))
               |> Map.put(:cli_probe_ref, nil)
               |> Map.put(:apple_probe_ref, nil)
+              |> Map.put(:apple_status, :unavailable)
+              |> Map.put(:apple_reason, "Requires Apple Silicon on supported Mac")
               |> Map.put(:integrations, integrations)
 
             %{opened | shell_runtime: %{rt | state: %{shell | modal: {:onboarding, seeded}}}}
@@ -1814,6 +1822,38 @@ defmodule Minga.Test.Storyboard.Session do
       integrations,
       "not a valid host!!"
     )
+  end
+
+  @doc "Sanitizes onboarding Storyboard fixtures so paths display `~/.config/minga/config.exs` and Apple Intelligence settles to unavailable."
+  @spec normalize_onboarding_fixture(t(), String.t()) :: t()
+  def normalize_onboarding_fixture(%__MODULE__{ctx: ctx} = session, scenario_name) do
+    if String.starts_with?(scenario_name, "start.onboarding.") do
+      alias MingaEditor.Shell.Runtime
+      alias MingaEditor.Shell.Traditional.State, as: ShellState
+      alias MingaEditor.State.Onboarding
+
+      Call.replace_state(ctx.editor, fn state ->
+        updated =
+          case state.shell_runtime do
+            %Runtime{state: %ShellState{modal: {:onboarding, %Onboarding{} = onb}} = shell} = rt ->
+              settled =
+                onb
+                |> Map.put(:config_path_display, "~/.config/minga/config.exs")
+                |> Map.put(:apple_probe_ref, nil)
+                |> Map.put(:apple_status, :unavailable)
+                |> Map.put(:apple_reason, "Requires Apple Silicon on supported Mac")
+
+              %{state | shell_runtime: %{rt | state: %{shell | modal: {:onboarding, settled}}}}
+
+            _other ->
+              state
+          end
+
+        MingaEditor.Renderer.render(updated)
+      end)
+    end
+
+    session
   end
 
   @spec seed_home_task(t()) :: t()

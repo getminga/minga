@@ -354,8 +354,8 @@ public enum TaskReviewMetrics {
 public enum HomeMetrics {
     /// 1100pt: resting max content width centered inside the Home pane.
     public static let maxWidth: CGFloat = 1100
-    /// 7:5 leading-to-trailing column ratio in two-column desktop layout.
-    public static let columnLeadingRatio: CGFloat = 7
+    /// 6:5 leading-to-trailing column ratio so `retry.ex` fits without clipping `do` at 1440pt.
+    public static let columnLeadingRatio: CGFloat = 6
     public static let columnTrailingRatio: CGFloat = 5
     /// 20pt: gap between the two columns (`xxl`).
     public static let columnGap: CGFloat = Spacing.xxl
@@ -451,7 +451,7 @@ public enum HomeMetrics {
     /// Hairline, ring, wash, and tint opacities matched to `Chrome_Home` and `Chrome_Home_Dialog`.
     public static let borderOpacity: Double = 0.42
     public static let neutralButtonBorderOpacity: Double = 0.34
-    public static let subtleBorderOpacity: Double = 0.28
+    public static let subtleBorderOpacity: Double = 0.18
     public static let tagBorderOpacity: Double = 0.25
     public static let composerBorderOpacity: Double = 0.50
     public static let composerFocusBorderOpacity: Double = 0.80
@@ -482,8 +482,8 @@ public enum HomeMetrics {
 public enum OnboardingMetrics {
     /// 1080pt: max content width centered inside the onboarding pane.
     public static let maxWidth: CGFloat = 1080
-    /// 7:5 leading-to-trailing column ratio in two-column desktop layout.
-    public static let columnLeadingRatio: CGFloat = 7
+    /// 6:5 leading-to-trailing column ratio so `retry.ex` fits without clipping `do` at 1440pt.
+    public static let columnLeadingRatio: CGFloat = 6
     public static let columnTrailingRatio: CGFloat = 5
     /// 20pt: gap between the two columns (`xxl`).
     public static let columnGap: CGFloat = Spacing.xxl
@@ -572,8 +572,8 @@ public enum OnboardingMetrics {
     public static let previewRowGap: CGFloat = Spacing.md
     /// Hairline, tint, and shadow opacities derived from shipping theme roles.
     public static let cardBorderOpacity: Double = 0.42
-    public static let subtleBorderOpacity: Double = 0.28
-    public static let rowBorderOpacity: Double = 0.25
+    public static let subtleBorderOpacity: Double = 0.18
+    public static let rowBorderOpacity: Double = 0.14
     public static let unselectedBorderOpacity: Double = 0.36
     public static let futureBorderOpacity: Double = 0.30
     public static let selectedBorderOpacity: Double = 0.78

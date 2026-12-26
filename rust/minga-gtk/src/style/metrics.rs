@@ -400,8 +400,8 @@ pub mod onboarding {
 
     /// `OnboardingMetrics.maxWidth`: 1080 px centered max width inside the wizard pane.
     pub const MAX_WIDTH_PX: u32 = 1080;
-    /// `OnboardingMetrics.columnRatio` left weight (`7fr`).
-    pub const COLUMN_LEFT_FR: i32 = 7;
+    /// `OnboardingMetrics.columnRatio` left weight (`6fr`).
+    pub const COLUMN_LEFT_FR: i32 = 6;
     /// `OnboardingMetrics.columnRatio` right weight (`5fr`).
     pub const COLUMN_RIGHT_FR: i32 = 5;
     /// `Spacing.xxl` (`OnboardingMetrics.columnGap`): 20 px gap between the two columns.
@@ -957,7 +957,7 @@ mod tests {
         assert_eq!(onboarding::MAX_WIDTH_PX, 1080);
         assert_eq!(
             (onboarding::COLUMN_LEFT_FR, onboarding::COLUMN_RIGHT_FR),
-            (7, 5)
+            (6, 5)
         );
         assert_eq!(onboarding::COLUMN_GAP_PX, 20);
         assert_eq!(onboarding::COLLAPSE_WIDTH_PX, 840);

@@ -2818,63 +2818,6 @@ fn build_checkbox_box(checked: bool) -> gtk::Box {
     bx
 }
 
-fn build_ai_plugin_icon(plugin_id: &[u8]) -> gtk::Box {
-    let size = metrics::onboarding::AI_ICON_WELL_SIZE_PX as i32;
-    let well = gtk::Box::builder()
-        .halign(gtk::Align::Center)
-        .valign(gtk::Align::Center)
-        .width_request(size)
-        .height_request(size)
-        .css_classes(["minga-onboarding-ai-icon-well"])
-        .build();
-    let is_claude = plugin_id == b"claude_bridge";
-    let area = gtk::DrawingArea::builder()
-        .content_width(16)
-        .content_height(16)
-        .halign(gtk::Align::Center)
-        .valign(gtk::Align::Center)
-        .accessible_role(gtk::AccessibleRole::Presentation)
-        .build();
-    area.set_draw_func(move |widget, cr, w, h| {
-        let c = widget.color();
-        cr.set_source_rgba(
-            f64::from(c.red()),
-            f64::from(c.green()),
-            f64::from(c.blue()),
-            f64::from(c.alpha()),
-        );
-        cr.set_line_width(1.5);
-        cr.set_line_cap(cairo::LineCap::Round);
-        cr.set_line_join(cairo::LineJoin::Round);
-        let fw = f64::from(w);
-        let fh = f64::from(h);
-        if is_claude {
-            // Crisp monochrome terminal prompt mark (`>_`)
-            cr.move_to(fw * 0.18, fh * 0.28);
-            cr.line_to(fw * 0.48, fh * 0.50);
-            cr.line_to(fw * 0.18, fh * 0.72);
-            let _ = cr.stroke();
-            cr.move_to(fw * 0.54, fh * 0.72);
-            cr.line_to(fw * 0.84, fh * 0.72);
-            let _ = cr.stroke();
-        } else {
-            // Crisp monochrome orbital spark mark for Antigravity / plugins
-            let (cx, cy) = (fw / 2.0, fh / 2.0);
-            cr.arc(cx, cy, fw * 0.30, 0.0, std::f64::consts::TAU);
-            let _ = cr.stroke();
-            cr.arc(cx, cy, fw * 0.09, 0.0, std::f64::consts::TAU);
-            let _ = cr.fill();
-            cr.move_to(cx, fh * 0.08);
-            cr.line_to(cx, fh * 0.18);
-            cr.move_to(cx, fh * 0.82);
-            cr.line_to(cx, fh * 0.92);
-            let _ = cr.stroke();
-        }
-    });
-    well.append(&area);
-    well
-}
-
 fn format_token_count(count: u32) -> String {
     if count >= 1_000_000 && count.is_multiple_of(1_000_000) {
         format!("{}M", count / 1_000_000)
@@ -4981,7 +4924,7 @@ impl OnboardingInner {
         self.update_sample_code_card(appearance, &family_list, size, lig_enabled);
 
         // Right column: config.exs preview pane (persistent header/copy button)
-        if config_lines.is_empty() {
+        if config_lines.len() <= 1 {
             self.config_card_host.set_visible(false);
         } else {
             self.config_card_host.set_visible(true);
@@ -5564,34 +5507,16 @@ impl OnboardingInner {
             .spacing(metrics::spacing::MD as i32)
             .valign(gtk::Align::Center)
             .build();
-        top.append(&build_ai_plugin_icon(&plugin.id));
-
-        let name_col = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(1)
-            .hexpand(true)
-            .build();
-        name_col.append(
+        top.append(
             &gtk::Label::builder()
                 .label(decode_utf8(&plugin.name))
                 .xalign(0.0)
+                .hexpand(true)
                 .single_line_mode(true)
                 .ellipsize(pango::EllipsizeMode::End)
                 .css_classes(["minga-onboarding-ai-title"])
                 .build(),
         );
-        let desc = decode_utf8(&plugin.description);
-        if !desc.is_empty() {
-            name_col.append(
-                &gtk::Label::builder()
-                    .label(&desc)
-                    .xalign(0.0)
-                    .wrap(true)
-                    .css_classes(["minga-onboarding-ai-meta"])
-                    .build(),
-            );
-        }
-        top.append(&name_col);
 
         let toggle_label = if selected { "Added" } else { "+ Add" };
         let toggle_btn = gtk::Button::builder()
@@ -5701,8 +5626,8 @@ impl OnboardingInner {
             .build();
         let label = {
             let s = decode_utf8(&apple.label);
-            if s.is_empty() {
-                "Use Apple Intelligence as default".to_owned()
+            if s.is_empty() || s == "Use Apple Intelligence as default" {
+                "Apple Intelligence (On Device)".to_owned()
             } else {
                 s
             }

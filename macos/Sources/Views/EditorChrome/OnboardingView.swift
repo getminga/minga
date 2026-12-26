@@ -247,11 +247,6 @@ public struct OnboardingView: View {
                                 .frame(maxWidth: .infinity, alignment: .center)
                             }
                             .scrollIndicators(.automatic)
-                            .onAppear {
-                                if activeStepID == "ai", state.ai?.gateway.expanded == true {
-                                    scrollProxy.scrollTo("onboarding.gatewayCard", anchor: .bottom)
-                                }
-                            }
                             .onChange(of: state.ai?.gateway.expanded == true) { _, isExpanded in
                                 if activeStepID == "ai", isExpanded {
                                     scrollProxy.scrollTo("onboarding.gatewayCard", anchor: .bottom)
@@ -1074,6 +1069,7 @@ private struct OnboardingHeaderZone: View {
                 OnboardingStepperView(
                     steps: state.steps,
                     activeIndex: Int(state.stepIndex),
+                    contentWidth: contentWidth,
                     keyboard: keyboard,
                     sendAction: sendAction
                 )
@@ -1377,10 +1373,15 @@ private struct OnboardingOverflowWarningsBanner: View {
 private struct OnboardingStepperView: View {
     let steps: [OnboardingStep]
     let activeIndex: Int
+    var contentWidth: CGFloat = OnboardingMetrics.maxWidth
     let keyboard: OnboardingKeyboardController
     let sendAction: ViewActionHandler<OnboardingView.Action>?
 
     @Environment(\.themeColors) private var theme
+
+    private var isCompactStepper: Bool {
+        contentWidth < 640
+    }
 
     var body: some View {
         HStack(spacing: Spacing.md) {
@@ -1395,6 +1396,7 @@ private struct OnboardingStepperView: View {
     private func stepCard(index: Int, step: OnboardingStep) -> some View {
         let isCurrent = index == activeIndex
         let isCompleted = step.completed && !isCurrent
+        let showText = !isCompactStepper || isCurrent
         let cardOpacity: Double = isCurrent
             ? OnboardingMetrics.stepOpacityCurrent
             : (isCompleted ? OnboardingMetrics.stepOpacityCompleted : OnboardingMetrics.stepOpacityFuture)
@@ -1407,29 +1409,31 @@ private struct OnboardingStepperView: View {
         return Button {
             sendAction?(.selectStep(step.id))
         } label: {
-            HStack(spacing: OnboardingMetrics.previewRowPaddingV + Spacing.hairline) {
+            HStack(spacing: showText ? OnboardingMetrics.previewRowPaddingV + Spacing.hairline : 0) {
                 stepBadge(index: index, isCurrent: isCurrent, isCompleted: isCompleted)
 
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(step.label)
-                        .font(Typography.font(.body, weight: .semibold))
-                        .foregroundStyle(isCurrent || isCompleted ? theme.roleColor(.text) : theme.roleColor(.textMuted))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-
-                    if !step.subtitle.isEmpty {
-                        Text(step.subtitle)
-                            .font(Typography.font(.small))
-                            .foregroundStyle(theme.roleColor(.textMuted))
+                if showText {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(step.label)
+                            .font(Typography.font(.body, weight: .semibold))
+                            .foregroundStyle(isCurrent || isCompleted ? theme.roleColor(.text) : theme.roleColor(.textMuted))
                             .lineLimit(1)
                             .truncationMode(.tail)
+
+                        if !step.subtitle.isEmpty {
+                            Text(step.subtitle)
+                                .font(Typography.font(.small))
+                                .foregroundStyle(theme.roleColor(.textMuted))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, OnboardingMetrics.stepPaddingH)
+            .padding(.horizontal, showText ? OnboardingMetrics.stepPaddingH : OnboardingMetrics.stepPaddingV)
             .padding(.vertical, OnboardingMetrics.stepPaddingV)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: showText ? .infinity : nil, alignment: showText ? .leading : .center)
             .background(theme.roleColor(.surface), in: RoundedRectangle(cornerRadius: OnboardingMetrics.cardRadius))
             .overlay(
                 RoundedRectangle(cornerRadius: OnboardingMetrics.cardRadius)
@@ -1880,7 +1884,7 @@ private struct OnboardingAppearanceStepView: View {
                 .foregroundStyle(theme.roleColor(.textMuted))
                 .fixedSize(horizontal: false, vertical: true)
 
-            if !configPreviewLines.isEmpty {
+            if configPreviewLines.count > 1 {
                 OnboardingConfigPreviewCard(lines: configPreviewLines, keyboard: keyboard, sendAction: sendAction)
             }
         }
@@ -2772,20 +2776,16 @@ struct OnboardingCodeSampleCard: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
-                HStack(spacing: Spacing.sm) {
-                    StateMark(state: .working, color: theme.roleColor(.minga))
-                        .frame(width: OnboardingMetrics.workingMarkSize, height: OnboardingMetrics.workingMarkSize)
-                    Text("Minga's edit 1 of 2")
-                        .font(Typography.font(.small, weight: .medium))
-                        .foregroundStyle(theme.roleColor(.minga))
-                }
-                .padding(.horizontal, OnboardingMetrics.badgePaddingH)
-                .frame(height: OnboardingMetrics.badgeHeight)
-                .background(
-                    theme.roleColor(.minga).opacity(OnboardingMetrics.badgeFillOpacity),
-                    in: Capsule()
-                )
-                .fixedSize(horizontal: true, vertical: false)
+                Text("Minga's edit 1 of 2")
+                    .font(Typography.font(.small, weight: .medium))
+                    .foregroundStyle(theme.roleColor(.minga))
+                    .padding(.horizontal, OnboardingMetrics.badgePaddingH)
+                    .frame(height: OnboardingMetrics.badgeHeight)
+                    .background(
+                        theme.roleColor(.minga).opacity(OnboardingMetrics.badgeFillOpacity),
+                        in: Capsule()
+                    )
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .padding(.horizontal, OnboardingMetrics.previewHeaderPaddingH)
             .frame(height: OnboardingMetrics.headerHeight)
@@ -2844,7 +2844,7 @@ struct OnboardingCodeSampleCard: View {
             }
             .frame(maxHeight: OnboardingMetrics.codeSampleMaxHeight)
         } else {
-            ScrollView(.horizontal) {
+            ScrollView(.horizontal, showsIndicators: false) {
                 codeLinesStack
                     .frame(minWidth: minWidth, alignment: .leading)
             }
@@ -2887,7 +2887,7 @@ struct OnboardingCodeSampleCard: View {
             )
             .fixedSize(horizontal: true, vertical: false)
         }
-        .padding(.horizontal, Spacing.sm)
+        .padding(.horizontal, Spacing.xs)
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: sample.lineHeight)
         .background(isTwisted ? theme.roleColor(.minga).opacity(OnboardingMetrics.activeLineFillOpacity) : Color.clear)
@@ -2910,12 +2910,6 @@ struct OnboardingCodeSampleCard: View {
             Spacer(minLength: 0)
 
             HStack(spacing: Spacing.sm) {
-                Text(verbatim: "\u{E62D}")
-                    .font(.custom(OnboardingView.nerdFontFamily, size: Typography.Step.body.rawValue))
-                    .foregroundStyle(theme.roleColor(.minga))
-                Text(verbatim: "\u{E755}")
-                    .font(.custom(OnboardingView.nerdFontFamily, size: Typography.Step.body.rawValue))
-                    .foregroundStyle(theme.roleColor(.needsYou))
                 Text("Icons")
                     .font(Typography.font(.small))
                     .foregroundStyle(theme.roleColor(.textMuted))
@@ -3027,12 +3021,13 @@ struct OnboardingConfigPreviewCard: View {
                     .frame(height: Spacing.pixel)
             }
 
-            if autoScrollActive {
+            let contentHeight = CGFloat(lines.count) * OnboardingMetrics.codeLineHeight + Spacing.xs * 2
+            if autoScrollActive && contentHeight > OnboardingMetrics.configPreviewMaxHeight {
                 ScrollViewReader { scrollProxy in
                     ScrollView(.vertical) {
                         previewLinesStack(hasTwist: hasTwist)
                     }
-                    .frame(maxHeight: OnboardingMetrics.configPreviewMaxHeight)
+                    .frame(height: OnboardingMetrics.configPreviewMaxHeight)
                     .background(theme.roleColor(.surfaceBar))
                     .onAppear {
                         scrollToActiveLine(scrollProxy)
@@ -3338,21 +3333,21 @@ private struct OnboardingTwistMark: View {
 
             case 2: // head
                 var shadePath = Path()
-                shadePath.move(to: CGPoint(x: 7 * sx, y: 5 * sy))
+                shadePath.move(to: CGPoint(x: 7 * sx, y: 4 * sy))
                 shadePath.addCurve(
-                    to: CGPoint(x: 3 * sx, y: 17 * sy),
-                    control1: CGPoint(x: 7 * sx, y: 11 * sy),
-                    control2: CGPoint(x: 3 * sx, y: 11 * sy)
+                    to: CGPoint(x: 3 * sx, y: 16 * sy),
+                    control1: CGPoint(x: 7 * sx, y: 10 * sy),
+                    control2: CGPoint(x: 3 * sx, y: 10 * sy)
                 )
                 shadePath.addLine(to: CGPoint(x: 3 * sx, y: size.height))
                 context.stroke(shadePath, with: .color(shade), style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round))
 
                 var mainPath = Path()
-                mainPath.move(to: CGPoint(x: 3 * sx, y: 5 * sy))
+                mainPath.move(to: CGPoint(x: 3 * sx, y: 4 * sy))
                 mainPath.addCurve(
-                    to: CGPoint(x: 7 * sx, y: 17 * sy),
-                    control1: CGPoint(x: 3 * sx, y: 11 * sy),
-                    control2: CGPoint(x: 7 * sx, y: 11 * sy)
+                    to: CGPoint(x: 7 * sx, y: 16 * sy),
+                    control1: CGPoint(x: 3 * sx, y: 10 * sy),
+                    control2: CGPoint(x: 7 * sx, y: 10 * sy)
                 )
                 mainPath.addLine(to: CGPoint(x: 7 * sx, y: size.height))
                 context.stroke(mainPath, with: .color(cutout), style: StrokeStyle(lineWidth: cutoutWidth, lineCap: .round))
@@ -3362,22 +3357,22 @@ private struct OnboardingTwistMark: View {
                 var shadePath = Path()
                 shadePath.move(to: CGPoint(x: 3 * sx, y: 0))
                 shadePath.addLine(to: CGPoint(x: 3 * sx, y: size.height))
-                context.stroke(shadePath, with: .color(shade), style: StrokeStyle(lineWidth: strokeWidth))
-
-                var mainPath = Path()
-                mainPath.move(to: CGPoint(x: 7 * sx, y: 0))
-                mainPath.addLine(to: CGPoint(x: 7 * sx, y: size.height))
-                context.stroke(mainPath, with: .color(primary), style: StrokeStyle(lineWidth: strokeWidth))
-
-            case 4: // last
-                var shadePath = Path()
-                shadePath.move(to: CGPoint(x: 3 * sx, y: 0))
-                shadePath.addLine(to: CGPoint(x: 3 * sx, y: 19 * sy))
                 context.stroke(shadePath, with: .color(shade), style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round))
 
                 var mainPath = Path()
                 mainPath.move(to: CGPoint(x: 7 * sx, y: 0))
-                mainPath.addLine(to: CGPoint(x: 7 * sx, y: 19 * sy))
+                mainPath.addLine(to: CGPoint(x: 7 * sx, y: size.height))
+                context.stroke(mainPath, with: .color(primary), style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round))
+
+            case 4: // last
+                var shadePath = Path()
+                shadePath.move(to: CGPoint(x: 3 * sx, y: 0))
+                shadePath.addLine(to: CGPoint(x: 3 * sx, y: 20 * sy))
+                context.stroke(shadePath, with: .color(shade), style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round))
+
+                var mainPath = Path()
+                mainPath.move(to: CGPoint(x: 7 * sx, y: 0))
+                mainPath.addLine(to: CGPoint(x: 7 * sx, y: 20 * sy))
                 context.stroke(mainPath, with: .color(primary), style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round))
 
             default:
