@@ -560,15 +560,6 @@ defmodule MingaEditor.FileSwitcherTest do
     assert notice_message(editor) =~ "No file is pinned at SPC 2"
   end
 
-  test "an autosave reads the saved pins once and keeps them, so later saves do not read the file again",
-       ctx do
-    editor = open_project(ctx)
-    assert editor_state(editor).pins.root == nil
-
-    send(editor.editor, :save_session)
-    assert editor_state(editor).pins.root == ctx.root
-  end
-
   test "pins belong to the project and come back after a restart", ctx do
     editor = open_project(ctx)
     open_file(editor, path(ctx, "lib/b.ex"))

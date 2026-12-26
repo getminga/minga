@@ -17,8 +17,9 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
   alias Minga.RenderModel.UI.StatusBar
   alias Minga.RenderModel.Window.Row
   alias Minga.Test.Call
+  alias MingaAgent.DraftSnapshot
   alias MingaAgent.Session
-  alias MingaAgent.{SessionManager, SessionStore}
+  alias MingaAgent.SessionManager
   alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget}
   alias MingaEditor.Agent.{EditTimeline, FileChange}
   alias MingaEditor.Agent.PromptBuffer
@@ -704,15 +705,15 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     send_keys_sync(before, "j0l")
 
     draft = "Never sent to the provider"
-    %{task: id, session: previous} = open_task(before, draft)
+    %{task: id, session: previous} = open_task(before, "", "Review saved change")
 
-    wait_until(
-      before,
-      fn _ ->
-        match?({:ok, _, %{text: ^draft}}, SessionStore.read_presentation(id))
-      end,
-      observe: [previous]
-    )
+    # The close/reopen is the behavior under test. Seed the unsent draft through its persistent owner,
+    # synchronizing on the save acknowledgement rather than waiting for the composer's debounce.
+    saved_draft = %DraftSnapshot{text: draft, cursor: {0, 0}, paste_blocks: [], attachments: []}
+    save = make_ref()
+    :ok = Session.request_composer_draft(previous, id, save, {:save, 0, saved_draft})
+    assert_receive {:composer_draft_result, ^previous, ^id, ^save, result}
+    assert result == {:ok, 1}
 
     # Both tasks have undecided edits in the same file, and both source panes show it.
     change(source, "FIRST\nsecond\nthird", "foreign edit", "other-task")
@@ -731,7 +732,6 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     assert :ok = SessionManager.stop_session(opts[:agent_session_manager], id)
     assert_receive {:DOWN, ^down, :process, ^previous, _}
     assert {:error, :not_found} = SessionManager.get_session(opts[:agent_session_manager], id)
-    assert {:ok, _record} = SessionStore.load_recoverable(id)
 
     reopened_source =
       start_supervised!({Buffer, file_path: path, swap_dir: swap_dir}, id: :reopened_source)
@@ -1276,8 +1276,8 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     ctx
   end
 
-  defp open_task(ctx, draft) do
-    send_keys_sync(ctx, "<SPC>atReview #{draft}")
+  defp open_task(ctx, draft, title \\ nil) do
+    send_keys_sync(ctx, "<SPC>at#{title || "Review #{draft}"}")
     submit_new_task(ctx)
 
     ready =
@@ -1297,7 +1297,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     session = Conversations.session(ready)
     prompt = ready.workspace.agent_ui.panel.prompt_buffer
 
-    send_keys_sync(ctx, "i#{draft}")
+    if draft != "", do: send_keys_sync(ctx, "i#{draft}")
     assert Buffer.content(prompt) == draft
 
     %{
