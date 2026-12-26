@@ -1203,7 +1203,7 @@ defmodule MingaEditor.OnboardingStep5Test do
       assert st.shell_runtime.state.modal == :none
       :sys.replace_state(ctx.editor, fn _old -> st end)
 
-      send(ctx.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+      send(ctx.editor, {:minga_input, {:gui_action, {:surface_action, 192, 1, "pick_model", 0}}})
       await_gpt_native_picker(ctx.editor, 50)
 
       {:picker, %{picker_ui: pui}} = state(ctx).shell_runtime.state.modal
@@ -1221,10 +1221,15 @@ defmodule MingaEditor.OnboardingStep5Test do
 
       send(
         ctx.editor,
-        {:minga_input, {:gui_action, {:empty_state_composer_change, "Hello from onboarding"}}}
+        {:minga_input,
+         {:gui_action,
+          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Hello from onboarding"}}}
       )
 
-      send(ctx.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      send(
+        ctx.editor,
+        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+      )
 
       assert_receive {:first_prompt_received, _messages}
       assert state(ctx).workspace.launchpad != nil
