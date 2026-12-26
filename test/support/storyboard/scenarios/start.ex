@@ -575,16 +575,12 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
   defp onboarding_step?(%Model{}, _step_id), do: false
 
   @spec expected_onboarding_steps(map()) :: [String.t()]
-  defp expected_onboarding_steps(%{appearance: %{font_zoom_hint: ""}}),
-    do: ["keys", "appearance", "ai"]
-
   defp expected_onboarding_steps(_onb), do: ["keys", "appearance", "ai", "integrations"]
 
   @spec expected_appearance_next_label(map()) :: String.t()
   defp expected_appearance_next_label(_onb), do: "Next: AI and models"
 
   @spec expected_ai_next_label(map()) :: String.t()
-  defp expected_ai_next_label(%{appearance: %{font_zoom_hint: ""}}), do: "Finish"
   defp expected_ai_next_label(_onb), do: "Next: Integrations"
 
   @doc "True when the frame shows the project home for `place`: a project, a folder without markers, or no project."

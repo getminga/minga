@@ -16,14 +16,16 @@ use minga_model::design_tokens::ColorRole;
 use minga_wire::generated::enums::{
     OnboardingAiCliStatus, OnboardingAppleIntelligenceStatus, OnboardingCustomFontStatus,
     OnboardingEditingModel, OnboardingFinishPhase, OnboardingGatewayVerifyStatus,
-    OnboardingOauthStatus, OnboardingTone, OnboardingTwistKind,
+    OnboardingMcpHarnessResult, OnboardingMcpMode, OnboardingOauthStatus, OnboardingTone,
+    OnboardingTwistKind,
 };
 use minga_wire::generated::messages::{
     GuiOnboarding, OnboardingAiPlugin, OnboardingAiSection, OnboardingApiKeyProvider,
     OnboardingAppearanceSection, OnboardingAppleIntelligence, OnboardingConfigPreviewLine,
     OnboardingEditingModelOption, OnboardingFinishResult, OnboardingFontOption, OnboardingGateway,
-    OnboardingGatewayModel, OnboardingHeader, OnboardingKeyHint, OnboardingKeysSection,
-    OnboardingNav, OnboardingOauthState, OnboardingSavedApiKey, OnboardingStep,
+    OnboardingGatewayModel, OnboardingHeader, OnboardingIntegrationsSection, OnboardingKeyHint,
+    OnboardingKeysSection, OnboardingMcpHarness, OnboardingNav, OnboardingOauthState,
+    OnboardingRemoteHost, OnboardingSavedApiKey, OnboardingStep,
 };
 use minga_wire::outbound::{
     GuiAction, OnboardingGatewayUpdate, SINGLETON_OFFER, SURFACE_ONBOARDING,
@@ -561,6 +563,53 @@ pub fn open_home_action() -> GuiAction {
     GuiAction::OnboardingOpenHome
 }
 
+/// Outbound `surface_action`: set local MCP server mode (`0` = Off, `1` = Read-only, `2` = Sessions).
+pub fn set_mcp_server_action(mode: OnboardingMcpMode) -> GuiAction {
+    onboarding_surface_action(b"set_mcp_server", u64::from(mode.to_wire()))
+}
+
+/// Outbound `surface_action_payload`: toggle auto-registration for a selectable MCP harness ID.
+pub fn toggle_mcp_harness_action(harness_id: impl Into<Vec<u8>>) -> GuiAction {
+    onboarding_surface_action_payload(b"toggle_mcp_harness", harness_id.into())
+}
+
+/// Outbound `surface_action`: report focus or blur on the Step 4 SSH host entry.
+pub fn remote_host_focus_action(focused: bool) -> GuiAction {
+    onboarding_surface_action(b"remote_host_focus", u64::from(focused))
+}
+
+/// Outbound `surface_action_payload`: report draft text changes in the Step 4 SSH host entry.
+pub fn remote_host_change_action(text: impl Into<Vec<u8>>) -> GuiAction {
+    onboarding_surface_action_payload(b"remote_host_change", text.into())
+}
+
+/// Outbound `surface_action`: add the validated SSH host draft as a distinct remote server chip.
+pub fn remote_host_add_action() -> GuiAction {
+    onboarding_surface_action(b"remote_host_add", 0)
+}
+
+/// Outbound `surface_action_payload`: remove a remote server chip by its exact endpoint ID.
+pub fn remote_host_remove_action(host_id: impl Into<Vec<u8>>) -> GuiAction {
+    onboarding_surface_action_payload(b"remote_host_remove", host_id.into())
+}
+
+/// Returns true when the `+ Add server` button should be enabled.
+pub fn is_add_remote_enabled(
+    integrations: &OnboardingIntegrationsSection,
+    finish_running: bool,
+) -> bool {
+    !finish_running && integrations.can_add_remote != 0
+}
+
+/// Returns the segmented-control label for a local MCP server mode.
+pub fn mcp_mode_label(mode: OnboardingMcpMode) -> &'static str {
+    match mode {
+        OnboardingMcpMode::Off => "Off",
+        OnboardingMcpMode::ReadOnly => "Read-only",
+        OnboardingMcpMode::Sessions => "Sessions",
+    }
+}
+
 /// Builds the ordered outbound actions for clicking `Verify /models`: sends `set_token` immediately before `verify` only when the user entered a new non-empty local token.
 pub fn gateway_verify_actions(local_token: &str) -> Vec<GuiAction> {
     if local_token.is_empty() {
@@ -643,6 +692,12 @@ fn decode_utf8(bytes: &[u8]) -> String {
 }
 
 fn clear_box(container: &gtk::Box) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
+    }
+}
+
+fn clear_flowbox(container: &gtk::FlowBox) {
     while let Some(child) = container.first_child() {
         container.remove(&child);
     }
@@ -1099,6 +1154,21 @@ struct OnboardingInner {
     ai_config_scroller: gtk::ScrolledWindow,
     ai_config_card_host: gtk::Box,
     ai_config_footnote_label: gtk::Label,
+    // Step 4: Integrations persistent controls
+    integrations_grid: gtk::Grid,
+    integrations_left: gtk::Box,
+    integrations_right: gtk::Box,
+    integrations_mcp_mode_btns: [gtk::Button; 3],
+    integrations_mcp_summary_label: gtk::Label,
+    integrations_harnesses_title_label: gtk::Label,
+    integrations_harnesses_box: gtk::Box,
+    integrations_remote_card: gtk::Box,
+    integrations_remote_entry: gtk::Entry,
+    integrations_remote_add_btn: gtk::Button,
+    integrations_remote_error_label: gtk::Label,
+    integrations_remote_chips_box: gtk::FlowBox,
+    integrations_config_scroller: gtk::ScrolledWindow,
+    integrations_config_card_host: gtk::Box,
     // Bottom pinned zone
     footer_hints: gtk::Box,
     back_btn: gtk::Button,
@@ -1120,6 +1190,7 @@ struct OnboardingInner {
     applying_fonts: Cell<bool>,
     applying_ai_text: Cell<bool>,
     applying_ai_providers: Cell<bool>,
+    applying_integrations_text: Cell<bool>,
     copy_feedback_gen: Cell<u64>,
     copy_feedback_active: Cell<bool>,
     copy_buttons: RefCell<Vec<glib::WeakRef<gtk::Button>>>,
@@ -1127,9 +1198,13 @@ struct OnboardingInner {
     last_ai_provider_ids: RefCell<Vec<String>>,
     last_ai_provider_labels: RefCell<Vec<String>>,
     last_ai_twist_key: RefCell<String>,
+    last_integrations_twist_key: RefCell<String>,
+    last_remote_host_ids: RefCell<Vec<Vec<u8>>>,
     last_gateway_url: RefCell<String>,
     ai_plugin_buttons: RefCell<Vec<(Vec<u8>, gtk::Button)>>,
     ai_gateway_model_buttons: RefCell<Vec<(Vec<u8>, gtk::Button)>>,
+    integrations_harness_buttons: RefCell<Vec<(Vec<u8>, gtk::Button)>>,
+    integrations_remote_remove_buttons: RefCell<Vec<(Vec<u8>, gtk::Button)>>,
     last_font_labels: RefCell<Vec<String>>,
     last_font_values: RefCell<Vec<String>>,
     last_font_size: Cell<u8>,
@@ -2000,6 +2075,253 @@ impl OnboardingSurface {
 
         place_two_columns(&ai_grid, &ai_left, &ai_right, false, false);
 
+        // Step 4: Integrations 12-column grid (7:5 wide, stacked below 840 px)
+        let integrations_grid = gtk::Grid::builder()
+            .column_homogeneous(true)
+            .column_spacing(0)
+            .row_spacing(metrics::onboarding::COLUMN_GAP_PX as i32)
+            .valign(gtk::Align::Start)
+            .hexpand(true)
+            .visible(false)
+            .build();
+        let integrations_left = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(14)
+            .hexpand(true)
+            .build();
+        let integrations_right = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(0)
+            .hexpand(true)
+            .build();
+
+        let int_head_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .build();
+        int_head_box.append(
+            &gtk::Label::builder()
+                .label("Connect external tools and remote compute")
+                .xalign(0.0)
+                .wrap(true)
+                .css_classes(["minga-onboarding-heading"])
+                .build(),
+        );
+        int_head_box.append(
+            &gtk::Label::builder()
+                .label("Optional. Pair external AI harnesses with your running editor, or install Minga on remote servers over SSH.")
+                .xalign(0.0)
+                .wrap(true)
+                .css_classes(["minga-onboarding-lead"])
+                .build(),
+        );
+        integrations_left.append(&int_head_box);
+
+        // Local MCP server card
+        let mcp_card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::LG as i32)
+            .css_classes(["minga-onboarding-ai-card"])
+            .build();
+        let mcp_top = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(10)
+            .valign(gtk::Align::Center)
+            .build();
+        let mcp_title_col = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .hexpand(true)
+            .build();
+        let mcp_title_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        mcp_title_row.append(
+            &gtk::Label::builder()
+                .label("Local MCP server")
+                .xalign(0.0)
+                .single_line_mode(true)
+                .css_classes(["minga-onboarding-ai-title"])
+                .build(),
+        );
+        mcp_title_row.append(
+            &gtk::Label::builder()
+                .label(":mcp_server")
+                .single_line_mode(true)
+                .css_classes(["minga-onboarding-ai-tag"])
+                .build(),
+        );
+        mcp_title_col.append(&mcp_title_row);
+        let integrations_mcp_summary_label = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["minga-onboarding-ai-meta"])
+            .build();
+        mcp_title_col.append(&integrations_mcp_summary_label);
+        mcp_top.append(&mcp_title_col);
+
+        let mcp_seg_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(0)
+            .valign(gtk::Align::Center)
+            .overflow(gtk::Overflow::Hidden)
+            .accessible_role(gtk::AccessibleRole::RadioGroup)
+            .css_classes(["minga-onboarding-integrations-segmented"])
+            .build();
+        mcp_seg_box.update_property(&[gtk::accessible::Property::Label("Local MCP server mode")]);
+        let build_mcp_seg = |mode: OnboardingMcpMode, pos: i32| {
+            let lbl = mcp_mode_label(mode);
+            let btn = gtk::Button::builder()
+                .label(lbl)
+                .accessible_role(gtk::AccessibleRole::Radio)
+                .css_classes(["minga-onboarding-integrations-seg-btn"])
+                .build();
+            btn.update_property(&[gtk::accessible::Property::Label(lbl)]);
+            btn.update_relation(&[
+                gtk::accessible::Relation::PosInSet(pos),
+                gtk::accessible::Relation::SetSize(3),
+            ]);
+            btn
+        };
+        let integrations_mcp_mode_btns = [
+            build_mcp_seg(OnboardingMcpMode::Off, 1),
+            build_mcp_seg(OnboardingMcpMode::ReadOnly, 2),
+            build_mcp_seg(OnboardingMcpMode::Sessions, 3),
+        ];
+        for btn in &integrations_mcp_mode_btns {
+            mcp_seg_box.append(btn);
+        }
+        mcp_top.append(&mcp_seg_box);
+        mcp_card.append(&mcp_top);
+
+        let harnesses_section = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::SM as i32)
+            .build();
+        let integrations_harnesses_title_label = gtk::Label::builder()
+            .label("Auto-register (0 detected):")
+            .xalign(0.0)
+            .css_classes(["minga-onboarding-ai-meta"])
+            .build();
+        let integrations_harnesses_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::SM as i32)
+            .build();
+        harnesses_section.append(&integrations_harnesses_title_label);
+        harnesses_section.append(&integrations_harnesses_box);
+        mcp_card.append(&harnesses_section);
+        integrations_left.append(&mcp_card);
+
+        // Remote headless servers card
+        let integrations_remote_card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(10)
+            .css_classes(["minga-onboarding-ai-card"])
+            .build();
+        let remote_hdr = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .build();
+        let remote_title_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        remote_title_row.append(
+            &gtk::Label::builder()
+                .label("Remote headless servers")
+                .xalign(0.0)
+                .single_line_mode(true)
+                .css_classes(["minga-onboarding-ai-title"])
+                .build(),
+        );
+        remote_title_row.append(
+            &gtk::Label::builder()
+                .label("minga remote setup")
+                .single_line_mode(true)
+                .css_classes(["minga-onboarding-ai-tag"])
+                .build(),
+        );
+        remote_hdr.append(&remote_title_row);
+        remote_hdr.append(
+            &gtk::Label::builder()
+                .label("Install Minga's headless daemon over SSH so agents keep running after you disconnect.")
+                .xalign(0.0)
+                .wrap(true)
+                .css_classes(["minga-onboarding-ai-meta"])
+                .build(),
+        );
+        integrations_remote_card.append(&remote_hdr);
+
+        let remote_input_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        let integrations_remote_entry = gtk::Entry::builder()
+            .placeholder_text("user@devbox or user@host:2222")
+            .hexpand(true)
+            .css_classes(["minga-onboarding-ai-entry"])
+            .build();
+        integrations_remote_entry
+            .update_property(&[gtk::accessible::Property::Label("SSH remote server target")]);
+        let integrations_remote_add_btn = gtk::Button::builder()
+            .label("+ Add server")
+            .sensitive(false)
+            .css_classes(["minga-onboarding-integrations-add-btn"])
+            .build();
+        integrations_remote_add_btn
+            .update_property(&[gtk::accessible::Property::Label("Add remote server")]);
+        remote_input_row.append(&integrations_remote_entry);
+        remote_input_row.append(&integrations_remote_add_btn);
+        integrations_remote_card.append(&remote_input_row);
+
+        let integrations_remote_error_label = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["minga-onboarding-ai-inline-error"])
+            .visible(false)
+            .build();
+        integrations_remote_card.append(&integrations_remote_error_label);
+
+        let integrations_remote_chips_box = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .homogeneous(false)
+            .column_spacing(metrics::spacing::SM)
+            .row_spacing(metrics::spacing::SM)
+            .halign(gtk::Align::Start)
+            .max_children_per_line(6)
+            .visible(false)
+            .build();
+        integrations_remote_card.append(&integrations_remote_chips_box);
+        integrations_left.append(&integrations_remote_card);
+
+        // Right column: scrollable config.exs Twist preview highlighting :mcp_server
+        let integrations_config_scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .propagate_natural_height(true)
+            .propagate_natural_width(false)
+            .max_content_height(460)
+            .hexpand(true)
+            .build();
+        let integrations_config_card_host = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(0)
+            .build();
+        integrations_config_scroller.set_child(Some(&integrations_config_card_host));
+        integrations_right.append(&integrations_config_scroller);
+
+        place_two_columns(
+            &integrations_grid,
+            &integrations_left,
+            &integrations_right,
+            false,
+            false,
+        );
+
         let fallback_step_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(metrics::spacing::MD as i32)
@@ -2009,6 +2331,7 @@ impl OnboardingSurface {
         body_inner.append(&keys_grid);
         body_inner.append(&appearance_grid);
         body_inner.append(&ai_grid);
+        body_inner.append(&integrations_grid);
         body_inner.append(&fallback_step_box);
         body_outer.append(&body_inner);
         scroller.set_child(Some(&body_outer));
@@ -2158,6 +2481,20 @@ impl OnboardingSurface {
             ai_config_scroller,
             ai_config_card_host,
             ai_config_footnote_label,
+            integrations_grid,
+            integrations_left,
+            integrations_right,
+            integrations_mcp_mode_btns,
+            integrations_mcp_summary_label,
+            integrations_harnesses_title_label,
+            integrations_harnesses_box,
+            integrations_remote_card,
+            integrations_remote_entry,
+            integrations_remote_add_btn,
+            integrations_remote_error_label,
+            integrations_remote_chips_box,
+            integrations_config_scroller,
+            integrations_config_card_host,
             footer_hints,
             back_btn,
             back_box,
@@ -2177,6 +2514,7 @@ impl OnboardingSurface {
             applying_fonts: Cell::new(false),
             applying_ai_text: Cell::new(false),
             applying_ai_providers: Cell::new(false),
+            applying_integrations_text: Cell::new(false),
             copy_feedback_gen: Cell::new(0),
             copy_feedback_active: Cell::new(false),
             copy_buttons: RefCell::new(Vec::new()),
@@ -2184,9 +2522,13 @@ impl OnboardingSurface {
             last_ai_provider_ids: RefCell::new(Vec::new()),
             last_ai_provider_labels: RefCell::new(Vec::new()),
             last_ai_twist_key: RefCell::new(String::new()),
+            last_integrations_twist_key: RefCell::new(String::new()),
+            last_remote_host_ids: RefCell::new(Vec::new()),
             last_gateway_url: RefCell::new(String::new()),
             ai_plugin_buttons: RefCell::new(Vec::new()),
             ai_gateway_model_buttons: RefCell::new(Vec::new()),
+            integrations_harness_buttons: RefCell::new(Vec::new()),
+            integrations_remote_remove_buttons: RefCell::new(Vec::new()),
             last_font_labels: RefCell::new(Vec::new()),
             last_font_values: RefCell::new(Vec::new()),
             last_font_size: Cell::new(13),
@@ -2711,6 +3053,13 @@ impl OnboardingInner {
             self.applying_focus.set(false);
         }
         self.clear_local_secrets();
+        self.applying_integrations_text.set(true);
+        set_entry_text_preserving_end(&self.integrations_remote_entry, "");
+        self.applying_integrations_text.set(false);
+        self.integrations_harness_buttons.borrow_mut().clear();
+        self.integrations_remote_remove_buttons.borrow_mut().clear();
+        self.last_integrations_twist_key.borrow_mut().clear();
+        self.last_remote_host_ids.borrow_mut().clear();
         self.ai_oauth_button.borrow_mut().take();
         self.ai_plugin_buttons.borrow_mut().clear();
         self.ai_gateway_model_buttons.borrow_mut().clear();
@@ -2765,6 +3114,7 @@ impl OnboardingInner {
     fn any_editable_has_focus(&self) -> bool {
         if entry_has_focus(&self.custom_font_entry)
             || entry_has_focus(&self.font_size_entry)
+            || entry_has_focus(&self.integrations_remote_entry)
             || self.any_ai_editable_has_focus()
         {
             return true;
@@ -3163,6 +3513,82 @@ impl OnboardingInner {
         self.custom_font_entry.add_controller(custom_focus);
 
         self.connect_ai_signals();
+        self.connect_integrations_signals();
+    }
+
+    fn connect_integrations_signals(self: &Rc<Self>) {
+        let modes = [
+            OnboardingMcpMode::Off,
+            OnboardingMcpMode::ReadOnly,
+            OnboardingMcpMode::Sessions,
+        ];
+        for (btn, mode) in self.integrations_mcp_mode_btns.iter().zip(modes) {
+            let weak = Rc::downgrade(self);
+            btn.connect_clicked(move |_| {
+                if let Some(inner) = weak.upgrade() {
+                    inner.sink.action(set_mcp_server_action(mode));
+                }
+            });
+        }
+
+        let focus_ctrl = gtk::EventControllerFocus::new();
+        let weak = Rc::downgrade(self);
+        focus_ctrl.connect_enter(move |_| {
+            if let Some(inner) = weak.upgrade()
+                && !inner.applying_focus.get()
+            {
+                inner.sink.action(remote_host_focus_action(true));
+            }
+        });
+        let weak = Rc::downgrade(self);
+        focus_ctrl.connect_leave(move |_| {
+            if let Some(inner) = weak.upgrade()
+                && !inner.applying_focus.get()
+            {
+                inner.sink.action(remote_host_focus_action(false));
+            }
+        });
+        self.integrations_remote_entry.add_controller(focus_ctrl);
+
+        let weak = Rc::downgrade(self);
+        self.integrations_remote_entry
+            .connect_changed(move |entry| {
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                if inner.applying_integrations_text.get() {
+                    return;
+                }
+                inner
+                    .sink
+                    .action(remote_host_change_action(entry.text().as_bytes().to_vec()));
+            });
+
+        let weak = Rc::downgrade(self);
+        self.integrations_remote_entry.connect_activate(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.submit_remote_host_add();
+            }
+        });
+
+        let weak = Rc::downgrade(self);
+        self.integrations_remote_add_btn.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.submit_remote_host_add();
+            }
+        });
+    }
+
+    fn submit_remote_host_add(&self) {
+        let can_add = self.last_payload.borrow().as_ref().is_some_and(|p| {
+            is_add_remote_enabled(
+                &p.integrations,
+                p.finish.phase == OnboardingFinishPhase::Running,
+            )
+        });
+        if can_add {
+            self.sink.action(remote_host_add_action());
+        }
     }
 
     fn connect_ai_signals(self: &Rc<Self>) {
@@ -3524,6 +3950,13 @@ impl OnboardingInner {
                 collapsed,
                 true,
             );
+            place_two_columns(
+                &self.integrations_grid,
+                &self.integrations_left,
+                &self.integrations_right,
+                collapsed,
+                true,
+            );
         }
     }
 
@@ -3573,6 +4006,16 @@ impl OnboardingInner {
         if self.any_ai_editable_has_focus() {
             if keyval == gdk::Key::Escape {
                 self.sink.action(ai_input_focus_action(false));
+                self.release_entry_focus();
+                return Some(glib::Propagation::Stop);
+            }
+            return Some(glib::Propagation::Proceed);
+        }
+
+        // Strict text-input focus isolation for Step 4 SSH target Entry.
+        if entry_has_focus(&self.integrations_remote_entry) {
+            if keyval == gdk::Key::Escape {
+                self.sink.action(remote_host_focus_action(false));
                 self.release_entry_focus();
                 return Some(glib::Propagation::Stop);
             }
@@ -3685,11 +4128,20 @@ impl OnboardingInner {
                 self.applying_focus.set(false);
             }
         }
+        if step_id != "integrations" && entry_has_focus(&self.integrations_remote_entry) {
+            self.release_entry_focus();
+        }
         self.keys_grid.set_visible(step_id == "keys");
         self.appearance_grid.set_visible(step_id == "appearance");
         self.ai_grid.set_visible(step_id == "ai");
-        self.fallback_step_box
-            .set_visible(step_id != "keys" && step_id != "appearance" && step_id != "ai");
+        self.integrations_grid
+            .set_visible(step_id == "integrations");
+        self.fallback_step_box.set_visible(
+            step_id != "keys"
+                && step_id != "appearance"
+                && step_id != "ai"
+                && step_id != "integrations",
+        );
 
         match step_id.as_str() {
             "keys" => {
@@ -3714,6 +4166,15 @@ impl OnboardingInner {
                     self.release_entry_focus();
                 }
                 self.render_ai_step(onboarding);
+            }
+            "integrations" => {
+                if entry_has_focus(&self.custom_font_entry)
+                    || entry_has_focus(&self.font_size_entry)
+                    || self.any_ai_editable_has_focus()
+                {
+                    self.release_entry_focus();
+                }
+                self.render_integrations_step(onboarding);
             }
             _ => {
                 clear_box(&self.fallback_step_box);
@@ -4669,6 +5130,336 @@ impl OnboardingInner {
         self.ai_config_footnote_label.set_label(&footnote);
         self.ai_config_footnote_label
             .set_visible(!footnote.is_empty());
+    }
+
+    fn render_integrations_step(self: &Rc<Self>, onboarding: &GuiOnboarding) {
+        let integrations: &OnboardingIntegrationsSection = &onboarding.integrations;
+        let running = onboarding.finish.phase == OnboardingFinishPhase::Running;
+
+        // 1. Local MCP server segmented control (`Off | Read-only | Sessions`) + BEAM summary.
+        let modes = [
+            OnboardingMcpMode::Off,
+            OnboardingMcpMode::ReadOnly,
+            OnboardingMcpMode::Sessions,
+        ];
+        for (btn, mode) in self.integrations_mcp_mode_btns.iter().zip(modes) {
+            let active = integrations.mcp_mode == mode;
+            btn.set_sensitive(!running);
+            toggle_css_class(btn, "minga-onboarding-integrations-seg-active", active);
+            btn.update_state(&[gtk::accessible::State::Checked(accessible_tristate(active))]);
+        }
+        let summary = decode_utf8(&integrations.mcp_summary);
+        set_label_if_changed(&self.integrations_mcp_summary_label, &summary);
+        self.integrations_mcp_summary_label
+            .set_visible(!summary.is_empty());
+
+        // 2. Auto-register MCP harness rows, preserving keyboard focus across frame updates.
+        let detected_count = integrations
+            .harnesses
+            .iter()
+            .filter(|h| h.detected != 0)
+            .count();
+        set_label_if_changed(
+            &self.integrations_harnesses_title_label,
+            &format!("Auto-register ({detected_count} detected):"),
+        );
+
+        let focused_harness_id = self
+            .integrations_harness_buttons
+            .borrow()
+            .iter()
+            .find(|(_, btn)| btn.has_focus() || btn.is_focus())
+            .map(|(id, _)| id.clone());
+        self.integrations_harness_buttons.borrow_mut().clear();
+        clear_box(&self.integrations_harnesses_box);
+        let mut focus_harness_btn: Option<gtk::Button> = None;
+        for harness in &integrations.harnesses {
+            let (row_widget, opt_btn) = self.build_integrations_harness_row(harness, running);
+            if let Some(btn) = opt_btn {
+                if focused_harness_id.as_deref() == Some(harness.id.as_slice()) {
+                    focus_harness_btn = Some(btn.clone());
+                }
+                self.integrations_harness_buttons
+                    .borrow_mut()
+                    .push((harness.id.clone(), btn));
+            }
+            self.integrations_harnesses_box.append(&row_widget);
+        }
+        if let Some(btn) = focus_harness_btn {
+            self.applying_focus.set(true);
+            btn.grab_focus();
+            self.applying_focus.set(false);
+        }
+
+        // 3. Remote headless servers card: SSH entry, + Add server, inline error, distinct host chips.
+        let remote_error = decode_utf8(&integrations.remote_error);
+        let has_error = !remote_error.is_empty();
+        toggle_css_class(
+            &self.integrations_remote_card,
+            "minga-onboarding-ai-card-error",
+            has_error,
+        );
+        toggle_css_class(
+            &self.integrations_remote_entry,
+            "minga-onboarding-integrations-entry-error",
+            has_error,
+        );
+        set_label_if_changed(&self.integrations_remote_error_label, &remote_error);
+        self.integrations_remote_error_label.set_visible(has_error);
+
+        let new_host_ids: Vec<Vec<u8>> = integrations
+            .remote_hosts
+            .iter()
+            .map(|h| h.id.clone())
+            .collect();
+        let host_added = new_host_ids.len() > self.last_remote_host_ids.borrow().len();
+        let draft = decode_utf8(&integrations.remote_draft);
+        if (!entry_has_focus(&self.integrations_remote_entry) || (host_added && draft.is_empty()))
+            && self.integrations_remote_entry.text().as_str() != draft
+        {
+            self.applying_integrations_text.set(true);
+            set_entry_text_preserving_end(&self.integrations_remote_entry, &draft);
+            self.applying_integrations_text.set(false);
+        }
+        *self.last_remote_host_ids.borrow_mut() = new_host_ids;
+
+        self.integrations_remote_entry.set_sensitive(!running);
+        self.integrations_remote_add_btn
+            .set_sensitive(is_add_remote_enabled(integrations, running));
+
+        let focused_remove_id = self
+            .integrations_remote_remove_buttons
+            .borrow()
+            .iter()
+            .find(|(_, btn)| btn.has_focus() || btn.is_focus())
+            .map(|(id, _)| id.clone());
+        self.integrations_remote_remove_buttons.borrow_mut().clear();
+        clear_flowbox(&self.integrations_remote_chips_box);
+        let mut focus_remove_btn: Option<gtk::Button> = None;
+        for host in &integrations.remote_hosts {
+            let (flow_child, remove_btn) = self.build_integrations_remote_chip(host, running);
+            if focused_remove_id.as_deref() == Some(host.id.as_slice()) {
+                focus_remove_btn = Some(remove_btn.clone());
+            }
+            self.integrations_remote_remove_buttons
+                .borrow_mut()
+                .push((host.id.clone(), remove_btn));
+            self.integrations_remote_chips_box.insert(&flow_child, -1);
+        }
+        self.integrations_remote_chips_box
+            .set_visible(!integrations.remote_hosts.is_empty());
+        if let Some(btn) = focus_remove_btn {
+            self.applying_focus.set(true);
+            btn.grab_focus();
+            self.applying_focus.set(false);
+        }
+
+        // 4. Right column: config.exs Twist preview highlighting :mcp_server with auto-scroll.
+        let effective_family = effective_preview_font_family(&onboarding.appearance);
+        let family_list = code_font_family_list(&effective_family);
+        let size = clamp_font_size(i32::from(onboarding.appearance.font_size));
+        let lig_enabled = onboarding.appearance.font_ligatures != 0;
+
+        clear_box(&self.integrations_config_card_host);
+        if !onboarding.config_preview_lines.is_empty() {
+            self.integrations_config_card_host
+                .append(&self.build_config_preview_card(
+                    &onboarding.header,
+                    &onboarding.config_preview_lines,
+                    &family_list,
+                    size,
+                    lig_enabled,
+                ));
+            let twist_lines = onboarding
+                .config_preview_lines
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| l.is_active_step != 0 || l.twist_kind != OnboardingTwistKind::None)
+                .map(|(i, l)| format!("{i}:{}", l.line_number))
+                .collect::<Vec<_>>()
+                .join(",");
+            let twist_key = format!(
+                "integrations:{}:{twist_lines}",
+                integrations.mcp_mode.to_wire()
+            );
+            if !twist_lines.is_empty() && *self.last_integrations_twist_key.borrow() != twist_key {
+                *self.last_integrations_twist_key.borrow_mut() = twist_key;
+                let lines = onboarding.config_preview_lines.clone();
+                let scroller = self.integrations_config_scroller.clone();
+                glib::idle_add_local_once(move || {
+                    let vadj = scroller.vadjustment();
+                    let line_h = f64::from(size) + 8.0;
+                    if let Some(target) =
+                        active_twist_scroll_offset(&lines, line_h, vadj.page_size())
+                    {
+                        let max_val = (vadj.upper() - vadj.page_size()).max(0.0);
+                        vadj.set_value(target.clamp(0.0, max_val));
+                    }
+                });
+            }
+        }
+    }
+
+    fn build_integrations_harness_row(
+        self: &Rc<Self>,
+        harness: &OnboardingMcpHarness,
+        running: bool,
+    ) -> (gtk::Widget, Option<gtk::Button>) {
+        let label_text = decode_utf8(&harness.label);
+        let detected = harness.detected != 0;
+        let selectable = harness.selectable != 0;
+        let selected = harness.selected != 0;
+        let result_label = build_integrations_harness_result_label(harness);
+
+        if selectable {
+            let btn = gtk::Button::builder()
+                .accessible_role(gtk::AccessibleRole::Checkbox)
+                .sensitive(!running)
+                .css_classes(["minga-onboarding-integrations-harness-btn"])
+                .build();
+            if selected {
+                btn.add_css_class("minga-onboarding-integrations-harness-selected");
+            }
+            if harness.result == OnboardingMcpHarnessResult::Failed {
+                btn.add_css_class("minga-onboarding-integrations-harness-failed");
+            }
+            let desc = if detected { "detected" } else { "not detected" };
+            update_accessible_label_and_description(&btn, &label_text, desc);
+            btn.update_state(&[gtk::accessible::State::Checked(accessible_tristate(
+                selected,
+            ))]);
+
+            let col = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(2)
+                .hexpand(true)
+                .build();
+            let top = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(metrics::spacing::SM as i32)
+                .valign(gtk::Align::Center)
+                .build();
+            top.append(&build_checkbox_box(selected));
+            if detected {
+                top.append(
+                    &gtk::Box::builder()
+                        .valign(gtk::Align::Center)
+                        .css_classes(["minga-onboarding-ai-chip-dot"])
+                        .build(),
+                );
+            }
+            top.append(
+                &gtk::Label::builder()
+                    .label(&label_text)
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .single_line_mode(true)
+                    .ellipsize(pango::EllipsizeMode::End)
+                    .build(),
+            );
+            col.append(&top);
+            if let Some(res_lbl) = result_label {
+                col.append(&res_lbl);
+            }
+            btn.set_child(Some(&col));
+
+            let harness_id = harness.id.clone();
+            let weak = Rc::downgrade(self);
+            btn.connect_clicked(move |_| {
+                if let Some(inner) = weak.upgrade() {
+                    inner
+                        .sink
+                        .action(toggle_mcp_harness_action(harness_id.clone()));
+                }
+            });
+            (btn.clone().upcast(), Some(btn))
+        } else {
+            let row = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(2)
+                .css_classes(["minga-onboarding-integrations-harness-unavailable"])
+                .build();
+            row.append(
+                &gtk::Label::builder()
+                    .label(format!("○ {label_text}"))
+                    .xalign(0.0)
+                    .single_line_mode(true)
+                    .css_classes(["minga-onboarding-ai-meta"])
+                    .build(),
+            );
+            let hint = decode_utf8(&harness.install_hint);
+            if !hint.is_empty() {
+                row.append(
+                    &gtk::Label::builder()
+                        .label(&hint)
+                        .xalign(0.0)
+                        .wrap(true)
+                        .css_classes(["minga-onboarding-ai-meta"])
+                        .build(),
+                );
+            }
+            if let Some(res_lbl) = result_label {
+                row.append(&res_lbl);
+            }
+            (row.upcast(), None)
+        }
+    }
+
+    fn build_integrations_remote_chip(
+        self: &Rc<Self>,
+        host: &OnboardingRemoteHost,
+        running: bool,
+    ) -> (gtk::FlowBoxChild, gtk::Button) {
+        let chip = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::SM as i32)
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-onboarding-ai-chip"])
+            .build();
+        chip.append(
+            &gtk::Box::builder()
+                .valign(gtk::Align::Center)
+                .css_classes(["minga-onboarding-ai-chip-dot"])
+                .build(),
+        );
+        let display = {
+            let s = decode_utf8(&host.display);
+            if s.is_empty() {
+                decode_utf8(&host.id)
+            } else {
+                s
+            }
+        };
+        chip.append(
+            &gtk::Label::builder()
+                .label(&display)
+                .single_line_mode(true)
+                .build(),
+        );
+        let remove_btn = gtk::Button::builder()
+            .label("×")
+            .sensitive(!running)
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-onboarding-ai-chip-remove"])
+            .build();
+        remove_btn.update_property(&[gtk::accessible::Property::Label(&format!(
+            "Remove remote server {display}"
+        ))]);
+        let host_id = host.id.clone();
+        let weak = Rc::downgrade(self);
+        remove_btn.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner
+                    .sink
+                    .action(remote_host_remove_action(host_id.clone()));
+            }
+        });
+        chip.append(&remove_btn);
+        let flow_child = gtk::FlowBoxChild::builder()
+            .focusable(false)
+            .child(&chip)
+            .build();
+        (flow_child, remove_btn)
     }
 
     fn build_ai_plugin_card(
@@ -5785,6 +6576,29 @@ impl OnboardingInner {
     }
 }
 
+fn build_integrations_harness_result_label(harness: &OnboardingMcpHarness) -> Option<gtk::Label> {
+    let (prefix, class) = match harness.result {
+        OnboardingMcpHarnessResult::None => return None,
+        OnboardingMcpHarnessResult::Configured => ("Configured", "minga-onboarding-ai-status-done"),
+        OnboardingMcpHarnessResult::Failed => ("Failed", "minga-onboarding-ai-status-error"),
+        OnboardingMcpHarnessResult::Skipped => ("Skipped", "minga-onboarding-ai-meta"),
+    };
+    let detail = decode_utf8(&harness.result_detail);
+    let text = if detail.is_empty() {
+        prefix.to_owned()
+    } else {
+        format!("{prefix}: {detail}")
+    };
+    Some(
+        gtk::Label::builder()
+            .label(&text)
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes([class])
+            .build(),
+    )
+}
+
 fn format_palette_title(title: &str) -> String {
     if let Some(idx) = title.strip_suffix(')').and_then(|s| s.rfind(" (")) {
         let (heading, suffix) = title.split_at(idx);
@@ -6319,5 +7133,100 @@ mod tests {
         ];
         assert_eq!(active_twist_scroll_offset(&lines, 20.0, 100.0), Some(20.0));
         assert_eq!(active_twist_scroll_offset(&[], 20.0, 100.0), None);
+    }
+
+    #[test]
+    fn step4_outbound_actions_and_helpers() {
+        assert_eq!(
+            set_mcp_server_action(OnboardingMcpMode::Off),
+            GuiAction::SurfaceAction {
+                surface_id: SURFACE_ONBOARDING,
+                offer: SINGLETON_OFFER,
+                action_id: b"set_mcp_server".to_vec(),
+                row_id: 0,
+            }
+        );
+        assert_eq!(
+            set_mcp_server_action(OnboardingMcpMode::ReadOnly),
+            GuiAction::SurfaceAction {
+                surface_id: SURFACE_ONBOARDING,
+                offer: SINGLETON_OFFER,
+                action_id: b"set_mcp_server".to_vec(),
+                row_id: 1,
+            }
+        );
+        assert_eq!(
+            set_mcp_server_action(OnboardingMcpMode::Sessions),
+            GuiAction::SurfaceAction {
+                surface_id: SURFACE_ONBOARDING,
+                offer: SINGLETON_OFFER,
+                action_id: b"set_mcp_server".to_vec(),
+                row_id: 2,
+            }
+        );
+        assert_eq!(
+            toggle_mcp_harness_action("cursor"),
+            GuiAction::SurfaceActionPayload {
+                surface_id: SURFACE_ONBOARDING,
+                offer: SINGLETON_OFFER,
+                action_id: b"toggle_mcp_harness".to_vec(),
+                row_id: 0,
+                aux_id: 0,
+                payload: b"cursor".to_vec(),
+            }
+        );
+        assert_eq!(
+            remote_host_focus_action(true),
+            GuiAction::SurfaceAction {
+                surface_id: SURFACE_ONBOARDING,
+                offer: SINGLETON_OFFER,
+                action_id: b"remote_host_focus".to_vec(),
+                row_id: 1,
+            }
+        );
+        assert_eq!(
+            remote_host_change_action("dev@box:2222"),
+            GuiAction::SurfaceActionPayload {
+                surface_id: SURFACE_ONBOARDING,
+                offer: SINGLETON_OFFER,
+                action_id: b"remote_host_change".to_vec(),
+                row_id: 0,
+                aux_id: 0,
+                payload: b"dev@box:2222".to_vec(),
+            }
+        );
+        assert_eq!(
+            remote_host_add_action(),
+            GuiAction::SurfaceAction {
+                surface_id: SURFACE_ONBOARDING,
+                offer: SINGLETON_OFFER,
+                action_id: b"remote_host_add".to_vec(),
+                row_id: 0,
+            }
+        );
+        assert_eq!(
+            remote_host_remove_action("dev@box:22"),
+            GuiAction::SurfaceActionPayload {
+                surface_id: SURFACE_ONBOARDING,
+                offer: SINGLETON_OFFER,
+                action_id: b"remote_host_remove".to_vec(),
+                row_id: 0,
+                aux_id: 0,
+                payload: b"dev@box:22".to_vec(),
+            }
+        );
+
+        assert_eq!(mcp_mode_label(OnboardingMcpMode::Off), "Off");
+        assert_eq!(mcp_mode_label(OnboardingMcpMode::ReadOnly), "Read-only");
+        assert_eq!(mcp_mode_label(OnboardingMcpMode::Sessions), "Sessions");
+
+        let mut int = OnboardingIntegrationsSection {
+            can_add_remote: 0,
+            ..Default::default()
+        };
+        assert!(!is_add_remote_enabled(&int, false));
+        int.can_add_remote = 1;
+        assert!(is_add_remote_enabled(&int, false));
+        assert!(!is_add_remote_enabled(&int, true));
     }
 }
