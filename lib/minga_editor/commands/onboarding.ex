@@ -154,33 +154,40 @@ defmodule MingaEditor.Commands.Onboarding do
             opened
           end
 
-        opened =
-          if Keyword.get(opts, :probe_async?, true) and :ai in onboarding.steps do
-            opened
-            |> start_cli_probe(opts)
-            |> start_apple_probe(opts)
-          else
-            opened
-          end
-
-        opened =
-          if Keyword.get(opts, :probe_async?, true) and :integrations in onboarding.steps do
-            start_mcp_probe(opened, opts)
-          else
-            opened
-          end
-
-        if Keyword.get(opts, :probe_async?, true) and :extras in onboarding.steps do
-          opened
-          |> start_cli_installer_probe(opts)
-          |> start_sandbox_probe(opts)
-        else
-          opened
-        end
+        maybe_start_open_probes(opened, onboarding, opts)
 
       {:error, :modal_busy} ->
         state
     end
+  end
+
+  @spec maybe_start_open_probes(state(), Onboarding.t(), keyword()) :: state()
+  defp maybe_start_open_probes(state, onboarding, opts) do
+    if Keyword.get(opts, :probe_async?, true) do
+      state
+      |> maybe_probe_ai(onboarding.steps, opts)
+      |> maybe_probe_integrations(onboarding.steps, opts)
+      |> maybe_probe_extras(onboarding.steps, opts)
+    else
+      state
+    end
+  end
+
+  @spec maybe_probe_ai(state(), [atom()], keyword()) :: state()
+  defp maybe_probe_ai(state, steps, opts) do
+    if :ai in steps, do: state |> start_cli_probe(opts) |> start_apple_probe(opts), else: state
+  end
+
+  @spec maybe_probe_integrations(state(), [atom()], keyword()) :: state()
+  defp maybe_probe_integrations(state, steps, opts) do
+    if :integrations in steps, do: start_mcp_probe(state, opts), else: state
+  end
+
+  @spec maybe_probe_extras(state(), [atom()], keyword()) :: state()
+  defp maybe_probe_extras(state, steps, opts) do
+    if :extras in steps,
+      do: state |> start_cli_installer_probe(opts) |> start_sandbox_probe(opts),
+      else: state
   end
 
   @doc """
