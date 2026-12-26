@@ -92,6 +92,7 @@ defmodule MingaAgent.SessionPersistenceTest do
   end
 
   @journal Module.concat(__MODULE__, "Journal")
+  @moduletag :share_session_artifacts
 
   setup_all do
     start_supervised!(
