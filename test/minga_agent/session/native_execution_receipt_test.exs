@@ -243,7 +243,13 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
 
     origin = Path.join(context.project, "offered.txt")
     File.write!(origin, "original\n")
-    buffer = start_supervised!({BufferProcess, file_path: origin}, id: :offered_file)
+
+    buffer =
+      start_supervised!(
+        {BufferProcess, file_path: origin, persistence_file_system: ControllableFileSystem},
+        id: :offered_file
+      )
+
     identity = {:buffer, origin}
     revision = FileMutation.revision("original\n", BufferProcess.version(buffer), identity)
 
@@ -502,7 +508,7 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
     {:ok, buffer} = start_supervised({BufferProcess, content: "original\n", file_path: path})
     {:ok, view} = ProjectView.direct(context.project)
     owner = self()
-    writer = file_writer_client("buffer.txt")
+    writer = seeded_writer_client("buffer.txt", path, "original\n")
 
     client = fn model, messages, options ->
       case Enum.reverse(messages) do
@@ -667,47 +673,6 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
     assert Minga.Buffer.content(buffer) == draft
   end
 
-  test "a high-churn replacement saves a completed file change without guessed line counts",
-       context do
-    path = Path.join(context.project, "rewrite.txt")
-    before = "original\n"
-    replacement = Enum.map_join(1..258, &"new-#{&1}\n")
-    File.write!(path, before)
-    {:ok, view} = ProjectView.direct(context.project)
-
-    session =
-      start_session(context,
-        provider_opts: [
-          project_view: view,
-          llm_client: seeded_writer_client("rewrite.txt", path, before)
-        ]
-      )
-
-    assert :ok = Session.send_prompt(session, replacement)
-    await_done(session, "write_file")
-    assert File.read!(path) == replacement
-
-    assert {:ok, %{messages: messages, file_changes: [%{path: ^path, identity: identity}]}} =
-             SessionStore.load(Session.session_id(session), context.store_dir,
-               artifact_runtime: context.runtime
-             )
-
-    assert {:tool_call,
-            %ToolCall{
-              status: :complete,
-              source: %{identity: ^identity, path: ^path},
-              diff_counts: nil
-            }} = Enum.find(messages, &match?({:tool_call, %{name: "write_file"}}, &1))
-
-    assert {:tool_call, %ToolCall{preview: %{kind: :target, lines: lines}}} =
-             Enum.find(
-               Session.messages(session),
-               &match?({:tool_call, %{name: "write_file"}}, &1)
-             )
-
-    assert "Change is too large to preview." in lines
-  end
-
   test "a no-op native write saves known zero counts without recording a file change", context do
     path = Path.join(context.project, "no-op.txt")
     File.write!(path, "same content\n")
@@ -733,37 +698,7 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
              Enum.find(messages, &match?({:tool_call, %{name: "write_file"}}, &1))
   end
 
-  test "a nonzero test job saves a failed tool step and its exact failure count", context do
-    session =
-      start_session(context,
-        tool_calls: [{"shell", %{"command" => "mix test test/retry_test.exs"}, "failed-tests"}],
-        provider_opts: [process_backend: ShellResultBackend],
-        hold_transport: 2
-      )
-
-    assert :ok = Session.send_prompt(session, "Run the test")
-
-    assert_receive {:agent_event, ^session,
-                    {:tool_ended, %Event.ToolEnd{name: "shell", outcome: :error}}}
-
-    assert_receive {:transport_held, 2, worker}
-
-    assert {:ok, %{messages: messages}} =
-             SessionStore.load(Session.session_id(session), context.store_dir,
-               artifact_runtime: context.runtime
-             )
-
-    assert {:tool_call, %ToolCall{status: :error, failure_summary: "1 failure"} = failed} =
-             Enum.find(messages, &match?({:tool_call, %{id: "failed-tests"}}, &1))
-
-    assert ToolCall.reconcile(failed, :error, nil, failed.result, failed.output).failure_summary ==
-             "1 failure"
-
-    send(worker, :release_transport)
-    await_idle(session)
-  end
-
-  test "Talk saves the observed exit and capture loss independently", context do
+  test "Talk saves exit, capture loss, and a test failure summary independently", context do
     commands = [
       {"byte-cutoff", "exit 0", {:completed, 0}, :complete,
        {:capture_byte_limit, "byte limit reached"}, "retained command output"},
@@ -777,10 +712,12 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
        "interrupted command output"}
     ]
 
-    tool_calls =
-      for {id, command, _verdict, _outcome, _capture, _text} <- commands do
-        {"shell", %{"command" => command}, id}
-      end
+    tool_calls = [
+      {"shell", %{"command" => "mix test test/retry_test.exs"}, "failed-tests"}
+      | for {id, command, _verdict, _outcome, _capture, _text} <- commands do
+          {"shell", %{"command" => command}, id}
+        end
+    ]
 
     session =
       start_session(context,
@@ -790,6 +727,15 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
       )
 
     assert :ok = Session.send_prompt(session, "Run these commands")
+
+    assert_receive {:agent_event, ^session,
+                    {:tool_ended,
+                     %Event.ToolEnd{
+                       tool_call_id: "failed-tests",
+                       outcome: :error,
+                       result: test_result,
+                       output: %Output{capture: :complete, job_verdict: {:failed, 2}}
+                     }}}
 
     results =
       for {id, _command, {verdict, code}, outcome, {reason, notice}, text} <- commands do
@@ -825,6 +771,17 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
                artifact_runtime: context.runtime
              )
 
+    assert {:tool_call,
+            %ToolCall{
+              status: :error,
+              result: ^test_result,
+              failure_summary: "1 failure",
+              output: %Output{capture: :complete}
+            } = failed} = Enum.find(messages, &match?({:tool_call, %{id: "failed-tests"}}, &1))
+
+    assert ToolCall.reconcile(failed, :error, nil, failed.result, failed.output).failure_summary ==
+             "1 failure"
+
     for {id, outcome, is_error, reason, result} <- results do
       assert {:tool_call,
               %ToolCall{
@@ -848,6 +805,14 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
     {:ok, first} = Minga.Project.Root.canonical_path(first)
     {:ok, second} = Minga.Project.Root.canonical_path(second)
     {:ok, view} = ProjectView.direct(context.project)
+    large_rewrite = Enum.map_join(1..258, &"new-#{&1}\n")
+
+    for path <- [first, second] do
+      start_supervised!(
+        {BufferProcess, file_path: path, persistence_file_system: ControllableFileSystem},
+        id: {:receipt_buffer, path}
+      )
+    end
 
     assert {:ok, _} =
              Options.set(context.options_name, :agent_tool_permissions, %{"write_file" => :ask})
@@ -859,7 +824,7 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
         prompt = Enum.map_join(user.content, "", & &1.text)
 
         {name, path} =
-          if prompt == "first\n", do: {"first.txt", first}, else: {"second.txt", second}
+          if prompt == large_rewrite, do: {"first.txt", first}, else: {"second.txt", second}
 
         revision = FileMutation.revision("original\n", nil, {:project_view, path})
         stream_response(model, seeded_writer_chunks(reversed, name, revision, "reused"))
@@ -869,7 +834,7 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
     session = start_session(context, provider_opts: [project_view: view, llm_client: client])
 
     sources =
-      for {prompt, path} <- [{"first\n", first}, {"second\n", second}] do
+      for {prompt, path, counts} <- [{large_rewrite, first, nil}, {"second\n", second, {1, 1}}] do
         assert :ok = Session.send_prompt(session, prompt)
 
         assert_receive {:agent_event, ^session,
@@ -913,9 +878,22 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
 
         assert %{
                  message:
-                   {:tool_call, %ToolCall{source: ^source, result: ^result, output: ^output}}
+                   {:tool_call,
+                    %ToolCall{
+                      status: :complete,
+                      source: ^source,
+                      result: ^result,
+                      output: ^output,
+                      diff_counts: ^counts,
+                      preview: preview
+                    }}
                } =
                  Enum.find(changes.entries, &(&1.id == entry_id))
+
+        if is_nil(counts) do
+          assert %{kind: :target, lines: lines} = preview
+          assert "Change is too large to preview." in lines
+        end
 
         assert File.read!(path) == prompt
         source
@@ -929,11 +907,13 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
                artifact_runtime: context.runtime
              )
 
-    saved_sources =
-      for {:tool_call, %ToolCall{name: "write_file", source: source}} <- saved.messages,
-          do: source
+    saved_writes =
+      for {:tool_call,
+           %ToolCall{name: "write_file", source: source, status: status, diff_counts: counts}} <-
+            saved.messages,
+          do: {source, status, counts}
 
-    assert saved_sources == sources
+    assert saved_writes == [{first_source, :complete, nil}, {second_source, :complete, {1, 1}}]
 
     assert MapSet.new(Enum.map(saved.file_changes, &{&1.identity, &1.path})) ==
              MapSet.new(Enum.map(sources, &{&1.identity, &1.path}))
@@ -969,55 +949,6 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
   end
 
   defp seeded_writer_chunks(_messages, _name, _revision, _id), do: [StreamChunk.text("finished")]
-
-  defp file_writer_client(path) do
-    fn model, messages, options ->
-      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options),
-           do: stream_response(model, file_writer_chunks(path, Enum.reverse(messages), nil))
-    end
-  end
-
-  defp file_writer_chunks(path, [%{role: :user} | _], _write_id) do
-    [
-      StreamChunk.tool_call("read_file", %{"path" => path}, %{
-        id: "read-" <> Integer.to_string(System.unique_integer([:positive]))
-      }),
-      StreamChunk.meta(%{finish_reason: :tool_use})
-    ]
-  end
-
-  defp file_writer_chunks(
-         path,
-         [%{role: :tool, name: "read_file", content: parts} | _] = messages,
-         write_id
-       ) do
-    result = Enum.map_join(parts, "", & &1.text)
-
-    case Regex.run(~r/\[expected_revision: ([0-9a-f]{64})\]\z/, result) do
-      [_, revision] ->
-        user = Enum.find(messages, &(&1.role == :user))
-        content = Enum.map_join(user.content, "", & &1.text)
-
-        [
-          StreamChunk.tool_call(
-            "write_file",
-            %{
-              "path" => path,
-              "mode" => "replace",
-              "content" => content,
-              "expected_revision" => revision
-            },
-            %{id: write_id || "write-" <> Integer.to_string(System.unique_integer([:positive]))}
-          ),
-          StreamChunk.meta(%{finish_reason: :tool_use})
-        ]
-
-      nil ->
-        [StreamChunk.text("read failed; no mutation attempted")]
-    end
-  end
-
-  defp file_writer_chunks(_path, _messages, _write_id), do: [StreamChunk.text("finished")]
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end
