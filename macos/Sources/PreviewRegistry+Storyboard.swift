@@ -135,8 +135,6 @@ enum StoryboardCapture {
         }
 
         let recorder = AnatomyPartRecorder()
-        AnatomyPartRecorder.shared = recorder
-        defer { AnatomyPartRecorder.shared = nil }
 
         let appState = AppState()
         appState.windowTitle = "Minga"
@@ -227,6 +225,7 @@ enum StoryboardCapture {
         let host = NSHostingView(rootView:
             PreviewRegistry.productionContentView(appState)
                 .frame(width: CGFloat(size.width), height: CGFloat(size.height))
+                .environment(\.anatomyPartRecorder, recorder)
                 .environment(\.motionPaused, true)
                 .transaction { transaction in
                     transaction.animation = nil
