@@ -12,6 +12,8 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
   alias MingaAgent.SessionStore
   alias MingaAgent.Test.ModelSelectionFixture
 
+  @moduletag :share_null_journal
+
   test "a switch mid-stream lets the request in flight finish on its model, then the task continues on the new model with nothing added",
        context do
     install_write_tool(context)
@@ -117,7 +119,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
 
   test "a switch while the final response streams applies when that response finishes", context do
     session =
-      start_session(context, provider_opts: [llm_client: client(hold: 1, tool_call?: false)])
+      start_live_session(context, provider_opts: [llm_client: client(hold: 1, tool_call?: false)])
 
     assert :ok = Session.send_prompt(session, "answer")
     assert_receive {:transport_request, 1, "gpt-6.1-sol", _messages}
@@ -125,12 +127,12 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     assert Session.model_selection(session).route.model_id == "gpt-6.1-sol"
 
     send_release(session)
-    await_idle(session)
+    await_live_turn(session)
     assert Session.model_selection(session).route.model_id == "other-model"
 
     assert :ok = Session.send_prompt(session, "next")
     assert_receive {:transport_request, 2, "other-model", _messages}
-    await_idle(session)
+    await_live_turn(session)
   end
 
   test "a thinking level picked mid-turn waits for the next model request, which the task continues with",
@@ -412,7 +414,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
       )
 
     session =
-      start_session(context,
+      start_live_session(context,
         tool_call?: false,
         session_opts: [model_defaults: {context.options_name, writer}]
       )
@@ -480,7 +482,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
       )
 
     session =
-      start_session(context,
+      start_live_session(context,
         tool_call?: false,
         session_opts: [
           provider_registry: registry,

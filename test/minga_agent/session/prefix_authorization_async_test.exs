@@ -14,6 +14,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
   alias MingaAgent.ToolCall
   alias ReqLLM.StreamChunk
 
+  @moduletag :share_null_journal
   @source {:extension, :prefix_authority_fixture}
 
   test "the broker requires private driver proof and preserves the exact question across detach",
@@ -174,7 +175,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
 
     assert {:ok, _} = Options.set(context.options_name, :agent_tool_approval, :destructive)
     assert {:ok, _} = Options.set(context.options_name, :agent_destructive_tools, [])
-    session = start_session(context)
+    session = start_live_session(context, [])
     assert :ok = Session.send_prompt(session, "write")
 
     assert_receive {:agent_event, ^session,
@@ -182,7 +183,8 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
 
     refute File.exists?(target(context))
     assert :ok = Session.respond_to_approval(session, approval_target, :approve)
-    await_done(session)
+    assert_receive {:agent_event, ^session, {:tool_ended, %Event.ToolEnd{name: "prefix_write"}}}
+    await_live_turn(session)
     assert File.read!(target(context)) == "written\n"
   end
 
@@ -562,7 +564,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
     end
 
     session =
-      start_session(context,
+      start_live_session(context,
         provider_opts: [
           config: approval_config(context, agent_hooks: [hook]),
           hook_runner: runner
@@ -609,13 +611,17 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
                Session.editor_snapshot(session)
 
       send(worker, :finish_callback)
-      await_done(session)
+
+      assert_receive {:agent_event, ^session,
+                      {:tool_ended, %Event.ToolEnd{tool_call_id: "prefix-call"}}}
+
+      await_live_turn(session)
       assert File.read!(target(context)) == "written\n"
     else
       assert_receive {:agent_event, ^session,
                       {:tool_ended, %Event.ToolEnd{tool_call_id: "prefix-call", outcome: :denied}}}
 
-      await_idle(session)
+      await_live_turn(session)
 
       assert [
                %ToolCall{

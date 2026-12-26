@@ -3,13 +3,11 @@ defmodule MingaAgent.Session.PrefixReplayTest do
 
   alias Minga.Config.Options
   alias Minga.Test.Call
-  alias Minga.Test.HandledObserver
   alias MingaAgent.Checklist
   alias MingaAgent.Credentials
   alias MingaAgent.DraftAttachment
   alias MingaAgent.DraftSnapshot
   alias MingaAgent.Event
-  alias MingaAgent.Providers.Native.ExecutionState
   alias MingaAgent.Session
   alias MingaAgent.Session.Continuation
   alias MingaAgent.Session.Outcome
@@ -20,6 +18,8 @@ defmodule MingaAgent.Session.PrefixReplayTest do
   alias MingaAgent.ToolApproval.Public
   alias MingaAgent.ToolApproval.Target
   alias ReqLLM.StreamChunk
+
+  @moduletag :share_null_journal
 
   # Exercise each wire encoder once. PrefixTest covers both Responses Lite model identities.
   for model_id <- ["gpt-6.1-sol", "gpt-5.6-luna"] do
@@ -1140,22 +1140,8 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     refute_receive {:transport_request, 2, _messages, _options}, 0
   end
 
-  defp start_live_session(context, opts) do
-    start_session(
-      context,
-      Keyword.put(opts, :session_opts, persist?: false, start_job_owner?: false)
-    )
-  end
-
   defp await_live_tool_turn(session) do
     assert_receive {:agent_event, ^session, {:tool_ended, %Event.ToolEnd{name: "prefix_write"}}}
     await_live_turn(session)
-  end
-
-  defp await_live_turn(session) do
-    assert_receive {:agent_event, ^session, :turn_completed}
-    assert Session.editor_snapshot(session).status == :idle
-    provider = Session.get_provider(session)
-    assert HandledObserver.await(provider, &(not ExecutionState.active?(&1.execution)))
   end
 end

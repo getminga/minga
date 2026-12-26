@@ -3,11 +3,13 @@ defmodule MingaAgent.Test.PrefixSessionCase do
   use ExUnit.CaseTemplate
 
   alias Minga.Config.Options
+  alias Minga.Test.HandledObserver
   alias MingaAgent.ArtifactSupervisor
   alias MingaAgent.Credentials
   alias MingaAgent.Event
   alias MingaAgent.EventLog
   alias MingaAgent.Providers.Native
+  alias MingaAgent.Providers.Native.ExecutionState
   alias MingaAgent.Session
   alias MingaAgent.SessionStore
   alias MingaAgent.Test.ModelSelectionFixture
@@ -209,6 +211,17 @@ defmodule MingaAgent.Test.PrefixSessionCase do
     session
   end
 
+  @doc "Starts a real Session without snapshot writes or a background job owner."
+  @spec start_live_session(map(), keyword()) :: pid()
+  def start_live_session(context, opts) do
+    live_opts = [persist?: false, start_job_owner?: false]
+
+    start_session(
+      context,
+      Keyword.update(opts, :session_opts, live_opts, &Keyword.merge(&1, live_opts))
+    )
+  end
+
   @spec native_session_options(map(), keyword()) :: keyword()
   def native_session_options(context, opts) do
     owner = self()
@@ -381,6 +394,15 @@ defmodule MingaAgent.Test.PrefixSessionCase do
   def await_idle(session) do
     assert_receive {:agent_event, ^session, {:resumable_boundary, _boundary}}
     assert Session.editor_snapshot(session).status == :idle
+  end
+
+  @doc "Waits for a completed Native turn and its provider to be ready, without requiring a saved boundary."
+  @spec await_live_turn(pid()) :: true
+  def await_live_turn(session) do
+    assert_receive {:agent_event, ^session, :turn_completed}
+    assert Session.editor_snapshot(session).status == :idle
+    provider = Session.get_provider(session)
+    assert HandledObserver.await(provider, &(not ExecutionState.active?(&1.execution)))
   end
 
   @spec saved_tool_result(map(), pid(), String.t()) :: ReqLLM.Message.t() | nil
