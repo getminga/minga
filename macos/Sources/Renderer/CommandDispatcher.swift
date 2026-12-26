@@ -1267,7 +1267,6 @@ struct PreparedChrome: Sendable {
     var floatPopupCard: Wire.PopoverCard??
     var fileTree: FileTreeProjection?
     var fileTreeSelection: FileTreeSelectionProjection?
-    var gitStatus: GitStatusProjection?
     var diagnosticsDrawer: StructuredListProjection??
     var quickfixDrawer: StructuredListProjection??
     var outputDrawer: StructuredListProjection??
@@ -1323,7 +1322,6 @@ struct PreparedChrome: Sendable {
         // Sidebar surfaces.
         if !chrome.hasSameFileTree(as: previous) { out.fileTree = FileTreeProjection.projected(from: chrome) }
         if !chrome.hasSameFileTreeSelection(as: previous) { out.fileTreeSelection = FileTreeSelectionProjection.projected(from: chrome) }
-        if !chrome.hasSameGitStatus(as: previous) { out.gitStatus = GitStatusProjection.projected(from: chrome) }
         // List drawers, sidebars, and strips: rows are read lazily only when a frame changed them.
         if !chrome.hasSameStructuredList(for: Wire.StructuredListSurface.diagnostics.rawValue, as: previous) {
             out.diagnosticsDrawer = .some(StructuredListProjection.projected(surface: .diagnostics, from: chrome, previous: previous))
@@ -2068,23 +2066,6 @@ extension CommandDispatcher {
             guiState.fileTreeState.updateSelection(generation: selection.generation, selectedId: selection.selectedID, focused: selection.focused)
             impact.formUnion(.shell)
         }
-        if let status = chrome.gitStatus {
-            for warning in status.warnings { effects.append(.warningLog(warning)) }
-            switch status.panel {
-            case .shown(let panel):
-                guiState.gitStatusState.update(
-                    repoState: panel.repoState, branchName: panel.branchName, ahead: panel.ahead, behind: panel.behind,
-                    syncing: panel.syncing, entries: panel.entries, toast: panel.toast,
-                    entryBasePath: panel.entryBasePath, entryBasePathIsLossy: panel.entryBasePathIsLossy,
-                    lastCommitMessage: panel.lastCommitMessage, lastCommitMessageIsLossy: panel.lastCommitMessageIsLossy,
-                    stashCount: panel.stashCount, toastID: panel.toastID,
-                    panelID: panel.panelID, commitTargetID: panel.commitTargetID, cleanTree: panel.cleanTree
-                )
-            case .hidden(let syncing, let toast, let toastID):
-                guiState.gitStatusState.hide(syncing: syncing, toast: toast, toastID: toastID)
-            }
-            impact.formUnion(.shell)
-        }
     }
 }
 
@@ -2131,82 +2112,6 @@ struct FileTreeSelectionProjection: Sendable {
     /// The selection sent since `chrome`'s file tree command, or nil when none was.
     nonisolated static func projected(from chrome: MingaChromeSnapshot) -> FileTreeSelectionProjection? {
         chrome.fileTreeSelection.map { FileTreeSelectionProjection(generation: $0.generation, selectedID: $0.selectedID, focused: $0.focused) }
-    }
-}
-
-/// Git status as `GitStatusState` takes it, with the warnings the core reported for the log.
-///
-/// The panel shows when the command names one, and otherwise keeps only its syncing state and toast, as the Swift-decoded command did. The core refuses a repo state, status, toast level or action the schema does not name, and has already dropped each entry of an unknown section, reporting it in `warnings`. The UI enums are written by hand, so the mapping is a version-skew guard, not validation: a value a newer schema adds that they lack fails an assertion in debug builds and tests, and in release falls back to the default the Swift decoder used (an error toast, no action, an unknown status, not a repo) or skips the entry of an unmapped section.
-struct GitStatusProjection: Sendable {
-    typealias Toast = (String, ToastLevel, ToastAction)
-
-    enum Panel: Sendable {
-        case shown(Shown)
-        case hidden(syncing: Bool, toast: Toast?, toastID: UInt64)
-    }
-
-    struct Shown: Sendable {
-        let repoState: GitRepoState
-        let branchName: String
-        let ahead: UInt16
-        let behind: UInt16
-        let syncing: Bool
-        let entries: [GitStatusEntry]
-        let toast: Toast?
-        let entryBasePath: String
-        let entryBasePathIsLossy: Bool
-        let lastCommitMessage: String
-        let lastCommitMessageIsLossy: Bool
-        let stashCount: UInt16
-        let toastID: UInt64
-        let panelID: UInt64
-        let commitTargetID: UInt64
-        let cleanTree: Wire.EmptyList?
-    }
-
-    let panel: Panel
-    let warnings: [String]
-
-    /// The git status `chrome` holds; one no frame sent hides the panel with no toast.
-    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> GitStatusProjection {
-        guard let status = chrome.gitStatus else {
-            return GitStatusProjection(panel: .hidden(syncing: false, toast: nil, toastID: 0), warnings: [])
-        }
-        let toast: Toast? = status.toast.map { t in
-            (t.message, mapped(t.level, as: ToastLevel.self, else: .error), mapped(t.action, as: ToastAction.self, else: .none))
-        }
-        let toastID = status.toast?.id ?? 0
-        guard status.panelID != 0 else {
-            return GitStatusProjection(panel: .hidden(syncing: status.syncing, toast: toast, toastID: toastID), warnings: status.warnings)
-        }
-        let entries = status.entries.compactMap { raw -> GitStatusEntry? in
-            guard let section = GitStatusSection(rawValue: raw.section) else {
-                assertionFailure("GitStatusSection has no case for \(raw.section)")
-                return nil
-            }
-            return GitStatusEntry(
-                pathHash: raw.pathHash, section: section, status: mapped(raw.status, as: GitFileStatus.self, else: .unknown), path: raw.path,
-                pathIsLossy: raw.pathIsLossy
-            )
-        }
-        let shown = Shown(
-            repoState: mapped(status.repoState, as: GitRepoState.self, else: .notARepo), branchName: status.branch,
-            ahead: status.ahead, behind: status.behind, syncing: status.syncing, entries: entries, toast: toast,
-            entryBasePath: status.entryBasePath, entryBasePathIsLossy: status.entryBasePathIsLossy,
-            lastCommitMessage: status.lastCommitMessage, lastCommitMessageIsLossy: status.lastCommitMessageIsLossy, stashCount: status.stashCount,
-            toastID: toastID, panelID: status.panelID, commitTargetID: status.commitTargetID,
-            cleanTree: status.empty.title.isEmpty ? nil : Wire.EmptyList(status.empty)
-        )
-        return GitStatusProjection(panel: .shown(shown), warnings: status.warnings)
-    }
-
-    /// The hand-written UI case for a raw value the core accepted; a value the case list lacks is version skew, so it asserts and falls back to `fallback`.
-    private nonisolated static func mapped<Value: RawRepresentable>(_ raw: UInt8, as _: Value.Type, else fallback: Value) -> Value where Value.RawValue == UInt8 {
-        guard let value = Value(rawValue: raw) else {
-            assertionFailure("\(Value.self) has no case for \(raw)")
-            return fallback
-        }
-        return value
     }
 }
 

@@ -88,7 +88,7 @@ public final class GUIState {
         theme: themeBacking,
         emptyStateState: emptyStateState,
         sidebarHostState: sidebarHostState,
-        fileTreeState: fileTreeState, gitStatusState: gitStatusState,
+        fileTreeState: fileTreeState,
         observatoryListState: observatoryListState,
         extensionSidebarsState: extensionSidebarsState,
         statusBarState: statusBarState, feedbackState: feedbackState,
@@ -157,7 +157,6 @@ public final class GUIState {
         onboardingState.hide()
         sidebarHostState.update(activeId: "", sidebars: [])
         fileTreeState.hide()
-        gitStatusState.hide()
         observatoryListState.hide()
         extensionSidebarsState.hideAll()
         completionState.hide()
@@ -213,7 +212,6 @@ public final class GUIState {
     /// Rich sidebar payload state.
     public let localPresentationStore: LocalPresentationStore
     public let fileTreeState: FileTreeState
-    public let gitStatusState = GitStatusState()
     public let observatoryListState = StructuredListState(surface: .observatory)
     public let extensionSidebarsState = StructuredListCollectionState(surface: .extensionSidebar)
 
@@ -327,7 +325,6 @@ public final class ShellHostInput {
     public let emptyStateState: EmptyStateState
     public let sidebarHostState: SidebarHostState
     public let fileTreeState: FileTreeState
-    public let gitStatusState: GitStatusState
     public let observatoryListState: StructuredListState
     public let extensionSidebarsState: StructuredListCollectionState
     public let statusBarState: StatusBarState
@@ -363,9 +360,6 @@ public final class ShellHostInput {
         if observatoryListState.list.offer != 0 {
             return .structuredList(observatoryListState)
         }
-        if gitStatusState.snapshot.visible {
-            return .gitStatus
-        }
         if fileTreeState.visible {
             return .fileTree
         }
@@ -376,7 +370,7 @@ public final class ShellHostInput {
         theme: GUIThemeBacking,
         emptyStateState: EmptyStateState,
         sidebarHostState: SidebarHostState,
-        fileTreeState: FileTreeState, gitStatusState: GitStatusState,
+        fileTreeState: FileTreeState,
         observatoryListState: StructuredListState,
         extensionSidebarsState: StructuredListCollectionState,
         statusBarState: StatusBarState, feedbackState: FeedbackState,
@@ -392,7 +386,6 @@ public final class ShellHostInput {
         self.emptyStateState = emptyStateState
         self.sidebarHostState = sidebarHostState
         self.fileTreeState = fileTreeState
-        self.gitStatusState = gitStatusState
         self.observatoryListState = observatoryListState
         self.extensionSidebarsState = extensionSidebarsState
         self.statusBarState = statusBarState

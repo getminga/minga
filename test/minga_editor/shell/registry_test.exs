@@ -18,7 +18,6 @@ defmodule MingaEditor.Shell.RegistryTest do
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Workflow
   alias MingaEditor.Shell.Traditional.FlashesWorkflow
-  alias MingaEditor.Shell.Traditional.GitToastWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.WhichKeyWorkflow
   alias MingaEditor.State, as: EditorState
@@ -528,26 +527,22 @@ defmodule MingaEditor.Shell.RegistryTest do
       TestHelpers.base_state()
       |> NoticeWorkflow.publish("notice")
       |> FlashesWorkflow.replace_nav(12)
-      |> GitToastWorkflow.publish("Fetched", :success)
       |> WhichKeyWorkflow.begin(%{?a => :action}, ["SPC"])
 
     notice_id = traditional.shell_runtime.state.notice.id
     nav_generation = traditional.shell_runtime.state.flashes.nav.generation
-    toast_id = traditional.shell_runtime.state.git_toast.id
     whichkey_generation = traditional.shell_runtime.state.whichkey.generation
 
     fake = Workflow.switch(traditional, :fake)
 
     assert NoticeWorkflow.timeout(fake, notice_id) == fake
     assert FlashesWorkflow.advance_nav(fake, nav_generation) == fake
-    assert GitToastWorkflow.timeout(fake, toast_id) == fake
     assert WhichKeyWorkflow.reveal(fake, whichkey_generation) == fake
 
     restored = Workflow.switch(fake, :traditional)
 
     assert restored.shell_runtime.state.notice.message == nil
     refute restored.shell_runtime.state.flashes.nav.line
-    refute restored.shell_runtime.state.git_toast.message
     refute restored.shell_runtime.state.whichkey.node
   end
 

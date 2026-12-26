@@ -195,14 +195,12 @@ struct AgentWorkspaceNarrowLayoutTests {
     }
 
     @Test("Every sidebar header and body fits the narrowest presented sidebar",
-          arguments: ["file_tree", "git_status", "observatory", "unknown_kind"])
+          arguments: ["file_tree", "observatory", "unknown_kind"])
     func sidebarFitsNarrowestWidth(kind: String) {
         let gui = agentWorkspaceGUI()
         showFileTreeSidebar(gui)
-        PreviewFixtures.populateGitStatus(gui.gitStatusState)
         let slot: ActiveSidebarSlot = switch kind {
         case "file_tree": .fileTree
-        case "git_status": .gitStatus
         case "observatory": .structuredList(gui.observatoryListState)
         default: {
             let ext = StructuredListState(surface: .extensionSidebar)

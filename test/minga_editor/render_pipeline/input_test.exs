@@ -2,12 +2,7 @@ defmodule MingaEditor.RenderPipeline.InputTest do
   use ExUnit.Case, async: true
 
   alias Minga.Buffer
-  alias Minga.Test.EffectProbe
   alias Minga.RenderModel.UI.OutputDrawer
-  alias MingaEditor.Effect.Outcome
-  alias MingaEditor.Effect.Policy
-  alias MingaEditor.Effect.Request
-  alias MingaEditor.EffectScheduler
   alias MingaEditor.Frontend.Emit.Context
   alias MingaEditor.Handlers.RenderHandler
   alias MingaEditor.Renderer.BufferChanges
@@ -100,39 +95,6 @@ defmodule MingaEditor.RenderPipeline.InputTest do
 
     test "editor state no longer owns the font registry", %{state: state} do
       refute Map.has_key?(Map.from_struct(state), :font_registry)
-    end
-
-    test "snapshots Git syncing as nested frame data without carrying the scheduler process", %{
-      state: state
-    } do
-      intent = Intent.from_editor_state(state)
-      refute intent.frame.git_syncing
-
-      idle_scheduler = start_scheduler()
-      idle_intent = Intent.from_editor_state(%{state | effect_scheduler: idle_scheduler})
-      refute idle_intent.frame.git_syncing
-
-      %{scheduler: scheduler, worker: worker, request: request} = start_git_syncing_activity()
-      active_state = %{state | effect_scheduler: scheduler}
-      active_intent = Intent.from_editor_state(active_state)
-      assert active_intent.frame.git_syncing
-
-      {_renderer, input} = BufferChanges.prepare(RendererState.new([]), active_intent)
-      ctx = Context.from_input(input)
-      assert input.intent.frame.git_syncing
-      assert ctx.intent.frame.git_syncing
-      assert ctx.intent == active_intent
-      refute Map.has_key?(Map.from_struct(active_intent.frame), :effect_scheduler)
-      refute Map.has_key?(Map.from_struct(input), :effect_scheduler)
-      refute Map.has_key?(Map.from_struct(ctx), :effect_scheduler)
-
-      send(worker, {:release_effect, :git_syncing})
-      assert_receive {:effect_result, ^scheduler, %Outcome{request: %{id: request_id}} = outcome}
-      assert request_id == request.id
-      assert :ok = EffectScheduler.claim(scheduler, outcome)
-      assert :ok = EffectScheduler.finalize(scheduler, outcome)
-
-      refute Intent.from_editor_state(active_state).frame.git_syncing
     end
 
     test "with_font_registry/2 attaches renderer-owned registry", %{state: state} do
@@ -240,12 +202,8 @@ defmodule MingaEditor.RenderPipeline.InputTest do
       assert ui.output_drawer == view
     end
 
-    test "carries Git syncing data through intent materialization and emit context", %{
-      state: state
-    } do
-      %{scheduler: scheduler, worker: worker} = start_git_syncing_activity()
-      state = %{state | effect_scheduler: scheduler}
-
+    test "carries semantic token data through intent materialization and emit context without carrying the scheduler process",
+         %{state: state} do
       state =
         %{
           state
@@ -260,7 +218,6 @@ defmodule MingaEditor.RenderPipeline.InputTest do
         }
 
       intent = Intent.from_editor_state(state, 7)
-      assert intent.frame.git_syncing
       assert intent.frame.semantic_tokens == state.lsp.semantic_tokens
       refute Map.has_key?(Map.from_struct(intent.frame), :effect_scheduler)
 
@@ -268,12 +225,9 @@ defmodule MingaEditor.RenderPipeline.InputTest do
         RendererState.new(editor_pid: nil, pipeline: &MingaEditor.RenderPipeline.run/1)
 
       {_renderer_state, materialized} = BufferChanges.prepare(renderer_state, intent)
-      assert materialized.intent.frame.git_syncing
       assert materialized.intent.frame.semantic_tokens == state.lsp.semantic_tokens
       refute Map.has_key?(Map.from_struct(materialized), :effect_scheduler)
-      assert Context.from_input(materialized).intent.frame.git_syncing
-
-      send(worker, {:release_effect, :git_syncing})
+      refute Map.has_key?(Map.from_struct(Context.from_input(materialized)), :effect_scheduler)
     end
   end
 
@@ -716,34 +670,6 @@ defmodule MingaEditor.RenderPipeline.InputTest do
 
       assert Input.sync_active_window_cursor(input) == input
     end
-  end
-
-  defp start_scheduler do
-    task_supervisor =
-      start_supervised!(Supervisor.child_spec({Task.Supervisor, name: nil}, id: make_ref()))
-
-    scheduler =
-      start_supervised!(
-        Supervisor.child_spec({EffectScheduler, task_supervisor: task_supervisor}, id: make_ref())
-      )
-
-    :ok = EffectScheduler.attach(scheduler, self())
-    scheduler
-  end
-
-  defp start_git_syncing_activity do
-    scheduler = start_scheduler()
-
-    label = :git_syncing
-    effect = %EffectProbe{test_pid: self(), label: label, payloads: [label], action: :wait}
-
-    request =
-      Request.new(effect, :git_syncing_resource, Policy.fifo(0), activity: :git_syncing)
-
-    assert {:ok, _request_id, :running} = EffectScheduler.schedule(scheduler, request)
-    assert_receive {:effect_started, :git_syncing, worker, [:git_syncing]}
-
-    %{scheduler: scheduler, worker: worker, request: request}
   end
 
   defp integrate_receipt(state, receipt), do: RenderHandler.handle_render_done(state, receipt)
