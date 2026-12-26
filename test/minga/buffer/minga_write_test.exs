@@ -39,17 +39,18 @@ defmodule Minga.Buffer.MingaWriteTest do
     second = "cursor-second-#{System.unique_integer([:positive])}"
     third = "cursor-third-#{System.unique_integer([:positive])}"
 
-    for {task, old, new} <- [
-          {first, "two", "TWO"},
-          {second, "three", "THREE"},
-          {third, "one", "above\nONE"}
+    for {task, position, length, text} <- [
+          {first, {1, 0}, 3, "TWO"},
+          {second, {2, 0}, 5, "THREE"},
+          {third, {0, 0}, 3, "above\nONE"}
         ] do
       assert {:ok, _} =
-               Buffer.conditional_mutate(
+               Buffer.replace_byte_range_if_version(
                  buffer,
-                 revision(buffer, ctx.path),
-                 {:edit, [{old, new}]},
-                 {:buffer, ctx.path},
+                 Buffer.version(buffer),
+                 position,
+                 length,
+                 text,
                  EditSource.minga(task, "step")
                )
     end
@@ -883,20 +884,24 @@ defmodule Minga.Buffer.MingaWriteTest do
 
     test "a cancellation during final target authorization blocks the prepared write", ctx do
       {:ok, {path, stamp}} = Backing.observe(ctx.path)
-      buffer = start_buffer(ctx, file_path: path)
+
+      buffer =
+        start_buffer(ctx,
+          file_path: path,
+          persistence_file_system: ControllableFileSystem,
+          persistence_file_system_options: [open_controller: self()]
+        )
+
       task = "final-check-#{System.unique_integer([:positive])}"
       source = EditSource.minga(task, "step")
       admission = EffectAdmission.new(self(), "final-check", buffer, {:file, path})
       ref = admission.ref
       parent = self()
       entry = {path, path}
+      recheck = :atomics.new(1, [])
 
       resolver = fn ^path, phase ->
-        if phase == :recheck and
-             Enum.any?(
-               File.ls!(Path.dirname(path)),
-               &String.starts_with?(&1, ".file.txt.minga-save-")
-             ) do
+        if phase == :recheck and :atomics.exchange(recheck, 1, 0) == 1 do
           send(parent, {:final_check, self()})
 
           receive do
@@ -920,7 +925,12 @@ defmodule Minga.Buffer.MingaWriteTest do
           )
         end)
 
+      assert_receive {:local_save_temp_opened, ^buffer, temporary}, wait_timeout()
+      :atomics.put(recheck, 1, 1)
+      send(buffer, :continue_local_save_write)
+
       assert_receive {:final_check, ^buffer}, wait_timeout()
+      assert File.read!(temporary) == "one\nTWO\nthree\n"
       token = CancellationGate.begin_reject_save(buffer, [task])
 
       try do
@@ -928,6 +938,7 @@ defmodule Minga.Buffer.MingaWriteTest do
         assert {:error, :stopped} = Task.await(writer, wait_timeout())
         assert_receive {:live_effect_settled, "final-check", ^ref, {:error, :stopped}}
         assert File.read!(path) == "one\ntwo\nthree\n"
+        refute File.exists?(temporary)
       after
         CancellationGate.end_reject_save(token)
       end

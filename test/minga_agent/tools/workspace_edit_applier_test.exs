@@ -61,6 +61,8 @@ defmodule MingaAgent.Tools.WorkspaceEditApplierTest do
     context: context
   } do
     inside = write!(Path.join(root, "lib/inside.ex"))
+    buffer = start_file_buffer(inside)
+    version = Buffer.version(buffer)
     File.mkdir_p!(Path.join(root, ".git"))
     metadata = write!(Path.join(root, ".git/config"))
     assert {:error, message} = apply_edit(context, [inside, metadata])
@@ -68,32 +70,54 @@ defmodule MingaAgent.Tools.WorkspaceEditApplierTest do
     assert message =~ "no files were changed"
     assert File.read!(inside) == "old_name\n"
     assert File.read!(metadata) == "old_name\n"
+    assert Buffer.content_with_version(buffer) == {"old_name\n", version}
   end
 
-  test "an in-project symlink finds the open buffer and waits for a safe save", %{
-    root: root,
-    context: context
-  } do
-    real = write!(Path.join(root, "lib/real.ex"))
+  test "a symlink's open Buffer waits for a save and preserves the human-authored copy of an identical line",
+       %{root: root, context: context} do
+    real = Path.join(root, "lib/real.ex")
+    File.write!(real, "same\nold_name\n")
     linked = Path.join(root, "lib/linked.ex")
     File.ln_s!("real.ex", linked)
     buffer = start_file_buffer(linked)
-    :ok = Buffer.replace_content(buffer, "old_name\nmy unsaved line\n", :user)
-    task = Task.async(fn -> apply_edit(context, [real]) end)
+
+    assert {:ok, _} =
+             Buffer.replace_byte_range_if_version(
+               buffer,
+               Buffer.version(buffer),
+               {1, 0},
+               0,
+               "same\n"
+             )
+
+    assert [[:unattributed], [:you]] = Buffer.line_authors(buffer, 0, 2)
+    uri = "file://#{real}"
+    observed = %{uri => OpenDocument.open(uri, buffer, Buffer.text_snapshot(buffer))}
+
+    document = %Document{
+      path: real,
+      uri: uri,
+      version: nil,
+      edits: [text_edit({0, 0}, {1, 0}, ""), text_edit({2, 0}, {2, 8}, "new_name")]
+    }
+
+    task = Task.async(fn -> WorkspaceEditApplier.apply([document], observed, :utf16, context) end)
 
     assert_receive {:waiting_for_save, "lib/real.ex", ^buffer}
-    assert File.read!(real) == "old_name\n"
-    assert Buffer.content(buffer) == "old_name\nmy unsaved line\n"
+    assert File.read!(real) == "same\nold_name\n"
+    assert Buffer.content(buffer) == "same\nsame\nold_name\n"
     assert :ok = Buffer.save(buffer)
 
     assert {:ok, %{written: ["lib/real.ex"], errors: [], waits: [note]}} =
              Task.await(task, wait_timeout())
 
     assert note == "Waited for the user to save lib/real.ex, then made the edit."
-    assert File.read!(real) == "new_name\nmy unsaved line\n"
-    assert Buffer.content(buffer) == "new_name\nmy unsaved line\n"
-    assert [[{:minga, "rename-task"} | _], [:you]] = Buffer.line_authors(buffer, 0, 2)
+    assert File.read!(real) == "same\nnew_name\n"
+    assert Buffer.content(buffer) == "same\nnew_name\n"
+    assert [[:you], [{:minga, "rename-task"} | _]] = Buffer.line_authors(buffer, 0, 2)
     assert {:ok, "real.ex"} = File.read_link(linked)
+    assert :ok = Buffer.undo(buffer)
+    assert Buffer.content(buffer) == "new_name\n"
   end
 
   test "does not use an LSP baseline when another buffer visits the same file", %{
@@ -117,42 +141,52 @@ defmodule MingaAgent.Tools.WorkspaceEditApplierTest do
     assert Buffer.content(by_link) == "old_name\nunsaved alias text\n"
   end
 
-  for replacement <- [:retarget_symlink, :replace_inode] do
-    test "a later destination stays pinned while the first file waits (#{replacement})", %{
-      root: root,
-      context: context
-    } do
-      first = write!(Path.join(root, "lib/first.ex"))
-      second = write!(Path.join(root, "lib/second.ex"))
-      other = write!(Path.join(root, "lib/other.ex"))
-      link = Path.join(root, "lib/linked.ex")
-      File.ln_s!("second.ex", link)
+  test "a parked batch refuses replaced and read-only destinations but continues to the last file",
+       %{root: root, context: context} do
+    first = write!(Path.join(root, "lib/z.ex"))
+    linked_target = write!(Path.join(root, "lib/linked_target.ex"))
+    retargeted = write!(Path.join(root, "lib/retargeted.ex"))
+    replaced = write!(Path.join(root, "lib/replaced.ex"))
+    replacement = write!(Path.join(root, "lib/replacement.ex"))
+    locked = write!(Path.join(root, "lib/locked.ex"))
+    last = write!(Path.join(root, "a.ex"))
+    link = Path.join(root, "lib/linked.ex")
+    File.ln_s!("linked_target.ex", link)
 
-      buffer = start_file_buffer(first)
-      start_file_buffer(second)
+    buffer = start_file_buffer(first)
+    start_file_buffer(linked_target)
+    start_file_buffer(replaced)
+    start_file_buffer(locked, read_only: true)
+    start_file_buffer(last)
+    :ok = Buffer.replace_content(buffer, "old_name\nhuman text\n", :user)
 
-      :ok = Buffer.replace_content(buffer, "old_name\nhuman text\n", :user)
-      task = Task.async(fn -> apply_edit(context, [first, link]) end)
-      assert_receive {:waiting_for_save, "lib/first.ex", ^buffer}
+    task = Task.async(fn -> apply_edit(context, [first, link, replaced, locked, last]) end)
+    assert_receive {:waiting_for_save, "lib/z.ex", ^buffer}
 
-      case unquote(replacement) do
-        :retarget_symlink ->
-          File.rm!(link)
-          File.ln_s!("other.ex", link)
+    File.rm!(link)
+    File.ln_s!("retargeted.ex", link)
+    File.rename!(replacement, replaced)
+    assert :ok = Buffer.save(buffer)
 
-        :replace_inode ->
-          File.rename!(other, second)
-      end
+    assert {:ok,
+            %{
+              written: ["lib/z.ex", "a.ex"],
+              unwritten: ["lib/linked_target.ex", "lib/replaced.ex", "lib/locked.ex"],
+              edits: 2,
+              errors: [link_error, inode_error, locked_error]
+            }} = Task.await(task, wait_timeout())
 
-      assert :ok = Buffer.save(buffer)
+    assert link_error =~ "lib/linked_target.ex: "
+    assert link_error =~ "planned destination"
+    assert inode_error =~ "lib/replaced.ex: "
+    assert inode_error =~ "planned destination"
+    assert locked_error =~ "lib/locked.ex: buffer is read-only"
+    assert File.read!(first) == "new_name\nhuman text\n"
+    assert File.read!(last) == "new_name\n"
+    assert {:ok, "retargeted.ex"} = File.read_link(link)
 
-      assert {:ok, %{written: ["lib/first.ex"], unwritten: ["lib/second.ex"], errors: [error]}} =
-               Task.await(task, wait_timeout())
-
-      assert error =~ "planned destination"
-      assert File.read!(first) == "new_name\nhuman text\n"
-      assert File.read!(second) == "old_name\n"
-      assert File.read!(link) == "old_name\n"
+    for path <- [linked_target, retargeted, replaced, locked] do
+      assert File.read!(path) == "old_name\n"
     end
   end
 
@@ -174,32 +208,6 @@ defmodule MingaAgent.Tools.WorkspaceEditApplierTest do
 
     assert error =~ "lib/changed.ex: changed while you waited for the user to save it"
     assert File.read!(path) == "my unsaved line\nold_name\n"
-  end
-
-  test "a refused file leaves successful files and their relative paths in the result", %{
-    root: root,
-    context: context
-  } do
-    first = write!(Path.join(root, "lib/z.ex"))
-    locked = write!(Path.join(root, "lib/locked.ex"))
-    last = write!(Path.join(root, "a.ex"))
-    start_file_buffer(locked, read_only: true)
-    start_file_buffer(first)
-    start_file_buffer(last)
-
-    assert {:ok,
-            %{
-              written: ["lib/z.ex", "a.ex"],
-              unwritten: ["lib/locked.ex"],
-              edits: 2,
-              errors: [error]
-            }} =
-             apply_edit(context, [first, locked, last])
-
-    assert error =~ "lib/locked.ex: buffer is read-only"
-    assert File.read!(first) == "new_name\n"
-    assert File.read!(locked) == "old_name\n"
-    assert File.read!(last) == "new_name\n"
   end
 
   test "percent-encoded dot segments stay literal and do not address another file", %{
@@ -250,47 +258,6 @@ defmodule MingaAgent.Tools.WorkspaceEditApplierTest do
     assert {:error, :write_target_changed} = Task.await(task, wait_timeout())
     assert File.read!(original) == dirty
     assert File.read!(other) == "old_name\n"
-  end
-
-  test "deleting the first of two identical lines leaves the human-authored second line", %{
-    root: root,
-    context: context
-  } do
-    path = Path.join(root, "same.ex")
-    File.write!(path, "same\n")
-    buffer = start_file_buffer(path)
-
-    assert {:ok, _} =
-             Buffer.replace_byte_range_if_version(
-               buffer,
-               Buffer.version(buffer),
-               {1, 0},
-               0,
-               "same\n"
-             )
-
-    assert :ok = Buffer.save(buffer)
-    assert [[:unattributed], [:you]] = Buffer.line_authors(buffer, 0, 2)
-    uri = "file://#{path}"
-    observed = %{uri => OpenDocument.open(uri, buffer, Buffer.text_snapshot(buffer))}
-
-    delete = %{
-      "range" => %{
-        "start" => %{"line" => 0, "character" => 0},
-        "end" => %{"line" => 1, "character" => 0}
-      },
-      "newText" => ""
-    }
-
-    document = %Document{path: path, uri: uri, version: nil, edits: [delete]}
-
-    assert {:ok, %{written: ["same.ex"], errors: []}} =
-             WorkspaceEditApplier.apply([document], observed, :utf16, context)
-
-    assert File.read!(path) == "same\n"
-    assert [[:you]] = Buffer.line_authors(buffer, 0, 1)
-    assert :ok = Buffer.undo(buffer)
-    assert Buffer.content(buffer) == ""
   end
 
   test "a sealed admission cannot write a clean buffer", %{root: root, context: context} do
@@ -356,15 +323,7 @@ defmodule MingaAgent.Tools.WorkspaceEditApplierTest do
           path: path,
           uri: "file://#{path}",
           version: nil,
-          edits: [
-            %{
-              "range" => %{
-                "start" => %{"line" => 0, "character" => 0},
-                "end" => %{"line" => 0, "character" => 8}
-              },
-              "newText" => "new_name"
-            }
-          ]
+          edits: [text_edit({0, 0}, {0, 8}, "new_name")]
         }
       end)
 
@@ -377,6 +336,16 @@ defmodule MingaAgent.Tools.WorkspaceEditApplierTest do
       )
 
     WorkspaceEditApplier.apply(documents, observed, :utf16, context)
+  end
+
+  defp text_edit({start_line, start_character}, {end_line, end_character}, text) do
+    %{
+      "range" => %{
+        "start" => %{"line" => start_line, "character" => start_character},
+        "end" => %{"line" => end_line, "character" => end_character}
+      },
+      "newText" => text
+    }
   end
 
   @spec write!(String.t()) :: String.t()
