@@ -160,11 +160,11 @@ defmodule MingaEditor.OnboardingTest do
       assert OnboardingBuilder.build_model(onb, nil, :macos).nav.next_label == "Finish"
     end
 
-    test "registers [:keys, :appearance, :ai, :integrations] on GTK4 and updates preceding footers" do
+    test "registers [:keys, :appearance, :ai, :integrations, :extras] on GTK4 and updates preceding footers" do
       ctx = start_editor("")
       st = open_setup(state(ctx), platform: :gtk4)
 
-      assert current_onboarding(st).steps == [:keys, :appearance, :ai, :integrations]
+      assert current_onboarding(st).steps == [:keys, :appearance, :ai, :integrations, :extras]
 
       assert OnboardingBuilder.build_model(current_onboarding(st), nil, :gtk4).nav.next_label ==
                "Next: Appearance"
@@ -181,9 +181,15 @@ defmodule MingaEditor.OnboardingTest do
 
       st = OnboardingCommands.select_step(st, "integrations")
       assert current_onboarding(st).active_step == :integrations
+      int_model = OnboardingBuilder.build_model(current_onboarding(st), nil, :gtk4)
+      assert int_model.header.status_label == "4 of 5"
+      assert int_model.nav.next_label == "Next: Extras"
 
-      assert OnboardingBuilder.build_model(current_onboarding(st), nil, :gtk4).nav.next_label ==
-               "Finish"
+      st = OnboardingCommands.select_step(st, "extras")
+      assert current_onboarding(st).active_step == :extras
+      extras_model = OnboardingBuilder.build_model(current_onboarding(st), nil, :gtk4)
+      assert extras_model.header.status_label == "5 of 5"
+      assert extras_model.nav.next_label == "Finish"
     end
 
     test "clamps font size to 6..72 pt and computes custom_font_status case-insensitively" do

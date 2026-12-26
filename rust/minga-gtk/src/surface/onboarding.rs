@@ -5,6 +5,7 @@
 //! Uses Linux `⌃` CUA chords from the BEAM with zero macOS command glyphs, omits the macOS font zoom hint when `font_zoom_hint` is empty, discovers filtered Pango/Fontconfig monospace families (`set_available_fonts`), keeps editable font-size typing local until `↩` or blur (`set_font_size`), renders `retry.ex` with the bundled `Symbols Nerd Font Mono` face and explicit ligature-off CSS, and emits `surface_action` (`0x89`) / `surface_action_payload` (`0x8A`) actions with `SURFACE_ONBOARDING = 194` and `SINGLETON_OFFER = 1` with zero local config file writing.
 
 use std::cell::{Cell, RefCell};
+use std::f64::consts::TAU;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -15,14 +16,16 @@ use gtk4 as gtk;
 use minga_model::design_tokens::ColorRole;
 use minga_wire::generated::enums::{
     OnboardingAiCliStatus, OnboardingAppleIntelligenceStatus, OnboardingApplyOutcome,
-    OnboardingCustomFontStatus, OnboardingEditingModel, OnboardingFinishPhase,
+    OnboardingApprovalMode, OnboardingCustomFontStatus, OnboardingEditingModel,
+    OnboardingExtensionSource, OnboardingFinishPhase, OnboardingFinishTaskStatus,
     OnboardingGatewayVerifyStatus, OnboardingMcpHarnessResult, OnboardingMcpMode,
     OnboardingOauthStatus, OnboardingTone, OnboardingTwistKind,
 };
 use minga_wire::generated::messages::{
     GuiOnboarding, OnboardingAiPlugin, OnboardingAiSection, OnboardingApiKeyProvider,
     OnboardingAppearanceSection, OnboardingAppleIntelligence, OnboardingConfigPreviewLine,
-    OnboardingEditingModelOption, OnboardingFinishResult, OnboardingFontOption, OnboardingGateway,
+    OnboardingEditingModelOption, OnboardingExtensionOption, OnboardingExtrasSection,
+    OnboardingFinishResult, OnboardingFinishTask, OnboardingFontOption, OnboardingGateway,
     OnboardingGatewayModel, OnboardingHeader, OnboardingIntegrationsSection, OnboardingKeyHint,
     OnboardingKeysSection, OnboardingMcpHarness, OnboardingNav, OnboardingOauthState,
     OnboardingRemoteHost, OnboardingSavedApiKey, OnboardingStep,
@@ -592,6 +595,221 @@ pub fn remote_host_add_action() -> GuiAction {
 pub fn remote_host_remove_action(host_id: impl Into<Vec<u8>>) -> GuiAction {
     onboarding_surface_action_payload(b"remote_host_remove", host_id.into())
 }
+
+/// Outbound `surface_action`: toggle installing the `minga` CLI symlink (`0` or `1`).
+pub fn set_install_cli_action(enabled: bool) -> GuiAction {
+    onboarding_surface_action(b"set_install_cli", u64::from(enabled))
+}
+
+/// Outbound `surface_action`: set agent tool approval mode (`0` = Autonomous, `1` = Ask before writes, `2` = preserved).
+pub fn set_agent_approval_action(mode: OnboardingApprovalMode) -> GuiAction {
+    onboarding_surface_action(b"set_agent_approval", u64::from(mode.to_wire()))
+}
+
+/// Outbound `surface_action`: toggle OS sandbox for agent shell commands (`0` or `1`).
+pub fn set_sandbox_enabled_action(enabled: bool) -> GuiAction {
+    onboarding_surface_action(b"set_sandbox_enabled", u64::from(enabled))
+}
+
+/// Outbound `surface_action`: set preferred extension source (`0` = Hex, `1` = Git).
+pub fn set_extension_source_action(source: OnboardingExtensionSource) -> GuiAction {
+    onboarding_surface_action(b"set_extension_source", u64::from(source.to_wire()))
+}
+
+/// Outbound `surface_action_payload`: toggle an optional editor extension by wire ID.
+pub fn toggle_extension_action(extension_id: impl Into<Vec<u8>>) -> GuiAction {
+    onboarding_surface_action_payload(b"toggle_extension", extension_id.into())
+}
+
+/// Returns true when Step 5 left-column edits must stay locked (Finish running or config already saved).
+pub fn is_extras_editing_locked(finish: &OnboardingFinishResult) -> bool {
+    finish.phase == OnboardingFinishPhase::Running
+        || finish.apply_outcome != OnboardingApplyOutcome::Pending
+}
+
+/// Returns the segmented-control label for an agent approval mode.
+pub fn approval_mode_label(mode: OnboardingApprovalMode) -> &'static str {
+    match mode {
+        OnboardingApprovalMode::None => "Autonomous",
+        OnboardingApprovalMode::Destructive => "Ask before writes",
+        OnboardingApprovalMode::AllPreserved => "Preserved",
+    }
+}
+
+/// Returns the compact switcher label for an optional extension source.
+pub fn extension_source_label(source: OnboardingExtensionSource) -> &'static str {
+    match source {
+        OnboardingExtensionSource::Hex => "Hex",
+        OnboardingExtensionSource::Git => "Git",
+    }
+}
+
+/// Returns the uppercase heading and stylesheet class for the Step 5 `ON FINISH` checklist.
+pub fn finish_checklist_heading(finish: &OnboardingFinishResult) -> (&'static str, &'static str) {
+    match finish.phase {
+        OnboardingFinishPhase::Running => (
+            "ON FINISH · RUNNING SETUP…",
+            "minga-onboarding-extras-checklist-header",
+        ),
+        OnboardingFinishPhase::Failed => (
+            "ON FINISH · SETUP FINISHED WITH AN ERROR",
+            "minga-onboarding-extras-checklist-header-failed",
+        ),
+        OnboardingFinishPhase::Completed => (
+            "ON FINISH · SETUP COMPLETE",
+            "minga-onboarding-extras-checklist-header-done",
+        ),
+        OnboardingFinishPhase::Idle => ("ON FINISH", "minga-onboarding-extras-checklist-header"),
+    }
+}
+
+/// Counts checklist tasks currently in the `Failed` status.
+pub fn failed_task_count(tasks: &[OnboardingFinishTask]) -> usize {
+    tasks
+        .iter()
+        .filter(|t| t.status == OnboardingFinishTaskStatus::Failed)
+        .count()
+}
+
+/// Builds the left-hand footer status text and CSS class for Step 5 once Finish starts.
+pub fn footer_status_summary(
+    finish: &OnboardingFinishResult,
+    tasks: &[OnboardingFinishTask],
+) -> Option<(String, &'static str)> {
+    match finish.phase {
+        OnboardingFinishPhase::Idle => None,
+        OnboardingFinishPhase::Running => Some((
+            "Applying setup…".to_owned(),
+            "minga-onboarding-extras-footer-running",
+        )),
+        OnboardingFinishPhase::Failed => {
+            let count = failed_task_count(tasks);
+            let label = match count {
+                1 => "1 step failed".to_owned(),
+                n if n > 1 => format!("{n} steps failed"),
+                _ => {
+                    let s = decode_utf8(&finish.status_text);
+                    if s.is_empty() {
+                        "Setup failed".to_owned()
+                    } else {
+                        s
+                    }
+                }
+            };
+            Some((label, "minga-onboarding-extras-footer-failed"))
+        }
+        OnboardingFinishPhase::Completed => {
+            let status = strip_backticks(&decode_utf8(&finish.status_text));
+            let label = if status.is_empty() {
+                "✓ Setup saved".to_owned()
+            } else if status.starts_with('✓') {
+                status
+            } else {
+                format!("✓ {status}")
+            };
+            Some((label, "minga-onboarding-extras-footer-done"))
+        }
+    }
+}
+
+/// Removes raw Markdown backticks from prose strings displayed in GTK labels and tooltips.
+pub fn strip_backticks(text: &str) -> String {
+    text.replace('`', "")
+}
+
+/// Returns true when at least one optional extension confirms compatible Hex support.
+pub fn any_extension_supports_hex(extensions: &[OnboardingExtensionOption]) -> bool {
+    extensions.iter().any(|ext| ext.supports_hex != 0)
+}
+
+/// Returns the visually selected source for the `Install via [Hex | Git]` switcher, falling back to `Git` when no listed extension confirms Hex support.
+pub fn effective_extension_source(extras: &OnboardingExtrasSection) -> OnboardingExtensionSource {
+    if extras.extension_source == OnboardingExtensionSource::Hex
+        && !extras.extensions.is_empty()
+        && !any_extension_supports_hex(&extras.extensions)
+    {
+        OnboardingExtensionSource::Git
+    } else {
+        extras.extension_source
+    }
+}
+
+/// Returns the human-readable status word exposed to screen readers for an `ON FINISH` task row.
+pub fn finish_task_status_word(status: OnboardingFinishTaskStatus) -> &'static str {
+    match status {
+        OnboardingFinishTaskStatus::Pending => "Pending",
+        OnboardingFinishTaskStatus::Running => "Running",
+        OnboardingFinishTaskStatus::Done => "Done",
+        OnboardingFinishTaskStatus::Background => "Background",
+        OnboardingFinishTaskStatus::SavedForNextLaunch => "Saved for next launch",
+        OnboardingFinishTaskStatus::Blocked => "Blocked",
+        OnboardingFinishTaskStatus::Failed => "Failed",
+    }
+}
+
+/// Builds the accessible label for an `ON FINISH` checklist row so screen readers announce status changes alongside the task name.
+pub fn finish_task_accessible_label(task: &OnboardingFinishTask) -> String {
+    let label = strip_backticks(&decode_utf8(&task.label));
+    let status_word = finish_task_status_word(task.status);
+    let detail = strip_backticks(&decode_utf8(&task.detail));
+    if matches!(
+        task.status,
+        OnboardingFinishTaskStatus::Failed | OnboardingFinishTaskStatus::Blocked
+    ) && !detail.is_empty()
+    {
+        format!("{label}, {status_word}: {detail}")
+    } else {
+        format!("{label}, {status_word}")
+    }
+}
+
+/// Returns the outbound action for an unfocused `Return` or `KP_Enter` key press.
+/// On Step 5 partial failure, follows the footer's displayed Home button when Home is permitted so explicit activation of `Retry failed` stays distinct.
+pub fn unfocused_return_action(onboarding: &GuiOnboarding) -> GuiAction {
+    let step_id = active_step_id(onboarding);
+    let finish = &onboarding.finish;
+    if step_id == "extras"
+        && finish.phase == OnboardingFinishPhase::Failed
+        && finish_home_label(finish).is_some()
+    {
+        return open_home_action();
+    }
+    primary_action(onboarding)
+}
+
+/// Returns true when `finish.recovery_text` should render alongside checklist rows.
+/// Always shown on `Completed` (e.g. `after.exs` effective safety override notes); on `Failed`, suppressed only when it exactly equals a failed task's inline detail.
+pub fn should_show_recovery_text(
+    finish: &OnboardingFinishResult,
+    tasks: &[OnboardingFinishTask],
+) -> bool {
+    let recovery = strip_backticks(&decode_utf8(&finish.recovery_text));
+    if recovery.is_empty() {
+        return false;
+    }
+    match finish.phase {
+        OnboardingFinishPhase::Completed => true,
+        OnboardingFinishPhase::Failed => !tasks.iter().any(|t| {
+            t.status == OnboardingFinishTaskStatus::Failed
+                && strip_backticks(&decode_utf8(&t.detail)) == recovery
+        }),
+        _ => false,
+    }
+}
+
+/// Returns true when Step 5 must display BEAM's restart summary banner.
+pub fn extras_restart_required(
+    finish: &OnboardingFinishResult,
+    tasks: &[OnboardingFinishTask],
+) -> bool {
+    finish.apply_outcome == OnboardingApplyOutcome::SavedForNextLaunch
+        || tasks
+            .iter()
+            .any(|t| t.status == OnboardingFinishTaskStatus::SavedForNextLaunch)
+}
+
+/// Default Seatbelt/bwrap tooltip copy used only if BEAM sends an empty tooltip string.
+const DEFAULT_SANDBOX_TOOLTIP: &str = "OS sandboxing confines agent shell commands using Seatbelt (sandbox-exec) on macOS or Bubblewrap (bwrap) on Linux.";
 
 /// Returns true when the `+ Add server` button should be enabled.
 pub fn is_add_remote_enabled(
@@ -1215,10 +1433,40 @@ struct OnboardingInner {
     integrations_remote_chips_box: gtk::FlowBox,
     integrations_config_scroller: gtk::ScrolledWindow,
     integrations_config_card_host: gtk::Box,
+    // Step 5: Extras persistent controls and ON FINISH checklist
+    extras_grid: gtk::Grid,
+    extras_left: gtk::Box,
+    extras_right: gtk::Box,
+    extras_top_cards_grid: gtk::Grid,
+    extras_cli_card: gtk::Box,
+    extras_cli_toggle_btn: gtk::Button,
+    extras_cli_checkbox_host: gtk::Box,
+    extras_cli_installed_badge: gtk::Label,
+    extras_cli_status_label: gtk::Label,
+    extras_safety_card: gtk::Box,
+    extras_sandbox_toggle_btn: gtk::Button,
+    extras_sandbox_checkbox_host: gtk::Box,
+    extras_sandbox_info_icon: gtk::DrawingArea,
+    extras_approval_btns: [gtk::Button; 2],
+    extras_approval_preserved_label: gtk::Label,
+    extras_sandbox_status_label: gtk::Label,
+    extras_source_btns: [gtk::Button; 2],
+    extras_extensions_list: gtk::Box,
+    extras_ext_source_note_label: gtk::Label,
+    extras_config_scroller: gtk::ScrolledWindow,
+    extras_config_card_host: gtk::Box,
+    extras_checklist_box: gtk::Box,
+    extras_checklist_heading_label: gtk::Label,
+    extras_checklist_ready_label: gtk::Label,
+    extras_checklist_rows_box: gtk::Box,
+    extras_restart_banner: gtk::Box,
+    extras_restart_label: gtk::Label,
     // Bottom pinned zone
+    extras_footer_status_box: gtk::Box,
     footer_hints: gtk::Box,
     back_btn: gtk::Button,
     back_box: gtk::Box,
+    footer_retry_btn: gtk::Button,
     next_btn: gtk::Button,
     next_box: gtk::Box,
     // State guards
@@ -1237,6 +1485,7 @@ struct OnboardingInner {
     applying_ai_text: Cell<bool>,
     applying_ai_providers: Cell<bool>,
     applying_integrations_text: Cell<bool>,
+    next_btn_is_home: Cell<bool>,
     copy_feedback_gen: Cell<u64>,
     copy_feedback_active: Cell<bool>,
     copy_buttons: RefCell<Vec<glib::WeakRef<gtk::Button>>>,
@@ -1245,12 +1494,14 @@ struct OnboardingInner {
     last_ai_provider_labels: RefCell<Vec<String>>,
     last_ai_twist_key: RefCell<String>,
     last_integrations_twist_key: RefCell<String>,
+    last_extras_twist_key: RefCell<String>,
     last_remote_host_ids: RefCell<Vec<Vec<u8>>>,
     last_gateway_url: RefCell<String>,
     ai_plugin_buttons: RefCell<Vec<(Vec<u8>, gtk::Button)>>,
     ai_gateway_model_buttons: RefCell<Vec<(Vec<u8>, gtk::Button)>>,
     integrations_harness_buttons: RefCell<Vec<(Vec<u8>, gtk::Button)>>,
     integrations_remote_remove_buttons: RefCell<Vec<(Vec<u8>, gtk::Button)>>,
+    extras_extension_buttons: RefCell<Vec<(Vec<u8>, gtk::Button)>>,
     last_font_labels: RefCell<Vec<String>>,
     last_font_values: RefCell<Vec<String>>,
     last_font_size: Cell<u8>,
@@ -2382,6 +2633,392 @@ impl OnboardingSurface {
             false,
         );
 
+        // Step 5: Extras 12-column grid (7:5 wide, stacked below 840 px)
+        let extras_grid = gtk::Grid::builder()
+            .column_homogeneous(true)
+            .column_spacing(0)
+            .row_spacing(metrics::onboarding::COLUMN_GAP_PX as i32)
+            .valign(gtk::Align::Start)
+            .hexpand(true)
+            .visible(false)
+            .build();
+        let extras_left = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::LG as i32)
+            .hexpand(true)
+            .build();
+        let extras_right = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(0)
+            .hexpand(true)
+            .build();
+
+        let extras_head_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .build();
+        extras_head_box.append(
+            &gtk::Label::builder()
+                .label("Final touches and safety defaults")
+                .xalign(0.0)
+                .wrap(true)
+                .css_classes(["minga-onboarding-heading"])
+                .build(),
+        );
+        extras_head_box.append(
+            &gtk::Label::builder()
+                .label("Review your shell command, agent safety posture, and optional editor extensions before launching Home.")
+                .xalign(0.0)
+                .wrap(true)
+                .css_classes(["minga-onboarding-lead"])
+                .build(),
+        );
+        extras_left.append(&extras_head_box);
+
+        // Two side-by-side compact top cards (stack vertically below 840 px)
+        let extras_top_cards_grid = gtk::Grid::builder()
+            .column_homogeneous(true)
+            .column_spacing(0)
+            .row_spacing(10)
+            .hexpand(true)
+            .build();
+
+        // Top Card 1: Install minga CLI
+        let extras_cli_card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::MD as i32)
+            .hexpand(true)
+            .css_classes(["minga-onboarding-extras-top-card"])
+            .build();
+        let cli_hdr = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        cli_hdr.append(
+            &gtk::Label::builder()
+                .label("Install minga CLI")
+                .xalign(0.0)
+                .hexpand(true)
+                .wrap(true)
+                .css_classes(["minga-onboarding-ai-title"])
+                .build(),
+        );
+        let extras_cli_toggle_btn = gtk::Button::builder()
+            .accessible_role(gtk::AccessibleRole::Checkbox)
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-onboarding-extras-check-btn"])
+            .build();
+        extras_cli_toggle_btn
+            .update_property(&[gtk::accessible::Property::Label("Install minga CLI")]);
+        let extras_cli_checkbox_host = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .valign(gtk::Align::Center)
+            .build();
+        extras_cli_checkbox_host.append(&build_checkbox_box(false));
+        extras_cli_toggle_btn.set_child(Some(&extras_cli_checkbox_host));
+        let extras_cli_installed_badge = gtk::Label::builder()
+            .label("Installed")
+            .single_line_mode(true)
+            .valign(gtk::Align::Center)
+            .css_classes([
+                "minga-onboarding-extras-badge",
+                "minga-onboarding-extras-badge-done",
+            ])
+            .visible(false)
+            .build();
+        cli_hdr.append(&extras_cli_toggle_btn);
+        cli_hdr.append(&extras_cli_installed_badge);
+        extras_cli_card.append(&cli_hdr);
+        extras_cli_card.append(
+            &gtk::Label::builder()
+                .label("Symlinks minga into PATH for minga . and minga mcp.")
+                .xalign(0.0)
+                .wrap(true)
+                .css_classes(["minga-onboarding-ai-meta"])
+                .build(),
+        );
+        let extras_cli_status_label = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["minga-onboarding-ai-meta"])
+            .visible(false)
+            .build();
+        extras_cli_card.append(&extras_cli_status_label);
+
+        // Top Card 2: Agent safety
+        let extras_safety_card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::MD as i32)
+            .hexpand(true)
+            .css_classes(["minga-onboarding-extras-top-card"])
+            .build();
+        let safety_hdr = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::SM as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        safety_hdr.append(
+            &gtk::Label::builder()
+                .label("Agent safety")
+                .xalign(0.0)
+                .hexpand(true)
+                .single_line_mode(true)
+                .ellipsize(pango::EllipsizeMode::End)
+                .css_classes(["minga-onboarding-ai-title"])
+                .build(),
+        );
+        let extras_sandbox_toggle_btn = gtk::Button::builder()
+            .accessible_role(gtk::AccessibleRole::Checkbox)
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-onboarding-extras-check-btn"])
+            .build();
+        extras_sandbox_toggle_btn
+            .update_property(&[gtk::accessible::Property::Label("OS Sandbox")]);
+        let sandbox_btn_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::SM as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        let extras_sandbox_checkbox_host = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .valign(gtk::Align::Center)
+            .build();
+        extras_sandbox_checkbox_host.append(&build_checkbox_box(false));
+        sandbox_btn_row.append(&extras_sandbox_checkbox_host);
+        sandbox_btn_row.append(
+            &gtk::Label::builder()
+                .label("OS Sandbox")
+                .single_line_mode(true)
+                .ellipsize(pango::EllipsizeMode::End)
+                .css_classes(["minga-onboarding-ai-meta"])
+                .build(),
+        );
+        extras_sandbox_toggle_btn.set_child(Some(&sandbox_btn_row));
+        let extras_sandbox_info_icon = build_info_icon(13, DEFAULT_SANDBOX_TOOLTIP);
+        safety_hdr.append(&extras_sandbox_toggle_btn);
+        safety_hdr.append(&extras_sandbox_info_icon);
+        extras_safety_card.append(&safety_hdr);
+
+        let approval_seg_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(0)
+            .homogeneous(true)
+            .hexpand(true)
+            .overflow(gtk::Overflow::Hidden)
+            .accessible_role(gtk::AccessibleRole::RadioGroup)
+            .css_classes(["minga-onboarding-extras-approval-seg"])
+            .build();
+        approval_seg_box
+            .update_property(&[gtk::accessible::Property::Label("Agent approval policy")]);
+        let build_approval_btn = |mode: OnboardingApprovalMode, pos: i32| {
+            let lbl = approval_mode_label(mode);
+            let lbl_widget = gtk::Label::builder()
+                .label(lbl)
+                .xalign(0.5)
+                .single_line_mode(true)
+                .ellipsize(pango::EllipsizeMode::End)
+                .build();
+            let btn = gtk::Button::builder()
+                .child(&lbl_widget)
+                .hexpand(true)
+                .accessible_role(gtk::AccessibleRole::Radio)
+                .css_classes(["minga-onboarding-extras-approval-btn"])
+                .build();
+            btn.update_property(&[gtk::accessible::Property::Label(lbl)]);
+            btn.update_relation(&[
+                gtk::accessible::Relation::PosInSet(pos),
+                gtk::accessible::Relation::SetSize(2),
+            ]);
+            btn
+        };
+        let extras_approval_btns = [
+            build_approval_btn(OnboardingApprovalMode::None, 1),
+            build_approval_btn(OnboardingApprovalMode::Destructive, 2),
+        ];
+        for btn in &extras_approval_btns {
+            approval_seg_box.append(btn);
+        }
+        extras_safety_card.append(&approval_seg_box);
+
+        let extras_approval_preserved_label = gtk::Label::builder()
+            .label("Preserving your existing approval policy (:all) until you choose one above.")
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["minga-onboarding-ai-meta"])
+            .visible(false)
+            .build();
+        extras_safety_card.append(&extras_approval_preserved_label);
+
+        let extras_sandbox_status_label = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["minga-onboarding-extras-sandbox-unavailable"])
+            .visible(false)
+            .build();
+        extras_safety_card.append(&extras_sandbox_status_label);
+
+        place_extras_top_cards(
+            &extras_top_cards_grid,
+            &extras_cli_card,
+            &extras_safety_card,
+            false,
+            false,
+        );
+        extras_left.append(&extras_top_cards_grid);
+
+        // Optional editor extensions card
+        let extras_ext_card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(10)
+            .css_classes(["minga-onboarding-extras-ext-card"])
+            .build();
+        let ext_hdr = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        ext_hdr.append(
+            &gtk::Label::builder()
+                .label("Optional editor extensions")
+                .xalign(0.0)
+                .hexpand(true)
+                .wrap(true)
+                .css_classes(["minga-onboarding-ai-title"])
+                .build(),
+        );
+        let source_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        source_row.append(
+            &gtk::Label::builder()
+                .label("Install via")
+                .single_line_mode(true)
+                .ellipsize(pango::EllipsizeMode::End)
+                .css_classes(["minga-onboarding-ai-meta"])
+                .build(),
+        );
+        let source_seg_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(0)
+            .valign(gtk::Align::Center)
+            .overflow(gtk::Overflow::Hidden)
+            .accessible_role(gtk::AccessibleRole::RadioGroup)
+            .css_classes(["minga-onboarding-extras-source-seg"])
+            .build();
+        source_seg_box.update_property(&[gtk::accessible::Property::Label("Extension source")]);
+        let build_source_btn = |source: OnboardingExtensionSource, pos: i32| {
+            let lbl = extension_source_label(source);
+            let btn = gtk::Button::builder()
+                .label(lbl)
+                .accessible_role(gtk::AccessibleRole::Radio)
+                .css_classes(["minga-onboarding-extras-source-btn"])
+                .build();
+            btn.update_property(&[gtk::accessible::Property::Label(lbl)]);
+            btn.update_relation(&[
+                gtk::accessible::Relation::PosInSet(pos),
+                gtk::accessible::Relation::SetSize(2),
+            ]);
+            btn
+        };
+        let extras_source_btns = [
+            build_source_btn(OnboardingExtensionSource::Hex, 1),
+            build_source_btn(OnboardingExtensionSource::Git, 2),
+        ];
+        for btn in &extras_source_btns {
+            source_seg_box.append(btn);
+        }
+        source_row.append(&source_seg_box);
+        ext_hdr.append(&source_row);
+        extras_ext_card.append(&ext_hdr);
+
+        let extras_extensions_list = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::SM as i32)
+            .build();
+        extras_ext_card.append(&extras_extensions_list);
+
+        let extras_ext_source_note_label = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["minga-onboarding-ai-meta"])
+            .visible(false)
+            .build();
+        extras_ext_card.append(&extras_ext_source_note_label);
+        extras_left.append(&extras_ext_card);
+
+        // Right column: config.exs Twist preview (hugging short content) + borderless ON FINISH checklist
+        let extras_config_scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .propagate_natural_height(true)
+            .propagate_natural_width(false)
+            .max_content_height(380)
+            .hexpand(true)
+            .build();
+        let extras_config_card_host = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(0)
+            .build();
+        extras_config_scroller.set_child(Some(&extras_config_card_host));
+        extras_right.append(&extras_config_scroller);
+
+        let extras_checklist_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::SM as i32)
+            .css_classes(["minga-onboarding-extras-checklist"])
+            .visible(false)
+            .build();
+        let checklist_hdr = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        let extras_checklist_heading_label = gtk::Label::builder()
+            .label("ON FINISH")
+            .xalign(0.0)
+            .hexpand(true)
+            .wrap(true)
+            .css_classes(["minga-onboarding-extras-checklist-header"])
+            .build();
+        let extras_checklist_ready_label = gtk::Label::builder()
+            .label("Ready for Home")
+            .single_line_mode(true)
+            .css_classes(["minga-onboarding-ai-meta"])
+            .visible(false)
+            .build();
+        checklist_hdr.append(&extras_checklist_heading_label);
+        checklist_hdr.append(&extras_checklist_ready_label);
+        extras_checklist_box.append(&checklist_hdr);
+
+        let extras_checklist_rows_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::SM as i32)
+            .accessible_role(gtk::AccessibleRole::List)
+            .build();
+        extras_checklist_rows_box
+            .update_property(&[gtk::accessible::Property::Label("On finish tasks")]);
+        extras_checklist_box.append(&extras_checklist_rows_box);
+
+        let extras_restart_banner = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::SM as i32)
+            .css_classes(["minga-onboarding-extras-restart-banner"])
+            .visible(false)
+            .build();
+        let extras_restart_label = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .hexpand(true)
+            .build();
+        extras_restart_banner.append(&extras_restart_label);
+        extras_checklist_box.append(&extras_restart_banner);
+        extras_right.append(&extras_checklist_box);
+
+        place_two_columns(&extras_grid, &extras_left, &extras_right, false, false);
+
         let fallback_step_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(metrics::spacing::MD as i32)
@@ -2392,6 +3029,7 @@ impl OnboardingSurface {
         body_inner.append(&appearance_grid);
         body_inner.append(&ai_grid);
         body_inner.append(&integrations_grid);
+        body_inner.append(&extras_grid);
         body_inner.append(&fallback_step_box);
         body_outer.append(&body_inner);
         scroller.set_child(Some(&body_outer));
@@ -2414,6 +3052,12 @@ impl OnboardingSurface {
             .spacing(14)
             .valign(gtk::Align::Center)
             .build();
+        let extras_footer_status_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::SM as i32)
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
         let footer_spacer = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .hexpand(true)
@@ -2433,6 +3077,11 @@ impl OnboardingSurface {
             .valign(gtk::Align::Center)
             .build();
         back_btn.set_child(Some(&back_box));
+        let footer_retry_btn = gtk::Button::builder()
+            .label("Retry failed")
+            .css_classes(["minga-onboarding-btn-secondary"])
+            .visible(false)
+            .build();
         let next_btn = gtk::Button::builder()
             .css_classes(["minga-onboarding-btn-primary"])
             .build();
@@ -2442,8 +3091,10 @@ impl OnboardingSurface {
             .valign(gtk::Align::Center)
             .build();
         next_btn.set_child(Some(&next_box));
+        footer_btns.append(&footer_retry_btn);
         footer_btns.append(&next_btn);
         footer_inner.append(&back_btn);
+        footer_inner.append(&extras_footer_status_box);
         footer_inner.append(&footer_hints);
         footer_inner.append(&footer_spacer);
         footer_inner.append(&footer_btns);
@@ -2556,9 +3207,38 @@ impl OnboardingSurface {
             integrations_remote_chips_box,
             integrations_config_scroller,
             integrations_config_card_host,
+            extras_grid,
+            extras_left,
+            extras_right,
+            extras_top_cards_grid,
+            extras_cli_card,
+            extras_cli_toggle_btn,
+            extras_cli_checkbox_host,
+            extras_cli_installed_badge,
+            extras_cli_status_label,
+            extras_safety_card,
+            extras_sandbox_toggle_btn,
+            extras_sandbox_checkbox_host,
+            extras_sandbox_info_icon,
+            extras_approval_btns,
+            extras_approval_preserved_label,
+            extras_sandbox_status_label,
+            extras_source_btns,
+            extras_extensions_list,
+            extras_ext_source_note_label,
+            extras_config_scroller,
+            extras_config_card_host,
+            extras_checklist_box,
+            extras_checklist_heading_label,
+            extras_checklist_ready_label,
+            extras_checklist_rows_box,
+            extras_restart_banner,
+            extras_restart_label,
+            extras_footer_status_box,
             footer_hints,
             back_btn,
             back_box,
+            footer_retry_btn,
             next_btn,
             next_box,
             pane_width: Cell::new(0),
@@ -2576,6 +3256,7 @@ impl OnboardingSurface {
             applying_ai_text: Cell::new(false),
             applying_ai_providers: Cell::new(false),
             applying_integrations_text: Cell::new(false),
+            next_btn_is_home: Cell::new(false),
             copy_feedback_gen: Cell::new(0),
             copy_feedback_active: Cell::new(false),
             copy_buttons: RefCell::new(Vec::new()),
@@ -2584,12 +3265,14 @@ impl OnboardingSurface {
             last_ai_provider_labels: RefCell::new(Vec::new()),
             last_ai_twist_key: RefCell::new(String::new()),
             last_integrations_twist_key: RefCell::new(String::new()),
+            last_extras_twist_key: RefCell::new(String::new()),
             last_remote_host_ids: RefCell::new(Vec::new()),
             last_gateway_url: RefCell::new(String::new()),
             ai_plugin_buttons: RefCell::new(Vec::new()),
             ai_gateway_model_buttons: RefCell::new(Vec::new()),
             integrations_harness_buttons: RefCell::new(Vec::new()),
             integrations_remote_remove_buttons: RefCell::new(Vec::new()),
+            extras_extension_buttons: RefCell::new(Vec::new()),
             last_font_labels: RefCell::new(Vec::new()),
             last_font_values: RefCell::new(Vec::new()),
             last_font_size: Cell::new(13),
@@ -2877,6 +3560,206 @@ fn place_two_columns_with_ratio(
     }
 }
 
+fn place_extras_top_cards(
+    grid: &gtk::Grid,
+    cli_card: &gtk::Box,
+    safety_card: &gtk::Box,
+    collapsed: bool,
+    reattach: bool,
+) {
+    if reattach {
+        grid.remove(cli_card);
+        grid.remove(safety_card);
+    }
+    if collapsed {
+        cli_card.set_margin_end(0);
+        safety_card.set_margin_start(0);
+        grid.attach(cli_card, 0, 0, 2, 1);
+        grid.attach(safety_card, 0, 1, 2, 1);
+    } else {
+        cli_card.set_margin_end(5);
+        safety_card.set_margin_start(5);
+        grid.attach(cli_card, 0, 0, 1, 1);
+        grid.attach(safety_card, 1, 0, 1, 1);
+    }
+}
+
+fn build_info_icon(size: i32, tooltip: &str) -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::builder()
+        .content_width(size)
+        .content_height(size)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .accessible_role(gtk::AccessibleRole::Img)
+        .css_classes(["minga-onboarding-extras-info-icon"])
+        .build();
+    area.set_tooltip_text(Some(tooltip));
+    area.update_property(&[
+        gtk::accessible::Property::Label("OS Sandbox details"),
+        gtk::accessible::Property::Description(tooltip),
+    ]);
+    area.set_draw_func(|widget, cr, w, h| {
+        let c = widget.color();
+        cr.set_source_rgba(
+            f64::from(c.red()),
+            f64::from(c.green()),
+            f64::from(c.blue()),
+            f64::from(c.alpha()),
+        );
+        let cx = f64::from(w) / 2.0;
+        let cy = f64::from(h) / 2.0;
+        let r = cx.min(cy) - 1.0;
+        cr.set_line_width(1.1);
+        cr.arc(cx, cy, r, 0.0, TAU);
+        let _ = cr.stroke();
+        cr.arc(cx, cy - r * 0.42, 0.85, 0.0, TAU);
+        let _ = cr.fill();
+        cr.set_line_cap(cairo::LineCap::Round);
+        cr.move_to(cx, cy - r * 0.06);
+        cr.line_to(cx, cy + r * 0.48);
+        let _ = cr.stroke();
+    });
+    area
+}
+
+fn build_extras_task_circle_x(size: i32, css_class: &str) -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::builder()
+        .content_width(size)
+        .content_height(size)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .css_classes([css_class])
+        .build();
+    area.set_draw_func(|widget, cr, w, h| {
+        let c = widget.color();
+        cr.set_source_rgba(
+            f64::from(c.red()),
+            f64::from(c.green()),
+            f64::from(c.blue()),
+            f64::from(c.alpha()),
+        );
+        let cx = f64::from(w) / 2.0;
+        let cy = f64::from(h) / 2.0;
+        let r = cx.min(cy) - 1.0;
+        cr.set_line_width(1.3);
+        cr.set_line_cap(cairo::LineCap::Round);
+        cr.arc(cx, cy, r, 0.0, TAU);
+        let _ = cr.stroke();
+        let d = r * 0.42;
+        cr.move_to(cx - d, cy - d);
+        cr.line_to(cx + d, cy + d);
+        cr.move_to(cx + d, cy - d);
+        cr.line_to(cx - d, cy + d);
+        let _ = cr.stroke();
+    });
+    area
+}
+
+fn build_extras_task_icon(status: OnboardingFinishTaskStatus) -> gtk::Widget {
+    let size = 12;
+    match status {
+        OnboardingFinishTaskStatus::Pending => {
+            let area = gtk::DrawingArea::builder()
+                .content_width(size)
+                .content_height(size)
+                .halign(gtk::Align::Center)
+                .valign(gtk::Align::Center)
+                .accessible_role(gtk::AccessibleRole::Presentation)
+                .css_classes(["minga-onboarding-extras-icon-pending"])
+                .build();
+            area.set_draw_func(|widget, cr, w, h| {
+                let c = widget.color();
+                cr.set_source_rgba(
+                    f64::from(c.red()),
+                    f64::from(c.green()),
+                    f64::from(c.blue()),
+                    f64::from(c.alpha()),
+                );
+                let cx = f64::from(w) / 2.0;
+                let cy = f64::from(h) / 2.0;
+                let r = cx.min(cy) - 1.2;
+                cr.set_line_width(1.35);
+                cr.arc(cx, cy, r, 0.0, TAU);
+                let _ = cr.stroke();
+            });
+            area.upcast()
+        }
+        OnboardingFinishTaskStatus::Running | OnboardingFinishTaskStatus::Background => {
+            build_orbit_indicator(size).upcast()
+        }
+        OnboardingFinishTaskStatus::Done => {
+            build_extras_check_icon(size, "minga-onboarding-extras-icon-done").upcast()
+        }
+        OnboardingFinishTaskStatus::SavedForNextLaunch => {
+            build_extras_check_icon(size, "minga-onboarding-extras-icon-warning").upcast()
+        }
+        OnboardingFinishTaskStatus::Blocked => {
+            let area = gtk::DrawingArea::builder()
+                .content_width(size)
+                .content_height(size)
+                .halign(gtk::Align::Center)
+                .valign(gtk::Align::Center)
+                .accessible_role(gtk::AccessibleRole::Presentation)
+                .css_classes(["minga-onboarding-extras-icon-blocked"])
+                .build();
+            area.set_draw_func(|widget, cr, w, h| {
+                let c = widget.color();
+                cr.set_source_rgba(
+                    f64::from(c.red()),
+                    f64::from(c.green()),
+                    f64::from(c.blue()),
+                    f64::from(c.alpha()),
+                );
+                let cx = f64::from(w) / 2.0;
+                let cy = f64::from(h) / 2.0;
+                let r = cx.min(cy) - 1.2;
+                cr.set_line_width(1.3);
+                cr.set_line_cap(cairo::LineCap::Round);
+                cr.arc(cx, cy, r, 0.0, TAU);
+                let _ = cr.stroke();
+                cr.move_to(cx - r * 0.45, cy);
+                cr.line_to(cx + r * 0.45, cy);
+                let _ = cr.stroke();
+            });
+            area.upcast()
+        }
+        OnboardingFinishTaskStatus::Failed => {
+            build_extras_task_circle_x(size, "minga-onboarding-extras-icon-failed").upcast()
+        }
+    }
+}
+
+fn build_extras_check_icon(size: i32, css_class: &str) -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::builder()
+        .content_width(size)
+        .content_height(size)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .css_classes([css_class])
+        .build();
+    area.set_draw_func(|widget, cr, w, h| {
+        let c = widget.color();
+        cr.set_source_rgba(
+            f64::from(c.red()),
+            f64::from(c.green()),
+            f64::from(c.blue()),
+            f64::from(c.alpha()),
+        );
+        cr.set_line_width(1.65);
+        cr.set_line_cap(cairo::LineCap::Round);
+        cr.set_line_join(cairo::LineJoin::Round);
+        let fw = f64::from(w);
+        let fh = f64::from(h);
+        cr.move_to(fw * 0.16, fh * 0.54);
+        cr.line_to(fw * 0.40, fh * 0.78);
+        cr.line_to(fw * 0.84, fh * 0.24);
+        let _ = cr.stroke();
+    });
+    area
+}
+
 fn horizontal_code_scroller(child: &gtk::Box) -> gtk::ScrolledWindow {
     let scroller = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Automatic)
@@ -3080,8 +3963,11 @@ impl OnboardingInner {
         self.applying_integrations_text.set(false);
         self.integrations_harness_buttons.borrow_mut().clear();
         self.integrations_remote_remove_buttons.borrow_mut().clear();
+        self.extras_extension_buttons.borrow_mut().clear();
         self.last_integrations_twist_key.borrow_mut().clear();
+        self.last_extras_twist_key.borrow_mut().clear();
         self.last_remote_host_ids.borrow_mut().clear();
+        self.next_btn_is_home.set(false);
         self.ai_oauth_button.borrow_mut().take();
         self.ai_plugin_buttons.borrow_mut().clear();
         self.ai_gateway_model_buttons.borrow_mut().clear();
@@ -3353,9 +4239,19 @@ impl OnboardingInner {
 
         // Next / Finish button (or post-save Retry / Open Home)
         let weak = Rc::downgrade(self);
+        self.footer_retry_btn.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.sink.action(retry_failed_action());
+            }
+        });
+        let weak = Rc::downgrade(self);
         self.next_btn.connect_clicked(move |_| {
             if let Some(inner) = weak.upgrade() {
-                let action = inner.last_payload.borrow().as_ref().map(primary_action);
+                let action = if inner.next_btn_is_home.get() {
+                    Some(open_home_action())
+                } else {
+                    inner.last_payload.borrow().as_ref().map(primary_action)
+                };
                 if let Some(action) = action {
                     inner.sink.action(action);
                 }
@@ -3536,6 +4432,90 @@ impl OnboardingInner {
 
         self.connect_ai_signals();
         self.connect_integrations_signals();
+        self.connect_extras_signals();
+    }
+
+    fn connect_extras_signals(self: &Rc<Self>) {
+        // Install minga CLI checkbox toggle
+        let weak = Rc::downgrade(self);
+        self.extras_cli_toggle_btn.connect_clicked(move |_| {
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            let next = inner.last_payload.borrow().as_ref().and_then(|p| {
+                if is_extras_editing_locked(&p.finish) || p.extras.cli_already_installed != 0 {
+                    None
+                } else {
+                    Some(p.extras.install_cli == 0)
+                }
+            });
+            if let Some(enabled) = next {
+                inner.sink.action(set_install_cli_action(enabled));
+            }
+        });
+
+        // OS Sandbox checkbox toggle
+        let weak = Rc::downgrade(self);
+        self.extras_sandbox_toggle_btn.connect_clicked(move |_| {
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            let next = inner.last_payload.borrow().as_ref().and_then(|p| {
+                if is_extras_editing_locked(&p.finish) {
+                    None
+                } else {
+                    Some(p.extras.sandbox_enabled == 0)
+                }
+            });
+            if let Some(enabled) = next {
+                inner.sink.action(set_sandbox_enabled_action(enabled));
+            }
+        });
+
+        // Agent approval mode segmented switcher (Autonomous | Ask before writes)
+        let approval_modes = [
+            OnboardingApprovalMode::None,
+            OnboardingApprovalMode::Destructive,
+        ];
+        for (btn, mode) in self.extras_approval_btns.iter().zip(approval_modes) {
+            let weak = Rc::downgrade(self);
+            btn.connect_clicked(move |_| {
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                let unlocked = inner
+                    .last_payload
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|p| !is_extras_editing_locked(&p.finish));
+                if unlocked {
+                    inner.sink.action(set_agent_approval_action(mode));
+                }
+            });
+        }
+
+        // Extension source compact header switcher (Hex | Git)
+        let sources = [
+            OnboardingExtensionSource::Hex,
+            OnboardingExtensionSource::Git,
+        ];
+        for (btn, source) in self.extras_source_btns.iter().zip(sources) {
+            let weak = Rc::downgrade(self);
+            btn.connect_clicked(move |_| {
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                let allowed = inner.last_payload.borrow().as_ref().is_some_and(|p| {
+                    let hex_ok = p.extras.extensions.is_empty()
+                        || any_extension_supports_hex(&p.extras.extensions);
+                    !is_extras_editing_locked(&p.finish)
+                        && (source != OnboardingExtensionSource::Hex || hex_ok)
+                });
+                if allowed {
+                    inner.sink.action(set_extension_source_action(source));
+                }
+            });
+        }
     }
 
     fn connect_integrations_signals(self: &Rc<Self>) {
@@ -3981,6 +4961,20 @@ impl OnboardingInner {
                 collapsed,
                 true,
             );
+            place_extras_top_cards(
+                &self.extras_top_cards_grid,
+                &self.extras_cli_card,
+                &self.extras_safety_card,
+                collapsed,
+                true,
+            );
+            place_two_columns(
+                &self.extras_grid,
+                &self.extras_left,
+                &self.extras_right,
+                collapsed,
+                true,
+            );
         }
     }
 
@@ -4046,26 +5040,12 @@ impl OnboardingInner {
             return Some(glib::Propagation::Proceed);
         }
 
-        // Preserve keyboard Tab traversal across buttons and Orca navigation.
-        if matches!(keyval, gdk::Key::Tab | gdk::Key::ISO_Left_Tab) {
-            return Some(glib::Propagation::Proceed);
-        }
-
-        // Fallback editable guard so no wizard shortcut fires while any GtkEditable holds focus.
-        if self.any_editable_has_focus() {
-            return Some(glib::Propagation::Proceed);
-        }
-
-        let is_ctrl_g = matches!(keyval, gdk::Key::g | gdk::Key::G)
-            && state.contains(gdk::ModifierType::CONTROL_MASK)
-            && !state.intersects(gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK);
-
         // Snapshot payload fields and drop the RefCell borrow before invoking `sink.action`.
         let snapshot = self.last_payload.borrow().as_ref().map(|p| {
             (
                 p.finish.phase == OnboardingFinishPhase::Running,
                 p.nav.skip_label.clone(),
-                primary_action(p),
+                unfocused_return_action(p),
                 p.nav.can_back != 0,
                 active_step_id(p),
                 p.keys.editing_model,
@@ -4079,6 +5059,20 @@ impl OnboardingInner {
         if finish_running {
             return Some(glib::Propagation::Stop);
         }
+
+        // Preserve keyboard Tab traversal across buttons and Orca navigation when idle/finished.
+        if matches!(keyval, gdk::Key::Tab | gdk::Key::ISO_Left_Tab) {
+            return Some(glib::Propagation::Proceed);
+        }
+
+        // Fallback editable guard so no wizard shortcut fires while any GtkEditable holds focus.
+        if self.any_editable_has_focus() {
+            return Some(glib::Propagation::Proceed);
+        }
+
+        let is_ctrl_g = matches!(keyval, gdk::Key::g | gdk::Key::G)
+            && state.contains(gdk::ModifierType::CONTROL_MASK)
+            && !state.intersects(gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK);
 
         if keyval == gdk::Key::Escape || is_ctrl_g {
             self.sink.action(dismiss_action(&skip_label));
@@ -4138,11 +5132,21 @@ impl OnboardingInner {
 
     fn render(self: &Rc<Self>, onboarding: &GuiOnboarding) {
         let is_initial_render = self.last_payload.borrow().is_none();
-
-        self.render_header(&onboarding.header, &onboarding.nav, &onboarding.finish);
-        self.render_step_bar(&onboarding.steps, usize::from(onboarding.step_index));
-
         let step_id = active_step_id(onboarding);
+        let running = onboarding.finish.phase == OnboardingFinishPhase::Running;
+
+        self.render_header(
+            &onboarding.header,
+            &onboarding.nav,
+            &onboarding.finish,
+            &step_id,
+        );
+        self.render_step_bar(
+            &onboarding.steps,
+            usize::from(onboarding.step_index),
+            running,
+        );
+
         if step_id != "appearance" {
             self.pending_custom_font_focus.set(false);
             *self.pending_font_selection.borrow_mut() = None;
@@ -4160,11 +5164,13 @@ impl OnboardingInner {
         self.ai_grid.set_visible(step_id == "ai");
         self.integrations_grid
             .set_visible(step_id == "integrations");
+        self.extras_grid.set_visible(step_id == "extras");
         self.fallback_step_box.set_visible(
             step_id != "keys"
                 && step_id != "appearance"
                 && step_id != "ai"
-                && step_id != "integrations",
+                && step_id != "integrations"
+                && step_id != "extras",
         );
 
         match step_id.as_str() {
@@ -4200,6 +5206,16 @@ impl OnboardingInner {
                 }
                 self.render_integrations_step(onboarding);
             }
+            "extras" => {
+                if entry_has_focus(&self.custom_font_entry)
+                    || entry_has_focus(&self.font_size_entry)
+                    || self.any_ai_editable_has_focus()
+                    || entry_has_focus(&self.integrations_remote_entry)
+                {
+                    self.release_entry_focus();
+                }
+                self.render_extras_step(onboarding);
+            }
             _ => {
                 clear_box(&self.fallback_step_box);
                 let step_label = onboarding
@@ -4224,7 +5240,12 @@ impl OnboardingInner {
             }
         }
 
-        self.render_footer(&onboarding.nav, &onboarding.finish);
+        self.render_footer(
+            &step_id,
+            &onboarding.nav,
+            &onboarding.finish,
+            &onboarding.extras.finish_tasks,
+        );
     }
 
     fn render_header(
@@ -4232,11 +5253,12 @@ impl OnboardingInner {
         header: &OnboardingHeader,
         nav: &OnboardingNav,
         finish: &OnboardingFinishResult,
+        step_id: &str,
     ) {
         let save_error = decode_utf8(&header.save_error);
         let running = finish.phase == OnboardingFinishPhase::Running;
 
-        if finish.phase != OnboardingFinishPhase::Idle {
+        if finish.phase != OnboardingFinishPhase::Idle && step_id != "extras" {
             self.error_banner.set_visible(false);
             if finish.phase == OnboardingFinishPhase::Failed {
                 self.finish_banner
@@ -4379,7 +5401,14 @@ impl OnboardingInner {
         let weak = Rc::downgrade(self);
         button.connect_clicked(move |_| {
             if let Some(inner) = weak.upgrade() {
-                inner.sink.action(select_step_action(id_bytes.clone()));
+                let running = inner
+                    .last_payload
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|p| p.finish.phase == OnboardingFinishPhase::Running);
+                if !running {
+                    inner.sink.action(select_step_action(id_bytes.clone()));
+                }
             }
         });
 
@@ -4394,7 +5423,12 @@ impl OnboardingInner {
         }
     }
 
-    fn render_step_bar(self: &Rc<Self>, steps: &[OnboardingStep], active_index: usize) {
+    fn render_step_bar(
+        self: &Rc<Self>,
+        steps: &[OnboardingStep],
+        active_index: usize,
+        finish_running: bool,
+    ) {
         let mut cards = self.step_cards.borrow_mut();
         let desired_ids: Vec<Vec<u8>> = steps.iter().map(|s| s.id.clone()).collect();
         reconcile_cards(
@@ -4408,6 +5442,7 @@ impl OnboardingInner {
 
         let total = steps.len() as i32;
         for (idx, (card, step)) in cards.iter().zip(steps.iter()).enumerate() {
+            card.button.set_sensitive(!finish_running);
             let is_current = idx == active_index;
             let is_completed = step.completed != 0 && !is_current;
             toggle_css_class(&card.button, "minga-onboarding-step-current", is_current);
@@ -5355,6 +6390,465 @@ impl OnboardingInner {
                 });
             }
         }
+    }
+
+    fn render_extras_step(self: &Rc<Self>, onboarding: &GuiOnboarding) {
+        let extras: &OnboardingExtrasSection = &onboarding.extras;
+        let finish = &onboarding.finish;
+        let running = finish.phase == OnboardingFinishPhase::Running;
+        let locked = is_extras_editing_locked(finish);
+
+        toggle_css_class(&self.extras_left, "minga-onboarding-extras-locked", running);
+
+        // 1. Install minga CLI card
+        let cli_installed = extras.cli_already_installed != 0;
+        let cli_checked = extras.install_cli != 0;
+        self.extras_cli_toggle_btn.set_visible(!cli_installed);
+        self.extras_cli_toggle_btn
+            .set_sensitive(!locked && !cli_installed);
+        self.extras_cli_installed_badge.set_visible(cli_installed);
+        clear_box(&self.extras_cli_checkbox_host);
+        self.extras_cli_checkbox_host
+            .append(&build_checkbox_box(cli_checked));
+        self.extras_cli_toggle_btn
+            .update_state(&[gtk::accessible::State::Checked(accessible_tristate(
+                cli_checked,
+            ))]);
+
+        let cli_note = strip_backticks(&decode_utf8(&extras.cli_status_note));
+        if cli_note.is_empty() {
+            set_label_if_changed(&self.extras_cli_status_label, "");
+            self.extras_cli_status_label.set_visible(false);
+        } else {
+            set_label_if_changed(&self.extras_cli_status_label, &cli_note);
+            toggle_css_class(
+                &self.extras_cli_status_label,
+                "minga-onboarding-ai-status-done",
+                cli_installed,
+            );
+            toggle_css_class(
+                &self.extras_cli_status_label,
+                "minga-onboarding-ai-meta",
+                !cli_installed,
+            );
+            self.extras_cli_status_label.set_visible(true);
+        }
+
+        // 2. Agent safety card (Autonomous first, Ask before writes second; neither selected on AllPreserved)
+        let sandbox_checked = extras.sandbox_enabled != 0;
+        self.extras_sandbox_toggle_btn.set_sensitive(!locked);
+        clear_box(&self.extras_sandbox_checkbox_host);
+        self.extras_sandbox_checkbox_host
+            .append(&build_checkbox_box(sandbox_checked));
+        self.extras_sandbox_toggle_btn
+            .update_state(&[gtk::accessible::State::Checked(accessible_tristate(
+                sandbox_checked,
+            ))]);
+
+        let tooltip = {
+            let s = strip_backticks(&decode_utf8(&extras.sandbox_tooltip));
+            if s.is_empty() {
+                DEFAULT_SANDBOX_TOOLTIP.to_owned()
+            } else {
+                s
+            }
+        };
+        self.extras_sandbox_info_icon
+            .set_tooltip_text(Some(&tooltip));
+        self.extras_sandbox_info_icon.update_property(&[
+            gtk::accessible::Property::Label("OS Sandbox details"),
+            gtk::accessible::Property::Description(&tooltip),
+        ]);
+
+        let approval_modes = [
+            OnboardingApprovalMode::None,
+            OnboardingApprovalMode::Destructive,
+        ];
+        for (btn, mode) in self.extras_approval_btns.iter().zip(approval_modes) {
+            let active = extras.approval_mode == mode;
+            btn.set_sensitive(!locked);
+            toggle_css_class(btn, "minga-onboarding-extras-seg-active", active);
+            btn.update_state(&[gtk::accessible::State::Checked(accessible_tristate(active))]);
+        }
+        self.extras_approval_preserved_label
+            .set_visible(extras.approval_mode == OnboardingApprovalMode::AllPreserved);
+
+        let sandbox_note = strip_backticks(&decode_utf8(&extras.sandbox_status_note));
+        if extras.sandbox_available == 0 && !sandbox_note.is_empty() {
+            set_label_if_changed(&self.extras_sandbox_status_label, &sandbox_note);
+            self.extras_sandbox_status_label.set_visible(true);
+        } else {
+            set_label_if_changed(&self.extras_sandbox_status_label, "");
+            self.extras_sandbox_status_label.set_visible(false);
+        }
+
+        // 3. Optional editor extensions card (compact 24 px Hex | Git switcher + borderless rows)
+        let all_non_hex =
+            !extras.extensions.is_empty() && !any_extension_supports_hex(&extras.extensions);
+        let hex_supported = !all_non_hex;
+        let effective_source = effective_extension_source(extras);
+        let sources = [
+            OnboardingExtensionSource::Hex,
+            OnboardingExtensionSource::Git,
+        ];
+        for (btn, source) in self.extras_source_btns.iter().zip(sources) {
+            let is_hex = source == OnboardingExtensionSource::Hex;
+            let active = effective_source == source && (!is_hex || hex_supported);
+            btn.set_sensitive(!locked && (!is_hex || hex_supported));
+            toggle_css_class(btn, "minga-onboarding-extras-seg-active", active);
+            btn.update_state(&[gtk::accessible::State::Checked(accessible_tristate(active))]);
+        }
+
+        let focused_ext_id = self
+            .extras_extension_buttons
+            .borrow()
+            .iter()
+            .find(|(_, btn)| btn.has_focus() || btn.is_focus())
+            .map(|(id, _)| id.clone());
+        self.extras_extension_buttons.borrow_mut().clear();
+        clear_box(&self.extras_extensions_list);
+
+        let mut focus_ext_btn: Option<gtk::Button> = None;
+        let show_git_only_hint = effective_source == OnboardingExtensionSource::Hex || all_non_hex;
+        let mut shared_note: Option<String> = None;
+
+        for ext in &extras.extensions {
+            let btn = self.build_extras_extension_row(
+                ext,
+                locked,
+                show_git_only_hint && ext.supports_hex == 0,
+            );
+            if focused_ext_id.as_deref() == Some(ext.id.as_slice()) {
+                focus_ext_btn = Some(btn.clone());
+            }
+            if shared_note.is_none() && ext.supports_hex == 0 {
+                let note = strip_backticks(&decode_utf8(&ext.supported_sources_note));
+                if !note.is_empty() {
+                    shared_note = Some(note);
+                }
+            }
+            self.extras_extension_buttons
+                .borrow_mut()
+                .push((ext.id.clone(), btn.clone()));
+            self.extras_extensions_list.append(&btn);
+        }
+        if let Some(btn) = focus_ext_btn {
+            self.applying_focus.set(true);
+            btn.grab_focus();
+            self.applying_focus.set(false);
+        }
+
+        if all_non_hex && let Some(note) = shared_note {
+            set_label_if_changed(&self.extras_ext_source_note_label, &note);
+            self.extras_ext_source_note_label.set_visible(true);
+        } else {
+            set_label_if_changed(&self.extras_ext_source_note_label, "");
+            self.extras_ext_source_note_label.set_visible(false);
+        }
+
+        // 4. Right column: config.exs Twist preview (hugging short content)
+        let effective_family = effective_preview_font_family(&onboarding.appearance);
+        let family_list = code_font_family_list(&effective_family);
+        let size = clamp_font_size(i32::from(onboarding.appearance.font_size));
+        let lig_enabled = onboarding.appearance.font_ligatures != 0;
+
+        clear_box(&self.extras_config_card_host);
+        if onboarding.config_preview_lines.is_empty() {
+            self.extras_config_scroller.set_visible(false);
+        } else {
+            self.extras_config_scroller.set_visible(true);
+            self.extras_config_card_host
+                .append(&self.build_config_preview_card(
+                    &onboarding.header,
+                    &onboarding.config_preview_lines,
+                    &family_list,
+                    size,
+                    lig_enabled,
+                ));
+            let twist_lines = onboarding
+                .config_preview_lines
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| l.is_active_step != 0 || l.twist_kind != OnboardingTwistKind::None)
+                .map(|(i, l)| format!("{i}:{}", l.line_number))
+                .collect::<Vec<_>>()
+                .join(",");
+            let twist_key = format!("extras:{twist_lines}");
+            if !twist_lines.is_empty() && *self.last_extras_twist_key.borrow() != twist_key {
+                *self.last_extras_twist_key.borrow_mut() = twist_key;
+                let lines = onboarding.config_preview_lines.clone();
+                let scroller = self.extras_config_scroller.clone();
+                glib::idle_add_local_once(move || {
+                    let vadj = scroller.vadjustment();
+                    let line_h = f64::from(size) + 8.0;
+                    if let Some(target) =
+                        active_twist_scroll_offset(&lines, line_h, vadj.page_size())
+                    {
+                        let max_val = (vadj.upper() - vadj.page_size()).max(0.0);
+                        vadj.set_value(target.clamp(0.0, max_val));
+                    }
+                });
+            }
+        }
+
+        // 5. Right column: compact borderless ON FINISH checklist + restart summary banner
+        self.render_extras_checklist(finish, &extras.finish_tasks);
+    }
+
+    fn build_extras_extension_row(
+        self: &Rc<Self>,
+        ext: &OnboardingExtensionOption,
+        locked: bool,
+        show_git_only_tag: bool,
+    ) -> gtk::Button {
+        let selected = ext.selected != 0;
+        let label_text = decode_utf8(&ext.label);
+        let note = strip_backticks(&decode_utf8(&ext.supported_sources_note));
+
+        let btn = gtk::Button::builder()
+            .accessible_role(gtk::AccessibleRole::Checkbox)
+            .sensitive(!locked)
+            .halign(gtk::Align::Fill)
+            .hexpand(true)
+            .css_classes(["minga-onboarding-extras-check-btn"])
+            .build();
+        if selected {
+            btn.add_css_class("minga-onboarding-extras-check-selected");
+        }
+        let desc = if show_git_only_tag && !note.is_empty() {
+            note.as_str()
+        } else if ext.recommended != 0 {
+            "Recommended"
+        } else {
+            ""
+        };
+        update_accessible_label_and_description(&btn, &label_text, desc);
+        btn.update_state(&[gtk::accessible::State::Checked(accessible_tristate(
+            selected,
+        ))]);
+        if !note.is_empty() && ext.supports_hex == 0 {
+            btn.set_tooltip_text(Some(&note));
+        }
+
+        let row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(10)
+            .valign(gtk::Align::Center)
+            .build();
+        row.append(&build_checkbox_box(selected));
+        row.append(
+            &gtk::Label::builder()
+                .label(&label_text)
+                .xalign(0.0)
+                .single_line_mode(true)
+                .ellipsize(pango::EllipsizeMode::End)
+                .build(),
+        );
+        if ext.recommended != 0 {
+            row.append(
+                &gtk::Label::builder()
+                    .label("Recommended")
+                    .single_line_mode(true)
+                    .css_classes(["minga-onboarding-extras-badge"])
+                    .build(),
+            );
+        }
+        if show_git_only_tag {
+            row.append(
+                &gtk::Label::builder()
+                    .label("Git only")
+                    .single_line_mode(true)
+                    .css_classes(["minga-onboarding-extras-badge"])
+                    .build(),
+            );
+        }
+        btn.set_child(Some(&row));
+
+        let ext_id = ext.id.clone();
+        let weak = Rc::downgrade(self);
+        btn.connect_clicked(move |_| {
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            let unlocked = inner
+                .last_payload
+                .borrow()
+                .as_ref()
+                .is_some_and(|p| !is_extras_editing_locked(&p.finish));
+            if unlocked {
+                inner.sink.action(toggle_extension_action(ext_id.clone()));
+            }
+        });
+        btn
+    }
+
+    fn render_extras_checklist(
+        &self,
+        finish: &OnboardingFinishResult,
+        tasks: &[OnboardingFinishTask],
+    ) {
+        let show = !tasks.is_empty() || finish.phase != OnboardingFinishPhase::Idle;
+        self.extras_checklist_box.set_visible(show);
+        if !show {
+            return;
+        }
+
+        let (heading_text, heading_class) = finish_checklist_heading(finish);
+        set_label_if_changed(&self.extras_checklist_heading_label, heading_text);
+        self.extras_checklist_heading_label
+            .remove_css_class("minga-onboarding-extras-checklist-header");
+        self.extras_checklist_heading_label
+            .remove_css_class("minga-onboarding-extras-checklist-header-failed");
+        self.extras_checklist_heading_label
+            .remove_css_class("minga-onboarding-extras-checklist-header-done");
+        self.extras_checklist_heading_label
+            .add_css_class(heading_class);
+
+        let ready_for_home =
+            finish.phase == OnboardingFinishPhase::Completed && finish.can_open_home != 0;
+        self.extras_checklist_ready_label
+            .set_visible(ready_for_home);
+
+        clear_box(&self.extras_checklist_rows_box);
+        for task in tasks {
+            let a11y_label = finish_task_accessible_label(task);
+            let wrapper = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(2)
+                .accessible_role(gtk::AccessibleRole::ListItem)
+                .build();
+            wrapper.update_property(&[gtk::accessible::Property::Label(&a11y_label)]);
+            let row = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(metrics::spacing::MD as i32)
+                .valign(gtk::Align::Center)
+                .build();
+            row.append(&build_extras_task_icon(task.status));
+
+            let label_class = match task.status {
+                OnboardingFinishTaskStatus::Done
+                | OnboardingFinishTaskStatus::SavedForNextLaunch => {
+                    "minga-onboarding-extras-task-label"
+                }
+                OnboardingFinishTaskStatus::Failed => "minga-onboarding-extras-task-label-failed",
+                _ => "minga-onboarding-extras-task-label-muted",
+            };
+            row.append(
+                &gtk::Label::builder()
+                    .label(strip_backticks(&decode_utf8(&task.label)))
+                    .xalign(0.0)
+                    .wrap(true)
+                    .hexpand(true)
+                    .css_classes([label_class])
+                    .build(),
+            );
+
+            match task.status {
+                OnboardingFinishTaskStatus::Running => {
+                    row.append(
+                        &gtk::Label::builder()
+                            .label("running")
+                            .single_line_mode(true)
+                            .css_classes(["minga-onboarding-extras-task-meta"])
+                            .build(),
+                    );
+                }
+                OnboardingFinishTaskStatus::Background => {
+                    row.append(
+                        &gtk::Label::builder()
+                            .label("background")
+                            .single_line_mode(true)
+                            .css_classes(["minga-onboarding-extras-badge"])
+                            .build(),
+                    );
+                }
+                OnboardingFinishTaskStatus::SavedForNextLaunch => {
+                    row.append(
+                        &gtk::Label::builder()
+                            .label("Saved for next launch")
+                            .single_line_mode(true)
+                            .css_classes([
+                                "minga-onboarding-extras-badge",
+                                "minga-onboarding-extras-badge-warning",
+                            ])
+                            .build(),
+                    );
+                }
+                OnboardingFinishTaskStatus::Blocked => {
+                    row.append(
+                        &gtk::Label::builder()
+                            .label("blocked")
+                            .single_line_mode(true)
+                            .css_classes([
+                                "minga-onboarding-extras-badge",
+                                "minga-onboarding-extras-badge-blocked",
+                            ])
+                            .build(),
+                    );
+                }
+                _ => {}
+            }
+            wrapper.append(&row);
+
+            let detail = strip_backticks(&decode_utf8(&task.detail));
+            if task.status == OnboardingFinishTaskStatus::Failed && !detail.is_empty() {
+                wrapper.append(
+                    &gtk::Label::builder()
+                        .label(&detail)
+                        .xalign(0.0)
+                        .wrap(true)
+                        .css_classes(["minga-onboarding-extras-task-error"])
+                        .build(),
+                );
+            } else if task.status == OnboardingFinishTaskStatus::Blocked && !detail.is_empty() {
+                wrapper.append(
+                    &gtk::Label::builder()
+                        .label(&detail)
+                        .xalign(0.0)
+                        .wrap(true)
+                        .css_classes(["minga-onboarding-extras-task-detail"])
+                        .build(),
+                );
+            }
+
+            self.extras_checklist_rows_box.append(&wrapper);
+        }
+
+        // Show recovery_text on Completed (e.g. after.exs override note) and on Failed unless it
+        // exactly matches a failed task row's inline detail.
+        if should_show_recovery_text(finish, tasks) {
+            let recovery = strip_backticks(&decode_utf8(&finish.recovery_text));
+            if finish.phase == OnboardingFinishPhase::Completed {
+                let note_box = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Horizontal)
+                    .spacing(metrics::spacing::SM as i32)
+                    .css_classes(["minga-onboarding-extras-restart-banner"])
+                    .build();
+                note_box.append(
+                    &gtk::Label::builder()
+                        .label(&recovery)
+                        .xalign(0.0)
+                        .wrap(true)
+                        .hexpand(true)
+                        .build(),
+                );
+                self.extras_checklist_rows_box.append(&note_box);
+            } else {
+                self.extras_checklist_rows_box.append(
+                    &gtk::Label::builder()
+                        .label(&recovery)
+                        .xalign(0.0)
+                        .wrap(true)
+                        .css_classes(["minga-onboarding-extras-task-error"])
+                        .build(),
+                );
+            }
+        }
+
+        let restart_summary = strip_backticks(&decode_utf8(&finish.restart_summary));
+        let show_restart = !restart_summary.is_empty() && extras_restart_required(finish, tasks);
+        set_label_if_changed(&self.extras_restart_label, &restart_summary);
+        self.extras_restart_banner.set_visible(show_restart);
     }
 
     fn build_integrations_harness_row(
@@ -6510,8 +8004,109 @@ impl OnboardingInner {
         });
     }
 
-    fn render_footer(&self, nav: &OnboardingNav, finish: &OnboardingFinishResult) {
+    fn render_footer(
+        &self,
+        step_id: &str,
+        nav: &OnboardingNav,
+        finish: &OnboardingFinishResult,
+        tasks: &[OnboardingFinishTask],
+    ) {
         let running = finish.phase == OnboardingFinishPhase::Running;
+        if step_id == "extras" && finish.phase != OnboardingFinishPhase::Idle {
+            self.back_btn.set_visible(false);
+            self.footer_hints.set_visible(false);
+            clear_box(&self.extras_footer_status_box);
+            if let Some((status_text, status_class)) = footer_status_summary(finish, tasks) {
+                if finish.phase == OnboardingFinishPhase::Failed {
+                    self.extras_footer_status_box
+                        .append(&build_extras_task_circle_x(
+                            12,
+                            "minga-onboarding-extras-icon-failed",
+                        ));
+                }
+                self.extras_footer_status_box.append(
+                    &gtk::Label::builder()
+                        .label(&status_text)
+                        .single_line_mode(true)
+                        .css_classes([status_class])
+                        .build(),
+                );
+                self.extras_footer_status_box.set_visible(true);
+            } else {
+                self.extras_footer_status_box.set_visible(false);
+            }
+
+            match finish.phase {
+                OnboardingFinishPhase::Running => {
+                    self.footer_retry_btn.set_visible(false);
+                    self.next_btn_is_home.set(false);
+                    clear_box(&self.next_box);
+                    self.next_btn
+                        .update_property(&[gtk::accessible::Property::Label("Setting up…")]);
+                    self.next_box.append(
+                        &gtk::Label::builder()
+                            .label("Setting up…")
+                            .single_line_mode(true)
+                            .build(),
+                    );
+                    self.next_btn.set_sensitive(false);
+                    self.next_btn.set_visible(true);
+                }
+                OnboardingFinishPhase::Failed => {
+                    let show_retry = finish.can_retry != 0;
+                    self.footer_retry_btn.set_visible(show_retry);
+                    self.footer_retry_btn.set_sensitive(show_retry);
+                    if let Some(home_label) = finish_home_label(finish) {
+                        self.next_btn_is_home.set(true);
+                        clear_box(&self.next_box);
+                        self.next_btn
+                            .update_property(&[gtk::accessible::Property::Label(home_label)]);
+                        self.next_box.append(
+                            &gtk::Label::builder()
+                                .label(home_label)
+                                .single_line_mode(true)
+                                .build(),
+                        );
+                        self.next_box
+                            .append(&build_shortcut_box("↩", "minga-onboarding-footer-key"));
+                        self.next_btn.set_sensitive(true);
+                        self.next_btn.set_visible(true);
+                    } else {
+                        self.next_btn_is_home.set(false);
+                        self.next_btn.set_visible(false);
+                    }
+                }
+                OnboardingFinishPhase::Completed => {
+                    self.footer_retry_btn.set_visible(false);
+                    if let Some(home_label) = finish_home_label(finish) {
+                        self.next_btn_is_home.set(true);
+                        clear_box(&self.next_box);
+                        self.next_btn
+                            .update_property(&[gtk::accessible::Property::Label(home_label)]);
+                        self.next_box.append(
+                            &gtk::Label::builder()
+                                .label(home_label)
+                                .single_line_mode(true)
+                                .build(),
+                        );
+                        self.next_box
+                            .append(&build_shortcut_box("↩", "minga-onboarding-footer-key"));
+                        self.next_btn.set_sensitive(true);
+                        self.next_btn.set_visible(true);
+                    } else {
+                        self.next_btn_is_home.set(false);
+                        self.next_btn.set_visible(false);
+                    }
+                }
+                OnboardingFinishPhase::Idle => {}
+            }
+            return;
+        }
+
+        self.extras_footer_status_box.set_visible(false);
+        self.footer_retry_btn.set_visible(false);
+        self.next_btn_is_home.set(false);
+        self.next_btn.set_visible(true);
         self.back_btn.set_sensitive(!running);
         self.next_btn.set_sensitive(!running && nav.can_next != 0);
         clear_box(&self.footer_hints);
@@ -7326,6 +8921,279 @@ mod tests {
         assert_eq!(
             unavailable_harnesses_footnote(&two_unavail).as_deref(),
             Some("Install claude or codex on PATH to enable auto-register.")
+        );
+    }
+
+    #[test]
+    fn step5_outbound_actions_and_helpers() {
+        assert_eq!(
+            set_install_cli_action(true),
+            GuiAction::SurfaceAction {
+                surface_id: SURFACE_ONBOARDING,
+                offer: SINGLETON_OFFER,
+                action_id: b"set_install_cli".to_vec(),
+                row_id: 1,
+            }
+        );
+        assert_eq!(
+            set_install_cli_action(false),
+            GuiAction::SurfaceAction {
+                surface_id: SURFACE_ONBOARDING,
+                offer: SINGLETON_OFFER,
+                action_id: b"set_install_cli".to_vec(),
+                row_id: 0,
+            }
+        );
+        assert_eq!(
+            set_agent_approval_action(OnboardingApprovalMode::None),
+            GuiAction::SurfaceAction {
+                surface_id: SURFACE_ONBOARDING,
+                offer: SINGLETON_OFFER,
+                action_id: b"set_agent_approval".to_vec(),
+                row_id: 0,
+            }
+        );
+        assert_eq!(
+            set_agent_approval_action(OnboardingApprovalMode::Destructive),
+            GuiAction::SurfaceAction {
+                surface_id: SURFACE_ONBOARDING,
+                offer: SINGLETON_OFFER,
+                action_id: b"set_agent_approval".to_vec(),
+                row_id: 1,
+            }
+        );
+        assert_eq!(
+            set_sandbox_enabled_action(true),
+            GuiAction::SurfaceAction {
+                surface_id: SURFACE_ONBOARDING,
+                offer: SINGLETON_OFFER,
+                action_id: b"set_sandbox_enabled".to_vec(),
+                row_id: 1,
+            }
+        );
+        assert_eq!(
+            set_extension_source_action(OnboardingExtensionSource::Hex),
+            GuiAction::SurfaceAction {
+                surface_id: SURFACE_ONBOARDING,
+                offer: SINGLETON_OFFER,
+                action_id: b"set_extension_source".to_vec(),
+                row_id: 0,
+            }
+        );
+        assert_eq!(
+            set_extension_source_action(OnboardingExtensionSource::Git),
+            GuiAction::SurfaceAction {
+                surface_id: SURFACE_ONBOARDING,
+                offer: SINGLETON_OFFER,
+                action_id: b"set_extension_source".to_vec(),
+                row_id: 1,
+            }
+        );
+        assert_eq!(
+            toggle_extension_action("git_extended"),
+            GuiAction::SurfaceActionPayload {
+                surface_id: SURFACE_ONBOARDING,
+                offer: SINGLETON_OFFER,
+                action_id: b"toggle_extension".to_vec(),
+                row_id: 0,
+                aux_id: 0,
+                payload: b"git_extended".to_vec(),
+            }
+        );
+
+        assert_eq!(
+            approval_mode_label(OnboardingApprovalMode::None),
+            "Autonomous"
+        );
+        assert_eq!(
+            approval_mode_label(OnboardingApprovalMode::Destructive),
+            "Ask before writes"
+        );
+        assert_eq!(
+            extension_source_label(OnboardingExtensionSource::Hex),
+            "Hex"
+        );
+        assert_eq!(
+            extension_source_label(OnboardingExtensionSource::Git),
+            "Git"
+        );
+        assert_eq!(
+            strip_backticks("Use `bwrap` on Linux"),
+            "Use bwrap on Linux"
+        );
+
+        let mut finish = OnboardingFinishResult::default();
+        assert!(!is_extras_editing_locked(&finish));
+        assert_eq!(footer_status_summary(&finish, &[]), None);
+        assert_eq!(finish_checklist_heading(&finish).0, "ON FINISH");
+
+        finish.phase = OnboardingFinishPhase::Running;
+        assert!(is_extras_editing_locked(&finish));
+        assert_eq!(
+            finish_checklist_heading(&finish).0,
+            "ON FINISH · RUNNING SETUP…"
+        );
+        assert_eq!(
+            footer_status_summary(&finish, &[]).map(|(s, _)| s),
+            Some("Applying setup…".to_owned())
+        );
+
+        finish.phase = OnboardingFinishPhase::Failed;
+        finish.apply_outcome = OnboardingApplyOutcome::PartiallyApplied;
+        assert!(is_extras_editing_locked(&finish));
+        let one_fail = vec![OnboardingFinishTask {
+            id: b"cli_launcher".to_vec(),
+            label: b"Link minga CLI into PATH".to_vec(),
+            status: OnboardingFinishTaskStatus::Failed,
+            detail: b"Permission denied".to_vec(),
+        }];
+        assert_eq!(failed_task_count(&one_fail), 1);
+        assert_eq!(
+            footer_status_summary(&finish, &one_fail).map(|(s, _)| s),
+            Some("1 step failed".to_owned())
+        );
+        let two_fail = vec![
+            one_fail[0].clone(),
+            OnboardingFinishTask {
+                id: b"mcp_harnesses".to_vec(),
+                label: b"Register MCP harnesses".to_vec(),
+                status: OnboardingFinishTaskStatus::Failed,
+                detail: b"Read-only config".to_vec(),
+            },
+        ];
+        assert_eq!(
+            footer_status_summary(&finish, &two_fail).map(|(s, _)| s),
+            Some("2 steps failed".to_owned())
+        );
+
+        finish.phase = OnboardingFinishPhase::Completed;
+        finish.apply_outcome = OnboardingApplyOutcome::SavedForNextLaunch;
+        assert!(is_extras_editing_locked(&finish));
+        assert_eq!(
+            finish_checklist_heading(&finish).0,
+            "ON FINISH · SETUP COMPLETE"
+        );
+        assert_eq!(
+            footer_status_summary(&finish, &[]).map(|(s, _)| s),
+            Some("✓ Setup saved".to_owned())
+        );
+        assert!(extras_restart_required(&finish, &[]));
+
+        let no_hex = vec![OnboardingExtensionOption {
+            id: b"git_extended".to_vec(),
+            label: b"GitExtended".to_vec(),
+            recommended: 1,
+            selected: 1,
+            supports_hex: 0,
+            supported_sources_note: b"Git only".to_vec(),
+        }];
+        assert!(!any_extension_supports_hex(&no_hex));
+        let mut extras_no_hex = OnboardingExtrasSection {
+            extension_source: OnboardingExtensionSource::Hex,
+            extensions: no_hex.clone(),
+            ..Default::default()
+        };
+        assert_eq!(
+            effective_extension_source(&extras_no_hex),
+            OnboardingExtensionSource::Git
+        );
+        let with_hex = vec![OnboardingExtensionOption {
+            supports_hex: 1,
+            ..no_hex[0].clone()
+        }];
+        assert!(any_extension_supports_hex(&with_hex));
+        extras_no_hex.extensions = with_hex;
+        assert_eq!(
+            effective_extension_source(&extras_no_hex),
+            OnboardingExtensionSource::Hex
+        );
+
+        let mut rec_finish = OnboardingFinishResult {
+            phase: OnboardingFinishPhase::Failed,
+            recovery_text: b"Permission denied. Retry failed or continue to Home.".to_vec(),
+            ..Default::default()
+        };
+        let exact_task = vec![OnboardingFinishTask {
+            id: b"cli_launcher".to_vec(),
+            label: b"Install minga CLI".to_vec(),
+            status: OnboardingFinishTaskStatus::Failed,
+            detail: b"Permission denied".to_vec(),
+        }];
+        // Substring match must NOT suppress distinct recovery guidance.
+        assert!(should_show_recovery_text(&rec_finish, &exact_task));
+        rec_finish.recovery_text = b"Permission denied".to_vec();
+        // Exact equality suppresses duplicate line.
+        assert!(!should_show_recovery_text(&rec_finish, &exact_task));
+
+        // Completed override notes always render.
+        let completed_override = OnboardingFinishResult {
+            phase: OnboardingFinishPhase::Completed,
+            status_text: b"Setup saved (config override active)".to_vec(),
+            recovery_text: b"Effective agent_tool_approval is :all from config.".to_vec(),
+            ..Default::default()
+        };
+        assert_eq!(
+            footer_status_summary(&completed_override, &[]).map(|(s, _)| s),
+            Some("✓ Setup saved (config override active)".to_owned())
+        );
+        assert!(should_show_recovery_text(&completed_override, &[]));
+
+        // Unfocused Return on Step 5 partial failure follows Home when permitted.
+        let mut partial_payload = GuiOnboarding {
+            step_index: 0,
+            steps: vec![OnboardingStep {
+                id: b"extras".to_vec(),
+                ..Default::default()
+            }],
+            finish: OnboardingFinishResult {
+                phase: OnboardingFinishPhase::Failed,
+                can_retry: 1,
+                can_continue_to_home: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            unfocused_return_action(&partial_payload),
+            open_home_action()
+        );
+        partial_payload.finish.can_continue_to_home = 0;
+        assert_eq!(
+            unfocused_return_action(&partial_payload),
+            retry_failed_action()
+        );
+
+        // Task status words distinguish Pending, Done, and Failed for screen readers.
+        let pending_task = OnboardingFinishTask {
+            id: b"save_config".to_vec(),
+            label: b"Save config.exs".to_vec(),
+            status: OnboardingFinishTaskStatus::Pending,
+            detail: Vec::new(),
+        };
+        let done_task = OnboardingFinishTask {
+            status: OnboardingFinishTaskStatus::Done,
+            ..pending_task.clone()
+        };
+        let failed_task = OnboardingFinishTask {
+            status: OnboardingFinishTaskStatus::Failed,
+            detail: b"Disk full".to_vec(),
+            ..pending_task.clone()
+        };
+        assert_eq!(
+            finish_task_accessible_label(&pending_task),
+            "Save config.exs, Pending"
+        );
+        assert_eq!(
+            finish_task_accessible_label(&done_task),
+            "Save config.exs, Done"
+        );
+        assert_eq!(
+            finish_task_accessible_label(&failed_task),
+            "Save config.exs, Failed: Disk full"
+        );
+        assert_ne!(
+            finish_task_accessible_label(&pending_task),
+            finish_task_accessible_label(&done_task)
         );
     }
 }

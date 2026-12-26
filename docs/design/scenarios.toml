@@ -481,8 +481,7 @@ boards = { macos = "Chrome_Onboarding_Full.dc.html" }
 transient = true
 exits = [
   { key = "⌫", click = "Back", to = "start.onboarding.ai" },
-  { key = "↩", click = "Finish", to = "start.empty" },
-  { key = "↩ (planned)", click = "Next: Extras (planned)", to = "start.onboarding.extras" },
+  { key = "↩", click = "Next: Extras", to = "start.onboarding.extras" },
   { key = "esc", click = "Skip with defaults", to = "start.empty", back = true },
 ]
 notes = "Step 4 of the Servus. shell (#6084, #6176, #6178): Local MCP server segmented control, truthful file-backed vs CLI-backed harness rows, and remote SSH host validation."
@@ -536,10 +535,76 @@ boards = { macos = "Chrome_Onboarding_Full.dc.html" }
 transient = true
 exits = [
   { key = "⌫", click = "Back", to = "start.onboarding.integrations" },
-  { key = "↩", click = "Open Home", to = "start.empty" },
+  { key = "↩", click = "Finish", to = "start.onboarding.extras.running" },
   { key = "esc", click = "Skip with defaults", to = "start.empty", back = true },
 ]
-notes = "Step 5 of the full 5-step Servus. shell (#6084): CLI symlink, OS Sandbox and approval defaults, Hex/Git extension install, and ON FINISH running, failure (Retry failed), and success (Open Home ↩)."
+notes = "Step 5 of the full 5-step Servus. shell (#6084, #6179, #6180): CLI symlink, OS Sandbox and approval defaults, Hex/Git extension install, and pre-Finish pending ON FINISH checklist."
+
+[[scenario]]
+id = "start.onboarding.extras.running"
+journey = "start"
+title = "Servus. onboarding step 5: ON FINISH running"
+surfaces = ["onboarding", "modeline"]
+states = ["working"]
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
+status = "designed"
+boards = { macos = "Chrome_Onboarding_Full.dc.html" }
+reached_by = "pressing Finish on Step 5 while setup tasks run"
+transient = true
+exits = []
+notes = "Deterministic desktop-only capture of Step 5 while ON FINISH runs: left column, stepper, Back, Skip, and Esc are locked, with static orbit rings under Reduce Motion (#6179, #6180)."
+
+[[scenario]]
+id = "start.onboarding.extras.failed"
+journey = "start"
+title = "Servus. onboarding step 5: ON FINISH failure with Retry failed"
+surfaces = ["onboarding", "modeline"]
+states = ["failed"]
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
+status = "designed"
+boards = { macos = "Chrome_Onboarding_Full.dc.html" }
+reached_by = "a non-save task failing during Finish on Step 5"
+transient = true
+exits = [
+  { key = "↩", click = "Continue to Home", to = "start.empty" },
+]
+notes = "Deterministic desktop-only capture of Step 5 after a partial failure: shows inline task failure text, 1 step failed, Retry failed, and Continue to Home (#6179, #6180)."
+
+[[scenario]]
+id = "start.onboarding.extras.saved_for_next_launch"
+journey = "start"
+title = "Servus. onboarding step 5: Restart required"
+surfaces = ["onboarding", "modeline"]
+states = ["warning"]
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
+status = "designed"
+boards = { macos = "Chrome_Onboarding_Full.dc.html" }
+reached_by = "finishing Step 5 with extension or restart-required changes"
+transient = true
+exits = [
+  { key = "↩", click = "Open Home", to = "start.empty" },
+]
+notes = "Deterministic desktop-only capture of Step 5 after saving changes that require a restart per ADR-0003: shows Saved for next launch badge, restart summary banner, and Open Home (#6179, #6180)."
+
+[[scenario]]
+id = "start.onboarding.extras.success"
+journey = "start"
+title = "Servus. onboarding step 5: ON FINISH success"
+surfaces = ["onboarding", "modeline"]
+states = ["done"]
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
+status = "designed"
+boards = { macos = "Chrome_Onboarding_Full.dc.html" }
+reached_by = "completing Finish cleanly on Step 5"
+transient = true
+exits = [
+  { key = "↩", click = "Open Home", to = "start.empty" },
+]
+notes = "Deterministic desktop-only capture of Step 5 after setup completes cleanly: shows Setup saved and Open Home (#6179, #6180)."
 
 [[scenario]]
 id = "start.first_run"

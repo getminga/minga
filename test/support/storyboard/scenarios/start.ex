@@ -486,15 +486,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
               onb = model.ui.onboarding
               assert onb.visible?
               assert onb.step_index == 3
-
-              assert Enum.map(onb.steps, & &1.id) == [
-                       "keys",
-                       "appearance",
-                       "ai",
-                       "integrations",
-                       "extras"
-                     ]
-
+              assert Enum.map(onb.steps, & &1.id) == expected_onboarding_steps(onb)
               assert onb.nav.next_label == "Next: Extras"
               assert onb.nav.can_back?
               assert onb.integrations.mcp_summary != ""
@@ -565,10 +557,153 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
           )
         ]
       ),
-      Entry.pending(
-        "start.onboarding.extras",
-        6084,
-        "Servus. onboarding step 5: Extras and ON FINISH"
+      Entry.built("start.onboarding.extras",
+        reach: "esc : setup ↩ ↩ ↩ ↩ ↩",
+        start: [place: :outside, no_projects: true, capabilities: Render.capabilities(:macos)],
+        recognize: fn model ->
+          onboarding_step?(model, "extras") and
+            model.ui.onboarding.finish.phase == :idle
+        end,
+        click_reach: {:pending, 6179},
+        checks: [
+          Check.new(
+            "Servus. onboarding step 5 shows Extras, Finish CTA, and pending ON FINISH checklist",
+            fn model ->
+              onb = model.ui.onboarding
+              assert onb.visible?
+              assert onb.step_index == 4
+              assert Enum.map(onb.steps, & &1.id) == expected_onboarding_steps(onb)
+              assert onb.nav.next_label == "Finish"
+              assert onb.nav.can_back?
+              assert onb.finish.phase == :idle
+              assert length(onb.extras.extensions) == 3
+              assert Enum.any?(onb.extras.finish_tasks, &(&1.id == "save_config"))
+              assert Enum.any?(onb.extras.finish_tasks, &(&1.id == "apply_config"))
+              assert Enum.all?(onb.extras.finish_tasks, &(&1.status == :pending))
+              model
+            end
+          )
+        ]
+      ),
+      Entry.built("start.onboarding.extras.running",
+        reach: "",
+        start: [
+          place: :outside,
+          no_projects: true,
+          capabilities: Render.capabilities(:macos),
+          onboarding_extras: :running
+        ],
+        recognize: fn model ->
+          onboarding_step?(model, "extras") and
+            model.ui.onboarding.finish.phase == :running
+        end,
+        click_reach: {:pending, 6179},
+        checks: [
+          Check.new(
+            "Step 5 running locks navigation and shows running ON FINISH task",
+            fn model ->
+              onb = model.ui.onboarding
+              assert onb.finish.phase == :running
+              refute onb.nav.can_back?
+              refute onb.nav.can_next?
+              assert Enum.any?(onb.extras.finish_tasks, &(&1.id == "save_config"))
+              assert Enum.any?(onb.extras.finish_tasks, &(&1.id == "apply_config"))
+              assert Enum.any?(onb.extras.finish_tasks, &(&1.status == :running))
+              model
+            end
+          )
+        ]
+      ),
+      Entry.built("start.onboarding.extras.failed",
+        reach: "",
+        start: [
+          place: :outside,
+          no_projects: true,
+          capabilities: Render.capabilities(:macos),
+          onboarding_extras: :failed
+        ],
+        recognize: fn model ->
+          onboarding_step?(model, "extras") and
+            model.ui.onboarding.finish.phase == :failed
+        end,
+        click_reach: {:pending, 6179},
+        checks: [
+          Check.new(
+            "Step 5 failed shows Retry failed, Continue to Home, and inline task error",
+            fn model ->
+              onb = model.ui.onboarding
+              assert onb.finish.phase == :failed
+              assert onb.finish.can_retry?
+              assert onb.finish.can_continue_to_home?
+
+              assert Enum.any?(onb.extras.finish_tasks, &(&1.id == "save_config"))
+              assert Enum.any?(onb.extras.finish_tasks, &(&1.id == "apply_config"))
+
+              assert Enum.any?(
+                       onb.extras.finish_tasks,
+                       &(&1.status == :failed and &1.detail != "")
+                     )
+
+              model
+            end
+          )
+        ]
+      ),
+      Entry.built("start.onboarding.extras.saved_for_next_launch",
+        reach: "",
+        start: [
+          place: :outside,
+          no_projects: true,
+          capabilities: Render.capabilities(:macos),
+          onboarding_extras: :saved_for_next_launch
+        ],
+        recognize: fn model ->
+          onboarding_step?(model, "extras") and
+            model.ui.onboarding.finish.phase == :completed and
+            model.ui.onboarding.finish.apply_outcome == :saved_for_next_launch
+        end,
+        click_reach: {:pending, 6179},
+        checks: [
+          Check.new(
+            "Step 5 restart-required shows Saved for next launch, restart summary, and Open Home",
+            fn model ->
+              onb = model.ui.onboarding
+              assert onb.finish.phase == :completed
+              assert onb.finish.apply_outcome == :saved_for_next_launch
+              assert onb.finish.restart_summary != ""
+              assert onb.finish.can_open_home?
+              assert Enum.any?(onb.extras.finish_tasks, &(&1.status == :saved_for_next_launch))
+              model
+            end
+          )
+        ]
+      ),
+      Entry.built("start.onboarding.extras.success",
+        reach: "",
+        start: [
+          place: :outside,
+          no_projects: true,
+          capabilities: Render.capabilities(:macos),
+          onboarding_extras: :success
+        ],
+        recognize: fn model ->
+          onboarding_step?(model, "extras") and
+            model.ui.onboarding.finish.phase == :completed and
+            model.ui.onboarding.finish.apply_outcome != :saved_for_next_launch
+        end,
+        click_reach: {:pending, 6179},
+        checks: [
+          Check.new(
+            "Step 5 success shows completed tasks and Open Home CTA",
+            fn model ->
+              onb = model.ui.onboarding
+              assert onb.finish.phase == :completed
+              assert onb.finish.can_open_home?
+              assert Enum.all?(onb.extras.finish_tasks, &(&1.status == :done))
+              model
+            end
+          )
+        ]
       ),
       Entry.built("start.open_dir.not_project",
         reach: "",
@@ -665,13 +800,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
   defp onboarding_step?(%Model{}, _step_id), do: false
 
   @spec expected_onboarding_steps(map()) :: [String.t()]
-  defp expected_onboarding_steps(onb) do
-    if onb.appearance.font_zoom_hint != "" do
-      ["keys", "appearance", "ai", "integrations", "extras"]
-    else
-      ["keys", "appearance", "ai", "integrations"]
-    end
-  end
+  defp expected_onboarding_steps(_onb),
+    do: ["keys", "appearance", "ai", "integrations", "extras"]
 
   @spec expected_appearance_next_label(map()) :: String.t()
   defp expected_appearance_next_label(_onb), do: "Next: AI and models"

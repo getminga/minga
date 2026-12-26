@@ -580,6 +580,19 @@ defmodule Minga.Storyboard.RegistryTest do
              [capabilities: Render.capabilities(:gtk4)]
            ]
 
+    for id <- [
+          "start.onboarding.extras",
+          "start.onboarding.extras.running",
+          "start.onboarding.extras.failed",
+          "start.onboarding.extras.saved_for_next_launch",
+          "start.onboarding.extras.success"
+        ] do
+      assert drive_options(id) == [
+               [capabilities: Render.capabilities(:macos)],
+               [capabilities: Render.capabilities(:gtk4)]
+             ]
+    end
+
     assert drive_options("edit.plain") == [[]]
   end
 
