@@ -143,7 +143,8 @@ defmodule MingaEditor.Agent.ProjectMove do
            stage_dir: String.t(),
            link_fn: link_fn(),
            sync_dir_fn: sync_dir_fn(),
-           chmod_fn: chmod_fn()
+           chmod_fn: chmod_fn(),
+           preserve_darwin_metadata?: boolean()
          }
 
   @typep entry_fingerprint ::
@@ -2672,7 +2673,9 @@ defmodule MingaEditor.Agent.ProjectMove do
           Map.merge(settlement, %{
             source: source,
             move_files?: move_files?,
-            commit_token: commit_token
+            commit_token: commit_token,
+            opts:
+              Keyword.take(opts, [:preserve_darwin_metadata?, :link_fn, :sync_dir_fn, :chmod_fn])
           })
 
         {{:error, reason}, %{pending_settlement: pending}}
@@ -2804,7 +2807,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     with {:ok, created_dirs} <- create_missing_dirs(path) do
       canonical = resolve_canonical_dir(path)
 
-      with :ok <- git_init(path),
+      with :ok <- git_init(path, Minga.Git.System),
            :ok <- MoveCoordinator.record_adopted(canonical, nil, coord_pid) do
         {:ok, canonical, created_dirs != []}
       else
@@ -7225,7 +7228,11 @@ defmodule MingaEditor.Agent.ProjectMove do
     commit_token = make_ref()
 
     execute_opts =
-      [session_id: session_id, review_context: review_context, commit_token: commit_token]
+      Keyword.merge(state.agent_connection.project_move_io,
+        session_id: session_id,
+        review_context: review_context,
+        commit_token: commit_token
+      )
       |> then(fn base ->
         if is_struct(binding, MoveBinding),
           do: Keyword.put(base, :move_binding, binding),
@@ -8334,7 +8341,8 @@ defmodule MingaEditor.Agent.ProjectMove do
 
     with :ok <- validate_bound_target_opt(session, session_id, binding),
          {:ok, created_parents} <- ensure_move_parents(session, session_id, path, parent, binding),
-         {:ok, stage_dir, stage_identity, owned_git} <- stage_git_init(parent, created_parents) do
+         {:ok, stage_dir, stage_identity, owned_git} <-
+           stage_git_init(parent, created_parents, opts) do
       publish_and_commit_created_target(
         session,
         source,
@@ -8347,14 +8355,14 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec stage_git_init(String.t(), [created_dir()]) ::
+  @spec stage_git_init(String.t(), [created_dir()], keyword()) ::
           {:ok, String.t(), FileIdentity.t() | nil, owned_tree()} | {:error, move_error()}
-  defp stage_git_init(parent, created_parents) do
+  defp stage_git_init(parent, created_parents, opts) do
     unique = "#{System.unique_integer([:positive])}-#{System.monotonic_time(:nanosecond)}"
     stage_dir = Path.join(parent, ".minga-project-stage-#{unique}")
 
     with {:ok, stage_identity} <- mkdir_private_stage(stage_dir),
-         :ok <- init_staged_repo(stage_dir, stage_identity) do
+         :ok <- init_staged_repo(stage_dir, stage_identity, git_backend(opts)) do
       {:ok, stage_dir, stage_identity, snapshot_owned_tree(Path.join(stage_dir, ".git"))}
     else
       {:error, _reason} = error ->
@@ -8391,9 +8399,10 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec init_staged_repo(String.t(), FileIdentity.t() | nil) :: :ok | {:error, move_error()}
-  defp init_staged_repo(stage_dir, stage_identity) do
-    case git_init(stage_dir) do
+  @spec init_staged_repo(String.t(), FileIdentity.t() | nil, module()) ::
+          :ok | {:error, move_error()}
+  defp init_staged_repo(stage_dir, stage_identity, git_backend) do
+    case git_init(stage_dir, git_backend) do
       :ok ->
         :ok
 
@@ -8620,7 +8629,6 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp publish_staged_git(stage_dir, stage_identity, owned_git, path, opts) do
     staged_git = Path.join(stage_dir, ".git")
     dest_git = Path.join(path, ".git")
-    rename_fn = Keyword.get(opts, :git_rename, &File.rename/2)
     bound? = Keyword.has_key?(opts, :move_binding)
 
     case File.lstat(dest_git) do
@@ -8632,13 +8640,12 @@ defmodule MingaEditor.Agent.ProjectMove do
           path,
           staged_git,
           dest_git,
-          rename_fn,
-          bound?
+          opts
         )
 
       {:ok, %File.Stat{type: :directory}} when not bound? ->
         cleanup_stage_dir(stage_dir, stage_identity, owned_git)
-        verify_existing_git_repo(path)
+        verify_existing_git_repo(path, git_backend(opts))
 
       {:ok, %File.Stat{type: :directory}} ->
         cleanup_stage_dir(stage_dir, stage_identity, owned_git)
@@ -8661,8 +8668,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           String.t(),
           String.t(),
           String.t(),
-          (String.t(), String.t() -> :ok | {:error, File.posix()}),
-          boolean()
+          keyword()
         ) :: {:ok, published_git()} | {:error, move_error()}
   defp rename_staged_git(
          stage_dir,
@@ -8671,9 +8677,11 @@ defmodule MingaEditor.Agent.ProjectMove do
          path,
          staged_git,
          dest_git,
-         rename_fn,
-         bound?
+         opts
        ) do
+    rename_fn = Keyword.get(opts, :git_rename, &File.rename/2)
+    bound? = Keyword.has_key?(opts, :move_binding)
+
     case rename_fn.(staged_git, dest_git) do
       :ok ->
         if is_tuple(stage_identity) and dir_identity(stage_dir) == stage_identity do
@@ -8686,7 +8694,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
       {:error, reason} when reason in [:eexist, :enotempty] and not bound? ->
         cleanup_stage_dir(stage_dir, stage_identity, owned_git)
-        verify_existing_git_repo(path)
+        verify_existing_git_repo(path, git_backend(opts))
 
       {:error, reason} when reason in [:eexist, :enotempty] ->
         cleanup_stage_dir(stage_dir, stage_identity, owned_git)
@@ -8698,11 +8706,12 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec verify_existing_git_repo(String.t()) :: {:ok, published_git()} | {:error, move_error()}
-  defp verify_existing_git_repo(path) do
+  @spec verify_existing_git_repo(String.t(), module()) ::
+          {:ok, published_git()} | {:error, move_error()}
+  defp verify_existing_git_repo(path, git_backend) do
     canonical = resolve_canonical_dir(path)
 
-    case Minga.Git.System.root_for(path) do
+    case git_backend.root_for(path) do
       {:ok, root} ->
         if resolve_canonical_dir(root) == canonical do
           {:ok, :not_published}
@@ -10442,9 +10451,12 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec git_init(String.t()) :: :ok | {:error, move_error()}
-  defp git_init(path) do
-    case Minga.Git.System.init_repo(path) do
+  @spec git_backend(keyword()) :: module()
+  defp git_backend(opts), do: Keyword.get(opts, :git_backend, Minga.Git.System)
+
+  @spec git_init(String.t(), module()) :: :ok | {:error, move_error()}
+  defp git_init(path, backend) do
+    case backend.init_repo(path) do
       :ok -> :ok
       {:error, output} -> {:error, {:git_init_failed, path, output}}
     end
@@ -11379,9 +11391,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec prestage_scratch_tree(String.t(), String.t(), keyword()) ::
           {:ok, prestage()} | {:error, move_error()}
   defp prestage_scratch_tree(scratch_dir, canonical, opts) do
-    link_fn = Keyword.get(opts, :link_fn, &File.ln/2)
     sync_dir_fn = Keyword.get(opts, :sync_dir_fn, &sync_directory/1)
-    chmod_fn = Keyword.get(opts, :chmod_fn, &PlatformSystem.chmod_preserving_special/2)
 
     with {:ok, stage_dir, stage_dir_id} <-
            map_mkdir_err(canonical, create_private_stage_dir(canonical, 5, sync_dir_fn)) do
@@ -11389,12 +11399,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
       case create_payload_dir(payload_dir, stage_dir, stage_dir_id) do
         {:ok, payload_id} ->
-          stage_ctx = %{
-            stage_dir: stage_dir,
-            link_fn: link_fn,
-            sync_dir_fn: sync_dir_fn,
-            chmod_fn: chmod_fn
-          }
+          stage_ctx = stage_context(stage_dir, sync_dir_fn, opts)
 
           finish_prestage(
             scratch_dir,
@@ -11549,7 +11554,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          {:ok, %File.Stat{type: :directory} = stat} <- File.lstat(final_dst),
          final_id = FileIdentity.from_stat(stat),
          :ok <- restrict_new_dir(final_dst, final_id),
-         :ok <- copy_darwin_xattrs(staged_dst, final_dst) do
+         :ok <- copy_darwin_xattrs(staged_dst, final_dst, not is_nil(staged_xattr)) do
       dst_fp = {:dir, final_id, mode, staged_xattr}
       {:ok, [{:dir, src, final_dst, src_fp, dst_fp, mode} | published]}
     else
@@ -11720,18 +11725,11 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec stage_into_existing_dir(String.t(), String.t(), keyword()) ::
           {:ok, [staged_item()]} | {:error, move_error()}
   defp stage_into_existing_dir(scratch_dir, target_dir, opts) do
-    link_fn = Keyword.get(opts, :link_fn, &File.ln/2)
     sync_dir_fn = Keyword.get(opts, :sync_dir_fn, &sync_directory/1)
-    chmod_fn = Keyword.get(opts, :chmod_fn, &PlatformSystem.chmod_preserving_special/2)
 
     with {:ok, stage_dir, stage_dir_id} <-
            map_mkdir_err(target_dir, create_private_stage_dir(target_dir, 5, sync_dir_fn)) do
-      stage_ctx = %{
-        stage_dir: stage_dir,
-        link_fn: link_fn,
-        sync_dir_fn: sync_dir_fn,
-        chmod_fn: chmod_fn
-      }
+      stage_ctx = stage_context(stage_dir, sync_dir_fn, opts)
 
       try do
         case stage_dir_contents(scratch_dir, target_dir, [], stage_ctx) do
@@ -11746,6 +11744,17 @@ defmodule MingaEditor.Agent.ProjectMove do
         cleanup_private_stage_dir(stage_dir, stage_dir_id)
       end
     end
+  end
+
+  @spec stage_context(String.t(), sync_dir_fn(), keyword()) :: stage_ctx()
+  defp stage_context(stage_dir, sync_dir_fn, opts) do
+    %{
+      stage_dir: stage_dir,
+      link_fn: Keyword.get(opts, :link_fn, &File.ln/2),
+      sync_dir_fn: sync_dir_fn,
+      chmod_fn: Keyword.get(opts, :chmod_fn, &PlatformSystem.chmod_preserving_special/2),
+      preserve_darwin_metadata?: darwin?() and Keyword.get(opts, :preserve_darwin_metadata?, true)
+    }
   end
 
   @spec finalize_existing_stage(String.t(), [staged_item()], sync_dir_fn()) ::
@@ -11808,7 +11817,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec stage_directory(String.t(), String.t(), File.Stat.t(), [staged_item()], stage_ctx()) ::
           {:ok, [staged_item()]} | {:error, move_error(), [staged_item()]}
   defp stage_directory(src, dst, %File.Stat{mode: mode} = src_stat, staged, stage_ctx) do
-    with {:ok, src_xattr} <- xattr_digest(src),
+    with {:ok, src_xattr} <- xattr_digest(src, stage_ctx.preserve_darwin_metadata?),
          :ok <- File.mkdir(dst),
          {:ok, %File.Stat{type: :directory} = dst_stat} <- File.lstat(dst) do
       src_fp = {:dir, FileIdentity.from_stat(src_stat), mode, src_xattr}
@@ -11865,7 +11874,12 @@ defmodule MingaEditor.Agent.ProjectMove do
         ) :: {:ok, [staged_item()]} | {:error, move_error(), [staged_item()]}
   defp populate_directory(src, dst, dst_id, mode, staged, stage_ctx) do
     with {:ok, next_acc} <- stage_dir_contents(src, dst, staged, stage_ctx),
-         :ok <- map_mode_err(src, copy_darwin_xattrs(src, dst), next_acc),
+         :ok <-
+           map_mode_err(
+             src,
+             copy_darwin_xattrs(src, dst, stage_ctx.preserve_darwin_metadata?),
+             next_acc
+           ),
          :ok <- map_sync_err(src, dst, stage_ctx.sync_dir_fn.(dst), next_acc),
          :ok <-
            map_mode_err(
@@ -11919,7 +11933,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     src_id = FileIdentity.from_stat(src_stat)
 
     with {:ok, src_sha} <- sha256_file(src),
-         {:ok, src_xattr} <- xattr_digest(src),
+         {:ok, src_xattr} <- xattr_digest(src, stage_ctx.preserve_darwin_metadata?),
          {:ok, dst_fp} <-
            copy_file_privately(src, dst, size, src_sha, src_xattr, mode, stage_ctx) do
       src_fp = {:regular, src_id, size, src_sha, src_xattr}
@@ -11940,7 +11954,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           stage_ctx()
         ) :: {:ok, entry_fingerprint()} | {:error, term()}
   defp copy_file_privately(src, dst, expected_size, expected_sha, expected_xattr, mode, stage_ctx) do
-    if darwin?() do
+    if stage_ctx.preserve_darwin_metadata? do
       copy_file_darwin(src, dst, expected_size, expected_sha, expected_xattr, mode, stage_ctx)
     else
       copy_file_raw(src, dst, expected_size, expected_sha, expected_xattr, mode, stage_ctx)
@@ -12145,10 +12159,10 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec darwin?() :: boolean()
   defp darwin?, do: :os.type() == {:unix, :darwin}
 
-  @spec xattr_digest(String.t()) :: {:ok, binary() | nil} | {:error, term()}
-  defp xattr_digest(path) do
-    if darwin?(), do: read_darwin_xattr_digest(path), else: {:ok, nil}
-  end
+  @spec xattr_digest(String.t(), boolean()) :: {:ok, binary() | nil} | {:error, term()}
+  defp xattr_digest(path, preserve? \\ darwin?())
+  defp xattr_digest(path, true), do: read_darwin_xattr_digest(path)
+  defp xattr_digest(_path, false), do: {:ok, nil}
 
   @spec read_darwin_xattr_digest(String.t()) :: {:ok, binary()} | {:error, term()}
   defp read_darwin_xattr_digest(path) do
@@ -12169,13 +12183,10 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec copy_darwin_xattrs(String.t(), String.t()) :: :ok | {:error, term()}
-  defp copy_darwin_xattrs(src, dst) do
-    if darwin?(), do: do_copy_darwin_xattrs(src, dst), else: :ok
-  end
+  @spec copy_darwin_xattrs(String.t(), String.t(), boolean()) :: :ok | {:error, term()}
+  defp copy_darwin_xattrs(_src, _dst, false), do: :ok
 
-  @spec do_copy_darwin_xattrs(String.t(), String.t()) :: :ok | {:error, term()}
-  defp do_copy_darwin_xattrs(src, dst) do
+  defp copy_darwin_xattrs(src, dst, true) do
     with {:ok, names} <- list_darwin_xattrs(src),
          :ok <- write_darwin_xattrs(src, dst, names),
          {:ok, src_digest} <- read_darwin_xattr_digest(src),
@@ -13029,9 +13040,9 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  defp restore_retired_entry({top_src, retired_path, {:dir, id, mode, _xattr} = fp}) do
+  defp restore_retired_entry({top_src, retired_path, {:dir, id, mode, xattr} = fp}) do
     with :ok <- require_fingerprint(retired_path, fp),
-         :ok <- restore_directory_noreplace(retired_path, top_src, id, mode) do
+         :ok <- restore_directory_noreplace(retired_path, top_src, id, mode, not is_nil(xattr)) do
       :ok
     else
       _failed ->
@@ -13040,15 +13051,21 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec restore_directory_noreplace(String.t(), String.t(), FileIdentity.t(), non_neg_integer()) ::
+  @spec restore_directory_noreplace(
+          String.t(),
+          String.t(),
+          FileIdentity.t(),
+          non_neg_integer(),
+          boolean()
+        ) ::
           :ok | :error
-  defp restore_directory_noreplace(retired_dir, dst_dir, retired_id, mode) do
+  defp restore_directory_noreplace(retired_dir, dst_dir, retired_id, mode, preserve?) do
     with :ok <- File.mkdir(dst_dir),
          {:ok, %File.Stat{type: :directory} = dst_stat} <- File.lstat(dst_dir),
          dst_id = FileIdentity.from_stat(dst_stat),
          :ok <- restrict_new_dir(dst_dir, dst_id),
-         :ok <- restore_dir_contents(retired_dir, dst_dir),
-         :ok <- copy_darwin_xattrs(retired_dir, dst_dir),
+         :ok <- restore_dir_contents(retired_dir, dst_dir, preserve?),
+         :ok <- copy_darwin_xattrs(retired_dir, dst_dir, preserve?),
          :ok <- apply_mode_if_identity_matches(dst_dir, dst_id, mode),
          :ok <- verify_stat_identity(retired_dir, retired_id),
          :ok <- File.rmdir(retired_dir) do
@@ -13060,29 +13077,29 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec restore_dir_contents(String.t(), String.t()) :: :ok | :error
-  defp restore_dir_contents(src_dir, dst_dir) do
+  @spec restore_dir_contents(String.t(), String.t(), boolean()) :: :ok | :error
+  defp restore_dir_contents(src_dir, dst_dir, preserve?) do
     case File.ls(src_dir) do
-      {:ok, names} -> restore_named_children(Enum.sort(names), src_dir, dst_dir)
+      {:ok, names} -> restore_named_children(Enum.sort(names), src_dir, dst_dir, preserve?)
       {:error, _reason} -> :error
     end
   end
 
-  @spec restore_named_children([String.t()], String.t(), String.t()) :: :ok | :error
-  defp restore_named_children(names, src_dir, dst_dir) do
+  @spec restore_named_children([String.t()], String.t(), String.t(), boolean()) :: :ok | :error
+  defp restore_named_children(names, src_dir, dst_dir, preserve?) do
     Enum.reduce_while(names, :ok, fn name, :ok ->
-      case restore_one_child(Path.join(src_dir, name), Path.join(dst_dir, name)) do
+      case restore_one_child(Path.join(src_dir, name), Path.join(dst_dir, name), preserve?) do
         :ok -> {:cont, :ok}
         :error -> {:halt, :error}
       end
     end)
   end
 
-  @spec restore_one_child(String.t(), String.t()) :: :ok | :error
-  defp restore_one_child(src, dst) do
+  @spec restore_one_child(String.t(), String.t(), boolean()) :: :ok | :error
+  defp restore_one_child(src, dst, preserve?) do
     case File.lstat(src) do
       {:ok, %File.Stat{type: :directory, mode: mode} = stat} ->
-        restore_child_dir(src, dst, FileIdentity.from_stat(stat), mode)
+        restore_child_dir(src, dst, FileIdentity.from_stat(stat), mode, preserve?)
 
       {:ok, %File.Stat{type: :symlink}} ->
         restore_child_symlink(src, dst)
@@ -13095,11 +13112,11 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec restore_child_dir(String.t(), String.t(), FileIdentity.t(), non_neg_integer()) ::
+  @spec restore_child_dir(String.t(), String.t(), FileIdentity.t(), non_neg_integer(), boolean()) ::
           :ok | :error
-  defp restore_child_dir(src, dst, src_id, mode) do
+  defp restore_child_dir(src, dst, src_id, mode, preserve?) do
     case File.chmod(src, 0o700) do
-      :ok -> restore_directory_noreplace(src, dst, src_id, mode)
+      :ok -> restore_directory_noreplace(src, dst, src_id, mode, preserve?)
       {:error, _reason} -> :error
     end
   end

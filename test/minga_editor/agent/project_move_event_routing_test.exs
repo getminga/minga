@@ -1,12 +1,13 @@
 defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
-  # The scratch transfer outcomes use the same Git and native copy paths as a live move.
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   import Minga.Test.ProjectMoveFixture
   import Minga.Test.ProjectMoveSessionGate, only: [blocking_session_loop: 3]
 
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Project
+  alias Minga.Project.MoveCoordinator
+  alias Minga.Test.Call
   alias MingaAgent.Session
   alias MingaAgent.SessionManager
   alias MingaAgent.SessionManager.SessionRestartedEvent
@@ -23,6 +24,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
   alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.AgentConnection
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.Conversation
   alias MingaEditor.State.Conversations
@@ -41,6 +43,56 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
   alias MingaEditor.VimState
   alias MingaEditor.Window
   alias MingaEditor.WindowTree
+
+  defmodule GitFixture do
+    @moduledoc false
+
+    @spec init_repo(Path.t()) :: :ok | {:error, String.t()}
+    def init_repo(path) do
+      git = Path.join(path, ".git")
+
+      result =
+        with :ok <- File.mkdir_p(Path.join(git, "objects")),
+             :ok <- File.mkdir_p(Path.join(git, "refs")) do
+          File.write(Path.join(git, "HEAD"), "ref: refs/heads/main\n")
+        end
+
+      case result do
+        :ok -> :ok
+        {:error, reason} -> {:error, inspect(reason)}
+      end
+    end
+
+    @spec root_for(Path.t()) :: {:ok, Path.t()} | :not_git
+    def root_for(path) do
+      git = Path.join(path, ".git")
+
+      if File.regular?(Path.join(git, "HEAD")) and File.dir?(Path.join(git, "objects")) and
+           File.dir?(Path.join(git, "refs")),
+         do: {:ok, path},
+         else: :not_git
+    end
+  end
+
+  @move_coordinator __MODULE__.Claims
+
+  setup_all do
+    start_supervised!({MoveCoordinator, name: @move_coordinator})
+    :ok
+  end
+
+  defp routing_state(dir) do
+    state = make_state(dir)
+
+    connection =
+      AgentConnection.with_project_move_io(state.agent_connection,
+        git_backend: GitFixture,
+        preserve_darwin_metadata?: false,
+        move_coordinator: @move_coordinator
+      )
+
+    %{state | agent_connection: connection}
+  end
 
   setup do
     %{tmp_dir: Minga.Test.TempDir.create!()}
@@ -80,7 +132,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       end
 
     state =
-      make_state(dir)
+      routing_state(dir)
       |> attach_session(id_a, session_a)
       |> attach_session(id_b, session_b)
       |> ConversationWorkflow.open(id_a)
@@ -241,7 +293,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         id_a: id_a,
         id_b: id_b,
         session_b: session_b
-      } = setup_two_scratch_conversations(dir)
+      } = setup_two_scratch_conversations(dir, protocol_peers: true)
 
       target = Path.join(dir, "spoofed-target")
 
@@ -510,7 +562,11 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         id_a: id_a,
         id_b: id_b,
         session_a: session_a
-      } = setup_two_scratch_conversations(dir, files_a: [{"proto.ex", "defmodule Proto do end"}])
+      } =
+        setup_two_scratch_conversations(dir,
+          protocol_peers: true,
+          files_a: [{"proto.ex", "defmodule Proto do end"}]
+        )
 
       target_a = Path.join(dir, "scratch-session-ended")
 
@@ -540,7 +596,11 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         state: state2,
         id_a: id_a2,
         session_a: session_a2
-      } = setup_two_scratch_conversations(dir, files_a: [{"proto.ex", "defmodule Proto do end"}])
+      } =
+        setup_two_scratch_conversations(dir,
+          protocol_peers: true,
+          files_a: [{"proto.ex", "defmodule Proto do end"}]
+        )
 
       unsupported_shell = %{
         state2
@@ -797,7 +857,11 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         id_a: id_a,
         session_a: session_a,
         scratch_a: scratch_a
-      } = setup_two_scratch_conversations(dir, files_a: [{"proto.ex", "defmodule Proto do end"}])
+      } =
+        setup_two_scratch_conversations(dir,
+          protocol_peers: true,
+          files_a: [{"proto.ex", "defmodule Proto do end"}]
+        )
 
       target_1 = Path.join(dir, "superseded-1")
       target_2 = Path.join(dir, "superseding-2")
@@ -1356,7 +1420,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       target_next = Path.join(dir, "drained-after-kill-target")
 
       kill_state =
-        attach_session(make_state(dir), id_k, blocking_session)
+        attach_session(routing_state(dir), id_k, blocking_session)
         |> attach_session(id_b, session_b)
         |> ConversationWorkflow.open(id_k)
 
@@ -2476,7 +2540,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       target_a = Path.join(outside_base, "rapid-restart-target")
 
       base =
-        make_state(dir)
+        routing_state(dir)
         |> put_in([Access.key(:agent_connection), Access.key(:session_manager)], manager)
         |> attach_session(id_a, pid_1)
         |> ConversationWorkflow.open(id_a)
@@ -2568,7 +2632,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
 
     test "surfaces an earlier scratch transfer failure even when a queued replacement move succeeds",
          %{tmp_dir: dir} do
-      base_state = make_state(dir)
+      base_state = routing_state(dir)
 
       outside_base =
         Path.join(
@@ -2772,7 +2836,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       target = Path.join(outside_base, "dropped-restart-target")
 
       base =
-        make_state(dir)
+        routing_state(dir)
         |> put_in([Access.key(:agent_connection), Access.key(:session_manager)], manager)
         |> attach_session(id, pid_1)
         |> ConversationWorkflow.open(id)
@@ -2825,7 +2889,10 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         id_b: id_b,
         session_a: session_a
       } =
-        setup_two_scratch_conversations(dir, files_a: [{"proto.ex", "defmodule ProtoBg do end"}])
+        setup_two_scratch_conversations(dir,
+          protocol_peers: true,
+          files_a: [{"proto.ex", "defmodule ProtoBg do end"}]
+        )
 
       target_1 = Path.join(dir, "bg-hidden-first")
       target_2 = Path.join(dir, "bg-hidden-second")
@@ -2876,7 +2943,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
 
     test "terminal session_stopped pops outstanding early-exit scratch checks and reports unmoved and unconfirmed destinations separately from a later move",
          %{tmp_dir: dir} do
-      base_state = make_state(dir)
+      base_state = routing_state(dir)
 
       outside_base =
         Path.join(
@@ -3495,7 +3562,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
 
     test "chat-only move does not report scratch file transfer wording when stopping after first read or exhausting reads",
          %{tmp_dir: dir} do
-      base_state = make_state(dir)
+      base_state = routing_state(dir)
 
       outside_base =
         Path.join(
@@ -3651,7 +3718,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
 
     test "late success from old worker after replacement committed a newer move and stopped reports outcome without overwriting recorded project",
          %{tmp_dir: dir} do
-      base_state = make_state(dir)
+      base_state = routing_state(dir)
 
       outside_base =
         Path.join(
@@ -3771,7 +3838,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
 
     test "retires chat-only watch once replacement confirms destination so subsequent stop creates no warning card",
          %{tmp_dir: dir} do
-      base_state = make_state(dir)
+      base_state = routing_state(dir)
 
       outside_base =
         Path.join(
@@ -3877,7 +3944,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         send(replacement, :stop)
       end)
 
-      base = make_state(dir)
+      base = routing_state(dir)
 
       for {delivery, id} <- [
             {:success_before_read, "buffered-success"},
@@ -3975,7 +4042,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
 
     test "stale early-exit scratch notice with folder_fresh? == false names earlier attempt and current chat folder",
          %{tmp_dir: dir} do
-      base_state = make_state(dir)
+      base_state = routing_state(dir)
 
       outside_base =
         Path.join(
@@ -4101,7 +4168,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       on_exit(fn -> send(old_1, :stop) end)
 
       state_1 =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id_1, old_1)
         |> ConversationWorkflow.open(id_1)
 
@@ -4188,7 +4255,8 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
             captured_s, captured_f, _seq} = msg} ->
             {captured_s, captured_f, msg}
         after
-          1_000 -> flunk("expected reconcile reply")
+          Call.timeout() ->
+            flunk("expected reconcile reply")
         end
 
       {_cs, _cf, reconcile_msg} = captured_reconcile
@@ -4243,7 +4311,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       on_exit(fn -> send(old_2, :stop) end)
 
       state_2 =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id_2, old_2)
         |> ConversationWorkflow.open(id_2)
 
@@ -4345,7 +4413,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       on_exit(fn -> send(old_3, :stop) end)
 
       state_3 =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id_3, old_3)
         |> ConversationWorkflow.open(id_3)
 
@@ -4444,7 +4512,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       on_exit(fn -> send(old_1, :stop) end)
 
       prompted_1 =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id_1, old_1)
         |> ConversationWorkflow.open(id_1)
         |> ProjectMove.handle_tool_request(id_1, canon_a1, old_1)
@@ -4518,7 +4586,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       on_exit(fn -> send(old_2, :stop) end)
 
       prompted_2 =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id_2, old_2)
         |> ConversationWorkflow.open(id_2)
         |> ProjectMove.handle_tool_request(id_2, canon_a2, old_2)
@@ -4551,7 +4619,8 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
            {:session_restarted_reconciled, ^id_2, ^new_2, _, _, _, _, _} = msg} ->
             msg
         after
-          1_000 -> flunk("expected reconcile message for {:unavailable, :none}")
+          Call.timeout() ->
+            flunk("expected reconcile message for {:unavailable, :none}")
         end
 
       send(old_2, :unblock_cwf)
@@ -4605,7 +4674,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       on_exit(fn -> send(old_3, :stop) end)
 
       prompted_3 =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id_3, old_3)
         |> ConversationWorkflow.open(id_3)
         |> ProjectMove.handle_tool_request(id_3, canon_a3, old_3)
@@ -4635,7 +4704,8 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
            {:session_restarted_reconciled, ^id_3, ^new_3, _, _, _, _, _} = msg} ->
             msg
         after
-          1_000 -> flunk("expected reconcile message for new_3")
+          Call.timeout() ->
+            flunk("expected reconcile message for new_3")
         end
 
       send(old_3, :unblock_cwf)
@@ -4692,7 +4762,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       on_exit(fn -> send(session_1, :stop) end)
 
       prompted_1 =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id_1, session_1)
         |> ConversationWorkflow.open(id_1)
         |> ProjectMove.handle_tool_request(id_1, canon_1, session_1)
@@ -4759,7 +4829,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       on_exit(fn -> send(session_2, :stop) end)
 
       prompted_2 =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id_2, session_2)
         |> ConversationWorkflow.open(id_2)
         |> ProjectMove.handle_tool_request(id_2, canon_2, session_2)
@@ -4810,7 +4880,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       on_exit(fn -> send(session_1, :stop) end)
 
       prompted_1 =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id_1, session_1)
         |> ConversationWorkflow.open(id_1)
         |> ProjectMove.handle_tool_request(id_1, canon_1, session_1)
@@ -4889,7 +4959,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       on_exit(fn -> send(old_1, :stop) end)
 
       prompted_1 =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id_1, old_1)
         |> ConversationWorkflow.open(id_1)
         |> ProjectMove.handle_tool_request(id_1, canon_1, old_1)
@@ -4916,7 +4986,8 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
            {:session_restarted_reconciled, ^id_1, ^new_1, _, _, _, _, _} = msg} ->
             msg
         after
-          1_000 -> flunk("expected reconcile message for new_1")
+          Call.timeout() ->
+            flunk("expected reconcile message for new_1")
         end
 
       # Timeout arrives from old_1 while restart_pending holds ref_1.
@@ -4950,7 +5021,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       on_exit(fn -> send(old_2, :stop) end)
 
       prompted_2 =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id_2, old_2)
         |> ConversationWorkflow.open(id_2)
         |> ProjectMove.handle_tool_request(id_2, canon_2, old_2)
@@ -5064,7 +5135,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       on_exit(fn -> send(session, :stop) end)
 
       prompted_1 =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id, session)
         |> ConversationWorkflow.open(id)
         |> ProjectMove.handle_tool_request(id, canon_1, session)
@@ -5180,7 +5251,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       on_exit(fn -> send(old_session, :stop) end)
 
       prompted_1 =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id, old_session)
         |> ConversationWorkflow.open(id)
         |> ProjectMove.handle_tool_request(id, canon_1, old_session)
@@ -5283,7 +5354,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       on_exit(fn -> send(old_session, :stop) end)
 
       prompted_a =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id, old_session)
         |> ConversationWorkflow.open(id)
         |> ProjectMove.handle_tool_request(id, canon_a, old_session)
@@ -5358,7 +5429,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       on_exit(fn -> send(session_3, :stop) end)
 
       prompted_c =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id_c, old_c)
         |> ConversationWorkflow.open(id_c)
         |> ProjectMove.handle_tool_request(id_c, canon_a, old_c)
@@ -5382,7 +5453,8 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
            {:session_restarted_reconciled, ^id_c, ^session_3, _, _, _, _, _} = msg} ->
             msg
         after
-          1_000 -> flunk("expected reconcile message for session_3")
+          Call.timeout() ->
+            flunk("expected reconcile message for session_3")
         end
 
       # Timeout from old_c buffers while restart_pending holds ref_c, then unconfirmed reconcile runs.
@@ -5418,7 +5490,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       on_exit(fn -> send(old_session, :stop) end)
 
       prompted_a =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id, old_session)
         |> ConversationWorkflow.open(id)
         |> ProjectMove.handle_tool_request(id, canon_a, old_session)
@@ -5492,7 +5564,8 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
            {:session_restarted_reconciled, ^id, ^session_3, _, _, _, _, _} = msg} ->
             msg
         after
-          1_000 -> flunk("expected reconcile message for session_3")
+          Call.timeout() ->
+            flunk("expected reconcile message for session_3")
         end
 
       # Reconcile arrives with nil (folder_unconfirmed? stays true), then Move A timeout arrives (:3484).
@@ -5582,7 +5655,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       on_exit(fn -> send(old_session, :stop) end)
 
       prompted_a =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id, old_session)
         |> ConversationWorkflow.open(id)
         |> ProjectMove.handle_tool_request(id, canon_a, old_session)
@@ -5640,7 +5713,8 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
            {:session_restarted_reconciled, ^id, ^session_3, _, _, _, _, _} = msg} ->
             msg
         after
-          1_000 -> flunk("expected reconcile message for session_3")
+          Call.timeout() ->
+            flunk("expected reconcile message for session_3")
         end
 
       exhausted_state =
@@ -5746,7 +5820,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       on_exit(fn -> send(old_session, :stop) end)
 
       prompted_a =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id, old_session)
         |> ConversationWorkflow.open(id)
         |> ProjectMove.handle_tool_request(id, canon_a, old_session)
@@ -5833,7 +5907,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       on_exit(fn -> send(old_session, :stop) end)
 
       prompted_1 =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id, old_session)
         |> ConversationWorkflow.open(id)
         |> ProjectMove.handle_tool_request(id, canon_a, old_session)
@@ -5911,7 +5985,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       on_exit(fn -> send(new_s, :stop) end)
 
       prompted =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id, old_s)
         |> ConversationWorkflow.open(id)
         |> ProjectMove.handle_tool_request(id, canon_a, old_s)
@@ -5934,7 +6008,8 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
           {:project_move_event, {:session_restarted_reconciled, ^id, ^new_s, _, _, _, _, _} = msg} ->
             msg
         after
-          1_000 -> flunk("expected reconcile message for new_s")
+          Call.timeout() ->
+            flunk("expected reconcile message for new_s")
         end
 
       # Prior transfer already happened, ref_1 timeout buffers while restart_pending holds ref_1,
@@ -5975,7 +6050,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       send(s1, :arm_park_cwf_nil)
 
       in_flight_1 =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id_1, s1)
         |> Conversations.update(id_1, &Conversation.in_project(&1, canon_x))
         |> ConversationWorkflow.open(id_1)
@@ -6025,7 +6100,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       send(s2, :arm_park_cwf_nil)
 
       in_flight_2 =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id_2, s2)
         |> Conversations.update(id_2, &Conversation.in_project(&1, canon_x))
         |> ConversationWorkflow.open(id_2)
@@ -6074,7 +6149,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       send(s3, :arm_block_cwf_success)
 
       in_flight_3 =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id_3, s3)
         |> Conversations.update(id_3, &Conversation.in_project(&1, canon_x))
         |> ConversationWorkflow.open(id_3)
@@ -6110,7 +6185,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       send(s4, :arm_park_cwf_nil)
 
       in_flight_4a =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id_4, s4)
         |> Conversations.update(id_4, &Conversation.in_project(&1, canon_x))
         |> ConversationWorkflow.open(id_4)
@@ -6199,7 +6274,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
 
       # Move to A times out (leaving ref_a in early_exit_scratch_checks & pending_folder_resyncs).
       prompted_a =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id, session)
         |> ConversationWorkflow.open(id)
         |> ProjectMove.handle_tool_request(id, canon_a, session)
@@ -6279,7 +6354,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       on_exit(fn -> send(session_live, :stop) end)
 
       prompted_0 =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id, session_live)
         |> ConversationWorkflow.open(id)
         |> ProjectMove.handle_tool_request(id, canon_a, session_live)
@@ -6335,7 +6410,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       on_exit(fn -> send(new_w, :stop) end)
 
       prompted_w =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id_w, old_w)
         |> ConversationWorkflow.open(id_w)
         |> ProjectMove.handle_tool_request(id_w, canon_a, old_w)
@@ -6359,7 +6434,8 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
            {:session_restarted_reconciled, ^id_w, ^new_w, _, _, _, _, _} = msg} ->
             msg
         after
-          1_000 -> flunk("expected reconcile message for new_w")
+          Call.timeout() ->
+            flunk("expected reconcile message for new_w")
         end
 
       # Mark scratch transferred from an earlier move and commit canon_a before watched timeout/reconcile.
@@ -6407,7 +6483,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
 
       # Time out Move 1 to canon_1 (move_files?: true).
       prompted_1 =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id, session)
         |> ConversationWorkflow.open(id)
         |> ProjectMove.handle_tool_request(id, canon_1, session)
@@ -6525,7 +6601,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
 
       # Time out Move 1 and Move 2 to canon_1 (move_files?: true).
       prompted_1 =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id, old_session)
         |> ConversationWorkflow.open(id)
         |> ProjectMove.handle_tool_request(id, canon_1, old_session)
@@ -6647,7 +6723,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
 
       # Confirm Scratch first (so confirmed_folder_seqs is already populated with recorded: nil).
       base_state =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id, session)
         |> ConversationWorkflow.open(id)
         |> ProjectMove.working_folder_changed(session, id, scratch_folder)
@@ -6736,7 +6812,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       unconfirmed_ref = make_ref()
 
       state =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id, session)
         |> ConversationWorkflow.open(id)
         |> EditorState.retain_early_exit_scratch_check(
@@ -6772,7 +6848,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
 
       # Time out Move 1 and Move 2 to canon_1 (move_files?: true).
       prompted_1 =
-        make_state(dir)
+        routing_state(dir)
         |> attach_session(id, session)
         |> ConversationWorkflow.open(id)
         |> ProjectMove.handle_tool_request(id, canon_1, session)
@@ -6924,7 +7000,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         on_exit(fn -> send(pid_1, :stop) end)
 
         prompted =
-          make_state(dir)
+          routing_state(dir)
           |> attach_session(id, pid_1)
           |> ConversationWorkflow.open(id)
           |> ProjectMove.handle_tool_request(id, canon_a, pid_1)
