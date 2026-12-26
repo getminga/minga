@@ -14,6 +14,8 @@ attribute [local simp] usize_as_u64 u32_as_u64 u16_as_u64
 /-! ## The observatory, whose two lists live inside the message -/
 
 -- Guarded so `hand/gui_observatory.rs` can be deleted in a separate PR without breaking Lean elaboration before this file drops the retired theorems.
+-- Disable macro hygiene so quoted theorem names and `minga_wire.hand` keep their exact un-scoped names for `prove_total_callees` and `audit_total`.
+set_option hygiene false in
 elab "prove_gui_observatory_if_present" : command => do
   if (← getEnv).contains `minga_wire.hand.gui_observatory.decode then
     elabCommand (← `(command| prove_total_callees minga_wire.hand hand.gui_observatory.decode_section))
