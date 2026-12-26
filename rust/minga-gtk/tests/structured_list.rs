@@ -392,6 +392,46 @@ fn exercise_drawers() {
         "expected bounded row widgets after selection move, got {moved_count}"
     );
 
+    // 7. Secondary-click (button 3) on a drawer row emits surface_action "act_menu"
+    // without blocking primary click ("visit").
+    sent.borrow_mut().clear();
+    let mut containers = Vec::new();
+    collect_widgets(
+        &qf_widget,
+        &|w| w.has_css_class("minga-structured-list-row-container"),
+        &mut containers,
+    );
+    let first_container = containers.first().expect("quickfix row container");
+    let controllers = first_container.observe_controllers();
+    let secondary = (0..controllers.n_items())
+        .filter_map(|i| controllers.item(i))
+        .filter_map(|o| o.downcast::<gtk::GestureClick>().ok())
+        .find(|g| g.button() == gdk::BUTTON_SECONDARY)
+        .expect("drawer row has secondary click gesture");
+    secondary.emit_by_name::<()>("pressed", &[&1i32, &12.0f64, &12.0f64]);
+    let first_btn = row_buttons(&qf_widget)
+        .into_iter()
+        .next()
+        .expect("row button");
+    first_btn.emit_clicked();
+    assert_eq!(
+        sent.borrow().as_slice(),
+        &[
+            (
+                StructuredListSurface::Quickfix as u8,
+                99,
+                b"act_menu".to_vec(),
+                1
+            ),
+            (
+                StructuredListSurface::Quickfix as u8,
+                99,
+                b"visit".to_vec(),
+                1
+            ),
+        ]
+    );
+
     window.close();
 }
 

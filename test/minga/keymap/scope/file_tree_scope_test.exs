@@ -39,6 +39,10 @@ defmodule Minga.Keymap.Scope.FileTreeScopeTest do
   end
 
   describe "CUA mode: file operation bindings not present" do
+    test "Ctrl-. resolves to act_menu in CUA mode" do
+      assert {:command, :act_menu} = Scope.resolve_key(:file_tree, :cua, {?., 0x02})
+    end
+
     test "a is not bound in CUA mode" do
       assert :not_found = Scope.resolve_key(:file_tree, :cua, {?a, 0})
     end

@@ -164,6 +164,86 @@ struct SidebarContainerViewTests {
         ])
     }
 
+    @Test("StructuredListView secondary-click emits surfaceAction act_menu on non-section sidebar rows and drawer rows without blocking primary clicks")
+    @MainActor func structuredListSecondaryClickEmitsActMenu() throws {
+        let sidebarState = StructuredListState(surface: .extensionSidebar)
+        sidebarState.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 7,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 15,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 2,
+            currentID: 0,
+            title: "Sessions",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, flags: [.sectionHeader], title: "Active"),
+                Wire.StructuredListRow(id: 2, flags: [.actionable], title: "Fix auth flow"),
+            ]
+        ))
+
+        let spy = SpyEncoder()
+        let sidebarView = StructuredListView(state: sidebarState, sendAction: { action in
+            _ = spy.send(FrontendActionComposition.outbound(action))
+        }, availableHeight: 320).environment(\.themeColors, ThemeColors())
+
+        let inspectedSidebar = try sidebarView.inspect()
+        let secondaryHandlers = inspectedSidebar.findAll(SecondaryClick.self)
+        #expect(secondaryHandlers.count == 1)
+        try secondaryHandlers[0].actualView().perform()
+
+        let rowButton = try #require(
+            inspectedSidebar.findAll(ViewType.Button.self).first {
+                (try? $0.accessibilityLabel().string()) == "Fix auth flow"
+            }
+        )
+        try rowButton.tap()
+
+        #expect(spy.actions == [
+            .surfaceAction(surface: .structuredList(.extensionSidebar), offer: 15, actionID: "act_menu", rowID: 2),
+            .surfaceAction(surface: .structuredList(.extensionSidebar), offer: 15, actionID: "visit", rowID: 2),
+        ])
+
+        let drawerState = StructuredListState(surface: .diagnostics)
+        drawerState.update(Wire.StructuredList(
+            surface: .diagnostics,
+            instanceID: 0,
+            placement: Wire.StructuredListPlacement.drawer.rawValue,
+            offer: 18,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 9,
+            currentID: 0,
+            title: "Diagnostics",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 9, flags: [.actionable], title: "unused variable"),
+            ]
+        ))
+
+        let drawerSpy = SpyEncoder()
+        let drawerView = StructuredListView(state: drawerState, sendAction: { action in
+            _ = drawerSpy.send(FrontendActionComposition.outbound(action))
+        }, availableHeight: 320).environment(\.themeColors, ThemeColors())
+
+        let inspectedDrawer = try drawerView.inspect()
+        let drawerSecondary = inspectedDrawer.findAll(SecondaryClick.self)
+        #expect(drawerSecondary.count == 1)
+        try drawerSecondary[0].actualView().perform()
+
+        #expect(drawerSpy.actions == [
+            .surfaceAction(surface: .structuredList(.diagnostics), offer: 18, actionID: "act_menu", rowID: 9),
+        ])
+    }
+
     @Test("Keyboard activation of extension sidebar set_query focuses the filter field instead of sending a bare action")
     @MainActor func extensionSidebarSetQueryKeyboardFocusesField() throws {
         let state = StructuredListState(surface: .extensionSidebar)

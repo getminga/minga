@@ -198,8 +198,11 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
       do: {:handled, open_composer(state)}
 
   def open_for_typing(%State{workspace: %{editing: %{mode: mode}}} = state)
-      when mode in [:insert, :replace],
+      when mode in [:insert, :replace, :cua],
       do: {:handled, open(state)}
+
+  def open_for_typing(%State{interaction: %{editing_model: :cua}} = state),
+    do: {:handled, open(state)}
 
   def open_for_typing(%State{}), do: :unbound
 
@@ -559,33 +562,49 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
     entry =
       if dir? do
         [
-          {"This folder", "f", "New file…", "", "", false, {:file_tree, :new_file}},
-          {"This folder", "d", "New folder…", "", "", false, {:file_tree, :new_folder}}
+          {"This folder", "f", "New file…", "a", "", false, {:file_tree, :new_file}},
+          {"This folder", "d", "New folder…", "A", "", false, {:file_tree, :new_folder}}
         ]
       else
         [{"This entry", "s", "Open in split", "", "", false, {:file_tree, :open_in_split}}]
       end
 
     common = [
-      {"This entry", "r", "Rename", "", "", false, {:file_tree, :rename}},
+      {"This entry", "r", "Rename", "R", "", false, {:file_tree, :rename}},
       {"This entry", "u", "Duplicate", "", "", false, {:file_tree, :duplicate}},
-      {"This entry", "p", "Copy path", "", "", false, {:file_tree, :copy_path}},
+      {"This entry", "p", "Copy path", "y", "", false, {:file_tree, :copy_path}},
       {"This entry", "l", "Copy relative path", "", "", false, {:file_tree, :copy_relative}},
-      {"This entry", "x", "Move to Trash", "", "Removes this entry from the project", true,
+      {"This entry", "x", "Move to Trash", "d", "Removes this entry from the project", true,
        {:file_tree, :delete}}
     ]
 
     native =
-      if Capabilities.gui?(state.frontend.capabilities) do
-        [
-          {"This entry", "v", "Reveal in Finder", "", "", false, {:file_tree, :reveal}},
-          {"This entry", "t", "Open in Terminal", "", "", false, {:file_tree, :terminal}}
-        ]
-      else
-        []
+      case reveal_label(state.frontend.capabilities) do
+        nil ->
+          []
+
+        label ->
+          [
+            {"This entry", "v", label, "", "", false, {:file_tree, :reveal}},
+            {"This entry", "t", "Open in Terminal", "", "", false, {:file_tree, :terminal}}
+          ]
       end
 
     {lead, entry ++ common ++ native}
+  end
+
+  @spec reveal_label(Capabilities.t()) :: String.t() | nil
+  defp reveal_label(%Capabilities{platform: :macos}), do: "Reveal in Finder"
+  defp reveal_label(%Capabilities{platform: :gtk4}), do: "Reveal in File Manager"
+
+  defp reveal_label(%Capabilities{} = caps) do
+    if Capabilities.gui?(caps) do
+      if :os.type() == {:unix, :darwin},
+        do: "Reveal in Finder",
+        else: "Reveal in File Manager"
+    else
+      nil
+    end
   end
 
   @spec click(State.t(), non_neg_integer(), non_neg_integer(), boolean()) :: State.t()

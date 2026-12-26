@@ -595,6 +595,15 @@ public struct StructuredListView: View {
                     .allowsHitTesting(false)
             }
         }
+        .overlay {
+            if !isSection {
+                SecondaryClick {
+                    guard list.offer != 0 else { return }
+                    emit(actionID: "act_menu", rowID: row.id, from: list)
+                }
+                .accessibilityHidden(true)
+            }
+        }
     }
 
     private func sidebarRowBackground(_ row: Wire.StructuredListRow, isSelected: Bool, statusColor: Color) -> Color {
@@ -1233,6 +1242,13 @@ public struct StructuredListView: View {
         .accessibilityLabel(row.title)
         .accessibilityValue(failing ? "failing line" : "")
         .accessibilityAddTraits(list.selectedID == row.id ? .isSelected : [])
+        .overlay {
+            SecondaryClick {
+                guard list.offer != 0 else { return }
+                emit(actionID: "act_menu", rowID: row.id, from: list)
+            }
+            .accessibilityHidden(true)
+        }
     }
 
     private func standardListBody(_ list: Wire.StructuredList) -> some View {
@@ -1452,6 +1468,13 @@ public struct StructuredListView: View {
             }
         }
         .anatomyPart("listRow")
+        .overlay {
+            SecondaryClick {
+                guard list.offer != 0 else { return }
+                emit(actionID: "act_menu", rowID: row.id, from: list)
+            }
+            .accessibilityHidden(true)
+        }
     }
 
     @ViewBuilder
@@ -1872,6 +1895,13 @@ private struct OutputStructuredRows: View {
         .anatomyPart("listRow")
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("output-drawer-row-\(row.id)")
+        .overlay {
+            SecondaryClick {
+                guard list.offer != 0 else { return }
+                send("act_menu", row.id, nil, nil)
+            }
+            .accessibilityHidden(true)
+        }
     }
 
     private func severityMark(_ glyph: Wire.StructuredListGlyph, color: Color) -> some View {

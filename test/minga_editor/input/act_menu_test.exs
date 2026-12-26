@@ -1030,6 +1030,150 @@ defmodule MingaEditor.Input.ActMenuTest do
     assert_receive {:approval_answered, :approve}
   end
 
+  test "Ctrl-. opens the Act menu in CUA mode inside a code buffer and Escape restores CUA typing" do
+    options =
+      start_supervised!(Supervisor.child_spec({Minga.Config.Options, name: nil}, id: make_ref()))
+
+    ctx = start_editor("hello world", editing_model: :cua, options_server: options)
+    assert editor_state(ctx).interaction.editing_model == :cua
+
+    opened = send_key_sync(ctx, ?., 0x02)
+
+    assert %Minga.RenderModel.UI.ActMenu{} =
+             opened |> ActMenuWorkflow.current() |> ActMenu.model()
+
+    closed = send_keys_sync(ctx, "<Esc>")
+    assert ActMenuWorkflow.current(closed) == nil
+    assert closed.interaction.editing_model == :cua
+    assert buffer_content(ctx) == "hello world"
+  end
+
+  @tag :tmp_dir
+  test "Ctrl-. opens the File Tree Act menu in CUA mode for the selected entry", %{tmp_dir: root} do
+    first = Path.join(root, "alpha.ex")
+    File.write!(first, "defmodule Alpha, do: nil\n")
+
+    options =
+      start_supervised!(Supervisor.child_spec({Minga.Config.Options, name: nil}, id: make_ref()))
+
+    ctx =
+      start_editor("defmodule Alpha, do: nil\n",
+        file_path: first,
+        project_root: root,
+        editing_model: :cua,
+        options_server: options
+      )
+
+    Minga.Test.Call.replace_state(
+      ctx.editor,
+      &MingaEditor.Commands.execute(&1, :toggle_file_tree)
+    )
+
+    wait_until(ctx, fn state -> FileTreeState.status(state.workspace.file_tree) == :ready end)
+
+    opened = send_key_sync(ctx, ?., 0x02)
+    assert %{title: "alpha.ex"} = opened |> ActMenuWorkflow.current() |> ActMenu.model()
+  end
+
+  @tag :tmp_dir
+  test "File Tree Act menu shows platform-specific Reveal labels and direct shortcut hints", %{
+    tmp_dir: root
+  } do
+    dir = Path.join(root, "lib")
+    file = Path.join(root, "README.md")
+    File.mkdir_p!(dir)
+    File.write!(file, "# hi\n")
+
+    ctx = start_editor("# hi\n", file_path: file, project_root: root)
+    send_keys_sync(ctx, "<Space>op")
+    wait_until(ctx, fn state -> FileTreeState.status(state.workspace.file_tree) == :ready end)
+
+    state = :sys.get_state(ctx.editor)
+    tree = FileTreeState.resident_tree(state.workspace.file_tree)
+    gen = FileTreeState.presentation_generation(state.workspace.file_tree)
+    dir_entry = Enum.find(tree.entries, &(&1.name == "lib"))
+    file_entry = Enum.find(tree.entries, &(&1.name == "README.md"))
+    assert dir_entry != nil and file_entry != nil
+
+    macos_state =
+      put_in(
+        state.frontend.capabilities,
+        MingaEditor.Frontend.Capabilities.for_backend(:gui)
+      )
+
+    linux_state =
+      put_in(
+        state.frontend.capabilities,
+        MingaEditor.Frontend.Capabilities.for_backend(:gtk)
+      )
+
+    tui_state =
+      put_in(
+        state.frontend.capabilities,
+        MingaEditor.Frontend.Capabilities.default()
+      )
+
+    macos_dir_menu =
+      macos_state
+      |> ActMenuWorkflow.open_target(
+        {:file_tree, gen, MingaEditor.FileTree.Row.id_for(dir_entry)}
+      )
+      |> ActMenuWorkflow.current()
+      |> ActMenu.model()
+
+    macos_dir_hints = Map.new(macos_dir_menu.rows, &{&1.label, &1.hint})
+    assert macos_dir_hints["New file…"] == "a"
+    assert macos_dir_hints["New folder…"] == "A"
+    assert macos_dir_hints["Rename"] == "R"
+    assert macos_dir_hints["Copy path"] == "y"
+    assert macos_dir_hints["Move to Trash"] == "d"
+    assert Map.has_key?(macos_dir_hints, "Reveal in Finder")
+    refute Map.has_key?(macos_dir_hints, "Reveal in File Manager")
+
+    linux_file_menu =
+      linux_state
+      |> ActMenuWorkflow.open_target(
+        {:file_tree, gen, MingaEditor.FileTree.Row.id_for(file_entry)}
+      )
+      |> ActMenuWorkflow.current()
+      |> ActMenu.model()
+
+    linux_file_hints = Map.new(linux_file_menu.rows, &{&1.label, &1.hint})
+    assert linux_file_hints["Rename"] == "R"
+    assert linux_file_hints["Copy path"] == "y"
+    assert linux_file_hints["Move to Trash"] == "d"
+    assert Map.has_key?(linux_file_hints, "Reveal in File Manager")
+    refute Map.has_key?(linux_file_hints, "Reveal in Finder")
+
+    tui_file_menu =
+      tui_state
+      |> ActMenuWorkflow.open_target(
+        {:file_tree, gen, MingaEditor.FileTree.Row.id_for(file_entry)}
+      )
+      |> ActMenuWorkflow.current()
+      |> ActMenu.model()
+
+    tui_labels = Enum.map(tui_file_menu.rows, & &1.label)
+    refute "Reveal in Finder" in tui_labels
+    refute "Reveal in File Manager" in tui_labels
+    refute "Open in Terminal" in tui_labels
+  end
+
+  test "surface_action act_menu on StructuredList surfaces that do not handle it is ignored cleanly" do
+    state = TestHelpers.base_state(content: "hello")
+
+    for surface_id <- [0, 1, 2, 3, 4, 5] do
+      after_action =
+        MingaEditor.Handlers.GuiActionHandler.dispatch(
+          state,
+          {:surface_action, surface_id, 1, "act_menu", 1}
+        )
+
+      assert ActMenuWorkflow.current(after_action) == nil
+      assert after_action.workspace.keymap_scope == state.workspace.keymap_scope
+    end
+  end
+
   defp change(buffer, row, text, task),
     do: replace(buffer, {row, 0}, byte_size(text), text, task)
 
