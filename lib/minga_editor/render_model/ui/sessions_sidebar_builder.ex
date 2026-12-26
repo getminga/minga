@@ -626,8 +626,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     words = Starting.words(start)
     subtitle = if cross?, do: "#{words} · #{entry_project_name}", else: words
 
-    title =
-      if is_binary(start.title) and start.title != "", do: start.title, else: "Starting agent"
+    title = if start.title != "", do: start.title, else: "Starting agent"
 
     meta = if is_integer(start.started_at), do: relative_time(start.started_at, now), else: ""
 

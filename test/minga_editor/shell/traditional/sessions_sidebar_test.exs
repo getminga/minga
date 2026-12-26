@@ -3,7 +3,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
   Tests the left Sessions sidebar (`SPC a l`): `StructuredList` projection, offer-gated `surface_action` routing, approval expansion, cross-project read-only peeks, filtering, grouping, and neutral Act Menu.
   """
 
-  use Minga.Test.EditorCase, async: true, rendering: :disabled
+  use Minga.Test.EditorCase, async: false, rendering: :disabled
 
   import Bitwise, only: [band: 2]
 
@@ -20,7 +20,11 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
   alias MingaEditor.State.SessionsSidebar
 
   setup do
-    project_server = start_supervised!({Minga.Project, name: nil, subscribe: false})
+    project_server =
+      start_supervised!(
+        {Minga.Project, name: nil, subscribe: false, file_find_module: Minga.Project.SlowFileFind}
+      )
+
     ctx = start_editor("hello world", project_server: project_server)
     {:ok, editor: ctx.editor, port: ctx.port, ctx: ctx, project_server: project_server}
   end
@@ -893,7 +897,12 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     File.mkdir_p!(current_project)
     File.mkdir_p!(other_project)
     {:ok, canonical_other} = Minga.Project.Root.directory(other_project)
-    id = "saved-live-cross-1"
+    id = "saved-live-cross-#{System.unique_integer([:positive])}"
+
+    on_exit(fn ->
+      _ = MingaAgent.SessionManager.stop_session(MingaAgent.SessionManager, id)
+      MingaAgent.SessionManager.await_stopped(MingaAgent.SessionManager, id)
+    end)
 
     assert :ok =
              MingaAgent.SessionStore.save(
@@ -1546,7 +1555,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     File.mkdir_p!(current_project)
     File.mkdir_p!(other_project)
     {:ok, canonical_other} = Minga.Project.Root.directory(other_project)
-    id = "live-cross-peek-1"
+    id = "live-cross-peek-#{System.unique_integer([:positive])}"
 
     assert :ok =
              MingaAgent.SessionStore.save(
@@ -1577,6 +1586,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     on_exit(fn ->
       if Process.alive?(live_pid) do
         _ = MingaAgent.SessionManager.stop_session(MingaAgent.SessionManager, id)
+        MingaAgent.SessionManager.await_stopped(MingaAgent.SessionManager, id)
       end
     end)
 
@@ -1964,7 +1974,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     File.mkdir_p!(current_project)
     File.mkdir_p!(other_project)
     {:ok, canonical_other} = Minga.Project.Root.directory(other_project)
-    id = "live-cross-gui-btns-1"
+    id = "live-cross-gui-btns-#{System.unique_integer([:positive])}"
 
     {:ok, ^id, live_pid} =
       MingaAgent.SessionManager.start_or_get_session(
@@ -1980,6 +1990,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     on_exit(fn ->
       if Process.alive?(live_pid) do
         _ = MingaAgent.SessionManager.stop_session(MingaAgent.SessionManager, id)
+        MingaAgent.SessionManager.await_stopped(MingaAgent.SessionManager, id)
       end
     end)
 
