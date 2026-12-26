@@ -506,4 +506,70 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
              ]
     end
   end
+
+  describe "⌃V and Act Menu :open_split on SymbolSource and JumpListSource" do
+    test "SymbolSource jumps to the symbol in the new split on both ⌃V and Act Menu :open_split" do
+      content = "line 0\nline 1\ndef target_fn, do: :ok\nline 3\n"
+      state = TestHelpers.base_state(content: content)
+      buf = state.workspace.buffers.active
+      origin = MingaEditor.Input.ParserQuery.origin(state, buf)
+      {_, focus_source} = origin.focus
+      item = %Item{id: {{focus_source, origin.marker}, {2, 4}}, label: "ƒ target_fn"}
+
+      # ⌃V (:picker_open_split)
+      opened = open_custom_picker(state, SymbolSource, [item])
+      after_ctrl_v = PickerUI.handle_key(opened, ?v, @ctrl)
+
+      assert map_size(after_ctrl_v.workspace.windows.map) == 2
+      assert Minga.Buffer.cursor(after_ctrl_v.workspace.buffers.active) == {2, 4}
+
+      # Act Menu :open_split
+      state2 = TestHelpers.base_state(content: content)
+      buf2 = state2.workspace.buffers.active
+      origin2 = MingaEditor.Input.ParserQuery.origin(state2, buf2)
+      {_, focus_source2} = origin2.focus
+      item2 = %Item{id: {{focus_source2, origin2.marker}, {2, 4}}, label: "ƒ target_fn"}
+
+      opened2 = open_custom_picker(state2, SymbolSource, [item2])
+      menu_state = PickerUI.handle_key(opened2, ?., @ctrl)
+      menu = ActMenuWorkflow.current(menu_state) |> ActMenu.model()
+      split_row = Enum.find(menu.rows, &(&1.label == "Open in split"))
+      assert split_row != nil
+
+      after_menu = ActMenuWorkflow.click(menu_state, menu.id, split_row.id)
+      assert map_size(after_menu.workspace.windows.map) == 2
+      assert Minga.Buffer.cursor(after_menu.workspace.buffers.active) == {2, 4}
+    end
+
+    test "JumpListSource jumps to the target entry in the new split on both ⌃V and Act Menu :open_split" do
+      content = "line 0\nline 1\nline 2\nline 3\n"
+      state = TestHelpers.base_state(content: content)
+      buf = state.workspace.buffers.active
+      origin = Source.capture_origin(state)
+      item = %Item{id: {origin, {buf, {3, 2}}}, label: "buf:4:3"}
+
+      # ⌃V (:picker_open_split)
+      opened = open_custom_picker(state, JumpListSource, [item])
+      after_ctrl_v = PickerUI.handle_key(opened, ?v, @ctrl)
+
+      assert map_size(after_ctrl_v.workspace.windows.map) == 2
+      assert Minga.Buffer.cursor(after_ctrl_v.workspace.buffers.active) == {3, 2}
+
+      # Act Menu :open_split
+      state2 = TestHelpers.base_state(content: content)
+      buf2 = state2.workspace.buffers.active
+      origin2 = Source.capture_origin(state2)
+      item2 = %Item{id: {origin2, {buf2, {3, 2}}}, label: "buf:4:3"}
+
+      opened2 = open_custom_picker(state2, JumpListSource, [item2])
+      menu_state = PickerUI.handle_key(opened2, ?., @ctrl)
+      menu = ActMenuWorkflow.current(menu_state) |> ActMenu.model()
+      split_row = Enum.find(menu.rows, &(&1.label == "Open in split"))
+      assert split_row != nil
+
+      after_menu = ActMenuWorkflow.click(menu_state, menu.id, split_row.id)
+      assert map_size(after_menu.workspace.windows.map) == 2
+      assert Minga.Buffer.cursor(after_menu.workspace.buffers.active) == {3, 2}
+    end
+  end
 end

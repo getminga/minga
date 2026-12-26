@@ -530,6 +530,16 @@ defmodule MingaEditor.UI.Picker.FileSource do
   @spec on_action(term(), Item.t(), term()) :: term()
   def on_action(:open, item, state), do: on_select(item, state)
 
+  def on_action(:open_split, %Item{id: %ProjectFileCandidate{} = candidate} = item, state) do
+    if current_candidate?(candidate, state.interaction.project_server) do
+      state
+      |> MingaEditor.Commands.Movement.execute(:split_vertical)
+      |> then(&on_open_split(item, &1))
+    else
+      publish_stale_candidate(state)
+    end
+  end
+
   def on_action(:open_split, item, state) do
     state
     |> MingaEditor.Commands.Movement.execute(:split_vertical)

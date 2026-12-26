@@ -72,6 +72,21 @@ defmodule MingaEditor.UI.Picker.SymbolSource do
   def on_select(_item, state), do: state
 
   @impl true
+  @spec on_open_split(Item.t(), EditorState.t()) :: EditorState.t()
+  def on_open_split(
+        %Item{id: {{_source, marker}, position}},
+        %{workspace: %{buffers: %{active: buffer}}} = state
+      )
+      when is_pid(buffer) do
+    case Buffer.move_to_at_marker(buffer, marker, position) do
+      :ok -> MingaEditor.WindowFocus.remember_active_cursor(state)
+      _stale -> state
+    end
+  end
+
+  def on_open_split(_item, state), do: state
+
+  @impl true
   @spec actions(Item.t()) :: [Source.action_entry()]
   def actions(%Item{id: {_origin, {_row, _col}}}), do: LocationSource.location_actions()
   def actions(_item), do: []
@@ -80,16 +95,18 @@ defmodule MingaEditor.UI.Picker.SymbolSource do
   @spec on_action(term(), Item.t(), EditorState.t()) :: EditorState.t()
   def on_action(:open, item, state), do: on_select(item, state)
 
-  def on_action(:open_split, %Item{id: {_origin, position}}, state) do
-    split_state = MingaEditor.Commands.Movement.execute(state, :split_vertical)
-
-    case split_state.workspace.buffers.active do
-      buf when is_pid(buf) ->
-        Buffer.move_to(buf, position)
-        MingaEditor.WindowFocus.remember_active_cursor(split_state)
-
-      _ ->
-        split_state
+  def on_action(
+        :open_split,
+        %Item{id: {{source, _marker}, _position}} = item,
+        %{workspace: %{buffers: %{active: buffer}}} = state
+      )
+      when is_pid(buffer) do
+    if Target.focus(state) == source do
+      state
+      |> MingaEditor.Commands.Movement.execute(:split_vertical)
+      |> then(&on_open_split(item, &1))
+    else
+      state
     end
   end
 
