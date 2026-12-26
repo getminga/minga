@@ -103,17 +103,28 @@ runs:
           priv/minga-atomic-save
         key: ${{ steps.rust-helpers.outputs.cache-primary-key }}
 
-    - name: Verify language server cleanup on quit and SIGKILL
+    # The fixtures use separate temporary roots and supervise only their own processes.
+    - name: Verify native language server and run helper process cleanup
       shell: bash
       run: |
+        set -euo pipefail
         codesign --force --sign - --identifier minga-lsp-guard priv/minga-lsp-guard
-        python3 test/scripts/lsp_process_cleanup_test.py
-
-    - name: Verify native run helper protocol and process cleanup
-      shell: bash
-      run: |
         codesign --force --sign - --identifier minga-run priv/minga-run
-        python3 test/zig/run_protocol_test.py priv/minga-run
+        logs=$(mktemp -d "$RUNNER_TEMP/native-process-checks.XXXXXX")
+        python3 test/scripts/lsp_process_cleanup_test.py > "$logs/lsp.log" 2>&1 &
+        lsp_pid=$!
+        python3 test/zig/run_protocol_test.py priv/minga-run > "$logs/run.log" 2>&1 &
+        run_pid=$!
+
+        lsp_status=0
+        run_status=0
+        wait "$lsp_pid" || lsp_status=$?
+        wait "$run_pid" || run_status=$?
+        printf 'Language server cleanup (exit %d)\n' "$lsp_status"
+        cat "$logs/lsp.log"
+        printf 'Run helper protocol and process cleanup (exit %d)\n' "$run_status"
+        cat "$logs/run.log"
+        (( lsp_status == 0 && run_status == 0 ))
 
     # Timing, inverse mutations, and a second warm run live in swift-evidence.yml.
     # The canonical unit runner still executes all Metal and production-view regressions here.
