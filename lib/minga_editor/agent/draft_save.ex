@@ -36,6 +36,7 @@ defmodule MingaEditor.Agent.DraftSave do
           {:loading, reference(), marker()}
           | {:ready, revision(), marker() | nil}
           | {:saving, reference(), revision(), marker() | nil, marker()}
+          | {:reconciling_save, reference(), revision(), marker() | nil, marker()}
           | {:recalling, reference(), revision(), marker() | nil, marker()}
           | {:queueing, reference(), revision(), marker() | nil, marker(), queue_admission()}
           | :recall_conflicted
@@ -152,6 +153,67 @@ defmodule MingaEditor.Agent.DraftSave do
           timer: nil,
           rearm_on_save_failure: false
       }
+
+  @doc "Checks whether a save in flight before a restart landed on the replacement session."
+  @spec reconcile_save(t(), pid(), reference()) :: t()
+  def reconcile_save(
+        %__MODULE__{target: {_, record}, request: {phase, _, revision, previous, marker}} = save,
+        session,
+        ref
+      )
+      when phase in [:saving, :reconciling_save] and is_pid(session) and is_reference(ref) do
+    %{
+      save
+      | target: {session, record},
+        request: {:reconciling_save, ref, revision, previous, marker},
+        timer: nil,
+        rearm_on_save_failure: false
+    }
+  end
+
+  @doc "Adopts the replacement session's saved revision after an interrupted save without replacing live text."
+  @spec save_reconciled(t(), reference(), revision(), DraftSnapshot.t() | nil) ::
+          {:ok, t()} | :conflict | :stale
+  def save_reconciled(
+        %__MODULE__{request: {:reconciling_save, ref, revision, previous, _marker}} = save,
+        ref,
+        revision,
+        _draft
+      ),
+      do: {:ok, %{save | request: {:ready, revision, previous}}}
+
+  def save_reconciled(
+        %__MODULE__{
+          request: {:reconciling_save, ref, revision, _previous, marker},
+          attachments: attachments
+        } = save,
+        ref,
+        current,
+        draft
+      )
+      when current == revision + 1 do
+    saved_attachments = if draft, do: draft.attachments, else: []
+
+    if attachment_identities(saved_attachments) == attachment_identities(attachments) do
+      {:ok, %{save | request: {:ready, current, marker}}}
+    else
+      :conflict
+    end
+  end
+
+  def save_reconciled(
+        %__MODULE__{request: {:reconciling_save, ref, _, _, _}},
+        ref,
+        _other_revision,
+        _draft
+      ),
+      do: :conflict
+
+  def save_reconciled(%__MODULE__{}, _ref, _revision, _draft), do: :stale
+
+  @spec attachment_identities([DraftSnapshot.attachment()]) :: [DraftAttachment.identity() | nil]
+  defp attachment_identities(attachments),
+    do: Enum.map(attachments, &DraftAttachment.identity/1)
 
   @doc "Rebinds a resting or failed draft target onto the replacement process of the same saved record."
   @spec rebind_target(t(), pid()) :: t()
@@ -321,6 +383,7 @@ defmodule MingaEditor.Agent.DraftSave do
   defp holds?(%__MODULE__{sending: {_ref, _raw}}, _tag), do: true
   defp holds?(%__MODULE__{request: {:loading, _, _}}, _tag), do: true
   defp holds?(%__MODULE__{request: {:saving, _, _, _, _}}, :queue), do: true
+  defp holds?(%__MODULE__{request: {:reconciling_save, _, _, _, _}}, :queue), do: true
   defp holds?(%__MODULE__{request: {:queueing, _, _, _, _, _}}, :queue), do: true
   defp holds?(%__MODULE__{request: {:ready, _, _}, retirement: {_, _}}, :queue), do: true
   defp holds?(%__MODULE__{}, _tag), do: false
@@ -388,6 +451,7 @@ defmodule MingaEditor.Agent.DraftSave do
 
   def release_held_press(%__MODULE__{sending: {_ref, _raw}}), do: :none
   def release_held_press(%__MODULE__{request: {:saving, _, _, _, _}}), do: :none
+  def release_held_press(%__MODULE__{request: {:reconciling_save, _, _, _, _}}), do: :none
   def release_held_press(%__MODULE__{request: {:loading, _, _}}), do: :none
   def release_held_press(%__MODULE__{request: {:queueing, _, _, _, _, _}}), do: :none
   def release_held_press(%__MODULE__{request: {:ready, _, _}, retirement: {_, _}}), do: :none
@@ -500,6 +564,7 @@ defmodule MingaEditor.Agent.DraftSave do
       elem(request, 0) in [
         :loading,
         :saving,
+        :reconciling_save,
         :recalling,
         :queueing,
         :reloading_recall,
@@ -739,8 +804,9 @@ defmodule MingaEditor.Agent.DraftSave do
   def submission(%__MODULE__{request: {:checking_submission, _, _, _, _}}),
     do: {:error, "Wait for the original conversation to check the last send."}
 
-  def submission(%__MODULE__{request: {:saving, _, _, _, _}, attachments: [_ | _]}),
-    do: {:error, "Wait for the composer draft to finish saving."}
+  def submission(%__MODULE__{request: {phase, _, _, _, _}, attachments: [_ | _]})
+      when phase in [:saving, :reconciling_save],
+      do: {:error, "Wait for the composer draft to finish saving."}
 
   def submission(%__MODULE__{request: :attachment_review_required}),
     do:
@@ -773,6 +839,9 @@ defmodule MingaEditor.Agent.DraftSave do
 
   def failed(%__MODULE__{request: {:attaching, ref, _, _, _}} = save, ref, :blocked),
     do: {:ok, %{save | request: :attachment_review_required, timer: nil}}
+
+  def failed(%__MODULE__{request: {:reconciling_save, ref, _, _, _}} = save, ref, _reason),
+    do: {:ok, %{save | request: :blocked, timer: nil, rearm_on_save_failure: false}}
 
   def failed(%__MODULE__{request: {phase, ref, _, _, _}} = save, ref, :blocked)
       when phase in [:saving, :recalling],

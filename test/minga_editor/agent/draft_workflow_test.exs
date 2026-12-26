@@ -156,10 +156,9 @@ defmodule MingaEditor.Agent.DraftWorkflowTest do
   end
 
   @tag :tmp_dir
-  test "reconcile_restarted_queue rebinds a saving local draft and releases held presses", %{
-    tmp_dir: dir
-  } do
-    id = "restart-saving"
+  test "reconcile_restarted_queue reconciles an uncommitted saving draft and releases held presses",
+       %{tmp_dir: dir} do
+    id = "restart-saving-uncommitted"
     dead = spawn(fn -> :ok end)
 
     replacement =
@@ -207,13 +206,128 @@ defmodule MingaEditor.Agent.DraftWorkflowTest do
         {id, "req-2", 1}
       )
 
-    rebound = DraftWorkflow.reconcile_restarted_queue(state, id, dead, replacement)
+    reconciling = DraftWorkflow.reconcile_restarted_queue(state, id, dead, replacement)
 
     assert %DraftSave{
              target: {^replacement, ^id},
-             request: {:queueing, _ref, 0, _, _, _},
+             request: {:reconciling_save, ref, 0, nil, ^marker},
+             held_presses: [_]
+           } = reconciling.workspace.agent_ui.draft_save
+
+    assert_receive {:composer_draft_result, ^replacement, ^id, {^id, ^ref}, {:ok, 0, nil}} = reply
+    assert {:noreply, released} = MingaEditor.handle_info(reply, reconciling)
+
+    assert %DraftSave{
+             target: {^replacement, ^id},
+             request: {:queueing, _queue_ref, 0, _, _, _},
              held_presses: []
-           } = rebound.workspace.agent_ui.draft_save
+           } = released.workspace.agent_ui.draft_save
+  end
+
+  @tag :tmp_dir
+  test "reconcile_restarted_queue reconciles a committed saving draft with newer live text without blocking",
+       %{tmp_dir: dir} do
+    id = "restart-saving-committed"
+    dead = spawn(fn -> :ok end)
+
+    replacement =
+      start_supervised!(
+        {Session,
+         session_id: id,
+         session_store_dir: dir,
+         provider: Minga.Test.SessionMockProvider,
+         hooks_enabled?: false},
+        id: {:session, id}
+      )
+
+    # Simulate the old session having written revision 1 to disk before crashing unacknowledged.
+    seed_ref = make_ref()
+
+    seed_snapshot = %MingaAgent.DraftSnapshot{
+      text: "earlier draft",
+      cursor: {0, 13},
+      paste_blocks: [],
+      attachments: []
+    }
+
+    :ok = Session.request_composer_draft(replacement, id, seed_ref, {:save, 0, seed_snapshot})
+    assert_receive {:composer_draft_result, ^replacement, ^id, ^seed_ref, {:ok, 1}}
+
+    buffer = start_supervised!({Buffer, content: "earlier draft"}, id: {:draft, id})
+    saving_marker = Buffer.inspection_marker(buffer)
+
+    {:ok, 0, saving} =
+      DraftSave.loading({dead, id}, buffer, make_ref(), saving_marker)
+      |> DraftSave.loaded(0, nil, nil)
+      |> DraftSave.begin_save(make_ref(), saving_marker)
+
+    # User kept typing newer text in the live composer before the restart finished.
+    ui =
+      UIState.new()
+      |> UIState.attach_prompt_buffer(buffer)
+      |> UIState.project_draft_save(saving)
+      |> PromptBuffer.set_prompt_text("newer unsaved text")
+
+    conversation = Conversation.new(id, ui) |> Conversation.attach(replacement)
+
+    state =
+      %State{
+        workspace: %Workspace{},
+        frontend: %State.Frontend{rendering: :disabled},
+        last_conversation: id
+      }
+      |> Conversations.open(conversation)
+      |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(ui)
+      |> MingaEditor.Agent.StatusEventWorkflow.queue_target_changed(
+        replacement,
+        {id, "req-3", 1}
+      )
+
+    reconciling = DraftWorkflow.reconcile_restarted_queue(state, id, dead, replacement)
+
+    assert %DraftSave{
+             target: {^replacement, ^id},
+             request: {:reconciling_save, ref, 0, nil, ^saving_marker}
+           } = reconciling.workspace.agent_ui.draft_save
+
+    assert_receive {:composer_draft_result, ^replacement, ^id, {^id, ^ref},
+                    {:ok, 1, %MingaAgent.DraftSnapshot{text: "earlier draft"}}} = reply
+
+    assert {:noreply, reconciled} = MingaEditor.handle_info(reply, reconciling)
+
+    # Live edit buffer is preserved and draft_save adopts revision 1 with an armed autosave timer.
+    assert PromptBuffer.input_text(reconciled.workspace.agent_ui) == "newer unsaved text"
+
+    assert %DraftSave{
+             target: {^replacement, ^id},
+             request: {:ready, 1, ^saving_marker},
+             timer: token
+           } = reconciled.workspace.agent_ui.draft_save
+
+    assert is_reference(token)
+
+    # Firing the armed autosave saves the newer live text cleanly at revision 1 -> 2.
+    saved_state = DraftWorkflow.due(reconciled, id, token)
+    assert_receive {:composer_draft_result, ^replacement, ^id, {^id, _}, {:ok, 2}} = save_ack
+    assert {:noreply, confirmed} = MingaEditor.handle_info(save_ack, saved_state)
+    assert %DraftSave{request: {:ready, 2, _}} = confirmed.workspace.agent_ui.draft_save
+
+    # Queueing immediately after reconciliation also succeeds against the live revision.
+    assert {:saved, queued} = DraftWorkflow.queue(confirmed, :follow_up, "newer unsaved text")
+
+    assert %DraftSave{request: {:queueing, _qref, 2, _, _, _}} =
+             queued.workspace.agent_ui.draft_save
+
+    # A diverged revision (> revision + 1) blocks instead of overwriting, while keeping live text.
+    div_ref = make_ref()
+
+    {:ok, 0, div_saving} =
+      DraftSave.loading({dead, id}, buffer, make_ref(), saving_marker)
+      |> DraftSave.loaded(0, nil, nil)
+      |> DraftSave.begin_save(make_ref(), saving_marker)
+
+    reconciling_div = DraftSave.reconcile_save(div_saving, replacement, div_ref)
+    assert :conflict == DraftSave.save_reconciled(reconciling_div, div_ref, 2, nil)
   end
 
   @tag :tmp_dir

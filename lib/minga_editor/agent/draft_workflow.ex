@@ -331,7 +331,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   end
 
   defp unconfirmed?(_ui, %DraftSave{request: {phase, _, _, _, _}})
-       when phase in [:saving, :attaching],
+       when phase in [:saving, :reconciling_save, :attaching],
        do: true
 
   defp unconfirmed?(_ui, %DraftSave{request: {:submitting, _, _, _, _, _}}), do: true
@@ -1594,24 +1594,33 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   end
 
   defp reconcile_restarted_phase(
-         {:saving, _, _, _, _},
+         {phase, old_ref, _, _, _},
          ui,
          save,
          state,
          owner,
          {_previous, record},
          replacement
-       ) do
-    # The dead session never answers the old save, so rebind onto the restarted
-    # session, re-arm autosave, and release presses or images waiting behind it.
-    rebound =
-      ui
-      |> UIState.project_draft_save(DraftSave.rebind_writer(save, replacement))
-      |> arm(owner)
+       )
+       when phase in [:saving, :reconciling_save] do
+    # The old session may have written the draft before crashing without acknowledging it.
+    # Read the replacement's persisted revision before rearming autosave or releasing held presses,
+    # keeping the live edit buffer untouched.
+    ref = make_ref()
 
-    {:unchanged, rebound}
-    |> release_held_press(state, owner, {replacement, record})
-    |> release_held_images()
+    case request(state, {replacement, record}, {owner, ref}, :read) do
+      :ok ->
+        pending = DraftSave.reconcile_save(save, replacement, ref)
+        {:unchanged, UIState.project_draft_save(ui, pending)}
+
+      {:error, _reason} ->
+        {:ok, blocked} = DraftSave.failed(save, old_ref, :blocked)
+        rebound = DraftSave.rebind_target(blocked, replacement)
+
+        {:failed, UIState.project_draft_save(ui, rebound)}
+        |> release_held_press(state, owner, {replacement, record})
+        |> release_held_images()
+    end
   end
 
   defp reconcile_restarted_phase(
@@ -2726,6 +2735,26 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
       :edited ->
         fail_result(ui, save, ref, :blocked)
+    end
+  end
+
+  defp apply_result(
+         ui,
+         %DraftSave{request: {:reconciling_save, ref, _, _, _}} = save,
+         owner,
+         ref,
+         {:ok, revision, draft}
+       )
+       when is_struct(draft, DraftSnapshot) or is_nil(draft) do
+    case DraftSave.save_reconciled(save, ref, revision, draft) do
+      {:ok, ready} ->
+        {:unchanged, arm(UIState.project_draft_save(ui, ready), owner)}
+
+      :conflict ->
+        fail_result(ui, save, ref, :blocked)
+
+      :stale ->
+        {:unchanged, ui}
     end
   end
 
