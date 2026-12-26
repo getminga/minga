@@ -1,7 +1,13 @@
 defmodule Minga.Extension.GitTest do
-  use ExUnit.Case, async: true
+  # The tests launch real Git processes against immutable local source repositories.
+  use ExUnit.Case, async: false
 
   alias Minga.Extension.Git, as: ExtGit
+
+  setup_all do
+    directory = Minga.Test.TempDir.create!()
+    %{pinned: pinned_repo(directory), repos: sibling_repos(directory)}
+  end
 
   describe "fetch_updates/3" do
     @tag :tmp_dir
@@ -44,37 +50,36 @@ defmodule Minga.Extension.GitTest do
     end
   end
 
+  defp pinned_repo(directory) do
+    repo = Path.join(directory, "origin")
+    File.mkdir_p!(repo)
+
+    git = fn args ->
+      {_output, 0} = System.cmd("git", args, cd: repo, stderr_to_stdout: true)
+    end
+
+    identity = ~w(-c user.email=test@example.com -c user.name=Test -c commit.gpgsign=false)
+
+    git.(["init", "-q"])
+    File.write!(Path.join(repo, "extension.ex"), "# first\n")
+    git.(["add", "extension.ex"])
+    git.(identity ++ ~w(commit -q --no-verify -m first))
+    {first, 0} = System.cmd("git", ["rev-parse", "HEAD"], cd: repo)
+    File.write!(Path.join(repo, "extension.ex"), "# second\n")
+    git.(identity ++ ~w(commit -q --no-verify -am second))
+    {second, 0} = System.cmd("git", ["rev-parse", "HEAD"], cd: repo)
+
+    %{repo: repo, first: String.trim(first), second: String.trim(second)}
+  end
+
   describe "ensure_cloned/3 and cloned?/3 with a pinned revision" do
     @describetag :tmp_dir
 
-    setup %{tmp_dir: tmp_dir} do
-      repo = Path.join(tmp_dir, "origin")
-      File.mkdir_p!(repo)
-
-      git = fn args ->
-        {_output, 0} = System.cmd("git", args, cd: repo, stderr_to_stdout: true)
-      end
-
-      identity = ~w(-c user.email=test@example.com -c user.name=Test -c commit.gpgsign=false)
-
-      git.(["init", "-q"])
-      File.write!(Path.join(repo, "extension.ex"), "# first\n")
-      git.(["add", "extension.ex"])
-      git.(identity ++ ~w(commit -q --no-verify -m first))
-      {first, 0} = System.cmd("git", ["rev-parse", "HEAD"], cd: repo)
-      File.write!(Path.join(repo, "extension.ex"), "# second\n")
-      git.(identity ++ ~w(commit -q --no-verify -am second))
-      {second, 0} = System.cmd("git", ["rev-parse", "HEAD"], cd: repo)
-
-      data_dir = Path.join(tmp_dir, "data")
-      name = :"pinned_#{System.unique_integer([:positive])}"
-
-      {:ok,
-       repo: repo,
-       data_dir: data_dir,
-       name: name,
-       first: String.trim(first),
-       second: String.trim(second)}
+    setup %{tmp_dir: tmp_dir, pinned: pinned} do
+      Map.merge(pinned, %{
+        data_dir: tmp_dir,
+        name: :"pinned_#{System.unique_integer([:positive])}"
+      })
     end
 
     defp head(dest) do
@@ -136,44 +141,40 @@ defmodule Minga.Extension.GitTest do
     end
   end
 
+  # Each source tags a distinct commit at v1; their locators differ only by a .git suffix or trailing space.
+  defp sibling_repos(directory) do
+    identity = ~w(-c user.email=test@example.com -c user.name=Test -c commit.gpgsign=false)
+
+    for label <- ["first", "second", "spaced"], into: %{} do
+      repo =
+        Path.join(
+          directory,
+          %{"first" => "extension", "second" => "extension.git", "spaced" => "extension "}[
+            label
+          ]
+        )
+
+      File.mkdir_p!(repo)
+
+      git = fn args ->
+        {_output, 0} = System.cmd("git", args, cd: repo, stderr_to_stdout: true)
+      end
+
+      git.(["init", "-q"])
+      File.write!(Path.join(repo, "extension.ex"), "# #{label}\n")
+      git.(["add", "extension.ex"])
+      git.(identity ++ ["commit", "-q", "--no-verify", "-m", label])
+      git.(["tag", "v1"])
+      {commit, 0} = System.cmd("git", ["rev-parse", "HEAD"], cd: repo)
+      {label, %{url: repo, commit: String.trim(commit)}}
+    end
+  end
+
   describe "a checkout of another repository" do
     @describetag :tmp_dir
 
-    # Two repositories that each tag a different commit `v1`, named `extension` and `extension.git` side by side, so
-    # their locators differ only by the `.git` suffix, plus a third named `extension ` whose locator differs from the
-    # first only by a trailing space.
     setup %{tmp_dir: tmp_dir} do
-      identity = ~w(-c user.email=test@example.com -c user.name=Test -c commit.gpgsign=false)
-
-      repos =
-        for label <- ["first", "second", "spaced"], into: %{} do
-          repo =
-            Path.join(
-              tmp_dir,
-              %{"first" => "extension", "second" => "extension.git", "spaced" => "extension "}[
-                label
-              ]
-            )
-
-          File.mkdir_p!(repo)
-
-          git = fn args ->
-            {_output, 0} = System.cmd("git", args, cd: repo, stderr_to_stdout: true)
-          end
-
-          git.(["init", "-q"])
-          File.write!(Path.join(repo, "extension.ex"), "# #{label}\n")
-          git.(["add", "extension.ex"])
-          git.(identity ++ ["commit", "-q", "--no-verify", "-m", label])
-          git.(["tag", "v1"])
-          {commit, 0} = System.cmd("git", ["rev-parse", "HEAD"], cd: repo)
-          {label, %{url: repo, commit: String.trim(commit)}}
-        end
-
-      {:ok,
-       repos: repos,
-       data_dir: Path.join(tmp_dir, "data"),
-       name: :"moved_#{System.unique_integer([:positive])}"}
+      %{data_dir: tmp_dir, name: :"moved_#{System.unique_integer([:positive])}"}
     end
 
     defp source(ctx, label, ref), do: %{url: ctx.repos[label].url, branch: nil, ref: ref}

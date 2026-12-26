@@ -1135,6 +1135,9 @@ defmodule Minga.Test.Storyboard.Session do
       conversation[:save_review_edits?]
     )
 
+    # A stopped task cannot write another edit. Install the edits that it already made before stopping it.
+    if conversation[:turn] == :stopped, do: stop_turn!(ctx, session)
+
     if conversation[:open?] do
       await_queue_contents!(ctx, conversation[:queue])
       seed_conversation_draft(ctx, conversation[:draft], paste_draft?)
@@ -2124,11 +2127,7 @@ defmodule Minga.Test.Storyboard.Session do
           {:queued, :follow_up} = MingaAgent.Session.queue_follow_up(session, text)
         end
 
-        case turn do
-          :working -> :ok
-          :stopped -> stop_turn!(ctx, session)
-          :completed -> finish_turn!(ctx, session)
-        end
+        if turn == :completed, do: finish_turn!(ctx, session), else: :ok
     end
   end
 

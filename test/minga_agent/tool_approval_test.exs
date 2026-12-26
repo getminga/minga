@@ -278,7 +278,12 @@ defmodule MingaAgent.ToolApprovalTest do
         root = Minga.Test.TempDir.create!()
         file = Path.join(root, path)
         File.write!(file, "base\n")
-        buffer = start_supervised!({Buffer.Process, file_path: file})
+
+        buffer =
+          start_supervised!(
+            {Buffer.Process, file_path: file, persistence_file_system: ControllableFileSystem}
+          )
+
         assert {:ok, 0} = Buffer.set_option(buffer, :auto_save_delay_ms, 0)
         assert :ok = Buffer.replace_content(buffer, "base\nuser edit\n", :user)
 

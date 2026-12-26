@@ -195,8 +195,12 @@ defmodule Minga.Test.Storyboard.Registry do
   Returns `:unknown` when none does; `Minga.Test.Storyboard.Model.signature/1` describes such a frame for reports.
   """
   @spec classify(Model.t()) :: String.t() | :unknown
-  def classify(%Model{} = model) do
-    case Enum.find(built(), & &1.recognize.(model)) do
+  def classify(model), do: classify(model, built())
+
+  @doc "Classifies against an existing, ordered list of built scenarios."
+  @spec classify(Model.t(), [Entry.t()]) :: String.t() | :unknown
+  def classify(%Model{} = model, built) do
+    case Enum.find(built, & &1.recognize.(model)) do
       nil -> :unknown
       entry -> entry.id
     end

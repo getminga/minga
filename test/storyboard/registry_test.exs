@@ -5,6 +5,8 @@ defmodule Minga.Storyboard.RegistryTest do
 
   use ExUnit.Case, async: true
 
+  import Minga.Test.Storyboard.Assertions, only: [assert_errors_name_next_step: 1]
+
   alias Minga.Test.Storyboard.Check
   alias Minga.Test.Storyboard.Entry
   alias Minga.Test.Storyboard.Explorer
@@ -15,6 +17,9 @@ defmodule Minga.Storyboard.RegistryTest do
   alias Minga.Test.Storyboard.Session
 
   @moduletag :storyboard
+
+  @designed Inventory.designed_ids()
+  @action_states ["needs_you", "waiting", "failed", "done"]
 
   describe "registry and inventory agree" do
     test "every designed scenario has a registry entry" do
@@ -83,14 +88,20 @@ defmodule Minga.Storyboard.RegistryTest do
 
   @tag scenario: "errors.config_error"
   test "recovery exits are exercised unless they need the real loader or server" do
-    config = Registry.fetch!("errors.config_error") |> Explorer.edges()
-    lsp = Registry.fetch!("errors.lsp_failed") |> Explorer.edges()
+    config = Registry.fetch!("errors.config_error")
+    lsp = Registry.fetch!("errors.lsp_failed")
 
-    assert %{to: "edit.plain"} = Enum.find(config, &(&1.keys == "SPC f p"))
-    assert %{to: "edit.plain"} = Enum.find(config, &(&1.keys == "esc"))
-    assert %{to: "edit.plain"} = Enum.find(lsp, &(&1.keys == "esc"))
-    assert %{to: :skipped, command: :reload_config} = Enum.find(config, &(&1.keys == "SPC h r"))
-    assert %{to: :skipped, command: :lsp_restart} = Enum.find(lsp, &(&1.keys == "SPC c l r"))
+    for {entry, keys} <- [{config, "SPC f p"}, {config, "esc"}, {lsp, "esc"}] do
+      assert {^keys, _command} =
+               probe = Enum.find(Explorer.probes(entry), &match?({^keys, _}, &1))
+
+      assert %{to: "edit.plain"} = Explorer.edge(entry, probe)
+    end
+
+    assert {"SPC h r", :reload_config} in Explorer.probes(config)
+    assert {"SPC c l r", :lsp_restart} in Explorer.probes(lsp)
+    assert %{to: :skipped} = Explorer.edge(config, {"SPC h r", :reload_config})
+    assert %{to: :skipped} = Explorer.edge(lsp, {"SPC c l r", :lsp_restart})
   end
 
   @tag scenario: "errors.lsp_failed"
@@ -521,8 +532,10 @@ defmodule Minga.Storyboard.RegistryTest do
       test "#{entry.id} is reached by its key path and matches its design checks" do
         entry = Registry.fetch!(@id)
 
-        for opts <- drive_options(entry.id) do
-          Explorer.with_session(fn -> Registry.drive(entry, opts) end, fn session ->
+        for {opts, variant} <- Enum.with_index(drive_options(entry.id)) do
+          replay = fn -> Registry.drive(entry, opts) end
+
+          Explorer.with_session(replay, fn session ->
             model = Session.model(session)
             classified = Registry.classify(model)
 
@@ -548,6 +561,11 @@ defmodule Minga.Storyboard.RegistryTest do
               assert promoted == [],
                      "#{entry.id}: pending checks now pass; make them active with Check.new/2: #{inspect(promoted)}"
             end
+
+            if variant == 0 do
+              assert_reached_frame(entry, model)
+              assert Explorer.way_out(session, replay, model) == :ok, "#{entry.id} has no way out"
+            end
           end)
         end
       end
@@ -571,6 +589,86 @@ defmodule Minga.Storyboard.RegistryTest do
 
     assert drive_options("edit.plain") == [[]]
   end
+
+  @spec assert_reached_frame(Entry.t(), Model.t()) :: :ok
+  defp assert_reached_frame(entry, model) do
+    if entry.id in @designed and Registry.selected?(entry.id) do
+      for target <- Render.targets(entry.id), do: Render.fitted_target(target, model)
+    end
+
+    if Enum.any?(Inventory.fetch!(entry.id)["states"], &(&1 in @action_states)) do
+      assert model.which_key != nil or Model.open?(model, :picker) or
+               Model.open?(model, :minibuffer) or composer_ready?(model) or
+               drawer_offers_action?(model) or peek_offers_action?(model) or
+               notification_offers_action?(model) or modeline_offers_action?(model) or
+               review_offers_action?(model) or transcript_offers_action?(model),
+             "#{entry.id} shows a state that needs action without offering one: #{Model.signature(model)}"
+    end
+
+    assert_errors_name_next_step(model)
+    :ok
+  end
+
+  defp composer_ready?(%Model{focus: %{surface: :agent}, mode: :insert}), do: true
+  defp composer_ready?(%Model{}), do: false
+
+  defp drawer_offers_action?(%Model{
+         ui: %{tasks_drawer: %{visible?: true, focused?: true, rows: rows}}
+       }),
+       do: Enum.any?(rows, &(&1.actions != []))
+
+  defp drawer_offers_action?(%Model{
+         ui: %{install_output_drawer: %{offer: offer, focused?: true, hints: [_ | _]}}
+       })
+       when offer > 0,
+       do: true
+
+  defp drawer_offers_action?(%Model{}), do: false
+
+  defp peek_offers_action?(%Model{
+         ui: %{subagent_peek: %{pane: %{focused?: true, sending?: false}}}
+       }),
+       do: true
+
+  defp peek_offers_action?(%Model{}), do: false
+
+  defp notification_offers_action?(%Model{ui: %{notifications: %{items: items}}}),
+    do: Enum.any?(items, &match?(%{actions: [_ | _]}, &1))
+
+  defp notification_offers_action?(%Model{}), do: false
+
+  defp modeline_offers_action?(model) do
+    Enum.any?(Model.modeline_segments(model), fn
+      %{state: :needs_you, target: target, key: key} -> target != nil and key != ""
+      _other -> false
+    end)
+  end
+
+  defp review_offers_action?(%Model{
+         review_text: text,
+         focus: %{surface: :editor},
+         ui: %{task_review: %{nodes: nodes}}
+       })
+       when is_binary(text) do
+    Enum.any?(nodes, fn node ->
+      Enum.any?(node.fields, fn field ->
+        field.action in [{:command, :task_review_keep}, {:command, :task_review_close}]
+      end)
+    end)
+  end
+
+  defp review_offers_action?(%Model{}), do: false
+
+  # Source links in the committed conversation are offers, not filenames guessed from tool text.
+  defp transcript_offers_action?(%Model{
+         focus: %{surface: :agent},
+         mode: :normal,
+         ui: %{agent_chat: %{input_focused: false}},
+         conversation: %{blocks: blocks}
+       }),
+       do: Enum.any?(blocks, &match?({:source_link, _, _}, &1))
+
+  defp transcript_offers_action?(%Model{}), do: false
 
   @spec drive_options(String.t()) :: [keyword()]
   defp drive_options(id) do

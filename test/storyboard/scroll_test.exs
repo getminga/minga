@@ -488,24 +488,27 @@ defmodule Minga.Storyboard.ScrollTest do
   defp open_file(_context), do: %{session: fresh()}
   defp open_narrow_file(_context), do: %{session: fresh_narrow()}
 
-  # The view after a long wheel scroll down and after many ⌃e presses, for a plain text start file with this content.
+  # Use the wheel to reach the boundary, then back up a row so ⌃e can reach and try to cross the same boundary.
   # A plain text file has no grammar, so an empty file has no highlights to wait for.
   @spec scrolled_to_end(String.t(), keyword()) :: [Session.presented()]
   defp scrolled_to_end(content, opts \\ []) do
-    for scroll <- [&Session.wheel(&1, 1_000), &Session.press(&1, String.duplicate("⌃e ", 200))] do
-      session =
-        Session.start(
-          rendering: :enabled,
-          file_name: "notes.txt",
-          content: content,
-          width: Keyword.get(opts, :width, 120)
-        )
-        |> Session.open_file()
+    session =
+      Session.start(
+        rendering: :enabled,
+        file_name: "notes.txt",
+        content: content,
+        width: Keyword.get(opts, :width, 120)
+      )
 
-      session = if Keyword.get(opts, :wrap, false), do: wrap(session), else: session
-      presented = session |> scroll.() |> Session.presented()
+    try do
+      opened = Session.open_file(session)
+      opened = if Keyword.get(opts, :wrap, false), do: wrap(opened), else: opened
+      by_wheel = Session.wheel(opened, 1_000)
+      wheel_view = Session.presented(by_wheel)
+      key_view = by_wheel |> Session.wheel(-1) |> Session.press("⌃e ⌃e") |> Session.presented()
+      [wheel_view, key_view]
+    after
       Session.stop(session)
-      presented
     end
   end
 

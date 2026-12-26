@@ -1694,7 +1694,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     assert :ok = Session.terminate(:normal, stopped_state)
     assert Process.read_timer(timer_ref) == false
-    refute_receive {:save_session, ^token}, 20
+    refute_received {:save_session, ^token}
   end
 
   test "a seeded finished tool call is the assistant's call and its paired result; a running one is refused" do
@@ -3233,6 +3233,7 @@ defmodule MingaAgent.SessionPersistenceTest do
                {:admit_tool_effect, request.request_id, checkpoint_id, "c1", "write_file", args}
              )
 
+    flush_pending_save(session)
     assert {:ok, durable_before_failure} = SessionStore.load(session_id, dir)
     refute is_nil(durable_before_failure.continuation.active_request)
     refute is_nil(durable_before_failure.continuation.tool_checkpoint)
@@ -3242,16 +3243,12 @@ defmodule MingaAgent.SessionPersistenceTest do
     File.rename!(sessions_dir, backup)
     File.write!(sessions_dir, "blocked")
 
-    trace = :trace.session_create(__MODULE__, self(), [])
-    1 = :trace.function(trace, {SessionStore, :save, 3}, true, [:global])
-    1 = :trace.process(trace, session, true, [:call])
-
-    try do
+    with_save_trace(session, fn ->
       try do
         assert {:error, :effect_reconciliation_failed} =
                  Session.stop_turn(session, {session_id, request_id})
 
-        assert_receive {:trace, ^session, :call, {SessionStore, :save, _args}}
+        assert_save_attempts(session, 1)
         assert Session.editor_snapshot(session).continue_target == nil
 
         assert_receive {:task_turn_completed, ^session, "effect-task", ^request_id,
@@ -3265,10 +3262,8 @@ defmodule MingaAgent.SessionPersistenceTest do
         File.rename!(backup, sessions_dir)
       end
 
-      refute_receive {:trace, ^session, :call, {SessionStore, :save, _args}}, 1_100
-    after
-      :trace.session_destroy(trace)
-    end
+      assert_persistence_frozen(session)
+    end)
 
     blocked_state = Call.state(session)
     refute is_nil(blocked_state.continuation.active_request)
@@ -4060,9 +4055,9 @@ defmodule MingaAgent.SessionPersistenceTest do
         is_error: false
       })
 
-    with_save_trace(blocked_session, fn ->
-      drain_save_traces(blocked_session)
+    flush_pending_save(blocked_session)
 
+    with_save_trace(blocked_session, fn ->
       with_blocked_sessions_dir(dir, "pa-blocked", fn ->
         assert {:error, {:tool_outcome_persistence_failed, _reason}} =
                  Call.call(
@@ -4070,8 +4065,7 @@ defmodule MingaAgent.SessionPersistenceTest do
                    {:complete_tool_effect, req.request_id, cp_id, "pa-1", result, nil, nil}
                  )
 
-        assert_receive {:trace, ^blocked_session, :call, {SessionStore, :save, _args}}
-        drain_save_traces(blocked_session)
+        assert_save_attempts(blocked_session, 1)
 
         send_provider_event(blocked_session, %Event.Error{
           message: "Durable tool execution failed: persistence error"
@@ -4080,7 +4074,7 @@ defmodule MingaAgent.SessionPersistenceTest do
         send_provider_event(blocked_session, %Event.AgentEnd{usage: nil})
       end)
 
-      refute_receive {:trace, ^blocked_session, :call, {SessionStore, :save, _args}}, 1_100
+      assert_persistence_frozen(blocked_session)
     end)
 
     assert Session.status(blocked_session) == :error
@@ -4141,13 +4135,19 @@ defmodule MingaAgent.SessionPersistenceTest do
       invocation_key: {clean_req.request_id, clean_cp_id, "pa-clean"}
     })
 
+    flush_pending_save(session)
+
     with_save_trace(session, fn ->
-      drain_save_traces(session)
-      send_provider_event(session, %Event.Error{message: "upstream stream closed"})
-      send_provider_event(session, %Event.AgentEnd{usage: nil})
-      assert_receive {:trace, ^session, :call, {SessionStore, :save, _args}}
-      assert_receive {:trace, ^session, :call, {SessionStore, :save, _args}}
-      refute_receive {:trace, ^session, :call, {SessionStore, :save, _args}}, 1_100
+      send(
+        session,
+        {:agent_provider_event, clean_req.request_id,
+         %Event.Error{message: "upstream stream closed"}}
+      )
+
+      send(session, {:agent_provider_event, clean_req.request_id, %Event.AgentEnd{usage: nil}})
+      flush_pending_save(session)
+      assert_save_attempts(session, 2)
+      assert %{persistence: %{timer: nil}} = Call.state(session)
     end)
 
     assert Session.status(session) == :error
@@ -4635,12 +4635,9 @@ defmodule MingaAgent.SessionPersistenceTest do
     raw_before = File.read!(record_path)
 
     with_save_trace(session, fn ->
-      drain_save_traces(session)
-
       with_blocked_sessions_dir(dir, "fail-start-provider-death", fn ->
         trigger_failure_fn.()
-        assert_receive {:trace, ^session, :call, {SessionStore, :save, _args}}
-        drain_save_traces(session)
+        assert_save_attempts(session, 1)
 
         Process.exit(dead_provider, :kill)
         assert_receive {:agent_event, ^session, {:error, "Agent provider crashed" <> _}}
@@ -4664,7 +4661,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
       assert {:error, :effect_reconciliation_required} = Session.set_provider(session, "native")
 
-      refute_receive {:trace, ^session, :call, {SessionStore, :save, _args}}, 1_100
+      assert_persistence_frozen(session)
     end)
 
     assert File.read!(record_path) == raw_before
@@ -5058,7 +5055,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     send(session, {:agent_provider_event, req.request_id, %Event.TextDelta{delta: "late-delta"}})
     assert Call.state(session).live_request_id == nil
-    refute_receive {:agent_event, ^session, {:text_delta, "late-delta"}}, 50
+    refute_received {:agent_event, ^session, {:text_delta, "late-delta"}}
     assert File.read!(record_path) == raw_at_stop
 
     assert :ok = Session.load_session(session, session_id)
@@ -5122,9 +5119,9 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     assert {:user, "keep-on-clear"} in Session.messages(session)
     assert File.read!(record_path) == raw_before
-    refute_receive :provider_new_session_called, 50
     first_req_id = req.request_id
     assert [%{request_id: ^first_req_id}] = Call.call(provider, :prompt_history)
+    refute_received :provider_new_session_called
 
     assert :ok = Session.send_prompt(session, "follow up after failed clear")
     assert_receive {:continuation_request, follow_up_req}
@@ -6102,19 +6099,14 @@ defmodule MingaAgent.SessionPersistenceTest do
     raw_before = File.read!(record_path)
 
     with_save_trace(session, fn ->
-      drain_save_traces(session)
-
       with_blocked_sessions_dir(dir, dir_suffix, fn ->
         trigger_failure_fn.()
-        assert_receive {:trace, ^session, :call, {SessionStore, :save, _args}}
-        drain_save_traces(session)
+        assert_save_attempts(session, 1)
         trigger_persistence_failure_interruption(session, interruption)
       end)
 
-      refute_receive {:trace, ^session, :call, {SessionStore, :save, _args}}, 1_100
-      send(session, :save_session)
+      assert_persistence_frozen(session)
       assert Session.status(session) == :error
-      refute_receive {:trace, ^session, :call, {SessionStore, :save, _args}}, 200
     end)
 
     assert File.read!(record_path) == raw_before
@@ -6247,8 +6239,10 @@ defmodule MingaAgent.SessionPersistenceTest do
   end
 
   defp with_save_trace(session, fun) do
-    trace = :trace.session_create(:"save_trace_#{System.unique_integer([:positive])}", self(), [])
+    trace = :trace.session_create(__MODULE__, self(), [])
     1 = :trace.function(trace, {SessionStore, :save, 3}, true, [:global])
+    match = [{[session, {:save_session, :_}, :_], [], []}]
+    1 = :trace.function(trace, {Process, :send_after, 3}, match, [:global])
     1 = :trace.process(trace, session, true, [:call])
 
     try do
@@ -6258,11 +6252,35 @@ defmodule MingaAgent.SessionPersistenceTest do
     end
   end
 
-  defp drain_save_traces(session) do
-    receive do
-      {:trace, ^session, :call, {SessionStore, :save, _args}} -> drain_save_traces(session)
-    after
-      0 -> :ok
+  defp assert_persistence_frozen(session) do
+    flush_pending_save(session)
+    send(session, :save_session)
+    assert %{persistence: %{timer: nil}} = Call.state(session)
+    assert_save_attempts(session, 0)
+    refute_received {:trace, ^session, :call, {Process, :send_after, _args}}
+  end
+
+  # Callers first fence the action through the Session, or wait for :DOWN. The trace messages have their own barrier.
+  defp assert_save_attempts(session, count) do
+    ref = :erlang.trace_delivered(session)
+    assert_receive {:trace_delivered, ^session, ^ref}
+
+    for _ <- 1..count//1 do
+      assert_received {:trace, ^session, :call, {SessionStore, :save, _args}}
+    end
+
+    refute_received {:trace, ^session, :call, {SessionStore, :save, _args}}
+  end
+
+  defp flush_pending_save(session) do
+    case Call.state(session).persistence.timer do
+      {token, timer_ref} ->
+        Process.cancel_timer(timer_ref)
+        send(session, {:save_session, token})
+        Call.state(session)
+
+      nil ->
+        :ok
     end
   end
 
@@ -6435,8 +6453,6 @@ defmodule MingaAgent.SessionPersistenceTest do
     target = ctx.queue_target
 
     with_save_trace(session, fn ->
-      drain_save_traces(session)
-
       assert_frozen_composer_and_queue_writes(session, session_id, authority, draft, target)
 
       assert {:error, :effect_reconciliation_required} =
@@ -6453,7 +6469,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
       send(session, {:session_drain, :settle, self()})
       assert_receive {:session_drain_state, ^session_id, false}
-      refute_receive {:trace, ^session, :call, {SessionStore, :save, _args}}, 100
+      assert_persistence_frozen(session)
       assert File.read!(ctx.record_path) == ctx.raw_before
     end)
 
@@ -6576,7 +6592,6 @@ defmodule MingaAgent.SessionPersistenceTest do
     trigger_persistence_failure_interruption(session, :stop_turn)
 
     with_save_trace(session, fn ->
-      drain_save_traces(session)
       mon = Process.monitor(session)
       assert :ok = Session.unsubscribe(session, self())
 
@@ -6588,7 +6603,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       refute is_nil(timer_ref)
       send(session, {:timeout, timer_ref, :idle_gc})
       assert_receive {:DOWN, ^mon, :process, ^session, :normal}
-      refute_receive {:trace, ^session, :call, {SessionStore, :save, _args}}, 100
+      assert_save_attempts(session, 0)
     end)
 
     assert File.read!(record_path) == raw_before

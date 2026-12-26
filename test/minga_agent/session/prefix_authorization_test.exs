@@ -1344,8 +1344,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert :ok = Project.close()
 
     dest = Path.join(context.dir, "dest-without-agents")
-    File.mkdir_p!(dest)
-    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    File.mkdir_p!(Path.join(dest, ".git"))
     {:ok, canon_dest} = Project.Root.canonical_path(dest)
     refute File.exists?(Path.join(canon_dest, "AGENTS.md"))
 
@@ -1432,8 +1431,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       assert {:ok, _} = Options.set(:agent_system_prompt, rel_path)
 
       dest = Path.join(context.dir, "dest-custom-prompt-#{label}")
-      File.mkdir_p!(dest)
-      {_, 0} = System.cmd("git", ["init"], cd: dest)
+      File.mkdir_p!(Path.join(dest, ".git"))
       {:ok, canon_dest} = Project.Root.canonical_path(dest)
 
       session_id = "moved-prompt-#{label}-#{context.suffix}"
@@ -1743,8 +1741,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     alias MingaEditor.Agent.ProjectMove
 
     dest = Path.join(context.dir, "dest-refresh-rollback")
-    File.mkdir_p!(dest)
-    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    File.mkdir_p!(Path.join(dest, ".git"))
     {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
 
     session_id = "refresh-rollback-#{context.suffix}"
@@ -1794,29 +1791,14 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
              saved.continuation.prefixes.selected
   end
 
-  test "moving an Apple Intelligence chat waits for a destination prefix count longer than the 3s prompt wait",
+  test "moving an Apple Intelligence chat gives a pending destination count a larger budget than a prompt",
        context do
     dest = Path.join(context.dir, "apple-dest")
-    File.mkdir_p!(dest)
-    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    File.mkdir_p!(Path.join(dest, ".git"))
     File.write!(Path.join(dest, "AGENTS.md"), "Destination Apple instructions.\n")
     {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
 
-    counter = fn texts, candidates, _tools, _reserve ->
-      if Enum.any?(texts, &(&1 =~ "Destination Apple instructions.")) do
-        receive do
-        after
-          3_150 -> :ok
-        end
-      end
-
-      counts =
-        for candidate <- candidates do
-          candidate |> Enum.map_join("\n\n", &Enum.at(texts, &1)) |> byte_size() |> div(4)
-        end
-
-      {:ok, %{counts: counts, context: 4_096}}
-    end
+    counter = held_destination_counter("Destination Apple instructions.")
 
     resolver_opts =
       ModelSelectionFixture.resolver_opts()
@@ -1833,12 +1815,23 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
         ]
       )
 
-    assert Call.state(session).prefix_count_wait == 3_000
+    prompt_budget = Call.state(session).prefix_count_wait
     assert :ok = Session.send_prompt(session, "first on apple")
     assert_receive {:transport_request, 1, _messages, _options}
     await_idle(session)
 
-    assert :ok = Session.change_working_folder(session, {:project, canon_dest})
+    with_traced_call(session, {Session, :await_native_prefix, 3}, :local, fn ->
+      move = Task.async(fn -> Session.change_working_folder(session, {:project, canon_dest}) end)
+      assert_receive {:destination_count_held, worker}
+
+      assert_receive {:trace, ^session, :call,
+                      {Session, :await_native_prefix, [_provider, _token, move_budget]}}
+
+      assert move_budget > prompt_budget
+      send(worker, :release_destination_count)
+      assert :ok = Task.await(move, Call.timeout())
+    end)
+
     assert Session.working_folder(session) == {:project, canon_dest}
 
     assert :ok = Session.send_prompt(session, "follow up on apple")
@@ -1855,8 +1848,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     alias MingaEditor.Agent.ProjectMove
 
     dest = Path.join(context.dir, "timeout-dest")
-    File.mkdir_p!(dest)
-    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    File.mkdir_p!(Path.join(dest, ".git"))
     {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
 
     session_id = "timeout-move-#{context.suffix}"
@@ -1864,21 +1856,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     on_exit(fn -> File.rm_rf!(scratch_dir) end)
     File.write!(Path.join(scratch_dir, "AGENTS.md"), "Slow Apple instructions.\n")
 
-    counter = fn texts, candidates, _tools, _reserve ->
-      if Enum.any?(texts, &(&1 =~ canon_dest)) do
-        receive do
-        after
-          150 -> :ok
-        end
-      end
-
-      counts =
-        for candidate <- candidates do
-          candidate |> Enum.map_join("\n\n", &Enum.at(texts, &1)) |> byte_size() |> div(4)
-        end
-
-      {:ok, %{counts: counts, context: 4_096}}
-    end
+    counter = held_destination_counter(canon_dest)
 
     resolver_opts =
       ModelSelectionFixture.resolver_opts()
@@ -1910,18 +1888,35 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert_receive {:transport_request, 1, _messages, _options}
     await_idle(session)
 
-    assert {:ok, ^canon_dest, false, true} =
-             ProjectMove.execute_move_io(
-               session,
-               scratch,
-               {:existing, canon_dest},
-               true,
-               session_call_opts: [
-                 timeout: 30,
-                 deadline_ms: System.monotonic_time(:millisecond) + 5_000,
-                 probe_timeout: 5_000
-               ]
-             )
+    move =
+      Task.async(fn ->
+        assert_receive :start_move
+
+        ProjectMove.execute_move_io(
+          session,
+          scratch,
+          {:existing, canon_dest},
+          true,
+          session_call_opts: [
+            timeout: 30,
+            deadline_ms: System.monotonic_time(:millisecond) + Call.timeout(),
+            probe_timeout: Call.timeout()
+          ]
+        )
+      end)
+
+    with_traced_call(move.pid, {Session, :working_folder_snapshot, 3}, :global, fn ->
+      caller = move.pid
+      send(caller, :start_move)
+      assert_receive {:destination_count_held, worker}
+
+      # The reconciliation probe starts only after the move call timed out.
+      assert_receive {:trace, ^caller, :call,
+                      {Session, :working_folder_snapshot, [^session, _timeout, _token]}}
+
+      send(worker, :release_destination_count)
+      assert {:ok, ^canon_dest, false, true} = Task.await(move, Call.timeout())
+    end)
 
     # Session finished committing; moved files stayed in canon_dest and follow-up works.
     assert Session.working_folder(session) == {:project, canon_dest}
@@ -1937,13 +1932,49 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert req2_system =~ "- Project root: #{canon_dest}"
   end
 
+  defp held_destination_counter(destination_marker) do
+    owner = self()
+    held = :atomics.new(1, [])
+
+    fn texts, candidates, _tools, _reserve ->
+      if Enum.any?(texts, &String.contains?(&1, destination_marker)) and
+           :atomics.compare_exchange(held, 1, 0, 1) == :ok do
+        monitor = Process.monitor(owner)
+        send(owner, {:destination_count_held, self()})
+
+        receive do
+          :release_destination_count -> Process.demonitor(monitor, [:flush])
+          {:DOWN, ^monitor, :process, ^owner, _reason} -> exit(:test_finished)
+        end
+      end
+
+      counts =
+        for candidate <- candidates do
+          candidate |> Enum.map_join("\n\n", &Enum.at(texts, &1)) |> byte_size() |> div(4)
+        end
+
+      {:ok, %{counts: counts, context: 4_096}}
+    end
+  end
+
+  defp with_traced_call(caller, mfa, scope, fun) do
+    trace = :trace.session_create(__MODULE__, self(), [])
+
+    try do
+      assert 1 = :trace.function(trace, mfa, true, [scope])
+      assert 1 = :trace.process(trace, caller, true, [:call])
+      fun.()
+    after
+      :trace.session_destroy(trace)
+    end
+  end
+
   test "resolves snapshot_commit_uncertain to committed move when on-disk record has destination folder",
        context do
     alias MingaEditor.Agent.ProjectMove
 
     dest = Path.join(context.dir, "uncertain-commit-dest")
-    File.mkdir_p!(dest)
-    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    File.mkdir_p!(Path.join(dest, ".git"))
     {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
 
     session_id = "uncertain-dest-#{context.suffix}"
@@ -2004,8 +2035,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     alias MingaEditor.Agent.ProjectMove
 
     dest = Path.join(context.dir, "uncertain-source-dest")
-    File.mkdir_p!(dest)
-    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    File.mkdir_p!(Path.join(dest, ".git"))
     {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
 
     session_id = "uncertain-source-#{context.suffix}"
@@ -2072,8 +2102,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     alias MingaEditor.Agent.ProjectMove
 
     dest = Path.join(context.dir, "uncertain-unreadable-dest")
-    File.mkdir_p!(dest)
-    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    File.mkdir_p!(Path.join(dest, ".git"))
     {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
 
     session_id = "uncertain-unreadable-#{context.suffix}"

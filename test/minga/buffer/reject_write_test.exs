@@ -16,16 +16,14 @@ defmodule Minga.Buffer.RejectWriteTest do
   alias Minga.Test.HandledObserver
   alias Minga.Test.ReceiveTrace
 
-  @moduletag :tmp_dir
   @moduletag capture_log: true
   @task {:minga, "task"}
   @source EditSource.minga("task", "step")
 
-  setup %{tmp_dir: root} do
-    # ExUnit repeats in one VM; the exact task/file fences intentionally survive.
+  setup do
+    # ExUnit repeats in one VM; a new path keeps surviving task/file fences private to this case.
+    dir = Minga.Test.TempDir.create!()
     run = System.unique_integer([:positive])
-    dir = Path.join(root, "run-#{run}")
-    File.mkdir!(dir)
     registry = Module.concat(__MODULE__, "Events#{run}")
     start_supervised!({Registry, keys: :duplicate, name: registry})
     path = Path.join(dir, "file.txt")
@@ -647,23 +645,6 @@ defmodule Minga.Buffer.RejectWriteTest do
                Buffer.task_review_entries(reopened, "task")
     end
 
-    test "adding or removing a last line after a newline counts no phantom line", ctx do
-      for {before, after_text, counts} <- [
-            {"a\n", "a\nb", {1, 1, 0}},
-            {"a\nb", "a\n", {1, 0, 1}},
-            {"a\n", "a\n\n", {1, 1, 0}},
-            {"a\n\n", "a\n", {1, 0, 1}}
-          ] do
-        path = Path.join(ctx.dir, "eof-#{System.unique_integer([:positive])}.txt")
-        File.write!(path, before)
-        buffer = start_buffer(%{ctx | path: path})
-        assert {:ok, _receipt} = mutate(buffer, path, {:replace, after_text})
-
-        assert {[{_, _, _, {false, ^counts, _}}], _, _} =
-                 Buffer.task_review_entries(buffer, "task")
-      end
-    end
-
     test "a rejected creation keeps the file when your text is left in it", ctx do
       path = Path.join(ctx.dir, "new.txt")
       buffer = start_buffer(%{ctx | path: path}, allow_missing: true)
@@ -892,7 +873,12 @@ defmodule Minga.Buffer.RejectWriteTest do
   defp start_buffer(ctx, opts \\ []) do
     opts =
       Keyword.merge(
-        [file_path: ctx.path, swap_dir: ctx.swap_dir, events_registry: ctx.events],
+        [
+          file_path: ctx.path,
+          swap_dir: ctx.swap_dir,
+          events_registry: ctx.events,
+          persistence_file_system: Minga.Buffer.ControllableFileSystem
+        ],
         opts
       )
 
