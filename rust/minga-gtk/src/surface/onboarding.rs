@@ -616,6 +616,45 @@ pub fn mcp_mode_label(mode: OnboardingMcpMode) -> &'static str {
     }
 }
 
+/// Builds the single quiet footnote line shown beneath the inline harness row when one or more CLI-backed harnesses are unavailable.
+pub fn unavailable_harnesses_footnote(harnesses: &[OnboardingMcpHarness]) -> Option<String> {
+    let unavailable: Vec<&OnboardingMcpHarness> =
+        harnesses.iter().filter(|h| h.selectable == 0).collect();
+    if unavailable.is_empty() {
+        return None;
+    }
+    if unavailable.len() == 1 {
+        let hint = decode_utf8(&unavailable[0].install_hint).replace('`', "");
+        if hint.is_empty() {
+            return Some(format!(
+                "Install {} on PATH to enable auto-register.",
+                decode_utf8(&unavailable[0].label)
+            ));
+        }
+        return Some(hint);
+    }
+    let names: Vec<String> = unavailable
+        .iter()
+        .map(|h| {
+            let hint = decode_utf8(&h.install_hint).replace('`', "");
+            if let Some(open) = hint.find('(')
+                && let Some(close_rel) = hint[open + 1..].find(" on PATH)")
+            {
+                return hint[open + 1..open + 1 + close_rel].to_owned();
+            }
+            decode_utf8(&h.label)
+        })
+        .collect();
+    let joined = match names.as_slice() {
+        [first, second] => format!("{first} or {second}"),
+        _ => {
+            let last = names.last().map(String::as_str).unwrap_or_default();
+            format!("{}, or {last}", names[..names.len() - 1].join(", "))
+        }
+    };
+    Some(format!("Install {joined} on PATH to enable auto-register."))
+}
+
 /// Builds the ordered outbound actions for clicking `Verify /models`: sends `set_token` immediately before `verify` only when the user entered a new non-empty local token.
 pub fn gateway_verify_actions(local_token: &str) -> Vec<GuiAction> {
     if local_token.is_empty() {
@@ -1166,8 +1205,9 @@ struct OnboardingInner {
     integrations_right: gtk::Box,
     integrations_mcp_mode_btns: [gtk::Button; 3],
     integrations_mcp_summary_label: gtk::Label,
-    integrations_harnesses_title_label: gtk::Label,
-    integrations_harnesses_box: gtk::Box,
+    integrations_harnesses_flow: gtk::FlowBox,
+    integrations_harnesses_footnote_label: gtk::Label,
+    integrations_harnesses_results_box: gtk::Box,
     integrations_remote_card: gtk::Box,
     integrations_remote_entry: gtk::Entry,
     integrations_remote_add_btn: gtk::Button,
@@ -2206,17 +2246,28 @@ impl OnboardingSurface {
             .orientation(gtk::Orientation::Vertical)
             .spacing(metrics::spacing::SM as i32)
             .build();
-        let integrations_harnesses_title_label = gtk::Label::builder()
-            .label("Auto-register (0 detected):")
+        let integrations_harnesses_flow = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .homogeneous(false)
+            .column_spacing(metrics::spacing::MD)
+            .row_spacing(metrics::spacing::XS)
+            .halign(gtk::Align::Start)
+            .max_children_per_line(8)
+            .build();
+        let integrations_harnesses_footnote_label = gtk::Label::builder()
             .xalign(0.0)
-            .css_classes(["minga-onboarding-ai-meta"])
+            .wrap(true)
+            .css_classes(["minga-onboarding-integrations-harness-footnote"])
+            .visible(false)
             .build();
-        let integrations_harnesses_box = gtk::Box::builder()
+        let integrations_harnesses_results_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(metrics::spacing::SM as i32)
+            .spacing(metrics::spacing::XS as i32)
+            .visible(false)
             .build();
-        harnesses_section.append(&integrations_harnesses_title_label);
-        harnesses_section.append(&integrations_harnesses_box);
+        harnesses_section.append(&integrations_harnesses_flow);
+        harnesses_section.append(&integrations_harnesses_footnote_label);
+        harnesses_section.append(&integrations_harnesses_results_box);
         mcp_card.append(&harnesses_section);
         integrations_left.append(&mcp_card);
 
@@ -2493,8 +2544,9 @@ impl OnboardingSurface {
             integrations_right,
             integrations_mcp_mode_btns,
             integrations_mcp_summary_label,
-            integrations_harnesses_title_label,
-            integrations_harnesses_box,
+            integrations_harnesses_flow,
+            integrations_harnesses_footnote_label,
+            integrations_harnesses_results_box,
             integrations_remote_card,
             integrations_remote_entry,
             integrations_remote_add_btn,
@@ -5161,16 +5213,13 @@ impl OnboardingInner {
         self.integrations_mcp_summary_label
             .set_visible(!summary.is_empty());
 
-        // 2. Auto-register MCP harness rows, preserving keyboard focus across frame updates.
+        // 2. Compact inline wrap row (`Auto-register (N detected):` + borderless harnesses),
+        //    single quiet footnote below when unavailable, and Finish results list only when present.
         let detected_count = integrations
             .harnesses
             .iter()
             .filter(|h| h.detected != 0)
             .count();
-        set_label_if_changed(
-            &self.integrations_harnesses_title_label,
-            &format!("Auto-register ({detected_count} detected):"),
-        );
 
         let focused_harness_id = self
             .integrations_harness_buttons
@@ -5179,10 +5228,24 @@ impl OnboardingInner {
             .find(|(_, btn)| btn.has_focus() || btn.is_focus())
             .map(|(id, _)| id.clone());
         self.integrations_harness_buttons.borrow_mut().clear();
-        clear_box(&self.integrations_harnesses_box);
+        clear_flowbox(&self.integrations_harnesses_flow);
+
+        let title_label = gtk::Label::builder()
+            .label(format!("Auto-register ({detected_count} detected):"))
+            .xalign(0.0)
+            .valign(gtk::Align::Center)
+            .single_line_mode(true)
+            .css_classes(["minga-onboarding-ai-meta"])
+            .build();
+        let title_child = gtk::FlowBoxChild::builder()
+            .focusable(false)
+            .child(&title_label)
+            .build();
+        self.integrations_harnesses_flow.insert(&title_child, -1);
+
         let mut focus_harness_btn: Option<gtk::Button> = None;
         for harness in &integrations.harnesses {
-            let (row_widget, opt_btn) = self.build_integrations_harness_row(harness, mcp_locked);
+            let (flow_child, opt_btn) = self.build_integrations_harness_row(harness, mcp_locked);
             if let Some(btn) = opt_btn {
                 if focused_harness_id.as_deref() == Some(harness.id.as_slice()) {
                     focus_harness_btn = Some(btn.clone());
@@ -5191,13 +5254,34 @@ impl OnboardingInner {
                     .borrow_mut()
                     .push((harness.id.clone(), btn));
             }
-            self.integrations_harnesses_box.append(&row_widget);
+            self.integrations_harnesses_flow.insert(&flow_child, -1);
         }
         if let Some(btn) = focus_harness_btn {
             self.applying_focus.set(true);
             btn.grab_focus();
             self.applying_focus.set(false);
         }
+
+        if let Some(footnote) = unavailable_harnesses_footnote(&integrations.harnesses) {
+            set_label_if_changed(&self.integrations_harnesses_footnote_label, &footnote);
+            self.integrations_harnesses_footnote_label.set_visible(true);
+        } else {
+            set_label_if_changed(&self.integrations_harnesses_footnote_label, "");
+            self.integrations_harnesses_footnote_label
+                .set_visible(false);
+        }
+
+        clear_box(&self.integrations_harnesses_results_box);
+        let mut has_results = false;
+        for harness in &integrations.harnesses {
+            if harness.result != OnboardingMcpHarnessResult::None {
+                has_results = true;
+                self.integrations_harnesses_results_box
+                    .append(&build_integrations_harness_result_row(harness));
+            }
+        }
+        self.integrations_harnesses_results_box
+            .set_visible(has_results);
 
         // 3. Remote headless servers card: SSH entry, + Add server, inline error, distinct host chips.
         let remote_error = decode_utf8(&integrations.remote_error);
@@ -5311,25 +5395,22 @@ impl OnboardingInner {
     fn build_integrations_harness_row(
         self: &Rc<Self>,
         harness: &OnboardingMcpHarness,
-        running: bool,
-    ) -> (gtk::Widget, Option<gtk::Button>) {
+        locked: bool,
+    ) -> (gtk::FlowBoxChild, Option<gtk::Button>) {
         let label_text = decode_utf8(&harness.label);
         let detected = harness.detected != 0;
         let selectable = harness.selectable != 0;
         let selected = harness.selected != 0;
-        let result_label = build_integrations_harness_result_label(harness);
 
         if selectable {
             let btn = gtk::Button::builder()
                 .accessible_role(gtk::AccessibleRole::Checkbox)
-                .sensitive(!running)
+                .sensitive(!locked)
+                .valign(gtk::Align::Center)
                 .css_classes(["minga-onboarding-integrations-harness-btn"])
                 .build();
             if selected {
                 btn.add_css_class("minga-onboarding-integrations-harness-selected");
-            }
-            if harness.result == OnboardingMcpHarnessResult::Failed {
-                btn.add_css_class("minga-onboarding-integrations-harness-failed");
             }
             let desc = if detected { "detected" } else { "not detected" };
             update_accessible_label_and_description(&btn, &label_text, desc);
@@ -5337,39 +5418,28 @@ impl OnboardingInner {
                 selected,
             ))]);
 
-            let col = gtk::Box::builder()
-                .orientation(gtk::Orientation::Vertical)
-                .spacing(2)
-                .hexpand(true)
-                .build();
-            let top = gtk::Box::builder()
+            let row = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
                 .spacing(metrics::spacing::SM as i32)
                 .valign(gtk::Align::Center)
                 .build();
-            top.append(&build_checkbox_box(selected));
+            row.append(&build_checkbox_box(selected));
             if detected {
-                top.append(
+                row.append(
                     &gtk::Box::builder()
                         .valign(gtk::Align::Center)
                         .css_classes(["minga-onboarding-ai-chip-dot"])
                         .build(),
                 );
             }
-            top.append(
+            row.append(
                 &gtk::Label::builder()
                     .label(&label_text)
                     .xalign(0.0)
-                    .hexpand(true)
                     .single_line_mode(true)
-                    .ellipsize(pango::EllipsizeMode::End)
                     .build(),
             );
-            col.append(&top);
-            if let Some(res_lbl) = result_label {
-                col.append(&res_lbl);
-            }
-            btn.set_child(Some(&col));
+            btn.set_child(Some(&row));
 
             let harness_id = harness.id.clone();
             let weak = Rc::downgrade(self);
@@ -5380,36 +5450,40 @@ impl OnboardingInner {
                         .action(toggle_mcp_harness_action(harness_id.clone()));
                 }
             });
-            (btn.clone().upcast(), Some(btn))
+            let flow_child = gtk::FlowBoxChild::builder()
+                .focusable(false)
+                .child(&btn)
+                .build();
+            (flow_child, Some(btn))
         } else {
-            let row = gtk::Box::builder()
-                .orientation(gtk::Orientation::Vertical)
-                .spacing(2)
+            let plain_hint = decode_utf8(&harness.install_hint).replace('`', "");
+            let item = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(metrics::spacing::SM as i32)
+                .valign(gtk::Align::Center)
                 .css_classes(["minga-onboarding-integrations-harness-unavailable"])
                 .build();
-            row.append(
-                &gtk::Label::builder()
-                    .label(format!("○ {label_text}"))
-                    .xalign(0.0)
-                    .single_line_mode(true)
-                    .css_classes(["minga-onboarding-ai-meta"])
+            item.append(
+                &gtk::Box::builder()
+                    .valign(gtk::Align::Center)
+                    .css_classes(["minga-onboarding-integrations-ring"])
                     .build(),
             );
-            let hint = decode_utf8(&harness.install_hint);
-            if !hint.is_empty() {
-                row.append(
-                    &gtk::Label::builder()
-                        .label(&hint)
-                        .xalign(0.0)
-                        .wrap(true)
-                        .css_classes(["minga-onboarding-ai-meta"])
-                        .build(),
-                );
+            item.append(
+                &gtk::Label::builder()
+                    .label(&label_text)
+                    .xalign(0.0)
+                    .single_line_mode(true)
+                    .build(),
+            );
+            if !plain_hint.is_empty() {
+                item.set_tooltip_text(Some(&plain_hint));
             }
-            if let Some(res_lbl) = result_label {
-                row.append(&res_lbl);
-            }
-            (row.upcast(), None)
+            let flow_child = gtk::FlowBoxChild::builder()
+                .focusable(false)
+                .child(&item)
+                .build();
+            (flow_child, None)
         }
     }
 
@@ -6584,27 +6658,46 @@ impl OnboardingInner {
     }
 }
 
-fn build_integrations_harness_result_label(harness: &OnboardingMcpHarness) -> Option<gtk::Label> {
+fn build_integrations_harness_result_row(harness: &OnboardingMcpHarness) -> gtk::Box {
     let (prefix, class) = match harness.result {
-        OnboardingMcpHarnessResult::None => return None,
         OnboardingMcpHarnessResult::Configured => ("Configured", "minga-onboarding-ai-status-done"),
         OnboardingMcpHarnessResult::Failed => ("Failed", "minga-onboarding-ai-status-error"),
-        OnboardingMcpHarnessResult::Skipped => ("Skipped", "minga-onboarding-ai-meta"),
+        _ => ("Skipped", "minga-onboarding-ai-meta"),
     };
-    let detail = decode_utf8(&harness.result_detail);
-    let text = if detail.is_empty() {
-        prefix.to_owned()
-    } else {
-        format!("{prefix}: {detail}")
-    };
-    Some(
-        gtk::Label::builder()
-            .label(&text)
+    let row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(metrics::spacing::SM as i32)
+        .valign(gtk::Align::Start)
+        .build();
+    row.append(
+        &gtk::Label::builder()
+            .label(decode_utf8(&harness.label))
             .xalign(0.0)
-            .wrap(true)
+            .single_line_mode(true)
+            .css_classes(["minga-onboarding-ai-meta"])
+            .build(),
+    );
+    row.append(
+        &gtk::Label::builder()
+            .label(prefix)
+            .xalign(0.0)
+            .single_line_mode(true)
             .css_classes([class])
             .build(),
-    )
+    );
+    let detail = decode_utf8(&harness.result_detail);
+    if !detail.is_empty() {
+        row.append(
+            &gtk::Label::builder()
+                .label(&detail)
+                .xalign(0.0)
+                .wrap(true)
+                .hexpand(true)
+                .css_classes([class])
+                .build(),
+        );
+    }
+    row
 }
 
 fn format_palette_title(title: &str) -> String {
@@ -7250,5 +7343,42 @@ mod tests {
         finish.phase = OnboardingFinishPhase::Completed;
         finish.apply_outcome = OnboardingApplyOutcome::SavedForNextLaunch;
         assert!(is_mcp_editing_locked(&finish));
+
+        assert_eq!(unavailable_harnesses_footnote(&[]), None);
+        let one_unavail = vec![OnboardingMcpHarness {
+            id: b"codex".to_vec(),
+            label: b"Codex".to_vec(),
+            selectable: 0,
+            install_hint: b"Install the Codex CLI (codex on PATH) to enable automatic MCP setup."
+                .to_vec(),
+            ..Default::default()
+        }];
+        assert_eq!(
+            unavailable_harnesses_footnote(&one_unavail).as_deref(),
+            Some("Install the Codex CLI (codex on PATH) to enable automatic MCP setup.")
+        );
+        let two_unavail = vec![
+            OnboardingMcpHarness {
+                id: b"claude".to_vec(),
+                label: b"Claude Code".to_vec(),
+                selectable: 0,
+                install_hint:
+                    b"Install the Claude Code CLI (claude on PATH) to enable automatic MCP setup."
+                        .to_vec(),
+                ..Default::default()
+            },
+            OnboardingMcpHarness {
+                id: b"codex".to_vec(),
+                label: b"Codex".to_vec(),
+                selectable: 0,
+                install_hint:
+                    b"Install the Codex CLI (codex on PATH) to enable automatic MCP setup.".to_vec(),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(
+            unavailable_harnesses_footnote(&two_unavail).as_deref(),
+            Some("Install claude or codex on PATH to enable auto-register.")
+        );
     }
 }

@@ -2841,7 +2841,7 @@ fn child() {
             selectable: 0,
             selected: 0,
             install_hint:
-                b"Install the Claude Code CLI (`claude` on PATH) to enable automatic MCP setup."
+                b"Install the Claude Code CLI (claude on PATH) to enable automatic MCP setup."
                     .to_vec(),
             result: OnboardingMcpHarnessResult::None,
             result_detail: Vec::new(),
@@ -2862,7 +2862,7 @@ fn child() {
             detected: 0,
             selectable: 0,
             selected: 0,
-            install_hint: b"Install the Codex CLI (`codex` on PATH) to enable automatic MCP setup."
+            install_hint: b"Install the Codex CLI (codex on PATH) to enable automatic MCP setup."
                 .to_vec(),
             result: OnboardingMcpHarnessResult::None,
             result_detail: Vec::new(),
@@ -2927,27 +2927,30 @@ fn child() {
     assert!(
         int_labels
             .iter()
-            .any(|l| l.label().as_str().contains("Install the Claude Code CLI")),
-        "CLI-backed undetected harness must show BEAM install_hint"
-    );
-    assert!(
-        int_labels
-            .iter()
-            .any(|l| l.label().as_str().contains("Install the Codex CLI")),
-        "Codex CLI-backed undetected harness must show BEAM install_hint"
+            .any(|l| l.label().as_str()
+                == "Install claude or codex on PATH to enable auto-register."),
+        "compact single footnote must render beneath inline harness row without backticks"
     );
     assert_eq!(
         find_buttons_by_class(&root, "minga-onboarding-integrations-harness-btn").len(),
         2,
         "only file-backed undetected harnesses (Antigravity, Cursor) may be selectable"
     );
-    let unavailable_rows = all_widgets(&root)
+    let unavailable_rows: Vec<gtk::Widget> = all_widgets(&root)
         .into_iter()
         .filter(|w| w.has_css_class("minga-onboarding-integrations-harness-unavailable"))
-        .count();
+        .collect();
     assert_eq!(
-        unavailable_rows, 2,
-        "CLI-backed undetected harnesses must render as non-selectable rows"
+        unavailable_rows.len(),
+        2,
+        "CLI-backed undetected harnesses must render as non-selectable inline items"
+    );
+    assert!(
+        unavailable_rows.iter().all(|w| {
+            w.tooltip_text()
+                .is_some_and(|t| t.as_str().contains("on PATH") && !t.as_str().contains('`'))
+        }),
+        "unavailable inline items must expose plain-text install hint tooltips without backticks"
     );
     let harness_btns = find_buttons_by_class(&root, "minga-onboarding-integrations-harness-btn");
     for btn in &harness_btns {

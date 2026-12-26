@@ -5226,40 +5226,45 @@ button.minga-onboarding-integrations-seg-btn + button.minga-onboarding-integrati
   border-left: 1px solid alpha(@minga_border, 0.28);
 }}
 button.minga-onboarding-integrations-harness-btn {{
-  min-height: {btn_sec_h}px;
-  padding: {sm}px 10px;
-  border-radius: {btn_r}px;
-  background-color: @minga_surface_bar;
-  border: 1px solid alpha(@minga_border, 0.34);
-  color: @minga_text;
+  min-height: {btn_cmp_h}px;
+  padding: 0 {hairline}px;
+  border: none;
+  border-radius: {tag_r}px;
+  background-color: transparent;
+  color: @minga_text_muted;
   font-size: {body}px;
 }}
 button.minga-onboarding-integrations-harness-btn:hover {{
-  border-color: alpha(@minga_border, 0.60);
-  background-color: alpha(@minga_text, 0.04);
+  background-color: alpha(@minga_text, 0.06);
+  color: @minga_text;
 }}
 button.minga-onboarding-integrations-harness-btn.minga-onboarding-integrations-harness-selected {{
-  border-color: alpha(@minga_focus, 0.60);
-  background-color: alpha(@minga_focus, 0.09);
+  color: @minga_text;
+  font-weight: 500;
 }}
 button.minga-onboarding-integrations-harness-btn.minga-onboarding-integrations-harness-selected:backdrop {{
-  border-color: alpha(@minga_border, 0.55);
-  background-color: alpha(@minga_border, 0.08);
+  color: @minga_text_muted;
 }}
-button.minga-onboarding-integrations-harness-btn.minga-onboarding-integrations-harness-failed {{
-  border-color: alpha(@minga_failure, 0.55);
-}}
-button.minga-onboarding-integrations-harness-btn.minga-onboarding-integrations-harness-failed:backdrop {{
-  border-color: alpha(@minga_border, 0.55);
+button.minga-onboarding-integrations-harness-btn:disabled {{
+  opacity: 0.55;
 }}
 .minga-onboarding-integrations-harness-unavailable {{
-  min-height: {btn_sec_h}px;
-  padding: {sm}px 10px;
-  border-radius: {btn_r}px;
-  background-color: @minga_surface_bar;
-  border: 1px solid alpha(@minga_border, 0.24);
+  min-height: {btn_cmp_h}px;
+  padding: 0 {hairline}px;
+  background-color: transparent;
   color: @minga_text_muted;
-  opacity: 0.78;
+  font-size: {body}px;
+}}
+.minga-onboarding-integrations-ring {{
+  min-width: {sm}px;
+  min-height: {sm}px;
+  border-radius: 999px;
+  border: 1px solid alpha(@minga_border, 0.72);
+  background-color: transparent;
+}}
+.minga-onboarding-integrations-harness-footnote {{
+  font-size: {small}px;
+  color: @minga_text_muted;
 }}
 entry.minga-onboarding-integrations-entry-error {{
   border-color: alpha(@minga_failure, 0.72);
@@ -5291,10 +5296,6 @@ button.minga-onboarding-integrations-add-btn:disabled {{
 }}
 .minga-onboarding-root.minga-light-theme .minga-onboarding-integrations-segmented {{
   border-color: alpha(@minga_border, 0.55);
-}}
-.minga-onboarding-root.minga-light-theme button.minga-onboarding-integrations-harness-btn.minga-onboarding-integrations-harness-selected {{
-  border-color: @minga_focus;
-  background-color: alpha(@minga_focus, 0.10);
 }}
 .minga-onboarding-root.minga-light-theme entry.minga-onboarding-integrations-entry-error {{
   border-color: @minga_failure;
@@ -5876,8 +5877,9 @@ mod tests {
             "button.minga-onboarding-integrations-harness-btn {",
             "button.minga-onboarding-integrations-harness-btn.minga-onboarding-integrations-harness-selected {",
             "button.minga-onboarding-integrations-harness-btn.minga-onboarding-integrations-harness-selected:backdrop {",
-            "button.minga-onboarding-integrations-harness-btn.minga-onboarding-integrations-harness-failed {",
             ".minga-onboarding-integrations-harness-unavailable {",
+            ".minga-onboarding-integrations-ring {",
+            ".minga-onboarding-integrations-harness-footnote {",
             "entry.minga-onboarding-integrations-entry-error {",
             "entry.minga-onboarding-integrations-entry-error:backdrop {",
             "button.minga-onboarding-integrations-add-btn {",
@@ -5885,6 +5887,17 @@ mod tests {
         ] {
             assert!(rules.contains(selector), "missing CSS rule `{selector}`");
         }
+        let (_, h_after) = rules
+            .split_once("button.minga-onboarding-integrations-harness-btn {")
+            .expect("inline harness rule exists");
+        let h_body = h_after
+            .split_once('}')
+            .map(|(b, _)| b)
+            .expect("inline harness rule closes");
+        assert!(
+            h_body.contains("border: none;") && h_body.contains("background-color: transparent;"),
+            "inline harness items must have zero outer border or box background: {h_body}"
+        );
         let (_, seg_after) = rules
             .split_once(".minga-onboarding-integrations-segmented {")
             .expect("segmented rule exists");

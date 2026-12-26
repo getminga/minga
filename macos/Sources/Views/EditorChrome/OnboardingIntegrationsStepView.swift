@@ -105,12 +105,20 @@ struct OnboardingIntegrationsStepView: View {
                 mcpModeSegmentedControl
             }
 
-            VStack(alignment: .leading, spacing: Spacing.md) {
-                Text("Auto-register (\(detectedCount) detected):")
-                    .font(Typography.font(.small))
-                    .foregroundStyle(theme.roleColor(.textMuted))
+            VStack(alignment: .leading, spacing: Spacing.sm) {
+                harnessInlineRow(detectedCount: detectedCount)
 
-                harnessList
+                if let footnote = unavailableHarnessFootnote {
+                    Text(footnote)
+                        .font(Typography.font(.caption))
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .anatomyPart("onboarding.mcpHarnessesFootnote", text: footnote, font: .caption)
+                }
+
+                if hasHarnessResults {
+                    harnessResultList
+                }
             }
             .anatomyPart("onboarding.mcpHarnesses")
         }
@@ -175,93 +183,50 @@ struct OnboardingIntegrationsStepView: View {
         .fixedSize(horizontal: true, vertical: false)
     }
 
-    @ViewBuilder
-    private var harnessList: some View {
-        let needsFullWidthRows = integrations.harnesses.contains { harness in
-            (!harness.selectable && !harness.installHint.isEmpty) || harness.result != 0
-        }
+    private func harnessInlineRow(detectedCount: Int) -> some View {
+        OnboardingWrapLayout(horizontalSpacing: Spacing.md, verticalSpacing: Spacing.xs) {
+            Text("Auto-register (\(detectedCount) detected):")
+                .font(Typography.font(.small))
+                .foregroundStyle(theme.roleColor(.textMuted))
+                .frame(minHeight: OnboardingMetrics.compactButtonHeight, alignment: .center)
 
-        if needsFullWidthRows {
-            VStack(alignment: .leading, spacing: Spacing.sm) {
-                ForEach(integrations.harnesses, id: \.id) { harness in
-                    harnessRow(harness, fullWidth: true)
-                }
-            }
-        } else {
-            OnboardingWrapLayout(horizontalSpacing: Spacing.sm, verticalSpacing: Spacing.sm) {
-                ForEach(integrations.harnesses, id: \.id) { harness in
-                    harnessRow(harness, fullWidth: false)
-                }
+            ForEach(integrations.harnesses, id: \.id) { harness in
+                harnessInlineItem(harness)
             }
         }
     }
 
     @ViewBuilder
-    private func harnessRow(_ harness: OnboardingMcpHarness, fullWidth: Bool) -> some View {
+    private func harnessInlineItem(_ harness: OnboardingMcpHarness) -> some View {
         if harness.selectable {
-            selectableHarnessRow(harness, fullWidth: fullWidth)
+            selectableHarnessItem(harness)
         } else {
-            unavailableHarnessRow(harness)
+            unavailableHarnessItem(harness)
         }
     }
 
-    private func selectableHarnessRow(_ harness: OnboardingMcpHarness, fullWidth: Bool) -> some View {
-        let borderColor: Color = {
-            if harness.result == 2 {
-                return theme.roleColor(.failure).opacity(OnboardingMetrics.errorBorderOpacity)
-            }
-            if harness.selected {
-                return theme.roleColor(.focus).opacity(OnboardingMetrics.choiceSelectedBorderOpacity)
-            }
-            return theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity)
-        }()
-
-        return Button {
+    private func selectableHarnessItem(_ harness: OnboardingMcpHarness) -> some View {
+        Button {
             sendAction?(.toggleMcpHarness(harnessID: harness.id))
         } label: {
-            HStack(alignment: fullWidth ? .top : .center, spacing: Spacing.sm) {
+            HStack(spacing: Spacing.xs + Spacing.hairline) {
                 checkboxIndicator(checked: harness.selected)
-                    .padding(.top, fullWidth ? Spacing.hairline : 0)
 
                 if harness.detected {
                     Circle()
                         .fill(theme.roleColor(.done))
                         .frame(width: OnboardingMetrics.providerDotSize, height: OnboardingMetrics.providerDotSize)
-                        .padding(.top, fullWidth ? Spacing.sm : 0)
                         .accessibilityHidden(true)
                 }
 
-                VStack(alignment: .leading, spacing: Spacing.hairline) {
-                    HStack(spacing: Spacing.sm) {
-                        Text(harness.label)
-                            .font(Typography.font(.body, weight: harness.selected ? .medium : .regular))
-                            .foregroundStyle(harness.selected || harness.detected ? theme.roleColor(.text) : theme.roleColor(.textMuted))
-                            .lineLimit(1)
-                        if fullWidth && harness.result != 0 {
-                            harnessResultBadge(harness)
-                        }
-                    }
-                    if harness.result != 0 && !harness.resultDetail.isEmpty {
-                        Text(harness.resultDetail)
-                            .font(Typography.font(.caption))
-                            .foregroundStyle(harness.result == 2 ? theme.roleColor(.failure) : theme.roleColor(.textMuted))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                if fullWidth {
-                    Spacer(minLength: 0)
-                }
+                Text(harness.label)
+                    .font(Typography.font(.body, weight: harness.selected ? .medium : .regular))
+                    .foregroundStyle(harness.selected || harness.detected ? theme.roleColor(.text) : theme.roleColor(.textMuted))
+                    .lineLimit(1)
             }
-            .padding(.horizontal, Spacing.md + Spacing.hairline)
-            .padding(.vertical, Spacing.sm)
-            .frame(minHeight: OnboardingMetrics.segmentedHeight)
-            .frame(maxWidth: fullWidth ? .infinity : nil, alignment: .leading)
-            .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: Radius.md))
-            .overlay(
-                RoundedRectangle(cornerRadius: Radius.md)
-                    .stroke(borderColor, lineWidth: Spacing.pixel)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+            .padding(.horizontal, Spacing.hairline)
+            .frame(minHeight: OnboardingMetrics.compactButtonHeight)
+            .contentShape(RoundedRectangle(cornerRadius: Radius.sm))
         }
         .buttonStyle(.plain)
         .disabled(isMcpLocked || isFinishRunning)
@@ -269,7 +234,7 @@ struct OnboardingIntegrationsStepView: View {
         .id(OnboardingKeyboardController.Control.mcpHarness(harness.id))
         .onboardingFocusRing(
             active: keyboard.focusedControl == .mcpHarness(harness.id),
-            cornerRadius: Radius.md,
+            cornerRadius: Radius.sm,
             color: theme.roleColor(.focus)
         )
         .accessibilityLabel("\(harness.label)\(harness.detected ? ", detected" : ", not detected")")
@@ -277,50 +242,75 @@ struct OnboardingIntegrationsStepView: View {
         .anatomyPart("onboarding.mcpHarness", text: harness.label, font: .body)
     }
 
-    private func unavailableHarnessRow(_ harness: OnboardingMcpHarness) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.hairline) {
-            HStack(spacing: Spacing.sm) {
-                Circle()
-                    .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.selectedBorderOpacity), lineWidth: Spacing.pixel)
-                    .frame(width: OnboardingMetrics.providerDotSize, height: OnboardingMetrics.providerDotSize)
-                    .accessibilityHidden(true)
+    private func unavailableHarnessItem(_ harness: OnboardingMcpHarness) -> some View {
+        let plainHint = harness.installHint.replacingOccurrences(of: "`", with: "")
+        return HStack(spacing: Spacing.xs + Spacing.hairline) {
+            Circle()
+                .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.selectedBorderOpacity), lineWidth: Spacing.pixel)
+                .frame(width: OnboardingMetrics.providerDotSize, height: OnboardingMetrics.providerDotSize)
+                .accessibilityHidden(true)
 
-                Text(harness.label)
-                    .font(Typography.font(.body))
-                    .foregroundStyle(theme.roleColor(.textMuted))
-                    .lineLimit(1)
+            Text(harness.label)
+                .font(Typography.font(.body))
+                .foregroundStyle(theme.roleColor(.textMuted))
+                .lineLimit(1)
+        }
+        .frame(minHeight: OnboardingMetrics.compactButtonHeight)
+        .help(plainHint)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(plainHint.isEmpty ? "\(harness.label), unavailable" : "\(harness.label), unavailable. \(plainHint)")
+        .anatomyPart("onboarding.mcpHarnessUnavailable", text: harness.label, font: .body)
+    }
 
-                if harness.result != 0 {
+    private var hasHarnessResults: Bool {
+        integrations.harnesses.contains { $0.result != 0 }
+    }
+
+    private var unavailableHarnessFootnote: String? {
+        let unavailable = integrations.harnesses.filter { !$0.selectable }
+        guard !unavailable.isEmpty else { return nil }
+        if unavailable.count == 1 {
+            let hint = unavailable[0].installHint.replacingOccurrences(of: "`", with: "")
+            return hint.isEmpty ? "Install \(unavailable[0].label) on PATH to enable auto-register." : hint
+        }
+        let names = unavailable.map { harness -> String in
+            let hint = harness.installHint.replacingOccurrences(of: "`", with: "")
+            if let open = hint.range(of: "("),
+               let close = hint.range(of: " on PATH)", range: open.upperBound..<hint.endIndex)
+            {
+                return String(hint[open.upperBound..<close.lowerBound])
+            }
+            return harness.label
+        }
+        let joined: String
+        if names.count == 2 {
+            joined = "\(names[0]) or \(names[1])"
+        } else {
+            joined = names.dropLast().joined(separator: ", ") + ", or " + (names.last ?? "")
+        }
+        return "Install \(joined) on PATH to enable auto-register."
+    }
+
+    private var harnessResultList: some View {
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            ForEach(integrations.harnesses.filter { $0.result != 0 }, id: \.id) { harness in
+                HStack(alignment: .top, spacing: Spacing.sm) {
+                    Text(harness.label)
+                        .font(Typography.font(.caption, weight: .semibold))
+                        .foregroundStyle(theme.roleColor(.text))
+                        .lineLimit(1)
                     harnessResultBadge(harness)
+                    if !harness.resultDetail.isEmpty {
+                        Text(harness.resultDetail)
+                            .font(Typography.font(.caption))
+                            .foregroundStyle(harness.result == 2 ? theme.roleColor(.failure) : theme.roleColor(.textMuted))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
                 }
-
-                Spacer(minLength: 0)
-            }
-
-            if !harness.installHint.isEmpty {
-                Text(harness.installHint)
-                    .font(Typography.font(.caption))
-                    .foregroundStyle(theme.roleColor(.textMuted))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if harness.result != 0 && !harness.resultDetail.isEmpty {
-                Text(harness.resultDetail)
-                    .font(Typography.font(.caption))
-                    .foregroundStyle(harness.result == 2 ? theme.roleColor(.failure) : theme.roleColor(.textMuted))
-                    .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(.horizontal, Spacing.md + Spacing.hairline)
-        .padding(.vertical, Spacing.sm)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: Radius.md))
-        .overlay(
-            RoundedRectangle(cornerRadius: Radius.md)
-                .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity), lineWidth: Spacing.pixel)
-        )
-        .accessibilityElement(children: .combine)
-        .anatomyPart("onboarding.mcpHarnessUnavailable", text: harness.label, font: .body)
+        .padding(.top, Spacing.hairline)
     }
 
     @ViewBuilder

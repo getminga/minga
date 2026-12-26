@@ -898,7 +898,7 @@ public enum PreviewFixtures {
                 detected: false,
                 selectable: false,
                 selected: false,
-                installHint: "Install the Claude Code CLI (`claude` on PATH) to enable automatic MCP setup."
+                installHint: "Install the Claude Code CLI (claude on PATH) to enable automatic MCP setup."
             ),
             OnboardingMcpHarness(
                 id: "antigravity",
@@ -914,7 +914,7 @@ public enum PreviewFixtures {
                 detected: false,
                 selectable: false,
                 selected: false,
-                installHint: "Install the Codex CLI (`codex` on PATH) to enable automatic MCP setup."
+                installHint: "Install the Codex CLI (codex on PATH) to enable automatic MCP setup."
             ),
             OnboardingMcpHarness(
                 id: "cursor",
