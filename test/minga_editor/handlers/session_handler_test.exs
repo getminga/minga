@@ -54,12 +54,14 @@ defmodule MingaEditor.Handlers.SessionHandlerTest do
       assert :ok = Session.save(snapshot, opts)
 
       assert {loaded, effects} = SessionHandler.handle(state, :save_session)
+
       assert {:save_session_async, %Snapshot{pins: [^saved_pin]}, ^opts} =
                Enum.find(effects, &match?({:save_session_async, _, _}, &1))
 
       assert :ok = Session.save(%{snapshot | pins: [external_pin]}, opts)
 
       assert {_already_loaded, effects} = SessionHandler.handle(loaded, :save_session)
+
       assert {:save_session_async, %Snapshot{pins: [^saved_pin]}, ^opts} =
                Enum.find(effects, &match?({:save_session_async, _, _}, &1))
     end
