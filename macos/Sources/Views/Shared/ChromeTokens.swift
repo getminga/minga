@@ -482,8 +482,10 @@ public enum HomeMetrics {
 public enum OnboardingMetrics {
     /// 1080pt: max content width centered inside the onboarding pane.
     public static let maxWidth: CGFloat = 1080
-    /// 6:5 leading-to-trailing column ratio so `retry.ex` fits without clipping `do` at 1440pt.
-    public static let columnLeadingRatio: CGFloat = 6
+    /// 7:5 leading-to-trailing column ratio (`anatomy.md`).
+    public static let columnLeadingRatio: CGFloat = 7
+    /// 6:5 leading-to-trailing column ratio for Step 2 Appearance so `retry.ex` fits without clipping `do` at 1440pt.
+    public static let appearanceColumnLeadingRatio: CGFloat = 6
     public static let columnTrailingRatio: CGFloat = 5
     /// 20pt: gap between the two columns (`xxl`).
     public static let columnGap: CGFloat = Spacing.xxl

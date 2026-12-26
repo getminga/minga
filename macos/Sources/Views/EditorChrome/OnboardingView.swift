@@ -1795,8 +1795,8 @@ private struct OnboardingAppearanceStepView: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: OnboardingMetrics.columnGap))
             : AnyLayout(HStackLayout(alignment: .top, spacing: OnboardingMetrics.columnGap))
         let usable = max(0, contentWidth - OnboardingMetrics.columnGap)
-        let ratioSum = OnboardingMetrics.columnLeadingRatio + OnboardingMetrics.columnTrailingRatio
-        let leftWidth = isNarrow ? contentWidth : floor(usable * (OnboardingMetrics.columnLeadingRatio / ratioSum))
+        let ratioSum = OnboardingMetrics.appearanceColumnLeadingRatio + OnboardingMetrics.columnTrailingRatio
+        let leftWidth = isNarrow ? contentWidth : floor(usable * (OnboardingMetrics.appearanceColumnLeadingRatio / ratioSum))
         let rightWidth = isNarrow ? contentWidth : max(0, usable - leftWidth)
 
         layout {

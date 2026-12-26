@@ -1696,10 +1696,12 @@ impl OnboardingSurface {
         appearance_right.append(&sample_card_host);
         appearance_right.append(&config_card_host);
 
-        place_two_columns(
+        place_two_columns_with_ratio(
             &appearance_grid,
             &appearance_left,
             &appearance_right,
+            metrics::onboarding::APPEARANCE_COLUMN_LEFT_FR,
+            metrics::onboarding::COLUMN_RIGHT_FR,
             false,
             false,
         );
@@ -2835,12 +2837,30 @@ fn place_two_columns(
     collapsed: bool,
     reattach: bool,
 ) {
+    place_two_columns_with_ratio(
+        grid,
+        left,
+        right,
+        metrics::onboarding::COLUMN_LEFT_FR,
+        metrics::onboarding::COLUMN_RIGHT_FR,
+        collapsed,
+        reattach,
+    );
+}
+
+fn place_two_columns_with_ratio(
+    grid: &gtk::Grid,
+    left: &gtk::Box,
+    right: &gtk::Box,
+    left_fr: i32,
+    right_fr: i32,
+    collapsed: bool,
+    reattach: bool,
+) {
     if reattach {
         grid.remove(left);
         grid.remove(right);
     }
-    let left_fr = metrics::onboarding::COLUMN_LEFT_FR;
-    let right_fr = metrics::onboarding::COLUMN_RIGHT_FR;
     let total_fr = left_fr + right_fr;
     if collapsed {
         left.set_margin_end(0);
@@ -3938,10 +3958,12 @@ impl OnboardingInner {
                 collapsed,
                 true,
             );
-            place_two_columns(
+            place_two_columns_with_ratio(
                 &self.appearance_grid,
                 &self.appearance_left,
                 &self.appearance_right,
+                metrics::onboarding::APPEARANCE_COLUMN_LEFT_FR,
+                metrics::onboarding::COLUMN_RIGHT_FR,
                 collapsed,
                 true,
             );
