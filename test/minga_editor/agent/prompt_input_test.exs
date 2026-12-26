@@ -9,6 +9,7 @@ defmodule MingaEditor.Agent.PromptInputTest do
   alias Minga.Frontend.Adapter.GUI.WindowEncoder
   alias Minga.Project.FileTree, as: ProjectFileTree
   alias Minga.Protocol.Opcodes
+  alias Minga.Test.HeadlessPort
   alias MingaAgent.DraftImages
   alias MingaAgent.DraftImages.Image
   alias MingaAgent.ImageInput
@@ -23,6 +24,7 @@ defmodule MingaEditor.Agent.PromptInputTest do
   alias MingaEditor.Agent.View.PromptRenderWindow
   alias MingaEditor.Agent.ViewContext
   alias MingaEditor.EffectScheduler
+  alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.Frontend.Protocol
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Input.AgentPanel
@@ -46,29 +48,21 @@ defmodule MingaEditor.Agent.PromptInputTest do
   alias MingaEditor.Window
 
   @png <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, "pixels">>
+  @drop_result Opcodes.gui_drop_result()
 
-  describe "pasting file paths without storing images" do
+  describe "image pastes and drops that do not store an image" do
     @describetag :tmp_dir
 
     setup do
       tasks = start_supervised!(Task.Supervisor)
       scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
-      {state, _regular} = prompt_state("", effect_scheduler: scheduler, rendering: :disabled)
       Events.subscribe(:log_message)
-      %{state: state}
+      %{scheduler: scheduler}
     end
 
-    test "a file over 5 MB inserts nothing and says why", %{state: state, tmp_dir: dir} do
-      path = Path.join(dir, "big.png")
-
-      :ok =
-        File.open!(path, [:write, :binary], fn file ->
-          :ok = IO.binwrite(file, @png)
-          {:ok, _offset} = :file.position(file, ImageInput.max_bytes() + byte_size(@png) - 1)
-          IO.binwrite(file, <<0>>)
-        end)
-
-      state = paste_image_paths(state, path)
+    test "a file over 5 MB inserts nothing and says why", %{scheduler: scheduler, tmp_dir: dir} do
+      path = oversized_image(dir)
+      state = paste_image_paths(image_input_state(scheduler), path)
 
       refute MinibufferData.from_state(state).visible
       assert NoticeWorkflow.message(state) == "Not attached: big.png is 5.1 MB, the limit is 5 MB"
@@ -81,7 +75,7 @@ defmodule MingaEditor.Agent.PromptInputTest do
     end
 
     test "an unsupported image refuses the entire paste and reports each path in order", %{
-      state: state,
+      scheduler: scheduler,
       tmp_dir: dir
     } do
       bmp = Path.join(dir, "notes.bmp")
@@ -89,7 +83,7 @@ defmodule MingaEditor.Agent.PromptInputTest do
       File.write!(bmp, "BM......")
       File.write!(good, @png)
 
-      state = paste_image_paths(state, "#{good} #{bmp}")
+      state = paste_image_paths(image_input_state(scheduler), "#{good} #{bmp}")
 
       refute MinibufferData.from_state(state).visible
 
@@ -113,13 +107,141 @@ defmodule MingaEditor.Agent.PromptInputTest do
       assert composer_text(state) == ""
     end
 
-    test "a path that names no file stays ordinary pasted text", %{state: state, tmp_dir: dir} do
+    test "a path that names no file stays ordinary pasted text", %{
+      scheduler: scheduler,
+      tmp_dir: dir
+    } do
       missing = Path.join(dir, "missing.png")
-      state = paste_image_paths(state, missing)
+      state = paste_image_paths(image_input_state(scheduler), missing)
 
       assert composer_text(state) == missing
       assert DraftImages.empty?(state.workspace.agent_ui.panel.draft_images)
     end
+
+    test "a file refused after reading refuses the whole drop", %{
+      scheduler: scheduler,
+      tmp_dir: dir
+    } do
+      fine = Path.join(dir, "fine.png")
+      File.write!(fine, @png)
+      big = oversized_image(dir)
+      {state, port} = image_drop_state(scheduler)
+
+      state = drop_image_paths(state, 5, [fine, big])
+      assert_receive {:composer_images_read, %{paths: [^fine, ^big]}, _result} = reply
+      assert {:noreply, state} = MingaEditor.handle_info(reply, state)
+
+      notice = "Not attached: big.png is 5.1 MB, the limit is 5 MB"
+      assert_refused_drop(port, 5, notice)
+      refute MinibufferData.from_state(state).visible
+      assert NoticeWorkflow.message(state) == notice
+
+      assert_drop_warning(
+        "[agent/warning] Not attached: #{fine}, because another file in the same drop could not be attached"
+      )
+
+      assert_drop_warning("[agent/warning] Not attached: #{big} is 5.1 MB, the limit is 5 MB")
+      assert composer_text(state) == ""
+      assert DraftImages.empty?(state.workspace.agent_ui.panel.draft_images)
+    end
+
+    test "a drop with nothing attachable inserts nothing and says why", %{
+      scheduler: scheduler,
+      tmp_dir: dir
+    } do
+      notes = Path.join(dir, "notes.txt")
+      File.write!(notes, "notes")
+      {state, port} = image_drop_state(scheduler)
+
+      state = drop_image_paths(state, 6, [notes])
+
+      notice =
+        "Not attached: notes.txt, because only PNG, JPEG, GIF or WebP images can be attached"
+
+      assert_refused_drop(port, 6, notice)
+      refute MinibufferData.from_state(state).visible
+      assert NoticeWorkflow.message(state) == notice
+
+      assert_drop_warning(
+        "[agent/warning] Not attached: #{notes}, because only PNG, JPEG, GIF or WebP images can be attached"
+      )
+
+      assert composer_text(state) == ""
+    end
+
+    test "a drop whose conversation closed while its files were read is still answered", %{
+      scheduler: scheduler,
+      tmp_dir: dir
+    } do
+      image = Path.join(dir, "late.png")
+      File.write!(image, @png)
+      {state, port} = image_drop_state(scheduler)
+      owner = state.last_conversation
+
+      state = drop_image_paths(state, 8, [image])
+      closed = Conversations.close(state, owner)
+      assert_receive {:composer_images_read, %{owner: ^owner}, [{^image, {:ok, _image}}]} = reply
+      assert {:noreply, _state} = MingaEditor.handle_info(reply, closed)
+
+      assert_refused_drop(
+        port,
+        8,
+        "Not attached: late.png, because the composer is not ready to save attachments. Try again in a moment"
+      )
+    end
+  end
+
+  defp image_input_state(scheduler, opts \\ []) do
+    {state, _regular} =
+      prompt_state("", [effect_scheduler: scheduler, rendering: :disabled] ++ opts)
+
+    state
+  end
+
+  defp oversized_image(dir) do
+    path = Path.join(dir, "big.png")
+
+    :ok =
+      File.open!(path, [:write, :binary], fn file ->
+        :ok = IO.binwrite(file, @png)
+        {:ok, _offset} = :file.position(file, ImageInput.max_bytes() + byte_size(@png) - 1)
+        IO.binwrite(file, <<0>>)
+      end)
+
+    path
+  end
+
+  defp image_drop_state(scheduler) do
+    capabilities = %Capabilities{frontend_type: :native_gui, semantic_ui: true}
+
+    port =
+      start_supervised!(
+        {HeadlessPort, capabilities: capabilities, record_packets: true, record_only: true}
+      )
+
+    {image_input_state(scheduler, port_manager: port, capabilities: capabilities), port}
+  end
+
+  defp drop_image_paths(state, id, paths) do
+    assert {:noreply, state} =
+             MingaEditor.handle_info(
+               {:minga_input, {:gui_action, {:drop_files, id, :transcript, paths}}},
+               state
+             )
+
+    state
+  end
+
+  defp assert_refused_drop(port, id, notice) do
+    drop_packets =
+      for <<@drop_result, _::binary>> = packet <- HeadlessPort.packets(port), do: packet
+
+    assert [<<@drop_result, _length::32, ^id::32, 1, size::16, ^notice::binary-size(size)>>] =
+             drop_packets
+  end
+
+  defp assert_drop_warning(text) do
+    assert_received {:minga_event, :log_message, %LogMessageEvent{level: :warning, text: ^text}}
   end
 
   defp paste_image_paths(state, paths) do
