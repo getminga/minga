@@ -47,7 +47,12 @@ defmodule Minga.Test.Storyboard.Render do
     "start.onboarding.ai.gateway_failed",
     "start.onboarding.integrations",
     "start.onboarding.integrations.no_harnesses",
-    "start.onboarding.integrations.invalid_ssh"
+    "start.onboarding.integrations.invalid_ssh",
+    "start.onboarding.extras",
+    "start.onboarding.extras.running",
+    "start.onboarding.extras.failed",
+    "start.onboarding.extras.saved_for_next_launch",
+    "start.onboarding.extras.success"
   ]
   @platform_dependent_scenarios [
     "edit.whichkey.leader",
@@ -62,7 +67,12 @@ defmodule Minga.Test.Storyboard.Render do
     "start.onboarding.ai.gateway_failed",
     "start.onboarding.integrations",
     "start.onboarding.integrations.no_harnesses",
-    "start.onboarding.integrations.invalid_ssh"
+    "start.onboarding.integrations.invalid_ssh",
+    "start.onboarding.extras",
+    "start.onboarding.extras.running",
+    "start.onboarding.extras.failed",
+    "start.onboarding.extras.saved_for_next_launch",
+    "start.onboarding.extras.success"
   ]
   @macos_geometry_path "test/storyboard/macos_geometry.json"
   @external_resource @macos_geometry_path

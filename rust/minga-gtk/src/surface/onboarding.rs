@@ -2790,6 +2790,7 @@ impl OnboardingSurface {
             &gtk::Label::builder()
                 .label("OS Sandbox")
                 .single_line_mode(true)
+                .ellipsize(pango::EllipsizeMode::End)
                 .css_classes(["minga-onboarding-ai-meta"])
                 .build(),
         );
@@ -2812,8 +2813,14 @@ impl OnboardingSurface {
             .update_property(&[gtk::accessible::Property::Label("Agent approval policy")]);
         let build_approval_btn = |mode: OnboardingApprovalMode, pos: i32| {
             let lbl = approval_mode_label(mode);
-            let btn = gtk::Button::builder()
+            let lbl_widget = gtk::Label::builder()
                 .label(lbl)
+                .xalign(0.5)
+                .single_line_mode(true)
+                .ellipsize(pango::EllipsizeMode::End)
+                .build();
+            let btn = gtk::Button::builder()
+                .child(&lbl_widget)
                 .hexpand(true)
                 .accessible_role(gtk::AccessibleRole::Radio)
                 .css_classes(["minga-onboarding-extras-approval-btn"])
@@ -2889,6 +2896,7 @@ impl OnboardingSurface {
             &gtk::Label::builder()
                 .label("Install via")
                 .single_line_mode(true)
+                .ellipsize(pango::EllipsizeMode::End)
                 .css_classes(["minga-onboarding-ai-meta"])
                 .build(),
         );

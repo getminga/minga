@@ -345,6 +345,7 @@ defmodule Minga.Test.Storyboard.Session do
     session = maybe_open_new_project_modal(session, opts[:new_project_modal])
     session = maybe_seed_onboarding_ai(session, opts[:onboarding_ai])
     session = maybe_seed_onboarding_integrations(session, opts[:onboarding_integrations])
+    session = maybe_seed_onboarding_extras(session, opts[:onboarding_extras])
     install_minga_status(ctx, file, Keyword.get(opts, :minga))
 
     session =
@@ -1824,6 +1825,234 @@ defmodule Minga.Test.Storyboard.Session do
     )
   end
 
+  @spec maybe_seed_onboarding_extras(
+          t(),
+          :running | :failed | :saved_for_next_launch | :success | nil
+        ) :: t()
+  defp maybe_seed_onboarding_extras(session, nil), do: session
+
+  defp maybe_seed_onboarding_extras(%__MODULE__{ctx: ctx, root: root} = session, mode) do
+    alias MingaEditor.Commands.Onboarding, as: OnboardingCommands
+    alias MingaEditor.Shell.Runtime
+    alias MingaEditor.Shell.Traditional.State, as: ShellState
+    alias MingaEditor.State.Onboarding
+    alias MingaEditor.State.Onboarding.Integrations
+
+    config_path = Path.join(root, "config.exs")
+    gui_settings_path = Path.join(root, "gui_settings.exs")
+
+    Call.replace_state(ctx.editor, fn state ->
+      opened =
+        OnboardingCommands.open(state,
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_settings_path,
+          credential_opts: [path: Path.join(root, "credentials.json")],
+          oauth_path: Path.join(root, "oauth.json"),
+          loader_server: nil,
+          probe_async?: false
+        )
+
+      updated =
+        case opened.shell_runtime do
+          %Runtime{state: %ShellState{modal: {:onboarding, %Onboarding{} = onb}} = shell} = rt ->
+            integrations =
+              onb.integrations
+              |> Map.put(:mcp_probe_ref, nil)
+              |> Integrations.set_mcp_mode(:read_only)
+
+            {finish, tasks, selected_plugins, config_saved?} =
+              seed_onboarding_extras_variant(mode, onb.selected_plugins)
+
+            extras = %{
+              onb.extras
+              | install_cli?: true,
+                cli_already_installed?: false,
+                cli_probe_ref: nil,
+                cli_status_note: "",
+                sandbox_enabled?: true,
+                sandbox_available?: true,
+                sandbox_probe_ref: nil,
+                sandbox_status_note: "",
+                finish_tasks: tasks
+            }
+
+            seeded =
+              onb
+              |> Onboarding.select_step(:extras)
+              |> Map.put(:config_path_display, "~/.config/minga/config.exs")
+              |> Map.put(:completed_steps, MapSet.new([:keys, :appearance, :ai, :integrations]))
+              |> Map.put(:cli_probe_ref, nil)
+              |> Map.put(:apple_probe_ref, nil)
+              |> Map.put(:apple_status, :unavailable)
+              |> Map.put(:apple_reason, "Requires Apple Silicon on supported Mac")
+              |> Map.put(:selected_plugins, selected_plugins)
+              |> Map.put(:integrations, integrations)
+              |> Map.put(:extras, extras)
+              |> Map.put(:finish, finish)
+              |> Map.put(:config_saved?, config_saved?)
+
+            %{opened | shell_runtime: %{rt | state: %{shell | modal: {:onboarding, seeded}}}}
+
+          _other ->
+            opened
+        end
+
+      MingaEditor.Renderer.render(updated)
+    end)
+
+    session
+  end
+
+  @spec seed_onboarding_extras_variant(
+          :running | :failed | :saved_for_next_launch | :success,
+          MapSet.t(atom())
+        ) ::
+          {map(), [Minga.RenderModel.UI.Onboarding.FinishTask.t()], MapSet.t(atom()), boolean()}
+  defp seed_onboarding_extras_variant(:running, selected) do
+    alias Minga.RenderModel.UI.Onboarding.FinishResult
+    alias Minga.RenderModel.UI.Onboarding.FinishTask
+
+    finish = %FinishResult{
+      phase: :running,
+      apply_outcome: :pending,
+      status_text: "Applying setup…",
+      recovery_text: "",
+      restart_summary: "",
+      can_retry?: false,
+      can_open_home?: false,
+      can_continue_to_home?: false
+    }
+
+    tasks = [
+      %FinishTask{id: "save_config", label: "Save config.exs", status: :done, detail: ""},
+      %FinishTask{
+        id: "mcp_harnesses",
+        label: "Register MCP (:read_only)",
+        status: :running,
+        detail: ""
+      },
+      %FinishTask{
+        id: "cli_launcher",
+        label: "Link minga CLI into PATH",
+        status: :pending,
+        detail: ""
+      },
+      %FinishTask{
+        id: "extensions",
+        label: "Save extensions",
+        status: :pending,
+        detail: ""
+      }
+    ]
+
+    {finish, tasks, MapSet.put(selected, :minga_git_extended), false}
+  end
+
+  defp seed_onboarding_extras_variant(:failed, selected) do
+    alias Minga.RenderModel.UI.Onboarding.FinishResult
+    alias Minga.RenderModel.UI.Onboarding.FinishTask
+
+    finish = %FinishResult{
+      phase: :failed,
+      apply_outcome: :partially_applied,
+      status_text: "Setup saved; minga CLI install failed",
+      recovery_text: "Retry failed after granting write access or continue to Home.",
+      restart_summary: "",
+      can_retry?: true,
+      can_open_home?: false,
+      can_continue_to_home?: true
+    }
+
+    tasks = [
+      %FinishTask{id: "save_config", label: "Save config.exs", status: :done, detail: ""},
+      %FinishTask{
+        id: "mcp_harnesses",
+        label: "Register MCP (:read_only)",
+        status: :done,
+        detail: ""
+      },
+      %FinishTask{
+        id: "cli_launcher",
+        label: "Link minga CLI into PATH",
+        status: :failed,
+        detail: "Permission denied writing /usr/local/bin/minga (needs write access or sudo)"
+      },
+      %FinishTask{
+        id: "ssh_bootstrap",
+        label: "Bootstrap remote hosts",
+        status: :background,
+        detail: "Continuing in background"
+      }
+    ]
+
+    {finish, tasks, MapSet.put(selected, :minga_git_extended), true}
+  end
+
+  defp seed_onboarding_extras_variant(:saved_for_next_launch, selected) do
+    alias Minga.RenderModel.UI.Onboarding.FinishResult
+    alias Minga.RenderModel.UI.Onboarding.FinishTask
+
+    finish = %FinishResult{
+      phase: :completed,
+      apply_outcome: :saved_for_next_launch,
+      status_text: "Saved for next launch",
+      recovery_text: "",
+      restart_summary: "Restart Minga to activate GitExtended before opening a repository.",
+      can_retry?: false,
+      can_open_home?: true,
+      can_continue_to_home?: false
+    }
+
+    tasks = [
+      %FinishTask{id: "save_config", label: "Save config.exs", status: :done, detail: ""},
+      %FinishTask{id: "apply_config", label: "Apply settings", status: :done, detail: ""},
+      %FinishTask{
+        id: "extensions",
+        label: "Save extensions",
+        status: :saved_for_next_launch,
+        detail: "Saved for next launch"
+      },
+      %FinishTask{
+        id: "cli_launcher",
+        label: "Link minga CLI into PATH",
+        status: :done,
+        detail: ""
+      }
+    ]
+
+    {finish, tasks, MapSet.put(selected, :minga_git_extended), true}
+  end
+
+  defp seed_onboarding_extras_variant(:success, selected) do
+    alias Minga.RenderModel.UI.Onboarding.FinishResult
+    alias Minga.RenderModel.UI.Onboarding.FinishTask
+
+    finish = %FinishResult{
+      phase: :completed,
+      apply_outcome: :applied,
+      status_text: "Setup saved",
+      recovery_text: "",
+      restart_summary: "",
+      can_retry?: false,
+      can_open_home?: true,
+      can_continue_to_home?: false
+    }
+
+    tasks = [
+      %FinishTask{id: "save_config", label: "Save config.exs", status: :done, detail: ""},
+      %FinishTask{id: "apply_config", label: "Apply settings", status: :done, detail: ""},
+      %FinishTask{
+        id: "cli_launcher",
+        label: "Link minga CLI into PATH",
+        status: :done,
+        detail: ""
+      }
+    ]
+
+    {finish, tasks, selected, true}
+  end
+
   @doc "Sanitizes onboarding Storyboard fixtures so paths display `~/.config/minga/config.exs` and Apple Intelligence settles to unavailable."
   @spec normalize_onboarding_fixture(t(), String.t()) :: t()
   def normalize_onboarding_fixture(%__MODULE__{ctx: ctx} = session, scenario_name) do
@@ -1836,12 +2065,23 @@ defmodule Minga.Test.Storyboard.Session do
         updated =
           case state.shell_runtime do
             %Runtime{state: %ShellState{modal: {:onboarding, %Onboarding{} = onb}} = shell} = rt ->
+              extras = %{
+                onb.extras
+                | cli_probe_ref: nil,
+                  cli_already_installed?: false,
+                  cli_status_note: "",
+                  sandbox_probe_ref: nil,
+                  sandbox_available?: true,
+                  sandbox_status_note: ""
+              }
+
               settled =
                 onb
                 |> Map.put(:config_path_display, "~/.config/minga/config.exs")
                 |> Map.put(:apple_probe_ref, nil)
                 |> Map.put(:apple_status, :unavailable)
                 |> Map.put(:apple_reason, "Requires Apple Silicon on supported Mac")
+                |> Map.put(:extras, extras)
 
               %{state | shell_runtime: %{rt | state: %{shell | modal: {:onboarding, settled}}}}
 
