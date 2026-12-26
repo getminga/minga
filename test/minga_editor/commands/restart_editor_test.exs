@@ -229,23 +229,137 @@ defmodule MingaEditor.Commands.RestartEditorTest do
     assert CLI.argv_startup_project_root() == nil
   end
 
+  test "source launch via Mix.Tasks.Minga prepares restart target before app.start and preserves it through CLI.main",
+       %{tmp_dir: root} do
+    project_a = Path.join(root, "project_a")
+    project_b = Path.join(root, "project_b")
+    File.mkdir_p!(Path.join(project_a, ".git"))
+    File.mkdir_p!(Path.join(project_b, ".git"))
+    file_b = Path.join(project_b, "b.txt")
+    File.write!(file_b, "b\n")
+
+    session_dir = setup_restart_env!(root, "source-restart-test")
+    # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
+    System.put_env("MINGA_LAUNCH_DIR", project_a)
+
+    ctx = start_editor("b\n", file_path: file_b)
+    state = put_project_session(editor_state(ctx), session_dir, project_b)
+
+    _after_restart = BufferManagement.execute(state, :restart_editor)
+    assert_received {:shutdown, 75}
+
+    test_pid = self()
+
+    assert :ok =
+             Mix.Tasks.Minga.run(["+gui", project_a],
+               app_start: fn ->
+                 send(
+                   test_pid,
+                   {:before_app_start, CLI.launch(), CLI.startup_project_root(),
+                    CLI.startup_directory(), RestartTarget.take(session_dir: session_dir)}
+                 )
+               end,
+               main: &CLI.main/1,
+               wait: fn -> :ok end
+             )
+
+    assert_received {:before_app_start, {:terminal, ^project_a}, ^project_b, ^project_b, :none}
+    assert CLI.startup_directory() == project_b
+    assert CLI.startup_project_root() == project_b
+    assert CLI.argv_startup_project_root() == project_b
+  end
+
+  test "direct CLI.main consumes restart target when prepare_startup did not run", %{
+    tmp_dir: root
+  } do
+    project_a = Path.join(root, "project_a")
+    project_b = Path.join(root, "project_b")
+    File.mkdir_p!(Path.join(project_a, ".git"))
+    File.mkdir_p!(Path.join(project_b, ".git"))
+
+    session_dir = setup_restart_env!(root, "direct-main-restart-test")
+    # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
+    Application.delete_env(:minga, :cli_restart_override)
+    assert :ok = RestartTarget.write(project_b, session_dir: session_dir)
+
+    assert :ok = CLI.main([project_a])
+    assert CLI.startup_directory() == project_b
+    assert CLI.startup_project_root() == project_b
+    assert CLI.argv_startup_project_root() == project_b
+    assert :none = RestartTarget.take(session_dir: session_dir)
+  end
+
+  test "attach launch consumes restart target before app.start while retaining remote attach", %{
+    tmp_dir: root
+  } do
+    project_a = Path.join(root, "project_a")
+    project_b = Path.join(root, "project_b")
+    File.mkdir_p!(Path.join(project_a, ".git"))
+    File.mkdir_p!(Path.join(project_b, ".git"))
+
+    session_dir = setup_restart_env!(root, "attach-restart-test")
+    # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
+    System.put_env("MINGA_LAUNCH_DIR", project_a)
+    assert :ok = RestartTarget.write(project_b, session_dir: session_dir)
+
+    test_pid = self()
+    attach_args = ["attach", "ssh://devbox/work/app"]
+
+    assert :ok =
+             Mix.Tasks.Minga.run(["+gui" | attach_args],
+               app_start: fn ->
+                 send(
+                   test_pid,
+                   {:before_app_start, CLI.startup_project_root(), CLI.startup_directory(),
+                    RestartTarget.take(session_dir: session_dir)}
+                 )
+               end,
+               main: fn args ->
+                 send(
+                   test_pid,
+                   {:attach_main, args, CLI.startup_project_root(), CLI.startup_directory()}
+                 )
+               end,
+               wait: fn -> :ok end
+             )
+
+    assert_received {:before_app_start, ^project_b, ^project_b, :none}
+    assert_received {:attach_main, ^attach_args, ^project_b, ^project_b}
+    assert {:attach, "ssh://devbox/work/app", _flags} = CLI.parse_args(attach_args)
+
+    assert :ok = RestartTarget.write(nil, session_dir: session_dir)
+    assert :ok = CLI.prepare_startup(attach_args, {:terminal, project_a})
+    assert CLI.startup_directory() == nil
+    assert CLI.startup_project_root() == nil
+    assert CLI.argv_startup_project_root() == nil
+    assert :none = RestartTarget.take(session_dir: session_dir)
+  end
+
   defp setup_restart_env!(root, instance_id) do
     data_home = Path.join(root, "xdg_data")
+    config_home = Path.join(root, "xdg_config")
+    File.mkdir_p!(config_home)
     session_dir = Path.join(data_home, "minga/sessions")
     xdg_before = System.get_env("XDG_DATA_HOME")
+    xdg_config_before = System.get_env("XDG_CONFIG_HOME")
+    launch_dir_before = System.get_env("MINGA_LAUNCH_DIR")
     instance_before = System.get_env("MINGA_RESTART_INSTANCE_ID")
     # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
     System.put_env("XDG_DATA_HOME", data_home)
     # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
+    System.put_env("XDG_CONFIG_HOME", config_home)
+    # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
     System.put_env("MINGA_RESTART_INSTANCE_ID", instance_id)
 
     cli_keys =
-      ~w(cli_launch cli_restart_override cli_startup_directory cli_startup_file cli_startup_project_root)a
+      ~w(start_editor backend minimal_mode safe_mode cli_startup_flags cli_launch cli_restart_override cli_startup_directory cli_startup_file cli_startup_project_root)a
 
     saved_cli = Map.new(cli_keys, &{&1, Application.fetch_env(:minga, &1)})
 
     on_exit(fn ->
       restore_env("XDG_DATA_HOME", xdg_before)
+      restore_env("XDG_CONFIG_HOME", xdg_config_before)
+      restore_env("MINGA_LAUNCH_DIR", launch_dir_before)
       restore_env("MINGA_RESTART_INSTANCE_ID", instance_before)
       restore_app_env(saved_cli)
     end)
