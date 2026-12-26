@@ -18,6 +18,7 @@ defmodule MingaEditor.ProjectHomeTest do
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Conversations
+  alias MingaEditor.State.ExtensionSurfaces
   alias MingaEditor.State.Frontend
   alias MingaEditor.State.Interaction
   alias MingaEditor.State.Launchpad
@@ -70,6 +71,42 @@ defmodule MingaEditor.ProjectHomeTest do
         Interaction.new(Keyword.take(opts, [:editing_model, :keymap_server, :options_server])),
       frontend: Frontend.new(rendering: :disabled)
     }
+  end
+
+  defp file_home(root, opts \\ []) do
+    home = [project_root: root, recents: Keyword.get(opts, :recents, ["lib/a.ex"])]
+    dependencies = with_private_options([])
+    options = Keyword.fetch!(dependencies, :options_server)
+    events = Keyword.fetch!(dependencies, :events_registry)
+    assert {:ok, _} = Options.set(options, :persist_recent_files, false)
+    assert {:ok, _} = Options.set(options, :auto_save_delay_ms, 0)
+
+    state =
+      home_state(
+        home: home,
+        options_server: options,
+        editing_model: Keyword.get(opts, :editing_model, :vim)
+      )
+
+    paths = Enum.map(home[:recents], &Path.join(root, &1)) ++ Keyword.get(opts, :extra_paths, [])
+
+    on_exit(fn ->
+      for path <- paths, {:ok, buffer} <- [Minga.Buffer.pid_for_file(path)] do
+        DynamicSupervisor.terminate_child(Minga.Buffer.Supervisor, buffer)
+      end
+    end)
+
+    %{
+      state
+      | extension_surfaces:
+          ExtensionSurfaces.install_events_registry(state.extension_surfaces, events)
+    }
+  end
+
+  defp assert_recent_file_open(state, path) do
+    refute HomeInput.showing_home?(state)
+    assert Minga.Buffer.file_path(state.workspace.buffers.active) == path
+    state.workspace.buffers.active
   end
 
   defp decoded_input(state, event) do
@@ -571,15 +608,8 @@ defmodule MingaEditor.ProjectHomeTest do
   end
 
   test "1 opens the first recent file in place of the home", ctx do
-    editor = open_home(ctx)
-
-    send_keys_sync(editor, "1")
-
-    refute showing_home?(editor)
-    state = editor_state(editor)
-
-    assert Minga.Buffer.file_path(state.workspace.buffers.active) ==
-             Path.join(ctx.root, "lib/a.ex")
+    state = ctx.root |> file_home() |> decoded_keys([?1])
+    assert_recent_file_open(state, Path.join(ctx.root, "lib/a.ex"))
   end
 
   @tag :no_project_fixture
@@ -614,22 +644,20 @@ defmodule MingaEditor.ProjectHomeTest do
   end
 
   test "j moves the focus and Enter opens the focused row", ctx do
-    editor = open_home(ctx)
-    assert editor_state(editor).workspace.launchpad.focused_id == "recent-1"
-
-    send_keys_sync(editor, "jk")
-    assert editor_state(editor).workspace.launchpad.focused_id == "recent-1"
-
-    send_keys_sync(editor, "<CR>")
-    refute showing_home?(editor)
+    second = second_file(ctx)
+    state = file_home(ctx.root, recents: ["lib/a.ex", "lib/b.ex"])
+    assert state.workspace.launchpad.focused_id == "recent-1"
+    second_row = decoded_keys(state, [?j])
+    assert second_row.workspace.launchpad.focused_id == "recent-2"
+    assert decoded_keys(second_row, [?k]).workspace.launchpad.focused_id == "recent-1"
+    assert_recent_file_open(decoded_keys(second_row, [13]), second)
   end
 
   test "a click on a row opens it, as its key does", ctx do
-    editor = open_home(ctx)
+    clicked =
+      decoded_input(file_home(ctx.root), {:gui_action, {:empty_state_activate, "recent-1"}})
 
-    send(editor.editor, {:minga_input, {:gui_action, {:empty_state_activate, "recent-1"}}})
-
-    refute showing_home?(editor)
+    assert_recent_file_open(clicked, Path.join(ctx.root, "lib/a.ex"))
   end
 
   test "SPC q n starts fresh into the home", ctx do
@@ -677,28 +705,32 @@ defmodule MingaEditor.ProjectHomeTest do
 
   test ":e opens a missing path without creating it, then :w writes the edits", ctx do
     path = Path.join(ctx.root, "new.txt")
-    editor = open_home(ctx)
-    send_keys_sync(editor, "1")
 
-    send_ex_command(editor, "e #{path}")
-    buffer = active_window_buffer(editor)
-    assert Minga.Buffer.file_path(buffer) == path
+    opened =
+      ctx.root
+      |> file_home(extra_paths: [path])
+      |> decoded_keys(~c"1:e #{path}" ++ [13])
+
+    buffer = assert_recent_file_open(opened, path)
     assert Minga.Buffer.content(buffer) == ""
     refute File.exists?(path)
 
-    send_keys_sync(editor, "inew content<Esc>:w<CR>")
+    decoded_keys(opened, ~c"inew content" ++ [27, ?:, ?w, 13])
     assert File.read!(path) == "new content"
   end
 
   test ":e reports a real open error without replacing the active buffer", ctx do
     path = Path.join(ctx.root, "lib/a.ex/new.txt")
-    editor = open_home(ctx)
-    send_keys_sync(editor, "1")
-    buffer = active_window_buffer(editor)
+    opened = ctx.root |> file_home() |> decoded_keys([?1])
+    buffer = opened.workspace.buffers.active
 
-    send_ex_command(editor, "e #{path}")
-    assert active_window_buffer(editor) == buffer
-    assert error_card(editor) =~ "Could not open #{path}"
+    failed = decoded_keys(opened, ~c":e #{path}" ++ [13])
+    assert failed.workspace.buffers.active == buffer
+
+    assert %{title: title} =
+             MingaEditor.UI.NotificationCenter.newest_error(failed.feedback.notifications)
+
+    assert title =~ "Could not open #{path}"
   end
 
   test "buffer-mutating and navigation Ex commands on the home leave the files behind it alone",
@@ -1348,37 +1380,27 @@ defmodule MingaEditor.ProjectHomeTest do
          ctx do
       second = second_file(ctx)
 
-      editor =
-        open_home(ctx,
-          editing_model: :cua,
-          home: [place: :project, recents: ["lib/a.ex", "lib/b.ex"], git: nil]
-        )
-
-      assert editor_state(editor).workspace.launchpad.composer_focused?
+      state = file_home(ctx.root, editing_model: :cua, recents: ["lib/a.ex", "lib/b.ex"])
+      assert state.workspace.launchpad.composer_focused?
 
       # Tab blurs the composer to the Home lists.
-      after_tab = send_key_sync(editor, 9)
+      after_tab = decoded_keys(state, [9])
       refute after_tab.workspace.launchpad.composer_focused?
       assert after_tab.workspace.launchpad.focused_id == "recent-1"
 
       # macOS Kitty Down (57_353) moves selection to the second recent file; Up (57_352) returns.
-      after_down = send_key_sync(editor, 57_353)
+      after_down = decoded_keys(after_tab, [57_353])
       assert after_down.workspace.launchpad.focused_id == "recent-2"
 
-      after_up = send_key_sync(editor, 57_352)
+      after_up = decoded_keys(after_down, [57_352])
       assert after_up.workspace.launchpad.focused_id == "recent-1"
 
-      assert send_key_sync(editor, 0xF701).workspace.launchpad.focused_id == "recent-2"
-      assert send_key_sync(editor, 0xF700).workspace.launchpad.focused_id == "recent-1"
+      after_appkit_down = decoded_keys(after_up, [0xF701])
+      assert after_appkit_down.workspace.launchpad.focused_id == "recent-2"
+      after_appkit_up = decoded_keys(after_appkit_down, [0xF700])
+      assert after_appkit_up.workspace.launchpad.focused_id == "recent-1"
 
-      # Down again, then Return (13) opens lib/b.ex.
-      send_key_sync(editor, 57_353)
-      send_key_sync(editor, 13)
-
-      refute showing_home?(editor)
-
-      assert Minga.Buffer.file_path(editor_state(editor).workspace.buffers.active) ==
-               second
+      assert_recent_file_open(decoded_keys(after_appkit_up, [57_353, 13]), second)
     end
 
     @tag :no_project_fixture
