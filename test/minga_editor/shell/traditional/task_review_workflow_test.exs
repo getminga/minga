@@ -79,24 +79,22 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     WindowTree
   }
 
-  @moduletag :tmp_dir
   @task "review-workflow"
   @original "first\nsecond\nthird"
   @first "FIRST\nsecond\nthird"
   @both "FIRST\nsecond\nTHIRD"
 
-  setup %{tmp_dir: root} do
-    run = System.unique_integer([:positive])
-    dir = Path.join(root, "run-#{run}")
-    File.mkdir!(dir)
-    events = :"review_workflow_events_#{run}"
+  setup tags do
+    dir = Minga.Test.TempDir.create!()
+    swap_dir = if tags[:working_copy], do: nil, else: Path.join(dir, "swap")
+    events = :"review_workflow_events_#{System.unique_integer([:positive])}"
     start_supervised!({Events, name: events})
     options = start_supervised!({Options, name: nil})
     tasks = start_supervised!({Task.Supervisor, []})
     scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
     assert :ok = EffectScheduler.attach(scheduler, self())
 
-    ctx = %{dir: dir, events: events, options: options}
+    ctx = %{dir: dir, swap_dir: swap_dir, events: events, options: options}
     buffer = file_buffer(ctx, "review.ex", @original)
     state = base_state(buffer: buffer, effect_scheduler: scheduler, events_registry: events)
 
@@ -118,6 +116,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
   end
 
   for handoff <- [:focus, :focus_round_trip, :close, :connection, :tab_round_trip, :buffer] do
+    @tag :working_copy
     test "a deferred manual reopen does not survive a #{handoff} handoff", ctx do
       %{state: state, buffer: buffer} = ctx
 
@@ -207,9 +206,10 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
   end
 
   for handoff <- [:close, :change_target] do
+    @tag :working_copy
     test "a deferred refresh no longer blocks after #{handoff}", %{state: state, buffer: buffer} do
-      change(buffer, @first, "one")
-      change(buffer, @both, "two")
+      edit(buffer, @first, "one")
+      edit(buffer, @both, "two")
       {state, review, _, _} = open_review(state)
       state = TaskReviewWorkflow.navigate(state, :next) |> settle()
       state = decision(state, :task_review_keep)
@@ -337,9 +337,10 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
   end
 
+  @tag :working_copy
   test "a captured Reject key continues the pending New conversation leader without deciding the change",
        %{state: state, buffer: buffer} do
-    change(buffer, @first, "a")
+    edit(buffer, @first, "a")
     {state, _, _, _} = open_review(state)
     action = key_action(state, :task_review_reject)
 
@@ -356,6 +357,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     assert {[_], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
   end
 
+  @tag :working_copy
   test "a captured Reject is ordinary input during a terminal CUA space leader",
        %{state: state, buffer: buffer, options: options} do
     state = %{
@@ -364,7 +366,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
         frontend: Frontend.new(backend: :tui, rendering: :disabled)
     }
 
-    change(buffer, @first, "a")
+    edit(buffer, @first, "a")
     {state, _, _, _} = open_review(state)
     action = key_action(state, :task_review_reject)
 
@@ -495,6 +497,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     assert {^first, _, {0, 0}, _, _} = TaskReview.selected(model)
   end
 
+  @tag :working_copy
   test "an empty Review opens in the sidebar before its file and stays there as work arrives and is decided",
        %{state: state, buffer: buffer} do
     {state, review, window, source} = open_review(state)
@@ -526,7 +529,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
         end
       )
 
-    change(buffer, @first, "one")
+    edit(buffer, @first, "one")
 
     arrived =
       state
@@ -658,11 +661,12 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     assert state.workspace.buffers.active == review
   end
 
+  @tag :working_copy
   test "acknowledging a Keep outside Review updates its mounted tree", %{
     state: state,
     buffer: buffer
   } do
-    change(buffer, @first, "a")
+    edit(buffer, @first, "a")
     {state, review, _, _} = open_review(state)
     refute Buffer.content(review) =~ "Passt."
     keep_buffer(buffer)
@@ -678,11 +682,12 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     assert [_] = :binary.matches(text, "Passt.")
   end
 
+  @tag :working_copy
   test "a late Keep retires the closed quickfix entry without moving the source cursor", %{
     state: state,
     buffer: buffer
   } do
-    change(buffer, @first, "a")
+    edit(buffer, @first, "a")
 
     state =
       state
@@ -1003,6 +1008,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     assert {[_, _], _, {0, 0, _}} = Buffer.task_review_entries(buffer, @task)
   end
 
+  @tag :working_copy
   test "quickfix moves display and command ownership together across files",
        %{state: state, buffer: buffer} = ctx do
     clipboard = Minga.Test.ClipboardFixture.start!()
@@ -1015,8 +1021,8 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
 
     other = file_buffer(ctx, "second.ex", "different")
     state = add_background(state, other)
-    change(buffer, @first, "first-file")
-    change(other, "DIFFERENT", "second-file")
+    edit(buffer, @first, "first-file")
+    edit(other, "DIFFERENT", "second-file")
 
     state =
       state
@@ -1613,7 +1619,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
          file_path: path,
          events_registry: ctx.events,
          options_server: ctx.options,
-         swap_dir: Path.join(ctx.dir, "swap"),
+         swap_dir: ctx.swap_dir,
          persistence_file_system: Minga.Buffer.ControllableFileSystem,
          keep_observer: fn _, _ -> :unproven end},
         id: path
@@ -1795,6 +1801,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     end
   end
 
+  @tag :working_copy
   test "review header tracks whether multiple agents have pending changes in the workspace", %{
     state: state,
     buffer: buffer
@@ -1804,7 +1811,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
       |> MingaEditor.Agent.Tasks.follow(self(), 1, session_id: @task, title: "Fix auth lookup")
 
     state = %{state | agent_connection: %{state.agent_connection | tasks: tasks}}
-    change(buffer, @first, "one")
+    edit(buffer, @first, "one")
     {single_state, _single_review, _, _} = open_review(state)
 
     assert Enum.any?(TaskReviewWorkflow.frame_labels(single_state.workspace), fn {_win,

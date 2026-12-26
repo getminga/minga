@@ -4,6 +4,7 @@ defmodule MingaEditor.StateTest do
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Project.FileRef
   alias MingaEditor.Agent.UIState
+  alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State, as: EditorState
@@ -67,6 +68,47 @@ defmodule MingaEditor.StateTest do
             next_id: 2
           })
     }
+  end
+
+  test "replacing Home advances its composer generation and resets frontend acknowledgement" do
+    {state, _buffer} = state_with_buffer()
+
+    workspace =
+      SessionState.enter_empty_state(state.workspace, place: :outside, git: nil, projects: [])
+
+    state = %{state | workspace: workspace}
+
+    state =
+      GuiActionHandler.dispatch(
+        state,
+        {:surface_action_payload, 192, 1, "composer_change", 0, 5, "hello"}
+      )
+
+    assert %{composer_text: "hello", composer_generation: 0, composer_acknowledged_edit_seq: 5} =
+             state.workspace.launchpad
+
+    replaced = EditorState.show_home(state)
+
+    assert %{composer_text: "", composer_generation: 1, composer_acknowledged_edit_seq: 0} =
+             replaced.workspace.launchpad
+
+    wrapped = %{
+      replaced.workspace.launchpad
+      | composer_generation: 0xFFFF_FFFF,
+        composer_acknowledged_edit_seq: 9
+    }
+
+    workspace = SessionState.set_launchpad(replaced.workspace, wrapped)
+
+    for enter <- [&SessionState.enter_home/2, &SessionState.enter_empty_state/2] do
+      assert %{composer_generation: 1, composer_acknowledged_edit_seq: 0} =
+               enter.(workspace, git: nil).launchpad
+    end
+
+    cold_workspace = SessionState.set_launchpad(workspace, nil)
+
+    assert %{composer_generation: 0, composer_acknowledged_edit_seq: 0} =
+             SessionState.enter_home(cold_workspace, git: nil).launchpad
   end
 
   describe "named conversation ownership" do
