@@ -4,12 +4,12 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
   use Minga.Test.EditorCase, async: false
 
   alias Minga.Config.Options
-  alias Minga.Test.Call
-  alias Minga.Test.TempDir
-  alias MingaAgent.SessionManager
-  alias MingaEditor.Agent.{PromptBuffer, StartFailure, UIState}
+  alias Minga.Test.{Call, HandledObserver, TempDir}
+  alias MingaAgent.{Session, SessionManager}
+  alias MingaEditor.Agent.{PromptBuffer, StartFailure, TurnRequest, UIState}
+  alias MingaEditor.EffectScheduler
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
-  alias MingaEditor.State.Launchpad
+  alias MingaEditor.State.{Conversations, Launchpad}
 
   setup do
     prev_provider = Options.get(:agent_provider)
@@ -1529,7 +1529,10 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     {:ok, _script} =
       MingaAgent.Test.FixtureInferenceRoute.script(
         model_id,
-        [{:events, [{:text, "Delayed route reply"}, {:finish, :stop}]}],
+        [
+          {:events, [{:text, "Delayed route reply"}, {:finish, :stop}]},
+          {:error, :unexpected_duplicate}
+        ],
         self()
       )
 
@@ -1611,7 +1614,8 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     assert waiting.workspace.launchpad.composer_text == "Delayed route draft"
     assert waiting.shell_runtime.state.modal == :none
     assert waiting.conversations == %{}
-    refute_receive {:fixture_route_request, ^model_id, _}, 50
+    refute EffectScheduler.active?(waiting.effect_scheduler, TurnRequest)
+    refute_received {:fixture_route_request, ^model_id, _}
 
     # Release the delayed probe as ready: Home settles and forwards the draft to the route once.
     send(worker_pid, {:fixture_release_probe, {:ready, "delayed@example.com"}})
@@ -1630,7 +1634,8 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     settled = editor_state(editor)
     assert settled.workspace.launchpad.composer_text == ""
     refute settled.workspace.launchpad.pending_submit?
-    refute_receive {:fixture_route_request, ^model_id, _}, 100
+    assert_single_home_turn(settled, "Delayed route draft", "Delayed route reply")
+    refute_received {:fixture_route_request, ^model_id, _}
   end
 
   defmodule DelayedGatewayRoute do
@@ -1690,7 +1695,10 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       {:ok, _script} =
         MingaAgent.Test.FixtureInferenceRoute.script(
           model_id,
-          [{:events, [{:text, "Gateway live reply"}, {:finish, :stop}]}],
+          [
+            {:events, [{:text, "Gateway live reply"}, {:finish, :stop}]},
+            {:error, :unexpected_duplicate}
+          ],
           self()
         )
 
@@ -1784,7 +1792,8 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       assert waiting.workspace.launchpad.composer_text == "Gateway live draft"
       assert waiting.shell_runtime.state.modal == :none
       assert waiting.conversations == %{}
-      refute_receive {:fixture_route_request, ^model_id, _}, 50
+      refute EffectScheduler.active?(waiting.effect_scheduler, TurnRequest)
+      refute_received {:fixture_route_request, ^model_id, _}
 
       # Release the live discover probe with the live catalog: Home sends once.
       send(worker_pid, {:release_gateway_discover, {{:ready, gateway_url}, [live_model]}})
@@ -1804,7 +1813,8 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       assert settled.workspace.launchpad.composer_text == ""
       refute settled.workspace.launchpad.pending_submit?
       refute MingaAgent.ModelDiscovery.shared_route_pending?(route_id)
-      refute_receive {:fixture_route_request, ^model_id, _}, 100
+      assert_single_home_turn(settled, "Gateway live draft", "Gateway live reply")
+      refute_received {:fixture_route_request, ^model_id, _}
     end
   end
 
@@ -4405,12 +4415,13 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
   test "brand-new Session with initial system message still validates contributed declaration and account before first user turn" do
     events = :"route_first_turn_events_#{System.unique_integer([:positive])}"
     registry = :"route_first_turn_registry_#{System.unique_integer([:positive])}"
+    model_id = "first-turn-model-#{System.unique_integer([:positive])}"
     start_supervised!({Minga.Events, name: events})
     start_supervised!({MingaAgent.InferenceRouteRegistry, name: registry, events: events})
 
     original_model =
       MingaAgent.Test.FixtureInferenceRoute.model(
-        id: "first-turn-model",
+        id: model_id,
         display_name: "First Turn Model",
         context_window: 128_000,
         reasoning_levels: ["off"]
@@ -4418,11 +4429,16 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     changed_model =
       MingaAgent.Test.FixtureInferenceRoute.model(
-        id: "first-turn-model",
+        id: model_id,
         display_name: "First Turn Model",
         context_window: 16_000,
         reasoning_levels: ["off"]
       )
+
+    {:ok, script} =
+      MingaAgent.Test.FixtureInferenceRoute.script(model_id, [{:error, :unexpected_turn}])
+
+    on_exit(fn -> if Process.alive?(script), do: Agent.stop(script) end)
 
     {:ok, reporter} =
       MingaAgent.InferenceRouteRegistry.register(
@@ -4440,7 +4456,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     {:ok, selection} =
       MingaAgent.ModelResolver.resolve(
-        "route_first_turn:first-turn-model",
+        "route_first_turn:#{model_id}",
         backend_spec: MingaAgent.ProviderPacks.Native.spec(),
         credential_snapshot: MingaAgent.Credentials.Snapshot.new(%{}, nil),
         inference_routes: registry
@@ -4476,9 +4492,11 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
         {:ready, "other-acct"}
       )
 
-    assert {:error, account_message} = MingaAgent.Session.send_prompt(session, "First prompt")
+    assert {:error, account_message} = Session.send_prompt(session, "First prompt")
     assert account_message =~ "account changed"
-    refute_receive {:fixture_route_request, _, _}, 100
+    assert [{:system, _, _}] = Session.messages(session)
+    assert Session.get_queued_messages(session) == {[], []}
+    refute_received {:fixture_route_request, ^model_id, _}
 
     # Mutate the route's declaration after Session startup, before the first user turn.
     {:ok, reporter_2} =
@@ -4495,9 +4513,11 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     :ok = MingaAgent.InferenceRouteRegistry.report_status(registry, reporter_2, {:ready, "acct"})
 
-    assert {:error, message} = MingaAgent.Session.send_prompt(session, "First prompt")
+    assert {:error, message} = Session.send_prompt(session, "First prompt")
     assert message =~ "declaration changed"
-    refute_receive {:fixture_route_request, _, _}, 100
+    assert [{:system, _, _}] = Session.messages(session)
+    assert Session.get_queued_messages(session) == {[], []}
+    refute_received {:fixture_route_request, ^model_id, _}
   end
 
   test "late validate_configured_provider returns typed :provider_unavailable instead of raising" do
@@ -5047,6 +5067,19 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       end,
       message: "the Agent did not show the provider startup failure and restore the Home draft"
     )
+  end
+
+  defp assert_single_home_turn(state, draft, reply) do
+    session = Conversations.session(state)
+    assert is_pid(session)
+
+    assert HandledObserver.await(session, fn _ ->
+             Session.status(session) == :idle and {:assistant, reply} in Session.messages(session)
+           end)
+
+    assert [^draft] = for({:user, text} <- Session.messages(session), do: text)
+    assert Session.get_queued_messages(session) == {[], []}
+    refute EffectScheduler.active?(state.effect_scheduler, TurnRequest)
   end
 
   defp home_empty_state(state) do
