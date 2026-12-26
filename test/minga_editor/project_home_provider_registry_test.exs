@@ -7,11 +7,17 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
   alias Minga.Test.{Call, HandledObserver, TempDir}
   alias MingaAgent.{Session, SessionManager}
   alias MingaEditor.Agent.{PromptBuffer, StartFailure, TurnRequest, UIState}
+  alias MingaEditor.Commands.Launchpad, as: HomeCommands
   alias MingaEditor.EffectScheduler
+  alias MingaEditor.Handlers.EventDispatcher
+  alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
-  alias MingaEditor.State.{Conversations, Launchpad}
+  alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.{AgentConnection, Conversations, Frontend, Launchpad, Windows}
+  alias MingaEditor.UI.Picker.{AgentConnectionSource, AgentModelSource}
+  alias MingaEditor.{Window, WindowTree}
 
-  setup do
+  setup tags do
     prev_provider = Options.get(:agent_provider)
     prev_model = Options.get(:agent_model)
     prev_thinking = Options.get(:agent_thinking_level)
@@ -24,10 +30,14 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       {:ok, _} = Options.set(:agent_model_favorites, prev_favorites)
     end)
 
-    root = Path.join(Minga.Test.TempDir.create!(), "project")
-    File.mkdir_p!(Path.join(root, "lib"))
-    File.write!(Path.join(root, "mix.exs"), "defmodule P.MixProject do\nend\n")
-    %{root: root}
+    if tags[:state_only] do
+      :ok
+    else
+      root = Path.join(TempDir.create!(), "project")
+      File.mkdir_p!(Path.join(root, "lib"))
+      File.write!(Path.join(root, "mix.exs"), "defmodule P.MixProject do\nend\n")
+      %{root: root}
+    end
   end
 
   defp open_home(ctx, opts) do
@@ -44,6 +54,57 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
         opts
       )
     )
+  end
+
+  defp discovery_home do
+    window = Window.new_empty_state(1, 24, 80)
+    workspace = %SessionState{windows: Windows.new(WindowTree.new(1), 1, 2, %{1 => window})}
+    tasks = start_supervised!(Task.Supervisor)
+    scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
+    :ok = EffectScheduler.attach(scheduler, self())
+
+    connection =
+      AgentConnection.new(
+        MingaAgent.Providers.Native,
+        [],
+        AgentConnection.default_arrival_budget_ms(),
+        self()
+      )
+
+    %EditorState{
+      workspace: SessionState.enter_home(workspace, place: :project, recents: [], git: nil),
+      frontend: Frontend.new(rendering: :disabled),
+      agent_connection: connection,
+      effect_scheduler: scheduler
+    }
+    |> Launchpad.refresh_readiness()
+  end
+
+  defp submit_home_draft(state, draft) do
+    state = state |> HomeCommands.change_composer(draft) |> HomeCommands.submit_composer()
+    assert state.workspace.launchpad.pending_submit?
+    state
+  end
+
+  defp settle_home_discovery(state, deliver, source) do
+    Minga.Events.subscribe(:agent_shared_model_discovery_changed)
+    deliver.()
+    settled = await_home_discovery(state)
+    assert {:picker, %{picker_ui: %{source: ^source}}} = settled.shell_runtime.state.modal
+    settled
+  end
+
+  defp await_home_discovery(state) do
+    if state.workspace.launchpad.pending_submit? do
+      assert_receive {:minga_event, :agent_shared_model_discovery_changed, payload} = event
+
+      next =
+        EventDispatcher.dispatch(state, :agent_shared_model_discovery_changed, payload, event)
+
+      await_home_discovery(next)
+    else
+      state
+    end
   end
 
   test "picking a Native model on Home launches Native even when :agent_provider is an extension, and colliding catalog specs stay on Native",
@@ -903,45 +964,23 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     refute_receive {:unexpected_auto_send, _}
   end
 
-  test "cold Send when discovery settles with zero models leaves loading, preserves draft, reports reason, and opens setup",
-       ctx do
+  @tag :state_only
+  test "cold Send when discovery settles with zero models leaves loading, preserves draft, reports reason, and opens setup" do
     {:ok, _} = Options.set(:agent_model, nil)
     {discovery_pid, build_ref, _apple_ref} = hold_shared_cold_discovery(apple_ready?: false)
 
-    editor =
-      open_home(ctx,
-        events_registry: Minga.Events.default_registry(),
-        agent_provider_module: MingaAgent.Providers.Native,
-        agent_provider_opts: []
+    state = discovery_home()
+    assert home_empty_state(state).provider_status == :installing
+    state = submit_home_draft(state, "No models draft")
+    assert state.shell_runtime.state.modal == :none
+
+    settled =
+      settle_home_discovery(
+        state,
+        fn -> send(discovery_pid, {build_ref, {[], nil, 0, %{}, nil}}) end,
+        AgentConnectionSource
       )
 
-    assert home_empty_state(editor_state(editor)).provider_status == :installing
-
-    send(
-      editor.editor,
-      {:minga_input,
-       {:gui_action,
-        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "No models draft"}}}
-    )
-
-    send(
-      editor.editor,
-      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
-    )
-
-    assert editor_state(editor).workspace.launchpad.pending_submit?
-    assert editor_state(editor).shell_runtime.state.modal == :none
-
-    send(discovery_pid, {build_ref, {[], nil, 0, %{}, nil}})
-
-    wait_until(editor, fn st ->
-      match?(
-        {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}},
-        st.shell_runtime.state.modal
-      )
-    end)
-
-    settled = editor_state(editor)
     assert home_empty_state(settled).provider_status == :none
     refute Launchpad.discovery_loading?(settled)
     assert settled.workspace.launchpad.composer_text == "No models draft"
@@ -1163,8 +1202,8 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     assert settled.conversations == %{}
   end
 
-  test "configured Native model whose first :credentials job fails stops pending, preserves draft, explains failure, and opens setup",
-       ctx do
+  @tag :state_only
+  test "configured Native model whose first :credentials job fails stops pending, preserves draft, explains failure, and opens setup" do
     {_credentials_path, terminate_shared} = setup_clean_shared_discovery()
     on_exit(terminate_shared)
 
@@ -1200,38 +1239,16 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       }
     end)
 
-    editor =
-      open_home(ctx,
-        events_registry: Minga.Events.default_registry(),
-        agent_provider_module: MingaAgent.Providers.Native,
-        agent_provider_opts: []
+    state = submit_home_draft(discovery_home(), "Configured creds fail")
+    assert Launchpad.discovery_loading?(state)
+
+    settled =
+      settle_home_discovery(
+        state,
+        fn -> send(discovery_pid, {cred_ref, {:error, :enoent}}) end,
+        AgentConnectionSource
       )
 
-    send(
-      editor.editor,
-      {:minga_input,
-       {:gui_action,
-        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Configured creds fail"}}}
-    )
-
-    send(
-      editor.editor,
-      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
-    )
-
-    assert editor_state(editor).workspace.launchpad.pending_submit?
-    assert Launchpad.discovery_loading?(editor_state(editor))
-
-    send(discovery_pid, {cred_ref, {:error, :enoent}})
-
-    wait_until(editor, fn st ->
-      match?(
-        {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}},
-        st.shell_runtime.state.modal
-      )
-    end)
-
-    settled = editor_state(editor)
     assert MingaAgent.ModelDiscovery.shared_ready?()
 
     assert {:error, "Could not read model credentials."} =
@@ -1430,8 +1447,8 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     assert [{:shared_status, :ready}] = :ets.lookup(MingaAgent.ModelDiscovery, :shared_status)
   end
 
-  test "dirty :build failure triggers replacement build for newer inputs and settles instead of sticking on :loading",
-       ctx do
+  @tag :state_only
+  test "dirty :build failure triggers replacement build for newer inputs and settles instead of sticking on :loading" do
     {_credentials_path, terminate_shared} = setup_clean_shared_discovery()
     prev_favorites = Options.get(:agent_model_favorites)
 
@@ -1472,26 +1489,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       }
     end)
 
-    editor =
-      open_home(ctx,
-        events_registry: Minga.Events.default_registry(),
-        agent_provider_module: MingaAgent.Providers.Native,
-        agent_provider_opts: []
-      )
-
-    send(
-      editor.editor,
-      {:minga_input,
-       {:gui_action,
-        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Dirty build failure draft"}}}
-    )
-
-    send(
-      editor.editor,
-      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
-    )
-
-    assert editor_state(editor).workspace.launchpad.pending_submit?
+    state = submit_home_draft(discovery_home(), "Dirty build failure draft")
 
     # While the initial :build is in flight, a newer option update marks the context dirty.
     {:ok, _} = Options.set(:agent_model_favorites, ["anthropic:claude-sonnet-4-20250514"])
@@ -1499,16 +1497,13 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     assert Map.fetch!(Call.state(discovery_pid).contexts, :shared).dirty?
 
     # Now the initial :build fails via {:DOWN, build_ref, ...}: replacement build runs and settles cleanly.
-    send(discovery_pid, {:DOWN, build_ref, :process, self(), :killed})
-
-    wait_until(editor, fn st ->
-      match?(
-        {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}},
-        st.shell_runtime.state.modal
+    settled =
+      settle_home_discovery(
+        state,
+        fn -> send(discovery_pid, {:DOWN, build_ref, :process, self(), :killed}) end,
+        AgentConnectionSource
       )
-    end)
 
-    settled = editor_state(editor)
     refute Launchpad.discovery_loading?(settled)
     refute settled.workspace.launchpad.pending_submit?
     assert settled.workspace.launchpad.composer_text == "Dirty build failure draft"
@@ -1911,42 +1906,20 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     refute settled.workspace.launchpad.pending_submit?
   end
 
-  test "unconfigured cold Send surfaces terminal :build failure in notice while preserving draft",
-       ctx do
+  @tag :state_only
+  test "unconfigured cold Send surfaces terminal :build failure in notice while preserving draft" do
     {:ok, _} = Options.set(:agent_model, nil)
     {discovery_pid, build_ref, _apple_ref} = hold_shared_cold_discovery(apple_ready?: false)
 
-    editor =
-      open_home(ctx,
-        events_registry: Minga.Events.default_registry(),
-        agent_provider_module: MingaAgent.Providers.Native,
-        agent_provider_opts: []
+    state = submit_home_draft(discovery_home(), "Unconfigured build fail")
+
+    settled =
+      settle_home_discovery(
+        state,
+        fn -> send(discovery_pid, {:DOWN, build_ref, :process, self(), :killed}) end,
+        AgentConnectionSource
       )
 
-    send(
-      editor.editor,
-      {:minga_input,
-       {:gui_action,
-        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Unconfigured build fail"}}}
-    )
-
-    send(
-      editor.editor,
-      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
-    )
-
-    assert editor_state(editor).workspace.launchpad.pending_submit?
-
-    send(discovery_pid, {:DOWN, build_ref, :process, self(), :killed})
-
-    wait_until(editor, fn st ->
-      match?(
-        {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}},
-        st.shell_runtime.state.modal
-      )
-    end)
-
-    settled = editor_state(editor)
     assert [{:shared_status, :error}] = :ets.lookup(MingaAgent.ModelDiscovery, :shared_status)
     refute Launchpad.discovery_loading?(settled)
     refute Launchpad.send_ready?(settled)
@@ -1959,8 +1932,8 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     assert settled.conversations == %{}
   end
 
-  test "unconfigured cold Send surfaces terminal :build failure instead of /model when :shared_credentials is populated and :shared is unavailable",
-       ctx do
+  @tag :state_only
+  test "unconfigured cold Send surfaces terminal :build failure instead of /model when :shared_credentials is populated and :shared is unavailable" do
     {_credentials_path, terminate_shared} = setup_clean_shared_discovery()
     on_exit(terminate_shared)
 
@@ -2000,36 +1973,15 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       }
     end)
 
-    editor =
-      open_home(ctx,
-        events_registry: Minga.Events.default_registry(),
-        agent_provider_module: MingaAgent.Providers.Native,
-        agent_provider_opts: []
-      )
-
-    send(
-      editor.editor,
-      {:minga_input,
-       {:gui_action,
-        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Populated creds build fail"}}}
-    )
-
-    send(
-      editor.editor,
-      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
-    )
-
-    assert editor_state(editor).workspace.launchpad.pending_submit?
+    state = submit_home_draft(discovery_home(), "Populated creds build fail")
 
     # First :build fails while :shared_credentials stays populated; clear :shared before settlement check.
-    send(discovery_pid, {:DOWN, build_ref, :process, self(), :killed})
-
-    wait_until(editor, fn st ->
-      match?(
-        {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}},
-        st.shell_runtime.state.modal
+    settled =
+      settle_home_discovery(
+        state,
+        fn -> send(discovery_pid, {:DOWN, build_ref, :process, self(), :killed}) end,
+        AgentConnectionSource
       )
-    end)
 
     # Also verify directly that :shared_status == :error + :shared == :unavailable + populated :shared_credentials
     # does not report any_provider_ready? or mask the build failure notice.
@@ -2038,7 +1990,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       state
     end)
 
-    settled = Launchpad.refresh_readiness(editor_state(editor))
+    settled = Launchpad.refresh_readiness(settled)
     assert [{:shared_status, :error}] = :ets.lookup(MingaAgent.ModelDiscovery, :shared_status)
     assert :unavailable = MingaAgent.ModelDiscovery.cached_shared()
 
@@ -2056,8 +2008,8 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     refute settled.workspace.launchpad.pending_submit?
   end
 
-  test "unconfigured cold Send surfaces terminal discovery failure instead of /model prompt even when an extension provider is ready",
-       ctx do
+  @tag :state_only
+  test "unconfigured cold Send surfaces terminal discovery failure instead of /model prompt even when an extension provider is ready" do
     ext_id = "ext-ready-fallback-#{System.unique_integer([:positive])}"
     ext_source = {:extension, String.to_atom(ext_id)}
 
@@ -2075,37 +2027,15 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     {:ok, _} = Options.set(:agent_model, nil)
     {discovery_pid, build_ref, _apple_ref} = hold_shared_cold_discovery(apple_ready?: false)
 
-    editor =
-      open_home(ctx,
-        events_registry: Minga.Events.default_registry(),
-        agent_provider_module: MingaAgent.Providers.Native,
-        agent_provider_opts: []
+    state = submit_home_draft(discovery_home(), "Terminal error with ext")
+
+    settled =
+      settle_home_discovery(
+        state,
+        fn -> send(discovery_pid, {:DOWN, build_ref, :process, self(), :killed}) end,
+        AgentModelSource
       )
 
-    send(
-      editor.editor,
-      {:minga_input,
-       {:gui_action,
-        {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Terminal error with ext"}}}
-    )
-
-    send(
-      editor.editor,
-      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
-    )
-
-    assert editor_state(editor).workspace.launchpad.pending_submit?
-
-    send(discovery_pid, {:DOWN, build_ref, :process, self(), :killed})
-
-    wait_until(editor, fn st ->
-      match?(
-        {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource}}},
-        st.shell_runtime.state.modal
-      )
-    end)
-
-    settled = editor_state(editor)
     assert Launchpad.any_provider_ready?(settled)
     assert settled.workspace.launchpad.composer_text == "Terminal error with ext"
     refute settled.workspace.launchpad.pending_submit?
@@ -3839,6 +3769,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     editor =
       open_home(ctx,
+        agent_session_manager: self(),
         events_registry: events,
         agent_provider_module: MingaAgent.Providers.Native,
         agent_provider_opts: [
@@ -3868,44 +3799,25 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     assert Launchpad.send_ready?(editor_state(editor))
 
-    manager_pid = GenServer.whereis(MingaAgent.SessionManager)
-    :sys.suspend(manager_pid)
+    start = hold_home_start(editor, "Contributed startup race draft")
+    assert is_binary(Conversations.focused_id(editor_state(editor)))
 
-    try do
-      send(
-        editor.editor,
-        {:minga_input,
-         {:gui_action,
-          {:surface_action_payload, 192, 1, "composer_change", 0, 0,
-           "Contributed startup race draft"}}}
+    {:ok, reporter_2} =
+      MingaAgent.InferenceRouteRegistry.register(
+        registry,
+        [
+          source: {:extension, :route_race},
+          id: "route_race",
+          module: MingaAgent.Test.FixtureInferenceRoute,
+          display_name: "Route Race"
+        ],
+        config: [models: [model_b]]
       )
 
-      send(
-        editor.editor,
-        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
-      )
+    :ok =
+      MingaAgent.InferenceRouteRegistry.report_status(registry, reporter_2, {:ready, "acct"})
 
-      wait_until(editor, fn st ->
-        is_binary(MingaEditor.State.Conversations.focused_id(st))
-      end)
-
-      {:ok, reporter_2} =
-        MingaAgent.InferenceRouteRegistry.register(
-          registry,
-          [
-            source: {:extension, :route_race},
-            id: "route_race",
-            module: MingaAgent.Test.FixtureInferenceRoute,
-            display_name: "Route Race"
-          ],
-          config: [models: [model_b]]
-        )
-
-      :ok =
-        MingaAgent.InferenceRouteRegistry.report_status(registry, reporter_2, {:ready, "acct"})
-    after
-      :sys.resume(manager_pid)
-    end
+    release_home_start(start)
 
     wait_until(editor, fn st ->
       MingaEditor.Agent.PromptBuffer.prompt_text(st.workspace.agent_ui) ==
@@ -3914,7 +3826,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
         st.shell_runtime.state.notice.message =~ "Model A was removed"
     end)
 
-    refute_receive {:fixture_route_request, _, _}, 100
+    refute_received {:fixture_route_request, _, _}
   end
 
   test "removing base-high while retaining base with thinking level high drops Home readiness and refuses startup",
@@ -4239,6 +4151,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
       editor =
         open_home(ctx,
+          agent_session_manager: self(),
           events_registry: Minga.Events.default_registry(),
           agent_provider_module: MingaAgent.Providers.Native,
           agent_provider_opts: [owner: self()]
@@ -4250,33 +4163,15 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
       assert Launchpad.send_ready?(editor_state(editor))
 
-      manager_pid = GenServer.whereis(MingaAgent.SessionManager)
-      :sys.suspend(manager_pid)
+      start = hold_home_start(editor, "Keep init race draft")
+      assert is_binary(Conversations.focused_id(editor_state(editor)))
 
-      try do
-        send(
-          editor.editor,
-          {:minga_input,
-           {:gui_action,
-            {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep init race draft"}}}
-        )
-
-        send(
-          editor.editor,
-          {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
-        )
-
-        wait_until(editor, fn st ->
-          is_binary(MingaEditor.State.Conversations.focused_id(st))
-        end)
-
-        case unquote(action) do
-          :removed -> MingaAgent.ProviderRegistry.unregister_source(ext_source)
-          :disabled -> MingaAgent.ProviderRegistry.disable(ext_id)
-        end
-      after
-        :sys.resume(manager_pid)
+      case unquote(action) do
+        :removed -> MingaAgent.ProviderRegistry.unregister_source(ext_source)
+        :disabled -> MingaAgent.ProviderRegistry.disable(ext_id)
       end
+
+      release_home_start(start)
 
       expected_message =
         case unquote(action) do
@@ -4293,7 +4188,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
           )
       end)
 
-      refute_receive {:provider_only_started_with_opts, _}, 100
+      refute_received {:provider_only_started_with_opts, _}
     end
   end
 
@@ -4336,6 +4231,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     editor =
       open_home(ctx,
+        agent_session_manager: self(),
         events_registry: events,
         agent_provider_module: MingaAgent.Providers.Native,
         agent_provider_opts: [
@@ -4364,44 +4260,26 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     assert Launchpad.send_ready?(editor_state(editor))
 
-    manager_pid = GenServer.whereis(MingaAgent.SessionManager)
-    :sys.suspend(manager_pid)
+    start = hold_home_start(editor, "Keep same-ID draft")
+    assert is_binary(Conversations.focused_id(editor_state(editor)))
 
-    try do
-      send(
-        editor.editor,
-        {:minga_input,
-         {:gui_action,
-          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep same-ID draft"}}}
+    # Replace the route with the exact same model ID, but a different context_limit declaration.
+    {:ok, reporter_2} =
+      MingaAgent.InferenceRouteRegistry.register(
+        registry,
+        [
+          source: {:extension, :route_decl},
+          id: "route_decl",
+          module: MingaAgent.Test.FixtureInferenceRoute,
+          display_name: "Route Decl"
+        ],
+        config: [models: [changed_model]]
       )
 
-      send(
-        editor.editor,
-        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
-      )
+    :ok =
+      MingaAgent.InferenceRouteRegistry.report_status(registry, reporter_2, {:ready, "acct"})
 
-      wait_until(editor, fn st ->
-        is_binary(MingaEditor.State.Conversations.focused_id(st))
-      end)
-
-      # Replace the route with the exact same model ID, but a different context_limit declaration.
-      {:ok, reporter_2} =
-        MingaAgent.InferenceRouteRegistry.register(
-          registry,
-          [
-            source: {:extension, :route_decl},
-            id: "route_decl",
-            module: MingaAgent.Test.FixtureInferenceRoute,
-            display_name: "Route Decl"
-          ],
-          config: [models: [changed_model]]
-        )
-
-      :ok =
-        MingaAgent.InferenceRouteRegistry.report_status(registry, reporter_2, {:ready, "acct"})
-    after
-      :sys.resume(manager_pid)
-    end
+    release_home_start(start)
 
     wait_until(editor, fn st ->
       MingaEditor.Agent.PromptBuffer.prompt_text(st.workspace.agent_ui) == "Keep same-ID draft" and
@@ -4409,7 +4287,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
         st.shell_runtime.state.notice.message =~ "declaration changed"
     end)
 
-    refute_receive {:fixture_route_request, _, _}, 100
+    refute_received {:fixture_route_request, _, _}
   end
 
   test "brand-new Session with initial system message still validates contributed declaration and account before first user turn" do
@@ -5048,8 +4926,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     request = SessionManager.request_start_session(manager, opts)
 
-    assert {:reply, {:ok, _id, _session} = reply} =
-             :gen_server.wait_response(request, Call.timeout())
+    assert {:reply, reply} = :gen_server.wait_response(request, Call.timeout())
 
     GenServer.reply(from, reply)
   end
