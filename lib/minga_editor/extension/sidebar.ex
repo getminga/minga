@@ -436,7 +436,7 @@ defmodule MingaEditor.Extension.Sidebar do
   defp put_entry(table, %Entry{id: id} = entry) do
     prev_active_id = active_left_id(table)
     :ets.insert(table, {id, entry})
-    if entry.placement == :left and entry.focused?, do: clear_other_left_focus(table, id)
+    if entry.focused?, do: clear_other_left_focus(table, id)
     maybe_rotate_activated_offer(table, prev_active_id)
     notify_changed(table)
   end
@@ -703,7 +703,7 @@ defmodule MingaEditor.Extension.Sidebar do
         updated = fun.(entry)
         :ets.insert(table, {id, updated})
 
-        if not entry.focused? and updated.placement == :left and updated.focused?,
+        if not entry.focused? and updated.focused?,
           do: clear_other_left_focus(table, id)
 
         maybe_rotate_activated_offer(table, prev_active_id)
