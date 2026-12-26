@@ -1,4 +1,4 @@
-//! Truncated input for the panel and popup decoders (#5509): every golden fixture of these five opcodes is cut at every length, and each cut must come back as a `DecodeError`, never a panic.
+//! Truncated input for the panel and popup decoders (#5509): every golden fixture of these four opcodes is cut at every length, and each cut must come back as a `DecodeError`, never a panic.
 //!
 //! As in `chrome_cut_tests`, two layers are checked. A whole command cut short is refused by `decode_command`, which for a length-prefixed opcode is the framing's doing, so each cut body is also fed straight to the decoder through a cursor that ends at the cut, which is what the decoder would see if the length prefix had been rewritten to match. None of these opcodes has an optional tail, so no cut may decode. `gui_notifications` and `gui_extension_overlay` are generated, so their generated decoders are the ones cut.
 
@@ -41,12 +41,6 @@ const CASES: &[Case] = &[
         header: 3,
         custom: false,
         decode: |c| unit(decode::decode_gui_notifications(c)),
-    },
-    Case {
-        message: "gui_edit_timeline",
-        header: 3,
-        custom: false,
-        decode: |c| unit(hand::gui_edit_timeline::decode(c)),
     },
     Case {
         message: "gui_extension_overlay",

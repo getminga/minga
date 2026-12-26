@@ -137,6 +137,16 @@ nonisolated public struct PromptProportionalMetrics: Equatable, Sendable {
 }
 
 /// Every event the native frontend can send to the BEAM.
+/// Payload of `onboarding_gateway_update` (`0xAB`).
+nonisolated public enum OnboardingGatewayUpdate: Equatable, Sendable {
+    case setName(String)
+    case setBaseURL(String)
+    case setToken(String)
+    case toggleModel(modelID: String, selected: Bool)
+    case upsertManualModel(modelID: String, tools: Bool, contextWindow: UInt32, maxOutput: UInt32)
+    case removeManualModel(modelID: String)
+}
+
 ///
 /// This is the only production outbound action hierarchy. `OutboundWireMessage`
 /// maps every case to its wire message, which the shared core encodes.
@@ -186,6 +196,18 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case textCommit(String, origin: TextCommitOrigin)
     case log(level: UInt8, message: String)
     case emptyStateActivate(id: String)
+    case onboardingToggleAiPlugin(pluginID: String, selected: Bool)
+    case onboardingSetAppleIntelligence(selected: Bool)
+    case onboardingOAuthStart
+    case onboardingOAuthCancel
+    case onboardingOAuthSignOut
+    case onboardingApiKeySave(providerID: String, apiKey: String)
+    case onboardingApiKeyDelete(providerID: String)
+    case onboardingGatewayToggle(expanded: Bool)
+    case onboardingGatewayUpdate(OnboardingGatewayUpdate)
+    case onboardingGatewayVerify
+    case onboardingGatewayDiscardDraft
+    case onboardingAiInputFocus(focused: Bool)
     case onboardingRetryFailed
     case onboardingOpenHome
     /// A pointer interaction with the committed row and its approval offer, if any.
@@ -278,7 +300,6 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case configUpdate(key: String, value: SettingValue)
     case notificationDismiss(id: String)
     case notificationAction(id: String, actionID: String)
-    case observatoryInspect(pid: String)
     case fontSizeAdjust(direction: UInt8)
     case searchFocus(replaceMode: Bool)
     case searchQuery(sessionID: UInt32, editSequence: UInt32, query: String, flags: UInt8)

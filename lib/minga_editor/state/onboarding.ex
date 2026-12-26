@@ -2,7 +2,7 @@ defmodule MingaEditor.State.Onboarding do
   @moduledoc """
   BEAM-owned state machine for the `Servus.` onboarding wizard (#6085, #6172).
 
-  Separates implementing `:ai` machinery from exposing `:ai` to desktop frontends via `enabled_steps/1`. Both `:macos` and `:gtk4` remain on `[:keys, :appearance]` until `#6173` and `#6175` opt in; unit tests can pass `steps: [:keys, :appearance, :ai]` explicitly.
+  Separates implementing `:ai` machinery from exposing `:ai` to desktop frontends via `enabled_steps/1`. Both `:macos` and `:gtk4` enable `:ai` (`#6173`, `#6175`). Unit tests can pass `steps: [:keys, :appearance, :ai]` explicitly.
 
   Owns the active step, completion flags, pre-wizard rollback snapshot, text-input focus isolation flags, inline `save_error`, draft options, frontend-reported monospace fonts, `custom_font_status`, `6..72 pt` font-size clamping, Step 3 AI/plugin/Apple/OAuth/API-key/gateway draft state, and the shared `FinishResult`.
   """
@@ -25,8 +25,10 @@ defmodule MingaEditor.State.Onboarding do
   alias MingaAgent.Credentials.Secret
   alias MingaAgent.ModelGateway
 
+  alias MingaEditor.State.Onboarding.Integrations
+
   @steps [:keys, :appearance]
-  @all_supported_steps [:keys, :appearance, :ai]
+  @all_supported_steps [:keys, :appearance, :ai, :integrations]
   @min_font_size 6
   @max_font_size 72
   @bundled_fonts []
@@ -40,7 +42,7 @@ defmodule MingaEditor.State.Onboarding do
     %ApiKeyProvider{id: "google", label: "Google", placeholder: "Google API key"}
   ]
 
-  @type step_id :: :keys | :appearance | :ai
+  @type step_id :: :keys | :appearance | :ai | :integrations
   @type origin :: :first_run | :setup
   @type platform :: :macos | :gtk4 | atom()
   @type custom_font_status :: AppearanceSection.custom_font_status()
@@ -53,6 +55,7 @@ defmodule MingaEditor.State.Onboarding do
           required(:font_ligatures) => boolean(),
           required(:font_size_override) => pos_integer() | nil,
           optional(:agent_model) => String.t() | nil,
+          optional(:mcp_server) => Integrations.mcp_mode(),
           optional(:preview_seqs) => %{atom() => pos_integer()}
         }
 
@@ -144,7 +147,9 @@ defmodule MingaEditor.State.Onboarding do
           finish_monitor_ref: reference() | nil,
           config_saved?: boolean(),
           loader_applied?: boolean(),
-          gateway_saved?: boolean()
+          gateway_saved?: boolean(),
+          # Integrations state
+          integrations: Integrations.t()
         }
 
   @type saved_attempt :: %{
@@ -225,7 +230,8 @@ defmodule MingaEditor.State.Onboarding do
             finish_monitor_ref: nil,
             config_saved?: false,
             loader_applied?: false,
-            gateway_saved?: false
+            gateway_saved?: false,
+            integrations: %Integrations{}
 
   @doc "Returns the ordered list of steps exposed on desktop platforms by default."
   @spec steps() :: [step_id()]
@@ -234,11 +240,11 @@ defmodule MingaEditor.State.Onboarding do
   @doc """
   Returns the ordered list of steps exposed to frontends on `platform`.
 
-  Both `:macos` and `:gtk4` remain on `[:keys, :appearance]` until `#6173` and `#6175` opt in so desktops never show fallback Step 3 views.
+  `:macos` enables `:integrations` (`#6176`). `:gtk4` stays on `[:keys, :appearance, :ai]` until `#6178` opts in.
   """
   @spec enabled_steps(platform()) :: [step_id()]
-  def enabled_steps(:macos), do: [:keys, :appearance]
-  def enabled_steps(:gtk4), do: [:keys, :appearance]
+  def enabled_steps(:macos), do: [:keys, :appearance, :ai, :integrations]
+  def enabled_steps(:gtk4), do: [:keys, :appearance, :ai]
   def enabled_steps(_other), do: [:keys, :appearance]
 
   @doc "Returns all step IDs implemented in BEAM state."
@@ -336,6 +342,13 @@ defmodule MingaEditor.State.Onboarding do
     oauth_signed_in? = Keyword.get(opts, :oauth_signed_in?, false)
     oauth_owner = Keyword.get(opts, :oauth_owner)
 
+    integrations =
+      Integrations.new(
+        saved_wizard_mcp_mode: Map.get(hydrated.options, :mcp_server),
+        current_mcp_mode: Map.get(snapshot, :mcp_server),
+        remote_hosts: Keyword.get(opts, :remote_hosts, [])
+      )
+
     {font_family, custom_selected?, custom_text} =
       reconcile_font_choice(
         origin,
@@ -390,7 +403,8 @@ defmodule MingaEditor.State.Onboarding do
       saved_api_keys: saved_api_keys,
       gateway_expanded?: false,
       gateway_has_existing?: MapSet.size(existing_gateways) > 0,
-      gateway_existing_names: existing_gateways
+      gateway_existing_names: existing_gateways,
+      integrations: integrations
     }
   end
 
@@ -453,17 +467,20 @@ defmodule MingaEditor.State.Onboarding do
       String.contains?(message, "left in place")
   end
 
-  @doc "Returns true when Finish should run through the shared Step 3 `FinishRunner` rather than the pure Slice 1 `OnboardingSave` path."
+  @doc "Returns true when Finish should run through the shared Step 3/4 `FinishRunner` rather than the pure Slice 1 `OnboardingSave` path."
   @spec step3_finish?(t(), keyword()) :: boolean()
   def step3_finish?(%__MODULE__{steps: steps}, opts) do
     :ai in steps or
+      :integrations in steps or
       Keyword.has_key?(opts, :loader_server) or
       Keyword.has_key?(opts, :hold_finish_result?) or
       Keyword.has_key?(opts, :reload_fun) or
       Keyword.has_key?(opts, :restart_reason_fun) or
       Keyword.has_key?(opts, :claim_gateway_fun) or
       Keyword.has_key?(opts, :after_credential_hook) or
-      Keyword.has_key?(opts, :on_saved_fun)
+      Keyword.has_key?(opts, :on_saved_fun) or
+      Keyword.has_key?(opts, :reconfigure_mcp_fun) or
+      Keyword.has_key?(opts, :mcp_apply_fun)
   end
 
   @doc "Returns true while Finish is actively running (locking navigation and duplicate submissions)."
@@ -529,17 +546,41 @@ defmodule MingaEditor.State.Onboarding do
         all
       end
 
-    cond do
-      state.apple_touched? and state.apple_selected? and state.apple_source_label == "" ->
-        Map.put(base, :agent_model, @apple_model_id)
+    base
+    |> maybe_put_agent_model(state)
+    |> maybe_put_mcp_server(state)
+  end
 
-      state.apple_touched? and not state.apple_selected? and state.saved_wizard_agent_model == nil and
-        is_binary(state.pre_wizard_agent_model) and
-          state.pre_wizard_agent_model != @apple_model_id ->
-        Map.put(base, :agent_model, state.pre_wizard_agent_model)
+  @spec maybe_put_agent_model(OnboardingWriter.options_map(), t()) ::
+          OnboardingWriter.options_map()
+  defp maybe_put_agent_model(base, %__MODULE__{apple_touched?: false}), do: base
 
-      true ->
-        base
+  defp maybe_put_agent_model(base, %__MODULE__{
+         apple_selected?: true,
+         apple_source_label: ""
+       }) do
+    Map.put(base, :agent_model, @apple_model_id)
+  end
+
+  defp maybe_put_agent_model(base, %__MODULE__{
+         apple_selected?: false,
+         saved_wizard_agent_model: nil,
+         pre_wizard_agent_model: model
+       })
+       when is_binary(model) and model != @apple_model_id do
+    Map.put(base, :agent_model, model)
+  end
+
+  defp maybe_put_agent_model(base, _state), do: base
+
+  @spec maybe_put_mcp_server(OnboardingWriter.options_map(), t()) ::
+          OnboardingWriter.options_map()
+  defp maybe_put_mcp_server(base, %__MODULE__{} = state) do
+    if :integrations in state.steps and
+         (state.origin == :first_run or state.integrations.mcp_touched?) do
+      Map.put(base, :mcp_server, state.integrations.mcp_mode)
+    else
+      base
     end
   end
 
@@ -618,9 +659,10 @@ defmodule MingaEditor.State.Onboarding do
   @spec text_input_focused?(t()) :: boolean()
   def text_input_focused?(%__MODULE__{
         custom_font_focused?: font_focused?,
-        ai_input_focused?: ai_focused?
+        ai_input_focused?: ai_focused?,
+        integrations: %Integrations{remote_focused?: remote_focused?}
       }),
-      do: font_focused? or ai_focused?
+      do: font_focused? or ai_focused? or remote_focused?
 
   @doc "Jumps directly to a registered step (by atom or wire string id) while preserving all drafts."
   @spec select_step(t(), step_id() | String.t()) :: t()
@@ -642,7 +684,7 @@ defmodule MingaEditor.State.Onboarding do
 
   defp do_select_step(%__MODULE__{steps: steps} = state, step) when is_atom(step) do
     if step in steps do
-      %{state | active_step: step, custom_font_focused?: false, ai_input_focused?: false}
+      clear_input_focus(%{state | active_step: step})
     else
       state
     end
@@ -658,21 +700,14 @@ defmodule MingaEditor.State.Onboarding do
 
       case Enum.at(steps, idx + 1) do
         nil ->
-          %{
-            state
-            | completed_steps: MapSet.put(completed, active),
-              custom_font_focused?: false,
-              ai_input_focused?: false
-          }
+          clear_input_focus(%{state | completed_steps: MapSet.put(completed, active)})
 
         next_step ->
-          %{
+          clear_input_focus(%{
             state
             | active_step: next_step,
-              completed_steps: MapSet.put(completed, active),
-              custom_font_focused?: false,
-              ai_input_focused?: false
-          }
+              completed_steps: MapSet.put(completed, active)
+          })
       end
     end
   end
@@ -688,14 +723,19 @@ defmodule MingaEditor.State.Onboarding do
           state
 
         idx ->
-          %{
-            state
-            | active_step: Enum.at(steps, idx - 1),
-              custom_font_focused?: false,
-              ai_input_focused?: false
-          }
+          clear_input_focus(%{state | active_step: Enum.at(steps, idx - 1)})
       end
     end
+  end
+
+  @spec clear_input_focus(t()) :: t()
+  defp clear_input_focus(%__MODULE__{integrations: integrations} = state) do
+    %{
+      state
+      | custom_font_focused?: false,
+        ai_input_focused?: false,
+        integrations: Integrations.set_remote_focus(integrations, false)
+    }
   end
 
   @doc "Sets the draft editing model (`:vim` or `:cua`)."
@@ -1445,6 +1485,7 @@ defmodule MingaEditor.State.Onboarding do
         save_error: "",
         custom_font_focused?: false,
         ai_input_focused?: false,
+        integrations: Integrations.set_remote_focus(state.integrations, false),
         finish: %FinishResult{
           phase: :running,
           apply_outcome: :pending,

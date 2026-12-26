@@ -74,7 +74,7 @@ public enum SidebarSizing {
     public static let narrowMinWidth: CGFloat = 140
 
     /// The height of the sidebar's header row at the top of its column.
-    public static let headerHeight: CGFloat = 30
+    public static let headerHeight: CGFloat = PaneHeaderMetrics.height
     /// The header's leading inset, which matches the rows' leading edge below it.
     public static let headerLeadingInset: CGFloat = Spacing.lg
 

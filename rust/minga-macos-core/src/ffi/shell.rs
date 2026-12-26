@@ -1,4 +1,4 @@
-//! The shell chrome of a [`MingaChromeSnapshot`]: notifications (`gui_notifications`, 0x99), the edit timeline (`gui_edit_timeline`, 0x9B), the empty state (`gui_empty_state`, 0xA5), config state (`gui_config_state`, 0x97), the menu bar (`gui_menu_bar`, 0xAD), and the committed theme (`gui_theme`, 0x74).
+//! The shell chrome of a [`MingaChromeSnapshot`]: notifications (`gui_notifications`, 0x99), the empty state (`gui_empty_state`, 0xA5), config state (`gui_config_state`, 0x97), the menu bar (`gui_menu_bar`, 0xAD), and the committed theme (`gui_theme`, 0x74).
 //!
 //! Each surface has a header accessor that writes its scalars and child counts, indexed child accessors, and a `same_*` check that says whether two snapshots hold the very command one frame sent (Arc identity), so the shell applies each command once. The theme is the committed model's own, read slot by slot. Every byte pointer borrows from the snapshot and stays valid until `minga_chrome_snapshot_free`. Strings are the bytes the BEAM sent, unchecked.
 
@@ -6,7 +6,6 @@ use minga_frontend_core::Chrome;
 use minga_frontend_core::chrome::NOTIFICATIONS_VERSION;
 use minga_wire::generated::messages::{GuiNewProjectModal, GuiOnboarding, NotificationCard};
 use minga_wire::hand::gui_config_state::{ConfigOption, OptionValue};
-use minga_wire::hand::gui_edit_timeline::TimelineVisibility;
 use minga_wire::hand::gui_empty_state::{EmptyStateHome, EmptyStateSection, GuiEmptyState};
 
 use super::overlays::{bytes, read_into, same};
@@ -44,38 +43,6 @@ pub struct MingaNotificationAction {
     pub id: MingaBytes,
     pub label: MingaBytes,
     pub key: MingaBytes,
-}
-
-/// The last edit timeline since the last keyframe. `visible` is 1 when shown; `generation` is 0 while hidden. Its entries and files are read by index.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct MingaEditTimeline {
-    pub visible: u8,
-    pub viewing_index: u16,
-    pub generation: u32,
-    pub entry_count: usize,
-    pub file_count: usize,
-}
-
-/// One edit timeline entry. `entry_id` is empty while the timeline is hidden, which sends none.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct MingaEditTimelineEntry {
-    pub index: u8,
-    pub tool_name: MingaBytes,
-    pub timestamp_delta: u32,
-    pub entry_id: MingaBytes,
-}
-
-/// One file the edit timeline touched.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct MingaEditTimelineFile {
-    pub path: MingaBytes,
-    pub entry_count: u8,
-    pub lines_added: u32,
-    pub lines_removed: u32,
-    pub review_status: u8,
 }
 
 /// The visible project home: its header, composer state, provider summary, and how many sections it has, read by index.
@@ -397,103 +364,6 @@ pub unsafe extern "C" fn minga_chrome_snapshot_same_notifications(
 }
 
 // --- Edit timeline ---
-
-/// Writes the last edit timeline, hidden or not. Returns false when no frame since the last keyframe sent one.
-///
-/// # Safety
-/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_edit_timeline(
-    snapshot: *const MingaChromeSnapshot,
-    out: *mut MingaEditTimeline,
-) -> bool {
-    // SAFETY: forwarded from the caller.
-    unsafe {
-        read_into(snapshot, out, |c| {
-            let t = c.edit_timeline()?;
-            let (visible, generation) = match &t.visibility {
-                TimelineVisibility::Hidden => (0, 0),
-                TimelineVisibility::Visible { generation, .. } => (1, *generation),
-            };
-            Some(MingaEditTimeline {
-                visible,
-                viewing_index: t.viewing_index,
-                generation,
-                entry_count: t.entries.len(),
-                file_count: t.files.len(),
-            })
-        })
-    }
-}
-
-/// Writes edit timeline entry `index`. Returns false when there is no such entry.
-///
-/// # Safety
-/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_edit_timeline_entry(
-    snapshot: *const MingaChromeSnapshot,
-    index: usize,
-    out: *mut MingaEditTimelineEntry,
-) -> bool {
-    // SAFETY: forwarded from the caller.
-    unsafe {
-        read_into(snapshot, out, |c| {
-            let t = c.edit_timeline()?;
-            let e = t.entries.get(index)?;
-            let entry_id = match &t.visibility {
-                TimelineVisibility::Visible { entry_ids, .. } => {
-                    entry_ids.get(index).map_or(&[][..], Vec::as_slice)
-                }
-                TimelineVisibility::Hidden => &[],
-            };
-            Some(MingaEditTimelineEntry {
-                index: e.index,
-                tool_name: bytes(&e.tool_name),
-                timestamp_delta: e.timestamp_delta,
-                entry_id: bytes(entry_id),
-            })
-        })
-    }
-}
-
-/// Writes edit timeline file `index`. Returns false when there is no such file.
-///
-/// # Safety
-/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_edit_timeline_file(
-    snapshot: *const MingaChromeSnapshot,
-    index: usize,
-    out: *mut MingaEditTimelineFile,
-) -> bool {
-    // SAFETY: forwarded from the caller.
-    unsafe {
-        read_into(snapshot, out, |c| {
-            let f = c.edit_timeline()?.files.get(index)?;
-            Some(MingaEditTimelineFile {
-                path: bytes(&f.path),
-                entry_count: f.entry_count,
-                lines_added: f.lines_added,
-                lines_removed: f.lines_removed,
-                review_status: f.review_status,
-            })
-        })
-    }
-}
-
-/// Whether both hold the very edit timeline one frame sent. NULL `previous` is the empty chrome.
-///
-/// # Safety
-/// Both must be live snapshots or NULL.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_same_edit_timeline(
-    snapshot: *const MingaChromeSnapshot,
-    previous: *const MingaChromeSnapshot,
-) -> bool {
-    // SAFETY: forwarded from the caller.
-    unsafe { same(snapshot, previous, Chrome::same_edit_timeline_command) }
-}
 
 // --- Empty state ---
 
@@ -967,6 +837,45 @@ pub struct MingaOnboardingFinishResult {
     pub can_continue_to_home: u8,
 }
 
+/// One MCP harness integration row on Step 4 (`gui_onboarding`, 0xBE).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingMcpHarness {
+    pub id: MingaBytes,
+    pub label: MingaBytes,
+    pub detected: u8,
+    pub selectable: u8,
+    pub selected: u8,
+    pub install_hint: MingaBytes,
+    pub result: u8,
+    pub result_detail: MingaBytes,
+}
+
+/// One configured remote SSH host endpoint on Step 4 (`gui_onboarding`, 0xBE).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingRemoteHost {
+    pub id: MingaBytes,
+    pub display: MingaBytes,
+    pub host: MingaBytes,
+    pub user: MingaBytes,
+    pub has_port: u8,
+    pub port: u16,
+}
+
+/// Step 4 (`Integrations`) section of `gui_onboarding` (0xBE).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingIntegrationsSection {
+    pub mcp_mode: u8,
+    pub mcp_summary: MingaBytes,
+    pub harness_count: usize,
+    pub remote_host_count: usize,
+    pub remote_draft: MingaBytes,
+    pub can_add_remote: u8,
+    pub remote_error: MingaBytes,
+}
+
 /// The `Servus.` onboarding wizard (`gui_onboarding`, 0xBE).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -981,6 +890,7 @@ pub struct MingaOnboarding {
     pub nav: MingaOnboardingNav,
     pub ai: MingaOnboardingAiSection,
     pub finish: MingaOnboardingFinishResult,
+    pub integrations: MingaOnboardingIntegrationsSection,
 }
 
 /// Writes the last visible `Servus.` onboarding wizard (`gui_onboarding`, 0xBE). Returns false when hidden or absent.
@@ -1093,6 +1003,15 @@ pub unsafe extern "C" fn minga_chrome_snapshot_onboarding(
                     can_retry: o.finish.can_retry,
                     can_open_home: o.finish.can_open_home,
                     can_continue_to_home: o.finish.can_continue_to_home,
+                },
+                integrations: MingaOnboardingIntegrationsSection {
+                    mcp_mode: o.integrations.mcp_mode.to_wire(),
+                    mcp_summary: bytes(&o.integrations.mcp_summary),
+                    harness_count: o.integrations.harnesses.len(),
+                    remote_host_count: o.integrations.remote_hosts.len(),
+                    remote_draft: bytes(&o.integrations.remote_draft),
+                    can_add_remote: o.integrations.can_add_remote,
+                    remote_error: bytes(&o.integrations.remote_error),
                 },
             })
         })
@@ -1494,6 +1413,60 @@ pub unsafe extern "C" fn minga_chrome_snapshot_onboarding_gateway_manual_model(
                 tools: m.tools,
                 context_window: m.context_window,
                 max_output: m.max_output,
+            })
+        })
+    }
+}
+
+/// Writes MCP harness `index` from onboarding Step 4.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_onboarding_mcp_harness(
+    snapshot: *const MingaChromeSnapshot,
+    index: usize,
+    out: *mut MingaOnboardingMcpHarness,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let h = onboarding(c)?.integrations.harnesses.get(index)?;
+            Some(MingaOnboardingMcpHarness {
+                id: bytes(&h.id),
+                label: bytes(&h.label),
+                detected: h.detected,
+                selectable: h.selectable,
+                selected: h.selected,
+                install_hint: bytes(&h.install_hint),
+                result: h.result.to_wire(),
+                result_detail: bytes(&h.result_detail),
+            })
+        })
+    }
+}
+
+/// Writes remote SSH host `index` from onboarding Step 4.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_onboarding_remote_host(
+    snapshot: *const MingaChromeSnapshot,
+    index: usize,
+    out: *mut MingaOnboardingRemoteHost,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let r = onboarding(c)?.integrations.remote_hosts.get(index)?;
+            Some(MingaOnboardingRemoteHost {
+                id: bytes(&r.id),
+                display: bytes(&r.display),
+                host: bytes(&r.host),
+                user: bytes(&r.user),
+                has_port: r.has_port,
+                port: r.port,
             })
         })
     }

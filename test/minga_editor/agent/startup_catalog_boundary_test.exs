@@ -2,7 +2,7 @@ defmodule MingaEditor.Agent.StartupCatalogBoundaryTest do
   # Erlang trace patterns are global; serialize this boundary probe.
   use ExUnit.Case, async: false
 
-  alias LLMDB.Catalog
+  alias LLMDB.Store
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Test.Call
   alias MingaAgent.ModelCatalog
@@ -87,7 +87,7 @@ defmodule MingaEditor.Agent.StartupCatalogBoundaryTest do
   end
 
   test "opening the Agent with no configured model makes no catalog or resolver call in the Editor" do
-    _catalog = LLMDB.providers()
+    assert {:ok, :ready} = ModelCatalog.load()
     options = start_supervised!({Minga.Config.Options, name: nil})
     state = agent_open_state(options, silent_manager())
 
@@ -131,7 +131,8 @@ defmodule MingaEditor.Agent.StartupCatalogBoundaryTest do
     assert Task.Supervisor.children(tasks) == [loader]
     send(loader, :finish_load)
 
-    assert {:reply, {:ok, :ready}} = :gen_server.wait_response(waiter, 2_000)
+    timeout = Application.fetch_env!(:ex_unit, :assert_receive_timeout)
+    assert {:reply, {:ok, :ready}} = :gen_server.wait_response(waiter, timeout)
     refute LLMDB.epoch() == 0
 
     opened = AgentCommands.new_agent_session(launched)
@@ -224,15 +225,15 @@ defmodule MingaEditor.Agent.StartupCatalogBoundaryTest do
   defp hold_catalog_load(tasks) do
     original = Call.state(ModelCatalog)
     test = self()
-    saved = Catalog.get()
-    Catalog.clear!()
+    saved = Store.get()
+    Store.clear!()
 
     on_exit(fn ->
       Call.replace_state(ModelCatalog, fn state ->
         %{state | loader: original.loader, task_supervisor: original.task_supervisor}
       end)
 
-      if saved, do: :persistent_term.put(:llm_db_store, saved), else: Catalog.clear!()
+      if saved, do: Store.put!(saved.snapshot, saved.opts), else: Store.clear!()
     end)
 
     # Keep the real catalog owner and suspend only the load.
@@ -240,8 +241,7 @@ defmodule MingaEditor.Agent.StartupCatalogBoundaryTest do
       loader = fn ->
         send(test, {:catalog_loading, self()})
         receive do: (:finish_load -> :ok)
-        {:ok, _snapshot} = LLMDB.load_empty()
-        {:ok, :ready}
+        original.loader.()
       end
 
       %{state | loader: loader, task_supervisor: tasks}

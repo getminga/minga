@@ -280,14 +280,17 @@ defmodule Minga.Command.RegistryTest do
   end
 
   describe "reset/1" do
-    test "removes user commands and restores built-ins", %{registry: r} do
+    test "removes commands outside the defaults and restores replaced built-ins", %{registry: r} do
       :ok = Registry.register(r, :custom_cmd, "Custom", fn s -> s end)
-      assert {:ok, _} = Registry.lookup(r, :custom_cmd)
+      :ok = Registry.register(r, :builtin, :retired_builtin, "Retired", fn s -> s end)
+      :ok = Registry.unregister(r, :save)
+      :ok = Registry.register(r, :save, "Temporary replacement", fn s -> s end)
 
       :ok = Registry.reset(r)
 
       assert :error = Registry.lookup(r, :custom_cmd)
-      assert {:ok, %Command{name: :save}} = Registry.lookup(r, :save)
+      assert :error = Registry.lookup(r, :retired_builtin)
+      assert {:ok, %Command{description: "Save the current file"}} = Registry.lookup(r, :save)
     end
 
     test "keeps built-in descriptions after rejected duplicate registration", %{registry: r} do

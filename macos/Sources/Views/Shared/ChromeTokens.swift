@@ -551,6 +551,14 @@ public enum OnboardingMetrics {
     public static let workingMarkSize: CGFloat = 11
     /// 220pt: bounded height for the scrollable code sample once font size exceeds 16pt.
     public static let codeSampleMaxHeight: CGFloat = 220
+    /// 260pt: bounded height for the Step 3 scrollable config.exs Twist preview card.
+    public static let configPreviewMaxHeight: CGFloat = 260
+    /// 28pt: monochrome icon well for official AI plugin rows.
+    public static let pluginIconWellSize: CGFloat = 28
+    /// 6pt: status dot diameter for CLI badges and saved API key chips.
+    public static let providerDotSize: CGFloat = 6
+    /// 1500ms: duration to show `Copied ✓` in `done` green after copying config.exs preview.
+    public static let copiedHoldDuration: Duration = .milliseconds(1500)
     /// 2pt: keyboard focus ring stroke width on onboarding controls.
     public static let focusRingWidth: CGFloat = 2
     public static let codeGutterLineNumberWidth: CGFloat = 18

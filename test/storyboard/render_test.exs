@@ -13,6 +13,7 @@ defmodule Minga.Storyboard.RenderTest do
 
   alias Minga.Test.Call
   alias Minga.Test.EditorCase
+  alias Minga.Test.Storyboard.Check
   alias Minga.Test.Storyboard.Inventory
   alias Minga.Test.Storyboard.Model
   alias Minga.Test.Storyboard.QuestionProvider
@@ -322,6 +323,11 @@ defmodule Minga.Storyboard.RenderTest do
       assert "start.open_dir.home.cua" in manifest["platform_dependent_scenarios"]
       assert "start.onboarding.keys" in manifest["platform_dependent_scenarios"]
       assert "start.onboarding.appearance" in manifest["platform_dependent_scenarios"]
+      assert "start.onboarding.ai" in manifest["platform_dependent_scenarios"]
+      assert "start.onboarding.ai.oauth_waiting" in manifest["platform_dependent_scenarios"]
+      assert "start.onboarding.ai.oauth_failed" in manifest["platform_dependent_scenarios"]
+      assert "start.onboarding.ai.gateway_verifying" in manifest["platform_dependent_scenarios"]
+      assert "start.onboarding.ai.gateway_failed" in manifest["platform_dependent_scenarios"]
       assert_manifest_journeys(manifest, Registry.selection())
     end
   end
@@ -347,7 +353,15 @@ defmodule Minga.Storyboard.RenderTest do
   end
 
   test "desktop-only target selection excludes terminal targets for onboarding and preserves them elsewhere" do
-    for scenario <- ["start.onboarding.keys", "start.onboarding.appearance"] do
+    for scenario <- [
+          "start.onboarding.keys",
+          "start.onboarding.appearance",
+          "start.onboarding.ai",
+          "start.onboarding.ai.oauth_waiting",
+          "start.onboarding.ai.oauth_failed",
+          "start.onboarding.ai.gateway_verifying",
+          "start.onboarding.ai.gateway_failed"
+        ] do
       assert Render.desktop_only?(scenario)
       assert Render.tui_sizes(scenario) == []
       assert Render.desktop_frontends(scenario) == [:macos, :gtk4]
@@ -370,10 +384,10 @@ defmodule Minga.Storyboard.RenderTest do
       assert MapSet.member?(gtk4_keys, {:catppuccin_frappe, "480"})
     end
 
-    assert Render.desktop_only?("start.onboarding.ai")
-    assert Render.tui_sizes("start.onboarding.ai") == []
-    assert Render.desktop_frontends("start.onboarding.ai") == [:macos]
-    assert Enum.all?(Render.targets("start.onboarding.ai"), &(&1.frontend == :macos))
+    assert Render.desktop_only?("start.onboarding.integrations")
+    assert Render.tui_sizes("start.onboarding.integrations") == []
+    assert Render.desktop_frontends("start.onboarding.integrations") == [:macos]
+    assert Enum.all?(Render.targets("start.onboarding.integrations"), &(&1.frontend == :macos))
 
     for scenario <- ["edit.whichkey.leader", "edit.plain"] do
       refute Render.desktop_only?(scenario)
@@ -399,6 +413,11 @@ defmodule Minga.Storyboard.RenderTest do
         assert gtk4_model.ui.onboarding.appearance.font_zoom_hint == ""
         assert Enum.any?(gtk4_packets, &(:binary.match(&1, "⌃") != :nomatch))
         assert Enum.all?(gtk4_packets, &(:binary.match(&1, "⌘") == :nomatch))
+
+        for check <- Registry.fetch!(scenario).checks do
+          assert :ok == Check.run(check, gtk4_model),
+                 "#{scenario} check #{check.name} failed on :gtk4"
+        end
       after
         Session.stop(gtk4_session)
       end

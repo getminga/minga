@@ -1136,7 +1136,14 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
           {"close", 0, 9, "close", 0},
           {"visit", 0, 9, "visit", 42},
           {"remedy", 0, 9, "lsp_restart", 0},
-          {"quickfix_visit_limits", 1, @max64, "visit", @max64}
+          {"quickfix_visit_limits", 1, @max64, "visit", @max64},
+          {"onboarding_set_mcp_server", 194, 1, "set_mcp_server", 2},
+          {"onboarding_remote_host_focus", 194, 1, "remote_host_focus", 1},
+          {"onboarding_remote_host_add", 194, 1, "remote_host_add", 0},
+          {"onboarding_set_install_cli", 194, 1, "set_install_cli", 1},
+          {"onboarding_set_agent_approval", 194, 1, "set_agent_approval", 2},
+          {"onboarding_set_sandbox_enabled", 194, 1, "set_sandbox_enabled", 1},
+          {"onboarding_set_extension_source", 194, 1, "set_extension_source", 1}
         ] do
       Messages.documented_gui_action(
         "surface_action",
@@ -1159,7 +1166,11 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
           {"output_set_query", 2, 9, "set_query", 0, 0, "error λ"},
           {"output_scroll_away", 2, 9, "scroll_away", 42, 5, ""},
           {"git_commit", 6, @max64, "commit", 0, 0, "fix: λ\n\nbody"},
-          {"onboarding_set_font_family_seq", 194, 1, "set_font_family", 0, 7, "JetBrains Mono"}
+          {"onboarding_set_font_family_seq", 194, 1, "set_font_family", 0, 7, "JetBrains Mono"},
+          {"onboarding_toggle_mcp_harness", 194, 1, "toggle_mcp_harness", 0, 0, "claude_code"},
+          {"onboarding_remote_host_change", 194, 1, "remote_host_change", 0, 0, "dev@box:2222"},
+          {"onboarding_remote_host_remove", 194, 1, "remote_host_remove", 0, 0, "dev@box:22"},
+          {"onboarding_toggle_extension", 194, 1, "toggle_extension", 0, 0, "git_extended"}
         ] do
       Messages.documented_gui_action(
         "surface_action_payload",

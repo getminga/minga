@@ -373,11 +373,10 @@ boards = { macos = "Chrome_Onboarding_Core.dc.html" }
 transient = true
 exits = [
   { key = "⌫", click = "Back", to = "start.onboarding.keys" },
-  { key = "↩", click = "Finish", to = "start.empty" },
-  { key = "↩ (planned)", click = "Next: AI and models (planned)", to = "start.onboarding.ai" },
+  { key = "↩", click = "Next: AI and models", to = "start.onboarding.ai" },
   { key = "esc", click = "Skip with defaults", to = "start.empty", back = true },
 ]
-notes = "Step 2 of the 2-step Slice 1 onboarding shell (#6085): theme, monospace font selector, size stepper, ligatures toggle, Custom font… fallback, and macOS-only ⌘+ and ⌘- zoom hint (omitted on Linux)."
+notes = "Step 2 of the Servus. onboarding shell (#6085, #6173, #6175): theme, monospace font selector, size stepper, ligatures toggle, Custom font… fallback, and macOS-only ⌘+ and ⌘- zoom hint (omitted on Linux)."
 
 [[scenario]]
 id = "start.onboarding.ai"
@@ -392,10 +391,83 @@ boards = { macos = "Chrome_Onboarding_Full.dc.html" }
 transient = true
 exits = [
   { key = "⌫", click = "Back", to = "start.onboarding.appearance" },
-  { key = "↩", click = "Next: Integrations", to = "start.onboarding.integrations" },
+  { key = "↩", click = "Finish", to = "start.empty" },
+  { key = "↩ (planned)", click = "Next: Integrations (planned)", to = "start.onboarding.integrations" },
   { key = "esc", click = "Skip with defaults", to = "start.empty", back = true },
 ]
-notes = "Step 3 of the full 5-step Servus. shell (#6084): undetected CLIs, unavailable Apple Intelligence, OAuth waiting/failed, saved API keys, and company LLM gateway verifying/failed."
+notes = "Step 3 of the Servus. shell (#6084, #6173, #6175): official AI plugins, Apple Intelligence default, ChatGPT OAuth, Direct API keys, company LLM gateway draft, and config.exs Twist preview with credentials.json and oauth.json footnotes."
+
+[[scenario]]
+id = "start.onboarding.ai.oauth_waiting"
+journey = "start"
+title = "Servus. onboarding step 3: ChatGPT OAuth waiting"
+surfaces = ["onboarding", "modeline"]
+states = ["waiting"]
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
+status = "designed"
+boards = { macos = "Chrome_Onboarding_Full.dc.html" }
+reached_by = "clicking Sign in on ChatGPT OAuth in Step 3"
+transient = true
+exits = [
+  { key = "⌫", click = "Back", to = "start.onboarding.appearance" },
+  { key = "esc", click = "Skip with defaults", to = "start.empty", back = true },
+]
+notes = "Deterministic desktop-only capture of Step 3 while ChatGPT OAuth waits for browser sign-in (#6173, #6175)."
+
+[[scenario]]
+id = "start.onboarding.ai.oauth_failed"
+journey = "start"
+title = "Servus. onboarding step 3: ChatGPT OAuth failed"
+surfaces = ["onboarding", "modeline"]
+states = ["failed"]
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
+status = "designed"
+boards = { macos = "Chrome_Onboarding_Full.dc.html" }
+reached_by = "ChatGPT OAuth sign-in timing out or failing to open the browser"
+transient = true
+exits = [
+  { key = "⌫", click = "Back", to = "start.onboarding.appearance" },
+  { key = "esc", click = "Skip with defaults", to = "start.empty", back = true },
+]
+notes = "Deterministic desktop-only capture of Step 3 showing the OAuth inline failure banner and Retry sign-in button (#6173, #6175)."
+
+[[scenario]]
+id = "start.onboarding.ai.gateway_verifying"
+journey = "start"
+title = "Servus. onboarding step 3: Gateway verifying /models"
+surfaces = ["onboarding", "modeline"]
+states = ["working"]
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
+status = "designed"
+boards = { macos = "Chrome_Onboarding_Full.dc.html" }
+reached_by = "clicking Verify /models on an expanded company gateway draft"
+transient = true
+exits = [
+  { key = "⌫", click = "Back", to = "start.onboarding.appearance" },
+  { key = "esc", click = "Skip with defaults", to = "start.empty", back = true },
+]
+notes = "Deterministic desktop-only capture of Step 3 with the company LLM gateway expanded while verifying /models (#6173, #6175)."
+
+[[scenario]]
+id = "start.onboarding.ai.gateway_failed"
+journey = "start"
+title = "Servus. onboarding step 3: Gateway verification failed"
+surfaces = ["onboarding", "modeline"]
+states = ["failed"]
+frontends = ["macos"]
+platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
+status = "designed"
+boards = { macos = "Chrome_Onboarding_Full.dc.html" }
+reached_by = "company gateway /models verification returning an HTTP error"
+transient = true
+exits = [
+  { key = "⌫", click = "Back", to = "start.onboarding.appearance" },
+  { key = "esc", click = "Skip with defaults", to = "start.empty", back = true },
+]
+notes = "Deterministic desktop-only capture of Step 3 with an HTTPS company LLM gateway expanded showing the verification failure banner and Retry verify (#6173, #6175)."
 
 [[scenario]]
 id = "start.onboarding.integrations"

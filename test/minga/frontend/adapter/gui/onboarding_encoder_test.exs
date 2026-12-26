@@ -196,7 +196,7 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoderTest do
     assert bytes1 != bytes2
   end
 
-  test "to_wire/1 supplies inactive ai and finish defaults with zero raw secret keys" do
+  test "to_wire/1 supplies inactive ai, finish, integrations, and extras defaults with zero raw secret keys" do
     for model <- [
           Onboarding.hidden(),
           %Onboarding{visible?: true, step_index: 0}
@@ -252,6 +252,30 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoderTest do
                can_continue_to_home: 0
              }
 
+      assert wire.integrations == %{
+               mcp_mode: :off,
+               mcp_summary: "",
+               harnesses: [],
+               remote_hosts: [],
+               remote_draft: "",
+               can_add_remote: 0,
+               remote_error: ""
+             }
+
+      assert wire.extras == %{
+               install_cli: 0,
+               cli_already_installed: 0,
+               cli_status_note: "",
+               approval_mode: :none,
+               sandbox_enabled: 0,
+               sandbox_available: 0,
+               sandbox_status_note: "",
+               sandbox_tooltip: "",
+               extension_source: :hex,
+               extensions: [],
+               finish_tasks: []
+             }
+
       assert_no_raw_secret_keys(wire)
     end
   end
@@ -259,7 +283,7 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoderTest do
   test "golden Step 3 fixtures cover restart pending and save failure with Home disabled" do
     restart_pending = golden_entry("gui_onboarding.ai_restart_pending")
     assert restart_pending["expected"]["StepIndex"] == 2
-    assert length(restart_pending["expected"]["Steps"]) == 3
+    assert [_, _, _] = restart_pending["expected"]["Steps"]
     assert restart_pending["expected"]["Ai"]["Gateway"]["HasToken"] == 1
     assert restart_pending["expected"]["Finish"]["Phase"] == 2
     assert restart_pending["expected"]["Finish"]["ApplyOutcome"] == 4
@@ -276,6 +300,98 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoderTest do
     assert save_failed["expected"]["Finish"]["CanOpenHome"] == 0
     assert save_failed["expected"]["Finish"]["CanContinueToHome"] == 0
     assert_no_raw_secret_keys(save_failed["expected"])
+  end
+
+  test "golden Step 4 fixtures preserve distinct remote host ports and harness states" do
+    typical = golden_entry("gui_onboarding.integrations_step4_typical")
+    assert typical["expected"]["StepIndex"] == 3
+    assert [_, _, _, _] = typical["expected"]["Steps"]
+
+    integrations = typical["expected"]["Integrations"]
+    assert integrations["McpMode"] == 2
+    assert integrations["CanAddRemote"] == 1
+    assert integrations["RemoteError"] == ""
+
+    harnesses = integrations["Harnesses"]
+    assert [_, _, _, _] = harnesses
+
+    assert Enum.find(harnesses, &(&1["ID"] == "cursor_mcp")) == %{
+             "Detected" => 0,
+             "ID" => "cursor_mcp",
+             "InstallHint" => "",
+             "Label" => "Cursor",
+             "Result" => 0,
+             "ResultDetail" => "",
+             "Selectable" => 1,
+             "Selected" => 1
+           }
+
+    missing_cli = Enum.find(harnesses, &(&1["ID"] == "missing_cli"))
+    assert missing_cli["Detected"] == 0
+    assert missing_cli["Selectable"] == 0
+    assert missing_cli["InstallHint"] != ""
+    assert missing_cli["Result"] == 3
+
+    failed = Enum.find(harnesses, &(&1["ID"] == "broken_harness"))
+    assert failed["Result"] == 2
+    assert failed["ResultDetail"] != ""
+
+    hosts = integrations["RemoteHosts"]
+
+    assert Enum.map(hosts, &{&1["ID"], &1["HasPort"], &1["Port"]}) == [
+             {"dev@box", 0, 0},
+             {"dev@box:22", 1, 22},
+             {"dev@box:2222", 1, 2222}
+           ]
+
+    invalid = golden_entry("gui_onboarding.integrations_step4_invalid_remote")
+    assert invalid["expected"]["Integrations"]["McpMode"] == 1
+    assert invalid["expected"]["Integrations"]["CanAddRemote"] == 0
+    assert invalid["expected"]["Integrations"]["RemoteError"] != ""
+    assert_no_raw_secret_keys(typical["expected"])
+    assert_no_raw_secret_keys(invalid["expected"])
+  end
+
+  test "golden Step 5 fixtures cover CLI state, safety modes, extensions, and all 7 ON FINISH task statuses" do
+    running = golden_entry("gui_onboarding.extras_step5_running_and_background")
+    assert running["expected"]["StepIndex"] == 4
+    assert [_, _, _, _, _] = running["expected"]["Steps"]
+
+    extras = running["expected"]["Extras"]
+    assert extras["InstallCli"] == 0
+    assert extras["CliAlreadyInstalled"] == 1
+    assert extras["CliStatusNote"] != ""
+    assert extras["ApprovalMode"] == 2
+    assert extras["SandboxEnabled"] == 1
+    assert extras["SandboxAvailable"] == 0
+    assert extras["SandboxStatusNote"] != ""
+    assert extras["SandboxTooltip"] != ""
+    assert extras["ExtensionSource"] == 0
+
+    extensions = extras["Extensions"]
+    assert [_, _] = extensions
+    assert Enum.any?(extensions, &(&1["SupportsHex"] == 1 and &1["Recommended"] == 1))
+    assert Enum.any?(extensions, &(&1["SupportsHex"] == 0 and &1["SupportedSourcesNote"] != ""))
+
+    tasks = extras["FinishTasks"]
+    assert Enum.map(tasks, & &1["Status"]) == [0, 1, 2, 3, 4, 5, 6]
+    assert Enum.all?(tasks, &(&1["ID"] != "" and &1["Label"] != ""))
+
+    git_failed = golden_entry("gui_onboarding.extras_step5_git_failed_retry")
+    git_extras = git_failed["expected"]["Extras"]
+    assert git_extras["InstallCli"] == 1
+    assert git_extras["CliAlreadyInstalled"] == 0
+    assert git_extras["ApprovalMode"] == 1
+    assert git_extras["SandboxAvailable"] == 1
+    assert git_extras["ExtensionSource"] == 1
+    assert git_failed["expected"]["Finish"]["Phase"] == 3
+    assert git_failed["expected"]["Finish"]["ApplyOutcome"] == 3
+    assert git_failed["expected"]["Finish"]["CanRetry"] == 1
+    assert git_failed["expected"]["Finish"]["CanOpenHome"] == 0
+    assert git_failed["expected"]["Finish"]["CanContinueToHome"] == 1
+
+    assert_no_raw_secret_keys(running["expected"])
+    assert_no_raw_secret_keys(git_failed["expected"])
   end
 
   test "encodes active ai and finish sections without raw secrets" do
@@ -355,6 +471,95 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoderTest do
     assert wire.finish.apply_outcome == :saved_for_next_launch
     assert wire.finish.can_open_home == 1
     assert_no_raw_secret_keys(wire)
+    assert is_binary(OnboardingEncoder.encode_command(model))
+  end
+
+  test "encodes Step 4 integrations section with MCP harnesses and distinct SSH ports" do
+    alias Minga.RenderModel.UI.Onboarding.IntegrationsSection
+    alias Minga.RenderModel.UI.Onboarding.McpHarness
+    alias Minga.RenderModel.UI.Onboarding.RemoteHost
+
+    model = %Onboarding{
+      visible?: true,
+      step_index: 3,
+      steps: [
+        %Step{id: "keys", label: "Keys", subtitle: "Vim · SPC", completed?: true},
+        %Step{
+          id: "appearance",
+          label: "Appearance",
+          subtitle: "Frappé · Menlo 13",
+          completed?: true
+        },
+        %Step{id: "ai", label: "AI and models", subtitle: "Optional", completed?: true},
+        %Step{
+          id: "integrations",
+          label: "Integrations",
+          subtitle: "MCP · Remote",
+          completed?: false
+        }
+      ],
+      integrations: %IntegrationsSection{
+        mcp_mode: :sessions,
+        mcp_summary: "Agents can read open buffers and manage editor sessions over local MCP.",
+        harnesses: [
+          %McpHarness{
+            id: "claude",
+            label: "Claude Code",
+            detected?: true,
+            selectable?: true,
+            selected?: true,
+            install_hint: "",
+            result: :configured,
+            result_detail: "Updated ~/.claude.json"
+          },
+          %McpHarness{
+            id: "codex",
+            label: "Codex",
+            detected?: false,
+            selectable?: false,
+            selected?: false,
+            install_hint: "Install Codex CLI",
+            result: :none,
+            result_detail: ""
+          }
+        ],
+        remote_hosts: [
+          %RemoteHost{
+            id: "dev@box",
+            display: "dev@box",
+            host: "box",
+            user: "dev",
+            has_port?: false,
+            port: 0
+          },
+          %RemoteHost{
+            id: "dev@box:22",
+            display: "dev@box:22",
+            host: "box",
+            user: "dev",
+            has_port?: true,
+            port: 22
+          }
+        ],
+        remote_draft: "ops@staging:2222",
+        can_add_remote?: true,
+        remote_error: ""
+      }
+    }
+
+    wire = OnboardingEncoder.to_wire(model)
+    assert wire.integrations.mcp_mode == :sessions
+    assert [_, _] = wire.integrations.harnesses
+
+    assert [%{id: "claude", detected: 1, selectable: 1, selected: 1, result: :configured} | _] =
+             wire.integrations.harnesses
+
+    assert [
+             %{id: "dev@box", has_port: 0, port: 0},
+             %{id: "dev@box:22", has_port: 1, port: 22}
+           ] = wire.integrations.remote_hosts
+
+    assert wire.integrations.can_add_remote == 1
     assert is_binary(OnboardingEncoder.encode_command(model))
   end
 
