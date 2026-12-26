@@ -16,9 +16,25 @@ defmodule MingaEditor.OnboardingStep3Test do
   alias MingaEditor.Onboarding.FinishRunner
   alias MingaEditor.Onboarding.OAuthOwner
   alias MingaEditor.RenderModel.UI.OnboardingBuilder
+  alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.State, as: ShellState
-  alias MingaEditor.State.Onboarding
+  alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.{Appearance, ExtensionSurfaces, Frontend, Onboarding, Windows}
+  alias MingaEditor.UI.Theme
+  alias MingaEditor.{Window, WindowTree}
+
+  defp step3_state(port_manager \\ self()) do
+    window = Window.new_empty_state(1, 24, 80)
+    workspace = %SessionState{windows: Windows.new(WindowTree.new(1), 1, 2, %{1 => window})}
+
+    %EditorState{
+      workspace: workspace,
+      frontend: Frontend.new(rendering: :disabled, port_manager: port_manager),
+      extension_surfaces: ExtensionSurfaces.new(sidebar_registry: __MODULE__.SidebarFixture),
+      appearance: Appearance.select_theme(%Appearance{}, Theme.get!(:catppuccin_frappe))
+    }
+  end
 
   defp assert_failed_finish_worker(state) do
     onboarding = current_onboarding(state)
@@ -34,7 +50,7 @@ defmodule MingaEditor.OnboardingStep3Test do
       assert Onboarding.enabled_steps(:macos) == [:keys, :appearance, :ai, :integrations, :extras]
       assert Onboarding.enabled_steps(:gtk4) == [:keys, :appearance, :ai, :integrations, :extras]
 
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       st = open_step3(initial)
       onb = current_onboarding(st)
       assert onb.steps == [:keys, :appearance, :ai]
@@ -43,7 +59,7 @@ defmodule MingaEditor.OnboardingStep3Test do
 
   describe "Apple Intelligence default-model choice (AC 4)" do
     test "drafts apple:system when eligible, restores prior hosted default on toggle off, and omits row on Linux" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       opts = start_supervised!({Options, name: nil})
       {:ok, _} = Options.set(opts, :agent_model, "anthropic:claude-sonnet-4")
       dir = tmp_dir()
@@ -123,7 +139,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "shows external config source when another file selects apple:system and preserves untouched defaults on cancel" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       opts = start_supervised!({Options, name: nil})
       {:ok, _} = Options.set(opts, :agent_model, "openai:gpt-5")
       dir = tmp_dir()
@@ -155,7 +171,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "flags and disables Apple Intelligence toggle when external file sets a non-Apple agent_model" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
@@ -179,7 +195,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "unsupported Mac shows :unavailable with reason" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       st = open_step3(initial, platform: :macos)
 
       st =
@@ -199,7 +215,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     test "API keys commit immediately to credentials.json, appear BEAM-masked, survive cancel, and delete cleanly" do
       dir = tmp_dir()
       cred_opts = [config_dir: dir]
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       st = open_step3(initial, credential_opts: cred_opts)
 
       st =
@@ -258,7 +274,7 @@ defmodule MingaEditor.OnboardingStep3Test do
       oauth_path = Path.join(dir, "oauth.json")
       owner = start_supervised!({OAuthOwner, oauth_path: oauth_path})
       test_pid = self()
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       st = open_step3(initial, oauth_path: oauth_path, oauth_owner: owner)
 
       st =
@@ -314,7 +330,7 @@ defmodule MingaEditor.OnboardingStep3Test do
       dir = tmp_dir()
       oauth_path = Path.join(dir, "oauth.json")
       test_pid = self()
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
 
       # Spawn without injecting oauth_owner so Commands.Onboarding owns and tears down OAuthOwner.
       st = open_step3(initial, oauth_path: oauth_path)
@@ -415,7 +431,7 @@ defmodule MingaEditor.OnboardingStep3Test do
       {:ok, existing_gw} = ModelGateway.new("corp", base_url: "https://corp.example/v1")
       :ok = Credentials.store_gateway(existing_gw, "orig-token", ["m1"], cred_opts)
 
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
 
       st =
         open_step3(initial,
@@ -689,7 +705,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "locks navigation and input while finish.phase == :running" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       st = open_step3(initial)
       ref = make_ref()
 
@@ -713,7 +729,7 @@ defmodule MingaEditor.OnboardingStep3Test do
       cred_opts = [config_dir: dir]
       writer = start_supervised!({Writer, name: nil, path: gui_path})
       registry = start_supervised!({InferenceRouteRegistry, name: nil})
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
 
       st =
         open_step3(initial,
@@ -797,7 +813,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "verified_gateway_struct/1 uses cached gateway_existing_names without hitting global registry" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       st = open_step3(initial)
 
       onb =
@@ -903,7 +919,7 @@ defmodule MingaEditor.OnboardingStep3Test do
 
   describe "review regression fixes (#6193)" do
     test "open/2 starts CLI and Apple probes automatically when :ai is in steps" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       dir = tmp_dir()
 
       st =
@@ -930,7 +946,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "Finish runs asynchronously by default, exposes :running, and releases lock on worker :DOWN" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
@@ -978,7 +994,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "GuiActionHandler finish/retry and Input.Onboarding Enter run asynchronously" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
@@ -1079,7 +1095,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "edit-scoped :setup draft_options leaves untouched managed options out of Finish writes" do
-      editor = base_state(rendering: :disabled)
+      editor = step3_state()
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
@@ -1118,7 +1134,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "source-order Apple precedence allows clearing later wizard directive and preserves loader fallback" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       opts = start_supervised!({Options, name: nil})
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
@@ -1172,7 +1188,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "invalid gateway draft after verify blocks Finish and retains draft and validation error" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
@@ -1227,7 +1243,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "changing normalized gateway URL clears draft bearer token and secrets stay sealed and redacted" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       st = open_step3(initial)
 
       onb =
@@ -1283,7 +1299,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "OAuth error projection uses fixed safe messages and sign-out failures keep :signed_in" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       dir = tmp_dir()
       oauth_path = Path.join(dir, "oauth.json")
 
@@ -1308,7 +1324,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "Direct API key save and delete enforce the exact three advertised provider IDs" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       dir = tmp_dir()
       cred_opts = [config_dir: dir]
       oauth_path = Path.join(dir, "oauth.json")
@@ -1387,7 +1403,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "Apply-only Retry uses immutable saved options and rejects when config.exs changed on disk" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       opts = start_supervised!({Options, name: nil})
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
@@ -1549,7 +1565,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "Ordered input seals onboarding credentials and format_status redacts them under unrelated messages" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       st = open_step3(initial)
       wait_key = {:parser, make_ref()}
 
@@ -1596,7 +1612,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "Finish worker crash during Apply preserves config_saved? and Retry runs Apply-only" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
@@ -1678,7 +1694,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "Ctrl-G dismissal cancels active OAuth and Editor death stops owned OAuthOwner" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       dir = tmp_dir()
       oauth_path = Path.join(dir, "oauth.json")
       test_pid = self()
@@ -1814,7 +1830,7 @@ defmodule MingaEditor.OnboardingStep3Test do
       refute inspect(sys_status) =~ "gw-tok-value"
 
       # OAuth worker sanitizes raw provider error strings to :failed before sending to Editor.
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       dir = tmp_dir()
       oauth_path = Path.join(dir, "oauth.json")
 
@@ -1831,7 +1847,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "physical Ctrl-G restores unsaved preview via Onboarding cancel command" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       opts = start_supervised!({Options, name: nil})
       {:ok, _} = Options.set(opts, :font_size, 13)
       st = %{initial | interaction: %{initial.interaction | options_server: opts}}
@@ -1850,7 +1866,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "Enter and finish/2 refuse starting a new Save after a rollback conflict disables Retry" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
@@ -1905,7 +1921,7 @@ defmodule MingaEditor.OnboardingStep3Test do
            name: nil, config_home: dir, options_server: opts, keymap_server: keymap}
         )
 
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       st = %{initial | interaction: %{initial.interaction | options_server: opts}}
 
       st =
@@ -1923,7 +1939,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "OAuthOwner.cancel/2 preserves :signed_in when commit completed before Cancel ran" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       dir = tmp_dir()
       oauth_path = Path.join(dir, "oauth.json")
 
@@ -1946,7 +1962,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "reopening Setup while Finish is running keeps the active Finish reference and blocks a second worker" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       opts = start_supervised!({Options, name: nil})
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
@@ -2018,7 +2034,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "Continue to Home reconciles live appearance instead of keeping an unsaved post-save preview" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       opts = start_supervised!({Options, name: nil})
       Options.set(opts, :font_size, 13)
       dir = tmp_dir()
@@ -2051,7 +2067,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "delayed oauth_cancel after sign-in completed keeps :signed_in status" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       dir = tmp_dir()
       oauth_path = Path.join(dir, "oauth.json")
 
@@ -2078,7 +2094,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "physical Ctrl-G after Save and rejected Apply preserves the saved-on-disk notice" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       opts = start_supervised!({Options, name: nil})
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
@@ -2130,7 +2146,7 @@ defmodule MingaEditor.OnboardingStep3Test do
 
       File.write!(after_path, "raise \"boom in after.exs\"\n")
 
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       st = %{initial | interaction: %{initial.interaction | options_server: opts}}
 
       st =
@@ -2154,7 +2170,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "footer and Enter match FinishResult for nonretryable rollback conflicts and allowed Continue to Home" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
@@ -2214,7 +2230,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "reopening Setup while OAuth sign-in is waiting keeps the existing wizard and owner" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       dir = tmp_dir()
       oauth_path = Path.join(dir, "oauth.json")
 
@@ -2239,7 +2255,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "editing a manual gateway model invalidates an in-flight Verify result" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       st = open_step3(initial)
 
       ref = make_ref()
@@ -2292,7 +2308,7 @@ defmodule MingaEditor.OnboardingStep3Test do
 
       assert Options.get(opts, :agent_model) == "apple:system"
 
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       st = %{initial | interaction: %{initial.interaction | options_server: opts}}
 
       st_open =
@@ -2327,7 +2343,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "removing a managed Claude Code extension reports removal rather than activation" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       opts = start_supervised!({Options, name: nil})
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
@@ -2384,7 +2400,7 @@ defmodule MingaEditor.OnboardingStep3Test do
         "use Minga.Config\nset :agent_model, \"anthropic:claude-sonnet-4\"\n"
       )
 
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       probe_ref = make_ref()
 
       st_open =
@@ -2432,7 +2448,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "Finish blocks unverified and verifying gateway drafts without dropping them" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
@@ -2468,7 +2484,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "repeated finish/2 after a successful Save is ignored and preserves Apply recovery state" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
@@ -2538,7 +2554,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "early Finish while verifying does not stick gateway_validation_error after Verify succeeds" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
@@ -2595,7 +2611,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
 
     test "async Finish completion preserves submitted options from saved milestone over later draft edits" do
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
       gui_path = Path.join(dir, "gui_settings.exs")
@@ -2694,7 +2710,7 @@ defmodule MingaEditor.OnboardingStep3Test do
         )
 
       File.write!(after_path, "raise \"boom in after.exs\"\n")
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       st = %{initial | interaction: %{initial.interaction | options_server: opts}}
 
       st_partial =
@@ -2751,7 +2767,7 @@ defmodule MingaEditor.OnboardingStep3Test do
 
       assert Options.get(opts, :agent_model) == "apple:system"
 
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       st = %{initial | interaction: %{initial.interaction | options_server: opts}}
 
       st_open =
@@ -2840,7 +2856,7 @@ defmodule MingaEditor.OnboardingStep3Test do
            name: nil, config_home: dir, options_server: opts, keymap_server: keymap}
         )
 
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       st = %{initial | interaction: %{initial.interaction | options_server: opts}}
 
       opened =
@@ -3024,7 +3040,7 @@ defmodule MingaEditor.OnboardingStep3Test do
            name: nil, config_home: dir, options_server: opts, keymap_server: keymap}
         )
 
-      initial = base_state(rendering: :disabled)
+      initial = step3_state()
       st = %{initial | interaction: %{initial.interaction | options_server: opts}}
 
       assert Minga.Config.Loader.agent_model_source(loader) == :config_managed
@@ -3189,7 +3205,7 @@ defmodule MingaEditor.OnboardingStep3Test do
     if mode == :partially_applied,
       do: File.write!(Path.join(config_root, "after.exs"), "raise \"boom in after.exs\"\n")
 
-    initial = base_state(rendering: :disabled, port_manager: nil)
+    initial = step3_state(nil)
     state = %{initial | interaction: %{initial.interaction | options_server: opts}}
 
     saved =
