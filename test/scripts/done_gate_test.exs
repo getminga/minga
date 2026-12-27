@@ -230,7 +230,18 @@ defmodule Minga.DoneGateTest do
   @tag :swift_tools
   test "a protocol schema change generates inputs before ExUnit and builds the app once", ctx do
     write!(ctx.dir, "docs/protocol_schema.toml", "changed\n")
+    scripts = Path.join(ctx.dir, "scripts")
+    runner = Path.join(scripts, "test_macos_unit")
+    File.rename!(runner, runner <> ".real")
+
+    executable!(scripts, "test_macos_unit", """
+    test -f results/protocol-ready &&
+      test "$MINGA_APP_PROTOCOL_PREGENERATED" = 1 &&
+      exec "$0.real" "$@"
+    """)
+
     {output, 0} = gate(ctx, [{"EXPECT_PROTOCOL_READY", "1"}])
+    assert output =~ "[pass] test.llm"
     assert output =~ "[pass] swift.test"
 
     bundle =
