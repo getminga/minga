@@ -16,13 +16,14 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptSentState do
           fp: integer() | nil,
           epoch: non_neg_integer() | nil,
           keys: [key()],
-          truncated?: boolean()
+          truncated?: boolean(),
+          version: term()
         }
 
-  defstruct fp: nil, epoch: nil, keys: [], truncated?: false
+  defstruct fp: nil, epoch: nil, keys: [], truncated?: false, version: nil
 
-  @spec emitted(integer(), non_neg_integer(), [key()], boolean()) :: t()
-  def emitted(fp, epoch, keys, truncated?) do
-    %__MODULE__{fp: fp, epoch: epoch, keys: keys, truncated?: truncated?}
+  @spec emitted(integer(), non_neg_integer(), [key()], boolean(), term()) :: t()
+  def emitted(fp, epoch, keys, truncated?, version \\ nil) do
+    %__MODULE__{fp: fp, epoch: epoch, keys: keys, truncated?: truncated?, version: version}
   end
 end

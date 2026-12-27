@@ -92,9 +92,18 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoder do
     do: {nil, %{caches | last_agent_transcript: %SentState{}}}
 
   def encode(%AgentChat{visible?: true} = model, %Caches{} = caches) do
-    source = {model.transcript_epoch, model.resident_messages, model.resident_truncated?}
-    {payload, details, sent} = encode_payload(source, caches.last_agent_transcript)
-    {frame(payload, details, @op_gui_agent_transcript), %{caches | last_agent_transcript: sent}}
+    previous = caches.last_agent_transcript
+
+    if model.resident_version != nil and model.resident_version == previous.version and
+         model.transcript_epoch == previous.epoch and
+         model.resident_truncated? == previous.truncated? do
+      {nil, caches}
+    else
+      source = {model.transcript_epoch, model.resident_messages, model.resident_truncated?}
+      {payload, details, sent} = encode_payload(source, previous)
+      sent = %{sent | version: model.resident_version}
+      {frame(payload, details, @op_gui_agent_transcript), %{caches | last_agent_transcript: sent}}
+    end
   end
 
   @doc "Builds a resident transcript payload against one stream's own sent state."

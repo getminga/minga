@@ -80,7 +80,13 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   # so exclude the resident-only fields from its change-detection fingerprint.
   @spec chrome_fingerprint_model(AgentChat.t()) :: AgentChat.t()
   defp chrome_fingerprint_model(%AgentChat{} = model) do
-    %{model | resident_messages: [], resident_truncated?: false, transcript_epoch: 0}
+    %{
+      model
+      | resident_messages: [],
+        resident_truncated?: false,
+        resident_version: nil,
+        transcript_epoch: 0
+    }
   end
 
   @spec encode_binary(AgentChat.t()) :: binary()

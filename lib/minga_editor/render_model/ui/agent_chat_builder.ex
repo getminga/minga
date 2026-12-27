@@ -94,7 +94,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   @spec build_visible(Context.t(), UIState.chat_lifecycle(), {:chat, String.t() | nil} | nil) ::
           AgentChat.t()
   defp build_visible(%Context{prompt: nil} = ctx, _lifecycle, _conversation) do
-    {messages, truncated?, epoch} = resident_transcript(ctx)
+    {messages, truncated?, epoch, resident_version} = resident_transcript(ctx)
     {pane_label, pane_target} = pane_identity(ctx)
 
     %AgentChat{
@@ -107,6 +107,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       prompt_visible_rows: 0,
       resident_messages: messages,
       resident_truncated?: truncated?,
+      resident_version: resident_version,
       transcript_epoch: epoch
     }
   end
@@ -135,7 +136,9 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     {cursor_line, cursor_col} = projection.cursor
     visible_rows = projection.visible_rows
 
-    {resident_messages, resident_truncated?, transcript_epoch} = resident_transcript(ctx)
+    {resident_messages, resident_truncated?, transcript_epoch, resident_version} =
+      resident_transcript(ctx)
+
     stop_target = bound_turn(shell_agent.stop_target, session)
     continue_target = bound_turn(shell_agent.continue_target, session)
     status = chat_status(ctx.intent.frame.shell_state, agent_ui, presentation, conversation)
@@ -191,6 +194,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       composer_hints: composer_hints(ctx, panel, stop_target != nil, continue_target != nil),
       resident_messages: resident_messages,
       resident_truncated?: resident_truncated?,
+      resident_version: resident_version,
       transcript_epoch: transcript_epoch
     }
   end
@@ -278,13 +282,14 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   # The resident root was admitted with this attempt's intent. Enumerating its
   # selected suffix is the still-unmigrated adapter boundary; no body is
   # converted or sized here.
-  @spec resident_transcript(Context.t()) :: {[AgentChat.message()], boolean(), non_neg_integer()}
+  @spec resident_transcript(Context.t()) ::
+          {[AgentChat.message()], boolean(), non_neg_integer(), term()}
   defp resident_transcript(%Context{workspace: %{agent_transcript: %AgentChatResident{} = root}}) do
     {messages, truncated?} = AgentChatResident.resident_messages(root)
-    {messages, truncated?, root.epoch}
+    {messages, truncated?, root.epoch, {root.identity, root.content_version}}
   end
 
-  defp resident_transcript(%Context{}), do: {[], false, 0}
+  defp resident_transcript(%Context{}), do: {[], false, 0, nil}
 
   @doc """
   Admits one Editor transcript update into the renderer-local resident root.

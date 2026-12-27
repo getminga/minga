@@ -204,6 +204,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
           composer_hints: [composer_hint()],
           resident_messages: [message()],
           resident_truncated?: boolean(),
+          resident_version: term(),
           transcript_epoch: non_neg_integer()
         }
 
@@ -243,6 +244,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
             composer_hints: [],
             resident_messages: [],
             resident_truncated?: false,
+            resident_version: nil,
             transcript_epoch: 0
 
   @doc "Selects a contiguous newest resident suffix without shortening any message."
