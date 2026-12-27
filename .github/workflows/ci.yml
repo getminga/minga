@@ -1201,13 +1201,12 @@ jobs:
         needs.elixir-conformance.result == 'success') &&
         needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.swift == 'true' }}
     runs-on: xcode-27
-    # Leave room for setup and cleanup outside the Swift correctness step timeout.
-    timeout-minutes: 65
+    # Debug correctness and the optimized link share one runner allocation.
+    timeout-minutes: 110
     env:
       MINGA_REQUIRE_METAL: "1"
     steps:
-      - &macos-checkout
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - &verify-xcode-27
@@ -1239,58 +1238,37 @@ jobs:
           macos-build: ${{ steps.xcode.outputs.macos-build }}
           macos-core-sources: ${{ needs.changes.outputs.macos_core_sources }}
           recovery: ${{ needs.changes.outputs.recovery }}
-
-  swift-release:
-    name: Swift (macOS Release link)
-    needs: changes
-    # Release only needs the generated Swift sources. CI gate still requires Linux conformance and the Debug replay.
-    if: >-
-      ${{ !cancelled() && needs.changes.outputs.should_run == 'true' &&
-        needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' &&
-        needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.swift == 'true' &&
-        needs.changes.outputs.swift_release_link == 'true' }}
-    runs-on: xcode-27
-    timeout-minutes: 45
-    steps:
-      - *macos-checkout
-      - *verify-xcode-27
-      - uses: ./.github/actions/setup-macos-beam
-      - name: Generate Swift protocol inputs from this checkout
-        run: |
-          mix deps.get
-          mix protocol.gen
-          changes=$(git status --porcelain --untracked-files=all -- generated/elixir rust)
-          if [ -n "$changes" ]; then
-            printf 'Run mix protocol.gen and commit the generated source changes:\n%s\n' "$changes"
-            exit 1
-          fi
       - uses: ./.github/actions/setup-macos-swift
-        id: swift-setup
+        if: needs.changes.outputs.swift_release_link == 'true'
+        id: swift-release-setup
         with:
           configuration: Release
           xcode-build: ${{ steps.xcode.outputs.build }}
           macos-build: ${{ steps.xcode.outputs.macos-build }}
           macos-core-sources: ${{ needs.changes.outputs.macos_core_sources }}
       - name: Verify optimization and link the Apple Silicon Release app
+        if: needs.changes.outputs.swift_release_link == 'true'
+        timeout-minutes: 40
         env:
-          XCODE_XCCONFIG_FILE: ${{ runner.temp }}/swift-cache.xcconfig
+          XCODE_XCCONFIG_FILE: ${{ runner.temp }}/swift-cache-Release.xcconfig
         shell: bash
         run: |
-          scripts/check_macos_release_optimization
-          xcodebuild -project macos/Minga.xcodeproj -scheme Minga \
-            -configuration Release -derivedDataPath macos/DerivedData \
-            CODE_SIGNING_ALLOWED=NO build
-          archs="$(lipo -archs macos/DerivedData/Build/Products/Release/Minga.app/Contents/MacOS/Minga)"
+          release_data="$RUNNER_TEMP/minga-release-derived-data"
+          release_settings=(-project macos/Minga.xcodeproj -scheme Minga -configuration Release -derivedDataPath "$release_data"
+            -clonedSourcePackagesDirPath "$PWD/macos/DerivedData/SourcePackages" CODE_SIGNING_ALLOWED=NO)
+          scripts/check_macos_release_optimization --print-build-settings "${release_settings[@]}" >/dev/null
+          xcodebuild "${release_settings[@]}" build
+          archs="$(lipo -archs "$release_data/Build/Products/Release/Minga.app/Contents/MacOS/Minga")"
           if [[ "$archs" != arm64 ]]; then
             echo "::error::Expected an arm64-only Release app, found: $archs"
             exit 1
           fi
       - name: Save Release Xcode compiler results
-        if: github.ref == 'refs/heads/main' && steps.swift-setup.outputs.compiler-cache-hit != 'true'
+        if: needs.changes.outputs.swift_release_link == 'true' && github.ref == 'refs/heads/main' && steps.swift-release-setup.outputs.compiler-cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
-          path: ${{ runner.temp }}/swift-compiler-cas
-          key: ${{ steps.swift-setup.outputs.compiler-cache-key }}
+          path: ${{ runner.temp }}/swift-compiler-cas-Release
+          key: ${{ steps.swift-release-setup.outputs.compiler-cache-key }}
 
   swift-performance:
     name: Swift (macOS performance)
@@ -1908,7 +1886,6 @@ jobs:
       - conformance
       - test-gtk4
       - swift-tests
-      - swift-release
       - swift-performance
       - dialyzer
       - release-scripts
@@ -1935,7 +1912,6 @@ jobs:
           decisions = changes.get("outputs", {})
           native_valid = decisions.get("native_detection") == "success"
           no_swift = native_valid and decisions.get("swift") == "false"
-          no_swift_release = native_valid and decisions.get("swift_release_link") == "false"
           no_swift_performance = native_valid and decisions.get("swift_performance") == "false"
           # GitHub leaves an empty job output out of `needs`, so a missing `tla_models` means no model was affected.
           no_tla = native_valid and decisions.get("tla_models", "") == ""
@@ -1951,7 +1927,6 @@ jobs:
           skippable = {
               # Rust-only PRs skip lint and elixir-conformance, so the dependent Swift jobs also skip.
               "swift-tests": no_swift or (event == "pull_request" and rust_only),
-              "swift-release": no_swift or no_swift_release or (event == "pull_request" and rust_only),
               "test-gtk4": native_valid and decisions.get("gtk") == "false",
               "swift-performance": no_swift_performance,
               "keystroke-latency-baseline": (native_valid and decisions.get("keystroke") == "false") or rust_only,
