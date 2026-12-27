@@ -509,27 +509,27 @@ public final class AgentChatState {
     ///
     /// Message content is the core's committed transcript, published with `publishTranscript`.
     public func update(visible: Bool, status: AgentStatus, model: String, thinkingLevel: String, prompt: String, promptLineCount: UInt8, promptCursorLine: UInt16, promptCursorCol: UInt16, promptMode: EditorMode, promptVisibleRows: UInt8, promptCompletion: Wire.PromptCompletion?, draftAttachmentCount: UInt8 = 0, draftAttachmentOffer: UInt64 = 0, question: AgentQuestionOffer? = nil, stopTarget: AgentStopTarget? = nil, promptPresentation: UInt64 = 0, queueTarget: AgentQueueTarget? = nil, lifecycle: AgentChatLifecycle = .conversation, composerHints: [AgentComposerHint] = [], continueTarget: AgentStopTarget? = nil, promptFocused: Bool = false) {
-        self.visible = visible
-        self.composerHints = composerHints
-        self.lifecycle = lifecycle
-        self.status = status
-        self.model = model
-        self.thinkingLevel = thinkingLevel
-        self.prompt = prompt
-        self.promptLineCount = promptLineCount
-        self.promptCursorLine = promptCursorLine
-        self.promptCursorCol = promptCursorCol
-        self.promptMode = promptMode
-        self.promptFocused = promptFocused
-        self.promptVisibleRows = promptVisibleRows
-        self.promptCompletion = promptCompletion
-        self.draftAttachmentCount = draftAttachmentCount
-        self.draftAttachmentOffer = draftAttachmentOffer
-        self.question = question
-        self.stopTarget = stopTarget
-        self.continueTarget = continueTarget
-        self.promptPresentation = promptPresentation
-        self.queueTarget = queueTarget
+        if self.visible != visible { self.visible = visible }
+        if self.composerHints != composerHints { self.composerHints = composerHints }
+        if self.lifecycle != lifecycle { self.lifecycle = lifecycle }
+        if self.status != status { self.status = status }
+        if self.model != model { self.model = model }
+        if self.thinkingLevel != thinkingLevel { self.thinkingLevel = thinkingLevel }
+        if self.prompt != prompt { self.prompt = prompt }
+        if self.promptLineCount != promptLineCount { self.promptLineCount = promptLineCount }
+        if self.promptCursorLine != promptCursorLine { self.promptCursorLine = promptCursorLine }
+        if self.promptCursorCol != promptCursorCol { self.promptCursorCol = promptCursorCol }
+        if self.promptMode != promptMode { self.promptMode = promptMode }
+        if self.promptFocused != promptFocused { self.promptFocused = promptFocused }
+        if self.promptVisibleRows != promptVisibleRows { self.promptVisibleRows = promptVisibleRows }
+        if self.promptCompletion != promptCompletion { self.promptCompletion = promptCompletion }
+        if self.draftAttachmentCount != draftAttachmentCount { self.draftAttachmentCount = draftAttachmentCount }
+        if self.draftAttachmentOffer != draftAttachmentOffer { self.draftAttachmentOffer = draftAttachmentOffer }
+        if self.question != question { self.question = question }
+        if self.stopTarget != stopTarget { self.stopTarget = stopTarget }
+        if self.continueTarget != continueTarget { self.continueTarget = continueTarget }
+        if self.promptPresentation != promptPresentation { self.promptPresentation = promptPresentation }
+        if self.queueTarget != queueTarget { self.queueTarget = queueTarget }
     }
 
     /// Publishes a transcript a frame changed. A transcript with a new epoch is another conversation, so the activity rails' fold choices start over.
