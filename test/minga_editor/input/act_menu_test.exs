@@ -1247,6 +1247,25 @@ defmodule MingaEditor.Input.ActMenuTest do
     assert cua_dir_hints["Rename"] == ""
     assert cua_dir_hints["Copy path"] == ""
     assert cua_dir_hints["Move to Trash"] == ""
+
+    keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+    :ok = Minga.Keymap.bind(keymap, {:file_tree, :normal}, "a", :tree_refresh, "Refresh", [])
+    :ok = Minga.Keymap.bind(keymap, {:file_tree, :normal}, "C-n", :tree_new_file, "New file", [])
+    :ok = Minga.Keymap.bind(keymap, {:file_tree, :normal}, "A", :tree_refresh, "Refresh", [])
+
+    rebound_dir_menu =
+      macos_state
+      |> put_in([Access.key(:interaction), Access.key(:keymap_server)], keymap)
+      |> ActMenuWorkflow.open_target(
+        {:file_tree, gen, MingaEditor.FileTree.Row.id_for(dir_entry)}
+      )
+      |> ActMenuWorkflow.current()
+      |> ActMenu.model()
+
+    rebound_hints = Map.new(rebound_dir_menu.rows, &{&1.label, &1.hint})
+    assert rebound_hints["New file…"] == "⌃N"
+    assert rebound_hints["New folder…"] == ""
+    assert rebound_hints["Rename"] == "R"
   end
 
   test "surface_action act_menu on StructuredList surfaces that do not handle it is ignored cleanly" do

@@ -9,6 +9,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   alias Minga.Buffer.ReviewRibbon
   alias Minga.Diagnostics
   alias Minga.Diagnostics.Diagnostic
+  alias Minga.Keymap.Scope
   alias Minga.LSP.SyncServer
   alias Minga.Project.FileTree
   alias Minga.Mode.VisualState
@@ -25,6 +26,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   alias MingaEditor.Commands.Editing
   alias MingaEditor.Commands.Folding
   alias MingaEditor.Effects.ActMenuReviewDiff
+  alias MingaEditor.FileTree.EmptyFolder
   alias MingaEditor.FileTree.Row, as: FileTreeRow
   alias MingaEditor.FocusOwner
   alias MingaEditor.Frontend
@@ -556,19 +558,26 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
 
   @spec tree_choices(State.t(), boolean()) :: {[ActMenu.choice()], [ActMenu.choice()]}
   defp tree_choices(state, dir?) do
-    cua? = state.interaction.editing_model == :cua
+    vim_state = if state.interaction.editing_model == :cua, do: :cua, else: :normal
+
+    bindings =
+      Scope.single_key_bindings(:file_tree, vim_state,
+        keymap_server: state.interaction.keymap_server
+      )
+
+    hint = &EmptyFolder.key_hint(bindings, &1)
 
     lead = [
-      {"This entry", "↩", if(dir?, do: "Toggle folder", else: "Open"), "↩", "", false,
-       {:file_tree, :primary}}
+      {"This entry", "↩", if(dir?, do: "Toggle folder", else: "Open"),
+       hint.(:tree_open_or_toggle), "", false, {:file_tree, :primary}}
     ]
 
     entry =
       if dir? do
         [
-          {"This folder", "f", "New file…", tree_hint(cua?, "a"), "", false,
+          {"This folder", "f", "New file…", hint.(:tree_new_file), "", false,
            {:file_tree, :new_file}},
-          {"This folder", "d", "New folder…", tree_hint(cua?, "A"), "", false,
+          {"This folder", "d", "New folder…", hint.(:tree_new_folder), "", false,
            {:file_tree, :new_folder}}
         ]
       else
@@ -576,11 +585,12 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
       end
 
     common = [
-      {"This entry", "r", "Rename", tree_hint(cua?, "R"), "", false, {:file_tree, :rename}},
+      {"This entry", "r", "Rename", hint.(:tree_rename), "", false, {:file_tree, :rename}},
       {"This entry", "u", "Duplicate", "", "", false, {:file_tree, :duplicate}},
-      {"This entry", "p", "Copy path", tree_hint(cua?, "y"), "", false, {:file_tree, :copy_path}},
+      {"This entry", "p", "Copy path", hint.(:tree_copy_path), "", false,
+       {:file_tree, :copy_path}},
       {"This entry", "l", "Copy relative path", "", "", false, {:file_tree, :copy_relative}},
-      {"This entry", "x", "Move to Trash", tree_hint(cua?, "d"),
+      {"This entry", "x", "Move to Trash", hint.(:tree_delete),
        "Removes this entry from the project", true, {:file_tree, :delete}}
     ]
 
@@ -598,10 +608,6 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
 
     {lead, entry ++ common ++ native}
   end
-
-  @spec tree_hint(boolean(), String.t()) :: String.t()
-  defp tree_hint(true, _key), do: ""
-  defp tree_hint(false, key), do: key
 
   @spec reveal_label(Capabilities.t()) :: String.t() | nil
   defp reveal_label(%Capabilities{platform: :macos}), do: "Reveal in Finder"
