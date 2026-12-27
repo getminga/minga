@@ -1,367 +1,327 @@
 defmodule MingaEditor.Integration.NoticeRecoveryTest do
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Buffer
+  alias Minga.Config.Options
+  alias Minga.LSP.SyncServer
   alias Minga.Test.Call
+  alias Minga.Test.ProjectSearchStub
   alias Minga.Test.Storyboard.Registry
   alias Minga.Test.Storyboard.Session
+  alias Minga.Test.WorkspaceLsp
+  alias MingaEditor.FocusOwner
+  alias MingaEditor.Input.Ordered
+  alias MingaEditor.MinibufferData
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Shell.Traditional.State, as: ShellState
+  alias MingaEditor.State.InlineAsk
   alias MingaEditor.State.Search, as: SearchData
   alias MingaEditor.StatusBar.Data
+  alias MingaEditor.UI.Picker
+  alias MingaEditor.Window
 
+  @sync __MODULE__.Sync
+  @sync_table __MODULE__.Clients
+  @source_position {2, 4}
+  @lsp_position %{"line" => 2, "character" => 4}
   @definition_position {24, 2}
+  @failed_query "limit_lable"
+  @failed_search "No matches for “#{@failed_query}” in this buffer"
   @recovery_source "Workspace\n\n  normalize_path\n" <>
                      String.duplicate("body\n", 21) <>
                      "  normalize_path definition\n" <>
                      String.duplicate("body\n", 21)
 
-  for {scenario, method, chord} <- [
-        {"code.actions.none", "textDocument/codeAction", "SPC a ?"},
-        {"code.references.none", "textDocument/references", "SPC c d"}
-      ],
-      gesture <- [:keyboard, :pointer] do
-    test "#{scenario} runs the same recovery by #{gesture} on the requesting source" do
-      session = drive_notice(unquote(scenario), width: 80, height: 24)
-
-      try do
-        buffer = active_window_buffer(session.ctx)
-        content = Buffer.content(buffer)
-        %{version: version, sequence: sequence} = Buffer.cursor_context(buffer)
-        {line, col} = Buffer.cursor(buffer)
-
-        assert {^buffer, {^version, ^sequence}, {^line, ^col}, _tab} =
-                 editor_state(session.ctx).shell_runtime.state.notice.action_source
-
-        uri = Minga.LSP.SyncServer.path_to_uri(Buffer.file_path(buffer))
-        position = %{"line" => line, "character" => col}
-        method = unquote(method)
-
-        assert_receive {:storyboard_lsp_request, ^buffer, ^method,
-                        %{"textDocument" => %{"uri" => ^uri}} = params}
-
-        case method do
-          "textDocument/codeAction" ->
-            assert params["range"] == %{"start" => position, "end" => position}
-
-          "textDocument/references" ->
-            assert params["position"] == position
-        end
-
-        [action] = Session.model(session).ui.status_bar.data.message_actions
-        assert action.key == unquote(chord)
-
-        session =
-          case unquote(gesture) do
-            :keyboard -> Session.press(session, unquote(chord))
-            :pointer -> Session.click(session, {:gui_action, {:execute_command, action.id}})
-          end
-
-        case method do
-          "textDocument/codeAction" ->
-            ask =
-              editor_state(session.ctx).shell_runtime.state
-              |> MingaEditor.Shell.Traditional.State.inline_asks()
-              |> MingaEditor.State.InlineAsk.active(buffer)
-
-            assert %{anchor_line: ^line, phase: :input} = ask
-            assert ask.context_text == Buffer.content_on_lines(buffer, line, line)
-            refute_receive {:storyboard_lsp_request, ^buffer, _, _}, 0
-
-          "textDocument/references" ->
-            assert_receive {:storyboard_lsp_request, ^buffer, "textDocument/definition",
-                            %{"textDocument" => %{"uri" => ^uri}, "position" => ^position}}
-
-            wait_until(session.ctx, fn _ -> Buffer.cursor(buffer) == @definition_position end,
-              observe: [buffer]
-            )
-        end
-
-        assert Buffer.content(buffer) == content
-      after
-        Session.stop(session)
-      end
-    end
-  end
-
-  test "cursor-moving scroll retires direct offers and rejects inspected offers" do
-    for {scenario, path} <- [
-          {"code.actions.none", :direct},
-          {"code.references.none", :inspected}
-        ] do
-      session = drive_notice(scenario)
-
-      try do
-        buffer = active_window_buffer(session.ctx)
-        [action] = Session.model(session).ui.status_bar.data.message_actions
-        original = Buffer.cursor(buffer)
-
-        session =
-          if path == :inspected do
-            opened =
-              Session.click(
-                session,
-                {:gui_action, {:execute_command, "notice_details:" <> action.id}}
-              )
-
-            assert Session.model(opened).ui.picker.visible?
-            opened
-          else
-            session
-          end
-
-        session = Session.click(session, {:gui_action, {:execute_command, "half_page_down"}})
-        cursor = Buffer.cursor(buffer)
-        refute cursor == original
-        assert Session.model(session).ui.status_bar.data.message_actions == []
-
-        session =
-          case path do
-            :direct ->
-              Session.click(session, {:gui_action, {:execute_command, action.id}})
-
-            :inspected ->
-              assert Session.model(session).ui.picker.visible?
-              Session.press(session, "↩")
-          end
-
-        assert Buffer.cursor(buffer) == cursor
-        refute_receive {:storyboard_lsp_request, ^buffer, "textDocument/definition", _}, 0
-
-        assert editor_state(session.ctx).shell_runtime.state
-               |> MingaEditor.Shell.Traditional.State.inline_asks()
-               |> MingaEditor.State.InlineAsk.active(buffer) == nil
-      after
-        Session.stop(session)
-      end
-    end
+  setup_all do
+    WorkspaceLsp.start_private!(__MODULE__, @sync, @sync_table)
   end
 
   @tag :tmp_dir
-  test "empty offers cannot run after a GUI-opened file changes the source or an external edit changes its revision",
+  test "empty code actions offer Ask by key and pointer, but not after scrolling or opening another file",
        %{tmp_dir: dir} do
+    editor = start_recovery_editor(dir)
+    WorkspaceLsp.attach_for_worker_replies(@sync_table, editor.buffer)
+    source_line = Buffer.content_on_lines(editor.buffer, 2, 2)
+
+    for route <- [:keyboard, :pointer] do
+      action = request_code_actions(editor)
+      activate(editor, route, action, "<SPC>a?")
+      assert %{anchor_line: 2, phase: :input, context_text: ^source_line} = active_ask(editor)
+      assert buffer_content(editor) == @recovery_source
+      send_keys_sync(editor, "<Esc>")
+      assert active_ask(editor) == nil
+    end
+
+    action = request_code_actions(editor)
+    state = send_gui_action_sync(editor, {:execute_command, "half_page_down"})
+    cursor = buffer_cursor(editor)
+    refute cursor == @source_position
+    assert_stale_ask(editor, state, action.id)
+
+    :ok = Buffer.move_to(editor.buffer, @source_position)
+    action = request_code_actions(editor)
     other = Path.join(dir, "other.txt")
     File.write!(other, "unrelated source\n")
 
-    for {scenario, change} <- [
-          {"code.actions.none", :open_file},
-          {"code.references.none", :external_edit}
-        ] do
-      session = drive_notice(scenario)
+    state = send_gui_action_sync(editor, {:open_file, other})
+    opened = active_window_buffer(editor)
+    assert Buffer.file_path(opened) == other
+    on_exit(fn -> Buffer.close_if_clean(opened) end)
+    refute opened == editor.buffer
+    assert_stale_ask(editor, state, action.id)
+    assert active_ask(editor) == nil
+    assert buffer_content(editor) == @recovery_source
+    assert Buffer.content(opened) == "unrelated source\n"
+  end
 
-      try do
-        buffer = active_window_buffer(session.ctx)
-        [action] = Session.model(session).ui.status_bar.data.message_actions
-        notice = editor_state(session.ctx).shell_runtime.state.notice
-        cursor = Buffer.cursor(buffer)
-        version = Buffer.version(buffer)
-        sequence = Buffer.cursor_context(buffer).sequence
+  @tag :tmp_dir
+  test "empty references jump by key and pointer, but reject scroll and edit replays",
+       %{tmp_dir: dir} do
+    editor = start_recovery_editor(dir)
+    WorkspaceLsp.attach_for_worker_replies(@sync_table, editor.buffer)
 
-        assert {^buffer, {^version, ^sequence}, ^cursor, _tab} = notice.action_source
+    for route <- [:keyboard, :pointer] do
+      :ok = Buffer.move_to(editor.buffer, @source_position)
+      action = request_references(editor)
+      activate(editor, route, action, "<SPC>cd")
 
-        session =
-          case change do
-            :open_file ->
-              opened = Session.click(session, {:gui_action, {:open_file, other}})
-              refute active_window_buffer(opened.ctx) == buffer
-              opened
+      {worker, ref, %{"textDocument" => %{"uri" => uri}, "position" => position}} =
+        await_request(editor, "textDocument/definition")
 
-            :external_edit ->
-              Buffer.insert_text(buffer, "changed ")
-              Buffer.move_to(buffer, cursor)
-              assert Buffer.version(buffer) != version
-              assert Buffer.cursor(buffer) == cursor
-              Session.settle(session)
-          end
+      assert position == @lsp_position
+      assert Ordered.waiting_for(editor_state(editor)) == {:navigation, ref}
 
-        state = editor_state(session.ctx)
-        assert Data.notice_actions(state) == []
-        assert NoticeWorkflow.presented_action(state, action.id) == nil
+      {line, col} = @definition_position
+      target = %{"line" => line, "character" => col}
+      location = %{"uri" => uri, "range" => %{"start" => target, "end" => target}}
+      send(worker, {:lsp_response, ref, {:ok, [location]}})
 
-        active = active_window_buffer(session.ctx)
-        active_cursor = Buffer.cursor(active)
-        session = Session.click(session, {:gui_action, {:execute_command, action.id}})
-        assert Buffer.cursor(active) == active_cursor
-        refute_receive {:storyboard_lsp_request, ^buffer, "textDocument/definition", _}, 0
-
-        assert editor_state(session.ctx).shell_runtime.state.notice.id ==
-                 state.shell_runtime.state.notice.id
-
-        assert editor_state(session.ctx).shell_runtime.state
-               |> MingaEditor.Shell.Traditional.State.inline_asks()
-               |> MingaEditor.State.InlineAsk.active(active) == nil
-      after
-        Session.stop(session)
-      end
+      wait_until(editor, &Ordered.idle?/1, message: "definition did not finish")
+      assert active_window_buffer(editor) == editor.buffer
+      assert buffer_cursor(editor) == @definition_position
+      assert buffer_content(editor) == @recovery_source
     end
+
+    :ok = Buffer.move_to(editor.buffer, @source_position)
+    inspect_notice(editor, request_references(editor))
+    state = send_gui_action_sync(editor, {:execute_command, "half_page_down"})
+    assert Data.notice_actions(state) == []
+    cursor = buffer_cursor(editor)
+    refute cursor == @source_position
+    assert_inspected_reference_rejected(editor, cursor)
+
+    :ok = Buffer.move_to(editor.buffer, @source_position)
+    action = request_references(editor)
+    state = edit_body_line(editor, 4)
+    assert Data.notice_actions(state) == []
+    assert NoticeWorkflow.message(state) == nil
+    state = send_gui_action_sync(editor, {:execute_command, action.id})
+    assert_no_navigation(editor, state, @source_position)
+
+    inspect_notice(editor, request_references(editor))
+    edit_body_line(editor, 5)
+    assert_inspected_reference_rejected(editor, @source_position)
   end
 
-  test "an inspected reference offer cannot navigate after an external edit" do
-    session = drive_notice("code.references.none")
+  @tag :tmp_dir
+  test "search recovery preserves the exact word or query and returns input to the buffer",
+       %{tmp_dir: dir} do
+    ProjectSearchStub.set_results(dir, [])
+    editor = start_recovery_editor(dir, startup_directory: dir)
+    assert SyncServer.clients_for_buffer(editor.buffer, @sync_table) == []
 
-    try do
-      buffer = active_window_buffer(session.ctx)
-      cursor = Buffer.cursor(buffer)
-      [action] = Session.model(session).ui.status_bar.data.message_actions
-
-      session =
-        Session.click(session, {:gui_action, {:execute_command, "notice_details:" <> action.id}})
-
-      assert Session.model(session).ui.picker.visible?
-      Buffer.insert_text(buffer, "changed ")
-      Buffer.move_to(buffer, cursor)
-      session = Session.press(session, "↩")
-      refute Session.model(session).ui.picker.visible?
-      assert Buffer.cursor(buffer) == cursor
-      refute_receive {:storyboard_lsp_request, ^buffer, "textDocument/definition", _}, 0
-    after
-      Session.stop(session)
+    for route <- [:keyboard, :pointer] do
+      state = send_keys_sync(editor, "<SPC>cD")
+      action = offered_action(state, "No references to normalize_path (no server)", "SPC s p")
+      activate(editor, route, action, "<SPC>sp")
+      assert_project_search(editor, "normalize_path")
+      send_keys_sync(editor, "<Esc>")
     end
-  end
 
-  test "unavailable reference recovery searches the exact word by key or pointer" do
-    session = drive_notice("code.references.no_server", width: 80, height: 24)
+    cursor = buffer_cursor(editor)
+    state = send_keys_sync(editor, "/#{@failed_query}")
+    assert MinibufferData.from_state(state).visible
+    assert FocusOwner.derive(state).surface == :search
 
-    try do
-      buffer = active_window_buffer(session.ctx)
-      assert Minga.LSP.SyncServer.clients_for_buffer(buffer) == []
+    state = send_keys_sync(editor, "<CR>")
+    assert_notice_returned_focus(state)
+    assert notice_message(editor) == @failed_search
+    assert buffer_cursor(editor) == cursor
 
-      keyed = assert_reference_search(session, :keyboard)
-      reopened = keyed |> Session.press("esc") |> Session.press("SPC c D")
+    state = send_keys_sync(editor, "<Esc>")
+    assert_notice_returned_focus(state)
+    assert buffer_cursor(editor) == cursor
+    send_keys_sync(editor, "j")
+    assert elem(buffer_cursor(editor), 0) == elem(cursor, 0) + 1
 
-      assert active_window_buffer(reopened.ctx) == buffer
-      assert_reference_search(reopened, :pointer)
-    after
-      Session.stop(session)
+    for route <- [:keyboard, :pointer] do
+      action = failed_search_action(editor)
+      activate(editor, route, action, "<SPC>sp")
+      assert_project_search(editor, @failed_query)
+      send_keys_sync(editor, "<Esc>")
     end
+
+    inspect_notice(editor, failed_search_action(editor))
+    picker = picker_state(editor)
+    assert picker.empty.title == @failed_search
+
+    assert {[%{label: "search the project", annotation: "SPC s p"}], 0} =
+             Picker.visible_items(picker)
+
+    send_keys_sync(editor, "<CR>")
+    assert_project_search(editor, @failed_query)
   end
 
-  defp assert_reference_search(session, gesture) do
-    [action] = Session.model(session).ui.status_bar.data.message_actions
-    assert action.key == "SPC s p"
+  defp start_recovery_editor(dir, project_opts \\ []) do
+    path = Path.join(dir, "recovery.txt")
+    File.write!(path, @recovery_source)
+    options = start_supervised!({Options, name: nil})
+    {:ok, _} = Options.set(options, :persist_known_projects, false)
+    {:ok, _} = Options.set(options, :persist_recent_files, false)
 
-    session =
-      case gesture do
-        :keyboard -> Session.press(session, action.key)
-        :pointer -> Session.click(session, {:gui_action, {:execute_command, action.id}})
-      end
-
-    assert %{visible?: true, title: "Search project", query: "normalize_path"} =
-             Session.model(session).ui.picker
-
-    session
-  end
-
-  test "inspecting a presented notice exposes its full explanation and runs the exact recovery" do
-    session = start_search_notice()
-
-    try do
-      [action] = Session.model(session).ui.status_bar.data.message_actions
-      details = {:gui_action, {:execute_command, "notice_details:" <> action.id}}
-      session = Session.click(session, details)
-      picker = Session.model(session).ui.picker
-      assert picker.visible?
-      assert picker.empty.title == "No matches for “limit_lable” in this buffer"
-      assert [%{label: "search the project", annotation: "SPC s p"}] = picker.items
-
-      session = Session.press(session, "↩")
-
-      assert %{visible?: true, title: "Search project", query: "limit_lable"} =
-               Session.model(session).ui.picker
-    after
-      Session.stop(session)
-    end
-  end
-
-  test "failed search closes its prompt and both offered routes reuse the exact query" do
-    session = drive_notice("search.buffer.no_results")
-
-    try do
-      keyed = assert_failed_search_recovery(session, :keyboard)
-      reopened = keyed |> Session.press("esc") |> Session.press("/limit_lable ↩")
-      assert_failed_search_recovery(reopened, :pointer)
-    after
-      Session.stop(session)
-    end
-  end
-
-  defp assert_failed_search_recovery(session, route) do
-    before = Session.model(session)
-    buffer = active_window_buffer(session.ctx)
-    before_cursor = Buffer.cursor(buffer)
-    refute before.ui.minibuffer.visible?
-    assert before.mode == :normal
-    assert before.focus.surface == :editor
-
-    session = Session.press(session, "esc")
-    after_escape = Session.model(session)
-    refute after_escape.ui.minibuffer.visible?
-    assert after_escape.focus.surface == :editor
-    assert Buffer.cursor(buffer) == before_cursor
-
-    session = Session.press(session, "j")
-    assert elem(Buffer.cursor(buffer), 0) == elem(before_cursor, 0) + 1
-
-    session = Session.press(session, "/limit_lable ↩")
-    [action] = Session.model(session).ui.status_bar.data.message_actions
-
-    session =
-      case route do
-        :keyboard -> Session.press(session, "SPC s p")
-        :pointer -> Session.click(session, {:gui_action, {:execute_command, action.id}})
-      end
-
-    assert %{visible?: true, title: "Search project", query: "limit_lable"} =
-             Session.model(session).ui.picker
-
-    session
-  end
-
-  defp drive_notice(scenario, geometry \\ []) do
-    opts = [
-      file_name: "recovery.txt",
-      content: @recovery_source,
-      cursor: {2, 4},
-      rendering: :disabled
-    ]
-
-    opts =
-      if scenario == "code.references.none" do
-        Keyword.put(opts, :lsp_replies, %{
-          "textDocument/references" => [],
-          "textDocument/definition" => &recovery_definition/1
-        })
-      else
-        opts
-      end
-
-    Registry.drive(scenario, opts ++ geometry)
-  end
-
-  defp recovery_definition(%{"textDocument" => %{"uri" => uri}}) do
-    {line, col} = @definition_position
-    position = %{"line" => line, "character" => col}
-    [%{"uri" => uri, "range" => %{"start" => position, "end" => position}}]
-  end
-
-  defp start_search_notice do
-    root = Minga.Test.TempDir.create!()
-    File.write!(Path.join(root, "mix.exs"), "")
-    file = Path.join(root, "notes.txt")
-    text = "first line\nsecond line\nthird line\n"
-    File.write!(file, text)
-    child_id = make_ref()
-
-    ctx =
-      start_editor(text,
-        file_path: file,
-        project_root: root,
-        rendering: :disabled,
-        child_id: child_id
+    project =
+      start_supervised!(
+        {Minga.Project,
+         [
+           name: nil,
+           subscribe: false,
+           options_server: options,
+           command_frecency: %{},
+           file_find_module: Minga.Project.SlowFileFind
+         ] ++ project_opts}
       )
 
-    send_keys_async(ctx, "/limit_lable<CR>")
-    %Session{ctx: ctx, root: root, file: file, home_window: 0, child_id: child_id}
+    editor =
+      start_editor(@recovery_source,
+        file_path: path,
+        project_root: dir,
+        project_server: project,
+        options_server: options
+      )
+
+    :ok = WorkspaceLsp.bind_editor(editor.editor, @sync, @sync_table)
+    :ok = Buffer.move_to(editor.buffer, @source_position)
+    editor
+  end
+
+  defp offered_action(state, message, key) do
+    assert NoticeWorkflow.message(state) == message
+    assert [%{key: ^key} = action] = Data.notice_actions(state)
+    action
+  end
+
+  defp activate(editor, :keyboard, _action, chord), do: send_keys_sync(editor, chord)
+
+  defp activate(editor, :pointer, action, _chord),
+    do: send_gui_action_sync(editor, {:execute_command, action.id})
+
+  defp inspect_notice(editor, action) do
+    send_gui_action_sync(editor, {:execute_command, "notice_details:" <> action.id})
+    assert %{title: "Notice and next steps"} = picker_state(editor)
+  end
+
+  defp request_code_actions(editor) do
+    send_keys_sync(editor, "<SPC>ca")
+    {worker, ref, %{"range" => range}} = await_request(editor, "textDocument/codeAction")
+    assert range == %{"start" => @lsp_position, "end" => @lsp_position}
+    send(worker, {:lsp_response, ref, {:ok, []}})
+
+    await_offered_action(editor, "No code actions at 3:5", "SPC a ?")
+  end
+
+  defp request_references(editor) do
+    send_keys_sync(editor, "<SPC>cD")
+    {worker, ref, %{"position" => position}} = await_request(editor, "textDocument/references")
+    assert position == @lsp_position
+    send(worker, {:lsp_response, ref, {:ok, []}})
+
+    await_offered_action(editor, "No references to normalize_path", "SPC c d")
+  end
+
+  defp await_request(editor, method) do
+    uri = SyncServer.path_to_uri(Buffer.file_path(editor.buffer))
+
+    assert_receive {:workspace_lsp_async_request, ^method,
+                    %{"textDocument" => %{"uri" => ^uri}} = params, worker, ref}
+
+    refute worker == editor.editor
+    {worker, ref, params}
+  end
+
+  defp await_offered_action(editor, message, key) do
+    state =
+      wait_until(editor, &(NoticeWorkflow.message(&1) == message),
+        message: "the editor did not publish #{message}"
+      )
+
+    offered_action(state, message, key)
+  end
+
+  defp active_ask(editor, buffer \\ nil) do
+    editor_state(editor).shell_runtime.state
+    |> ShellState.inline_asks()
+    |> InlineAsk.active(buffer || editor.buffer)
+  end
+
+  defp assert_stale_ask(editor, state, id) do
+    assert Data.notice_actions(state) == []
+    refute NoticeWorkflow.message(state) == "No code actions at 3:5"
+    active = active_window_buffer(editor)
+    cursor = Buffer.cursor(active)
+    send_gui_action_sync(editor, {:execute_command, id})
+    assert active_window_buffer(editor) == active
+    assert Buffer.cursor(active) == cursor
+    assert active_ask(editor, active) == nil
+  end
+
+  defp edit_body_line(editor, line) do
+    before = Buffer.version(editor.buffer)
+    :ok = Buffer.replace_lines(editor.buffer, line, line, "changed body")
+    :ok = Buffer.move_to(editor.buffer, @source_position)
+    {version, sequence} = Buffer.sync_revision(editor.buffer)
+    assert version != before
+    assert buffer_cursor(editor) == @source_position
+
+    # A mailbox barrier from the test does not order the Buffer's change event.
+    wait_until(
+      editor,
+      fn state ->
+        window = SessionState.active_window_struct(state.workspace)
+        Window.anchor_sequence(window) == sequence
+      end,
+      message: "the editor did not observe the external buffer edit"
+    )
+  end
+
+  defp assert_inspected_reference_rejected(editor, cursor) do
+    assert picker_open?(editor)
+    state = send_keys_sync(editor, "<CR>")
+    refute picker_open?(editor)
+    assert_no_navigation(editor, state, cursor)
+  end
+
+  defp assert_no_navigation(editor, state, cursor) do
+    # A wrongly admitted definition would still be waiting for our unreleased reply.
+    refute Ordered.waiting?(state)
+    refute_received {:workspace_lsp_async_request, "textDocument/definition", _, _, _}
+    assert active_window_buffer(editor) == editor.buffer
+    assert buffer_cursor(editor) == cursor
+  end
+
+  defp failed_search_action(editor) do
+    state = send_keys_sync(editor, "/#{@failed_query}<CR>")
+    offered_action(state, @failed_search, "SPC s p")
+  end
+
+  defp assert_notice_returned_focus(state) do
+    refute MinibufferData.from_state(state).visible
+    assert Minga.Editing.mode(state) == :normal
+    assert FocusOwner.derive(state).surface == :editor
+  end
+
+  defp assert_project_search(editor, query) do
+    assert %{title: "Search project", query: ^query} = picker_state(editor)
   end
 
   test "combined More admits the exact recovery, retains modeline facts and opens the notice by keyboard after resize" do
@@ -414,61 +374,5 @@ defmodule MingaEditor.Integration.NoticeRecoveryTest do
     after
       Session.stop(session)
     end
-  end
-
-  @tag :tmp_dir
-  test "restored actions stay ordered without CUA leader hints and work through combined inspection",
-       %{tmp_dir: dir} do
-    root = Path.join(dir, "project")
-    File.mkdir_p!(root)
-    File.write!(Path.join(root, "mix.exs"), "defmodule NoticeFixture.MixProject do\nend\n")
-    file = Path.join(root, "project_search.txt")
-    File.write!(file, "fixture\n")
-    sessions = Path.join(dir, "sessions")
-
-    snapshot = %Minga.Session.Snapshot{
-      version: 2,
-      project_root: root,
-      active_file: file,
-      buffers: [%Minga.Session.BufferEntry{file: file}],
-      layout: {:pane, %Minga.Session.Pane{file: file}},
-      active_pane: 0
-    }
-
-    :ok = Minga.Session.save(snapshot, session_dir: sessions, project_root: root)
-    options = start_supervised!({Minga.Config.Options, name: nil})
-    {:ok, _} = Minga.Config.Options.set(options, :space_leader, :off)
-
-    editor =
-      start_editor("",
-        empty: true,
-        project_root: root,
-        session_dir: sessions,
-        editing_model: :cua,
-        options_server: options,
-        rendering: :disabled,
-        width: 80,
-        height: 24
-      )
-
-    state = wait_until(editor, &match?([_], &1.workspace.buffers.list))
-
-    assert [
-             %{id: fresh, key: "", label: "start fresh"},
-             %{key: "", label: "project home"}
-           ] = MingaEditor.StatusBar.Data.notice_actions(state)
-
-    send_gui_action_sync(editor, {:execute_command, "inspect_modeline_notice:" <> fresh})
-    popup = editor_state(editor).shell_runtime.state.hover_popup
-    send_gui_action_sync(editor, {:surface_action, 128, popup.offer_id, "link", 2})
-
-    assert {[
-              %{label: "start fresh", annotation: ""},
-              %{label: "project home", annotation: ""}
-            ], 0} =
-             MingaEditor.UI.Picker.visible_items(picker_state(editor))
-
-    send_keys_sync(editor, "<CR>")
-    assert MingaEditor.Handlers.BufferRegistry.buffer_inventory(editor_state(editor)) == []
   end
 end

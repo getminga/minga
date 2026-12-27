@@ -8,6 +8,7 @@ defmodule MingaEditor.ProjectSessionTest do
   import MingaAgent.ArtifactRuntimeCase, only: [start_session_manager: 0]
 
   alias Minga.Buffer
+  alias Minga.Config.Options
   alias Minga.Session
   alias Minga.Session.BufferEntry
   alias Minga.Session.Pane
@@ -21,6 +22,8 @@ defmodule MingaEditor.ProjectSessionTest do
   alias MingaEditor.State.Windows
   alias MingaEditor.State.Conversations
   alias MingaEditor.State.FileTree, as: FileTreeState
+  alias MingaEditor.StatusBar.Data
+  alias MingaEditor.UI.Picker
   alias MingaEditor.Window
   alias MingaEditor.WindowTree
 
@@ -253,12 +256,31 @@ defmodule MingaEditor.ProjectSessionTest do
              "Kept 1 unsaved file open"
   end
 
-  test "starting fresh with nothing unsaved leaves no files open", ctx do
+  test "the restored CUA notice offers ordered actions without leader hints and can start fresh",
+       ctx do
     save_split_session(ctx)
-    editor = open_project(ctx)
-    wait_until(editor, &match?([_, _], &1.workspace.buffers.list))
+    options = start_supervised!({Options, name: nil})
+    {:ok, _} = Options.set(options, :space_leader, :off)
+    editor = open_project(ctx, editing_model: :cua, options_server: options)
 
-    assert MingaEditor.Handlers.BufferRegistry.buffer_inventory(start_fresh(editor)) == []
+    state = wait_until(editor, &match?([_, _], &1.workspace.buffers.list))
+
+    assert [
+             %{id: fresh, key: "", label: "start fresh"},
+             %{key: "", label: "project home"}
+           ] = Data.notice_actions(state)
+
+    state = send_gui_action_sync(editor, {:execute_command, "inspect_modeline_notice:" <> fresh})
+    popup = state.shell_runtime.state.hover_popup
+    send_gui_action_sync(editor, {:surface_action, 128, popup.offer_id, "link", 2})
+
+    assert {[
+              %{label: "start fresh", annotation: ""},
+              %{label: "project home", annotation: ""}
+            ], 0} = Picker.visible_items(picker_state(editor))
+
+    state = send_keys_sync(editor, "<CR>")
+    assert MingaEditor.Handlers.BufferRegistry.buffer_inventory(state) == []
   end
 
   # `SPC q n` binds the command once the project home lands; until then it runs from the command palette.

@@ -45,6 +45,16 @@ defmodule Minga.Test.WorkspaceLsp do
 
   @spec attach(atom(), pid(), Minga.LSP.PositionEncoding.encoding() | :initializing, map()) :: :ok
   def attach(sync_table, buffer, encoding, capabilities \\ %{}) do
+    attach_client(sync_table, buffer, encoding, capabilities, :editor)
+  end
+
+  @doc "Reports each async document request with its worker pid so the test can reply through it."
+  @spec attach_for_worker_replies(atom(), pid()) :: :ok
+  def attach_for_worker_replies(sync_table, buffer) do
+    attach_client(sync_table, buffer, :utf16, %{}, :worker)
+  end
+
+  defp attach_client(sync_table, buffer, encoding, capabilities, reply_via) do
     parent = self()
 
     client =
@@ -53,7 +63,7 @@ defmodule Minga.Test.WorkspaceLsp do
          fn ->
            if encoding != :initializing, do: Metadata.publish(capabilities, encoding)
            send(parent, {:workspace_lsp_client_started, self()})
-           client_loop(parent, %{}, encoding)
+           client_loop({parent, reply_via}, %{}, encoding)
          end}
       )
 
@@ -126,22 +136,22 @@ defmodule Minga.Test.WorkspaceLsp do
     {context, documents}
   end
 
-  defp client_loop(parent, documents, encoding) do
+  defp client_loop({parent, reply_via} = observer, documents, encoding) do
     receive do
       {:"$gen_call", from, :encoding} ->
         GenServer.reply(from, :utf16)
-        client_loop(parent, documents, encoding)
+        client_loop(observer, documents, encoding)
 
       {:"$gen_call", from, :ready_encoding} ->
         reply =
           if encoding == :initializing, do: {:error, :client_not_ready}, else: {:ok, encoding}
 
         GenServer.reply(from, reply)
-        client_loop(parent, documents, encoding)
+        client_loop(observer, documents, encoding)
 
       {:"$gen_call", from, :sync_kind} ->
         GenServer.reply(from, :full)
-        client_loop(parent, documents, encoding)
+        client_loop(observer, documents, encoding)
 
       {:"$gen_cast",
        {:request_document_async, uri, buffer, snapshot, method, params, caller, ref}} ->
@@ -149,34 +159,34 @@ defmodule Minga.Test.WorkspaceLsp do
 
         send(caller, {:lsp_document_admitted, ref, context})
 
-        if method == "textDocument/prepareRename" do
+        if reply_via == :worker or method == "textDocument/prepareRename" do
           send(parent, {:workspace_lsp_async_request, method, params, caller, ref})
         else
           send(parent, {:workspace_lsp_request, method, params, ref})
         end
 
-        client_loop(parent, documents, encoding)
+        client_loop(observer, documents, encoding)
 
       {:"$gen_call", from, {:request_document, uri, buffer, snapshot, method, params, _, ref}} ->
         {context, documents} = publish_document(uri, buffer, snapshot, encoding, documents)
 
         send(parent, {:workspace_lsp_request, method, params, ref})
         GenServer.reply(from, {:ok, ref, context})
-        client_loop(parent, documents, encoding)
+        client_loop(observer, documents, encoding)
 
       {:"$gen_call", from, {:validate_document_version, uri, version, buffer, revision, sequence}} ->
         result =
           OpenDocument.validate(Map.fetch!(documents, uri), version, buffer, revision, sequence)
 
         GenServer.reply(from, result)
-        client_loop(parent, documents, encoding)
+        client_loop(observer, documents, encoding)
 
       {:"$gen_cast", {:async_request, method, params, _caller, ref}} ->
         send(parent, {:workspace_lsp_request, method, params, ref})
-        client_loop(parent, documents, encoding)
+        client_loop(observer, documents, encoding)
 
       _message ->
-        client_loop(parent, documents, encoding)
+        client_loop(observer, documents, encoding)
     end
   end
 end
