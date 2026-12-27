@@ -276,6 +276,22 @@ class PrePrCheckTest(unittest.TestCase):
         self.assertIn("[pass] rust.fmt", mixed.stdout)
         self.assertIn("[pass] rust.clippy", mixed.stdout)
 
+    def test_large_mixed_diff_with_early_rust_path_still_schedules_rust_checks(self):
+        # Commit a Rust source first so `changed_files` emits it at the start of a >64 KiB stream, exercising SIGPIPE handling under `set -o pipefail`.
+        self.write_file("rust/minga-wire/src/lib.rs", "pub fn early() {}\n")
+        self.write_file("rust/minga-wire/README.md", "wire readme\n")
+        self.commit("early rust change")
+        docs_dir = self.repo / "docs" / "bulk"
+        docs_dir.mkdir(parents=True, exist_ok=True)
+        for i in range(3000):
+            (docs_dir / f"example-{i:05d}.md").write_text("x\n", encoding="utf-8")
+
+        plan, calls = self.run_gate("--plan")
+        self.assertEqual(plan.returncode, 0, plan.stdout + plan.stderr)
+        self.assertEqual(calls, [])
+        self.assertIn("[run]  rust.fmt", plan.stdout)
+        self.assertIn("[run]  rust.clippy", plan.stdout)
+
     def test_full_suite_visual_change_rejects_filtered_receipt_and_passes_with_full_receipt(self):
         self.write_file("docs/design_tokens.toml", "spacing = 12\n")
         self.commit("design token change")
