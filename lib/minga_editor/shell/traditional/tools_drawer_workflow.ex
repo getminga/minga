@@ -234,15 +234,12 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawerWorkflow do
   defp dispatch_if_allowed(state, _drawer, _offer, _action_id, _row_id), do: state
 
   @spec filter_offer_matches?(ToolsDrawer.t(), non_neg_integer()) :: boolean()
-  defp filter_offer_matches?(%ToolsDrawer{} = drawer, offer) do
-    offer > 0 and
-      (offer == drawer.offer or
-         (is_integer(drawer.filter_offer) and offer == drawer.filter_offer))
-  end
+  defp filter_offer_matches?(%ToolsDrawer{} = drawer, offer),
+    do: GroupedDrawer.filter_offer_matches?(drawer, offer)
 
   @spec maybe_uninstall(EditorState.t(), atom(), [{String.t(), String.t()}]) :: EditorState.t()
   defp maybe_uninstall(state, name, actions) do
-    if Enum.any?(actions, fn {_label, action_id} -> action_id == "uninstall_tool" end) do
+    if GroupedDrawer.has_action?(actions, "uninstall_tool") do
       run_uninstall(state, name)
     else
       state

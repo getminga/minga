@@ -125,6 +125,33 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
     end
   end
 
+  @doc "Checks for updates for the selected installed non-built-in extension, or for `row_id` when given."
+  @spec update_extension(EditorState.t(), non_neg_integer()) :: EditorState.t()
+  def update_extension(%EditorState{} = state, row_id \\ 0) do
+    case target_entry(state, row_id) do
+      %{name: name, group: :installed, actions: actions} ->
+        maybe_update_extension(state, name, actions)
+
+      %{name: name} ->
+        NoticeWorkflow.publish(state, "#{name} is not ready for update")
+
+      nil ->
+        state
+    end
+  end
+
+  @spec maybe_update_extension(EditorState.t(), atom(), [{String.t(), String.t()}]) ::
+          EditorState.t()
+  defp maybe_update_extension(state, name, actions) do
+    if GroupedDrawer.has_action?(actions, "update_extension") do
+      state
+      |> update(&TraditionalState.blur_drawer/1)
+      |> ExtensionCommands.check_single_update(name)
+    else
+      NoticeWorkflow.publish(state, "#{name} is a built-in extension and cannot be updated")
+    end
+  end
+
   @doc "Opens the user's `config.exs`."
   @spec open_config(EditorState.t()) :: EditorState.t()
   def open_config(%EditorState{} = state) do
@@ -175,6 +202,7 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
   defp dispatch_click(state, "output", row_id), do: open_output(state, row_id)
   defp dispatch_click(state, "retry", 0), do: retry(state, 0)
   defp dispatch_click(state, "retry_extension", row_id), do: retry(state, row_id)
+  defp dispatch_click(state, "update_extension", row_id), do: update_extension(state, row_id)
   defp dispatch_click(state, "config", _row_id), do: open_config(state)
   defp dispatch_click(state, "open_config", _row_id), do: open_config(state)
 
@@ -197,7 +225,14 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
   def open_act_menu(%EditorState{} = state, target) do
     with :none <- FocusOwner.exclusive_modal(state),
          %ExtensionsDrawer{offer: offer} = drawer <- shown(state),
-         %{id: row_id, name: name, group: group, install_stage: install_stage, title: title} <-
+         %{
+           id: row_id,
+           name: name,
+           group: group,
+           install_stage: install_stage,
+           title: title,
+           actions: actions
+         } <-
            resolve_act_entry(drawer, target) do
       vim_state = if state.interaction.editing_model == :cua, do: :cua, else: :normal
 
@@ -225,9 +260,9 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
           else: []
 
       update_row =
-        if group == :installed,
+        if group == :installed and GroupedDrawer.has_action?(actions, "update_extension"),
           do: [
-            {"This extension", "u", "Check for updates", "", "", false,
+            {"This extension", "u", "Check for updates", hint.(:extensions_update), "", false,
              {:extensions_drawer, :check_updates}}
           ],
           else: []

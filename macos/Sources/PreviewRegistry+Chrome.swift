@@ -456,6 +456,60 @@ extension PreviewRegistry {
         .environment(\.themeColors, theme)
     }
 
+    static func mcpSetupDrawerPreview(themeSlots: [(UInt8, UInt8, UInt8, UInt8)] = catppuccinFrappeSlots()) -> some View {
+        let theme = ThemeColors()
+        theme.applySlots(themeSlots)
+        let state = StructuredListState(surface: .installOutput)
+        let controls: [Wire.StructuredListControl] = [
+            .init(kind: .filter, label: "All (7)", actionID: "filter_all", accessibilityLabel: "Show all MCP harnesses", flags: [.active]),
+            .init(kind: .filter, label: "Detected (4)", actionID: "filter_detected", accessibilityLabel: "Show detected MCP harnesses"),
+            .init(kind: .filter, label: "Connected (1)", actionID: "filter_connected", accessibilityLabel: "Show connected MCP harnesses"),
+            .init(kind: .filter, key: "/", label: "Filter harnesses...", actionID: "set_query", accessibilityLabel: "Filter MCP harnesses"),
+            .init(kind: .toolbar, key: "A", label: "Connect all", actionID: "connect_all", accessibilityLabel: "Connect all detected MCP harnesses"),
+            .init(kind: .toolbar, key: "r", label: "Refresh", actionID: "refresh_mcp", accessibilityLabel: "Refresh MCP harnesses"),
+            .init(kind: .toolbar, key: "q", label: "close", actionID: "close", accessibilityLabel: "Close MCP Setup"),
+        ]
+        let rows: [Wire.StructuredListRow] = [
+            .init(id: 1, glyph: .none, tone: .muted, flags: [.sectionHeader], title: "Detected"),
+            .init(id: 2, glyph: .waiting, tone: .muted, title: "Claude Code", subtitle: "~/.claude.json (claude mcp add --scope user minga -- minga mcp)", meta: "user", actions: [
+                .init(kind: .rowAction, label: "Connect", actionID: "connect_harness", accessibilityLabel: "Connect Claude Code"),
+            ]),
+            .init(id: 4, glyph: .failed, tone: .error, flags: [.edgeMark], title: "Codex", subtitle: "CLI missing · ~/.codex/config.toml", meta: "user", actions: [
+                .init(kind: .rowAction, label: "Connect", actionID: "connect_harness", accessibilityLabel: "Connect Codex"),
+            ]),
+            .init(id: 6, glyph: .done, tone: .success, title: "omp", subtitle: "~/.omp/agent/mcp.json", meta: "user", actions: [
+                .init(kind: .rowAction, label: "Reconnect", actionID: "connect_harness", accessibilityLabel: "Reconnect omp"),
+            ]),
+            .init(id: 8, glyph: .waiting, tone: .muted, title: "Antigravity", subtitle: "~/.gemini/antigravity/mcp_config.json", meta: "user", actions: [
+                .init(kind: .rowAction, label: "Connect", actionID: "connect_harness", accessibilityLabel: "Connect Antigravity"),
+            ]),
+            .init(id: 9, glyph: .none, tone: .muted, flags: [.sectionHeader], title: "Other"),
+            .init(id: 10, glyph: .waiting, tone: .muted, title: "pi", subtitle: "~/.pi/agent/mcp.json", meta: "user", actions: [
+                .init(kind: .rowAction, label: "Connect", actionID: "connect_harness", accessibilityLabel: "Connect pi"),
+            ]),
+            .init(id: 12, glyph: .waiting, tone: .muted, title: "Cursor", subtitle: "~/.cursor/mcp.json", meta: "user", actions: [
+                .init(kind: .rowAction, label: "Connect", actionID: "connect_harness", accessibilityLabel: "Connect Cursor"),
+            ]),
+            .init(id: 14, glyph: .waiting, tone: .muted, title: ".mcp.json", subtitle: ".mcp.json", meta: "project", actions: [
+                .init(kind: .rowAction, label: "Connect", actionID: "connect_harness", accessibilityLabel: "Connect .mcp.json"),
+            ]),
+        ]
+        state.update(Wire.StructuredList(
+            surface: .installOutput, offer: 1, focused: true, flags: [.selectionOnlyWhenFocused],
+            status: .error, statusLabel: "1 failed", heightPercent: 0,
+            selectedID: 2, currentID: 0,
+            title: "MCP Setup", subtitle: "1 connected · 2 ready to connect · ◆ 1 failed",
+            hints: [], controls: controls, empty: nil, rows: rows
+        ))
+        return VStack(spacing: 0) {
+            Spacer()
+            StructuredListView(state: state, sendAction: { _ in }, availableHeight: 840)
+        }
+        .frame(width: 960, height: 360)
+        .background(theme.roleColor(.surface))
+        .environment(\.themeColors, theme)
+    }
+
     // MARK: - SettingsView
 
     static func settingsPreview() -> some View {

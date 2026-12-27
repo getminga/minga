@@ -60,6 +60,7 @@ enum PreviewSnapshotPolicy {
         case "PickerTheme", "PickerSwitchBuffer": CGSize(width: 960, height: 400)
         case "ExtensionsDrawer", "ExtensionsDrawerAstroDark", "ExtensionsDrawerLatte": CGSize(width: 960, height: 320)
         case "ToolsDrawer", "ToolsDrawerAstroDark", "ToolsDrawerLatte": CGSize(width: 960, height: 360)
+        case "McpSetupDrawer", "McpSetupDrawerAstroDark", "McpSetupDrawerLatte": CGSize(width: 960, height: 360)
         case "PickerModelRows": CGSize(width: 680, height: 900)
         case "PickerMixedScroll": CGSize(width: 680, height: 600)
         case "MinibufferView": CGSize(width: 600, height: 140)

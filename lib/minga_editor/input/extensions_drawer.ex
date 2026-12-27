@@ -89,6 +89,9 @@ defmodule MingaEditor.Input.ExtensionsDrawer do
   defp dispatch({:command, :extensions_retry}, state, _cp, _mods, _mode),
     do: {:handled, Drawer.retry(state)}
 
+  defp dispatch({:command, :extensions_update}, state, _cp, _mods, _mode),
+    do: {:handled, Drawer.update_extension(state)}
+
   defp dispatch({:command, :extensions_config}, state, _cp, _mods, _mode),
     do: {:handled, Drawer.open_config(state)}
 

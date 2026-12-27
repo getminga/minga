@@ -703,6 +703,9 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       tools = ShellState.tools_drawer(shell) ->
         StructuredListBuilder.build_tools(tools, focused?)
 
+      mcp_setup = ShellState.mcp_setup_drawer(shell) ->
+        StructuredListBuilder.build_mcp_setup(mcp_setup, focused?)
+
       true ->
         Minga.RenderModel.UI.StructuredList.hidden(:install_output)
     end

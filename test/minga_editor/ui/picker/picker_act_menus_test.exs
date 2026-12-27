@@ -24,7 +24,6 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
   alias MingaEditor.UI.Picker.CommandSource
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.DirectorySource
-  alias MingaEditor.UI.Picker.ExtensionSource
   alias MingaEditor.UI.Picker.FileSource
   alias MingaEditor.UI.Picker.FilesystemCandidate
   alias MingaEditor.UI.Picker.HelpSource
@@ -544,11 +543,6 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
       assert CommandSource.actions(%Item{id: :save, label: "Save"}) == [
                {"Run", :run},
                {"Copy command name", :copy_name}
-             ]
-
-      assert ExtensionSource.actions(%Item{id: :my_ext, label: "my_ext"}) == [
-               {"Check for updates", :update},
-               {"Open config", :open_config}
              ]
 
       assert AgentChangesSource.actions(%Item{id: "/a.ex", label: "a.ex"}) == [

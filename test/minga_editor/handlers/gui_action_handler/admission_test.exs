@@ -132,6 +132,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler.AdmissionTest do
              {:surface_action_payload, 3, 1, "set_query", 0, 0, "go"}
            )
 
+    refute Admission.admits?(picker_open, {:surface_action, 3, 1, "connect_all", 0})
+    refute Admission.admits?(picker_open, {:surface_action, 3, 1, "filter_detected", 0})
+
     _dialog_state =
       GuiActionHandler.dispatch(picker_open, {:execute_command, "open_file_dialog"})
 

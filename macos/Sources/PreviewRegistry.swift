@@ -193,6 +193,12 @@ enum PreviewRegistry {
             toolsDrawerPreview(themeSlots: astroDarkSlots())
         case "ToolsDrawerLatte":
             toolsDrawerPreview(themeSlots: catppuccinLatteSlots())
+        case "McpSetupDrawer":
+            mcpSetupDrawerPreview()
+        case "McpSetupDrawerAstroDark":
+            mcpSetupDrawerPreview(themeSlots: astroDarkSlots())
+        case "McpSetupDrawerLatte":
+            mcpSetupDrawerPreview(themeSlots: catppuccinLatteSlots())
         case "MinibufferView":
             minibufferPreview()
         case "WhichKeyOverlay":
