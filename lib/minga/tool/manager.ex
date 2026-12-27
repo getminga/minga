@@ -101,10 +101,13 @@ defmodule Minga.Tool.Manager do
           reason: String.t() | nil
         }
 
+  @typedoc "Monotonic store version carrying a fresh non-zero 64-bit random epoch and revision."
+  @type version :: {pos_integer(), pos_integer()}
+
   defmodule State do
     @moduledoc false
 
-    @enforce_keys [:table, :tools_dir, :events, :update_supervisor, :update_timeout]
+    @enforce_keys [:table, :tools_dir, :events, :update_supervisor, :update_timeout, :epoch]
     defstruct [
       :table,
       :tools_dir,
@@ -112,6 +115,8 @@ defmodule Minga.Tool.Manager do
       :update_supervisor,
       :update_timeout,
       :output_owner,
+      :epoch,
+      rev: 1,
       installing: MapSet.new(),
       failed: %{},
       task_refs: %{},
@@ -132,6 +137,8 @@ defmodule Minga.Tool.Manager do
             update_supervisor: pid(),
             update_timeout: pos_integer(),
             output_owner: reference(),
+            epoch: pos_integer(),
+            rev: pos_integer(),
             installing: MapSet.t(atom()),
             failed: %{atom() => String.t()},
             task_refs: %{reference() => atom()},
@@ -157,6 +164,14 @@ defmodule Minga.Tool.Manager do
   @doc "Returns the tools/bin directory path (for PATH prepending)."
   @spec bin_dir() :: String.t()
   def bin_dir, do: Path.join(tools_dir(), "bin")
+
+  @doc "Returns the current `{epoch, rev}` version in `O(1)` via `:ets.lookup_element/4`, or `nil` if unavailable."
+  @spec version(table()) :: version() | nil
+  def version(table \\ @table) do
+    :ets.lookup_element(table, :version, 2, nil)
+  rescue
+    ArgumentError -> nil
+  end
 
   @doc "Returns true if a tool is installed."
   @spec installed?(atom(), table()) :: boolean()
@@ -305,15 +320,17 @@ defmodule Minga.Tool.Manager do
       :ets.new(Keyword.get(opts, :table, @table), [
         :named_table,
         :set,
-        :public,
+        :protected,
         read_concurrency: true
       ])
 
     dir = Keyword.get(opts, :tools_dir, tools_dir())
     File.mkdir_p!(Path.join(dir, "bin"))
 
-    # Scan existing installations on startup
+    # Scan existing installations on startup before publishing initial version
     scan_installed(table, dir)
+    epoch = new_epoch()
+    :ets.insert(table, {:version, {epoch, 1}})
 
     # Linked, so update lookups stop when the Manager stops.
     {:ok, update_supervisor} = Task.Supervisor.start_link()
@@ -325,7 +342,9 @@ defmodule Minga.Tool.Manager do
        events: Keyword.get(opts, :events_registry, Minga.Events.default_registry()),
        update_supervisor: update_supervisor,
        update_timeout: Keyword.get(opts, :update_check_timeout, @default_update_check_timeout),
-       output_owner: make_ref()
+       output_owner: make_ref(),
+       epoch: epoch,
+       rev: 1
      }}
   end
 
@@ -507,7 +526,7 @@ defmodule Minga.Tool.Manager do
         case do_uninstall(recipe, state) do
           :ok ->
             :ets.delete(state.table, name)
-            state = forget_update(state, name)
+            state = state |> forget_update(name) |> bump_version()
             broadcast(state, :tool_uninstall_complete, %{name: name})
             {:reply, :ok, state}
 
@@ -530,6 +549,8 @@ defmodule Minga.Tool.Manager do
           |> Map.put(:stage, stage)
           |> Map.put(:message, msg)
 
+        state = %{state | outputs: Map.put(state.outputs, name, updated)} |> bump_version()
+
         broadcast(state, :tool_install_progress, %{
           name: name,
           run: {owner, attempt},
@@ -538,7 +559,7 @@ defmodule Minga.Tool.Manager do
           message: msg
         })
 
-        {:noreply, %{state | outputs: Map.put(state.outputs, name, updated)}}
+        {:noreply, state}
 
       _stale ->
         {:noreply, state}
@@ -574,6 +595,7 @@ defmodule Minga.Tool.Manager do
                 |> Map.put(:failed, Map.delete(state.failed, name))
 
               entry = Map.fetch!(state.outputs, name)
+              state = bump_version(state)
 
               broadcast(state, :tool_install_complete, %{
                 name: name,
@@ -600,6 +622,7 @@ defmodule Minga.Tool.Manager do
                 |> Map.put(:failed, Map.put(state.failed, name, reason_str))
 
               entry = Map.fetch!(state.outputs, name)
+              state = bump_version(state)
 
               broadcast(state, :tool_install_failed, %{
                 name: name,
@@ -632,6 +655,7 @@ defmodule Minga.Tool.Manager do
           |> Map.put(:failed, Map.put(state.failed, name, reason_str))
 
         entry = Map.fetch!(state.outputs, name)
+        state = bump_version(state)
 
         broadcast(state, :tool_install_failed, %{
           name: name,
@@ -785,6 +809,8 @@ defmodule Minga.Tool.Manager do
     for {name, entry} <- state.update_results,
         do: :ets.insert(state.table, {{:update, name}, entry})
 
+    state = bump_version(state)
+
     results =
       state.update_results
       |> Enum.map(fn {name, entry} -> {name, entry.installation.version, entry.latest} end)
@@ -904,6 +930,7 @@ defmodule Minga.Tool.Manager do
   @spec start_install_task(Recipe.t(), State.t()) :: State.t()
   defp start_install_task(recipe, state) do
     name = recipe.name
+    state = bump_version(state)
     broadcast(state, :tool_install_started, %{name: name})
     log_message(state, "Installing #{recipe.label}...")
 
@@ -1162,6 +1189,21 @@ defmodule Minga.Tool.Manager do
   @spec broadcast(State.t(), atom(), map()) :: :ok
   defp broadcast(state, topic, payload) do
     Minga.Events.broadcast(topic, payload, state.events)
+  end
+
+  @spec bump_version(State.t()) :: State.t()
+  defp bump_version(%State{} = state) do
+    rev = state.rev + 1
+    :ets.insert(state.table, {:version, {state.epoch, rev}})
+    %{state | rev: rev}
+  end
+
+  @spec new_epoch() :: pos_integer()
+  defp new_epoch do
+    case :crypto.strong_rand_bytes(8) do
+      <<0::64>> -> new_epoch()
+      <<epoch::64>> -> epoch
+    end
   end
 
   @spec log_message(State.t(), String.t()) :: :ok

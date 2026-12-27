@@ -28,11 +28,22 @@ defmodule Minga.Git.Tracker do
 
   # ── Client API ─────────────────────────────────────────────────────────
 
+  @typedoc "Monotonic store version carrying a fresh non-zero 64-bit random epoch and revision."
+  @type version :: {pos_integer(), pos_integer()}
+
   @doc "Starts the git tracker."
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
     {name, opts} = Keyword.pop(opts, :name, __MODULE__)
     GenServer.start_link(__MODULE__, opts, name: name)
+  end
+
+  @doc "Returns the current `{epoch, rev}` version in `O(1)` via `:ets.lookup_element/4`, or `nil` if unavailable."
+  @spec version(atom()) :: version() | nil
+  def version(registry_table \\ @registry_table) do
+    :ets.lookup_element(registry_table, :version, 2, nil)
+  rescue
+    ArgumentError -> nil
   end
 
   @doc """
@@ -70,17 +81,25 @@ defmodule Minga.Git.Tracker do
   @spec put_mapping(pid(), pid(), atom()) :: true
   def put_mapping(buffer_pid, git_pid, registry_table \\ @registry_table)
       when is_pid(buffer_pid) and is_pid(git_pid) do
-    if :ets.whereis(registry_table) == :undefined do
-      :ets.new(registry_table, [:named_table, :public, :set, read_concurrency: true])
-    end
+    if registry_table == @registry_table and is_pid(Process.whereis(__MODULE__)) do
+      GenServer.call(__MODULE__, {:put_mapping, buffer_pid, git_pid})
+    else
+      if :ets.whereis(registry_table) == :undefined do
+        :ets.new(registry_table, [:named_table, :public, :set, read_concurrency: true])
+      end
 
-    :ets.insert(registry_table, {buffer_pid, git_pid})
+      :ets.insert(registry_table, {buffer_pid, git_pid})
+    end
   end
 
   @doc "Removes a buffer mapping from the registry."
   @spec remove_mapping(pid(), atom()) :: true
   def remove_mapping(buffer_pid, registry_table \\ @registry_table) when is_pid(buffer_pid) do
-    :ets.delete(registry_table, buffer_pid)
+    if registry_table == @registry_table and is_pid(Process.whereis(__MODULE__)) do
+      GenServer.call(__MODULE__, {:remove_mapping, buffer_pid})
+    else
+      :ets.delete(registry_table, buffer_pid)
+    end
   end
 
   # ── GenServer callbacks ────────────────────────────────────────────────
@@ -107,7 +126,9 @@ defmodule Minga.Git.Tracker do
            owner_monitors: %{pid() => reference()},
            events_registry: Events.registry(),
            registry_table: atom(),
-           project_server: GenServer.server()
+           project_server: GenServer.server(),
+           epoch: pos_integer(),
+           rev: pos_integer()
          }
 
   @impl true
@@ -116,13 +137,16 @@ defmodule Minga.Git.Tracker do
     events_registry = Keyword.get(opts, :events_registry, Events.default_registry())
     registry_table = Keyword.get(opts, :registry_table, @registry_table)
     project_server = Keyword.get(opts, :project_server, Minga.Project)
+    epoch = new_epoch()
 
     :ets.new(registry_table, [
       :named_table,
-      :public,
+      :protected,
       :set,
       read_concurrency: true
     ])
+
+    :ets.insert(registry_table, {:version, {epoch, 1}})
 
     Events.subscribe(:buffer_opened, events_registry)
     Events.subscribe(:buffer_saved, events_registry)
@@ -140,8 +164,24 @@ defmodule Minga.Git.Tracker do
        owner_monitors: %{},
        events_registry: events_registry,
        registry_table: registry_table,
-       project_server: project_server
+       project_server: project_server,
+       epoch: epoch,
+       rev: 1
      }}
+  end
+
+  @impl true
+  @spec handle_call(term(), GenServer.from(), tracker_state()) :: {:reply, true, tracker_state()}
+  def handle_call({:put_mapping, buffer_pid, git_pid}, _from, state) do
+    :ets.insert(state.registry_table, {buffer_pid, git_pid})
+    {:reply, true, bump_version(state)}
+  end
+
+  def handle_call({:remove_mapping, buffer_pid}, _from, state) do
+    existed? = :ets.member(state.registry_table, buffer_pid)
+    :ets.delete(state.registry_table, buffer_pid)
+    next = if existed?, do: bump_version(state), else: state
+    {:reply, true, next}
   end
 
   @impl true
@@ -300,6 +340,7 @@ defmodule Minga.Git.Tracker do
            ) do
       ensure_repo(git_root, target, state.project_server, state.events_registry)
       :ets.insert(state.registry_table, {buffer_pid, git_pid})
+      state = bump_version(state)
       GitBuffer.observe(git_pid, buffer_pid, observation, :cached_head)
 
       Events.broadcast(
@@ -331,8 +372,33 @@ defmodule Minga.Git.Tracker do
 
   @spec unregister_binding(tracker_state(), pid()) :: tracker_state()
   defp unregister_binding(state, buffer_pid) do
+    existed? = :ets.member(state.registry_table, buffer_pid)
     :ets.delete(state.registry_table, buffer_pid)
-    %{state | bindings: Map.delete(state.bindings, buffer_pid)}
+    state = %{state | bindings: Map.delete(state.bindings, buffer_pid)}
+    if existed?, do: bump_version(state), else: state
+  end
+
+  @spec bump_version(tracker_state()) :: tracker_state()
+  defp bump_version(state) do
+    rev = state.rev + 1
+    version = {state.epoch, rev}
+    :ets.insert(state.registry_table, {:version, version})
+
+    Events.broadcast(
+      :git_tracker_changed,
+      %Events.GitTrackerChangedEvent{version: version},
+      state.events_registry
+    )
+
+    %{state | rev: rev}
+  end
+
+  @spec new_epoch() :: pos_integer()
+  defp new_epoch do
+    case :crypto.strong_rand_bytes(8) do
+      <<0::64>> -> new_epoch()
+      <<epoch::64>> -> epoch
+    end
   end
 
   @spec release_binding(tracker_state(), binding()) :: tracker_state()

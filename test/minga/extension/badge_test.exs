@@ -122,4 +122,75 @@ defmodule Minga.Extension.BadgeTest do
       refute Map.has_key?(Badge.file_levels_map(ft), Path.expand("/tmp/string.ex"))
     end
   end
+
+  describe "single-writer ETS protection, versioning, and events" do
+    test "ETS tables are protected against external writes", %{file_table: ft, tab_table: tt} do
+      assert :ets.info(ft, :protection) == :protected
+      assert :ets.info(tt, :protection) == :protected
+
+      assert_raise ArgumentError, fn ->
+        :ets.insert(ft, {:rogue, :write})
+      end
+
+      assert_raise ArgumentError, fn ->
+        :ets.insert(tt, {:rogue, :write})
+      end
+    end
+
+    test "advances {epoch, rev} and broadcasts :extension_badges_changed after ETS commit" do
+      id = System.unique_integer([:positive])
+      table = :"badge_events_#{id}"
+      events = :"badge_bus_#{id}"
+      start_supervised!({Minga.Events, name: events})
+      start_supervised!({Badge, name: table, events_registry: events}, id: table)
+      :ok = Minga.Events.subscribe(:extension_badges_changed, events)
+
+      assert {epoch, 1} = Badge.version(table)
+      assert is_integer(epoch) and epoch > 0
+
+      :ok = Badge.set_file(table, :ext_a, "/tmp/heat.ex", level: 2)
+
+      assert_receive {:minga_event, :extension_badges_changed,
+                      %Minga.Events.ExtensionBadgesChangedEvent{
+                        version: {^epoch, 2},
+                        scope: :file
+                      }}
+
+      assert Badge.version(table) == {epoch, 2}
+      assert Badge.file_levels_map(table)[Path.expand("/tmp/heat.ex")] == 2
+
+      # Identical write is a no-op and does not advance rev or broadcast.
+      :ok = Badge.set_file(table, :ext_a, "/tmp/heat.ex", level: 2)
+      assert Badge.version(table) == {epoch, 2}
+      refute_received {:minga_event, :extension_badges_changed, _}
+
+      # Removing advances rev and broadcasts.
+      :ok = Badge.remove_file(table, :ext_a, "/tmp/heat.ex")
+
+      assert_receive {:minga_event, :extension_badges_changed,
+                      %Minga.Events.ExtensionBadgesChangedEvent{
+                        version: {^epoch, 3},
+                        scope: :file
+                      }}
+
+      assert Badge.version(table) == {epoch, 3}
+    end
+
+    test "allocates a fresh epoch on restart" do
+      table = :"badge_restart_#{System.unique_integer([:positive])}"
+      {:ok, first} = Badge.start_link(name: table)
+      {epoch1, 1} = Badge.version(table)
+
+      ref = Process.monitor(first)
+      GenServer.stop(first)
+      assert_receive {:DOWN, ^ref, :process, ^first, _reason}
+
+      {:ok, second} = Badge.start_link(name: table)
+      on_exit(fn -> if Process.alive?(second), do: GenServer.stop(second) end)
+
+      {epoch2, 1} = Badge.version(table)
+      assert is_integer(epoch2) and epoch2 > 0
+      assert epoch2 != epoch1
+    end
+  end
 end

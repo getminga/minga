@@ -428,6 +428,7 @@ defmodule MingaEditor do
     EventBus.subscribe(:load_user_themes, events_registry)
     EventBus.subscribe(:option_changed, events_registry)
     EventBus.subscribe(:extension_updates_available, events_registry)
+    EventBus.subscribe(:extension_badges_changed, events_registry)
     EventBus.subscribe(:extension_install_changed, events_registry)
     EventBus.subscribe(:extension_install_output, events_registry)
     state = MingaEditor.ExtensionInstallWorkflow.load(state)
@@ -2087,6 +2088,12 @@ defmodule MingaEditor do
 
   def handle_info(
         {:minga_event, :session_catalog_changed, %MingaAgent.SessionCatalog.ChangedEvent{}},
+        state
+      ),
+      do: {:noreply, schedule_render(state, 16)}
+
+  def handle_info(
+        {:minga_event, :extension_badges_changed, %Minga.Events.ExtensionBadgesChangedEvent{}},
         state
       ),
       do: {:noreply, schedule_render(state, 16)}

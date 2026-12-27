@@ -622,6 +622,63 @@ defmodule Minga.Git.TrackerTest do
     end
   end
 
+  describe "version/1 and single-writer protection" do
+    test "registry table is protected and version advances on binding changes", %{
+      events_registry: events_registry,
+      registry_table: table,
+      root: dir,
+      tracker: tracker
+    } do
+      assert :ets.info(table, :protection) == :protected
+
+      assert_raise ArgumentError, fn ->
+        :ets.insert(table, {self(), self()})
+      end
+
+      assert {epoch, 1} = Tracker.version(table)
+      assert is_integer(epoch) and epoch > 0
+
+      :ok = Events.subscribe(:git_tracker_changed, events_registry)
+
+      path = Path.join(dir, "tracker_version_#{System.unique_integer([:positive])}.ex")
+      File.write!(path, "x = 1\n")
+      GitStub.set_head(dir, Path.relative_to(path, dir), "x = 1\n")
+      buf = open_file(path, events_registry, tracker)
+
+      assert_receive {:minga_event, :git_tracker_changed,
+                      %Events.GitTrackerChangedEvent{version: {^epoch, 2}}}
+
+      assert Tracker.version(table) == {epoch, 2}
+      assert Tracker.tracked?(buf, table)
+    end
+
+    test "allocates a fresh epoch on restart" do
+      id = System.unique_integer([:positive])
+      events = :"tracker_restart_events_#{id}"
+      name = :"tracker_restart_#{id}"
+      table = :"tracker_restart_table_#{id}"
+      start_supervised!({Events, name: events})
+
+      {:ok, first} =
+        Tracker.start_link(name: name, events_registry: events, registry_table: table)
+
+      {epoch1, 1} = Tracker.version(table)
+
+      ref = Process.monitor(first)
+      GenServer.stop(first)
+      assert_receive {:DOWN, ^ref, :process, ^first, _reason}
+
+      {:ok, second} =
+        Tracker.start_link(name: name, events_registry: events, registry_table: table)
+
+      on_exit(fn -> if Process.alive?(second), do: GenServer.stop(second) end)
+
+      {epoch2, 1} = Tracker.version(table)
+      assert is_integer(epoch2) and epoch2 > 0
+      assert epoch2 != epoch1
+    end
+  end
+
   defp open_file(path, events_registry, tracker) do
     buf = start_supervised!({BufferProcess, file_path: path, events_registry: events_registry})
 

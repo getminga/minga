@@ -49,7 +49,9 @@ defmodule Minga.Extension.SdkContractTest do
       {:badges_for_path, 1} => :render_read,
       {:badges_for_path, 2} => :render_read,
       {:file_levels_map, 0} => :render_read,
-      {:file_levels_map, 1} => :render_read
+      {:file_levels_map, 1} => :render_read,
+      {:version, 0} => :render_read,
+      {:version, 1} => :render_read
     },
     Minga.Extension.Overlay => %{
       {:start_link, 1} => :lifecycle,

@@ -28,9 +28,15 @@ defmodule Minga.Session.ReviewIndex do
           | {:events_registry, Events.registry()}
           | {:swap_opts, [Recovery.option()]}
 
+  @typedoc "Monotonic store version carrying a fresh non-zero 64-bit random epoch and revision."
+  @type version :: {pos_integer(), pos_integer()}
+
   @typep state :: %{
            root: String.t(),
            table: :ets.tid(),
+           epoch: pos_integer(),
+           rev: pos_integer(),
+           files: [String.t()],
            events_registry: Events.registry(),
            swap_opts: [Recovery.option()]
          }
@@ -99,14 +105,27 @@ defmodule Minga.Session.ReviewIndex do
   end
 
   @doc """
+  The current `{epoch, rev}` version of the project review index, read in `O(1)` without copying file paths.
+
+  Returns `nil` when no index runs for `root`.
+  """
+  @spec version(String.t(), [option()]) :: version() | nil
+  def version(root, opts \\ []) when is_binary(root) do
+    case lookup(key(root), opts) do
+      {_pid, table} -> safe_lookup_element(table, 2, nil)
+      nil -> nil
+    end
+  end
+
+  @doc """
   The files of the project at `root` with unreviewed Minga changes, as absolute paths in sorted order.
 
-  Empty when no index runs for `root`. Reads without calling the index, so it is safe on the render path.
+  Empty when no index runs for `root`. Reads atomically from one ETS snapshot without sorting or calling the index, so it is safe on the render path.
   """
   @spec files(String.t(), [option()]) :: [String.t()]
   def files(root, opts \\ []) when is_binary(root) do
     case lookup(key(root), opts) do
-      {_pid, table} -> table |> safe_select() |> Enum.sort()
+      {_pid, table} -> safe_lookup_element(table, 3, [])
       nil -> []
     end
   end
@@ -115,7 +134,7 @@ defmodule Minga.Session.ReviewIndex do
   @spec count(String.t(), [option()]) :: non_neg_integer()
   def count(root, opts \\ []) when is_binary(root) do
     case lookup(key(root), opts) do
-      {_pid, table} -> safe_size(table)
+      {_pid, table} -> safe_lookup_element(table, 4, 0)
       nil -> 0
     end
   end
@@ -154,19 +173,19 @@ defmodule Minga.Session.ReviewIndex do
     end
   end
 
-  # The owner can exit between the lookup and the read; its list went with it.
-  @spec safe_select(:ets.tid()) :: [String.t()]
-  defp safe_select(table) do
-    :ets.select(table, [{{:"$1"}, [], [:"$1"]}])
+  # The owner can exit between the lookup and the read; its snapshot went with it.
+  @spec safe_lookup_element(:ets.tid(), pos_integer(), term()) :: term()
+  defp safe_lookup_element(table, pos, default) do
+    :ets.lookup_element(table, :snapshot, pos, default)
   rescue
-    ArgumentError -> []
+    ArgumentError -> default
   end
 
-  @spec safe_size(:ets.tid()) :: non_neg_integer()
-  defp safe_size(table) do
-    case :ets.info(table, :size) do
-      :undefined -> 0
-      size -> size
+  @spec new_epoch() :: pos_integer()
+  defp new_epoch do
+    case :crypto.strong_rand_bytes(8) do
+      <<0::64>> -> new_epoch()
+      <<epoch::64>> -> epoch
     end
   end
 
@@ -179,6 +198,8 @@ defmodule Minga.Session.ReviewIndex do
   @spec init({String.t(), [option()]}) :: {:ok, state()} | {:stop, term()}
   def init({root, opts}) do
     table = :ets.new(__MODULE__, [:set, :protected, read_concurrency: true])
+    epoch = new_epoch()
+    :ets.insert(table, {:snapshot, {epoch, 1}, [], 0})
 
     case Registry.register(Keyword.get(opts, :registry, @registry), root, table) do
       {:ok, _owner} ->
@@ -193,6 +214,9 @@ defmodule Minga.Session.ReviewIndex do
         state = %{
           root: root,
           table: table,
+          epoch: epoch,
+          rev: 1,
+          files: [],
           events_registry: events_registry,
           swap_opts: Keyword.get(opts, :swap_opts, [])
         }
@@ -221,8 +245,7 @@ defmodule Minga.Session.ReviewIndex do
   # The event names only the new path, so every listed file is read again: the old one may have lost its record.
   def handle_info({:minga_event, :buffer_path_changed, %Events.BufferEvent{path: path}}, state)
       when is_binary(path) do
-    listed = :ets.select(state.table, [{{:"$1"}, [], [:"$1"]}])
-    {:noreply, Enum.reduce([path | listed], state, &refresh(&2, &1))}
+    {:noreply, Enum.reduce([path | state.files], state, &refresh(&2, &1))}
   end
 
   def handle_info(_message, state), do: {:noreply, state}
@@ -232,44 +255,49 @@ defmodule Minga.Session.ReviewIndex do
     files =
       Recovery.unreviewed_files(Keyword.put(state.swap_opts, :scope, {:project, state.root}))
 
-    listed = :ets.select(state.table, [{{:"$1"}, [], [:"$1"]}])
-
-    if Enum.sort(listed) != files do
-      :ets.delete_all_objects(state.table)
-      :ets.insert(state.table, Enum.map(files, &{&1}))
-      announce(state)
+    if state.files != files do
+      commit_snapshot(state, files)
+    else
+      state
     end
-
-    state
   end
 
   @spec refresh(state(), String.t()) :: state()
   defp refresh(state, path) do
     if Recovery.in_project?(path, state.root),
-      do: update(state, path, Recovery.unreviewed_file?(path, state.swap_opts))
-
-    state
+      do: update(state, path, Recovery.unreviewed_file?(path, state.swap_opts)),
+      else: state
   end
 
-  @spec update(state(), String.t(), boolean()) :: :ok
+  @spec update(state(), String.t(), boolean()) :: state()
   defp update(state, path, unreviewed?) do
-    case {unreviewed?, :ets.member(state.table, path)} do
+    present? = path in state.files
+
+    case {unreviewed?, present?} do
       {true, false} ->
-        :ets.insert(state.table, {path})
-        announce(state)
+        commit_snapshot(state, Enum.sort([path | state.files]))
 
       {false, true} ->
-        :ets.delete(state.table, path)
-        announce(state)
+        commit_snapshot(state, List.delete(state.files, path))
 
       _unchanged ->
-        :ok
+        state
     end
   end
 
-  @spec announce(state()) :: :ok
-  defp announce(state) do
-    event = %ChangedEvent{root: state.root, count: :ets.info(state.table, :size)}
+  @spec commit_snapshot(state(), [String.t()]) :: state()
+  defp commit_snapshot(state, files) do
+    rev = state.rev + 1
+    count = length(files)
+    :ets.insert(state.table, {:snapshot, {state.epoch, rev}, files, count})
+    next = %{state | rev: rev, files: files}
+    announce(next, count)
+    next
+  end
+
+  @spec announce(state(), non_neg_integer()) :: :ok
+  defp announce(state, count) do
+    event = %ChangedEvent{root: state.root, count: count}
     Events.broadcast(:review_index_changed, event, state.events_registry)
   end
 end
