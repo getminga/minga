@@ -6,11 +6,8 @@ defmodule Minga.Help.Reference do
   Default arities resolve to the same entry as their full definition.
   """
 
-  alias Minga.Help.Reference.Builder
-
   @modules [Minga.API, Minga.Config]
   @format_version 1
-  @derive_from_code Mix.env() in [:dev, :test]
   @required [
     {"Minga.Config.command/3", "Minga.Config.command/3", "macro"},
     {"Minga.Config.bind/4", "Minga.Config.bind/4", "function"},
@@ -129,20 +126,31 @@ defmodule Minga.Help.Reference do
     if receipt == digest or receipt == digest <> "\n", do: JSON.decode(bytes), else: :error
   end
 
-  defp read_payload({:error, :enoent}, {:error, :enoent}, app, ebin, version) do
-    # A packaged test/dev build must also use its receipt.
-    # Mix's release launcher exports RELEASE_ROOT and a release tree has releases/ at its root.
-    if @derive_from_code and is_nil(System.get_env("RELEASE_ROOT")) and
-         not File.dir?(Path.expand("../../releases", app)) do
-      ebin |> Builder.build!(version) |> JSON.decode()
-    else
-      :error
-    end
-  rescue
-    _error in [ArgumentError, File.Error] -> :error
-  end
+  defp read_payload({:error, :enoent}, {:error, :enoent}, app, ebin, version),
+    do: derive_payload(app, ebin, version)
 
   defp read_payload(_json, _receipt, _app, _ebin, _version), do: :error
+
+  @spec derive_payload(Path.t(), Path.t(), String.t()) ::
+          {:ok, term()} | {:error, term()} | :error
+  if Mix.env() in [:dev, :test] do
+    alias Minga.Help.Reference.Builder
+
+    defp derive_payload(app, ebin, version) do
+      # A packaged test/dev build must also use its receipt.
+      # Mix's release launcher exports RELEASE_ROOT and a release tree has releases/ at its root.
+      if is_nil(System.get_env("RELEASE_ROOT")) and
+           not File.dir?(Path.expand("../../releases", app)) do
+        ebin |> Builder.build!(version) |> JSON.decode()
+      else
+        :error
+      end
+    rescue
+      _error in [ArgumentError, File.Error] -> :error
+    end
+  else
+    defp derive_payload(_app, _ebin, _version), do: :error
+  end
 
   @spec valid_entry?(term()) :: boolean()
   defp valid_entry?(%{

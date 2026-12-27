@@ -72,13 +72,13 @@ defmodule Minga.API do
   @spec content(editor()) :: {:ok, String.t()} | {:error, :no_buffer}
   def content(source \\ @default_editor)
 
-  def content(%CommandInput{} = input), do: CommandInput.content(input)
-
-  def content(editor) do
+  def content(editor) when is_pid(editor) or is_atom(editor) or is_tuple(editor) do
     with_buffer(editor, fn buf ->
       {:ok, Buffer.content(buf)}
     end)
   end
+
+  def content(input), do: CommandInput.content(input)
 
   @doc """
   Returns the live cursor position as `{line, col}`. Both coordinates are zero-based, and the column is a UTF-8 byte offset.
