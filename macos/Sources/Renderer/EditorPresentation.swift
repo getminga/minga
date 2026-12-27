@@ -437,11 +437,18 @@ package extension PromptProportionalMetrics {
     }
 
     @MainActor private static var tableCache: [CacheKey: CachedTable] = [:]
+    @MainActor private static let defaultFont: CTFont = NSFont.systemFont(ofSize: ConversationMetrics.proseFontSize, weight: .regular) as CTFont
+    @MainActor private static var lastDefaultMetrics: PromptProportionalMetrics?
 
     /// Measures exact decipoint advances for printable ASCII plus narrow/wide fallbacks using the composer font.
     @MainActor static func measure(rectWidth: CGFloat, font: CTFont? = nil) -> PromptProportionalMetrics? {
         guard rectWidth.isFinite, rectWidth >= 2 else { return nil }
-        let resolvedFont = font ?? (NSFont.systemFont(ofSize: ConversationMetrics.proseFontSize, weight: .regular) as CTFont)
+        // Leave a 2 pt safety margin so subpixel rounding never clips the last glyph or caret.
+        let widthDpt = UInt16(clamping: max(1, Int(floor(max(rectWidth - 2.0, 1.0) * 10.0))))
+        if font == nil, let cached = lastDefaultMetrics, cached.widthDpt == widthDpt {
+            return cached
+        }
+        let resolvedFont = font ?? defaultFont
         let key = CacheKey(
             fontName: CTFontCopyPostScriptName(resolvedFont) as String,
             fontSize: Int((CTFontGetSize(resolvedFont) * 100.0).rounded())
@@ -476,15 +483,17 @@ package extension PromptProportionalMetrics {
             tableCache[key] = built
             table = built
         }
-        // Leave a 2 pt safety margin so subpixel rounding never clips the last glyph or caret.
-        let widthDpt = UInt16(clamping: max(1, Int(floor(max(rectWidth - 2.0, 1.0) * 10.0))))
         let metrics = PromptProportionalMetrics(
             widthDpt: widthDpt,
             fallbackNarrowDpt: table.fallbackNarrowDpt,
             fallbackWideDpt: table.fallbackWideDpt,
             asciiAdvances: table.asciiAdvances
         )
-        return metrics.isValid ? metrics : nil
+        guard metrics.isValid else { return nil }
+        if font == nil {
+            lastDefaultMetrics = metrics
+        }
+        return metrics
     }
 }
 
