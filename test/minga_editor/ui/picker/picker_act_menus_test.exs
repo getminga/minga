@@ -396,7 +396,7 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
             {ProjectSource, "switch"},
             {CommandSource, "run"},
             {ThemeSource, "apply"},
-            {LanguageSource, "apply"},
+            {LanguageSource, "set"},
             {ProjectRemoveSource, "remove"},
             {OptionSource, "describe"},
             {BufferSource, "switch"},
