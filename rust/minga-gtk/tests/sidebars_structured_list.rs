@@ -547,13 +547,13 @@ fn exercise_surfaces() {
     );
 
     assert!(sent.borrow().contains(&(
-        StructuredListSurface::ExtensionSidebar as u8,
+        StructuredListSurface::ExtensionSidebar.to_wire(),
         10,
         b"refresh".to_vec(),
         0
     )));
     assert!(sent.borrow().contains(&(
-        StructuredListSurface::ExtensionSidebar as u8,
+        StructuredListSurface::ExtensionSidebar.to_wire(),
         10,
         b"pin".to_vec(),
         2
@@ -586,18 +586,8 @@ fn exercise_surfaces() {
     assert_eq!(
         sent.borrow().as_slice(),
         &[
-            (
-                StructuredListSurface::ExtensionSidebar as u8,
-                10,
-                b"act_menu".to_vec(),
-                2
-            ),
-            (
-                StructuredListSurface::ExtensionSidebar as u8,
-                10,
-                b"visit".to_vec(),
-                2
-            ),
+            (7u8, 10, b"act_menu".to_vec(), 2),
+            (7u8, 10, b"visit".to_vec(), 2),
         ]
     );
 
@@ -745,7 +735,7 @@ fn exercise_surfaces() {
     assert_ne!(focused_sb.accessible_role(), gtk::AccessibleRole::Heading);
     focused_sb.emit_clicked();
     assert!(sent.borrow().iter().any(|(s, offer, _, _)| {
-        *s == StructuredListSurface::ExtensionSidebar as u8 && *offer == 10
+        *s == StructuredListSurface::ExtensionSidebar.to_wire() && *offer == 10
     }));
 
     assert_eq!(

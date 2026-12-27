@@ -418,13 +418,13 @@ fn exercise_drawers() {
         qf_sent.borrow().as_slice(),
         &[
             (
-                StructuredListSurface::Quickfix as u8,
+                StructuredListSurface::Quickfix.to_wire(),
                 99,
                 b"act_menu".to_vec(),
                 1
             ),
             (
-                StructuredListSurface::Quickfix as u8,
+                StructuredListSurface::Quickfix.to_wire(),
                 99,
                 b"visit".to_vec(),
                 1

@@ -114,7 +114,7 @@ impl Actions {
             cb(offer);
         }
         self.sink.action(GuiAction::SurfaceAction {
-            surface_id: self.surface as u8,
+            surface_id: self.surface.to_wire(),
             offer,
             action_id,
             row_id,
@@ -136,7 +136,7 @@ impl Actions {
             return;
         }
         self.sink.action(GuiAction::SurfaceActionPayload {
-            surface_id: self.surface as u8,
+            surface_id: self.surface.to_wire(),
             offer,
             action_id,
             row_id,
