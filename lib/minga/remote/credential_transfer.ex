@@ -22,6 +22,7 @@ defmodule Minga.Remote.CredentialTransfer do
           | :cleared
           | :still_configured_via_env
           | :still_configured
+          | :daemon_unverified
           | :daemon_unreachable
           | :daemon_unsupported
 
@@ -75,7 +76,12 @@ defmodule Minga.Remote.CredentialTransfer do
            ),
          {:ok, install} <- transfer_secret_in_sensitive_process(plan, script, pinned_opts) do
       {daemon_verification, daemon_usable?, env_override?} =
-        verify_daemon_after_install(plan.target, plan.provider, pinned_opts)
+        verify_daemon_after_install(
+          plan.target,
+          plan.provider,
+          install.credentials_path,
+          pinned_opts
+        )
 
       Minga.Log.info(
         :distribution,
@@ -109,7 +115,12 @@ defmodule Minga.Remote.CredentialTransfer do
          {:ok, output} <- run_strict_ssh(plan.target, script, nil, pinned_opts),
          {:ok, removal} <- CredentialScript.parse_remove_output(output) do
       {daemon_verification, still_via_env?} =
-        verify_daemon_after_removal(plan.target, plan.provider, pinned_opts)
+        verify_daemon_after_removal(
+          plan.target,
+          plan.provider,
+          removal.credentials_path,
+          pinned_opts
+        )
 
       Minga.Log.info(
         :distribution,
@@ -149,6 +160,9 @@ defmodule Minga.Remote.CredentialTransfer do
 
         :not_usable ->
           "Stored in remote credentials.json on #{res.server_name}, but the running daemon did not report #{res.label} as ready."
+
+        :daemon_unverified ->
+          "Stored in remote credentials.json on #{res.server_name}. Could not confirm that the running daemon reads that file. Your local login is unchanged."
 
         :daemon_unreachable ->
           "Stored in remote credentials.json on #{res.server_name}. Could not verify with the running daemon because it is not connected."
@@ -266,7 +280,7 @@ defmodule Minga.Remote.CredentialTransfer do
          {:ok, preflight} <- CredentialScript.parse_preflight_output(output) do
       daemon_status =
         if action == :send,
-          do: query_daemon_status(target, normalized_provider, opts),
+          do: query_daemon_status(target, normalized_provider, preflight.credentials_path, opts),
           else: :unreachable
 
       {:ok,
@@ -466,34 +480,42 @@ defmodule Minga.Remote.CredentialTransfer do
     ArgumentError -> :ok
   end
 
-  @spec query_daemon_status(Target.t(), String.t(), keyword()) :: Plan.daemon_status()
-  defp query_daemon_status(%Target{server_entry: %{node: remote_node}} = target, provider, opts) do
+  @spec query_daemon_status(Target.t(), String.t(), String.t(), keyword()) :: Plan.daemon_status()
+  defp query_daemon_status(
+         %Target{server_entry: %{node: remote_node}} = target,
+         provider,
+         expected_path,
+         opts
+       ) do
     case Keyword.get(opts, :daemon_status_fun) do
       fun when is_function(fun, 2) ->
         fun.(remote_node, provider)
 
       nil ->
         case call_daemon(target, :credential_status, [provider], 5_000, opts) do
-          {:ok, %{source: :env}} -> :configured_env
-          {:ok, %{source: :file}} -> :configured_file
-          {:ok, %{configured?: false}} -> :unconfigured
+          {:ok, %{credentials_path: ^expected_path, source: :env}} -> :configured_env
+          {:ok, %{credentials_path: ^expected_path, source: :file}} -> :configured_file
+          {:ok, %{credentials_path: ^expected_path, configured?: false}} -> :unconfigured
           _other -> :unreachable
         end
     end
   end
 
-  @spec verify_daemon_after_install(Target.t(), String.t(), keyword()) ::
+  @spec verify_daemon_after_install(Target.t(), String.t(), String.t(), keyword()) ::
           {daemon_verification(), boolean(), boolean()}
-  defp verify_daemon_after_install(target, provider, opts) do
+  defp verify_daemon_after_install(target, provider, expected_path, opts) do
     case reload_daemon(target, provider, opts) do
-      {:ok, %{configured?: true, env_overrides_file?: true}} ->
+      {:ok, %{credentials_path: ^expected_path, configured?: true, env_overrides_file?: true}} ->
         {:usable_via_env_override, true, true}
 
-      {:ok, %{configured?: true}} ->
+      {:ok, %{credentials_path: ^expected_path, configured?: true}} ->
         {:usable, true, false}
 
-      {:ok, %{configured?: false}} ->
+      {:ok, %{credentials_path: ^expected_path, configured?: false}} ->
         {:not_usable, false, false}
+
+      {:ok, _unmatched_or_missing_path} ->
+        {:daemon_unverified, false, false}
 
       {:error, :daemon_unsupported} ->
         {:daemon_unsupported, false, false}
@@ -503,15 +525,27 @@ defmodule Minga.Remote.CredentialTransfer do
     end
   end
 
-  @spec verify_daemon_after_removal(Target.t(), String.t(), keyword()) ::
+  @spec verify_daemon_after_removal(Target.t(), String.t(), String.t(), keyword()) ::
           {daemon_verification(), boolean()}
-  defp verify_daemon_after_removal(target, provider, opts) do
+  defp verify_daemon_after_removal(target, provider, expected_path, opts) do
     case reload_daemon(target, provider, opts) do
-      {:ok, %{configured?: false}} -> {:cleared, false}
-      {:ok, %{configured?: true, source: :env}} -> {:still_configured_via_env, true}
-      {:ok, %{configured?: true}} -> {:still_configured, false}
-      {:error, :daemon_unsupported} -> {:daemon_unsupported, false}
-      {:error, _reason} -> {:daemon_unreachable, false}
+      {:ok, %{credentials_path: ^expected_path, configured?: false}} ->
+        {:cleared, false}
+
+      {:ok, %{credentials_path: ^expected_path, configured?: true, source: :env}} ->
+        {:still_configured_via_env, true}
+
+      {:ok, %{credentials_path: ^expected_path, configured?: true}} ->
+        {:still_configured, false}
+
+      {:ok, _unmatched_or_missing_path} ->
+        {:daemon_unverified, false}
+
+      {:error, :daemon_unsupported} ->
+        {:daemon_unsupported, false}
+
+      {:error, _reason} ->
+        {:daemon_unreachable, false}
     end
   end
 

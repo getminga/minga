@@ -18,7 +18,7 @@ defmodule MingaEditor.UI.Prompt.RemoteCredentialConfirm do
 
   @impl true
   @spec label() :: String.t()
-  def label, do: "Confirm remote provider credential change? (y/n): "
+  def label, do: "Confirm remote provider credential change?"
 
   @doc "Builds the secret-free confirmation prompt for the current `%Plan{}` state, preserving the full SSH host key fingerprint."
   @spec label(Plan.t()) :: String.t()
@@ -29,7 +29,7 @@ defmodule MingaEditor.UI.Prompt.RemoteCredentialConfirm do
     fit_with_server(
       "Send #{plan.label} API key to ",
       plan.host_trust.server_name,
-      " (#{plan.host_trust.primary_fingerprint}; #{existing})? Grants API access; local login unchanged. (y/n): "
+      " (#{plan.host_trust.primary_fingerprint}; #{existing})? Grants API access; local login unchanged."
     )
   end
 
@@ -37,7 +37,7 @@ defmodule MingaEditor.UI.Prompt.RemoteCredentialConfirm do
     fit_with_server(
       "Replace existing #{plan.label} credential on ",
       plan.host_trust.server_name,
-      " (#{plan.host_trust.primary_fingerprint})? Overwrites remote copy only. (y/n): "
+      " (#{plan.host_trust.primary_fingerprint})? Overwrites remote copy only."
     )
   end
 
@@ -45,7 +45,7 @@ defmodule MingaEditor.UI.Prompt.RemoteCredentialConfirm do
     fit_with_server(
       "Remove stored #{plan.label} credential from ",
       plan.host_trust.server_name,
-      " (#{plan.host_trust.primary_fingerprint})? Local login unchanged. (y/n): "
+      " (#{plan.host_trust.primary_fingerprint})? Local login unchanged."
     )
   end
 
@@ -99,7 +99,7 @@ defmodule MingaEditor.UI.Prompt.RemoteCredentialConfirm do
     case Plan.confirm(plan) do
       {:ok, %Plan{state: :pending_replacement} = next_plan} ->
         PromptUI.open(state, __MODULE__,
-          kind: :confirm,
+          kind: :review_confirm,
           label: label(next_plan),
           context: %{plan: next_plan, transfer_opts: transfer_opts}
         )
@@ -131,7 +131,7 @@ defmodule MingaEditor.UI.Prompt.RemoteCredentialConfirm do
     NoticeWorkflow.publish(state, msg)
   end
 
-  # In PromptUI `kind: :confirm`, pressing `y`/`Y` or activating "Yes" invokes `on_submit` with `""`.
+  # In PromptUI `kind: :review_confirm`, activating "Yes" invokes `on_submit` with `""`.
   @spec confirmed?(String.t()) :: boolean()
   defp confirmed?(text) when is_binary(text) do
     normalized = text |> String.trim() |> String.downcase()

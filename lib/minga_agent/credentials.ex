@@ -30,6 +30,7 @@ defmodule MingaAgent.Credentials do
   alias MingaAgent.Credentials.Binding
   alias MingaAgent.InferenceRoute.Credential, as: RouteCredential
   alias MingaAgent.OAuth, as: OAuthFile
+  alias MingaAgent.Tools.SandboxPolicy
 
   @typedoc "Owner-visible credential readiness."
   @type readiness :: :checking | :configured | :unconfigured
@@ -49,13 +50,14 @@ defmodule MingaAgent.Credentials do
   @typedoc "Status entry for a single provider."
   @type provider_status :: ProviderStatus.t()
 
-  @typedoc "Secret-free status detail for one provider, including file storage vs environment precedence."
+  @typedoc "Secret-free status detail for one provider, including file storage vs environment precedence and canonical credentials file path."
   @type single_provider_status :: %{
           provider: provider(),
           configured?: boolean(),
           source: key_source(),
           stored_in_file?: boolean(),
-          env_overrides_file?: boolean()
+          env_overrides_file?: boolean(),
+          credentials_path: String.t()
         }
 
   @credentials_filename "credentials.json"
@@ -502,7 +504,9 @@ defmodule MingaAgent.Credentials do
         configured?: configured?,
         source: if(configured?, do: :oauth, else: nil),
         stored_in_file?: configured?,
-        env_overrides_file?: false
+        env_overrides_file?: false,
+        credentials_path:
+          SandboxPolicy.canonical_path(Keyword.get(opts, :oauth_path, oauth_path()))
       }
     else
       stored = acquire_stored_credentials(opts)
@@ -514,7 +518,8 @@ defmodule MingaAgent.Credentials do
         configured?: source != nil,
         source: source,
         stored_in_file?: stored_in_file?,
-        env_overrides_file?: source == :env and stored_in_file?
+        env_overrides_file?: source == :env and stored_in_file?,
+        credentials_path: SandboxPolicy.canonical_path(credentials_path(opts))
       }
     end
   end

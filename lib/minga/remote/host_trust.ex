@@ -174,6 +174,8 @@ defmodule Minga.Remote.HostTrust do
       "-o",
       "GlobalKnownHostsFile=/dev/null",
       "-o",
+      "KnownHostsCommand=none",
+      "-o",
       "UserKnownHostsFile=#{kh_path}",
       "-o",
       "ConnectTimeout=15"

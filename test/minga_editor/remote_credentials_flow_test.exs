@@ -194,18 +194,46 @@ defmodule MingaEditor.RemoteCredentialsFlowTest do
     {after_prepare, _} =
       RemoteCredentialTransfer.apply(state, Outcome.completed(req, existing_plan))
 
-    assert {:prompt, %{prompt_ui: prompt_ui}} = after_prepare.shell_runtime.state.modal
+    assert {:prompt, %{prompt_ui: %{kind: :review_confirm, generation: gen1} = prompt_ui}} =
+             after_prepare.shell_runtime.state.modal
+
+    assert gen1 > 0
     assert prompt_ui.label =~ "SHA256:verifiedHostKeyFingerprint123456"
     assert prompt_ui.label =~ "existing remote key present"
     refute prompt_ui.label =~ @secret_value
 
-    {after_yes, nil} = PromptUI.handle_key(after_prepare, ?y, 0)
-    assert {:prompt, %{prompt_ui: replace_ui}} = after_yes.shell_runtime.state.modal
+    # Raw `y` key events do not confirm a `:review_confirm` prompt.
+    {after_raw_y, nil} = PromptUI.handle_key(after_prepare, ?y, 0)
+    assert {:prompt, %{prompt_ui: %{generation: ^gen1}}} = after_raw_y.shell_runtime.state.modal
+
+    after_yes = PromptUI.activate(after_prepare, gen1, "Yes")
+
+    assert {:prompt, %{prompt_ui: %{kind: :review_confirm, generation: gen2} = replace_ui}} =
+             after_yes.shell_runtime.state.modal
+
+    assert gen2 > 0 and gen2 != gen1
     assert replace_ui.context.plan.state == :pending_replacement
     assert replace_ui.label =~ "Replace existing Anthropic credential on devbox"
 
+    # A repeated raw `y` or stale activation carrying the first prompt's generation cannot confirm replacement.
+    {after_repeat_y, nil} = PromptUI.handle_key(after_yes, ?y, 0)
+
+    assert {:prompt, %{prompt_ui: %{generation: ^gen2}}} =
+             after_repeat_y.shell_runtime.state.modal
+
+    after_stale_yes = PromptUI.activate(after_yes, gen1, "Yes")
+
+    assert {:prompt, %{prompt_ui: %{generation: ^gen2}}} =
+             after_stale_yes.shell_runtime.state.modal
+
     {after_esc, nil} = PromptUI.handle_key(after_yes, 27, 0)
     assert after_esc.shell_runtime.state.notice.message =~ "Cancelled replacing Anthropic"
+
+    # Activating the replacement prompt's own generation reaches execution.
+    after_confirm_replace = PromptUI.activate(after_yes, gen2, "Yes")
+
+    assert after_confirm_replace.shell_runtime.state.notice.message =~
+             "Remote credential transfer is unavailable in this session."
 
     # Long server_name preserves the full verified SSH host key fingerprint.
     long_plan = %{

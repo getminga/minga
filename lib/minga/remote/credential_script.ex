@@ -11,11 +11,23 @@ defmodule Minga.Remote.CredentialScript do
           remote_os: String.t(),
           remote_config_dir: String.t(),
           remote_data_dir: String.t(),
+          credentials_path: String.t(),
           existing_in_file?: boolean()
         }
 
-  @type install_outcome :: %{stored?: boolean(), provider: String.t(), existed_before?: boolean()}
-  @type remove_outcome :: %{removed?: boolean(), provider: String.t(), existed_before?: boolean()}
+  @type install_outcome :: %{
+          stored?: boolean(),
+          provider: String.t(),
+          existed_before?: boolean(),
+          credentials_path: String.t()
+        }
+
+  @type remove_outcome :: %{
+          removed?: boolean(),
+          provider: String.t(),
+          existed_before?: boolean(),
+          credentials_path: String.t()
+        }
 
   @valid_provider_regex ~r/^[a-z0-9_]+$/
 
@@ -83,11 +95,11 @@ defmodule Minga.Remote.CredentialScript do
       target = resolve_target(creds_file)
       data = read_map(target)
       val = data.get(provider)
-      print(json.dumps({"existing_in_file": isinstance(val, str) and len(val) > 0}))
+      print(json.dumps({"existing_in_file": isinstance(val, str) and len(val) > 0, "credentials_path": os.path.realpath(target)}))
       sys.exit(0)
 
   if mode == "remove" and not os.path.lexists(creds_file):
-      print(json.dumps({"removed": False, "provider": provider, "existed_before": False}))
+      print(json.dumps({"removed": False, "provider": provider, "existed_before": False, "credentials_path": os.path.realpath(creds_file)}))
       sys.exit(0)
 
   if mode == "install":
@@ -116,14 +128,14 @@ defmodule Minga.Remote.CredentialScript do
               fail(46, "replacement_confirmation_required")
           existing[provider] = key
           atomic_write(target, existing)
-          print(json.dumps({"stored": True, "provider": provider, "existed_before": existed}))
+          print(json.dumps({"stored": True, "provider": provider, "existed_before": existed, "credentials_path": os.path.realpath(target)}))
       else:
           if provider not in existing:
-              print(json.dumps({"removed": False, "provider": provider, "existed_before": False}))
+              print(json.dumps({"removed": False, "provider": provider, "existed_before": False, "credentials_path": os.path.realpath(target)}))
           else:
               del existing[provider]
               atomic_write(target, existing)
-              print(json.dumps({"removed": True, "provider": provider, "existed_before": True}))
+              print(json.dumps({"removed": True, "provider": provider, "existed_before": True, "credentials_path": os.path.realpath(target)}))
   finally:
       try:
           fcntl.flock(lock_fd, fcntl.LOCK_UN)
@@ -182,10 +194,11 @@ defmodule Minga.Remote.CredentialScript do
          "remote_os" => os,
          "remote_config_dir" => cfg,
          "remote_data_dir" => data,
+         "credentials_path" => creds_path,
          "existing_in_file" => existing
        }}
       when is_boolean(existing) ->
-        if Enum.all?([u, h, os, cfg, data], &non_empty_binary?/1) do
+        if Enum.all?([u, h, os, cfg, data, creds_path], &non_empty_binary?/1) do
           {:ok,
            %{
              remote_user: u,
@@ -193,6 +206,7 @@ defmodule Minga.Remote.CredentialScript do
              remote_os: os,
              remote_config_dir: cfg,
              remote_data_dir: data,
+             credentials_path: creds_path,
              existing_in_file?: existing
            }}
         else
@@ -212,9 +226,22 @@ defmodule Minga.Remote.CredentialScript do
           {:ok, install_outcome()} | {:error, :invalid_install_output}
   def parse_install_output(output) when is_binary(output) do
     case decode_last_json_line(output) do
-      {:ok, %{"stored" => stored, "provider" => provider, "existed_before" => existed}}
-      when is_boolean(stored) and is_binary(provider) and is_boolean(existed) ->
-        {:ok, %{stored?: stored, provider: provider, existed_before?: existed}}
+      {:ok,
+       %{
+         "stored" => stored,
+         "provider" => provider,
+         "existed_before" => existed,
+         "credentials_path" => creds_path
+       }}
+      when is_boolean(stored) and is_binary(provider) and is_boolean(existed) and
+             is_binary(creds_path) and creds_path != "" ->
+        {:ok,
+         %{
+           stored?: stored,
+           provider: provider,
+           existed_before?: existed,
+           credentials_path: creds_path
+         }}
 
       _other ->
         {:error, :invalid_install_output}
@@ -226,9 +253,22 @@ defmodule Minga.Remote.CredentialScript do
           {:ok, remove_outcome()} | {:error, :invalid_remove_output}
   def parse_remove_output(output) when is_binary(output) do
     case decode_last_json_line(output) do
-      {:ok, %{"removed" => removed, "provider" => provider, "existed_before" => existed}}
-      when is_boolean(removed) and is_binary(provider) and is_boolean(existed) ->
-        {:ok, %{removed?: removed, provider: provider, existed_before?: existed}}
+      {:ok,
+       %{
+         "removed" => removed,
+         "provider" => provider,
+         "existed_before" => existed,
+         "credentials_path" => creds_path
+       }}
+      when is_boolean(removed) and is_binary(provider) and is_boolean(existed) and
+             is_binary(creds_path) and creds_path != "" ->
+        {:ok,
+         %{
+           removed?: removed,
+           provider: provider,
+           existed_before?: existed,
+           credentials_path: creds_path
+         }}
 
       _other ->
         {:error, :invalid_remove_output}

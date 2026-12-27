@@ -131,7 +131,7 @@ defmodule MingaEditor.Effects.RemoteCredentialTransfer do
     Enum.each(Plan.summary_lines(plan), &safe_api_message/1)
 
     PromptUI.open(state, RemoteCredentialConfirm,
-      kind: :confirm,
+      kind: :review_confirm,
       label: RemoteCredentialConfirm.label(plan),
       context: %{plan: plan, transfer_opts: Keyword.put(opts, :transfer_module, mod)}
     )

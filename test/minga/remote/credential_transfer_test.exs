@@ -15,6 +15,8 @@ defmodule Minga.Remote.CredentialTransferTest do
   alias MingaAgent.InferenceRoute.SetupAction
   alias MingaAgent.InferenceRoute.Spec, as: InferenceRouteSpec
   alias MingaAgent.OAuth
+  alias MingaAgent.RemoteAPI
+  alias MingaAgent.Tools.SandboxPolicy
 
   @moduletag :tmp_dir
 
@@ -99,6 +101,8 @@ defmodule Minga.Remote.CredentialTransferTest do
   end
 
   defp transfer_opts(env, overrides \\ []) do
+    expected_path = SandboxPolicy.canonical_path(env.remote_creds_path)
+
     [
       config_dir: env.local_xdg,
       config_path: env.servers_path,
@@ -112,7 +116,8 @@ defmodule Minga.Remote.CredentialTransferTest do
            configured?: true,
            source: :file,
            stored_in_file?: true,
-           env_overrides_file?: false
+           env_overrides_file?: false,
+           credentials_path: expected_path
          }}
       end
     ]
@@ -145,6 +150,7 @@ defmodule Minga.Remote.CredentialTransferTest do
             "UpdateHostKeys=no",
             "VerifyHostKeyDNS=no",
             "GlobalKnownHostsFile=/dev/null",
+            "KnownHostsCommand=none",
             "UserKnownHostsFile=#{env.known_hosts}"
           ] do
         assert expected in args
@@ -501,6 +507,7 @@ defmodule Minga.Remote.CredentialTransferTest do
          %{tmp_dir: dir} do
       env = setup_env(dir)
       test_pid = self()
+      expected_path = SandboxPolicy.canonical_path(env.remote_creds_path)
 
       connect_opts =
         [
@@ -524,7 +531,8 @@ defmodule Minga.Remote.CredentialTransferTest do
                 configured?: false,
                 source: nil,
                 stored_in_file?: false,
-                env_overrides_file?: false
+                env_overrides_file?: false,
+                credentials_path: expected_path
               }
 
             n, MingaAgent.RemoteAPI, :reload_credentials, ["anthropic"], _ ->
@@ -536,7 +544,8 @@ defmodule Minga.Remote.CredentialTransferTest do
                  configured?: true,
                  source: :file,
                  stored_in_file?: true,
-                 env_overrides_file?: false
+                 env_overrides_file?: false,
+                 credentials_path: expected_path
                }}
           end
         ]
@@ -571,7 +580,8 @@ defmodule Minga.Remote.CredentialTransferTest do
                configured?: false,
                source: nil,
                stored_in_file?: false,
-               env_overrides_file?: false
+               env_overrides_file?: false,
+               credentials_path: expected_path
              }}
           end
         )
@@ -594,6 +604,54 @@ defmodule Minga.Remote.CredentialTransferTest do
 
       assert {:ok, @secret_key, :file} =
                Credentials.resolve("anthropic", config_dir: env.local_xdg, env: %{})
+    end
+
+    test "reports daemon verification as unverified when the daemon reads a different config directory or cannot confirm its path",
+         %{tmp_dir: dir} do
+      env = setup_env(dir)
+      daemon_xdg = Path.join(dir, "daemon_service_xdg")
+      File.mkdir_p!(daemon_xdg)
+      :ok = Credentials.store("anthropic", @existing_remote_key, config_dir: daemon_xdg)
+      daemon_opts = [config_dir: daemon_xdg, env: %{}, oauth_identity_probe: fn -> nil end]
+
+      mismatch_opts =
+        transfer_opts(env,
+          daemon_reload_fun: fn _node, provider ->
+            RemoteAPI.reload_credentials(provider, daemon_opts)
+          end
+        )
+
+      assert {:ok, plan} = CredentialTransfer.prepare("devbox", "anthropic", mismatch_opts)
+      assert {:ok, confirmed} = Plan.confirm(plan)
+      assert {:ok, result} = CredentialTransfer.execute(confirmed, mismatch_opts)
+
+      assert result.stored? == true
+      assert result.daemon_usable? == false
+      assert result.daemon_verification == :daemon_unverified
+      msg = CredentialTransfer.format_result(result)
+      assert msg =~ "Stored in remote credentials.json on devbox."
+      assert msg =~ "Could not confirm that the running daemon reads that file"
+      refute msg =~ "active on the running daemon"
+
+      assert {:ok, @existing_remote_key, :file} =
+               Credentials.resolve("anthropic", config_dir: daemon_xdg, env: %{})
+
+      # Missing credentials_path from daemon also stays unverified rather than claiming active.
+      missing_path_opts =
+        transfer_opts(env,
+          daemon_reload_fun: fn _node, "anthropic" ->
+            {:ok, %{provider: "anthropic", configured?: true, source: :file}}
+          end
+        )
+
+      assert {:ok, rm_plan} =
+               CredentialTransfer.prepare_removal("devbox", "anthropic", missing_path_opts)
+
+      assert {:ok, rm_confirmed} = Plan.confirm(rm_plan)
+      assert {:ok, rm_result} = CredentialTransfer.execute(rm_confirmed, missing_path_opts)
+      assert rm_result.removed? == true
+      assert rm_result.daemon_verification == :daemon_unverified
+      assert rm_result.daemon_still_configured_via_env? == false
     end
   end
 end
