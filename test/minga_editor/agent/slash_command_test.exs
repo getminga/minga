@@ -979,6 +979,78 @@ defmodule MingaEditor.Agent.SlashCommandTest do
       assert after_stop_state.shell_runtime.state.notice.message == "Available skills (1):"
     end
 
+    test "/skills queries a remote session off the editor process instead of using the desktop project_root",
+         %{tmp_dir: dir} do
+      desktop_dir = Path.join(dir, "desktop")
+      remote_dir = Path.join(dir, "remote")
+
+      File.mkdir_p!(Path.join(desktop_dir, ".agents/skills/desktop-only"))
+
+      File.write!(Path.join(desktop_dir, ".agents/skills/desktop-only/SKILL.md"), """
+      ---
+      name: desktop-only
+      description: Desktop skill
+      ---
+
+      Desktop instructions.
+      """)
+
+      File.mkdir_p!(Path.join(remote_dir, ".agents/skills/remote-only"))
+
+      File.write!(Path.join(remote_dir, ".agents/skills/remote-only/SKILL.md"), """
+      ---
+      name: remote-only
+      description: Remote skill
+      ---
+
+      Remote instructions.
+      """)
+
+      session =
+        start_session(remote_dir,
+          provider: MingaAgent.Providers.Native,
+          provider_opts: [project_root: remote_dir],
+          working_folder: {:folder, remote_dir}
+        )
+
+      id = "remote-skills-#{System.unique_integer([:positive])}"
+      remote = MingaEditor.State.Conversation.RemoteSession.new("remote", id, :connected)
+
+      state =
+        mock_state(session: session, id: id)
+        |> MingaEditor.State.Conversations.update(id, fn conv ->
+          conv
+          |> MingaEditor.State.Conversation.in_project(desktop_dir)
+          |> MingaEditor.State.Conversation.set_remote_session(remote)
+        end)
+
+      assert {:ok, ^state} = SlashCommand.execute(state, "/skills")
+      assert_receive {:agent_event, ^session, {:skills_report, result} = payload}
+
+      reported_state = MingaEditor.Agent.Events.dispatch(state, session, payload)
+      assert {:ok, skills, _active} = result
+      assert Enum.any?(skills, &(&1.name == "remote-only"))
+      refute Enum.any?(skills, &(&1.name == "desktop-only"))
+      assert reported_state.shell_runtime.state.notice.message == "Available skills (1):"
+
+      assert Enum.any?(Session.messages(session), fn
+               {:system, text, :info} ->
+                 text =~ "/skill:remote-only" and not (text =~ "/skill:desktop-only")
+
+               _ ->
+                 false
+             end)
+
+      GenServer.stop(session)
+
+      assert {:ok, ^state} = SlashCommand.execute(state, "/skills")
+      assert_receive {:agent_event, ^session, {:skills_report, {:error, :unavailable}} = err}
+      unavailable_state = MingaEditor.Agent.Events.dispatch(state, session, err)
+
+      assert unavailable_state.shell_runtime.state.notice.message ==
+               "Remote skills list is unavailable."
+    end
+
     test "/trust list summarizes trusted tools", %{tmp_dir: dir} do
       session = start_session(dir)
       :ok = Session.set_tool_trust(session, "shell", :session)

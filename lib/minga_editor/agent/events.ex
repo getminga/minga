@@ -288,6 +288,16 @@ defmodule MingaEditor.Agent.Events do
     end
   end
 
+  def dispatch(%EditorState{} = state, session_pid, {:skills_report, result}) do
+    if session_pid == MingaEditor.State.Conversations.session(state) do
+      state
+      |> MingaEditor.Agent.SlashCommand.apply_skills_report(session_pid, result)
+      |> MingaEditor.schedule_render(16)
+    else
+      state
+    end
+  end
+
   def dispatch(
         %EditorState{} = state,
         session_pid,

@@ -1512,9 +1512,67 @@ defmodule MingaEditor.Agent.SlashCommand do
 
   @spec do_skills(state()) :: state()
   defp do_skills(state) do
-    root = skills_project_root(state)
-    summary = Skills.summary(root)
-    emit_system_message(state, summary)
+    case remote_skills_session(state) do
+      session when is_pid(session) ->
+        request_remote_skills(session)
+        state
+
+      nil ->
+        root = skills_project_root(state)
+        summary = Skills.summary(root)
+        emit_system_message(state, summary)
+    end
+  end
+
+  @doc "Publishes a skills report received asynchronously from a remote session."
+  @spec apply_skills_report(state(), pid(), {:ok, [map()], [String.t()]} | {:error, term()}) ::
+          state()
+  def apply_skills_report(state, session, result) when is_pid(session) do
+    {message, level} =
+      case result do
+        {:ok, skills, _active} when is_list(skills) ->
+          {Skills.format_summary(skills), :info}
+
+        {:error, _reason} ->
+          {"Remote skills list is unavailable.", :error}
+      end
+
+    deliver_system_message(state, session, message, level)
+    publish_first_line(state, message)
+  end
+
+  @spec remote_skills_session(state()) :: pid() | nil
+  defp remote_skills_session(%MingaEditor.State{last_conversation: id} = state)
+       when is_binary(id) do
+    case Conversations.fetch(state, id) do
+      {:ok, %{remote_session: remote, session: session}}
+      when not is_nil(remote) and is_pid(session) ->
+        session
+
+      _ ->
+        nil
+    end
+  end
+
+  defp remote_skills_session(_state), do: nil
+
+  @spec request_remote_skills(pid()) :: :ok
+  defp request_remote_skills(session) do
+    editor = self()
+
+    _ =
+      Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, fn ->
+        result =
+          try do
+            Session.list_skills(session)
+          catch
+            :exit, _ -> {:error, :unavailable}
+          end
+
+        send(editor, {:agent_event, session, {:skills_report, result}})
+      end)
+
+    :ok
   end
 
   @spec skills_project_root(state()) :: String.t() | nil

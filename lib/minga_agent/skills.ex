@@ -124,15 +124,23 @@ defmodule MingaAgent.Skills do
   """
   @spec summary(String.t() | nil) :: String.t()
   def summary(project_root \\ nil) do
-    skills = discover(project_root)
+    project_root
+    |> discover()
+    |> format_summary()
+  end
 
-    if skills == [] do
-      "No skills found. Create skills in #{global_skills_dir()}/, .agents/skills/, or .minga/skills/."
-    else
-      header = "Available skills (#{Enum.count(skills)}):\n"
-      lines = Enum.map_join(skills, "\n", &format_skill_line/1)
-      header <> lines
-    end
+  @doc """
+  Formats a pre-discovered list of skills into the `/skills` summary text.
+  """
+  @spec format_summary([skill()]) :: String.t()
+  def format_summary([]) do
+    "No skills found. Create skills in #{global_skills_dir()}/, .agents/skills/, or .minga/skills/."
+  end
+
+  def format_summary(skills) do
+    header = "Available skills (#{Enum.count(skills)}):\n"
+    lines = Enum.map_join(skills, "\n", &format_skill_line/1)
+    header <> lines
   end
 
   @spec format_skill_line(skill()) :: String.t()
