@@ -101,6 +101,49 @@ defmodule Minga.Tool.ManagerTest do
       refute Manager.installed?(:gopls)
     end
 
+    test "retains bounded install output capped at 200 lines and ignores late progress after finish" do
+      Events.subscribe(:tool_install_progress)
+      Stub.set_install_result({:error, "checksum mismatch"})
+      gate_ref = Stub.block_next_install()
+      assert :ok = Manager.install(:gopls)
+      assert_receive {:install_blocked, ^gate_ref, install_pid, :gopls}
+
+      {:ok, initial} = Manager.install_output(:gopls)
+      {_owner, attempt} = initial.run
+      pid = Process.whereis(Manager)
+
+      # Send more than 200 progress messages while installing and verify the cap + event {run, seq}.
+      for i <- 1..225 do
+        send(pid, {:tool_install_progress, :gopls, attempt, :downloading, "line #{i}"})
+      end
+
+      {:ok, capped} = Manager.install_output(:gopls)
+      assert length(capped.lines) == Manager.max_output_lines()
+      assert List.last(capped.lines) == "line 225"
+      refute "line 1" in capped.lines
+      assert capped.seq == initial.seq + 225
+
+      assert_receive {:minga_event, :tool_install_progress,
+                      %{name: :gopls, run: {_, ^attempt}, seq: seq, stage: :downloading}}
+
+      assert seq == initial.seq + 1
+
+      Stub.release_install(install_pid, gate_ref)
+      await_install(:gopls)
+
+      {:ok, failed} = Manager.install_output(:gopls)
+      assert failed.failed?
+      assert failed.stage == :failed
+      assert failed.reason == "checksum mismatch"
+
+      # A late progress message after finish cannot revert stage or message.
+      send(pid, {:tool_install_progress, :gopls, attempt, :downloading, "late line"})
+      {:ok, after_late} = Manager.install_output(:gopls)
+      assert after_late.stage == :failed
+      assert after_late.seq == failed.seq
+      refute "late line" in after_late.lines
+    end
+
     test "records install in stub history" do
       Stub.set_install_result({:ok, "1.0.0"})
       Manager.install(:stylua)
@@ -113,6 +156,17 @@ defmodule Minga.Tool.ManagerTest do
   describe "uninstall/1" do
     test "returns error for unknown tool" do
       assert {:error, :unknown_tool} = Manager.uninstall(:nonexistent_xyz)
+    end
+
+    test "returns error when uninstalling a tool that is currently installing" do
+      gate_ref = Stub.block_next_install()
+      assert :ok = Manager.install(:black)
+      assert_receive {:install_blocked, ^gate_ref, install_pid, :black}
+
+      assert {:error, :installing} = Manager.uninstall(:black)
+
+      Stub.release_install(install_pid, gate_ref)
+      await_install(:black)
     end
 
     test "uninstalls an installed tool" do

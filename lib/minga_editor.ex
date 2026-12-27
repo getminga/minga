@@ -3368,24 +3368,6 @@ defmodule MingaEditor do
   @spec dispatch_command(state(), Mode.command()) :: state()
   defdelegate dispatch_command(state, cmd), to: KeyDispatch
 
-  # ── Tool picker refresh ─────────────────────────────────────────────
-
-  @doc "Refreshes the tool manager picker items when the tool picker is currently open."
-  @spec maybe_refresh_tool_picker(state()) :: state()
-  def maybe_refresh_tool_picker(
-        %{
-          shell_runtime: %{
-            state: %{
-              modal: {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.Sources.Tool}}}
-            }
-          }
-        } = state
-      ) do
-    MingaEditor.PickerUI.refresh_items(state)
-  end
-
-  def maybe_refresh_tool_picker(state), do: state
-
   @spec resolve_git_root() :: String.t() | nil
   def resolve_git_root do
     resolve_git_root(Minga.Project.resolve_root())

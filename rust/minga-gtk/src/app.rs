@@ -1240,6 +1240,20 @@ impl Shell {
             ) {
                 return propagation;
             }
+            if !shell.committed_owner_blocks_panel_focus()
+                && let Some(propagation) = drawers::route_query_entry_key_press(
+                    &shell.list_drawers,
+                    || {
+                        if let Some(view) = shell.editor.active_view() {
+                            view.grab_focus();
+                        }
+                    },
+                    keyval,
+                    state,
+                )
+            {
+                return propagation;
+            }
             if let Some(propagation) = panels::route_panel_key_press(
                 shell.sidebar_panel.as_deref(),
                 shell.edit_timeline_panel.as_deref(),

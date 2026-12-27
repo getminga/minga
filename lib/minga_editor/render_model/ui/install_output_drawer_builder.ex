@@ -38,6 +38,10 @@ defmodule MingaEditor.RenderModel.UI.InstallOutputDrawerBuilder do
   # failed is the last run, which a retry has just queued again before the editor hears the installer's change.
   @spec stage(InstallJob.t() | nil, Drawer.t()) :: InstallOutputDrawer.stage()
   defp stage(_job, %Drawer{failed?: true}), do: :failed
+  defp stage(_job, %Drawer{source: :tool, stage: :downloading}), do: :downloading
+  defp stage(_job, %Drawer{source: :tool, stage: :ready}), do: :ready
+  defp stage(_job, %Drawer{source: :tool, stage: s}) when s != nil, do: :compiling
+  defp stage(_job, %Drawer{source: :tool}), do: :waiting
   defp stage(%InstallJob{stage: :failed}, _drawer), do: :waiting
   defp stage(%InstallJob{stage: stage}, _drawer), do: stage
   defp stage(nil, _drawer), do: :waiting

@@ -125,6 +125,13 @@ defmodule MingaEditor.Handlers.GuiActionHandler.AdmissionTest do
     assert blocked == picker_open
     assert ExtensionsDrawerWorkflow.shown(blocked) == nil
 
+    refute Admission.admits?(picker_open, {:surface_action, 3, 1, "filter_updates", 0})
+
+    refute Admission.admits?(
+             picker_open,
+             {:surface_action_payload, 3, 1, "set_query", 0, 0, "go"}
+           )
+
     _dialog_state =
       GuiActionHandler.dispatch(picker_open, {:execute_command, "open_file_dialog"})
 

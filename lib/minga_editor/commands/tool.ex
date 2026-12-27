@@ -3,18 +3,15 @@ defmodule MingaEditor.Commands.Tool do
   Commands for the tool manager: install, uninstall, update, list, and manage.
 
   Provides `:ToolInstall`, `:ToolUninstall`, `:ToolUpdate`, `:ToolList`,
-  and `:tool_manage` (picker UI) commands.
+  and `:tool_manage` (Tools drawer) commands.
   """
 
   use MingaEditor.Commands.Provider
 
-  alias MingaEditor.PickerUI
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Shell.Traditional.ToolsDrawerWorkflow
   alias MingaEditor.State, as: EditorState
   alias Minga.Tool.Manager, as: ToolManager
-  alias MingaEditor.UI.Picker.Sources.Tool, as: PickerSource
-  alias MingaEditor.UI.Picker.Sources.ToolUninstall, as: UninstallPickerSource
-  alias MingaEditor.UI.Picker.Sources.ToolUpdate, as: UpdatePickerSource
 
   @type state :: EditorState.t()
 
@@ -82,23 +79,11 @@ defmodule MingaEditor.Commands.Tool do
 
   @doc "Executes a tool management command."
   @spec execute(state(), atom()) :: state()
-  def execute(state, :tool_install), do: open_manage_picker(state)
+  def execute(state, :tool_install), do: ToolsDrawerWorkflow.open(state, :all)
 
-  def execute(state, :tool_uninstall) do
-    if ToolManager.all_installed() == [] do
-      NoticeWorkflow.publish(state, "No tools installed")
-    else
-      PickerUI.open(state, UninstallPickerSource)
-    end
-  end
+  def execute(state, :tool_uninstall), do: ToolsDrawerWorkflow.open(state, :installed)
 
-  def execute(state, :tool_update) do
-    if ToolManager.all_installed() == [] do
-      NoticeWorkflow.publish(state, "No tools installed")
-    else
-      PickerUI.open(state, UpdatePickerSource)
-    end
-  end
+  def execute(state, :tool_update), do: ToolsDrawerWorkflow.open(state, :updates)
 
   def execute(state, :tool_list) do
     installed = ToolManager.all_installed()
@@ -118,13 +103,5 @@ defmodule MingaEditor.Commands.Tool do
     end
   end
 
-  def execute(state, :tool_manage), do: open_manage_picker(state)
-
-  # Opening the tool picker starts a fresh update check. The Manager replies at once and runs the lookups
-  # outside its mailbox; the picker refreshes when `:tool_update_check_complete` arrives.
-  @spec open_manage_picker(state()) :: state()
-  defp open_manage_picker(state) do
-    :ok = ToolManager.check_updates()
-    PickerUI.open(state, PickerSource)
-  end
+  def execute(state, :tool_manage), do: ToolsDrawerWorkflow.open(state, :all)
 end

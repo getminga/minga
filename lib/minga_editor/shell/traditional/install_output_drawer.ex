@@ -19,8 +19,13 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawer do
   @typedoc "A line's id within its offer, from 1."
   @type line_id :: pos_integer()
 
+  @typedoc "Which subsystem owns the install output shown in this drawer."
+  @type source :: :extension | :tool
+
   @type t :: %__MODULE__{
           name: atom(),
+          source: source(),
+          stage: atom() | nil,
           offer: offer(),
           run: InstallJob.run(),
           seq: non_neg_integer(),
@@ -43,6 +48,8 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawer do
     :offer,
     :run,
     :lines,
+    source: :extension,
+    stage: nil,
     seq: 0,
     first_id: 1,
     count: 0,
@@ -63,10 +70,14 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawer do
       when is_atom(name) and is_integer(offer) and offer > 0 and is_reference(installer) and
              is_integer(attempt) and is_integer(seq) and is_binary(text) do
     max_bytes = Keyword.get(opts, :max_bytes, InstallOutputLines.max_bytes())
+    source = Keyword.get(opts, :source, :extension)
+    stage = Keyword.get(opts, :stage, nil)
 
     append(
       %__MODULE__{
         name: name,
+        source: source,
+        stage: stage,
         offer: offer,
         run: run,
         seq: seq,
@@ -76,6 +87,10 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawer do
       text
     )
   end
+
+  @doc "Updates the live stage displayed in the header for tool install output."
+  @spec set_stage(t(), atom() | nil) :: t()
+  def set_stage(%__MODULE__{} = drawer, stage), do: %{drawer | stage: stage}
 
   @doc "Adds output chunk `seq` of `run`, unless it belongs to another run or the drawer already has it."
   @spec output(t(), InstallJob.run(), pos_integer(), binary()) :: t()
@@ -91,6 +106,8 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawer do
       when is_integer(offer) and offer > 0 and is_reference(installer) and is_integer(attempt),
       do: %__MODULE__{
         name: drawer.name,
+        source: drawer.source,
+        stage: if(drawer.source == :tool, do: :installing, else: nil),
         offer: offer,
         run: run,
         lines: :queue.new(),
