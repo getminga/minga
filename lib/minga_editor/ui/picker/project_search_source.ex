@@ -192,7 +192,7 @@ defmodule MingaEditor.UI.Picker.ProjectSearchSource do
 
   def on_action(:open_split, item, state) do
     state
-    |> MingaEditor.Commands.Movement.execute(:split_vertical)
+    |> Source.split_vertical_focused()
     |> then(&on_select(item, &1))
   end
 

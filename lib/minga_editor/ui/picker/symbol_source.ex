@@ -78,11 +78,9 @@ defmodule MingaEditor.UI.Picker.SymbolSource do
         %{workspace: %{buffers: %{active: buffer}}} = state
       )
       when is_pid(buffer) do
-    focused = focus_new_split(state)
-
     case Buffer.move_to_at_marker(buffer, marker, position) do
-      :ok -> MingaEditor.WindowFocus.remember_active_cursor(focused)
-      _stale -> focused
+      :ok -> MingaEditor.WindowFocus.remember_active_cursor(state)
+      _stale -> state
     end
   end
 
@@ -105,7 +103,7 @@ defmodule MingaEditor.UI.Picker.SymbolSource do
       when is_pid(buffer) do
     if Target.focus(state) == source do
       state
-      |> MingaEditor.Commands.Movement.execute(:split_vertical)
+      |> Source.split_vertical_focused()
       |> then(&on_open_split(item, &1))
     else
       state
@@ -127,22 +125,6 @@ defmodule MingaEditor.UI.Picker.SymbolSource do
   end
 
   defp active_buffer_path(_state), do: nil
-
-  @spec focus_new_split(EditorState.t()) :: EditorState.t()
-  defp focus_new_split(
-         %{workspace: %{windows: %{active: active_id, next_id: next_id, map: map}}} = state
-       ) do
-    new_id = next_id - 1
-
-    if new_id != active_id and Map.has_key?(map, new_id) do
-      case MingaEditor.WindowFocus.focus_result(state, new_id) do
-        {:ok, focused} -> focused
-        {:error, _reason} -> state
-      end
-    else
-      state
-    end
-  end
 
   @spec format_candidate(Symbol.t(), {Target.focus(), Buffer.Process.overwrite_marker()}) ::
           Item.t()

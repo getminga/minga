@@ -683,6 +683,61 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
       assert after_menu.workspace.windows.map[new_win2].cursor == {3, 2}
       assert Minga.Buffer.cursor(after_menu.workspace.buffers.active) == {3, 2}
     end
+
+    @tag :tmp_dir
+    test "ProjectSearchSource and LocationSource Open in split focus the new split on the target file while keeping the original pane unchanged",
+         %{tmp_dir: tmp_dir} do
+      target_file = Path.join(tmp_dir, "target.ex")
+      File.write!(target_file, "line 0\nline 1\ndef found_it, do: :ok\nline 3\n")
+
+      # ProjectSearchSource via Act Menu "Open in split"
+      state = TestHelpers.base_state(content: "original content\nsecond line\n")
+      orig_win = state.workspace.windows.active
+      orig_buf = state.workspace.buffers.active
+
+      search_item = %Item{
+        id: %{file: target_file, line: 3, col: 4, text: "def found_it, do: :ok"},
+        label: "target.ex:3"
+      }
+
+      opened = open_custom_picker(state, ProjectSearchSource, [search_item])
+      menu_state = PickerUI.handle_key(opened, ?., @ctrl)
+      menu = ActMenuWorkflow.current(menu_state) |> ActMenu.model()
+      split_row = Enum.find(menu.rows, &(&1.label == "Open in split"))
+      assert split_row != nil
+
+      after_search = ActMenuWorkflow.click(menu_state, menu.id, split_row.id)
+      assert map_size(after_search.workspace.windows.map) == 2
+      new_win = after_search.workspace.windows.active
+      assert new_win != orig_win
+      assert {:buffer, ^orig_buf} = after_search.workspace.windows.map[orig_win].content
+      assert after_search.workspace.windows.map[orig_win].cursor == {0, 0}
+
+      {:buffer, target_buf} = after_search.workspace.windows.map[new_win].content
+      assert target_buf != orig_buf
+      assert Minga.Buffer.file_path(target_buf) == target_file
+      assert Minga.Buffer.cursor(target_buf) == {2, 4}
+
+      # LocationSource via ⌃V (:picker_open_split)
+      state2 = TestHelpers.base_state(content: "original content\nsecond line\n")
+      orig_win2 = state2.workspace.windows.active
+      orig_buf2 = state2.workspace.buffers.active
+
+      loc_item = %Item{id: {target_file, 2, 4}, label: "target.ex:3:5"}
+      opened2 = open_custom_picker(state2, LocationSource, [loc_item])
+      after_loc = PickerUI.handle_key(opened2, ?v, @ctrl)
+
+      assert map_size(after_loc.workspace.windows.map) == 2
+      new_win2 = after_loc.workspace.windows.active
+      assert new_win2 != orig_win2
+      assert {:buffer, ^orig_buf2} = after_loc.workspace.windows.map[orig_win2].content
+      assert after_loc.workspace.windows.map[orig_win2].cursor == {0, 0}
+
+      {:buffer, target_buf2} = after_loc.workspace.windows.map[new_win2].content
+      assert target_buf2 != orig_buf2
+      assert Minga.Buffer.file_path(target_buf2) == target_file
+      assert Minga.Buffer.cursor(target_buf2) == {2, 4}
+    end
   end
 
   describe "AgentRetainedOutputSource Copy output confirmed-copy flow" do

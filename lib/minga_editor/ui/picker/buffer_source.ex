@@ -150,7 +150,7 @@ defmodule MingaEditor.UI.Picker.BufferSource do
 
   def on_action(:open_split, item, state) do
     state
-    |> MingaEditor.Commands.Movement.execute(:split_vertical)
+    |> MingaEditor.UI.Picker.Source.split_vertical_focused()
     |> then(&on_select(item, &1))
   end
 

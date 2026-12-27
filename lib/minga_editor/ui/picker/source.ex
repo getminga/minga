@@ -479,6 +479,34 @@ defmodule MingaEditor.UI.Picker.Source do
       else: on_select(module, item, state, source)
   end
 
+  @doc """
+  Splits the active window vertically and focuses the newly created split pane.
+
+  `:split_vertical` leaves the original window active, so picker split actions use this helper to ensure the destination buffer or location opens in the new split pane while the original pane keeps its buffer and cursor.
+  """
+  @spec split_vertical_focused(EditorState.t()) :: EditorState.t()
+  def split_vertical_focused(%EditorState{} = state) do
+    state
+    |> MingaEditor.Commands.Movement.execute(:split_vertical)
+    |> focus_new_split()
+  end
+
+  @spec focus_new_split(EditorState.t()) :: EditorState.t()
+  defp focus_new_split(
+         %{workspace: %{windows: %{active: active_id, next_id: next_id, map: map}}} = state
+       ) do
+    new_id = next_id - 1
+
+    if new_id != active_id and Map.has_key?(map, new_id) do
+      case WindowFocus.focus_result(state, new_id) do
+        {:ok, focused} -> focused
+        {:error, _reason} -> state
+      end
+    else
+      state
+    end
+  end
+
   @doc "Returns whether a source completes the highlighted item into the query."
   @spec completes?(module()) :: boolean()
   def completes?(module), do: exported?(module, :complete, 2)

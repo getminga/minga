@@ -1290,7 +1290,7 @@ defmodule MingaEditor.PickerUI do
           state
           |> restore_picker_origin()
           |> close()
-          |> MingaEditor.Commands.Movement.execute(:split_vertical)
+          |> Source.split_vertical_focused()
 
         case DirectorySource.open_split(item, split_state, context) do
           {:ok, opened} -> opened
@@ -1308,7 +1308,7 @@ defmodule MingaEditor.PickerUI do
         state
         |> restore_picker_origin()
         |> close()
-        |> MingaEditor.Commands.Movement.execute(:split_vertical)
+        |> Source.split_vertical_focused()
         |> then(&Source.on_open_split(source, item, &1, callback_source))
 
       _stay_open_or_reject ->

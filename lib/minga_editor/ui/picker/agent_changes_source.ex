@@ -131,7 +131,7 @@ defmodule MingaEditor.UI.Picker.AgentChangesSource do
 
   def on_action(:open_split, %Item{id: path}, state) when is_binary(path) do
     state
-    |> MingaEditor.Commands.Movement.execute(:split_vertical)
+    |> Source.split_vertical_focused()
     |> BufferRegistry.open_path_in_focused_window(path)
   end
 

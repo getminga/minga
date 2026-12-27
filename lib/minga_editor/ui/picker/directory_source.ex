@@ -385,7 +385,7 @@ defmodule MingaEditor.UI.Picker.DirectorySource do
     case FilesystemCandidate.resolve_file(candidate) do
       {:ok, _canonical_path} ->
         state
-        |> MingaEditor.Commands.Movement.execute(:split_vertical)
+        |> MingaEditor.UI.Picker.Source.split_vertical_focused()
         |> then(&on_open_split(item, &1))
 
       {:error, reason} ->

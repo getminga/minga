@@ -396,7 +396,7 @@ defmodule MingaEditor.UI.Picker.SwitcherSource do
 
   def on_action(:open_split, item, state) do
     state
-    |> MingaEditor.Commands.Movement.execute(:split_vertical)
+    |> Source.split_vertical_focused()
     |> then(&on_open_split(item, &1))
   end
 
