@@ -168,7 +168,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
     {model, %{editor: editor, renderer: renderer, output: output, cursor: cursor}}
   end
 
-  # A cold resident-capable window paints windowed first, then promotes. Both frames are needed to exercise steady-state resident reuse.
+  # A cold window paints in windowed mode first, then promotes. Two frames reach steady-state resident reuse.
   defp warm(state) do
     {_model, state} = build_frame(state)
     {_model, state} = build_frame(state)
@@ -3357,7 +3357,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
   end
 
   describe "frames drawn before the highlight follows the edits (#4475)" do
-    # Each colored line is painted with the capture of its repeated letter, so using a neighbor's records changes the color.
+    # Each letter has its own color, so a neighboring line's paint records are visibly wrong.
     @letters ["a", "b", "c"]
 
     defp lettered_state(wrap?, opts \\ []) do

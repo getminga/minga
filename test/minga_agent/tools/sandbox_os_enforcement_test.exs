@@ -405,7 +405,7 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
       wait
       """
 
-      # Opening both ends doesn't block. Keep the write end open without sending bytes so the child cannot pass the gate.
+      # Opening both ends doesn't block. Keep the writer open and silent so the child stays at the gate.
       File.open!(gate.path, [:read, :write, :raw], fn _gate_writer ->
         task =
           Task.async(fn ->
