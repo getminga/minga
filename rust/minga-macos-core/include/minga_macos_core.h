@@ -2519,6 +2519,36 @@ bool minga_core_frame_packet(
  */
 typedef struct MingaEditorSnapshot MingaEditorSnapshot;
 
+/** Opaque per-pane histories for one dispatcher. Confine access to a single serial queue or actor. */
+typedef struct MingaScrollEditHistory MingaScrollEditHistory;
+
+/** Creates a history; release it with `minga_scroll_edit_history_free`. */
+MingaScrollEditHistory *minga_scroll_edit_history_new(void);
+
+/** Frees a history. Safe with NULL. */
+void minga_scroll_edit_history_free(MingaScrollEditHistory *history);
+
+/** Discards all history for a pane that reset or closed. */
+void minga_scroll_edit_history_reset(MingaScrollEditHistory *history, uint16_t window_id);
+
+/** Records the transition to the pane's sequence in `snapshot`, borrowed only for this call. */
+void minga_scroll_edit_history_record(
+    MingaScrollEditHistory *history,
+    const MingaEditorSnapshot *snapshot,
+    uint16_t window_id,
+    uint64_t from_seq
+);
+
+/** Rebases a pending line, or clamps the original line when an exact chain is unavailable. */
+uint32_t minga_scroll_edit_history_rebase(
+    const MingaScrollEditHistory *history,
+    uint16_t window_id,
+    uint32_t line,
+    uint64_t from_seq,
+    uint64_t to_seq,
+    uint32_t max_fallback_line
+);
+
 /** What no single window owns. `cursor_shape` is the wire byte (0 block, 1 beam, 2 underline); a `has_*` flag false means no frame since the last keyframe sent the command (the cursor shape: since the connection began). The presentation target is the published frame's own, or none. */
 typedef struct MingaEditorChrome {
     bool has_cursor_shape;
@@ -2584,7 +2614,6 @@ typedef struct MingaEditorWindow {
     uint64_t anchor_row;
     uint64_t anchor_line;
     uint32_t last_text_line;
-    size_t source_line_shift_count;
     bool source_line_shifts_known;
     bool has_semantics;
 } MingaEditorWindow;
@@ -2671,15 +2700,6 @@ typedef struct MingaInlineObject {
     MingaBytes label;
     MingaBytes accessibility_label;
 } MingaInlineObject;
-
-/** One source-line shift the window's last row splice made, for rebasing a pending scroll line. */
-typedef struct MingaSourceLineShift {
-    uint32_t start_line;
-    uint32_t deleted_lines;
-    uint32_t inserted_lines;
-    uint32_t previous_last_text_line;
-    uint32_t new_last_text_line;
-} MingaSourceLineShift;
 
 /** What the last `gui_resident_semantics` left for a resident window. Rows are store indices; `selection_type` is the wire byte (0 when there is no selection). */
 typedef struct MingaResidentSemantics {
@@ -2904,9 +2924,6 @@ bool minga_editor_snapshot_document_highlight(const MingaEditorSnapshot *snapsho
 
 /** Writes line annotation `index` of window `window_id`. */
 bool minga_editor_snapshot_annotation(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaWindowAnnotation *out);
-
-/** Writes source-line shift `index` of window `window_id`'s last row splice. */
-bool minga_editor_snapshot_source_line_shift(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaSourceLineShift *out);
 
 /** Writes store row `index` of window `window_id`, hidden rows included. `text_ptr` borrows the row's text, zero-copy. */
 bool minga_editor_snapshot_row(const MingaEditorSnapshot *snapshot, uint16_t window_id, size_t index, MingaWindowRowView *out);

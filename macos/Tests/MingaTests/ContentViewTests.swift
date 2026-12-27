@@ -4085,7 +4085,7 @@ struct ContentViewTests {
         }
         #expect(seq2 > seq1)
 
-        // Frame 2 acks tick 1 (moving anchorTop 20 -> 21) alongside a same-line `0xA2` splice (`sourceLineShifts == []`).
+        // Frame 2 acks tick 1 (moving anchorTop 20 -> 21) alongside a same-line `0xA2` splice that shifts no lines.
         let sameLineEdit = GUIVisualRow(kind: .normal, rowId: 9001, bufLine: 2, contentHash: 9001, text: "edited", spans: [])
         let spliceMeta = residentScrollContent(rows: baseRows, anchorTop: 21, scrollAck: seq1, bufferSequence: 11)
         dispatcher.deliver(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
@@ -4140,7 +4140,7 @@ struct ContentViewTests {
         }
 
         // Frame 2: 0xA1 snapshot with disjoint canceling edits (+1 at line 2, -1 at line 35), shifting line 20 -> 21
-        // while `prefix..suffix` diff sees deletedLines == insertedLines and emits empty sourceLineShifts.
+        // without giving the frontend exact line shifts.
         var edited = Array(baseRows[0..<2])
         edited.append(GUIVisualRow(kind: .normal, rowId: 7001, bufLine: 2, contentHash: 7001, text: "ins", spans: []))
         for i in 2..<35 {
@@ -4182,6 +4182,7 @@ struct ContentViewTests {
         dispatcher.deliver(.commitFrame(frameSeq: 3, seq: 0))
 
         #expect(dispatcher.rebaseScrollLine(22, windowId: 1, fromBufferSequence: 10, toBufferSequence: 12, maxTextLine: 60) == 22)
+        #expect(dispatcher.rebaseScrollLine(22, windowId: 1, fromBufferSequence: 11, toBufferSequence: 12, maxTextLine: 60) == 23)
     }
 
     @Test("windowed fallback batches consume strictly by scrollAck without subtracting anchorTop edit shifts")

@@ -2,6 +2,7 @@
 //!
 //! A snapshot shares the committed model's windows and the chrome's `Arc`; taking one copies no row. It never changes, so the shell can read it on any thread, and a later frame replaces the session's model, not the snapshot. Every accessor is keyed by window id and returns false (or NULL, or 0) for a window the snapshot does not hold. Every byte pointer borrows from the snapshot and stays valid until `minga_editor_snapshot_free`. Row text is the model's checked UTF-8; every other string is the bytes the BEAM sent, unchecked.
 
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::sync::Arc;
@@ -10,6 +11,7 @@ use crate::state::Settled;
 use minga_frontend_core::Chrome;
 use minga_frontend_core::authorship::Authorship;
 use minga_frontend_core::chrome::{Gutter, WindowChrome};
+use minga_frontend_core::scroll::ScrollEditHistory;
 use minga_model::Committed;
 use minga_model::pure::rows::StoreMode;
 use minga_model::semantics::ResidentSemantics;
@@ -203,6 +205,120 @@ pub unsafe extern "C" fn minga_editor_snapshot_active_window_id(
 ) -> bool {
     // SAFETY: forwarded from the caller.
     unsafe { read_into(snapshot, out, |s| s.active_window_id) }
+}
+
+// --- Local scroll edit history ---
+
+/// One dispatcher's histories, keyed by pane. All access to a handle is serialized by the caller.
+pub struct MingaScrollEditHistory {
+    panes: HashMap<u16, ScrollEditHistory>,
+}
+
+/// Creates an empty history the caller owns and frees with `minga_scroll_edit_history_free`.
+#[unsafe(no_mangle)]
+pub extern "C" fn minga_scroll_edit_history_new() -> *mut MingaScrollEditHistory {
+    catch_unwind(|| {
+        Box::into_raw(Box::new(MingaScrollEditHistory {
+            panes: HashMap::new(),
+        }))
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+/// Frees a history. Safe with NULL.
+///
+/// # Safety
+/// If non-null, `history` must be owned by the caller, live and not in use.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_scroll_edit_history_free(history: *mut MingaScrollEditHistory) {
+    if !history.is_null() {
+        // SAFETY: the caller transfers ownership of the live handle.
+        drop(unsafe { Box::from_raw(history) });
+    }
+}
+
+/// Discards all history for a pane that reset or closed.
+///
+/// # Safety
+/// `history` must be NULL or a live, exclusively borrowed history.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_scroll_edit_history_reset(
+    history: *mut MingaScrollEditHistory,
+    window_id: u16,
+) {
+    // SAFETY: the caller guarantees exclusive access to the live handle or NULL.
+    if let Some(history) = unsafe { history.as_mut() } {
+        history.panes.remove(&window_id);
+    }
+}
+
+/// Records a transition to `window_id`'s sequence in this committed snapshot.
+/// Only resident exact splices carry known shifts. The snapshot is not retained.
+///
+/// # Safety
+/// `history` must be NULL or live and exclusively borrowed; `snapshot` must be NULL or live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_scroll_edit_history_record(
+    history: *mut MingaScrollEditHistory,
+    snapshot: *const MingaEditorSnapshot,
+    window_id: u16,
+    from_seq: u64,
+) {
+    // SAFETY: the caller guarantees live handles or NULL, and only this call writes the history.
+    unsafe {
+        with(snapshot, (), |snapshot| {
+            let Some((history, window, scroll)) = history.as_mut().and_then(|history| {
+                let window = snapshot.window(window_id)?;
+                Some((history, window, window.scroll_presentation()?))
+            }) else {
+                return;
+            };
+            let to_seq = scroll.buffer_sequence;
+            let pane = if to_seq > from_seq {
+                history
+                    .panes
+                    .entry(window_id)
+                    .or_insert_with(|| ScrollEditHistory::new(128))
+            } else if let Some(pane) = history.panes.get_mut(&window_id) {
+                pane
+            } else {
+                return;
+            };
+            let shifts = (window.mode() != StoreMode::Windowed
+                && window.source_line_shifts_known())
+            .then(|| window.source_line_shifts());
+            pane.record(from_seq, to_seq, shifts);
+        });
+    }
+}
+
+/// Rebases a pending line through committed edits, or clamps the original line when
+/// an exact chain is unavailable. An unchanged sequence returns the original line.
+///
+/// # Safety
+/// `history` must be NULL or live and not concurrently mutated or freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_scroll_edit_history_rebase(
+    history: *const MingaScrollEditHistory,
+    window_id: u16,
+    line: u32,
+    from_seq: u64,
+    to_seq: u64,
+    max_fallback_line: u32,
+) -> u32 {
+    if from_seq == to_seq {
+        return line;
+    }
+    let fallback = line.min(max_fallback_line);
+    catch_unwind(|| {
+        // SAFETY: the caller guarantees the handle is NULL or live and immutable during the call.
+        unsafe { history.as_ref() }
+            .and_then(|history| history.panes.get(&window_id))
+            .map_or(fallback, |pane| {
+                pane.rebase(line, from_seq, to_seq, max_fallback_line)
+            })
+    })
+    .unwrap_or(fallback)
 }
 
 // --- Editor-wide facts ---
@@ -453,7 +569,6 @@ pub struct MingaEditorWindow {
     pub anchor_row: u64,
     pub anchor_line: u64,
     pub last_text_line: u32,
-    pub source_line_shift_count: usize,
     pub source_line_shifts_known: bool,
     pub has_semantics: bool,
 }
@@ -555,17 +670,6 @@ pub struct MingaInlineObject {
     pub accessibility_label: MingaBytes,
 }
 
-/// One source-line shift the window's last row splice made, for rebasing a pending scroll line.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct MingaSourceLineShift {
-    pub start_line: u32,
-    pub deleted_lines: u32,
-    pub inserted_lines: u32,
-    pub previous_last_text_line: u32,
-    pub new_last_text_line: u32,
-}
-
 /// Writes window `window_id`'s scalars and list counts.
 ///
 /// # Safety
@@ -602,7 +706,6 @@ pub unsafe extern "C" fn minga_editor_snapshot_window(
                 document_highlight_count: window.document_highlights().len(),
                 annotation_count: window.annotations().len(),
                 last_text_line: window.last_text_line(),
-                source_line_shift_count: window.source_line_shifts().len(),
                 source_line_shifts_known: window.source_line_shifts_known(),
                 has_semantics: window.semantics().is_some(),
                 ..MingaEditorWindow::default()
@@ -850,32 +953,6 @@ pub unsafe extern "C" fn minga_editor_snapshot_annotation(
                 fg: a.fg,
                 bg: a.bg,
                 text: bytes(a.text.as_bytes()),
-            })
-        })
-    }
-}
-
-/// Writes source-line shift `index` of window `window_id`'s last row splice.
-///
-/// # Safety
-/// `snapshot` must be NULL or live; `out` must be writable or NULL.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_editor_snapshot_source_line_shift(
-    snapshot: *const MingaEditorSnapshot,
-    window_id: u16,
-    index: usize,
-    out: *mut MingaSourceLineShift,
-) -> bool {
-    // SAFETY: forwarded from the caller.
-    unsafe {
-        read_into(snapshot, out, |s| {
-            let shift = s.window(window_id)?.source_line_shifts().get(index)?;
-            Some(MingaSourceLineShift {
-                start_line: shift.start_line,
-                deleted_lines: shift.deleted_lines,
-                inserted_lines: shift.inserted_lines,
-                previous_last_text_line: shift.previous_last_text_line,
-                new_last_text_line: shift.new_last_text_line,
             })
         })
     }

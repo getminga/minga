@@ -178,7 +178,7 @@ fn immediate_subline_and_anchored_scroll_settles_on_explicit_ack() {
 }
 
 #[test]
-fn splice_edit_above_pending_scroll_rebases_target_so_text_stays() {
+fn consecutive_splice_edits_rebase_pending_scroll_so_text_stays() {
     let lines = [
         "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
     ];
@@ -233,8 +233,34 @@ fn splice_edit_above_pending_scroll_rebases_target_so_text_stays() {
 
     let outcome = vs.reconcile(&s2, s1.window().scroll_presentation());
     assert!(!outcome.reset_remainder);
-    assert_eq!(vs.pending().unwrap().anchor_line, 13);
-    assert_eq!(vs.pending_line_offset(&s2), 2);
+
+    // Frame 3 deletes a row between the committed anchor and the pending target.
+    // Nothing has been acknowledged: the original target moves from line 10 to 13 to 12.
+    let mut w3 = w2;
+    w3.geometry.as_mut().unwrap().viewport_total_lines = 18;
+    w3.geometry.as_mut().unwrap().viewport_total_visual_rows = 18;
+    w3.scroll_presentation.as_mut().unwrap().buffer_sequence = 12;
+    let cmd = rows_delta(
+        Some(&rows_delta_header(&w3)),
+        None,
+        Some(&SpliceList {
+            base_row_count: 19,
+            result_row_count: 18,
+            splices: vec![Splice {
+                start_index: 12,
+                delete_count: 1,
+                insert: Vec::new(),
+            }],
+        }),
+        &sections_of(&w3),
+    );
+    apply_frame(&mut model, 3, 2, vec![cmd]);
+    let s3 = source_of(&model, 1);
+
+    let outcome = vs.reconcile(&s3, s2.window().scroll_presentation());
+    assert!(!outcome.reset_remainder);
+    assert_eq!(vs.pending().unwrap().anchor_line, 12);
+    assert_eq!(vs.pending_line_offset(&s3), 1);
 }
 
 #[test]

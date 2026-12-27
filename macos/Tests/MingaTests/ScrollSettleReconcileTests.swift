@@ -6,6 +6,7 @@ import Foundation
 import CoreGraphics
 import simd
 import MingaProtocol
+import MingaRustCore
 
 @Suite("Scroll settle explicit scroll_ack reconciliation")
 @MainActor struct ScrollSettleReconcileTests {
@@ -62,34 +63,26 @@ import MingaProtocol
         #expect(content.scrollTarget(atVisibleRank: 2) == nil)
     }
 
-    @Test("GUISourceLineShift rebases pending lines across buffer edits and EOF contraction")
-    func sourceLineShiftRebasesPendingLine() {
-        let shift = GUISourceLineShift(startLine: 6, deletedLines: 0, insertedLines: 3, previousLastTextLine: 25)
-        #expect(shift.shiftedLine(4, newLastTextLine: 28) == 4)
-        #expect(shift.shiftedLine(6, newLastTextLine: 28) == 9)
-        #expect(shift.shiftedLine(20, newLastTextLine: 28) == 23)
-
-        let shrink = GUISourceLineShift(startLine: 18, deletedLines: 8, insertedLines: 0, previousLastTextLine: 25)
-        #expect(shrink.shiftedLine(25, newLastTextLine: 17) == 17)
+    private func scroll(bufferSequence: UInt64, overscanEndLine: UInt32) -> GUIScrollPresentation {
+        GUIScrollPresentation(
+            windowId: 1, resetRequired: false, anchorTop: 0, anchorLeft: 0, anchorVisualRowOffset: 0,
+            visibleStartLine: 0, visibleEndLine: 1, overscanStartLine: 0, overscanEndLine: overscanEndLine,
+            contentEpoch: 1, layoutGeneration: 1, bufferSequence: bufferSequence
+        )
     }
 
-    @Test("single-line EOF contraction via row splices emits a shift and clamps line 1 to 0, and a rows snapshot records none")
-    func singleLineEOFContractionEmitsShift() throws {
+    @Test("an exact splice rebases across EOF contraction while a rows snapshot falls back")
+    func singleLineEOFContractionRebasesOnlyExactSplice() throws {
         let initialRows = [
             GUIVisualRow(kind: .normal, rowId: 1, bufLine: 0, contentHash: 1, text: "a", spans: []),
             GUIVisualRow(kind: .normal, rowId: 2, bufLine: 1, contentHash: 2, text: "b", spans: []),
         ]
-        let scroll = GUIScrollPresentation(
-            windowId: 1, resetRequired: false, anchorTop: 0, anchorLeft: 0, anchorVisualRowOffset: 0,
-            visibleStartLine: 0, visibleEndLine: 1, overscanStartLine: 0, overscanEndLine: 1,
-            contentEpoch: 1, layoutGeneration: 1, isWrapped: false
-        )
         let base = GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: 1,
             cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rowStoreMode: .resident,
             rows: initialRows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
-            scrollPresentation: scroll
+            scrollPresentation: scroll(bufferSequence: 10, overscanEndLine: 1)
         )
         let contractedRow = GUIVisualRow(kind: .normal, rowId: 3, bufLine: 1, contentHash: 3, text: "", spans: [])
 
@@ -99,28 +92,30 @@ import MingaProtocol
             baseRowCount: 2, resultRowCount: 2,
             rowSplices: [GUIWindowRowSplice(startIndex: 1, deleteCount: 1, insertEntries: [.full(contractedRow)])],
             selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
-            lineAnnotations: [], paneGeometry: nil, cursorline: nil, scrollPresentation: scroll
+            lineAnnotations: [], paneGeometry: nil, cursorline: nil, scrollPresentation: scroll(bufferSequence: 11, overscanEndLine: 1)
         )
         let history = WindowHistory()
         let committedBase = try history.commit([.guiWindowContent(data: base)], after: nil)
         let spliced = try history.commit([.guiWindowRowsDelta(data: spliceDelta)], after: committedBase)
         #expect(spliced.lastTextSourceLine == 0)
-        #expect(spliced.sourceLineShifts.count == 1)
-        #expect(spliced.sourceLineShifts[0].shiftedLine(1, newLastTextLine: spliced.lastTextSourceLine) == 0)
+        var tracker = MingaScrollEditHistory()
+        tracker.record(snapshot: spliced.projection.snapshot, windowID: 1, fromBufferSequence: 10)
+        // A fallback bound of 1 distinguishes the splice's EOF clamp from fallback.
+        #expect(tracker.rebase(1, windowID: 1, fromBufferSequence: 10, toBufferSequence: 11, maxFallbackLine: 1) == 0)
 
         let snapshotDelta = GUIWindowRowsDelta(
             windowId: 1, contentEpoch: 1, cursorVisible: true,
             cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
             rows: [.reference(rowId: 1, contentHash: 1), .full(contractedRow)],
             selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
-            lineAnnotations: [], paneGeometry: nil, cursorline: nil, scrollPresentation: scroll
+            lineAnnotations: [], paneGeometry: nil, cursorline: nil, scrollPresentation: scroll(bufferSequence: 11, overscanEndLine: 1)
         )
         let snapshotted = try history.commit([.guiWindowRowsDelta(data: snapshotDelta)], after: committedBase)
         #expect(snapshotted.lastTextSourceLine == 0)
-        // A snapshot replaces the rows without saying what moved, so the core records no shifts and marks them unknown; scroll settling trusts only a splice's shifts.
         #expect(spliced.sourceLineShiftsKnown)
         #expect(!snapshotted.sourceLineShiftsKnown)
-        #expect(snapshotted.sourceLineShifts.isEmpty)
+        tracker.record(snapshot: snapshotted.projection.snapshot, windowID: 1, fromBufferSequence: 10)
+        #expect(tracker.rebase(1, windowID: 1, fromBufferSequence: 10, toBufferSequence: 11, maxFallbackLine: 1) == 1)
     }
 
     @Test("multi-splice 0xA2 batch with FinalNewline and viewport_rows = 1 threads sequential per-splice bounds")
@@ -138,17 +133,12 @@ import MingaProtocol
             viewport: GUIViewportSummary(top: 0, left: 0, rows: 1, cols: 80, totalLines: 3, visualRowOffset: 0, totalVisualRows: 3),
             gutterMetrics: GUIGutterMetrics(lineNumberWidth: 0, signColWidth: 0), hitRegions: []
         )
-        let scroll = GUIScrollPresentation(
-            windowId: 1, resetRequired: false, anchorTop: 0, anchorLeft: 0, anchorVisualRowOffset: 0,
-            visibleStartLine: 0, visibleEndLine: 1, overscanStartLine: 0, overscanEndLine: 2,
-            contentEpoch: 1, layoutGeneration: 1, isWrapped: false
-        )
         let base = GUIWindowContent(
             windowId: 1, fullRefresh: true, contentEpoch: 1,
             cursorRow: 0, cursorCol: 0, cursorShape: .block,
             rowStoreMode: .resident,
             rows: initialRows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
-            paneGeometry: geom, scrollPresentation: scroll
+            paneGeometry: geom, scrollPresentation: scroll(bufferSequence: 10, overscanEndLine: 2)
         )
 
         // Sub-splice 0 inserts "x" at row 0 (`stepOldLast=1 -> stepNewLast=2`).
@@ -163,31 +153,20 @@ import MingaProtocol
                 GUIWindowRowSplice(startIndex: 1, deleteCount: 1, insertEntries: []),
             ],
             selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
-            lineAnnotations: [], paneGeometry: geom, cursorline: nil, scrollPresentation: scroll
+            lineAnnotations: [], paneGeometry: geom, cursorline: nil, scrollPresentation: scroll(bufferSequence: 11, overscanEndLine: 2)
         )
         let history = WindowHistory()
         let next = try history.commit([.guiWindowRowsDelta(data: delta)], after: history.commit([.guiWindowContent(data: base)], after: nil))
-        #expect(next.sourceLineShifts.count == 2)
-        #expect(next.sourceLineShifts[0].previousLastTextLine == 1)
-        #expect(next.sourceLineShifts[0].newLastTextLine == 2)
-        #expect(next.sourceLineShifts[1].previousLastTextLine == 2)
-        #expect(next.sourceLineShifts[1].newLastTextLine == 1)
+        var tracker = MingaScrollEditHistory()
+        tracker.record(snapshot: next.projection.snapshot, windowID: 1, fromBufferSequence: 10)
 
-        // Tracked line 1 ("b", <= oldLast=1) shifts 1 -> 2 on splice 0, then clamps 2 -> 1 ("a") on splice 1
-        // because splice 1 knows stepOldLast=2 (instead of reusing batch-wide previousLastTextLine=1).
-        var line1: UInt32 = 1
-        for shift in next.sourceLineShifts {
-            line1 = shift.shiftedLine(line1, newLastTextLine: shift.newLastTextLine ?? next.lastTextSourceLine)
-        }
-        #expect(line1 == 1)
+        // "a" moves down. "b" shifts 1 -> 2, then clamps to the surviving "a" because
+        // the second splice knows that the first splice enlarged the text bound.
+        #expect(tracker.rebase(0, windowID: 1, fromBufferSequence: 10, toBufferSequence: 11, maxFallbackLine: 1) == 1)
+        #expect(tracker.rebase(1, windowID: 1, fromBufferSequence: 10, toBufferSequence: 11, maxFallbackLine: 1) == 1)
 
-        // Trailing empty row at line 2 (`oldLast + 1`, reachable with `viewport_rows == 1`) shifts 2 -> 3 -> 2
-        // without prematurely clamping onto line 1.
-        var line2: UInt32 = 2
-        for shift in next.sourceLineShifts {
-            line2 = shift.shiftedLine(line2, newLastTextLine: shift.newLastTextLine ?? next.lastTextSourceLine)
-        }
-        #expect(line2 == 2)
+        // The trailing empty row shifts 2 -> 3 -> 2 without clamping onto line 1.
+        #expect(tracker.rebase(2, windowID: 1, fromBufferSequence: 10, toBufferSequence: 11, maxFallbackLine: 1) == 2)
     }
 }
 
