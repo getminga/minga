@@ -15,6 +15,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   alias MingaEditor.Shell.Traditional.DiagnosticsDrawer, as: DiagnosticsOffer
   alias MingaEditor.Shell.Traditional.ExtensionsDrawer
   alias MingaEditor.Shell.Traditional.InstallOutputDrawer
+  alias MingaEditor.Shell.Traditional.McpSetupDrawer
   alias MingaEditor.Shell.Traditional.Observatory, as: ObservatoryState
   alias MingaEditor.Shell.Traditional.QuickfixDrawer
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
@@ -453,6 +454,189 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
       title: "No matching tools.",
       why: "Switch the filter to see all available tools.",
       actions: [%Action{id: "filter_all", label: "Show all tools", key: "a"}],
+      selected: 0
+    }
+  end
+
+  @doc "Builds the MCP Setup structured list on `surface_id: :install_output` without `FLAG_CONTIGUOUS_IDS`."
+  @spec build_mcp_setup(McpSetupDrawer.t() | nil, boolean()) :: StructuredList.t()
+  def build_mcp_setup(nil, _focused?), do: StructuredList.hidden(:install_output)
+
+  def build_mcp_setup(%McpSetupDrawer{} = drawer, focused?) do
+    {total, detected, connected} = McpSetupDrawer.counts(drawer)
+    connectable = McpSetupDrawer.connectable_ids(drawer)
+    failed = Enum.count(drawer.all_rows, &(&1.glyph == :failed))
+    {status, status_label, subtitle} = mcp_setup_summary(drawer, connected, connectable, failed)
+    rows = build_grouped_rows(drawer.rows, &mcp_setup_group_label/1)
+
+    %StructuredList{
+      surface_id: :install_output,
+      instance_id: 0,
+      placement: :drawer,
+      offer: drawer.offer,
+      focused?: focused?,
+      flags: @flag_selection_only_when_focused,
+      status: status,
+      status_label: status_label,
+      height_percent: 0,
+      selected_id: McpSetupDrawer.selected_id(drawer),
+      current_id: 0,
+      marked_id: 0,
+      anchor_id: 0,
+      resume_generation: 0,
+      scroll_sequence: 0,
+      title: "MCP Setup",
+      subtitle: subtitle,
+      footer_caption: "",
+      hints: [],
+      controls: mcp_setup_controls(drawer, total, detected, connected, connectable),
+      banner: nil,
+      empty: mcp_setup_empty(drawer, total),
+      first_retained_id: 0,
+      rows: rows
+    }
+  end
+
+  @spec mcp_setup_summary(McpSetupDrawer.t(), non_neg_integer(), [String.t()], non_neg_integer()) ::
+          {StructuredList.status(), String.t(), String.t()}
+  defp mcp_setup_summary(%McpSetupDrawer{loading?: true, all_rows: []}, _conn, _ready, _failed),
+    do: {:working, "Inspecting", "Inspecting external harnesses..."}
+
+  defp mcp_setup_summary(%McpSetupDrawer{} = drawer, connected, connectable, failed) do
+    parts =
+      [
+        if(connected > 0, do: "#{connected} connected"),
+        if(connectable != [], do: "#{length(connectable)} ready to connect"),
+        if(failed > 0, do: "◆ #{failed} failed"),
+        if(not drawer.mcp_server_enabled? and not drawer.loading?, do: ":mcp_server is :off")
+      ]
+      |> Enum.reject(&is_nil/1)
+
+    subtitle = Enum.join(parts, " · ")
+
+    cond do
+      drawer.loading? -> {:working, "Refreshing", subtitle}
+      drawer.error != nil -> {:error, "Error", drawer.error}
+      failed > 0 -> {:error, "#{failed} failed", subtitle}
+      true -> {:ready, "", subtitle}
+    end
+  end
+
+  @spec mcp_setup_group_label(McpSetupDrawer.group()) :: String.t()
+  defp mcp_setup_group_label(:detected), do: "Detected"
+  defp mcp_setup_group_label(:other), do: "Other"
+
+  @spec mcp_setup_controls(
+          McpSetupDrawer.t(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          [String.t()]
+        ) :: [Control.t()]
+  defp mcp_setup_controls(drawer, total, detected, connected, connectable) do
+    active = drawer.filter
+
+    filters = [
+      %Control{
+        kind: :filter,
+        label: "All (#{total})",
+        action_id: "filter_all",
+        accessibility_label: "Show all MCP harnesses",
+        flags: if(active == :all, do: @control_active, else: 0)
+      },
+      %Control{
+        kind: :filter,
+        label: "Detected (#{detected})",
+        action_id: "filter_detected",
+        accessibility_label: "Show detected MCP harnesses",
+        flags: if(active == :detected, do: @control_active, else: 0)
+      },
+      %Control{
+        kind: :filter,
+        label: "Connected (#{connected})",
+        action_id: "filter_connected",
+        accessibility_label: "Show connected MCP harnesses",
+        flags: if(active == :connected, do: @control_active, else: 0)
+      },
+      %Control{
+        kind: :filter,
+        key: "/",
+        label: "Filter harnesses...",
+        value: drawer.query,
+        action_id: "set_query",
+        accessibility_label: "Filter MCP harnesses",
+        flags: if(drawer.query_active?, do: @control_active, else: 0)
+      }
+    ]
+
+    connect_all_flags =
+      if connectable == [], do: StructuredList.control_disabled(), else: 0
+
+    toolbar = [
+      %Control{
+        kind: :toolbar,
+        key: "A",
+        label: "Connect all",
+        action_id: "connect_all",
+        accessibility_label: "Connect all detected MCP harnesses",
+        flags: connect_all_flags
+      },
+      %Control{
+        kind: :toolbar,
+        key: "r",
+        label: "Refresh",
+        action_id: "refresh_mcp",
+        accessibility_label: "Refresh MCP harnesses"
+      },
+      %Control{
+        kind: :toolbar,
+        key: "q",
+        label: "close",
+        action_id: "close",
+        accessibility_label: "Close MCP Setup"
+      }
+    ]
+
+    filters ++ toolbar
+  end
+
+  @spec mcp_setup_empty(McpSetupDrawer.t(), non_neg_integer()) :: EmptyList.t() | nil
+  defp mcp_setup_empty(%McpSetupDrawer{rows: [_ | _]}, _total), do: nil
+
+  defp mcp_setup_empty(%McpSetupDrawer{loading?: true}, 0), do: nil
+
+  defp mcp_setup_empty(%McpSetupDrawer{error: error}, 0) when is_binary(error) and error != "" do
+    %EmptyList{
+      title: "Unable to inspect MCP harnesses.",
+      why: error,
+      actions: [%Action{id: "refresh_mcp", label: "Retry", key: "r"}],
+      selected: 0
+    }
+  end
+
+  defp mcp_setup_empty(%McpSetupDrawer{}, 0) do
+    %EmptyList{
+      title: "No external MCP harnesses detected.",
+      why: "Run `minga mcp setup --help` in a terminal for manual configuration.",
+      actions: [%Action{id: "refresh_mcp", label: "Refresh", key: "r"}],
+      selected: 0
+    }
+  end
+
+  defp mcp_setup_empty(%McpSetupDrawer{query: query}, _total) when query != "" do
+    %EmptyList{
+      title: "No matching harnesses.",
+      why: "Clear the query filter to see harnesses in this section.",
+      actions: [%Action{id: "clear_filter", label: "Clear query filter", key: "Esc"}],
+      selected: 0
+    }
+  end
+
+  defp mcp_setup_empty(%McpSetupDrawer{}, _total) do
+    %EmptyList{
+      title: "No matching harnesses.",
+      why: "Switch the filter to see all external MCP harnesses.",
+      actions: [%Action{id: "filter_all", label: "Show all harnesses", key: "a"}],
       selected: 0
     }
   end

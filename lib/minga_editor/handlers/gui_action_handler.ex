@@ -18,6 +18,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.Shell.Traditional.HoverPopupWorkflow
   alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.McpSetupDrawerWorkflow
   alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.ModelineInspection
@@ -341,6 +342,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
       ToolsDrawerWorkflow.shown(state) != nil ->
         ToolsDrawerWorkflow.click(state, offer, action_id, row_id)
 
+      McpSetupDrawerWorkflow.shown(state) != nil ->
+        McpSetupDrawerWorkflow.click(state, offer, action_id, row_id)
+
       true ->
         case {action_id, row_id} do
           {"close", 0} ->
@@ -362,7 +366,16 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
          state,
          {:surface_action_payload, 3, offer, action_id, row_id, aux_id, payload}
        ) do
-    ToolsDrawerWorkflow.payload(state, offer, action_id, row_id, aux_id, payload)
+    cond do
+      ToolsDrawerWorkflow.shown(state) != nil ->
+        ToolsDrawerWorkflow.payload(state, offer, action_id, row_id, aux_id, payload)
+
+      McpSetupDrawerWorkflow.shown(state) != nil ->
+        McpSetupDrawerWorkflow.payload(state, offer, action_id, row_id, aux_id, payload)
+
+      true ->
+        state
+    end
   end
 
   defp dispatch_action(state, {:surface_action, 4, offer, action_id, row_id}) do

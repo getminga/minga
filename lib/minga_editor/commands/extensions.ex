@@ -11,7 +11,6 @@ defmodule MingaEditor.Commands.Extensions do
   alias MingaEditor.FocusOwner
   alias MingaEditor.Handlers.Notifications
   alias MingaEditor.Input.Ordered
-  alias MingaEditor.PickerUI
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Session
@@ -102,7 +101,7 @@ defmodule MingaEditor.Commands.Extensions do
 
   @spec update(state()) :: state()
   def update(state) do
-    PickerUI.open(state, MingaEditor.UI.Picker.ExtensionSource)
+    MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow.open(state)
   end
 
   @doc "Queues an update check result, opening confirmation only if it can take focus."

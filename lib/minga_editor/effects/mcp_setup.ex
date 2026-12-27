@@ -16,13 +16,14 @@ defmodule MingaEditor.Effects.McpSetup do
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.Effect.Policy
   alias MingaEditor.Effect.Request
+  alias MingaEditor.Shell.Traditional.McpSetupDrawerWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Session, as: SessionState
 
   @timeout_ms 15_000
 
-  @type action :: :apply | :doctor
+  @type action :: :inspect | :apply | :doctor
   @type runner :: (String.t(), [String.t()] -> {String.t(), non_neg_integer()})
 
   @enforce_keys [:action]
@@ -45,6 +46,20 @@ defmodule MingaEditor.Effects.McpSetup do
           targets: [String.t()],
           label: String.t()
         }
+
+  @doc "Builds a scheduler request to inspect external MCP harnesses via `minga-mcp setup --json`."
+  @spec inspect_request(keyword()) :: Request.t()
+  def inspect_request(opts \\ []) do
+    effect = %__MODULE__{
+      action: :inspect,
+      project_dir: Keyword.get(opts, :project_dir),
+      executable: Keyword.get(opts, :executable),
+      runner: Keyword.get(opts, :runner),
+      label: "Inspect MCP harnesses"
+    }
+
+    Request.new(effect, {:mcp_setup, :inspect}, Policy.latest_wins(), timeout_ms: @timeout_ms)
+  end
 
   @doc "Builds a scheduler request to apply `minga-mcp setup` for one or more targets."
   @spec apply_request([String.t()], keyword()) :: Request.t()
@@ -80,7 +95,7 @@ defmodule MingaEditor.Effects.McpSetup do
   Runs `minga-mcp setup --json` (dry-run) and returns the decoded report map.
 
   Intended to be called from an async `EffectScheduler` worker (such as
-  `MingaEditor.UI.Picker.Sources.McpSetup.async_fetch/1`), never on the Editor process.
+  `inspect_request/1` or onboarding probes), never on the Editor process.
   """
   @spec inspect_setup(keyword()) :: {:ok, map(), String.t()} | {:error, String.t()}
   def inspect_setup(opts \\ []) do
@@ -97,6 +112,17 @@ defmodule MingaEditor.Effects.McpSetup do
 
   @impl true
   @spec run(t()) :: {:ok, term()} | {:error, term()}
+  def run(%__MODULE__{action: :inspect} = effect) do
+    case inspect_setup(
+           project_dir: effect.project_dir,
+           executable: effect.executable,
+           runner: effect.runner
+         ) do
+      {:ok, report, exe} -> {:ok, %{report: report, executable: exe}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   def run(%__MODULE__{action: :apply} = effect) do
     runner = effect.runner || (&default_runner/2)
 
@@ -126,13 +152,36 @@ defmodule MingaEditor.Effects.McpSetup do
   def apply(
         state,
         %Outcome{
+          value: {:completed, %{report: report, executable: exe}},
+          request: %Request{effect: %__MODULE__{action: :inspect} = effect}
+        } = outcome
+      )
+      when is_map(report) do
+    next_state =
+      McpSetupDrawerWorkflow.apply_inspect_report(state, report,
+        project_dir: effect.project_dir,
+        executable: exe,
+        runner: effect.runner
+      )
+
+    {next_state, outcome}
+  end
+
+  def apply(
+        state,
+        %Outcome{
           value: {:completed, report},
           request: %Request{effect: %__MODULE__{action: :apply}}
         } =
           outcome
       )
       when is_map(report) do
-    {apply_setup_outcome(state, report), outcome}
+    next_state =
+      state
+      |> apply_setup_outcome(report)
+      |> McpSetupDrawerWorkflow.apply_setup_report(report)
+
+    {next_state, outcome}
   end
 
   def apply(
@@ -148,14 +197,29 @@ defmodule MingaEditor.Effects.McpSetup do
 
   def apply(
         state,
-        %Outcome{value: {:failed, reason}, request: %Request{effect: %__MODULE__{}}} = outcome
+        %Outcome{
+          value: {:failed, reason},
+          request: %Request{effect: %__MODULE__{action: action}}
+        } = outcome
       ) do
     message = failure_message(reason)
     Minga.Log.warning(:editor, message)
-    {NoticeWorkflow.publish(state, message), outcome}
+
+    next_state =
+      state
+      |> maybe_record_drawer_error(action, message)
+      |> NoticeWorkflow.publish(message)
+
+    {next_state, outcome}
   end
 
   def apply(state, %Outcome{} = outcome), do: {state, outcome}
+
+  @spec maybe_record_drawer_error(EditorState.t(), action(), String.t()) :: EditorState.t()
+  defp maybe_record_drawer_error(state, action, message) when action in [:inspect, :apply],
+    do: McpSetupDrawerWorkflow.apply_error(state, message)
+
+  defp maybe_record_drawer_error(state, _action, _message), do: state
 
   @impl true
   @spec render?(Outcome.t()) :: boolean()

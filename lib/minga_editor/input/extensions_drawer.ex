@@ -52,6 +52,7 @@ defmodule MingaEditor.Input.ExtensionsDrawer do
   defp dispatch(state, 13, 0, _mode), do: {:handled, Drawer.activate(state)}
   defp dispatch(state, ?o, 0, _mode), do: {:handled, Drawer.open_output(state)}
   defp dispatch(state, ?r, 0, _mode), do: {:handled, Drawer.retry(state)}
+  defp dispatch(state, ?u, 0, _mode), do: {:handled, Drawer.update_extension(state)}
   defp dispatch(state, ?e, 0, _mode), do: {:handled, Drawer.open_config(state)}
 
   defp dispatch(state, cp, 0, _mode) when cp in [?1, ?a],

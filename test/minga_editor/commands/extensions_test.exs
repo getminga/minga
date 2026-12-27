@@ -34,4 +34,12 @@ defmodule MingaEditor.Commands.ExtensionsTest do
     assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(updated) ==
              "Applying extension updates..."
   end
+
+  test ":extension_update opens the Extensions drawer instead of a legacy picker" do
+    state = TestHelpers.base_state()
+
+    updated = Commands.execute(state, :extension_update)
+
+    assert MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow.focused?(updated)
+  end
 end

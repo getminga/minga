@@ -246,7 +246,7 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawer do
           title: title,
           subtitle: "ready · #{source}",
           meta: "Ready",
-          actions: [{"Output", "output"}, {"Config", "config"}]
+          actions: prepend_update_action(entry, [{"Output", "output"}, {"Config", "config"}])
         }
     end
   end
@@ -268,9 +268,14 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawer do
       title: Atom.to_string(name),
       subtitle: if(status == :running, do: "running · #{source}", else: source),
       meta: version_label,
-      actions: [{"Config", "config"}]
+      actions: prepend_update_action(entry, [{"Config", "config"}])
     }
   end
+
+  @spec prepend_update_action(Entry.t(), [{String.t(), String.t()}]) ::
+          [{String.t(), String.t()}]
+  defp prepend_update_action(%{source: {:module, _module}}, rest), do: rest
+  defp prepend_update_action(_entry, rest), do: [{"Update", "update_extension"} | rest]
 
   @spec stage_word(InstallJob.stage()) :: String.t()
   defp stage_word(:waiting), do: "Waiting"

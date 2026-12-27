@@ -169,4 +169,68 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerTest do
 
     assert Protocol.decode_event(stale_retry_payload) == {:error, :malformed}
   end
+
+  test "installed non-built-in extensions expose inline Update action and u shortcut while built-in and installing do not" do
+    ctx = start_editor("hello")
+    registry = start_supervised!({ExtRegistry, name: nil})
+
+    ExtRegistry.register_git(registry, :demo_git, "https://example.com/demo_git.git", [])
+    ExtRegistry.register_module(registry, :demo_builtin, __MODULE__, [])
+
+    ExtRegistry.register_hex(registry, :demo_installing, "demo_installing", version: "~> 1.0")
+
+    installing_job = %InstallJob{
+      installer: make_ref(),
+      name: :demo_installing,
+      source: :hex,
+      stage: :downloading,
+      attempt: 1,
+      failures: 0,
+      reason: nil
+    }
+
+    event = %InstallChangedEvent{job: installing_job, jobs: [installing_job]}
+
+    Minga.Test.Call.replace_state(ctx.editor, fn state ->
+      state = %{
+        state
+        | extension_surfaces: %{state.extension_surfaces | extension_registry: registry}
+      }
+
+      ExtensionInstallWorkflow.changed(state, event)
+    end)
+
+    send_keys_sync(ctx, "<SPC>hel")
+    drawer = ExtensionsDrawerWorkflow.shown(editor_state(ctx))
+
+    installing_row = Enum.find(drawer.rows, &(&1.name == :demo_installing))
+    git_row = Enum.find(drawer.rows, &(&1.name == :demo_git))
+    builtin_row = Enum.find(drawer.rows, &(&1.name == :demo_builtin))
+
+    refute Enum.any?(installing_row.actions, fn {_l, id} -> id == "update_extension" end)
+
+    assert Enum.any?(git_row.actions, fn {l, id} -> l == "Update" and id == "update_extension" end)
+
+    refute Enum.any?(builtin_row.actions, fn {_l, id} -> id == "update_extension" end)
+
+    # First selected row is :demo_installing, so `u` refuses to update while installing.
+    send_keys_sync(ctx, "u")
+    assert editor_state(ctx).shell_runtime.state.notice.message =~ "not ready for update"
+
+    # Clicking Update on the built-in row refuses cleanly.
+    send_gui_action(
+      ctx,
+      {:surface_action, 3, drawer.offer, "update_extension", builtin_row.id}
+    )
+
+    assert editor_state(ctx).shell_runtime.state.notice.message =~ "built-in"
+
+    # Moving to :demo_git and pressing `u` triggers an update check notice.
+    send_keys_sync(ctx, "j")
+    assert ExtensionsDrawerWorkflow.shown(editor_state(ctx)).selected == :demo_git
+    send_keys_sync(ctx, "u")
+
+    assert editor_state(ctx).shell_runtime.state.notice.message ==
+             "Checking demo_git for updates..."
+  end
 end

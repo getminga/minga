@@ -19,6 +19,7 @@ defmodule MingaEditor.Shell.Traditional.State do
   alias MingaEditor.Shell.Traditional.InputState
   alias MingaEditor.Shell.Traditional.ExtensionsDrawer
   alias MingaEditor.Shell.Traditional.InstallOutputDrawer
+  alias MingaEditor.Shell.Traditional.McpSetupDrawer
   alias MingaEditor.Shell.Traditional.Notice
   alias MingaEditor.Shell.Traditional.Observatory
   alias MingaEditor.Shell.Traditional.QuickfixDrawer
@@ -56,6 +57,7 @@ defmodule MingaEditor.Shell.Traditional.State do
           quickfix_drawer: QuickfixDrawer.t() | nil,
           extensions_drawer: ExtensionsDrawer.t() | nil,
           tools_drawer: ToolsDrawer.t() | nil,
+          mcp_setup_drawer: McpSetupDrawer.t() | nil,
           install_output_drawer: InstallOutputDrawer.t() | nil,
           sidebars: Sidebars.t(),
           tab_bar: TabBar.t() | nil,
@@ -80,6 +82,7 @@ defmodule MingaEditor.Shell.Traditional.State do
             quickfix_drawer: nil,
             extensions_drawer: nil,
             tools_drawer: nil,
+            mcp_setup_drawer: nil,
             install_output_drawer: nil,
             sidebars: %Sidebars{},
             tab_bar: nil,
@@ -502,6 +505,29 @@ defmodule MingaEditor.Shell.Traditional.State do
   @spec close_tools_drawer(t(), OutputDrawer.offer() | nil) :: t()
   def close_tools_drawer(%__MODULE__{} = state, revealed_offer),
     do: %{close_drawer(state, :tools, revealed_offer) | tools_drawer: nil}
+
+  @doc "Returns the MCP Setup drawer's presentation state only while it is on screen."
+  @spec mcp_setup_drawer(t()) :: McpSetupDrawer.t() | nil
+  def mcp_setup_drawer(%__MODULE__{} = state) do
+    if Drawers.showing?(state.drawers, :mcp_setup), do: state.mcp_setup_drawer
+  end
+
+  @doc "Shows `drawer` in the MCP Setup drawer with the keyboard."
+  @spec open_mcp_setup_drawer(t(), McpSetupDrawer.t()) :: t()
+  def open_mcp_setup_drawer(%__MODULE__{} = state, %McpSetupDrawer{} = drawer),
+    do: %{open_drawer(state, :mcp_setup) | mcp_setup_drawer: drawer}
+
+  @doc "Installs a transition of the MCP Setup drawer, on screen or covered by another drawer."
+  @spec update_mcp_setup_drawer(t(), McpSetupDrawer.t()) :: t()
+  def update_mcp_setup_drawer(%__MODULE__{mcp_setup_drawer: %McpSetupDrawer{}} = state, drawer),
+    do: %{state | mcp_setup_drawer: drawer}
+
+  def update_mcp_setup_drawer(%__MODULE__{} = state, _drawer), do: state
+
+  @doc "Closes the MCP Setup drawer and restores the drawer it covered."
+  @spec close_mcp_setup_drawer(t(), OutputDrawer.offer() | nil) :: t()
+  def close_mcp_setup_drawer(%__MODULE__{} = state, revealed_offer),
+    do: %{close_drawer(state, :mcp_setup, revealed_offer) | mcp_setup_drawer: nil}
 
   @doc "Returns the Show output drawer's presentation state only while it is on screen."
   @spec install_output_drawer(t()) :: InstallOutputDrawer.t() | nil
