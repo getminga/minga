@@ -92,6 +92,15 @@ defmodule MingaEditor.Input.ScopedEditorAgentTest do
       end
     end
 
+    test "forward delete removes the character at the prompt cursor", %{state: state} do
+      {:handled, state} = walk_surface_handlers(state, ?a, 0)
+      {:handled, state} = walk_surface_handlers(state, ?b, 0)
+      {:handled, state} = walk_surface_handlers(state, 57_350, 0)
+      {:handled, state} = walk_surface_handlers(state, 57_376, 0)
+
+      assert PromptBuffer.input_text(state.workspace.agent_ui.panel) == "a"
+    end
+
     test "Enter on empty prompt is no-op", %{state: state} do
       {:handled, new_state} = walk_surface_handlers(state, 13, 0)
       assert new_state.workspace.agent_ui.panel.input_focused == true

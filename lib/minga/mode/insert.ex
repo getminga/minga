@@ -68,6 +68,11 @@ defmodule Minga.Mode.Insert do
     {:execute, :delete_before, mark_insert_changed(state)}
   end
 
+  # Forward delete (Kitty 57376 / legacy 57349 / AppKit 0xF728)
+  defp handle_builtin_or_default({cp, _mods}, state) when cp in [57_376, 57_349, 0xF728] do
+    {:execute, :delete_at, mark_insert_changed(state)}
+  end
+
   # Enter
   defp handle_builtin_or_default({@enter, _mods}, state) do
     {:execute, :insert_newline, mark_insert_changed(state)}
@@ -93,6 +98,23 @@ defmodule Minga.Mode.Insert do
 
   defp handle_builtin_or_default({cp, _mods}, state) when cp in [@arrow_right, 0xF703] do
     {:execute, :move_right, state}
+  end
+
+  # Navigation keys — move or scroll without leaving Insert mode
+  defp handle_builtin_or_default({cp, _mods}, state) when cp in [57_360, 0xF729] do
+    {:execute, :move_to_line_start, state}
+  end
+
+  defp handle_builtin_or_default({cp, _mods}, state) when cp in [57_361, 0xF72B] do
+    {:execute, :move_to_line_end, state}
+  end
+
+  defp handle_builtin_or_default({cp, _mods}, state) when cp in [57_362, 0xF72C] do
+    {:execute, :page_up, state}
+  end
+
+  defp handle_builtin_or_default({cp, _mods}, state) when cp in [57_363, 0xF72D] do
+    {:execute, :page_down, state}
   end
 
   # Unbound Kitty and NSEvent functional keys are not private-use text.

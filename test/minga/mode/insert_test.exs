@@ -34,6 +34,13 @@ defmodule Minga.Mode.InsertTest do
     test "BS (8) emits :delete_before" do
       assert {:execute, :delete_before, _} = Insert.handle_key({8, 0}, fresh_state())
     end
+
+    test "forward delete codepoints emit :delete_at" do
+      for key <- [57_376, 57_349, 0xF728] do
+        assert {:execute, :delete_at, %{insert_changed: true}} =
+                 Insert.handle_key({key, 0}, fresh_state())
+      end
+    end
   end
 
   describe "Enter key" do
@@ -88,8 +95,21 @@ defmodule Minga.Mode.InsertTest do
     end
   end
 
+  test "navigation keys move or scroll without leaving Insert mode" do
+    for {keys, command} <- [
+          {[57_360, 0xF729], :move_to_line_start},
+          {[57_361, 0xF72B], :move_to_line_end},
+          {[57_362, 0xF72C], :page_up},
+          {[57_363, 0xF72D], :page_down}
+        ],
+        key <- keys,
+        modifiers <- [0, 1] do
+      assert {:execute, ^command, _} = Insert.handle_key({key, modifiers}, fresh_state())
+    end
+  end
+
   test "functional keys do not insert private-use glyphs, while other Unicode text remains valid" do
-    for key <- [57_364, 57_360, 0xF704], modifiers <- [0, 1] do
+    for key <- [57_364, 57_365, 0xF704], modifiers <- [0, 1] do
       assert {:continue, _} = Insert.handle_key({key, modifiers}, fresh_state())
     end
 
