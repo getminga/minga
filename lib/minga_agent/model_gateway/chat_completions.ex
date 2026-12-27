@@ -19,17 +19,17 @@ defmodule MingaAgent.ModelGateway.ChatCompletions do
   @typep catalog_result :: {:ok, [String.t()]} | {:error, atom()}
   @typep http_acc :: {Req.Request.t(), Req.Response.t()}
   @typep reader_state :: {reference(), :open | :done}
+  @typep deadline_timer :: (pid(), :request_deadline, integer() -> term())
 
-  @doc "Fetches supported, unique model IDs, optionally with a shorter overall deadline."
+  @doc "Fetches supported, unique model IDs under one overall request deadline."
   @spec list_models(String.t(), String.t()) :: catalog_result()
-  @spec list_models(String.t(), String.t(), pos_integer()) :: catalog_result()
-  def list_models(base_url, token, deadline_ms \\ @catalog_timeout)
-      when is_integer(deadline_ms) and deadline_ms > 0 and deadline_ms <= @catalog_timeout do
-    {_worker, _reply, result} =
-      start_request(deadline_ms, fn reply ->
-        send(reply, {reply, request_catalog(base_url <> "/models", token)})
-      end)
+  @spec list_models(String.t(), String.t(), schedule_deadline: deadline_timer()) ::
+          catalog_result()
+  def list_models(base_url, token, opts \\ []) do
+    timer = Keyword.get(opts, :schedule_deadline, &schedule_deadline/3)
+    request = fn reply -> send(reply, {reply, request_catalog(base_url <> "/models", token)}) end
 
+    {_worker, _reply, result} = start_request(@catalog_timeout, request, timer)
     result
   end
 
@@ -232,14 +232,14 @@ defmodule MingaAgent.ModelGateway.ChatCompletions do
 
   # A wall-clock deadline covers connection setup, socket reads, and waits for
   # consumer demand. The watcher can stop the HTTP/1 checkout even during recv.
-  @spec start_request(pos_integer(), (reference() -> term())) ::
+  @spec start_request(pos_integer(), (reference() -> term()), deadline_timer()) ::
           {pid(), reference(), :ready | catalog_result()}
-  defp start_request(timeout, run) do
+  defp start_request(timeout, run, timer \\ &schedule_deadline/3) do
     owner = self()
     deadline = System.monotonic_time(:millisecond) + timeout
     reply = Process.alias([:reply])
     {worker, monitor} = spawn_monitor(fn -> run.(reply) end)
-    spawn(fn -> watch_request(owner, worker, deadline) end)
+    spawn(fn -> watch_request(owner, worker, deadline, timer) end)
 
     result =
       receive do
@@ -255,19 +255,24 @@ defmodule MingaAgent.ModelGateway.ChatCompletions do
     {worker, reply, result}
   end
 
-  @spec watch_request(pid(), pid(), integer()) :: :ok
-  defp watch_request(owner, worker, deadline) do
+  @spec watch_request(pid(), pid(), integer(), deadline_timer()) :: :ok
+  defp watch_request(owner, worker, deadline, timer) do
     owner_ref = Process.monitor(owner)
     worker_ref = Process.monitor(worker)
+    timer.(self(), :request_deadline, deadline)
 
     receive do
       {:DOWN, ^owner_ref, :process, ^owner, _reason} -> Process.exit(worker, :kill)
       {:DOWN, ^worker_ref, :process, ^worker, _reason} -> :ok
-    after
-      max(deadline - System.monotonic_time(:millisecond), 0) -> Process.exit(worker, :kill)
+      :request_deadline -> Process.exit(worker, :kill)
     end
 
     :ok
+  end
+
+  @spec schedule_deadline(pid(), :request_deadline, integer()) :: reference()
+  defp schedule_deadline(watcher, message, deadline) do
+    Process.send_after(watcher, message, deadline, abs: true)
   end
 
   @spec request_stream(String.t(), iodata(), String.t(), reference()) :: term()
