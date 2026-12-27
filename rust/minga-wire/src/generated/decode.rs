@@ -51,6 +51,34 @@ fn read_extension_overlay_shape(cursor: &mut Cursor<'_>) -> Result<ExtensionOver
     }
 }
 
+fn read_gui_picker_label_style(cursor: &mut Cursor<'_>) -> Result<GuiPickerLabelStyle, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match GuiPickerLabelStyle::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
+fn read_gui_picker_row_layout(cursor: &mut Cursor<'_>) -> Result<GuiPickerRowLayout, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match GuiPickerRowLayout::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
 fn read_notification_level(cursor: &mut Cursor<'_>) -> Result<NotificationLevel, ErrorKind> {
     let raw = match cursor.read_u8() {
         Ok(v) => v,
@@ -6527,6 +6555,27 @@ pub fn decode_gui_picker_hints(cursor: &mut Cursor<'_>) -> Result<Vec<KeyHint>, 
     read_array_u8_key_hint(cursor)
 }
 
+/// Decodes one `GuiPickerPickerPresentation`.
+pub fn decode_gui_picker_picker_presentation(cursor: &mut Cursor<'_>) -> Result<GuiPickerPickerPresentation, ErrorKind> {
+    let f_row_layout = match read_gui_picker_row_layout(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_label_style = match read_gui_picker_label_style(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_placeholder = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiPickerPickerPresentation {
+        row_layout: f_row_layout,
+        label_style: f_label_style,
+        placeholder: f_placeholder,
+    })
+}
+
 /// Decodes one `GuiAgentChatHeader`.
 pub fn decode_gui_agent_chat_header(cursor: &mut Cursor<'_>) -> Result<GuiAgentChatHeader, ErrorKind> {
     let f_visible = match cursor.read_u8() {
@@ -7932,6 +7981,13 @@ fn decode_gui_picker_section(cursor: &mut Cursor<'_>, message: &mut GuiPicker) -
         },
         10 => match decode_gui_picker_hints(&mut section) {
             Ok(v) => message.hints = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        11 => match decode_gui_picker_picker_presentation(&mut section) {
+            Ok(v) => message.picker_presentation = Some(v),
             Err(e) => {
                 cursor.pos = section.pos;
                 return Err(e);

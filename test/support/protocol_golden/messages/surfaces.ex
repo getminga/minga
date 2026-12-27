@@ -257,6 +257,13 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
            has_preview?: false,
            load_status: :loading,
            hints: [{"↩", "open"}, {"⌃J ⌃K", "move"}, {"esc", "close"}]
+       }},
+      {"presentation",
+       %{
+         base
+         | row_layout: :aligned_rail,
+           label_style: :monospaced,
+           placeholder: "Search commands…"
        }}
     ]
 
@@ -280,11 +287,17 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
 
   @tones %{none: 0, ready: 1, warn: 2, error: 3, checking: 4, neutral: 5}
   @previews %{none: 0, next: 1, previous: 2}
+  @row_layouts %{inline: 0, aligned_rail: 1, aligned_value_rail: 2}
+  @label_styles %{proportional: 0, monospaced: 1}
 
   defp picker_sections(%Picker{visible?: false}), do: []
 
   defp picker_sections(%Picker{} = m) do
     switcher_hints? = m.presentation == :switcher and m.empty == nil
+
+    presentation? =
+      m.row_layout != :inline or m.label_style != :proportional or m.placeholder != "Filter…"
+
     hints = for {keys, word} <- m.hints, do: %{keys: keys, word: word}
 
     load_status =
@@ -339,7 +352,17 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
           selects: if(m.enter_selects?, do: 1, else: 0)
         })
       ] ++
-      if(switcher_hints?, do: [Schema.section_entry("gui_picker", "hints", hints)], else: [])
+      if(switcher_hints?, do: [Schema.section_entry("gui_picker", "hints", hints)], else: []) ++
+      if(presentation?,
+        do: [
+          Schema.section_entry("gui_picker", "picker_presentation", %{
+            row_layout: Map.fetch!(@row_layouts, m.row_layout),
+            label_style: Map.fetch!(@label_styles, m.label_style),
+            placeholder: m.placeholder
+          })
+        ],
+        else: []
+      )
   end
 
   # ── gui_gutter_sep ────────────────────────────────────────────────────────
