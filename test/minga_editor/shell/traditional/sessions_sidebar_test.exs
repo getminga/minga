@@ -378,6 +378,64 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert Enum.any?(shrunk_list.rows, &(&1.title == "Older session 1"))
   end
 
+  test "older-only project with auto-collapsed Earlier keeps disclosure header instead of empty state",
+       ctx do
+    now = System.os_time(:millisecond)
+
+    earlier_saved =
+      for i <- 1..6 do
+        %{
+          id: "only-earlier-#{i}",
+          title: "Older session #{i}",
+          last_message_at: now - (200_000 + i * 1_000) * 1_000,
+          model_name: "claude-opus-4-6",
+          turn_count: i,
+          archived?: false
+        }
+      end
+
+    state =
+      SessionsSidebarWorkflow.open(editor_state(ctx),
+        now: now,
+        saved_sessions: earlier_saved
+      )
+
+    list =
+      SessionsSidebarBuilder.build_for_editor(state, true,
+        now: now,
+        saved_sessions: earlier_saved
+      )
+
+    assert list.empty == nil
+    earlier_header = Enum.find(list.rows, &(&1.title == "Earlier"))
+    assert earlier_header != nil
+    assert earlier_header.meta == "6"
+    assert band(earlier_header.flags, StructuredList.row_expandable()) != 0
+    assert band(earlier_header.flags, StructuredList.row_expanded()) == 0
+    refute Enum.any?(list.rows, &String.starts_with?(&1.title, "Older session "))
+
+    expanded_state =
+      SessionsSidebarWorkflow.handle_surface_action(
+        state,
+        list.offer,
+        "toggle",
+        earlier_header.id,
+        now: now,
+        saved_sessions: earlier_saved
+      )
+
+    expanded_list =
+      SessionsSidebarBuilder.build_for_editor(expanded_state, true,
+        now: now,
+        saved_sessions: earlier_saved
+      )
+
+    assert expanded_list.empty == nil
+    expanded_header = Enum.find(expanded_list.rows, &(&1.title == "Earlier"))
+    assert band(expanded_header.flags, StructuredList.row_expanded()) != 0
+    assert Enum.any?(expanded_list.rows, &(&1.title == "Older session 1"))
+  end
+
   test "surface_action and surface_action_payload reject stale offers and filter/scope when current",
        ctx do
     _ = StoryboardSession.press(session(ctx), "SPC a l")

@@ -465,7 +465,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   end
 
   @spec build_empty(index(), SessionsSidebar.t()) :: EmptyList.t() | nil
-  defp build_empty(%{selectable_keys: [_ | _]}, _sidebar), do: nil
+  defp build_empty(%{entries: [_ | _]}, _sidebar), do: nil
 
   defp build_empty(_idx, %SessionsSidebar{query: query}) when query != "" do
     %EmptyList{
@@ -1125,8 +1125,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
     cond do
       model != "" -> model
-      is_integer(entry.turns) and entry.turns > 0 -> format_turns(entry.turns)
-      is_binary(entry.waiting) and entry.waiting != "" -> entry.waiting
+      entry.turns > 0 -> format_turns(entry.turns)
       true -> nil
     end
   end
