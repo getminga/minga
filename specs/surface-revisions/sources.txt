@@ -28,6 +28,7 @@ lib/minga/frontend/adapter/gui/caches.ex
 lib/minga/frontend/adapter/gui/structured_list_encoder.ex
 rust/minga-frontend-core/src/chrome.rs
 rust/minga-frontend-core/src/chrome/drawers.rs
+rust/minga-model/src/model.rs
 macos/Sources/Renderer/CommandDispatcher.swift
 macos/Sources/Views/EditorChrome/StructuredListView.swift
 rust/minga-gtk/src/surface/drawers/mod.rs

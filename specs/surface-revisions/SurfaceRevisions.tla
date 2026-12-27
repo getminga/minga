@@ -25,7 +25,7 @@ EXTENDS Naturals
  * FrameRejectedRetry(f)    | Retryable rejection: Chrome unchanged, RecoveryHandler resets ackBase[f] and requests a replacement keyframe.
  * FrameRejectedTerm(f)     | Terminal resource_policy rejection: Chrome unchanged, RejectionState records the failed material intent (excluding input_seq) until store_versions or material editor state changes.
  * FrontendNewConnection(f) | Renderer.State.reset_after_ready(:new_connection) on frontend f only: wipes f's client Chrome, BEAM cache, and terminal rejection independently of sibling frontends.
- * FrontendInPlaceReset(f)  | Renderer.State.reset_after_ready(:in_place_reset / reset_probe) on frontend f only: resets f's wire baseline and requests keyframe while preserving RejectionState.
+ * FrontendInPlaceReset(f)  | Renderer.State.reset_after_ready(:in_place_reset / reset_probe) + rust/minga-model/src/model.rs Model::reset_connection on frontend f only: resets f's wire baseline and requests keyframe while preserving the displayed view cli[f] and RejectionState.
  * FrontendClick(f)         | User clicks wire row 1 on frontend f, queuing surface_action(offer, row_id = 1) tagged with the logical session key displayed at row 1.
  * EditorHandleClick(f)     | SessionsSidebarWorkflow validates action.offer = edOffer and resolves offered_rows[row_id]; checks exact match against the displayed logical session.
  *)
@@ -75,6 +75,7 @@ VARIABLES
     streamPruned,
 
     \* Asynchronous Editor -> Renderer submission boundary
+    editorDirty,
     pendingIntent,
     refreshRequested,
 
@@ -83,6 +84,7 @@ VARIABLES
     directCache,
 
     \* Per-frontend BEAM caches, committed Chrome, and queued user clicks
+    connEpoch,
     ackBase,
     inFlight,
     needKeyframe,
@@ -98,9 +100,9 @@ vars == <<
     verData, verOrder, nextData, writes, restarts, wakeupPending,
     edOpen, edPinnedVer, edOfferSeq, edOffer, edOfferData, edOfferedRows, edSel, edInputSeq, inputExpected, inputs,
     streamOpen, streamOffer, streamFirst, streamLast, streamAppends, streamPruned,
-    pendingIntent, refreshRequested,
+    editorDirty, pendingIntent, refreshRequested,
     renCache, directCache,
-    ackBase, inFlight, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch, faults
+    connEpoch, ackBase, inFlight, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch, faults
 >>
 
 MaxData == MaxWrites + MaxRestarts
@@ -210,10 +212,12 @@ Init ==
     /\ streamLast = 0
     /\ streamAppends = 0
     /\ streamPruned = FALSE
+    /\ editorDirty = TRUE
     /\ pendingIntent = NoIntent
     /\ refreshRequested = FALSE
     /\ renCache = NoRenCache
     /\ directCache = NoDirectCache
+    /\ connEpoch = [f \in Frontends |-> 1]
     /\ ackBase = [f \in Frontends |-> EmptyAckBase]
     /\ inFlight = [f \in Frontends |-> NoFrame]
     /\ needKeyframe = [f \in Frontends |-> TRUE]
@@ -228,11 +232,13 @@ Init ==
 \* Category 1 external store actions
 \* ---------------------------------------------------------------------------
 
-\* Atomic write: commits new data and swapped session order into one ETS row and queues a Minga.Events wakeup.
+\* Atomic write: commits new data and swapped session order into one ETS row and queues a Minga.Events wakeup (unless Defect = "missing-store-wakeup").
 StoreWrite ==
     /\ Defect # "split-ets-keys-torn-read"
     /\ (Defect # "intent-omits-store-version-after-settled"
         \/ (~edOpen /\ \E f \in Frontends : cli[f].open /\ termBlocked[f].present))
+    /\ (Defect # "missing-store-wakeup"
+        \/ (\A f \in Frontends : cli[f].open /\ ~inFlight[f].present /\ ~needKeyframe[f] /\ ~editorDirty))
     /\ ~etsPending
     /\ writes < MaxWrites
     /\ LET d == nextData + 1
@@ -249,14 +255,14 @@ StoreWrite ==
           /\ verOrder' = [verOrder EXCEPT ![v] = ord]
           /\ nextData' = d
           /\ writes' = writes + 1
-          /\ wakeupPending' = TRUE
+          /\ wakeupPending' = IF Defect = "missing-store-wakeup" THEN wakeupPending ELSE TRUE
     /\ UNCHANGED <<
         storeEpoch, etsPending, restarts,
         edOpen, edPinnedVer, edOfferSeq, edOffer, edOfferData, edOfferedRows, edSel, edInputSeq, inputExpected, inputs,
         streamOpen, streamOffer, streamFirst, streamLast, streamAppends, streamPruned,
-        pendingIntent, refreshRequested,
+        editorDirty, pendingIntent, refreshRequested,
         renCache, directCache,
-        ackBase, inFlight, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch, faults
+        connEpoch, ackBase, inFlight, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch, faults
        >>
 
 \* Split-key defect phase 1: writes version key before payload key.
@@ -282,9 +288,9 @@ StoreWriteBegin ==
         storeEpoch, etsData, etsOrder, restarts,
         edOpen, edPinnedVer, edOfferSeq, edOffer, edOfferData, edOfferedRows, edSel, edInputSeq, inputExpected, inputs,
         streamOpen, streamOffer, streamFirst, streamLast, streamAppends, streamPruned,
-        pendingIntent, refreshRequested,
+        editorDirty, pendingIntent, refreshRequested,
         renCache, directCache,
-        ackBase, inFlight, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch, faults
+        connEpoch, ackBase, inFlight, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch, faults
        >>
 
 StoreWriteFinish ==
@@ -297,9 +303,9 @@ StoreWriteFinish ==
         storeEpoch, storeRev, storeData, storeOrder, etsVer, verData, verOrder, nextData, writes, restarts, wakeupPending,
         edOpen, edPinnedVer, edOfferSeq, edOffer, edOfferData, edOfferedRows, edSel, edInputSeq, inputExpected, inputs,
         streamOpen, streamOffer, streamFirst, streamLast, streamAppends, streamPruned,
-        pendingIntent, refreshRequested,
+        editorDirty, pendingIntent, refreshRequested,
         renCache, directCache,
-        ackBase, inFlight, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch, faults
+        connEpoch, ackBase, inFlight, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch, faults
        >>
 
 \* Store supervisor or VM restart: allocates a fresh epoch (unless defective), resets rev to 1 with newly reconciled data/order, and broadcasts wakeup.
@@ -326,39 +332,41 @@ StoreRestart ==
         etsPending, writes,
         edOpen, edPinnedVer, edOfferSeq, edOffer, edOfferData, edOfferedRows, edSel, edInputSeq, inputExpected, inputs,
         streamOpen, streamOffer, streamFirst, streamLast, streamAppends, streamPruned,
-        pendingIntent, refreshRequested,
+        editorDirty, pendingIntent, refreshRequested,
         renCache, directCache,
-        ackBase, inFlight, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch, faults
+        connEpoch, ackBase, inFlight, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch, faults
        >>
 
 \* ---------------------------------------------------------------------------
 \* Editor actions (wakeup delivery, user inputs, intent capture, click handling)
 \* ---------------------------------------------------------------------------
 
-\* Editor consumes :session_catalog_changed, reads atomic ETS snapshot, binds offered_rows (ascending wire IDs -> logical keys), and bumps edOffer (unless Defect = "reorder-without-offer-bump").
+\* Editor consumes :session_catalog_changed (or a Renderer stale-intent refresh when edPinnedVer # etsVer), reads atomic ETS snapshot, binds offered_rows (ascending wire IDs -> logical keys), marks editorDirty, and bumps edOffer when the bound version advances (unless Defect = "reorder-without-offer-bump").
 EditorBindCatalog ==
     /\ edOpen
-    /\ (edPinnedVer # etsVer \/ wakeupPending)
-    /\ edOfferSeq < MaxOffer
+    /\ (wakeupPending \/ (refreshRequested /\ edPinnedVer # etsVer))
+    /\ (edPinnedVer = etsVer \/ Defect = "reorder-without-offer-bump" \/ edOfferSeq < MaxOffer)
     /\ edPinnedVer' = etsVer
     /\ edOfferData' = etsData
     /\ edOfferedRows' = etsOrder
     /\ wakeupPending' = FALSE
-    /\ IF Defect = "reorder-without-offer-bump"
-       THEN UNCHANGED <<edOfferSeq, edOffer>>
-       ELSE /\ edOfferSeq' = edOfferSeq + 1
+    /\ refreshRequested' = FALSE
+    /\ editorDirty' = TRUE
+    /\ IF edPinnedVer # etsVer /\ Defect # "reorder-without-offer-bump"
+       THEN /\ edOfferSeq' = edOfferSeq + 1
             /\ edOffer' = edOfferSeq + 1
+       ELSE UNCHANGED <<edOfferSeq, edOffer>>
     /\ UNCHANGED <<
         storeEpoch, storeRev, storeData, storeOrder, etsVer, etsData, etsOrder, etsPending,
         verData, verOrder, nextData, writes, restarts,
         edOpen, edSel, edInputSeq, inputExpected, inputs,
         streamOpen, streamOffer, streamFirst, streamLast, streamAppends, streamPruned,
-        pendingIntent, refreshRequested,
+        pendingIntent,
         renCache, directCache,
-        ackBase, inFlight, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch, faults
+        connEpoch, ackBase, inFlight, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch, faults
        >>
 
-\* User toggles selection (for example expanding a :needs_you row while keeping edOffer stable), advancing edInputSeq and recording inputExpected[seq].
+\* User toggles selection (for example expanding a :needs_you row while keeping edOffer stable), advancing edInputSeq, recording inputExpected[seq], and marking editorDirty.
 EditorToggleSel ==
     /\ edOpen
     /\ inputs < MaxInputs
@@ -368,6 +376,7 @@ EditorToggleSel ==
           /\ edInputSeq' = nextSeq
           /\ inputExpected' = [inputExpected EXCEPT ![nextSeq] = [open |-> edOpen, sel |-> nextSel]]
           /\ inputs' = inputs + 1
+          /\ editorDirty' = TRUE
     /\ UNCHANGED <<
         storeEpoch, storeRev, storeData, storeOrder, etsVer, etsData, etsOrder, etsPending,
         verData, verOrder, nextData, writes, restarts, wakeupPending,
@@ -375,11 +384,12 @@ EditorToggleSel ==
         streamOpen, streamOffer, streamFirst, streamLast, streamAppends, streamPruned,
         pendingIntent, refreshRequested,
         renCache, directCache,
-        ackBase, inFlight, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch, faults
+        connEpoch, ackBase, inFlight, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch, faults
        >>
 
 \* User closes or reopens the offer-gated surface. Closing sets wire edOffer = 0 without resetting edOfferSeq (unless Defect = "reused-offer-after-close").
 EditorToggleOpen ==
+    /\ Defect # "renderer-cache-omits-sel-after-revert"
     /\ inputs < MaxInputs
     /\ edOfferSeq < MaxOffer
     /\ LET nextSeq == edInputSeq + 1
@@ -399,6 +409,7 @@ EditorToggleOpen ==
                   /\ inputExpected' = [inputExpected EXCEPT ![nextSeq] = [open |-> TRUE, sel |-> edSel]]
           /\ edInputSeq' = nextSeq
           /\ inputs' = inputs + 1
+          /\ editorDirty' = TRUE
     /\ UNCHANGED <<
         storeEpoch, storeRev, storeData, storeOrder, etsVer, etsData, etsOrder, etsPending,
         verData, verOrder, nextData, writes, restarts,
@@ -406,16 +417,18 @@ EditorToggleOpen ==
         streamOpen, streamOffer, streamFirst, streamLast, streamAppends, streamPruned,
         pendingIntent, refreshRequested,
         renCache, directCache,
-        ackBase, inFlight, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch, faults
+        connEpoch, ackBase, inFlight, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch, faults
        >>
 
-\* Pure input echo with no material UI change (for example an unbound key): advances edInputSeq without altering MaterialIntentNoSeq.
+\* Pure input echo with no material UI change (for example an unbound key): advances edInputSeq without altering MaterialIntentNoSeq and marks editorDirty.
 EditorNoopInput ==
+    /\ Defect # "renderer-cache-omits-sel-after-revert"
     /\ inputs < MaxInputs
     /\ LET nextSeq == edInputSeq + 1
        IN /\ edInputSeq' = nextSeq
           /\ inputExpected' = [inputExpected EXCEPT ![nextSeq] = [open |-> edOpen, sel |-> edSel]]
           /\ inputs' = inputs + 1
+          /\ editorDirty' = TRUE
     /\ UNCHANGED <<
         storeEpoch, storeRev, storeData, storeOrder, etsVer, etsData, etsOrder, etsPending,
         verData, verOrder, nextData, writes, restarts, wakeupPending,
@@ -423,14 +436,17 @@ EditorNoopInput ==
         streamOpen, streamOffer, streamFirst, streamLast, streamAppends, streamPruned,
         pendingIntent, refreshRequested,
         renCache, directCache,
-        ackBase, inFlight, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch, faults
+        connEpoch, ackBase, inFlight, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch, faults
        >>
 
-\* Asynchronous FrameIntent submission from Editor to Renderer.Server: captures compact version keys (pinnedVer, storeVer = etsVer) without copying ETS row payloads.
+\* Asynchronous FrameIntent submission from Editor to Renderer.Server: triggered explicitly by editorDirty, a closed-surface store wakeup, or a Renderer refresh request (never by silent ETS polling), capturing compact version keys without copying ETS row payloads.
 EditorSubmitIntent ==
-    /\ (~pendingIntent.present \/ pendingIntent # CurrentIntent \/ refreshRequested)
+    /\ ( \/ editorDirty
+         \/ (~edOpen /\ wakeupPending)
+         \/ (refreshRequested /\ (~edOpen \/ edPinnedVer = etsVer)) )
     /\ pendingIntent' = CurrentIntent
-    /\ refreshRequested' = FALSE
+    /\ editorDirty' = FALSE
+    /\ refreshRequested' = IF edOpen /\ edPinnedVer # etsVer THEN refreshRequested ELSE FALSE
     /\ wakeupPending' = IF ~edOpen THEN FALSE ELSE wakeupPending
     /\ UNCHANGED <<
         storeEpoch, storeRev, storeData, storeOrder, etsVer, etsData, etsOrder, etsPending,
@@ -438,7 +454,7 @@ EditorSubmitIntent ==
         edOpen, edPinnedVer, edOfferSeq, edOffer, edOfferData, edOfferedRows, edSel, edInputSeq, inputExpected, inputs,
         streamOpen, streamOffer, streamFirst, streamLast, streamAppends, streamPruned,
         renCache, directCache,
-        ackBase, inFlight, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch, faults
+        connEpoch, ackBase, inFlight, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch, faults
        >>
 
 \* Append a new row ID to the contiguous Install Output stream.
@@ -447,6 +463,7 @@ StreamAppend ==
     /\ streamAppends < MaxStreamAppends
     /\ streamLast' = streamLast + 1
     /\ streamAppends' = streamAppends + 1
+    /\ editorDirty' = TRUE
     /\ UNCHANGED <<
         storeEpoch, storeRev, storeData, storeOrder, etsVer, etsData, etsOrder, etsPending,
         verData, verOrder, nextData, writes, restarts, wakeupPending,
@@ -454,7 +471,7 @@ StreamAppend ==
         streamOpen, streamOffer, streamFirst, streamPruned,
         pendingIntent, refreshRequested,
         renCache, directCache,
-        ackBase, inFlight, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch, faults
+        connEpoch, ackBase, inFlight, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch, faults
        >>
 
 \* Prune the oldest retained row from the bounded Install Output stream.
@@ -465,6 +482,7 @@ StreamPrune ==
     /\ streamFirst < 1 + MaxStreamAppends
     /\ streamFirst' = streamFirst + 1
     /\ streamPruned' = TRUE
+    /\ editorDirty' = TRUE
     /\ UNCHANGED <<
         storeEpoch, storeRev, storeData, storeOrder, etsVer, etsData, etsOrder, etsPending,
         verData, verOrder, nextData, writes, restarts, wakeupPending,
@@ -472,7 +490,7 @@ StreamPrune ==
         streamOpen, streamOffer, streamLast, streamAppends,
         pendingIntent, refreshRequested,
         renCache, directCache,
-        ackBase, inFlight, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch, faults
+        connEpoch, ackBase, inFlight, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch, faults
        >>
 
 \* ---------------------------------------------------------------------------
@@ -483,7 +501,9 @@ OfferCacheHit(intent) ==
     /\ renCache.present
     /\ renCache.ver = intent.pinnedVer
     /\ renCache.offer = intent.offer
-    /\ (renCache.sel = intent.sel \/ Defect = "renderer-cache-omits-sel")
+    /\ ( renCache.sel = intent.sel
+         \/ Defect = "renderer-cache-omits-sel"
+         \/ (Defect = "renderer-cache-omits-sel-after-revert" /\ intent.inputSeq = 1) )
     /\ Defect # "renderer-reads-newer-ets-under-old-offer"
 
 DirectCacheHit(intent) ==
@@ -526,8 +546,9 @@ RendererDeferStaleIntent ==
         verData, verOrder, nextData, writes, restarts, wakeupPending,
         edOpen, edPinnedVer, edOfferSeq, edOffer, edOfferData, edOfferedRows, edSel, edInputSeq, inputExpected, inputs,
         streamOpen, streamOffer, streamFirst, streamLast, streamAppends, streamPruned,
+        editorDirty,
         renCache, directCache,
-        ackBase, inFlight, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch, faults
+        connEpoch, ackBase, inFlight, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch, faults
        >>
 
 EmitFrame(f) ==
@@ -682,8 +703,8 @@ EmitFrame(f) ==
         verData, verOrder, nextData, writes, restarts, wakeupPending,
         edOpen, edPinnedVer, edOfferSeq, edOffer, edOfferData, edOfferedRows, edSel, edInputSeq, inputExpected, inputs,
         streamOpen, streamOffer, streamFirst, streamLast, streamAppends, streamPruned,
-        pendingIntent, refreshRequested,
-        needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch, faults
+        editorDirty, pendingIntent, refreshRequested,
+        connEpoch, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch, faults
        >>
 
 \* ---------------------------------------------------------------------------
@@ -693,6 +714,7 @@ EmitFrame(f) ==
 \* Frontend commits frame atomically (wiping Chrome on keyframe first) and replies frame_applied; BEAM AckLease promotes ackBase[f].
 FrameApplied(f) ==
     /\ inFlight[f].present
+    /\ (Defect # "renderer-cache-omits-sel-after-revert" \/ inFlight[f].inputSeq # 1 \/ edInputSeq = 2)
     /\ LET fr == inFlight[f]
            baseCli == IF fr.kind = "keyframe" THEN DefaultClient ELSE cli[f]
            afterSurface ==
@@ -756,9 +778,9 @@ FrameApplied(f) ==
         verData, verOrder, nextData, writes, restarts, wakeupPending,
         edOpen, edPinnedVer, edOfferSeq, edOffer, edOfferData, edOfferedRows, edSel, edInputSeq, inputExpected, inputs,
         streamOpen, streamOffer, streamFirst, streamLast, streamAppends, streamPruned,
-        pendingIntent, refreshRequested,
+        editorDirty, pendingIntent, refreshRequested,
         renCache, directCache,
-        queuedClick, clicks, clickMismatch, faults
+        connEpoch, queuedClick, clicks, clickMismatch, faults
        >>
 
 \* User clicks wire row 1 on frontend f, queuing surface_action(offer, row_id = 1) tagged with the displayed logical key.
@@ -779,9 +801,9 @@ FrontendClick(f) ==
         verData, verOrder, nextData, writes, restarts, wakeupPending,
         edOpen, edPinnedVer, edOfferSeq, edOffer, edOfferData, edOfferedRows, edSel, edInputSeq, inputExpected, inputs,
         streamOpen, streamOffer, streamFirst, streamLast, streamAppends, streamPruned,
-        pendingIntent, refreshRequested,
+        editorDirty, pendingIntent, refreshRequested,
         renCache, directCache,
-        ackBase, inFlight, needKeyframe, termBlocked, cli, clickMismatch, faults
+        connEpoch, ackBase, inFlight, needKeyframe, termBlocked, cli, clickMismatch, faults
        >>
 
 \* Editor receives queued surface_action(offer, row_id); if offer matches edOffer, wire row_id must resolve to the exact logical key and data the user saw.
@@ -797,9 +819,9 @@ EditorHandleClick(f) ==
         verData, verOrder, nextData, writes, restarts, wakeupPending,
         edOpen, edPinnedVer, edOfferSeq, edOffer, edOfferData, edOfferedRows, edSel, edInputSeq, inputExpected, inputs,
         streamOpen, streamOffer, streamFirst, streamLast, streamAppends, streamPruned,
-        pendingIntent, refreshRequested,
+        editorDirty, pendingIntent, refreshRequested,
         renCache, directCache,
-        ackBase, inFlight, needKeyframe, termBlocked, cli, clicks, faults
+        connEpoch, ackBase, inFlight, needKeyframe, termBlocked, cli, clicks, faults
        >>
 
 \* Delta window_ref_miss: frontend discards frame (cli[f] unchanged) and BEAM recovers with a targeted delta.
@@ -814,9 +836,9 @@ FrameWindowRefMiss(f) ==
         verData, verOrder, nextData, writes, restarts, wakeupPending,
         edOpen, edPinnedVer, edOfferSeq, edOffer, edOfferData, edOfferedRows, edSel, edInputSeq, inputExpected, inputs,
         streamOpen, streamOffer, streamFirst, streamLast, streamAppends, streamPruned,
-        pendingIntent, refreshRequested,
+        editorDirty, pendingIntent, refreshRequested,
         renCache, directCache,
-        ackBase, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch
+        connEpoch, ackBase, needKeyframe, termBlocked, cli, queuedClick, clicks, clickMismatch
        >>
 
 \* Retryable frame_rejected: Chrome unchanged, BEAM resets ackBase[f] (unless defective) and requests a keyframe.
@@ -835,9 +857,9 @@ FrameRejectedRetry(f) ==
         verData, verOrder, nextData, writes, restarts, wakeupPending,
         edOpen, edPinnedVer, edOfferSeq, edOffer, edOfferData, edOfferedRows, edSel, edInputSeq, inputExpected, inputs,
         streamOpen, streamOffer, streamFirst, streamLast, streamAppends, streamPruned,
-        pendingIntent, refreshRequested,
+        editorDirty, pendingIntent, refreshRequested,
         renCache, directCache,
-        termBlocked, cli, queuedClick, clicks, clickMismatch
+        connEpoch, termBlocked, cli, queuedClick, clicks, clickMismatch
        >>
 
 \* Terminal resource_policy rejection: Chrome unchanged, RejectionState records failed material intent (excluding inputSeq).
@@ -858,14 +880,15 @@ FrameRejectedTerm(f) ==
         verData, verOrder, nextData, writes, restarts, wakeupPending,
         edOpen, edPinnedVer, edOfferSeq, edOffer, edOfferData, edOfferedRows, edSel, edInputSeq, inputExpected, inputs,
         streamOpen, streamOffer, streamFirst, streamLast, streamAppends, streamPruned,
-        pendingIntent, refreshRequested,
+        editorDirty, pendingIntent, refreshRequested,
         renCache, directCache,
-        ackBase, needKeyframe, cli, queuedClick, clicks, clickMismatch
+        connEpoch, ackBase, needKeyframe, cli, queuedClick, clicks, clickMismatch
        >>
 
-\* New frontend connection (reset_after_ready(:new_connection) / replace_connection): wipes client Chrome, BEAM baseline, and terminal rejection for f only.
+\* New frontend connection (reset_after_ready(:new_connection) / replace_connection): advances connEpoch[f] and wipes client Chrome, BEAM baseline, and terminal rejection for f only.
 FrontendNewConnection(f) ==
     /\ faults < MaxFaults
+    /\ connEpoch' = [connEpoch EXCEPT ![f] = @ + 1]
     /\ cli' = [cli EXCEPT ![f] = DefaultClient]
     /\ ackBase' =
            IF Defect = "skip-adapter-reset-on-keyframe"
@@ -881,15 +904,18 @@ FrontendNewConnection(f) ==
         verData, verOrder, nextData, writes, restarts, wakeupPending,
         edOpen, edPinnedVer, edOfferSeq, edOffer, edOfferData, edOfferedRows, edSel, edInputSeq, inputExpected, inputs,
         streamOpen, streamOffer, streamFirst, streamLast, streamAppends, streamPruned,
-        pendingIntent, refreshRequested,
+        editorDirty, pendingIntent, refreshRequested,
         renCache, directCache,
         clicks, clickMismatch
        >>
 
-\* In-place reset (reset_after_ready(:in_place_reset) / reset_probe on same connection): invalidates wire baseline and requests keyframe for f only while preserving terminal rejection.
+\* In-place reset (reset_after_ready(:in_place_reset) / reset_probe on same connection; Model::reset_connection): keeps connEpoch[f] unchanged, invalidates wire baseline, and requests keyframe for f only while preserving the last committed view cli[f] and any active terminal rejection.
 FrontendInPlaceReset(f) ==
     /\ faults < MaxFaults
-    /\ cli' = [cli EXCEPT ![f] = DefaultClient]
+    /\ cli' =
+           IF Defect = "in-place-reset-clears-view"
+           THEN [cli EXCEPT ![f] = DefaultClient]
+           ELSE cli
     /\ ackBase' =
            IF Defect = "skip-adapter-reset-on-keyframe"
            THEN ackBase
@@ -900,16 +926,15 @@ FrontendInPlaceReset(f) ==
            IF Defect = "in-place-reset-clears-terminal-block"
            THEN [termBlocked EXCEPT ![f] = NoBlock]
            ELSE termBlocked
-    /\ queuedClick' = [queuedClick EXCEPT ![f] = NoClick]
     /\ faults' = faults + 1
     /\ UNCHANGED <<
         storeEpoch, storeRev, storeData, storeOrder, etsVer, etsData, etsOrder, etsPending,
         verData, verOrder, nextData, writes, restarts, wakeupPending,
         edOpen, edPinnedVer, edOfferSeq, edOffer, edOfferData, edOfferedRows, edSel, edInputSeq, inputExpected, inputs,
         streamOpen, streamOffer, streamFirst, streamLast, streamAppends, streamPruned,
-        pendingIntent, refreshRequested,
+        editorDirty, pendingIntent, refreshRequested,
         renCache, directCache,
-        clicks, clickMismatch
+        connEpoch, queuedClick, clicks, clickMismatch
        >>
 
 Next ==
@@ -981,6 +1006,7 @@ TypeOK ==
     /\ streamLast \in StreamLastVals
     /\ streamAppends \in 0..MaxStreamAppends
     /\ streamPruned \in BOOLEAN
+    /\ editorDirty \in BOOLEAN
     /\ pendingIntent.present \in BOOLEAN
     /\ refreshRequested \in BOOLEAN
     /\ renCache.present \in BOOLEAN
@@ -989,6 +1015,7 @@ TypeOK ==
     /\ clickMismatch \in BOOLEAN
     /\ faults \in 0..MaxFaults
     /\ \A f \in Frontends :
+           /\ connEpoch[f] \in 1..(1 + MaxFaults)
            /\ ackBase[f].present \in BOOLEAN
            /\ inFlight[f].present \in BOOLEAN
            /\ termBlocked[f].present \in BOOLEAN
@@ -1063,7 +1090,7 @@ NoSilentRowDropOnSameOffer ==
     \A f \in Frontends :
         cli[f].open => cli[f].rowSel = cli[f].sel
 
-\* Every committed input_seq must match the exact surface open/selection state recorded for that sequence in inputExpected, even when newer inputs are already pending on the Editor. Falsified by bugs/stale-input-seq-echo.cfg and bugs/renderer-cache-omits-sel.cfg.
+\* Every committed input_seq must match the exact surface open/selection state recorded for that sequence in inputExpected, even when newer inputs are already pending on the Editor. Falsified by bugs/stale-input-seq-echo.cfg, bugs/renderer-cache-omits-sel.cfg, and bugs/stale-input-ack-after-sel-revert.cfg.
 InputSeqCausality ==
     \A f \in Frontends :
         cli[f].inputSeq > 0 =>
@@ -1080,6 +1107,7 @@ ConnectionScopedReset ==
     [][\A f \in Frontends :
          (FrontendNewConnection(f) \/ FrontendInPlaceReset(f)) =>
              \A g \in Frontends \ {f} :
+                 /\ connEpoch'[g] = connEpoch[g]
                  /\ cli'[g] = cli[g]
                  /\ ackBase'[g] = ackBase[g]
                  /\ inFlight'[g] = inFlight[g]
@@ -1091,6 +1119,11 @@ ConnectionScopedReset ==
 InPlaceResetPreservesTerminalBlock ==
     [][\A f \in Frontends :
          FrontendInPlaceReset(f) => termBlocked'[f] = termBlocked[f]]_vars
+
+\* An in-place reset (reset_probe / Model::reset_connection) preserves the frontend's last committed view until a replacement keyframe publishes. Falsified by bugs/in-place-reset-clears-view.cfg.
+InPlaceResetPreservesView ==
+    [][\A f \in Frontends :
+         FrontendInPlaceReset(f) => cli'[f] = cli[f]]_vars
 
 \* A pure input_seq echo never reopens a terminally rejected material intent. Falsified by bugs/input-echo-reopens-terminal-reject.cfg.
 TerminalRejectionStandsOnInputEcho ==
@@ -1123,7 +1156,7 @@ LegitimatelyBlocked(f) ==
     /\ termBlocked[f].present
     /\ termBlocked[f].renderedMatState = AuthoritativeMaterialState
 
-\* Once bounded writes, inputs, restarts, and faults stop, every frontend eventually reaches and remains in either exact authoritative convergence or a legitimate terminal halt whose rejected material snapshot matches the current authoritative material state. Falsified by bugs/intent-omits-store-version.cfg.
+\* Once bounded writes, inputs, restarts, and faults stop, every frontend eventually reaches and remains in either exact authoritative convergence or a legitimate terminal halt whose rejected material snapshot matches the current authoritative material state. Falsified by bugs/intent-omits-store-version.cfg, bugs/intent-omits-store-version-after-settled.cfg, and bugs/missing-store-wakeup.cfg.
 Progress ==
     <>[](\A f \in Frontends : Converged(f) \/ LegitimatelyBlocked(f))
 
