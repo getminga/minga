@@ -315,14 +315,18 @@ defmodule Minga.LSP.SupervisorTest do
     assert Minga.LSP.SyncServer.clients_for_buffer(buffer, table) == [client]
     assert Minga.LSP.SyncServer.clients_for_buffer(other, table) == [client]
 
-    monitor = Process.monitor(client)
-    refute_receive {:DOWN, ^monitor, :process, ^client, _reason}, 160
+    assert %{idle_owner: {^replacement, _}, idle_timeout_ms: 0, idle_timer: nil} =
+             Call.state(client)
 
     ref = Client.request(client, "mock/stall", %{})
     assert {:ok, _} = Client.request_sync(client, "mock/transcript", %{})
     Minga.LSP.SyncServer.set_visible_buffers(hidden, sync)
-    refute_receive {:DOWN, ^monitor, :process, ^client, _reason}, 160
+    Call.state(sync)
 
+    assert %{idle_owner: {^replacement, _}, idle_timeout_ms: 80, idle_timer: nil} =
+             Call.state(client)
+
+    monitor = Process.monitor(client)
     Client.cancel_request(client, ref)
     assert_receive {:DOWN, ^monitor, :process, ^client, {:shutdown, :idle}}
     assert Client.request_sync(client, "mock/transcript", %{}) == {:error, :client_exited}
