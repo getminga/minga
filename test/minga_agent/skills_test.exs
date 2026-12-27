@@ -110,7 +110,10 @@ defmodule MingaAgent.SkillsTest do
     } do
       create_skill(Path.join(dir, ".agents/skills"), "shared", description: "From .agents")
       create_skill(Path.join(dir, ".minga/skills"), "shared", description: "From .minga")
-      create_skill(Path.join(dir, ".agents/skills"), "only-agents", description: "Only in .agents")
+
+      create_skill(Path.join(dir, ".agents/skills"), "only-agents",
+        description: "Only in .agents"
+      )
 
       skills = Skills.discover(dir)
       shared = Enum.filter(skills, &(&1.name == "shared"))

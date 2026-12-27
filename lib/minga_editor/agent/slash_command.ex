@@ -1512,9 +1512,17 @@ defmodule MingaEditor.Agent.SlashCommand do
 
   @spec do_skills(state()) :: state()
   defp do_skills(state) do
-    root = detect_project_root()
+    root = skills_project_root(state)
     summary = Skills.summary(root)
     emit_system_message(state, summary)
+  end
+
+  @spec skills_project_root(state()) :: String.t() | nil
+  defp skills_project_root(state) do
+    case MingaEditor.State.Conversations.session(state) do
+      session when is_pid(session) -> Session.source_project_root(session)
+      _no_session -> detect_project_root()
+    end
   end
 
   @spec do_activate_skill(state(), String.t()) :: {:ok, state()} | {:error, String.t()}
