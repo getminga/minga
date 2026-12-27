@@ -11,6 +11,9 @@ struct ConversationDropOverlay: View {
 
     @Environment(\.themeColors) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var flashOpacity: Double = 0
+    @State private var isFlashing = false
+    @State private var flashTask: Task<Void, Never>?
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -32,27 +35,42 @@ struct ConversationDropOverlay: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+        .onDisappear { flashTask?.cancel() }
     }
 
     /// The error outline that flashes once each time the BEAM refuses a drop after release.
     ///
-    /// It stays in the tree at zero opacity, and a keyframe run keyed to the refusal count shows it, so the flash is
-    /// its own animation rather than two writes SwiftUI would coalesce. With Reduce Motion it appears and goes without fading.
+    /// Mounted only while flashing so an invisible overlay never sits in the accessibility hit-test tree over the conversation.
     private var refusalFlash: some View {
-        outline(theme.roleColor(.failure))
-            .keyframeAnimator(initialValue: 0.0, trigger: state.refusalFlashes) { content, opacity in
-                content.opacity(opacity)
-            } keyframes: { _ in
-                if reduceMotion {
-                    MoveKeyframe(1.0)
-                    LinearKeyframe(1.0, duration: 0.3)
-                    MoveKeyframe(0.0)
-                } else {
-                    LinearKeyframe(1.0, duration: 0.04)
-                    LinearKeyframe(1.0, duration: 0.12)
-                    CubicKeyframe(0.0, duration: 0.16)
-                }
+        Group {
+            if isFlashing {
+                outline(theme.roleColor(.failure))
+                    .opacity(flashOpacity)
             }
+        }
+        .onChange(of: state.refusalFlashes) { _, _ in
+            runRefusalFlash()
+        }
+    }
+
+    private func runRefusalFlash() {
+        flashTask?.cancel()
+        isFlashing = true
+        flashTask = Task { @MainActor in
+            if reduceMotion {
+                flashOpacity = 1.0
+                try? await Task.sleep(for: .milliseconds(300))
+            } else {
+                withAnimation(.linear(duration: 0.04)) { flashOpacity = 1.0 }
+                try? await Task.sleep(for: .milliseconds(160))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.16)) { flashOpacity = 0.0 }
+                try? await Task.sleep(for: .milliseconds(160))
+            }
+            guard !Task.isCancelled else { return }
+            flashOpacity = 0.0
+            isFlashing = false
+        }
     }
 
     /// The 2 pt landing caret, a row tall, in the focus role.
@@ -70,8 +88,10 @@ struct ConversationDropOverlay: View {
             .fill(ink.opacity(0.06))
             .overlay {
                 RoundedRectangle(cornerRadius: Radius.lg).strokeBorder(ink, lineWidth: Spacing.hairline)
+                    .accessibilityHidden(true)
             }
             .padding(Spacing.hairline)
+            .accessibilityHidden(true)
     }
 
     private func caption(_ preview: ConversationDropPreview, ink: Color) -> some View {
