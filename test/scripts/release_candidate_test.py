@@ -48,8 +48,10 @@ class ReleaseCandidateTest(unittest.TestCase):
             f"erlang {otp_version}\nelixir 1.20.5-otp-29\n"
         )
 
-    def prepare_candidate(self, otp_version):
+    def prepare_candidate(self, otp_version, runtime=None):
         self.write_source_pins(otp_version)
+        if runtime is not None:
+            (self.root / "source.runtime-pins.json").write_text(json.dumps(runtime))
         self.metadata = []
         self.entries = {}
         self.builds = {}
@@ -59,12 +61,17 @@ class ReleaseCandidateTest(unittest.TestCase):
             ids = ["package-contents", "native-architecture", "package-boot"]
             if filename == "Minga.dmg":
                 ids += ["signature", "notarization", "stapling"]
-                tools["xcode"] = "26.3"
+                if runtime is None:
+                    tools["xcode"] = "26.3"
+                else:
+                    xcode = runtime["macos_build_environment"]
+                    tools["xcode"] = f"Xcode {xcode['xcode_version']}\nBuild version {xcode['xcode_build']}"
             else:
                 ids.append("package-runtime-abi")
-                tools.update(python="3.14.10", erts="17.1.2", host_erts_arch=target["arch"] + "-fixture",
+                python, erts = ("3.14.10", "17.1.2") if runtime is None else (runtime["build_python_version"], runtime["otp"]["erts_version"])
+                tools.update(python=python, erts=erts, host_erts_arch=target["arch"] + "-fixture",
                              erts_source={"version": 2, "kind": "local-source-build", **target,
-                                          "otp_version": tools["otp"], "erts_version": "17.1.2"})
+                                          "otp_version": tools["otp"], "erts_version": erts})
             build = {
                 "schema_version": 1, "context": dict(self.context),
                 "filename": filename, "target": target, "toolchains": tools,
@@ -119,9 +126,11 @@ class ReleaseCandidateTest(unittest.TestCase):
             "--context", str(self.root / "context.json"),
             "--artifacts", str(self.root / "artifacts.json"),
             "--source-tool-versions", str(self.source_tool_versions),
-            "--source-runtime-pins", str(self.root / "source.runtime-pins.json"),
             "--downloads", str(self.downloads), *arguments,
         ]
+        runtime = self.root / "source.runtime-pins.json"
+        if runtime.exists():
+            argv.extend(("--source-runtime-pins", str(runtime)))
         if cli:
             result = subprocess.run([sys.executable, str(SCRIPT), *argv], capture_output=True, text=True, timeout=10)
         else:
@@ -190,6 +199,26 @@ class ReleaseCandidateTest(unittest.TestCase):
         self.assertNotIn("handle", self.manifest)
         self.assertLess((self.root / "receipt.json").stat().st_size, 8192)
 
+    def test_manual_candidate_requires_the_source_runtime_pins(self):
+        runtime = {
+            "build_python_version": "3.14.11",
+            "otp": {"version": "29.2.1", "erts_version": "17.1.4"},
+            "macos_build_environment": {"xcode_version": "27.1", "xcode_build": "27A9275"},
+        }
+        self.prepare_candidate("29.2.1", runtime=runtime)
+        self.verify(success=True)
+        self.assertEqual(self.manifest["schema_version"], 5)
+
+        label = "minga_linux_x86_64.tar.gz"
+        tools = self.builds[label]["toolchains"]
+        tools.update(python="3.14.10", erts="17.1.2")
+        tools["erts_source"]["erts_version"] = "17.1.2"
+        self.replace_build(label)
+        self.reject("wrong Python or ERTS pin")
+
+        (self.root / "source.runtime-pins.json").unlink()
+        self.reject("missing exact source runtime pins")
+
     def prepare_rolling(self, names, schema):
         """Upload rolling payloads and the checksums a producer of that schema writes."""
         self.context.update(channel="homebrew", version="0.1.0-dev.10")
@@ -215,7 +244,7 @@ class ReleaseCandidateTest(unittest.TestCase):
             self.add_artifact(name, [self.entries[name][0], (name + ".build.json", json.dumps(self.builds[name]).encode())])
         artifacts = dict(zip(names, self.metadata))
         runtime = self.root / "source.runtime-pins.json" if "coverage" in self.context else None
-        pins = candidate.read_source_pins(self.source_tool_versions, runtime)
+        pins = candidate.read_source_pins(self.context, self.source_tool_versions, runtime)
         checksums = candidate.checksum_bytes(candidate.payload_descriptors(self.context, artifacts, self.downloads, schema, pins))
         self.add_artifact("checksums", [("SHA256SUMS.txt", checksums)])
         artifacts["checksums"] = self.metadata[-1]
