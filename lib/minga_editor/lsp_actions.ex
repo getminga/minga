@@ -336,9 +336,28 @@ defmodule MingaEditor.LspActions do
   end
 
   def code_action(%{workspace: %{buffers: %{active: buf}}} = state) do
-    case lsp_client_for(state, buf) do
+    case code_action_client_for(state, buf) || lsp_client_for(state, buf) do
       nil -> no_code_actions(state, " (no language server)", NoticeWorkflow.current_source(state))
       client -> code_action_for_client(state, buf, client)
+    end
+  end
+
+  @doc "Returns the first attached alive LSP client advertising `codeActionProvider`, or nil."
+  @spec code_action_client_for(state(), pid()) :: pid() | nil
+  def code_action_client_for(state, buffer_pid) when is_pid(buffer_pid) do
+    buffer_pid
+    |> SyncServer.clients_for_buffer(state.lsp.sync_table)
+    |> Enum.find(&client_supports_code_actions?/1)
+  end
+
+  @spec client_supports_code_actions?(pid()) :: boolean()
+  defp client_supports_code_actions?(client) do
+    case Metadata.get(client) do
+      %Metadata{capabilities: %{"codeActionProvider" => provider}} ->
+        provider == true or is_map(provider)
+
+      _missing_or_unsupported ->
+        false
     end
   end
 

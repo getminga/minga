@@ -5,9 +5,14 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
   Rendered over the existing generic `gui_structured_list` (`0xBB`) primitive using `surface_id: :install_output` without `FLAG_CONTIGUOUS_IDS`, so opening an extension's install output pushes `:install_output` on top of `:extensions` in `Drawers` and closing Install Output with `q` uncovers Extensions automatically.
   """
 
+  alias Minga.Keymap.Scope
   alias MingaEditor.Commands
   alias MingaEditor.Commands.Extensions, as: ExtensionCommands
+  alias MingaEditor.FileTree.EmptyFolder
+  alias MingaEditor.FocusOwner
   alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Shell.Traditional.ActMenu
+  alias MingaEditor.Shell.Traditional.ActMenuWorkflow
   alias MingaEditor.Shell.Traditional.Drawers
   alias MingaEditor.Shell.Traditional.ExtensionsDrawer
   alias MingaEditor.Shell.Traditional.GroupedDrawer
@@ -15,6 +20,8 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
   alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.State, as: EditorState
+
+  @type act_action :: :show_output | :retry | :check_updates | :open_config
 
   @doc "Opens the Extensions drawer with keyboard focus."
   @spec open(EditorState.t()) :: EditorState.t()
@@ -44,6 +51,14 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
     do: shell |> TraditionalState.drawers() |> Drawers.focused?(:extensions)
 
   def focused?(%EditorState{}), do: false
+
+  @doc "The start of a two-key drawer binding (`g.`) the drawer is waiting to finish, or nil."
+  @spec awaited_key(EditorState.t()) :: Minga.Keymap.Bindings.node_t() | nil
+  def awaited_key(%EditorState{} = state), do: GroupedDrawer.awaited_key(state)
+
+  @doc "Remembers the start of a two-key drawer binding, or clears it with nil."
+  @spec await_key(EditorState.t(), Minga.Keymap.Bindings.node_t() | nil) :: EditorState.t()
+  def await_key(%EditorState{} = state, prefix), do: GroupedDrawer.await_key(state, prefix)
 
   @doc "Refreshes an open or covered Extensions drawer after background install state changes."
   @spec installs_changed(EditorState.t()) :: EditorState.t()
@@ -172,7 +187,112 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
     |> activate(row_id)
   end
 
+  defp dispatch_click(state, "act_menu", row_id) when row_id > 0,
+    do: open_act_menu(state, row_id)
+
   defp dispatch_click(state, _unknown, _row_id), do: state
+
+  @doc "Opens the Act Menu for the selected extension row or a specific row ID."
+  @spec open_act_menu(EditorState.t(), :selected | pos_integer()) :: EditorState.t()
+  def open_act_menu(%EditorState{} = state, target) do
+    with :none <- FocusOwner.exclusive_modal(state),
+         %ExtensionsDrawer{offer: offer} = drawer <- shown(state),
+         %{id: row_id, name: name, group: group, install_stage: install_stage, title: title} <-
+           resolve_act_entry(drawer, target) do
+      vim_state = if state.interaction.editing_model == :cua, do: :cua, else: :normal
+
+      bindings =
+        Scope.single_key_bindings(:extensions, vim_state,
+          keymap_server: state.interaction.keymap_server
+        )
+
+      hint = &EmptyFolder.key_hint(bindings, &1)
+
+      output_row =
+        if install_stage != nil,
+          do: [
+            {"This extension", "o", "Show output", hint.(:extensions_output), "", false,
+             {:extensions_drawer, :show_output}}
+          ],
+          else: []
+
+      retry_row =
+        if group == :failed,
+          do: [
+            {"This extension", "r", "Retry install", hint.(:extensions_retry), "", false,
+             {:extensions_drawer, :retry}}
+          ],
+          else: []
+
+      update_row =
+        if group == :installed,
+          do: [
+            {"This extension", "u", "Check for updates", "", "", false,
+             {:extensions_drawer, :check_updates}}
+          ],
+          else: []
+
+      config_row = [
+        {"This extension", "e", "Open config", hint.(:extensions_config), "", false,
+         {:extensions_drawer, :open_config}}
+      ]
+
+      [lead | rest] = output_row ++ retry_row ++ update_row ++ config_row
+      source = {:extensions_drawer, offer, row_id, name, group}
+      menu = ActMenu.new(title, :neutral, nil, source, [lead], rest)
+
+      ActMenuWorkflow.replace(state, menu)
+    else
+      _empty_or_header -> state
+    end
+  end
+
+  @doc "Returns true when the Extensions drawer still shows the exact offered extension row."
+  @spec act_source_current?(
+          EditorState.t(),
+          pos_integer(),
+          pos_integer(),
+          atom(),
+          ExtensionsDrawer.group()
+        ) :: boolean()
+  def act_source_current?(%EditorState{} = state, offer, row_id, name, group) do
+    case shown(state) do
+      %ExtensionsDrawer{offer: ^offer} = drawer ->
+        match?(%{name: ^name, group: ^group}, ExtensionsDrawer.entry_by_id(drawer, row_id))
+
+      _closed_or_changed ->
+        false
+    end
+  end
+
+  @doc "Executes a chosen action from an Extensions drawer Act Menu."
+  @spec run_act_menu_action(
+          EditorState.t(),
+          pos_integer(),
+          pos_integer(),
+          atom(),
+          act_action()
+        ) :: EditorState.t()
+  def run_act_menu_action(%EditorState{} = state, _offer, row_id, _name, :show_output),
+    do: open_output(state, row_id)
+
+  def run_act_menu_action(%EditorState{} = state, _offer, row_id, _name, :retry),
+    do: retry(state, row_id)
+
+  def run_act_menu_action(%EditorState{} = state, _offer, _row_id, name, :check_updates) do
+    state
+    |> close()
+    |> update(&TraditionalState.blur_drawer/1)
+    |> ExtensionCommands.check_single_update(name)
+  end
+
+  def run_act_menu_action(%EditorState{} = state, _offer, _row_id, _name, :open_config),
+    do: open_config(state)
+
+  @spec resolve_act_entry(ExtensionsDrawer.t(), :selected | pos_integer()) ::
+          ExtensionsDrawer.row_entry() | nil
+  defp resolve_act_entry(drawer, :selected), do: ExtensionsDrawer.selected_entry(drawer)
+  defp resolve_act_entry(drawer, row_id), do: ExtensionsDrawer.entry_by_id(drawer, row_id)
 
   @spec activate_entry(EditorState.t(), ExtensionsDrawer.row_entry() | nil) :: EditorState.t()
   defp activate_entry(state, %{name: name, install_stage: stage}) when stage != nil,

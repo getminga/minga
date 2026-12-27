@@ -3,7 +3,7 @@ defmodule MingaEditor.Input.OutputDrawer do
 
   @behaviour MingaEditor.Input.Handler
 
-  alias Minga.Editing
+  alias Minga.{Editing, Keymap}
   alias MingaEditor.FocusOwner
   alias MingaEditor.Input
   alias MingaEditor.Input.CUA.TUISpaceLeader
@@ -43,42 +43,87 @@ defmodule MingaEditor.Input.OutputDrawer do
       case TUISpaceLeader.handle_key(state, cp, mods) do
         {:handled, _state} = handled -> handled
         {:passthrough, next} when cp == ?\s and mods == 0 -> {:handled, next}
-        {:passthrough, next} -> dispatch(next, cp, mods, :cua)
+        {:passthrough, next} -> route(next, cp, mods, :cua)
       end
     else
-      dispatch(state, cp, mods, :cua)
+      route(state, cp, mods, :cua)
     end
   end
 
-  defp dispatch_with_space_leader(state, cp, mods, mode), do: dispatch(state, cp, mods, mode)
+  defp dispatch_with_space_leader(state, cp, mods, mode), do: route(state, cp, mods, mode)
 
-  @spec dispatch(State.t(), non_neg_integer(), non_neg_integer(), atom()) ::
+  @spec route(State.t(), non_neg_integer(), non_neg_integer(), atom()) :: Input.Handler.result()
+  defp route(state, cp, mods, mode) do
+    prefix = Drawer.awaited_key(state)
+    state = if prefix, do: Drawer.await_key(state, nil), else: state
+    state |> resolve(prefix, mode, {cp, mods}) |> dispatch(state, cp, mods, mode)
+  end
+
+  @spec resolve(
+          State.t(),
+          Keymap.Bindings.node_t() | nil,
+          atom(),
+          {non_neg_integer(), non_neg_integer()}
+        ) :: {:prefix, Keymap.Bindings.node_t()} | {:command, atom()} | :not_found
+  defp resolve(state, nil, mode, key) do
+    binding_mode = if mode == :cua, do: :cua, else: :normal
+
+    Keymap.resolve_scoped_key(:output, binding_mode, key,
+      keymap_server: state.interaction.keymap_server
+    )
+  end
+
+  defp resolve(_state, prefix, _mode, key), do: Keymap.Bindings.lookup(prefix, key)
+
+  @spec dispatch(term(), State.t(), non_neg_integer(), non_neg_integer(), atom()) ::
           Input.Handler.result()
-  defp dispatch(state, ?q, 0, _mode), do: {:handled, Drawer.key(state, :close)}
-  defp dispatch(state, 27, 0, :cua), do: {:handled, Drawer.key(state, :close)}
+  defp dispatch({:prefix, node}, state, _cp, _mods, _mode),
+    do: {:handled, Drawer.await_key(state, node)}
 
-  defp dispatch(state, cp, 0, _mode) when cp in [?j, 57_353, 0xF701],
+  defp dispatch({:command, :output_close}, state, _cp, _mods, _mode),
+    do: {:handled, Drawer.key(state, :close)}
+
+  defp dispatch({:command, :output_next}, state, _cp, _mods, _mode),
     do: {:handled, Drawer.key(state, {:move, :next})}
 
-  defp dispatch(state, cp, 0, _mode) when cp in [?k, 57_352, 0xF700],
+  defp dispatch({:command, :output_previous}, state, _cp, _mods, _mode),
     do: {:handled, Drawer.key(state, {:move, :previous})}
 
-  defp dispatch(state, cp, 0, _mode) when cp in [10, 13],
+  defp dispatch({:command, :output_visit}, state, _cp, _mods, _mode),
     do: {:handled, Drawer.key(state, :visit)}
 
-  defp dispatch(state, ?G, 0, _mode), do: {:handled, Drawer.key(state, :latest)}
-  defp dispatch(state, ?H, 0, _mode), do: {:handled, Drawer.key(state, :hold)}
+  defp dispatch({:command, :output_latest}, state, _cp, _mods, _mode),
+    do: {:handled, Drawer.key(state, :latest)}
 
-  defp dispatch(state, cp, 0, _mode) when cp in [?r, ?R],
+  defp dispatch({:command, :output_hold}, state, _cp, _mods, _mode),
+    do: {:handled, Drawer.key(state, :hold)}
+
+  defp dispatch({:command, :output_reset_filters}, state, _cp, _mods, _mode),
     do: {:handled, Drawer.key(state, :reset_filters)}
 
-  defp dispatch(state, ?+, 0, _mode), do: {:handled, Drawer.key(state, {:resize_by, 5})}
-  defp dispatch(state, ?-, 0, _mode), do: {:handled, Drawer.key(state, {:resize_by, -5})}
-  defp dispatch(state, ?/, 0, _mode), do: {:handled, Drawer.key(state, :open_query)}
-  defp dispatch(state, ?l, 0, _mode), do: {:handled, Drawer.key(state, :open_levels)}
-  defp dispatch(state, ?s, 0, _mode), do: {:handled, Drawer.key(state, :open_subsystems)}
-  defp dispatch(state, ?:, 0, :normal), do: {:passthrough, state}
-  defp dispatch(state, ?\s, 0, :normal), do: {:passthrough, state}
-  defp dispatch(state, _cp, 0, _mode), do: {:handled, state}
-  defp dispatch(state, _cp, _mods, _mode), do: {:passthrough, state}
+  defp dispatch({:command, :output_grow}, state, _cp, _mods, _mode),
+    do: {:handled, Drawer.key(state, {:resize_by, 5})}
+
+  defp dispatch({:command, :output_shrink}, state, _cp, _mods, _mode),
+    do: {:handled, Drawer.key(state, {:resize_by, -5})}
+
+  defp dispatch({:command, :output_query}, state, _cp, _mods, _mode),
+    do: {:handled, Drawer.key(state, :open_query)}
+
+  defp dispatch({:command, :output_levels}, state, _cp, _mods, _mode),
+    do: {:handled, Drawer.key(state, :open_levels)}
+
+  defp dispatch({:command, :output_subsystems}, state, _cp, _mods, _mode),
+    do: {:handled, Drawer.key(state, :open_subsystems)}
+
+  defp dispatch({:command, :output_act_menu}, state, _cp, _mods, _mode),
+    do: {:handled, Drawer.key(state, :act_menu)}
+
+  defp dispatch({:command, command}, state, _cp, _mods, _mode),
+    do: {:handled, MingaEditor.Commands.execute(state, command)}
+
+  defp dispatch(_unbound, state, ?:, 0, :normal), do: {:passthrough, state}
+  defp dispatch(_unbound, state, ?\s, 0, :normal), do: {:passthrough, state}
+  defp dispatch(_unbound, state, _cp, 0, _mode), do: {:handled, state}
+  defp dispatch(_unbound, state, _cp, _mods, _mode), do: {:passthrough, state}
 end

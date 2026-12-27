@@ -23,6 +23,7 @@ defmodule Minga.Keymap.Scope.Quickfix do
     |> Bindings.bind(~k(RET), :quickfix_drawer_jump, "Jump to the item")
     |> Bindings.bind(~k(] q), :quickfix_next, "Next quickfix location")
     |> Bindings.bind(~k([ q), :quickfix_previous, "Previous quickfix location")
+    |> Bindings.bind(~k(g .), :quickfix_drawer_act_menu, "Act on selected item")
     |> Bindings.bind(~k(q), :quickfix_drawer_close, "Close")
     |> Bindings.bind(~k(ESC), :quickfix_drawer_close, "Close")
   end
@@ -42,6 +43,7 @@ defmodule Minga.Keymap.Scope.Quickfix do
          {"j / k", "Move"},
          {"↩", "Jump to the item"},
          {"]q / [q", "Next / previous item"},
+         {"g.", "Open Actions menu"},
          {"q / esc", "Close"}
        ]}
     ]
