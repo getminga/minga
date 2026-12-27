@@ -101,19 +101,34 @@ def descendants(snapshot, parent):
     return found
 
 
-def wait_for(probe, seconds, message):
-    deadline = time.monotonic() + seconds
-    while not (value := probe()):
-        if time.monotonic() >= deadline:
-            raise AssertionError(message() if callable(message) else message)
-        time.sleep(0.025)
-    return value
-
-
 class LspProcessCleanupTest(unittest.TestCase):
     use_expert = False
 
+    def setUp(self):
+        self.cancelled = False
+        previous = signal.signal(signal.SIGTERM, self.request_stop)
+        self.addCleanup(signal.signal, signal.SIGTERM, previous)
+
+    def request_stop(self, _signum, _frame):
+        # Defer interruption until the editor is owned by exercise's finally block.
+        self.cancelled = True
+
+    def check_cancelled(self):
+        if self.cancelled:
+            raise KeyboardInterrupt
+
+    def wait_for(self, probe, seconds, message):
+        deadline = time.monotonic() + seconds
+        while True:
+            self.check_cancelled()
+            if value := probe():
+                return value
+            if time.monotonic() >= deadline:
+                raise AssertionError(message() if callable(message) else message)
+            time.sleep(0.025)
+
     def exercise(self, mode):
+        self.check_cancelled()
         with tempfile.TemporaryDirectory(prefix="minga-lsp-cleanup-") as directory:
             root = Path(directory)
             (root / "mix.exs").write_text('defmodule Cleanup.MixProject do\n  use Mix.Project\n  def project, do: [app: :cleanup, version: "0.0.0"]\nend\n')
@@ -125,14 +140,14 @@ class LspProcessCleanupTest(unittest.TestCase):
                 owned = {}
                 try:
                     booted = root / "editor-booted"
-                    wait_for(lambda: editor.poll() is not None or booted.exists(),
-                             60, "Mix did not reach the LSP test entry point")
+                    self.wait_for(lambda: editor.poll() is not None or booted.exists(),
+                                  60, "Mix did not reach the LSP test entry point")
                     self.assertTrue(booted.exists(), "Mix exited before reaching the LSP test entry point")
 
                     ready = root / "editor-ready"
                     # Start the readiness deadline after boot and leave time for the BEAM's 30-second error.
-                    wait_for(lambda: editor.poll() is not None or (ready.is_file() and ready.stat().st_size),
-                             40, "Minga booted but its LSP client did not initialize")
+                    self.wait_for(lambda: editor.poll() is not None or (ready.is_file() and ready.stat().st_size),
+                                  40, "Minga booted but its LSP client did not initialize")
                     self.assertIsNone(editor.poll(), "Minga exited while starting its LSP client")
                     self.assertEqual(int(ready.read_text()), editor.pid)
 
@@ -152,14 +167,14 @@ class LspProcessCleanupTest(unittest.TestCase):
                                 children = fixture_pids
                         return {pid: snapshot[pid][2] for pid in children}
 
-                    owned = wait_for(ready_processes, 20 if self.use_expert else 3, "Language server and its child did not start")
+                    owned = self.wait_for(ready_processes, 20 if self.use_expert else 3, "Language server and its child did not start")
                     if mode == "kill":
                         editor.kill()
                     else:
                         editor.stdin.write(b"quit\n")
                         editor.stdin.flush()
                     if mode == "blocked":
-                        wait_for((root / "client-stopped").exists, 6, "LspStop did not return with a full Port")
+                        self.wait_for((root / "client-stopped").exists, 6, "LspStop did not return with a full Port")
                         self.assertIsNone(editor.poll())
                     else:
                         self.assertEqual(editor.wait(timeout=5), -signal.SIGKILL if mode == "kill" else 0)
@@ -169,7 +184,7 @@ class LspProcessCleanupTest(unittest.TestCase):
                         return {pid: snapshot[pid] for pid in owned.keys() & snapshot.keys()
                                 if not snapshot[pid][1].startswith("Z") and snapshot[pid][2] == owned[pid]}
 
-                    wait_for(lambda: not survivors(), 3, lambda: f"Language server processes still running: {survivors()}")
+                    self.wait_for(lambda: not survivors(), 3, lambda: f"Language server processes still running: {survivors()}")
                     if mode == "blocked":
                         self.assertIsNone(editor.poll(), "Cleanup must not require the editor to quit")
                         editor.stdin.write(b"quit\n")
@@ -195,6 +210,7 @@ class LspProcessCleanupTest(unittest.TestCase):
                                 os.kill(pid, signal.SIGKILL)
                             except ProcessLookupError:
                                 pass
+                self.check_cancelled()
 
     def test_sigkill_reclaims_language_server_and_its_child(self):
         self.exercise("kill")

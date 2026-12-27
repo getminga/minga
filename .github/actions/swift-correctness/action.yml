@@ -101,20 +101,7 @@ runs:
         codesign --force --sign - --identifier minga-lsp-guard priv/minga-lsp-guard
         codesign --force --sign - --identifier minga-run priv/minga-run
         logs=$(mktemp -d "$RUNNER_TEMP/native-process-checks.XXXXXX")
-        python3 test/scripts/lsp_process_cleanup_test.py > "$logs/lsp.log" 2>&1 &
-        lsp_pid=$!
-        python3 test/zig/run_protocol_test.py "$PWD/priv/minga-run" --parallel > "$logs/run.log" 2>&1 &
-        run_pid=$!
-
-        lsp_status=0
-        run_status=0
-        wait "$lsp_pid" || lsp_status=$?
-        wait "$run_pid" || run_status=$?
-        printf 'Language server cleanup (exit %d)\n' "$lsp_status"
-        cat "$logs/lsp.log"
-        printf 'Run helper protocol and process cleanup (exit %d)\n' "$run_status"
-        cat "$logs/run.log"
-        (( lsp_status == 0 && run_status == 0 ))
+        exec python3 .github/actions/swift-correctness/process_checks.py "$logs"
 
     # Timing, inverse mutations, and a second warm run live in swift-evidence.yml.
     # The canonical unit runner still executes all Metal and production-view regressions here.
