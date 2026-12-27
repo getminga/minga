@@ -146,7 +146,7 @@ package struct EditorAccessibilityProjection: Sendable {
         let offset = localTransform?.windowId == surface.windowId ? localTransform?.offset ?? .zero : .zero
         // Rows are chosen and placed by visible rank; each keeps its store index as its absolute row.
         let baseRange = surface.visibleRanks
-        let paneFrame = promptTransform.map { $0.rect(sourceFrame) } ?? sourceFrame
+        let paneFrame = promptTransform?.clip ?? sourceFrame
         let rowOffset = offset.y / max(cellHeight, 1)
         let localLower = Int(floor(CGFloat(baseRange.lowerBound) + rowOffset))
         let localUpper = Int(ceil(CGFloat(baseRange.upperBound) + rowOffset))
