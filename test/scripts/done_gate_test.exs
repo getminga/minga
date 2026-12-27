@@ -230,7 +230,18 @@ defmodule Minga.DoneGateTest do
   @tag :swift_tools
   test "a protocol schema change generates inputs before ExUnit and builds the app once", ctx do
     write!(ctx.dir, "docs/protocol_schema.toml", "changed\n")
+    scripts = Path.join(ctx.dir, "scripts")
+    runner = Path.join(scripts, "test_macos_unit")
+    File.rename!(runner, runner <> ".real")
+
+    executable!(scripts, "test_macos_unit", """
+    test -f results/protocol-ready &&
+      test "$MINGA_APP_PROTOCOL_PREGENERATED" = 1 &&
+      exec "$0.real" "$@"
+    """)
+
     {output, 0} = gate(ctx, [{"EXPECT_PROTOCOL_READY", "1"}])
+    assert output =~ "[pass] test.llm"
     assert output =~ "[pass] swift.test"
 
     bundle =
@@ -240,7 +251,8 @@ defmodule Minga.DoneGateTest do
       )
 
     assert File.dir?(bundle)
-    assert native_results(ctx.dir)["success"]
+    assert %{"success" => true, "actions" => [_, _, _, _, geometry]} = native_results(ctx.dir)
+    assert geometry["command"] == []
   end
 
   @tag :swift_tools
@@ -328,6 +340,7 @@ defmodule Minga.DoneGateTest do
              "native linker failure"
 
     assert geometry["success"]
+    assert ["xcodebuild", "build" | _] = geometry["command"]
     assert policy["execution_identity"]["build"]["exit_code"] == 65
 
     for action <- [ordinary, layout, policy, replay] do
@@ -457,7 +470,7 @@ defmodule Minga.DoneGateTest do
     approval_host = products / "Debug/MingaApprovalHost.app/Contents/MacOS/MingaApprovalHost"
     bare_bundle = products / "Debug/MingaTests.xctest"
     hosted_bundle = products / "Debug/MingaTestHost.app/Contents/PlugIns/MingaHostedTests.xctest"
-    if "MingaApprovalGeometry" in args and "-showBuildSettings" not in args:
+    def build_geometry_products():
         observer = products / "Debug/minga-approval-geometry"
         observer.parent.mkdir(parents=True, exist_ok=True)
         fixture = Path(__file__).with_name("native-approval-geometry-fixture")
@@ -469,6 +482,9 @@ defmodule Minga.DoneGateTest do
         framework = products / "Debug/MingaUI.framework"
         framework.mkdir(exist_ok=True)
         (framework / "AccountingFixture").touch()
+
+    if "MingaApprovalGeometry" in args and "-showBuildSettings" not in args:
+        build_geometry_products()
         sys.exit(0)
     if "-showBuildSettings" in args:
         if "build-for-testing" not in args:
@@ -482,6 +498,7 @@ defmodule Minga.DoneGateTest do
     if "build-for-testing" in args:
         status = int(os.environ.get("HOSTED_BUILD_EXIT", "0"))
         if status == 0:
+            build_geometry_products()
             bare_bundle.mkdir(parents=True, exist_ok=True)
             hosted_bundle.mkdir(parents=True, exist_ok=True)
             host.parent.mkdir(parents=True, exist_ok=True)

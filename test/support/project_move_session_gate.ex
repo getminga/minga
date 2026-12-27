@@ -85,9 +85,6 @@ defmodule Minga.Test.ProjectMoveSessionGate do
       when is_tuple(cwf_msg) and elem(cwf_msg, 0) == :change_working_folder ->
         handle_blocking_cwf_call(owner, folder, mode, from, cwf_msg)
 
-      :arm_park_cwf_nil ->
-        blocking_session_loop(owner, folder, :park_cwf_nil)
-
       :arm_block_cwf_success ->
         blocking_session_loop(owner, folder, :block_cwf_success)
 
@@ -185,19 +182,6 @@ defmodule Minga.Test.ProjectMoveSessionGate do
       :stop ->
         :ok
     end
-  end
-
-  defp dispatch_blocking_cwf(
-         :park_cwf_nil,
-         owner,
-         folder,
-         {caller_pid, _tag},
-         new_folder,
-         _before,
-         _reply
-       ) do
-    send(owner, {:change_working_folder_blocked, caller_pid, new_folder})
-    blocking_session_loop(owner, folder, :nil_always)
   end
 
   defp dispatch_blocking_cwf(

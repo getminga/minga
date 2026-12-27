@@ -1175,9 +1175,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert Enum.map_join(tool_result.content, "", & &1.text) =~ "destination file content"
     assert [%ReqLLM.Message{role: :tool}] = Enum.take(req3_messages, -1)
 
-    # Save and reopen the moved chat in its destination project, then send a follow-up.
-    send(session, :save_session)
-    Call.state(session)
+    # Reopen from the completed turn's saved boundary, without forcing another snapshot.
     assert :ok = stop_supervised!({:session, context.suffix})
 
     reopened =
@@ -1310,7 +1308,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     File.write!(Path.join(scratch_dir, "AGENTS.md"), "Moved scratch instructions for 6116.\n")
 
     session =
-      start_session(context,
+      start_live_session(context,
         tool_call?: false,
         session_opts: [session_id: session_id],
         provider_opts: [working_folder: scratch, project_root: scratch_dir]
@@ -1319,7 +1317,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     # Turn 1 completes in scratch where project config / AGENTS.md is ignored.
     assert :ok = Session.send_prompt(session, "draft in scratch")
     assert_receive {:transport_request, 1, req1_messages, _options}
-    await_idle(session)
+    await_live_turn(session)
 
     req1_system = Enum.map_join(hd(req1_messages).content, "", &(&1.text || ""))
     refute req1_system =~ "Moved scratch instructions for 6116."
@@ -1334,7 +1332,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     # Follow-up uses the moved AGENTS.md without :portable_context_transition_required.
     assert :ok = Session.send_prompt(session, "follow up with moved AGENTS.md")
     assert_receive {:transport_request, 2, req2_messages, _options}
-    await_idle(session)
+    await_live_turn(session)
 
     req2_system = Enum.map_join(hd(req2_messages).content, "", &(&1.text || ""))
     assert req2_system =~ "Moved scratch instructions for 6116."
@@ -1361,7 +1359,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     File.write!(source_prompt, prompt_text)
 
     session =
-      start_session(context,
+      start_live_session(context,
         tool_call?: false,
         session_opts: [session_id: session_id],
         provider_opts: [working_folder: scratch, project_root: scratch_dir]
@@ -1369,7 +1367,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     assert :ok = Session.send_prompt(session, "draft with a custom prompt")
     assert_receive {:transport_request, 1, first_messages, _options}
-    await_idle(session)
+    await_live_turn(session)
 
     first_system = Enum.map_join(hd(first_messages).content, "", &(&1.text || ""))
     assert first_system =~ prompt_text
@@ -1384,7 +1382,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     assert :ok = Session.send_prompt(session, "follow up with the custom prompt")
     assert_receive {:transport_request, 2, follow_up_messages, _options}
-    await_idle(session)
+    await_live_turn(session)
 
     follow_up_system = Enum.map_join(hd(follow_up_messages).content, "", &(&1.text || ""))
     assert follow_up_system =~ prompt_text
@@ -1470,8 +1468,6 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert req2_system =~ "- Project root: #{canon_dest}"
 
     # Reopening in the destination (now classified as :project by .minga) stays writable and continues.
-    send(session, :save_session)
-    Call.state(session)
     assert :ok = stop_supervised!({:session, context.suffix})
 
     reopened =
@@ -1493,6 +1489,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     req3_system = Enum.map_join(hd(req3_messages).content, "", &(&1.text || ""))
     assert req3_system =~ "Moved .minga instructions."
     assert req3_system =~ "- Project root: #{canon_dest}"
+    assert ReqLLM.Context.user("follow up after plain-folder move") in req3_messages
   end
 
   test "moving a Scratch git repository into an existing plain folder refreshes Git tools, continues live, and stays compatible on reopen",
@@ -1528,12 +1525,14 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     {_, 0} = System.cmd("git", ["init", "--template="], cd: scratch_dir)
 
     assert {:ok, ^canon_dest, false, true} =
-             ProjectMove.execute_move_io(session, scratch, {:existing, canon_dest}, true)
+             ProjectMove.execute_move_io(session, scratch, {:existing, canon_dest}, true,
+               preserve_darwin_metadata?: false
+             )
 
     assert Session.working_folder(session) == {:folder, canon_dest}
     assert File.dir?(Path.join(canon_dest, ".git"))
     refute File.exists?(scratch_dir)
-    assert {:project, ^canon_dest} = MingaAgent.WorkingFolder.at(canon_dest)
+    assert {:project, ^canon_dest} = reopened_folder = MingaAgent.WorkingFolder.at(canon_dest)
 
     # Live follow-up must now advertise git_status without :portable_context_transition_required.
     assert :ok = Session.send_prompt(session, "follow up after moving .git repo")
@@ -1545,15 +1544,13 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert req2_system =~ "- Project root: #{canon_dest}"
 
     # Reopening in canon_dest (now discovered as :project with real Git tools) continues cleanly.
-    send(session, :save_session)
-    Call.state(session)
     assert :ok = stop_supervised!({:session, context.suffix})
 
     reopened =
       start_session(context,
         tool_call?: false,
         provider_opts: [
-          working_folder: MingaAgent.WorkingFolder.at(canon_dest),
+          working_folder: reopened_folder,
           project_root: canon_dest
         ]
       )
@@ -1562,9 +1559,10 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     refute read_only_line?(reopened)
 
     assert :ok = Session.send_prompt(reopened, "follow up after reopen with moved git repo")
-    assert_receive {:transport_request, 1, _req3_messages, req3_options}
+    assert_receive {:transport_request, 1, req3_messages, req3_options}
     await_idle(reopened)
     assert "git_status" in Enum.map(req3_options[:tools], & &1.name)
+    assert ReqLLM.Context.user("follow up after moving .git repo") in req3_messages
   end
 
   test "a failed prefix refresh persistence after scratch AGENTS.md moves rolls back the unpersisted prefix transition",
@@ -1637,7 +1635,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       |> Keyword.put(:apple_availability_fn, fn -> {:ok, 4_096} end)
 
     session =
-      start_session(context,
+      start_live_session(context,
         model: "apple:system",
         tool_call?: false,
         provider_opts: [
@@ -1649,7 +1647,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     prompt_budget = Call.state(session).prefix_count_wait
     assert :ok = Session.send_prompt(session, "first on apple")
     assert_receive {:transport_request, 1, _messages, _options}
-    await_idle(session)
+    await_live_turn(session)
 
     with_traced_call(session, {Session, :await_native_prefix, 3}, :local, fn ->
       move = Task.async(fn -> Session.change_working_folder(session, {:project, canon_dest}) end)
@@ -1667,7 +1665,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     assert :ok = Session.send_prompt(session, "follow up on apple")
     assert_receive {:transport_request, 2, req2_messages, _options}
-    await_idle(session)
+    await_live_turn(session)
 
     req2_system = Enum.map_join(hd(req2_messages).content, "", &(&1.text || ""))
     assert req2_system =~ "Destination Apple instructions."
@@ -1841,10 +1839,15 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     :atomics.put(armed, 1, 1)
 
     assert {:ok, ^canon_dest, false, true} =
-             ProjectMove.execute_move_io(session, scratch, {:existing, canon_dest}, true)
+             ProjectMove.execute_move_io(session, scratch, {:existing, canon_dest}, true,
+               preserve_darwin_metadata?: false
+             )
 
     assert Session.working_folder(session) == {:project, canon_dest}
-    assert File.exists?(Path.join(canon_dest, "AGENTS.md"))
+
+    assert File.read!(Path.join(canon_dest, "AGENTS.md")) ==
+             "Uncertain destination instructions.\n"
+
     refute File.exists?(scratch_dir)
 
     assert {:ok, saved} =

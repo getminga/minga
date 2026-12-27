@@ -4757,22 +4757,11 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       session_1 = spawn(fn -> blocking_session_loop(parent, {:scratch, scratch_1}, false) end)
       on_exit(fn -> send(session_1, :stop) end)
 
-      prompted_1 =
+      {ref_1, in_flight_1} =
         routing_state(dir)
         |> attach_session(id_1, session_1)
         |> ConversationWorkflow.open(id_1)
-        |> ProjectMove.handle_tool_request(id_1, canon_1, session_1)
-        |> await_editor_move_event()
-
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_1}}} =
-               prompted_1.shell_runtime.state.modal
-
-      # Arm in_flight state cleanly without consuming the :moved event from blocking_session_loop,
-      # or simulate {:moved, ..., {:error, :session_timeout}} on a live in-flight request.
-      send(session_1, :rearm_block)
-      in_flight_1 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_1), ctx_1)
-      {ref_1, _epoch_1} = Map.fetch!(in_flight_1.agent_connection.project_move_requests, id_1)
-      assert_receive {:change_working_folder_blocked, _w1, {:project, ^canon_1}}
+        |> begin_routed_move(id_1, session_1, {{:scratch, scratch_1}, canon_1, true})
 
       timed_out_1 =
         ProjectMove.receive_event(
@@ -4821,22 +4810,16 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       File.write!(Path.join(scratch_2, "proto2.ex"), "defmodule TimeoutProto2 do end")
       on_exit(fn -> File.rm_rf(scratch_2) end)
 
-      session_2 = spawn(fn -> blocking_session_loop(parent, {:scratch, scratch_2}, true) end)
+      session_2 =
+        spawn_link(fn -> blocking_session_loop(parent, {:scratch, scratch_2}, false) end)
+
       on_exit(fn -> send(session_2, :stop) end)
 
-      prompted_2 =
+      {ref_2, in_flight_2} =
         routing_state(dir)
         |> attach_session(id_2, session_2)
         |> ConversationWorkflow.open(id_2)
-        |> ProjectMove.handle_tool_request(id_2, canon_2, session_2)
-        |> await_editor_move_event()
-
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_2}}} =
-               prompted_2.shell_runtime.state.modal
-
-      in_flight_2 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_2), ctx_2)
-      {ref_2, _epoch_2} = Map.fetch!(in_flight_2.agent_connection.project_move_requests, id_2)
-      assert_receive {:change_working_folder_blocked, _w2, {:project, ^canon_2}}
+        |> begin_routed_move(id_2, session_2, {{:scratch, scratch_2}, canon_2, true})
 
       broadcast_first =
         ProjectMove.working_folder_changed(in_flight_2, session_2, id_2, {:project, canon_2})
@@ -4871,24 +4854,15 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       on_exit(fn -> File.rm_rf(scratch_1) end)
 
       session_1 =
-        spawn(fn -> blocking_session_loop(parent, {:scratch, scratch_1}, false) end)
+        spawn_link(fn -> blocking_session_loop(parent, {:scratch, scratch_1}, :nil_always) end)
 
       on_exit(fn -> send(session_1, :stop) end)
 
-      prompted_1 =
+      {ref_1, in_flight_1} =
         routing_state(dir)
         |> attach_session(id_1, session_1)
         |> ConversationWorkflow.open(id_1)
-        |> ProjectMove.handle_tool_request(id_1, canon_1, session_1)
-        |> await_editor_move_event()
-
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_1}}} =
-               prompted_1.shell_runtime.state.modal
-
-      send(session_1, :arm_park_cwf_nil)
-      in_flight_1 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_1), ctx_1)
-      {ref_1, _epoch_1} = Map.fetch!(in_flight_1.agent_connection.project_move_requests, id_1)
-      assert_receive {:change_working_folder_blocked, _w1, {:project, ^canon_1}}
+        |> begin_routed_move(id_1, session_1, {{:scratch, scratch_1}, canon_1, true})
 
       # Simulate timeout while Session stayed on {:scratch, scratch_1} (rollback) and initially
       # returns nil for folder reads before recovering on chat activation.

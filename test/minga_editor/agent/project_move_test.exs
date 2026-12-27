@@ -395,15 +395,11 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       # Stale-busy race on a tool request re-queues for that exact session_id.
       busy_id_b_session =
-        start_supervised!(
-          {Session,
-           session_id: "busy-race-" <> id_b,
-           provider: Minga.Test.SessionSlowMockProvider,
-           persist?: false,
-           model_name: "anthropic/claude-sonnet-4",
-           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
-           provider_opts: [working_folder: scratch_b, project_root: dir_b]},
-          id: {:stale_busy_race_b, System.unique_integer([:positive])}
+        start_move_session(
+          session_id: "busy-race-" <> id_b,
+          provider: Minga.Test.SessionSlowMockProvider,
+          session_store_dir: dir,
+          provider_opts: [working_folder: scratch_b, project_root: dir_b]
         )
 
       assert :ok = Session.send_prompt(busy_id_b_session, "busy work")
@@ -491,18 +487,14 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       target = existing_project(dir, "exec-idle-target")
 
       session =
-        start_supervised!(
-          {Session,
-           session_id: session_id,
-           provider: Minga.Test.SessionSlowMockProvider,
-           persist?: false,
-           model_name: "anthropic/claude-sonnet-4",
-           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
-           provider_opts: [
-             working_folder: {:project, canon_source},
-             project_root: canon_source
-           ]},
-          id: {:exec_idle_race, System.unique_integer([:positive])}
+        start_move_session(
+          session_id: session_id,
+          provider: Minga.Test.SessionSlowMockProvider,
+          session_store_dir: dir,
+          provider_opts: [
+            working_folder: {:project, canon_source},
+            project_root: canon_source
+          ]
         )
 
       state_ready =
@@ -561,15 +553,11 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         {:ok, canon_b} = Minga.Project.Root.canonical_path(target_b)
 
         session =
-          start_supervised!(
-            {Session,
-             session_id: session_id,
-             provider: Minga.Test.SessionSlowMockProvider,
-             persist?: false,
-             model_name: "anthropic/claude-sonnet-4",
-             credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
-             provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]},
-            id: {:superseded_busy_session, origin_a, System.unique_integer([:positive])}
+          start_move_session(
+            session_id: session_id,
+            provider: Minga.Test.SessionSlowMockProvider,
+            session_store_dir: dir,
+            provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
           )
 
         state_0 =
@@ -2620,19 +2608,15 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end
 
       session =
-        start_supervised!(
-          {Session,
-           session_id: session_id,
-           provider: PostCommitHookProvider,
-           persist?: false,
-           model_name: "anthropic/claude-sonnet-4",
-           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
-           provider_opts: [
-             working_folder: scratch,
-             project_root: scratch_dir,
-             on_start: on_start
-           ]},
-          id: {:scratch_sync_session, System.unique_integer([:positive])}
+        start_move_session(
+          session_id: session_id,
+          provider: PostCommitHookProvider,
+          session_store_dir: dir,
+          provider_opts: [
+            working_folder: scratch,
+            project_root: scratch_dir,
+            on_start: on_start
+          ]
         )
 
       state_0 = attach_session(move_state(dir), session_id, session)
@@ -2695,19 +2679,15 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end
 
       session =
-        start_supervised!(
-          {Session,
-           session_id: session_id,
-           provider: PostCommitHookProvider,
-           persist?: false,
-           model_name: "anthropic/claude-sonnet-4",
-           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
-           provider_opts: [
-             working_folder: scratch,
-             project_root: scratch_dir,
-             on_start: on_start
-           ]},
-          id: {:scratch_save_session, System.unique_integer([:positive])}
+        start_move_session(
+          session_id: session_id,
+          provider: PostCommitHookProvider,
+          session_store_dir: dir,
+          provider_opts: [
+            working_folder: scratch,
+            project_root: scratch_dir,
+            on_start: on_start
+          ]
         )
 
       state_0 = attach_session(move_state(dir), session_id, session)
@@ -2772,19 +2752,15 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end
 
       session =
-        start_supervised!(
-          {Session,
-           session_id: session_id,
-           provider: PostCommitHookProvider,
-           persist?: false,
-           model_name: "anthropic/claude-sonnet-4",
-           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
-           provider_opts: [
-             working_folder: scratch,
-             project_root: scratch_dir,
-             on_start: on_start
-           ]},
-          id: {:settle_scratch_session, System.unique_integer([:positive])}
+        start_move_session(
+          session_id: session_id,
+          provider: PostCommitHookProvider,
+          session_store_dir: dir,
+          provider_opts: [
+            working_folder: scratch,
+            project_root: scratch_dir,
+            on_start: on_start
+          ]
         )
 
       state_0 = attach_session(move_state(dir), session_id, session)
@@ -2928,19 +2904,15 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end
 
       old_session =
-        start_supervised!(
-          {Session,
-           session_id: session_id,
-           provider: PostCommitHookProvider,
-           persist?: false,
-           model_name: "anthropic/claude-sonnet-4",
-           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
-           provider_opts: [
-             working_folder: scratch,
-             project_root: scratch_dir,
-             on_start: on_start
-           ]},
-          id: {:settle_restart_old_session, System.unique_integer([:positive])}
+        start_move_session(
+          session_id: session_id,
+          provider: PostCommitHookProvider,
+          session_store_dir: dir,
+          provider_opts: [
+            working_folder: scratch,
+            project_root: scratch_dir,
+            on_start: on_start
+          ]
         )
 
       state_0 = attach_session(move_state(dir), session_id, old_session)
@@ -3052,19 +3024,15 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end
 
       old_session =
-        start_supervised!(
-          {Session,
-           session_id: session_id,
-           provider: PostCommitHookProvider,
-           persist?: false,
-           model_name: "anthropic/claude-sonnet-4",
-           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
-           provider_opts: [
-             working_folder: scratch,
-             project_root: scratch_dir,
-             on_start: on_start
-           ]},
-          id: {:settle_other_dest_old, System.unique_integer([:positive])}
+        start_move_session(
+          session_id: session_id,
+          provider: PostCommitHookProvider,
+          session_store_dir: dir,
+          provider_opts: [
+            working_folder: scratch,
+            project_root: scratch_dir,
+            on_start: on_start
+          ]
         )
 
       state_0 = attach_session(move_state(dir), session_id, old_session)
@@ -3164,19 +3132,15 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end
 
       old_session =
-        start_supervised!(
-          {Session,
-           session_id: session_id,
-           provider: PostCommitHookProvider,
-           persist?: false,
-           model_name: "anthropic/claude-sonnet-4",
-           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
-           provider_opts: [
-             working_folder: scratch,
-             project_root: scratch_dir,
-             on_start: on_start
-           ]},
-          id: {:settle_uncommitted_old, System.unique_integer([:positive])}
+        start_move_session(
+          session_id: session_id,
+          provider: PostCommitHookProvider,
+          session_store_dir: dir,
+          provider_opts: [
+            working_folder: scratch,
+            project_root: scratch_dir,
+            on_start: on_start
+          ]
         )
 
       state_0 = attach_session(move_state(dir), session_id, old_session)
@@ -3522,19 +3486,15 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end
 
       session =
-        start_supervised!(
-          {Session,
-           session_id: session_id,
-           provider: PostCommitHookProvider,
-           persist?: false,
-           model_name: "anthropic/claude-sonnet-4",
-           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
-           provider_opts: [
-             working_folder: scratch,
-             project_root: scratch_dir,
-             on_start: on_start
-           ]},
-          id: {:same_dest_token_session, System.unique_integer([:positive])}
+        start_move_session(
+          session_id: session_id,
+          provider: PostCommitHookProvider,
+          session_store_dir: dir,
+          provider_opts: [
+            working_folder: scratch,
+            project_root: scratch_dir,
+            on_start: on_start
+          ]
         )
 
       state_0 = attach_session(move_state(dir), session_id, session)
@@ -3608,19 +3568,15 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end
 
       session =
-        start_supervised!(
-          {Session,
-           session_id: session_id,
-           provider: PostCommitHookProvider,
-           persist?: false,
-           model_name: "anthropic/claude-sonnet-4",
-           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
-           provider_opts: [
-             working_folder: scratch,
-             project_root: scratch_dir,
-             on_start: on_start
-           ]},
-          id: {:superseded_settle_session, System.unique_integer([:positive])}
+        start_move_session(
+          session_id: session_id,
+          provider: PostCommitHookProvider,
+          session_store_dir: dir,
+          provider_opts: [
+            working_folder: scratch,
+            project_root: scratch_dir,
+            on_start: on_start
+          ]
         )
 
       state_0 = attach_session(move_state(dir), session_id, session)
@@ -3711,19 +3667,15 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end
 
       session =
-        start_supervised!(
-          {Session,
-           session_id: session_id,
-           provider: PostCommitHookProvider,
-           persist?: false,
-           model_name: "anthropic/claude-sonnet-4",
-           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
-           provider_opts: [
-             working_folder: scratch,
-             project_root: scratch_dir,
-             on_start: on_start
-           ]},
-          id: {:dest_replace_session, System.unique_integer([:positive])}
+        start_move_session(
+          session_id: session_id,
+          provider: PostCommitHookProvider,
+          session_store_dir: dir,
+          provider_opts: [
+            working_folder: scratch,
+            project_root: scratch_dir,
+            on_start: on_start
+          ]
         )
 
       state_0 = attach_session(move_state(dir), session_id, session)
@@ -4820,16 +4772,12 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, canon_source} = Minga.Project.Root.canonical_path(real_proj)
 
       session =
-        start_supervised!(
-          {Session,
-           session_id: session_id,
-           provider: Minga.Test.SessionMockProvider,
-           persist?: true,
-           session_store_dir: store_dir,
-           model_name: "anthropic/claude-sonnet-4",
-           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
-           provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]},
-          id: {:same_dir_session, System.unique_integer([:positive])}
+        start_move_session(
+          session_id: session_id,
+          provider: Minga.Test.SessionMockProvider,
+          persist?: true,
+          session_store_dir: store_dir,
+          provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
         )
 
       clean_context = %{
@@ -5830,16 +5778,12 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       store_dir = Path.join(dir, "final-pass-store")
 
       session =
-        start_supervised!(
-          {Session,
-           session_id: session_id,
-           provider: Minga.Test.SessionMockProvider,
-           persist?: true,
-           session_store_dir: store_dir,
-           model_name: "anthropic/claude-sonnet-4",
-           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
-           provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]},
-          id: {:final_pass_session, System.unique_integer([:positive])}
+        start_move_session(
+          session_id: session_id,
+          provider: Minga.Test.SessionMockProvider,
+          persist?: true,
+          session_store_dir: store_dir,
+          provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
         )
 
       first_path = Path.join(canon_source, "first_final.ex")
@@ -5958,16 +5902,12 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       store_dir = Path.join(dir, "restore-fence-store")
 
       session =
-        start_supervised!(
-          {Session,
-           session_id: session_id,
-           provider: Minga.Test.SessionMockProvider,
-           persist?: true,
-           session_store_dir: store_dir,
-           model_name: "anthropic/claude-sonnet-4",
-           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
-           provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]},
-          id: {:restore_fence_session, System.unique_integer([:positive])}
+        start_move_session(
+          session_id: session_id,
+          provider: Minga.Test.SessionMockProvider,
+          persist?: true,
+          session_store_dir: store_dir,
+          provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
         )
 
       first_path = Path.join(canon_source, "restorable.ex")
