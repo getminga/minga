@@ -147,6 +147,14 @@ pub enum Command {
     GuiNewProjectModal(messages::GuiNewProjectModal),
     /// `gui_onboarding` (0xBE).
     GuiOnboarding(messages::GuiOnboarding),
+    /// `asset_put` (0xBF).
+    AssetPut(messages::AssetPut),
+    /// `asset_release` (0xC0).
+    AssetRelease(messages::AssetRelease),
+    /// `gui_inline_object_assets` (0xC1).
+    GuiInlineObjectAssets(messages::GuiInlineObjectAssets),
+    /// `gui_inline_object_preview` (0xC2).
+    GuiInlineObjectPreview(messages::GuiInlineObjectPreview),
 }
 
 impl Command {
@@ -221,6 +229,10 @@ impl Command {
             Command::GuiPopoverCard(_) => opcodes::GUI_POPOVER_CARD,
             Command::GuiNewProjectModal(_) => opcodes::GUI_NEW_PROJECT_MODAL,
             Command::GuiOnboarding(_) => opcodes::GUI_ONBOARDING,
+            Command::AssetPut(_) => opcodes::ASSET_PUT,
+            Command::AssetRelease(_) => opcodes::ASSET_RELEASE,
+            Command::GuiInlineObjectAssets(_) => opcodes::GUI_INLINE_OBJECT_ASSETS,
+            Command::GuiInlineObjectPreview(_) => opcodes::GUI_INLINE_OBJECT_PREVIEW,
         }
     }
 
@@ -295,6 +307,10 @@ impl Command {
             Command::GuiPopoverCard(_) => "gui_popover_card",
             Command::GuiNewProjectModal(_) => "gui_new_project_modal",
             Command::GuiOnboarding(_) => "gui_onboarding",
+            Command::AssetPut(_) => "asset_put",
+            Command::AssetRelease(_) => "asset_release",
+            Command::GuiInlineObjectAssets(_) => "gui_inline_object_assets",
+            Command::GuiInlineObjectPreview(_) => "gui_inline_object_preview",
         }
     }
 }
@@ -322,6 +338,9 @@ macro_rules! schema_text_bytes {
             $crate::Command::GuiPopoverCard(value) => value.title.len().saturating_add(value.subtitle.len()).saturating_add(value.badge.len()).saturating_add(value.actions.iter().map(|entry| entry.action_id.len().saturating_add(entry.label.len()).saturating_add(entry.key.len()).saturating_add(entry.accessibility_label.len())).fold(0usize, usize::saturating_add)).saturating_add(value.blocks.iter().map(|entry| entry.label.len().saturating_add(entry.text.len()).saturating_add(entry.spans.iter().map(|entry| entry.text.len()).fold(0usize, usize::saturating_add)).saturating_add(entry.cells.iter().map(|entry| entry.text.len()).fold(0usize, usize::saturating_add))).fold(0usize, usize::saturating_add)),
             $crate::Command::GuiNewProjectModal(value) => value.title.len().saturating_add(value.path_text.len()).saturating_add(value.resolved_path.len()).saturating_add(value.error.len()).saturating_add(value.status_text.len()).saturating_add(value.create_hint.len()).saturating_add(value.submit_label.len()).saturating_add(value.submit_key.len()).saturating_add(value.cancel_label.len()).saturating_add(value.cancel_key.len()).saturating_add(value.steps.iter().map(|entry| entry.label.len()).fold(0usize, usize::saturating_add)),
             $crate::Command::GuiOnboarding(value) => value.steps.iter().map(|entry| entry.id.len().saturating_add(entry.label.len()).saturating_add(entry.subtitle.len())).fold(0usize, usize::saturating_add).saturating_add(value.header.header_subtitle.len()).saturating_add(value.header.config_path_display.len()).saturating_add(value.header.save_error.len()).saturating_add(value.header.status_label.len()).saturating_add(value.keys.options.iter().map(|entry| entry.title.len().saturating_add(entry.badge.len()).saturating_add(entry.description.len()).saturating_add(entry.hints.iter().map(|entry| entry.key.len().saturating_add(entry.label.len())).fold(0usize, usize::saturating_add))).fold(0usize, usize::saturating_add)).saturating_add(value.keys.preview_title.len()).saturating_add(value.keys.preview_badge.len()).saturating_add(value.keys.preview_rows.iter().map(|entry| entry.description.len().saturating_add(entry.key.len())).fold(0usize, usize::saturating_add)).saturating_add(value.keys.palette_title.len()).saturating_add(value.keys.palette_crumb.len()).saturating_add(value.keys.palette_items.iter().map(|entry| entry.label.len().saturating_add(entry.key.len())).fold(0usize, usize::saturating_add)).saturating_add(value.appearance.theme.len()).saturating_add(value.appearance.theme_options.iter().map(|entry| entry.id.len().saturating_add(entry.label.len()).saturating_add(entry.description.len())).fold(0usize, usize::saturating_add)).saturating_add(value.appearance.font_family.len()).saturating_add(value.appearance.font_options.iter().map(|entry| entry.name.len()).fold(0usize, usize::saturating_add)).saturating_add(value.appearance.custom_font_text.len()).saturating_add(value.appearance.custom_font_status_text.len()).saturating_add(value.appearance.font_zoom_hint.len()).saturating_add(value.appearance.ligature_sample.len()).saturating_add(value.appearance.sample_lines.iter().map(|entry| entry.tokens.iter().map(|entry| entry.text.len()).fold(0usize, usize::saturating_add)).fold(0usize, usize::saturating_add)).saturating_add(value.config_preview_lines.iter().map(|entry| entry.tokens.iter().map(|entry| entry.text.len()).fold(0usize, usize::saturating_add)).fold(0usize, usize::saturating_add)).saturating_add(value.nav.next_label.len()).saturating_add(value.nav.next_key.len()).saturating_add(value.nav.back_label.len()).saturating_add(value.nav.back_key.len()).saturating_add(value.nav.skip_label.len()).saturating_add(value.nav.skip_key.len()).saturating_add(value.nav.footer_move_key.len()).saturating_add(value.nav.footer_move_label.len()).saturating_add(value.nav.footer_next_key.len()).saturating_add(value.nav.footer_next_label.len()).saturating_add(value.ai.plugins.iter().map(|entry| entry.id.len().saturating_add(entry.name.len()).saturating_add(entry.description.len()).saturating_add(entry.cli_name.len()).saturating_add(entry.cli_status_text.len()).saturating_add(entry.install_guidance.len()).saturating_add(entry.restart_hint.len())).fold(0usize, usize::saturating_add)).saturating_add(value.ai.apple_intelligence.reason.len()).saturating_add(value.ai.apple_intelligence.source_label.len()).saturating_add(value.ai.apple_intelligence.label.len()).saturating_add(value.ai.oauth.error.len()).saturating_add(value.ai.oauth.status_label.len()).saturating_add(value.ai.oauth.action_label.len()).saturating_add(value.ai.api_key_providers.iter().map(|entry| entry.id.len().saturating_add(entry.label.len()).saturating_add(entry.placeholder.len())).fold(0usize, usize::saturating_add)).saturating_add(value.ai.saved_api_keys.iter().map(|entry| entry.provider_id.len().saturating_add(entry.provider_label.len()).saturating_add(entry.masked_value.len())).fold(0usize, usize::saturating_add)).saturating_add(value.ai.gateway.existing_guidance.len()).saturating_add(value.ai.gateway.name.len()).saturating_add(value.ai.gateway.base_url.len()).saturating_add(value.ai.gateway.verify_error.len()).saturating_add(value.ai.gateway.validation_error.len()).saturating_add(value.ai.gateway.discovered_models.iter().map(|entry| entry.id.len()).fold(0usize, usize::saturating_add)).saturating_add(value.ai.gateway.manual_models.iter().map(|entry| entry.id.len()).fold(0usize, usize::saturating_add)).saturating_add(value.ai.credentials_note.len()).saturating_add(value.ai.config_preview_footnote.len()).saturating_add(value.finish.status_text.len()).saturating_add(value.finish.recovery_text.len()).saturating_add(value.finish.restart_summary.len()).saturating_add(value.integrations.mcp_summary.len()).saturating_add(value.integrations.harnesses.iter().map(|entry| entry.id.len().saturating_add(entry.label.len()).saturating_add(entry.install_hint.len()).saturating_add(entry.result_detail.len())).fold(0usize, usize::saturating_add)).saturating_add(value.integrations.remote_hosts.iter().map(|entry| entry.id.len().saturating_add(entry.display.len()).saturating_add(entry.host.len()).saturating_add(entry.user.len())).fold(0usize, usize::saturating_add)).saturating_add(value.integrations.remote_draft.len()).saturating_add(value.integrations.remote_error.len()).saturating_add(value.extras.cli_status_note.len()).saturating_add(value.extras.sandbox_status_note.len()).saturating_add(value.extras.sandbox_tooltip.len()).saturating_add(value.extras.extensions.iter().map(|entry| entry.id.len().saturating_add(entry.label.len()).saturating_add(entry.supported_sources_note.len())).fold(0usize, usize::saturating_add)).saturating_add(value.extras.finish_tasks.iter().map(|entry| entry.id.len().saturating_add(entry.label.len()).saturating_add(entry.detail.len())).fold(0usize, usize::saturating_add)),
+            $crate::Command::AssetPut(value) => value.sha256.len().saturating_add(value.media_type.len()).saturating_add(value.data.len()),
+            $crate::Command::AssetRelease(value) => value.sha256.len(),
+            $crate::Command::GuiInlineObjectAssets(value) => value.entries.iter().map(|entry| entry.sha256.len().saturating_add(entry.media_type.len()).saturating_add(entry.filename.len())).fold(0usize, usize::saturating_add),
             _ => 0,
         }
     };
@@ -428,6 +447,10 @@ pub fn decode_command(packet: &[u8], offset: usize) -> Result<(Command, usize), 
         opcodes::GUI_POPOVER_CARD => decode_gui_popover_card_command(packet, offset, opcode),
         opcodes::GUI_NEW_PROJECT_MODAL => decode_gui_new_project_modal_command(packet, offset, opcode),
         opcodes::GUI_ONBOARDING => decode_gui_onboarding_command(packet, offset, opcode),
+        opcodes::ASSET_PUT => decode_asset_put_command(packet, offset, opcode),
+        opcodes::ASSET_RELEASE => decode_asset_release_command(packet, offset, opcode),
+        opcodes::GUI_INLINE_OBJECT_ASSETS => decode_gui_inline_object_assets_command(packet, offset, opcode),
+        opcodes::GUI_INLINE_OBJECT_PREVIEW => decode_gui_inline_object_preview_command(packet, offset, opcode),
         _ => Err(fail(opcode, offset, ErrorKind::UnknownOpcode)),
     }
 }
@@ -1476,6 +1499,70 @@ fn decode_gui_onboarding_command(packet: &[u8], offset: usize, opcode: u8) -> Re
     }
 }
 
+/// Decodes the `asset_put` command whose opcode byte is at `offset` in `packet`.
+fn decode_asset_put_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 5,
+    };
+    match decode::decode_asset_put(&mut body) {
+        Ok(message) => finish(Command::AssetPut(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `asset_release` command whose opcode byte is at `offset` in `packet`.
+fn decode_asset_release_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 3,
+    };
+    match decode::decode_asset_release(&mut body) {
+        Ok(message) => finish(Command::AssetRelease(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_inline_object_assets` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_inline_object_assets_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 3,
+    };
+    match decode::decode_gui_inline_object_assets(&mut body) {
+        Ok(message) => finish(Command::GuiInlineObjectAssets(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `gui_inline_object_preview` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_inline_object_preview_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 3,
+    };
+    match decode::decode_gui_inline_object_preview(&mut body) {
+        Ok(message) => finish(Command::GuiInlineObjectPreview(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
 /// The offset where the command that starts at `offset` in `packet` ends. A custom-framed opcode is sized by its decoder or, until that lands, by its hand-written `size`.
 pub fn command_end(packet: &[u8], offset: usize) -> Result<usize, DecodeError> {
     let mut head = Cursor {
@@ -1835,6 +1922,50 @@ pub fn encode_command(command: &Command, out: &mut Vec<u8>) -> Result<(), Encode
                 return Err(too_large(opcode, out.len()));
             }
             if crate::codec::patch_len32(out, start + 1).is_err() {
+                return Err(too_large(opcode, out.len()));
+            }
+            Ok(())
+        }
+        Command::AssetPut(message) => {
+            out.push(opcode);
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            if encode::encode_asset_put(message, out).is_err() {
+                return Err(too_large(opcode, out.len()));
+            }
+            if crate::codec::patch_len32(out, start + 1).is_err() {
+                return Err(too_large(opcode, out.len()));
+            }
+            Ok(())
+        }
+        Command::AssetRelease(message) => {
+            out.push(opcode);
+            out.extend_from_slice(&[0, 0]);
+            if encode::encode_asset_release(message, out).is_err() {
+                return Err(too_large(opcode, out.len()));
+            }
+            if crate::codec::patch_len16(out, start + 1).is_err() {
+                return Err(too_large(opcode, out.len()));
+            }
+            Ok(())
+        }
+        Command::GuiInlineObjectAssets(message) => {
+            out.push(opcode);
+            out.extend_from_slice(&[0, 0]);
+            if encode::encode_gui_inline_object_assets(message, out).is_err() {
+                return Err(too_large(opcode, out.len()));
+            }
+            if crate::codec::patch_len16(out, start + 1).is_err() {
+                return Err(too_large(opcode, out.len()));
+            }
+            Ok(())
+        }
+        Command::GuiInlineObjectPreview(message) => {
+            out.push(opcode);
+            out.extend_from_slice(&[0, 0]);
+            if encode::encode_gui_inline_object_preview(message, out).is_err() {
+                return Err(too_large(opcode, out.len()));
+            }
+            if crate::codec::patch_len16(out, start + 1).is_err() {
                 return Err(too_large(opcode, out.len()));
             }
             Ok(())

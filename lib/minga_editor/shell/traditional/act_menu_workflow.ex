@@ -231,21 +231,32 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   @spec open_composer(State.t()) :: State.t()
   defp open_composer(state) do
     if available?(state) do
-      case composer_source(state) do
-        {:composer, _, _, _, _} = source ->
-          {lead, rows} =
-            composer_choices(PromptBuffer.prompt_text(state.workspace.agent_ui.panel))
+      case MingaEditor.Agent.InlineObjects.at_cursor(state) do
+        {:ok, object_id, image} ->
+          open_chrome(state, {:inline_object, object_id, "Image #{image.number}"})
 
-          replace(state, ActMenu.new("Minga draft", :neutral, :caret, source, lead, rows))
-
-        nil ->
-          state
+        :error ->
+          open_composer_draft(state)
       end
     else
       state
     end
   catch
     :exit, _gone -> stale(state)
+  end
+
+  @spec open_composer_draft(State.t()) :: State.t()
+  defp open_composer_draft(state) do
+    case composer_source(state) do
+      {:composer, _, _, _, _} = source ->
+        {lead, rows} =
+          composer_choices(PromptBuffer.prompt_text(state.workspace.agent_ui.panel))
+
+        replace(state, ActMenu.new("Minga draft", :neutral, :caret, source, lead, rows))
+
+      nil ->
+        state
+    end
   end
 
   @spec composer_choices(String.t()) :: {[ActMenu.choice()], [ActMenu.choice()]}

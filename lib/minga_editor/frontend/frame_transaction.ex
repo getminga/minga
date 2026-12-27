@@ -22,7 +22,11 @@ defmodule MingaEditor.Frontend.FrameTransaction do
     Opcodes.agent_desktop_notification(),
     Opcodes.gui_request(),
     Opcodes.gui_file_location_action(),
-    Opcodes.gui_drop_result()
+    Opcodes.gui_drop_result(),
+    Opcodes.asset_put(),
+    Opcodes.asset_release(),
+    Opcodes.gui_inline_object_assets(),
+    Opcodes.gui_inline_object_preview()
   ]
 
   @retired_frame_body_opcodes [0x12, 0x13, 0x14, 0x1A, 0x88]

@@ -205,7 +205,11 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       gui_structured_list: 0xBB,
       gui_popover_card: 0xBC,
       gui_new_project_modal: 0xBD,
-      gui_onboarding: 0xBE
+      gui_onboarding: 0xBE,
+      asset_put: 0xBF,
+      asset_release: 0xC0,
+      gui_inline_object_assets: 0xC1,
+      gui_inline_object_preview: 0xC2
     )
   end
 

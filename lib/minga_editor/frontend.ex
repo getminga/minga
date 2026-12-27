@@ -40,6 +40,16 @@ defmodule MingaEditor.Frontend do
   def send_lifecycle_command(server \\ MingaEditor.Frontend.Manager, command),
     do: MingaEditor.Frontend.Manager.send_lifecycle_command(server, command)
 
+  @doc "Admits or retains inline-object asset bindings and reconciles session assets atomically."
+  @spec sync_inline_object_assets(
+          GenServer.server() | nil,
+          binary() | nil,
+          [%{sha256: String.t(), media_type: String.t(), reference: term()}],
+          pid() | nil
+        ) :: :accepted | :retained | :unwritable
+  def sync_inline_object_assets(server \\ MingaEditor.Frontend.Manager, cmd, images, session),
+    do: MingaEditor.Frontend.Manager.sync_inline_object_assets(server, cmd, images, session)
+
   @doc """
   Sends the per-frame render batch and stamps a monotonic send time so the
   frontend emits a `[:minga, :render, :hop_latency]` (`hop: :send_commands`)

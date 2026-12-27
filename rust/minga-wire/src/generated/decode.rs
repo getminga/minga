@@ -795,6 +795,26 @@ fn read_array_u16_inline_object(cursor: &mut Cursor<'_>) -> Result<Vec<InlineObj
     Ok(items)
 }
 
+fn read_array_u16_inline_object_asset(cursor: &mut Cursor<'_>) -> Result<Vec<InlineObjectAsset>, ErrorKind> {
+    let count = match cursor.read_u16() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 14 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_inline_object_asset(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
 fn read_array_u16_notification_card(cursor: &mut Cursor<'_>) -> Result<Vec<NotificationCard>, ErrorKind> {
     let count = match cursor.read_u16() {
         Ok(v) => v as usize,
@@ -5241,6 +5261,37 @@ pub fn decode_extension_overlay_entry(cursor: &mut Cursor<'_>) -> Result<Extensi
     })
 }
 
+/// Decodes one `InlineObjectAsset`.
+pub fn decode_inline_object_asset(cursor: &mut Cursor<'_>) -> Result<InlineObjectAsset, ErrorKind> {
+    let f_object_id = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_sha256 = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_media_type = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_byte_size = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_filename = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(InlineObjectAsset {
+        object_id: f_object_id,
+        sha256: f_sha256,
+        media_type: f_media_type,
+        byte_size: f_byte_size,
+        filename: f_filename,
+    })
+}
+
 /// Decodes one `GuiWindowContentHeader`.
 pub fn decode_gui_window_content_header(cursor: &mut Cursor<'_>) -> Result<GuiWindowContentHeader, ErrorKind> {
     let f_window_id = match cursor.read_u16() {
@@ -7883,6 +7934,80 @@ pub fn decode_gui_file_tree_prefix(cursor: &mut Cursor<'_>) -> Result<GuiFileTre
         visible: f_visible,
         flags: f_flags,
         status: f_status,
+    })
+}
+
+/// Decodes one `AssetPut`.
+pub fn decode_asset_put(cursor: &mut Cursor<'_>) -> Result<AssetPut, ErrorKind> {
+    let f_sha256 = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_total_bytes = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_offset = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_media_type = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_data = match cursor.read_string32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(AssetPut {
+        sha256: f_sha256,
+        total_bytes: f_total_bytes,
+        offset: f_offset,
+        media_type: f_media_type,
+        data: f_data,
+    })
+}
+
+/// Decodes one `AssetRelease`.
+pub fn decode_asset_release(cursor: &mut Cursor<'_>) -> Result<AssetRelease, ErrorKind> {
+    let f_sha256 = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(AssetRelease {
+        sha256: f_sha256,
+    })
+}
+
+/// Decodes one `GuiInlineObjectAssets`.
+pub fn decode_gui_inline_object_assets(cursor: &mut Cursor<'_>) -> Result<GuiInlineObjectAssets, ErrorKind> {
+    let f_window_id = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_entries = match read_array_u16_inline_object_asset(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiInlineObjectAssets {
+        window_id: f_window_id,
+        entries: f_entries,
+    })
+}
+
+/// Decodes one `GuiInlineObjectPreview`.
+pub fn decode_gui_inline_object_preview(cursor: &mut Cursor<'_>) -> Result<GuiInlineObjectPreview, ErrorKind> {
+    let f_window_id = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_object_id = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiInlineObjectPreview {
+        window_id: f_window_id,
+        object_id: f_object_id,
     })
 }
 

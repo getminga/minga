@@ -13,12 +13,14 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
   @clipboard_write Opcodes.clipboard_write()
   @file_location_action Opcodes.gui_file_location_action()
   @drop_result Opcodes.gui_drop_result()
+  @asset_release Opcodes.asset_release()
   @presentation_operation Opcodes.presentation_operation()
 
-  # File location actions (reveal in Finder, open a terminal) and drop results answer separate user requests, so they
-  # queue in order instead of replacing each other. The bound keeps a long stall from holding an unlimited number.
+  # File location actions, drop results, and asset releases queue in order instead of replacing
+  # each other under backpressure. The bounds keep a long stall from growing without limit.
   @queued_file_location_actions 16
   @queued_drop_results 16
+  @queued_asset_releases 64
 
   @typedoc "Output admission and the resulting Manager state."
   @type output_result :: {Manager.frame_admission(), State.t()}
@@ -296,8 +298,25 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
         ready_origin: :new_connection,
         pending_probe: :none,
         pending_probe_epoch: nil,
-        output_pressure: OutputPressure.new()
+        output_pressure: OutputPressure.new(),
+        asset_channel: MingaEditor.Frontend.AssetChannel.reset(state.asset_channel)
     }
+  end
+
+  @doc "Attempts one paced `asset_put` chunk without retaining it in the single-slot control map."
+  @spec admit_asset_chunk(State.t(), binary()) :: output_result()
+  def admit_asset_chunk(%{port: nil} = state, _batch), do: {:unwritable, state}
+  def admit_asset_chunk(%{ready: false} = state, _batch), do: {:unwritable, state}
+
+  def admit_asset_chunk(state, batch) when is_binary(batch) do
+    if output_pending?(state.output_pressure) do
+      {:unwritable, state}
+    else
+      case write_batch(state, batch) do
+        :accepted -> {:accepted, settle_output(state)}
+        :unwritable -> {:unwritable, state}
+      end
+    end
   end
 
   @doc "Attempts and, if needed, retains one out-of-band control write."
@@ -618,6 +637,16 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
       System.unique_integer([:monotonic, :positive]),
       batch,
       @queued_drop_results
+    )
+  end
+
+  defp retain(pressure, @asset_release, batch) do
+    OutputPressure.queue_control(
+      pressure,
+      @asset_release,
+      System.unique_integer([:monotonic, :positive]),
+      batch,
+      @queued_asset_releases
     )
   end
 

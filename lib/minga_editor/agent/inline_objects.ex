@@ -14,13 +14,16 @@ defmodule MingaEditor.Agent.InlineObjects do
 
   alias Minga.Buffer
   alias Minga.Buffer.TextSnapshot
+  alias Minga.Frontend.Adapter.GUI.AssetEncoder
   alias MingaAgent.DraftImages
   alias MingaAgent.DraftImages.Image
   alias MingaEditor.Agent.DraftSave
   alias MingaEditor.Agent.ImageOpen
   alias MingaEditor.Agent.PromptInput
   alias MingaEditor.Agent.UIState
+  alias MingaEditor.Agent.View.PromptRenderWindow
   alias MingaEditor.EffectScheduler
+  alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State
 
@@ -30,6 +33,60 @@ defmodule MingaEditor.Agent.InlineObjects do
 
   @typedoc "Where a marker sits: the text and buffer snapshot it was found in, and its position."
   @type found :: {String.t(), TextSnapshot.identity(), Buffer.position()}
+
+  @doc "Returns `{:ok, object_id, image}` when the composer cursor sits on a live image marker."
+  @spec at_cursor(State.t()) :: {:ok, DraftImages.object_id(), Image.t()} | :error
+  def at_cursor(%State{workspace: %{agent_ui: %UIState{panel: panel}}}) do
+    with %{prompt_buffer: buffer, draft_images: images} when is_pid(buffer) <- panel,
+         false <- DraftImages.empty?(images),
+         %TextSnapshot{content: content} <- Buffer.text_snapshot(buffer),
+         cursor <- Buffer.cursor(buffer),
+         pos <- offset(content, cursor),
+         {:ok, codepoint} <- codepoint_at(content, pos),
+         {:ok, object_id} <- DraftImages.object_id(codepoint),
+         {:ok, image} <- DraftImages.fetch(images, object_id) do
+      {:ok, object_id, image}
+    else
+      _no_marker -> :error
+    end
+  catch
+    :exit, _reason -> :error
+  end
+
+  def at_cursor(%State{}), do: :error
+
+  @spec codepoint_at(String.t(), non_neg_integer()) :: {:ok, non_neg_integer()} | :error
+  defp codepoint_at(content, pos) when pos < byte_size(content) do
+    case binary_part(content, pos, byte_size(content) - pos) do
+      <<codepoint::utf8, _rest::binary>> -> {:ok, codepoint}
+      _invalid -> :error
+    end
+  end
+
+  defp codepoint_at(_content, _pos), do: :error
+
+  @doc "Opens the preview popover (GUI) or prints the spoken label (TUI) for the marker at the composer cursor."
+  @spec preview(State.t()) :: State.t()
+  def preview(%State{} = state) do
+    case at_cursor(state) do
+      {:ok, object_id, image} ->
+        if Capabilities.semantic_ui?(state.frontend.capabilities) do
+          cmd =
+            AssetEncoder.encode_inline_object_preview(
+              PromptRenderWindow.prompt_window_id(),
+              object_id
+            )
+
+          _ = MingaEditor.Frontend.send_commands(state.frontend.port_manager, [cmd])
+          state
+        else
+          NoticeWorkflow.publish(state, DraftImages.spoken_label(image))
+        end
+
+      :error ->
+        state
+    end
+  end
 
   @doc "Runs an action on the composer object `object_id`. A stale or unknown object id does nothing."
   @spec run(State.t(), pos_integer(), action()) :: State.t()

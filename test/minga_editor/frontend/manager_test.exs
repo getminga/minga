@@ -575,7 +575,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       current = Minga.Protocol.Opcodes.protocol_version()
       previous = current - 1
-      assert current == 138
+      assert current == 139
       send_port_data(pid, fake_port, ready_packet(120, 40, previous))
 
       assert_receive {:port_command, <<0x18, msg_len::16, message::binary-size(msg_len)>>}
@@ -1981,6 +1981,14 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert :unwritable = Manager.send_commands(name, [title])
       assert_receive {:probe_fence_write, false, ^title}
 
+      sha = String.duplicate("a", 64)
+      image_bytes = :binary.copy(<<0x42>>, MingaEditor.Frontend.AssetChannel.chunk_bytes() + 5)
+
+      :ok =
+        Manager.sync_assets(name, MapSet.new([sha]), fn ^sha ->
+          {:ok, {"image/png", image_bytes}}
+        end)
+
       Manager.report_frame_timeout(name, 1, 11)
       # Two sequential state calls drain both the timeout cast and its self-sent probe callback.
       _ = Call.state(pid)
@@ -1998,6 +2006,9 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert first_write == title
       assert_receive {:probe_fence_write, true, second_write}
       assert <<0x63, ^probe_epoch::32>> = second_write
+
+      asset_put = Minga.Protocol.Opcodes.asset_put()
+      refute_received {:probe_fence_write, true, <<^asset_put, _::binary>>}
 
       # The ordinary recovery frame is fenced, without queuing a second probe.
       assert {:refused, :not_ready} =
@@ -2023,6 +2034,11 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       assert Manager.ready?(name)
       assert_receive {:minga_input, {:ready, 80, 24, 0, :in_place_reset}}
+      assert_receive {:probe_fence_write, true, <<^asset_put, _::binary>> = chunk1}
+      assert_receive {:probe_fence_write, true, <<^asset_put, _::binary>> = chunk2}
+      assert chunk1 =~ sha
+      assert chunk2 =~ sha
+      assert byte_size(chunk1) > byte_size(chunk2)
 
       :ok = Manager.subscribe(name)
       assert_receive {:minga_input, {:ready, 80, 24, 0, :in_place_reset}}

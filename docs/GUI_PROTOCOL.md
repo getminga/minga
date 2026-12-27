@@ -80,6 +80,10 @@ The BEAM-side encoder must use a documented length-prefixed envelope for all new
 | 0xBC | gui_popover_card | Shared popover card surface for hover, signature help, float popups and extension panels, with placement, sizing hints, actions and rich inline/block content. |
 | 0xBD | gui_new_project_modal | Window-level New project modal (`ModalOverlay`) rendered over any surface, with live path preview, existing-git notice, submitting state, inline error guardrail, and creation steps. |
 | 0xBE | gui_onboarding | `Servus.` first-run and `:setup` onboarding wizard with extensible ordered step list, live workflow preview, theme and font drafts, Step 3 AI and models state, shared Finish result, Step 4 Integrations state, Step 5 Extras and `ON FINISH` checklist rows, `ConfigPreviewLine`, macOS-only `font_zoom_hint`, and inline `save_error`. |
+| 0xBF | asset_put | One chunk (at most 256 KiB) of a content-addressed binary asset identified by `sha256` (`len32`), carrying `sha256`, `total_bytes`, `offset`, `media_type`, and raw `data` bytes (#5298). |
+| 0xC0 | asset_release | Releases a content-addressed binary asset from frontend caches when no live row references its `sha256` (`len16`, #5298). |
+| 0xC1 | gui_inline_object_assets | Binds inline objects in one `window_id` to their `sha256`, `media_type`, `byte_size`, and `filename` metadata (`len16`, #5298, #5299). |
+| 0xC2 | gui_inline_object_preview | Opens (`object_id > 0`, with keyboard focus) or dismisses (`object_id == 0`) an inline object preview popover (`len16`, #5298). |
 
 ### 0xA3 — gui_extension_runtime
 

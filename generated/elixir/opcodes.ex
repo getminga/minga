@@ -7,7 +7,7 @@ defmodule Minga.Protocol.Opcodes do
 
   # Protocol version
   @spec protocol_version() :: non_neg_integer()
-  def protocol_version, do: 138
+  def protocol_version, do: 139
 
   # Input
   @spec key_press() :: non_neg_integer()
@@ -284,6 +284,14 @@ defmodule Minga.Protocol.Opcodes do
   def gui_new_project_modal, do: 0xBD
   @spec gui_onboarding() :: non_neg_integer()
   def gui_onboarding, do: 0xBE
+  @spec asset_put() :: non_neg_integer()
+  def asset_put, do: 0xBF
+  @spec asset_release() :: non_neg_integer()
+  def asset_release, do: 0xC0
+  @spec gui_inline_object_assets() :: non_neg_integer()
+  def gui_inline_object_assets, do: 0xC1
+  @spec gui_inline_object_preview() :: non_neg_integer()
+  def gui_inline_object_preview, do: 0xC2
 
 
   # GUI action sub-opcodes (Frontend to BEAM)
