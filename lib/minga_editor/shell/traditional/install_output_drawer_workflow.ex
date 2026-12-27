@@ -68,14 +68,22 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow do
     end
   end
 
-  @doc "Appends a live tool install progress line when the drawer shows that tool."
-  @spec tool_progress(EditorState.t(), atom(), atom(), String.t()) :: EditorState.t()
-  def tool_progress(%EditorState{} = state, name, stage, message) do
+  @doc "Appends a live tool install progress line when the drawer shows that exact tool run and `seq` is newer."
+  @spec tool_progress(
+          EditorState.t(),
+          atom(),
+          InstallJob.run(),
+          pos_integer(),
+          atom(),
+          String.t()
+        ) :: EditorState.t()
+  def tool_progress(%EditorState{} = state, name, run, seq, stage, message) do
     case kept(state) do
-      %InstallOutputDrawer{name: ^name, source: :tool} = drawer ->
+      %InstallOutputDrawer{name: ^name, source: :tool, run: ^run, seq: held} = drawer
+      when seq > held ->
         updated =
           drawer
-          |> InstallOutputDrawer.output(drawer.run, drawer.seq + 1, "#{message}\n")
+          |> InstallOutputDrawer.output(run, seq, "#{message}\n")
           |> InstallOutputDrawer.set_stage(stage)
 
         replace(state, updated)
@@ -85,18 +93,15 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow do
     end
   end
 
-  @doc "Marks tool install output complete when the drawer shows that tool."
-  @spec tool_complete(EditorState.t(), atom(), String.t()) :: EditorState.t()
-  def tool_complete(%EditorState{} = state, name, version) do
+  @doc "Marks tool install output complete when the drawer shows that exact tool run."
+  @spec tool_complete(EditorState.t(), atom(), InstallJob.run(), pos_integer(), String.t()) ::
+          EditorState.t()
+  def tool_complete(%EditorState{} = state, name, run, seq, version) do
     case kept(state) do
-      %InstallOutputDrawer{name: ^name, source: :tool} = drawer ->
+      %InstallOutputDrawer{name: ^name, source: :tool, run: ^run} = drawer ->
         updated =
           drawer
-          |> InstallOutputDrawer.output(
-            drawer.run,
-            drawer.seq + 1,
-            "Installed #{name} v#{version}\n"
-          )
+          |> InstallOutputDrawer.output(run, seq, "Installed #{name} v#{version}\n")
           |> InstallOutputDrawer.set_stage(:ready)
           |> InstallOutputDrawer.finish()
 
@@ -107,20 +112,17 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow do
     end
   end
 
-  @doc "Marks tool install output failed when the drawer shows that tool."
-  @spec tool_failed(EditorState.t(), atom(), term()) :: EditorState.t()
-  def tool_failed(%EditorState{} = state, name, reason) do
+  @doc "Marks tool install output failed when the drawer shows that exact tool run."
+  @spec tool_failed(EditorState.t(), atom(), InstallJob.run(), pos_integer(), term()) ::
+          EditorState.t()
+  def tool_failed(%EditorState{} = state, name, run, seq, reason) do
     case kept(state) do
-      %InstallOutputDrawer{name: ^name, source: :tool} = drawer ->
+      %InstallOutputDrawer{name: ^name, source: :tool, run: ^run} = drawer ->
         reason_str = if is_binary(reason), do: reason, else: inspect(reason)
 
         updated =
           drawer
-          |> InstallOutputDrawer.output(
-            drawer.run,
-            drawer.seq + 1,
-            "Install failed: #{reason_str}\n"
-          )
+          |> InstallOutputDrawer.output(run, seq, "Install failed: #{reason_str}\n")
           |> InstallOutputDrawer.set_stage(:failed)
           |> InstallOutputDrawer.failed(reason_str)
 
@@ -288,15 +290,23 @@ defmodule MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow do
     do: change_shown(state, &InstallOutputDrawer.select(&1, id))
 
   @spec retry_shown(EditorState.t(), InstallOutputDrawer.t(), atom()) :: EditorState.t()
-  defp retry_shown(state, %InstallOutputDrawer{source: :tool} = drawer, name) do
+  defp retry_shown(state, %InstallOutputDrawer{source: :tool, max_bytes: max_bytes}, name) do
     case ToolManager.install(name) do
       :ok ->
-        {owner, attempt} = drawer.run
+        case tool_output(name) do
+          {:ok, %{run: run, seq: seq, text: text, stage: stage}} ->
+            next_drawer =
+              InstallOutputDrawer.new(name, next_offer(), run, seq, text,
+                source: :tool,
+                stage: stage,
+                max_bytes: max_bytes
+              )
 
-        replace(
-          state,
-          InstallOutputDrawer.restart(drawer, next_offer(), {owner, attempt + 1})
-        )
+            replace(state, next_drawer)
+
+          _unavailable ->
+            NoticeWorkflow.publish(state, "Retrying #{name}...")
+        end
 
       {:error, reason} ->
         NoticeWorkflow.publish(state, "Cannot retry #{name}: #{reason}")

@@ -498,16 +498,26 @@ defmodule Minga.Tool.Manager do
   end
 
   def handle_info({:tool_install_progress, name, attempt, stage, message}, state) do
-    case Map.get(state.outputs, name) do
-      %{attempt: ^attempt} = entry ->
-        updated =
-          entry
-          |> append_output_line(to_string(message))
-          |> Map.put(:stage, stage)
-          |> Map.put(:message, to_string(message))
+    with true <- MapSet.member?(state.installing, name),
+         %{owner: owner, attempt: ^attempt} = entry <- Map.get(state.outputs, name) do
+      msg = to_string(message)
 
-        {:noreply, %{state | outputs: Map.put(state.outputs, name, updated)}}
+      updated =
+        entry
+        |> append_output_line(msg)
+        |> Map.put(:stage, stage)
+        |> Map.put(:message, msg)
 
+      broadcast(state, :tool_install_progress, %{
+        name: name,
+        run: {owner, attempt},
+        seq: updated.seq,
+        stage: stage,
+        message: msg
+      })
+
+      {:noreply, %{state | outputs: Map.put(state.outputs, name, updated)}}
+    else
       _stale ->
         {:noreply, state}
     end
@@ -531,27 +541,55 @@ defmodule Minga.Tool.Manager do
           case result do
             {:ok, version, recipe} ->
               record_installation(recipe, version, state)
-              broadcast(state, :tool_install_complete, %{name: name, version: version})
-              log_message(state, "Tool installed: #{recipe.label} v#{version}")
 
+              state =
+                state
+                |> finish_output(
+                  name,
+                  "Installed #{recipe.label} v#{version}",
+                  :ready,
+                  false,
+                  nil
+                )
+                |> Map.put(:failed, Map.delete(state.failed, name))
+
+              entry = Map.fetch!(state.outputs, name)
+
+              broadcast(state, :tool_install_complete, %{
+                name: name,
+                version: version,
+                run: {entry.owner, entry.attempt},
+                seq: entry.seq
+              })
+
+              log_message(state, "Tool installed: #{recipe.label} v#{version}")
               state
-              |> finish_output(name, "Installed #{recipe.label} v#{version}", :ready, false, nil)
-              |> Map.put(:failed, Map.delete(state.failed, name))
 
             {:error, reason} ->
               reason_str = format_error_reason(reason)
-              broadcast(state, :tool_install_failed, %{name: name, reason: reason})
-              log_message(state, "Tool install failed: #{name} - #{reason_str}")
 
+              state =
+                state
+                |> finish_output(
+                  name,
+                  "Install failed: #{reason_str}",
+                  :failed,
+                  true,
+                  reason_str
+                )
+                |> Map.put(:failed, Map.put(state.failed, name, reason_str))
+
+              entry = Map.fetch!(state.outputs, name)
+
+              broadcast(state, :tool_install_failed, %{
+                name: name,
+                reason: reason,
+                run: {entry.owner, entry.attempt},
+                seq: entry.seq
+              })
+
+              log_message(state, "Tool install failed: #{name} - #{reason_str}")
               state
-              |> finish_output(
-                name,
-                "Install failed: #{reason_str}",
-                :failed,
-                true,
-                reason_str
-              )
-              |> Map.put(:failed, Map.put(state.failed, name, reason_str))
           end
 
         {:noreply, state}
@@ -573,7 +611,15 @@ defmodule Minga.Tool.Manager do
           |> finish_output(name, "Install crashed: #{reason_str}", :failed, true, reason_str)
           |> Map.put(:failed, Map.put(state.failed, name, reason_str))
 
-        broadcast(state, :tool_install_failed, %{name: name, reason: reason})
+        entry = Map.fetch!(state.outputs, name)
+
+        broadcast(state, :tool_install_failed, %{
+          name: name,
+          reason: reason,
+          run: {entry.owner, entry.attempt},
+          seq: entry.seq
+        })
+
         log_message(state, "Tool install crashed: #{name} - #{reason_str}")
         {:noreply, state}
     end
@@ -844,7 +890,6 @@ defmodule Minga.Tool.Manager do
     dest_dir = Path.join(state.tools_dir, Atom.to_string(name))
     bin = Path.join(state.tools_dir, "bin")
     installer = Installer.for_method(recipe.method)
-    events = state.events
     manager_pid = self()
     attempt = next_output_attempt(state, name)
 
@@ -863,15 +908,10 @@ defmodule Minga.Tool.Manager do
       }
       |> append_output_line("Installing #{recipe.label}...")
 
+    # Route progress through the Manager mailbox so every broadcast carries the
+    # exact `{run, seq}` stored in `state.outputs`.
     progress_fn = fn stage, message ->
       send(manager_pid, {:tool_install_progress, name, attempt, stage, message})
-
-      Minga.Events.broadcast(
-        :tool_install_progress,
-        %{name: name, stage: stage, message: message},
-        events
-      )
-
       :ok
     end
 

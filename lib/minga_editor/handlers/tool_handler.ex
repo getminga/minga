@@ -44,19 +44,27 @@ defmodule MingaEditor.Handlers.ToolHandler do
 
   def handle(state, {:minga_event, :tool_install_progress, %{name: name, message: msg} = payload}) do
     stage = Map.get(payload, :stage, :installing)
+    run = Map.get(payload, :run)
+    seq = Map.get(payload, :seq)
 
     new_state =
       state
-      |> maybe_record_tool_progress(name, stage, msg)
+      |> maybe_record_tool_progress(name, run, seq, stage, msg)
       |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish("#{name}: #{msg}")
 
     {new_state, [{:refresh_tools_drawer}, :render]}
   end
 
-  def handle(state, {:minga_event, :tool_install_complete, %{name: name, version: version}}) do
+  def handle(
+        state,
+        {:minga_event, :tool_install_complete, %{name: name, version: version} = payload}
+      ) do
+    run = Map.get(payload, :run)
+    seq = Map.get(payload, :seq)
+
     new_state =
       state
-      |> maybe_record_tool_complete(name, version)
+      |> maybe_record_tool_complete(name, run, seq, version)
       |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
         "\u2713 #{name} v#{version} installed"
       )
@@ -69,12 +77,17 @@ defmodule MingaEditor.Handlers.ToolHandler do
      ]}
   end
 
-  def handle(state, {:minga_event, :tool_install_failed, %{name: name, reason: reason}}) do
+  def handle(
+        state,
+        {:minga_event, :tool_install_failed, %{name: name, reason: reason} = payload}
+      ) do
     reason_str = if is_binary(reason), do: reason, else: inspect(reason)
+    run = Map.get(payload, :run)
+    seq = Map.get(payload, :seq)
 
     new_state =
       state
-      |> maybe_record_tool_failed(name, reason)
+      |> maybe_record_tool_failed(name, run, seq, reason)
       |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
         "\u2715 #{name} install failed: #{reason_str}"
       )
@@ -165,23 +178,35 @@ defmodule MingaEditor.Handlers.ToolHandler do
     end
   end
 
-  @spec maybe_record_tool_progress(EditorState.t(), term(), atom(), String.t()) :: EditorState.t()
-  defp maybe_record_tool_progress(state, name, stage, msg) when is_atom(name),
-    do: InstallOutputDrawerWorkflow.tool_progress(state, name, stage, msg)
+  @spec maybe_record_tool_progress(
+          EditorState.t(),
+          term(),
+          term(),
+          term(),
+          atom(),
+          String.t()
+        ) :: EditorState.t()
+  defp maybe_record_tool_progress(state, name, {_owner, _attempt} = run, seq, stage, msg)
+       when is_atom(name) and is_integer(seq) and seq > 0,
+       do: InstallOutputDrawerWorkflow.tool_progress(state, name, run, seq, stage, msg)
 
-  defp maybe_record_tool_progress(state, _name, _stage, _msg), do: state
+  defp maybe_record_tool_progress(state, _name, _run, _seq, _stage, _msg), do: state
 
-  @spec maybe_record_tool_complete(EditorState.t(), term(), String.t()) :: EditorState.t()
-  defp maybe_record_tool_complete(state, name, version) when is_atom(name),
-    do: InstallOutputDrawerWorkflow.tool_complete(state, name, version)
+  @spec maybe_record_tool_complete(EditorState.t(), term(), term(), term(), String.t()) ::
+          EditorState.t()
+  defp maybe_record_tool_complete(state, name, {_owner, _attempt} = run, seq, version)
+       when is_atom(name) and is_integer(seq) and seq > 0,
+       do: InstallOutputDrawerWorkflow.tool_complete(state, name, run, seq, version)
 
-  defp maybe_record_tool_complete(state, _name, _version), do: state
+  defp maybe_record_tool_complete(state, _name, _run, _seq, _version), do: state
 
-  @spec maybe_record_tool_failed(EditorState.t(), term(), term()) :: EditorState.t()
-  defp maybe_record_tool_failed(state, name, reason) when is_atom(name),
-    do: InstallOutputDrawerWorkflow.tool_failed(state, name, reason)
+  @spec maybe_record_tool_failed(EditorState.t(), term(), term(), term(), term()) ::
+          EditorState.t()
+  defp maybe_record_tool_failed(state, name, {_owner, _attempt} = run, seq, reason)
+       when is_atom(name) and is_integer(seq) and seq > 0,
+       do: InstallOutputDrawerWorkflow.tool_failed(state, name, run, seq, reason)
 
-  defp maybe_record_tool_failed(state, _name, _reason), do: state
+  defp maybe_record_tool_failed(state, _name, _run, _seq, _reason), do: state
 
   @spec handle_tool_missing(EditorState.t(), String.t(), boolean()) ::
           {EditorState.t(), [tool_effect()]}

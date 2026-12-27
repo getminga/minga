@@ -906,7 +906,6 @@ impl RowWidgets {
 
         set_tone_class(&self.outer, row.tone);
         set_tone_class(&self.button, row.tone);
-        set_tone_class(&self.meta, row.tone);
         toggle_class(
             &self.outer,
             "minga-structured-list-tinted",
@@ -935,11 +934,13 @@ impl RowWidgets {
             self.line
                 .reorder_child_after(&self.subtitle, Some(&self.progress_track));
             self.meta.set_xalign(0.0);
+            set_tone_class(&self.meta, row.tone);
         } else {
             self.line
                 .reorder_child_after(&self.subtitle, Some(&self.title));
             self.line.reorder_child_after(&self.meta, Some(&self.badge));
             self.meta.set_xalign(1.0);
+            clear_tone_classes(&self.meta);
         }
         toggle_class(
             &self.outer,

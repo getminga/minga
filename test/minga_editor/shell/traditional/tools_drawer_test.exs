@@ -272,4 +272,106 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawerTest do
     assert ToolsDrawerWorkflow.focused?(after_close)
     assert ShellState.drawers(after_close.shell_runtime.state).stack == [:tools]
   end
+
+  test "deduplicates tool output progress and completion by {run, seq} and ignores mismatched runs" do
+    alias MingaEditor.Handlers.ToolHandler
+
+    ctx = start_editor("hello")
+    send_keys_sync(ctx, "<SPC>clI")
+
+    run = {make_ref(), 1}
+    other_run = {make_ref(), 1}
+
+    # Snapshot already contains seq 1 ("Installing gopls...") and seq 2 ("Downloading...").
+    output_drawer =
+      InstallOutputDrawer.new(:gopls, 101, run, 2, "Installing gopls...\nDownloading...\n",
+        source: :tool,
+        stage: :downloading
+      )
+
+    state =
+      editor_state(ctx)
+      |> then(fn st ->
+        shell = ShellState.open_install_output_drawer(st.shell_runtime.state, output_drawer)
+
+        %{
+          st
+          | shell_runtime:
+              MingaEditor.Shell.Runtime.install_traditional_state(st.shell_runtime, shell)
+        }
+      end)
+
+    # Delivering seq 2 again does not duplicate the buffered line.
+    {after_dup, _} =
+      ToolHandler.handle(
+        state,
+        {:minga_event, :tool_install_progress,
+         %{name: :gopls, run: run, seq: 2, stage: :downloading, message: "Downloading..."}}
+      )
+
+    assert Enum.map(
+             InstallOutputDrawer.lines(after_dup.shell_runtime.state.install_output_drawer),
+             &elem(&1, 1)
+           ) ==
+             ["Installing gopls...", "Downloading..."]
+
+    # A mismatched run is ignored even with a higher seq.
+    {after_stale, _} =
+      ToolHandler.handle(
+        after_dup,
+        {:minga_event, :tool_install_progress,
+         %{name: :gopls, run: other_run, seq: 99, stage: :verifying, message: "Wrong run line"}}
+      )
+
+    assert Enum.map(
+             InstallOutputDrawer.lines(after_stale.shell_runtime.state.install_output_drawer),
+             &elem(&1, 1)
+           ) ==
+             ["Installing gopls...", "Downloading..."]
+
+    assert after_stale.shell_runtime.state.install_output_drawer.stage == :downloading
+
+    # A newer seq for the matching run appends once.
+    {after_new, _} =
+      ToolHandler.handle(
+        after_stale,
+        {:minga_event, :tool_install_progress,
+         %{name: :gopls, run: run, seq: 3, stage: :extracting, message: "Extracting..."}}
+      )
+
+    assert Enum.map(
+             InstallOutputDrawer.lines(after_new.shell_runtime.state.install_output_drawer),
+             &elem(&1, 1)
+           ) ==
+             ["Installing gopls...", "Downloading...", "Extracting..."]
+
+    assert after_new.shell_runtime.state.install_output_drawer.seq == 3
+
+    # Completion with a newer seq appends once; re-delivering the same seq does not duplicate it.
+    {after_done, _} =
+      ToolHandler.handle(
+        after_new,
+        {:minga_event, :tool_install_complete,
+         %{name: :gopls, run: run, seq: 4, version: "0.17.0"}}
+      )
+
+    assert Enum.map(
+             InstallOutputDrawer.lines(after_done.shell_runtime.state.install_output_drawer),
+             &elem(&1, 1)
+           ) ==
+             ["Installing gopls...", "Downloading...", "Extracting...", "Installed gopls v0.17.0"]
+
+    {after_dup_done, _} =
+      ToolHandler.handle(
+        after_done,
+        {:minga_event, :tool_install_complete,
+         %{name: :gopls, run: run, seq: 4, version: "0.17.0"}}
+      )
+
+    assert Enum.map(
+             InstallOutputDrawer.lines(after_dup_done.shell_runtime.state.install_output_drawer),
+             &elem(&1, 1)
+           ) ==
+             ["Installing gopls...", "Downloading...", "Extracting...", "Installed gopls v0.17.0"]
+  end
 end
