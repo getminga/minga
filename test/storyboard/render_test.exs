@@ -34,42 +34,47 @@ defmodule Minga.Storyboard.RenderTest do
     @tag scenario: id
     @tag skip: Registry.skip_unselected(id)
     test "#{id} draws the same text grid in every theme at #{cols}x#{rows}" do
-      [first | _] = themes = Render.themes()
-      target = Enum.find(Render.targets(), &(&1.frontend == :tui and &1.size == @size))
-      transcripts = grid_transcripts_dir()
+      assert_theme_grids_match(@id, @size)
+    end
+  end
 
-      grids =
-        for theme <- themes do
-          target = %{target | theme: theme}
+  @spec assert_theme_grids_match(String.t(), String.t()) :: term()
+  defp assert_theme_grids_match(id, size) do
+    [first | _] = themes = Render.themes()
+    target = Enum.find(Render.targets(), &(&1.frontend == :tui and &1.size == size))
+    transcripts = grid_transcripts_dir()
 
-          session =
-            if transcripts do
-              Render.drive(@id, target)
-            else
-              Render.drive_grid(@id, target, &press_grid_reach/2)
-            end
+    grids =
+      for theme <- themes do
+        target = %{target | theme: theme}
 
-          try do
-            grid = Session.screen_text(session)
-
-            assert Session.highlighted?(session) or
-                     not Session.highlight_expected?(session),
-                   "#{@id} renders without syntax highlighting for a supported file type"
-
-            if transcripts, do: Render.export_capture!(transcripts, @id, session, target)
-            {theme, grid}
-          after
-            Session.stop(session)
+        session =
+          if transcripts do
+            Render.drive(id, target)
+          else
+            Render.drive_grid(id, target, &press_grid_reach/2)
           end
+
+        try do
+          grid = Session.screen_text(session)
+
+          assert Session.highlighted?(session) or
+                   not Session.highlight_expected?(session),
+                 "#{id} renders without syntax highlighting for a supported file type"
+
+          if transcripts, do: Render.export_capture!(transcripts, id, session, target)
+          {theme, grid}
+        after
+          Session.stop(session)
         end
-
-      {^first, reference} = hd(grids)
-
-      for {theme, grid} <- tl(grids) do
-        assert grid == reference,
-               "#{@id} at #{@size} draws a different grid in #{theme} than in #{first}:\n" <>
-                 grid_difference(reference, grid)
       end
+
+    {^first, reference} = hd(grids)
+
+    for {theme, grid} <- tl(grids) do
+      assert grid == reference,
+             "#{id} at #{size} draws a different grid in #{theme} than in #{first}:\n" <>
+               grid_difference(reference, grid)
     end
   end
 
@@ -269,24 +274,29 @@ defmodule Minga.Storyboard.RenderTest do
     @tag scenario: id
     @tag skip: Registry.skip_unselected(id)
     test "exports the transcripts of #{id} when MINGA_STORYBOARD_OUT is set" do
-      with dir when is_binary(dir) <- System.get_env("MINGA_STORYBOARD_OUT") do
-        shared_grid_capture? = @id in @built and not is_nil(grid_transcripts_dir())
-        scenario_targets = Render.targets(@id)
+      assert_scenario_exports(@id)
+    end
+  end
 
-        # The grid tests record only the standard terminal sizes, so an extra terminal target is exported here.
-        targets =
-          if shared_grid_capture? do
-            Enum.reject(scenario_targets, &(&1.frontend == :tui and &1 in Render.targets()))
-          else
-            scenario_targets
-          end
+  @spec assert_scenario_exports(String.t()) :: term()
+  defp assert_scenario_exports(id) do
+    with dir when is_binary(dir) <- System.get_env("MINGA_STORYBOARD_OUT") do
+      shared_grid_capture? = id in @built and not is_nil(grid_transcripts_dir())
+      scenario_targets = Render.targets(id)
 
-        :ok = Render.export_scenario!(dir, Registry.fetch!(@id), targets)
-
-        # Shared captures are checked after both producers finish, not in ExUnit's execution order.
-        unless shared_grid_capture? do
-          assert length(File.ls!(Path.join([dir, "transcripts", @id]))) == length(targets)
+      # The grid tests record only the standard terminal sizes, so an extra terminal target is exported here.
+      targets =
+        if shared_grid_capture? do
+          Enum.reject(scenario_targets, &(&1.frontend == :tui and &1 in Render.targets()))
+        else
+          scenario_targets
         end
+
+      :ok = Render.export_scenario!(dir, Registry.fetch!(id), targets)
+
+      # Shared captures are checked after both producers finish, not in ExUnit's execution order.
+      unless shared_grid_capture? do
+        assert length(File.ls!(Path.join([dir, "transcripts", id]))) == length(targets)
       end
     end
   end
@@ -298,16 +308,21 @@ defmodule Minga.Storyboard.RenderTest do
     @tag :storyboard_export
     @tag skip: Registry.selection() != :all && "a filtered Storyboard run draws no journey strips"
     test "exports the strip of the #{name} journey when MINGA_STORYBOARD_OUT is set" do
-      with dir when is_binary(dir) <- System.get_env("MINGA_STORYBOARD_OUT") do
-        journey = Render.export_journey!(dir, @journey)
+      assert_journey_exports(@journey)
+    end
+  end
 
-        for frame <- journey["frames"] do
-          files = File.ls!(Path.join([dir, "transcripts", frame["name"]]))
-          assert length(files) == length(Render.strip_targets())
-        end
+  @spec assert_journey_exports(String.t()) :: term()
+  defp assert_journey_exports(name) do
+    with dir when is_binary(dir) <- System.get_env("MINGA_STORYBOARD_OUT") do
+      journey = Render.export_journey!(dir, name)
 
-        if @journey == "review and keep a change", do: assert_review_confirm_rows(dir, journey)
+      for frame <- journey["frames"] do
+        files = File.ls!(Path.join([dir, "transcripts", frame["name"]]))
+        assert length(files) == length(Render.strip_targets())
       end
+
+      if name == "review and keep a change", do: assert_review_confirm_rows(dir, journey)
     end
   end
 
