@@ -197,7 +197,7 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
   def open_act_menu(%EditorState{} = state, target) do
     with :none <- FocusOwner.exclusive_modal(state),
          %ExtensionsDrawer{offer: offer} = drawer <- shown(state),
-         %{id: row_id, name: name, group: group, title: title} <-
+         %{id: row_id, name: name, group: group, install_stage: install_stage, title: title} <-
            resolve_act_entry(drawer, target) do
       vim_state = if state.interaction.editing_model == :cua, do: :cua, else: :normal
 
@@ -208,10 +208,13 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
 
       hint = &EmptyFolder.key_hint(bindings, &1)
 
-      lead = [
-        {"This extension", "o", "Show output", hint.(:extensions_output), "", false,
-         {:extensions_drawer, :show_output}}
-      ]
+      output_row =
+        if install_stage != nil,
+          do: [
+            {"This extension", "o", "Show output", hint.(:extensions_output), "", false,
+             {:extensions_drawer, :show_output}}
+          ],
+          else: []
 
       retry_row =
         if group == :failed,
@@ -234,10 +237,9 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
          {:extensions_drawer, :open_config}}
       ]
 
+      [lead | rest] = output_row ++ retry_row ++ update_row ++ config_row
       source = {:extensions_drawer, offer, row_id, name, group}
-
-      menu =
-        ActMenu.new(title, :neutral, nil, source, lead, retry_row ++ update_row ++ config_row)
+      menu = ActMenu.new(title, :neutral, nil, source, [lead], rest)
 
       ActMenuWorkflow.replace(state, menu)
     else
@@ -278,7 +280,7 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
     do: retry(state, row_id)
 
   def run_act_menu_action(%EditorState{} = state, _offer, _row_id, name, :check_updates),
-    do: ExtensionCommands.check_single_update(state, name)
+    do: state |> close() |> ExtensionCommands.check_single_update(name)
 
   def run_act_menu_action(%EditorState{} = state, _offer, _row_id, _name, :open_config),
     do: open_config(state)

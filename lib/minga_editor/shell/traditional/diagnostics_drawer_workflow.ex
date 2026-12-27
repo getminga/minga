@@ -5,6 +5,7 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow do
   alias Minga.Clipboard
   alias Minga.Diagnostics
   alias Minga.Diagnostics.Diagnostic
+  alias Minga.LSP.Client.Metadata, as: LSPMetadata
   alias Minga.LSP.SyncServer
   alias MingaEditor.Commands.InlineAsk
   alias MingaEditor.Commands.Lsp, as: LspCommands
@@ -217,7 +218,7 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow do
 
       fix_row =
         if code_action_available?(state, buffer, uri),
-          do: [{"This diagnostic", "f", "Fix", "", "", false, {:diagnostics_drawer, :fix}}],
+          do: [{"This diagnostic", "f", "Fix…", "", "", false, {:diagnostics_drawer, :fix}}],
           else: []
 
       location_row =
@@ -502,7 +503,18 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow do
   defp code_action_available?(state, buffer, _uri) do
     buffer
     |> SyncServer.clients_for_buffer(state.lsp.sync_table)
-    |> Enum.any?(&Process.alive?/1)
+    |> Enum.any?(&client_supports_code_actions?/1)
+  end
+
+  @spec client_supports_code_actions?(pid()) :: boolean()
+  defp client_supports_code_actions?(client) do
+    case LSPMetadata.get(client) do
+      %LSPMetadata{capabilities: %{"codeActionProvider" => provider}} ->
+        provider == true or is_map(provider)
+
+      _missing_or_unsupported ->
+        false
+    end
   end
 
   @spec dispatch_act_action(

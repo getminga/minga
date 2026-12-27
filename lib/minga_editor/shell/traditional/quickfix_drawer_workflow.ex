@@ -171,7 +171,7 @@ defmodule MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow do
   def run_act_menu_action(%EditorState{} = state, list_id, index, _entry, :open_in_split) do
     split_state = Source.split_vertical_focused(state)
 
-    case QuickfixWorkflow.jump(split_state, list_id, index) do
+    case QuickfixWorkflow.jump(split_state, list_id, index, in_focused_window?: true) do
       {:ok, visited} ->
         update(visited, &TraditionalState.blur_drawer/1)
 

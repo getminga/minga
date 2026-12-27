@@ -327,9 +327,9 @@ Pressing `g.` on the selected row or right-clicking any row in a bottom drawer o
 
 | Drawer | Opening key | Act menu actions |
 |---|---|---|
-| Diagnostics (`SPC c x`) | `g.` / right-click | Open (`↩`), Open in split, Fix (when an LSP client is attached), Ask Minga to fix, Copy message, Copy `file:line` |
+| Diagnostics (`SPC c x`) | `g.` / right-click | Open (`↩`), Open in split, Fix… (when an LSP client advertises `codeActionProvider`), Ask Minga to fix, Copy message, Copy `file:line` |
 | Quickfix (`SPC s q`) | `g.` / right-click | Open (`↩`), Open in split, Ask Minga about this, Copy `file:line` |
-| Extensions (`SPC h e l`) | `g.` / right-click | Show output (`o`), Retry install (when failed, `r`), Check for updates (when installed), Open config (`e`) |
+| Extensions (`SPC h e l`) | `g.` / right-click | Show output (when install output is available, `o`), Retry install (when failed, `r`), Check for updates (when installed), Open config (`e`) |
 | Messages / Output (`SPC b m`, `SPC b W`) | `g.` / right-click | Copy message (`↩`), Filter by `<source>` (when the row has a source) |
 
 ## Bare keys in other special buffers

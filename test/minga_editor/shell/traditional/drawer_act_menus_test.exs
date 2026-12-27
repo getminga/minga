@@ -7,8 +7,10 @@ defmodule MingaEditor.Shell.Traditional.DrawerActMenusTest do
   alias Minga.Extension.InstallJob
   alias Minga.Extension.Registry, as: ExtRegistry
   alias Minga.Keymap.Scope
+  alias Minga.LSP.Client.Metadata, as: LSPMetadata
   alias Minga.LSP.SyncServer
   alias Minga.RenderModel.UI.ActMenu, as: ActMenuModel
+  alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Input.DiagnosticsDrawer, as: DiagnosticsInput
   alias MingaEditor.Input.ExtensionsDrawer, as: ExtensionsInput
@@ -18,6 +20,8 @@ defmodule MingaEditor.Shell.Traditional.DrawerActMenusTest do
   alias MingaEditor.OutputDrawer
   alias MingaEditor.Quickfix
   alias MingaEditor.RenderPipeline.TestHelpers
+
+  alias MingaEditor.Shell.Runtime
 
   alias MingaEditor.Shell.Traditional.{
     ActMenu,
@@ -30,6 +34,9 @@ defmodule MingaEditor.Shell.Traditional.DrawerActMenusTest do
   }
 
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
+  alias MingaEditor.State.Tab
+  alias MingaEditor.State.Tab.Context, as: TabContext
+  alias MingaEditor.State.TabBar
 
   @moduletag :tmp_dir
 
@@ -133,15 +140,43 @@ defmodule MingaEditor.Shell.Traditional.DrawerActMenusTest do
       assert Enum.find(rows, &(&1.label == "Open")).hint == "↩"
     end
 
-    test "includes Fix when an alive LSP client is attached to the buffer", ctx do
+    test "includes Fix… only when an alive LSP client advertises codeActionProvider", ctx do
       sync_table = :ets.new(:diag_act_sync, [:set, :public])
-      :ets.insert(sync_table, {ctx.buffer, [self()]})
+      parent = self()
 
-      opened = %{ctx.opened | lsp: %{ctx.opened.lsp | sync_table: sync_table}}
-      with_menu = press_g_dot(DiagnosticsInput, opened)
-      {_menu, _model, rows} = menu_rows(with_menu)
+      # Client without codeActionProvider capability -> Fix… must be omitted
+      no_cap_client =
+        spawn_link(fn ->
+          LSPMetadata.publish(%{}, :utf16)
+          send(parent, {:published, self()})
+          receive do: (:stop -> :ok)
+        end)
 
-      assert "Fix" in Enum.map(rows, & &1.label)
+      assert_receive {:published, ^no_cap_client}
+      :ets.insert(sync_table, {ctx.buffer, [no_cap_client]})
+
+      opened_no_cap = %{ctx.opened | lsp: %{ctx.opened.lsp | sync_table: sync_table}}
+      with_menu_no_cap = press_g_dot(DiagnosticsInput, opened_no_cap)
+      {_menu, _model, no_cap_rows} = menu_rows(with_menu_no_cap)
+      refute "Fix…" in Enum.map(no_cap_rows, & &1.label)
+      send(no_cap_client, :stop)
+
+      # Client advertising codeActionProvider -> Fix… is included
+      cap_client =
+        spawn_link(fn ->
+          LSPMetadata.publish(%{"codeActionProvider" => true}, :utf16)
+          send(parent, {:published, self()})
+          receive do: (:stop -> :ok)
+        end)
+
+      assert_receive {:published, ^cap_client}
+      :ets.insert(sync_table, {ctx.buffer, [cap_client]})
+
+      opened_cap = %{ctx.opened | lsp: %{ctx.opened.lsp | sync_table: sync_table}}
+      with_menu_cap = press_g_dot(DiagnosticsInput, opened_cap)
+      {_menu, _model, cap_rows} = menu_rows(with_menu_cap)
+      assert "Fix…" in Enum.map(cap_rows, & &1.label)
+      send(cap_client, :stop)
     end
 
     test "right-click surface_action opens Act Menu for the clicked row and runs Copy message / Copy file:line",
@@ -298,6 +333,54 @@ defmodule MingaEditor.Shell.Traditional.DrawerActMenusTest do
       refute QuickfixDrawerWorkflow.focused?(split_state)
     end
 
+    test "Open in split opens a file already open in another tab inside the current tab without switching tabs",
+         ctx do
+      tab1 = Tab.new_file(1, "scratch")
+      tab1_ctx = TabContext.snapshot(ctx.state.workspace)
+
+      # Open second.ex in a second tab, then keep Tab 1 active
+      opened_second = BufferRegistry.open_file_by_path(ctx.state, ctx.second)
+      tab2_ctx = TabContext.snapshot(opened_second.workspace)
+
+      {tab_bar, tab2} =
+        TabBar.new(tab1)
+        |> TabBar.update_context(1, tab1_ctx)
+        |> TabBar.add(:file, "second.ex")
+
+      tab_bar =
+        tab_bar
+        |> TabBar.update_context(tab2.id, tab2_ctx)
+        |> TabBar.switch_to(1)
+
+      shell = TraditionalState.install_tab_bar(ctx.state.shell_runtime.state, tab_bar)
+
+      tabbed_state = %{
+        ctx.state
+        | shell_runtime: Runtime.install_traditional_state(ctx.state.shell_runtime, shell)
+      }
+
+      assert Runtime.active_tab(tabbed_state.shell_runtime).id == 1
+      orig_win_id = tabbed_state.workspace.windows.active
+      orig_buf = tabbed_state.workspace.buffers.active
+
+      shown = QuickfixDrawerWorkflow.show(tabbed_state, ctx.list)
+
+      with_menu =
+        GuiActionHandler.dispatch(shown, {:surface_action, 1, ctx.list.id, "act_menu", 2})
+
+      split_state = choose_label(with_menu, "Open in split")
+
+      assert Runtime.active_tab(split_state.shell_runtime).id == 1
+      new_win_id = split_state.workspace.windows.active
+      assert new_win_id != orig_win_id
+
+      assert Map.fetch!(split_state.workspace.windows.map, orig_win_id).content ==
+               {:buffer, orig_buf}
+
+      assert Buffer.file_path(split_state.workspace.buffers.active) == ctx.second
+      assert Buffer.cursor(split_state.workspace.buffers.active) == {1, 0}
+    end
+
     test "Open, Ask Minga about this, and Copy file:line execute cleanly", ctx do
       with_menu =
         GuiActionHandler.dispatch(ctx.shown, {:surface_action, 1, ctx.list.id, "act_menu", 2})
@@ -366,6 +449,13 @@ defmodule MingaEditor.Shell.Traditional.DrawerActMenusTest do
         []
       )
 
+      ExtRegistry.register_git(
+        registry,
+        :ready_ext,
+        "https://example.com/ready_ext.git",
+        []
+      )
+
       failed_job = %InstallJob{
         installer: make_ref(),
         name: :failed_ext,
@@ -386,12 +476,22 @@ defmodule MingaEditor.Shell.Traditional.DrawerActMenusTest do
         reason: nil
       }
 
+      ready_job = %InstallJob{
+        installer: make_ref(),
+        name: :ready_ext,
+        source: :hex,
+        stage: :ready,
+        attempt: 1,
+        failures: 0,
+        reason: nil
+      }
+
       base = TestHelpers.base_state(content: "hello")
 
       state = %{
         base
         | extension_surfaces: %{base.extension_surfaces | extension_registry: registry},
-          feedback: %{base.feedback | extension_installs: [failed_job, installing_job]}
+          feedback: %{base.feedback | extension_installs: [failed_job, installing_job, ready_job]}
       }
 
       opened = ExtensionsDrawerWorkflow.open(state)
@@ -403,13 +503,14 @@ defmodule MingaEditor.Shell.Traditional.DrawerActMenusTest do
         drawer: drawer,
         installing_row: Enum.find(drawer.rows, &(&1.name == :installing_ext)),
         failed_row: Enum.find(drawer.rows, &(&1.name == :failed_ext)),
-        installed_row: Enum.find(drawer.rows, &(&1.name == :installed_ext))
+        installed_row: Enum.find(drawer.rows, &(&1.name == :installed_ext)),
+        ready_row: Enum.find(drawer.rows, &(&1.name == :ready_ext))
       }
     end
 
-    test "gates Retry install and Check for updates honestly by extension group and sets right-column hints",
+    test "gates Show output, Retry install, and Check for updates honestly by extension state and sets live hints",
          ctx do
-      # Installing row (selected first): Show output (o) and Open config (e) only
+      # Installing row (selected first): Show output (o) leads, Open config (e) follows
       installing_menu = press_g_dot(ExtensionsInput, ctx.opened)
       {_m, _mod, inst_rows} = menu_rows(installing_menu)
 
@@ -418,7 +519,7 @@ defmodule MingaEditor.Shell.Traditional.DrawerActMenusTest do
                {"Open config", "e"}
              ]
 
-      # Failed row via right-click: Show output (o), Retry install (r), Open config (e)
+      # Failed row via right-click: Show output (o) leads, Retry install (r), Open config (e)
       failed_menu =
         GuiActionHandler.dispatch(
           ctx.opened,
@@ -433,16 +534,31 @@ defmodule MingaEditor.Shell.Traditional.DrawerActMenusTest do
                {"Open config", "e"}
              ]
 
-      # Installed row via right-click: Show output (o), Check for updates (""), Open config (e)
+      # Installed row with NO install stage: Show output is omitted, Check for updates leads
       installed_menu =
         GuiActionHandler.dispatch(
           ctx.opened,
           {:surface_action, 3, ctx.drawer.offer, "act_menu", ctx.installed_row.id}
         )
 
-      {_m, _mod, installed_rows} = menu_rows(installed_menu)
+      {_m, installed_model, installed_rows} = menu_rows(installed_menu)
+      assert Enum.map(installed_model.lead, & &1.label) == ["Check for updates"]
 
       assert Enum.map(installed_rows, &{&1.label, &1.hint}) == [
+               {"Check for updates", ""},
+               {"Open config", "e"}
+             ]
+
+      # Background-installed :ready row HAS install output: Show output (o) leads
+      ready_menu =
+        GuiActionHandler.dispatch(
+          ctx.opened,
+          {:surface_action, 3, ctx.drawer.offer, "act_menu", ctx.ready_row.id}
+        )
+
+      {_m, _mod, ready_rows} = menu_rows(ready_menu)
+
+      assert Enum.map(ready_rows, &{&1.label, &1.hint}) == [
                {"Show output", "o"},
                {"Check for updates", ""},
                {"Open config", "e"}
@@ -478,24 +594,29 @@ defmodule MingaEditor.Shell.Traditional.DrawerActMenusTest do
       assert ActMenuWorkflow.current(after_click) == nil
     end
 
-    test "Show output, Retry install, Check for updates, and staleness work as expected", ctx do
-      # Show output on installed row (not background-installed) publishes honest notice
+    test "Show output, Retry install, Check for updates (releasing focus), and staleness work as expected",
+         ctx do
+      # Check for updates releases drawer focus so update confirmation can open immediately
       installed_menu =
         GuiActionHandler.dispatch(
           ctx.opened,
           {:surface_action, 3, ctx.drawer.offer, "act_menu", ctx.installed_row.id}
         )
 
-      after_output = choose_label(installed_menu, "Show output")
-
-      assert notice_text(after_output) =~
-               "did not install in the background"
-
-      # Check for updates publishes checking notice
       after_check = choose_label(installed_menu, "Check for updates")
+      refute ExtensionsDrawerWorkflow.focused?(after_check)
+      assert ExtensionsDrawerWorkflow.shown(after_check) == nil
+      assert notice_text(after_check) == "Checking installed_ext for updates..."
 
-      assert notice_text(after_check) ==
-               "Checking installed_ext for updates..."
+      # Show output on a background-installed row routes to install output
+      ready_menu =
+        GuiActionHandler.dispatch(
+          ctx.opened,
+          {:surface_action, 3, ctx.drawer.offer, "act_menu", ctx.ready_row.id}
+        )
+
+      after_output = choose_label(ready_menu, "Show output")
+      assert notice_text(after_output) =~ "ready_ext"
 
       # Retry install on failed row (no installer running in unit test) calls retry cleanly
       failed_menu =
