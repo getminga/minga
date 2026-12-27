@@ -4028,104 +4028,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       original_cfg = "use Minga.Config\nset :theme, :catppuccin_latte\n"
       original_gui = "use Minga.Config\n\nset :theme, :catppuccin_latte\n"
 
-      # Case 1: Replacement Writer runs on unchanged gui_settings.exs -> refuses clear, rolls back config, and replays :tab_width.
-      config1 = Path.join(dir, "config_restart_1.exs")
-      gui1 = Path.join(dir, "gui_restart_1.exs")
-      File.write!(config1, original_cfg)
-      File.write!(gui1, original_gui)
-      File.chmod!(config1, 0o600)
-      File.chmod!(gui1, 0o600)
-
-      {:ok, writer1_a} = GenServer.start(Writer, path: gui1, debounce_ms: 10_000)
-
-      on_exit(fn ->
-        if Process.alive?(writer1_a), do: GenServer.stop(writer1_a, :normal, 1_000)
-      end)
-
-      assert :ok = Writer.persist(writer1_a, :tab_width, 4)
-
-      reg1 = :"onboarding_preflight_restart_replay_#{System.unique_integer([:positive])}"
-      start_supervised!({Registry, keys: :unique, name: reg1})
-      via1 = {:via, Registry, {reg1, :writer}}
-
-      proxy1 =
-        spawn(fn ->
-          {:ok, _} = Registry.register(reg1, :writer, :ok)
-          proxy_restart_between_preflight_and_clear(writer1_a, reg1, gui1)
-        end)
-
-      on_exit(fn ->
-        if Process.alive?(proxy1), do: Process.exit(proxy1, :kill)
-      end)
-
-      st1 =
-        OnboardingCommands.open(wizard_base,
-          origin: :setup,
-          config_path: config1,
-          gui_settings_path: gui1
-        )
-        |> OnboardingCommands.set_theme(:astrodark)
-        |> OnboardingCommands.finish(writer_server: via1)
-
-      assert %Onboarding{} = onb1 = current_onboarding(st1)
-      assert onb1.save_error =~ "settings writer restarted"
-      assert File.read!(config1) == original_cfg
-      assert File.read!(gui1) == original_gui
-
-      assert [{replacement1, _}] = Registry.lookup(reg1, :writer)
-      assert Writer.pending?(replacement1)
-      assert :ok = Writer.flush(replacement1)
-      flushed1 = File.read!(gui1)
-      assert flushed1 =~ "set :tab_width, 4"
-      assert flushed1 =~ "set :theme, :catppuccin_latte"
-      if Process.alive?(replacement1), do: GenServer.stop(replacement1, :normal, 1_000)
-
-      # Case 2: No replacement Writer available after preflight -> :tab_width loss is reported explicitly.
-      config2 = Path.join(dir, "config_restart_2.exs")
-      gui2 = Path.join(dir, "gui_restart_2.exs")
-      File.write!(config2, original_cfg)
-      File.write!(gui2, original_gui)
-      File.chmod!(config2, 0o600)
-      File.chmod!(gui2, 0o600)
-
-      {:ok, writer2} = GenServer.start(Writer, path: gui2, debounce_ms: 10_000)
-
-      on_exit(fn ->
-        if Process.alive?(writer2), do: GenServer.stop(writer2, :normal, 1_000)
-      end)
-
-      assert :ok = Writer.persist(writer2, :tab_width, 4)
-
-      reg2 = :"onboarding_preflight_restart_lost_#{System.unique_integer([:positive])}"
-      start_supervised!({Registry, keys: :unique, name: reg2})
-      via2 = {:via, Registry, {reg2, :writer}}
-
-      proxy2 =
-        spawn(fn ->
-          {:ok, _} = Registry.register(reg2, :writer, :ok)
-          proxy_restart_between_preflight_and_clear(writer2, nil, gui2)
-        end)
-
-      on_exit(fn ->
-        if Process.alive?(proxy2), do: Process.exit(proxy2, :kill)
-      end)
-
-      st2 =
-        OnboardingCommands.open(wizard_base,
-          origin: :setup,
-          config_path: config2,
-          gui_settings_path: gui2
-        )
-        |> OnboardingCommands.set_theme(:astrodark)
-        |> OnboardingCommands.finish(writer_server: via2)
-
-      assert %Onboarding{} = onb2 = current_onboarding(st2)
-      assert onb2.save_error =~ ":tab_width"
-      assert onb2.save_error =~ "could not be preserved"
-      assert File.read!(config2) == original_cfg
-      assert File.read!(gui2) == original_gui
-
-      # Case 3: Post-preflight tab_width: 8 survives Writer restart (replaces preflight tab_width: 4).
+      # The post-preflight value survives Writer restart instead of the older value from preflight.
       config3 = Path.join(dir, "config_restart_3.exs")
       gui3 = Path.join(dir, "gui_restart_3.exs")
       File.write!(config3, original_cfg)
@@ -4191,7 +4094,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
       if Process.alive?(replacement3), do: GenServer.stop(replacement3, :normal, 1_000)
 
-      # Case 4: Same post-preflight edit with no replacement Writer -> save_error names :tab_width as lost.
+      # With no replacement Writer, report both the preflight edit and an edit made after preflight.
       config4 = Path.join(dir, "config_restart_4.exs")
       gui4 = Path.join(dir, "gui_restart_4.exs")
       File.write!(config4, original_cfg)
@@ -4219,7 +4122,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
             writer4,
             nil,
             gui4,
-            fn w -> assert :ok = Writer.persist(w, :tab_width, 8) end
+            fn w -> assert :ok = Writer.persist(w, :wrap, true) end
           )
         end)
 
@@ -4238,6 +4141,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
       assert %Onboarding{} = onb4 = current_onboarding(st4)
       assert onb4.save_error =~ ":tab_width"
+      assert onb4.save_error =~ ":wrap"
       assert onb4.save_error =~ "could not be preserved"
       assert File.read!(config4) == original_cfg
       assert File.read!(gui4) == original_gui
@@ -5406,7 +5310,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
          real_writer,
          reg_name,
          gui_path,
-         after_preflight \\ fn _writer -> :ok end,
+         after_preflight,
          ledger \\ nil
        ) do
     receive do
