@@ -2839,56 +2839,32 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       File.mkdir_p!(Path.join(target_dir, ".git"))
       {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
 
-      test_pid = self()
-      starts = :atomics.new(1, [])
+      owner = self()
+      session = spawn_link(fn -> blocking_session_loop(owner, scratch, false) end)
+      on_exit(fn -> send(session, :stop) end)
 
-      on_start = fn _opts ->
-        if :atomics.add_get(starts, 1, 1) == 2 do
-          send(test_pid, {:rollback_provider_restarting, self()})
+      ref = make_ref()
 
-          receive do
-            :abort_restart -> {:error, :provider_aborted}
-          end
-        end
-      end
+      attempt = %{
+        ref: ref,
+        session: session,
+        idle_gen: 0,
+        move_files?: true,
+        target_path: canon_target
+      }
 
-      session =
-        start_supervised!(
-          {Session,
-           session_id: session_id,
-           provider: PostCommitHookProvider,
-           persist?: false,
-           model_name: "anthropic/claude-sonnet-4",
-           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
-           provider_opts: [
-             working_folder: scratch,
-             project_root: scratch_dir,
-             on_start: on_start
-           ]},
-          id: {:timeout_not_committed_session, System.unique_integer([:positive])}
+      during_timeout =
+        move_state(dir)
+        |> attach_session(session_id, session)
+        |> EditorState.begin_project_move(session_id, ref)
+        |> EditorState.start_in_flight_project_move(
+          session_id,
+          {ref, session, make_ref()},
+          {scratch, canon_target, true}
         )
-
-      state_0 = attach_session(move_state(dir), session_id, session)
-      prompted = state_0 |> ProjectMove.submit_target(canon_target) |> await_event()
-
-      assert {:prompt,
-              %{prompt_ui: %{handler: MoveToProjectConfirm, context: %{pending: pending}}}} =
-               prompted.shell_runtime.state.modal
-
-      ref = pending.request_id
-
-      moving_state =
-        ProjectMove.confirm_scratch_move(prompted, pending, true,
-          session_call_opts: [timeout: 40, probe_timeout: 40]
+        |> ProjectMove.receive_event(
+          {:moved, attempt, session_id, canon_target, :prompt, {:error, :move_timed_out}}
         )
-
-      assert_receive {:rollback_provider_restarting, gate_pid}
-
-      assert_receive {:project_move_event,
-                      {:moved, _, ^session_id, ^canon_target, :prompt, {:error, :move_timed_out}} =
-                        timed_out_evt}
-
-      during_timeout = ProjectMove.receive_event(moving_state, timed_out_evt)
 
       assert {:timeout_pending, ^ref, ^canon_target, true} =
                during_timeout.agent_connection.pending_folder_resyncs[session_id]
@@ -2896,9 +2872,8 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert Map.get(during_timeout.agent_connection.retained_timeout_resyncs, session_id, []) ==
                []
 
-      send(gate_pid, :abort_restart)
-
-      assert_receive {:project_move_event, {:settled, _, ^session_id, :not_committed} = settled}
+      assert_receive {:project_move_event,
+                      {:settled, %{ref: ^ref}, ^session_id, :not_committed} = settled}
 
       after_settled = ProjectMove.receive_event(during_timeout, settled)
 
@@ -2920,7 +2895,11 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert after_resync.agent_connection.retained_timeout_resyncs == %{}
       assert after_resync.agent_connection.early_exit_scratch_checks == %{}
       assert Session.working_folder(session) == scratch
-      assert File.exists?(Path.join(scratch_dir, "notes.ex"))
+
+      assert File.read!(Path.join(scratch_dir, "notes.ex")) ==
+               "defmodule UncommittedNotes do end\n"
+
+      refute File.exists?(Path.join(canon_target, "notes.ex"))
     end
 
     test "correlates late settle_probe scratch transfer across Session restart even when replacement reconciliation lands first",
@@ -3816,7 +3795,8 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
           provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
         )
 
-      state = attach_session(move_state(dir), session_id, session)
+      buffer = start_supervised!({BufferProcess, content: "review fixture"})
+      state = attach_session(portable_state(dir, @move_coordinator, buffer), session_id, session)
 
       # With no mounted pending entries, unreviewed_edits?/3 short-circuits without inspecting source.
       refute ProjectMove.unreviewed_edits?(
