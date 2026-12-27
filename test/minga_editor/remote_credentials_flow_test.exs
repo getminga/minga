@@ -272,6 +272,31 @@ defmodule MingaEditor.RemoteCredentialsFlowTest do
 
     {after_rm, _} = RemoteCredentialTransfer.apply(state, Outcome.completed(rm_req, rm_outcome))
     assert after_rm.shell_runtime.state.notice.message =~ "console.anthropic.com"
+
+    assert after_rm.shell_runtime.state.notice.message =~
+             "confirmed the running daemon no longer reads it"
+
+    # Removal preflight with empty SSH file + daemon path mismatch warns instead of claiming no key exists.
+    mismatch_plan = %{sample_plan(:remove, false) | daemon_status: :path_mismatch}
+
+    mismatch_effect = %RemoteCredentialTransfer{
+      operation: {:prepare, :remove, "devbox", "anthropic"}
+    }
+
+    mismatch_req =
+      Request.new(
+        mismatch_effect,
+        {:remote_credential_prepare, :remove, "devbox", "anthropic"},
+        Policy.latest_wins()
+      )
+
+    {after_mismatch, _} =
+      RemoteCredentialTransfer.apply(state, Outcome.completed(mismatch_req, mismatch_plan))
+
+    mismatch_notice = after_mismatch.shell_runtime.state.notice.message
+    assert mismatch_notice =~ "different config directory"
+    assert mismatch_notice =~ "directly on devbox"
+    refute PromptUI.open?(after_mismatch)
   end
 
   test "AgentModelSource keeps Connect another provider… reachable for remote sessions with usable models" do

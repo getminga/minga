@@ -15,7 +15,8 @@ defmodule Minga.Remote.CredentialTransfer.Plan do
   @type action :: :send | :remove
   @type consent_state ::
           :pending_transfer | :pending_replacement | :pending_removal | :confirmed | :cancelled
-  @type daemon_status :: :configured_file | :configured_env | :unconfigured | :unreachable
+  @type daemon_status ::
+          :configured_file | :configured_env | :unconfigured | :path_mismatch | :unreachable
 
   @enforce_keys [
     :action,
@@ -159,6 +160,10 @@ defmodule Minga.Remote.CredentialTransfer.Plan do
   defp remote_status_description(%__MODULE__{daemon_status: :configured_env, label: label}),
     do:
       "No stored #{label} key in remote credentials.json yet, though the running daemon currently sees an environment variable."
+
+  defp remote_status_description(%__MODULE__{daemon_status: :path_mismatch}),
+    do:
+      "No stored key in SSH credentials.json yet, and the running daemon reads a different config directory."
 
   defp remote_status_description(%__MODULE__{daemon_status: :unreachable}),
     do:

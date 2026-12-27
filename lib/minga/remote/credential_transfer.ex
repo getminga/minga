@@ -174,17 +174,43 @@ defmodule Minga.Remote.CredentialTransfer do
     "#{verb} #{res.label} credential to #{res.server_name}. #{detail}"
   end
 
+  def format_result(
+        %{
+          action: :remove,
+          existed_before?: false,
+          daemon_verification: :daemon_unverified
+        } = res
+      ) do
+    "No stored #{res.label} credential was present in credentials.json on #{res.server_name}, but could not confirm the running daemon reads that file. If the daemon uses a different config directory, remove the key directly on #{res.server_name}. Local credentials are unchanged."
+  end
+
   def format_result(%{action: :remove, existed_before?: false} = res) do
     "No stored #{res.label} credential was present in credentials.json on #{res.server_name}. Local credentials are unchanged."
   end
 
   def format_result(%{action: :remove} = res) do
-    env_note =
-      if res.daemon_still_configured_via_env?,
-        do: " Note: an environment variable on #{res.server_name} still configures #{res.label}.",
-        else: ""
+    detail =
+      case res.daemon_verification do
+        :cleared ->
+          "Removed stored #{res.label} credential from #{res.server_name} and confirmed the running daemon no longer reads it (local credentials unchanged)."
 
-    "Removed stored #{res.label} credential from #{res.server_name} (local credentials unchanged).#{env_note} #{res.revocation_guidance}"
+        :still_configured_via_env ->
+          "Removed stored #{res.label} credential from credentials.json on #{res.server_name} (local credentials unchanged), but an environment variable on #{res.server_name} still configures #{res.label}."
+
+        :still_configured ->
+          "Removed stored #{res.label} credential from credentials.json on #{res.server_name} (local credentials unchanged), but the running daemon still reports #{res.label} as configured. Remove any remaining copy on #{res.server_name} directly."
+
+        :daemon_unverified ->
+          "Removed stored #{res.label} credential from credentials.json on #{res.server_name} (local credentials unchanged), but could not confirm the running daemon reads that file. If the daemon uses a different config directory, remove the key directly on #{res.server_name}."
+
+        :daemon_unreachable ->
+          "Removed stored #{res.label} credential from credentials.json on #{res.server_name} (local credentials unchanged). Could not verify with the running daemon because it is not connected."
+
+        :daemon_unsupported ->
+          "Removed stored #{res.label} credential from credentials.json on #{res.server_name} (local credentials unchanged). The running daemon does not support live credential reload yet; restart it to clear cached credentials."
+      end
+
+    "#{detail} #{res.revocation_guidance}"
   end
 
   @doc "Formats a secret-free error message for transfer or removal failures."
@@ -279,9 +305,7 @@ defmodule Minga.Remote.CredentialTransfer do
          {:ok, output} <- run_strict_ssh(target, script, nil, ssh_opts),
          {:ok, preflight} <- CredentialScript.parse_preflight_output(output) do
       daemon_status =
-        if action == :send,
-          do: query_daemon_status(target, normalized_provider, preflight.credentials_path, opts),
-          else: :unreachable
+        query_daemon_status(target, normalized_provider, preflight.credentials_path, opts)
 
       {:ok,
        Plan.new(action, %{
@@ -493,10 +517,21 @@ defmodule Minga.Remote.CredentialTransfer do
 
       nil ->
         case call_daemon(target, :credential_status, [provider], 5_000, opts) do
-          {:ok, %{credentials_path: ^expected_path, source: :env}} -> :configured_env
-          {:ok, %{credentials_path: ^expected_path, source: :file}} -> :configured_file
-          {:ok, %{credentials_path: ^expected_path, configured?: false}} -> :unconfigured
-          _other -> :unreachable
+          {:ok, %{credentials_path: ^expected_path, source: :env}} ->
+            :configured_env
+
+          {:ok, %{credentials_path: ^expected_path, source: :file}} ->
+            :configured_file
+
+          {:ok, %{credentials_path: ^expected_path, configured?: false}} ->
+            :unconfigured
+
+          {:ok, %{credentials_path: daemon_path}}
+          when is_binary(daemon_path) and daemon_path != "" ->
+            :path_mismatch
+
+          _other ->
+            :unreachable
         end
     end
   end

@@ -120,7 +120,7 @@ Connecting to a remote server, attaching to a session, or retrying a prompt neve
 
 ### Removing a remote copy and provider-side revocation
 
-Use **Remove remote provider credential…** (from `RemoteServerSource` or `/model`) or `:remove_remote_credentials` to verify the host, confirm removal, atomically delete only that single provider entry from remote `credentials.json` (preserving unrelated remote keys and leaving local credentials untouched), and reload the daemon. Removing the remote copy stops the daemon from reading it, but because the API key was previously copied to that host, Minga explicitly notes that you must still rotate or revoke the key in the provider's dashboard if you no longer trust that host or suspect exposure.
+Use **Remove remote provider credential…** (from `RemoteServerSource` or `/model`) or `:remove_remote_credentials` to verify the host, confirm removal, atomically delete only that single provider entry from remote `credentials.json` (preserving unrelated remote keys and leaving local credentials untouched), and reload the daemon. Preflight also checks whether the daemon reads a different config directory so Minga warns with direct-host removal guidance instead of claiming no key exists. When the daemon confirms the matching path, Minga reports that the daemon no longer reads the key; if the daemon reads a different config directory or cannot verify the path, Minga reports only the file change without claiming daemon access ended. In every case, because the API key was previously copied to that host, Minga explicitly notes that you must still rotate or revoke the key in the provider's dashboard if you no longer trust that host or suspect exposure.
 
 ### Relationship to setup sync (#6341)
 

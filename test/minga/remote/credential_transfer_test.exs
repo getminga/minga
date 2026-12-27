@@ -636,7 +636,30 @@ defmodule Minga.Remote.CredentialTransferTest do
       assert {:ok, @existing_remote_key, :file} =
                Credentials.resolve("anthropic", config_dir: daemon_xdg, env: %{})
 
-      # Missing credentials_path from daemon also stays unverified rather than claiming active.
+      # Removal preflight detects daemon path mismatch even when SSH credentials.json has no key.
+      File.rm!(env.remote_creds_path)
+
+      mismatch_rm_preflight_opts =
+        transfer_opts(env,
+          set_cookie_fun: fn _n, _c -> true end,
+          connect_fun: fn _n -> true end,
+          erpc_fun: fn _n, MingaAgent.RemoteAPI, :credential_status, ["anthropic"], _ ->
+            RemoteAPI.credential_status("anthropic", daemon_opts)
+          end
+        )
+        |> Keyword.delete(:daemon_status_fun)
+
+      assert {:ok,
+              %Plan{action: :remove, existing_in_file?: false, daemon_status: :path_mismatch}} =
+               CredentialTransfer.prepare_removal(
+                 "devbox",
+                 "anthropic",
+                 mismatch_rm_preflight_opts
+               )
+
+      # Unverified removal reports only the file change and revocation guidance, never daemon access end.
+      File.write!(env.remote_creds_path, JSON.encode!(%{"anthropic" => @secret_key}))
+
       missing_path_opts =
         transfer_opts(env,
           daemon_reload_fun: fn _node, "anthropic" ->
@@ -652,6 +675,13 @@ defmodule Minga.Remote.CredentialTransferTest do
       assert rm_result.removed? == true
       assert rm_result.daemon_verification == :daemon_unverified
       assert rm_result.daemon_still_configured_via_env? == false
+
+      rm_msg = CredentialTransfer.format_result(rm_result)
+      assert rm_msg =~ "Removed stored Anthropic credential from credentials.json on devbox"
+      assert rm_msg =~ "could not confirm the running daemon reads that file"
+      assert rm_msg =~ "console.anthropic.com"
+      refute rm_msg =~ "stops the daemon from reading"
+      refute rm_msg =~ "daemon no longer reads"
     end
   end
 end

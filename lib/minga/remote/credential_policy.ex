@@ -101,10 +101,10 @@ defmodule Minga.Remote.CredentialPolicy do
 
     case Credentials.dashboard_url_for(provider) do
       url when is_binary(url) ->
-        "Removing the copy on #{server_name} stops the daemon from reading it, but because this #{label} API key was copied to #{server_name}, rotate or revoke the key at #{url} if you no longer trust that host or suspect exposure."
+        "Because this #{label} API key was copied to #{server_name}, rotate or revoke the key at #{url} if you no longer trust that host or suspect exposure."
 
       nil ->
-        "Removing the copy on #{server_name} stops the daemon from reading it, but rotate or revoke the #{label} API key with the provider if you no longer trust that host or suspect exposure."
+        "Because this #{label} API key was copied to #{server_name}, rotate or revoke it with the provider if you no longer trust that host or suspect exposure."
     end
   end
 

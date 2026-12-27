@@ -115,11 +115,35 @@ defmodule MingaEditor.Effects.RemoteCredentialTransfer do
   defp apply_outcome(
          state,
          %__MODULE__{operation: {:prepare, :remove, _, _}},
+         {:completed,
+          %Plan{action: :remove, existing_in_file?: false, daemon_status: :path_mismatch} = plan}
+       ) do
+    NoticeWorkflow.publish(
+      state,
+      "No stored #{plan.label} credential was found in #{plan.remote_config_dir}/credentials.json on #{plan.host_trust.server_name}, but the running daemon reads a different config directory. Remove the key directly on #{plan.host_trust.server_name} in the daemon's credentials.json (or its service environment) and rotate or revoke it with the provider if needed."
+    )
+  end
+
+  defp apply_outcome(
+         state,
+         %__MODULE__{operation: {:prepare, :remove, _, _}},
+         {:completed,
+          %Plan{action: :remove, existing_in_file?: false, daemon_status: :configured_env} = plan}
+       ) do
+    NoticeWorkflow.publish(
+      state,
+      "No stored #{plan.label} credential was found in credentials.json on #{plan.host_trust.server_name}, but an environment variable on that host still configures #{plan.label}. Remove it directly from the service environment on #{plan.host_trust.server_name}."
+    )
+  end
+
+  defp apply_outcome(
+         state,
+         %__MODULE__{operation: {:prepare, :remove, _, _}},
          {:completed, %Plan{action: :remove, existing_in_file?: false} = plan}
        ) do
     NoticeWorkflow.publish(
       state,
-      "No stored #{plan.label} credential was found in credentials.json on #{plan.host_trust.server_name}."
+      "No stored #{plan.label} credential was found in #{plan.remote_config_dir}/credentials.json on #{plan.host_trust.server_name}."
     )
   end
 
