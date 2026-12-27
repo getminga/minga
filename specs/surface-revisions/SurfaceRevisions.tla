@@ -596,7 +596,17 @@ EmitFrame(f) ==
                IF ~effBase.present \/ effBase.directVer # intent.storeVer \/ effBase.directData # builtDirect
                THEN "replace"
                ELSE "omit"
-           \* Wire command for Install Output (FLAG_CONTIGUOUS_IDS), including open zero-row drawers on keyframes.
+           \* Wire command for Install Output (FLAG_CONTIGUOUS_IDS), matching structured_list_encoder.ex::plan/2 including open zero-row drawers on keyframes, prune-only appends, and combined prune-and-append deltas within the same offer.
+           prevSent ==
+               IF effBase.present /\ effBase.streamOpen /\ effBase.streamLast >= effBase.streamFirst
+               THEN effBase.streamLast
+               ELSE 0
+           appendStart ==
+               IF prevSent + 1 >= intent.streamFirst
+               THEN prevSent + 1
+               ELSE intent.streamFirst
+           appendHasRows ==
+               intent.streamLast >= intent.streamFirst /\ appendStart <= intent.streamLast
            streamCmd ==
                IF ~intent.streamOpen
                THEN IF effBase.present /\ effBase.streamOpen THEN "hide" ELSE "omit"
@@ -605,15 +615,18 @@ EmitFrame(f) ==
                          THEN IF Defect = "omit-empty-open-stream-on-keyframe" THEN "omit" ELSE "replace"
                          ELSE IF Defect = "stream-append-on-keyframe" THEN "append" ELSE "replace"
                     ELSE IF SameStream(effBase.streamFirst, effBase.streamLast, intent.streamFirst, intent.streamLast)
+                            /\ effBase.streamFirst = intent.streamFirst
                          THEN "omit"
-                         ELSE IF effBase.streamFirst = intent.streamFirst
-                                 /\ intent.streamLast > effBase.streamLast
+                         ELSE IF prevSent + 1 >= intent.streamFirst
+                                 \/ Defect = "append-gap-after-prune"
                               THEN "append"
                               ELSE "replace"
            appendFrom ==
-               IF ~effBase.present \/ effBase.streamLast < effBase.streamFirst
-               THEN intent.streamFirst
-               ELSE effBase.streamLast + 1
+               IF appendHasRows
+               THEN IF Defect = "append-gap-after-prune" /\ prevSent + 1 < intent.streamFirst
+                    THEN prevSent + 1
+                    ELSE appendStart
+               ELSE intent.streamFirst
            nextBase ==
                [ present     |-> TRUE,
                  open        |-> intent.open,
@@ -653,6 +666,7 @@ EmitFrame(f) ==
                  streamCmd        |-> streamCmd,
                  streamOpen       |-> intent.streamOpen,
                  streamOffer      |-> intent.streamOffer,
+                 appendHasRows    |-> appendHasRows,
                  appendFrom       |-> appendFrom,
                  streamFirst      |-> intent.streamFirst,
                  streamLast       |-> intent.streamLast,
@@ -696,11 +710,24 @@ FrameApplied(f) ==
                IF fr.directCmd = "replace"
                THEN [afterSurface EXCEPT !.directData = fr.directData]
                ELSE afterSurface
-           \* Apply Install Output (FLAG_CONTIGUOUS_IDS) stream command matching chrome/drawers.rs::stage_structured_list.
-           expectedAppend ==
-               IF afterDirect.streamLast >= afterDirect.streamFirst
-               THEN afterDirect.streamLast + 1
+           \* Apply Install Output (FLAG_CONTIGUOUS_IDS) stream command matching chrome/drawers.rs::stage_structured_list and append_rows: prune rows < first_retained_id first, then check continuity against surviving rows (or exact first_retained_id when no rows survive).
+           heldNonEmpty == afterDirect.streamLast >= afterDirect.streamFirst
+           keptFirst ==
+               IF heldNonEmpty /\ afterDirect.streamFirst > fr.streamFirst
+               THEN afterDirect.streamFirst
                ELSE fr.streamFirst
+           keptLast == afterDirect.streamLast
+           keptNonEmpty == heldNonEmpty /\ keptLast >= keptFirst
+           expectedAppend ==
+               IF keptNonEmpty
+               THEN keptLast + 1
+               ELSE fr.streamFirst
+           appendValid ==
+               /\ fr.kind # "keyframe"
+               /\ afterDirect.streamOpen
+               /\ afterDirect.streamOffer = fr.streamOffer
+               /\ fr.streamFirst > 0
+               /\ (~fr.appendHasRows \/ (fr.appendFrom >= fr.streamFirst /\ fr.appendFrom = expectedAppend))
            afterStream ==
                CASE fr.streamCmd = "omit" ->
                         afterDirect
@@ -709,12 +736,15 @@ FrameApplied(f) ==
                  [] fr.streamCmd = "replace" ->
                         [afterDirect EXCEPT !.streamOpen = TRUE, !.streamOffer = fr.streamOffer, !.streamFirst = fr.streamFirst, !.streamLast = fr.streamLast]
                  [] fr.streamCmd = "append" ->
-                        IF fr.kind = "keyframe"
-                           \/ ~afterDirect.streamOpen
-                           \/ afterDirect.streamOffer # fr.streamOffer
-                           \/ fr.appendFrom # expectedAppend
+                        IF ~appendValid
                         THEN [afterDirect EXCEPT !.streamValid = FALSE]
-                        ELSE [afterDirect EXCEPT !.streamFirst = fr.streamFirst, !.streamLast = fr.streamLast]
+                        ELSE IF fr.appendHasRows
+                             THEN [afterDirect EXCEPT
+                                      !.streamFirst = IF keptNonEmpty THEN keptFirst ELSE fr.appendFrom,
+                                      !.streamLast = fr.streamLast]
+                             ELSE [afterDirect EXCEPT
+                                      !.streamFirst = IF keptNonEmpty THEN keptFirst ELSE fr.streamFirst,
+                                      !.streamLast = IF keptNonEmpty THEN keptLast ELSE fr.streamFirst - 1]
            finalCli == [afterStream EXCEPT !.inputSeq = fr.inputSeq]
        IN /\ cli' = [cli EXCEPT ![f] = finalCli]
           /\ ackBase' = [ackBase EXCEPT ![f] = fr.nextBase]
