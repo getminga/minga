@@ -21,6 +21,9 @@ from unittest.mock import patch
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts/check-release-contents"
 CHECKER = runpy.run_path(str(SCRIPT))
 CHECK = CHECKER["main"]
+OTP = json.loads(SCRIPT.with_name("release_erts_sources.json").read_text())["otp"]
+ERTS = OTP["erts_version"]
+BEAM = f"erts-{ERTS}/bin/beam.smp"
 NATIVE_HELPERS = (
     "minga-mcp", "minga-parser", "minga-hook-runner", "minga-shell-output-reader",
     "minga-lsp-guard", "minga-run", "minga-atomic-save",
@@ -79,10 +82,10 @@ class ReleaseContentsTest(unittest.TestCase):
 
     def fixture(self, target):
         self.put(self.release / "lib/exqlite-0.27/priv/sqlite3_nif.so", header(target))
-        self.put(self.release / "erts-17.1.2/bin/beam.smp", header(target), True)
+        self.put(self.release / BEAM, header(target), True)
         self.put(self.release / "bin/minga", b"#!/bin/sh\n", True)
         self.put(self.release / "launchers/minga", b"#!/bin/sh\n", True)
-        self.put(self.release / "releases/start_erl.data", b"17.1.2 0.1.0\n")
+        self.put(self.release / "releases/start_erl.data", f"{ERTS} 0.1.0\n".encode())
         self.put(self.release / "releases/0.1.0/start.boot")
         for name in ("minga-renderer-go", *NATIVE_HELPERS):
             self.put(self.priv / name, header(target), True)
@@ -201,7 +204,7 @@ class ReleaseContentsTest(unittest.TestCase):
                     with self.subTest(endian=endian, wide=wide, target=target):
                         self.fixture(target)
                         self.target = target
-                        self.put(self.release / "erts-17.1.2/bin/beam.smp", universal, True)
+                        self.put(self.release / BEAM, universal, True)
                         self.put(self.release / "lib/crypto-5.8/priv/lib/crypto.so", universal)
                         self.put(self.release / "lib/exqlite-0.27/priv/sqlite3_nif.so", universal)
                         self.run_checker()
@@ -217,7 +220,7 @@ class ReleaseContentsTest(unittest.TestCase):
     def test_big_endian_actual_macho_slice_headers_are_verified(self):
         self.target = "macos_aarch64"
         self.fixture(self.target)
-        path = self.release / "erts-17.1.2/bin/beam.smp"
+        path = self.release / BEAM
         thin = header(self.target)
         big_endian = struct.pack(">14I", *struct.unpack("<14I", thin))
         self.put(path, big_endian, True)
@@ -232,7 +235,7 @@ class ReleaseContentsTest(unittest.TestCase):
     def test_macos_opposite_cpu_required_components_and_nif_fail(self):
         self.target = "macos_aarch64"
         self.fixture(self.target)
-        paths = [self.release / "erts-17.1.2/bin/beam.smp",
+        paths = [self.release / BEAM,
                  *(self.priv / name for name in NATIVE_HELPERS),
                  self.release / "lib/crypto-5.8/priv/lib/crypto.so"]
         for path in paths:
@@ -251,7 +254,7 @@ class ReleaseContentsTest(unittest.TestCase):
                     with self.subTest(endian=endian, wide=wide, field=field):
                         forged = fat_header(("macos_x86_64",), endian, wide)
                         struct.pack_into(endian + "I", forged, field, replacement)
-                        self.put(self.release / "erts-17.1.2/bin/beam.smp", forged, True)
+                        self.put(self.release / BEAM, forged, True)
                         result = self.run_checker(success=False)
                         self.assertIn("slice CPU declaration", result.stderr)
 
@@ -304,7 +307,7 @@ class ReleaseContentsTest(unittest.TestCase):
                     variants[name] = malformed
                 for name, contents in variants.items():
                     with self.subTest(endian=endian, wide=wide, malformed=name):
-                        self.put(self.release / "erts-17.1.2/bin/beam.smp", contents, True)
+                        self.put(self.release / BEAM, contents, True)
                         self.run_checker(success=False)
 
     def test_missing_required_resources_and_executables_fail(self):
@@ -321,7 +324,7 @@ class ReleaseContentsTest(unittest.TestCase):
                 path.chmod(mode)
 
     def test_wrong_native_component_is_not_proved_by_filename(self):
-        for path in (self.release / "erts-17.1.2/bin/beam.smp", *(self.priv / name for name in NATIVE_HELPERS)):
+        for path in (self.release / BEAM, *(self.priv / name for name in NATIVE_HELPERS)):
             with self.subTest(path=path):
                 self.put(path, header("linux_aarch64"), True)
                 self.run_checker(success=False)
@@ -395,7 +398,7 @@ class ReleaseContentsTest(unittest.TestCase):
     def test_gui_accepts_universal_erts_and_otp_nif_for_selected_arm_cpu(self):
         app = self.app_fixture()
         universal = fat_header(("macos_x86_64", "macos_aarch64"))
-        self.put(self.release / "erts-17.1.2/bin/beam.smp", universal, True)
+        self.put(self.release / BEAM, universal, True)
         self.put(self.release / "lib/crypto-5.8/priv/lib/crypto.so", universal)
         self.run_checker("--app", app)
 
@@ -419,7 +422,7 @@ class ReleaseContentsTest(unittest.TestCase):
         version = "0.1.0-dev.123"
         self.priv.parent.rename(self.priv.parent.with_name(f"minga-{version}"))
         (self.release / "releases/0.1.0").rename(self.release / "releases" / version)
-        self.put(self.release / "releases/start_erl.data", f"17.1.2 {version}".encode())
+        self.put(self.release / "releases/start_erl.data", f"{ERTS} {version}".encode())
         info_path = app / "Contents/Info.plist"
         info = plistlib.loads(info_path.read_bytes())
         info["CFBundleVersion"] = "123"
@@ -446,14 +449,14 @@ class ReleaseContentsTest(unittest.TestCase):
         minimum = None if is_linux else "26.0"
         interpreters = {"x86_64": "/lib64/ld-linux-x86-64.so.2", "aarch64": "/lib/ld-linux-aarch64.so.1"}
         receipt = {"version": 2, "kind": "local-source-build", "os": os_name, "arch": arch,
-                   "otp_version": "29.1.3", "erts_version": "17.1.2", "minimum_macos": minimum,
+                   "otp_version": OTP["version"], "erts_version": ERTS, "minimum_macos": minimum,
                    "abi": {"interpreter": interpreters[arch] if is_linux else None,
                            "external_dependencies": [], "minimum_macos": minimum}}
         if is_linux:
             receipt["build_environment"] = {"kind": "native-ubuntu", "host_arch": arch, "os_id": "ubuntu",
                                             "os_version": "24.04", "glibc_version": "2.39", "cc_version": "gcc fixture"}
             receipt["abi"]["external_dependencies"] = [
-                {"file": f"erts-17.1.2/bin/{name}", "libraries": ["libc.so.6"]}
+                {"file": f"erts-{ERTS}/bin/{name}", "libraries": ["libc.so.6"]}
                 for name in ("beam.smp", "erlexec")
             ]
         path = self.root / "runtime-receipt.json"
@@ -473,7 +476,7 @@ class ReleaseContentsTest(unittest.TestCase):
         compiled = subprocess.run(command, capture_output=True, text=True, timeout=20)
         self.assertEqual(compiled.returncode, 0, compiled.stderr)
         sqlite = self.release / "lib/exqlite-0.27/priv/sqlite3_nif.so"
-        for path in [self.release / "erts-17.1.2/bin/beam.smp", self.release / "erts-17.1.2/bin/erlexec",
+        for path in [self.release / BEAM, self.release / f"erts-{ERTS}/bin/erlexec",
                      *(self.priv / name for name in NATIVE_HELPERS)]:
             shutil.copy2(binary, path)
         if os_name == "linux":
@@ -579,7 +582,7 @@ class ReleaseContentsTest(unittest.TestCase):
     def test_linux_final_bytes_reject_wrong_loader_and_build_root_search_path(self):
         self.native_fixture()
         receipt = self.runtime_receipt()
-        beam = self.release / "erts-17.1.2/bin/beam.smp"
+        beam = self.release / BEAM
         for option, expected in (("--dynamic-linker=/tmp/private-loader.so", "unqualified glibc interpreter"),
                                  ("-rpath,/opt/build-libs", "native library search path")):
             with self.subTest(option=option):
