@@ -4744,6 +4744,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       # and the expired deadline prevents Session from executing a queued late call.
       timeout_target = Path.join(dir, "timeout-kept-target")
       test_pid = self()
+      probe_timeout = Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 
       timeout_shim =
         spawn_link(fn ->
@@ -4760,7 +4761,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                  false,
                  session_id: session_id,
                  review_context: clean_context,
-                 session_call_opts: [timeout: 20, probe_timeout: 500]
+                 session_call_opts: [timeout: 20, probe_timeout: probe_timeout]
                )
 
       assert File.dir?(timeout_target)
@@ -4799,7 +4800,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                  false,
                  session_id: session_id,
                  review_context: clean_context,
-                 session_call_opts: [timeout: 20, probe_timeout: 500]
+                 session_call_opts: [timeout: 20, probe_timeout: probe_timeout]
                )
 
       assert File.dir?(canon_delayed)
@@ -6153,8 +6154,6 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
   end
 
   defp delayed_shim_loop(%{folder: folder, fence_token: token} = state) do
-    receipts = Map.get(state, :receipts, %{})
-
     receive do
       {:"$gen_call", from, :move_eligibility_fence} ->
         GenServer.reply(from, {:ok, {folder, token}})
@@ -6165,8 +6164,15 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         delayed_shim_loop(state)
 
       {:"$gen_call", from, {:working_folder_snapshot, commit_token}} ->
-        GenServer.reply(from, {folder, 1, Map.get(receipts, commit_token, :not_committed)})
-        delayed_shim_loop(state)
+        case Map.get(state, :pending_commit) do
+          {^commit_token, new_folder} ->
+            GenServer.reply(from, {new_folder, 1, {:committed, 1}})
+            delayed_shim_loop(Map.delete(%{state | folder: new_folder}, :pending_commit))
+
+          _other ->
+            GenServer.reply(from, {folder, 0, :not_committed})
+            delayed_shim_loop(state)
+        end
 
       {:"$gen_call", from, {:refresh_working_folder_prefix, _expected_folder}} ->
         GenServer.reply(from, :ok)
@@ -6175,11 +6181,8 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:"$gen_call", _from,
        {:change_working_folder, new_folder, _fence, _deadline, before, {:receipt, commit_token}}} ->
         :ok = before.()
-        # Simulate Session committing the move slightly after the caller's call timeout expires.
-        state
-        |> Map.put(:folder, new_folder)
-        |> Map.put(:receipts, Map.put(receipts, commit_token, {:committed, 1}))
-        |> delayed_shim_loop()
+        # The receipt query is sent only after the call times out, so it releases the late commit.
+        delayed_shim_loop(Map.put(state, :pending_commit, {commit_token, new_folder}))
     end
   end
 
