@@ -578,7 +578,7 @@ You are here after `SPC a l`. The left sidebar lists live and saved sessions, Ne
 | `l` | Trust the offered shell rule for the session |
 | `=` | Open the diff preview for the selected Needs you approval |
 | `n` | Deny the selected Needs you approval |
-| `g.` | Open the neutral Actions menu for the selected session |
+| `⌃.` / `g.` | Open the neutral Actions menu for the selected session |
 | `esc` | Clear the filter, then close the sidebar |
 | `q` | Close the sidebar |
 

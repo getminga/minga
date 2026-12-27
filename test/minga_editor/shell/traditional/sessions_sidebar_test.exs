@@ -3479,4 +3479,86 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert (MingaEditor.State.Conversations.focused_id(clicked) || clicked.last_conversation) ==
              id1
   end
+
+  @tag :state_only
+  test "Ctrl+. opens the Act Menu in Vim and CUA and row hover controls advertise ⌃." do
+    now = System.os_time(:millisecond)
+
+    for binding_state <- [:normal, :cua] do
+      assert Minga.Keymap.Bindings.lookup(
+               Minga.Keymap.Scope.SessionsSidebar.keymap(binding_state, []),
+               {?., 0x02}
+             ) == {:command, :sessions_act_menu}
+    end
+
+    saved = [
+      %{
+        id: "sess-ctrl-dot",
+        title: "Hover action check",
+        project_path: "/other/dfiles",
+        archived?: false,
+        model_name: "GPT-5.6",
+        last_message_at: now - 1_000
+      }
+    ]
+
+    base_state = sidebar_state()
+
+    state =
+      base_state
+      |> SessionsSidebarWorkflow.open(now: now, saved_sessions: saved)
+      |> SessionsSidebarWorkflow.run(:sessions_toggle_projects,
+        now: now,
+        saved_sessions: saved
+      )
+
+    list = SessionsSidebarBuilder.build_for_editor(state, true, now: now, saved_sessions: saved)
+    row = Enum.find(list.rows, &(&1.title == "Hover action check"))
+    refute is_nil(row)
+
+    actions = Enum.find(row.actions, &(&1.action_id == "act_menu"))
+    assert actions.kind == :toolbar
+    assert actions.key == "⌃."
+
+    archive = Enum.find(row.actions, &(&1.action_id == "archive"))
+    assert archive.kind == :toolbar
+    assert archive.key == "A"
+
+    # Dispatch Ctrl+. in both :vim and :cua against a live row so the Act Menu opens.
+    live_pid =
+      spawn_link(fn ->
+        receive do
+          :stop -> :ok
+        end
+      end)
+
+    live_state =
+      base_state
+      |> put_fake_entry(live_pid, %Entry{
+        pid: live_pid,
+        seq: 1,
+        task_id: "sess-live-ctrl-dot",
+        title: "Live Ctrl+. session",
+        started_at: now - 10_000,
+        changed_at: now - 1_000,
+        status: :idle
+      })
+      |> SessionsSidebarWorkflow.open(now: now, saved_sessions: [])
+
+    for editing_model <- [:vim, :cua] do
+      mode_state = %{
+        live_state
+        | interaction: %{live_state.interaction | editing_model: editing_model}
+      }
+
+      assert {:handled, opened} =
+               MingaEditor.Input.SessionsSidebar.handle_key(mode_state, ?., 0x02)
+
+      %TraditionalState{act_menu: menu} = Runtime.state(opened.shell_runtime)
+      refute is_nil(menu)
+      assert menu.role == :neutral
+    end
+
+    send(live_pid, :stop)
+  end
 end

@@ -437,7 +437,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
     [
       %Control{kind: :toolbar, key: "A", label: archive_label, action_id: archive_action},
-      %Control{kind: :toolbar, key: "g.", label: "Actions", action_id: "act_menu"}
+      %Control{kind: :toolbar, key: "⌃.", label: "Actions", action_id: "act_menu"}
     ]
   end
 

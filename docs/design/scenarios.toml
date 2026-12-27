@@ -2705,7 +2705,7 @@ exits = [
   { key = "Space", click = "row", to = "minga.conversation" },
   { key = "↩", click = "row", to = "minga.conversation" },
   { key = "F", click = "All projects button", to = "minga.sessions_sidebar" },
-  { key = "g.", click = "row actions / right-click", to = "minga.act_menu" },
+  { key = "⌃. / g.", click = "row actions / right-click", to = "minga.act_menu" },
   { key = "q", click = "header close", to = "edit.plain" },
 ]
 
@@ -2744,7 +2744,7 @@ empty_state = "minga.sessions_sidebar"
 exits = [
   { key = "F", click = "All projects button", to = "minga.sessions_sidebar" },
   { key = "Tab", click = "project header", to = "minga.sessions_sidebar_all_projects" },
-  { key = "g.", click = "row actions / right-click", to = "minga.act_menu" },
+  { key = "⌃. / g.", click = "row actions / right-click", to = "minga.act_menu" },
   { key = "q", click = "header close", to = "edit.plain" },
 ]
 

@@ -29,10 +29,16 @@ public struct StructuredListView: View {
     @State private var lastAppliedExternalQuery: String?
     @State private var hoveredRowID: UInt64?
 
-    public init(state: StructuredListState, sendAction: ViewActionHandler<Action>?, availableHeight: CGFloat) {
+    public init(
+        state: StructuredListState,
+        sendAction: ViewActionHandler<Action>?,
+        availableHeight: CGFloat,
+        initialHoveredRowID: UInt64? = nil
+    ) {
         self.state = state
         self.sendAction = sendAction
         self.availableHeight = availableHeight
+        _hoveredRowID = State(initialValue: initialHoveredRowID)
     }
 
     public var body: some View {
@@ -711,6 +717,7 @@ public struct StructuredListView: View {
         let statusColor = extensionToneColor(row.tone)
         let isTinted = row.flags.contains(.tinted)
         let rowActions = row.actions.filter { $0.kind == .rowAction }
+        let hoverControls = row.actions.filter { $0.kind == .toolbar }
         let isTimeBucket = ["today", "yesterday", "earlier"].contains(row.title.lowercased())
 
         if isSection && isExpandable && isTimeBucket {
@@ -1041,13 +1048,6 @@ public struct StructuredListView: View {
                         .allowsHitTesting(false)
                 }
             }
-            .onHover { hovering in
-                if hovering {
-                    hoveredRowID = row.id
-                } else if hoveredRowID == row.id {
-                    hoveredRowID = nil
-                }
-            }
             .overlay {
                 SecondaryClick {
                     guard list.offer != 0 else { return }
@@ -1055,7 +1055,79 @@ public struct StructuredListView: View {
                 }
                 .accessibilityHidden(true)
             }
+            .overlay(alignment: .topTrailing) {
+                if isHovered && !hoverControls.isEmpty {
+                    HStack(spacing: Spacing.hairline) {
+                        ForEach(Array(hoverControls.enumerated()), id: \.offset) { _, control in
+                            let isDisabled = sendAction == nil || list.offer == 0 || control.flags.contains(.disabled)
+                            let baseLabel = control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel
+                            let tooltip = control.key.isEmpty ? baseLabel : "\(baseLabel) (\(control.key))"
+                            ExtensionRowHoverButton(
+                                systemName: Self.extensionHoverSymbol(for: control.actionID),
+                                fg: theme.roleColor(.textMuted),
+                                tooltip: tooltip,
+                                accessibilityLabel: baseLabel,
+                                isDisabled: isDisabled
+                            ) {
+                                emit(actionID: control.actionID, rowID: row.id, from: list)
+                            }
+                        }
+                    }
+                    .padding(.leading, Spacing.lg)
+                    .padding(.trailing, Spacing.hairline)
+                    .background {
+                        ZStack {
+                            theme.treeBg
+                            cardFill
+                        }
+                        .mask(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0),
+                                    .init(color: theme.treeBg, location: 0.28),
+                                    .init(color: theme.treeBg, location: 1)
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: Radius.sm))
+                    .padding(.top, Spacing.xs)
+                    .padding(.trailing, Spacing.xs)
+                }
+            }
+            .background {
+                ExtensionRowHoverTracker { hovering in
+                    if hovering {
+                        hoveredRowID = row.id
+                    } else if hoveredRowID == row.id {
+                        hoveredRowID = nil
+                    }
+                }
+                .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+            .accessibilityActions {
+                ForEach(Array(hoverControls.enumerated()), id: \.offset) { _, control in
+                    if sendAction != nil && list.offer != 0 && !control.flags.contains(.disabled) {
+                        let baseLabel = control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel
+                        Button(baseLabel) {
+                            emit(actionID: control.actionID, rowID: row.id, from: list)
+                        }
+                    }
+                }
+            }
             .padding(.horizontal, Spacing.xs)
+        }
+    }
+
+    static func extensionHoverSymbol(for actionID: String) -> String {
+        switch actionID {
+        case "archive": "archivebox"
+        case "restore": "arrow.uturn.backward"
+        case "act_menu": "ellipsis"
+        default: "ellipsis"
         }
     }
 
@@ -2702,6 +2774,115 @@ private struct OptionalAccessibilityIdentifier: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+private struct ExtensionRowHoverTracker: NSViewRepresentable {
+    let onHoverChange: (Bool) -> Void
+
+    func makeNSView(context: Context) -> TrackingView {
+        let view = TrackingView()
+        view.onHoverChange = onHoverChange
+        view.refreshTrackingArea()
+        return view
+    }
+
+    func updateNSView(_ view: TrackingView, context: Context) {
+        view.onHoverChange = onHoverChange
+        view.refreshTrackingArea()
+    }
+
+    final class TrackingView: NSView {
+        var onHoverChange: ((Bool) -> Void)?
+        private var trackingArea: NSTrackingArea?
+        private var isHovering = false
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        func refreshTrackingArea() {
+            if let trackingArea { removeTrackingArea(trackingArea) }
+            let area = NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            )
+            addTrackingArea(area)
+            trackingArea = area
+        }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            refreshTrackingArea()
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            guard !isHovering else { return }
+            isHovering = true
+            onHoverChange?(true)
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            guard isHovering else { return }
+            isHovering = false
+            onHoverChange?(false)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window == nil && isHovering {
+                isHovering = false
+                let callback = onHoverChange
+                DispatchQueue.main.async { callback?(false) }
+            }
+        }
+    }
+}
+
+private struct ExtensionRowHoverButton: View {
+    let systemName: String
+    let fg: Color
+    let tooltip: String
+    let accessibilityLabel: String
+    let isDisabled: Bool
+    let action: () -> Void
+
+    @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.motionPaused) private var motionPaused
+
+    private var animateHover: Bool { !reduceMotion && !motionPaused }
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(Typography.font(.small, weight: .medium))
+                .foregroundStyle(isDisabled ? fg.opacity(0.4) : fg.opacity(isHovered ? 1 : 0.8))
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+                .background(
+                    RoundedRectangle(cornerRadius: Radius.sm)
+                        .fill(fg.opacity(isHovered && !isDisabled ? 0.08 : 0))
+                )
+                .animation(
+                    animateHover ? .easeInOut(duration: 0.11) : nil,
+                    value: isHovered
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .help(tooltip)
+        .accessibilityLabel(accessibilityLabel)
+        .onHover { hovering in
+            if animateHover {
+                withAnimation(.easeInOut(duration: 0.11)) {
+                    isHovered = hovering
+                }
+            } else {
+                isHovered = hovering
+            }
+        }
+        .pointingHandCursor(isEnabled: !isDisabled)
     }
 }
 
