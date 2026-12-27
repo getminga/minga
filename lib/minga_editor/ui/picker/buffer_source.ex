@@ -359,7 +359,7 @@ defmodule MingaEditor.UI.Picker.BufferSource do
       label: "#{icon} #{name}",
       description: desc,
       icon_color: color,
-      search_text: if(is_binary(info.file_path), do: "#{name} #{info.file_path}", else: ""),
+      search_text: info.file_path || "",
       active: pid == active_buf,
       status: buffer_status(info.dirty, info.read_only)
     }
