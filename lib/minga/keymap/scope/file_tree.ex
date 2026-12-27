@@ -118,6 +118,7 @@ defmodule Minga.Keymap.Scope.FileTree do
         trie
         |> Bindings.bind(~k(RET), :tree_open_or_toggle, "Open file / toggle directory")
         |> Bindings.bind(~k(ESC), :tree_close, "Close file tree")
+        |> Bindings.bind(~k(C-.), :act_menu, "Act on selected entry")
         # Arrow left/right: collapse/expand (Finder-style)
         |> Bindings.bind([{57_351, 0}], :tree_expand, "Expand directory")
         |> Bindings.bind([{57_350, 0}], :tree_collapse, "Collapse directory")

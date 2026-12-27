@@ -702,6 +702,23 @@ impl RowWidgets {
             move || s.borrow().as_ref().map(|entry| (entry.offer, entry.row.id)),
             move |offer, row_id| a.send_for_offer(offer, b"select".to_vec(), row_id),
         );
+
+        let secondary = gtk::GestureClick::new();
+        secondary.set_button(gdk::BUTTON_SECONDARY);
+        let s = Rc::clone(&slot);
+        let a = Rc::clone(actions);
+        secondary.connect_pressed(move |gesture, _, _, _| {
+            let target = s
+                .borrow()
+                .as_ref()
+                .filter(|entry| entry.row.flags & ROW_SECTION_HEADER == 0)
+                .map(|entry| (entry.offer, entry.row.id));
+            if let Some((offer, row_id)) = target {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                a.send_for_offer(offer, b"act_menu".to_vec(), row_id);
+            }
+        });
+        self.outer.add_controller(secondary);
     }
 
     fn bind(

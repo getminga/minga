@@ -426,7 +426,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
         Session.press(session, [])
         hover = Minga.Test.Storyboard.Model.popover_card(Session.model(session), :hover)
         actions = Minga.Test.Storyboard.Model.popover_action(hover, "actions")
-        assert actions.key == if(model == :vim, do: "g.", else: "")
+        assert actions.key == if(model == :vim, do: "g.", else: "C-.")
 
         assert HoverPopup.copy_text(inspection(session)) =~
                  if(model == :vim, do: "SPC a k keep", else: "C-k keep")

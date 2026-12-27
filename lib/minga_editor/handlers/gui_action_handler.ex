@@ -2000,6 +2000,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
       nil ->
         state
 
+      %{action_handler: nil} when action_id == "act_menu" ->
+        state
+
       entry ->
         context =
           extra
