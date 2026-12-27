@@ -44,6 +44,16 @@ defmodule Minga.Test.StubServer do
     {:reply, {Map.get(state, :live_from), arrival_transcript(transcript, cursor)}, state}
   end
 
+  # Let tests control delivery of the ordered fence without stalling the Session call.
+  def handle_call(
+        {:editor_arrival, cursor, subscriber, token},
+        _from,
+        %{arrival_observer: {observer, :hold_fence}} = state
+      ) do
+    send(observer, {:capture_requested, self(), token})
+    {:reply, :forwarded, Map.put(state, :pending_capture, {cursor, subscriber, token, nil})}
+  end
+
   def handle_call({:editor_arrival, cursor, subscriber, token}, from, state) do
     case Map.fetch(state, :arrival_observer) do
       {:ok, observer} ->
@@ -64,7 +74,7 @@ defmodule Minga.Test.StubServer do
     Enum.each(before_fence, &send(subscriber, {:agent_event, self(), &1}))
     state = Map.merge(Map.delete(state, :pending_capture), snapshot)
     state = forward_arrival(state, cursor, subscriber, token)
-    GenServer.reply(from, :forwarded)
+    if from, do: GenServer.reply(from, :forwarded)
     {:reply, :ok, state}
   end
 
