@@ -8,9 +8,11 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   alias Minga.Project
   alias Minga.Project.Root
   alias Minga.Project.WorkspaceSnapshot
+  alias MingaAgent.SessionManager
   alias MingaAgent.SessionStore
   alias MingaAgent.ToolApproval.Offer
   alias MingaEditor.Agent.ConversationRestore
+  alias MingaEditor.Agent.ConversationWorkflow
   alias MingaEditor.Agent.SessionOrganization
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Agent.Tasks.Entry
@@ -38,7 +40,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   alias MingaEditor.Sidebar.BuiltinSurfaces
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.{Conversation, Conversations, SessionsSidebar}
-  alias MingaEditor.UI.Prompt.AgentSessionRename
+  alias MingaEditor.UI.Prompt.{AgentSessionDeleteConfirm, AgentSessionRename}
 
   @arming_ms 300
 
@@ -652,7 +654,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     review = if unreviewed? and not cross?, do: [{"Review changes", :review}], else: []
     archive = if archived?, do: {"Restore", :restore}, else: {"Archive", :archive}
 
-    [lead] ++ cross ++ review ++ [{"Rename", :rename}, archive]
+    [lead] ++ cross ++ review ++ [{"Rename", :rename}, archive, {"Delete…", :delete}]
   end
 
   @doc "Builds `{lead, choices}` for a session Act Menu from a session metadata map."
@@ -686,6 +688,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       :rename -> start_rename(editor, entry, opts)
       :archive -> set_archived(editor, entry, true, opts)
       :restore -> set_archived(editor, entry, false, opts)
+      :delete -> start_delete(editor, entry, opts)
       :switch_project -> switch_project_for_entry(editor, entry, opts)
       _other -> editor
     end
@@ -1196,6 +1199,101 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   defp set_archived(editor, _entry, _archived?, _opts), do: editor
 
+  @spec start_delete(EditorState.t(), SessionsSidebarBuilder.row_entry(), keyword()) ::
+          EditorState.t()
+  defp start_delete(editor, %{session_id: id} = entry, opts) when is_binary(id) do
+    context = %{
+      session_id: id,
+      title: entry.title,
+      pid: entry.pid,
+      config_dir: Keyword.get(opts, :config_dir)
+    }
+
+    PromptUI.open(editor, AgentSessionDeleteConfirm,
+      label: AgentSessionDeleteConfirm.label(entry.title),
+      context: context
+    )
+  end
+
+  defp start_delete(editor, _entry, _opts),
+    do: NoticeWorkflow.publish(editor, "Open a saved session to delete it.")
+
+  @doc """
+  Deletes a saved conversation after confirmation.
+
+  Stops any matching live local session first so it cannot write its transcript back to disk after removal, then deletes the transcript from `SessionStore`. Only removes the conversation and sidebar row on `:ok` so disk failures leave the row visible with an error notice.
+  """
+  @spec delete_session(EditorState.t(), AgentSessionDeleteConfirm.context()) :: EditorState.t()
+  def delete_session(%EditorState{} = editor, %{session_id: id} = context) when is_binary(id) do
+    config_dir = Map.get(context, :config_dir)
+    refresh_opts = if is_binary(config_dir), do: [config_dir: config_dir], else: []
+    live_pids = collect_live_session_pids(editor, id, Map.get(context, :pid))
+
+    stop_live_sessions(id, live_pids)
+
+    case SessionStore.delete(id, config_dir, []) do
+      :ok ->
+        editor
+        |> detach_deleted_conversation(id, live_pids)
+        |> refresh_after_session_change(refresh_opts)
+        |> NoticeWorkflow.publish("Deleted conversation.")
+
+      {:error, _reason} ->
+        NoticeWorkflow.publish(editor, "Could not delete conversation.")
+    end
+  end
+
+  @spec collect_live_session_pids(EditorState.t(), String.t(), pid() | nil) :: [pid()]
+  defp collect_live_session_pids(editor, id, entry_pid) do
+    conv_pid =
+      case Conversations.fetch(editor, id) do
+        {:ok, %Conversation{session: pid}} when is_pid(pid) -> pid
+        _other -> nil
+      end
+
+    [entry_pid, conv_pid]
+    |> Enum.filter(&is_pid/1)
+    |> Enum.uniq()
+  end
+
+  @spec stop_live_sessions(String.t(), [pid()]) :: :ok
+  defp stop_live_sessions(id, live_pids) do
+    Enum.each(live_pids, fn pid ->
+      if node(pid) == node() do
+        try do
+          _ = SessionManager.stop_session_by_pid(pid)
+        catch
+          :exit, _reason -> :ok
+        end
+      end
+    end)
+
+    try do
+      _ = SessionManager.stop_session(id)
+    catch
+      :exit, _reason -> :ok
+    end
+
+    :ok
+  end
+
+  @spec detach_deleted_conversation(EditorState.t(), String.t(), [pid()]) :: EditorState.t()
+  defp detach_deleted_conversation(editor, id, live_pids) do
+    editor =
+      editor
+      |> ConversationWorkflow.close_conversation(id)
+      |> Conversations.close(id)
+      |> update(fn sidebar ->
+        sidebar = SessionsSidebar.clear_peeked(sidebar, id)
+
+        if sidebar.peeking_session_id == id,
+          do: SessionsSidebar.set_peeking(sidebar, nil),
+          else: sidebar
+      end)
+
+    Enum.reduce(live_pids, editor, &EditorState.forget_agent_task(&2, &1))
+  end
+
   @doc "Refreshes the visible Sessions sidebar row snapshot and offer after a rename or archive mutation."
   @spec refresh_after_session_change(EditorState.t(), keyword()) :: EditorState.t()
   def refresh_after_session_change(%EditorState{} = editor, opts \\ []) do
@@ -1277,7 +1375,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
         review ++
         [
           {"This session", "r", "Rename", "r", "", false, {action_tag, :rename}},
-          archive_choice
+          archive_choice,
+          {"This session", "D", "Delete…", "D", "Removes saved transcript", true,
+           {action_tag, :delete}}
         ]
 
     {lead, choices}
