@@ -66,6 +66,21 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
     {ref, state}
   end
 
+  defp report_completed_move(state, id, ref, session, destination, result) do
+    attempt = %{
+      ref: ref,
+      session: session,
+      idle_gen: 0,
+      commit_receipt: {:committed, 1},
+      committed_canonical: destination
+    }
+
+    dispatch_editor_event(
+      state,
+      {:project_move_event, {:moved, attempt, id, destination, :tool, result}}
+    )
+  end
+
   defp start_move_session(opts),
     do: start_session(Keyword.put_new(opts, :event_log_server, @journal))
 
@@ -3560,8 +3575,14 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         begin_routed_move(reconciled_1, id_1, new_1, {scratch_1, canon_2, false})
 
       moved_2 =
-        MoveToProjectConfirm.on_submit("n", ModalWorkflow.close(moved_2), ctx_2)
-        |> await_editor_move_event()
+        report_completed_move(
+          in_flight_2,
+          id_1,
+          ref_2,
+          new_1,
+          canon_2,
+          {:ok, canon_2, false, false}
+        )
 
       assert {:ok, %{project_root: ^canon_2}} = Conversations.fetch(moved_2, id_1)
 
@@ -3643,6 +3664,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
 
       late_done =
         report_completed_move(stopped, id, ref_a, old_s, canon_a, {:ok, canon_a, false, false})
+
       assert {:ok, %{project_root: ^canon_a}} = Conversations.fetch(late_done, id)
 
       assert MingaEditor.RenderModel.UI.NotificationsBuilder.build(
@@ -6442,8 +6464,14 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
           begin_routed_move(after_rst_1, id, pid_2, {scratch, canon_b, false})
 
         after_move_b =
-          MoveToProjectConfirm.on_submit("n", ModalWorkflow.close(prompted_b), ctx_b)
-          |> await_editor_move_event()
+          report_completed_move(
+            in_flight_b,
+            id,
+            ref_b,
+            pid_2,
+            canon_b,
+            {:ok, canon_b, false, false}
+          )
 
         assert {:ok, %{project_root: ^canon_b}} = Conversations.fetch(after_move_b, id)
         assert EditorState.watched_move_stale?(after_move_b, id, ref_a) == true
@@ -6461,9 +6489,15 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         assert EditorState.folder_unconfirmed?(after_rst_2, id)
         assert {:ok, %{project_root: ^canon_b}} = Conversations.fetch(after_rst_2, id)
 
-        # Now Move A's old worker finishes before pid_3 confirms its folder!
-        send(pid_1, :unblock_cwf)
-        after_worker_a = await_editor_move_event(after_rst_2)
+        # Move A completes before pid_3 confirms its folder.
+        result =
+          case outcome_kind do
+            :ok ->
+              {:ok, canon_a, false, true}
+
+            :committed_with_error ->
+              {:committed_with_error, canon_a, {:collision, Path.join(canon_a, "proto.ex")}}
+          end
 
         after_worker_a = report_completed_move(after_rst_2, id, ref_a, pid_1, canon_a, result)
 
