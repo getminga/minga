@@ -230,6 +230,10 @@ class CheckStoryboardArgumentsTest(unittest.TestCase):
                              "python3 design/tools/storyboard/renders.py render-macos --interactive-tooltip")
             self.assertEqual(self.step(calls, "check-frames"), "python3 design/tools/storyboard/renders.py check-frames")
             self.assertEqual(self.step(calls, "audit.py"), "python3 design/tools/storyboard/audit.py --check")
+            self.assertEqual(
+                self.step(calls, "visual_receipt.py"),
+                "python3 scripts/lib/visual_receipt.py write --host-os Darwin --only edit.modeline.* --only chrome.tooltip",
+            )
             self.assertEqual((self.repo / "_build/storyboard/validation.json").read_text(), '{"native_tooltip":true}\n')
 
     def test_without_options_the_steps_are_unchanged(self):
@@ -243,16 +247,40 @@ class CheckStoryboardArgumentsTest(unittest.TestCase):
             "python3 design/tools/storyboard/renders.py render-macos",
             "python3 design/tools/storyboard/renders.py check-frames --quarantine-native-tooltip",
             "python3 design/tools/storyboard/audit.py --check --quarantine-native-tooltip",
+            "python3 scripts/lib/visual_receipt.py write --host-os Darwin",
         ])
         self.assertEqual((self.repo / "_build/storyboard/validation.json").read_text(), '{"native_tooltip":false}\n')
 
-    def test_skip_build_forwards_to_render_macos_and_combines_with_other_flags(self):
+    def test_skip_build_forwards_to_render_macos_and_omits_pre_pr_receipt(self):
         result, calls = self.check("--only", "edit.plain", "--skip-build", "--interactive-tooltip")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             self.step(calls, "renders.py render-macos"),
             "python3 design/tools/storyboard/renders.py render-macos --skip-build --interactive-tooltip",
         )
+        self.assertFalse(any("visual_receipt.py" in call for call in calls))
+        self.assertIn("rerun scripts/check_storyboard without --skip-build", result.stdout)
+
+    def test_skip_build_on_linux_also_omits_pre_pr_receipt(self):
+        linux_bin = self.repo.parent / "linux-bin"
+        linux_bin.mkdir()
+        for name in ("git", "mix", "python3"):
+            (linux_bin / name).symlink_to(self.repo.parent / "bin" / name)
+        uname = linux_bin / "uname"
+        uname.write_text("#!/bin/sh\necho Linux\n")
+        uname.chmod(0o755)
+        env = dict(self.env, PATH=f"{linux_bin}:/usr/bin:/bin")
+        result = subprocess.run(
+            ["bash", str(ROOT / "scripts/check_storyboard"), "--only", "edit.plain", "--skip-build"],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        calls = self.log.read_text().splitlines() if self.log.is_file() else []
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("python3 design/tools/storyboard/renders.py render-gtk --skip-build", calls)
+        self.assertFalse(any("visual_receipt.py" in call for call in calls))
+        self.assertIn("rerun scripts/check_storyboard without --skip-build", result.stdout)
 
     def test_only_needs_a_pattern_and_unknown_options_are_rejected(self):
         for args in (["--only"], ["--only", ""], ["--only="], ["--all"]):

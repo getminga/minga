@@ -29,7 +29,7 @@ Two Minga tickets are not independent when they change the same contract: a prot
 
 ## Visual verification and look-back
 
-Each worker that touches a visible surface, design board, or Storyboard scenario must render the real macOS (and GTK4, for Rust surface tickets) frames locally and inspect them side by side against the design board **before** handing the candidate back for review. Do not split a generic frontend widget PR from its first real consumer without rendering the consumer's real populated payload in that widget; unit tests and `audit.py` bounds checks do not catch layout, wrapping, spacing, or color bugs.
+When a ticket changes anything visible on screen, the worker renders the real macOS (or GTK4 for Rust surface tickets) frames locally, inspects AstroDark, Catppuccin Frappé, and Catppuccin Latte side by side against the design board, and passes `make pre-pr` before handing the candidate back (see `docs/agents/validation.md`). Skip visual rendering when nothing visible changed. Do not split a generic frontend widget PR from its first real consumer without rendering the consumer's real populated payload in that widget. The acceptance reviewer verifies `make pre-pr` passed and checks that `Render changes` records concrete observations across all three themes.
 
 After the last PR of a major ticket merges (a child that adds or reshapes a visible surface), also run `docs/recipes/visual-review.md` once against the merged revision as a final look-back across all affected scenarios, and post the result with the recipe's `comment` command on the merged PR. Sort findings like any other: fix mismatches against the board immediately, drop the rest. Nothing is filed as a follow-up.
 

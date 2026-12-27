@@ -1,0 +1,201 @@
+#!/usr/bin/env bash
+# Deterministic diff-aware pre-PR gate behind `make pre-pr`.
+#
+# Inspects the branch's changed files against the base ref (CREDO_CHANGED_BASE_REF, default `main`) and runs only the static and visual receipt checks whose inputs changed, skipping every untouched domain cleanly.
+set -uo pipefail
+
+usage() {
+  echo "usage: scripts/pre_pr_check [--serial] [--plan] [--base REF]" >&2
+  exit 2
+}
+
+serial=0
+plan_only=0
+base_override=""
+case "${MINGA_LINT_SERIAL:-}" in
+  ""|0|false|FALSE|no|NO|off|OFF) serial=0 ;;
+  *) serial=1 ;;
+esac
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --serial) serial=1 ;;
+    --plan) plan_only=1 ;;
+    --base)
+      [ "$#" -ge 2 ] && [ -n "$2" ] || usage
+      base_override=$2
+      shift
+      ;;
+    --base=?*)
+      base_override=${1#--base=}
+      ;;
+    *)
+      usage
+      ;;
+  esac
+  shift
+done
+
+repo_root=$(git rev-parse --show-toplevel)
+cd "$repo_root"
+
+if [ -n "$base_override" ]; then
+  export CREDO_CHANGED_BASE_REF=$base_override
+elif [ -z "${CREDO_CHANGED_BASE_REF:-}" ]; then
+  if git rev-parse --verify --quiet main >/dev/null 2>&1; then
+    export CREDO_CHANGED_BASE_REF=main
+  elif git rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
+    export CREDO_CHANGED_BASE_REF=origin/main
+  else
+    export CREDO_CHANGED_BASE_REF=main
+  fi
+fi
+base_ref=$CREDO_CHANGED_BASE_REF
+
+source scripts/lib/changed_files.sh
+changed=$(changed_files) || exit 2
+merge_base=$(git merge-base HEAD "$base_ref") || {
+  echo "Could not determine merge-base against $base_ref." >&2
+  exit 2
+}
+host_os=$(uname -s)
+
+if [ -t 1 ]; then
+  red=$'\033[31m'; green=$'\033[32m'; dim=$'\033[2m'; bold=$'\033[1m'; reset=$'\033[0m'
+else
+  red=""; green=""; dim=""; bold=""; reset=""
+fi
+
+need_elixir=0
+if elixir_changed "$changed" || site_changed "$changed"; then
+  need_elixir=1
+fi
+
+need_rust=0
+if rust_changed "$changed"; then
+  need_rust=1
+fi
+
+storyboard_mode=skip
+storyboard_reason="no visual surface, design board, or Storyboard scenario changed"
+if visual_changed "$changed"; then
+  if [ "$host_os" = "Darwin" ] && macos_visual_changed "$changed"; then
+    storyboard_mode=run
+  elif [ "$host_os" = "Darwin" ]; then
+    storyboard_mode=skip
+    storyboard_reason="Linux GTK-only visual files changed; verify GTK rendering on Linux"
+  elif [ "$host_os" = "Linux" ] && gtk_visual_changed "$changed"; then
+    storyboard_mode=run
+  elif [ "$host_os" = "Linux" ]; then
+    storyboard_mode=skip
+    storyboard_reason="macOS-only visual files changed; run scripts/check_storyboard on a Mac"
+  else
+    storyboard_mode=skip
+    storyboard_reason="unsupported host OS ($host_os) for local Storyboard verification"
+  fi
+fi
+
+if [ "$plan_only" = 1 ]; then
+  printf '[run]  %-12s python3 scripts/check_spec_code_paths.py --base %s\n' "spec-code" "$merge_base"
+  if [ "$need_elixir" = 1 ]; then
+    if [ "$serial" = 1 ]; then
+      printf '[run]  %-12s scripts/lint --serial fast\n' "elixir.lint"
+    else
+      printf '[run]  %-12s scripts/lint fast\n' "elixir.lint"
+    fi
+  else
+    printf '[skip] %-12s no Elixir or site file changed\n' "elixir.lint"
+  fi
+  if [ "$need_rust" = 1 ]; then
+    printf '[run]  %-12s (cd rust && cargo fmt --check)\n' "rust.fmt"
+    printf '[run]  %-12s (cd rust && cargo clippy --locked --workspace --all-targets -- -D warnings)\n' "rust.clippy"
+  else
+    printf '[skip] %-12s no Rust-relevant file changed\n' "rust.fmt"
+    printf '[skip] %-12s no Rust-relevant file changed\n' "rust.clippy"
+  fi
+  if [ "$storyboard_mode" = "run" ]; then
+    printf '[run]  %-12s python3 scripts/lib/visual_receipt.py verify --host-os %s --base %s\n' "storyboard" "$host_os" "$base_ref"
+  else
+    printf '[skip] %-12s %s\n' "storyboard" "$storyboard_reason"
+  fi
+  exit 0
+fi
+
+log_dir=$(mktemp -d "${TMPDIR:-/tmp}/minga-pre-pr.XXXXXX")
+trap 'rm -rf "$log_dir"' EXIT
+
+names=()
+run_check() {
+  local name=$1
+  shift
+  local start rc
+  names+=("$name")
+  start=$SECONDS
+  "$@" >"$log_dir/$name.log" 2>&1
+  rc=$?
+  echo "$rc" >"$log_dir/$name.status"
+  echo $((SECONDS - start)) >"$log_dir/$name.seconds"
+}
+
+skip_check() {
+  local name=$1 reason=$2
+  names+=("$name")
+  echo "skipped: $reason" >"$log_dir/$name.log"
+  echo skip >"$log_dir/$name.status"
+  echo 0 >"$log_dir/$name.seconds"
+}
+
+run_check spec-code python3 scripts/check_spec_code_paths.py --base "$merge_base"
+
+if [ "$need_elixir" = 1 ]; then
+  if [ "$serial" = 1 ]; then
+    run_check elixir.lint scripts/lint --serial fast
+  else
+    run_check elixir.lint scripts/lint fast
+  fi
+else
+  skip_check elixir.lint "no Elixir or site file changed"
+fi
+
+if [ "$need_rust" = 1 ]; then
+  run_check rust.fmt bash -c 'cd rust && cargo fmt --check'
+  run_check rust.clippy bash -c 'cd rust && cargo clippy --locked --workspace --all-targets -- -D warnings'
+else
+  skip_check rust.fmt "no Rust-relevant file changed"
+  skip_check rust.clippy "no Rust-relevant file changed"
+fi
+
+if [ "$storyboard_mode" = "run" ]; then
+  run_check storyboard python3 scripts/lib/visual_receipt.py verify --host-os "$host_os" --base "$base_ref"
+else
+  skip_check storyboard "$storyboard_reason"
+fi
+
+failed=""
+for name in "${names[@]}"; do
+  IFS= read -r rc 2>/dev/null <"$log_dir/$name.status" || rc=1
+  IFS= read -r seconds 2>/dev/null <"$log_dir/$name.seconds" || seconds=?
+  case "$rc" in
+    0)    printf '%s[pass]%s %-12s %4ss\n' "$green" "$reset" "$name" "$seconds" ;;
+    skip) printf '%s[skip]%s %-12s %4ss (%s)\n' "$dim" "$reset" "$name" "$seconds" "$(cat "$log_dir/$name.log")" ;;
+    *)
+      failed="$failed $name"
+      printf '%s[FAIL]%s %-12s %4ss\n' "$red" "$reset" "$name" "$seconds"
+      ;;
+  esac
+done
+
+for name in "${names[@]}"; do
+  IFS= read -r rc 2>/dev/null <"$log_dir/$name.status" || rc=1
+  if [ "$rc" != 0 ] && [ "$rc" != skip ]; then
+    printf '\n%s── %s (exit %s) ──%s\n' "$bold" "$name" "$rc" "$reset"
+    cat "$log_dir/$name.log"
+  fi
+done
+
+if [ -n "$failed" ]; then
+  printf '\n%sFailed pre-PR checks:%s%s\n' "$red" "$failed" "$reset"
+  exit 1
+fi
+
+printf '\n%sAll applicable pre-PR checks passed.%s\n' "$green" "$reset"

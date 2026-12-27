@@ -24,8 +24,7 @@ Minga-specific agent skills live in `.agents/skills/`, one folder per skill with
 
 - **A live macOS check or a reproduced macOS bug:** drive debug instances with `scripts/minga-drive` (see the `minga-snapshot` skill), not computer use.
 - **A change that moves a storyboard render:** list each changed scenario with its reason under `Render changes` in the pull request description, and commit no baseline; `main`'s CI run records the new renders after the merge ([Renders and baselines](docs/design/storyboard.md#renders-and-baselines)).
-- **Mandatory pre-PR visual check for visible changes:** before opening or marking ready (`gh pr ready`) any PR that touches a visible surface, design board, or Storyboard scenario, render the real macOS frames with `scripts/check_storyboard --only <pattern>` (or `PreviewHost` / `scripts/minga-drive`), render the target board with `python3 design/tools/storyboard/review.py board <board>`, and visually inspect the rendered PNGs side by side against the board across AstroDark, Catppuccin Frappé, and Catppuccin Latte. Unit tests, Swift/GTK structural tests, and `audit.py` bounds checks do NOT prove layout, wrapping, iconography, spacing, or color fidelity. Generic frontend components (`StructuredList`, `PopoverCard`, `ActMenu`) must be visually rendered with the real populated payload of their target feature before shipping.
-- **PRs with GUI changes:** summarize the visible changes and local visual check under `Render changes` in the PR description. Do not block PR review on attaching screenshots to GitHub (`gh` CLI cannot upload PR image attachments).
+- **Visual check for visible changes:** when a diff changes anything visible on screen, render the affected Storyboard frames and target board and inspect AstroDark, Catppuccin Frappé, and Catppuccin Latte side by side once before opening or marking the PR ready (`gh pr ready`), then record concrete visual observations and moved scenarios under `Render changes` (see `docs/agents/validation.md`). Skip this when nothing visible changed. Unit tests, structural tests, and `audit.py` bounds checks do not prove layout, wrapping, iconography, spacing, or color fidelity, and generic components (`StructuredList`, `PopoverCard`, `ActMenu`) must be rendered with their target feature's real populated payload. Do not block PR review on attaching screenshots to GitHub (`gh` CLI cannot upload PR image attachments).
 
 ## Tech Stack
 
@@ -103,15 +102,15 @@ Read the [Elixir style guide](docs/agents/elixir-style.md) before writing Elixir
 
 ### Custom Credo Checks
 
-Project-specific Credo checks in `credo/checks/` (EX9001 to EX9016) enforce the layer, ownership, logging, blocking-call, and test-isolation rules. The full table is in `docs/agents/elixir-style.md`. Use `make lint` to run changed-file checks locally when they help diagnose the change. CI runs the full project-wide checks.
+Project-specific Credo checks in `credo/checks/` (EX9001 to EX9016) enforce the layer, ownership, logging, blocking-call, and test-isolation rules. The full table is in `docs/agents/elixir-style.md`. Locally, `make pre-pr` runs `scripts/lint fast` (including changed-file Credo) automatically when Elixir files change and skips it when they do not; CI runs the full project-wide checks.
 
 ### Local validation and hosted merge gate
 
-Before publishing a PR, review the diff and run the smallest focused checks that prove the change, including applicable native, protocol, and visual checks. Fix known failures and get one acceptance review before publishing. Prove any pre-existing failure on `main`. Fix a small pre-existing failure in a separate commit on the same PR if you are authorized to do so. Otherwise, report the blocker to the owner. Diagnose failures before rerunning checks. In a fresh worktree, run `mix native.build.support` before tests that need the parser or other native helpers.
+Before opening a PR or marking a draft ready (`gh pr ready`), review your diff, run focused tests for the changed behavior, and run `make pre-pr` once (rerun it only after changing code). `make pre-pr` selects the applicable spec/code, Elixir/site, Rust, and Storyboard receipt checks from your diff against `main` and skips untouched domains cleanly. Treat its path list as a minimum: if your change affects visible output outside that list, still run the visual check.
 
-Before opening or marking ready (`gh pr ready`) a PR that affects a visible surface, design board, or Storyboard scenario, run [Storyboard locally on a Mac](docs/design/storyboard.md#run-storyboard-on-a-mac) and visually inspect the rendered PNGs side by side against their design boards. Use `scripts/check_storyboard --only <pattern>` for the scenarios the PR lists under `Render changes`; run it without `--only` when the change affects what every scenario draws or you cannot name the affected scenarios. Describe visible changes and confirm visual alignment against the board in the PR.
+Fix known failures and get one acceptance review before publishing. Prove any pre-existing failure on `main`; fix a small pre-existing failure in a separate commit on the same PR if you are authorized to do so, or report the blocker to the owner. Diagnose failures before rerunning checks. In a fresh worktree, run `mix native.build.support` before tests that need the parser or other native helpers.
 
-Verify all required hosted checks on the current PR head before merging. Read the [validation guide](docs/agents/validation.md) before publishing or handling a failure.
+Verify all required hosted checks on the current PR head before merging. Read the [validation guide](docs/agents/validation.md) for the check procedure, visual inspection steps, and failure handling.
 
 ### Elixir Testing
 
