@@ -11,10 +11,19 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
   alias MingaEditor.UI.Picker.Item.Status
+  alias MingaEditor.UI.Picker.Source
 
   @impl true
   @spec title() :: String.t()
   def title, do: "Start agent"
+
+  @impl true
+  @spec row_layout() :: Source.row_layout()
+  def row_layout, do: :aligned_rail
+
+  @impl true
+  @spec label_style() :: Source.label_style()
+  def label_style, do: :proportional
 
   @impl true
   @spec confirm_word() :: String.t()
@@ -120,11 +129,14 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
 
   @spec remote_item(term(), String.t(), node(), atom(), Context.t()) :: Item.t()
   defp remote_item(id, name, node, status, ctx) do
+    chip = remote_status(name, status, ctx)
+
     %Item{
       id: id,
       label: name,
       description: Atom.to_string(node),
-      status: remote_status(name, status, ctx),
+      status: chip,
+      search_text: if(chip, do: chip.text, else: ""),
       meta: %{status: status}
     }
   end

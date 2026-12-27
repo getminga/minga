@@ -9,6 +9,7 @@ defmodule MingaEditor.UI.Picker.HelpSource do
   alias MingaEditor.Commands.Help
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
+  alias MingaEditor.UI.Picker.Source
 
   @type arity_t :: non_neg_integer()
   @type module_exports :: {module(), [{atom(), arity_t()}]}
@@ -20,6 +21,14 @@ defmodule MingaEditor.UI.Picker.HelpSource do
   def title, do: "Describe function"
 
   @impl true
+  @spec row_layout() :: Source.row_layout()
+  def row_layout, do: :aligned_rail
+
+  @impl true
+  @spec label_style() :: Source.label_style()
+  def label_style, do: :monospaced
+
+  @impl true
   @spec confirm_word() :: String.t()
   def confirm_word, do: "describe"
 
@@ -28,6 +37,18 @@ defmodule MingaEditor.UI.Picker.HelpSource do
   def candidates(%Context{}) do
     entries = module_exports()
     cached_candidates(entries)
+  end
+
+  @impl true
+  @spec enrich([Item.t()]) :: [Item.t()]
+  def enrich(items) when is_list(items) do
+    summaries_by_module =
+      items
+      |> Enum.flat_map(&item_module/1)
+      |> Enum.uniq()
+      |> Map.new(fn module -> {module, Docs.fetch_summaries(module)} end)
+
+    Enum.map(items, &apply_summary(&1, summaries_by_module))
   end
 
   @doc false
@@ -105,12 +126,33 @@ defmodule MingaEditor.UI.Picker.HelpSource do
     [module_item(module) | function_items(module, functions)]
   end
 
+  @spec item_module(Item.t()) :: [module()]
+  defp item_module(%Item{id: {:module, module}}) when is_atom(module), do: [module]
+
+  defp item_module(%Item{id: {:function, module, _function, _arity}}) when is_atom(module),
+    do: [module]
+
+  defp item_module(_item), do: []
+
+  @spec apply_summary(Item.t(), %{module() => Docs.summaries()}) :: Item.t()
+  defp apply_summary(%Item{id: {:module, module}} = item, summaries_by_module) do
+    {mod_summary, _fn_summaries} = Map.get(summaries_by_module, module, {"", %{}})
+    %{item | description: mod_summary}
+  end
+
+  defp apply_summary(%Item{id: {:function, module, function, arity}} = item, summaries_by_module) do
+    {_mod_summary, fn_summaries} = Map.get(summaries_by_module, module, {"", %{}})
+    %{item | description: Map.get(fn_summaries, {function, arity}, "")}
+  end
+
+  defp apply_summary(item, _summaries_by_module), do: item
+
   @spec module_item(module()) :: Item.t()
   defp module_item(module) do
     %Item{
       id: {:module, module},
       label: inspect(module),
-      description: "Module documentation",
+      description: "",
       annotation: "module"
     }
   end
@@ -144,7 +186,7 @@ defmodule MingaEditor.UI.Picker.HelpSource do
     %Item{
       id: {:function, module, function, arity},
       label: "#{inspect(module)}.#{function}/#{arity}",
-      description: "Function documentation",
+      description: "",
       annotation: "function"
     }
   end

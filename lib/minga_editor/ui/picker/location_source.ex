@@ -33,6 +33,18 @@ defmodule MingaEditor.UI.Picker.LocationSource do
   def title, do: "Locations"
 
   @impl true
+  @spec row_layout() :: Source.row_layout()
+  def row_layout, do: :aligned_rail
+
+  @impl true
+  @spec label_style() :: Source.label_style()
+  def label_style, do: :monospaced
+
+  @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "jump"
+
+  @impl true
   @spec opens_in_window?() :: boolean()
   def opens_in_window?, do: true
 
@@ -160,6 +172,7 @@ defmodule MingaEditor.UI.Picker.LocationSource do
       id: {path, line, col},
       label: "#{display_path}:#{line_num}:#{col_num}",
       description: String.trim(label),
+      search_text: "#{path}:#{line_num}:#{col_num}",
       meta: meta
     }
   end

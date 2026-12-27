@@ -36,6 +36,18 @@ defmodule MingaEditor.UI.Picker.JumpListSource do
   def title, do: "Jump list"
 
   @impl true
+  @spec row_layout() :: Source.row_layout()
+  def row_layout, do: :aligned_rail
+
+  @impl true
+  @spec label_style() :: Source.label_style()
+  def label_style, do: :monospaced
+
+  @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "jump"
+
+  @impl true
   @spec opens_in_window?() :: boolean()
   def opens_in_window?, do: true
 
@@ -122,22 +134,30 @@ defmodule MingaEditor.UI.Picker.JumpListSource do
 
   @spec item(PickerState.origin(), JumpList.entry(), boolean()) :: Item.t()
   defp item(origin, {buffer, {line, col}} = entry, active?) do
+    {display_name, full_name} = buffer_names(buffer)
+    location = "#{line + 1}:#{col + 1}"
+
     %Item{
       id: {origin, entry},
-      label: "#{buffer_name(buffer)}:#{line + 1}:#{col + 1}",
+      label: "#{display_name}:#{location}",
       description: line_text(buffer, line),
+      search_text: "#{full_name}:#{location}",
       active: active?
     }
   end
 
-  @spec buffer_name(pid()) :: String.t()
-  defp buffer_name(buffer) do
+  @spec buffer_names(pid()) :: {String.t(), String.t()}
+  defp buffer_names(buffer) do
     case Buffer.file_path(buffer) do
-      nil -> Buffer.buffer_name(buffer) || "[No Name]"
-      path -> Path.basename(path)
+      nil ->
+        name = Buffer.buffer_name(buffer) || "[No Name]"
+        {name, name}
+
+      path ->
+        {Path.basename(path), path}
     end
   catch
-    :exit, _ -> "[closed]"
+    :exit, _ -> {"[closed]", "[closed]"}
   end
 
   @spec line_text(pid(), non_neg_integer()) :: String.t()
