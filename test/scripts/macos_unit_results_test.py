@@ -341,16 +341,13 @@ class MacOSUnitResultsTest(unittest.TestCase):
         self.assertIn("Ordinary action included MingaHostedTests", errors)
 
     def test_isolated_layout_needs_executed_cases_from_exact_suites(self):
-        suites = (
-            "AgentChatViewTests", "AgentQuestionCardTests", "AgentQueueTests",
-            "AgentWorkspaceNarrowLayoutTests", "HomeHubViewTests", "TitleBarTests",
-        )
-        cases = [case(f"{suite}/layout()") for suite in suites[:-1]]
+        cases = [case(f"{suite}/layout()") for suite in native.ISOLATED_LAYOUT_SUITES if suite != "TitleBarTests"]
         cases.append(case("TitleBarTests/layout(scale:)", [
             {"nodeType": "Arguments", "name": name, "result": "Passed"} for name in ("compact", "wide")
         ]))
         tests = tree("MingaTests", cases)
-        self.assertEqual(native.validate_action("isolated-layout", summary(6), tests, "", 0), ([], []))
+        executed = summary(len(cases))
+        self.assertEqual(native.validate_action("isolated-layout", executed, tests, "", 0), ([], []))
         for swapped, diagnostic in (
             (cases[:-1], "missing=['TitleBarTests']"),
             (cases[:-1] + [case("OtherTitleBarTests/layout()")], "unexpected=['OtherTitleBarTests']"),
@@ -359,10 +356,10 @@ class MacOSUnitResultsTest(unittest.TestCase):
             (cases[:-1] + [{**cases[-1], "result": "Skipped"}], "skipped execution"),
         ):
             with self.subTest(diagnostic=diagnostic):
-                errors, _ = native.validate_action("isolated-layout", summary(6), tree("MingaTests", swapped), "", 0)
+                errors, _ = native.validate_action("isolated-layout", executed, tree("MingaTests", swapped), "", 0)
                 self.assertTrue(any(diagnostic in error for error in errors), errors)
-        self.assertIn("Native action exited 65", native.validate_action("isolated-layout", summary(6), tests, "", 65)[0])
-        self.assertIn("Missing readable xcresult summary or test tree", native.validate_action("isolated-layout", summary(6), None, "", 0)[0])
+        self.assertIn("Native action exited 65", native.validate_action("isolated-layout", executed, tests, "", 65)[0])
+        self.assertIn("Missing readable xcresult summary or test tree", native.validate_action("isolated-layout", executed, None, "", 0)[0])
         self.assertIn(
             "Ordinary action included isolated layout suites: ['AgentChatViewTests']",
             native.validate_action("ordinary", summary(1), tree("MingaTests", cases[:1]), "", 0)[0],
@@ -546,11 +543,14 @@ class MacOSUnitResultsTest(unittest.TestCase):
                 self.assertEqual(target["EnvironmentVariables"], {"MINGA_TEST_PRODUCTION_APP_PATH": str(products / "Debug/Minga.app")})
             self.assertEqual(native.plan_target(policy)["OnlyTestIdentifiers"], [f"MingaHostedTests/{native.POLICY}"])
             self.assertEqual(native.plan_target(original)["SkipTestIdentifiers"], [native.REPLAY])
-            ordinary_path = Path(directory) / "ordinary.xctestrun"
-            ordinary = native.pin_ordinary_plan(original, products, ordinary_path)
-            self.assertNotIn("MingaHostedTests", ordinary)
-            self.assertNotIn("OnlyTestIdentifiers", native.plan_target(ordinary, "MingaTests"))
-            self.assertNotIn("SkipTestIdentifiers", native.plan_target(ordinary, "MingaTests"))
+            for filename in ("ordinary.xctestrun", "isolated-layout.xctestrun"):
+                path = Path(directory) / filename
+                bare = native.pin_ordinary_plan(original, products, path, parallel=filename.startswith("isolated"))
+                self.assertNotIn("MingaHostedTests", bare)
+                target = native.plan_target(plistlib.loads(path.read_bytes()), "MingaTests")
+                self.assertNotIn("OnlyTestIdentifiers", target)
+                self.assertNotIn("SkipTestIdentifiers", target)
+                self.assertEqual(target["EnvironmentVariables"]["XDG_CACHE_HOME"], str(path.resolve().with_suffix(".cache")))
 
     def test_probe_failures_retain_causes_instead_of_becoming_missing_target_metadata(self):
         with tempfile.TemporaryDirectory() as directory:
