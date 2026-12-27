@@ -102,13 +102,60 @@ defmodule MingaEditor.UI.Picker.AgentConnectionSource do
   @spec setup_items(map(), Snapshot.t()) :: [Item.t()]
   def setup_items(%{target: %{session: session}} = origin, connected)
       when node(session) == node() do
-    route_setup_items(origin) ++
-      Enum.map(oauth_actions(Snapshot.oauth_ref(connected)), &action_item(&1, "ChatGPT", origin)) ++
-      Enum.map(api_key_actions(connected), &action_item(&1, "API keys", origin)) ++
-      Enum.map(retry_action(), &action_item(&1, "Connection", origin))
+    case Map.get(origin, :remote_server) do
+      server_name when is_binary(server_name) and server_name != "" ->
+        remote_setup_items(origin, server_name)
+
+      _local ->
+        route_setup_items(origin) ++
+          Enum.map(
+            oauth_actions(Snapshot.oauth_ref(connected)),
+            &action_item(&1, "ChatGPT", origin)
+          ) ++
+          Enum.map(api_key_actions(connected), &action_item(&1, "API keys", origin)) ++
+          Enum.map(retry_action(), &action_item(&1, "Connection", origin))
+    end
+  end
+
+  def setup_items(%{remote_server: server_name} = origin, _connected)
+      when is_binary(server_name) and server_name != "" do
+    remote_setup_items(origin, server_name)
+  end
+
+  def setup_items(%{target: %{session: session}} = origin, _connected)
+      when is_pid(session) and node(session) != node() do
+    case Minga.Distribution.ConnectionManager.server_name_for_node(node(session)) do
+      {:ok, server_name} -> remote_setup_items(origin, server_name)
+      {:error, :not_found} -> remote_direct_only_items(origin)
+    end
   end
 
   def setup_items(_remote, _connected), do: []
+
+  @spec remote_setup_items(map(), String.t()) :: [Item.t()]
+  defp remote_setup_items(origin, server_name) do
+    [
+      {"Send provider credentials…", {:send_remote_credentials, server_name},
+       "Explicitly transfer one exportable local API key to #{server_name} over verified SSH.",
+       nil},
+      {"Remove remote provider credential…", {:remove_remote_credentials, server_name},
+       "Remove a stored API key copy from #{server_name} without changing your local login.",
+       nil},
+      {"Sign in with ChatGPT manually on #{server_name}", :remote_manual_oauth,
+       "Sign in directly on #{server_name} for a distinct OAuth credential (/login --manual).",
+       nil}
+    ]
+    |> Enum.map(&action_item(&1, "Remote server", origin))
+  end
+
+  @spec remote_direct_only_items(map()) :: [Item.t()]
+  defp remote_direct_only_items(origin) do
+    [
+      {"Sign in with ChatGPT manually on this remote host", :remote_manual_oauth,
+       "Sign in directly on the remote host without copying local tokens (/login --manual).", nil}
+    ]
+    |> Enum.map(&action_item(&1, "Remote server", origin))
+  end
 
   @doc "Rows for a setup operation in progress: cancel, open or copy its authorization link, and resume its prompt."
   @spec pending_items(map()) :: [Item.t()]
@@ -149,6 +196,15 @@ defmodule MingaEditor.UI.Picker.AgentConnectionSource do
 
   def on_select(%Item{meta: %{intent: {:resume, %ConnectionPrompt{} = prompt}}}, state),
     do: ConnectionSetup.resume(state, prompt)
+
+  def on_select(%Item{meta: %{intent: {:send_remote_credentials, server_name}}}, state),
+    do: MingaEditor.Commands.RemoteCredentials.open_send_for_server(state, server_name)
+
+  def on_select(%Item{meta: %{intent: {:remove_remote_credentials, server_name}}}, state),
+    do: MingaEditor.Commands.RemoteCredentials.open_remove_for_server(state, server_name)
+
+  def on_select(%Item{meta: %{intent: :remote_manual_oauth}}, state),
+    do: MingaEditor.Agent.SlashCommand.execute_remote_manual_login(state)
 
   def on_select(%Item{meta: %{target: target, intent: intent}}, state),
     do: ConnectionAction.schedule(state, target, intent)

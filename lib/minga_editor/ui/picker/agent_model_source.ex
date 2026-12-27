@@ -56,7 +56,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   @doc "Opens the shared chooser with immutable origin metadata, or the Home chooser when Home is active."
   @spec open(EditorState.t()) :: EditorState.t()
   def open(state) do
-    with {:ok, _id, connection} <- ConnectionAction.origin(state),
+    with {:ok, conversation_id, connection} <- ConnectionAction.origin(state),
          {:ok, ui} <- ConnectionAction.owner(state, connection.target) do
       Session.request_model_discovery(connection.target.session)
 
@@ -64,6 +64,12 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
         target: connection.target,
         connection: connection,
         connection_prompt: ui.connection_prompt,
+        remote_server:
+          MingaEditor.Commands.RemoteCredentials.remote_server_for_conversation(
+            state,
+            conversation_id,
+            connection.target.session
+          ),
         rows: :current
       }
 
@@ -558,7 +564,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   def selection_disposition(%Item{meta: %{intent: {:connections, connected}}}, origin) do
     context =
       origin
-      |> Map.take([:target, :connection, :connection_prompt])
+      |> Map.take([:target, :connection, :connection_prompt, :remote_server])
       |> Map.put(:connected, connected)
 
     {:stay_open, {:nested, AgentConnectionSource, context}}
@@ -764,11 +770,11 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   end
 
   defp connect_another_item(%{target: %{session: session}} = origin, connected)
-       when node(session) == node() do
+       when is_pid(session) do
     [connect_another_row(origin, connected)]
   end
 
-  defp connect_another_item(_remote, _connected), do: []
+  defp connect_another_item(_other, _connected), do: []
 
   @spec connect_another_row(map(), CredentialSnapshot.t()) :: Item.t()
   defp connect_another_row(origin, connected) do

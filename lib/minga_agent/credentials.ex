@@ -49,6 +49,15 @@ defmodule MingaAgent.Credentials do
   @typedoc "Status entry for a single provider."
   @type provider_status :: ProviderStatus.t()
 
+  @typedoc "Secret-free status detail for one provider, including file storage vs environment precedence."
+  @type single_provider_status :: %{
+          provider: provider(),
+          configured?: boolean(),
+          source: key_source(),
+          stored_in_file?: boolean(),
+          env_overrides_file?: boolean()
+        }
+
   @credentials_filename "credentials.json"
   # Allow previously saved two-MiB HTTP catalogs plus the cache envelope.
   @gateway_catalog_file_limit 2 * 1024 * 1024 + 4_096
@@ -447,6 +456,67 @@ defmodule MingaAgent.Credentials do
         _missing -> []
       end
     end)
+  end
+
+  @doc "Returns known provider names that currently have a non-empty API key stored in `credentials.json`, without exposing any secret."
+  @spec stored_file_providers(keyword()) :: [provider()]
+  def stored_file_providers(opts \\ []) do
+    stored = acquire_stored_credentials(opts)
+
+    Enum.filter(@known_providers, fn provider ->
+      case Map.get(stored, provider) do
+        key when is_binary(key) and key != "" -> true
+        _missing -> false
+      end
+    end)
+  end
+
+  @doc "Reads a single known API key from local `credentials.json` into an opaque `%Secret{}` for guarded transfer. Never reads environment variables or other files."
+  @spec export_api_key_secret(provider(), keyword()) ::
+          {:ok, MingaAgent.Credentials.Secret.t()}
+          | {:error, :not_configured_locally | :unsupported_provider}
+  def export_api_key_secret(provider, opts \\ []) when is_binary(provider) and is_list(opts) do
+    normalized = String.downcase(provider)
+
+    if normalized in @known_providers do
+      case resolve_from_file(normalized, opts) do
+        {:ok, key, :file} -> {:ok, MingaAgent.Credentials.Secret.new(key)}
+        :error -> {:error, :not_configured_locally}
+      end
+    else
+      {:error, :unsupported_provider}
+    end
+  end
+
+  @doc "Returns secret-free credential status for a single provider, including whether `credentials.json` holds a key and whether an environment variable takes precedence."
+  @spec provider_status(provider(), keyword()) :: single_provider_status()
+  def provider_status(provider, opts \\ []) when is_binary(provider) and is_list(opts) do
+    normalized = String.downcase(provider)
+
+    if normalized == "openai_codex" do
+      snap = snapshot(opts)
+      configured? = is_struct(snap.oauth_ref, OAuth)
+
+      %{
+        provider: normalized,
+        configured?: configured?,
+        source: if(configured?, do: :oauth, else: nil),
+        stored_in_file?: configured?,
+        env_overrides_file?: false
+      }
+    else
+      stored = acquire_stored_credentials(opts)
+      stored_in_file? = configured_file_source(stored, normalized) == :file
+      source = configured_source(normalized, stored, opts)
+
+      %{
+        provider: normalized,
+        configured?: source != nil,
+        source: source,
+        stored_in_file?: stored_in_file?,
+        env_overrides_file?: source == :env and stored_in_file?
+      }
+    end
   end
 
   @doc "Masks a secret value for display: `first4••••last3` when byte length >= 10, else `••••••`."

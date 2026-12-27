@@ -3,9 +3,11 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
 
   @behaviour MingaEditor.UI.Picker.Source
 
+  alias Minga.Distribution.Config
   alias Minga.Distribution.ConnectionManager
   alias MingaEditor.Commands.Agent
   alias MingaEditor.Commands.AgentSession
+  alias MingaEditor.Commands.RemoteCredentials
   alias MingaEditor.Commands.RemoteMessages
   alias MingaEditor.Effects.RemoteUpgrade
   alias MingaEditor.UI.Picker.Context
@@ -44,6 +46,15 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
           remote_item({:remote_messages, name}, name, node, status, ctx)
         end)
 
+      intent when intent in [:send_credentials, :remove_credentials] ->
+        transfer_opts = Map.get(picker_ctx, :transfer_opts, [])
+
+        registered_nodes(nodes, picker_ctx)
+        |> Enum.map(fn {name, node, status} ->
+          item = remote_item({intent, name}, name, node, status, ctx)
+          %{item | meta: Map.put(item.meta, :transfer_opts, transfer_opts)}
+        end)
+
       _other ->
         local = %Item{id: :local, label: "Local", description: "Start on this machine"}
 
@@ -72,17 +83,35 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
     RemoteMessages.open(state, server_name)
   end
 
+  def on_select(%Item{id: {:send_credentials, server_name}, meta: meta}, state) do
+    RemoteCredentials.open_send_for_server(state, server_name,
+      transfer_opts: Map.get(meta || %{}, :transfer_opts, [])
+    )
+  end
+
+  def on_select(%Item{id: {:remove_credentials, server_name}, meta: meta}, state) do
+    RemoteCredentials.open_remove_for_server(state, server_name,
+      transfer_opts: Map.get(meta || %{}, :transfer_opts, [])
+    )
+  end
+
   @impl true
   @spec actions(Item.t()) :: [{String.t(), atom()}]
   def actions(%Item{id: :local}), do: [{"Start agent session", :start_agent}]
 
   def actions(%Item{id: {:remote, _server_name}, meta: %{status: :upgrade_required}}) do
-    [{"Upgrade remote host", :upgrade}]
+    [
+      {"Upgrade remote host", :upgrade},
+      {"Send provider credentials…", :send_credentials},
+      {"Remove remote provider credential…", :remove_credentials}
+    ]
   end
 
   def actions(%Item{id: {:remote, _server_name}}) do
     [
       {"Start agent session", :start_agent},
+      {"Send provider credentials…", :send_credentials},
+      {"Remove remote provider credential…", :remove_credentials},
       {"Inspect remote messages", :messages},
       {"Upgrade remote host", :upgrade}
     ]
@@ -90,6 +119,14 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
 
   def actions(%Item{id: {:remote_messages, _server_name}}) do
     [{"Inspect remote messages", :messages}]
+  end
+
+  def actions(%Item{id: {:send_credentials, _server_name}}) do
+    [{"Send provider credentials…", :send_credentials}]
+  end
+
+  def actions(%Item{id: {:remove_credentials, _server_name}}) do
+    [{"Remove remote provider credential…", :remove_credentials}]
   end
 
   def actions(_item), do: []
@@ -112,12 +149,42 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
     RemoteUpgrade.schedule(state, server_name)
   end
 
+  def on_action(:send_credentials, %Item{id: {_tag, server_name}, meta: meta}, state)
+      when is_binary(server_name) do
+    RemoteCredentials.open_send_for_server(state, server_name,
+      transfer_opts: Map.get(meta || %{}, :transfer_opts, [])
+    )
+  end
+
+  def on_action(:remove_credentials, %Item{id: {_tag, server_name}, meta: meta}, state)
+      when is_binary(server_name) do
+    RemoteCredentials.open_remove_for_server(state, server_name,
+      transfer_opts: Map.get(meta || %{}, :transfer_opts, [])
+    )
+  end
+
   def on_action(_action, _item, state), do: state
 
   @impl true
   @spec action_disposition(term(), Item.t()) :: Source.action_disposition()
   def action_disposition(:upgrade, _item), do: :stay_open
   def action_disposition(_action, _item), do: :close
+
+  @spec registered_nodes([ConnectionManager.connected_node()], map()) :: [
+          ConnectionManager.connected_node()
+        ]
+  defp registered_nodes(nodes, %{nodes: _explicit}), do: nodes
+
+  defp registered_nodes(nodes, _picker_ctx) do
+    known_names = MapSet.new(nodes, &elem(&1, 0))
+
+    extra =
+      Config.load()
+      |> Enum.reject(&MapSet.member?(known_names, &1.name))
+      |> Enum.map(fn %{name: name, node: node} -> {name, node, :disconnected} end)
+
+    nodes ++ extra
+  end
 
   @spec picker_context(Context.t()) :: map()
   defp picker_context(%Context{picker_ui: %{context: context}}) when is_map(context), do: context

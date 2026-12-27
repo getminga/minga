@@ -572,6 +572,7 @@ defmodule MingaEditor.Commands.Agent do
       ) do
     {state, answer} = MingaEditor.Agent.SessionFollowUp.composer_answered(state, request, answer)
     {outcome, notice} = composer_send_outcome(send, answer)
+    notice = maybe_remote_credentials_recovery_notice(state, request, answer, notice)
     outcome = question_queue_outcome(state, request, outcome, answer)
 
     state
@@ -580,6 +581,50 @@ defmodule MingaEditor.Commands.Agent do
     |> DraftWorkflow.send_answered(request.conversation, request.token, raw, outcome)
     |> publish_send_notice(notice)
   end
+
+  @spec maybe_remote_credentials_recovery_notice(
+          state(),
+          TurnRequest.t(),
+          TurnRequest.answer(),
+          String.t() | nil
+        ) :: String.t() | nil
+  defp maybe_remote_credentials_recovery_notice(
+         state,
+         %TurnRequest{conversation: conversation_id, session: session},
+         {:error, :credentials_not_configured},
+         notice
+       ) do
+    case remote_server_for_request(state, conversation_id, session) do
+      server_name when is_binary(server_name) ->
+        "No provider credentials are configured on #{server_name}. Your prompt was preserved. Open /model for Send provider credentials… or run /login --manual on #{server_name}."
+
+      nil ->
+        notice
+    end
+  end
+
+  defp maybe_remote_credentials_recovery_notice(_state, _request, _answer, notice), do: notice
+
+  @spec remote_server_for_request(state(), String.t() | nil, pid()) :: String.t() | nil
+  defp remote_server_for_request(state, conversation_id, session) do
+    with id when is_binary(id) <- conversation_id,
+         {:ok, %{remote_session: %{server_name: server_name}}} when is_binary(server_name) <-
+           Conversations.fetch(state, id) do
+      server_name
+    else
+      _other -> remote_server_for_pid(session)
+    end
+  end
+
+  @spec remote_server_for_pid(pid()) :: String.t() | nil
+  defp remote_server_for_pid(session) when node(session) != node() do
+    case Minga.Distribution.ConnectionManager.server_name_for_node(node(session)) do
+      {:ok, server_name} -> server_name
+      {:error, :not_found} -> Atom.to_string(node(session))
+    end
+  end
+
+  defp remote_server_for_pid(_session), do: nil
 
   @spec maybe_clear_restored_home_draft_error(
           state(),

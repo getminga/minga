@@ -1,0 +1,165 @@
+defmodule MingaEditor.Effects.RemoteCredentialTransfer do
+  @moduledoc "Scheduled effect that runs SSH host verification, preflight, explicit credential transfer, and removal off the Editor mailbox without carrying secrets."
+
+  @behaviour MingaEditor.Effect
+
+  alias Minga.Remote.CredentialTransfer
+  alias Minga.Remote.CredentialTransfer.Plan
+  alias MingaEditor.Effect.{Outcome, Policy, Request}
+  alias MingaEditor.EffectScheduler
+  alias MingaEditor.PromptUI
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.State, as: EditorState
+  alias MingaEditor.UI.Prompt.RemoteCredentialConfirm
+
+  @type operation ::
+          {:prepare, :send | :remove, String.t(), String.t()}
+          | {:execute, Plan.t()}
+
+  @enforce_keys [:operation]
+  defstruct [:operation, opts: [], transfer_module: CredentialTransfer]
+
+  @type t :: %__MODULE__{
+          operation: operation(),
+          opts: keyword(),
+          transfer_module: module()
+        }
+
+  @request_timeout_ms 45_000
+
+  @doc "Schedules preflight verification before asking the user to confirm sending or removing `provider` on `server_name`."
+  @spec prepare(EditorState.t(), :send | :remove, String.t(), String.t(), keyword()) ::
+          EditorState.t()
+  def prepare(%EditorState{} = state, action, server_name, provider, opts \\ [])
+      when action in [:send, :remove] and is_binary(server_name) and is_binary(provider) and
+             is_list(opts) do
+    verb = if action == :send, do: "sending", else: "removing"
+
+    dispatch(
+      state,
+      {:prepare, action, server_name, provider},
+      {:remote_credential_prepare, action, server_name, provider},
+      "Verifying #{server_name} before #{verb} #{provider} credentials…",
+      opts
+    )
+  end
+
+  @doc "Schedules execution of a fully confirmed `%Plan{}`."
+  @spec execute(EditorState.t(), Plan.t(), keyword()) :: EditorState.t()
+  def execute(%EditorState{} = state, %Plan{} = plan, opts \\ []) when is_list(opts) do
+    notice =
+      if plan.action == :send,
+        do: "Sending #{plan.label} credential to #{plan.host_trust.server_name}…",
+        else: "Removing stored #{plan.label} credential from #{plan.host_trust.server_name}…"
+
+    dispatch(
+      state,
+      {:execute, plan},
+      {:remote_credential_execute, plan.action, plan.host_trust.server_name, plan.provider},
+      notice,
+      opts
+    )
+  end
+
+  @impl true
+  @spec run(t()) :: {:ok, term()} | {:error, term()}
+  def run(%__MODULE__{
+        operation: {:prepare, :send, server, provider},
+        opts: opts,
+        transfer_module: mod
+      }),
+      do: mod.prepare(server, provider, opts)
+
+  def run(%__MODULE__{
+        operation: {:prepare, :remove, server, provider},
+        opts: opts,
+        transfer_module: mod
+      }),
+      do: mod.prepare_removal(server, provider, opts)
+
+  def run(%__MODULE__{operation: {:execute, %Plan{} = plan}, opts: opts, transfer_module: mod}),
+    do: mod.execute(plan, opts)
+
+  @impl true
+  @spec apply(EditorState.t(), Outcome.t()) :: {EditorState.t(), Outcome.t()}
+  def apply(
+        state,
+        %Outcome{request: %Request{effect: %__MODULE__{} = effect}, value: value} = outcome
+      ) do
+    {apply_outcome(state, effect, value), outcome}
+  end
+
+  @impl true
+  @spec render?(Outcome.t()) :: boolean()
+  def render?(%Outcome{}), do: true
+
+  # ── Private ─────────────────────────────────────────────────────────────────
+
+  @spec dispatch(EditorState.t(), operation(), term(), String.t(), keyword()) :: EditorState.t()
+  defp dispatch(%EditorState{effect_scheduler: nil} = state, _op, _resource, _notice, _opts) do
+    NoticeWorkflow.publish(state, "Remote credential transfer is unavailable in this session.")
+  end
+
+  defp dispatch(%EditorState{} = state, operation, resource, notice, opts) do
+    {mod, transfer_opts} = Keyword.pop(opts, :transfer_module, CredentialTransfer)
+    effect = %__MODULE__{operation: operation, opts: transfer_opts, transfer_module: mod}
+    req = Request.new(effect, resource, Policy.latest_wins(), timeout_ms: @request_timeout_ms)
+    _admitted = EffectScheduler.schedule(state.effect_scheduler, req)
+    NoticeWorkflow.publish(state, notice)
+  catch
+    :exit, _reason ->
+      NoticeWorkflow.publish(state, "Remote credential transfer scheduler is unavailable.")
+  end
+
+  @spec apply_outcome(EditorState.t(), t(), Outcome.value()) :: EditorState.t()
+  defp apply_outcome(
+         state,
+         %__MODULE__{operation: {:prepare, :remove, _, _}},
+         {:completed, %Plan{action: :remove, existing_in_file?: false} = plan}
+       ) do
+    NoticeWorkflow.publish(
+      state,
+      "No stored #{plan.label} credential was found in credentials.json on #{plan.host_trust.server_name}."
+    )
+  end
+
+  defp apply_outcome(
+         state,
+         %__MODULE__{operation: {:prepare, _, _, _}, opts: opts, transfer_module: mod},
+         {:completed, %Plan{} = plan}
+       ) do
+    Enum.each(Plan.summary_lines(plan), &safe_api_message/1)
+
+    PromptUI.open(state, RemoteCredentialConfirm,
+      kind: :confirm,
+      label: RemoteCredentialConfirm.label(plan),
+      context: %{plan: plan, transfer_opts: Keyword.put(opts, :transfer_module, mod)}
+    )
+  end
+
+  defp apply_outcome(
+         state,
+         %__MODULE__{operation: {:execute, _}},
+         {:completed, outcome}
+       )
+       when is_map(outcome) do
+    message = CredentialTransfer.format_result(outcome)
+    safe_api_message(message)
+    NoticeWorkflow.publish(state, message)
+  end
+
+  defp apply_outcome(state, _effect, {:failed, reason}) do
+    message = CredentialTransfer.format_error(reason)
+    safe_api_message(message)
+    NoticeWorkflow.publish(state, message)
+  end
+
+  defp apply_outcome(state, _effect, _other), do: state
+
+  @spec safe_api_message(String.t()) :: :ok
+  defp safe_api_message(message) when is_binary(message) do
+    Minga.API.message(message)
+  catch
+    :exit, _reason -> :ok
+  end
+end

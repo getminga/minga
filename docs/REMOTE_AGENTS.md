@@ -83,6 +83,49 @@ Use `minga login --manual` on the server when OAuth needs a browser but the daem
 
 From an attached GUI, use `/login --manual`. The server creates the PKCE verifier and returns only the authorize URL and flow ref through `MingaAgent.RemoteAPI`. After approval, paste the redirect back with `/login --complete <ref> <redirect-url-or-code>`. The PKCE verifier never leaves the server.
 
+## Send provider credentials to a trusted headless server
+
+Connecting to a remote server, attaching to a session, or retrying a prompt never sends local credentials automatically. When a headless server refuses agent prompts with `credentials_not_configured`, you can either sign in directly on that host or explicitly authorize sending one exportable local API key to one registered, verified server.
+
+### Entry points
+
+- **Registered remote server actions:** Open the remote server picker (`RemoteServerSource`, action menu `⌃.`) and choose **Send provider credentials…** or **Remove remote provider credential…**, or run `:send_remote_credentials` / `:remove_remote_credentials`.
+- **Missing-credential recovery in a remote session:** When a remote session reports `credentials_not_configured`, your draft is preserved without automatic transfer. Open `/model` to choose **Send provider credentials…**, **Remove remote provider credential…**, or direct **Sign in with ChatGPT manually** (`/login --manual`).
+
+### Consent flow and verification
+
+1. **Select one provider and one registered destination.** The host must be registered in `~/.config/minga/servers.exs`.
+2. **Check exportability before opening SSH.** Non-exportable credentials stop immediately with an explanation and manual sign-in instructions.
+3. **Preflight over strict SSH.** `Minga.Remote.HostTrust` resolves effective SSH host config (`ssh -G`) and verifies the target's SSH host key against `known_hosts` (refusing unknown or `@revoked` entries), then runs a read-only preflight with `-T -o RequestTTY=no -o BatchMode=yes -o StrictHostKeyChecking=yes -o ControlMaster=no -o ControlPath=none -o ClearAllForwardings=yes -o UpdateHostKeys=no -o VerifyHostKeyDNS=no -o GlobalKnownHostsFile=/dev/null` and the exact pinned `UserKnownHostsFile` to confirm the remote user, hostname, config/data directories, writer availability, and whether remote `credentials.json` already holds a key for that provider. Secret values are never read or printed.
+4. **Explicit confirmation (never displaying the secret).** Before transferring anything, Minga shows the verified destination identity (`server_name`, `remote_user@remote_hostname`, node name, SSH key type and SHA-256 fingerprint), the selected provider/account, the access the remote host will receive, and whether the remote host already has a credential for that provider.
+5. **Separate replacement confirmation.** If remote `credentials.json` already contains a key for that provider, confirming the initial transfer opens a second, separate confirmation specifically authorizing replacement. The remote install script also enforces `allow_replace=false` on fresh-server plans so a concurrent remote change cannot be overwritten silently.
+6. **Cancellation preserves both ends.** Canceling at any confirmation step leaves both local and remote credentials untouched.
+
+### Wire and storage boundaries
+
+- **Authenticated, encrypted channel:** Secrets never cross unencrypted Erlang distribution. `Minga.Remote.CredentialTransfer` re-verifies the pinned `known_hosts` SHA-256 fingerprints immediately before execution, refuses any changed or untrusted host identity without reading the secret, and streams a single JSON line (`{"provider": ..., "key": ...}\n`) over SSH **stdin** from a process marked `Process.flag(:sensitive, true)` using `MingaAgent.Credentials.Secret`.
+- **No secret leakage:** Secrets never appear in command arguments, shell strings, environment variables, temp files in `/tmp`, logs, transcripts, tool output, or UI telemetry.
+- **Protected single-key storage on the destination:** The remote script verifies `user`, `hostname`, and `config_dir` still match preflight, ensures `$XDG_CONFIG_HOME/minga` (or `~/.config/minga`) has mode `0700`, follows any final symlink on `credentials.json`, merges only the one selected provider key into the existing JSON object (rejecting corrupt JSON rather than clobbering), writes exclusively to a mode-`0600` temp file in the same directory, calls `fsync`, and atomically replaces `credentials.json`. Whole config files, `oauth.json`, and keychain files are never copied.
+- **Live daemon verification without reinstalling:** After atomic storage succeeds, Minga calls secret-free `MingaAgent.RemoteAPI.reload_credentials/1` on the running daemon to invalidate `MingaAgent.ModelDiscovery` and refresh all live sessions via `Session.refresh_credentials/1`, reporting whether the daemon can immediately use the credential (including if a remote environment variable overrides `credentials.json`, or if the daemon is currently unreachable). A successful transfer never changes your local login and never automatically resubmits your draft prompt.
+
+### Provider-by-provider export policy
+
+| Credential type | Exportable? | Policy and alternative |
+| --- | --- | --- |
+| Hosted API keys stored in local `credentials.json` (`anthropic`, `openai`, `google`, `openrouter`, `groq`, `mistral`, `deepseek`) | Yes | Stateless bearer keys owned by Minga's local credential store; copying one key does not invalidate the local login. |
+| API keys present only in local environment variables (`:env`) | No | Ambient shell/secret-manager variables live outside Minga's credential store. Configure the environment variable directly on the remote host or save a key with `/auth <provider>` first. |
+| OpenAI Codex OAuth (`openai_codex` / ChatGPT) | No | Uses rotating refresh tokens bound to one machine; copying them risks invalidating your local sign-in on refresh. Sign in directly on the remote host via `/login --manual` or `minga login --manual` to mint a distinct remote credential. |
+| Model gateway credentials (`routes.gateway:*`) | No | Tied to gateway route configuration in `config.exs`; configure the gateway route and token directly on the remote host. |
+| Route-owned external logins (`minga-antigravity` / `agy`, `claude_code`, Apple Intelligence) | No | Minga never reads or copies external tool logins or keychains. Install the extension/tool on the host (setup sync) and sign in directly with that tool on the remote host. |
+
+### Removing a remote copy and provider-side revocation
+
+Use **Remove remote provider credential…** (from `RemoteServerSource` or `/model`) or `:remove_remote_credentials` to verify the host, confirm removal, atomically delete only that single provider entry from remote `credentials.json` (preserving unrelated remote keys and leaving local credentials untouched), and reload the daemon. Removing the remote copy stops the daemon from reading it, but because the API key was previously copied to that host, Minga explicitly notes that you must still rotate or revoke the key in the provider's dashboard if you no longer trust that host or suspect exposure.
+
+### Relationship to setup sync (#6341)
+
+Credential transfer is deliberately separate from remote setup sync (`#6341`). Setup sync handles portable settings, extensions, and required executables (such as `minga-antigravity` and `agy`) and never includes credentials, tokens, or provider sign-ins; use explicit credential transfer (for exportable Minga-stored API keys) or direct remote sign-in (for OAuth and external tools like `agy`).
+
 ## Attach, list, detach, and end
 
 Use `minga attach ssh://devbox/work/app` to connect to the agent session anchored to `/work/app` on `devbox`. The path is a server-side checkout or worktree. Minga does not copy source code to the client.
