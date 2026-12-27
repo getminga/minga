@@ -58,7 +58,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatResident do
             approval: nil,
             decorated: nil,
             fallbacks: %{},
-            selection: nil
+            selection: nil,
+            content_version: nil
 
   @type t :: %__MODULE__{
           identity: TranscriptUpdate.identity(),
@@ -77,7 +78,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatResident do
           approval: {String.t(), term()} | nil,
           decorated: {key(), term()} | nil,
           fallbacks: %{optional(key()) => atom()},
-          selection: {pos_integer(), selection(), boolean()} | nil
+          selection: {pos_integer(), selection(), boolean()} | nil,
+          content_version: pos_integer() | nil
         }
 
   @typedoc "`:reseed` leaves the last good root untouched and asks the Editor for a seed."
@@ -404,10 +406,10 @@ defmodule MingaEditor.RenderModel.UI.AgentChatResident do
 
   # ── Byte-capped newest suffix ──
 
-  # Reuse the selection when neither the displayed entries nor the cap changed.
+  # Reuse the selection and content_version when neither the displayed entries, epoch, nor cap changed.
   defp select(root, max_bytes, %__MODULE__{selection: {max_bytes, _, _} = selection} = previous) do
-    if same_display?(root, previous),
-      do: %{root | selection: selection},
+    if same_display?(root, previous) and root.epoch == previous.epoch,
+      do: %{root | selection: selection, content_version: previous.content_version},
       else: select(root, max_bytes, nil)
   end
 
@@ -420,7 +422,12 @@ defmodule MingaEditor.RenderModel.UI.AgentChatResident do
     {pinned_sep, state} = fit_slot(root.pinned_separator, state)
     {pinned, state} = fit_trie(root.pinned, state)
     selection = {pinned, pinned_sep, hidden_sep, rows, empty, footer}
-    %{root | selection: {max_bytes, selection, state == :closed}}
+
+    %{
+      root
+      | selection: {max_bytes, selection, state == :closed},
+        content_version: System.unique_integer([:monotonic, :positive])
+    }
   end
 
   defp same_display?(root, previous) do
