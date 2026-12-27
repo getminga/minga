@@ -1752,7 +1752,7 @@ impl HomeInner {
         }
     }
 
-    fn build_project_row(&self, item: &EmptyStateItem, focused: bool) -> gtk::Button {
+    fn build_project_row(&self, item: &EmptyStateItem, focused: bool) -> gtk::Box {
         let btn = gtk::Button::builder()
             .hexpand(true)
             .css_classes(if focused {
@@ -1889,8 +1889,37 @@ impl HomeInner {
         btn.connect_clicked(move |_| {
             sink.action(activate_action(id.clone()));
         });
-        self.attach_row_act_menu(&btn, item.id.clone());
-        btn
+        self.wrap_actionable_row(btn, item.id.clone())
+    }
+
+    fn wrap_actionable_row(&self, btn: gtk::Button, item_id: Vec<u8>) -> gtk::Box {
+        self.attach_row_act_menu(&btn, item_id.clone());
+
+        let show_actions_btn = gtk::Button::builder()
+            .valign(gtk::Align::Center)
+            .can_focus(true)
+            .focus_on_click(false)
+            .tooltip_text("Show actions")
+            .css_classes(["minga-home-row-actions-btn"])
+            .build();
+        show_actions_btn.set_widget_name("minga-home-show-actions");
+        show_actions_btn.update_property(&[
+            gtk::accessible::Property::Label("Show actions"),
+            gtk::accessible::Property::HasPopup(true),
+        ]);
+        let sink = self.sink.clone();
+        show_actions_btn.connect_clicked(move |_| {
+            sink.action(act_menu_action(item_id.clone()));
+        });
+
+        let wrap = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .hexpand(true)
+            .css_classes(["minga-home-row-wrap"])
+            .build();
+        wrap.append(&btn);
+        wrap.append(&show_actions_btn);
+        wrap
     }
 
     fn attach_row_act_menu(&self, btn: &gtk::Button, item_id: Vec<u8>) {
@@ -1928,7 +1957,7 @@ impl HomeInner {
         ]);
     }
 
-    fn build_file_row(&self, item: &EmptyStateItem, focused: bool) -> gtk::Button {
+    fn build_file_row(&self, item: &EmptyStateItem, focused: bool) -> gtk::Box {
         let btn = gtk::Button::builder()
             .hexpand(true)
             .css_classes(if focused {
@@ -2088,8 +2117,7 @@ impl HomeInner {
         btn.connect_clicked(move |_| {
             sink.action(activate_action(id.clone()));
         });
-        self.attach_row_act_menu(&btn, item.id.clone());
-        btn
+        self.wrap_actionable_row(btn, item.id.clone())
     }
 
     fn render_chats_card(&self, home: &EmptyStateHome) {
@@ -2230,7 +2258,7 @@ impl HomeInner {
         self.chats_footer.append(&footer_btn);
     }
 
-    fn build_chat_row(&self, item: &EmptyStateItem, focused: bool) -> gtk::Button {
+    fn build_chat_row(&self, item: &EmptyStateItem, focused: bool) -> gtk::Box {
         let is_needs_you = item.state_code == STATE_NEEDS_YOU;
         let btn = gtk::Button::builder()
             .hexpand(true)
@@ -2343,8 +2371,7 @@ impl HomeInner {
         btn.connect_clicked(move |_| {
             sink.action(activate_action(id.clone()));
         });
-        self.attach_row_act_menu(&btn, item.id.clone());
-        btn
+        self.wrap_actionable_row(btn, item.id.clone())
     }
 }
 
