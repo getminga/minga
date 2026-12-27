@@ -129,35 +129,35 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
 
   @spec remote_item(term(), String.t(), node(), atom(), Context.t()) :: Item.t()
   defp remote_item(id, name, node, status, ctx) do
-    chip = remote_status(name, status, ctx)
+    {chip, search_text} = remote_status(name, status, ctx)
 
     %Item{
       id: id,
       label: name,
       description: Atom.to_string(node),
       status: chip,
-      search_text: if(chip, do: chip.text, else: ""),
+      search_text: search_text,
       meta: %{status: status}
     }
   end
 
-  @spec remote_status(String.t(), atom(), Context.t()) :: Status.t() | nil
+  @spec remote_status(String.t(), atom(), Context.t()) :: {Status.t() | nil, String.t()}
   defp remote_status(_name, :upgrade_required, _ctx) do
-    Status.new(:error, "upgrade required")
+    {Status.new(:error, "upgrade"), "upgrade required"}
   end
 
   defp remote_status(name, :connected, %Context{} = ctx) do
     cond do
       Map.has_key?(ctx.remote_upgrade_required, name) ->
-        Status.new(:error, "upgrade required")
+        {Status.new(:error, "upgrade"), "upgrade required"}
 
       match?(%{lagging?: true}, Map.get(ctx.remote_versions, name)) ->
-        Status.new(:warn, "update available")
+        {Status.new(:warn, "update"), "update available"}
 
       true ->
-        nil
+        {nil, ""}
     end
   end
 
-  defp remote_status(_name, _status, _ctx), do: nil
+  defp remote_status(_name, _status, _ctx), do: {nil, ""}
 end

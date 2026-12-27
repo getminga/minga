@@ -46,10 +46,10 @@ defmodule MingaEditor.UI.Picker.RemoteServerSourceTest do
     assert healthy_item.status == nil
 
     lagging_item = Enum.find(items, &(&1.id == {:remote, "dev-gpu"}))
-    assert lagging_item.status == Status.new(:warn, "update available")
+    assert lagging_item.status == Status.new(:warn, "update")
 
     incompatible_item = Enum.find(items, &(&1.id == {:remote, "old-box"}))
-    assert incompatible_item.status == Status.new(:error, "upgrade required")
+    assert incompatible_item.status == Status.new(:error, "upgrade")
     assert lagging_item.search_text == "update available"
     assert incompatible_item.search_text == "upgrade required"
     assert RemoteServerSource.row_layout() == :aligned_rail
