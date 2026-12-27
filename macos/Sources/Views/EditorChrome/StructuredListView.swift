@@ -1097,6 +1097,13 @@ public struct StructuredListView: View {
                     hoveredRowID = nil
                 }
             }
+            .overlay {
+                SecondaryClick {
+                    guard list.offer != 0 else { return }
+                    emit(actionID: "act_menu", rowID: row.id, from: list)
+                }
+                .accessibilityHidden(true)
+            }
             .padding(.horizontal, Spacing.xs)
         }
     }

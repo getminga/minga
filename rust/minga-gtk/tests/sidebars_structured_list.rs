@@ -822,7 +822,7 @@ fn exercise_surfaces() {
     );
     a_pill.emit_clicked();
     assert!(sent.borrow().contains(&(
-        StructuredListSurface::EditTimeline as u8,
+        StructuredListSurface::EditTimeline.to_wire(),
         21,
         b"review_file".to_vec(),
         2
@@ -1028,7 +1028,7 @@ fn exercise_surfaces() {
     refocused.emit_clicked();
     assert!(
         sent.borrow().contains(&(
-            StructuredListSurface::Observatory as u8,
+            StructuredListSurface::Observatory.to_wire(),
             101,
             b"inspect".to_vec(),
             3
@@ -1084,7 +1084,7 @@ fn exercise_surfaces() {
         "q inside Observatory should dispatch its close hint"
     );
     assert!(sent.borrow().contains(&(
-        StructuredListSurface::Observatory as u8,
+        StructuredListSurface::Observatory.to_wire(),
         102,
         b"close".to_vec(),
         0
@@ -1364,7 +1364,7 @@ fn exercise_surfaces() {
         .expect("offer 151 Close button");
     new_close_btn.emit_clicked();
     assert!(sent.borrow().contains(&(
-        StructuredListSurface::Observatory as u8,
+        StructuredListSurface::Observatory.to_wire(),
         151,
         b"close".to_vec(),
         0
@@ -1642,7 +1642,7 @@ fn exercise_surfaces() {
     moved_btn.emit_clicked();
     assert!(
         sent.borrow().contains(&(
-            StructuredListSurface::Observatory as u8,
+            StructuredListSurface::Observatory.to_wire(),
             351,
             b"inspect".to_vec(),
             38
