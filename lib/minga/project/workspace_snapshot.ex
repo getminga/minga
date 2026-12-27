@@ -10,7 +10,14 @@ defmodule Minga.Project.WorkspaceSnapshot do
   alias Minga.Project.Root
 
   @enforce_keys [:root, :activation_id, :files, :rebuilding?]
-  defstruct [:root, :activation_id, :files, :rebuilding?, inventory_error: nil]
+  defstruct [
+    :root,
+    :activation_id,
+    :files,
+    :rebuilding?,
+    file_set: MapSet.new(),
+    inventory_error: nil
+  ]
 
   @typedoc "A monotonic identity assigned to one explicit workspace activation."
   @type activation_id :: pos_integer()
@@ -20,6 +27,7 @@ defmodule Minga.Project.WorkspaceSnapshot do
           root: Root.t(),
           activation_id: activation_id(),
           files: [String.t()],
+          file_set: MapSet.t(String.t()),
           rebuilding?: boolean(),
           inventory_error: String.t() | nil
         }
@@ -31,6 +39,7 @@ defmodule Minga.Project.WorkspaceSnapshot do
       root: root,
       activation_id: System.unique_integer([:monotonic, :positive]),
       files: [],
+      file_set: MapSet.new(),
       rebuilding?: false
     }
   end
@@ -38,7 +47,7 @@ defmodule Minga.Project.WorkspaceSnapshot do
   @doc "Clears cached inventory before discovery starts."
   @spec invalidate(t()) :: t()
   def invalidate(%__MODULE__{} = snapshot) do
-    %{snapshot | files: [], rebuilding?: false}
+    %{snapshot | files: [], file_set: MapSet.new(), rebuilding?: false}
   end
 
   @doc "Marks discovery as running for this workspace."
@@ -50,8 +59,26 @@ defmodule Minga.Project.WorkspaceSnapshot do
   @doc "Installs one completed workspace-relative inventory atomically."
   @spec complete_rebuild(t(), [String.t()]) :: t()
   def complete_rebuild(%__MODULE__{} = snapshot, files) when is_list(files) do
-    %{snapshot | files: files, rebuilding?: false, inventory_error: nil}
+    %{
+      snapshot
+      | files: files,
+        file_set: MapSet.new(files, &normalize_path/1),
+        rebuilding?: false,
+        inventory_error: nil
+    }
   end
+
+  @doc "Returns true when `path` is present in this snapshot's cached inventory."
+  @spec known_file?(t() | nil, String.t()) :: boolean()
+  def known_file?(nil, _path), do: false
+
+  def known_file?(%__MODULE__{file_set: file_set}, path) when is_binary(path) do
+    MapSet.member?(file_set, normalize_path(path))
+  end
+
+  @spec normalize_path(String.t()) :: String.t()
+  defp normalize_path("./" <> rest), do: normalize_path(rest)
+  defp normalize_path(path), do: path
 
   @doc "Records a failed discovery while retaining the last installed inventory."
   @spec fail_rebuild(t(), String.t()) :: t()

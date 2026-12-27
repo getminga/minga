@@ -21,7 +21,7 @@ extension AgentPromptPresentationTests {
         #expect(try idle[0].help().string() == "Send (↩)")
         #expect(try !idle[0].isDisabled())
         try idle[0].tap()
-        #expect(actions == [.submit])
+        #expect(actions == [.submit(generation: 42, offer: 0)])
         state.update(visible: true, status: .thinking, model: "", thinkingLevel: "", prompt: state.prompt, promptLineCount: state.promptLineCount, promptCursorLine: state.promptCursorLine, promptCursorCol: state.promptCursorCol, promptMode: mode, promptVisibleRows: 2, promptCompletion: nil, stopTarget: target, promptPresentation: 42, queueTarget: queue)
         // While Minga works, Send queues the draft for after the turn and Stop stops it.
         let active = try control.inspect().findAll(ViewType.Button.self)
@@ -30,7 +30,7 @@ extension AgentPromptPresentationTests {
         #expect(try active.map { try $0.isDisabled() } == [false, false])
         try active[0].tap()
         try active[1].tap()
-        #expect(actions == [.submit, .queue(followUp: true, target: queue), .abort(target)])
+        #expect(actions == [.submit(generation: 42, offer: 0), .queue(generation: 42, offer: 0, followUp: true, target: queue), .abort(target)])
         state.prompt = ""
         let empty = try control.inspect().findAll(ViewType.Button.self)
         #expect(try empty.map { try $0.accessibilityLabel().string() } == ["Stop"])
@@ -54,7 +54,7 @@ extension AgentPromptPresentationTests {
         let send = try control.inspect().findAll(ViewType.Button.self)[0]
         #expect(!send.isDisabled())
         try send.tap()
-        #expect(actions == [.submit])
+        #expect(actions == [.submit(generation: 7, offer: 0)])
     }
 
     @Test("Continue stays enabled for an empty draft and acts on the stopped request")

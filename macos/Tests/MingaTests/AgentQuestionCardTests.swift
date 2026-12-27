@@ -87,7 +87,7 @@ struct AgentQuestionCardTests {
         }
         #expect(!send.isDisabled())
         try send.tap()
-        #expect(recorder.actions == [.queue(followUp: false, target: target)])
+        #expect(recorder.actions == [.queue(generation: 42, offer: 0, followUp: false, target: target)])
         #expect(state.prompt == "unfinished draft")
         #expect(state.promptFocused)
 

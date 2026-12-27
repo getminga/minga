@@ -2286,7 +2286,7 @@ public enum Wire {
 
     /// Inline completion popup for the agent prompt (mention or slash command).
     /// The BEAM sends at most 8 rows around the selection, then an optional quiet note ("+N more" or "Type to search files").
-    public struct PromptCompletion: Sendable {
+    public struct PromptCompletion: Sendable, Equatable {
         /// One row: `name` leads, `detail` follows in the secondary colour (a file's directory or a command's description), `tag` sits on the right ("open", "edited" or "M" on a file, "current" on the thinking level in use), and `id` is what a click sends back.
         public struct Candidate: Sendable, Equatable {
             public let name: String
