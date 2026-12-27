@@ -274,6 +274,16 @@ defmodule MingaEditor.Frontend.Capabilities do
 
   def supports_presented_wait?(%__MODULE__{}), do: false
 
+  @doc "Returns true when the frontend handles native file-location actions (Reveal, Open in Terminal)."
+  @spec supports_file_location_actions?(t()) :: boolean()
+  def supports_file_location_actions?(%__MODULE__{
+        frontend_type: :native_gui,
+        platform: :macos
+      }),
+      do: true
+
+  def supports_file_location_actions?(%__MODULE__{}), do: false
+
   @doc "Returns the safe production width oracle, monospace for now."
   @spec width_oracle(t()) :: WidthOracle.t()
   def width_oracle(%__MODULE__{}), do: %Monospace{}

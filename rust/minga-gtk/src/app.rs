@@ -30,7 +30,9 @@ use minga_gtk::surface::{
     task_review, tasks_drawer, which_key,
 };
 use minga_model::Model;
-use minga_model::connection::{Connection, Delivery, Handled, Step, TransportEnd};
+use minga_model::connection::{
+    Connection, Delivery, FailureCause, Handled, Step, TransactionLimits, TransportEnd,
+};
 use minga_model::design_tokens::ColorRole;
 use minga_model::model::Theme;
 use minga_wire::Command;
@@ -41,7 +43,7 @@ use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
 use minga_wire::outbound::{
     ActMenuAction, ApplicationQuitRequest, Capabilities, CapabilitiesV3, FrontendForeground,
     GuiAction, LogMessage, Outbound, Ready, ReadyBody, Resize, SubagentPeekAction,
-    TasksDrawerInput, TextCommit, WindowRefMiss,
+    TasksDrawerInput, TextCommit,
 };
 
 use crate::window::MingaWindow;
@@ -607,7 +609,9 @@ impl Shell {
         if self.halted.get() {
             return Handled::with_effects(None, Box::new(|| {}));
         }
-        if let Delivery::Failed(failure) = &item {
+        if let Delivery::Failed(failure) = &item
+            && !matches!(failure.cause, FailureCause::ResourcePolicy)
+        {
             let msg = format!("{:?}", failure.cause);
             glib::g_warning!("minga", "could not decode from the BEAM: {msg}");
             self.storyboard_stats.borrow_mut().decode_failures.push(msg);
@@ -624,14 +628,10 @@ impl Shell {
             model.committed().identity().is_some() || !model.committed().windows().is_empty()
         };
         let chrome = self.chrome.borrow().clone();
-        let mut missed_window_ref = None;
-        let (raw_status, staged) = self
+        let (status, staged) = self
             .model
             .borrow_mut()
-            .handle_checked(&item, |next, frame| {
-                chrome.stage_recording_miss(next, frame, &mut missed_window_ref)
-            });
-        let status = resolve_frame_status(raw_status, missed_window_ref);
+            .handle_checked(&item, |next, frame| chrome.stage(next, frame));
         if let Some(Outbound::FrameRejected(rejected)) = &status {
             let message = format!(
                 "minga-gtk rejected frame {} of generation {}: reason {}",
@@ -1240,6 +1240,20 @@ impl Shell {
             ) {
                 return propagation;
             }
+            if !shell.committed_owner_blocks_panel_focus()
+                && let Some(propagation) = drawers::route_query_entry_key_press(
+                    &shell.list_drawers,
+                    || {
+                        if let Some(view) = shell.editor.active_view() {
+                            view.grab_focus();
+                        }
+                    },
+                    keyval,
+                    state,
+                )
+            {
+                return propagation;
+            }
             if let Some(propagation) = panels::route_panel_key_press(
                 shell.sidebar_panel.as_deref(),
                 shell.edit_timeline_panel.as_deref(),
@@ -1582,7 +1596,7 @@ fn gtk_capabilities() -> Capabilities {
         text_rendering: 1,
         semantic_ui: 1,
         resource_policy_version: 1,
-        max_frame_bytes: minga_wire::MAX_PACKET_BYTES as u32,
+        max_frame_bytes: TransactionLimits::DEFAULT.wire_bytes as u32,
         max_frame_commands: MAX_FRAME_COMMANDS as u32,
         max_window_rows: MAX_WINDOW_ROWS as u32,
         v3: Some(CapabilitiesV3 {
@@ -1622,25 +1636,6 @@ fn apply_reset_probe_state(model: &mut Model, resync: &mut ResyncState, halted: 
     model.reset_connection();
     resync.clear();
     halted.set(false);
-}
-
-fn resolve_frame_status(
-    raw_status: Option<Outbound>,
-    missed_window_ref: Option<u16>,
-) -> Option<Outbound> {
-    match (raw_status, missed_window_ref) {
-        (Some(Outbound::FrameRejected(rejected)), Some(window_id))
-            if rejected.reason == FrameRejectionReason::MissingWindowReference.to_wire() =>
-        {
-            Some(Outbound::WindowRefMiss(WindowRefMiss {
-                generation: rejected.generation,
-                frame_seq: rejected.frame_seq,
-                last_applied_frame_seq: rejected.last_applied_frame_seq,
-                window_id,
-            }))
-        }
-        (status, _) => status,
-    }
 }
 
 fn delivery_generation(item: &Delivery) -> Option<u32> {
@@ -1865,6 +1860,7 @@ mod tests {
     use super::*;
     use minga_gtk::overlay::{ResyncKeyAction, resync_key_action};
     use minga_wire::generated::messages::GuiFocusOwner;
+    use minga_wire::outbound::WindowRefMiss;
 
     #[test]
     fn focus_owner_blocks_panel_focus_for_prompts_modals_and_non_editor_responders() {
@@ -2000,38 +1996,6 @@ mod tests {
             },
         );
         assert!(recorded.borrow().is_empty());
-    }
-
-    #[test]
-    fn resolve_frame_status_translates_gui_task_review_delta_ref_miss() {
-        let rejected = Outbound::FrameRejected(minga_wire::outbound::FrameRejected {
-            generation: 2,
-            frame_seq: 9,
-            last_applied_frame_seq: 8,
-            reason: FrameRejectionReason::MissingWindowReference.to_wire(),
-            disposition: FrameRejectionDisposition::RetryableRecovery.to_wire(),
-        });
-        assert_eq!(
-            resolve_frame_status(Some(rejected.clone()), Some(7)),
-            Some(Outbound::WindowRefMiss(WindowRefMiss {
-                generation: 2,
-                frame_seq: 9,
-                last_applied_frame_seq: 8,
-                window_id: 7,
-            }))
-        );
-        assert_eq!(
-            resolve_frame_status(Some(rejected), None),
-            Some(Outbound::FrameRejected(
-                minga_wire::outbound::FrameRejected {
-                    generation: 2,
-                    frame_seq: 9,
-                    last_applied_frame_seq: 8,
-                    reason: FrameRejectionReason::MissingWindowReference.to_wire(),
-                    disposition: FrameRejectionDisposition::RetryableRecovery.to_wire(),
-                }
-            ))
-        );
     }
 
     #[test]

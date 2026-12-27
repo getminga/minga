@@ -1,0 +1,818 @@
+defmodule MingaEditor.UI.Picker.PickerActMenusTest do
+  use ExUnit.Case, async: true
+
+  alias Minga.Project
+  alias Minga.Project.Root
+  alias MingaEditor.Frontend.Capabilities
+  alias MingaEditor.Frontend.Emit.Context, as: EmitContext
+  alias MingaEditor.PickerUI
+  alias MingaEditor.PromptUI
+  alias MingaEditor.RenderModel.UI.PickerBuilder
+  alias MingaEditor.Shell.Traditional.ActMenu
+  alias MingaEditor.Shell.Traditional.ActMenuWorkflow
+  alias MingaEditor.Shell.Traditional.ModalWorkflow
+  alias MingaEditor.State.ModalOverlay.Picker, as: PickerPayload
+  alias MingaEditor.State.Picker, as: PickerState
+  alias MingaEditor.UI.Picker
+  alias MingaEditor.UI.Picker.AgentChangesSource
+  alias MingaEditor.UI.Picker.AgentDraftAttachmentSource
+  alias MingaEditor.UI.Picker.AgentRetainedOutputSource
+  alias MingaEditor.UI.Picker.AgentSessionSource
+  alias MingaEditor.UI.Picker.BufferAllSource
+  alias MingaEditor.UI.Picker.BufferSource
+  alias MingaEditor.UI.Picker.CodeActionSource
+  alias MingaEditor.UI.Picker.CommandSource
+  alias MingaEditor.UI.Picker.Context
+  alias MingaEditor.UI.Picker.DirectorySource
+  alias MingaEditor.UI.Picker.ExtensionSource
+  alias MingaEditor.UI.Picker.FileSource
+  alias MingaEditor.UI.Picker.FilesystemCandidate
+  alias MingaEditor.UI.Picker.HelpSource
+  alias MingaEditor.UI.Picker.IndentOptionSource
+  alias MingaEditor.UI.Picker.Item
+  alias MingaEditor.UI.Picker.JumpListSource
+  alias MingaEditor.UI.Picker.LanguageSource
+  alias MingaEditor.UI.Picker.LocationSource
+  alias MingaEditor.UI.Picker.OptionSource
+  alias MingaEditor.UI.Picker.ProjectFileCandidate
+  alias MingaEditor.UI.Picker.ProjectRemoveSource
+  alias MingaEditor.UI.Picker.ProjectSearchSource
+  alias MingaEditor.UI.Picker.ProjectSource
+  alias MingaEditor.UI.Picker.RecentFileSource
+  alias MingaEditor.UI.Picker.RemoteServerSource
+  alias MingaEditor.UI.Picker.Source
+  alias MingaEditor.UI.Picker.Sources.Diagnostics
+  alias MingaEditor.UI.Picker.SwitcherSections
+  alias MingaEditor.UI.Picker.SwitcherSource
+  alias MingaEditor.UI.Picker.SymbolSource
+  alias MingaEditor.UI.Picker.ThemeSource
+  alias MingaEditor.UI.Picker.ThinkingLevelSource
+  alias MingaEditor.UI.Picker.TodoSearchSource
+  alias MingaEditor.UI.Picker.WorkspaceSymbolSource
+  alias MingaEditor.UI.Prompt.ProjectRemoveConfirm
+  alias MingaEditor.RenderPipeline.TestHelpers
+
+  @ctrl MingaEditor.Input.mod_ctrl()
+
+  defp open_custom_picker(state, source, items) do
+    picker_state =
+      %PickerState{picker: Picker.new(items, title: Source.title(source)), source: source}
+      |> PickerState.begin_query_session()
+
+    ModalWorkflow.open(state, {:picker, PickerPayload.new(picker_state)})
+  end
+
+  defp build_picker_model(state) do
+    state
+    |> EmitContext.from_editor_state()
+    |> PickerBuilder.build()
+  end
+
+  describe "ProjectSource (SPC p p)" do
+    test "displays ~-collapsed paths, marks the active project, and uses switch as confirm verb" do
+      dir = Minga.Test.TempDir.create!()
+      on_exit(fn -> File.rm_rf!(dir) end)
+      project_a = Path.join(dir, "alpha")
+      project_b = Path.join(dir, "beta")
+      File.mkdir_p!(project_a)
+      File.mkdir_p!(project_b)
+
+      options = start_supervised!({Minga.Config.Options, name: nil})
+      {:ok, false} = Minga.Config.Options.set(options, :persist_known_projects, false)
+
+      server =
+        start_supervised!(
+          {Project, name: nil, subscribe: false, command_frecency: %{}, options_server: options},
+          id: make_ref()
+        )
+
+      {:ok, root_a} = Root.directory(project_a)
+      {:ok, root_b} = Root.directory(project_b)
+      :ok = Project.add(server, root_a.path)
+      :ok = Project.add(server, root_b.path)
+
+      base = TestHelpers.base_state()
+
+      state = %{
+        base
+        | interaction: %{base.interaction | project_server: server},
+          frontend: %{
+            base.frontend
+            | capabilities: Capabilities.for_backend(:gui)
+          }
+      }
+
+      ctx = %{Context.from_editor_state(state) | project_root: root_b.path}
+      items = ProjectSource.candidates(ctx)
+
+      assert [active_item, other_item] = items
+      assert active_item.id == root_b.path
+      assert active_item.active == true
+      assert active_item.group == "Active project"
+      assert other_item.id == root_a.path
+      assert other_item.active == false
+      assert other_item.group == "Other projects"
+
+      assert ProjectSource.collapse_home("/Users/alice/code/minga", "/Users/alice") ==
+               "~/code/minga"
+
+      assert ProjectSource.collapse_home("/Users/alice", "/Users/alice") == "~"
+      assert ProjectSource.collapse_home("/opt/minga", "/Users/alice") == "/opt/minga"
+      assert Source.confirm_word(ProjectSource) == "switch"
+
+      opened = open_custom_picker(state, ProjectSource, items)
+      model = build_picker_model(opened)
+      assert {"↩", "switch"} in model.hints
+      assert {"⌃.", "actions"} in model.hints
+    end
+
+    test "offers file-location actions only on macOS and omits them on GTK and TUI" do
+      dir = Minga.Test.TempDir.create!()
+      on_exit(fn -> File.rm_rf!(dir) end)
+      project_a = Path.join(dir, "alpha")
+      File.mkdir_p!(project_a)
+
+      options = start_supervised!({Minga.Config.Options, name: nil})
+      {:ok, false} = Minga.Config.Options.set(options, :persist_known_projects, false)
+
+      server =
+        start_supervised!(
+          {Project, name: nil, subscribe: false, command_frecency: %{}, options_server: options},
+          id: make_ref()
+        )
+
+      {:ok, root_a} = Root.directory(project_a)
+      :ok = Project.add(server, root_a.path)
+
+      base = TestHelpers.base_state()
+
+      for {backend, expect_native?} <- [{:gui, true}, {:gtk, false}, {:tui, false}] do
+        caps = Capabilities.for_backend(backend)
+        assert Capabilities.supports_file_location_actions?(caps) == expect_native?
+
+        state = %{
+          base
+          | interaction: %{base.interaction | project_server: server},
+            frontend: %{base.frontend | capabilities: caps}
+        }
+
+        [item] = ProjectSource.candidates(Context.from_editor_state(state))
+        actions = ProjectSource.actions(item)
+        action_ids = Enum.map(actions, &elem(&1, 1))
+
+        assert :reveal in action_ids == expect_native?, inspect(backend)
+        assert :terminal in action_ids == expect_native?, inspect(backend)
+      end
+
+      mac_gui =
+        ProjectSource.project_actions(file_location_actions?: true, os_type: {:unix, :darwin})
+
+      linux_gui =
+        ProjectSource.project_actions(file_location_actions?: true, os_type: {:unix, :linux})
+
+      tui =
+        ProjectSource.project_actions(file_location_actions?: false, os_type: {:unix, :darwin})
+
+      assert mac_gui == [
+               {"Switch to project", :switch},
+               {"Open project home", :open_home},
+               {"Copy path", :copy_path},
+               {"Reveal in Finder", :reveal},
+               {"Open in Terminal", :terminal},
+               {"Remove from known projects", :remove}
+             ]
+
+      assert Enum.member?(linux_gui, {"Reveal in File Manager", :reveal})
+      assert Enum.member?(linux_gui, {"Open in Terminal", :terminal})
+
+      assert tui == [
+               {"Switch to project", :switch},
+               {"Open project home", :open_home},
+               {"Copy path", :copy_path},
+               {"Remove from known projects", :remove}
+             ]
+    end
+
+    test "opening Act Menu puts Switch first, Remove last (destructive, never preselected), and confirming removes from known projects without deleting files" do
+      dir = Minga.Test.TempDir.create!()
+      on_exit(fn -> File.rm_rf!(dir) end)
+      project_a = Path.join(dir, "keep_me_on_disk")
+      sentinel = Path.join(project_a, "README.md")
+      File.mkdir_p!(project_a)
+      File.write!(sentinel, "do not delete")
+
+      options = start_supervised!({Minga.Config.Options, name: nil})
+      {:ok, false} = Minga.Config.Options.set(options, :persist_known_projects, false)
+
+      server =
+        start_supervised!(
+          {Project, name: nil, subscribe: false, command_frecency: %{}, options_server: options},
+          id: make_ref()
+        )
+
+      {:ok, root_a} = Root.directory(project_a)
+      :ok = Project.add(server, root_a.path)
+
+      base = TestHelpers.base_state()
+
+      state = %{
+        base
+        | interaction: %{base.interaction | project_server: server},
+          frontend: %{
+            base.frontend
+            | capabilities: Capabilities.for_backend(:gui)
+          }
+      }
+
+      item = %Item{id: root_a.path, label: "keep_me_on_disk", meta: %{gui?: true}}
+      opened = open_custom_picker(state, ProjectSource, [item])
+      menu_state = PickerUI.handle_key(opened, ?., @ctrl)
+      menu = ActMenuWorkflow.current(menu_state) |> ActMenu.model()
+
+      assert [%{label: "Switch to project", key: "↩"}] = menu.lead
+      assert menu.selected == hd(menu.lead).id
+
+      remove_row = List.last(menu.rows)
+      assert remove_row.label == "Remove from known projects"
+      assert remove_row.destructive? == true
+
+      prompted = ActMenuWorkflow.click(menu_state, menu.id, remove_row.id)
+
+      assert {:prompt, %{prompt_ui: %{handler: ProjectRemoveConfirm, context: %{path: path}}}} =
+               prompted.shell_runtime.state.modal
+
+      assert path == root_a.path
+
+      {typed, _} = PromptUI.handle_key(prompted, ?y, 0)
+      {confirmed, _} = PromptUI.handle_key(typed, 13, 0)
+      refute root_a.path in Project.known_projects(server)
+      assert File.exists?(sentinel)
+      assert confirmed.shell_runtime.state.notice.message == "Removed project: #{root_a.path}"
+    end
+  end
+
+  describe "single-action picker Act Menu suppression" do
+    test "single-action pickers omit ⌃. actions and ignore ⌃. and right-click" do
+      state = TestHelpers.base_state()
+
+      for source <- [
+            ThemeSource,
+            LanguageSource,
+            IndentOptionSource,
+            OptionSource,
+            ThinkingLevelSource,
+            CodeActionSource,
+            HelpSource
+          ] do
+        item = %Item{id: :one, label: "Item one"}
+        opened = open_custom_picker(state, source, [item])
+        model = build_picker_model(opened)
+
+        refute Enum.any?(model.hints, &(elem(&1, 1) == "actions")),
+               "#{inspect(source)} should omit actions hint, got #{inspect(model.hints)}"
+
+        after_key = PickerUI.handle_key(opened, ?., @ctrl)
+        assert ActMenuWorkflow.current(after_key) == nil, inspect(source)
+
+        after_click =
+          PickerUI.open_act_menu(opened, model.activation_generation, model.selected_item_id)
+
+        assert ActMenuWorkflow.current(after_click) == nil, inspect(source)
+      end
+    end
+
+    test "mixed pickers suppress Act Menu on single-action rows and offer it on multi-action rows" do
+      state = TestHelpers.base_state()
+
+      local_item = %Item{id: :local, label: "Local"}
+
+      remote_item = %Item{
+        id: {:remote, "basement"},
+        label: "basement",
+        meta: %{status: :connected}
+      }
+
+      remote_opened = open_custom_picker(state, RemoteServerSource, [local_item, remote_item])
+      local_model = build_picker_model(remote_opened)
+      refute Enum.any?(local_model.hints, &(elem(&1, 1) == "actions"))
+      assert ActMenuWorkflow.current(PickerUI.handle_key(remote_opened, ?., @ctrl)) == nil
+
+      moved = PickerUI.handle_key(remote_opened, ?j, @ctrl)
+      remote_model = build_picker_model(moved)
+      assert {"⌃.", "actions"} in remote_model.hints
+      assert ActMenuWorkflow.current(PickerUI.handle_key(moved, ?., @ctrl)) != nil
+    end
+  end
+
+  describe "SwitcherSource (SPC ,)" do
+    test "shows ⌃. actions in header hints and offers Close buffer and Copy relative path" do
+      state = TestHelpers.base_state(content: "hello")
+      buf = state.workspace.buffers.active
+
+      buf_item = %Item{id: {:buffer, buf}, label: "[no file]"}
+      file_item = %Item{id: {:file, "/tmp/demo/lib/a.ex"}, label: "a.ex", group: "Recent"}
+
+      pinned_item = %Item{
+        id: {:file, "/tmp/demo/lib/b.ex"},
+        label: "b.ex",
+        group: SwitcherSections.pinned_group()
+      }
+
+      assert SwitcherSource.actions(buf_item) == [
+               {"Open", :open},
+               {"Open in a split", :open_split},
+               {"Close buffer", :kill}
+             ]
+
+      assert SwitcherSource.actions(file_item) == [
+               {"Open", :open},
+               {"Open in a split", :open_split},
+               {"Pin", :toggle_pin},
+               {"Copy relative path", :copy_relative}
+             ]
+
+      assert SwitcherSource.actions(pinned_item) == [
+               {"Open", :open},
+               {"Open in a split", :open_split},
+               {"Unpin", :toggle_pin},
+               {"Copy relative path", :copy_relative}
+             ]
+
+      opened = open_custom_picker(state, SwitcherSource, [buf_item, file_item])
+      model = build_picker_model(opened)
+      assert model.presentation == :switcher
+      assert {"⌃.", "actions"} in model.hints
+    end
+
+    test "Close buffer preserves dirty untitled buffers and closes clean buffers" do
+      state = TestHelpers.base_state(content: "")
+      dirty_buf = state.workspace.buffers.active
+      :ok = Minga.Buffer.insert_text(dirty_buf, "unsaved draft text")
+      assert Minga.Buffer.dirty?(dirty_buf)
+
+      dirty_item = %Item{id: {:buffer, dirty_buf}, label: "[no file]"}
+      after_dirty = SwitcherSource.on_action(:kill, dirty_item, state)
+
+      assert Process.alive?(dirty_buf)
+      assert dirty_buf in after_dirty.workspace.buffers.list
+      assert Minga.Buffer.content(dirty_buf) == "unsaved draft text"
+
+      assert after_dirty.shell_runtime.state.notice.message ==
+               "Could not close buffer: save unsaved changes first"
+
+      clean_state = TestHelpers.base_state(content: "clean")
+      clean_buf = clean_state.workspace.buffers.active
+      refute Minga.Buffer.dirty?(clean_buf)
+
+      clean_item = %Item{id: {:buffer, clean_buf}, label: "[no file]"}
+      after_clean = SwitcherSource.on_action(:kill, clean_item, clean_state)
+
+      refute clean_buf in after_clean.workspace.buffers.list
+    end
+  end
+
+  describe "confirm_word/0 propagation" do
+    test "picker builder uses Source.confirm_word/2 instead of hardcoded branches" do
+      state = TestHelpers.base_state()
+
+      for {source, expected_word} <- [
+            {ProjectSource, "switch"},
+            {CommandSource, "run"},
+            {ThemeSource, "apply"},
+            {LanguageSource, "apply"},
+            {ProjectRemoveSource, "remove"},
+            {OptionSource, "describe"},
+            {BufferSource, "switch"},
+            {FileSource, "open"}
+          ] do
+        opened = open_custom_picker(state, source, [%Item{id: :one, label: "One"}])
+        model = build_picker_model(opened)
+
+        assert {"↩", expected_word} in model.hints,
+               "expected #{inspect(source)} confirm hint to be #{expected_word}, got #{inspect(model.hints)}"
+      end
+    end
+  end
+
+  describe "item-level secondary actions across picker sources" do
+    @tag :tmp_dir
+    test "file, directory, buffer, search/location, and utility sources offer real secondary actions",
+         %{tmp_dir: tmp_dir} do
+      {:ok, root} = Root.directory(tmp_dir)
+      {:ok, pfc} = ProjectFileCandidate.new(root, "lib/foo.ex", 1)
+      file_item = %Item{id: pfc, label: "foo.ex", meta: %{pinned?: false}}
+      pinned_file_item = %Item{id: pfc, label: "foo.ex", meta: %{pinned?: true}}
+
+      assert FileSource.actions(file_item) == [
+               {"Open", :open},
+               {"Open in split", :open_split},
+               {"Pin", :toggle_pin},
+               {"Copy path", :copy_path},
+               {"Copy relative path", :copy_relative}
+             ]
+
+      assert RecentFileSource.actions(pinned_file_item) == [
+               {"Open", :open},
+               {"Open in split", :open_split},
+               {"Unpin", :toggle_pin},
+               {"Copy path", :copy_path},
+               {"Copy relative path", :copy_relative}
+             ]
+
+      fs_file = %Item{
+        id: FilesystemCandidate.new(make_ref(), tmp_dir, Path.join(tmp_dir, "a.ex"), :file),
+        label: "a.ex",
+        meta: %{file_location_actions?: true}
+      }
+
+      dir_actions = DirectorySource.actions(fs_file)
+      assert {"Open", :open} in dir_actions
+      assert {"Open in split", :open_split} in dir_actions
+      assert {"Copy path", :copy_path} in dir_actions
+      assert {"Copy relative path", :copy_relative} in dir_actions
+      assert Enum.any?(dir_actions, &(elem(&1, 1) == :reveal))
+
+      gtk_fs_file = %{fs_file | meta: %{file_location_actions?: false}}
+      refute Enum.any?(DirectorySource.actions(gtk_fs_file), &(elem(&1, 1) == :reveal))
+
+      assert BufferSource.actions(%Item{id: {:buffer, self()}, label: "a.ex"}) == [
+               {"Switch", :switch},
+               {"Open in split", :open_split},
+               {"Kill", :kill}
+             ]
+
+      assert BufferAllSource.actions(%Item{id: {:buffer, self()}, label: "a.ex"}) == [
+               {"Switch", :switch},
+               {"Open in split", :open_split},
+               {"Kill", :kill}
+             ]
+
+      expected_loc = [
+        {"Open", :open},
+        {"Open in split", :open_split},
+        {"Copy file:line", :copy_location}
+      ]
+
+      assert ProjectSearchSource.actions(%Item{id: %{file: "/a.ex", line: 1}, label: "a.ex:1"}) ==
+               expected_loc
+
+      assert LocationSource.actions(%Item{id: {"/a.ex", 0, 0}, label: "a.ex:1:1"}) == expected_loc
+
+      assert TodoSearchSource.actions(%Item{id: %{path: "/a.ex", line: 3}, label: "a.ex:3"}) ==
+               expected_loc
+
+      assert WorkspaceSymbolSource.actions(%Item{id: {"/a.ex", 2, 0}, label: "Foo"}) ==
+               expected_loc
+
+      assert SymbolSource.actions(%Item{id: {{:origin, :m}, {4, 0}}, label: "bar"}) ==
+               expected_loc
+
+      assert JumpListSource.actions(%Item{id: {:origin, {self(), {1, 0}}}, label: "a.ex:2:1"}) ==
+               expected_loc
+
+      assert Diagnostics.actions(%Item{id: {self(), 1, 0}, label: "E 2:1"}) == expected_loc
+
+      assert CommandSource.actions(%Item{id: :save, label: "Save"}) == [
+               {"Run", :run},
+               {"Copy command name", :copy_name}
+             ]
+
+      assert ExtensionSource.actions(%Item{id: :my_ext, label: "my_ext"}) == [
+               {"Check for updates", :update},
+               {"Open config", :open_config}
+             ]
+
+      assert AgentChangesSource.actions(%Item{id: "/a.ex", label: "a.ex"}) == [
+               {"Review changes", :review},
+               {"Open file", :open},
+               {"Open in split", :open_split},
+               {"Copy path", :copy_path}
+             ]
+
+      assert AgentDraftAttachmentSource.actions(%Item{
+               id: {:page, {:new_task, make_ref()}, {make_ref(), 0, []}},
+               label: "snap"
+             }) == [{"Inspect snapshot", :inspect}, {"Remove attachment", :remove}]
+
+      retained_item = %Item{
+        id: {:copy, {:page, 0}},
+        label: "Copy bytes",
+        meta: %{
+          source: %{reference: %{bytes: 100}, selection: {:page, 0}},
+          copy: "hello",
+          view: "hello"
+        }
+      }
+
+      assert AgentRetainedOutputSource.actions(retained_item) == [
+               {"Copy output", :copy},
+               {"Open in scratch buffer", :open_buffer}
+             ]
+    end
+
+    test "AgentSessionSource shares Sessions Sidebar actions, omits cross-project Review, and routes background live Rename/Archive to live origin" do
+      local_session = %Item{
+        id: {"s1", {:disk, nil}},
+        label: "Fix auth",
+        meta: %{
+          session_action: %{
+            session_id: "s1",
+            title: "Fix auth",
+            project: "minga",
+            project_path: "/code/minga",
+            cross_project?: false,
+            archived?: false,
+            unreviewed?: true
+          }
+        }
+      }
+
+      cross_session = %Item{
+        id: {"s2", {:disk, nil}},
+        label: "Update dotfiles",
+        meta: %{
+          session_action: %{
+            session_id: "s2",
+            title: "Update dotfiles",
+            project: "dfiles",
+            project_path: "/code/dfiles",
+            cross_project?: true,
+            archived?: true,
+            unreviewed?: true
+          }
+        }
+      }
+
+      assert AgentSessionSource.actions(local_session) == [
+               {"Open session", :open},
+               {"Review changes", :review},
+               {"Rename", :rename},
+               {"Archive", :archive}
+             ]
+
+      # Cross-project sessions omit Review changes since reviewing requires switching projects first.
+      assert AgentSessionSource.actions(cross_session) == [
+               {"Peek read-only", :peek},
+               {"Switch to dfiles", :switch_project},
+               {"Rename", :rename},
+               {"Restore", :restore}
+             ]
+
+      # Background live session Rename resolves the live SessionOrganization origin rather than disk-only fallback.
+      bg_pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> Process.exit(bg_pid, :kill) end)
+
+      target =
+        MingaAgent.Session.ConnectionTarget.new(bg_pid, "bg-live-1", nil, make_ref())
+
+      base = TestHelpers.base_state()
+
+      bg_conv = %MingaEditor.State.Conversation{
+        id: "bg-live-1",
+        session: bg_pid,
+        ui: %MingaEditor.Agent.UIState{
+          connection: %{target: target, persistent_drafts?: true}
+        }
+      }
+
+      state = %{base | conversations: %{"bg-live-1" => bg_conv}}
+
+      bg_item = %Item{
+        id: {"bg-live-1", {:live, bg_pid}},
+        label: "Background session",
+        meta: %{
+          session_action: %{
+            session_id: "bg-live-1",
+            pid: bg_pid,
+            title: "Background session",
+            project: "minga",
+            project_path: "/code/minga",
+            cross_project?: false,
+            archived?: false,
+            unreviewed?: false
+          }
+        }
+      }
+
+      renamed = AgentSessionSource.on_action(:rename, bg_item, state)
+
+      assert {:prompt,
+              %{
+                prompt_ui: %{
+                  handler: MingaEditor.UI.Prompt.AgentSessionRename,
+                  context: %{target: ^target}
+                }
+              }} = renamed.shell_runtime.state.modal
+
+      assert MingaEditor.Agent.SessionOrganization.origin_current?(renamed, %{target: target})
+    end
+  end
+
+  describe "⌃V and Act Menu :open_split on SymbolSource and JumpListSource" do
+    test "SymbolSource focuses the new split at the target symbol while keeping the original pane at its original cursor" do
+      content = "line 0\nline 1\ndef target_fn, do: :ok\nline 3\n"
+      state = TestHelpers.base_state(content: content)
+      orig_win = state.workspace.windows.active
+      buf = state.workspace.buffers.active
+      origin = MingaEditor.Input.ParserQuery.origin(state, buf)
+      {_, focus_source} = origin.focus
+      item = %Item{id: {{focus_source, origin.marker}, {2, 4}}, label: "ƒ target_fn"}
+
+      # ⌃V (:picker_open_split)
+      opened = open_custom_picker(state, SymbolSource, [item])
+      after_ctrl_v = PickerUI.handle_key(opened, ?v, @ctrl)
+
+      assert map_size(after_ctrl_v.workspace.windows.map) == 2
+      new_win = after_ctrl_v.workspace.windows.active
+      assert new_win != orig_win
+      assert after_ctrl_v.workspace.windows.map[orig_win].cursor == {0, 0}
+      assert after_ctrl_v.workspace.windows.map[new_win].cursor == {2, 4}
+      assert Minga.Buffer.cursor(after_ctrl_v.workspace.buffers.active) == {2, 4}
+
+      # Act Menu :open_split
+      state2 = TestHelpers.base_state(content: content)
+      orig_win2 = state2.workspace.windows.active
+      buf2 = state2.workspace.buffers.active
+      origin2 = MingaEditor.Input.ParserQuery.origin(state2, buf2)
+      {_, focus_source2} = origin2.focus
+      item2 = %Item{id: {{focus_source2, origin2.marker}, {2, 4}}, label: "ƒ target_fn"}
+
+      opened2 = open_custom_picker(state2, SymbolSource, [item2])
+      menu_state = PickerUI.handle_key(opened2, ?., @ctrl)
+      menu = ActMenuWorkflow.current(menu_state) |> ActMenu.model()
+      split_row = Enum.find(menu.rows, &(&1.label == "Open in split"))
+      assert split_row != nil
+
+      after_menu = ActMenuWorkflow.click(menu_state, menu.id, split_row.id)
+      assert map_size(after_menu.workspace.windows.map) == 2
+      new_win2 = after_menu.workspace.windows.active
+      assert new_win2 != orig_win2
+      assert after_menu.workspace.windows.map[orig_win2].cursor == {0, 0}
+      assert after_menu.workspace.windows.map[new_win2].cursor == {2, 4}
+      assert Minga.Buffer.cursor(after_menu.workspace.buffers.active) == {2, 4}
+    end
+
+    test "JumpListSource focuses the new split at the target entry while keeping the original pane at its original cursor" do
+      content = "line 0\nline 1\nline 2\nline 3\n"
+      state = TestHelpers.base_state(content: content)
+      orig_win = state.workspace.windows.active
+      buf = state.workspace.buffers.active
+      origin = Source.capture_origin(state)
+      item = %Item{id: {origin, {buf, {3, 2}}}, label: "buf:4:3"}
+
+      # ⌃V (:picker_open_split)
+      opened = open_custom_picker(state, JumpListSource, [item])
+      after_ctrl_v = PickerUI.handle_key(opened, ?v, @ctrl)
+
+      assert map_size(after_ctrl_v.workspace.windows.map) == 2
+      new_win = after_ctrl_v.workspace.windows.active
+      assert new_win != orig_win
+      assert after_ctrl_v.workspace.windows.map[orig_win].cursor == {0, 0}
+      assert after_ctrl_v.workspace.windows.map[new_win].cursor == {3, 2}
+      assert Minga.Buffer.cursor(after_ctrl_v.workspace.buffers.active) == {3, 2}
+
+      # Act Menu :open_split
+      state2 = TestHelpers.base_state(content: content)
+      orig_win2 = state2.workspace.windows.active
+      buf2 = state2.workspace.buffers.active
+      origin2 = Source.capture_origin(state2)
+      item2 = %Item{id: {origin2, {buf2, {3, 2}}}, label: "buf:4:3"}
+
+      opened2 = open_custom_picker(state2, JumpListSource, [item2])
+      menu_state = PickerUI.handle_key(opened2, ?., @ctrl)
+      menu = ActMenuWorkflow.current(menu_state) |> ActMenu.model()
+      split_row = Enum.find(menu.rows, &(&1.label == "Open in split"))
+      assert split_row != nil
+
+      after_menu = ActMenuWorkflow.click(menu_state, menu.id, split_row.id)
+      assert map_size(after_menu.workspace.windows.map) == 2
+      new_win2 = after_menu.workspace.windows.active
+      assert new_win2 != orig_win2
+      assert after_menu.workspace.windows.map[orig_win2].cursor == {0, 0}
+      assert after_menu.workspace.windows.map[new_win2].cursor == {3, 2}
+      assert Minga.Buffer.cursor(after_menu.workspace.buffers.active) == {3, 2}
+    end
+
+    @tag :tmp_dir
+    test "ProjectSearchSource and LocationSource Open in split focus the new split on the target file while keeping the original pane unchanged",
+         %{tmp_dir: tmp_dir} do
+      target_file = Path.join(tmp_dir, "target.ex")
+      File.write!(target_file, "line 0\nline 1\ndef found_it, do: :ok\nline 3\n")
+
+      # ProjectSearchSource via Act Menu "Open in split"
+      state = TestHelpers.base_state(content: "original content\nsecond line\n")
+      orig_win = state.workspace.windows.active
+      orig_buf = state.workspace.buffers.active
+
+      search_item = %Item{
+        id: %{file: target_file, line: 3, col: 4, text: "def found_it, do: :ok"},
+        label: "target.ex:3"
+      }
+
+      opened = open_custom_picker(state, ProjectSearchSource, [search_item])
+      menu_state = PickerUI.handle_key(opened, ?., @ctrl)
+      menu = ActMenuWorkflow.current(menu_state) |> ActMenu.model()
+      split_row = Enum.find(menu.rows, &(&1.label == "Open in split"))
+      assert split_row != nil
+
+      after_search = ActMenuWorkflow.click(menu_state, menu.id, split_row.id)
+      assert map_size(after_search.workspace.windows.map) == 2
+      new_win = after_search.workspace.windows.active
+      assert new_win != orig_win
+      assert {:buffer, ^orig_buf} = after_search.workspace.windows.map[orig_win].content
+      assert after_search.workspace.windows.map[orig_win].cursor == {0, 0}
+
+      {:buffer, target_buf} = after_search.workspace.windows.map[new_win].content
+      assert target_buf != orig_buf
+      assert Minga.Buffer.file_path(target_buf) == target_file
+      assert Minga.Buffer.cursor(target_buf) == {2, 4}
+
+      # LocationSource via ⌃V (:picker_open_split)
+      state2 = TestHelpers.base_state(content: "original content\nsecond line\n")
+      orig_win2 = state2.workspace.windows.active
+      orig_buf2 = state2.workspace.buffers.active
+
+      loc_item = %Item{id: {target_file, 2, 4}, label: "target.ex:3:5"}
+      opened2 = open_custom_picker(state2, LocationSource, [loc_item])
+      after_loc = PickerUI.handle_key(opened2, ?v, @ctrl)
+
+      assert map_size(after_loc.workspace.windows.map) == 2
+      new_win2 = after_loc.workspace.windows.active
+      assert new_win2 != orig_win2
+      assert {:buffer, ^orig_buf2} = after_loc.workspace.windows.map[orig_win2].content
+      assert after_loc.workspace.windows.map[orig_win2].cursor == {0, 0}
+
+      {:buffer, target_buf2} = after_loc.workspace.windows.map[new_win2].content
+      assert target_buf2 != orig_buf2
+      assert Minga.Buffer.file_path(target_buf2) == target_file
+      assert Minga.Buffer.cursor(target_buf2) == {2, 4}
+    end
+  end
+
+  describe "AgentRetainedOutputSource Copy output confirmed-copy flow" do
+    test "Act Menu Copy output uses the confirmed-copy flow and keeps the picker open when copy fails" do
+      session_pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> Process.exit(session_pid, :kill) end)
+
+      target =
+        MingaAgent.Session.ConnectionTarget.new(session_pid, "ret-1", nil, make_ref())
+
+      base = TestHelpers.base_state()
+
+      state = %{
+        base
+        | workspace: %{
+            base.workspace
+            | agent_ui: %{
+                base.workspace.agent_ui
+                | connection: %{target: target, persistent_drafts?: true}
+              }
+          },
+          conversations: %{
+            "ret-1" => %MingaEditor.State.Conversation{
+              id: "ret-1",
+              session: session_pid,
+              ui: %{base.workspace.agent_ui | connection: %{target: target}}
+            }
+          },
+          last_conversation: "ret-1"
+      }
+
+      source_ctx = %{
+        origin: {"ret-1", target},
+        message_id: 1,
+        reference: %{bytes: 12, media_type: "text/plain"},
+        selection: {:page, 0}
+      }
+
+      item = %Item{
+        id: {:copy, {:page, 0}},
+        label: "Copy bytes 0–12 (end exclusive)",
+        meta: %{source: source_ctx, view: "retained txt", copy: "retained txt"}
+      }
+
+      picker_state =
+        %PickerState{
+          picker: Picker.new([item], title: AgentRetainedOutputSource.title()),
+          source: AgentRetainedOutputSource,
+          context: source_ctx,
+          load_status: :ready
+        }
+        |> PickerState.begin_query_session()
+
+      opened = ModalWorkflow.open(state, {:picker, PickerPayload.new(picker_state)})
+      menu_state = PickerUI.handle_key(opened, ?., @ctrl)
+      menu = ActMenuWorkflow.current(menu_state) |> ActMenu.model()
+      [%{id: copy_id, label: "Copy output"}] = menu.lead
+
+      # Without an effect scheduler, AgentRetainedOutputCopy.start fails scheduling and keeps the
+      # picker open rather than closing it or falsely claiming success.
+      after_copy = ActMenuWorkflow.click(menu_state, menu.id, copy_id)
+
+      assert {:picker, %{picker_ui: %{source: AgentRetainedOutputSource}}} =
+               after_copy.shell_runtime.state.modal
+
+      refute after_copy.shell_runtime.state.notice.message == "Copied retained output."
+    end
+  end
+end

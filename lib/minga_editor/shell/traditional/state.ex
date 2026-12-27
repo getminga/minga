@@ -25,6 +25,7 @@ defmodule MingaEditor.Shell.Traditional.State do
   alias MingaEditor.Shell.Traditional.Sidebars
   alias MingaEditor.Shell.Traditional.SpaceLeader
   alias MingaEditor.Shell.Traditional.ToolPrompts
+  alias MingaEditor.Shell.Traditional.ToolsDrawer
   alias MingaEditor.Shell.Traditional.YankFlash
   alias MingaEditor.State.Agent, as: AgentState
   alias MingaEditor.State.InlineAsk
@@ -54,6 +55,7 @@ defmodule MingaEditor.Shell.Traditional.State do
           diagnostics_drawer: DiagnosticsDrawer.t() | nil,
           quickfix_drawer: QuickfixDrawer.t() | nil,
           extensions_drawer: ExtensionsDrawer.t() | nil,
+          tools_drawer: ToolsDrawer.t() | nil,
           install_output_drawer: InstallOutputDrawer.t() | nil,
           sidebars: Sidebars.t(),
           tab_bar: TabBar.t() | nil,
@@ -77,6 +79,7 @@ defmodule MingaEditor.Shell.Traditional.State do
             diagnostics_drawer: nil,
             quickfix_drawer: nil,
             extensions_drawer: nil,
+            tools_drawer: nil,
             install_output_drawer: nil,
             sidebars: %Sidebars{},
             tab_bar: nil,
@@ -476,6 +479,29 @@ defmodule MingaEditor.Shell.Traditional.State do
   @spec close_extensions_drawer(t(), OutputDrawer.offer() | nil) :: t()
   def close_extensions_drawer(%__MODULE__{} = state, revealed_offer),
     do: %{close_drawer(state, :extensions, revealed_offer) | extensions_drawer: nil}
+
+  @doc "Returns the Tools drawer's presentation state only while it is on screen."
+  @spec tools_drawer(t()) :: ToolsDrawer.t() | nil
+  def tools_drawer(%__MODULE__{} = state) do
+    if Drawers.showing?(state.drawers, :tools), do: state.tools_drawer
+  end
+
+  @doc "Shows `drawer` in the Tools drawer with the keyboard."
+  @spec open_tools_drawer(t(), ToolsDrawer.t()) :: t()
+  def open_tools_drawer(%__MODULE__{} = state, %ToolsDrawer{} = drawer),
+    do: %{open_drawer(state, :tools) | tools_drawer: drawer}
+
+  @doc "Installs a transition of the Tools drawer, on screen or covered by another drawer."
+  @spec update_tools_drawer(t(), ToolsDrawer.t()) :: t()
+  def update_tools_drawer(%__MODULE__{tools_drawer: %ToolsDrawer{}} = state, drawer),
+    do: %{state | tools_drawer: drawer}
+
+  def update_tools_drawer(%__MODULE__{} = state, _drawer), do: state
+
+  @doc "Closes the Tools drawer and restores the drawer it covered."
+  @spec close_tools_drawer(t(), OutputDrawer.offer() | nil) :: t()
+  def close_tools_drawer(%__MODULE__{} = state, revealed_offer),
+    do: %{close_drawer(state, :tools, revealed_offer) | tools_drawer: nil}
 
   @doc "Returns the Show output drawer's presentation state only while it is on screen."
   @spec install_output_drawer(t()) :: InstallOutputDrawer.t() | nil

@@ -216,7 +216,7 @@ fn apply_frame(
         minga_reference::FrameEnd::Commit(c) => FrameEnd::Commit(c),
         other => panic!("unexpected end: {other:?}"),
     };
-    let (status, staged) = model.apply_checked(
+    let (status, staged) = model.apply_staged(
         &Frame {
             begin: frame.begin(),
             commands: frame.commands(),

@@ -59,18 +59,17 @@ use minga_wire::{Command, decode_command, encode_command};
 use super::{Chrome, Effect, Staged, effect_of};
 use crate::surface::SurfaceKind;
 
-/// Applies `frame` to `model` with `chrome` staged beside it, as the shell does, and returns the staged chrome or the reason the frame was refused. A refused frame must leave the model where it was.
-fn stage(
+fn settle(
     model: &mut Model,
     chrome: &Chrome,
     frame: &ReferenceFrame,
-) -> Result<Staged, FrameRejectionReason> {
+) -> (Option<Status>, Option<Staged>) {
     let end = match frame.end() {
         minga_reference::FrameEnd::Commit(commit) => FrameEnd::Commit(commit),
         other => panic!("tests stage only committed frames, got {other:?}"),
     };
     let before = model.committed().last_applied_frame_seq();
-    let (status, staged) = model.apply_checked(
+    let outcome = model.apply_staged(
         &minga_model::Frame {
             begin: frame.begin(),
             commands: frame.commands(),
@@ -78,10 +77,21 @@ fn stage(
         },
         |next, frame| chrome.stage(next, frame),
     );
-    match (status, staged) {
+    if outcome.1.is_none() {
+        assert_eq!(model.committed().last_applied_frame_seq(), before);
+    }
+    outcome
+}
+
+/// Applies `frame` with its companion chrome, returning the staged chrome or the frame rejection reason.
+fn stage(
+    model: &mut Model,
+    chrome: &Chrome,
+    frame: &ReferenceFrame,
+) -> Result<Staged, FrameRejectionReason> {
+    match settle(model, chrome, frame) {
         (Some(Status::Applied(_)), Some(staged)) => Ok(staged),
         (Some(Status::Rejected(rejected)), None) => {
-            assert_eq!(model.committed().last_applied_frame_seq(), before);
             Err(FrameRejectionReason::from_wire(rejected.reason).expect("a known reason"))
         }
         other => panic!("unexpected outcome {other:?}"),
@@ -1304,12 +1314,10 @@ fn task_review_retains_nodes_across_metadata_deltas_and_clears_on_zero_or_keyfra
         replace_nodes: 0,
         nodes: Vec::new(),
     };
-    let refused = publish(
-        &mut model,
-        &mut chrome,
-        &delta(3, vec![Command::GuiTaskReview(wrong_gen)]),
-    );
-    assert_eq!(refused, Err(FrameRejectionReason::MissingWindowReference));
+    assert!(matches!(
+        settle(&mut model, &chrome, &delta(3, vec![Command::GuiTaskReview(wrong_gen)])),
+        (Some(Status::RefMiss(miss)), None) if miss.window_id == 7
+    ));
     assert_eq!(chrome.task_review().map(|r| r.offer), Some(202));
 
     // Closing (`generation == 0`) clears task_review and marks the surface closed.
@@ -1914,7 +1922,7 @@ fn extension_overlay_visibility_tracks_entries() {
 }
 
 #[test]
-fn gui_task_review_delta_miss_records_window_ref_while_keyframe_does_not() {
+fn gui_task_review_delta_miss_targets_window_but_keyframe_miss_rejects() {
     let mut model = Model::new();
     let chrome = Chrome::default();
     let missing_review = GuiTaskReview {
@@ -1927,7 +1935,7 @@ fn gui_task_review_delta_miss_records_window_ref_while_keyframe_does_not() {
         nodes: Vec::new(),
     };
 
-    // Base-0 keyframe miss must not record a delta window_ref_miss.
+    // A base-0 miss triggers ordinary keyframe recovery, not a window replacement.
     let kf = keyframe(
         1,
         vec![
@@ -1935,21 +1943,12 @@ fn gui_task_review_delta_miss_records_window_ref_while_keyframe_does_not() {
             Command::GuiTaskReview(missing_review.clone()),
         ],
     );
-    let mut kf_miss = None;
-    let kf_end = match kf.end() {
-        minga_reference::FrameEnd::Commit(commit) => FrameEnd::Commit(commit),
-        _ => unreachable!(),
-    };
-    let (kf_status, _) = model.apply_checked(
-        &minga_model::Frame {
-            begin: kf.begin(),
-            commands: kf.commands(),
-            end: kf_end,
-        },
-        |next, frame| chrome.stage_recording_miss(next, frame, &mut kf_miss),
-    );
-    assert_eq!(kf_miss, None);
-    assert!(matches!(kf_status, Some(Status::Rejected(_))));
+    assert!(matches!(
+        settle(&mut model, &chrome, &kf),
+        (Some(Status::Rejected(rejected)), None)
+            if rejected.reason == FrameRejectionReason::MissingWindowReference.to_wire()
+                && rejected.disposition == FrameRejectionDisposition::RetryableRecovery.to_wire()
+    ));
 
     // Establish baseline window 1 on frame 1 so frame 2 can run as a delta.
     let mut active_chrome = Chrome::default();
@@ -1961,23 +1960,12 @@ fn gui_task_review_delta_miss_records_window_ref_while_keyframe_does_not() {
     .unwrap();
     active_chrome = staged.chrome;
 
-    // Delta miss records the targeted window_id so app.rs emits window_ref_miss.
     let d = delta(2, vec![Command::GuiTaskReview(missing_review)]);
-    let mut delta_miss = None;
-    let d_end = match d.end() {
-        minga_reference::FrameEnd::Commit(commit) => FrameEnd::Commit(commit),
-        _ => unreachable!(),
-    };
-    let (d_status, _) = model.apply_checked(
-        &minga_model::Frame {
-            begin: d.begin(),
-            commands: d.commands(),
-            end: d_end,
-        },
-        |next, frame| active_chrome.stage_recording_miss(next, frame, &mut delta_miss),
-    );
-    assert_eq!(delta_miss, Some(7));
-    assert!(matches!(d_status, Some(Status::Rejected(_))));
+    assert!(matches!(
+        settle(&mut model, &active_chrome, &d),
+        (Some(Status::RefMiss(miss)), None)
+            if (miss.generation, miss.frame_seq, miss.last_applied_frame_seq, miss.window_id) == (1, 2, 1, 7)
+    ));
 }
 
 fn stage_with_limits(
@@ -1990,14 +1978,13 @@ fn stage_with_limits(
         minga_reference::FrameEnd::Commit(commit) => FrameEnd::Commit(commit),
         other => panic!("tests stage only committed frames, got {other:?}"),
     };
-    let mut missed = None;
-    let (status, staged) = model.apply_checked(
+    let (status, staged) = model.apply_staged(
         &minga_model::Frame {
             begin: frame.begin(),
             commands: frame.commands(),
             end,
         },
-        |next, frame| chrome.stage_with_limits(next, frame, limits, &mut missed),
+        |next, frame| chrome.stage_with_limits(next, frame, limits),
     );
     match (status, staged) {
         (Some(Status::Applied(_)), Some(staged)) => Ok(staged),
@@ -4912,4 +4899,43 @@ fn popover_cards_isolate_extension_panels_and_clear_on_keyframe() {
     assert!(!cleared.is_open(SurfaceKind::Hover));
     assert!(!cleared.is_open(SurfaceKind::Extension));
     assert_eq!(cleared.popover_card_count(PopoverCardSurface::Hover), 0);
+}
+
+#[test]
+fn extension_sidebar_uses_wire_surface_id_7_not_discriminant_6() {
+    use minga_wire::generated::enums::StructuredListSurface;
+    use minga_wire::generated::messages::GuiStructuredList;
+
+    assert_eq!(StructuredListSurface::ExtensionSidebar.to_wire(), 7);
+
+    let mut model = Model::new();
+    let frame = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                Command::GuiStructuredList(GuiStructuredList {
+                    surface_id: StructuredListSurface::ExtensionSidebar,
+                    instance_id: 42,
+                    offer: 9,
+                    title: b"Git Status".to_vec(),
+                    ..GuiStructuredList::default()
+                }),
+            ],
+        ),
+    )
+    .unwrap()
+    .chrome;
+
+    assert_eq!(
+        frame.structured_list_count(StructuredListSurface::ExtensionSidebar),
+        1
+    );
+    assert!(
+        frame
+            .structured_list_instance(StructuredListSurface::ExtensionSidebar, 42)
+            .is_some()
+    );
 }

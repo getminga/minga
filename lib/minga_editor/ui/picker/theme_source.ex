@@ -20,6 +20,10 @@ defmodule MingaEditor.UI.Picker.ThemeSource do
   def title, do: "Theme"
 
   @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "apply"
+
+  @impl true
   @spec preview?() :: boolean()
   def preview?, do: true
 

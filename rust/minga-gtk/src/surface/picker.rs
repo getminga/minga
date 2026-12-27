@@ -2892,21 +2892,55 @@ mod tests {
     }
 
     #[test]
-    fn reconciler_ignores_stale_ack_and_adopts_new_generation() {
-        let mut r = PickerQueryReconciler::new();
-        assert_eq!(r.reconcile(1, 0, ""), Some(String::new()));
-
-        let e1 = r.record_local_edit("a").unwrap();
-        let e2 = r.record_local_edit("ab").unwrap();
-        assert_eq!(e1.sequence, 1);
-        assert_eq!(e2.sequence, 2);
-
-        // Echo of edit 1 arrives while edit 2 is still in flight -> ignored.
-        assert_eq!(r.reconcile(1, 1, "a"), None);
-        // Echo of edit 2 catches up -> accepted.
-        assert_eq!(r.reconcile(1, 2, "ab"), Some("ab".to_string()));
-        // New generation (e.g. Tab completion on BEAM) adopts authoritative text unconditionally.
-        assert_eq!(r.reconcile(2, 0, "lib/"), Some("lib/".to_string()));
+    fn shared_query_echo_cases() {
+        let fixture = include_str!("../../../../test/fixtures/picker_query_echo.tsv");
+        assert!(fixture.lines().any(|row| row.starts_with("echo\t")));
+        let mut reconciler = PickerQueryReconciler::new();
+        let mut scenario = "";
+        for row in fixture
+            .lines()
+            .filter(|row| !row.is_empty() && !row.starts_with('#'))
+        {
+            let fields: Vec<_> = row.split('\t').collect();
+            let number = |field: &str| {
+                field
+                    .parse()
+                    .unwrap_or_else(|_| panic!("{scenario}: invalid number in {row:?}"))
+            };
+            match fields.as_slice() {
+                ["case", name] => {
+                    reconciler = PickerQueryReconciler::new();
+                    scenario = name;
+                }
+                ["edit", generation, sequence, text] => {
+                    assert_eq!(
+                        reconciler.record_local_edit(text),
+                        Some(QueryEdit {
+                            generation: number(generation),
+                            sequence: number(sequence),
+                            text: (*text).to_owned(),
+                        }),
+                        "{scenario}: {row:?}",
+                    );
+                }
+                [
+                    "echo",
+                    generation,
+                    acknowledged,
+                    text,
+                    decision @ ("adopt" | "ignore"),
+                ] => {
+                    let adopted =
+                        reconciler.reconcile(number(generation), number(acknowledged), text);
+                    assert_eq!(
+                        adopted.as_deref(),
+                        (*decision == "adopt").then_some(*text),
+                        "{scenario}: {row:?}",
+                    );
+                }
+                _ => panic!("Invalid picker query fixture row: {row:?}"),
+            }
+        }
     }
 
     #[test]

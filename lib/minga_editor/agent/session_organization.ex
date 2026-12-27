@@ -36,6 +36,54 @@ defmodule MingaEditor.Agent.SessionOrganization do
 
   def origin(_state), do: nil
 
+  @doc "Captures an organization origin for a live local conversation by session ID and PID, even when it is in the background."
+  @spec origin_for(State.t(), String.t(), pid()) :: origin() | nil
+  def origin_for(%State{} = state, session_id, session)
+      when is_binary(session_id) and is_pid(session) and node(session) == node() do
+    case origin(state) do
+      %{target: %ConnectionTarget{session: ^session}} = displayed ->
+        displayed
+
+      _other ->
+        background_origin(state, session_id, session)
+    end
+  end
+
+  def origin_for(_state, _session_id, _session), do: nil
+
+  @spec background_origin(State.t(), String.t(), pid()) :: origin() | nil
+  defp background_origin(state, session_id, session) do
+    case Conversations.fetch(state, session_id) do
+      {:ok,
+       %Conversation{
+         session: ^session,
+         remote_session: nil,
+         ui: %{
+           connection: %{
+             target: %ConnectionTarget{session: ^session} = target,
+             persistent_drafts?: true
+           }
+         }
+       }} ->
+        if Process.alive?(session), do: %{target: target}
+
+      _not_live ->
+        nil
+    end
+  end
+
+  @doc "Returns whether `displayed` still names either the focused local session or a live local conversation in `state`."
+  @spec origin_current?(State.t(), origin()) :: boolean()
+  def origin_current?(
+        %State{} = state,
+        %{target: %ConnectionTarget{session: session, session_id: session_id}} = displayed
+      )
+      when is_pid(session) and is_binary(session_id) do
+    origin(state) == displayed or origin_for(state, session_id, session) == displayed
+  end
+
+  def origin_current?(%State{} = state, displayed), do: origin(state) == displayed
+
   @spec active_session(State.t(), Runtime.t()) :: pid() | nil
   defp active_session(state, runtime) do
     with id when is_binary(id) <- Conversations.focused_id(state),
@@ -80,7 +128,7 @@ defmodule MingaEditor.Agent.SessionOrganization do
   @doc false
   @spec receive_result(State.t(), origin(), change(), result()) :: State.t()
   def receive_result(state, displayed, change, result) do
-    if origin(state) == displayed do
+    if origin_current?(state, displayed) do
       state =
         if result == :ok or match?({:ok, _}, result) do
           MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.refresh_after_session_change(

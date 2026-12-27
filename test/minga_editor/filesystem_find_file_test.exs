@@ -1515,27 +1515,9 @@ defmodule MingaEditor.FilesystemFindFileTest do
       refute Enum.any?(rejected.workspace.buffers.list, &(Buffer.file_path(&1) == target_path))
       assert %Window{content: {:buffer, ^existing_buffer}} = active_window(rejected)
 
-      # Ctrl+V (:picker_open_split) is unbound on DirectorySource by default and, even when
-      # explicitly bound via user config, rejects stale origin and closes the picker without splitting.
-      assert PickerUI.handle_key(stale_open, ?v, Input.mod_ctrl()) == stale_open
-
-      keymap = start_supervised!({Minga.Keymap.Active, name: nil})
-
-      assert :ok =
-               Minga.Keymap.Active.bind(
-                 keymap,
-                 {:picker, :insert},
-                 "C-v",
-                 :picker_open_split,
-                 "Open in a split"
-               )
-
-      with_split_binding = %{
-        stale_open
-        | interaction: %{stale_open.interaction | keymap_server: keymap}
-      }
-
-      split_rejected = PickerUI.handle_key(with_split_binding, ?v, Input.mod_ctrl())
+      # Ctrl+V (:picker_open_split) is bound on DirectorySource and rejects stale origin,
+      # closing the picker without splitting.
+      split_rejected = PickerUI.handle_key(stale_open, ?v, Input.mod_ctrl())
       assert NoticeWorkflow.message(split_rejected) == "Conversation is no longer available"
       assert split_rejected.shell_runtime.state.modal == :none
       assert WindowTree.leaves(split_rejected.workspace.windows.tree) == [1, 2]

@@ -22,6 +22,7 @@ defmodule MingaEditor.UI.Picker.ProjectSearchSource do
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Empty
   alias MingaEditor.UI.Picker.Item
+  alias MingaEditor.UI.Picker.LocationSource
   alias MingaEditor.UI.Picker.Source
 
   @truncated_status "Results truncated to #{ProjectSearch.max_results()}"
@@ -29,6 +30,10 @@ defmodule MingaEditor.UI.Picker.ProjectSearchSource do
   @impl true
   @spec title() :: String.t()
   def title, do: "Search project"
+
+  @impl true
+  @spec opens_in_window?() :: boolean()
+  def opens_in_window?, do: true
 
   @impl true
   @spec preview?() :: boolean()
@@ -175,6 +180,26 @@ defmodule MingaEditor.UI.Picker.ProjectSearchSource do
   end
 
   def on_select(_item, state), do: state
+
+  @impl true
+  @spec actions(Item.t()) :: [Source.action_entry()]
+  def actions(%Item{id: %{file: _file, line: _line}}), do: LocationSource.location_actions()
+  def actions(_item), do: []
+
+  @impl true
+  @spec on_action(term(), Item.t(), term()) :: term()
+  def on_action(:open, item, state), do: on_select(item, state)
+
+  def on_action(:open_split, item, state) do
+    state
+    |> Source.split_vertical_focused()
+    |> then(&on_select(item, &1))
+  end
+
+  def on_action(:copy_location, %Item{id: %{file: file, line: line}}, state),
+    do: LocationSource.copy_location(state, file, line)
+
+  def on_action(_action, _item, state), do: state
 
   @doc "Captures the authorized root and query together when starting project search."
   @spec query_context(MingaEditor.State.t(), String.t()) :: map()

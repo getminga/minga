@@ -10,6 +10,7 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.Drawers
   alias MingaEditor.Shell.Traditional.ExtensionsDrawer
+  alias MingaEditor.Shell.Traditional.GroupedDrawer
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
@@ -223,17 +224,9 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
     do: update(state, &TraditionalState.update_extensions_drawer(&1, drawer))
 
   @spec next_offer() :: pos_integer()
-  defp next_offer, do: System.unique_integer([:positive, :monotonic])
+  defp next_offer, do: GroupedDrawer.next_offer()
 
   @spec update(EditorState.t(), (TraditionalState.t() -> TraditionalState.t())) ::
           EditorState.t()
-  defp update(%EditorState{shell_runtime: runtime} = state, fun) do
-    case Runtime.state(runtime) do
-      %TraditionalState{} = shell ->
-        %{state | shell_runtime: Runtime.install_traditional_state(runtime, fun.(shell))}
-
-      _other ->
-        state
-    end
-  end
+  defp update(state, fun), do: GroupedDrawer.update_traditional_state(state, fun)
 end

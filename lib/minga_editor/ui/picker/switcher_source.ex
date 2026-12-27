@@ -12,6 +12,7 @@ defmodule MingaEditor.UI.Picker.SwitcherSource do
   @behaviour MingaEditor.UI.Picker.Source
 
   alias Minga.Buffer
+  alias Minga.Clipboard
   alias Minga.Language
   alias Minga.Language.Devicon
   alias Minga.Project.Root
@@ -372,12 +373,21 @@ defmodule MingaEditor.UI.Picker.SwitcherSource do
 
   @impl true
   @spec actions(Item.t()) :: [Source.action_entry()]
-  def actions(%Item{id: {:buffer, _pid}}), do: [{"Open", :open}]
+  def actions(%Item{id: {:buffer, _pid}}) do
+    [{"Open", :open}, {"Open in a split", :open_split}, {"Close buffer", :kill}]
+  end
+
   def actions(%Item{id: {:next_step, _step}}), do: []
 
   def actions(%Item{group: group}) do
     pin = if group == SwitcherSections.pinned_group(), do: "Unpin", else: "Pin"
-    [{"Open", :open}, {"Open in a split", :open_split}, {pin, :toggle_pin}]
+
+    [
+      {"Open", :open},
+      {"Open in a split", :open_split},
+      {pin, :toggle_pin},
+      {"Copy relative path", :copy_relative}
+    ]
   end
 
   @impl true
@@ -386,7 +396,7 @@ defmodule MingaEditor.UI.Picker.SwitcherSource do
 
   def on_action(:open_split, item, state) do
     state
-    |> MingaEditor.Commands.Movement.execute(:split_vertical)
+    |> Source.split_vertical_focused()
     |> then(&on_open_split(item, &1))
   end
 
@@ -395,6 +405,38 @@ defmodule MingaEditor.UI.Picker.SwitcherSource do
       nil -> state
       path -> PinWorkflow.toggle(state, path)
     end
+  end
+
+  def on_action(:kill, %Item{id: {:buffer, pid}}, state) when is_pid(pid) do
+    case BufferRegistry.close_if_clean(state, pid) do
+      {:ok, closed} ->
+        closed
+
+      {:error, :unsaved_changes} ->
+        NoticeWorkflow.publish(state, "Could not close buffer: save unsaved changes first")
+
+      {:error, :persistent} ->
+        NoticeWorkflow.publish(state, "Could not close buffer: persistent buffers stay open")
+
+      {:error, _reason} ->
+        state
+    end
+  end
+
+  def on_action(:copy_relative, %Item{id: %ProjectFileCandidate{path: path}}, state) do
+    Clipboard.write_async(path)
+    NoticeWorkflow.publish(state, "Copied #{path}")
+  end
+
+  def on_action(:copy_relative, %Item{id: {:file, path}}, state) do
+    rel =
+      case MingaEditor.Session.State.project_root(state.workspace) do
+        root when is_binary(root) and root != "" -> Path.relative_to(path, root)
+        _ -> path
+      end
+
+    Clipboard.write_async(rel)
+    NoticeWorkflow.publish(state, "Copied #{rel}")
   end
 
   def on_action(_action, _item, state), do: state

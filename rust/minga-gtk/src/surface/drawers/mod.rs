@@ -114,7 +114,7 @@ impl Actions {
             cb(offer);
         }
         self.sink.action(GuiAction::SurfaceAction {
-            surface_id: self.surface as u8,
+            surface_id: self.surface.to_wire(),
             offer,
             action_id,
             row_id,
@@ -136,7 +136,7 @@ impl Actions {
             return;
         }
         self.sink.action(GuiAction::SurfaceActionPayload {
-            surface_id: self.surface as u8,
+            surface_id: self.surface.to_wire(),
             offer,
             action_id,
             row_id,
@@ -195,6 +195,23 @@ fn connect_button(
 struct ListRow {
     offer: u64,
     row: Arc<StructuredListRow>,
+    prev_plain_candidate_id: Option<u64>,
+}
+
+fn is_plain_ext_row(state: RowViewState, row_id: u64, flags: u8) -> bool {
+    state.is_extension_sidebar
+        && (flags & ROW_SECTION_HEADER == 0)
+        && (flags & ROW_TINTED == 0)
+        && state.selected_id != Some(row_id)
+        && state.current_id != Some(row_id)
+}
+
+fn plain_candidate_id(row: &StructuredListRow) -> Option<u64> {
+    if (row.flags & ROW_SECTION_HEADER == 0) && (row.flags & ROW_TINTED == 0) {
+        Some(row.id)
+    } else {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -208,6 +225,7 @@ struct RowViewState {
     allows_hits: bool,
     is_output: bool,
     is_install_output: bool,
+    is_grouped_list: bool,
     is_extension_sidebar: bool,
 }
 
@@ -222,6 +240,7 @@ impl RowViewState {
             .then_some(drawer.selected_id);
         let current_id = (drawer.current_id != 0).then_some(drawer.current_id);
         let marked_id = (drawer.marked_id != 0).then_some(drawer.marked_id);
+        let is_contiguous = drawer.flags & FLAG_CONTIGUOUS_IDS != 0;
         Self {
             offer: drawer.offer,
             selected_id,
@@ -232,7 +251,9 @@ impl RowViewState {
             allows_hits,
             is_output: drawer.surface_id == StructuredListSurface::Output,
             is_install_output: drawer.surface_id == StructuredListSurface::InstallOutput
-                && (drawer.flags & FLAG_CONTIGUOUS_IDS != 0),
+                && is_contiguous,
+            is_grouped_list: drawer.surface_id == StructuredListSurface::InstallOutput
+                && !is_contiguous,
             is_extension_sidebar: drawer.surface_id == StructuredListSurface::ExtensionSidebar,
         }
     }
@@ -400,10 +421,12 @@ struct RowWidgets {
     main_row: gtk::Box,
     chevron: gtk::Button,
     button: gtk::Button,
+    line: gtk::Box,
     lead: gtk::Label,
     title: gtk::Label,
     subtitle: gtk::Label,
     spacer: gtk::Box,
+    progress_track: gtk::Box,
     sparkline: gtk::DrawingArea,
     sparkline_data: Rc<RefCell<Vec<u16>>>,
     badge: gtk::Label,
@@ -523,8 +546,23 @@ impl RowWidgets {
             .css_classes(["minga-structured-list-meta"])
             .build();
 
+        let progress_thumb = gtk::Box::builder()
+            .valign(gtk::Align::Center)
+            .halign(gtk::Align::Start)
+            .css_classes(["minga-structured-list-progress-thumb"])
+            .build();
+        let progress_track = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .css_classes(["minga-structured-list-progress-track"])
+            .build();
+        progress_track.set_accessible_role(gtk::AccessibleRole::Presentation);
+        progress_track.append(&progress_thumb);
+
         line.append(&lead);
         line.append(&title);
+        line.append(&progress_track);
         line.append(&subtitle);
         line.append(&spacer);
         line.append(&sparkline);
@@ -598,10 +636,12 @@ impl RowWidgets {
             main_row,
             chevron,
             button,
+            line,
             lead,
             title,
             subtitle,
             spacer,
+            progress_track,
             sparkline,
             sparkline_data,
             badge,
@@ -662,6 +702,23 @@ impl RowWidgets {
             move || s.borrow().as_ref().map(|entry| (entry.offer, entry.row.id)),
             move |offer, row_id| a.send_for_offer(offer, b"select".to_vec(), row_id),
         );
+
+        let secondary = gtk::GestureClick::new();
+        secondary.set_button(gdk::BUTTON_SECONDARY);
+        let s = Rc::clone(&slot);
+        let a = Rc::clone(actions);
+        secondary.connect_pressed(move |gesture, _, _, _| {
+            let target = s
+                .borrow()
+                .as_ref()
+                .filter(|entry| entry.row.flags & ROW_SECTION_HEADER == 0)
+                .map(|entry| (entry.offer, entry.row.id));
+            if let Some((offer, row_id)) = target {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                a.send_for_offer(offer, b"act_menu".to_vec(), row_id);
+            }
+        });
+        self.outer.add_controller(secondary);
     }
 
     fn bind(
@@ -851,6 +908,7 @@ impl RowWidgets {
             "minga-structured-list-section-header",
             row.flags & ROW_SECTION_HEADER != 0,
         );
+        self.sync_extension_plain_classes(entry, state);
 
         if state.is_output {
             self.subtitle.set_visible(false);
@@ -925,6 +983,32 @@ impl RowWidgets {
             row.flags & ROW_EDGE_MARK != 0,
         );
 
+        if state.is_grouped_list {
+            self.line.reorder_child_after(&self.meta, Some(&self.title));
+            self.line
+                .reorder_child_after(&self.progress_track, Some(&self.meta));
+            self.line
+                .reorder_child_after(&self.subtitle, Some(&self.progress_track));
+            self.meta.set_xalign(0.0);
+            set_tone_class(&self.meta, row.tone);
+        } else {
+            self.line
+                .reorder_child_after(&self.subtitle, Some(&self.title));
+            self.line.reorder_child_after(&self.meta, Some(&self.badge));
+            self.meta.set_xalign(1.0);
+            clear_tone_classes(&self.meta);
+        }
+        toggle_class(
+            &self.outer,
+            "minga-structured-list-grouped",
+            state.is_grouped_list,
+        );
+        self.progress_track.set_visible(
+            state.is_grouped_list
+                && row.flags & ROW_SECTION_HEADER == 0
+                && row.glyph == StructuredListGlyph::Working,
+        );
+
         self.apply_dynamic_state(state);
     }
 
@@ -978,6 +1062,24 @@ impl RowWidgets {
         candidate.filter(|btn| btn.is_visible() && btn.is_sensitive())
     }
 
+    fn sync_extension_plain_classes(&self, entry: &ListRow, state: RowViewState) {
+        let is_plain = is_plain_ext_row(state, entry.row.id, entry.row.flags);
+        let top_hairline = is_plain
+            && entry
+                .prev_plain_candidate_id
+                .is_some_and(|pid| state.selected_id != Some(pid) && state.current_id != Some(pid));
+        toggle_class(
+            &self.outer,
+            "minga-structured-list-extension-plain",
+            is_plain,
+        );
+        toggle_class(
+            &self.outer,
+            "minga-structured-list-top-hairline",
+            top_hairline,
+        );
+    }
+
     fn apply_dynamic_state(&self, state: RowViewState) {
         let bound = self.bound.borrow();
         let Some(entry) = bound.as_ref() else {
@@ -998,6 +1100,7 @@ impl RowWidgets {
         toggle_class(&self.button, "minga-structured-list-failing", failing);
         toggle_class(&self.outer, "minga-structured-list-current", current);
         toggle_class(&self.button, "minga-structured-list-current", current);
+        self.sync_extension_plain_classes(entry, state);
         let is_section = row.flags & ROW_SECTION_HEADER != 0;
         let interactive = state.allows_hits && !is_section;
         self.button.set_sensitive(interactive);
@@ -1033,10 +1136,21 @@ impl RowWidgets {
                 .reset_property(gtk::AccessibleProperty::Description);
         }
 
-        self.apply_leading(row, state.show_current_arrow, current);
+        self.apply_leading(
+            row,
+            state.show_current_arrow,
+            current,
+            state.is_grouped_list,
+        );
     }
 
-    fn apply_leading(&self, row: &StructuredListRow, show_current_arrow: bool, current: bool) {
+    fn apply_leading(
+        &self,
+        row: &StructuredListRow,
+        show_current_arrow: bool,
+        current: bool,
+        is_grouped_list: bool,
+    ) {
         clear_tone_classes(&self.lead);
         if show_current_arrow {
             self.lead.remove_css_class("minga-structured-list-icon");
@@ -1044,7 +1158,13 @@ impl RowWidgets {
             self.lead.set_width_chars(2);
             self.lead.set_label(if current { "→" } else { "" });
             self.lead.set_visible(true);
-        } else if let Some(glyph_text) = glyph_mark(row.glyph) {
+        } else if let Some(glyph_text) =
+            if is_grouped_list && row.glyph == StructuredListGlyph::Warning {
+                Some("↑")
+            } else {
+                glyph_mark(row.glyph)
+            }
+        {
             self.lead.remove_css_class("minga-structured-list-arrow");
             self.lead.add_css_class("minga-structured-list-icon");
             self.lead.add_css_class(tone_class(row.tone));
@@ -2208,15 +2328,22 @@ impl StructuredListDrawer {
                         .splice(0, dropped, &[] as &[glib::BoxedAnyObject]);
                 }
                 if append_start < next.rows.len() {
+                    let mut prev_plain = append_start
+                        .checked_sub(1)
+                        .and_then(|idx| next.rows.get(idx))
+                        .and_then(|r| plain_candidate_id(r));
                     let added: Vec<glib::BoxedAnyObject> = next
                         .rows
                         .iter()
                         .skip(append_start)
                         .map(|row| {
-                            glib::BoxedAnyObject::new(ListRow {
+                            let item = glib::BoxedAnyObject::new(ListRow {
                                 offer,
                                 row: Arc::clone(row),
-                            })
+                                prev_plain_candidate_id: prev_plain,
+                            });
+                            prev_plain = plain_candidate_id(row);
+                            item
                         })
                         .collect();
                     self.store.splice(self.store.n_items(), 0, &added);
@@ -2224,14 +2351,18 @@ impl StructuredListDrawer {
                 return;
             }
         }
+        let mut prev_plain = None;
         let items: Vec<glib::BoxedAnyObject> = next
             .rows
             .iter()
             .map(|row| {
-                glib::BoxedAnyObject::new(ListRow {
+                let item = glib::BoxedAnyObject::new(ListRow {
                     offer,
                     row: Arc::clone(row),
-                })
+                    prev_plain_candidate_id: prev_plain,
+                });
+                prev_plain = plain_candidate_id(row);
+                item
             })
             .collect();
         self.store.splice(0, self.store.n_items(), &items);
@@ -2243,6 +2374,8 @@ impl StructuredListDrawer {
         if prev.show_current_arrow != next.show_current_arrow
             || prev.allows_hits != next.allows_hits
             || prev.focused != next.focused
+            || (next.is_extension_sidebar
+                && (prev.selected_id != next.selected_id || prev.current_id != next.current_id))
         {
             for key in realized.values() {
                 if let Some((row_widgets, _)) = widgets.get(key) {
@@ -2421,7 +2554,9 @@ impl StructuredListDrawer {
         if let Some(qc) = query_ctrl {
             let active = qc.flags & CONTROL_ACTIVE != 0;
             let was_active = self.query_active.replace(active);
-            let show = active || !qc.value.is_empty();
+            let is_grouped = self.surface == StructuredListSurface::InstallOutput
+                && (drawer.flags & FLAG_CONTIGUOUS_IDS == 0);
+            let show = active || !qc.value.is_empty() || is_grouped;
             self.query_wrap.set_visible(show);
             if !was_active && active && drawer.focused != 0 {
                 self.query_entry.grab_focus();
@@ -3032,6 +3167,39 @@ impl Surface for Rc<StructuredListDrawer> {
     fn present(&self, model: Presented<'_>) {
         self.present_drawer(model.chrome.structured_list(self.surface));
     }
+}
+
+/// Routes key presses when a bottom `StructuredListDrawer` filter entry has GTK focus.
+pub fn route_query_entry_key_press(
+    drawers: &[Rc<StructuredListDrawer>],
+    restore_editor_focus: impl FnOnce(),
+    keyval: gdk::Key,
+    state: gdk::ModifierType,
+) -> Option<glib::Propagation> {
+    let drawer = drawers.iter().find(|d| d.query_entry_focused())?;
+    let has_non_shift_mod = state.intersects(
+        gdk::ModifierType::CONTROL_MASK
+            | gdk::ModifierType::ALT_MASK
+            | gdk::ModifierType::SUPER_MASK,
+    );
+    if has_non_shift_mod {
+        return Some(glib::Propagation::Proceed);
+    }
+    if keyval == gdk::Key::Escape && !state.contains(gdk::ModifierType::SHIFT_MASK) {
+        drawer.clear_filter();
+        drawer.clear_pending_focus();
+        restore_editor_focus();
+        return Some(glib::Propagation::Stop);
+    }
+    if matches!(keyval, gdk::Key::Return | gdk::Key::KP_Enter)
+        && !state.contains(gdk::ModifierType::SHIFT_MASK)
+    {
+        drawer.finish_filter();
+        drawer.clear_pending_focus();
+        restore_editor_focus();
+        return Some(glib::Propagation::Stop);
+    }
+    Some(glib::Propagation::Proceed)
 }
 
 #[cfg(test)]

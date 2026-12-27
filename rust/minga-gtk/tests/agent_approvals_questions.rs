@@ -1232,7 +1232,7 @@ fn child() {
         };
         let (status, staged) = model
             .borrow_mut()
-            .apply_checked(&frame, |next, f| chrome.borrow().stage(next, f));
+            .apply_staged(&frame, |next, f| chrome.borrow().stage(next, f));
         assert!(matches!(status, Some(minga_model::Status::Applied(_))));
         *chrome.borrow_mut() = staged.expect("frame staged").chrome;
         let model_ref = model.borrow();

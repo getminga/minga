@@ -700,6 +700,9 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       extensions = ShellState.extensions_drawer(shell) ->
         StructuredListBuilder.build_extensions(extensions, focused?)
 
+      tools = ShellState.tools_drawer(shell) ->
+        StructuredListBuilder.build_tools(tools, focused?)
+
       true ->
         Minga.RenderModel.UI.StructuredList.hidden(:install_output)
     end

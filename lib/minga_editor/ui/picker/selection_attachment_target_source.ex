@@ -60,6 +60,10 @@ defmodule MingaEditor.UI.Picker.SelectionAttachmentTargetSource do
   def title, do: "Attach snapshot to agent"
 
   @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "attach"
+
+  @impl true
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(%Context{
         conversations: conversations,

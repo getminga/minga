@@ -1072,9 +1072,9 @@ extension EditorNSView {
 
         if content.rowStoreMode.isResident {
             // A reflow can temporarily hide a continuation. Keep the requested offset until acknowledgement.
-            guard content.residentClampedRank(
+            guard content.committedResidentClampedRank(
                 anchorLine: pending.anchorLine,
-                visualRowOffset: Int(pending.anchorOffset)
+                visualRowOffset: pending.anchorOffset
             ) != nil else { return nil }
         } else if !pending.windowedFallbackBatches.isEmpty {
             pending.windowedFallbackBatches.removeAll { $0.seq <= scroll.scrollAck }
@@ -1104,12 +1104,12 @@ extension EditorNSView {
         guard let pending, let content, pendingMatches(pending, content: content) else { return 0 }
         if content.rowStoreMode.isResident {
             guard let committedRank = content.residentAnchorRank,
-                  let resolved = content.residentClampedRank(
+                  let rank = content.committedResidentClampedRank(
                       anchorLine: pending.anchorLine,
-                      visualRowOffset: Int(pending.anchorOffset)
+                      visualRowOffset: pending.anchorOffset
                   ) else { return 0 }
-            let limit = max(content.residentMaxTop ?? resolved.rank, committedRank)
-            let clamped = min(max(resolved.rank, 0), limit)
+            let limit = max(content.residentMaxTop ?? rank, committedRank)
+            let clamped = min(rank, limit)
             return clamped - committedRank
         }
         if !pending.windowedFallbackBatches.isEmpty {

@@ -18,6 +18,8 @@ defmodule MingaEditor.UI.Picker.TodoSearchSource do
   alias MingaEditor.LspLocationNavigation
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
+  alias MingaEditor.UI.Picker.LocationSource
+  alias MingaEditor.UI.Picker.Source
 
   @max_results 1_000
 
@@ -31,6 +33,10 @@ defmodule MingaEditor.UI.Picker.TodoSearchSource do
   @impl true
   @spec title() :: String.t()
   def title, do: "Search TODOs"
+
+  @impl true
+  @spec opens_in_window?() :: boolean()
+  def opens_in_window?, do: true
 
   @impl true
   @spec preview?() :: boolean()
@@ -67,6 +73,26 @@ defmodule MingaEditor.UI.Picker.TodoSearchSource do
   end
 
   def on_select(_item, state), do: state
+
+  @impl true
+  @spec actions(Item.t()) :: [Source.action_entry()]
+  def actions(%Item{id: %{path: _path, line: _line}}), do: LocationSource.location_actions()
+  def actions(_item), do: []
+
+  @impl true
+  @spec on_action(term(), Item.t(), term()) :: term()
+  def on_action(:open, item, state), do: on_select(item, state)
+
+  def on_action(:open_split, item, state) do
+    state
+    |> Source.split_vertical_focused()
+    |> then(&on_select(item, &1))
+  end
+
+  def on_action(:copy_location, %Item{id: %{path: path, line: line}}, state),
+    do: LocationSource.copy_location(state, path, line)
+
+  def on_action(_action, _item, state), do: state
 
   @spec parse_records(binary(), output_format(), non_neg_integer(), [marker()]) :: [marker()]
   defp parse_records(_output, _format, 0, acc), do: Enum.reverse(acc)

@@ -32,6 +32,10 @@ defmodule MingaEditor.UI.Picker.OutputFilterSource do
   def title, do: "Toggle an output filter"
 
   @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "toggle"
+
+  @impl true
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(%Context{picker_ui: %{context: ctx}}) do
     Enum.with_index(ctx.names, fn name, index ->

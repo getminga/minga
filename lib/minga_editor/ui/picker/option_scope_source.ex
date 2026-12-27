@@ -27,6 +27,10 @@ defmodule MingaEditor.UI.Picker.OptionScopeSource do
   def title, do: "Apply to..."
 
   @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "apply"
+
+  @impl true
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(%Context{picker_ui: %{context: ctx}}) when is_map(ctx) do
     [

@@ -167,6 +167,86 @@ struct SidebarContainerViewTests {
         ])
     }
 
+    @Test("StructuredListView secondary-click emits surfaceAction act_menu on non-section sidebar rows and drawer rows without blocking primary clicks")
+    @MainActor func structuredListSecondaryClickEmitsActMenu() throws {
+        let sidebarState = StructuredListState(surface: .extensionSidebar)
+        sidebarState.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 7,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 15,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 2,
+            currentID: 0,
+            title: "Sessions",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, flags: [.sectionHeader], title: "Active"),
+                Wire.StructuredListRow(id: 2, flags: [.actionable], title: "Fix auth flow"),
+            ]
+        ))
+
+        let spy = SpyEncoder()
+        let sidebarView = StructuredListView(state: sidebarState, sendAction: { action in
+            _ = spy.send(FrontendActionComposition.outbound(action))
+        }, availableHeight: 320).environment(\.themeColors, ThemeColors())
+
+        let inspectedSidebar = try sidebarView.inspect()
+        let secondaryHandlers = inspectedSidebar.findAll(SecondaryClick.self)
+        #expect(secondaryHandlers.count == 1)
+        try secondaryHandlers[0].actualView().perform()
+
+        let rowButton = try #require(
+            inspectedSidebar.findAll(ViewType.Button.self).first {
+                (try? $0.accessibilityLabel().string()) == "Fix auth flow"
+            }
+        )
+        try rowButton.tap()
+
+        #expect(spy.actions == [
+            .surfaceAction(surface: .structuredList(.extensionSidebar), offer: 15, actionID: "act_menu", rowID: 2),
+            .surfaceAction(surface: .structuredList(.extensionSidebar), offer: 15, actionID: "visit", rowID: 2),
+        ])
+
+        let drawerState = StructuredListState(surface: .diagnostics)
+        drawerState.update(Wire.StructuredList(
+            surface: .diagnostics,
+            instanceID: 0,
+            placement: Wire.StructuredListPlacement.drawer.rawValue,
+            offer: 18,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 9,
+            currentID: 0,
+            title: "Diagnostics",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 9, flags: [.actionable], title: "unused variable"),
+            ]
+        ))
+
+        let drawerSpy = SpyEncoder()
+        let drawerView = StructuredListView(state: drawerState, sendAction: { action in
+            _ = drawerSpy.send(FrontendActionComposition.outbound(action))
+        }, availableHeight: 320).environment(\.themeColors, ThemeColors())
+
+        let inspectedDrawer = try drawerView.inspect()
+        let drawerSecondary = inspectedDrawer.findAll(SecondaryClick.self)
+        #expect(drawerSecondary.count == 1)
+        try drawerSecondary[0].actualView().perform()
+
+        #expect(drawerSpy.actions == [
+            .surfaceAction(surface: .structuredList(.diagnostics), offer: 18, actionID: "act_menu", rowID: 9),
+        ])
+    }
+
     @Test("Extension sidebar prefers 288 pt width and keeps Active label on scope tabs")
     @MainActor func extensionSidebarPreferredWidthAndScopeTabLabel() throws {
         let state = StructuredListState(surface: .extensionSidebar)
@@ -2209,6 +2289,60 @@ struct ObservatoryViewTests {
         // Current row (Beta) renders a leading focus edge bar on its card while selected row (Alpha) renders a card border.
         let allShapes = try sut.inspect().findAll(ViewType.Shape.self)
         #expect(allShapes.count >= 2)
+    }
+
+    @Test("Extension sidebar renders diff stats, remote host icon, and expandable Earlier section header")
+    @MainActor func extensionSidebarDenseMetadataAndExpandableTimeBucket() throws {
+        let state = StructuredListState(surface: .extensionSidebar)
+        let earlierHeader = Wire.StructuredListRow(
+            id: 10,
+            flags: [.sectionHeader, .expandable],
+            title: "Earlier",
+            meta: "6"
+        )
+        let remoteRow = Wire.StructuredListRow(
+            id: 11,
+            glyph: .agentSession,
+            tone: .info,
+            flags: [.actionable],
+            icon: "server.rack",
+            title: "Benchmark parse",
+            subtitle: "on basement · +84 −12",
+            meta: "18m"
+        )
+        state.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 88,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 99,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Sessions",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [remoteRow, earlierHeader]
+        ))
+
+        var received: [StructuredListView.Action] = []
+        let sut = StructuredListView(state: state, sendAction: { received.append($0) }, availableHeight: 400)
+            .environment(\.themeColors, ThemeColors())
+        let inspected = try sut.inspect()
+        let texts = inspected.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(texts.contains("on basement"))
+        #expect(texts.contains("+84"))
+        #expect(texts.contains("−12"))
+        #expect(texts.contains("6"))
+
+        let buttons = inspected.findAll(ViewType.Button.self)
+        let toggleEarlier = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Expand Earlier" })
+        try toggleEarlier.tap()
+        #expect(received == [
+            .trigger(surface: .extensionSidebar, offer: 99, actionID: "toggle", rowID: 10),
+        ])
     }
 
     @Test("Extension sidebar renders non-empty row meta and includes it in the accessible label")

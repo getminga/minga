@@ -8,14 +8,17 @@ defmodule MingaEditor.UI.Picker.FileSource do
 
   @behaviour MingaEditor.UI.Picker.Source
 
+  alias Minga.Clipboard
   alias Minga.Project.Root
   alias Minga.Project.WorkspaceSnapshot
   alias Minga.Language
   alias Minga.Log
   alias Minga.Language.Devicon
   alias MingaEditor.Handlers.BufferRegistry
+  alias MingaEditor.PinWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State.FileTree, as: FileTreeState
+  alias MingaEditor.State.Pins
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Empty
   alias MingaEditor.UI.Picker.FindFileSession
@@ -28,6 +31,10 @@ defmodule MingaEditor.UI.Picker.FileSource do
   @impl true
   @spec title() :: String.t()
   def title, do: "Find file"
+
+  @impl true
+  @spec opens_in_window?() :: boolean()
+  def opens_in_window?, do: true
 
   @impl true
   @spec async?() :: boolean()
@@ -195,9 +202,13 @@ defmodule MingaEditor.UI.Picker.FileSource do
   end
 
   @spec selection_context(Context.t() | nil) :: map()
-  defp selection_context(%Context{picker_ui: %{context: %{conversation_origin: origin}}}),
-    do: %{conversation_origin: origin}
+  defp selection_context(%Context{
+         picker_ui: %{context: %{conversation_origin: origin}},
+         pins: pins
+       }),
+       do: %{conversation_origin: origin, pins: pins}
 
+  defp selection_context(%Context{pins: pins}), do: %{pins: pins}
   defp selection_context(_context), do: %{}
 
   @spec ranked_candidates(WorkspaceSnapshot.t(), Root.t(), GenServer.server(), map()) ::
@@ -283,12 +294,19 @@ defmodule MingaEditor.UI.Picker.FileSource do
   defp lean_candidate(path, git_status_map, root, activation_id, selection) do
     case ProjectFileCandidate.new(root, path, activation_id) do
       {:ok, candidate} ->
+        {pins, base_meta} = Map.pop(selection, :pins)
+        abs_path = Path.join(root.path, candidate.path)
+        pinned? = match?(%Pins{}, pins) and Pins.pinned?(pins, abs_path)
+
         [
           %Item{
             id: candidate,
             label: Path.basename(candidate.path),
             search_text: candidate.path,
-            meta: Map.put(selection, :git, Map.get(git_status_map, candidate.path))
+            meta:
+              base_meta
+              |> Map.put(:git, Map.get(git_status_map, candidate.path))
+              |> Map.put(:pinned?, pinned?)
           }
         ]
 
@@ -465,6 +483,25 @@ defmodule MingaEditor.UI.Picker.FileSource do
   defp existing_target(_state), do: :tab
 
   @impl true
+  @spec on_open_split(Item.t(), term()) :: term()
+  def on_open_split(%Item{id: %ProjectFileCandidate{} = candidate}, state) do
+    case ProjectFileCandidate.resolve(candidate) do
+      {:ok, abs_path} ->
+        if current_candidate?(candidate, state.interaction.project_server) do
+          record_selection(candidate, state)
+          BufferRegistry.open_path_in_focused_window(state, abs_path)
+        else
+          publish_stale_candidate(state)
+        end
+
+      {:error, _reason} ->
+        publish_open_error(state, candidate)
+    end
+  end
+
+  def on_open_split(item, state), do: on_select(item, state)
+
+  @impl true
   @spec pin_path(Item.t()) :: String.t() | nil
   def pin_path(%Item{id: %ProjectFileCandidate{root: root, path: path}}),
     do: Path.join(root.path, path)
@@ -473,13 +510,60 @@ defmodule MingaEditor.UI.Picker.FileSource do
 
   @impl true
   @spec actions(Item.t()) :: [MingaEditor.UI.Picker.Source.action_entry()]
-  def actions(_item) do
-    [{"Open", :open}]
+  def actions(%Item{id: {:next_step, _step}}), do: []
+
+  def actions(%Item{id: %ProjectFileCandidate{}, meta: meta}) do
+    pin = if Map.get(meta, :pinned?, false), do: "Unpin", else: "Pin"
+
+    [
+      {"Open", :open},
+      {"Open in split", :open_split},
+      {pin, :toggle_pin},
+      {"Copy path", :copy_path},
+      {"Copy relative path", :copy_relative}
+    ]
   end
+
+  def actions(_item), do: []
 
   @impl true
   @spec on_action(term(), Item.t(), term()) :: term()
   def on_action(:open, item, state), do: on_select(item, state)
+
+  def on_action(:open_split, %Item{id: %ProjectFileCandidate{} = candidate} = item, state) do
+    if current_candidate?(candidate, state.interaction.project_server) do
+      state
+      |> Source.split_vertical_focused()
+      |> then(&on_open_split(item, &1))
+    else
+      publish_stale_candidate(state)
+    end
+  end
+
+  def on_action(:open_split, item, state) do
+    state
+    |> Source.split_vertical_focused()
+    |> then(&on_open_split(item, &1))
+  end
+
+  def on_action(:toggle_pin, item, state) do
+    case pin_path(item) do
+      nil -> state
+      path -> PinWorkflow.toggle(state, path)
+    end
+  end
+
+  def on_action(:copy_path, %Item{id: %ProjectFileCandidate{root: root, path: path}}, state) do
+    abs_path = Path.join(root.path, path)
+    Clipboard.write_async(abs_path)
+    NoticeWorkflow.publish(state, "Copied #{abs_path}")
+  end
+
+  def on_action(:copy_relative, %Item{id: %ProjectFileCandidate{path: path}}, state) do
+    Clipboard.write_async(path)
+    NoticeWorkflow.publish(state, "Copied #{path}")
+  end
+
   def on_action(_action, _item, state), do: state
 
   # ── Private ─────────────────────────────────────────────────────────────────

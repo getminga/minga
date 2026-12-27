@@ -26,6 +26,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
   alias MingaEditor.Shell.Traditional.SignatureHelpWorkflow
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
+  alias MingaEditor.Shell.Traditional.ToolsDrawerWorkflow
   alias Minga.FileWatcher
   alias Minga.LSP.SyncServer, as: LspSyncServer
 
@@ -333,23 +334,35 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   end
 
   defp dispatch_action(state, {:surface_action, 3, offer, action_id, row_id}) do
-    if ExtensionsDrawerWorkflow.shown(state) != nil do
-      ExtensionsDrawerWorkflow.click(state, offer, action_id, row_id)
-    else
-      case {action_id, row_id} do
-        {"close", 0} ->
-          InstallOutputDrawerWorkflow.click(state, offer, :close)
+    cond do
+      ExtensionsDrawerWorkflow.shown(state) != nil ->
+        ExtensionsDrawerWorkflow.click(state, offer, action_id, row_id)
 
-        {"retry", 0} ->
-          InstallOutputDrawerWorkflow.click(state, offer, :retry)
+      ToolsDrawerWorkflow.shown(state) != nil ->
+        ToolsDrawerWorkflow.click(state, offer, action_id, row_id)
 
-        {"select", row} when row > 0 ->
-          InstallOutputDrawerWorkflow.click(state, offer, {:select, row})
+      true ->
+        case {action_id, row_id} do
+          {"close", 0} ->
+            InstallOutputDrawerWorkflow.click(state, offer, :close)
 
-        _unknown ->
-          state
-      end
+          {"retry", 0} ->
+            InstallOutputDrawerWorkflow.click(state, offer, :retry)
+
+          {"select", row} when row > 0 ->
+            InstallOutputDrawerWorkflow.click(state, offer, {:select, row})
+
+          _unknown ->
+            state
+        end
     end
+  end
+
+  defp dispatch_action(
+         state,
+         {:surface_action_payload, 3, offer, action_id, row_id, aux_id, payload}
+       ) do
+    ToolsDrawerWorkflow.payload(state, offer, action_id, row_id, aux_id, payload)
   end
 
   defp dispatch_action(state, {:surface_action, 4, offer, action_id, row_id}) do
@@ -1985,6 +1998,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
     case Sidebar.find_by_offer(table, offer) do
       nil ->
+        state
+
+      %{action_handler: nil} when action_id == "act_menu" ->
         state
 
       entry ->

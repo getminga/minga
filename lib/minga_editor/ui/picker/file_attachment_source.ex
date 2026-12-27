@@ -82,6 +82,10 @@ defmodule MingaEditor.UI.Picker.FileAttachmentSource do
   def title, do: "Attach project file to Agent"
 
   @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "attach"
+
+  @impl true
   @spec async?() :: boolean()
   def async?, do: true
 

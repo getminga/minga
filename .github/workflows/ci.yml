@@ -181,6 +181,7 @@ jobs:
               "rust/minga-helpers/**",
               "lib/minga/lsp/**",
               "test/scripts/lsp_process_cleanup_test.py",
+              "test/fixtures/picker_query_echo.tsv",
               "test/fixtures/unicode/display_columns.tsv",
               "macos/**",
               "docs/protocol_schema.toml",
@@ -333,6 +334,7 @@ jobs:
               ".github/workflows/ci.yml", "rust/**", "docs/protocol_schema.toml", "mix/protocol_generator.ex", "mix/protocol_generator/**",
               "docs/design_tokens.toml", "mix/design_token_generator.ex",
               "test/fixtures/protocol_golden/**", "test/conformance/corpus/**",
+              "test/fixtures/picker_query_echo.tsv",
               "test/fixtures/unicode/display_columns.tsv",
           ]
 

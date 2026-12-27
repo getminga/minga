@@ -251,7 +251,7 @@ impl Session {
         let minga_reference::FrameEnd::Commit(end) = frame.end() else {
             unreachable!("committed test frame")
         };
-        let (status, staged) = self.model.apply_checked(
+        let (status, staged) = self.model.apply_staged(
             &Frame {
                 begin: frame.begin(),
                 commands: frame.commands(),
@@ -547,13 +547,13 @@ fn exercise_surfaces() {
     );
 
     assert!(sent.borrow().contains(&(
-        StructuredListSurface::ExtensionSidebar as u8,
+        StructuredListSurface::ExtensionSidebar.to_wire(),
         10,
         b"refresh".to_vec(),
         0
     )));
     assert!(sent.borrow().contains(&(
-        StructuredListSurface::ExtensionSidebar as u8,
+        StructuredListSurface::ExtensionSidebar.to_wire(),
         10,
         b"pin".to_vec(),
         2
@@ -563,6 +563,32 @@ fn exercise_surfaces() {
             .borrow()
             .iter()
             .any(|(_, _, id, _)| id == b"locked" || id == b"mute")
+    );
+
+    // Secondary-click (button 3) on a non-section sidebar row emits act_menu without
+    // swallowing primary clicks; secondary-click on a section header emits nothing.
+    sent.borrow_mut().clear();
+    let row_containers =
+        widgets_with_class(&sidebar.widget(), "minga-structured-list-row-container");
+    assert_eq!(row_containers.len(), 2, "section header + actionable row");
+    for container in &row_containers {
+        let gesture = find_secondary_click(container).expect("row has secondary click gesture");
+        gesture.emit_by_name::<()>("pressed", &[&1i32, &12.0f64, &12.0f64]);
+    }
+    let row_visit_btn = sb_buttons
+        .iter()
+        .find(|b| {
+            b.has_css_class("minga-structured-list-row")
+                && b.accessible_role() != gtk::AccessibleRole::Heading
+        })
+        .expect("actionable sidebar row button");
+    row_visit_btn.emit_clicked();
+    assert_eq!(
+        sent.borrow().as_slice(),
+        &[
+            (7u8, 10, b"act_menu".to_vec(), 2),
+            (7u8, 10, b"visit".to_vec(), 2),
+        ]
     );
 
     // Edit Timeline highlights row 1 initially from current_id = 1.
@@ -709,7 +735,7 @@ fn exercise_surfaces() {
     assert_ne!(focused_sb.accessible_role(), gtk::AccessibleRole::Heading);
     focused_sb.emit_clicked();
     assert!(sent.borrow().iter().any(|(s, offer, _, _)| {
-        *s == StructuredListSurface::ExtensionSidebar as u8 && *offer == 10
+        *s == StructuredListSurface::ExtensionSidebar.to_wire() && *offer == 10
     }));
 
     assert_eq!(
@@ -796,7 +822,7 @@ fn exercise_surfaces() {
     );
     a_pill.emit_clicked();
     assert!(sent.borrow().contains(&(
-        StructuredListSurface::EditTimeline as u8,
+        StructuredListSurface::EditTimeline.to_wire(),
         21,
         b"review_file".to_vec(),
         2
@@ -1002,7 +1028,7 @@ fn exercise_surfaces() {
     refocused.emit_clicked();
     assert!(
         sent.borrow().contains(&(
-            StructuredListSurface::Observatory as u8,
+            StructuredListSurface::Observatory.to_wire(),
             101,
             b"inspect".to_vec(),
             3
@@ -1058,7 +1084,7 @@ fn exercise_surfaces() {
         "q inside Observatory should dispatch its close hint"
     );
     assert!(sent.borrow().contains(&(
-        StructuredListSurface::Observatory as u8,
+        StructuredListSurface::Observatory.to_wire(),
         102,
         b"close".to_vec(),
         0
@@ -1338,7 +1364,7 @@ fn exercise_surfaces() {
         .expect("offer 151 Close button");
     new_close_btn.emit_clicked();
     assert!(sent.borrow().contains(&(
-        StructuredListSurface::Observatory as u8,
+        StructuredListSurface::Observatory.to_wire(),
         151,
         b"close".to_vec(),
         0
@@ -1616,7 +1642,7 @@ fn exercise_surfaces() {
     moved_btn.emit_clicked();
     assert!(
         sent.borrow().contains(&(
-            StructuredListSurface::Observatory as u8,
+            StructuredListSurface::Observatory.to_wire(),
             351,
             b"inspect".to_vec(),
             38
@@ -2702,4 +2728,31 @@ fn exercise_surfaces() {
         "stale echo after Escape must not resend discarded draft, got: {:?}",
         payloads.borrow()
     );
+}
+
+fn widgets_with_class(root: &gtk::Widget, class: &str) -> Vec<gtk::Widget> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.clone()];
+    while let Some(widget) = stack.pop() {
+        if !widget.is_visible() {
+            continue;
+        }
+        if widget.has_css_class(class) {
+            out.push(widget.clone());
+        }
+        let mut child = widget.last_child();
+        while let Some(current) = child {
+            stack.push(current.clone());
+            child = current.prev_sibling();
+        }
+    }
+    out
+}
+
+fn find_secondary_click(widget: &gtk::Widget) -> Option<gtk::GestureClick> {
+    let controllers = widget.observe_controllers();
+    (0..controllers.n_items())
+        .filter_map(|i| controllers.item(i))
+        .filter_map(|o| o.downcast::<gtk::GestureClick>().ok())
+        .find(|g| g.button() == gdk::BUTTON_SECONDARY)
 }

@@ -17,6 +17,10 @@ defmodule MingaEditor.UI.Picker.IndentOptionSource do
   def title, do: "Indent Settings"
 
   @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "apply"
+
+  @impl true
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(%Context{} = context) do
     OptionSource.builtin_items(context, @indent_options)

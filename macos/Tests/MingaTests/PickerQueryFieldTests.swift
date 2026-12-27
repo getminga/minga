@@ -8,26 +8,40 @@ import Testing
 @Suite("Picker Native Query Editing")
 @MainActor
 struct PickerQueryFieldTests {
-    @Test("stale BEAM echoes do not overwrite a newer local edit")
-    func staleEchoReconciliation() {
+    @Test("picker query echo decisions match the shared native frontend cases")
+    func sharedQueryEchoCases() throws {
+        let fixture = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("test/fixtures/picker_query_echo.tsv")
+        let rows = try String(contentsOf: fixture, encoding: .utf8).split(separator: "\n")
+        try #require(rows.contains { $0.hasPrefix("echo\t") })
         var reconciler = PickerQueryReconciler()
-
-        #expect(reconciler.reconcile(generation: 7, acknowledgedSequence: 0, authoritativeText: "") == "")
-        let edit = reconciler.recordLocalEdit("café")
-        #expect(edit == PickerQueryReconciler.Edit(generation: 7, sequence: 1, text: "café"))
-        #expect(reconciler.reconcile(generation: 7, acknowledgedSequence: 0, authoritativeText: "") == nil)
-        #expect(reconciler.reconcile(generation: 7, acknowledgedSequence: 1, authoritativeText: "café") == "café")
-    }
-
-    @Test("a new picker generation supersedes unacknowledged local text")
-    func generationReplacement() {
-        var reconciler = PickerQueryReconciler()
-
-        _ = reconciler.reconcile(generation: 7, acknowledgedSequence: 0, authoritativeText: "old")
-        _ = reconciler.recordLocalEdit("local")
-
-        #expect(reconciler.reconcile(generation: 8, acknowledgedSequence: 0, authoritativeText: "new") == "new")
-        #expect(reconciler.recordLocalEdit("next") == PickerQueryReconciler.Edit(generation: 8, sequence: 1, text: "next"))
+        var scenario = ""
+        for row in rows where !row.hasPrefix("#") {
+            let fields = row.split(separator: "\t", omittingEmptySubsequences: false)
+            let context: Comment = "\(scenario): \(row)"
+            switch (fields[0], fields.count) {
+            case ("case", 2):
+                reconciler = PickerQueryReconciler()
+                scenario = String(fields[1])
+            case ("edit", 4):
+                let generation = try #require(UInt32(fields[1]), context)
+                let sequence = try #require(UInt32(fields[2]), context)
+                let text = String(fields[3])
+                let edit = reconciler.recordLocalEdit(text)
+                #expect(edit == PickerQueryReconciler.Edit(generation: generation, sequence: sequence, text: text), context)
+            case ("echo", 5):
+                let generation = try #require(UInt32(fields[1]), context)
+                let acknowledged = try #require(UInt32(fields[2]), context)
+                let text = String(fields[3])
+                try #require(fields[4] == "adopt" || fields[4] == "ignore", context)
+                let adopted = reconciler.reconcile(generation: generation, acknowledgedSequence: acknowledged, authoritativeText: text)
+                #expect(adopted == (fields[4] == "adopt" ? text : nil), context)
+            default:
+                Issue.record("Invalid picker query fixture row: \(row)")
+            }
+        }
     }
 
     @Test("the AppKit coordinator sends complete correlated edits and rejects stale echoes")

@@ -1091,6 +1091,28 @@ pub unsafe extern "C" fn minga_editor_snapshot_resolve_anchor(
     }
 }
 
+/// Writes the clamped visible rank of a requested anchor in the committed resident window. Returns false for a missing, windowed or empty window, or a target hidden by a fold.
+///
+/// # Safety
+/// `snapshot` must be NULL or live; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_editor_snapshot_resident_clamped_rank(
+    snapshot: *const MingaEditorSnapshot,
+    window_id: u16,
+    line: u32,
+    offset: u16,
+    out: *mut u64,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |s| {
+            s.window(window_id)?
+                .resident_clamped_rank(line, offset)
+                .map(|rank| rank as u64)
+        })
+    }
+}
+
 /// Writes the source line store row `index` of window `window_id` is on now: in a windowed store the line it was sent with; in a resident store the first line of its group, so a row that stands for no line (a wrap continuation, a virtual line, a block) is on the line of the counting row before it, and a row before every counting row is on line 0. Returns false for a row the store does not hold. Logarithmic in the row count.
 ///
 /// # Safety

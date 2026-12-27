@@ -272,7 +272,7 @@ fn present_frame(
     let minga_reference::FrameEnd::Commit(commit) = frame.end() else {
         panic!("expected committed frame");
     };
-    let (status, staged) = model.apply_checked(
+    let (status, staged) = model.apply_staged(
         &Frame {
             begin: frame.begin(),
             commands: frame.commands(),

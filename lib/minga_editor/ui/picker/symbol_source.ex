@@ -16,6 +16,8 @@ defmodule MingaEditor.UI.Picker.SymbolSource do
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
+  alias MingaEditor.UI.Picker.LocationSource
+  alias MingaEditor.UI.Picker.Source
 
   @doc "Opens the document-symbol picker before allowing dependent input to run."
   @spec open(EditorState.t()) :: EditorState.t()
@@ -38,6 +40,10 @@ defmodule MingaEditor.UI.Picker.SymbolSource do
   @impl true
   @spec title() :: String.t()
   def title, do: "Document symbols"
+
+  @impl true
+  @spec opens_in_window?() :: boolean()
+  def opens_in_window?, do: true
 
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]
@@ -64,6 +70,61 @@ defmodule MingaEditor.UI.Picker.SymbolSource do
   end
 
   def on_select(_item, state), do: state
+
+  @impl true
+  @spec on_open_split(Item.t(), EditorState.t()) :: EditorState.t()
+  def on_open_split(
+        %Item{id: {{_source, marker}, position}},
+        %{workspace: %{buffers: %{active: buffer}}} = state
+      )
+      when is_pid(buffer) do
+    case Buffer.move_to_at_marker(buffer, marker, position) do
+      :ok -> MingaEditor.WindowFocus.remember_active_cursor(state)
+      _stale -> state
+    end
+  end
+
+  def on_open_split(_item, state), do: state
+
+  @impl true
+  @spec actions(Item.t()) :: [Source.action_entry()]
+  def actions(%Item{id: {_origin, {_row, _col}}}), do: LocationSource.location_actions()
+  def actions(_item), do: []
+
+  @impl true
+  @spec on_action(term(), Item.t(), EditorState.t()) :: EditorState.t()
+  def on_action(:open, item, state), do: on_select(item, state)
+
+  def on_action(
+        :open_split,
+        %Item{id: {{source, _marker}, _position}} = item,
+        %{workspace: %{buffers: %{active: buffer}}} = state
+      )
+      when is_pid(buffer) do
+    if Target.focus(state) == source do
+      state
+      |> Source.split_vertical_focused()
+      |> then(&on_open_split(item, &1))
+    else
+      state
+    end
+  end
+
+  def on_action(:copy_location, %Item{id: {_origin, {row, _col}}}, state) do
+    path = active_buffer_path(state)
+    LocationSource.copy_location(state, path, row + 1)
+  end
+
+  def on_action(_action, _item, state), do: state
+
+  @spec active_buffer_path(EditorState.t()) :: String.t() | nil
+  defp active_buffer_path(%{workspace: %{buffers: %{active: buf}}}) when is_pid(buf) do
+    Buffer.file_path(buf) || Buffer.buffer_name(buf)
+  catch
+    :exit, _ -> nil
+  end
+
+  defp active_buffer_path(_state), do: nil
 
   @spec format_candidate(Symbol.t(), {Target.focus(), Buffer.Process.overwrite_marker()}) ::
           Item.t()

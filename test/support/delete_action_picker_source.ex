@@ -23,7 +23,7 @@ defmodule Minga.Test.DeleteActionPickerSource do
 
   @impl true
   @spec actions(Item.t()) :: [MingaEditor.UI.Picker.Source.action_entry()]
-  def actions(%Item{id: :delete_me}), do: [{"Delete", :delete}]
+  def actions(%Item{id: :delete_me}), do: [{"Delete", :delete}, {"Discard", :discard}]
   def actions(_item), do: []
 
   @impl true

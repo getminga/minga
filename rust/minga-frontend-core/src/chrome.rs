@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use minga_model::frame::Fault;
 use minga_model::limits::{
     FrameLimits, checked_budget_add, command_staged_bytes, task_review_nodes_staged_bytes,
 };
@@ -406,7 +407,7 @@ impl Chrome {
         surface: StructuredListSurface,
         instance_id: u64,
     ) -> bool {
-        let key = (surface as u8, instance_id);
+        let key = (surface.to_wire(), instance_id);
         same_arc(
             self.structured_lists.get(&key),
             other.structured_lists.get(&key),
@@ -429,7 +430,7 @@ impl Chrome {
         surface: StructuredListSurface,
         instance_id: u64,
     ) -> bool {
-        let key = (surface as u8, instance_id);
+        let key = (surface.to_wire(), instance_id);
         match (
             self.structured_lists.get(&key).map(Arc::as_ref),
             other.structured_lists.get(&key).map(Arc::as_ref),
@@ -447,7 +448,7 @@ impl Chrome {
         surface: StructuredListSurface,
         instance_id: u64,
     ) -> bool {
-        let key = (surface as u8, instance_id);
+        let key = (surface.to_wire(), instance_id);
         match (
             self.structured_lists.get(&key).map(Arc::as_ref),
             other.structured_lists.get(&key).map(Arc::as_ref),
@@ -464,7 +465,7 @@ impl Chrome {
         other: &Chrome,
         surface: StructuredListSurface,
     ) -> bool {
-        let wire = surface as u8;
+        let wire = surface.to_wire();
         let mut left = self.structured_lists.range((wire, 0)..=(wire, u64::MAX));
         let mut right = other.structured_lists.range((wire, 0)..=(wire, u64::MAX));
         loop {
@@ -481,7 +482,7 @@ impl Chrome {
         &self,
         surface: StructuredListSurface,
     ) -> impl Iterator<Item = &StructuredListChrome> {
-        let wire = surface as u8;
+        let wire = surface.to_wire();
         self.structured_lists
             .range((wire, 0)..=(wire, u64::MAX))
             .map(|(_, value)| value.as_ref())
@@ -489,7 +490,7 @@ impl Chrome {
 
     /// Number of committed structured list instances for `surface`.
     pub fn structured_list_count(&self, surface: StructuredListSurface) -> usize {
-        let wire = surface as u8;
+        let wire = surface.to_wire();
         self.structured_lists
             .range((wire, 0)..=(wire, u64::MAX))
             .count()
@@ -519,7 +520,7 @@ impl Chrome {
         instance_id: u64,
     ) -> Option<&StructuredListChrome> {
         self.structured_lists
-            .get(&(surface as u8, instance_id))
+            .get(&(surface.to_wire(), instance_id))
             .map(Arc::as_ref)
     }
 
@@ -529,7 +530,7 @@ impl Chrome {
         surface: StructuredListSurface,
         instance_id: u64,
     ) -> Option<&Arc<StructuredListChrome>> {
-        self.structured_lists.get(&(surface as u8, instance_id))
+        self.structured_lists.get(&(surface.to_wire(), instance_id))
     }
 
     /// The last file tree command, hidden or not, with the selections merged into it since.
@@ -772,23 +773,8 @@ impl Chrome {
     }
 
     /// The chrome `frame` leaves on top of this one, given `next`, the model the frame leaves, or the reason the frame is rejected.
-    pub fn stage(
-        &self,
-        next: &Committed,
-        frame: &Frame<'_>,
-    ) -> Result<Staged, FrameRejectionReason> {
-        let mut ignored_miss = None;
-        self.stage_with_limits(next, frame, FrameLimits::DEFAULT, &mut ignored_miss)
-    }
-
-    /// Stages `frame` beside `next` and records the window identifier of any delta `gui_task_review` reference miss.
-    pub fn stage_recording_miss(
-        &self,
-        next: &Committed,
-        frame: &Frame<'_>,
-        missed_window_ref: &mut Option<u16>,
-    ) -> Result<Staged, FrameRejectionReason> {
-        self.stage_with_limits(next, frame, FrameLimits::DEFAULT, missed_window_ref)
+    pub fn stage(&self, next: &Committed, frame: &Frame<'_>) -> Result<Staged, Fault> {
+        self.stage_with_limits(next, frame, FrameLimits::DEFAULT)
     }
 
     fn stage_with_limits(
@@ -796,8 +782,7 @@ impl Chrome {
         next: &Committed,
         frame: &Frame<'_>,
         limits: FrameLimits,
-        missed_window_ref: &mut Option<u16>,
-    ) -> Result<Staged, FrameRejectionReason> {
+    ) -> Result<Staged, Fault> {
         precheck_frame_limits(self.task_review.as_deref(), next, frame, limits)?;
         let keyframe = frame.is_keyframe();
         let previous_needs_you = self.needs_you_count();
@@ -824,7 +809,7 @@ impl Chrome {
                 Command::GuiGutter(gutter) => {
                     let window_id = gutter.window.as_ref().ok_or(INVALID_ROWS)?.window_id;
                     if !gutters_seen.insert(window_id) {
-                        return Err(INVALID_ROWS);
+                        return Err(INVALID_ROWS.into());
                     }
                     // A retain is always against the published gutter, never one the same frame staged.
                     let previous = if keyframe {
@@ -873,7 +858,7 @@ impl Chrome {
                     if search.status > MAX_SEARCH_STATUS
                         || std::str::from_utf8(&search.query).is_err()
                     {
-                        return Err(FrameRejectionReason::DecodeFailure);
+                        return Err(FrameRejectionReason::DecodeFailure.into());
                     }
                     chrome.search_state = Some(Arc::new(search.clone()));
                 }
@@ -890,7 +875,7 @@ impl Chrome {
                 },
                 Command::GuiWhichKeyPanel(panel) => {
                     if panel.visible > 1 {
-                        return Err(FrameRejectionReason::DecodeFailure);
+                        return Err(FrameRejectionReason::DecodeFailure.into());
                     }
                     if panel.visible == 0 {
                         chrome.open.insert(SurfaceKind::WhichKey, false);
@@ -1034,10 +1019,9 @@ impl Chrome {
                                 && prev.generation == review.generation
                                 && review.nodes.is_empty()
                         }) else {
-                            if !keyframe {
-                                *missed_window_ref = Some(review.window_id);
-                            }
-                            return Err(FrameRejectionReason::MissingWindowReference);
+                            return Err(Fault::MissingReference {
+                                window_id: review.window_id,
+                            });
                         };
                         let mut merged = review.clone();
                         merged.nodes = prev.nodes.clone();
@@ -1120,7 +1104,7 @@ impl Chrome {
                 Command::GuiCompletionSelection(selection) => {
                     // The protocol requires UTF-8 for every text field, and the shell matches the id against item ids.
                     if !is_utf8(&selection.selected_item_id) {
-                        return Err(FrameRejectionReason::DecodeFailure);
+                        return Err(FrameRejectionReason::DecodeFailure.into());
                     }
                     let documentation = if selection.documentation.is_empty() {
                         Vec::new()
@@ -1169,7 +1153,7 @@ impl Chrome {
                 }
                 Command::GuiStructuredList(list) => {
                     check_structured_list(list)?;
-                    let key = (list.surface_id as u8, list.instance_id);
+                    let key = (list.surface_id.to_wire(), list.instance_id);
                     if list.offer == 0 && list.surface_id == StructuredListSurface::ExtensionSidebar
                     {
                         chrome.structured_lists.remove(&key);

@@ -77,6 +77,12 @@ pub enum Fault {
     MissingReference { window_id: u16 },
 }
 
+impl From<FrameRejectionReason> for Fault {
+    fn from(reason: FrameRejectionReason) -> Self {
+        Self::Reject(reason)
+    }
+}
+
 const INVALID_ROWS: Fault = Fault::Reject(FrameRejectionReason::InvalidRetainedRows);
 const INVALID_SPLICE: Fault = Fault::Reject(FrameRejectionReason::InvalidRowSplice);
 const EPOCH_MISMATCH: Fault = Fault::Reject(FrameRejectionReason::WindowEpochMismatch);
@@ -175,6 +181,57 @@ impl Window {
     /// The store rows closed folds hide, ascending. Always empty outside an unwrapped resident store.
     pub fn hidden_rows(&self) -> &[HiddenRange] {
         &self.hidden_rows
+    }
+
+    /// The visible rank of a store row, or `None` if a closed fold hides it.
+    pub fn visible_rank(&self, store_index: usize) -> Option<usize> {
+        let mut hidden = 0;
+        for range in self.hidden_rows() {
+            let start = range.start_row as usize;
+            if store_index < start {
+                break;
+            }
+            let count = range.row_count as usize;
+            if store_index - start < count {
+                return None;
+            }
+            hidden += count;
+        }
+        Some(store_index - hidden)
+    }
+
+    /// Projects a requested anchor onto the committed resident store. Lines past EOF
+    /// use the last source group. Wrapped offsets and offsets in the first group
+    /// (which can include leading virtual rows) stop at the group's last row.
+    /// A windowed or empty store, a hidden counting row, or a hidden target returns `None`.
+    pub fn resident_clamped_rank(&self, line: u32, offset: u16) -> Option<usize> {
+        if self.mode == StoreMode::Windowed {
+            return None;
+        }
+        let last_line = self.store.line_total().checked_sub(1)?;
+        let group = self.store.group_of_line(u64::from(line).min(last_line))?;
+        let count_row = group.index as usize;
+        let first_row = if group.lines_before == 0 {
+            0
+        } else {
+            count_row
+        };
+        let mut target = first_row;
+        if offset != 0 && (self.mode == StoreMode::ResidentWrapped || group.lines_before == 0) {
+            target = first_row + usize::from(offset);
+            if target > count_row {
+                let source_lines = u64::from(self.store.row(count_row)?.source_lines());
+                let end = self
+                    .store
+                    .group_of_line(group.lines_before + source_lines)
+                    .map_or(self.store.len(), |next| next.index as usize);
+                target = target.min(end - 1);
+            }
+        }
+        if target != count_row && is_hidden(self.hidden_rows(), group.index) {
+            return None;
+        }
+        self.visible_rank(target)
     }
 
     /// Section 0x03. `None` when no selection is committed, which includes a section whose type is 0.

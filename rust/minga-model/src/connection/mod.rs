@@ -11,9 +11,11 @@
 // `cfg(loom)` is set only by the loom run, and the workspace does not declare it to `check-cfg`.
 #![allow(unexpected_cfgs)]
 
+mod assembler;
 mod delivery;
 mod handoff;
 mod reader;
+mod weight;
 mod writer;
 
 #[cfg(all(test, loom))]
@@ -27,7 +29,9 @@ use std::io::{self, Read, Write};
 
 use minga_wire::outbound::{Outbound, Ready};
 
-pub use delivery::{DecodeFailure, Delivery, FailureCause, Frame};
+pub use assembler::Assembler;
+pub use delivery::{AssemblyFailure, Delivery, FailureCause, Frame};
+pub use weight::{StructuralWeight, TransactionLimits};
 pub use writer::SendError;
 
 use handoff::{Slot, Taken};

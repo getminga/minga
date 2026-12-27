@@ -90,14 +90,12 @@ pub unsafe extern "C" fn minga_core_fork_prepare(
     }
     catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: `deliveries` came from `Box::into_raw` and ownership moves here.
-        let MingaDeliveries(deliveries, over_budget) = *unsafe { Box::from_raw(deliveries) };
+        let MingaDeliveries(deliveries) = *unsafe { Box::from_raw(deliveries) };
         // SAFETY: the caller guarantees a live fork or NULL.
         let Some(fork) = (unsafe { fork.as_ref() }) else {
             return ptr::null_mut();
         };
-        Box::into_raw(Box::new(MingaPreparedPacket(
-            fork.0.prepare(deliveries, over_budget),
-        )))
+        Box::into_raw(Box::new(MingaPreparedPacket(fork.0.prepare(deliveries))))
     }))
     .unwrap_or(ptr::null_mut())
 }
