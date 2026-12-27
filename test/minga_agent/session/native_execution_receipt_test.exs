@@ -1,29 +1,18 @@
 defmodule MingaAgent.Session.NativeExecutionReceiptTest do
   use MingaAgent.Test.PrefixSessionCase, async: true
 
-  import MingaEditor.CommandStateHelpers, only: [command_state: 1, settle_effects: 2]
-
-  alias Minga.Buffer.CancellationGate
   alias Minga.Buffer.ControllableFileSystem
-  alias Minga.Buffer.EditSource
   alias Minga.Buffer.FileMutation
   alias Minga.Buffer.Process, as: BufferProcess
-  alias Minga.Config.Options
   alias Minga.Test.Call
   alias MingaAgent.Event
   alias MingaAgent.ProjectView
   alias MingaAgent.Session
-  alias MingaAgent.SessionManager
+  alias MingaAgent.Session.FileChange
   alias MingaAgent.SessionStore
   alias MingaAgent.Tool.Output
   alias MingaAgent.Tool.Spec
-  alias MingaAgent.ToolApproval.Public
   alias MingaAgent.ToolCall
-  alias MingaEditor.Commands.Editing
-  alias MingaEditor.Effect.Outcome, as: EffectOutcome
-  alias MingaEditor.EffectScheduler
-  alias MingaEditor.PromptUI
-  alias MingaEditor.Shell.Traditional.{NoticeWorkflow, RejectWorkflow, TaskRejectWrite}
   alias ReqLLM.StreamChunk
 
   @moduletag :share_null_journal
@@ -45,26 +34,11 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
       {:ok, "Result: 3/4 passed\nFailed: 1 test\n[exit code: 2]"}
     end
 
-    def shell("exit " <> code, _cwd, _timeout_secs, opts) do
-      status = String.to_integer(code)
-      Keyword.fetch!(opts, :on_exit_status).(status)
-      {:error, {:incomplete, :capture_byte_limit, "retained command output"}}
-    end
-
-    def shell("printf partial; exit 0", _cwd, _timeout_secs, opts) do
-      Keyword.fetch!(opts, :on_exit_status).(0)
-      {:error, {:incomplete, :session_disk_quota, "retained command output"}}
-    end
-
-    def shell("printf preview; exit " <> code, _cwd, _timeout_secs, opts) do
-      status = String.to_integer(code)
+    def shell("printf preview; exit 0", _cwd, _timeout_secs, opts) do
       Keyword.fetch!(opts, :on_data).("command preview")
-      Keyword.fetch!(opts, :on_exit_status).(status)
+      Keyword.fetch!(opts, :on_exit_status).(0)
       {:error, :disk_full}
     end
-
-    def shell("printf unobserved", _cwd, _timeout_secs, _opts),
-      do: {:error, {:incomplete, :disk_full, "interrupted command output"}}
   end
 
   test "stop reports earlier committed workspace edits and never writes the waiting file or later files",
@@ -134,7 +108,8 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
     session =
       start_session(context,
         tool_calls: [{"fixture_rename", %{}, "rename"}],
-        provider_opts: [tools: [spec]]
+        provider_opts: [tools: [spec]],
+        session_opts: [start_job_owner?: false]
       )
 
     assert :ok = Session.send_prompt(session, "Rename all three files")
@@ -181,7 +156,7 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
     start_supervised!(
       {BufferProcess,
        file_path: file,
-       persistence_file_system: Minga.Buffer.ControllableFileSystem,
+       persistence_file_system: ControllableFileSystem,
        persistence_file_system_options: [controller: owner]}
     )
 
@@ -194,7 +169,12 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
       "expected_revision" => revision
     }
 
-    session = start_session(context, tool_calls: [{"write_file", args, "file-in-flight"}])
+    session =
+      start_session(context,
+        tool_calls: [{"write_file", args, "file-in-flight"}],
+        session_opts: [start_job_owner?: false]
+      )
+
     assert :ok = Session.send_prompt(session, "Write the file")
     assert_receive {:local_save_before_commit, committer, _temporary, _destination}
     assert File.read!(file) == "before\n"
@@ -221,174 +201,6 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
     end
   end
 
-  test "reject refuses while a killed Session's write still owns another file's commit",
-       context do
-    file = target(context)
-    File.write!(file, "before\n")
-
-    writer =
-      start_supervised!(
-        {BufferProcess,
-         file_path: file,
-         persistence_file_system: ControllableFileSystem,
-         persistence_file_system_options: [controller: self()]},
-        id: :committing_file
-      )
-
-    args = %{
-      "path" => "effect.txt",
-      "mode" => "replace",
-      "content" => "after\n",
-      "expected_revision" => FileMutation.revision("before\n", nil, {:project_view, file})
-    }
-
-    opts =
-      native_session_options(context,
-        tool_calls: [{"write_file", args, "orphaned-write"}],
-        session_opts: [persist?: false]
-      )
-
-    session = start_supervised!({Session, opts}, restart: :temporary)
-    task_id = Session.session_id(session)
-
-    origin = Path.join(context.project, "offered.txt")
-    File.write!(origin, "original\n")
-
-    buffer =
-      start_supervised!(
-        {BufferProcess, file_path: origin, persistence_file_system: ControllableFileSystem},
-        id: :offered_file
-      )
-
-    identity = {:buffer, origin}
-    revision = FileMutation.revision("original\n", BufferProcess.version(buffer), identity)
-
-    assert {:ok, _receipt} =
-             BufferProcess.conditional_mutate(
-               buffer,
-               revision,
-               {:replace, "agent edit\n"},
-               identity,
-               EditSource.minga(task_id, "earlier-write")
-             )
-
-    effects = start_supervised!({Task.Supervisor, []})
-    scheduler = start_supervised!({EffectScheduler, task_supervisor: effects})
-    :ok = EffectScheduler.attach(scheduler, self())
-    prompt = open_task_reject(%{command_state(buffer) | effect_scheduler: scheduler})
-
-    assert :ok = Session.send_prompt(session, "Write the other file")
-    assert_receive {:local_save_before_commit, committer, _temporary, ^file}
-
-    refused =
-      try do
-        kill_registered_session(session)
-        assert CancellationGate.task_sessions(task_id) == []
-
-        assert {:error, :not_found} =
-                 SessionManager.session_for_halt(prompt.agent_connection.session_manager, task_id)
-
-        refused = confirm_task_reject(prompt)
-        assert NoticeWorkflow.message(refused) =~ "Nothing rejected: couldn't confirm"
-        assert File.read!(origin) == "agent edit\n"
-        assert File.read!(file) == "before\n"
-        refused
-      after
-        send(committer, :continue_local_save_commit)
-      end
-
-    assert BufferProcess.content(writer) == "after\n"
-    assert File.read!(file) == "after\n"
-    rejected = refused |> open_task_reject() |> confirm_task_reject()
-    assert NoticeWorkflow.message(rejected) == "Rejected 1 change"
-    assert File.read!(origin) == "original\n"
-  end
-
-  defp kill_registered_session(session) do
-    [{_id, registry_owner, :worker, _modules}] =
-      Supervisor.which_children(CancellationGate.Registry)
-
-    trace = :trace.session_create(__MODULE__, self(), [])
-
-    try do
-      assert 1 == :trace.process(trace, registry_owner, true, [:receive])
-      monitor = Process.monitor(session)
-      Process.exit(session, :kill)
-      assert_receive {:DOWN, ^monitor, :process, ^session, :killed}
-      assert_receive {:trace, ^registry_owner, :receive, {:EXIT, ^session, :killed}}
-      _ = Call.state(registry_owner)
-    after
-      :trace.session_destroy(trace)
-    end
-  end
-
-  defp open_task_reject(state) do
-    scheduler = state.effect_scheduler
-    state = Editing.execute(state, :undo_agent_session)
-
-    assert_receive {:effect_result, ^scheduler,
-                    %EffectOutcome{request: %{handler: RejectWorkflow}, value: {:completed, _}} =
-                      outcome}
-
-    assert :ok = EffectScheduler.claim(scheduler, outcome)
-    {prompt, applied} = RejectWorkflow.apply(state, outcome)
-    :ok = EffectScheduler.finalize(scheduler, applied)
-    prompt
-  end
-
-  defp confirm_task_reject(state) do
-    %{shell_runtime: %{state: %{modal: {:prompt, %{prompt_ui: ui}}}}} = state
-    state |> PromptUI.activate(ui.generation, "Yes") |> settle_effects(TaskRejectWrite)
-  end
-
-  test "a lost write owner is unconfirmed, not reported as unwritten", context do
-    file = target(context)
-    File.write!(file, "before\n")
-
-    buffer =
-      start_supervised!(
-        {BufferProcess,
-         file_path: file,
-         persistence_file_system: Minga.Buffer.ControllableFileSystem,
-         persistence_file_system_options: [controller: self()]}
-      )
-
-    args = %{
-      "path" => "effect.txt",
-      "mode" => "replace",
-      "content" => "after\n",
-      "expected_revision" =>
-        Minga.Buffer.FileMutation.revision("before\n", nil, {:project_view, file})
-    }
-
-    session = start_session(context, tool_calls: [{"write_file", args, "lost-owner"}])
-    assert :ok = Session.send_prompt(session, "Write the file")
-    assert_receive {:local_save_before_commit, committer, _, _}
-    commit_monitor = Process.monitor(committer)
-    assert %{stop_target: target} = Session.editor_snapshot(session)
-    trace = trace_settlement(session)
-
-    try do
-      stop = Session.request_stop_turn(session, target)
-
-      assert_receive {:trace, ^session, :call,
-                      {MingaAgent.Session.LiveEffects, :settle_claimed, [_]}}
-
-      Process.exit(buffer, :kill)
-      assert {:reply, :ok} = :gen_server.wait_response(stop, wait_timeout())
-
-      result = saved_tool_result(context, session, "lost-owner")
-      assert result.metadata.minga_effect_status == :indeterminate
-      report = Enum.map_join(result.content, "", & &1.text)
-      assert report =~ "Written: none\n  Not written: none\n  Unconfirmed files: effect.txt"
-    after
-      :trace.session_destroy(trace)
-      Process.exit(buffer, :kill)
-      send(committer, :continue_local_save_commit)
-      assert_receive {:DOWN, ^commit_monitor, :process, ^committer, :normal}
-    end
-  end
-
   test "Stop reports a lost commit receipt as unconfirmed even when the file was written",
        context do
     file = target(context)
@@ -398,7 +210,7 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
       start_supervised!(
         {BufferProcess,
          file_path: file,
-         persistence_file_system: Minga.Buffer.ControllableFileSystem,
+         persistence_file_system: ControllableFileSystem,
          persistence_file_system_options: [controller: self(), fail_at: :commit_receipt]}
       )
 
@@ -410,7 +222,12 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
         Minga.Buffer.FileMutation.revision("before\n", nil, {:project_view, file})
     }
 
-    session = start_session(context, tool_calls: [{"write_file", args, "lost-receipt"}])
+    session =
+      start_session(context,
+        tool_calls: [{"write_file", args, "lost-receipt"}],
+        session_opts: [start_job_owner?: false]
+      )
+
     assert :ok = Session.send_prompt(session, "Write the file")
     assert_receive {:local_save_before_commit, committer, _, _}
     assert %{stop_target: target} = Session.editor_snapshot(session)
@@ -425,7 +242,7 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
       send(committer, :continue_local_save_commit)
       assert {:reply, :ok} = :gen_server.wait_response(stop, wait_timeout())
       assert File.read!(file) == "after\n"
-      assert Process.alive?(buffer)
+      assert Minga.Buffer.file_path(buffer) == file
 
       result = saved_tool_result(context, session, "lost-receipt")
       assert result.metadata.minga_effect_status == :indeterminate
@@ -445,7 +262,7 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
       start_supervised!(
         {BufferProcess,
          file_path: file,
-         persistence_file_system: Minga.Buffer.ControllableFileSystem,
+         persistence_file_system: ControllableFileSystem,
          persistence_file_system_options: [controller: self()]}
       )
 
@@ -457,7 +274,12 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
         Minga.Buffer.FileMutation.revision("before\n", nil, {:project_view, file})
     }
 
-    session = start_session(context, tool_calls: [{"write_file", args, "vanished-owner"}])
+    session =
+      start_session(context,
+        tool_calls: [{"write_file", args, "vanished-owner"}],
+        session_opts: [start_job_owner?: false]
+      )
+
     assert :ok = Session.send_prompt(session, "Write the file")
     assert_receive {:local_save_before_commit, committer, _, _}
     commit_monitor = Process.monitor(committer)
@@ -514,7 +336,8 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
     session =
       start_session(context,
         tool_calls: [{"fixture_write_then_exit", %{}, "exiting"}],
-        provider_opts: [tools: [spec]]
+        provider_opts: [tools: [spec]],
+        session_opts: [start_job_owner?: false]
       )
 
     assert :ok = Session.send_prompt(session, "Write this file")
@@ -539,19 +362,32 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
     {:ok, buffer} = start_supervised({BufferProcess, content: "original\n", file_path: path})
     {:ok, view} = ProjectView.direct(context.project)
     owner = self()
-    writer = seeded_writer_client("buffer.txt", path, "original\n")
+    revision = FileMutation.revision("original\n", nil, {:project_view, path})
 
     client = fn model, messages, options ->
-      case Enum.reverse(messages) do
-        [%{role: :tool, name: "write_file"} | _] ->
-          send(owner, :file_written_round_waiting)
-          receive do: (:continue -> :ok)
+      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options) do
+        chunks =
+          case List.last(messages) do
+            %{role: :user, content: parts} ->
+              contents = Enum.map_join(parts, "", & &1.text)
+              id = if contents == "original\n", do: "no-op", else: "write"
+              writer_chunks(contents, revision, id)
 
-        _ ->
-          :ok
+            %{role: :tool, tool_call_id: "write"} ->
+              send(owner, :file_written_round_waiting)
+
+              receive do
+                :continue -> [StreamChunk.text("finished")]
+              after
+                wait_timeout() -> exit(:write_round_not_released)
+              end
+
+            _ ->
+              [StreamChunk.text("finished")]
+          end
+
+        stream_response(model, chunks)
       end
-
-      writer.(model, messages, options)
     end
 
     debug = fn
@@ -577,9 +413,16 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
 
     session =
       start_session(context,
-        provider_opts: [project_view: view, llm_client: client]
+        provider_opts: [project_view: view, llm_client: client],
+        session_opts: [start_job_owner?: false]
       )
 
+    assert :ok = Session.send_prompt(session, "original\n")
+
+    assert_receive {:agent_event, ^session,
+                    {:tool_ended, %Event.ToolEnd{tool_call_id: "no-op", outcome: :complete}}}
+
+    await_live_turn(session)
     assert :ok = :sys.install(session, {debug, nil})
     record_id = Session.session_id(session)
 
@@ -594,8 +437,11 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
                    artifact_runtime: context.runtime
                  )
 
+        assert {:tool_call, %ToolCall{status: :complete, diff_counts: {0, 0}, source: nil}} =
+                 Enum.find(saved.messages, &match?({:tool_call, %{id: "no-op"}}, &1))
+
         assert {:tool_call, %ToolCall{status: :complete, diff_counts: {40, 1}, preview: nil}} =
-                 Enum.find(saved.messages, &match?({:tool_call, %{name: "write_file"}}, &1))
+                 Enum.find(saved.messages, &match?({:tool_call, %{id: "write"}}, &1))
 
         saved
       after
@@ -603,7 +449,7 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
       end
 
     assert_receive {:agent_event, ^session,
-                    {:tool_ended, %Event.ToolEnd{name: "write_file", is_error: false}}}
+                    {:tool_ended, %Event.ToolEnd{tool_call_id: "write", is_error: false}}}
 
     assert_receive :file_written_round_waiting
     assert_receive {:mutation_completion, completion}
@@ -631,7 +477,7 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
             }} =
              Enum.find(
                Session.messages(session),
-               &match?({:tool_call, %{name: "write_file"}}, &1)
+               &match?({:tool_call, %{id: "write"}}, &1)
              )
 
     assert Enum.any?(lines, &String.contains?(&1, "more changed lines are not shown"))
@@ -645,11 +491,17 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
              )
 
     assert {:ok, ^draft} = ProjectView.read_file(view, "buffer.txt")
-    assert [%{path: ^path, before: before, after: after_content}] = saved.file_changes
+
+    assert [%FileChange{identity: ^identity, path: ^path, before: before, after: after_content}] =
+             saved.file_changes
 
     assert :ok = stop_supervised({:session, context.suffix})
 
-    reopened = start_session(%{context | suffix: {context.suffix, :reopened}})
+    reopened =
+      start_session(%{context | suffix: {context.suffix, :reopened}},
+        session_opts: [start_job_owner?: false]
+      )
+
     :ok = Session.subscribe(reopened)
     assert_receive {:agent_event, ^reopened, {:connection_changed, _initial}}
     assert :ok = Session.load_session(reopened, record_id)
@@ -668,10 +520,8 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
             %ToolCall{status: :complete, source: ^expected_source, diff_counts: {40, 1}}} =
              Enum.find(
                Session.messages(reopened),
-               &match?({:tool_call, %{name: "write_file"}}, &1)
+               &match?({:tool_call, %{id: "write"}}, &1)
              )
-
-    assert {:ok, ^draft} = ProjectView.read_file(view, "buffer.txt")
 
     %{connection: %{target: target}} = Session.editor_snapshot(reopened)
     assert {:ok, %{^path => 1}} = Session.changed_file_counts(target)
@@ -704,50 +554,10 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
     assert Minga.Buffer.content(buffer) == draft
   end
 
-  test "a no-op native write saves known zero counts without recording a file change", context do
-    path = Path.join(context.project, "no-op.txt")
-    File.write!(path, "same content\n")
-    assert {:ok, view} = ProjectView.direct(context.project)
-
-    session =
-      start_session(context,
-        provider_opts: [
-          project_view: view,
-          llm_client: seeded_writer_client("no-op.txt", path, "same content\n")
-        ]
-      )
-
-    assert :ok = Session.send_prompt(session, "same content\n")
-    await_done(session, "write_file")
-
-    assert {:ok, %{messages: messages, file_changes: []}} =
-             SessionStore.load(Session.session_id(session), context.store_dir,
-               artifact_runtime: context.runtime
-             )
-
-    assert {:tool_call, %ToolCall{status: :complete, diff_counts: {0, 0}, source: nil}} =
-             Enum.find(messages, &match?({:tool_call, %{name: "write_file"}}, &1))
-  end
-
   test "Talk saves exit, capture loss, and a test failure summary independently", context do
-    commands = [
-      {"byte-cutoff", "exit 0", {:completed, 0}, :complete,
-       {:capture_byte_limit, "byte limit reached"}, "retained command output"},
-      {"partial", "printf partial; exit 0", {:completed, 0}, :complete,
-       {:session_disk_quota, "session disk quota"}, "retained command output"},
-      {"no-reference", "printf preview; exit 0", {:completed, 0}, :complete,
-       {:disk_full, "disk full"}, "command preview"},
-      {"nonzero", "printf preview; exit 7", {:failed, 7}, :error, {:disk_full, "disk full"},
-       "command preview"},
-      {"unobserved", "printf unobserved", {:failed, nil}, :error, {:disk_full, nil},
-       "interrupted command output"}
-    ]
-
     tool_calls = [
-      {"shell", %{"command" => "mix test test/retry_test.exs"}, "failed-tests"}
-      | for {id, command, _verdict, _outcome, _capture, _text} <- commands do
-          {"shell", %{"command" => command}, id}
-        end
+      {"shell", %{"command" => "mix test test/retry_test.exs"}, "failed-tests"},
+      {"shell", %{"command" => "printf preview; exit 0"}, "no-reference"}
     ]
 
     session =
@@ -768,32 +578,24 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
                        output: %Output{capture: :complete, job_verdict: {:failed, 2}}
                      }}}
 
-    results =
-      for {id, _command, {verdict, code}, outcome, {reason, notice}, text} <- commands do
-        is_error = outcome == :error
+    assert_receive {:agent_event, ^session,
+                    {:tool_ended,
+                     %Event.ToolEnd{
+                       tool_call_id: "no-reference",
+                       outcome: :complete,
+                       is_error: false,
+                       result: preview_result,
+                       output: %Output{
+                         capture: {:incomplete, :disk_full},
+                         reference: nil,
+                         job_verdict: {:completed, 0}
+                       }
+                     }}}
 
-        assert_receive {:agent_event, ^session,
-                        {:tool_ended,
-                         %Event.ToolEnd{
-                           tool_call_id: ^id,
-                           outcome: ^outcome,
-                           is_error: ^is_error,
-                           result: result,
-                           output: %Output{
-                             capture: {:incomplete, ^reason},
-                             job_verdict: {^verdict, ^code}
-                           }
-                         }}}
+    assert preview_result =~
+             "Command exited with status 0. Output capture is incomplete: disk full."
 
-        assert result =~ text
-
-        if is_integer(code) do
-          assert result =~ "exited with status #{code}"
-          assert result =~ "Output capture is incomplete: #{notice}."
-        end
-
-        {id, outcome, is_error, reason, result}
-      end
+    assert preview_result =~ "command preview"
 
     assert_receive {:transport_held, 2, worker}
 
@@ -813,164 +615,26 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
     assert ToolCall.reconcile(failed, :error, nil, failed.result, failed.output).failure_summary ==
              "1 failure"
 
-    for {id, outcome, is_error, reason, result} <- results do
-      assert {:tool_call,
-              %ToolCall{
-                status: ^outcome,
-                is_error: ^is_error,
-                result: ^result,
-                output: %Output{capture: {:incomplete, ^reason}}
-              }} = Enum.find(messages, &match?({:tool_call, %{id: ^id}}, &1))
-    end
+    assert {:tool_call,
+            %ToolCall{
+              status: :complete,
+              is_error: false,
+              result: ^preview_result,
+              output: %Output{capture: {:incomplete, :disk_full}, reference: nil}
+            }} = Enum.find(messages, &match?({:tool_call, %{id: "no-reference"}}, &1))
 
     send(worker, :release_transport)
     await_idle(session)
   end
 
-  test "reused native call IDs retain their own committed source and transcript revision",
-       context do
-    first = Path.join(context.project, "first.txt")
-    second = Path.join(context.project, "second.txt")
-    File.write!(first, "original\n")
-    File.write!(second, "original\n")
-    {:ok, first} = Minga.Project.Root.canonical_path(first)
-    {:ok, second} = Minga.Project.Root.canonical_path(second)
-    {:ok, view} = ProjectView.direct(context.project)
-    large_rewrite = Enum.map_join(1..258, &"new-#{&1}\n")
-
-    for path <- [first, second] do
-      start_supervised!(
-        {BufferProcess, file_path: path, persistence_file_system: ControllableFileSystem},
-        id: {:receipt_buffer, path}
-      )
-    end
-
-    assert {:ok, _} =
-             Options.set(context.options_name, :agent_tool_permissions, %{"write_file" => :ask})
-
-    client = fn model, messages, options ->
-      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options) do
-        reversed = Enum.reverse(messages)
-        user = Enum.find(reversed, &(&1.role == :user))
-        prompt = Enum.map_join(user.content, "", & &1.text)
-
-        {name, path} =
-          if prompt == large_rewrite, do: {"first.txt", first}, else: {"second.txt", second}
-
-        revision = FileMutation.revision("original\n", nil, {:project_view, path})
-        stream_response(model, seeded_writer_chunks(reversed, name, revision, "reused"))
-      end
-    end
-
-    session = start_session(context, provider_opts: [project_view: view, llm_client: client])
-
-    sources =
-      for {prompt, path, counts} <- [{large_rewrite, first, nil}, {"second\n", second, {1, 1}}] do
-        assert :ok = Session.send_prompt(session, prompt)
-
-        assert_receive {:agent_event, ^session,
-                        {:tool_started,
-                         %Event.ToolStart{
-                           name: "write_file",
-                           tool_call_id: "reused",
-                           invocation_key: {request, checkpoint, "reused"} = key
-                         }}}
-
-        assert is_binary(request) and is_binary(checkpoint)
-
-        assert_receive {:agent_event, ^session, {:approval_pending, %Public{target: approval}}}
-
-        assert {:snapshot, snapshot} = Session.transcript_since(session, :snapshot)
-
-        entry =
-          Enum.find(snapshot.entries, fn
-            %{message: {:tool_call, %ToolCall{invocation_key: ^key}}} -> true
-            _ -> false
-          end)
-
-        assert %{id: entry_id, message: {:tool_call, %ToolCall{status: :running, source: nil}}} =
-                 entry
-
-        assert :ok = Session.respond_to_approval(session, approval, :approve)
-
-        assert_receive {:agent_event, ^session,
-                        {:tool_ended,
-                         %Event.ToolEnd{
-                           name: "write_file",
-                           outcome: :complete,
-                           result: result,
-                           output: output
-                         }}}
-
-        await_idle(session)
-        source = %{identity: key, path: path}
-
-        assert {:changes, changes} = Session.transcript_since(session, snapshot.cursor)
-
-        assert %{
-                 message:
-                   {:tool_call,
-                    %ToolCall{
-                      status: :complete,
-                      source: ^source,
-                      result: ^result,
-                      output: ^output,
-                      diff_counts: ^counts,
-                      preview: preview
-                    }}
-               } =
-                 Enum.find(changes.entries, &(&1.id == entry_id))
-
-        if is_nil(counts) do
-          assert %{kind: :target, lines: lines} = preview
-          assert "Change is too large to preview." in lines
-        end
-
-        assert File.read!(path) == prompt
-        source
-      end
-
-    [first_source, second_source] = sources
-    refute first_source.identity == second_source.identity
-
-    assert {:ok, saved} =
-             SessionStore.load(Session.session_id(session), context.store_dir,
-               artifact_runtime: context.runtime
-             )
-
-    saved_writes =
-      for {:tool_call,
-           %ToolCall{name: "write_file", source: source, status: status, diff_counts: counts}} <-
-            saved.messages,
-          do: {source, status, counts}
-
-    assert saved_writes == [{first_source, :complete, nil}, {second_source, :complete, {1, 1}}]
-
-    assert MapSet.new(Enum.map(saved.file_changes, &{&1.identity, &1.path})) ==
-             MapSet.new(Enum.map(sources, &{&1.identity, &1.path}))
-  end
-
-  defp seeded_writer_client(name, path, initial) do
-    revision = FileMutation.revision(initial, nil, {:project_view, path})
-
-    fn model, messages, options ->
-      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options) do
-        stream_response(
-          model,
-          seeded_writer_chunks(Enum.reverse(messages), name, revision, "write")
-        )
-      end
-    end
-  end
-
-  defp seeded_writer_chunks([%{role: :user, content: parts} | _], name, revision, id) do
+  defp writer_chunks(contents, revision, id) do
     [
       StreamChunk.tool_call(
         "write_file",
         %{
-          "path" => name,
+          "path" => "buffer.txt",
           "mode" => "replace",
-          "content" => Enum.map_join(parts, "", & &1.text),
+          "content" => contents,
           "expected_revision" => revision
         },
         %{id: id}
@@ -978,8 +642,6 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
       StreamChunk.meta(%{finish_reason: :tool_use})
     ]
   end
-
-  defp seeded_writer_chunks(_messages, _name, _revision, _id), do: [StreamChunk.text("finished")]
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

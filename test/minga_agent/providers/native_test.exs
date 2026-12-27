@@ -1272,7 +1272,9 @@ defmodule MingaAgent.Providers.NativeTest do
       assert result.metadata.is_error
     end
 
-    test "executes tools and emits tool events", %{tmp_dir: dir} do
+    test "routes separate tool invocations when a later turn reuses the same call ID", %{
+      tmp_dir: dir
+    } do
       # Write a file so the read_file tool can find it
       File.write!(Path.join(dir, "test.txt"), "file contents")
 
@@ -1284,8 +1286,8 @@ defmodule MingaAgent.Providers.NativeTest do
         :counters.add(call_count, 1, 1)
 
         chunks =
-          if count == 0 do
-            # First call: tool use
+          if rem(count, 2) == 0 do
+            # The first call of each turn reuses the provider's tool call ID.
             [
               ReqLLM.StreamChunk.tool_call("read_file", %{"path" => "test.txt"}, %{
                 id: "tc_1",
@@ -1307,27 +1309,100 @@ defmodule MingaAgent.Providers.NativeTest do
       tools = Tools.all(project_root: dir)
       {:ok, pid} = start_provider(tmp_dir: dir, llm_client: client, tools: tools)
 
-      assert :ok = send_prompt(pid, "Read test.txt")
+      keys =
+        for prompt <- ["Read test.txt", "Read test.txt again"] do
+          assert :ok = send_prompt(pid, prompt)
+          events = collect_run_events()
+          await_native_idle(pid)
 
+          assert [%Event.ToolStart{name: "read_file", tool_call_id: "tc_1", invocation_key: key}] =
+                   Enum.filter(events, &match?(%Event.ToolStart{}, &1))
+
+          assert {request, checkpoint, "tc_1"} = key
+          assert is_binary(request) and is_binary(checkpoint)
+
+          assert [
+                   %Event.ToolEnd{
+                     name: "read_file",
+                     tool_call_id: "tc_1",
+                     result: result,
+                     is_error: false,
+                     output: %Output{reference: reference}
+                   }
+                 ] = Enum.filter(events, &match?(%Event.ToolEnd{}, &1))
+
+          assert result =~ "file contents"
+          assert reference.bytes == byte_size("file contents")
+          assert Enum.any?(events, &match?(%Event.TextDelta{}, &1))
+          assert Enum.any?(events, &match?(%Event.AgentEnd{outcome: %{}}, &1))
+          key
+        end
+
+      assert [first_key, second_key] = keys
+      refute first_key == second_key
+    end
+
+    test "ToolEnd separates capture loss from the command's observed exit", %{tmp_dir: dir} do
+      view = "partial command output"
+      size = byte_size(view)
+      {:ok, range} = Range.new(:captured_prefix, :bytes, 0, size, :unknown)
+
+      cases = [
+        {"byte-cutoff", :capture_byte_limit, {:completed, 0}, :complete,
+         "[Command exited with status 0. Output capture is incomplete: byte limit reached.]\n"},
+        {"partial", :session_disk_quota, {:completed, 0}, :complete,
+         "[Command exited with status 0. Output capture is incomplete: session disk quota.]\n"},
+        {"nonzero", :disk_full, {:failed, 7}, :error,
+         "[Command exited with status 7. Output capture is incomplete: disk full.]\n"},
+        {"unobserved", :disk_full, {:failed, nil}, :error, ""}
+      ]
+
+      results =
+        Map.new(cases, fn {id, reason, verdict, _outcome, _notice} ->
+          {:ok, output} = Output.new(view, {:incomplete, reason}, range)
+          {id, Output.with_job_verdict(output, verdict)}
+        end)
+
+      # JobOwnerTest exercises how the real runner produces verdicts when capture
+      # fails. Here the callback supplies its result at Native's executor boundary.
+      shell =
+        declared_tool("shell", :read_only, &Output.result(Map.fetch!(results, &1["command"])))
+
+      client = fn _model, messages, _opts ->
+        case List.last(messages) do
+          %{role: :user} ->
+            calls =
+              Enum.with_index(cases, fn {id, _, _, _, _}, index ->
+                StreamChunk.tool_call("shell", %{"command" => id}, %{id: id, index: index})
+              end)
+
+            build_stream_response(calls ++ [StreamChunk.meta(%{finish_reason: :tool_use})])
+
+          %{role: :tool} ->
+            build_stream_response([StreamChunk.text("done")])
+        end
+      end
+
+      {:ok, pid} = start_provider(tmp_dir: dir, llm_client: client, tools: [shell])
+      assert :ok = send_prompt(pid, "Run the commands")
       events = collect_run_events()
+      assert %Event.AgentEnd{outcome: %{}} = List.last(events)
 
-      # Should have tool start and tool end events
-      tool_starts = Enum.filter(events, &match?(%Event.ToolStart{}, &1))
-      assert [first_start | _] = tool_starts
-      assert first_start.name == "read_file"
-      assert {_, _, call_id} = first_start.invocation_key
-      assert call_id == first_start.tool_call_id
+      ends = Map.new(for %Event.ToolEnd{tool_call_id: id} = event <- events, do: {id, event})
 
-      tool_ends = Enum.filter(events, &match?(%Event.ToolEnd{}, &1))
-      assert [first_end | _] = tool_ends
-      assert first_end.result =~ "file contents"
-      assert first_end.is_error == false
-      assert %MingaAgent.Tool.Output{reference: reference} = first_end.output
-      assert reference.bytes == byte_size("file contents")
+      for {id, _reason, _verdict, outcome, notice} <- cases do
+        output = Map.fetch!(results, id)
+        is_error = outcome == :error
+        result = notice <> view
 
-      # Should eventually get a text response and AgentEnd
-      assert Enum.any?(events, &match?(%Event.TextDelta{}, &1))
-      assert Enum.any?(events, &match?(%Event.AgentEnd{}, &1))
+        assert %Event.ToolEnd{
+                 name: "shell",
+                 outcome: ^outcome,
+                 is_error: ^is_error,
+                 result: ^result,
+                 output: ^output
+               } = Map.fetch!(ends, id)
+      end
     end
 
     test "unsupported retained images return an ordinary tool error and the loop continues", %{
