@@ -220,9 +220,11 @@ impl VerticalScrollState {
     pub fn reconcile(
         &mut self,
         source: &ModelSource,
-        prev_scroll: Option<&GuiWindowContentScrollPresentation>,
+        previous: Option<&ModelSource>,
     ) -> ReconcileOutcome {
         let window = source.window();
+        let prev_window = previous.map(ModelSource::window);
+        let prev_scroll = prev_window.and_then(|prev| prev.scroll_presentation());
         let next_scroll = window.scroll_presentation();
         let mut outcome = ReconcileOutcome {
             reset_remainder: false,
@@ -230,7 +232,12 @@ impl VerticalScrollState {
             horizontal_pan_ack: next_scroll.map_or(0, |s| s.horizontal_pan_ack),
         };
 
-        if Self::should_reset(prev_scroll, next_scroll) {
+        // A new pane has no previous presentation to invalidate. For an existing pane,
+        // a retained reset flag belongs to the frame that supplied it.
+        if previous.is_some_and(|prev| {
+            prev.scroll_presentation_revision() != source.scroll_presentation_revision()
+        }) && Self::should_reset(prev_scroll, next_scroll)
+        {
             self.pending = None;
             self.edit_history.clear();
             outcome.reset_remainder = true;

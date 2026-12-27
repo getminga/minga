@@ -1499,67 +1499,87 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.committedWindow(7)?.cursorRow == 5)
     }
 
-    @Test("reset-required scroll presentation clears local smooth-scroll state once per promoted frame")
+    @Test("scroll reset effects follow accepted replacements and removals, not retained presentations")
     @MainActor func resetRequiredScrollPresentationClearsLocalStateOnce() throws {
-        var resetCount = 0
-        let (dispatcher, gui) = makeDispatcher { effect in
-            if case .scrollPresentationReset = effect { resetCount += 1 }
+        var resetWindows: [UInt16] = []
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui) { effect in
+            if case .scrollPresentationReset(let windowID) = effect { resetWindows.append(windowID) }
         }
 
-        let resetPresentation = GUIScrollPresentation(
-            windowId: 7,
-            resetRequired: true,
-            anchorTop: 5,
-            anchorLeft: 2,
-            anchorVisualRowOffset: 0,
-            visibleStartLine: 5,
-            visibleEndLine: 8,
-            overscanStartLine: 4,
-            overscanEndLine: 9,
-            contentEpoch: 42,
-            layoutGeneration: 77
-        )
+        func content(windowID: UInt16, scrollPresentation: GUIScrollPresentation? = nil) -> GUIWindowContent {
+            GUIWindowContent(
+                windowId: windowID, fullRefresh: true, contentEpoch: 42,
+                cursorRow: 5, cursorCol: 10, cursorShape: .beam,
+                rows: [], selection: nil,
+                searchMatches: [], diagnosticUnderlines: [],
+                documentHighlights: [], paneGeometry: editorGeometry(windowId: windowID, lineNumberWidth: 0, signColWidth: 0),
+                scrollPresentation: scrollPresentation
+            )
+        }
+        commitWindow(dispatcher, content(windowID: 7))
 
-        commitWindow(dispatcher, GUIWindowContent(
-            windowId: 7, fullRefresh: true, contentEpoch: 42,
-            cursorRow: 5, cursorCol: 10, cursorShape: .beam,
-            rows: [], selection: nil,
-            searchMatches: [], diagnosticUnderlines: [],
-            documentHighlights: [], paneGeometry: editorGeometry(windowId: 7, lineNumberWidth: 0, signColWidth: 0),
-            scrollPresentation: resetPresentation
-        ))
-        #expect(resetCount == 1)
+        let resetPresentation = GUIScrollPresentation(
+            windowId: 7, resetRequired: true, anchorTop: 5, anchorLeft: 2, anchorVisualRowOffset: 0,
+            visibleStartLine: 5, visibleEndLine: 8, overscanStartLine: 4, overscanEndLine: 9,
+            contentEpoch: 42, layoutGeneration: 77
+        )
+        let reset = FrameCommand.guiWindowRowsDelta(data: rowsDelta(scrollPresentation: resetPresentation, []))
+        #expect(commitDelta(dispatcher, reset))
+        #expect(resetWindows == [7])
 
         #expect(commitDelta(dispatcher, .guiWindowOverlayDelta(data: GUIWindowOverlayDelta(
             windowId: 7, contentEpoch: 42,
-            cursorVisible: true, cursorRow: 5, cursorCol: 10,
+            cursorVisible: true, cursorRow: 5, cursorCol: 12,
             cursorShape: .beam, cursorline: nil
         ))))
-        // An overlay delta cannot carry a scroll presentation, so the window keeps the reset-required one, and publishing the overlay frame resets local scroll again. The old Swift-only path skipped that check for overlay deltas, which is how this expectation held.
-        withKnownIssue("a committed overlay delta re-fires a retained reset-required scroll presentation") {
-            #expect(resetCount == 1)
-        }
-        let resetsBeforeRowsDelta = resetCount
+        #expect(gui.committedWindow(7)?.cursorCol == 12)
+        #expect(gui.committedWindow(7)?.scrollPresentation?.resetRequired == true)
+        #expect(resetWindows == [7])
 
-        #expect(commitDelta(dispatcher, .guiWindowRowsDelta(data: GUIWindowRowsDelta(
-            windowId: 7,
-            contentEpoch: 42,
-            cursorVisible: true,
-            cursorRow: 5,
-            cursorCol: 10,
-            cursorShape: .beam,
-            scrollLeft: 0,
-            rows: [],
-            selection: nil,
-            searchMatches: [],
-            diagnosticUnderlines: [],
-            documentHighlights: [],
-            lineAnnotations: [],
-            paneGeometry: nil,
-            cursorline: nil,
-            scrollPresentation: resetPresentation
-        ))))
-        #expect(resetCount == resetsBeforeRowsDelta + 1)
+        #expect(commitDelta(dispatcher, .guiWindowContent(data: content(windowID: 8))))
+        #expect(gui.windowContents.keys.sorted() == [7, 8])
+        #expect(resetWindows == [7])
+
+        #expect(commitDelta(dispatcher, reset))
+        #expect(resetWindows == [7, 7])
+        let lastGood = try #require(gui.committedWindow(7))
+
+        let removePresentation = FrameCommand.guiWindowViewportDelta(data: rowsDelta([]))
+        var results: [FrameTransactionResult] = []
+        dispatcher.onTransactionResult = { results.append($0) }
+        let base = dispatcher.lastCommittedFrameSeq
+        let rejectedSeq = base + 1
+        harness.send(CoreFrameHarness.delta(frameSeq: rejectedSeq, base: base, [
+            removePresentation,
+            .guiWindowOverlayDelta(data: GUIWindowOverlayDelta(
+                windowId: 8, contentEpoch: 41, cursorVisible: true, cursorRow: 5, cursorCol: 12,
+                cursorShape: .beam, cursorline: nil
+            )),
+        ]), to: dispatcher)
+        #expect(results.last == .rejected(
+            generation: 1, frameSeq: rejectedSeq, lastAppliedFrameSeq: base,
+            reason: .windowEpochMismatch(windowId: 8, expected: 42, actual: 41)
+        ))
+        #expect(gui.committedWindow(7) === lastGood)
+        #expect(resetWindows == [7, 7])
+
+        // A probe keeps the displayed pane while retiring the wire identity. A fresh
+        // reset in a keyframe can therefore have the same generation and sequence.
+        harness.send([.resetProbe(epoch: 1)], to: dispatcher)
+        #expect(gui.committedWindow(7) === lastGood)
+        #expect(resetWindows == [7, 7])
+        harness.send(CoreFrameHarness.keyframe(frameSeq: base, [
+            .guiWindowContent(data: content(windowID: 7, scrollPresentation: resetPresentation)),
+        ]), to: dispatcher)
+        #expect(results.last == .applied(generation: 1, frameSeq: base))
+        #expect(resetWindows == [7, 7, 7])
+
+        #expect(commitDelta(dispatcher, removePresentation))
+        let withoutPresentation = try #require(gui.committedWindow(7))
+        #expect(withoutPresentation.scrollPresentation == nil)
+        #expect(resetWindows == [7, 7, 7, 7])
     }
 
     @Test("layoutGeneration-only change preserves scroll presentation without discard")
@@ -1877,12 +1897,16 @@ struct CommandDispatcherRoutingTests {
     }
 
     /// A rows delta for window 7 holding `rows`, with the cursor moved to (6, 11) as a beam.
-    private func rowsDelta(epoch: UInt32 = 42, scrollLeft: UInt16 = 0, _ rows: [GUIWindowRowDeltaEntry]) -> GUIWindowRowsDelta {
+    private func rowsDelta(
+        epoch: UInt32 = 42, scrollLeft: UInt16 = 0, scrollPresentation: GUIScrollPresentation? = nil,
+        _ rows: [GUIWindowRowDeltaEntry]
+    ) -> GUIWindowRowsDelta {
         GUIWindowRowsDelta(
             windowId: 7, contentEpoch: epoch, cursorVisible: true,
             cursorRow: 6, cursorCol: 11, cursorShape: .beam, scrollLeft: scrollLeft,
             rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [],
-            documentHighlights: [], lineAnnotations: [], paneGeometry: nil, cursorline: nil
+            documentHighlights: [], lineAnnotations: [], paneGeometry: nil, cursorline: nil,
+            scrollPresentation: scrollPresentation
         )
     }
 
