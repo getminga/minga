@@ -125,7 +125,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
     assert Session.pending_question(session) == nil
   end
 
-  for {response, event, outcome, composer?} <- [
+  for {response, event, outcome} <- [
         {
           {:answers, [%{choices: [0], text: ""}, nil]},
           :question_answered,
@@ -140,10 +140,9 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
               },
               %{"header" => "Format", "status" => "not_answered"}
             ]
-          },
-          true
+          }
         },
-        {:cancel, :question_cancelled, %{"status" => "declined"}, false}
+        {:cancel, :question_cancelled, %{"status" => "declined"}}
       ] do
     test "a structured question #{event} delivers its result before queued composer messages",
          context do
@@ -169,7 +168,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
         start_session(context,
           questions?: true,
           tool_calls: [{"ask_user", arguments, "structured-question"}],
-          session_opts: [persist?: unquote(composer?), start_job_owner?: false]
+          session_opts: [start_job_owner?: false]
         )
 
       assert :ok = Session.send_prompt(session, "Clarify first")
@@ -180,22 +179,18 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
 
       second = "Second queued message"
 
-      if unquote(composer?) do
-        record = Session.session_id(session)
-        assert {:ok, queue_target} = Session.queue_target(session, record)
-        token = "question-queue-token-001"
+      record = Session.session_id(session)
+      assert {:ok, queue_target} = Session.queue_target(session, record)
+      token = "question-queue-token-001"
 
-        assert {:ok, {2, ^token, :steering, 1}} =
-                 Session.submit_queued_draft(
-                   session,
-                   queue_target,
-                   :steering,
-                   {0, token, [], second},
-                   second
-                 )
-      else
-        assert {:queued, :steering} = Session.send_prompt(session, second)
-      end
+      assert {:ok, {2, ^token, :steering, 1}} =
+               Session.submit_queued_draft(
+                 session,
+                 queue_target,
+                 :steering,
+                 {0, token, [], second},
+                 second
+               )
 
       assert Session.get_queued_messages(session) == {["First queued message", second], []}
       refute_receive {:transport_request, 2, _, _}, 0
@@ -230,14 +225,10 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
 
       assert Session.get_queued_messages(session) == {[], []}
 
-      if unquote(composer?) do
-        await_done(session, "ask_user")
+      await_done(session, "ask_user")
 
-        assert saved_tool_result(context, session, "structured-question").content ==
-                 result.content
-      else
-        assert_receive {:agent_event, ^session, :turn_completed}
-      end
+      assert saved_tool_result(context, session, "structured-question").content ==
+               result.content
     end
   end
 
@@ -497,17 +488,16 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
     assert [%{role: :user, content: [%{text: ^instruction}]}] = tail
     await_idle(session)
 
-    if recovery == :reload_checkpoint do
-      completed = load_continuation(context, record).messages
-      {prefix, tail} = Enum.split(completed, length(saved.messages))
-      assert prefix == saved.messages
+    completed = load_continuation(context, record).messages
+    {prefix, tail} = Enum.split(completed, length(saved.messages))
+    assert prefix == saved.messages
+    assert [%{role: :assistant, content: [%{text: "recovered"}]}] = Enum.take(tail, -1)
 
+    if recovery != :continue do
       assert [
                %{role: :user, content: [%{text: "Use the existing output"}]},
-               %{role: :assistant, content: [%{text: "recovered"}]}
+               %{role: :assistant}
              ] = tail
-    else
-      assert {:assistant, "recovered"} in Session.messages(session)
     end
   end
 

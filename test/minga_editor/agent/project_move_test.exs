@@ -4740,11 +4740,13 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         acquire_opts: [swap_dir: nil]
       }
 
+      # Only the move call is supposed to time out. Its recovery probe must wait for a snapshot.
+      session_call_opts = [timeout: 20, probe_timeout: Call.timeout()]
+
       # Case 1: Caller times out before Session commits; directory and .git stay intact,
       # and the expired deadline prevents Session from executing a queued late call.
       timeout_target = Path.join(dir, "timeout-kept-target")
       test_pid = self()
-      probe_timeout = Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 
       timeout_shim =
         spawn_link(fn ->
@@ -4761,7 +4763,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                  false,
                  session_id: session_id,
                  review_context: clean_context,
-                 session_call_opts: [timeout: 20, probe_timeout: probe_timeout]
+                 session_call_opts: session_call_opts
                )
 
       assert File.dir?(timeout_target)
@@ -4800,7 +4802,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                  false,
                  session_id: session_id,
                  review_context: clean_context,
-                 session_call_opts: [timeout: 20, probe_timeout: probe_timeout]
+                 session_call_opts: session_call_opts
                )
 
       assert File.dir?(canon_delayed)
