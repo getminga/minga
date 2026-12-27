@@ -1416,6 +1416,12 @@ struct AgentChatViewTests {
         #expect(AgentConversationTime.relativeLabel(for: try date(2026, 12, 18, 11, 0), now: now, calendar: utc, locale: locale) == "Dec 18")
 
         // Hover metadata formatting checks.
+        #expect(AgentConversationTime.exactLocalTime(for: try date(2026, 12, 20, 0, 0), calendar: utc, locale: locale) == "12:00 AM")
+        #expect(AgentConversationTime.exactLocalTime(for: try date(2026, 12, 20, 0, 5), calendar: utc, locale: locale) == "12:05 AM")
+        #expect(AgentConversationTime.exactLocalTime(for: try date(2026, 12, 20, 11, 59), calendar: utc, locale: locale) == "11:59 AM")
+        #expect(AgentConversationTime.exactLocalTime(for: try date(2026, 12, 20, 12, 0), calendar: utc, locale: locale) == "12:00 PM")
+        #expect(AgentConversationTime.exactLocalTime(for: try date(2026, 12, 20, 13, 9), calendar: utc, locale: locale) == "1:09 PM")
+        #expect(AgentConversationTime.exactLocalTime(for: try date(2026, 12, 20, 23, 59), calendar: utc, locale: locale) == "11:59 PM")
         #expect(AgentConversationTime.hoverMetadataParts(occurredAtUnixMs: 0, usage: nil, calendar: utc, locale: locale).isEmpty)
         let usage = AgentTurnUsage(input: 571_654, output: 2_458, cacheRead: 0, cacheWrite: 0, costMicros: 45_000)
         #expect(AgentConversationTime.hoverMetadataParts(occurredAtUnixMs: ms(try date(2026, 12, 20, 16, 12)), usage: usage, calendar: utc, locale: locale) == ["4:12 PM", "↑ 571,654 ↓ 2,458", "$0.045"])
