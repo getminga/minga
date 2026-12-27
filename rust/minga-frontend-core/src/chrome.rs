@@ -435,7 +435,7 @@ impl Chrome {
         surface: StructuredListSurface,
         instance_id: u64,
     ) -> bool {
-        let key = (surface as u8, instance_id);
+        let key = (surface.to_wire(), instance_id);
         same_arc(
             self.structured_lists.get(&key),
             other.structured_lists.get(&key),
@@ -458,7 +458,7 @@ impl Chrome {
         surface: StructuredListSurface,
         instance_id: u64,
     ) -> bool {
-        let key = (surface as u8, instance_id);
+        let key = (surface.to_wire(), instance_id);
         match (
             self.structured_lists.get(&key).map(Arc::as_ref),
             other.structured_lists.get(&key).map(Arc::as_ref),
@@ -476,7 +476,7 @@ impl Chrome {
         surface: StructuredListSurface,
         instance_id: u64,
     ) -> bool {
-        let key = (surface as u8, instance_id);
+        let key = (surface.to_wire(), instance_id);
         match (
             self.structured_lists.get(&key).map(Arc::as_ref),
             other.structured_lists.get(&key).map(Arc::as_ref),
@@ -493,7 +493,7 @@ impl Chrome {
         other: &Chrome,
         surface: StructuredListSurface,
     ) -> bool {
-        let wire = surface as u8;
+        let wire = surface.to_wire();
         let mut left = self.structured_lists.range((wire, 0)..=(wire, u64::MAX));
         let mut right = other.structured_lists.range((wire, 0)..=(wire, u64::MAX));
         loop {
@@ -510,7 +510,7 @@ impl Chrome {
         &self,
         surface: StructuredListSurface,
     ) -> impl Iterator<Item = &StructuredListChrome> {
-        let wire = surface as u8;
+        let wire = surface.to_wire();
         self.structured_lists
             .range((wire, 0)..=(wire, u64::MAX))
             .map(|(_, value)| value.as_ref())
@@ -518,7 +518,7 @@ impl Chrome {
 
     /// Number of committed structured list instances for `surface`.
     pub fn structured_list_count(&self, surface: StructuredListSurface) -> usize {
-        let wire = surface as u8;
+        let wire = surface.to_wire();
         self.structured_lists
             .range((wire, 0)..=(wire, u64::MAX))
             .count()
@@ -548,7 +548,7 @@ impl Chrome {
         instance_id: u64,
     ) -> Option<&StructuredListChrome> {
         self.structured_lists
-            .get(&(surface as u8, instance_id))
+            .get(&(surface.to_wire(), instance_id))
             .map(Arc::as_ref)
     }
 
@@ -558,7 +558,7 @@ impl Chrome {
         surface: StructuredListSurface,
         instance_id: u64,
     ) -> Option<&Arc<StructuredListChrome>> {
-        self.structured_lists.get(&(surface as u8, instance_id))
+        self.structured_lists.get(&(surface.to_wire(), instance_id))
     }
 
     /// The last file tree command, hidden or not, with the selections merged into it since.
@@ -1218,7 +1218,7 @@ impl Chrome {
                 }
                 Command::GuiStructuredList(list) => {
                     check_structured_list(list)?;
-                    let key = (list.surface_id as u8, list.instance_id);
+                    let key = (list.surface_id.to_wire(), list.instance_id);
                     if list.offer == 0 && list.surface_id == StructuredListSurface::ExtensionSidebar
                     {
                         chrome.structured_lists.remove(&key);
