@@ -903,7 +903,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       assert Buffer.content(buffer) == "A\nlocal keep\n"
     end
 
-    test "refuses with an untracked commit pending both after Stop and after its Session dies",
+    test "refuses after a successful stop while an untracked file write still owns its commit",
          ctx do
       session = start_slow_agent(ctx, start_job_owner?: false)
       :ok = AgentSession.send_prompt(session, "Work on this file")
@@ -925,20 +925,6 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
         try do
           state = confirm_task(prompt)
           assert AgentSession.status(session) == :stopped
-          assert NoticeWorkflow.message(state) =~ "Nothing rejected: couldn't confirm"
-          assert File.read!(path) == "A\n"
-          assert File.read!(other_path) == "b\n"
-
-          prompt = open_offer(state)
-          monitor = Process.monitor(session)
-          Process.exit(session, :kill)
-          assert_receive {:DOWN, ^monitor, :process, ^session, :killed}
-          await_cancellation_registry(fn -> CancellationGate.task_sessions(task) == [] end)
-
-          assert {:error, :not_found} =
-                   SessionManager.session_for_halt(prompt.agent_connection.session_manager, task)
-
-          state = confirm_task(prompt)
           assert NoticeWorkflow.message(state) =~ "Nothing rejected: couldn't confirm"
           assert File.read!(path) == "A\n"
           assert File.read!(other_path) == "b\n"

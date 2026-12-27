@@ -46,7 +46,8 @@ defmodule MingaEditor.Integration.NoticeRecoveryTest do
 
     for route <- [:keyboard, :pointer] do
       action = request_code_actions(editor)
-      activate(editor, route, action, "<SPC>a?")
+      state = activate(editor, route, action, "<SPC>a?")
+      assert_no_lsp_request(state)
       assert %{anchor_line: 2, phase: :input, context_text: ^source_line} = active_ask(editor)
       assert buffer_content(editor) == @recovery_source
       send_keys_sync(editor, "<Esc>")
@@ -269,7 +270,8 @@ defmodule MingaEditor.Integration.NoticeRecoveryTest do
     refute NoticeWorkflow.message(state) == "No code actions at 3:5"
     active = active_window_buffer(editor)
     cursor = Buffer.cursor(active)
-    send_gui_action_sync(editor, {:execute_command, id})
+    state = send_gui_action_sync(editor, {:execute_command, id})
+    assert_no_lsp_request(state)
     assert active_window_buffer(editor) == active
     assert Buffer.cursor(active) == cursor
     assert active_ask(editor, active) == nil
@@ -302,11 +304,15 @@ defmodule MingaEditor.Integration.NoticeRecoveryTest do
   end
 
   defp assert_no_navigation(editor, state, cursor) do
-    # A wrongly admitted definition would still be waiting for our unreleased reply.
-    refute Ordered.waiting?(state)
-    refute_received {:workspace_lsp_async_request, "textDocument/definition", _, _, _}
+    assert_no_lsp_request(state)
     assert active_window_buffer(editor) == editor.buffer
     assert buffer_cursor(editor) == cursor
+  end
+
+  defp assert_no_lsp_request(state) do
+    # A wrongly admitted recovery request would still be waiting for our unreleased reply.
+    refute Ordered.waiting?(state)
+    refute_received {:workspace_lsp_async_request, _, _, _, _}
   end
 
   defp failed_search_action(editor) do

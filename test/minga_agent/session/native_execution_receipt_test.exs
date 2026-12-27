@@ -1,10 +1,12 @@
 defmodule MingaAgent.Session.NativeExecutionReceiptTest do
   use MingaAgent.Test.PrefixSessionCase, async: true
 
+  alias Minga.Buffer.CancellationGate
   alias Minga.Buffer.ControllableFileSystem
   alias Minga.Buffer.FileMutation
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Test.Call
+  alias Minga.Test.HandledObserver
   alias MingaAgent.Event
   alias MingaAgent.ProjectView
   alias MingaAgent.Session
@@ -199,6 +201,64 @@ defmodule MingaAgent.Session.NativeExecutionReceiptTest do
       :trace.session_destroy(trace)
       send(committer, :continue_local_save_commit)
     end
+  end
+
+  test "an admitted file commit stays visible after its running Session dies", context do
+    file = target(context)
+    File.write!(file, "before\n")
+
+    buffer =
+      start_supervised!(
+        {BufferProcess,
+         file_path: file,
+         persistence_file_system: ControllableFileSystem,
+         persistence_file_system_options: [controller: self()]}
+      )
+
+    args = %{
+      "path" => "effect.txt",
+      "mode" => "replace",
+      "content" => "after\n",
+      "expected_revision" => FileMutation.revision("before\n", nil, {:project_view, file})
+    }
+
+    opts =
+      native_session_options(context,
+        tool_calls: [{"write_file", args, "orphaned-write"}],
+        session_opts: [persist?: false, start_job_owner?: false]
+      )
+
+    session = start_supervised!({Session, opts}, restart: :temporary)
+    task = Session.session_id(session)
+    assert :ok = Session.send_prompt(session, "Write the file")
+    assert_receive {:local_save_before_commit, committer, _temporary, ^file}
+
+    try do
+      assert %{stop_target: {^task, _request}} = Session.editor_snapshot(session)
+      assert session in CancellationGate.task_sessions(task)
+      monitor = Process.monitor(session)
+      Process.exit(session, :kill)
+      assert_receive {:DOWN, ^monitor, :process, ^session, :killed}
+
+      key = make_ref()
+      {:ok, partition} = Registry.register(CancellationGate.Registry, key, nil)
+      Registry.unregister(CancellationGate.Registry, key)
+      HandledObserver.await_any([partition], fn -> CancellationGate.task_sessions(task) == [] end)
+
+      assert {:ok, halt} = CancellationGate.begin_task_halt(task)
+
+      try do
+        assert CancellationGate.file_commit_pending?(halt)
+        assert File.read!(file) == "before\n"
+      after
+        CancellationGate.end_task_halt(halt)
+      end
+    after
+      send(committer, :continue_local_save_commit)
+    end
+
+    assert BufferProcess.content(buffer) == "after\n"
+    assert File.read!(file) == "after\n"
   end
 
   test "Stop reports a lost commit receipt as unconfirmed even when the file was written",
