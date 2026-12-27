@@ -27,19 +27,28 @@ defmodule MingaAgent.ProviderPacks.StandIn.Script do
           | {:delete, String.t()}
           | {:shell, String.t(), map()}
 
+  @typedoc "One scripted model round inside a multi-step turn."
+  @type step :: %{
+          required(:thinking) => String.t() | nil,
+          required(:chunks) => [String.t()],
+          required(:reads) => [String.t()],
+          required(:shells) => [{String.t(), map()}]
+        }
+
   @typedoc "What the stand-in does for one prompt."
   @type turn :: %{
           required(:reply) => String.t() | nil,
           required(:edits) => [edit()],
           required(:done) => String.t() | nil,
-          optional(:plan) => map()
+          optional(:plan) => map(),
+          optional(:steps) => [step()]
         }
 
   @typedoc "A parsed script: one turn per prompt, in order."
   @type t :: [turn()]
 
   @revision_pattern ~r/\[expected_revision: ([^\]\s]+)\]/
-  @call_id_pattern ~r/\Astand-in-(\d+)-(plan|read|edit)-(\d+)\z/
+  @call_id_pattern ~r/\Astand-in-(\d+)-(plan|read|edit|step-\d+)-(\d+)\z/
 
   @doc "Parses a script from its JSON text."
   @spec parse(String.t()) :: {:ok, t()} | {:error, String.t()}
@@ -74,18 +83,118 @@ defmodule MingaAgent.ProviderPacks.StandIn.Script do
 
   @spec parse_turn(term()) :: {:ok, turn()} | {:error, String.t()}
   defp parse_turn(turn) when is_map(turn) do
-    with :ok <- known_keys(turn, ~w(reply edits done plan), "a turn"),
+    with :ok <- known_keys(turn, ~w(reply edits done plan steps), "a turn"),
          {:ok, reply} <- optional_text(turn, "reply"),
          {:ok, done} <- optional_text(turn, "done"),
          {:ok, edits} <- parse_edits(Map.get(turn, "edits", [])),
          :ok <- one_edit_per_file(edits),
-         {:ok, plan} <- parse_plan(Map.get(turn, "plan")) do
+         {:ok, plan} <- parse_plan(Map.get(turn, "plan")),
+         {:ok, steps} <- parse_steps(Map.get(turn, "steps")) do
       parsed = %{reply: reply, edits: edits, done: done}
-      {:ok, if(plan, do: Map.put(parsed, :plan, plan), else: parsed)}
+      parsed = if(plan, do: Map.put(parsed, :plan, plan), else: parsed)
+      {:ok, if(steps, do: Map.put(parsed, :steps, steps), else: parsed)}
     end
   end
 
-  defp parse_turn(_turn), do: {:error, "a turn is an object with reply, edits, done and plan"}
+  defp parse_turn(_turn),
+    do: {:error, "a turn is an object with reply, edits, done, plan and steps"}
+
+  @spec parse_steps(term()) :: {:ok, [step()] | nil} | {:error, String.t()}
+  defp parse_steps(nil), do: {:ok, nil}
+
+  defp parse_steps(steps) when is_list(steps) do
+    steps
+    |> Enum.with_index(1)
+    |> Enum.reduce_while({:ok, []}, fn {step, number}, {:ok, parsed} ->
+      case parse_step(step) do
+        {:ok, step} -> {:cont, {:ok, [step | parsed]}}
+        {:error, reason} -> {:halt, {:error, "step #{number}: #{reason}"}}
+      end
+    end)
+    |> then(fn
+      {:ok, parsed} -> {:ok, Enum.reverse(parsed)}
+      error -> error
+    end)
+  end
+
+  defp parse_steps(_steps), do: {:error, "steps is a list"}
+
+  @spec parse_step(term()) :: {:ok, step()} | {:error, String.t()}
+  defp parse_step(step) when is_map(step) do
+    with :ok <- known_keys(step, ~w(thinking text chunks reads shells), "a step"),
+         {:ok, thinking} <- optional_text(step, "thinking"),
+         {:ok, chunks} <- parse_step_chunks(step),
+         {:ok, reads} <- parse_step_reads(Map.get(step, "reads", [])),
+         {:ok, shells} <- parse_step_shells(Map.get(step, "shells", [])) do
+      {:ok, %{thinking: thinking, chunks: chunks, reads: reads, shells: shells}}
+    end
+  end
+
+  defp parse_step(_step),
+    do: {:error, "a step is an object with thinking, text, chunks, reads and shells"}
+
+  @spec parse_step_chunks(map()) :: {:ok, [String.t()]} | {:error, String.t()}
+  defp parse_step_chunks(%{"text" => _, "chunks" => _}),
+    do: {:error, "use either text or chunks, not both"}
+
+  defp parse_step_chunks(%{"chunks" => chunks}) when is_list(chunks) do
+    if Enum.all?(chunks, &is_binary/1),
+      do: {:ok, chunks},
+      else: {:error, "chunks is a list of strings"}
+  end
+
+  defp parse_step_chunks(%{"chunks" => _}), do: {:error, "chunks is a list of strings"}
+
+  defp parse_step_chunks(step) do
+    case optional_text(step, "text") do
+      {:ok, nil} -> {:ok, []}
+      {:ok, text} -> {:ok, [text]}
+      error -> error
+    end
+  end
+
+  @spec parse_step_reads(term()) :: {:ok, [String.t()]} | {:error, String.t()}
+  defp parse_step_reads(reads) when is_list(reads) do
+    Enum.reduce_while(reads, {:ok, []}, fn
+      path, {:ok, acc} when is_binary(path) ->
+        case project_path(path) do
+          :ok -> {:cont, {:ok, [path | acc]}}
+          error -> {:halt, error}
+        end
+
+      other, _acc ->
+        {:halt, {:error, "#{inspect(other)} is not a project path"}}
+    end)
+    |> then(fn
+      {:ok, acc} -> {:ok, Enum.reverse(acc)}
+      error -> error
+    end)
+  end
+
+  defp parse_step_reads(_reads), do: {:error, "reads is a list of project paths"}
+
+  @spec parse_step_shells(term()) :: {:ok, [{String.t(), map()}]} | {:error, String.t()}
+  defp parse_step_shells(shells) when is_list(shells) do
+    Enum.reduce_while(shells, {:ok, []}, fn
+      command, {:ok, acc} when is_binary(command) and command != "" ->
+        {:cont, {:ok, [{command, %{}} | acc]}}
+
+      %{"shell" => command} = entry, {:ok, acc} when is_binary(command) and command != "" ->
+        case known_keys(entry, ~w(shell network write_paths unconfined reason), "a shell step") do
+          :ok -> {:cont, {:ok, [{command, Map.delete(entry, "shell")} | acc]}}
+          error -> {:halt, error}
+        end
+
+      _other, _acc ->
+        {:halt, {:error, "each shell is a command string or {\"shell\": command}"}}
+    end)
+    |> then(fn
+      {:ok, acc} -> {:ok, Enum.reverse(acc)}
+      error -> error
+    end)
+  end
+
+  defp parse_step_shells(_shells), do: {:error, "shells is a list"}
 
   @spec parse_plan(term()) :: {:ok, map() | nil} | {:error, String.t()}
   defp parse_plan(nil), do: {:ok, nil}
@@ -213,7 +322,41 @@ defmodule MingaAgent.ProviderPacks.StandIn.Script do
   defp plan_or_edits(index, %{plan: plan}),
     do: then_finish([tool_call(index, "plan", 0, "todo_write", plan)], :tool_calls)
 
+  defp plan_or_edits(index, %{steps: [_ | _]} = turn), do: run_step(index, turn, 0)
+
   defp plan_or_edits(index, turn), do: first_calls(index, turn)
+
+  @spec run_step(non_neg_integer(), turn(), non_neg_integer()) :: [Event.t()]
+  defp run_step(index, %{steps: steps} = turn, step_index) do
+    case Enum.at(steps, step_index) do
+      nil ->
+        first_calls(index, turn)
+
+      step ->
+        thinking = if(step.thinking, do: [{:thinking, step.thinking}], else: [])
+        chunks = Enum.map(step.chunks, &{:text, &1})
+
+        read_calls =
+          Enum.map(step.reads, fn path -> {"read_file", %{"path" => path}} end)
+
+        shell_calls =
+          Enum.map(step.shells, fn {command, args} ->
+            {"shell", Map.put(args, "command", command)}
+          end)
+
+        tool_events =
+          (read_calls ++ shell_calls)
+          |> Enum.with_index()
+          |> Enum.map(fn {{name, args}, pos} ->
+            tool_call(index, "step-#{step_index}", pos, name, args)
+          end)
+
+        case tool_events do
+          [] -> thinking ++ chunks ++ run_step(index, turn, step_index + 1)
+          calls -> then_finish(thinking ++ chunks ++ calls, :tool_calls)
+        end
+    end
+  end
 
   @spec first_calls(non_neg_integer(), turn()) :: [Event.t()]
   defp first_calls(_index, %{edits: [], done: done}),
@@ -238,26 +381,40 @@ defmodule MingaAgent.ProviderPacks.StandIn.Script do
     {results, calls} = last_step(newest_first)
 
     case Enum.map(calls, &parse_call_id/1) do
-      [{index, "plan", _position} | _] ->
-        case Enum.at(turns, index) do
-          nil -> [{:finish, :stop}]
-          turn -> first_calls(index, turn)
-        end
-
-      [{index, "read", _position} | _] ->
-        case Enum.at(turns, index) do
-          nil -> [{:finish, :stop}]
-          turn -> edit_calls(index, turn, revisions(index, results))
-        end
-
-      [{index, "edit", _position} | _] ->
-        done = turns |> Enum.at(index, %{done: nil}) |> Map.get(:done)
-        done |> text_events() |> then_finish(:stop)
+      [{index, phase, _position} | _] ->
+        follow_up_phase(turns, index, phase, results)
 
       _unknown ->
         [{:finish, :stop}]
     end
   end
+
+  @spec follow_up_phase(t(), non_neg_integer(), String.t(), [Message.part()]) :: [Event.t()]
+  defp follow_up_phase(turns, index, phase, results) do
+    case Enum.at(turns, index) do
+      nil -> [{:finish, :stop}]
+      turn -> dispatch_phase(index, turn, phase, results)
+    end
+  end
+
+  @spec dispatch_phase(non_neg_integer(), turn(), String.t(), [Message.part()]) :: [Event.t()]
+  defp dispatch_phase(index, %{steps: [_ | _]} = turn, "plan", _results),
+    do: run_step(index, turn, 0)
+
+  defp dispatch_phase(index, turn, "plan", _results),
+    do: first_calls(index, turn)
+
+  defp dispatch_phase(index, %{steps: [_ | _]} = turn, "step-" <> step_str, _results),
+    do: run_step(index, turn, String.to_integer(step_str) + 1)
+
+  defp dispatch_phase(index, turn, "read", results),
+    do: edit_calls(index, turn, revisions(index, results))
+
+  defp dispatch_phase(_index, %{done: done}, "edit", _results),
+    do: done |> text_events() |> then_finish(:stop)
+
+  defp dispatch_phase(_index, _turn, _phase, _results),
+    do: [{:finish, :stop}]
 
   # The tool results after the last assistant message, and that message's tool call ids, from the messages newest first.
   @spec last_step([Message.t()]) :: {[Message.part()], [String.t()]}

@@ -286,7 +286,9 @@ package final class ProtocolReader: @unchecked Sendable {
         case .packet(let byteCount, let deliveries):
             os_signpost(.event, log: protocolLog, name: "ProtocolPayloadReceived", "bytes=%{public}d", byteCount)
             // The reader still holds the one handoff slot, so the main thread has published the packet before this one and is not settling anything: the reader prepares on the state it published.
-            let packet = InboundPacket(deliveries: deliveries, prepared: prepare(deliveries), packetBytes: byteCount)
+            let prepared = prepare(deliveries)
+            os_signpost(.event, log: protocolLog, name: "ProtocolPayloadPrepared", "bytes=%{public}d", byteCount)
+            let packet = InboundPacket(deliveries: deliveries, prepared: prepared, packetBytes: byteCount)
             onFramed(packet)
             handler(packet)
             return true
