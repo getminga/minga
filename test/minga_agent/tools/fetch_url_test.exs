@@ -1,7 +1,104 @@
 defmodule MingaAgent.Tools.FetchUrlTest do
   use ExUnit.Case, async: true
 
+  alias MingaAgent.ArtifactQuota
+  alias MingaAgent.ArtifactStore
+  alias MingaAgent.Tool.Context
+  alias MingaAgent.Tool.Output.Range
+  alias MingaAgent.Tool.Spec
+  alias MingaAgent.Tools
   alias MingaAgent.Tools.FetchUrl
+
+  @url "https://93.184.216.34"
+
+  describe "registered fetch_url" do
+    @describetag :tmp_dir
+
+    setup %{tmp_dir: root} = ctx do
+      quota = start_supervised!({ArtifactQuota, root: root})
+
+      store =
+        start_supervised!(
+          {ArtifactStore,
+           root: root,
+           quota: quota,
+           session_id: "fetch-url",
+           fault_injector: Map.get(ctx, :fault_injector)}
+        )
+
+      %{store: store}
+    end
+
+    test "returns a successful prefix and retains only the requested response bytes", ctx do
+      fetch = registered_fetch(ctx, streamed_response(200, ["hello world"]))
+
+      assert {:ok, output} = fetch.(%{"url" => @url, "max_bytes" => 5})
+      assert output.view =~ "Response truncated at max_bytes"
+      assert output.view =~ "prefix"
+      assert String.ends_with?(output.view, "\n\nhello")
+      assert output.capture == :complete
+
+      assert %Range{kind: :requested, unit: :bytes, start: 0, count: 5, total: :unknown} =
+               output.selection
+
+      assert {:ok, %{bytes: "hello"}} =
+               ArtifactStore.fetch(ctx.store, output.reference, output.selection)
+    end
+
+    test "a response that fits exactly is complete even when it contains truncation-like text",
+         ctx do
+      body = "[truncated at 3KB]"
+      fetch = registered_fetch(ctx, streamed_response(200, [body]))
+
+      assert {:ok, output} = fetch.(%{"url" => @url, "max_bytes" => byte_size(body)})
+      assert output.view == body
+      assert output.selection.kind == :full
+    end
+
+    test "reports a prefix if the lookahead cuts a UTF-8 character", ctx do
+      fetch = registered_fetch(ctx, streamed_response(200, ["caf", <<195>>, <<169>>, " 🌿"]))
+
+      assert {:ok, output} = fetch.(%{"url" => @url, "max_bytes" => 3})
+      assert String.ends_with?(output.view, "\n\ncaf")
+      assert output.selection.kind == :requested
+    end
+
+    test "labels text extracted from a bounded HTML response even if the cap cuts a tag", ctx do
+      fetch =
+        registered_fetch(ctx, streamed_response(200, ["<p>Hello</p><p>world</p>"], "text/html"))
+
+      assert {:ok, output} = fetch.(%{"url" => @url, "max_bytes" => 13})
+      assert output.view =~ "extracted from a prefix of the HTML response"
+      assert output.selection.kind == :requested
+      assert output.selection.count <= 13
+    end
+
+    @tag fault_injector: %{before_blob_write: {:error, :enospc}}
+    test "a failed write does not display bytes that were never retained", ctx do
+      fetch = registered_fetch(ctx, streamed_response(200, ["hello world"]))
+
+      assert {:error, output} = fetch.(%{"url" => @url, "max_bytes" => 5})
+      assert output.capture == {:incomplete, :disk_full}
+      assert output.selection.count == 0
+      refute output.view =~ "hello"
+      refute output.view =~ "Response truncated at max_bytes"
+    end
+
+    test "HTTP, transport, and retention failures still return errors", ctx do
+      http = registered_fetch(ctx, streamed_response(404, ["not found"]))
+
+      transport =
+        registered_fetch(ctx, fn _, _ -> {:error, %Req.TransportError{reason: :timeout}} end)
+
+      no_store = registered_fetch(%{ctx | store: nil}, streamed_response(200, ["hello world"]))
+      args = %{"url" => @url, "max_bytes" => 5}
+
+      assert {:error, "fetch failed with HTTP 404:" <> _} = http.(args)
+      assert {:error, "failed to fetch " <> _ = message} = transport.(args)
+      assert message =~ "request timed out"
+      assert {:error, :retention_unavailable} = no_store.(args)
+    end
+  end
 
   test "fetches HTML, pins the request host, and keeps the original host for SNI and Host header" do
     html = """
@@ -42,7 +139,6 @@ defmodule MingaAgent.Tools.FetchUrlTest do
     assert opts[:max_retries] == 0
     assert opts[:decode_body] == false
     assert opts[:redirect] == false
-    assert opts[:max_fetch_bytes] == 51_201
     assert opts[:connect_options][:hostname] == "docs.example"
     assert opts[:connect_options][:timeout] == 10_000
     assert {"host", "docs.example:8443"} in opts[:headers]
@@ -246,5 +342,33 @@ defmodule MingaAgent.Tools.FetchUrlTest do
 
     assert FetchUrl.execute(%{"url" => "ftp://example.test"}, fetcher) ==
              {:error, "unsupported URL scheme: ftp"}
+  end
+
+  defp registered_fetch(%{tmp_dir: root, store: store}, fetcher) do
+    context =
+      Context.new(
+        project_root: root,
+        artifact_store: store,
+        capture_key: {:delivery, "checkpoint", "fetch-url"},
+        metadata: %{fetch_url_fetcher: fetcher}
+      )
+
+    Tools.all()
+    |> Enum.find(&(&1.name == "fetch_url"))
+    |> Spec.build_callback(context)
+  end
+
+  defp streamed_response(status, chunks, content_type \\ "text/plain") do
+    fn _url, opts ->
+      into = Keyword.fetch!(opts, :into)
+      response = Req.Response.new(status: status, headers: [{"content-type", content_type}])
+
+      {_, response} =
+        Enum.reduce_while(chunks, {Req.new(), response}, fn chunk, acc ->
+          into.({:data, chunk}, acc)
+        end)
+
+      {:ok, response}
+    end
   end
 end

@@ -97,6 +97,12 @@ defmodule MingaAgent.Tool.Output do
   def result(%__MODULE__{capture: :complete} = output), do: {:ok, output}
   def result(%__MODULE__{capture: {:incomplete, _}} = output), do: {:error, output}
 
+  @doc "Adds a notice to the view of a successful capture without changing its retained bytes."
+  @spec prepend_notice(t(), String.t()) :: t()
+  def prepend_notice(%__MODULE__{capture: :complete} = output, notice) do
+    %{output | view: notice <> "\n\n" <> output.view}
+  end
+
   @doc "Attaches the JobOwner's observed verdict without changing capture or presentation."
   @spec with_job_verdict(t(), job_verdict()) :: t()
   def with_job_verdict(%__MODULE__{} = output, verdict), do: %{output | job_verdict: verdict}
