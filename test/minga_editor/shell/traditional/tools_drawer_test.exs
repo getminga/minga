@@ -410,4 +410,70 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawerTest do
       assert ToolsDrawerWorkflow.uninstall_tool(state, row.id) == state
     end
   end
+
+  test "finish_filter and clear_filter succeed across rapid query updates while row actions require the exact offer" do
+    ctx = start_editor("hello")
+
+    state =
+      editor_state(ctx)
+      |> ToolsDrawerWorkflow.open(:all, statuses: sample_statuses(), check_updates?: false)
+
+    offer = ToolsDrawerWorkflow.shown(state).offer
+
+    # Rapid query edit followed by finish_filter from the same last-drawn offer keeps the query and exits edit mode.
+    after_edit = ToolsDrawerWorkflow.payload(state, offer, "set_query", 0, 0, "elix")
+    edited_drawer = ToolsDrawerWorkflow.shown(after_edit)
+    assert edited_drawer.offer != offer
+    assert edited_drawer.filter_offer == offer
+    assert edited_drawer.query == "elix"
+    assert edited_drawer.query_active?
+
+    # Second rapid edit from the same offer also succeeds before the new frame arrives.
+    after_edit_2 = ToolsDrawerWorkflow.payload(after_edit, offer, "set_query", 0, 0, "elixir")
+    edited_drawer_2 = ToolsDrawerWorkflow.shown(after_edit_2)
+    assert edited_drawer_2.offer != edited_drawer.offer
+    assert edited_drawer_2.filter_offer == offer
+    assert edited_drawer_2.query == "elixir"
+
+    # Row action using the old offer is rejected (still strictly tied to the exact offer).
+    elixir_row = Enum.find(edited_drawer_2.rows, &(&1.name == :elixir_ls))
+
+    assert ToolsDrawerWorkflow.click(after_edit_2, offer, "uninstall_tool", elixir_row.id) ==
+             after_edit_2
+
+    # Toolbar non-filter action using the old offer is also rejected.
+    assert ToolsDrawerWorkflow.click(after_edit_2, offer, "close", 0) == after_edit_2
+
+    # finish_filter using the original offer succeeds, keeps query text, and clears filter_offer.
+    after_finish = ToolsDrawerWorkflow.click(after_edit_2, offer, "finish_filter", 0)
+    finished_drawer = ToolsDrawerWorkflow.shown(after_finish)
+    assert finished_drawer.query == "elixir"
+    refute finished_drawer.query_active?
+    assert finished_drawer.filter_offer == nil
+
+    # Once finished, the old offer can no longer clear or finish the filter.
+    assert ToolsDrawerWorkflow.click(after_finish, offer, "clear_filter", 0) == after_finish
+
+    # A new query edit followed immediately by clear_filter using the same offer clears query and exits edit mode.
+    edit_offer = finished_drawer.offer
+    after_edit_3 = ToolsDrawerWorkflow.payload(after_finish, edit_offer, "set_query", 0, 0, "lua")
+    assert ToolsDrawerWorkflow.shown(after_edit_3).query == "lua"
+    assert ToolsDrawerWorkflow.shown(after_edit_3).query_active?
+
+    after_clear = ToolsDrawerWorkflow.click(after_edit_3, edit_offer, "clear_filter", 0)
+    cleared_drawer = ToolsDrawerWorkflow.shown(after_clear)
+    assert cleared_drawer.query == ""
+    refute cleared_drawer.query_active?
+    assert cleared_drawer.filter_offer == nil
+
+    # Same-query no-op edit keeps the session open across immediate clear_filter.
+    same_query_offer = cleared_drawer.offer
+    after_noop = ToolsDrawerWorkflow.payload(after_clear, same_query_offer, "set_query", 0, 0, "")
+    assert ToolsDrawerWorkflow.shown(after_noop).filter_offer == same_query_offer
+    assert ToolsDrawerWorkflow.shown(after_noop).query_active?
+
+    after_noop_clear = ToolsDrawerWorkflow.click(after_noop, same_query_offer, "clear_filter", 0)
+    refute ToolsDrawerWorkflow.shown(after_noop_clear).query_active?
+    assert ToolsDrawerWorkflow.shown(after_noop_clear).filter_offer == nil
+  end
 end

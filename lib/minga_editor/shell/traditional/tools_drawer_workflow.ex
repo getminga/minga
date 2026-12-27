@@ -74,9 +74,9 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawerWorkflow do
     do: change_shown(state, &ToolsDrawer.cycle_filter(&1, next_offer()))
 
   @doc "Sets the Tools drawer text filter query."
-  @spec set_query(EditorState.t(), String.t()) :: EditorState.t()
-  def set_query(%EditorState{} = state, query),
-    do: change_shown(state, &ToolsDrawer.set_query(&1, next_offer(), query))
+  @spec set_query(EditorState.t(), String.t(), pos_integer() | nil) :: EditorState.t()
+  def set_query(%EditorState{} = state, query, source_offer \\ nil),
+    do: change_shown(state, &ToolsDrawer.set_query(&1, next_offer(), query, source_offer))
 
   @doc "Activates keyboard focus on the query filter input."
   @spec focus_query(EditorState.t()) :: EditorState.t()
@@ -174,8 +174,8 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawerWorkflow do
           EditorState.t()
   def click(%EditorState{} = state, offer, action_id, row_id) do
     case shown(state) do
-      %ToolsDrawer{offer: ^offer} -> dispatch_click(state, action_id, row_id)
-      _stale -> state
+      %ToolsDrawer{} = drawer -> dispatch_if_allowed(state, drawer, offer, action_id, row_id)
+      nil -> state
     end
   end
 
@@ -190,8 +190,11 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawerWorkflow do
         ) :: EditorState.t()
   def payload(%EditorState{} = state, offer, "set_query", 0, 0, query) do
     case shown(state) do
-      %ToolsDrawer{offer: ^offer} -> set_query(state, query)
-      _stale -> state
+      %ToolsDrawer{} = drawer ->
+        if filter_offer_matches?(drawer, offer), do: set_query(state, query, offer), else: state
+
+      nil ->
+        state
     end
   end
 
@@ -212,6 +215,30 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawerWorkflow do
   def kept(%EditorState{}), do: nil
 
   # ── Private helpers ─────────────────────────────────────────────────────────
+
+  @spec dispatch_if_allowed(
+          EditorState.t(),
+          ToolsDrawer.t(),
+          non_neg_integer(),
+          String.t(),
+          non_neg_integer()
+        ) :: EditorState.t()
+  defp dispatch_if_allowed(state, drawer, offer, action_id, 0)
+       when action_id in ["finish_filter", "clear_filter"] do
+    if filter_offer_matches?(drawer, offer), do: dispatch_click(state, action_id, 0), else: state
+  end
+
+  defp dispatch_if_allowed(state, %ToolsDrawer{offer: offer}, offer, action_id, row_id),
+    do: dispatch_click(state, action_id, row_id)
+
+  defp dispatch_if_allowed(state, _drawer, _offer, _action_id, _row_id), do: state
+
+  @spec filter_offer_matches?(ToolsDrawer.t(), non_neg_integer()) :: boolean()
+  defp filter_offer_matches?(%ToolsDrawer{} = drawer, offer) do
+    offer > 0 and
+      (offer == drawer.offer or
+         (is_integer(drawer.filter_offer) and offer == drawer.filter_offer))
+  end
 
   @spec maybe_uninstall(EditorState.t(), atom(), [{String.t(), String.t()}]) :: EditorState.t()
   defp maybe_uninstall(state, name, actions) do

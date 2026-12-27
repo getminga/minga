@@ -37,6 +37,7 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawer do
 
   @type t :: %__MODULE__{
           offer: pos_integer(),
+          filter_offer: pos_integer() | nil,
           filter: filter(),
           query: String.t(),
           query_active?: boolean(),
@@ -47,6 +48,7 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawer do
 
   @enforce_keys [:offer]
   defstruct offer: 1,
+            filter_offer: nil,
             filter: :all,
             query: "",
             query_active?: false,
@@ -65,6 +67,7 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawer do
 
     %__MODULE__{
       offer: offer,
+      filter_offer: nil,
       filter: initial_filter,
       query: "",
       query_active?: false,
@@ -99,7 +102,7 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawer do
       when filter in [:all, :installing, :updates, :installed] and is_integer(offer) and offer > 0 do
     rows = apply_filters(drawer.all_rows, filter, drawer.query)
     selected = keep_selection(rows, drawer.selected)
-    %{drawer | offer: offer, filter: filter, rows: rows, selected: selected}
+    %{drawer | offer: offer, filter_offer: nil, filter: filter, rows: rows, selected: selected}
   end
 
   @doc "Cycles the active filter forward: `:all -> :installing -> :updates -> :installed -> :all`."
@@ -116,34 +119,86 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawer do
   def cycle_filter(%__MODULE__{filter: :installed} = drawer, offer),
     do: set_filter(drawer, offer, :all)
 
-  @doc "Sets the filter query string and bumps `offer`."
-  @spec set_query(t(), pos_integer(), String.t()) :: t()
-  def set_query(%__MODULE__{query: query} = drawer, _offer, query), do: drawer
+  @doc "Sets the filter query string, bumping `offer` while preserving the source offer for rapid filter exits."
+  @spec set_query(t(), pos_integer(), String.t(), pos_integer() | nil) :: t()
+  def set_query(drawer, offer, query, source_offer \\ nil)
 
-  def set_query(%__MODULE__{} = drawer, offer, query)
+  def set_query(%__MODULE__{query: query} = drawer, _offer, query, source_offer) do
+    if is_integer(source_offer) and source_offer > 0 do
+      %{drawer | filter_offer: source_offer, query_active?: true}
+    else
+      drawer
+    end
+  end
+
+  def set_query(%__MODULE__{} = drawer, offer, query, source_offer)
       when is_integer(offer) and offer > 0 and is_binary(query) do
     rows = apply_filters(drawer.all_rows, drawer.filter, query)
     selected = keep_selection(rows, drawer.selected)
-    %{drawer | offer: offer, query: query, rows: rows, selected: selected}
+
+    filter_offer =
+      if is_integer(source_offer) and source_offer > 0 do
+        source_offer
+      else
+        drawer.filter_offer
+      end
+
+    query_active? = drawer.query_active? or (is_integer(source_offer) and source_offer > 0)
+
+    %{
+      drawer
+      | offer: offer,
+        filter_offer: filter_offer,
+        query: query,
+        query_active?: query_active?,
+        rows: rows,
+        selected: selected
+    }
   end
 
   @doc "Activates or deactivates keyboard focus on the query filter input."
   @spec set_query_active(t(), pos_integer(), boolean()) :: t()
-  def set_query_active(%__MODULE__{query_active?: active} = drawer, _offer, active), do: drawer
+  def set_query_active(
+        %__MODULE__{query_active?: active, filter_offer: nil} = drawer,
+        _offer,
+        active
+      )
+      when active == false,
+      do: drawer
 
-  def set_query_active(%__MODULE__{} = drawer, offer, active)
-      when is_integer(offer) and offer > 0 and is_boolean(active) do
-    %{drawer | offer: offer, query_active?: active}
+  def set_query_active(%__MODULE__{query_active?: true} = drawer, _offer, true), do: drawer
+
+  def set_query_active(%__MODULE__{} = drawer, offer, true)
+      when is_integer(offer) and offer > 0 do
+    %{drawer | offer: offer, filter_offer: offer, query_active?: true}
+  end
+
+  def set_query_active(%__MODULE__{} = drawer, offer, false)
+      when is_integer(offer) and offer > 0 do
+    %{drawer | offer: offer, filter_offer: nil, query_active?: false}
   end
 
   @doc "Clears the query string and deactivates query focus."
   @spec clear_query(t(), pos_integer()) :: t()
-  def clear_query(%__MODULE__{query: "", query_active?: false} = drawer, _offer), do: drawer
+  def clear_query(
+        %__MODULE__{query: "", query_active?: false, filter_offer: nil} = drawer,
+        _offer
+      ),
+      do: drawer
 
   def clear_query(%__MODULE__{} = drawer, offer) when is_integer(offer) and offer > 0 do
     rows = apply_filters(drawer.all_rows, drawer.filter, "")
     selected = keep_selection(rows, drawer.selected)
-    %{drawer | offer: offer, query: "", query_active?: false, rows: rows, selected: selected}
+
+    %{
+      drawer
+      | offer: offer,
+        filter_offer: nil,
+        query: "",
+        query_active?: false,
+        rows: rows,
+        selected: selected
+    }
   end
 
   @doc "Moves selection one row up or down."
