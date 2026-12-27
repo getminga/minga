@@ -561,7 +561,9 @@ package final class CoreTextMetalRenderer {
         var rightmostClipColumn = 0
         for committedSurface in surfaces {
             let clip = committedSurface.paneGeometry.clipRect
-            rightmostClipColumn = max(rightmostClipColumn, Int(clip.col) + Int(clip.width))
+            if committedSurface.windowId != 65_534 {
+                rightmostClipColumn = max(rightmostClipColumn, Int(clip.col) + Int(clip.width))
+            }
             let surface = Self.presentedSurface(committedSurface, foldMotion: foldMotion)
             let content = surface.content
             let gutter = surface.renderGutter
@@ -586,13 +588,17 @@ package final class CoreTextMetalRenderer {
             // A moving fold's tail slides left by up to `foldTailReachCols`, so every row keeps that many more columns than the
             // pane shows. It applies at rest too: the closed header's texture is cached by its identity, so the frame before a
             // fold opens must already hold the ink the slide brings into view.
+            // The proportional macOS composer wraps by measured decipoints, not monospace
+            // columns, so never slice its rows by `contentCols` (which also subtracts other
+            // panes' gutter margins). `promptTransform.clip` performs the exact visual clip.
+            let isPrompt = content.windowId == 65_534
             let prepared = RenderRowPreparation.prepare(
                 window: content,
                 fallbackVisibleRows: fallbackRows,
                 overscanRows: RendererSignposts.configuredOverscanRows,
                 localOffsetRows: Double(localOffset.y / (displayCellH * scale)),
-                scrollLeft: clipLeft,
-                viewportCols: contentCols + 2 + Self.foldTailReachCols,
+                scrollLeft: isPrompt ? 0 : clipLeft,
+                viewportCols: isPrompt ? Int(UInt16.max) : contentCols + 2 + Self.foldTailReachCols,
                 cache: &preparedRowCaches[content.windowId, default: PreparedRowCache()]
             )
             let preparedSurface = PreparedPresentedSurface(surface: surface, prepared: prepared)
