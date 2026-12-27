@@ -1,11 +1,12 @@
 defmodule MingaEditor.UI.Picker.HelpSource do
   @moduledoc """
-  Picker source for looking up loaded module and function documentation.
+  Picker source for the supported configuration reference and loaded Elixir symbols.
   """
 
   @behaviour MingaEditor.UI.Picker.Source
 
   alias Minga.Help.Docs
+  alias Minga.Help.Reference
   alias MingaEditor.Commands.Help
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
@@ -15,10 +16,23 @@ defmodule MingaEditor.UI.Picker.HelpSource do
   @type module_exports :: {module(), [{atom(), arity_t()}]}
 
   @cache_key {__MODULE__, :candidates}
+  @reference_unavailable "This installation is missing a valid configuration reference. Reinstall Minga to restore its Help pages."
 
   @impl true
   @spec title() :: String.t()
   def title, do: "Describe function"
+
+  @impl true
+  @spec title(Context.t()) :: String.t()
+  def title(%Context{}) do
+    case Reference.load() do
+      {:ok, _reference} ->
+        title()
+
+      {:error, :reference_unavailable} ->
+        "Describe function · Configuration reference unavailable"
+    end
+  end
 
   @impl true
   @spec row_layout() :: Source.row_layout()
@@ -35,8 +49,17 @@ defmodule MingaEditor.UI.Picker.HelpSource do
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(%Context{}) do
-    entries = module_exports()
-    cached_candidates(entries)
+    general = module_exports() |> cached_candidates()
+
+    case Reference.load() do
+      {:ok, reference} ->
+        supported = reference |> Reference.entries() |> Enum.flat_map(&reference_items/1)
+        supported_labels = MapSet.new(supported, & &1.label)
+        supported ++ Enum.reject(general, &MapSet.member?(supported_labels, &1.label))
+
+      {:error, :reference_unavailable} ->
+        Enum.reject(general, &reference_module_function?/1)
+    end
   end
 
   @impl true
@@ -57,6 +80,19 @@ defmodule MingaEditor.UI.Picker.HelpSource do
 
   @impl true
   @spec on_select(Item.t(), term()) :: term()
+  def on_select(%Item{id: {:reference, id}}, state) when is_binary(id) do
+    content =
+      with {:ok, reference} <- Reference.load(),
+           {:ok, entry} <- Reference.lookup(reference, id) do
+        Docs.format_reference(entry)
+      else
+        {:error, :reference_unavailable} -> @reference_unavailable
+        :not_found -> "No supported documentation is available for `#{id}`."
+      end
+
+    Help.show_in_help_buffer(state, content, filetype: :markdown)
+  end
+
   def on_select(%Item{id: {:module, module}}, state) when is_atom(module) do
     Help.show_in_help_buffer(state, Docs.format_module(module), filetype: :markdown)
   end
@@ -69,6 +105,32 @@ defmodule MingaEditor.UI.Picker.HelpSource do
   end
 
   def on_select(_item, state), do: state
+
+  @spec reference_items(Reference.entry()) :: [Item.t()]
+  defp reference_items(%{
+         "id" => id,
+         "aliases" => aliases,
+         "kind" => kind,
+         "summary" => summary,
+         "search_phrases" => phrases
+       }) do
+    Enum.map([id | aliases], fn callable ->
+      %Item{
+        id: {:reference, callable},
+        label: callable,
+        description: summary,
+        annotation: kind,
+        group: "Supported configuration",
+        search_text: Enum.join(phrases, " ")
+      }
+    end)
+  end
+
+  @spec reference_module_function?(Item.t()) :: boolean()
+  defp reference_module_function?(%Item{id: {:function, module, _function, _arity}}),
+    do: module in Reference.modules()
+
+  defp reference_module_function?(_item), do: false
 
   @spec cached_candidates([module_exports()]) :: [Item.t()]
   defp cached_candidates(entries) do
@@ -153,7 +215,8 @@ defmodule MingaEditor.UI.Picker.HelpSource do
       id: {:module, module},
       label: inspect(module),
       description: "",
-      annotation: "module"
+      annotation: "module",
+      group: "General symbols"
     }
   end
 
@@ -187,7 +250,8 @@ defmodule MingaEditor.UI.Picker.HelpSource do
       id: {:function, module, function, arity},
       label: "#{inspect(module)}.#{function}/#{arity}",
       description: "",
-      annotation: "function"
+      annotation: "function",
+      group: "General symbols"
     }
   end
 end

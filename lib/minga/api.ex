@@ -1,6 +1,6 @@
 defmodule Minga.API do
   @moduledoc """
-  Public API for interacting with the editor from eval (`SPC ;`).
+  Public API for interacting with the editor from config commands and eval (`SPC ;`).
 
   Provides user-friendly functions for common editor operations. All
   functions default to the running `MingaEditor` GenServer and the
@@ -21,6 +21,7 @@ defmodule Minga.API do
   """
 
   alias Minga.Buffer
+  alias Minga.Config.CommandInput
 
   @typedoc "Editor GenServer reference."
   @type editor :: GenServer.server()
@@ -38,6 +39,7 @@ defmodule Minga.API do
       Minga.API.insert("hello world")
       Minga.API.insert("\\n")  # insert a newline
   """
+  @doc minga_help: :command
   @spec insert(String.t(), editor()) :: :ok | {:error, :no_buffer}
   def insert(text, editor \\ @default_editor) when is_binary(text) do
     with_buffer(editor, fn buf ->
@@ -47,26 +49,45 @@ defmodule Minga.API do
   end
 
   @doc """
-  Returns the full content of the active buffer.
+  Reads the full text of a buffer, including unsaved edits.
 
-  ## Examples
+  `content()` reads the active buffer in the default editor at the time of the call.
+  Pass an editor reference as `content(editor)` to read its live active buffer.
 
-      {:ok, text} = Minga.API.content()
+  In a command defined with `Minga.Config.command/3`, use `content(input)` to read its captured text.
+  This is the text in the invoking pane's buffer when you ran the command.
+  It includes unsaved edits and stays the same if you edit again or change focus.
+
+  Both forms return `{:ok, text}` or `{:error, :no_buffer}`.
+
+      case Minga.API.content(input) do
+        {:ok, text} -> Minga.API.message("Bytes: \#{byte_size(text)}")
+        {:error, :no_buffer} -> Minga.API.message("No active buffer")
+      end
+
+  See `Minga.Config.command/3` for the complete "Count nonblank lines" command.
   """
+  @doc minga_help: :command, minga_search: ["read unsaved buffer text", "get buffer contents"]
+  @spec content(CommandInput.t()) :: {:ok, String.t()} | {:error, :no_buffer}
   @spec content(editor()) :: {:ok, String.t()} | {:error, :no_buffer}
-  def content(editor \\ @default_editor) do
+  def content(source \\ @default_editor)
+
+  def content(%CommandInput{} = input), do: CommandInput.content(input)
+
+  def content(editor) do
     with_buffer(editor, fn buf ->
       {:ok, Buffer.content(buf)}
     end)
   end
 
   @doc """
-  Returns the current cursor position as `{line, col}` (0-indexed).
+  Returns the live cursor position as `{line, col}`. Both coordinates are zero-based, and the column is a UTF-8 byte offset.
 
   ## Examples
 
       {:ok, {line, col}} = Minga.API.cursor()
   """
+  @doc minga_help: :command
   @spec cursor(editor()) :: {:ok, {non_neg_integer(), non_neg_integer()}} | {:error, :no_buffer}
   def cursor(editor \\ @default_editor) do
     with_buffer(editor, fn buf ->
@@ -75,13 +96,17 @@ defmodule Minga.API do
   end
 
   @doc """
-  Moves the cursor to the given `{line, col}` position (0-indexed).
+  Moves the live cursor to a zero-based line and UTF-8 byte column.
+
+  This changes the cursor in the current buffer.
+  Publishing a list of results tied to a captured text revision requires a different operation.
 
   ## Examples
 
       Minga.API.move_to(0, 0)   # go to start of file
-      Minga.API.move_to(10, 5)  # line 11, column 6
+      Minga.API.move_to(10, 5)  # line 11, byte offset 5
   """
+  @doc minga_help: :command
   @spec move_to(non_neg_integer(), non_neg_integer(), editor()) ::
           :ok | {:error, :no_buffer}
   def move_to(line, col, editor \\ @default_editor)
@@ -99,6 +124,7 @@ defmodule Minga.API do
 
       {:ok, count} = Minga.API.line_count()
   """
+  @doc minga_help: :command
   @spec line_count(editor()) :: {:ok, non_neg_integer()} | {:error, :no_buffer}
   def line_count(editor \\ @default_editor) do
     with_buffer(editor, fn buf ->
@@ -116,6 +142,7 @@ defmodule Minga.API do
 
       :ok = Minga.API.save()
   """
+  @doc minga_help: :command
   @spec save(editor()) :: :ok | {:error, term()}
   def save(editor \\ @default_editor) do
     GenServer.call(editor, :api_save)
@@ -128,18 +155,23 @@ defmodule Minga.API do
 
       :ok = Minga.API.open("lib/minga.ex")
   """
+  @doc minga_help: :command
   @spec open(String.t(), editor()) :: :ok | {:error, term()}
   def open(file_path, editor \\ @default_editor) when is_binary(file_path) do
     GenServer.call(editor, {:open_file, file_path})
   end
 
   @doc """
-  Logs a message to the `*Messages*` buffer.
+  Reports a message in the `*Messages*` buffer.
+
+  The message is broadcast to the running editor.
+  The optional editor argument is accepted for compatibility.
 
   ## Examples
 
       Minga.API.message("Build completed!")
   """
+  @doc minga_help: :command
   @spec message(String.t(), editor()) :: :ok
   def message(text, _editor \\ @default_editor) when is_binary(text) do
     Minga.Events.broadcast(:log_message, %Minga.Events.LogMessageEvent{
@@ -156,6 +188,7 @@ defmodule Minga.API do
 
       :normal = Minga.API.mode()
   """
+  @doc minga_help: :command
   @spec mode(editor()) :: Minga.Mode.mode()
   def mode(editor \\ @default_editor) do
     GenServer.call(editor, :api_mode)
@@ -175,6 +208,7 @@ defmodule Minga.API do
       Minga.API.execute(:buffer_next)
       Minga.API.execute({:goto_line, 42})
   """
+  @doc minga_help: :command
   @spec execute(Minga.Mode.command(), editor()) :: :ok
   def execute(command, editor \\ @default_editor) do
     GenServer.call(editor, {:api_execute_command, command})
@@ -185,6 +219,7 @@ defmodule Minga.API do
   @doc """
   Toggles the fold at the cursor line in the active window.
   """
+  @doc minga_help: :command
   @spec fold_toggle(editor()) :: :ok
   def fold_toggle(editor \\ @default_editor) do
     execute(:fold_toggle, editor)
@@ -193,6 +228,7 @@ defmodule Minga.API do
   @doc """
   Folds all available ranges in the active window.
   """
+  @doc minga_help: :command
   @spec fold_all(editor()) :: :ok
   def fold_all(editor \\ @default_editor) do
     execute(:fold_close_all, editor)
@@ -201,6 +237,7 @@ defmodule Minga.API do
   @doc """
   Unfolds all folds in the active window.
   """
+  @doc minga_help: :command
   @spec unfold_all(editor()) :: :ok
   def unfold_all(editor \\ @default_editor) do
     execute(:fold_open_all, editor)
@@ -213,6 +250,7 @@ defmodule Minga.API do
   logic (e.g., org-mode heading ranges). The editor will preserve any
   existing folds that match the new ranges.
   """
+  @doc minga_help: :command
   @spec set_fold_ranges([Minga.Editing.Fold.Range.t()], editor()) :: :ok
   def set_fold_ranges(ranges, editor \\ @default_editor) when is_list(ranges) do
     GenServer.call(editor, {:api_set_fold_ranges, ranges})

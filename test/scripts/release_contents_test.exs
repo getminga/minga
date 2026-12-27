@@ -3,7 +3,7 @@ defmodule Minga.Scripts.ReleaseContentsTest do
   use ExUnit.Case, async: false
 
   @tag timeout: 60_000
-  test "rejects incomplete, wrong-target and unsafe packaged contents" do
+  test "rejects invalid packaged Help, wrong-target and unsafe packaged contents" do
     script = Path.join(__DIR__, "release_contents_test.py")
     {output, status} = System.cmd("python3", [script], stderr_to_stdout: true)
     assert status == 0, output

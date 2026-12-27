@@ -2,6 +2,7 @@
 """Check packaged resources, native headers and optional source-runtime ABI, not installed/UI qualification."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,17 @@ import tomllib
 
 
 TARGETS = ("linux_x86_64", "linux_aarch64", "macos_x86_64", "macos_aarch64")
+
+HELP_REFERENCE_REQUIRED = {
+    "Minga.API.content/1": ("function", "Minga.API.content/0"),
+    "Minga.API.cursor/1": ("function", "Minga.API.cursor/0"),
+    "Minga.API.message/2": ("function", "Minga.API.message/1"),
+    "Minga.API.move_to/3": ("function", "Minga.API.move_to/2"),
+    "Minga.API.open/2": ("function", "Minga.API.open/1"),
+    "Minga.Config.bind/4": ("function",),
+    "Minga.Config.bind/5": ("function",),
+    "Minga.Config.command/3": ("macro",),
+}
 
 
 MACHO_ENDIAN = {b"\xcf\xfa\xed\xfe": "<", b"\xfe\xed\xfa\xcf": ">"}
@@ -148,6 +160,134 @@ class ReleaseSource:
         )
 
 
+# The executable chunks and their order match OTP's beam_lib:md5/1.
+BEAM_CODE_CHUNKS = (
+    b"Atom", b"AtU8", b"Code", b"StrT", b"ImpT", b"ExpT", b"FunT", b"LitT",
+    b"Meta", b"Recs", b"DbgB",
+)
+
+
+def beam_code_digest(path):
+    """Read the BEAM container and compute its code identity without loading it."""
+    require_file(path)
+    contents = path.read_bytes()
+    if (len(contents) < 12 or contents[:4] != b"FOR1" or contents[8:12] != b"BEAM"
+            or struct.unpack_from(">I", contents, 4)[0] != len(contents) - 8):
+        raise ValueError(f"Invalid contributing Help BEAM file: {path}")
+
+    chunks = {}
+    offset = 12
+    while offset < len(contents):
+        if offset + 8 > len(contents):
+            raise ValueError(f"Truncated contributing Help BEAM chunk: {path}")
+        tag, size = struct.unpack_from(">4sI", contents, offset)
+        start = offset + 8
+        offset = start + ((size + 3) & ~3)
+        if offset > len(contents) or tag in chunks:
+            raise ValueError(f"Invalid contributing Help BEAM chunk table: {path}")
+        chunks[tag] = memoryview(contents)[start:start + size]
+
+    if not {b"Code", b"StrT", b"ImpT", b"ExpT"}.issubset(chunks):
+        raise ValueError(f"Missing contributing Help BEAM code chunks: {path}")
+
+    digest = hashlib.md5(usedforsecurity=False)
+    for tag in BEAM_CODE_CHUNKS:
+        chunk = chunks.get(tag, b"")
+        if tag == b"FunT" and len(chunk) >= 4:
+            # OTP clears the legacy four-byte uniqueness field in each closure record.
+            chunk = bytearray(chunk)
+            for field in range(24, len(chunk) - 3, 24):
+                chunk[field:field + 4] = bytes(4)
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def check_help_reference(priv, app_version):
+    reference = priv / "help-reference.json"
+    receipt = priv.parent / "help-reference.sha256"
+    require_file(reference)
+    require_file(receipt)
+    digest = receipt.read_bytes().removesuffix(b"\n")
+    if not re.fullmatch(rb"[0-9a-f]{64}", digest):
+        raise ValueError(f"Invalid packaged Help reference digest: {receipt}")
+    contents = reference.read_bytes()
+    if hashlib.sha256(contents).hexdigest().encode("ascii") != digest:
+        raise ValueError(f"Packaged Help reference digest mismatch: {reference}")
+
+    try:
+        document = json.loads(contents.decode("utf-8"))
+    except (ValueError, RecursionError) as error:
+        raise ValueError(f"Malformed packaged Help reference: {reference}") from error
+    if (not isinstance(document, dict) or type(document.get("format_version")) is not int
+            or document["format_version"] != 1):
+        raise ValueError("Invalid packaged Help reference format version")
+    if document.get("app_version") != app_version:
+        raise ValueError("Packaged Help reference version does not match the application")
+
+    modules = document.get("modules")
+    if (not isinstance(modules, list)
+            or any(not isinstance(row, dict) or not isinstance(row.get("digest"), str)
+                   or not re.fullmatch(r"[0-9a-f]{32}", row["digest"]) for row in modules)
+            or [row.get("module") for row in modules] != ["Minga.API", "Minga.Config"]):
+        raise ValueError("Invalid packaged Help reference module digests")
+
+    for row in modules:
+        beam = priv.parent / "ebin" / f"Elixir.{row['module']}.beam"
+        if beam_code_digest(beam) != row["digest"]:
+            raise ValueError(f"Packaged Help reference code digest mismatch: {beam}")
+
+    entries = document.get("entries")
+    if not isinstance(entries, list):
+        raise ValueError("Invalid packaged Help reference entries")
+    by_id = {}
+    callable_ids = set()
+    for entry in entries:
+        if not valid_help_entry(entry):
+            raise ValueError("Invalid packaged Help reference entry")
+        ids = [entry["id"], *entry["aliases"]]
+        if len(set(ids)) != len(ids) or callable_ids.intersection(ids):
+            raise ValueError(f"Duplicate packaged Help reference callable: {entry['id']}")
+        callable_ids.update(ids)
+        by_id[entry["id"]] = entry
+    if list(by_id) != sorted(by_id):
+        raise ValueError("Packaged Help reference entries are not sorted by ID")
+
+    for entry_id, (kind, *aliases) in HELP_REFERENCE_REQUIRED.items():
+        entry = by_id.get(entry_id)
+        if entry is None or entry["kind"] != kind or not set(aliases).issubset(entry["aliases"]):
+            raise ValueError(f"Packaged Help reference is missing the required callable: {entry_id}")
+    example = by_id["Minga.Config.command/3"]["examples"].get("count_nonblank")
+    if not nonempty_string(example):
+        raise ValueError("Packaged Help reference is missing the count_nonblank command example")
+
+
+def nonempty_string(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def valid_help_entry(entry):
+    if not isinstance(entry, dict) or entry.get("kind") not in ("function", "macro"):
+        return False
+    if entry.get("context") not in ("command", "config"):
+        return False
+    if any(not nonempty_string(entry.get(key)) for key in ("id", "summary", "markdown")):
+        return False
+    origin = entry.get("origin")
+    if origin not in ("Minga.API", "Minga.Config"):
+        return False
+    for key in ("aliases", "signature", "spec", "search_phrases"):
+        values = entry.get(key)
+        if not isinstance(values, list) or any(not nonempty_string(value) for value in values):
+            return False
+    aliases = entry["aliases"]
+    for callable_id in (entry["id"], *aliases):
+        if not callable_id.startswith(origin + ".") or not re.fullmatch(r"[^/]+/[0-9]+", callable_id):
+            return False
+    examples = entry.get("examples")
+    return (bool(entry["signature"]) and aliases == sorted(aliases) and isinstance(examples, dict)
+            and all(nonempty_string(name) and nonempty_string(code) for name, code in examples.items()))
+
+
 def check(release, target, app=None, *, rolling_version=None, source=None):
     release = release.resolve(strict=True)
     if not release.is_dir():
@@ -193,6 +333,8 @@ def check(release, target, app=None, *, rolling_version=None, source=None):
     extensions = priv / "extensions"
     source = source or ReleaseSource()
     # The trusted workflow also checks packages built from past source commits.
+    if source.is_file("lib/minga/help/reference/builder.ex"):
+        check_help_reference(priv, app_version)
     expected = {name for name in ("git_porcelain", "knowledge_graph", "adversarial")
                 if source.is_file(f"extensions/{name}/lib/minga_{name}.ex")}
     if extensions.is_symlink() or (extensions.exists() and not extensions.is_dir()):

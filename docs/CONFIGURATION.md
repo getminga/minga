@@ -972,10 +972,15 @@ For key parser internals, see `Minga.Keymap.KeyParser`. For how the active keyma
 `command/3` defines a named command that can be bound to keys and appears in the command palette (`SPC :`):
 
 ```elixir
-command :count_todos, "Count TODOs in buffer" do
-  content = Minga.API.content()
-  count = content |> String.split("\n") |> Enum.count(&String.contains?(&1, "TODO"))
-  Minga.API.message("#{count} TODOs found")
+command :count_todos, "Count TODOs in buffer", fn input ->
+  case Minga.API.content(input) do
+    {:ok, text} ->
+      count = text |> String.split("\n") |> Enum.count(&String.contains?(&1, "TODO"))
+      Minga.API.message("#{count} TODOs found")
+
+    {:error, :no_buffer} ->
+      Minga.API.message("No active buffer")
+  end
 end
 
 # Bind it to a key
@@ -1589,10 +1594,15 @@ command :git_status, "Show git status" do
   Minga.API.message(output)
 end
 
-command :count_todos, "Count TODOs in buffer" do
-  content = Minga.API.content()
-  count = content |> String.split("\n") |> Enum.count(&String.contains?(&1, "TODO"))
-  Minga.API.message("#{count} TODOs found")
+command :count_todos, "Count TODOs in buffer", fn input ->
+  case Minga.API.content(input) do
+    {:ok, text} ->
+      count = text |> String.split("\n") |> Enum.count(&String.contains?(&1, "TODO"))
+      Minga.API.message("#{count} TODOs found")
+
+    {:error, :no_buffer} ->
+      Minga.API.message("No active buffer")
+  end
 end
 
 # ── Hooks ────────────────────────────────────────────────────────────

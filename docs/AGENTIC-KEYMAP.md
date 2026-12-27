@@ -196,7 +196,7 @@ Each `task` call in the parent conversation draws one **Started** row ("Started 
 | `SPC h k` | Describe the next key you press |
 | `SPC h b` | List every binding |
 | `SPC h c` | Describe a command |
-| `SPC h f` | Describe a function |
+| `SPC h f` | Find supported configuration functions, macros and general Elixir symbols |
 | `SPC h v` | Describe an option |
 | `SPC h a` | Search commands and options by word |
 | `SPC h l` | Show your recent keystrokes |
@@ -212,6 +212,8 @@ Each `task` call in the parent conversation draws one **Started** row ("Started 
 | `SPC q r` | Restart Minga (starts a fresh BEAM process and restores your session) |
 | `SPC q n` | Start fresh: close the files the last session restored and go to the project home |
 | `SPC q u` | List unsaved text kept after a crash, to recover or discard it |
+
+In **Describe function**, look under **Supported configuration** for the functions and macros available to your config and custom commands. Search for `Minga.Config.command/3` to find a complete example that counts nonblank lines, including unsaved edits. Enter or click a row to open its read-only Help page. Both `Minga.API.content/0` and `Minga.API.content/1` open the same page, which explains live reads and how to read the text captured when you ran a command. Use **General symbols** to browse the other loaded Elixir modules and functions.
 
 **Mode leader (`SPC m`)**
 

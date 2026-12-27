@@ -78,6 +78,7 @@ defmodule Minga.Config do
       Config.get(:tab_width)    #=> 2
       Config.get(:theme)        #=> :catppuccin_frappe
   """
+  @doc minga_help: :config
   @spec get(Options.option_name()) :: term()
   def get(name), do: Options.get(options_server(), name)
 
@@ -87,6 +88,7 @@ defmodule Minga.Config do
   Returns the filetype-specific value if one was set via `for_filetype/2`,
   otherwise falls back to the global value.
   """
+  @doc minga_help: :config
   @spec get_for_filetype(Options.option_name(), atom() | nil) :: term()
   def get_for_filetype(name, filetype),
     do: Options.get_for_filetype(options_server(), name, filetype)
@@ -98,6 +100,7 @@ defmodule Minga.Config do
 
       Config.get_extension_option(:minga_org, :conceal)  #=> true
   """
+  @doc minga_help: :config
   @spec get_extension_option(atom(), atom()) :: term()
   def get_extension_option(ext_name, opt_name),
     do: Options.get_extension_option(options_server(), ext_name, opt_name)
@@ -105,6 +108,7 @@ defmodule Minga.Config do
   @doc """
   Reads an extension option, merging per-filetype overrides when present.
   """
+  @doc minga_help: :config
   @spec get_extension_option_for_filetype(atom(), atom(), atom() | nil) :: term()
   def get_extension_option_for_filetype(ext_name, opt_name, filetype),
     do: Options.get_extension_option_for_filetype(options_server(), ext_name, opt_name, filetype)
@@ -148,12 +152,14 @@ defmodule Minga.Config do
   Unlike `set/2` (used in config.exs DSL which raises on error), this
   returns the result tuple for callers that handle errors themselves.
   """
+  @doc minga_help: :config
   @spec set_option(Options.option_name(), term()) :: {:ok, term()} | {:error, String.t()}
   def set_option(name, value), do: Options.set(options_server(), name, value)
 
   @doc """
   Sets an extension option, returning `{:ok, value}` or `{:error, message}`.
   """
+  @doc minga_help: :config
   @spec set_extension_option!(atom(), atom(), term()) :: {:ok, term()} | {:error, String.t()}
   def set_extension_option!(ext_name, opt_name, value),
     do: Options.set_extension_option(options_server(), ext_name, opt_name, value)
@@ -288,6 +294,7 @@ defmodule Minga.Config do
   Imports `Minga.Config` so that `set/2`, `bind/4`, and `command/3` are
   available without qualification.
   """
+  @doc minga_help: :config
   defmacro __using__(_opts) do
     quote do
       import Minga.Config
@@ -319,6 +326,7 @@ defmodule Minga.Config do
       set :tab_width, 4
       set :line_numbers, :relative
   """
+  @doc minga_help: :config
   @spec set(Options.option_name() | atom(), term()) :: :ok
   def set(name, _value) when is_map_key(@retired_options, name) do
     note =
@@ -358,6 +366,7 @@ defmodule Minga.Config do
       set_extension_option :minga_org, :conceal, false
       set_extension_option :minga_org, :heading_bullets, ["•", "◦"]
   """
+  @doc minga_help: :config
   @spec set_extension_option(atom(), atom(), term()) :: :ok
   def set_extension_option(extension, name, value)
       when is_atom(extension) and is_atom(name) do
@@ -395,6 +404,7 @@ defmodule Minga.Config do
       bind :visual, "SPC x", :custom_delete, "Custom delete"
       bind {:agent, :normal}, "y", :my_agent_copy, "Custom copy"
   """
+  @doc minga_help: :config
   @spec bind(atom() | {atom(), atom()}, String.t(), atom(), String.t()) :: :ok
   def bind(mode, key_str, command_name, description)
       when is_binary(key_str) and is_atom(command_name) and is_binary(description) do
@@ -428,6 +438,7 @@ defmodule Minga.Config do
       bind :normal, "SPC m t", :mix_test, "Run tests", filetype: :elixir
       bind :normal, "SPC m p", :markdown_preview, "Preview", filetype: :markdown
   """
+  @doc minga_help: :config
   @spec bind(atom(), String.t(), atom(), String.t(), keyword()) :: :ok
   def bind(mode, key_str, command_name, description, opts)
       when is_atom(mode) and is_binary(key_str) and is_atom(command_name) and
@@ -477,6 +488,7 @@ defmodule Minga.Config do
         my_custom_save(state)
       end
   """
+  @doc minga_help: :config
   @spec advise(Advice.phase(), atom(), function()) :: :ok
   def advise(phase, command_name, fun)
       when is_atom(phase) and is_atom(command_name) and is_function(fun) do
@@ -487,23 +499,48 @@ defmodule Minga.Config do
   end
 
   @doc """
-  Defines a custom command and registers it in the command registry.
+  Defines a named command in trusted `config.exs`.
 
-  The block runs inside a supervised Task, so crashes don't take down
-  the editor. Errors are shown in the status bar.
+  Add `use Minga.Config` to import the macro.
+  After loading your configuration, run the command from the command palette (`SPC :`).
+  Use `bind/4` or `bind/5` to assign it to a key.
 
-  ## Examples
+  Pass a one-argument callback to read the buffer as it was when you invoked the command, including unsaved edits.
+  `Minga.API.content(input)` returns `{:ok, text}` or `{:error, :no_buffer}`.
+  A `do` block also works for commands that don't need a captured input.
 
-      command :count_lines, "Count buffer lines" do
-        count = Minga.API.line_count()
-        Minga.API.message("Lines: \#{count}")
-      end
+  The callback runs in a supervised task. Exceptions appear in `*Messages*`.
+
+  ## Count nonblank lines
+
+  ```elixir
+  use Minga.Config
+
+  command :count_nonblank, "Count nonblank lines", fn input ->
+    case Minga.API.content(input) do
+      {:ok, text} ->
+        count = text |> String.split("\\n") |> Enum.count(&(String.trim(&1) != ""))
+        Minga.API.message("Nonblank lines: \#{count}")
+
+      {:error, :no_buffer} ->
+        Minga.API.message("No active buffer")
+    end
+  end
+  ```
   """
+  @doc minga_help: :config, minga_examples: [count_nonblank: "Count nonblank lines"]
+  @spec command(Macro.t(), Macro.t(), Macro.t()) :: Macro.t()
   defmacro command(name, description, do: block) do
     quote do
       Minga.Config.register_command(unquote(name), unquote(description), fn ->
         unquote(block)
       end)
+    end
+  end
+
+  defmacro command(name, description, callback) do
+    quote do
+      Minga.Config.register_command(unquote(name), unquote(description), unquote(callback))
     end
   end
 
@@ -520,6 +557,7 @@ defmodule Minga.Config do
         end
       end
   """
+  @doc minga_help: :config
   defmacro modeline_segment(name, opts \\ [], do: block) do
     quote do
       Minga.Config.register_modeline_segment(unquote(name), unquote(opts), fn var!(ctx) ->
@@ -538,34 +576,17 @@ defmodule Minga.Config do
     ModelineSegments.register!(name, opts, render)
   end
 
-  @doc """
-  Registers a custom command (called by the `command/3` macro).
-
-  Wraps the function in a Task under `Minga.Eval.TaskSupervisor` so that
-  crashes are isolated from the editor process.
-  """
-  @spec register_command(atom(), String.t(), (-> term())) :: :ok
+  @doc "Internal registration helper for commands declared with `command/3`."
+  @spec register_command(
+          atom(),
+          String.t(),
+          (-> term()) | (Minga.Config.CommandInput.t() -> term())
+        ) ::
+          :ok
   def register_command(name, description, fun)
-      when is_atom(name) and is_binary(description) and is_function(fun, 0) do
-    execute_fn = fn state ->
-      Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, fn ->
-        try do
-          fun.()
-        rescue
-          e ->
-            msg = "Command #{name} failed: #{Exception.message(e)}"
-            Minga.Log.warning(:config, msg)
-
-            try do
-              Minga.API.message(msg)
-            catch
-              :exit, _ -> :ok
-            end
-        end
-      end)
-
-      state
-    end
+      when is_atom(name) and is_binary(description) and
+             (is_function(fun, 0) or is_function(fun, 1)) do
+    execute_fn = command_executor(name, fun)
 
     case Command.register(name, description, execute_fn) do
       :ok ->
@@ -576,6 +597,34 @@ defmodule Minga.Config do
     end
 
     :ok
+  end
+
+  @spec command_executor(atom(), function()) :: (term() -> term())
+  defp command_executor(name, fun) when is_function(fun, 0) do
+    fn state ->
+      Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, fn -> run_command(name, fun, []) end)
+      state
+    end
+  end
+
+  defp command_executor(name, fun) when is_function(fun, 1) do
+    callback = fn input -> run_command(name, fun, [input]) end
+    fn state -> {:config_input_command, state, callback} end
+  end
+
+  @spec run_command(atom(), function(), [term()]) :: term()
+  defp run_command(name, fun, arguments) do
+    apply(fun, arguments)
+  rescue
+    e ->
+      msg = "Command #{name} failed: #{Exception.message(e)}"
+      Minga.Log.warning(:config, msg)
+
+      try do
+        Minga.API.message(msg)
+      catch
+        :exit, _ -> :ok
+      end
   end
 
   @doc """
@@ -596,6 +645,7 @@ defmodule Minga.Config do
         System.cmd("mix", ["format", path])
       end
   """
+  @doc minga_help: :config
   alias Minga.Config.Hooks
 
   @spec on(Hooks.event(), function()) :: :ok
@@ -618,6 +668,7 @@ defmodule Minga.Config do
       for_filetype :python, tab_width: 4
       for_filetype :elixir, tab_width: 2, autopair: true
   """
+  @doc minga_help: :config
   @spec for_filetype(atom(), keyword()) :: :ok
   def for_filetype(filetype, opts) when is_atom(filetype) and is_list(opts) do
     for {name, value} <- opts do
@@ -640,6 +691,7 @@ defmodule Minga.Config do
       lsp_settings :rust_analyzer, %{"rust-analyzer" => %{"cargo" => %{"allFeatures" => false}}}
       lsp_settings :typescript_language_server, %{"typescript" => %{"format" => %{"enable" => false}}}
   """
+  @doc minga_help: :config
   @spec lsp_settings(atom(), keyword() | map()) :: :ok
   def lsp_settings(server_name, settings) when is_atom(server_name) and is_list(settings) do
     put_lsp_settings(server_name, normalize_settings(settings))
@@ -667,6 +719,7 @@ defmodule Minga.Config do
         bind :normal, "SPC m p", :markdown_preview, "Preview"
       end
   """
+  @doc minga_help: :config
   defmacro keymap(filetype, do: block) do
     quote do
       Minga.Config.__keymap_scope__(unquote(filetype), fn ->
@@ -675,7 +728,7 @@ defmodule Minga.Config do
     end
   end
 
-  @doc false
+  @doc "Internal helper that evaluates the body of `keymap/2` for one filetype."
   @spec __keymap_scope__(atom(), (-> term())) :: :ok
   def __keymap_scope__(filetype, fun) when is_atom(filetype) and is_function(fun, 0) do
     # Store the filetype in process dictionary so bind/5 can pick it up
@@ -718,6 +771,7 @@ defmodule Minga.Config do
 
   See `Minga.Popup.Rule` for the full list of supported options.
   """
+  @doc minga_help: :config
   @spec popup(Regex.t() | String.t(), keyword()) :: :ok
   def popup(pattern, opts \\ []) when is_binary(pattern) or is_struct(pattern, Regex) do
     rule = PopupRule.new(pattern, opts)
@@ -732,6 +786,7 @@ defmodule Minga.Config do
 
       extension Minga.Extensions.MCP
   """
+  @doc minga_help: :config
   @spec extension(module()) :: :ok
   def extension(module) when is_atom(module), do: extension(module, [])
 
@@ -759,6 +814,7 @@ defmodule Minga.Config do
       extension :minga_snippets, hex: "minga_snippets"
       extension :snippets, hex: "minga_snippets", app: :minga_snippets
   """
+  @doc minga_help: :config
   @spec extension(atom(), keyword()) :: :ok
   def extension(name, opts) when is_atom(name) and is_list(opts) do
     has_path = Keyword.has_key?(opts, :path)
@@ -927,6 +983,7 @@ defmodule Minga.Config do
 
       mcp_server "github", command: "npx", args: ["-y", "@modelcontextprotocol/server-github"], env: %{"GITHUB_TOKEN" => "..."}
   """
+  @doc minga_help: :config
   @spec mcp_server(String.t(), keyword()) :: :ok
   def mcp_server(name, opts) when is_binary(name) and is_list(opts) do
     server = options_server()
@@ -959,6 +1016,7 @@ defmodule Minga.Config do
 
   The gateway discovers model IDs. Use `:models` only for IDs it omits or models that need explicit limits or tool support.
   """
+  @doc minga_help: :config
   @spec model_gateway(atom() | String.t(), keyword()) :: :ok
   def model_gateway(name, opts) when (is_atom(name) or is_binary(name)) and is_list(opts) do
     case Process.get(:minga_config_model_gateways) do
