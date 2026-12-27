@@ -6,6 +6,7 @@ defmodule MingaEditor.UI.Prompt.ProjectRemoveConfirm do
   @behaviour MingaEditor.UI.Prompt.Handler
 
   alias Minga.Project
+  alias MingaEditor.Commands.Launchpad, as: LaunchpadCommands
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
 
@@ -33,7 +34,10 @@ defmodule MingaEditor.UI.Prompt.ProjectRemoveConfirm do
     case {answer, path} do
       {answer, path} when answer in ["y", "yes"] and is_binary(path) ->
         Project.remove(state.interaction.project_server, path)
-        NoticeWorkflow.publish(state, "Removed project: #{path}")
+
+        state
+        |> LaunchpadCommands.refresh_projects(path)
+        |> NoticeWorkflow.publish("Removed project: #{path}")
 
       {answer, _path} when answer in ["y", "yes"] ->
         NoticeWorkflow.publish(state, "No project selected")

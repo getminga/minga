@@ -3059,4 +3059,305 @@ defmodule MingaEditor.ProjectHomeTest do
        context: ReqLLM.Context.new([])
      }}
   end
+
+  describe "*home* row Act Menu (#6243)" do
+    alias MingaEditor.Frontend.Capabilities
+    alias MingaEditor.Handlers.GuiActionHandler
+    alias MingaEditor.Shell.Traditional.ActMenu
+    alias MingaEditor.Shell.Traditional.ActMenuWorkflow
+    alias MingaEditor.UI.Prompt.ProjectRemoveConfirm
+
+    defp with_macos_gui(state) do
+      caps = %Capabilities{frontend_type: :native_gui, platform: :macos, semantic_ui: true}
+      %{state | frontend: %{state.frontend | capabilities: caps}}
+    end
+
+    defp with_linux_gtk(state) do
+      caps = %Capabilities{frontend_type: :native_gui, platform: :linux, semantic_ui: true}
+      %{state | frontend: %{state.frontend | capabilities: caps}}
+    end
+
+    defp menu_rows(state) do
+      menu = ActMenuWorkflow.current(state)
+      assert menu != nil
+      model = ActMenu.model(menu)
+      {model, model.lead ++ model.rows}
+    end
+
+    test "g. and Ctrl+. open the Project Act Menu on a focused recent project row, gating macOS file-location actions",
+         %{root: root} do
+      second_project = Path.join(Minga.Test.TempDir.create!(), "second-proj")
+      File.mkdir_p!(second_project)
+
+      base =
+        home_state(home: [place: :outside, projects: [root, second_project], recents: []])
+        |> with_macos_gui()
+
+      assert base.workspace.launchpad.focused_id == "project-1"
+
+      # g. opens Project Act Menu on focused project-1
+      via_g_dot = base |> decoded_keys(~c"g.")
+      {model, rows} = menu_rows(via_g_dot)
+      labels = Enum.map(rows, & &1.label)
+
+      assert model.title == Path.basename(root)
+      assert hd(model.lead).label == "Open project"
+      assert "Copy path" in labels
+      assert "Reveal in Finder" in labels
+      assert "Open in Terminal" in labels
+      last_row = Enum.at(rows, -1)
+      assert last_row.label == "Remove from known projects"
+      assert last_row.destructive?
+      refute model.selected == last_row.id
+
+      # Ctrl+. also opens the Project Act Menu
+      via_ctrl_dot = decoded_input(base, {:key_press, ?., 0x02})
+      {ctrl_model, _ctrl_rows} = menu_rows(via_ctrl_dot)
+      assert ctrl_model.title == Path.basename(root)
+
+      # Linux GTK omits macOS-only FileLocation actions
+      linux_state =
+        base
+        |> with_linux_gtk()
+        |> decoded_keys(~c"g.")
+
+      {_linux_model, linux_rows} = menu_rows(linux_state)
+      linux_labels = Enum.map(linux_rows, & &1.label)
+      assert "Open project" in linux_labels
+      assert "Copy path" in linux_labels
+      assert "Remove from known projects" in linux_labels
+      refute "Reveal in Finder" in linux_labels
+      refute "Reveal in File Manager" in linux_labels
+      refute "Open in Terminal" in linux_labels
+    end
+
+    test "right-clicking a project row via surface_action_payload focuses it and confirming removal refreshes *home* live",
+         %{root: root} do
+      second_project = Path.join(Minga.Test.TempDir.create!(), "removable-proj")
+      File.mkdir_p!(second_project)
+
+      project_server =
+        start_supervised!(
+          {Minga.Project,
+           name: :"home_act_menu_proj_#{System.unique_integer([:positive])}", persist: false}
+        )
+
+      {:ok, root_dir} = Minga.Project.Root.directory(root)
+      {:ok, second_dir} = Minga.Project.Root.directory(second_project)
+      assert {:ok, _} = Minga.Project.activate(project_server, root_dir)
+      assert {:ok, _} = Minga.Project.activate(project_server, second_dir)
+
+      state =
+        home_state(
+          home: [
+            place: :outside,
+            projects: [root, second_project],
+            recents: [],
+            composer_focused?: true
+          ]
+        )
+        |> with_macos_gui()
+
+      state = %{state | interaction: %{state.interaction | project_server: project_server}}
+
+      # Right-click project-2 while composer is focused
+      opened =
+        GuiActionHandler.dispatch(
+          state,
+          {:surface_action_payload, 192, 1, "act_menu", 0, 0, "project-2"}
+        )
+
+      assert opened.workspace.launchpad.focused_id == "project-2"
+      refute opened.workspace.launchpad.composer_focused?
+      {model, rows} = menu_rows(opened)
+      assert model.title == Path.basename(second_project)
+
+      remove_row = Enum.find(rows, &(&1.label == "Remove from known projects"))
+      assert remove_row.destructive?
+
+      # Choose "Remove from known projects" -> opens y/n confirmation prompt
+      prompted = ActMenuWorkflow.click(opened, model.id, remove_row.id, true)
+      assert ActMenuWorkflow.current(prompted) == nil
+
+      assert {:prompt,
+              %{prompt_ui: %{handler: ProjectRemoveConfirm, context: %{path: ^second_project}}}} =
+               prompted.shell_runtime.state.modal
+
+      # Confirming removal refreshes *home* Recent Projects immediately without leaving *home*
+      after_remove = ProjectRemoveConfirm.on_submit("y", prompted, %{path: second_project})
+      assert HomeInput.showing_home?(after_remove)
+      refute second_project in after_remove.workspace.launchpad.projects
+      assert root in after_remove.workspace.launchpad.projects
+      assert after_remove.workspace.launchpad.focused_id == "project-1"
+    end
+
+    test "File Act Menu on recent-* offers Open, Open in split, Pin/Unpin, Copy path, Copy relative path, and macOS Reveal",
+         %{root: root} do
+      state = file_home(root, recents: ["lib/a.ex"]) |> with_macos_gui()
+      assert state.workspace.launchpad.focused_id == "recent-1"
+
+      opened = decoded_keys(state, ~c"g.")
+      {model, rows} = menu_rows(opened)
+      labels = Enum.map(rows, & &1.label)
+
+      assert model.title == "a.ex"
+      assert hd(model.lead).label == "Open"
+      assert "Open in split" in labels
+      assert "Pin" in labels
+      assert "Copy path" in labels
+      assert "Copy relative path" in labels
+      assert "Reveal in Finder" in labels
+
+      # Pinning toggles to Unpin on reopen
+      pin_row = Enum.find(rows, &(&1.label == "Pin"))
+      pinned = ActMenuWorkflow.click(opened, model.id, pin_row.id, true)
+      reopened = decoded_keys(pinned, ~c"g.")
+      {_model2, rows2} = menu_rows(reopened)
+      assert Enum.any?(rows2, &(&1.label == "Unpin"))
+
+      # Copy relative path publishes notice
+      copy_rel = Enum.find(rows2, &(&1.label == "Copy relative path"))
+
+      copied =
+        ActMenuWorkflow.click(
+          reopened,
+          ActMenu.model(ActMenuWorkflow.current(reopened)).id,
+          copy_rel.id,
+          true
+        )
+
+      assert copied.shell_runtime.state.notice.message == "Copied lib/a.ex"
+
+      # Linux GTK omits Reveal
+      linux_opened = state |> with_linux_gtk() |> decoded_keys(~c"g.")
+      {_lm, linux_rows} = menu_rows(linux_opened)
+      refute Enum.any?(linux_rows, &String.starts_with?(&1.label, "Reveal"))
+
+      # Open in split creates a split and opens the file
+      split_row = Enum.find(rows, &(&1.label == "Open in split"))
+      after_split = ActMenuWorkflow.click(opened, model.id, split_row.id, true)
+
+      assert Minga.Buffer.file_path(after_split.workspace.buffers.active) ==
+               Path.join(root, "lib/a.ex")
+    end
+
+    test "Session Act Menu on task-* matches SessionsSidebarWorkflow including cross-project Review gating",
+         %{root: root} do
+      other_root = Path.join(Minga.Test.TempDir.create!(), "other-proj")
+      File.mkdir_p!(other_root)
+      {:ok, canonical_root} = Minga.Project.Root.canonical_path(root)
+      {:ok, canonical_other} = Minga.Project.Root.canonical_path(other_root)
+
+      session_pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      other_pid = spawn_link(fn -> Process.sleep(:infinity) end)
+
+      # Same-project unreviewed (:done) chat on Project Home
+      now = System.os_time(:millisecond)
+
+      same_tasks =
+        MingaEditor.Agent.Tasks.new()
+        |> MingaEditor.Agent.Tasks.follow(session_pid, now,
+          session_id: "same-1",
+          title: "Fix parser bug"
+        )
+        |> MingaEditor.Agent.Tasks.observe(session_pid, {:status_changed, :thinking}, now)
+        |> MingaEditor.Agent.Tasks.observe(session_pid, {:status_changed, :idle}, now)
+
+      same_conv =
+        MingaEditor.State.Conversation.new("same-1", MingaEditor.Agent.UIState.new())
+        |> MingaEditor.State.Conversation.attach(session_pid)
+        |> Map.put(:project_root, canonical_root)
+
+      project_state =
+        file_home(root, recents: ["lib/a.ex"])
+        |> Map.update!(:agent_connection, &%{&1 | tasks: same_tasks})
+        |> Map.put(:conversations, %{"same-1" => same_conv})
+
+      opened_same =
+        GuiActionHandler.dispatch(
+          project_state,
+          {:surface_action_payload, 192, 1, "act_menu", 0, 0, "task-same-1"}
+        )
+
+      assert opened_same.workspace.launchpad.focused_id == "task-same-1"
+      {same_model, same_rows} = menu_rows(opened_same)
+      same_labels = Enum.map(same_rows, & &1.label)
+      assert same_model.title == "Fix parser bug"
+      assert hd(same_model.lead).label == "Open session"
+      assert "Open in split" in same_labels
+      assert "Review changes" in same_labels
+      assert "Rename" in same_labels
+      assert "Archive" in same_labels
+      refute Enum.any?(same_labels, &String.starts_with?(&1, "Switch to "))
+
+      # Cross-project unreviewed (:done) chat on Outside Home omits Review changes and offers Peek + Switch to <project>
+      cross_tasks =
+        MingaEditor.Agent.Tasks.new()
+        |> MingaEditor.Agent.Tasks.follow(other_pid, now,
+          session_id: "cross-1",
+          title: "Refactor auth"
+        )
+        |> MingaEditor.Agent.Tasks.observe(other_pid, {:status_changed, :thinking}, now)
+        |> MingaEditor.Agent.Tasks.observe(other_pid, {:status_changed, :idle}, now)
+
+      cross_conv =
+        MingaEditor.State.Conversation.new("cross-1", MingaEditor.Agent.UIState.new())
+        |> MingaEditor.State.Conversation.attach(other_pid)
+        |> Map.put(:project_root, canonical_other)
+
+      outside_state =
+        home_state(home: [place: :outside, projects: [other_root], recents: []])
+        |> Map.update!(:agent_connection, &%{&1 | tasks: cross_tasks})
+        |> Map.put(:conversations, %{"cross-1" => cross_conv})
+
+      opened_cross =
+        GuiActionHandler.dispatch(
+          outside_state,
+          {:surface_action_payload, 192, 1, "act_menu", 0, 0, "task-cross-1"}
+        )
+
+      {cross_model, cross_rows} = menu_rows(opened_cross)
+      cross_labels = Enum.map(cross_rows, & &1.label)
+      assert hd(cross_model.lead).label == "Peek read-only"
+      assert "Switch to #{Path.basename(other_root)}" in cross_labels
+      assert "Open in split" in cross_labels
+      assert "Rename" in cross_labels
+      assert "Archive" in cross_labels
+      refute "Review changes" in cross_labels
+    end
+
+    test "g., Ctrl+., and right-click on quick-action buttons and All sessions are no-ops",
+         %{root: root} do
+      state =
+        home_state(home: [place: :outside, projects: [root], recents: []])
+        |> with_macos_gui()
+
+      # Right-click quick-action and All sessions -> no-op, focus unchanged
+      for action_item <- [
+            "action-project_new",
+            "action-project_switch",
+            "action-agent_session_history"
+          ] do
+        next =
+          GuiActionHandler.dispatch(
+            state,
+            {:surface_action_payload, 192, 1, "act_menu", 0, 0, action_item}
+          )
+
+        assert ActMenuWorkflow.current(next) == nil
+        assert next.workspace.launchpad.focused_id == "project-1"
+      end
+
+      # Focus All sessions via G (last item) and press g. and Ctrl+. -> no-op
+      on_all_sessions = decoded_keys(state, ~c"G")
+      assert on_all_sessions.workspace.launchpad.focused_id == "action-agent_session_history"
+
+      after_g_dot = decoded_keys(on_all_sessions, ~c"g.")
+      assert ActMenuWorkflow.current(after_g_dot) == nil
+      refute after_g_dot.workspace.launchpad.pending_g?
+
+      after_ctrl_dot = decoded_input(on_all_sessions, {:key_press, ?., 0x02})
+      assert ActMenuWorkflow.current(after_ctrl_dot) == nil
+    end
+  end
 end

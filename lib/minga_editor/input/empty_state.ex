@@ -17,6 +17,7 @@ defmodule MingaEditor.Input.EmptyState do
   alias MingaEditor.Frontend.Protocol
   alias MingaEditor.Input.NamedKey
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
+  alias MingaEditor.Shell.Traditional.ActMenuWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Launchpad
@@ -153,6 +154,26 @@ defmodule MingaEditor.Input.EmptyState do
     {:handled, put_home(state, Launchpad.press_g(home, retained_chat_ids(state)))}
   end
 
+  defp do_route_list_key(
+         state,
+         %Launchpad{pending_g?: true, focused_id: focused} = home,
+         {:printable, ?.},
+         0
+       ) do
+    state = disarm(state, home)
+    {:handled, open_home_act_menu(state, focused)}
+  end
+
+  defp do_route_list_key(
+         state,
+         %Launchpad{focused_id: focused} = home,
+         {:printable, ?.},
+         @ctrl
+       ) do
+    state = disarm(state, home)
+    {:handled, open_home_act_menu(state, focused)}
+  end
+
   defp do_route_list_key(state, %Launchpad{focused_id: focused} = home, {:named, :enter}, 0)
        when is_binary(focused) do
     state = disarm(state, home)
@@ -207,6 +228,12 @@ defmodule MingaEditor.Input.EmptyState do
     do: put_home(state, Launchpad.clear_pending_g(home))
 
   defp disarm(state, _home), do: state
+
+  @spec open_home_act_menu(EditorState.t(), String.t() | nil) :: EditorState.t()
+  defp open_home_act_menu(state, item_id) when is_binary(item_id),
+    do: ActMenuWorkflow.open_target(state, {:home, item_id})
+
+  defp open_home_act_menu(state, _focused), do: state
 
   @spec append_composer_text_or_notify(EditorState.t(), Launchpad.t(), String.t()) ::
           EditorState.t()

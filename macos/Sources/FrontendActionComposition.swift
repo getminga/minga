@@ -115,6 +115,8 @@ nonisolated public enum FrontendActionComposition {
         let offer = Wire.SurfaceID.singletonOffer
         return switch action {
         case .activate(let id): .emptyStateActivate(id: id)
+        case .openActMenu(let id):
+            .surfaceActionPayload(surface: surface, offer: offer, actionID: "act_menu", rowID: 0, auxID: 0, payload: id)
         case .focusComposer(let focused):
             .surfaceAction(surface: surface, offer: offer, actionID: "composer_focus", rowID: focused ? 1 : 0)
         case .changeComposer(let text):

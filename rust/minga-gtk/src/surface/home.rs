@@ -377,6 +377,18 @@ pub fn activate_action(item_id: impl Into<Vec<u8>>) -> GuiAction {
     }
 }
 
+/// Returns the outbound `GuiAction` for opening the Home Act Menu on a project, file, or chat row (`surface_id: 192`, `offer: 1`, `action_id: "act_menu"`, `payload: item_id`).
+pub fn act_menu_action(item_id: impl Into<Vec<u8>>) -> GuiAction {
+    GuiAction::SurfaceActionPayload {
+        surface_id: SURFACE_EMPTY_STATE,
+        offer: SINGLETON_OFFER,
+        action_id: b"act_menu".to_vec(),
+        row_id: 0,
+        aux_id: 0,
+        payload: item_id.into(),
+    }
+}
+
 fn home_surface_action(action_id: &[u8], row_id: u64) -> GuiAction {
     GuiAction::SurfaceAction {
         surface_id: SURFACE_EMPTY_STATE,
@@ -1877,7 +1889,43 @@ impl HomeInner {
         btn.connect_clicked(move |_| {
             sink.action(activate_action(id.clone()));
         });
+        self.attach_row_act_menu(&btn, item.id.clone());
         btn
+    }
+
+    fn attach_row_act_menu(&self, btn: &gtk::Button, item_id: Vec<u8>) {
+        let secondary = gtk::GestureClick::new();
+        secondary.set_button(gdk::BUTTON_SECONDARY);
+        let sink = self.sink.clone();
+        let id = item_id.clone();
+        secondary.connect_pressed(move |gesture, _, _, _| {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            sink.action(act_menu_action(id.clone()));
+        });
+        btn.add_controller(secondary);
+
+        let group = gtk::gio::SimpleActionGroup::new();
+        let show_actions = gtk::gio::SimpleAction::new("show-actions", None);
+        let sink = self.sink.clone();
+        show_actions.connect_activate(move |_, _| {
+            sink.action(act_menu_action(item_id.clone()));
+        });
+        group.add_action(&show_actions);
+        btn.insert_action_group("home-row", Some(&group));
+
+        if let Some(trigger) = gtk::ShortcutTrigger::parse_string("Menu|<Shift>F10") {
+            let shortcuts = gtk::ShortcutController::new();
+            shortcuts.add_shortcut(gtk::Shortcut::new(
+                Some(trigger),
+                Some(gtk::NamedAction::new("home-row.show-actions")),
+            ));
+            btn.add_controller(shortcuts);
+        }
+
+        btn.update_property(&[
+            gtk::accessible::Property::HasPopup(true),
+            gtk::accessible::Property::Description("Show actions"),
+        ]);
     }
 
     fn build_file_row(&self, item: &EmptyStateItem, focused: bool) -> gtk::Button {
@@ -2040,6 +2088,7 @@ impl HomeInner {
         btn.connect_clicked(move |_| {
             sink.action(activate_action(id.clone()));
         });
+        self.attach_row_act_menu(&btn, item.id.clone());
         btn
     }
 
@@ -2294,6 +2343,7 @@ impl HomeInner {
         btn.connect_clicked(move |_| {
             sink.action(activate_action(id.clone()));
         });
+        self.attach_row_act_menu(&btn, item.id.clone());
         btn
     }
 }
@@ -3061,6 +3111,17 @@ mod tests {
                 offer: SINGLETON_OFFER,
                 action_id: b"pick_model".to_vec(),
                 row_id: 0,
+            }
+        );
+        assert_eq!(
+            act_menu_action(b"project-1"),
+            GuiAction::SurfaceActionPayload {
+                surface_id: SURFACE_EMPTY_STATE,
+                offer: SINGLETON_OFFER,
+                action_id: b"act_menu".to_vec(),
+                row_id: 0,
+                aux_id: 0,
+                payload: b"project-1".to_vec(),
             }
         );
     }

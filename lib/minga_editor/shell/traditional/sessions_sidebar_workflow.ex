@@ -653,6 +653,14 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     [lead] ++ cross ++ review ++ [{"Rename", :rename}, archive]
   end
 
+  @doc "Builds `{lead, choices}` for a session Act Menu from a session metadata map."
+  @spec session_act_menu_choices(map(), atom()) :: {[ActMenu.choice()], [ActMenu.choice()]}
+  def session_act_menu_choices(meta, action_tag \\ :sessions_sidebar)
+      when is_map(meta) and is_atom(action_tag) do
+    key = Map.get(meta, :key) || "session:#{Map.get(meta, :session_id, "")}"
+    act_menu_choices(meta_to_entry(meta, key), action_tag)
+  end
+
   @doc "Executes a shared Session Act Menu action for a session metadata map."
   @spec run_session_action(EditorState.t(), map(), atom(), keyword()) :: EditorState.t()
   def run_session_action(%EditorState{} = editor, meta, action, opts \\ []) when is_map(meta) do
@@ -1233,39 +1241,39 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   defp live_organization_origin(_editor, _entry), do: nil
 
-  @spec act_menu_choices(SessionsSidebarBuilder.row_entry()) ::
+  @spec act_menu_choices(SessionsSidebarBuilder.row_entry(), atom()) ::
           {[ActMenu.choice()], [ActMenu.choice()]}
-  defp act_menu_choices(entry) do
+  defp act_menu_choices(entry, action_tag \\ :sessions_sidebar) do
     lead_action = if entry.cross_project?, do: :peek, else: :open
     lead_label = if entry.cross_project?, do: "Peek read-only", else: "Open session"
-    lead = [{"This session", "↩", lead_label, "↩", "", false, {:sessions_sidebar, lead_action}}]
+    lead = [{"This session", "↩", lead_label, "↩", "", false, {action_tag, lead_action}}]
 
     cross =
       if entry.cross_project?,
         do: [
           {"This session", "p", "Switch to #{entry.project}", "p",
-           "Opens project and continues session", false, {:sessions_sidebar, :switch_project}}
+           "Opens project and continues session", false, {action_tag, :switch_project}}
         ],
         else: []
 
     review =
-      if entry.unreviewed?,
+      if entry.unreviewed? and not entry.cross_project?,
         do: [
-          {"This session", "R", "Review changes", "R", "", false, {:sessions_sidebar, :review}}
+          {"This session", "R", "Review changes", "R", "", false, {action_tag, :review}}
         ],
         else: []
 
     archive_choice =
       if entry.archived?,
-        do: {"This session", "A", "Restore", "A", "", false, {:sessions_sidebar, :restore}},
-        else: {"This session", "A", "Archive", "A", "", false, {:sessions_sidebar, :archive}}
+        do: {"This session", "A", "Restore", "A", "", false, {action_tag, :restore}},
+        else: {"This session", "A", "Archive", "A", "", false, {action_tag, :archive}}
 
     choices =
       cross ++
-        [{"This session", "v", "Open in split", "v", "", false, {:sessions_sidebar, :open_split}}] ++
+        [{"This session", "v", "Open in split", "v", "", false, {action_tag, :open_split}}] ++
         review ++
         [
-          {"This session", "r", "Rename", "r", "", false, {:sessions_sidebar, :rename}},
+          {"This session", "r", "Rename", "r", "", false, {action_tag, :rename}},
           archive_choice
         ]
 
