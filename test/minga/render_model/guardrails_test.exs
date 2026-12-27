@@ -513,6 +513,45 @@ defmodule Minga.RenderModel.GuardrailsTest do
            ]
   end
 
+  test "purity check follows calls across render modules even when the callee read is baselined" do
+    caller_path =
+      write_guardrail_fixture("""
+      defmodule MingaEditor.RenderPipeline.CallerFixture do
+        alias MingaEditor.RenderModel.UI.CalleeFixture
+
+        def capture, do: CalleeFixture.load_sessions()
+      end
+      """)
+
+    callee_path =
+      write_guardrail_fixture("""
+      defmodule MingaEditor.RenderModel.UI.CalleeFixture do
+        alias MingaAgent.SessionStore
+
+        def load_sessions, do: SessionStore.list(nil)
+      end
+      """)
+
+    scanned = Enum.flat_map([caller_path, callee_path], &scan_module_file/1)
+    actual = find_purity_violations(scanned, MapSet.new([caller_path, callee_path]))
+
+    baseline =
+      MapSet.new([
+        {"MingaEditor.RenderModel.UI.CalleeFixture.load_sessions/0",
+         "MingaAgent.SessionStore.list/1", "MingaAgent.SessionStore.list/1"}
+      ])
+
+    {untracked, stale} = diff_purity_baseline(baseline, actual)
+
+    assert untracked == [
+             {"MingaEditor.RenderPipeline.CallerFixture.capture/0",
+              "MingaEditor.RenderModel.UI.CalleeFixture.load_sessions/0",
+              "MingaAgent.SessionStore.list/1"}
+           ]
+
+    assert stale == []
+  end
+
   test "purity baseline diff detects both new violations and stale entries" do
     baseline =
       MapSet.new([
@@ -1479,18 +1518,18 @@ defmodule Minga.RenderModel.GuardrailsTest do
         reduce: %{} do
       acc ->
         entry_mfa
-        |> bfs_sink_paths(graph, entry_mods)
+        |> bfs_sink_paths(graph)
         |> Enum.reduce(acc, &record_shortest_violation/2)
     end
   end
 
-  defp bfs_sink_paths(entry_mfa, graph, entry_mods) do
+  defp bfs_sink_paths(entry_mfa, graph) do
     queue = :queue.from_list([{entry_mfa, [entry_mfa]}])
     visited = MapSet.new([entry_mfa])
-    do_bfs_sink_paths(queue, visited, graph, entry_mods, [])
+    do_bfs_sink_paths(queue, visited, graph, [])
   end
 
-  defp do_bfs_sink_paths(queue, visited, graph, entry_mods, hits) do
+  defp do_bfs_sink_paths(queue, visited, graph, hits) do
     case :queue.out(queue) do
       {:empty, _} ->
         hits
@@ -1500,15 +1539,15 @@ defmodule Minga.RenderModel.GuardrailsTest do
         new_hits = for callee <- callees, purity_sink?(callee), do: [callee | path]
 
         {next_queue, next_visited} =
-          enqueue_callees(callees, path, rest_queue, visited, graph, entry_mods)
+          enqueue_callees(callees, path, rest_queue, visited, graph)
 
-        do_bfs_sink_paths(next_queue, next_visited, graph, entry_mods, new_hits ++ hits)
+        do_bfs_sink_paths(next_queue, next_visited, graph, new_hits ++ hits)
     end
   end
 
-  defp enqueue_callees(callees, path, queue, visited, graph, entry_mods) do
+  defp enqueue_callees(callees, path, queue, visited, graph) do
     Enum.reduce(callees, {queue, visited}, fn callee, {q_acc, vis_acc} ->
-      if expand_callee?(callee, vis_acc, graph, entry_mods) do
+      if expand_callee?(callee, vis_acc, graph) do
         {:queue.in({callee, [callee | path]}, q_acc), MapSet.put(vis_acc, callee)}
       else
         {q_acc, vis_acc}
@@ -1516,9 +1555,9 @@ defmodule Minga.RenderModel.GuardrailsTest do
     end)
   end
 
-  defp expand_callee?(callee, visited, graph, entry_mods) do
+  defp expand_callee?(callee, visited, graph) do
     not purity_sink?(callee) and not MapSet.member?(visited, callee) and
-      Map.has_key?(graph, callee) and not MapSet.member?(entry_mods, elem(callee, 0))
+      Map.has_key?(graph, callee)
   end
 
   defp record_shortest_violation([sink | _] = reversed_path, acc) do
