@@ -184,6 +184,11 @@ defmodule MingaEditor.UI.Picker.BufferSource do
   def on_action(:kill, item, state), do: kill_items([item], state)
   def on_action(_action, _item, state), do: state
 
+  @impl true
+  @spec action_disposition(term(), Item.t()) :: MingaEditor.UI.Picker.Source.action_disposition()
+  def action_disposition(:kill, _item), do: :refresh
+  def action_disposition(_action, _item), do: :close
+
   @doc "Closes captured clean buffers, leaving unsaved or persistent matches alone."
   @spec close_matches([Item.t()], EditorState.t()) ::
           {EditorState.t(), :ok | {:error, String.t()}}

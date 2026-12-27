@@ -100,6 +100,11 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
   def on_action(_action, _item, state), do: state
 
   @impl true
+  @spec action_disposition(term(), Item.t()) :: Source.action_disposition()
+  def action_disposition(action, _item) when action in [:archive, :restore], do: :stay_open
+  def action_disposition(_action, _item), do: :close
+
+  @impl true
   @spec empty(Empty.request()) :: Empty.t()
   def empty(%{total: 0}) do
     %Empty{

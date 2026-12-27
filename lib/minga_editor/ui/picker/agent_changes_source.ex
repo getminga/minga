@@ -146,6 +146,11 @@ defmodule MingaEditor.UI.Picker.AgentChangesSource do
 
   def on_action(_action, _item, state), do: state
 
+  @impl true
+  @spec action_disposition(term(), Item.t()) :: Source.action_disposition()
+  def action_disposition(:copy_path, _item), do: :stay_open
+  def action_disposition(_action, _item), do: :close
+
   @spec current_file(EditTimeline.t(), String.t()) :: :ok | :stale
   defp current_file(timeline, path) do
     if EditTimeline.changed_file?(timeline, path), do: :ok, else: :stale

@@ -125,6 +125,10 @@ defmodule MingaEditor.UI.Picker.JumpListSource do
 
   def on_action(_action, _item, state), do: state
 
+  @impl true
+  @spec action_disposition(term(), Item.t()) :: Source.action_disposition()
+  def action_disposition(action, item), do: LocationSource.action_disposition(action, item)
+
   @spec buffer_path_or_name(pid()) :: String.t() | nil
   defp buffer_path_or_name(buffer) do
     Buffer.file_path(buffer) || Buffer.buffer_name(buffer)

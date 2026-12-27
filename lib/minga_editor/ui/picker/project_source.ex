@@ -191,6 +191,13 @@ defmodule MingaEditor.UI.Picker.ProjectSource do
 
   def on_action(_action, _item, state), do: state
 
+  @impl true
+  @spec action_disposition(term(), Item.t()) :: Source.action_disposition()
+  def action_disposition(action, _item) when action in [:copy_path, :reveal, :terminal],
+    do: :stay_open
+
+  def action_disposition(_action, _item), do: :close
+
   @doc """
   With no known projects, says how Minga learns them and offers to add a folder or open a file; with a query that matches none, says so and offers the same.
   """

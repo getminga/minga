@@ -78,6 +78,10 @@ defmodule MingaEditor.UI.Picker.BufferAllSource do
   def on_action(_action, %Item{id: {:conversation, _id}}, state), do: state
   def on_action(action, item, state), do: BufferSource.on_action(action, item, state)
 
+  @impl true
+  @spec action_disposition(term(), Item.t()) :: MingaEditor.UI.Picker.Source.action_disposition()
+  def action_disposition(action, item), do: BufferSource.action_disposition(action, item)
+
   @spec conversation_candidates(Context.t()) :: [Item.t()]
   defp conversation_candidates(%Context{conversations: conversations, tasks: tasks})
        when is_map(conversations) and map_size(conversations) > 0 do

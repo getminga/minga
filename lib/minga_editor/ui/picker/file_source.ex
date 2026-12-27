@@ -553,7 +553,7 @@ defmodule MingaEditor.UI.Picker.FileSource do
   def on_action(:toggle_pin, item, state) do
     case pin_path(item) do
       nil -> state
-      path -> PinWorkflow.toggle(state, path)
+      path -> state |> PinWorkflow.toggle(path) |> MingaEditor.PickerUI.refresh_items()
     end
   end
 
@@ -569,6 +569,14 @@ defmodule MingaEditor.UI.Picker.FileSource do
   end
 
   def on_action(_action, _item, state), do: state
+
+  @impl true
+  @spec action_disposition(term(), Item.t()) :: MingaEditor.UI.Picker.Source.action_disposition()
+  def action_disposition(action, _item)
+      when action in [:toggle_pin, :copy_path, :copy_relative],
+      do: :stay_open
+
+  def action_disposition(_action, _item), do: :close
 
   # ── Private ─────────────────────────────────────────────────────────────────
 

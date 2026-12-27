@@ -145,6 +145,10 @@ defmodule MingaEditor.UI.Picker.WorkspaceSymbolSource do
 
   def on_action(_action, _item, state), do: state
 
+  @impl true
+  @spec action_disposition(term(), Item.t()) :: Source.action_disposition()
+  def action_disposition(action, item), do: LocationSource.action_disposition(action, item)
+
   # ── Private ────────────────────────────────────────────────────────────────
 
   @spec format_symbol(map(), PositionEncoding.encoding()) :: Item.t()

@@ -20,8 +20,10 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   alias MingaEditor.Extension.Sidebar
   alias MingaEditor.FileTree.Freshness, as: FileTreeFreshness
   alias MingaEditor.Layout
+  alias MingaEditor.PickerUI
   alias MingaEditor.PromptUI
   alias MingaEditor.RenderModel.UI.SessionsSidebarBuilder
+  alias MingaEditor.UI.Picker.AgentSessionSource
   alias MingaEditor.Shell.Runtime
 
   alias MingaEditor.Shell.Traditional.{
@@ -1200,6 +1202,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     editor
     |> update(&SessionsSidebar.set_renaming(&1, nil))
     |> refresh_after_conversation_change(opts)
+    |> PickerUI.refresh_source(AgentSessionSource)
   end
 
   @doc "Refreshes the visible Sessions sidebar row snapshot and offer after a conversation lifecycle change."
