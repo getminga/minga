@@ -110,6 +110,13 @@ defmodule Minga.APITest do
       assert {:ok, {1, 2}} = API.cursor(editor)
     end
 
+    test "uses zero-based lines and UTF-8 byte columns" do
+      editor = start_fake_editor(start_buffer("first\né中x"))
+
+      assert :ok = API.move_to(1, 5, editor)
+      assert {:ok, {1, 5}} = API.cursor(editor)
+    end
+
     test "returns error when no buffer" do
       {:ok, editor} = FakeEditor.start_link(nil)
       assert {:error, :no_buffer} = API.move_to(0, 0, editor)

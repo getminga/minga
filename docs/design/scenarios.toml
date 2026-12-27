@@ -939,6 +939,7 @@ exits = [
   { key = "SPC w v", click = "mode pill › Windows › Two splits side by side (macOS: also the menu bar)", to = "windows.split" },
   { key = "SPC h t", click = "mode pill › Help › Pick theme (macOS: also the menu bar)", to = "settings.theme_picker" },
   { key = "SPC h b", click = "mode pill › Help › Describe bindings, command, key, option (macOS: also the menu bar)", to = "settings.describe" },
+  { key = "SPC h f", click = "mode pill › Help › Describe function", to = "settings.describe_function" },
   { key = "SPC h a", click = "mode pill › Help › Search command help (macOS: also the menu bar)", to = "settings.command_help" },
   { key = "SPC h T", click = "mode pill › Help › Interactive tutorial (macOS: also the menu bar)", to = "settings.tutorial" },
   { key = "SPC h e l", click = "mode pill › Help › Extensions › List extensions (macOS: also the menu bar)", to = "settings.extensions" },
@@ -3351,7 +3352,7 @@ exits = [
 [[scenario]]
 id = "settings.describe"
 journey = "settings"
-title = "SPC h b/c/f/k/v: describe bindings, command, key, option"
+title = "SPC h b/c/k/v: describe bindings, command, key, option"
 surfaces = ["buffer:help"]
 states = []
 frontends = ["macos", "tui"]
@@ -3359,6 +3360,38 @@ status = "existing-only"
 exits = [
   { key = "q", click = "close", to = "edit.plain" },
 ]
+
+[[scenario]]
+id = "settings.describe_function"
+journey = "settings"
+title = "SPC h f: supported configuration and general symbols"
+surfaces = ["picker"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "DescribeFunction.dc.html", tui = "DescribeFunction.dc.html" }
+transient = true
+list = true
+empty_state = "files.switcher.no_match"
+exits = [
+  { key = "Minga.Config.command/3 ↩", click = "Minga.Config.command/3 row", to = "settings.command_reference" },
+  { key = "esc", click = "click outside", to = "edit.plain" },
+]
+notes = "The existing picker aligns callable IDs, summaries and symbol kinds. Supported configuration and general symbols have distinct section headings. Picking either callable arity opens its canonical Help page."
+
+[[scenario]]
+id = "settings.command_reference"
+journey = "settings"
+title = "Read a copyable command example in Help"
+surfaces = ["buffer:help"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "DescribeFunction.dc.html", tui = "DescribeFunction.dc.html" }
+exits = [
+  { key = "q", click = "close", to = "edit.plain" },
+]
+notes = "The read-only Help split identifies the command macro, says where to use it, and shows the complete example. Reading the example does not register the command."
 
 [[scenario]]
 id = "settings.command_help"

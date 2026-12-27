@@ -10,7 +10,7 @@ defmodule Minga.MixProject do
   @elixirc_paths ["generated/elixir", "lib", "sdk/lib/declarations"]
   @native_release_artifacts ~w(minga-mcp minga-parser minga-hook-runner minga-shell-output-reader minga-lsp-guard minga-run minga-atomic-save)
   @release_priv_entries @native_release_artifacts ++
-                          ~w(queries tree_sitter tutor.txt minga-apple-inference)
+                          ~w(queries tree_sitter tutor.txt minga-apple-inference help-reference.json)
   @headless_release_files ~w(mix/release_erts.ex mix/tasks/release.headless.ex)
 
   def project do
@@ -421,7 +421,8 @@ defmodule Minga.MixProject do
           &clean_release/1,
           :assemble,
           &prepare_release_artifacts/1,
-          &install_standalone_launcher/1
+          &install_standalone_launcher/1,
+          &verify_release_help_reference!/1
         ]
       ],
       # macOS GUI release: plain OTP release embedded inside Minga.app bundle.
@@ -430,7 +431,12 @@ defmodule Minga.MixProject do
       minga_macos: [
         include_erts: true,
         cookie: "minga_app_cookie",
-        steps: [&clean_release/1, :assemble, &prepare_release_artifacts/1],
+        steps: [
+          &clean_release/1,
+          :assemble,
+          &prepare_release_artifacts/1,
+          &verify_release_help_reference!/1
+        ],
         rel_templates_path: "rel",
         strip_beams: Mix.env() == :prod
       ]
@@ -492,6 +498,15 @@ defmodule Minga.MixProject do
       """)
     end
 
+    if File.lstat!(priv_dir).type != :directory do
+      Mix.raise("Expected a copied release priv directory: #{priv_dir}")
+    end
+
+    for {path, bytes} <- release_help_reference(release) do
+      File.rm_rf!(path)
+      File.write!(path, bytes, [:exclusive])
+    end
+
     # Mix copies all of the development priv directory. Filter the release copy only.
     for entry <- File.ls!(priv_dir), entry not in @release_priv_entries do
       File.rm_rf!(Path.join(priv_dir, entry))
@@ -503,6 +518,33 @@ defmodule Minga.MixProject do
     File.rm_rf!(Path.join(release.path, windows_watcher))
 
     release
+  end
+
+  @spec verify_release_help_reference!(Mix.Release.t()) :: Mix.Release.t()
+  defp verify_release_help_reference!(release) do
+    for {path, expected} <- release_help_reference(release) do
+      if File.read(path) != {:ok, expected} do
+        Mix.raise("Packaged Help reference differs from the unstripped build: #{path}")
+      end
+    end
+
+    release
+  end
+
+  @spec release_help_reference(Mix.Release.t()) :: [{Path.t(), binary()}]
+  defp release_help_reference(release) do
+    minga = Map.fetch!(release.applications, :minga)
+    version = minga |> Keyword.fetch!(:vsn) |> to_string()
+    source_ebin = Path.join(Keyword.fetch!(minga, :path), "ebin")
+    destination = Path.join([release.path, "lib", "minga-#{version}"])
+    # Mix loads this project file before compiling the application's builder.
+    bytes = apply(Minga.Help.Reference.Builder, :build!, [source_ebin, version])
+    digest = :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
+
+    [
+      {Path.join(destination, "priv/help-reference.json"), bytes},
+      {Path.join(destination, "help-reference.sha256"), digest <> "\n"}
+    ]
   end
 
   defp aliases do

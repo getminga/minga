@@ -9,10 +9,61 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
   alias Minga.Test.Storyboard.ExtensionFixtures
   alias Minga.Test.Storyboard.Model
 
+  @command_id "Minga.Config.command/3"
+
   @doc "Every `settings` entry."
   @spec entries() :: [Entry.t()]
   def entries do
+    describe_function_clicks = [
+      {:gui_action, {:empty_state_activate, "recent-1"}},
+      {:gui_action, {:execute_command, "which_key_open"}},
+      {:gui_action, {:which_key_press, "SPC", ?h, 0}},
+      {:gui_action, {:which_key_press, "SPC h", ?f, 0}}
+    ]
+
     [
+      Entry.built("settings.describe_function",
+        reach: "1 SPC h f Minga.Config.command",
+        click_reach: describe_function_clicks,
+        recognize: &(Model.open?(&1, :picker) and &1.picker_title == "Describe function"),
+        checks: [
+          Check.new("the macro and general function each have their own section", fn model ->
+            assert %{items: [macro | _] = items, row_layout: :aligned_rail} = model.ui.picker
+
+            assert %{label: @command_id, group: "Supported configuration", annotation: "macro"} =
+                     macro
+
+            assert Enum.any?(items, fn item ->
+                     item.label == "Minga.Config.register_command/3" and
+                       item.group == "General symbols" and item.annotation == "function"
+                   end)
+
+            model
+          end)
+        ]
+      ),
+      Entry.built("settings.command_reference",
+        reach: "1 SPC h f #{@command_id} ↩",
+        click_reach: describe_function_clicks ++ [{:picker_item, @command_id}],
+        recognize: fn
+          %Model{help_text: "# " <> @command_id <> "\n" <> _rest} -> true
+          _model -> false
+        end,
+        checks: [
+          Check.new("the read-only Help split shows the macro and complete example", fn model ->
+            assert Enum.any?(
+                     Model.modeline_segments(model),
+                     &(&1.id == :filename and &1.text == "*Help* [RO]")
+                   )
+
+            assert model.help_text =~ "Supported macro for `config.exs`."
+            assert model.help_text =~ "use Minga.Config"
+            assert model.help_text =~ "command :count_nonblank"
+            assert model.help_text =~ "Minga.API.message(\"No active buffer\")"
+            model
+          end)
+        ]
+      ),
       Entry.built("settings.extensions",
         start: [extensions: ExtensionFixtures.installed()],
         reach: "1 SPC h e l",

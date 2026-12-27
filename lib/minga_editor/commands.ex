@@ -25,6 +25,9 @@ defmodule MingaEditor.Commands do
   """
 
   alias Minga.Buffer
+  alias Minga.Config.CommandInput
+  alias MingaEditor.Session.State, as: SessionState
+  alias MingaEditor.Window
   alias Minga.Mode.CommandState
   alias Minga.Extension.CallbackInvoker
   alias MingaEditor.Extension.AsyncJob
@@ -67,6 +70,8 @@ defmodule MingaEditor.Commands do
 
   @typedoc "Internal editor state."
   @type state :: EditorState.t()
+
+  @typep input_command :: {:config_input_command, state(), (CommandInput.t() -> term())}
 
   @typedoc "Action the GenServer must dispatch after execute/2."
   @type action ::
@@ -910,7 +915,7 @@ defmodule MingaEditor.Commands do
     do: {MingaEditor.Extension.Sidebar.clear_file_tree_focus_if_superseded(state), action}
 
   @spec invoke_command(state(), atom(), Command.t(), Mode.state() | nil) ::
-          state() | {state(), action()}
+          state() | {state(), action()} | input_command()
   defp invoke_command(state, cmd, _command, %Minga.Mode.VisualState{} = ms)
        when cmd in [:delete_visual_selection, :change_visual_selection, :yank_visual_selection],
        do: Visual.execute(state, cmd, ms)
@@ -939,6 +944,12 @@ defmodule MingaEditor.Commands do
   defp invoke_command(state, _cmd, %Command{execute: fun}, _leaving_mode_state), do: fun.(state)
 
   @spec normalize_registered_command_result(term(), state()) :: state() | {state(), action()}
+  defp normalize_registered_command_result({:config_input_command, state, callback}, _original) do
+    input = capture_command_input(state.workspace)
+    Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, fn -> callback.(input) end)
+    state
+  end
+
   defp normalize_registered_command_result(
          {:extension_callback, _source, _module, _function,
           {:ok, %EditorState{} = updated_state}},
@@ -984,6 +995,27 @@ defmodule MingaEditor.Commands do
   defp normalize_registered_command_result(returned, _original_state) do
     raise ArgumentError,
           "registered core command returned invalid state: #{inspect(returned, limit: 20)}"
+  end
+
+  @spec capture_command_input(SessionState.t()) :: CommandInput.t()
+  defp capture_command_input(workspace) do
+    case SessionState.active_window_struct(workspace) do
+      %Window{id: pane, content: {:buffer, buffer}} when is_pid(buffer) ->
+        CommandInput.new(self(), pane, buffer, command_text_snapshot(buffer))
+
+      %Window{id: pane} ->
+        CommandInput.new(self(), pane, nil, :no_buffer)
+
+      nil ->
+        CommandInput.new(self(), nil, nil, :no_buffer)
+    end
+  end
+
+  @spec command_text_snapshot(pid()) :: Minga.Buffer.TextSnapshot.t() | :no_buffer
+  defp command_text_snapshot(buffer) do
+    Buffer.text_snapshot(buffer)
+  catch
+    :exit, {_reason, {GenServer, :call, [^buffer, :text_snapshot, _timeout]}} -> :no_buffer
   end
 
   @spec submit_scheduled_proposal(EditorState.t(), CallbackInvoker.source(), term()) ::
