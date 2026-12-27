@@ -38,6 +38,10 @@ defmodule MingaEditor.UI.Picker.AgentConnectionSource do
   def title, do: "Connect a provider"
 
   @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "connect"
+
+  @impl true
   @spec layout() :: Source.layout()
   def layout, do: :centered
 

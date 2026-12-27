@@ -20,6 +20,10 @@ defmodule MingaEditor.UI.Picker.HelpSource do
   def title, do: "Describe function"
 
   @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "describe"
+
+  @impl true
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(%Context{}) do
     entries = module_exports()

@@ -254,6 +254,10 @@ defmodule MingaEditor.PickerUIProjectTest do
       assert [%{label: "Open"}] = model.lead
 
       assert Enum.map(model.rows, & &1.label) == [
+               "Open in split",
+               "Pin",
+               "Copy path",
+               "Copy relative path",
                "Open all 1 matches",
                "Export 1 to a buffer",
                "Send matches to Quickfix"

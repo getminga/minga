@@ -8,9 +8,14 @@ defmodule MingaEditor.UI.Picker.DirectorySource do
 
   @behaviour MingaEditor.UI.Picker.Source
 
+  alias Minga.Clipboard
   alias Minga.Language
   alias Minga.Language.Devicon
   alias Minga.Log
+  alias MingaEditor.Frontend
+  alias MingaEditor.Frontend.Capabilities
+  alias MingaEditor.Frontend.Protocol
+  alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State.Conversations
   alias MingaEditor.UI.Picker.Empty
@@ -18,10 +23,15 @@ defmodule MingaEditor.UI.Picker.DirectorySource do
   alias MingaEditor.UI.Picker.FilesystemContext
   alias MingaEditor.UI.Picker.FilesystemQuery
   alias MingaEditor.UI.Picker.Item
+  alias MingaEditor.UI.Picker.ProjectSource
 
   @impl true
   @spec title() :: String.t()
   def title, do: "Find file"
+
+  @impl true
+  @spec opens_in_window?() :: boolean()
+  def opens_in_window?, do: true
 
   @impl true
   @spec async?() :: boolean()
@@ -43,11 +53,18 @@ defmodule MingaEditor.UI.Picker.DirectorySource do
   @impl true
   @spec async_fetch(MingaEditor.UI.Picker.Context.t()) ::
           {:ok, [Item.t()], map()} | {:error, String.t()}
-  def async_fetch(%{picker_ui: %{context: %FilesystemContext{query: query}}}) do
+  def async_fetch(%{picker_ui: %{context: %FilesystemContext{query: query}}} = ctx) do
+    caps = Map.get(ctx, :capabilities)
+
+    file_location_actions? =
+      match?(%Capabilities{}, caps) and Capabilities.supports_file_location_actions?(caps)
+
     with {:ok, directory} <- FilesystemQuery.directory(query) do
       case File.ls(directory) do
         {:ok, names} ->
-          items = build_items(query, directory, visible_names(names, query))
+          items =
+            build_items(query, directory, visible_names(names, query), file_location_actions?)
+
           {:ok, items, %{}}
 
         {:error, :enoent} ->
@@ -312,14 +329,99 @@ defmodule MingaEditor.UI.Picker.DirectorySource do
   end
 
   @impl true
+  @spec on_open_split(Item.t(), MingaEditor.State.t()) :: MingaEditor.State.t()
+  def on_open_split(%Item{id: %FilesystemCandidate{kind: :file} = candidate}, state) do
+    case FilesystemCandidate.resolve_file(candidate) do
+      {:ok, canonical_path} ->
+        BufferRegistry.open_path_in_focused_window(state, canonical_path)
+
+      {:error, reason} ->
+        publish_open_error(state, "Could not open #{candidate.path}: #{format_reason(reason)}")
+    end
+  end
+
+  def on_open_split(item, state), do: on_select(item, state)
+
+  @impl true
   @spec actions(Item.t()) :: [MingaEditor.UI.Picker.Source.action_entry()]
-  def actions(%Item{id: %FilesystemCandidate{kind: :directory}}), do: [{"Open folder", :open}]
-  def actions(%Item{id: %FilesystemCandidate{kind: :file}}), do: [{"Open", :open}]
+  def actions(%Item{id: %FilesystemCandidate{kind: :directory}, meta: meta}) do
+    reveal =
+      if Map.get(meta, :file_location_actions?, false),
+        do: [{ProjectSource.reveal_label(), :reveal}],
+        else: []
+
+    [
+      {"Open folder", :open},
+      {"Copy path", :copy_path},
+      {"Copy relative path", :copy_relative}
+    ] ++ reveal
+  end
+
+  def actions(%Item{id: %FilesystemCandidate{kind: :file}, meta: meta}) do
+    reveal =
+      if Map.get(meta, :file_location_actions?, false),
+        do: [{ProjectSource.reveal_label(), :reveal}],
+        else: []
+
+    [
+      {"Open", :open},
+      {"Open in split", :open_split},
+      {"Copy path", :copy_path},
+      {"Copy relative path", :copy_relative}
+    ] ++ reveal
+  end
+
   def actions(%Item{}), do: []
 
   @impl true
   @spec on_action(term(), Item.t(), MingaEditor.State.t()) :: MingaEditor.State.t()
   def on_action(:open, item, state), do: on_select(item, state)
+
+  def on_action(
+        :open_split,
+        %Item{id: %FilesystemCandidate{kind: :file} = candidate} = item,
+        state
+      ) do
+    case FilesystemCandidate.resolve_file(candidate) do
+      {:ok, _canonical_path} ->
+        state
+        |> MingaEditor.UI.Picker.Source.split_vertical_focused()
+        |> then(&on_open_split(item, &1))
+
+      {:error, reason} ->
+        publish_open_error(state, "Could not open #{candidate.path}: #{format_reason(reason)}")
+    end
+  end
+
+  def on_action(:open_split, item, state), do: on_select(item, state)
+
+  def on_action(:copy_path, %Item{id: %FilesystemCandidate{path: path}}, state) do
+    Clipboard.write_async(path)
+    NoticeWorkflow.publish(state, "Copied #{path}")
+  end
+
+  def on_action(:copy_relative, %Item{id: %FilesystemCandidate{path: path}}, state) do
+    rel =
+      case MingaEditor.Session.State.project_root(state.workspace) do
+        root when is_binary(root) and root != "" -> Path.relative_to(path, root)
+        _ -> path
+      end
+
+    Clipboard.write_async(rel)
+    NoticeWorkflow.publish(state, "Copied #{rel}")
+  end
+
+  def on_action(:reveal, %Item{id: %FilesystemCandidate{path: path}}, state) do
+    if Capabilities.supports_file_location_actions?(state.frontend.capabilities) and
+         state.frontend.port_manager do
+      Frontend.send_commands(state.frontend.port_manager, [
+        Protocol.encode_file_location_action(:reveal, path)
+      ])
+    end
+
+    state
+  end
+
   def on_action(_action, _item, state), do: state
 
   @spec create_file(MingaEditor.State.t(), String.t()) :: MingaEditor.State.t()
@@ -402,38 +504,52 @@ defmodule MingaEditor.UI.Picker.DirectorySource do
     end)
   end
 
-  @spec build_items(FilesystemQuery.t(), String.t(), [String.t()]) :: [Item.t()]
-  defp build_items(query, directory, names) do
+  @spec build_items(FilesystemQuery.t(), String.t(), [String.t()], boolean()) :: [Item.t()]
+  defp build_items(query, directory, names, gui?) do
     children =
       names
-      |> Enum.flat_map(&build_child(query, directory, &1))
+      |> Enum.flat_map(&build_child(query, directory, &1, gui?))
       |> Enum.sort_by(&sort_key/1)
 
-    parent_item(query, directory) ++ children
+    parent_item(query, directory, gui?) ++ children
   end
 
-  @spec build_child(FilesystemQuery.t(), String.t(), String.t()) :: [Item.t()]
-  defp build_child(query, directory, name) do
+  @spec build_child(FilesystemQuery.t(), String.t(), String.t(), boolean()) :: [Item.t()]
+  defp build_child(query, directory, name, gui?) do
     path = Path.join(directory, name)
 
     case File.stat(path) do
-      {:ok, %File.Stat{type: :directory}} -> [item(query, directory, path, name, :directory)]
-      {:ok, %File.Stat{type: :regular}} -> [item(query, directory, path, name, :file)]
-      {:ok, %File.Stat{}} -> []
-      {:error, _reason} -> []
+      {:ok, %File.Stat{type: :directory}} ->
+        [item(query, directory, path, name, :directory, gui?)]
+
+      {:ok, %File.Stat{type: :regular}} ->
+        [item(query, directory, path, name, :file, gui?)]
+
+      {:ok, %File.Stat{}} ->
+        []
+
+      {:error, _reason} ->
+        []
     end
   end
 
-  @spec parent_item(FilesystemQuery.t(), String.t()) :: [Item.t()]
-  defp parent_item(_query, "/"), do: []
+  @spec parent_item(FilesystemQuery.t(), String.t(), boolean()) :: [Item.t()]
+  defp parent_item(_query, "/", _gui?), do: []
 
-  defp parent_item(query, directory) do
-    [item(query, directory, Path.dirname(directory), "..", :directory)]
+  defp parent_item(query, directory, gui?) do
+    [item(query, directory, Path.dirname(directory), "..", :directory, gui?)]
   end
 
-  @spec item(FilesystemQuery.t(), String.t(), String.t(), String.t(), FilesystemCandidate.kind()) ::
+  @spec item(
+          FilesystemQuery.t(),
+          String.t(),
+          String.t(),
+          String.t(),
+          FilesystemCandidate.kind(),
+          boolean()
+        ) ::
           Item.t()
-  defp item(query, directory, path, name, kind) do
+  defp item(query, directory, path, name, kind, gui?) do
     candidate = FilesystemCandidate.new(query.identity, directory, path, kind)
     {icon, color} = icon(kind, name)
 
@@ -443,7 +559,7 @@ defmodule MingaEditor.UI.Picker.DirectorySource do
       description: "",
       icon_color: color,
       search_text: name,
-      meta: %{filesystem_kind: kind}
+      meta: %{filesystem_kind: kind, file_location_actions?: gui?}
     }
   end
 

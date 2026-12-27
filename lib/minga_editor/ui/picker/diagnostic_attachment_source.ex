@@ -47,6 +47,10 @@ defmodule MingaEditor.UI.Picker.DiagnosticAttachmentSource do
   def title, do: "Attach diagnostics to Agent"
 
   @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "attach"
+
+  @impl true
   @spec async?() :: boolean()
   def async?, do: true
 

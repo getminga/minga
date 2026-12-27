@@ -23,6 +23,10 @@ defmodule MingaEditor.UI.Picker.ProjectRemoveSource do
   def title, do: "Remove project"
 
   @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "remove"
+
+  @impl true
   @spec layout() :: MingaEditor.UI.Picker.Source.layout()
   def layout, do: :centered
 

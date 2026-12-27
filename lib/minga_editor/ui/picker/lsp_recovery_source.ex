@@ -12,6 +12,10 @@ defmodule MingaEditor.UI.Picker.LspRecoverySource do
   def title, do: "Restart language server"
 
   @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "restart"
+
+  @impl true
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(%Context{picker_ui: %{context: %{instances: instances}}}) do
     for {name, root} = key <- instances do

@@ -22,6 +22,10 @@ defmodule MingaEditor.UI.Picker.LanguageSource do
   def title, do: "Set language"
 
   @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "apply"
+
+  @impl true
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(ctx) do
     current_ft = current_filetype(ctx)

@@ -9,9 +9,22 @@ defmodule MingaEditor.State.Picker do
   alias MingaEditor.State.Picker.ActivationOffer
   alias MingaEditor.State.Picker.Extension
   alias MingaEditor.UI.Picker
+  alias MingaEditor.UI.Picker.BufferAllSource
+  alias MingaEditor.UI.Picker.BufferSource
   alias MingaEditor.UI.Picker.Candidate
+  alias MingaEditor.UI.Picker.DirectorySource
+  alias MingaEditor.UI.Picker.FileSource
+  alias MingaEditor.UI.Picker.FilesystemCandidate
   alias MingaEditor.UI.Picker.Item
+  alias MingaEditor.UI.Picker.LocationSource
+  alias MingaEditor.UI.Picker.MatchEffect
+  alias MingaEditor.UI.Picker.ProjectFileCandidate
+  alias MingaEditor.UI.Picker.ProjectSearchSource
   alias MingaEditor.UI.Picker.PublicSource
+  alias MingaEditor.UI.Picker.RecentFileSource
+  alias MingaEditor.UI.Picker.Source
+  alias MingaEditor.UI.Picker.TodoSearchSource
+  alias MingaEditor.UI.Picker.WorkspaceSymbolSource
 
   @typedoc "Async loading status for sources that fetch candidates in the background."
   @type load_status :: :ready | :loading | {:error, String.t()}
@@ -233,17 +246,112 @@ defmodule MingaEditor.State.Picker do
   @doc """
   Returns the keymap context of this picker for the `:picker` scope.
 
-  `⌃V` is bound only when the source shows its selection in the focused window, and `⌃T` only when its rows are files that can be pinned. Project search sends its query to the search producer, so it does not complete from candidates. Key dispatch and the movement keys sent to frontends both resolve with this context, so they cannot disagree.
+  `⌃V` is bound only when the source shows its selection in the focused window, `⌃T` only when its rows are files that can be pinned, and `⌃.` only when the selected item offers secondary or match-set actions. Project search sends its query to the search producer, so it does not complete from candidates. Key dispatch and the movement keys sent to frontends both resolve with this context, so they cannot disagree.
   """
   @spec keymap_context(t(), Minga.Keymap.server()) :: keyword()
-  def keymap_context(%__MODULE__{source: source, callback_source: owner}, keymap_server) do
+  def keymap_context(%__MODULE__{source: source, callback_source: owner} = ps, keymap_server) do
     [
       keymap_server: keymap_server,
-      picker_split: MingaEditor.UI.Picker.Source.opens_in_window?(source, owner),
-      picker_pin: MingaEditor.UI.Picker.Source.pins?(source),
-      picker_complete: source != MingaEditor.UI.Picker.ProjectSearchSource
+      picker_split: Source.opens_in_window?(source, owner),
+      picker_pin: Source.pins?(source),
+      picker_complete: source != ProjectSearchSource,
+      picker_act_menu: has_act_menu?(ps)
     ]
   end
+
+  @doc "Returns the source-defined actions available for `item` in this picker."
+  @spec item_actions(t(), Item.t()) :: [Source.action_entry()]
+  def item_actions(
+        %__MODULE__{
+          source: source,
+          callback_source: owner,
+          extension: %Extension{args: args}
+        },
+        %Item{meta: %{extension_item: public_item}}
+      ) do
+    PublicSource.actions(owner, source, public_item, args)
+  end
+
+  def item_actions(%__MODULE__{extension: %Extension{}}, _item), do: []
+
+  def item_actions(%__MODULE__{source: source, callback_source: owner}, item)
+      when is_atom(source) and not is_nil(source) do
+    Source.actions(source, item, owner)
+  end
+
+  def item_actions(%__MODULE__{}, _item), do: []
+
+  @doc "Returns the bulk match-set offer for `item` in this picker, or `nil` when none applies."
+  @spec match_offer(t(), Item.t()) :: MatchEffect.offer() | nil
+  def match_offer(%__MODULE__{picker: %Picker{match_count: 0}}, _item), do: nil
+
+  def match_offer(%__MODULE__{source: source, picker: %Picker{} = picker}, %Item{
+        id: %ProjectFileCandidate{}
+      })
+      when source in [FileSource, RecentFileSource],
+      do: {:project_files, picker, picker.match_count}
+
+  def match_offer(%__MODULE__{source: DirectorySource, picker: %Picker{} = picker}, _item) do
+    case Picker.count_matching(picker, &match?(%Item{id: %FilesystemCandidate{kind: :file}}, &1)) do
+      0 -> nil
+      count -> {:directory_files, picker, count}
+    end
+  end
+
+  def match_offer(%__MODULE__{source: source, picker: %Picker{} = picker}, _item)
+      when source in [
+             ProjectSearchSource,
+             LocationSource,
+             TodoSearchSource,
+             WorkspaceSymbolSource
+           ],
+      do: {:locations, picker, picker.match_count}
+
+  def match_offer(%__MODULE__{source: source, picker: %Picker{} = picker}, _item)
+      when source in [BufferSource, BufferAllSource] do
+    case Picker.count_matching(
+           picker,
+           &match?(%Item{id: {tag, pid}} when tag in [:buffer, :pid] and is_pid(pid), &1)
+         ) do
+      0 -> nil
+      count -> {:buffers, picker, count}
+    end
+  end
+
+  def match_offer(_ps, _item), do: nil
+
+  @doc "Returns whether `item` in this picker offers at least one action beyond confirm."
+  @spec item_has_act_menu?(t(), Item.t()) :: boolean()
+  def item_has_act_menu?(_ps, %Item{id: {:next_step, _step}}), do: false
+
+  # Extension pickers keep Return selection separate from their `actions/2` list,
+  # so even a single declared action is a real secondary action.
+  def item_has_act_menu?(
+        %__MODULE__{extension: %Extension{}, source: source} = ps,
+        %Item{} = item
+      )
+      when is_atom(source) and not is_nil(source) do
+    item_actions(ps, item) != [] or match_offer(ps, item) != nil
+  end
+
+  def item_has_act_menu?(%__MODULE__{source: source} = ps, %Item{} = item)
+      when is_atom(source) and not is_nil(source) do
+    match?([_, _ | _], item_actions(ps, item)) or match_offer(ps, item) != nil
+  end
+
+  def item_has_act_menu?(_ps, _item), do: false
+
+  @doc "Returns whether the currently selected picker item offers an Act Menu."
+  @spec has_act_menu?(t()) :: boolean()
+  def has_act_menu?(%__MODULE__{picker: %Picker{} = picker, source: source} = ps)
+      when is_atom(source) and not is_nil(source) do
+    case Picker.selected_item(picker) do
+      %Item{} = item -> item_has_act_menu?(ps, item)
+      nil -> false
+    end
+  end
+
+  def has_act_menu?(%__MODULE__{}), do: false
 
   @keymap_scope :picker
 

@@ -277,7 +277,7 @@ defmodule MingaEditor.RenderModel.UI.WhichKeyBuilderTest do
   end
 
   test "lists the active picker and prompt scopes' keys" do
-    picker = Minga.Keymap.Scope.Picker.keymap(:insert, picker_split: true)
+    picker = Minga.Keymap.Scope.Picker.keymap(:insert, picker_split: true, picker_act_menu: true)
 
     labels =
       WhichKeyBuilder.build(%WhichKeyState{show: true, node: picker}).entries

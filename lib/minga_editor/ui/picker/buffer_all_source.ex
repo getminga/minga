@@ -25,6 +25,10 @@ defmodule MingaEditor.UI.Picker.BufferAllSource do
   def title, do: "Switch buffer (all)"
 
   @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "switch"
+
+  @impl true
   @spec preview?() :: boolean()
   def preview?, do: true
 

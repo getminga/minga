@@ -166,14 +166,11 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilder do
           Picker.t(),
           :popup | :switcher,
           module() | nil,
-          MingaEditor.State.Picker.callback_source(),
+          PickerState.callback_source(),
           [{Minga.Keymap.Bindings.key(), atom()}]
         ) :: [{String.t(), String.t()}]
   defp hints(%Picker{empty: nil} = picker, :popup, source, callback_source, bindings) do
-    confirm_word =
-      if source == nil,
-        do: "open",
-        else: Picker.Source.confirm_word(source, callback_source)
+    confirm_word = Picker.Source.confirm_word(source, callback_source)
 
     Minga.Keymap.PromptKeys.popup_hints(
       picker.filtered != [],

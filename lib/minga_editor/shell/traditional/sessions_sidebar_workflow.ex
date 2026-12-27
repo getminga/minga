@@ -630,7 +630,44 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   def run_act_menu_action(%EditorState{} = editor, row_key, meta, action, opts \\ []) do
     idx = current_index(editor, opts)
     entry = Map.get(idx.by_key, row_key) || meta_to_entry(meta, row_key)
+    dispatch_session_action(editor, entry, action, opts)
+  end
 
+  @doc """
+  Returns the shared Session Act Menu entries (`{label, action_id}`) for a session.
+
+  Shared by the Sessions sidebar, `AgentSessionSource` (`SPC a a`), and `*home*`.
+  """
+  @spec session_action_entries(map()) :: [MingaEditor.UI.Picker.Source.action_entry()]
+  def session_action_entries(entry) do
+    cross? = Map.get(entry, :cross_project?, false)
+    project = Map.get(entry, :project, "project")
+    unreviewed? = Map.get(entry, :unreviewed?, false)
+    archived? = Map.get(entry, :archived?, false)
+
+    lead = if cross?, do: {"Peek read-only", :peek}, else: {"Open session", :open}
+    cross = if cross?, do: [{"Switch to #{project}", :switch_project}], else: []
+    review = if unreviewed? and not cross?, do: [{"Review changes", :review}], else: []
+    archive = if archived?, do: {"Restore", :restore}, else: {"Archive", :archive}
+
+    [lead] ++ cross ++ review ++ [{"Rename", :rename}, archive]
+  end
+
+  @doc "Executes a shared Session Act Menu action for a session metadata map."
+  @spec run_session_action(EditorState.t(), map(), atom(), keyword()) :: EditorState.t()
+  def run_session_action(%EditorState{} = editor, meta, action, opts \\ []) when is_map(meta) do
+    key = Map.get(meta, :key) || "session:#{Map.get(meta, :session_id, "")}"
+    entry = meta_to_entry(meta, key)
+    dispatch_session_action(editor, entry, action, opts)
+  end
+
+  @spec dispatch_session_action(
+          EditorState.t(),
+          SessionsSidebarBuilder.row_entry(),
+          atom(),
+          keyword()
+        ) :: EditorState.t()
+  defp dispatch_session_action(editor, entry, action, opts) do
     case action do
       :open -> open_entry(editor, entry, true, opts)
       :peek -> open_entry(editor, entry, false, opts)
@@ -1182,11 +1219,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   @spec live_organization_origin(EditorState.t(), SessionsSidebarBuilder.row_entry()) ::
           SessionOrganization.origin() | nil
-  defp live_organization_origin(editor, %{pid: pid}) when is_pid(pid) and node(pid) == node() do
-    case SessionOrganization.origin(editor) do
-      %{target: %{session: ^pid}} = origin -> origin
-      _other -> nil
-    end
+  defp live_organization_origin(editor, %{session_id: id, pid: pid})
+       when is_binary(id) and is_pid(pid) and node(pid) == node() do
+    SessionOrganization.origin_for(editor, id, pid)
   end
 
   defp live_organization_origin(_editor, _entry), do: nil
@@ -1249,10 +1284,10 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       archived?: Map.get(meta, :archived?, false),
       state: :idle,
       session_id: Map.get(meta, :session_id),
-      pid: nil,
+      pid: Map.get(meta, :pid),
       approval: nil,
       approval_offer: 0,
-      unreviewed?: false,
+      unreviewed?: Map.get(meta, :unreviewed?, false),
       child_count: 0,
       parent_key: nil,
       depth: 0,
