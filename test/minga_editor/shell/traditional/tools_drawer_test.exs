@@ -302,8 +302,8 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawerTest do
       end)
 
     # Delivering seq 2 again does not duplicate the buffered line.
-    {after_dup, _} =
-      ToolHandler.handle(
+    after_dup =
+      ToolHandler.dispatch(
         state,
         {:minga_event, :tool_install_progress,
          %{name: :gopls, run: run, seq: 2, stage: :downloading, message: "Downloading..."}}
@@ -316,8 +316,8 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawerTest do
              ["Installing gopls...", "Downloading..."]
 
     # A mismatched run is ignored even with a higher seq.
-    {after_stale, _} =
-      ToolHandler.handle(
+    after_stale =
+      ToolHandler.dispatch(
         after_dup,
         {:minga_event, :tool_install_progress,
          %{name: :gopls, run: other_run, seq: 99, stage: :verifying, message: "Wrong run line"}}
@@ -332,8 +332,8 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawerTest do
     assert after_stale.shell_runtime.state.install_output_drawer.stage == :downloading
 
     # A newer seq for the matching run appends once.
-    {after_new, _} =
-      ToolHandler.handle(
+    after_new =
+      ToolHandler.dispatch(
         after_stale,
         {:minga_event, :tool_install_progress,
          %{name: :gopls, run: run, seq: 3, stage: :extracting, message: "Extracting..."}}
@@ -348,8 +348,8 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawerTest do
     assert after_new.shell_runtime.state.install_output_drawer.seq == 3
 
     # Completion with a newer seq appends once; re-delivering the same seq does not duplicate it.
-    {after_done, _} =
-      ToolHandler.handle(
+    after_done =
+      ToolHandler.dispatch(
         after_new,
         {:minga_event, :tool_install_complete,
          %{name: :gopls, run: run, seq: 4, version: "0.17.0"}}
@@ -361,8 +361,8 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawerTest do
            ) ==
              ["Installing gopls...", "Downloading...", "Extracting...", "Installed gopls v0.17.0"]
 
-    {after_dup_done, _} =
-      ToolHandler.handle(
+    after_dup_done =
+      ToolHandler.dispatch(
         after_done,
         {:minga_event, :tool_install_complete,
          %{name: :gopls, run: run, seq: 4, version: "0.17.0"}}

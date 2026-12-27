@@ -498,32 +498,42 @@ defmodule Minga.Tool.Manager do
   end
 
   def handle_info({:tool_install_progress, name, attempt, stage, message}, state) do
-    with true <- MapSet.member?(state.installing, name),
-         %{owner: owner, attempt: ^attempt} = entry <- Map.get(state.outputs, name) do
-      msg = to_string(message)
-
-      updated =
-        entry
-        |> append_output_line(msg)
-        |> Map.put(:stage, stage)
-        |> Map.put(:message, msg)
-
-      broadcast(state, :tool_install_progress, %{
-        name: name,
-        run: {owner, attempt},
-        seq: updated.seq,
-        stage: stage,
-        message: msg
-      })
-
-      {:noreply, %{state | outputs: Map.put(state.outputs, name, updated)}}
+    if MapSet.member?(state.installing, name) do
+      record_progress(state, name, attempt, stage, message)
     else
-      _stale ->
-        {:noreply, state}
+      {:noreply, state}
     end
   end
 
   def handle_info(_msg, state), do: {:noreply, state}
+
+  @spec record_progress(State.t(), atom(), pos_integer(), atom(), term()) ::
+          {:noreply, State.t()}
+  defp record_progress(state, name, attempt, stage, message) do
+    case Map.get(state.outputs, name) do
+      %{owner: owner, attempt: ^attempt} = entry ->
+        msg = to_string(message)
+
+        updated =
+          entry
+          |> append_output_line(msg)
+          |> Map.put(:stage, stage)
+          |> Map.put(:message, msg)
+
+        broadcast(state, :tool_install_progress, %{
+          name: name,
+          run: {owner, attempt},
+          seq: updated.seq,
+          stage: stage,
+          message: msg
+        })
+
+        {:noreply, %{state | outputs: Map.put(state.outputs, name, updated)}}
+
+      _stale ->
+        {:noreply, state}
+    end
+  end
 
   # ── Install task handling ──────────────────────────────────────────────────
 

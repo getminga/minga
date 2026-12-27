@@ -10,6 +10,7 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawer do
   alias Minga.Extension.InstallJob
   alias Minga.Extension.Registry, as: ExtRegistry
   alias Minga.Extension.Supervisor, as: ExtSupervisor
+  alias MingaEditor.Shell.Traditional.GroupedDrawer
 
   @typedoc "Which rows the Extensions drawer shows."
   @type filter :: :all | :installing | :failed
@@ -123,34 +124,18 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawer do
 
   def move(%__MODULE__{rows: []} = drawer, _direction), do: drawer
 
-  def move(%__MODULE__{rows: rows, selected: selected} = drawer, direction) do
-    last = length(rows) - 1
-    current = Enum.find_index(rows, &(&1.name == selected)) || 0
-
-    next_index =
-      case direction do
-        :next -> min(current + 1, last)
-        :previous -> max(current - 1, 0)
-      end
-
-    next_row = Enum.at(rows, next_index)
-    %{drawer | selected: next_row && next_row.name}
-  end
+  def move(%__MODULE__{rows: rows, selected: selected} = drawer, direction),
+    do: %{drawer | selected: GroupedDrawer.move_selection(rows, selected, direction)}
 
   @doc "Selects the visible row matching `row_id`."
   @spec select_id(t(), pos_integer()) :: t()
-  def select_id(%__MODULE__{rows: rows} = drawer, row_id) when is_integer(row_id) do
-    case Enum.find(rows, &(&1.id == row_id)) do
-      %{name: name} -> %{drawer | selected: name}
-      nil -> drawer
-    end
-  end
+  def select_id(%__MODULE__{} = drawer, row_id) when is_integer(row_id),
+    do: GroupedDrawer.select_id(drawer, row_id)
 
   @doc "Returns the currently selected visible row entry, or nil."
   @spec selected_entry(t()) :: row_entry() | nil
-  def selected_entry(%__MODULE__{rows: rows, selected: selected}) do
-    Enum.find(rows, &(&1.name == selected)) || List.first(rows)
-  end
+  def selected_entry(%__MODULE__{rows: rows, selected: selected}),
+    do: GroupedDrawer.selected_entry(rows, selected)
 
   @doc "Returns the visible row entry for `row_id`, or nil."
   @spec entry_by_id(t(), pos_integer()) :: row_entry() | nil

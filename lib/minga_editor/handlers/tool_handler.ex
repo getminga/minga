@@ -23,6 +23,11 @@ defmodule MingaEditor.Handlers.ToolHandler do
           | {:log_message, String.t()}
           | {:log, :editor, :debug, String.t()}
           | {:refresh_tools_drawer}
+          | {:record_tool_progress, atom(), {reference(), pos_integer()}, pos_integer(), atom(),
+             String.t()}
+          | {:record_tool_complete, atom(), {reference(), pos_integer()}, pos_integer(),
+             String.t()}
+          | {:record_tool_failed, atom(), {reference(), pos_integer()}, pos_integer(), term()}
           | {:report_missing_tool, String.t()}
 
   @doc "Applies one tool event and its focused actions."
@@ -44,37 +49,34 @@ defmodule MingaEditor.Handlers.ToolHandler do
 
   def handle(state, {:minga_event, :tool_install_progress, %{name: name, message: msg} = payload}) do
     stage = Map.get(payload, :stage, :installing)
-    run = Map.get(payload, :run)
-    seq = Map.get(payload, :seq)
+    new_state = MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "#{name}: #{msg}")
 
-    new_state =
-      state
-      |> maybe_record_tool_progress(name, run, seq, stage, msg)
-      |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish("#{name}: #{msg}")
+    record =
+      progress_effect(name, Map.get(payload, :run), Map.get(payload, :seq), stage, msg)
 
-    {new_state, [{:refresh_tools_drawer}, :render]}
+    {new_state, record ++ [{:refresh_tools_drawer}, :render]}
   end
 
   def handle(
         state,
         {:minga_event, :tool_install_complete, %{name: name, version: version} = payload}
       ) do
-    run = Map.get(payload, :run)
-    seq = Map.get(payload, :seq)
-
     new_state =
-      state
-      |> maybe_record_tool_complete(name, run, seq, version)
-      |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
+      MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
+        state,
         "\u2713 #{name} v#{version} installed"
       )
 
+    record =
+      complete_effect(name, Map.get(payload, :run), Map.get(payload, :seq), version)
+
     {new_state,
-     [
-       {:log_message, "Tool installed: #{name} v#{version}"},
-       {:refresh_tools_drawer},
-       :render
-     ]}
+     record ++
+       [
+         {:log_message, "Tool installed: #{name} v#{version}"},
+         {:refresh_tools_drawer},
+         :render
+       ]}
   end
 
   def handle(
@@ -82,22 +84,23 @@ defmodule MingaEditor.Handlers.ToolHandler do
         {:minga_event, :tool_install_failed, %{name: name, reason: reason} = payload}
       ) do
     reason_str = if is_binary(reason), do: reason, else: inspect(reason)
-    run = Map.get(payload, :run)
-    seq = Map.get(payload, :seq)
 
     new_state =
-      state
-      |> maybe_record_tool_failed(name, run, seq, reason)
-      |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
+      MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
+        state,
         "\u2715 #{name} install failed: #{reason_str}"
       )
 
+    record =
+      failed_effect(name, Map.get(payload, :run), Map.get(payload, :seq), reason)
+
     {new_state,
-     [
-       {:log_message, "Tool install failed: #{name} - #{reason_str}"},
-       {:refresh_tools_drawer},
-       :render
-     ]}
+     record ++
+       [
+         {:log_message, "Tool install failed: #{name} - #{reason_str}"},
+         {:refresh_tools_drawer},
+         :render
+       ]}
   end
 
   def handle(state, {:minga_event, :tool_uninstall_complete, %{name: name}}) do
@@ -160,6 +163,15 @@ defmodule MingaEditor.Handlers.ToolHandler do
   defp apply_effect(state, {:refresh_tools_drawer}),
     do: ToolsDrawerWorkflow.tools_changed(state)
 
+  defp apply_effect(state, {:record_tool_progress, name, run, seq, stage, msg}),
+    do: InstallOutputDrawerWorkflow.tool_progress(state, name, run, seq, stage, msg)
+
+  defp apply_effect(state, {:record_tool_complete, name, run, seq, version}),
+    do: InstallOutputDrawerWorkflow.tool_complete(state, name, run, seq, version)
+
+  defp apply_effect(state, {:record_tool_failed, name, run, seq, reason}),
+    do: InstallOutputDrawerWorkflow.tool_failed(state, name, run, seq, reason)
+
   defp apply_effect(state, {:report_missing_tool, command}) do
     case RecipeRegistry.for_command(command) do
       %Recipe{name: name, label: label} ->
@@ -178,35 +190,26 @@ defmodule MingaEditor.Handlers.ToolHandler do
     end
   end
 
-  @spec maybe_record_tool_progress(
-          EditorState.t(),
-          term(),
-          term(),
-          term(),
-          atom(),
-          String.t()
-        ) :: EditorState.t()
-  defp maybe_record_tool_progress(state, name, {_owner, _attempt} = run, seq, stage, msg)
+  @spec progress_effect(term(), term(), term(), atom(), String.t()) :: [tool_effect()]
+  defp progress_effect(name, {_owner, _attempt} = run, seq, stage, msg)
        when is_atom(name) and is_integer(seq) and seq > 0,
-       do: InstallOutputDrawerWorkflow.tool_progress(state, name, run, seq, stage, msg)
+       do: [{:record_tool_progress, name, run, seq, stage, msg}]
 
-  defp maybe_record_tool_progress(state, _name, _run, _seq, _stage, _msg), do: state
+  defp progress_effect(_name, _run, _seq, _stage, _msg), do: []
 
-  @spec maybe_record_tool_complete(EditorState.t(), term(), term(), term(), String.t()) ::
-          EditorState.t()
-  defp maybe_record_tool_complete(state, name, {_owner, _attempt} = run, seq, version)
+  @spec complete_effect(term(), term(), term(), String.t()) :: [tool_effect()]
+  defp complete_effect(name, {_owner, _attempt} = run, seq, version)
        when is_atom(name) and is_integer(seq) and seq > 0,
-       do: InstallOutputDrawerWorkflow.tool_complete(state, name, run, seq, version)
+       do: [{:record_tool_complete, name, run, seq, version}]
 
-  defp maybe_record_tool_complete(state, _name, _run, _seq, _version), do: state
+  defp complete_effect(_name, _run, _seq, _version), do: []
 
-  @spec maybe_record_tool_failed(EditorState.t(), term(), term(), term(), term()) ::
-          EditorState.t()
-  defp maybe_record_tool_failed(state, name, {_owner, _attempt} = run, seq, reason)
+  @spec failed_effect(term(), term(), term(), term()) :: [tool_effect()]
+  defp failed_effect(name, {_owner, _attempt} = run, seq, reason)
        when is_atom(name) and is_integer(seq) and seq > 0,
-       do: InstallOutputDrawerWorkflow.tool_failed(state, name, run, seq, reason)
+       do: [{:record_tool_failed, name, run, seq, reason}]
 
-  defp maybe_record_tool_failed(state, _name, _run, _seq, _reason), do: state
+  defp failed_effect(_name, _run, _seq, _reason), do: []
 
   @spec handle_tool_missing(EditorState.t(), String.t(), boolean()) ::
           {EditorState.t(), [tool_effect()]}

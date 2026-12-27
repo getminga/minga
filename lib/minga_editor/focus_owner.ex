@@ -328,7 +328,8 @@ defmodule MingaEditor.FocusOwner do
       else: {:editor_view, drawer_surface(kind), 0}
   end
 
-  # Extensions and Tools share the wire surface_id `:install_output` (without contiguous_ids) to avoid protocol expansion.
+  # Extensions and Tools share the wire surface_id `:install_output`
+  # (without contiguous_ids) to avoid protocol expansion.
   defp drawer_surface(:extensions), do: :install_output
   defp drawer_surface(:tools), do: :install_output
   defp drawer_surface(kind), do: kind
