@@ -871,7 +871,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
     for {label, surface_id, offer, action_id, row_id, aux_id, payload} <- [
           {"output_set_query", 2, 9, "set_query", 0, 0, "error λ"},
           {"output_scroll_away", 2, 9, "scroll_away", 42, 5, ""},
-          {"git_commit", 6, @max64, "commit", 0, 0, "fix: λ\n\nbody"},
+          {"git_commit", 7, @max64, "commit", 0, 0, "fix: λ\n\nbody"},
           {"onboarding_set_font_family_seq", 194, 1, "set_font_family", 0, 7, "JetBrains Mono"},
           {"onboarding_toggle_mcp_harness", 194, 1, "toggle_mcp_harness", 0, 0, "claude_code"},
           {"onboarding_remote_host_change", 194, 1, "remote_host_change", 0, 0, "dev@box:2222"},

@@ -867,7 +867,6 @@ pub enum StructuredListSurface {
     InstallOutput,
     Observatory,
     EditTimeline,
-    GitStatus,
     ExtensionSidebar,
 }
 
@@ -881,7 +880,6 @@ impl StructuredListSurface {
             3 => Some(StructuredListSurface::InstallOutput),
             4 => Some(StructuredListSurface::Observatory),
             5 => Some(StructuredListSurface::EditTimeline),
-            6 => Some(StructuredListSurface::GitStatus),
             7 => Some(StructuredListSurface::ExtensionSidebar),
             _ => None,
         }
@@ -896,7 +894,6 @@ impl StructuredListSurface {
             StructuredListSurface::InstallOutput => 3,
             StructuredListSurface::Observatory => 4,
             StructuredListSurface::EditTimeline => 5,
-            StructuredListSurface::GitStatus => 6,
             StructuredListSurface::ExtensionSidebar => 7,
         }
     }
