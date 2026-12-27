@@ -178,6 +178,12 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
     assert Protocol.decode_event(encode_payload.(2, 0, "set_query", 0, 0, "")) ==
              {:error, :malformed}
 
+    # Retired structured_list_surface id 6 (git_status) is rejected on both intents.
+    assert Protocol.decode_event(encode.(6, 9, "close", 0)) == {:error, :malformed}
+
+    assert Protocol.decode_event(encode_payload.(6, 9, "commit", 0, 0, "x")) ==
+             {:error, :malformed}
+
     # Singleton surfaces: Home Hub (192), New Project Modal (193), and Servus. Onboarding (194).
     assert Protocol.decode_event(encode.(192, 1, "composer_focus", 0)) ==
              {:ok, {:gui_action, {:surface_action, 192, 1, "composer_focus", 0}}}

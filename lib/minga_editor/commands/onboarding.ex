@@ -5,6 +5,8 @@ defmodule MingaEditor.Commands.Onboarding do
   Handles strict first-run gating, `:setup` opening with managed-block hydration and pre-wizard rollback snapshots, live in-memory previews, Step 3 AI plugins/CLI detection, Apple Intelligence default-model preference, serialized ChatGPT OAuth via `OAuthOwner`, immediate Direct API key saves/removals (`credentials.json`), new-name-only company gateway verification without premature credential storage, and Finish execution through `MingaEditor.Onboarding.FinishRunner`.
   """
 
+  use MingaEditor.Commands.Provider
+
   alias Minga.Config.Loader
   alias Minga.Config.OnboardingExtensions
   alias Minga.Config.OnboardingWriter
@@ -44,6 +46,12 @@ defmodule MingaEditor.Commands.Onboarding do
   alias MingaEditor.UI.Theme
 
   @type state :: EditorState.t()
+
+  command(:open_setup, "Open setup guide", requires_buffer: false)
+
+  @doc "Runs a registered onboarding command."
+  @spec execute(state(), :open_setup) :: state()
+  def execute(%EditorState{} = state, :open_setup), do: open(state, origin: :setup)
 
   @doc "Opens the onboarding wizard if none is blocked by a conflict or quit prompt."
   @spec open(state(), keyword()) :: state()

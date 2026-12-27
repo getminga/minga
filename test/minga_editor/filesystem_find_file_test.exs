@@ -17,12 +17,13 @@ defmodule MingaEditor.FilesystemFindFileTest do
   alias Minga.Test.PickerProjectFixture, as: ProjectFixture
   alias Minga.Test.ScopedInputHelpers
   alias Minga.Test.SessionCase
+  alias Minga.Test.StubServer
   alias MingaAgent.DraftSnapshot
   alias MingaAgent.EventLog.EventRecord
   alias MingaAgent.ProjectView
   alias MingaAgent.Session
+  alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget, Continuation}
   alias MingaAgent.SessionManager
-  alias MingaAgent.Session.Continuation
   alias MingaAgent.SessionStore
   alias MingaAgent.ToolCall
   alias MingaAgent.Tool.Output
@@ -1919,17 +1920,10 @@ defmodule MingaEditor.FilesystemFindFileTest do
       assert :ok = Buffer.insert_text(api, "unsaved ")
       assert :ok = Buffer.insert_text(web, "changed ")
       assert :ok = Buffer.move_to(web, {0, 4})
-      manual = dir |> project_home() |> manual_split(api, web)
-      {first, a, draft_a} = add_conversation(manual, "Draft A")
-      {conversation, b, draft_b} = add_conversation(first, "Draft B")
-      newer = start_conversation_session()
-      c = Session.session_id(newer)
-
-      conversation =
-        Conversations.open(
-          conversation,
-          Conversation.new(c, UIState.new()) |> Conversation.attach(newer)
-        )
+      manual = dir |> project_home(effects?: false) |> manual_split(api, web)
+      {first, a, draft_a} = add_source_conversation(manual, "Draft A", "source-a")
+      {conversation, b, draft_b} = add_source_conversation(first, "Draft B")
+      conversation = Conversations.open(conversation, source_conversation("newer", nil))
 
       {:ok, token} = Reference.token(b, String.duplicate("a", 32))
 
@@ -2029,19 +2023,12 @@ defmodule MingaEditor.FilesystemFindFileTest do
       web = start_supervised!({BufferProcess, file_path: web_path})
       assert :ok = Buffer.insert_text(web, "dirty ")
       assert :ok = Buffer.move_to(web, {0, 6})
-      manual = dir |> project_home(project: project) |> manual_split(web, web)
+      manual = dir |> project_home(project: project, effects?: false) |> manual_split(web, web)
       assert :ok = Buffer.move_to(web, {0, 2})
       manual = MingaEditor.WindowFocus.focus(manual, 2)
-      {first, _a, _draft_a} = add_conversation(manual, "Draft A")
-      {conversation, b, draft_b} = add_conversation(first, "Draft B")
-      newer = start_conversation_session()
-      c = Session.session_id(newer)
-
-      conversation =
-        Conversations.open(
-          conversation,
-          Conversation.new(c, UIState.new()) |> Conversation.attach(newer)
-        )
+      {first, _a, _draft_a} = add_source_conversation(manual, "Draft A", "source-a")
+      {conversation, b, draft_b} = add_source_conversation(first, "Draft B")
+      conversation = Conversations.open(conversation, source_conversation("newer", nil))
 
       state =
         install_source_projection(
@@ -2108,7 +2095,9 @@ defmodule MingaEditor.FilesystemFindFileTest do
          %{tmp_dir: dir} do
       api_path = project_file!(dir, "api/settings.txt", "API")
       web_path = project_file!(dir, "web/settings.txt", "WEB")
-      {conversation, b, draft} = dir |> project_home() |> add_conversation("Stay in B")
+
+      {conversation, b, draft} =
+        dir |> project_home(effects?: false) |> add_source_conversation("Stay in B")
 
       state =
         install_source_projection(conversation, [{:tool_call, source_call("request-a", api_path)}])
@@ -2170,7 +2159,10 @@ defmodule MingaEditor.FilesystemFindFileTest do
         project_file!(Path.dirname(dir), "#{Path.basename(dir)}-outside.txt", "outside")
 
       on_exit(fn -> File.rm(outside_path) end)
-      {state, b, draft} = dir |> project_home() |> add_conversation("Stay in B")
+
+      {state, b, draft} =
+        dir |> project_home(effects?: false) |> add_source_conversation("Stay in B")
+
       old = source_call("request-a", api_path)
       latest = source_call("request-b", web_path)
       outside = source_call("request-c", outside_path)
@@ -2262,11 +2254,11 @@ defmodule MingaEditor.FilesystemFindFileTest do
       file = start_supervised!({BufferProcess, file_path: path})
       assert :ok = Buffer.insert_text(file, "dirty ")
       assert :ok = Buffer.move_to(file, {0, 6})
-      manual = dir |> project_home() |> manual_split(file, file)
+      manual = dir |> project_home(effects?: false) |> manual_split(file, file)
       assert :ok = Buffer.move_to(file, {0, 2})
       manual = MingaEditor.WindowFocus.focus(manual, 2)
-      {first, a, draft_a} = add_conversation(manual, "Draft A")
-      {conversation, b, draft_b} = add_conversation(first, "Draft B")
+      {first, a, draft_a} = add_source_conversation(manual, "Draft A", "source-a")
+      {conversation, b, draft_b} = add_source_conversation(first, "Draft B")
 
       assert {:ok, opened} =
                BufferRegistry.open_verified_source(
@@ -2298,8 +2290,8 @@ defmodule MingaEditor.FilesystemFindFileTest do
       source = start_supervised!({BufferProcess, file_path: source_path}, id: :source)
       assert :ok = Buffer.insert_text(first, "unsaved ")
       assert :ok = Buffer.move_to(source, {0, 3})
-      manual = dir |> project_home() |> manual_split(first, source)
-      {conversation, b, draft} = add_conversation(manual, "Draft B")
+      manual = dir |> project_home(effects?: false) |> manual_split(first, source)
+      {conversation, b, draft} = add_source_conversation(manual, "Draft B")
       tool = source_call("request", source_path)
       offered = install_source_projection(conversation, [{:tool_call, tool}])
       editing = MingaEditor.WindowFocus.focus(offered, 1)
@@ -2345,8 +2337,8 @@ defmodule MingaEditor.FilesystemFindFileTest do
       launcher = start_supervised!({BufferProcess, file_path: launcher_path}, id: :launcher)
       sibling = start_supervised!({BufferProcess, file_path: sibling_path}, id: :sibling)
       assert :ok = Buffer.insert_text(sibling, "dirty ")
-      manual = dir |> project_home() |> manual_split(launcher, sibling)
-      {conversation, b, draft} = add_conversation(manual, "Draft B")
+      manual = dir |> project_home(effects?: false) |> manual_split(launcher, sibling)
+      {conversation, b, draft} = add_source_conversation(manual, "Draft B")
       tool = source_call("request", target_path)
       offered = install_source_projection(conversation, [{:tool_call, tool}])
       editing = MingaEditor.WindowFocus.focus(offered, 1)
@@ -2380,8 +2372,8 @@ defmodule MingaEditor.FilesystemFindFileTest do
       target_path = project_file!(dir, "target.txt", "target")
       launcher = start_supervised!({BufferProcess, file_path: launcher_path}, id: :launcher)
       sibling = start_supervised!({BufferProcess, file_path: sibling_path}, id: :sibling)
-      manual = dir |> project_home() |> manual_split(launcher, sibling)
-      {conversation, b, _draft} = add_conversation(manual, "Draft B")
+      manual = dir |> project_home(effects?: false) |> manual_split(launcher, sibling)
+      {conversation, b, _draft} = add_source_conversation(manual, "Draft B")
       windows = conversation.workspace.windows
       {:ok, remaining} = Windows.remove_window(windows, 1)
       workspace = SessionState.set_windows(conversation.workspace, remaining)
@@ -2432,7 +2424,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
 
       assert Session.source_project_root(session) == link
 
-      home = project_home(dir)
+      home = project_home(dir, effects?: false)
       {conversation, ^b, _draft} = add_conversation(home, "Draft B", session)
       context = %{ConversationRestore.context(conversation) | manager: manager}
 
@@ -2455,8 +2447,8 @@ defmodule MingaEditor.FilesystemFindFileTest do
       assert :ok = Buffer.insert_text(api, "unsaved ")
       assert :ok = Buffer.insert_text(web, "changed ")
       assert :ok = Buffer.move_to(web, {0, 4})
-      manual = dir |> project_home() |> manual_split(api, web)
-      {conversation, b, _draft} = add_conversation(manual, "Keep both")
+      manual = dir |> project_home(effects?: false) |> manual_split(api, web)
+      {conversation, b, _draft} = add_source_conversation(manual, "Keep both")
 
       assert {:ok, opened} =
                BufferRegistry.open_verified_source(
@@ -2484,8 +2476,8 @@ defmodule MingaEditor.FilesystemFindFileTest do
       launcher = start_supervised!({BufferProcess, file_path: launch_path}, id: :launcher)
       sibling = start_supervised!({BufferProcess, file_path: sibling_path}, id: :sibling)
       assert :ok = Buffer.insert_text(launcher, "dirty ")
-      manual = dir |> project_home() |> manual_split(launcher, sibling)
-      {conversation, b, draft} = add_conversation(manual, "Stay here")
+      manual = dir |> project_home(effects?: false) |> manual_split(launcher, sibling)
+      {conversation, b, draft} = add_source_conversation(manual, "Stay here")
       cursor = Buffer.cursor(launcher)
 
       assert {:error, ^conversation, :source_pane_unavailable} =
@@ -2523,8 +2515,8 @@ defmodule MingaEditor.FilesystemFindFileTest do
       sibling = start_supervised!({BufferProcess, file_path: sibling_path}, id: :sibling)
       assert :ok = Buffer.move_to(launcher, {0, 3})
       assert :ok = Buffer.insert_text(sibling, "dirty ")
-      manual = dir |> project_home() |> manual_split(launcher, sibling)
-      {conversation, b, draft} = add_conversation(manual, "Return here")
+      manual = dir |> project_home(effects?: false) |> manual_split(launcher, sibling)
+      {conversation, b, draft} = add_source_conversation(manual, "Return here")
 
       remote =
         start_supervised!({BufferProcess, file_path: path, storage: {:remote, node(), path}},
@@ -2562,8 +2554,11 @@ defmodule MingaEditor.FilesystemFindFileTest do
          %{tmp_dir: dir} do
       path = project_file!(dir, "source.txt", "on disk")
       binary = project_file!(dir, "unavailable.dat", <<255, 254, 253>>)
-      {first, a, _draft_a} = dir |> project_home() |> add_conversation("A")
-      {conversation, b, draft_b} = add_conversation(first, "B")
+
+      {first, a, _draft_a} =
+        dir |> project_home(effects?: false) |> add_source_conversation("A", "source-a")
+
+      {conversation, b, draft_b} = add_source_conversation(first, "B")
       scope = project_scope(conversation)
 
       assert {:error, ^conversation, :conversation_unavailable} =
@@ -2625,7 +2620,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
 
       home = project_home(dir, project: project, effects?: false)
 
-      {conversation, b, _draft} = add_conversation(home, "Keep watch")
+      {conversation, b, _draft} = add_source_conversation(home, "Keep watch")
       assert %MingaEditor.State.Launchpad{} = conversation.workspace.launchpad
 
       assert %{repos: %{^canonical_dir => _}} =
@@ -2662,8 +2657,8 @@ defmodule MingaEditor.FilesystemFindFileTest do
         launcher = start_supervised!({BufferProcess, file_path: launch_path}, id: :launcher)
         assert :ok = Buffer.insert_text(target, "dirty ")
         assert :ok = Buffer.move_to(target, {0, 3})
-        manual = dir |> project_home() |> manual_split(launcher, target)
-        {conversation, b, _draft} = add_conversation(manual, "Stay here")
+        manual = dir |> project_home(effects?: false) |> manual_split(launcher, target)
+        {conversation, b, _draft} = add_source_conversation(manual, "Stay here")
         assert :ok = Buffer.move_to(target, {0, 1})
         scope = project_scope(conversation)
         gate = :atomics.new(1, [])
@@ -2704,7 +2699,10 @@ defmodule MingaEditor.FilesystemFindFileTest do
     test "from a conversation that fills the window, an unmounted source opens in a new pane beside it",
          %{tmp_dir: dir} do
       path = project_file!(dir, "source.txt", "source")
-      {only_chat, b, draft} = dir |> project_home() |> add_conversation("Keep this")
+
+      {only_chat, b, draft} =
+        dir |> project_home(effects?: false) |> add_source_conversation("Keep this")
+
       assert {chat, _window} = Windows.find_conversation(only_chat.workspace.windows, b)
       assert WindowTree.leaves(only_chat.workspace.windows.tree) == [chat]
       assert is_nil(Windows.first_ordinary(only_chat.workspace.windows))
@@ -2789,14 +2787,40 @@ defmodule MingaEditor.FilesystemFindFileTest do
 
   defp add_conversation(state, text, session \\ nil) do
     session = session || start_conversation_session()
-    id = Session.session_id(session)
-    prompt = start_supervised!({BufferProcess, content: ""}, id: {:draft, id})
-    ui = UIState.new() |> UIState.attach_prompt_buffer(prompt)
 
     entry =
-      id
-      |> Conversation.new(ui, state.workspace.file_tree.project_root)
+      session
+      |> Session.session_id()
+      |> Conversation.new(UIState.new(), state.workspace.file_tree.project_root)
       |> Conversation.attach(session)
+
+    mount_conversation(state, entry, text)
+  end
+
+  defp add_source_conversation(state, text, id \\ "source-b") do
+    entry = source_conversation(id, state.workspace.file_tree.project_root)
+    mount_conversation(state, entry, text)
+  end
+
+  defp source_conversation(id, project_root) do
+    session = start_supervised!({StubServer, []}, id: {:source_session, id})
+
+    connection = %ConnectionSnapshot{
+      target: ConnectionTarget.new(session, id, nil, make_ref()),
+      credential_readiness: :configured,
+      model_selection: nil,
+      provider_phase: :running,
+      operation: :idle,
+      problem: nil
+    }
+
+    Call.replace_state(session, &Map.put(&1, :connection, connection))
+    id |> Conversation.new(UIState.new(), project_root) |> Conversation.attach(session)
+  end
+
+  defp mount_conversation(state, %Conversation{id: id, ui: ui} = entry, text) do
+    prompt = start_supervised!({BufferProcess, content: ""}, id: {:draft, id})
+    entry = Conversation.set_ui(entry, UIState.attach_prompt_buffer(ui, prompt))
 
     active =
       state

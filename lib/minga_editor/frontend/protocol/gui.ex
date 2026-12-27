@@ -286,8 +286,8 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
              {offer :: non_neg_integer(), target_visible? :: boolean()}}
           | {:surface_action, 0..5 | 7 | 128 | 129 | 130 | 131 | 192 | 193 | 194, pos_integer(),
              binary(), non_neg_integer()}
-          | {:surface_action_payload, 0..7 | 128..131 | 192 | 193 | 194, pos_integer(), binary(),
-             non_neg_integer(), non_neg_integer(), binary()}
+          | {:surface_action_payload, 0..5 | 7 | 128..131 | 192 | 193 | 194, pos_integer(),
+             binary(), non_neg_integer(), non_neg_integer(), binary()}
           | {:task_review_action, non_neg_integer(), pos_integer(), non_neg_integer(),
              {:press, non_neg_integer(), non_neg_integer()}
              | {:decision,
@@ -1032,7 +1032,8 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
         <<surface_id::8, offer::64, action_len::8, action_id::binary-size(action_len), row_id::64,
           aux_id::64, payload_len::16, payload::binary-size(payload_len)>>
       )
-      when (surface_id in 0..7 or surface_id in 128..131) and offer > 0 and action_len > 0 do
+      when (surface_id in 0..5 or surface_id == 7 or surface_id in 128..131) and offer > 0 and
+             action_len > 0 do
     if valid_surface_action_payload?(surface_id, action_id, row_id, aux_id, payload) do
       {:ok, {:surface_action_payload, surface_id, offer, action_id, row_id, aux_id, payload}}
     else
