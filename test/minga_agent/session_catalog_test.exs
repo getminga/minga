@@ -235,6 +235,72 @@ defmodule MingaAgent.SessionCatalogTest do
       refute_received {:read_entry, _}
     end
 
+    test "skips legacy JSON records with malformed metadata, retains healthy rows, and caches damaged stamps",
+         %{dir: dir, sessions_dir: sessions_dir} do
+      cat = start_isolated_catalog(read_entry: tracking_reader(self()))
+      write_raw_session(sessions_dir, "healthy", "Healthy session")
+
+      bad_messages_path = Path.join(sessions_dir, "bad-messages.json")
+
+      File.write!(
+        bad_messages_path,
+        JSON.encode!(%{
+          "version" => 2,
+          "id" => "bad-messages",
+          "timestamp" => "2026-12-27T12:00:00Z",
+          "messages" => "not-a-list"
+        })
+      )
+
+      bad_entry_path = Path.join(sessions_dir, "bad-entry.json")
+
+      File.write!(
+        bad_entry_path,
+        JSON.encode!(%{
+          "version" => 2,
+          "id" => "bad-entry",
+          "timestamp" => "2026-12-27T12:00:00Z",
+          "messages" => [123, %{"type" => "user", "text" => 456, "data" => "not-a-map"}]
+        })
+      )
+
+      assert {{epoch, 1}, %{sessions: [%{id: "healthy"}]}} =
+               SessionCatalog.reconcile(dir, cat.opts)
+
+      assert_receive {:read_entry, "healthy.json"}
+      assert_receive {:read_entry, "bad-messages.json"}
+      assert_receive {:read_entry, "bad-entry.json"}
+
+      # Second reconcile does not re-read either damaged record.
+      assert {{^epoch, 1}, %{sessions: [%{id: "healthy"}]}} =
+               SessionCatalog.reconcile(dir, cat.opts)
+
+      refute_received {:read_entry, _}
+    end
+
+    test "tolerates non-binary message text and malformed message data inside valid message lists",
+         %{dir: dir, sessions_dir: sessions_dir} do
+      cat = start_isolated_catalog()
+
+      File.write!(
+        Path.join(sessions_dir, "odd-fields.json"),
+        JSON.encode!(%{
+          "version" => 2,
+          "id" => "odd-fields",
+          "timestamp" => "2026-12-27T12:00:00Z",
+          "messages" => [
+            %{"type" => "user", "text" => 123, "data" => "oops"},
+            %{"type" => "assistant", "text" => "still readable"}
+          ]
+        })
+      )
+
+      assert {{_epoch, 1}, %{sessions: [meta]}} = SessionCatalog.reconcile(dir, cat.opts)
+      assert meta.id == "odd-fields"
+      assert meta.recent_messages == "still readable"
+      assert meta.cost == 0.0
+    end
+
     test "removes externally deleted files without re-reading surviving files", %{
       dir: dir,
       sessions_dir: sessions_dir

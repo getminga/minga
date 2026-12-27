@@ -2299,11 +2299,13 @@ defmodule MingaAgent.SessionStore do
     with {:ok, json} <- File.read(path),
          {:ok, record} when is_map(record) <- decode_json(json) do
       meta = conversation_meta(record_conversation(record))
-      recovery = recovery_entry(record, path, mtime)
+      recovery = recovery_entry_from_meta(meta, record, path, mtime)
       {meta, recovery}
     else
       _other -> {nil, nil}
     end
+  rescue
+    _error -> {nil, nil}
   end
 
   @spec list_records(String.t() | nil, (map(), String.t() -> item | nil)) :: [item]
@@ -3352,11 +3354,19 @@ defmodule MingaAgent.SessionStore do
 
   @spec recovery_entry(map(), String.t(), integer() | nil) :: recovery_entry() | nil
   defp recovery_entry(record, path, mtime) do
-    case conversation_meta(record_conversation(record)) do
-      nil -> draft_recovery_entry(record, path, mtime)
-      meta -> recovery_entry_for_meta(meta, draft?(record))
-    end
+    record
+    |> record_conversation()
+    |> conversation_meta()
+    |> recovery_entry_from_meta(record, path, mtime)
   end
+
+  @spec recovery_entry_from_meta(session_meta() | nil, map(), String.t(), integer() | nil) ::
+          recovery_entry() | nil
+  defp recovery_entry_from_meta(nil, record, path, mtime),
+    do: draft_recovery_entry(record, path, mtime)
+
+  defp recovery_entry_from_meta(meta, record, _path, _mtime),
+    do: recovery_entry_for_meta(meta, draft?(record))
 
   @spec recovery_entry_for_meta(session_meta() | nil, boolean()) :: recovery_entry() | nil
   defp recovery_entry_for_meta(nil, _has_draft?), do: nil
@@ -3584,7 +3594,7 @@ defmodule MingaAgent.SessionStore do
 
   @spec conversation_meta(term()) :: session_meta() | nil
   defp conversation_meta(%{"id" => id} = data) when is_binary(id) do
-    if data["version"] in [nil, 1, 2, 3, 4, 5, @version] do
+    if valid_meta_shape?(data) do
       messages = data["messages"] || []
       preview = first_user_preview(messages)
       timestamp = data["timestamp"] || ""
@@ -3615,6 +3625,18 @@ defmodule MingaAgent.SessionStore do
   end
 
   defp conversation_meta(_conversation), do: nil
+
+  @spec valid_meta_shape?(map()) :: boolean()
+  defp valid_meta_shape?(data) do
+    data["version"] in [nil, 1, 2, 3, 4, 5, @version] and
+      valid_messages_shape?(Map.get(data, "messages")) and
+      optional_binary?(Map.get(data, "timestamp")) and
+      optional_binary?(Map.get(data, "last_message_at"))
+  end
+
+  @spec optional_binary?(term()) :: boolean()
+  defp optional_binary?(nil), do: true
+  defp optional_binary?(value), do: is_binary(value)
 
   @spec stored_working_folder_root(term()) :: String.t() | nil
   defp stored_working_folder_root(%{"kind" => kind, "root" => root})
@@ -3685,11 +3707,15 @@ defmodule MingaAgent.SessionStore do
     |> Enum.filter(fn m -> m["type"] in ["user", "assistant"] end)
     |> Enum.take(6)
     |> Enum.reverse()
-    |> Enum.map_join(" ", fn m -> m["text"] || "" end)
+    |> Enum.map_join(" ", &message_text/1)
     |> String.replace(~r/\s+/, " ")
     |> String.trim()
     |> truncate(240)
   end
+
+  @spec message_text(map()) :: String.t()
+  defp message_text(%{"text" => text}) when is_binary(text), do: text
+  defp message_text(_message), do: ""
 
   @spec count_user_messages([map()]) :: non_neg_integer()
   defp count_user_messages(messages) do
@@ -3700,9 +3726,15 @@ defmodule MingaAgent.SessionStore do
   defp total_cost(data, messages) do
     case data["usage"] do
       %{"cost" => cost} when is_number(cost) -> cost
-      _ -> Enum.reduce(messages, 0.0, fn m, acc -> acc + (get_in(m, ["data", "cost"]) || 0.0) end)
+      _ -> Enum.reduce(messages, 0.0, &accumulate_message_cost/2)
     end
   end
+
+  @spec accumulate_message_cost(map(), float()) :: float()
+  defp accumulate_message_cost(%{"data" => %{"cost" => cost}}, acc) when is_number(cost),
+    do: acc + cost
+
+  defp accumulate_message_cost(_message, acc), do: acc
 
   @spec bounded_string(term(), pos_integer()) :: String.t() | nil
   defp bounded_string(value, max_length) when is_binary(value), do: truncate(value, max_length)
