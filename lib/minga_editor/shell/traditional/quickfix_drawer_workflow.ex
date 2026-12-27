@@ -5,18 +5,27 @@ defmodule MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow do
   The drawer never owns the list. Producers publish through `show/2`, which installs the list and opens the drawer; visits go through `MingaEditor.QuickfixWorkflow`, the same path `]q` / `[q` take, so the list keeps working after the drawer closes. A row is addressed by the list identity the frontend was shown and its index, so a click on a list that was replaced since does nothing.
   """
 
+  alias Minga.Buffer
+  alias MingaEditor.Commands.InlineAsk
+  alias MingaEditor.FocusOwner
   alias MingaEditor.Quickfix
   alias MingaEditor.QuickfixWorkflow
   alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Shell.Traditional.ActMenu
+  alias MingaEditor.Shell.Traditional.ActMenuWorkflow
   alias MingaEditor.Shell.Traditional.Drawers
+  alias MingaEditor.Shell.Traditional.GroupedDrawer
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
   alias MingaEditor.Shell.Traditional.QuickfixDrawer
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.UI.Picker.{LocationSource, Source}
 
-  @typedoc "A frontend click: close the drawer, or visit the row at an index of the list it was shown."
-  @type action :: :close | {:visit, non_neg_integer()}
+  @typedoc "A frontend click: close the drawer, visit a row, or open its Act Menu."
+  @type action :: :close | {:visit, non_neg_integer()} | {:act_menu, non_neg_integer()}
+
+  @type act_action :: :open | :open_in_split | :ask | :copy_location
 
   @doc """
   Installs `list` as the shared quickfix list and shows it in the drawer with the keyboard.
@@ -90,23 +99,154 @@ defmodule MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow do
       case action do
         :close -> close(state)
         {:visit, index} -> visit(state, offer, index)
+        {:act_menu, index} -> open_act_menu(state, {:index, offer, index})
       end
     else
       _stale -> state
     end
   end
 
+  @doc "Opens the Act Menu for the selected quickfix row or a specific list index."
+  @spec open_act_menu(
+          EditorState.t(),
+          :selected | {:index, Quickfix.id(), non_neg_integer()}
+        ) :: EditorState.t()
+  def open_act_menu(%EditorState{} = state, target) do
+    list = state.interaction.quickfix
+
+    with :none <- FocusOwner.exclusive_modal(state),
+         drawer when drawer != nil <- current(state),
+         index when is_integer(index) <- resolve_act_index(drawer, list, target),
+         {path, {line, _col}, _target} = entry <- Enum.at(Quickfix.entries(list), index) do
+      title = "#{Path.basename(path)}:#{line + 1}"
+      lead = [{"This item", "↩", "Open", "↩", "", false, {:quickfix_drawer, :open}}]
+
+      rows = [
+        {"This item", "s", "Open in split", "", "", false, {:quickfix_drawer, :open_in_split}},
+        {"This item", "a", "Ask Minga about this", "", "", false, {:quickfix_drawer, :ask}},
+        {"This item", "l", "Copy file:line", "", "", false, {:quickfix_drawer, :copy_location}}
+      ]
+
+      menu =
+        ActMenu.new(
+          title,
+          :neutral,
+          nil,
+          {:quickfix_drawer, list.id, index, entry},
+          lead,
+          rows
+        )
+
+      ActMenuWorkflow.replace(state, menu)
+    else
+      _empty_or_stale -> state
+    end
+  end
+
+  @doc "Returns true when the Quickfix drawer still shows the exact offered list entry."
+  @spec act_source_current?(
+          EditorState.t(),
+          Quickfix.id(),
+          non_neg_integer(),
+          Quickfix.entry()
+        ) :: boolean()
+  def act_source_current?(%EditorState{} = state, list_id, index, entry) do
+    list = state.interaction.quickfix
+
+    current(state) != nil and list.id == list_id and
+      Enum.at(Quickfix.entries(list), index) == entry
+  end
+
+  @doc "Executes a chosen action from a Quickfix drawer Act Menu."
+  @spec run_act_menu_action(
+          EditorState.t(),
+          Quickfix.id(),
+          non_neg_integer(),
+          Quickfix.entry(),
+          act_action()
+        ) :: EditorState.t()
+  def run_act_menu_action(%EditorState{} = state, list_id, index, _entry, :open),
+    do: visit(state, list_id, index)
+
+  def run_act_menu_action(%EditorState{} = state, list_id, index, _entry, :open_in_split) do
+    split_state = Source.split_vertical_focused(state)
+
+    case QuickfixWorkflow.jump(split_state, list_id, index) do
+      {:ok, visited} ->
+        update(visited, &TraditionalState.blur_drawer/1)
+
+      {:error, _unvisited} ->
+        NoticeWorkflow.publish(state, "The quickfix location is unavailable")
+
+      :stale ->
+        state
+    end
+  end
+
+  def run_act_menu_action(%EditorState{} = state, list_id, index, entry, :ask) do
+    case QuickfixWorkflow.jump(state, list_id, index) do
+      {:ok, visited} ->
+        blurred = update(visited, &TraditionalState.blur_drawer/1)
+        open_inline_ask(blurred, entry)
+
+      {:error, unvisited} ->
+        unvisited
+
+      :stale ->
+        state
+    end
+  end
+
+  def run_act_menu_action(
+        %EditorState{} = state,
+        _list_id,
+        _index,
+        {path, {line, _col}, _target},
+        :copy_location
+      ) do
+    LocationSource.copy_location(state, path, line + 1)
+  end
+
   @doc "The start of a two-key drawer binding (`]q`) the drawer is waiting to finish, or nil."
   @spec awaited_key(EditorState.t()) :: Minga.Keymap.Bindings.node_t() | nil
-  def awaited_key(%EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell}}),
-    do: TraditionalState.drawers(shell).prefix
-
-  def awaited_key(%EditorState{}), do: nil
+  def awaited_key(%EditorState{} = state), do: GroupedDrawer.awaited_key(state)
 
   @doc "Remembers the start of a two-key drawer binding, or clears it with nil."
   @spec await_key(EditorState.t(), Minga.Keymap.Bindings.node_t() | nil) :: EditorState.t()
-  def await_key(%EditorState{} = state, prefix),
-    do: update(state, &TraditionalState.await_drawer_key(&1, prefix))
+  def await_key(%EditorState{} = state, prefix), do: GroupedDrawer.await_key(state, prefix)
+
+  @spec resolve_act_index(
+          QuickfixDrawer.t(),
+          Quickfix.t(),
+          :selected | {:index, Quickfix.id(), non_neg_integer()}
+        ) :: non_neg_integer() | nil
+  defp resolve_act_index(drawer, list, :selected), do: QuickfixDrawer.selected(drawer, list)
+
+  defp resolve_act_index(_drawer, %Quickfix{id: id}, {:index, id, index})
+       when is_integer(index) and index >= 0,
+       do: index
+
+  defp resolve_act_index(_drawer, _list, _stale), do: nil
+
+  @spec open_inline_ask(EditorState.t(), Quickfix.entry()) :: EditorState.t()
+  defp open_inline_ask(
+         %{workspace: %{buffers: %{active: buffer}}} = state,
+         {path, {line, _col}, _target}
+       )
+       when is_pid(buffer) do
+    line_text =
+      try do
+        Buffer.content_on_lines(buffer, line, line)
+      catch
+        :exit, _gone -> ""
+      end
+
+    header = "Quickfix item at #{Path.basename(path)}:#{line + 1}"
+    context = if line_text == "", do: header, else: header <> "\n\n" <> line_text
+    InlineAsk.open_with_context(state, buffer, line, {line, line}, context)
+  end
+
+  defp open_inline_ask(state, _entry), do: state
 
   @spec visit(EditorState.t(), Quickfix.id(), non_neg_integer()) :: EditorState.t()
   defp visit(state, id, index) do

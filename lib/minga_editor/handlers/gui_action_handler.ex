@@ -19,6 +19,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow
   alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.ModelineInspection
   alias MingaEditor.Shell.Traditional.Observatory, as: ObservatoryState
@@ -276,6 +277,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
       {"visit", row} when row > 0 ->
         DiagnosticsDrawerWorkflow.click(state, offer, {:visit, row})
 
+      {"act_menu", row} when row > 0 ->
+        DiagnosticsDrawerWorkflow.click(state, offer, {:act_menu, row})
+
       {"lsp_restart", 0} ->
         DiagnosticsDrawerWorkflow.click(state, offer, {:remedy, :lsp_restart})
 
@@ -293,14 +297,13 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp dispatch_action(state, {:surface_action, 1, offer, action_id, row_id}) do
     case {action_id, row_id} do
       {"close", 0} ->
-        MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow.click(state, offer, :close)
+        QuickfixDrawerWorkflow.click(state, offer, :close)
 
       {"visit", row} when row > 0 ->
-        MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow.click(
-          state,
-          offer,
-          {:visit, row - 1}
-        )
+        QuickfixDrawerWorkflow.click(state, offer, {:visit, row - 1})
+
+      {"act_menu", row} when row > 0 ->
+        QuickfixDrawerWorkflow.click(state, offer, {:act_menu, row - 1})
 
       _unknown ->
         state
@@ -1960,6 +1963,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp output_surface_action(action_id, 0), do: Map.get(@output_unit_actions, action_id)
   defp output_surface_action("visit", row) when row > 0, do: {:visit, row}
   defp output_surface_action("select", row) when row > 0, do: {:select, row}
+  defp output_surface_action("act_menu", row) when row > 0, do: {:act_menu, row}
   defp output_surface_action("toggle_level", index) when index in 0..3, do: {:toggle_level, index}
 
   defp output_surface_action("toggle_subsystem", index) when index in 0..7,

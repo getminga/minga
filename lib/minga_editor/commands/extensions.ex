@@ -105,6 +105,15 @@ defmodule MingaEditor.Commands.Extensions do
     PickerUI.open(state, MingaEditor.UI.Picker.ExtensionSource)
   end
 
+  @doc "Starts an asynchronous update check for a single installed extension."
+  @spec check_single_update(state(), atom()) :: state()
+  def check_single_update(state, name) when is_atom(name) do
+    alias Minga.Extension.Updater
+
+    Task.start(fn -> Updater.check_single(name) end)
+    NoticeWorkflow.publish(state, "Checking #{name} for updates...")
+  end
+
   @doc "Queues an update check result, opening confirmation only if it can take focus."
   @spec offer_updates(state(), [ExtensionConfirmState.update_entry()]) :: state()
   def offer_updates(%EditorState{} = state, updates) do

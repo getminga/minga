@@ -316,9 +316,21 @@ When nothing matches, the picker says so and offers its next steps as rows in th
 | `j` / `k` | Move the highlight |
 | `↩` | Jump to the item; the drawer stays open |
 | `]q` / `[q` | Next / previous item, also after the drawer closes |
+| `g.` | Act menu on the selected item: Open (`↩`), Open in split, Ask Minga about this, Copy `file:line` (also on right-click) |
 | `:cdo` / `:cfdo` | Run a command on every item or file (hints in which-key) |
 | `q`, `esc` | Close |
 | `⌃W j` | From the file, return to the drawer after a jump, as in Vim |
+
+## Bottom drawer act menus (`g.` / right-click)
+
+Pressing `g.` on the selected row or right-clicking any row in a bottom drawer opens the shared act menu for that row. Pressing `g.` or right-clicking an empty drawer or section header does nothing.
+
+| Drawer | Opening key | Act menu actions |
+|---|---|---|
+| Diagnostics (`SPC c x`) | `g.` / right-click | Open (`↩`), Open in split, Fix (when an LSP client is attached), Ask Minga to fix, Copy message, Copy `file:line` |
+| Quickfix (`SPC s q`) | `g.` / right-click | Open (`↩`), Open in split, Ask Minga about this, Copy `file:line` |
+| Extensions (`SPC h e l`) | `g.` / right-click | Show output (`o`), Retry install (when failed, `r`), Check for updates (when installed), Open config (`e`) |
+| Messages / Output (`SPC b m`, `SPC b W`) | `g.` / right-click | Copy message (`↩`), Filter by `<source>` (when the row has a source) |
 
 ## Bare keys in other special buffers
 

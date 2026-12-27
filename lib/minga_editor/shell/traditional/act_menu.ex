@@ -33,6 +33,11 @@ defmodule MingaEditor.Shell.Traditional.ActMenu do
           | {:approval, MingaAgent.ToolApproval.Target.t()}
           | {:task, String.t(), {pid(), MingaAgent.ToolApproval.Target.t(), pos_integer()} | nil}
           | {:sessions_sidebar, String.t(), map()}
+          | {:diagnostics_drawer, pos_integer(), pos_integer()}
+          | {:quickfix_drawer, pos_integer(), non_neg_integer(), MingaEditor.Quickfix.entry()}
+          | {:extensions_drawer, pos_integer(), pos_integer(), atom(),
+             MingaEditor.Shell.Traditional.ExtensionsDrawer.group()}
+          | {:output_drawer, pos_integer(), pos_integer(), pos_integer()}
           | {:inline_object, pid(), pos_integer()}
   @type action ::
           {:command, atom()}
@@ -69,6 +74,11 @@ defmodule MingaEditor.Shell.Traditional.ActMenu do
           | {:task_approval, MingaAgent.Session.approval_decision()}
           | {:sessions_sidebar, atom()}
           | {:home, atom()}
+          | {:diagnostics_drawer,
+             :open | :open_in_split | :fix | :ask | :copy_message | :copy_location}
+          | {:quickfix_drawer, :open | :open_in_split | :ask | :copy_location}
+          | {:extensions_drawer, :show_output | :retry | :check_updates | :open_config}
+          | {:output_drawer, :copy_message | :filter_source}
   @type choice ::
           {String.t(), String.t(), String.t(), String.t(), String.t(), boolean(), action()}
   @type entry :: {Row.t(), action()}

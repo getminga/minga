@@ -56,9 +56,13 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.ActMenu
   alias MingaEditor.Shell.Traditional.CodeHoverWorkflow
+  alias MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow
   alias MingaEditor.Shell.Traditional.HoverPopupWorkflow
   alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow
   alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.Shell.Traditional.TasksDrawerWorkflow
@@ -1415,6 +1419,18 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
       home_target_matches?(target, resolve_home_target(state, item_id))
   end
 
+  defp source_current?(state, {:diagnostics_drawer, offer_id, row_id}, _snapshot),
+    do: DiagnosticsDrawerWorkflow.act_source_current?(state, offer_id, row_id)
+
+  defp source_current?(state, {:quickfix_drawer, list_id, index, entry}, _snapshot),
+    do: QuickfixDrawerWorkflow.act_source_current?(state, list_id, index, entry)
+
+  defp source_current?(state, {:extensions_drawer, offer, row_id, name, group}, _snapshot),
+    do: ExtensionsDrawerWorkflow.act_source_current?(state, offer, row_id, name, group)
+
+  defp source_current?(state, {:output_drawer, offer, stream_instance, row_id}, _snapshot),
+    do: OutputDrawerWorkflow.act_source_current?(state, offer, stream_instance, row_id)
+
   defp source_current?(_state, _source, _snapshot), do: false
 
   @spec home_target_matches?(ActMenu.home_target(), ActMenu.home_target() | nil) :: boolean()
@@ -1637,6 +1653,38 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
       _ -> NoticeWorkflow.publish(state, "The clipboard has no text")
     end
   end
+
+  defp perform(
+         state,
+         {:diagnostics_drawer, offer_id, row_id},
+         {:diagnostics_drawer, action},
+         _snapshot
+       ),
+       do: DiagnosticsDrawerWorkflow.run_act_menu_action(state, offer_id, row_id, action)
+
+  defp perform(
+         state,
+         {:quickfix_drawer, list_id, index, entry},
+         {:quickfix_drawer, action},
+         _snapshot
+       ),
+       do: QuickfixDrawerWorkflow.run_act_menu_action(state, list_id, index, entry, action)
+
+  defp perform(
+         state,
+         {:extensions_drawer, offer, row_id, name, _group},
+         {:extensions_drawer, action},
+         _snapshot
+       ),
+       do: ExtensionsDrawerWorkflow.run_act_menu_action(state, offer, row_id, name, action)
+
+  defp perform(
+         state,
+         {:output_drawer, offer, stream_instance, row_id},
+         {:output_drawer, action},
+         _snapshot
+       ),
+       do: OutputDrawerWorkflow.run_act_menu_action(state, offer, stream_instance, row_id, action)
 
   @spec finish_selection_action(State.t(), Tab.id() | nil, Minga.Mode.state()) :: State.t()
   defp finish_selection_action(state, tab_id, visual) do
