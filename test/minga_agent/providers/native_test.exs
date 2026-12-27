@@ -3116,7 +3116,7 @@ defmodule MingaAgent.Providers.NativeTest do
       # Reset waits for registered workers to stop. A refused worker can still complete.
       assert :ok = Native.new_session(pid)
       send(worker.pid, gate)
-      assert Task.await(worker) == :completed
+      assert Task.await(worker, wait_timeout()) == :completed
     end
 
     test "an abort for a replaced request leaves the replacement's tools running", %{tmp_dir: dir} do
