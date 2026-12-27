@@ -15,6 +15,23 @@ defmodule MingaAgent.ToolApprovalTest do
   alias MingaAgent.ToolApproval.Preview
   alias MingaAgent.Tools
 
+  setup_all do
+    %{artifact_store: store} =
+      RetainedContextFixture.new(Minga.Test.TempDir.create!(), "approval-source")
+
+    # Approval consumes a revision, not the artifact. Keep the real capture path,
+    # but give each capture its own delivery in one private store for the module.
+    capture_revision = fn context, path ->
+      id = Integer.to_string(System.unique_integer([:positive]))
+      context = Context.for_tool_call(context, store, "approval", id)
+      {context, path} = Context.for_path(context, path)
+      assert {:ok, %Output{revision: revision}} = Context.capture_file(context, path)
+      Revision.token(revision)
+    end
+
+    %{capture_revision: capture_revision}
+  end
+
   describe "build_preview/2" do
     test "builds command preview for shell tools" do
       preview = ToolApproval.build_preview("shell", %{"command" => "rm -rf tmp/build"})
@@ -62,7 +79,8 @@ defmodule MingaAgent.ToolApprovalTest do
       end
     end
 
-    test "relative writes show the live source in their own project, even with the same filename" do
+    test "relative writes show the live source in their own project, even with the same filename",
+         %{capture_revision: capture_revision} do
       {first, path} = edit_target("first disk\n")
       {second, ^path} = edit_target("second disk\n")
 
@@ -73,7 +91,6 @@ defmodule MingaAgent.ToolApprovalTest do
 
       args = %{"path" => path, "mode" => "replace", "content" => "new\n"}
 
-      capture_revision = revision_probe(first)
       first_args = Map.put(args, "expected_revision", capture_revision.(first, path))
       second_args = Map.put(args, "expected_revision", capture_revision.(second, path))
       first_preview = ToolApproval.build_preview("write_file", first_args, first)
@@ -106,7 +123,8 @@ defmodule MingaAgent.ToolApprovalTest do
 
     for route <- [:project, :buffer] do
       @route route
-      test "a stale #{@route} revision cannot publish the current live file" do
+      test "a stale #{@route} revision cannot publish the current live file",
+           %{capture_revision: capture_revision} do
         root = Minga.Test.TempDir.create!()
         path = "source.txt"
         absolute = Path.join(root, path)
@@ -115,8 +133,6 @@ defmodule MingaAgent.ToolApprovalTest do
 
         context =
           if @route == :project, do: project_context(root), else: Context.new(project_root: root)
-
-        capture_revision = revision_probe(context)
 
         args = %{
           "path" => path,
@@ -144,7 +160,8 @@ defmodule MingaAgent.ToolApprovalTest do
       end
     end
 
-    test "a protected destination does not publish an otherwise valid diff" do
+    test "a protected destination does not publish an otherwise valid diff",
+         %{capture_revision: capture_revision} do
       context = project_context()
       path = ".git/config"
       absolute = Path.join(context.project_root, path)
@@ -155,7 +172,7 @@ defmodule MingaAgent.ToolApprovalTest do
         "path" => path,
         "mode" => "replace",
         "content" => "replacement",
-        "expected_revision" => revision(context, path)
+        "expected_revision" => capture_revision.(context, path)
       }
 
       assert %Preview{kind: :target, lines: lines} =
@@ -164,7 +181,8 @@ defmodule MingaAgent.ToolApprovalTest do
       assert lines == ["file: .git/config", "No diff is available: git metadata"]
     end
 
-    test "an unopened disk file cannot supply a diff for an open-buffer-only route" do
+    test "an unopened disk file cannot supply a diff for an open-buffer-only route",
+         %{capture_revision: capture_revision} do
       {context, path} = edit_target("existing text")
       buffer_only = Context.new(project_root: context.project_root)
 
@@ -172,7 +190,7 @@ defmodule MingaAgent.ToolApprovalTest do
         "path" => path,
         "mode" => "replace",
         "content" => "replacement",
-        "expected_revision" => revision(buffer_only, path)
+        "expected_revision" => capture_revision.(buffer_only, path)
       }
 
       assert %Preview{kind: :target, lines: lines} =
@@ -181,7 +199,8 @@ defmodule MingaAgent.ToolApprovalTest do
       assert lines == ["file: #{path}", "No diff is available: editable view unavailable"]
     end
 
-    test "a write approved through a live buffer cannot follow a retargeted alias" do
+    test "a write approved through a live buffer cannot follow a retargeted alias",
+         %{capture_revision: capture_revision} do
       root = Minga.Test.TempDir.create!()
       first = Path.join(root, "first.txt")
       second = Path.join(root, "second.txt")
@@ -196,7 +215,7 @@ defmodule MingaAgent.ToolApprovalTest do
         "path" => link,
         "mode" => "replace",
         "content" => "updated",
-        "expected_revision" => revision(context, link)
+        "expected_revision" => capture_revision.(context, link)
       }
 
       assert {%Preview{kind: :diff}, {:ok, target}} =
@@ -218,7 +237,8 @@ defmodule MingaAgent.ToolApprovalTest do
 
     for route <- [:project, :buffer] do
       @route route
-      test "a retargeted buffer cannot disclose loaded bytes in a #{@route} diff" do
+      test "a retargeted buffer cannot disclose loaded bytes in a #{@route} diff",
+           %{capture_revision: capture_revision} do
         root = Minga.Test.TempDir.create!()
         first = Path.join(root, "first.txt")
         second = Path.join(root, "second.txt")
@@ -231,7 +251,7 @@ defmodule MingaAgent.ToolApprovalTest do
         context =
           if @route == :project, do: project_context(root), else: Context.new(project_root: root)
 
-        args = replace_args(context, link, "proposed text")
+        args = replace_args(capture_revision, context, link, "proposed text")
 
         File.rm!(link)
         File.ln_s!(Path.basename(second), link)
@@ -248,7 +268,8 @@ defmodule MingaAgent.ToolApprovalTest do
       end
     end
 
-    test "admission refuses a buffer that loaded another backing after the diff was offered" do
+    test "admission refuses a buffer that loaded another backing after the diff was offered",
+         %{capture_revision: capture_revision} do
       root = Minga.Test.TempDir.create!()
       first = Path.join(root, "first.txt")
       second = Path.join(root, "second.txt")
@@ -258,7 +279,7 @@ defmodule MingaAgent.ToolApprovalTest do
       File.ln_s!(Path.basename(first), link)
       buffer = start_supervised!({Buffer.Process, file_path: link})
       context = project_context(root)
-      args = replace_args(context, link, "proposed text")
+      args = replace_args(capture_revision, context, link, "proposed text")
       write = approved_callback(context, "write_file", args)
 
       File.rm!(link)
@@ -276,7 +297,8 @@ defmodule MingaAgent.ToolApprovalTest do
 
     for release <- [:undo, :reload, :save, :force_save, :identical_replacement] do
       @release release
-      test "a parked approval released by #{@release} only follows a proven save" do
+      test "a parked approval released by #{@release} only follows a proven save",
+           %{capture_revision: capture_revision} do
         path = "source.txt"
         root = Minga.Test.TempDir.create!()
         file = Path.join(root, path)
@@ -296,7 +318,7 @@ defmodule MingaAgent.ToolApprovalTest do
 
         args = %{
           "path" => path,
-          "expected_revision" => revision(context, path),
+          "expected_revision" => capture_revision.(context, path),
           "edits" => [%{"old_text" => "base", "new_text" => "approved"}]
         }
 
@@ -351,7 +373,7 @@ defmodule MingaAgent.ToolApprovalTest do
             assert message =~ "write target"
             assert File.stat!(file).inode == replacement_inode
 
-            fresh = replace_args(context, path, "fresh approval\n")
+            fresh = replace_args(capture_revision, context, path, "fresh approval\n")
             fresh_write = approved_callback(context, "write_file", fresh)
             assert {:ok, _receipt} = fresh_write.(fresh)
             assert File.read!(file) == "fresh approval\n"
@@ -365,7 +387,8 @@ defmodule MingaAgent.ToolApprovalTest do
       end
     end
 
-    test "an approved replacement does not overwrite a file replaced while staging" do
+    test "an approved replacement does not overwrite a file replaced while staging",
+         %{capture_revision: capture_revision} do
       {context, path} = edit_target("base\n")
       file = Path.join(context.project_root, path)
 
@@ -377,7 +400,7 @@ defmodule MingaAgent.ToolApprovalTest do
            persistence_file_system_options: [open_controller: self()]}
         )
 
-      args = replace_args(context, path, "approved\n")
+      args = replace_args(capture_revision, context, path, "approved\n")
       write = approved_callback(context, "write_file", args)
       writer = Task.async(fn -> write.(args) end)
       assert_receive {:local_save_temp_opened, ^buffer, temporary}
@@ -396,7 +419,8 @@ defmodule MingaAgent.ToolApprovalTest do
       refute File.exists?(temporary)
     end
 
-    test "an approved replacement keeps an intervening in-place edit at commit" do
+    test "an approved replacement keeps an intervening in-place edit at commit",
+         %{capture_revision: capture_revision} do
       {context, path} = edit_target("base\n")
       file = Path.join(context.project_root, path)
 
@@ -408,7 +432,7 @@ defmodule MingaAgent.ToolApprovalTest do
            persistence_file_system_options: [open_controller: self()]}
         )
 
-      args = replace_args(context, path, "approved\n")
+      args = replace_args(capture_revision, context, path, "approved\n")
       write = approved_callback(context, "write_file", args)
       writer = Task.async(fn -> write.(args) end)
       assert_receive {:local_save_temp_opened, ^buffer, temporary}
@@ -506,9 +530,10 @@ defmodule MingaAgent.ToolApprovalTest do
       assert Enum.drop(preview.numbers, 4_999) == [4_999, 0]
     end
 
-    test "edit previews number the original and edited file even when a later edit inserts above an earlier one" do
+    test "edit previews number the original and edited file even when a later edit inserts above an earlier one",
+         %{capture_revision: capture_revision} do
       {context, path} = edit_target("one\ntwo\nthree\nfour\n")
-      expected_revision = revision(context, path)
+      expected_revision = capture_revision.(context, path)
 
       for {edits, numbered_lines, counts} <- [
             {[
@@ -537,12 +562,13 @@ defmodule MingaAgent.ToolApprovalTest do
       end
     end
 
-    test "an edit with an empty old text shows the append where the mutation will place it" do
+    test "an edit with an empty old text shows the append where the mutation will place it",
+         %{capture_revision: capture_revision} do
       {context, path} = edit_target("one\ntwo")
 
       args = %{
         "path" => path,
-        "expected_revision" => revision(context, path),
+        "expected_revision" => capture_revision.(context, path),
         "edits" => [
           %{"old_text" => "one", "new_text" => "1"},
           %{"old_text" => "", "new_text" => "three"}
@@ -640,12 +666,13 @@ defmodule MingaAgent.ToolApprovalTest do
              ]
     end
 
-    test "a batch that edits its own inserted bytes does not show a prepared diff" do
+    test "a batch that edits its own inserted bytes does not show a prepared diff",
+         %{capture_revision: capture_revision} do
       {context, path} = edit_target("one\ntwo\n")
 
       args = %{
         "path" => path,
-        "expected_revision" => revision(context, path),
+        "expected_revision" => capture_revision.(context, path),
         "edits" => [
           %{"old_text" => "one", "new_text" => "first"},
           %{"old_text" => "first", "new_text" => "changed"}
@@ -719,7 +746,7 @@ defmodule MingaAgent.ToolApprovalTest do
       assert left_out == "… 1000 more characters are not shown"
     end
 
-    test "previews every exact edit in the ordered batch" do
+    test "previews every exact edit in the ordered batch", %{capture_revision: capture_revision} do
       {context, path} = edit_target("old\nunchanged\nbefore\n")
 
       preview =
@@ -727,7 +754,7 @@ defmodule MingaAgent.ToolApprovalTest do
           "edit_file",
           %{
             "path" => path,
-            "expected_revision" => revision(context, path),
+            "expected_revision" => capture_revision.(context, path),
             "edits" => [
               %{"old_text" => "old", "new_text" => "new"},
               %{"old_text" => "before", "new_text" => "after"}
@@ -742,7 +769,7 @@ defmodule MingaAgent.ToolApprovalTest do
       assert {preview.added, preview.removed} == {2, 2}
     end
 
-    test "normalizes atom keys inside edit batches" do
+    test "normalizes atom keys inside edit batches", %{capture_revision: capture_revision} do
       {context, path} = edit_target("old\n")
 
       preview =
@@ -750,7 +777,7 @@ defmodule MingaAgent.ToolApprovalTest do
           "edit_file",
           %{
             path: path,
-            expected_revision: revision(context, path),
+            expected_revision: capture_revision.(context, path),
             edits: [%{old_text: "old", new_text: "new"}]
           },
           context
@@ -1140,12 +1167,12 @@ defmodule MingaAgent.ToolApprovalTest do
     Spec.build_callback(tool, Context.bind_file_approval(context, binding))
   end
 
-  defp replace_args(context, path, content) do
+  defp replace_args(capture_revision, context, path, content) do
     %{
       "path" => path,
       "mode" => "replace",
       "content" => content,
-      "expected_revision" => revision(context, path)
+      "expected_revision" => capture_revision.(context, path)
     }
   end
 
@@ -1161,20 +1188,5 @@ defmodule MingaAgent.ToolApprovalTest do
   defp project_context(root \\ Minga.Test.TempDir.create!()) do
     {:ok, view} = ProjectView.direct(root)
     Context.new(project_root: root, project_view: view)
-  end
-
-  defp revision(context, path), do: revision_probe(context).(context, path)
-
-  defp revision_probe(context) do
-    %{artifact_store: store} = RetainedContextFixture.new(context.project_root, "approval-source")
-    calls = :atomics.new(1, [])
-
-    fn context, path ->
-      id = Integer.to_string(:atomics.add_get(calls, 1, 1))
-      context = Context.for_tool_call(context, store, "approval", id)
-      {context, path} = Context.for_path(context, path)
-      assert {:ok, %Output{revision: revision}} = Context.capture_file(context, path)
-      Revision.token(revision)
-    end
   end
 end
