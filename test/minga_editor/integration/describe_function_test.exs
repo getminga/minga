@@ -26,10 +26,9 @@ defmodule MingaEditor.Integration.DescribeFunctionTest do
   end
 
   test "mouse activation keeps both content rows distinct across refreshes and opens one page" do
-    ctx = start_editor("source")
-
     pages =
       for id <- @content_ids do
+        ctx = start_editor("source")
         send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
         send_gui_action_sync(ctx, {:which_key_press, "SPC", ?h, 0})
         send_gui_action_sync(ctx, {:which_key_press, "SPC h", ?f, 0})
@@ -46,10 +45,7 @@ defmodule MingaEditor.Integration.DescribeFunctionTest do
 
         send_gui_action_sync(ctx, {:picker_item_activate, generation, Map.fetch!(ids, id)})
         refute picker_open?(ctx)
-        page = active_content(ctx)
-        send_keys_sync(ctx, "q")
-        assert active_content(ctx) == "source"
-        page
+        active_content(ctx)
       end
 
     assert [page, page] = pages

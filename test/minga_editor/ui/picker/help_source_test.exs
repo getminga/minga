@@ -7,6 +7,14 @@ defmodule MingaEditor.UI.Picker.HelpSourceTest do
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.HelpSource
 
+  defmodule UndocumentedHelpSample do
+    @moduledoc false
+
+    @doc false
+    @spec no_doc() :: :ok
+    def no_doc, do: :ok
+  end
+
   describe "candidates/1" do
     test "builds sorted module and function candidates from supplied exports" do
       items = HelpSource.candidates_from_exports([{String, [upcase: 1]}, {Enum, [map: 2]}])
@@ -23,11 +31,6 @@ defmodule MingaEditor.UI.Picker.HelpSourceTest do
     end
 
     test "enrich/1 populates first-line moduledoc and doc summaries and falls back cleanly" do
-      defmodule UndocumentedHelpSample do
-        @spec no_doc() :: :ok
-        def no_doc, do: :ok
-      end
-
       items =
         HelpSource.candidates_from_exports([
           {Enum, [map: 2]},
