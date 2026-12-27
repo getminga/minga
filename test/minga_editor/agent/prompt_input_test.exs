@@ -1235,6 +1235,16 @@ defmodule MingaEditor.Agent.PromptInputTest do
     end
   end
 
+  test "redundant agent_prompt_fit with unchanged columns, rows, and wrap metrics does not reinstall the panel" do
+    {state, _regular} = prompt_state("draft")
+    {state, _output, _model, _lease, _registry} = present(state, 10, 305)
+    fitted = GuiActionHandler.dispatch(state, {:agent_prompt_fit, 65_534, 305, 41, 27})
+    assert fitted.workspace.agent_ui.panel.prompt_viewport.fit == {41, 8}
+
+    # Same fit with a newer retained generation (as sent after edits) is a no-op.
+    assert PromptInput.fit(fitted, 65_534, 305, 41, 27) === fitted
+  end
+
   test "fit survives edits to its owner and scrolling is bounded without draft or cursor writes" do
     {state, _regular} = prompt_state(String.duplicate("x", 61))
     prompt = state.workspace.agent_ui.panel.prompt_buffer

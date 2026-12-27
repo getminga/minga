@@ -148,17 +148,27 @@ defmodule MingaEditor.Agent.PromptInput do
   def fit(state, window_id, generation, columns, rows, wrap_metrics)
       when columns > 0 and columns <= 0xFFFF and rows > 0 and rows <= 0xFFFF do
     case admit(state, window_id, generation, :fit) do
-      {:ok, panel, _id} ->
-        if fits_resource_policy?(state, rows),
-          do: install_panel(state, Panel.fit_prompt(panel, columns, rows, wrap_metrics)),
-          else: state
-
-      {:error, _reason} ->
-        state
+      {:ok, panel, _id} -> apply_fit(state, panel, columns, rows, wrap_metrics)
+      {:error, _reason} -> state
     end
   end
 
   def fit(state, _window_id, _generation, _columns, _rows, _wrap_metrics), do: state
+
+  @spec apply_fit(
+          state(),
+          Panel.t(),
+          pos_integer(),
+          pos_integer(),
+          Minga.Core.WidthOracle.Proportional.t() | nil
+        ) :: state()
+  defp apply_fit(state, panel, columns, rows, wrap_metrics) do
+    fitted = Panel.fit_prompt(panel, columns, rows, wrap_metrics)
+
+    if fits_resource_policy?(state, rows) and fitted.prompt_viewport != panel.prompt_viewport,
+      do: install_panel(state, fitted),
+      else: state
+  end
 
   @spec scroll(state(), pos_integer(), pos_integer(), integer()) :: state()
   def scroll(state, window_id, generation, delta) do
