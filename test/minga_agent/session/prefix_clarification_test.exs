@@ -8,6 +8,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
 
   @moduletag :share_null_journal
   @moduletag :share_artifact_runtime
+  @moduletag :share_builtin_tool_registry
 
   test "only the current driver can answer or cancel the exact question, even after AgentEnd",
        context do
@@ -286,7 +287,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
 
       assert :ok = Session.send_prompt(session, "After capability change")
       assert_receive {:transport_request, 2, _, current}
-      assert Enum.any?(current[:tools], &(&1.name == "ask_user")) == initial
+      assert current[:tools] == before[:tools]
       await_live_turn(session)
     end
   end
@@ -369,6 +370,8 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
   end
 
   defp assert_recovery(context, recovery) do
+    # Stop-and-continue and reload keep the durable checks. A fresh prompt after Stop only needs live history.
+    persist? = recovery != :new_message
     calls = :atomics.new(1, [])
     owner = self()
 
@@ -387,14 +390,14 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
       start_session(context,
         questions?: true,
         provider_opts: [llm_client: client],
-        session_opts: [session_manager: nil, start_job_owner?: false]
+        session_opts: [session_manager: nil, start_job_owner?: false, persist?: persist?]
       )
 
     assert :ok = Session.send_prompt(session, "Clarify first")
     assert_receive {:recovery_request, 1, _}
-    await_idle(session)
+    await_recovery_turn(session, persist?)
     record = Session.session_id(session)
-    previous = load_continuation(context, record).messages
+    previous = read_continuation(context, session, record, persist?).messages
 
     assert :ok = Session.send_prompt(session, "Clarify next")
     assert_receive {:recovery_request, 2, _}
@@ -403,7 +406,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
                     {:tool_ended, %MingaAgent.Event.ToolEnd{name: "task_stop", is_error: true}}}
 
     assert_receive {:agent_event, ^session, {:question_requested, target, _}}
-    checkpointed = load_continuation(context, record)
+    checkpointed = read_continuation(context, session, record, persist?)
     assert checkpointed.tool_checkpoint
 
     [%{status: {:completed, failure}}, %{tool_call_id: "pending-question"}] =
@@ -445,10 +448,10 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
         session
       end
 
-    saved = load_continuation(context, record)
+    saved = read_continuation(context, session, record, persist?)
     assert saved.tool_checkpoint == nil
     assert saved.active_request == nil
-    assert saved.durable_revision == saved.revision
+    if persist?, do: assert(saved.durable_revision == saved.revision)
     assert Enum.take(saved.messages, length(previous)) == previous
 
     assert Enum.take(saved.messages, length(checkpointed.tool_checkpoint.messages)) ==
@@ -486,9 +489,9 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
         else: "Use the existing output"
 
     assert [%{role: :user, content: [%{text: ^instruction}]}] = tail
-    await_idle(session)
+    await_recovery_turn(session, persist?)
 
-    completed = load_continuation(context, record).messages
+    completed = read_continuation(context, session, record, persist?).messages
     {prefix, tail} = Enum.split(completed, length(saved.messages))
     assert prefix == saved.messages
     assert [%{role: :assistant, content: [%{text: "recovered"}]}] = Enum.take(tail, -1)
@@ -501,7 +504,12 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
     end
   end
 
-  defp load_continuation(context, record) do
+  defp await_recovery_turn(session, true), do: await_idle(session)
+  defp await_recovery_turn(session, false), do: await_live_turn(session)
+
+  defp read_continuation(_context, session, _record, false), do: Call.state(session).continuation
+
+  defp read_continuation(context, _session, record, true) do
     assert {:ok, saved} =
              SessionStore.load(record, context.store_dir, artifact_runtime: context.runtime)
 

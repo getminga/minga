@@ -54,11 +54,17 @@ defmodule MingaAgent.Test.PrefixSessionCase do
         ArtifactRuntimeCase.start_artifact_runtime(Path.join(fixture_dir, "artifacts"))
       end
 
+    shared_registry =
+      if context[:share_builtin_tool_registry] do
+        start_tool_registry(System.unique_integer([:positive]))
+      end
+
     %{
       credential_opts: credential_opts,
       resolver_opts: resolver_opts,
       shared_journal: shared_journal,
-      shared_artifact_runtime: shared_artifact_runtime
+      shared_artifact_runtime: shared_artifact_runtime,
+      shared_registry: shared_registry
     }
   end
 
@@ -76,8 +82,7 @@ defmodule MingaAgent.Test.PrefixSessionCase do
     options_child = {:options, suffix}
     options = start_supervised!({Options, options_opts}, id: options_child)
     assert {:ok, :none} = Options.set(options_name, :agent_tool_approval, :none)
-    registry = unique_name("Tools", suffix)
-    start_supervised!({ToolRegistry, name: registry})
+    registry = context.shared_registry || start_tool_registry(suffix)
     journal = journal_for_case(context, dir, suffix)
 
     runtime =
@@ -101,6 +106,12 @@ defmodule MingaAgent.Test.PrefixSessionCase do
       store_dir: Path.join(dir, "records"),
       suffix: suffix
     }
+  end
+
+  defp start_tool_registry(suffix) do
+    name = unique_name("Tools", suffix)
+    start_supervised!({ToolRegistry, name: name})
+    name
   end
 
   defp journal_for_case(%{with_event_log: true}, dir, suffix) do

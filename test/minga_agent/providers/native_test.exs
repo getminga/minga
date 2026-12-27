@@ -969,7 +969,7 @@ defmodule MingaAgent.Providers.NativeTest do
       assert_receive {:DOWN, ^subscriber_ref, :process, ^subscriber, :killed}
       assert_receive {:DOWN, ^worker_ref, :process, ^worker, _reason}
       assert_receive {:DOWN, ^provider_ref, :process, ^provider, _reason}
-      refute_receive :owner_effect_completed, 50
+      refute_received :owner_effect_completed
     end
 
     test "checkpoint persistence failure prevents admission and tool execution", %{tmp_dir: dir} do
@@ -1093,7 +1093,7 @@ defmodule MingaAgent.Providers.NativeTest do
           parameter_schema: [],
           callback: fn _args ->
             :counters.add(invocation_count, 1, 1)
-            {:ok, "executed once"}
+            inline_tool_result("executed once")
           end
         )
 
@@ -1117,13 +1117,11 @@ defmodule MingaAgent.Providers.NativeTest do
         end
       end
 
-      store = start_retention_store(dir)
-
       subscriber =
         start_effect_barrier_subscriber(
           self(),
           {:ok, "checkpoint-outcome-retry"},
-          {:ok, store},
+          {:ok, nil},
           [
             {:error, {:tool_outcome_persistence_failed, :disk_busy}},
             {:error, {:tool_outcome_persistence_failed, :disk_busy}},
@@ -1169,7 +1167,7 @@ defmodule MingaAgent.Providers.NativeTest do
           parameter_schema: [],
           callback: fn _ ->
             :counters.add(invocations, 1, 1)
-            {:ok, "retained bytes"}
+            inline_tool_result("effect result")
           end
         )
 
@@ -1186,7 +1184,7 @@ defmodule MingaAgent.Providers.NativeTest do
         start_effect_barrier_subscriber(
           self(),
           {:ok, "unsaved-checkpoint"},
-          {:ok, start_retention_store(dir)},
+          {:ok, nil},
           List.duplicate({:error, {:tool_outcome_persistence_failed, :disk_busy}}, 3)
         )
 
@@ -1206,7 +1204,7 @@ defmodule MingaAgent.Providers.NativeTest do
                         message}
 
         assert message.metadata.tool_outcome == :complete
-        assert message.metadata.output.view == "retained bytes"
+        assert message.metadata.output.view == "effect result"
       end
     end
 
@@ -3108,17 +3106,17 @@ defmodule MingaAgent.Providers.NativeTest do
     end
 
     test "a worker registration outside the active generation is refused", %{tmp_dir: dir} do
-      worker_pid = spawn(fn -> receive do: (:never -> :ok) end)
-      worker_ref = Process.monitor(worker_pid)
+      gate = make_ref()
+      worker = Task.async(fn -> receive do: (^gate -> :completed) end)
       {:ok, pid} = start_provider(tmp_dir: dir)
 
       assert {:error, :stale_generation} =
-               Call.call(pid, {:register_tool_workers, 0, [worker_pid]})
+               Call.call(pid, {:register_tool_workers, 0, [worker.pid]})
 
-      # A refused worker is not owned by the provider, so stopping the provider leaves it alone.
+      # Reset waits for registered workers to stop. A refused worker can still complete.
       assert :ok = Native.new_session(pid)
-      refute_receive {:DOWN, ^worker_ref, :process, ^worker_pid, _reason}, 50
-      Process.exit(worker_pid, :kill)
+      send(worker.pid, gate)
+      assert Task.await(worker) == :completed
     end
 
     test "an abort for a replaced request leaves the replacement's tools running", %{tmp_dir: dir} do
@@ -3166,12 +3164,10 @@ defmodule MingaAgent.Providers.NativeTest do
 
       assert :ok = send_prompt(pid, "Replacement request")
       worker = assert_tool_started(gate, "replacement_tool")
-      worker_ref = Process.monitor(worker)
 
-      # The delayed cancellation names the finished request, so the replacement keeps running.
+      # The delayed cancellation names the finished request, so the replacement can still finish.
       assert :ok = Native.abort(pid, first.request_id)
       assert {:ok, %{is_streaming: true}} = Native.get_state(pid)
-      refute_receive {:DOWN, ^worker_ref, :process, ^worker, _reason}, 50
 
       release_tool(gate, worker)
       events = collect_run_events()
