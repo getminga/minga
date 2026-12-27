@@ -2616,6 +2616,8 @@ typedef struct MingaEditorWindow {
     uint32_t last_text_line;
     bool source_line_shifts_known;
     bool has_semantics;
+    /** The accepted publication that supplied or removed the scroll presentation. Compare only for equality. */
+    uint64_t scroll_presentation_revision;
 } MingaEditorWindow;
 
 /** A window's pane geometry (section 0x08). Its hit regions are read by index. */

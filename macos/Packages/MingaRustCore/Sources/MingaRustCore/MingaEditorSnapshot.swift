@@ -364,6 +364,8 @@ public struct MingaEditorWindow: Sendable, Equatable {
     public let lastTextLine: UInt32
     public let sourceLineShiftsKnown: Bool
     public let hasSemantics: Bool
+    /// The accepted publication that supplied or removed the scroll presentation. Compare only for equality.
+    public let scrollPresentationRevision: UInt64
     public let hiddenRangeCount: Int
     public let searchMatchCount: Int
     public let diagnosticCount: Int
@@ -389,6 +391,7 @@ public struct MingaEditorWindow: Sendable, Equatable {
         lastTextLine = raw.last_text_line
         sourceLineShiftsKnown = raw.source_line_shifts_known
         hasSemantics = raw.has_semantics
+        scrollPresentationRevision = raw.scroll_presentation_revision
         hiddenRangeCount = raw.hidden_range_count
         searchMatchCount = raw.search_match_count
         diagnosticCount = raw.diagnostic_count
