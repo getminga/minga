@@ -279,8 +279,12 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
   def run_act_menu_action(%EditorState{} = state, _offer, row_id, _name, :retry),
     do: retry(state, row_id)
 
-  def run_act_menu_action(%EditorState{} = state, _offer, _row_id, name, :check_updates),
-    do: state |> close() |> ExtensionCommands.check_single_update(name)
+  def run_act_menu_action(%EditorState{} = state, _offer, _row_id, name, :check_updates) do
+    state
+    |> close()
+    |> update(&TraditionalState.blur_drawer/1)
+    |> ExtensionCommands.check_single_update(name)
+  end
 
   def run_act_menu_action(%EditorState{} = state, _offer, _row_id, _name, :open_config),
     do: open_config(state)

@@ -176,6 +176,26 @@ defmodule MingaEditor.Shell.Traditional.DrawerActMenusTest do
       with_menu_cap = press_g_dot(DiagnosticsInput, opened_cap)
       {_menu, _model, cap_rows} = menu_rows(with_menu_cap)
       assert "Fix…" in Enum.map(cap_rows, & &1.label)
+
+      # Two attached clients (first lacks codeActionProvider, second has it):
+      # both the menu and LspActions.code_action_client_for/2 select the capable second client
+      no_cap_first =
+        spawn_link(fn ->
+          LSPMetadata.publish(%{}, :utf16)
+          send(parent, {:published, self()})
+          receive do: (:stop -> :ok)
+        end)
+
+      assert_receive {:published, ^no_cap_first}
+      :ets.insert(sync_table, {ctx.buffer, [no_cap_first, cap_client]})
+
+      opened_two = %{ctx.opened | lsp: %{ctx.opened.lsp | sync_table: sync_table}}
+      assert MingaEditor.LspActions.code_action_client_for(opened_two, ctx.buffer) == cap_client
+      with_menu_two = press_g_dot(DiagnosticsInput, opened_two)
+      {_menu, _model, two_rows} = menu_rows(with_menu_two)
+      assert "Fix…" in Enum.map(two_rows, & &1.label)
+
+      send(no_cap_first, :stop)
       send(cap_client, :stop)
     end
 
@@ -607,6 +627,26 @@ defmodule MingaEditor.Shell.Traditional.DrawerActMenusTest do
       refute ExtensionsDrawerWorkflow.focused?(after_check)
       assert ExtensionsDrawerWorkflow.shown(after_check) == nil
       assert notice_text(after_check) == "Checking installed_ext for updates..."
+
+      # When Extensions was opened over Output, Check for updates still releases drawer focus
+      over_output =
+        ctx.opened
+        |> OutputDrawerWorkflow.open(:messages)
+        |> ExtensionsDrawerWorkflow.open()
+
+      over_drawer = ExtensionsDrawerWorkflow.shown(over_output)
+      over_installed = Enum.find(over_drawer.rows, &(&1.name == :installed_ext))
+
+      over_menu =
+        GuiActionHandler.dispatch(
+          over_output,
+          {:surface_action, 3, over_drawer.offer, "act_menu", over_installed.id}
+        )
+
+      after_over_check = choose_label(over_menu, "Check for updates")
+      refute ExtensionsDrawerWorkflow.focused?(after_over_check)
+      refute TraditionalState.drawers(after_over_check.shell_runtime.state).focused?
+      assert MingaEditor.FocusOwner.document_keyboard?(after_over_check)
 
       # Show output on a background-installed row routes to install output
       ready_menu =

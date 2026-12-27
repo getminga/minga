@@ -5,7 +5,6 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow do
   alias Minga.Clipboard
   alias Minga.Diagnostics
   alias Minga.Diagnostics.Diagnostic
-  alias Minga.LSP.Client.Metadata, as: LSPMetadata
   alias Minga.LSP.SyncServer
   alias MingaEditor.Commands.InlineAsk
   alias MingaEditor.Commands.Lsp, as: LspCommands
@@ -500,22 +499,8 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow do
   @spec code_action_available?(EditorState.t(), pid(), Diagnostics.uri() | nil) :: boolean()
   defp code_action_available?(_state, _buffer, nil), do: false
 
-  defp code_action_available?(state, buffer, _uri) do
-    buffer
-    |> SyncServer.clients_for_buffer(state.lsp.sync_table)
-    |> Enum.any?(&client_supports_code_actions?/1)
-  end
-
-  @spec client_supports_code_actions?(pid()) :: boolean()
-  defp client_supports_code_actions?(client) do
-    case LSPMetadata.get(client) do
-      %LSPMetadata{capabilities: %{"codeActionProvider" => provider}} ->
-        provider == true or is_map(provider)
-
-      _missing_or_unsupported ->
-        false
-    end
-  end
+  defp code_action_available?(state, buffer, _uri),
+    do: LspActions.code_action_client_for(state, buffer) != nil
 
   @spec dispatch_act_action(
           EditorState.t(),
