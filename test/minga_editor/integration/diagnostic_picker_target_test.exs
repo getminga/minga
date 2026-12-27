@@ -6,6 +6,7 @@ defmodule MingaEditor.Integration.DiagnosticPickerTargetTest do
   alias Minga.Diagnostics.Diagnostic
   alias Minga.LSP.SyncServer
   alias MingaEditor.Target
+  alias MingaEditor.UI.Picker.Item.Status
 
   for input <- [:keyboard, :click] do
     @tag :tmp_dir
@@ -55,7 +56,11 @@ defmodule MingaEditor.Integration.DiagnosticPickerTargetTest do
     {:picker, %{picker_ui: %{activation_offer: offer}}} =
       editor_state(ctx).shell_runtime.state.modal
 
-    [{id, 0, %{label: "E 2:2  origin only"}}] = offer.items
+    [
+      {id, 0,
+       %{label: "origin only", description: "2:2", status: %Status{tone: :error, text: "error"}}}
+    ] =
+      offer.items
 
     %Target{
       surface: :picker,

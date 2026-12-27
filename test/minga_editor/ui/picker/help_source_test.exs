@@ -19,6 +19,7 @@ defmodule MingaEditor.UI.Picker.HelpSourceTest do
 
     test "enrich/1 populates first-line moduledoc and doc summaries and falls back cleanly" do
       defmodule UndocumentedHelpSample do
+        @spec no_doc() :: :ok
         def no_doc, do: :ok
       end
 
