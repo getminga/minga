@@ -1518,12 +1518,15 @@ defmodule MingaEditor.Agent.SlashCommand do
   end
 
   @spec skills_project_root(state()) :: String.t() | nil
-  defp skills_project_root(state) do
-    case MingaEditor.State.Conversations.session(state) do
-      session when is_pid(session) -> Session.source_project_root(session)
-      _no_session -> detect_project_root()
+  defp skills_project_root(%MingaEditor.State{last_conversation: id} = state)
+       when is_binary(id) do
+    case Conversations.fetch(state, id) do
+      {:ok, %{project_root: root}} when is_binary(root) -> root
+      _ -> detect_project_root()
     end
   end
+
+  defp skills_project_root(_state), do: detect_project_root()
 
   @spec do_activate_skill(state(), String.t()) :: {:ok, state()} | {:error, String.t()}
   defp do_activate_skill(state, name) do
