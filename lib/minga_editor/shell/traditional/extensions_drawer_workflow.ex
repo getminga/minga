@@ -5,8 +5,10 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
   Rendered over the existing generic `gui_structured_list` (`0xBB`) primitive using `surface_id: :install_output` without `FLAG_CONTIGUOUS_IDS`, so opening an extension's install output pushes `:install_output` on top of `:extensions` in `Drawers` and closing Install Output with `q` uncovers Extensions automatically.
   """
 
+  alias Minga.Keymap.Scope
   alias MingaEditor.Commands
   alias MingaEditor.Commands.Extensions, as: ExtensionCommands
+  alias MingaEditor.FileTree.EmptyFolder
   alias MingaEditor.FocusOwner
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.ActMenu
@@ -197,14 +199,25 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
          %ExtensionsDrawer{offer: offer} = drawer <- shown(state),
          %{id: row_id, name: name, group: group, title: title} <-
            resolve_act_entry(drawer, target) do
+      vim_state = if state.interaction.editing_model == :cua, do: :cua, else: :normal
+
+      bindings =
+        Scope.single_key_bindings(:extensions, vim_state,
+          keymap_server: state.interaction.keymap_server
+        )
+
+      hint = &EmptyFolder.key_hint(bindings, &1)
+
       lead = [
-        {"This extension", "o", "Show output", "o", "", false, {:extensions_drawer, :show_output}}
+        {"This extension", "o", "Show output", hint.(:extensions_output), "", false,
+         {:extensions_drawer, :show_output}}
       ]
 
       retry_row =
         if group == :failed,
           do: [
-            {"This extension", "r", "Retry install", "r", "", false, {:extensions_drawer, :retry}}
+            {"This extension", "r", "Retry install", hint.(:extensions_retry), "", false,
+             {:extensions_drawer, :retry}}
           ],
           else: []
 
@@ -217,7 +230,8 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
           else: []
 
       config_row = [
-        {"This extension", "e", "Open config", "e", "", false, {:extensions_drawer, :open_config}}
+        {"This extension", "e", "Open config", hint.(:extensions_config), "", false,
+         {:extensions_drawer, :open_config}}
       ]
 
       source = {:extensions_drawer, offer, row_id, name, group}
