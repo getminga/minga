@@ -1,7 +1,7 @@
 module
 public import MingaProofs.WireHandBase
 @[expose] public section
-open Aeneas Aeneas.Std Result
+open Aeneas Aeneas.Std Result MingaProofs
 
 set_option linter.unusedTactic false
 
