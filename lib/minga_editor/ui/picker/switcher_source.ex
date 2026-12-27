@@ -407,8 +407,20 @@ defmodule MingaEditor.UI.Picker.SwitcherSource do
     end
   end
 
-  def on_action(:kill, %Item{id: {:buffer, _pid}} = item, state) do
-    BufferSource.on_action(:kill, item, state)
+  def on_action(:kill, %Item{id: {:buffer, pid}}, state) when is_pid(pid) do
+    case BufferRegistry.close_if_clean(state, pid) do
+      {:ok, closed} ->
+        closed
+
+      {:error, :unsaved_changes} ->
+        NoticeWorkflow.publish(state, "Could not close buffer: save unsaved changes first")
+
+      {:error, :persistent} ->
+        NoticeWorkflow.publish(state, "Could not close buffer: persistent buffers stay open")
+
+      {:error, _reason} ->
+        state
+    end
   end
 
   def on_action(:copy_relative, %Item{id: %ProjectFileCandidate{path: path}}, state) do

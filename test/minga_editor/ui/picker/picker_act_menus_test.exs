@@ -360,6 +360,32 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
       assert model.presentation == :switcher
       assert {"⌃.", "actions"} in model.hints
     end
+
+    test "Close buffer preserves dirty untitled buffers and closes clean buffers" do
+      state = TestHelpers.base_state(content: "")
+      dirty_buf = state.workspace.buffers.active
+      :ok = Minga.Buffer.insert_text(dirty_buf, "unsaved draft text")
+      assert Minga.Buffer.dirty?(dirty_buf)
+
+      dirty_item = %Item{id: {:buffer, dirty_buf}, label: "[no file]"}
+      after_dirty = SwitcherSource.on_action(:kill, dirty_item, state)
+
+      assert Process.alive?(dirty_buf)
+      assert dirty_buf in after_dirty.workspace.buffers.list
+      assert Minga.Buffer.content(dirty_buf) == "unsaved draft text"
+
+      assert after_dirty.shell_runtime.state.notice.message ==
+               "Could not close buffer: save unsaved changes first"
+
+      clean_state = TestHelpers.base_state(content: "clean")
+      clean_buf = clean_state.workspace.buffers.active
+      refute Minga.Buffer.dirty?(clean_buf)
+
+      clean_item = %Item{id: {:buffer, clean_buf}, label: "[no file]"}
+      after_clean = SwitcherSource.on_action(:kill, clean_item, clean_state)
+
+      refute clean_buf in after_clean.workspace.buffers.list
+    end
   end
 
   describe "confirm_word/0 propagation" do
