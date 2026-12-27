@@ -16,6 +16,8 @@ defmodule MingaEditor.LspActions.NavigationTest do
   alias MingaEditor.LspActions
   alias MingaEditor.Mouse.HitTest
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.Buffers
+  alias MingaEditor.State.LSP, as: LSPState
   alias MingaEditor.State.OperationFeedback
   alias MingaEditor.Session.State, as: SessionState
 
@@ -918,15 +920,11 @@ defmodule MingaEditor.LspActions.NavigationTest do
       ] do
     @tag :tmp_dir
     test "#{command} sends bare CR external line positions", %{tmp_dir: dir} do
-      {ctx, _path} = start_navigation(dir)
-      attach_client(ctx, {:ok, :utf8})
-      uri = ctx.buffer |> Buffer.file_path() |> SyncServer.path_to_uri()
+      {state, buffer, uri} = request_admission_state(dir, "a\rb\r\ncat\n")
+      :ok = Buffer.move_to(buffer, {1, 1})
+      apply(LspActions, unquote(command), [state])
 
-      :ok = Buffer.replace_content(ctx.buffer, "a\rb\r\ncat\n")
-      :ok = Buffer.move_to(ctx.buffer, {1, 1})
-      :ok = Minga.API.execute(unquote(command), ctx.editor)
-
-      assert_receive {:navigation_request, unquote(method),
+      assert_receive {:workspace_lsp_request, unquote(method),
                       %{
                         "textDocument" => %{"uri" => ^uri},
                         "position" => %{"line" => 2, "character" => 1}
@@ -935,22 +933,30 @@ defmodule MingaEditor.LspActions.NavigationTest do
 
     @tag :tmp_dir
     test "#{command} clamps interior CRLF under UTF-8", %{tmp_dir: dir} do
-      {ctx, _path} = start_navigation(dir)
-      attach_client(ctx, {:ok, :utf8})
-      uri = ctx.buffer |> Buffer.file_path() |> SyncServer.path_to_uri()
+      {state, buffer, uri} = request_admission_state(dir, "é😀\nnext\n")
+      :ok = Buffer.move_to(buffer, {0, 6})
+      :ok = Buffer.insert_text(buffer, "\r")
+      assert Buffer.cursor(buffer) == {0, 7}
+      apply(LspActions, unquote(command), [state])
 
-      :ok = Buffer.replace_content(ctx.buffer, "é😀\nnext\n")
-      :ok = Buffer.move_to(ctx.buffer, {0, 6})
-      :ok = Buffer.insert_text(ctx.buffer, "\r")
-      assert Buffer.cursor(ctx.buffer) == {0, 7}
-      :ok = Minga.API.execute(unquote(command), ctx.editor)
-
-      assert_receive {:navigation_request, unquote(method),
+      assert_receive {:workspace_lsp_request, unquote(method),
                       %{
                         "textDocument" => %{"uri" => ^uri},
                         "position" => %{"line" => 0, "character" => 6}
                       }, _ref}
     end
+  end
+
+  defp request_admission_state(dir, source) do
+    path = Path.join(dir, "origin.txt")
+    File.write!(path, source)
+    buffer = start_supervised!({Buffer, file_path: path, content: source})
+    :ok = WorkspaceLsp.attach(@sync_table, buffer, :utf8)
+
+    state = stub_state()
+    workspace = %{state.workspace | buffers: %Buffers{active: buffer, list: [buffer]}}
+    lsp = LSPState.new(sync_server: @sync, sync_table: @sync_table)
+    {%{state | workspace: workspace, lsp: lsp}, buffer, SyncServer.path_to_uri(path)}
   end
 
   defp focused_pane(ctx) do
