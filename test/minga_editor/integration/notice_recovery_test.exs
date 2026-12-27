@@ -16,6 +16,7 @@ defmodule MingaEditor.Integration.NoticeRecoveryTest do
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State.InlineAsk
+  alias MingaEditor.State.LSP, as: LSPState
   alias MingaEditor.State.Search, as: SearchData
   alias MingaEditor.StatusBar.Data
   alias MingaEditor.UI.Picker
@@ -47,7 +48,7 @@ defmodule MingaEditor.Integration.NoticeRecoveryTest do
     for route <- [:keyboard, :pointer] do
       action = request_code_actions(editor)
       state = activate(editor, route, action, "<SPC>a?")
-      assert_no_lsp_request(state)
+      assert_no_lsp_request(state, editor.buffer)
       assert %{anchor_line: 2, phase: :input, context_text: ^source_line} = active_ask(editor)
       assert buffer_content(editor) == @recovery_source
       send_keys_sync(editor, "<Esc>")
@@ -271,7 +272,7 @@ defmodule MingaEditor.Integration.NoticeRecoveryTest do
     active = active_window_buffer(editor)
     cursor = Buffer.cursor(active)
     state = send_gui_action_sync(editor, {:execute_command, id})
-    assert_no_lsp_request(state)
+    assert_no_lsp_request(state, active)
     assert active_window_buffer(editor) == active
     assert Buffer.cursor(active) == cursor
     assert active_ask(editor, active) == nil
@@ -304,14 +305,15 @@ defmodule MingaEditor.Integration.NoticeRecoveryTest do
   end
 
   defp assert_no_navigation(editor, state, cursor) do
-    assert_no_lsp_request(state)
+    assert_no_lsp_request(state, editor.buffer)
     assert active_window_buffer(editor) == editor.buffer
     assert buffer_cursor(editor) == cursor
   end
 
-  defp assert_no_lsp_request(state) do
-    # A wrongly admitted recovery request would still be waiting for our unreleased reply.
+  defp assert_no_lsp_request(state, buffer) do
+    # Navigation suspends ordered input; code actions leave a separate worker pending.
     refute Ordered.waiting?(state)
+    assert LSPState.workspace_worker(state.lsp, :code_action, buffer) == nil
     refute_received {:workspace_lsp_async_request, _, _, _, _}
   end
 
