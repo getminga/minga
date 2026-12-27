@@ -28,6 +28,7 @@ defmodule MingaAgent.SessionStore do
   alias MingaAgent.Session.JobLedger
   alias MingaAgent.Session.Transcript
   alias MingaAgent.Session.TurnExecution
+  alias MingaAgent.SessionCatalog
   alias MingaAgent.ToolApproval.Preview
   alias MingaAgent.Tool.Output
   alias MingaAgent.Tool.Output.Codec, as: OutputCodec
@@ -49,6 +50,10 @@ defmodule MingaAgent.SessionStore do
   @typep writable_record_facts ::
            record_facts() | %{presentation: {0, nil}, artifacts: {nil, []}}
   @typep draft_encoding :: {nil, nil} | {map(), DraftSnapshot.t()}
+  @typep catalog_update ::
+           :refresh_stamp
+           | {:changed, SessionCatalog.catalog_entry()}
+           | {:changed_draft_only, String.t()}
 
   @empty_writable_facts %{presentation: {0, nil}, artifacts: {nil, []}}
 
@@ -284,23 +289,30 @@ defmodule MingaAgent.SessionStore do
            synchronous
          ) do
       {:ok, :durable} ->
-        :ok
+        notify_metadata_changed(path, record)
 
       {:error, reason, :before_rename} ->
         {:error, reason}
 
       {:error, reason, :after_rename} ->
-        confirm_metadata_commit(Path.dirname(path), action, reason, synchronous)
+        confirm_metadata_commit(path, record, action, reason, synchronous)
     end
   end
 
-  @spec confirm_metadata_commit(String.t(), :rename | :archive, term(), :full | :off) ::
+  @spec confirm_metadata_commit(String.t(), map(), :rename | :archive, term(), :full | :off) ::
           :ok | {:error, term()}
-  defp confirm_metadata_commit(directory, action, reason, synchronous) do
-    case sync_directory(directory, synchronous) do
-      :ok -> :ok
+  defp confirm_metadata_commit(path, record, action, reason, synchronous) do
+    case sync_directory(Path.dirname(path), synchronous) do
+      :ok -> notify_metadata_changed(path, record)
       {:error, sync_reason} -> {:error, {uncertain_metadata_change(action), reason, sync_reason}}
     end
+  end
+
+  @spec notify_metadata_changed(String.t(), map()) :: :ok
+  defp notify_metadata_changed(path, record) do
+    meta = conversation_meta(record_conversation(record))
+    recovery = recovery_entry(record, path, nil)
+    SessionCatalog.notify_file_changed(path, {meta, recovery})
   end
 
   @spec uncertain_metadata_change(:rename | :archive) ::
@@ -382,7 +394,16 @@ defmodule MingaAgent.SessionStore do
              candidate = Map.put(editable, "presentation", data),
              refs = conversation_references(record_conversation(candidate)),
              {:ok, encoded} <- encode_record(candidate, session_id, {next, draft}, refs),
-             :ok <- save_record(path, session_id, encoded, generation, opts, :admit_draft) do
+             :ok <-
+               save_record(
+                 path,
+                 session_id,
+                 encoded,
+                 generation,
+                 opts,
+                 :admit_draft,
+                 :refresh_stamp
+               ) do
           {:not_admitted, next}
         end
 
@@ -465,8 +486,8 @@ defmodule MingaAgent.SessionStore do
          revision = expected + 1,
          encoded_presentation = changed_presentation(previous, revision, encoded_draft, change),
          presentation = {encoded_presentation, {revision, next_draft}},
-         {:ok, encoded} <- encode_snapshot(data, presentation, previous) do
-      save_record(path, id, encoded, previous_generation, opts, mode)
+         {:ok, encoded, catalog_update} <- encode_snapshot(data, presentation, previous) do
+      save_record(path, id, encoded, previous_generation, opts, mode, catalog_update)
     else
       {:error, _reason} = error -> error
       {revision, _draft} -> {:error, {:stale_draft_revision, revision}}
@@ -517,11 +538,11 @@ defmodule MingaAgent.SessionStore do
     with {:ok, previous, %{presentation: current, artifacts: {previous_generation, _refs}}} <-
            read_record_for_write(path, id, opts),
          presentation = {Map.get(previous, "presentation"), current},
-         {:ok, encoded} <- encode_snapshot(data, presentation, previous) do
+         {:ok, encoded, catalog_update} <- encode_snapshot(data, presentation, previous) do
       mode =
         if Keyword.get(opts, :confirm_queue_commit, false), do: :queue_transition, else: :ordinary
 
-      save_record(path, id, encoded, previous_generation, opts, mode)
+      save_record(path, id, encoded, previous_generation, opts, mode, catalog_update)
     end
   end
 
@@ -1046,7 +1067,7 @@ defmodule MingaAgent.SessionStore do
   defp save_presentation_revision(
          path,
          id,
-         {record, %{presentation: {expected, _old_draft}, artifacts: {generation, _refs}}},
+         {record, %{presentation: {expected, old_draft}, artifacts: {generation, _refs}}},
          expected,
          {encoded_draft, draft},
          opts,
@@ -1059,7 +1080,8 @@ defmodule MingaAgent.SessionStore do
          record = Map.put(record, "presentation", encoded_presentation),
          refs = conversation_references(record_conversation(record)),
          {:ok, encoded} <- encode_record(record, id, {revision, draft}, refs),
-         :ok <- save_record(path, id, encoded, generation, opts, mode) do
+         catalog_update = presentation_catalog_update(record, id, old_draft, draft),
+         :ok <- save_record(path, id, encoded, generation, opts, mode, catalog_update) do
       {:ok, revision}
     end
   end
@@ -1169,7 +1191,8 @@ defmodule MingaAgent.SessionStore do
           {String.t(), [Reference.t()], String.t()},
           String.t() | nil,
           keyword(),
-          :ordinary | :attach_draft | :admit_draft | :queue_transition
+          :ordinary | :attach_draft | :admit_draft | :queue_transition,
+          catalog_update()
         ) ::
           :ok | {:error, term()}
   defp save_record(
@@ -1178,7 +1201,8 @@ defmodule MingaAgent.SessionStore do
          {json, references, generation},
          previous_generation,
          opts,
-         mode
+         mode,
+         catalog_update
        ) do
     synchronous = synchronous_mode(opts)
 
@@ -1187,6 +1211,7 @@ defmodule MingaAgent.SessionStore do
       case atomic_write_private_result(path, json, fault_injector(opts), synchronous, opts) do
         {:ok, :durable} ->
           finish_committed_snapshot(id, store, generation, references)
+          apply_catalog_update(path, catalog_update)
 
         {:error, reason, :before_rename} ->
           release_failed_candidate(id, store, previous_generation, generation)
@@ -1194,11 +1219,12 @@ defmodule MingaAgent.SessionStore do
 
         {:error, reason, :after_rename} when mode != :ordinary ->
           confirm_record_commit(
-            Path.dirname(path),
+            path,
             {id, store, generation, references},
             mode,
             reason,
-            synchronous
+            synchronous,
+            catalog_update
           )
 
         {:error, reason, :after_rename} ->
@@ -1212,18 +1238,21 @@ defmodule MingaAgent.SessionStore do
           {String.t(), GenServer.server() | nil, String.t(), [Reference.t()]},
           :attach_draft | :admit_draft | :queue_transition,
           term(),
-          :full | :off
+          :full | :off,
+          catalog_update()
         ) :: :ok | {:error, term()}
   defp confirm_record_commit(
-         directory,
+         path,
          {id, store, generation, references},
          mode,
          reason,
-         synchronous
+         synchronous,
+         catalog_update
        ) do
-    case sync_directory(directory, synchronous) do
+    case sync_directory(Path.dirname(path), synchronous) do
       :ok ->
         finish_committed_snapshot(id, store, generation, references)
+        apply_catalog_update(path, catalog_update)
 
       {:error, sync_reason} when mode == :queue_transition ->
         {:error, {:queue_commit_uncertain, reason, sync_reason}}
@@ -1233,9 +1262,57 @@ defmodule MingaAgent.SessionStore do
     end
   end
 
+  @spec presentation_catalog_update(
+          map(),
+          String.t(),
+          DraftSnapshot.t() | nil,
+          DraftSnapshot.t() | nil
+        ) :: catalog_update()
+  defp presentation_catalog_update(record, id, old_draft, new_draft) do
+    if is_nil(old_draft) == is_nil(new_draft) do
+      :refresh_stamp
+    else
+      record
+      |> record_conversation()
+      |> draft_transition_catalog_update(id, not is_nil(new_draft))
+    end
+  end
+
+  @spec draft_transition_catalog_update(map() | nil, String.t(), boolean()) :: catalog_update()
+  defp draft_transition_catalog_update(nil, _id, false), do: {:changed, {nil, nil}}
+  defp draft_transition_catalog_update(nil, id, true), do: {:changed_draft_only, id}
+
+  defp draft_transition_catalog_update(conversation, _id, has_draft?) do
+    case conversation_meta(conversation) do
+      %{turn_count: 0} = meta ->
+        {:changed, {meta, if(has_draft?, do: {:conversation, meta})}}
+
+      _other ->
+        :refresh_stamp
+    end
+  end
+
+  @spec apply_catalog_update(String.t(), catalog_update()) :: :ok
+  defp apply_catalog_update(path, :refresh_stamp), do: SessionCatalog.refresh_stamp(path)
+
+  defp apply_catalog_update(path, {:changed, entry}),
+    do: SessionCatalog.notify_file_changed(path, entry)
+
+  defp apply_catalog_update(path, {:changed_draft_only, id}) do
+    with {:ok, unix_mtime} <- resolve_mtime(path, nil),
+         {:ok, time} <- DateTime.from_unix(unix_mtime) do
+      SessionCatalog.notify_file_changed(
+        path,
+        {nil, {:draft_only, id, DateTime.to_iso8601(time)}}
+      )
+    else
+      _other -> :ok
+    end
+  end
+
   @spec encode_snapshot(session_data(), {map() | nil, presentation()}, map()) ::
-          {:ok, {String.t(), [Reference.t()], String.t()}} | {:error, term()}
-  defp encode_snapshot(data, {encoded_presentation, presentation}, previous) do
+          {:ok, {String.t(), [Reference.t()], String.t()}, catalog_update()} | {:error, term()}
+  defp encode_snapshot(data, {encoded_presentation, {_rev, draft} = presentation}, previous) do
     conversation = carry_user_metadata(serialize(data), record_conversation(previous))
     references = conversation_references(conversation)
 
@@ -1250,7 +1327,11 @@ defmodule MingaAgent.SessionStore do
           new_envelope(data.id, conversation, encoded_presentation)
       end
 
-    encode_record(record, data.id, presentation, references)
+    with {:ok, encoded} <- encode_record(record, data.id, presentation, references) do
+      meta = conversation_meta(conversation)
+      recovery = recovery_entry_for_meta(meta, not is_nil(draft))
+      {:ok, encoded, {:changed, {meta, recovery}}}
+    end
   rescue
     error -> {:error, {:snapshot_encode_failed, Exception.message(error)}}
   end
@@ -2148,9 +2229,14 @@ defmodule MingaAgent.SessionStore do
   """
   @spec list(String.t() | nil) :: [session_meta()]
   def list(config_dir \\ nil) do
-    config_dir
-    |> list_records(fn record, _path -> conversation_meta(record_conversation(record)) end)
-    |> Enum.sort_by(& &1.last_message_at, :desc)
+    if SessionCatalog.running?() do
+      {_version, %{sessions: sessions}} = SessionCatalog.reconcile(config_dir)
+      sessions
+    else
+      config_dir
+      |> list_records(fn record, _path -> conversation_meta(record_conversation(record)) end)
+      |> Enum.sort_by(& &1.last_message_at, :desc)
+    end
   end
 
   @doc "Reads the title of one saved conversation without restoring its transcript or reconciling artifacts."
@@ -2197,9 +2283,27 @@ defmodule MingaAgent.SessionStore do
   """
   @spec list_recoverable(String.t() | nil) :: [recovery_entry()]
   def list_recoverable(config_dir \\ nil) do
-    config_dir
-    |> list_records(&recovery_entry/2)
-    |> Enum.sort_by(&recovery_timestamp/1, :desc)
+    if SessionCatalog.running?() do
+      {_version, %{recoverable: recoverable}} = SessionCatalog.reconcile(config_dir)
+      recoverable
+    else
+      config_dir
+      |> list_records(&recovery_entry/2)
+      |> Enum.sort_by(&recovery_timestamp/1, :desc)
+    end
+  end
+
+  @doc false
+  @spec read_catalog_entry(String.t(), integer()) :: SessionCatalog.catalog_entry()
+  def read_catalog_entry(path, mtime) when is_binary(path) and is_integer(mtime) do
+    with {:ok, json} <- File.read(path),
+         {:ok, record} when is_map(record) <- decode_json(json) do
+      meta = conversation_meta(record_conversation(record))
+      recovery = recovery_entry(record, path, mtime)
+      {meta, recovery}
+    else
+      _other -> {nil, nil}
+    end
   end
 
   @spec list_records(String.t() | nil, (map(), String.t() -> item | nil)) :: [item]
@@ -2400,9 +2504,15 @@ defmodule MingaAgent.SessionStore do
 
   @spec remove_session_record(String.t(), :full | :off) :: :ok | {:error, term()}
   defp remove_session_record(path, synchronous) do
-    case File.rm(path) do
-      :ok -> sync_directory(Path.dirname(path), synchronous)
-      {:error, :enoent} -> sync_existing_directory(Path.dirname(path), synchronous)
+    result =
+      case File.rm(path) do
+        :ok -> sync_directory(Path.dirname(path), synchronous)
+        {:error, :enoent} -> sync_existing_directory(Path.dirname(path), synchronous)
+        {:error, _reason} = error -> error
+      end
+
+    case result do
+      :ok -> SessionCatalog.notify_file_deleted(path)
       {:error, _reason} = error -> error
     end
   end
@@ -3238,13 +3348,21 @@ defmodule MingaAgent.SessionStore do
   # ── Private: metadata extraction ───────────────────────────────────────────
 
   @spec recovery_entry(map(), String.t()) :: recovery_entry() | nil
-  defp recovery_entry(record, path) do
+  defp recovery_entry(record, path), do: recovery_entry(record, path, nil)
+
+  @spec recovery_entry(map(), String.t(), integer() | nil) :: recovery_entry() | nil
+  defp recovery_entry(record, path, mtime) do
     case conversation_meta(record_conversation(record)) do
-      nil -> draft_recovery_entry(record, path)
-      %{turn_count: 0} = meta -> if draft?(record), do: {:conversation, meta}
-      meta -> {:conversation, meta}
+      nil -> draft_recovery_entry(record, path, mtime)
+      meta -> recovery_entry_for_meta(meta, draft?(record))
     end
   end
+
+  @spec recovery_entry_for_meta(session_meta() | nil, boolean()) :: recovery_entry() | nil
+  defp recovery_entry_for_meta(nil, _has_draft?), do: nil
+  defp recovery_entry_for_meta(%{turn_count: 0} = meta, true), do: {:conversation, meta}
+  defp recovery_entry_for_meta(%{turn_count: 0}, false), do: nil
+  defp recovery_entry_for_meta(meta, _has_draft?), do: {:conversation, meta}
 
   @spec draft?(map()) :: boolean()
   defp draft?(record),
@@ -3430,24 +3548,35 @@ defmodule MingaAgent.SessionStore do
     end
   end
 
-  @spec draft_recovery_entry(map(), String.t()) :: recovery_entry() | nil
+  @spec draft_recovery_entry(map(), String.t(), integer() | nil) :: recovery_entry() | nil
   defp draft_recovery_entry(
          %{"version" => @envelope_version, "id" => id, "conversation" => nil} = record,
-         path
+         path,
+         mtime
        )
        when is_binary(id) do
     with :ok <- validate_presentation_id(id),
          ^id <- Path.basename(path, ".json"),
          {:ok, {_revision, %DraftSnapshot{}}} <- decode_presentation(record),
-         {:ok, %{mtime: mtime}} <- File.stat(path, time: :posix),
-         {:ok, time} <- DateTime.from_unix(mtime) do
+         {:ok, unix_mtime} <- resolve_mtime(path, mtime),
+         {:ok, time} <- DateTime.from_unix(unix_mtime) do
       {:draft_only, id, DateTime.to_iso8601(time)}
     else
       _ -> nil
     end
   end
 
-  defp draft_recovery_entry(_record, _path), do: nil
+  defp draft_recovery_entry(_record, _path, _mtime), do: nil
+
+  @spec resolve_mtime(String.t(), integer() | nil) :: {:ok, integer()} | {:error, term()}
+  defp resolve_mtime(_path, mtime) when is_integer(mtime), do: {:ok, mtime}
+
+  defp resolve_mtime(path, nil) do
+    case :file.read_file_info(String.to_charlist(path), [:raw, time: :posix]) do
+      {:ok, info} -> {:ok, File.Stat.from_record(info).mtime}
+      {:error, _reason} = error -> error
+    end
+  end
 
   @spec recovery_timestamp(recovery_entry()) :: String.t()
   defp recovery_timestamp({:conversation, meta}), do: meta.last_message_at
@@ -3468,13 +3597,13 @@ defmodule MingaAgent.SessionStore do
         title:
           stored_custom_title(data) ||
             if(preview != "(empty)", do: preview, else: nil) ||
-            data["title"] ||
+            bounded_string(data["title"], 256) ||
             preview,
         custom_title: stored_custom_title(data),
         archived?: data["archived"] == true,
         project_path: stored_working_folder_root(data["working_folder"]),
-        model_name: data["model_name"] || "unknown",
-        provider_name: data["provider_name"] || "unknown",
+        model_name: bounded_string(data["model_name"], 128) || "unknown",
+        provider_name: bounded_string(data["provider_name"], 128) || "unknown",
         preview: preview,
         recent_messages: recent_messages(messages),
         message_count: Enum.count(messages),
@@ -3574,6 +3703,10 @@ defmodule MingaAgent.SessionStore do
       _ -> Enum.reduce(messages, 0.0, fn m, acc -> acc + (get_in(m, ["data", "cost"]) || 0.0) end)
     end
   end
+
+  @spec bounded_string(term(), pos_integer()) :: String.t() | nil
+  defp bounded_string(value, max_length) when is_binary(value), do: truncate(value, max_length)
+  defp bounded_string(_value, _max_length), do: nil
 
   @spec truncate(String.t(), pos_integer()) :: String.t()
   defp truncate(text, max_length) do
