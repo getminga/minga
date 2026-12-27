@@ -485,13 +485,16 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
     expected =
       Enum.map(saved.messages, &MingaAgent.Providers.Native.ReqLLMAdapter.request_message/1)
 
-    assert Enum.take(messages, length(expected)) == expected
+    {prefix, tail} = Enum.split(messages, length(expected))
+    assert prefix == expected
 
-    if recovery != :continue do
-      assert [%{role: :user, content: [%{text: "Use the existing output"}]}] =
-               Enum.drop(messages, length(expected))
-    end
+    instruction =
+      if recovery == :continue,
+        do:
+          "Your previous response was interrupted mid-stream. Please continue from where you left off. Do not repeat what you already said.",
+        else: "Use the existing output"
 
+    assert [%{role: :user, content: [%{text: ^instruction}]}] = tail
     await_idle(session)
 
     if recovery == :reload_checkpoint do
