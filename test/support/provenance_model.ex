@@ -323,6 +323,68 @@ defmodule Minga.Test.ProvenanceModel do
         do: group.key
   end
 
+  @doc "Returns the blocker and overlap sets for each non-final group considered on its own."
+  @spec singleton_refusals(t()) ::
+          {%{pos_integer() => MapSet.t()}, %{pos_integer() => MapSet.t()}}
+  def singleton_refusals(model) do
+    Enum.reduce(model.entries, {%{}, %{}}, fn entry, {blockers, overlaps} ->
+      {collect_singleton_blockers(entry, model, blockers),
+       collect_singleton_overlaps(entry, model, overlaps)}
+    end)
+  end
+
+  defp collect_singleton_blockers(%{deletions: []}, _model, index), do: index
+
+  defp collect_singleton_blockers(entry, model, index) do
+    if dead_forever?(model, entry) do
+      index
+    else
+      # Deletions are newest first. A direct deletion sees the eligible blockers already visited; the writer sees all of them.
+      {later, index} =
+        Enum.reduce(entry.deletions, {MapSet.new(), index}, fn deleter, {later, index} ->
+          group = Map.fetch!(model.groups, deleter)
+
+          index =
+            if not group.final and removed_by?(entry, deleter),
+              do: put_refusals(index, deleter, later),
+              else: index
+
+          later =
+            if group.applied and not group.final and group.author != :you and
+                 deleter not in entry.covered_by,
+               do: MapSet.put(later, group.key),
+               else: later
+
+          {later, index}
+        end)
+
+      if entry.group != nil and not Map.fetch!(model.groups, entry.group).final,
+        do: put_refusals(index, entry.group, later),
+        else: index
+    end
+  end
+
+  defp put_refusals(index, group, keys) do
+    if MapSet.size(keys) == 0,
+      do: index,
+      else: Map.update(index, group, keys, &MapSet.union(&1, keys))
+  end
+
+  defp collect_singleton_overlaps(entry, model, index) do
+    Enum.reduce(entry.overlaps, index, fn {owner, overlap}, index ->
+      target = Map.fetch!(model.groups, owner)
+      blocker = Map.fetch!(model.groups, overlap)
+
+      if owner != overlap and not target.final and blocker.applied and
+           (entry.group == owner or owner in entry.deletions) do
+        key = if blocker.author == :you, do: :you, else: blocker.key
+        Map.update(index, owner, MapSet.new([key]), &MapSet.put(&1, key))
+      else
+        index
+      end
+    end)
+  end
+
   defp internal?(entry, set),
     do: MapSet.member?(set, entry.group) and Enum.any?(entry.deletions, &MapSet.member?(set, &1))
 
@@ -351,11 +413,20 @@ defmodule Minga.Test.ProvenanceModel do
 
   @doc "Returns the live text."
   @spec text(t()) :: binary()
-  def text(model), do: for(entry <- live_entries(model), into: <<>>, do: <<entry.byte>>)
+  def text(model), do: model |> live_entries() |> bytes()
 
   @doc "Returns the author of every live byte, in order."
   @spec authors(t()) :: [Provenance.author()]
   def authors(model), do: Enum.map(live_entries(model), & &1.author)
+
+  @doc "Returns the live text and the author of every live byte, in order."
+  @spec text_and_authors(t()) :: {binary(), [Provenance.author()]}
+  def text_and_authors(model) do
+    entries = live_entries(model)
+    {bytes(entries), Enum.map(entries, & &1.author)}
+  end
+
+  defp bytes(entries), do: for(entry <- entries, into: <<>>, do: <<entry.byte>>)
 
   @doc "Returns whether an entry is live."
   @spec live?(t(), entry()) :: boolean()
