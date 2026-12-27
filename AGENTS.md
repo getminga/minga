@@ -24,8 +24,7 @@ Minga-specific agent skills live in `.agents/skills/`, one folder per skill with
 
 - **A live macOS check or a reproduced macOS bug:** drive debug instances with `scripts/minga-drive` (see the `minga-snapshot` skill), not computer use.
 - **A change that moves a storyboard render:** list each changed scenario with its reason under `Render changes` in the pull request description, and commit no baseline; `main`'s CI run records the new renders after the merge ([Renders and baselines](docs/design/storyboard.md#renders-and-baselines)).
-- **Visual check for visible changes:** when a diff touches a visible surface (`macos/Sources/Views/`, `macos/Sources/Renderer/`, `macos/Sources/Font/`, `rust/minga-gtk/src/`, `lib/minga_editor/render_model/ui/`, `lib/minga/theme*`), a design board (`design/boards/`), design tokens (`docs/design_tokens.toml`), or a Storyboard spec (`docs/design/scenarios.toml`, `docs/design/anatomy.md`, `docs/design/style_guide.md`), run `scripts/check_storyboard --only <pattern>` (or `scripts/check_storyboard` for shared chrome, themes, tokens, or render pipeline changes), render the target board with `python3 design/tools/storyboard/review.py board <board>`, and inspect the rendered PNGs side by side across AstroDark, Catppuccin Frappé, and Catppuccin Latte once before opening or marking the PR ready (`gh pr ready`). Skip this step when no visual path changed. Unit tests, Swift/GTK structural tests, and `audit.py` bounds checks do not prove layout, wrapping, iconography, spacing, or color fidelity. Generic frontend components (`StructuredList`, `PopoverCard`, `ActMenu`) must be visually rendered with the real populated payload of their target feature before shipping.
-- **PRs with GUI changes:** summarize the visible changes and list each moved scenario plus concrete visual observations across AstroDark, Catppuccin Frappé, and Catppuccin Latte under `Render changes` in the PR description. Do not block PR review on attaching screenshots to GitHub (`gh` CLI cannot upload PR image attachments).
+- **Visual check for visible changes:** when a diff changes anything visible on screen, render the affected Storyboard frames and target board and inspect AstroDark, Catppuccin Frappé, and Catppuccin Latte side by side once before opening or marking the PR ready (`gh pr ready`), then record concrete visual observations and moved scenarios under `Render changes` (see `docs/agents/validation.md`). Skip this when nothing visible changed. Unit tests, structural tests, and `audit.py` bounds checks do not prove layout, wrapping, iconography, spacing, or color fidelity, and generic components (`StructuredList`, `PopoverCard`, `ActMenu`) must be rendered with their target feature's real populated payload. Do not block PR review on attaching screenshots to GitHub (`gh` CLI cannot upload PR image attachments).
 
 ## Tech Stack
 
@@ -107,16 +106,11 @@ Project-specific Credo checks in `credo/checks/` (EX9001 to EX9016) enforce the 
 
 ### Local validation and hosted merge gate
 
-Before opening a PR or marking a draft ready (`gh pr ready`), review your diff, run focused tests for the changed behavior, and run `make pre-pr` once (rerun it only after changing code). `make pre-pr` inspects your diff against `main` and runs only the checks whose inputs changed, skipping untouched domains cleanly:
+Before opening a PR or marking a draft ready (`gh pr ready`), review your diff, run focused tests for the changed behavior, and run `make pre-pr` once (rerun it only after changing code). `make pre-pr` selects the applicable spec/code, Elixir/site, Rust, and Storyboard receipt checks from your diff against `main` and skips untouched domains cleanly. Treat its path list as a minimum: if your change affects visible output outside that list, still run the visual check.
 
-- **Spec/code separation:** runs `scripts/check_spec_code_paths.py` against the merge-base.
-- **Elixir or site paths changed:** runs `scripts/lint fast` (format, changed-file Credo, ExDNA, `mix compile --warnings-as-errors`, incremental Dialyzer, Reach arch policy, or site script tests). Skipped otherwise.
-- **Rust or schema/token generator paths changed:** runs `cargo fmt --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings`. Skipped otherwise.
-- **Visual surface, design board, token, theme, or Storyboard paths changed:** verifies a fresh `_build/storyboard/receipt.json` written by `scripts/check_storyboard` for the current visual diff (on macOS for macOS/shared visual paths, on Linux for GTK/shared visual paths). Skipped otherwise.
+Fix known failures and get one acceptance review before publishing. Prove any pre-existing failure on `main`; fix a small pre-existing failure in a separate commit on the same PR if you are authorized to do so, or report the blocker to the owner. Diagnose failures before rerunning checks. In a fresh worktree, run `mix native.build.support` before tests that need the parser or other native helpers.
 
-Fix known failures and get one acceptance review before publishing. Prove any pre-existing failure on `main`. Fix a small pre-existing failure in a separate commit on the same PR if you are authorized to do so. Otherwise, report the blocker to the owner. Diagnose failures before rerunning checks. In a fresh worktree, run `mix native.build.support` before tests that need the parser or other native helpers.
-
-Verify all required hosted checks on the current PR head before merging. Read the [validation guide](docs/agents/validation.md) before publishing or handling a failure.
+Verify all required hosted checks on the current PR head before merging. Read the [validation guide](docs/agents/validation.md) for the check procedure, visual inspection steps, and failure handling.
 
 ### Elixir Testing
 

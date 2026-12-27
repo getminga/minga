@@ -39,17 +39,17 @@ site_only_changed() {
 }
 
 rust_changed() {
-  grep -q -E '^rust/|^docs/protocol_schema\.toml$|^docs/design_tokens\.toml$|^mix/protocol_generator|^mix/design_token_generator\.ex$' <<<"$1"
+  grep -v -E '^rust/.*\.(md|txt)$' <<<"$1" | grep -q -E '^rust/|^docs/protocol_schema\.toml$|^docs/design_tokens\.toml$|^mix/protocol_generator|^mix/design_token_generator\.ex$'
 }
 
 macos_visual_changed() {
-  grep -q -E '^macos/Sources/(Views|Renderer|Font)/|^design/boards/|^docs/design/(scenarios\.toml|anatomy\.md|style_guide\.md)$|^docs/design_tokens\.toml$|^lib/minga_editor/render_model/ui/|^lib/minga/theme' <<<"$1"
+  python3 scripts/lib/visual_receipt.py match --target macos <<<"$1"
 }
 
 gtk_visual_changed() {
-  grep -q -E '^rust/minga-gtk/src/|^design/boards/|^docs/design/(scenarios\.toml|anatomy\.md|style_guide\.md)$|^docs/design_tokens\.toml$|^lib/minga_editor/render_model/ui/|^lib/minga/theme' <<<"$1"
+  python3 scripts/lib/visual_receipt.py match --target gtk <<<"$1"
 }
 
 visual_changed() {
-  macos_visual_changed "$1" || gtk_visual_changed "$1"
+  python3 scripts/lib/visual_receipt.py match --target any <<<"$1"
 }

@@ -83,8 +83,13 @@ class PrePrCheckTest(unittest.TestCase):
         self.write_file("README.md", "baseline\n")
         self.write_file("lib/example.ex", "defmodule Example do\nend\n")
         self.write_file("rust/Cargo.toml", "[workspace]\n")
+        self.write_file("rust/proofs/README.md", "proofs readme\n")
+        self.write_file("docs/design_tokens.toml", "spacing = 8\n")
+        self.write_file("lib/minga/theme/astro_dark.ex", "defmodule Minga.Theme.AstroDark do\nend\n")
+        self.write_file("macos/Sources/ContentView.swift", "struct ContentView {}\n")
         self.write_file("macos/Sources/Views/ExampleView.swift", "struct ExampleView {}\n")
         self.write_file("rust/minga-gtk/src/main.rs", "fn main() {}\n")
+        self.write_file("rust/minga-gtk/src/surface/example.rs", "pub fn draw() {}\n")
         self.commit("initial")
         self.git("checkout", "-b", "feature")
 
@@ -234,6 +239,99 @@ class PrePrCheckTest(unittest.TestCase):
         linux_ok, _ = self.run_gate(extra_env={"FAKE_HOST_OS": "Linux"})
         self.assertEqual(linux_ok.returncode, 0, linux_ok.stdout + linux_ok.stderr)
         self.assertIn("[pass] storyboard", linux_ok.stdout)
+
+    def test_rust_doc_only_change_skips_cargo_checks_and_mixed_change_runs_them(self):
+        self.write_file("rust/proofs/README.md", "updated proofs readme\n")
+        self.commit("rust proofs readme only")
+
+        proofs_readme_only, calls = self.run_gate()
+        self.assertEqual(proofs_readme_only.returncode, 0, proofs_readme_only.stdout + proofs_readme_only.stderr)
+        self.assertEqual(calls, [])
+        self.assertIn("[skip] rust.fmt", proofs_readme_only.stdout)
+        self.assertIn("[skip] rust.clippy", proofs_readme_only.stdout)
+
+        # Reset off the spec root before testing a mixed README + Rust source change so spec-code stays clean.
+        self.git("reset", "--hard", "main")
+        self.write_file("rust/minga-wire/README.md", "wire readme\n")
+        self.commit("rust crate readme only")
+
+        crate_readme_only, calls = self.run_gate()
+        self.assertEqual(crate_readme_only.returncode, 0, crate_readme_only.stdout + crate_readme_only.stderr)
+        self.assertEqual(calls, [])
+        self.assertIn("[skip] rust.fmt", crate_readme_only.stdout)
+        self.assertIn("[skip] rust.clippy", crate_readme_only.stdout)
+
+        self.write_file("rust/minga-wire/src/lib.rs", "pub fn mixed() {}\n")
+        self.commit("mixed rust readme and source")
+
+        mixed, calls = self.run_gate()
+        self.assertEqual(mixed.returncode, 0, mixed.stdout + mixed.stderr)
+        self.assertEqual(
+            calls,
+            [
+                "cargo fmt --check",
+                "cargo clippy --locked --workspace --all-targets -- -D warnings",
+            ],
+        )
+        self.assertIn("[pass] rust.fmt", mixed.stdout)
+        self.assertIn("[pass] rust.clippy", mixed.stdout)
+
+    def test_full_suite_visual_change_rejects_filtered_receipt_and_passes_with_full_receipt(self):
+        self.write_file("docs/design_tokens.toml", "spacing = 12\n")
+        self.commit("design token change")
+
+        filtered = self.run_receipt("write", "--host-os", "Darwin", "--only", "start.empty")
+        self.assertEqual(filtered.returncode, 0, filtered.stderr)
+
+        rejected, _ = self.run_gate()
+        self.assertEqual(rejected.returncode, 1)
+        self.assertIn("[FAIL] storyboard", rejected.stdout)
+        self.assertIn("filtered run (--only start.empty)", rejected.stdout)
+        self.assertIn("docs/design_tokens.toml", rejected.stdout)
+        self.assertIn("without `--only`", rejected.stdout)
+
+        full = self.run_receipt("write", "--host-os", "Darwin")
+        self.assertEqual(full.returncode, 0, full.stderr)
+
+        passed, _ = self.run_gate()
+        self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
+        self.assertIn("[pass] storyboard", passed.stdout)
+
+    def test_theme_change_rejects_filtered_receipt(self):
+        self.write_file("lib/minga/theme/astro_dark.ex", "defmodule Minga.Theme.AstroDark do\n  def bg, do: 0\nend\n")
+        self.commit("theme change")
+
+        filtered = self.run_receipt("write", "--host-os", "Darwin", "--only", "edit.plain")
+        self.assertEqual(filtered.returncode, 0, filtered.stderr)
+
+        rejected, _ = self.run_gate()
+        self.assertEqual(rejected.returncode, 1)
+        self.assertIn("[FAIL] storyboard", rejected.stdout)
+        self.assertIn("lib/minga/theme/astro_dark.ex", rejected.stdout)
+        self.assertIn("without `--only`", rejected.stdout)
+
+    def test_content_view_triggers_macos_storyboard_and_requires_full_suite(self):
+        self.write_file("macos/Sources/ContentView.swift", "struct ContentView { let overlay = true }\n")
+        self.commit("content view overlay change")
+
+        plan, _ = self.run_gate("--plan")
+        self.assertEqual(plan.returncode, 0, plan.stdout + plan.stderr)
+        self.assertIn("[run]  storyboard", plan.stdout)
+
+        filtered = self.run_receipt("write", "--host-os", "Darwin", "--only", "chrome.picker")
+        self.assertEqual(filtered.returncode, 0, filtered.stderr)
+
+        rejected, _ = self.run_gate()
+        self.assertEqual(rejected.returncode, 1)
+        self.assertIn("[FAIL] storyboard", rejected.stdout)
+        self.assertIn("macos/Sources/ContentView.swift", rejected.stdout)
+
+        full = self.run_receipt("write", "--host-os", "Darwin")
+        self.assertEqual(full.returncode, 0, full.stderr)
+
+        passed, _ = self.run_gate()
+        self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
+        self.assertIn("[pass] storyboard", passed.stdout)
 
     def test_plan_mode_prints_applicable_checks_without_running_them(self):
         self.write_file("lib/example.ex", "defmodule Example do\n  def ok, do: :plan\nend\n")

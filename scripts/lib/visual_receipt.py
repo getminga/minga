@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Records and verifies a local Storyboard receipt for changed visual inputs.
+"""Owns the visual path rules and Storyboard receipt verification for `make pre-pr`.
 
-`scripts/check_storyboard` writes `_build/storyboard/receipt.json` after a passing run so `scripts/pre_pr_check` can confirm Storyboard ran against the current visual diff without re-running expensive renders or relying on prose compliance alone.
+Both check selection (`scripts/lib/changed_files.sh` / `scripts/pre_pr_check`) and receipt verification (`scripts/check_storyboard` / `scripts/pre_pr_check`) read the same path lists defined here. Treat these paths as a minimum: visible changes outside the list still require local visual inspection.
 """
 
 import argparse
@@ -18,17 +18,50 @@ from pathlib import Path
 SCHEMA_VERSION = 1
 RECEIPT_REL_PATH = Path("_build/storyboard/receipt.json")
 
-SHARED_VISUAL_RE = re.compile(
-    r"^(?:"
-    r"design/boards/|"
-    r"docs/design/(?:scenarios\.toml|anatomy\.md|style_guide\.md)$|"
-    r"docs/design_tokens\.toml$|"
-    r"lib/minga_editor/render_model/ui/|"
-    r"lib/minga/theme"
-    r")"
+# Single source of truth for visual paths and full-suite requirements.
+SHARED_TARGETED_VISUAL_PATTERNS = (
+    r"^design/boards/",
+    r"^docs/design/scenarios\.toml$",
+    r"^lib/minga_editor/render_model/ui/",
 )
-MACOS_VISUAL_RE = re.compile(r"^macos/Sources/(?:Views|Renderer|Font)/")
-GTK_VISUAL_RE = re.compile(r"^rust/minga-gtk/src/")
+SHARED_FULL_SUITE_VISUAL_PATTERNS = (
+    r"^docs/design_tokens\.toml$",
+    r"^docs/design/anatomy\.md$",
+    r"^docs/design/style_guide\.md$",
+    r"^lib/minga/theme",
+)
+MACOS_TARGETED_VISUAL_PATTERNS = (
+    r"^macos/Sources/Views/",
+    r"^macos/Sources/AgentPromptAperture\.swift$",
+    r"^macos/Sources/EditorGeometry\+App\.swift$",
+    r"^macos/Sources/PreviewRegistry\+Storyboard",
+)
+MACOS_FULL_SUITE_VISUAL_PATTERNS = (
+    r"^macos/Sources/ContentView\.swift$",
+    r"^macos/Sources/Views/Shared/",
+    r"^macos/Sources/Renderer/",
+    r"^macos/Sources/Font/",
+)
+GTK_TARGETED_VISUAL_PATTERNS = (
+    r"^rust/minga-gtk/src/",
+)
+GTK_FULL_SUITE_VISUAL_PATTERNS = (
+    r"^rust/minga-gtk/src/(?:app|window|overlay|symbols_font)\.rs$",
+    r"^rust/minga-gtk/src/(?:style|shell|editor|generated)/",
+)
+
+
+def _compile(patterns):
+    return re.compile("|".join(f"(?:{pattern})" for pattern in patterns))
+
+
+SHARED_VISUAL_RE = _compile(SHARED_TARGETED_VISUAL_PATTERNS + SHARED_FULL_SUITE_VISUAL_PATTERNS)
+MACOS_VISUAL_RE = _compile(MACOS_TARGETED_VISUAL_PATTERNS + MACOS_FULL_SUITE_VISUAL_PATTERNS)
+GTK_VISUAL_RE = _compile(GTK_TARGETED_VISUAL_PATTERNS + GTK_FULL_SUITE_VISUAL_PATTERNS)
+
+SHARED_FULL_SUITE_RE = _compile(SHARED_FULL_SUITE_VISUAL_PATTERNS)
+MACOS_FULL_SUITE_RE = _compile(MACOS_FULL_SUITE_VISUAL_PATTERNS)
+GTK_FULL_SUITE_RE = _compile(GTK_FULL_SUITE_VISUAL_PATTERNS)
 
 
 def repo_root(cwd=None):
@@ -72,18 +105,32 @@ def collect_changed_paths(root, merge_base):
     return sorted(paths)
 
 
-def is_visual_path(path, host_os):
+def is_visual_path(path, target):
     if SHARED_VISUAL_RE.search(path):
         return True
-    if host_os == "Darwin":
+    if target in ("Darwin", "macos"):
         return bool(MACOS_VISUAL_RE.search(path))
-    if host_os == "Linux":
+    if target in ("Linux", "gtk"):
         return bool(GTK_VISUAL_RE.search(path))
     return bool(MACOS_VISUAL_RE.search(path) or GTK_VISUAL_RE.search(path))
 
 
+def requires_full_suite_path(path, target):
+    if SHARED_FULL_SUITE_RE.search(path):
+        return True
+    if target in ("Darwin", "macos"):
+        return bool(MACOS_FULL_SUITE_RE.search(path))
+    if target in ("Linux", "gtk"):
+        return bool(GTK_FULL_SUITE_RE.search(path))
+    return bool(MACOS_FULL_SUITE_RE.search(path) or GTK_FULL_SUITE_RE.search(path))
+
+
 def visual_files_for_host(changed_paths, host_os):
     return sorted(path for path in changed_paths if is_visual_path(path, host_os))
+
+
+def full_suite_files_for_host(changed_paths, host_os):
+    return sorted(path for path in changed_paths if requires_full_suite_path(path, host_os))
 
 
 def file_digest(root, rel_path):
@@ -120,6 +167,11 @@ def fingerprint_files(root, rel_paths):
 def current_head(root):
     probe = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True)
     return probe.stdout.strip() if probe.returncode == 0 else ""
+
+
+def cmd_match(args):
+    paths = [line for line in sys.stdin.read().splitlines() if line]
+    return 0 if any(is_visual_path(path, args.target) for path in paths) else 1
 
 
 def cmd_write(args):
@@ -165,12 +217,19 @@ def cmd_verify(args):
         print(f"No {host_os} visual files changed.")
         return 0
 
+    full_suite_files = full_suite_files_for_host(visual_files, host_os)
+    recommended_cmd = (
+        "`scripts/check_storyboard` (without `--only`)"
+        if full_suite_files
+        else "`scripts/check_storyboard --only <pattern>` (or `scripts/check_storyboard`)"
+    )
+
     receipt_path = root / RECEIPT_REL_PATH
     if not receipt_path.is_file():
         print(f"Missing Storyboard receipt ({RECEIPT_REL_PATH}) for {len(visual_files)} changed visual file(s):")
         for path in visual_files:
             print(f"  - {path}")
-        print("Run `scripts/check_storyboard --only <pattern>` (or `scripts/check_storyboard` for shared chrome/themes/tokens),")
+        print(f"Run {recommended_cmd},")
         print("render the target board with `python3 design/tools/storyboard/review.py board <board>`,")
         print("and inspect AstroDark, Catppuccin Frappé, and Catppuccin Latte side by side before opening or marking the PR ready.")
         return 1
@@ -179,14 +238,14 @@ def cmd_verify(args):
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         print(f"Unreadable Storyboard receipt ({RECEIPT_REL_PATH}): {exc}")
-        print("Re-run `scripts/check_storyboard --only <pattern>` (or `scripts/check_storyboard`).")
+        print(f"Re-run {recommended_cmd}.")
         return 1
 
     if receipt.get("schema_version") != SCHEMA_VERSION or receipt.get("host_os") != host_os:
         print(
             f"Storyboard receipt host/schema mismatch (found host_os={receipt.get('host_os')!r}, expected {host_os!r})."
         )
-        print("Re-run `scripts/check_storyboard --only <pattern>` (or `scripts/check_storyboard`).")
+        print(f"Re-run {recommended_cmd}.")
         return 1
 
     current_fp, current_files = fingerprint_files(root, visual_files)
@@ -200,10 +259,19 @@ def cmd_verify(args):
         print("Storyboard receipt is stale; visual files changed after the last Storyboard run:")
         for path in drifted:
             print(f"  - {path}")
-        print("Re-run `scripts/check_storyboard --only <pattern>` (or `scripts/check_storyboard`) and re-inspect the updated PNGs.")
+        print(f"Re-run {recommended_cmd} and re-inspect the updated PNGs.")
         return 1
 
     only = receipt.get("only") or []
+    if full_suite_files and only:
+        print(
+            f"Storyboard receipt used a filtered run (--only {' '.join(only)}), but full-suite visual file(s) changed:"
+        )
+        for path in full_suite_files:
+            print(f"  - {path}")
+        print("Re-run `scripts/check_storyboard` without `--only` and re-inspect AstroDark, Catppuccin Frappé, and Catppuccin Latte.")
+        return 1
+
     scope = f"--only {' '.join(only)}" if only else "full suite"
     print(f"Storyboard receipt matches {len(visual_files)} changed visual file(s) ({host_os}, {scope}).")
     print("Confirm `Render changes` notes concrete visual observations across AstroDark, Catppuccin Frappé, and Catppuccin Latte.")
@@ -213,6 +281,10 @@ def cmd_verify(args):
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p_match = sub.add_parser("match", help="Exit 0 if any stdin path matches the visual path list for TARGET.")
+    p_match.add_argument("--target", choices=("macos", "gtk", "any"), default="any")
+    p_match.set_defaults(func=cmd_match)
 
     p_write = sub.add_parser("write", help="Write _build/storyboard/receipt.json for the current visual diff.")
     p_write.add_argument("--base", default=None, help="Git base ref (defaults to CREDO_CHANGED_BASE_REF or main).")
