@@ -1545,8 +1545,8 @@ defmodule MingaEditor.Agent.SlashCommand do
   defp remote_skills_session(%MingaEditor.State{last_conversation: id} = state)
        when is_binary(id) do
     case Conversations.fetch(state, id) do
-      {:ok, %{remote_session: remote, session: session}}
-      when not is_nil(remote) and is_pid(session) ->
+      {:ok, %{remote_session: %MingaEditor.State.Conversation.RemoteSession{}, session: session}}
+      when is_pid(session) ->
         session
 
       _ ->
@@ -1564,6 +1564,7 @@ defmodule MingaEditor.Agent.SlashCommand do
       Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, fn ->
         result =
           try do
+            # minga:allow-blocking — runs inside Task.Supervisor.start_child off the editor process
             Session.list_skills(session)
           catch
             :exit, _ -> {:error, :unavailable}
