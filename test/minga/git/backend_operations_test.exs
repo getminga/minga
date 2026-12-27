@@ -2,7 +2,7 @@ defmodule Minga.Git.BackendOperationsTest do
   @moduledoc """
   Tests for Git mutations and stable history pagination.
 
-  Uses private copies of an unborn Git repository so each test can run real Git operations without sharing history or repeating initialization.
+  Uses private copies of seed repositories so each test can run real Git operations without sharing mutable history or repeating fixture commits.
   """
 
   # async: false, spawns real git CLI processes, which can hit the BEAM erl_child_setup EPIPE race under concurrency.
@@ -27,11 +27,28 @@ defmodule Minga.Git.BackendOperationsTest do
     {_, 0} = git_cmd(root, ["init", "-b", "main"])
     {_, 0} = git_cmd(root, ["config", "user.email", "test@test.com"])
     {_, 0} = git_cmd(root, ["config", "user.name", "Test"])
-    %{git_template: Path.join(root, ".git")}
+    tracked = Minga.Test.TempDir.create!()
+    File.cp_r!(Path.join(root, ".git"), Path.join(tracked, ".git"))
+    File.write!(Path.join(tracked, "file.txt"), "original")
+    {_, 0} = git_cmd(tracked, ["add", "file.txt"])
+    {_, 0} = git_cmd(tracked, ["commit", "-m", "init"])
+
+    %{unborn_repo: root, tracked_repo: tracked}
   end
 
-  setup %{tmp_dir: dir, git_template: git_template} = context do
-    if Map.get(context, :git_repo, true), do: File.cp_r!(git_template, Path.join(dir, ".git"))
+  setup %{tmp_dir: dir, unborn_repo: unborn, tracked_repo: tracked} = context do
+    case Map.get(context, :git_repo, :unborn) do
+      :unborn ->
+        File.cp_r!(Path.join(unborn, ".git"), Path.join(dir, ".git"))
+
+      :tracked ->
+        File.cp_r!(Path.join(tracked, ".git"), Path.join(dir, ".git"))
+        File.cp!(Path.join(tracked, "file.txt"), Path.join(dir, "file.txt"))
+
+      false ->
+        :ok
+    end
+
     :ok
   end
 
@@ -103,12 +120,8 @@ defmodule Minga.Git.BackendOperationsTest do
   end
 
   describe "unstage_all/1" do
+    @tag git_repo: :tracked
     test "unstages all staged files", %{tmp_dir: dir} do
-      # Need an initial commit so HEAD exists for `git reset HEAD`
-      File.write!(Path.join(dir, "init.txt"), "init")
-      git_cmd(dir, ["add", "."])
-      git_cmd(dir, ["commit", "-m", "init"])
-
       File.write!(Path.join(dir, "a.txt"), "a")
       File.write!(Path.join(dir, "b.txt"), "b")
       git_cmd(dir, ["add", "."])
@@ -125,12 +138,9 @@ defmodule Minga.Git.BackendOperationsTest do
   end
 
   describe "discard/2" do
+    @tag git_repo: :tracked
     test "discards changes to a tracked file", %{tmp_dir: dir} do
       file = Path.join(dir, "file.txt")
-      File.write!(file, "original")
-      git_cmd(dir, ["add", "."])
-      git_cmd(dir, ["commit", "-m", "init"])
-
       # Modify the file
       File.write!(file, "modified")
       {output, 0} = git_cmd(dir, ["status", "--porcelain"])
@@ -161,13 +171,10 @@ defmodule Minga.Git.BackendOperationsTest do
   end
 
   describe "stash operations" do
+    @tag git_repo: :tracked
     test "saves tracked and untracked changes and pops them back", %{tmp_dir: dir} do
       file = Path.join(dir, "file.txt")
       untracked = Path.join(dir, "new.txt")
-      File.write!(file, "original")
-      git_cmd(dir, ["add", "."])
-      git_cmd(dir, ["commit", "-m", "init"])
-
       File.write!(file, "modified")
       File.write!(untracked, "new")
 
@@ -185,24 +192,17 @@ defmodule Minga.Git.BackendOperationsTest do
       assert File.read!(untracked) == "new"
     end
 
+    @tag git_repo: :tracked
     test "returns a no-op error when there are no changes to stash", %{tmp_dir: dir} do
-      file = Path.join(dir, "file.txt")
-      File.write!(file, "original")
-      git_cmd(dir, ["add", "."])
-      git_cmd(dir, ["commit", "-m", "init"])
-
       assert {:error, "No changes to stash"} =
                Minga.Git.System.stash(dir, include_untracked: true)
 
       assert {:ok, []} = Minga.Git.System.stash_list(dir)
     end
 
+    @tag git_repo: :tracked
     test "drops a stash by index", %{tmp_dir: dir} do
-      file = Path.join(dir, "file.txt")
-      File.write!(file, "original")
-      git_cmd(dir, ["add", "."])
-      git_cmd(dir, ["commit", "-m", "init"])
-      File.write!(file, "modified")
+      File.write!(Path.join(dir, "file.txt"), "modified")
 
       assert :ok = Minga.Git.System.stash(dir)
       assert {:ok, [_entry]} = Minga.Git.System.stash_list(dir)
@@ -213,43 +213,9 @@ defmodule Minga.Git.BackendOperationsTest do
   end
 
   describe "diff/2" do
-    test "returns a commit diff for commit: hash", %{tmp_dir: dir} do
-      file = Path.join(dir, "file.txt")
-      File.write!(file, "original\n")
-      git_cmd(dir, ["add", "file.txt"])
-      git_cmd(dir, ["commit", "-m", "init"])
-
-      File.write!(file, "changed\n")
-      git_cmd(dir, ["add", "file.txt"])
-      git_cmd(dir, ["commit", "-m", "update"])
-
-      {hash, 0} = git_cmd(dir, ["rev-parse", "HEAD"])
-      assert {:ok, diff} = Minga.Git.System.diff(dir, commit: String.trim(hash))
-
-      assert diff =~ "diff --git a/file.txt b/file.txt"
-      assert diff =~ "+changed"
-    end
-
-    test "returns a commit diff when staged is explicitly false", %{tmp_dir: dir} do
-      file = Path.join(dir, "file.txt")
-      File.write!(file, "original\n")
-      git_cmd(dir, ["add", "file.txt"])
-      git_cmd(dir, ["commit", "-m", "init"])
-
-      File.write!(file, "changed\n")
-      git_cmd(dir, ["add", "file.txt"])
-      git_cmd(dir, ["commit", "-m", "update"])
-
-      {hash, 0} = git_cmd(dir, ["rev-parse", "HEAD"])
-      commit = String.trim(hash)
-
-      assert {:ok, diff} = Minga.Git.System.diff(dir, commit: commit, staged: false)
-
-      assert diff =~ "diff --git a/file.txt b/file.txt"
-      assert diff =~ "+changed"
-    end
-
-    test "returns a path-specific commit diff when commit and path are given", %{tmp_dir: dir} do
+    test "reads a selected commit with default staging, explicit unstaged, or a path filter", %{
+      tmp_dir: dir
+    } do
       file_a = Path.join(dir, "a.txt")
       file_b = Path.join(dir, "b.txt")
       File.write!(file_a, "a1\n")
@@ -263,11 +229,22 @@ defmodule Minga.Git.BackendOperationsTest do
       git_cmd(dir, ["commit", "-m", "update"])
 
       {hash, 0} = git_cmd(dir, ["rev-parse", "HEAD"])
-      assert {:ok, diff} = Minga.Git.System.diff(dir, commit: String.trim(hash), path: "a.txt")
+      commit = String.trim(hash)
+      File.write!(file_a, "uncommitted\n")
 
+      assert {:ok, diff} = Minga.Git.System.diff(dir, commit: commit)
       assert diff =~ "diff --git a/a.txt b/a.txt"
       assert diff =~ "+a2"
-      refute diff =~ "b.txt"
+      assert diff =~ "diff --git a/b.txt b/b.txt"
+      assert diff =~ "+b2"
+      refute diff =~ "uncommitted"
+
+      assert {:ok, ^diff} = Minga.Git.System.diff(dir, commit: commit, staged: false)
+
+      assert {:ok, filtered} = Minga.Git.System.diff(dir, commit: commit, path: "a.txt")
+      assert filtered =~ "diff --git a/a.txt b/a.txt"
+      assert filtered =~ "+a2"
+      refute filtered =~ "b.txt"
     end
   end
 
