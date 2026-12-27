@@ -368,13 +368,28 @@ defmodule MingaAgent.SessionCatalog do
 
     with %{} = dir_state <- Map.get(state.dirs, dir),
          {_old_stamp, meta, recovery} <- Map.get(dir_state.files, filename),
-         {:ok, stamp} <- file_stamp(path) do
-      files = Map.put(dir_state.files, filename, {stamp, meta, recovery})
-      %{state | dirs: Map.put(state.dirs, dir, %{dir_state | files: files})}
+         {:ok, {mtime, _size, _inode} = stamp} <- file_stamp(path) do
+      updated_recovery = refresh_draft_timestamp(recovery, mtime)
+      update_dir_entry(state, dir, dir_state, filename, {stamp, meta, updated_recovery})
     else
       _other -> state
     end
   end
+
+  @spec refresh_draft_timestamp(SessionStore.recovery_entry() | nil, integer()) ::
+          SessionStore.recovery_entry() | nil
+  defp refresh_draft_timestamp({:draft_only, id, old_ts} = recovery, mtime) do
+    case DateTime.from_unix(mtime) do
+      {:ok, time} ->
+        new_ts = DateTime.to_iso8601(time)
+        if new_ts == old_ts, do: recovery, else: {:draft_only, id, new_ts}
+
+      _other ->
+        recovery
+    end
+  end
+
+  defp refresh_draft_timestamp(recovery, _mtime), do: recovery
 
   @spec apply_file_deleted(state(), String.t()) :: state()
   defp apply_file_deleted(state, path) do

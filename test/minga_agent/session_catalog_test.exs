@@ -507,12 +507,13 @@ defmodule MingaAgent.SessionCatalogTest do
       assert_receive {:minga_event, :session_catalog_changed,
                       %ChangedEvent{dir: ^normalized, revision: rev1}}
 
-      # Updating draft text does not bump revision.
+      # Updating draft text keeps it listed; revision bumps only if POSIX mtime advanced.
       assert {:ok, 2} =
                SessionStore.save_presentation("only-draft", 1, draft("Hello world"), dir)
 
-      assert SessionCatalog.version(dir) |> elem(1) == rev1
-      refute_received {:minga_event, :session_catalog_changed, %ChangedEvent{dir: ^normalized}}
+      assert [{:draft_only, "only-draft", _ts}] = SessionStore.list_recoverable(dir)
+      {_epoch, rev_after_edit} = SessionCatalog.version(dir)
+      assert rev_after_edit >= rev1
 
       # Clearing draft removes the entry from list_recoverable.
       assert {:ok, 3} = SessionStore.save_presentation("only-draft", 2, nil, dir)
@@ -521,7 +522,100 @@ defmodule MingaAgent.SessionCatalogTest do
       assert_receive {:minga_event, :session_catalog_changed,
                       %ChangedEvent{dir: ^normalized, revision: rev2}}
 
-      assert rev2 == rev1 + 1
+      assert rev2 == rev_after_edit + 1
+    end
+
+    test "editing an older draft-only record refreshes its recovery timestamp and reorders it first",
+         %{dir: dir, sessions_dir: sessions_dir} do
+      normalized = SessionCatalog.normalize_dir(dir)
+      older_path = Path.join(sessions_dir, "draft-older.json")
+      newer_path = Path.join(sessions_dir, "draft-newer.json")
+
+      assert {:ok, 1} =
+               SessionStore.save_presentation("draft-older", 0, draft("Older draft"), dir)
+
+      assert {:ok, 1} =
+               SessionStore.save_presentation("draft-newer", 0, draft("Newer draft"), dir)
+
+      now_posix = System.os_time(:second)
+      old_posix = now_posix - 120
+      File.touch!(older_path, old_posix)
+      File.touch!(newer_path, now_posix - 10)
+
+      assert [{:draft_only, "draft-newer", newer_ts}, {:draft_only, "draft-older", older_ts}] =
+               SessionStore.list_recoverable(dir)
+
+      assert older_ts < newer_ts
+      {_epoch, rev_before} = SessionCatalog.version(dir)
+
+      Events.subscribe(:session_catalog_changed)
+      on_exit(fn -> Events.unsubscribe(:session_catalog_changed) end)
+
+      # Editing the older draft writes a current mtime and moves it above the newer draft.
+      assert {:ok, 2} =
+               SessionStore.save_presentation("draft-older", 1, draft("Older draft edited"), dir)
+
+      assert_receive {:minga_event, :session_catalog_changed,
+                      %ChangedEvent{dir: ^normalized, revision: rev_after}}
+
+      assert rev_after == rev_before + 1
+
+      assert [{:draft_only, "draft-older", updated_ts}, {:draft_only, "draft-newer", ^newer_ts}] =
+               SessionStore.list_recoverable(dir)
+
+      assert updated_ts > newer_ts
+      assert updated_ts > older_ts
+    end
+
+    test "refresh_stamp on a draft-only record skips revision bumps when mtime is unchanged", %{
+      dir: dir,
+      sessions_dir: sessions_dir
+    } do
+      cat = start_isolated_catalog(read_entry: tracking_reader(self()))
+      Events.subscribe(:session_catalog_changed, cat.events)
+
+      path = Path.join(sessions_dir, "draft-same-sec.json")
+      fixed_mtime = System.os_time(:second) - 30
+      ts = fixed_mtime |> DateTime.from_unix!() |> DateTime.to_iso8601()
+
+      File.write!(path, "{}")
+      File.touch!(path, fixed_mtime)
+
+      assert :ok =
+               SessionCatalog.notify_file_changed(
+                 path,
+                 {nil, {:draft_only, "draft-same-sec", ts}},
+                 cat.opts
+               )
+
+      assert_receive {:minga_event, :session_catalog_changed,
+                      %ChangedEvent{epoch: epoch, revision: 1}}
+
+      # Rewrite with a new inode at the exact same POSIX mtime; no revision bump or decode.
+      tmp = path <> ".tmp"
+      File.write!(tmp, "{ }")
+      File.touch!(tmp, fixed_mtime)
+      File.rename!(tmp, path)
+
+      assert :ok = SessionCatalog.refresh_stamp(path, cat.opts)
+      assert SessionCatalog.version(dir, cat.opts) == {epoch, 1}
+      refute_received {:minga_event, :session_catalog_changed, _}
+      refute_received {:read_entry, _}
+
+      # Advancing mtime bumps revision and updates timestamp with zero decode.
+      newer_mtime = fixed_mtime + 20
+      expected_ts = newer_mtime |> DateTime.from_unix!() |> DateTime.to_iso8601()
+      File.touch!(path, newer_mtime)
+
+      assert :ok = SessionCatalog.refresh_stamp(path, cat.opts)
+
+      assert_receive {:minga_event, :session_catalog_changed,
+                      %ChangedEvent{epoch: ^epoch, revision: 2}}
+
+      assert {{^epoch, 2}, [{:draft_only, "draft-same-sec", ^expected_ts}]} =
+               SessionCatalog.recoverable_snapshot(dir, cat.opts)
+
+      refute_received {:read_entry, _}
     end
 
     test "never-prompted conversation enters and leaves list_recoverable with its draft", %{
