@@ -11,7 +11,6 @@ pub mod outbound;
 pub mod quit;
 pub mod state;
 pub mod stream;
-pub mod weight;
 
 pub use state::{FeedSummary, FontState, MingaCore, SidecarState};
 pub use stream::{PacketAssembler, StreamError};
@@ -4405,6 +4404,7 @@ mod settle_tests {
     use super::*;
     use crate::state::{SettleStep, SettledStatus, Settlement};
     use minga_frontend_core::{Effect, QuitPhase};
+    use minga_model::connection::{StructuralWeight, TransactionLimits};
     use minga_wire::MAX_PACKET_BYTES;
     use minga_wire::generated::enums::FrameRejectionReason;
     use minga_wire::generated::opcodes;
@@ -4557,9 +4557,9 @@ mod settle_tests {
 
     #[test]
     fn a_transaction_over_the_resource_limits_is_dropped_by_the_framer_and_refused_terminally() {
-        let limits = weight::TransactionLimits {
+        let limits = TransactionLimits {
             commands: 2,
-            ..weight::TransactionLimits::DEFAULT
+            ..TransactionLimits::DEFAULT
         };
         let mut framer = PacketAssembler::with_limits(MAX_PACKET_BYTES, limits);
         let mut core = MingaCore::new();
@@ -4570,8 +4570,7 @@ mod settle_tests {
         }
         framer.push(&packet4(&a));
         let packet = framer.next_packet().unwrap().unwrap();
-        assert_eq!(packet.over_budget, vec![(1, 1)]);
-        core.receive_packet(packet.deliveries, packet.over_budget);
+        core.receive(packet.deliveries);
         let refused = settle(&mut core);
         assert_eq!(
             refused.status,
@@ -4600,9 +4599,9 @@ mod settle_tests {
 
     #[test]
     fn a_resource_refusal_waiting_when_the_connection_is_replaced_does_not_reach_the_new_one() {
-        let limits = weight::TransactionLimits {
+        let limits = TransactionLimits {
             commands: 2,
-            ..weight::TransactionLimits::DEFAULT
+            ..TransactionLimits::DEFAULT
         };
         let mut framer = PacketAssembler::with_limits(MAX_PACKET_BYTES, limits);
         let mut core = MingaCore::new();
@@ -4612,8 +4611,7 @@ mod settle_tests {
         }
         framer.push(&packet4(&a));
         let packet = framer.next_packet().unwrap().unwrap();
-        assert_eq!(packet.over_budget, vec![(1, 1)]);
-        core.receive_packet(packet.deliveries, packet.over_budget);
+        core.receive(packet.deliveries);
         // Replaced before the over-limit frame settled.
         core.replace_connection();
 
@@ -4623,8 +4621,7 @@ mod settle_tests {
         b.push(0xFF);
         fresh.push(&packet4(&b));
         let packet = fresh.next_packet().unwrap().unwrap();
-        assert!(packet.over_budget.is_empty());
-        core.receive_packet(packet.deliveries, packet.over_budget);
+        core.receive(packet.deliveries);
         let refused = settle(&mut core);
         assert_eq!(
             refused.status,
@@ -4636,24 +4633,21 @@ mod settle_tests {
         assert!(!core.has_pending());
     }
 
-    /// Settles the frame and returns its status; `framer` must have been fed the packets already.
-    fn settle_framed(framer: &mut PacketAssembler, core: &mut MingaCore) -> Vec<(u32, u32)> {
-        let mut over = Vec::new();
-        while let Some(packet) = framer.next_packet().unwrap() {
-            over.extend(packet.over_budget.iter().copied());
-            core.receive_packet(packet.deliveries, packet.over_budget);
+    /// Queues the already buffered packets for settlement.
+    fn receive_framed(framer: &mut PacketAssembler, core: &mut MingaCore) {
+        while let Some(deliveries) = framer.next_packet_deliveries().unwrap() {
+            core.receive(deliveries);
         }
-        over
     }
 
     #[test]
     fn structural_weight_counts_rows_spans_and_locators_as_swifts_decoder_does() {
         let content = gui_window_content_cmd(1, 0, 0, &[(1, 0, b"a"), (2, 1, b"b")]);
         let (command, _) = minga_wire::decode_command(&content, 0).unwrap();
-        let weight = weight::StructuralWeight::of(&command);
+        let weight = StructuralWeight::of(&command);
         assert_eq!(
             weight,
-            weight::StructuralWeight {
+            StructuralWeight {
                 rows: 2,
                 spans: 1,
                 overlays: 0,
@@ -4667,12 +4661,12 @@ mod settle_tests {
     fn rows_over_the_structural_limit_across_packets_are_refused_terminally() {
         // Rows are the only bound this transaction can reach: two commands, a few bytes of text.
         let frame = |rows_limit: usize| {
-            let limits = weight::TransactionLimits {
-                structural: weight::StructuralWeight {
+            let limits = TransactionLimits {
+                structural: StructuralWeight {
                     rows: rows_limit,
-                    ..weight::StructuralWeight::STAGING
+                    ..StructuralWeight::STAGING
                 },
-                ..weight::TransactionLimits::DEFAULT
+                ..TransactionLimits::DEFAULT
             };
             let mut framer = PacketAssembler::with_limits(MAX_PACKET_BYTES, limits);
             let mut core = MingaCore::new();
@@ -4688,26 +4682,21 @@ mod settle_tests {
             let mut b = gui_window_content_cmd(2, 0, 0, &[(3, 0, b"c"), (4, 1, b"d")]);
             b.extend(commit_frame(1, 0));
             framer.push(&packet4(&b));
-            let over = settle_framed(&mut framer, &mut core);
-            let settled = settle(&mut core);
-            (over, settled.status)
+            receive_framed(&mut framer, &mut core);
+            settle(&mut core).status
         };
 
         // Exactly at the limit, the frame is kept and decided on its content.
-        let (over, status) = frame(4);
-        assert!(over.is_empty());
         assert_ne!(
-            status,
+            frame(4),
             SettledStatus::Rejected {
                 reason: FrameRejectionReason::ResourcePolicy.to_wire(),
                 disposition: 4,
             }
         );
         // One row over, the second packet's rows are never retained and the frame is refused terminally.
-        let (over, status) = frame(3);
-        assert_eq!(over, vec![(1, 1)]);
         assert_eq!(
-            status,
+            frame(3),
             SettledStatus::Rejected {
                 reason: FrameRejectionReason::ResourcePolicy.to_wire(),
                 disposition: 4,
@@ -4724,23 +4713,21 @@ mod settle_tests {
         b.extend(commit_frame(1, 0));
         let frame_bytes = a.len() + b.len();
         let run = |wire_bytes: usize| {
-            let limits = weight::TransactionLimits {
+            let limits = TransactionLimits {
                 wire_bytes,
-                ..weight::TransactionLimits::DEFAULT
+                ..TransactionLimits::DEFAULT
             };
             let mut framer = PacketAssembler::with_limits(MAX_PACKET_BYTES, limits);
             let mut core = MingaCore::new();
             framer.push(&packet4(&a));
             framer.push(&packet4(&b));
-            let over = settle_framed(&mut framer, &mut core);
-            (over, settle(&mut core).status)
+            receive_framed(&mut framer, &mut core);
+            settle(&mut core).status
         };
         // The BEAM sends a frame whose bytes are at most the limit, so one exactly at it applies.
-        assert_eq!(run(frame_bytes), (vec![], SettledStatus::Applied));
-        let (over, status) = run(frame_bytes - 1);
-        assert_eq!(over, vec![(1, 1)]);
+        assert_eq!(run(frame_bytes), SettledStatus::Applied);
         assert_eq!(
-            status,
+            run(frame_bytes - 1),
             SettledStatus::Rejected {
                 reason: FrameRejectionReason::ResourcePolicy.to_wire(),
                 disposition: 4,

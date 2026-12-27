@@ -12,7 +12,7 @@ use minga_wire::outbound::{FrameApplied, FrameRejected, Outbound, Ready, ReadyBo
 use std::sync::{Arc as StdArc, Mutex as StdMutex};
 
 use super::sync::{Arc, Condvar, Mutex, lock, wait};
-use super::{Connection, DecodeFailure, Delivery, FailureCause, Handled, Step, TransportEnd};
+use super::{AssemblyFailure, Connection, Delivery, FailureCause, Handled, Step, TransportEnd};
 
 /// The `ready` every test connection opens with.
 pub(crate) fn ready() -> Ready {
@@ -300,18 +300,28 @@ pub(crate) fn accept_all(item: &Delivery) -> Option<Outbound> {
     }
 }
 
-/// The rejection `accept_all` sends for a failure, as if the model had applied nothing and every generation were current: reason 12 (decode failure) or 1 (truncation), retryable, for the failed transaction's frame. A failure outside a transaction names no frame and gets none.
-fn rejection(failure: &DecodeFailure) -> Option<FrameRejected> {
+/// The rejection `accept_all` sends for a failure, as if the model had applied nothing and every generation were current. A failure outside a transaction names no frame and gets none.
+fn rejection(failure: &AssemblyFailure) -> Option<FrameRejected> {
     let begin = failure.begin.as_ref()?;
-    let reason = match failure.cause {
-        FailureCause::Decode(_) => FrameRejectionReason::DecodeFailure,
-        FailureCause::Truncated => FrameRejectionReason::Truncation,
+    let (reason, disposition) = match failure.cause {
+        FailureCause::Decode(_) => (
+            FrameRejectionReason::DecodeFailure,
+            FrameRejectionDisposition::RetryableRecovery,
+        ),
+        FailureCause::Truncated => (
+            FrameRejectionReason::Truncation,
+            FrameRejectionDisposition::RetryableRecovery,
+        ),
+        FailureCause::ResourcePolicy => (
+            FrameRejectionReason::ResourcePolicy,
+            FrameRejectionDisposition::TerminalFrontendFailure,
+        ),
     };
     Some(FrameRejected {
         generation: begin.generation,
         frame_seq: begin.frame_seq,
         last_applied_frame_seq: 0,
         reason: reason.to_wire(),
-        disposition: FrameRejectionDisposition::RetryableRecovery.to_wire(),
+        disposition: disposition.to_wire(),
     })
 }

@@ -63,7 +63,7 @@ fn clicks_follow_the_drawn_frame_not_the_latest_commit() {
             let minga_reference::FrameEnd::Commit(end) = packet.end() else {
                 unreachable!()
             };
-            let (status, staged) = model.apply_checked(
+            let (status, staged) = model.apply_staged(
                 &Frame {
                     begin: packet.begin(),
                     commands: packet.commands(),

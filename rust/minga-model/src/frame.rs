@@ -17,14 +17,14 @@ use crate::limits::{
     command_staged_bytes,
 };
 use crate::model::{Committed, Font, Identity, Theme, ThemeColor};
-use crate::pure::admission::{Admission, Ending, admit};
+use crate::pure::admission::{Admission, Ending, admit, is_older, sequence_rejection};
 use crate::pure::refusal::any_refused;
 use crate::pure::rows::StoreMode;
 use crate::pure::theme::has_required_slots;
 use crate::semantics::{apply_semantics, semantics_fit};
+pub use crate::window::Fault;
 use crate::window::{
-    Fault, Window, stage_overlay_delta, stage_rows_delta, stage_viewport_delta,
-    stage_window_content,
+    Window, stage_overlay_delta, stage_rows_delta, stage_viewport_delta, stage_window_content,
 };
 
 /// How a transaction ended.
@@ -207,12 +207,37 @@ pub(crate) fn validate_with_limits(
 }
 
 /// The decision for a missing reference: `missing_window_reference` in a keyframe, which refers to nothing retained, and a reference miss in a delta.
-fn missing_reference(keyframe: bool, window_id: u16) -> Decision {
+pub(crate) fn missing_reference(keyframe: bool, window_id: u16) -> Decision {
     if keyframe {
         Decision::Reject(FrameRejectionReason::MissingWindowReference)
     } else {
         Decision::RefMiss { window_id }
     }
+}
+
+/// Settles a reader refusal without staging content or requiring the commit the reader abandoned.
+/// As in `FrameOutcomeOn` in the frame protocol model, the frame's lineage is checked before reporting the resource fault.
+pub(crate) fn resource_refusal(committed: &Committed, incoming: &Frame<'_>) -> Option<Status> {
+    let begin = incoming.begin;
+    let identity = committed.identity;
+    if is_older(identity, begin.generation) {
+        return None;
+    }
+    let reason = sequence_rejection(identity, begin.frame_seq, begin.base_frame_seq)
+        .unwrap_or_else(|| {
+            if !incoming.is_keyframe()
+                && identity.is_some_and(|id| id.generation != begin.generation)
+            {
+                FrameRejectionReason::BaseSequenceMismatch
+            } else {
+                FrameRejectionReason::ResourcePolicy
+            }
+        });
+    status(
+        incoming,
+        committed.last_applied_frame_seq(),
+        &Decision::Reject(reason),
+    )
 }
 
 /// The status for a frame `validate` decided, from a model whose last applied `frame_seq` was `last_applied_frame_seq` before the frame. `None` for a dropped frame. `frame_applied` comes only from `Decision::Publish`.

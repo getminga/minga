@@ -64,7 +64,7 @@ pub fn admit(
 }
 
 /// Whether `generation` is lower than the committed frame's.
-fn is_older(committed: Option<Identity>, generation: u32) -> bool {
+pub(crate) fn is_older(committed: Option<Identity>, generation: u32) -> bool {
     match committed {
         Some(identity) => generation < identity.generation,
         None => false,
@@ -94,7 +94,7 @@ fn rejection(
 }
 
 /// Checks 3 and 4 of `admit`, for a whole transaction.
-fn sequence_rejection(
+pub(crate) fn sequence_rejection(
     committed: Option<Identity>,
     frame_seq: u32,
     base_frame_seq: u32,

@@ -147,7 +147,7 @@ fn apply_frame(model: &mut Model, chrome: &mut Chrome, frame_seq: u32, mut comma
         minga_reference::FrameEnd::Commit(c) => FrameEnd::Commit(c),
         other => panic!("expected Commit, got {other:?}"),
     };
-    let (status, staged) = model.apply_checked(
+    let (status, staged) = model.apply_staged(
         &Frame {
             begin: rf.begin(),
             commands: rf.commands(),

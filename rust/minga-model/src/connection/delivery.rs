@@ -11,8 +11,8 @@ pub enum Delivery {
     Frame(Frame),
     /// Commands the BEAM sent outside any transaction, such as the window title after a frame. One packet's run of them is one item.
     Commands(Vec<Command>),
-    /// A packet or transaction that could not be decoded. Nothing from it is delivered.
-    Failed(DecodeFailure),
+    /// A packet or transaction the reader could not assemble. Nothing from it is delivered.
+    Failed(AssemblyFailure),
 }
 
 /// One frame transaction: the commands from a `begin_frame` to the next `commit_frame`, decoded whole.
@@ -26,11 +26,11 @@ pub struct Frame {
     pub commit: CommitFrame,
 }
 
-/// A transaction, or a run of commands outside one, that the reader could not decode.
+/// A transaction, or a run of commands outside one, that the reader could not assemble.
 ///
 /// `minga_model::Model::handle` answers it. Whether it gets a `frame_rejected` depends on the committed model: a failure from an older generation than the model's is dropped unanswered (`Outcome` in `specs/frame-protocol/FrameProtocol.tla`), so the status cannot be built from the failure alone.
 #[derive(Clone, Debug, PartialEq)]
-pub struct DecodeFailure {
+pub struct AssemblyFailure {
     /// The `begin_frame` of the transaction that failed, or `None` when the failure was outside a transaction.
     pub begin: Option<BeginFrame>,
     pub cause: FailureCause,
@@ -43,4 +43,6 @@ pub enum FailureCause {
     Decode(DecodeError),
     /// A `begin_frame` arrived while a transaction was still open, so the open one never received its `commit_frame` (`docs/PROTOCOL.md`, "Invalidation rules").
     Truncated,
+    /// The open transaction exceeded the reader's retention budget and was abandoned.
+    ResourcePolicy,
 }

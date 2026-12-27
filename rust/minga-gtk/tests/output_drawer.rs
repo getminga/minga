@@ -91,7 +91,7 @@ impl Session {
         let minga_reference::FrameEnd::Commit(end) = frame.end() else {
             unreachable!("committed test frame")
         };
-        let (status, staged) = self.model.apply_checked(
+        let (status, staged) = self.model.apply_staged(
             &Frame {
                 begin: frame.begin(),
                 commands: frame.commands(),
@@ -201,7 +201,7 @@ fn exercise_drawer() {
         {
             assert_eq!(
                 (*surface_id, *offer),
-                (StructuredListSurface::Output as u8, active_offer.get())
+                (StructuredListSurface::Output.to_wire(), active_offer.get())
             );
             target
                 .borrow_mut()
@@ -294,7 +294,7 @@ fn exercise_drawer() {
         label_within(&drawer_widget, "r").is_none(),
         "default filters do not show Reset"
     );
-    let sid = StructuredListSurface::Output as u8;
+    let sid = StructuredListSurface::Output.to_wire();
     for (key, action) in [
         ("l", b"open_levels".as_slice()),
         ("s", b"open_subsystems".as_slice()),
@@ -474,7 +474,7 @@ fn exercise_install_output() {
     session.drawer.set_available_height(400);
     window.present();
 
-    let sid = StructuredListSurface::InstallOutput as u8;
+    let sid = StructuredListSurface::InstallOutput.to_wire();
     let failed = GuiStructuredList {
         surface_id: StructuredListSurface::InstallOutput,
         placement: StructuredListPlacement::Drawer,

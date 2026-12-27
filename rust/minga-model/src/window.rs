@@ -77,6 +77,12 @@ pub enum Fault {
     MissingReference { window_id: u16 },
 }
 
+impl From<FrameRejectionReason> for Fault {
+    fn from(reason: FrameRejectionReason) -> Self {
+        Self::Reject(reason)
+    }
+}
+
 const INVALID_ROWS: Fault = Fault::Reject(FrameRejectionReason::InvalidRetainedRows);
 const INVALID_SPLICE: Fault = Fault::Reject(FrameRejectionReason::InvalidRowSplice);
 const EPOCH_MISMATCH: Fault = Fault::Reject(FrameRejectionReason::WindowEpochMismatch);
