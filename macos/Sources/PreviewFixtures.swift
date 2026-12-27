@@ -304,7 +304,6 @@ public enum PreviewFixtures {
 
     /// The narrow Agent conversation fixture: no sidebar, and the All Changes row.
     public static func populateAgentWorkspace(_ gui: GUIState) {
-        gui.sidebarHostState.update(activeId: "", sidebars: [])
         let rows: [Wire.StructuredListRow] = ["lib/minga/editor.ex", "macos/Sources/Views/NotificationCenterView.swift"].enumerated().map { index, path in
             Wire.StructuredListRow(
                 id: UInt64(index + 1), tone: .muted, flags: [.actionable, .titleTruncateHead],

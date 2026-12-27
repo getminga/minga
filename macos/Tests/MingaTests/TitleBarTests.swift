@@ -16,12 +16,6 @@ struct TitleBarTests {
         let gui = GUIState()
         PreviewFixtures.populateFileTree(gui.fileTreeState)
         gui.fileTreeState.visible = true
-        gui.sidebarHostState.update(activeId: "file_tree", sidebars: [
-            Wire.SidebarMetadata(
-                id: "file_tree", displayName: "File Tree", semanticKind: "file_tree", icon: "folder",
-                order: 10, visible: true, focused: true, preferredWidth: 30, badgeCount: nil
-            )
-        ])
         gui.statusBarState.gitBranch = "main"
         _ = gui.presentFocusedFile(GUIFileIdentity(basename: "retry.ex", directory: "lib/minga_agent", isFocused: true))
 

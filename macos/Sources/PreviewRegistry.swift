@@ -393,14 +393,6 @@ enum PreviewRegistry {
             // A completed, immutable transcript has no indeterminate progress
             // indicator. Freeze fixture motion here, never live agent behavior.
             appState.gui.agentChatState.status = .idle
-            appState.gui.sidebarHostState.update(
-                activeId: "file_tree",
-                sidebars: [
-                    Wire.SidebarMetadata(
-                        id: "file_tree", displayName: "File Tree", semanticKind: "file_tree",
-                        icon: "folder", order: 10, visible: true, focused: false,
-                        preferredWidth: 30, badgeCount: nil)
-                ])
         } else if mode == .insert {
             // Completion fires while typing, so show it in the insert-mode
             // preview. The normal-mode editor stays clean so its snapshot
