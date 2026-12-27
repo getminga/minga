@@ -93,6 +93,51 @@ defmodule MingaAgent.SkillsTest do
     test "returns empty list when no skills directory", %{tmp_dir: dir} do
       assert Skills.discover(dir) == []
     end
+
+    test "discovers skills in .agents/skills", %{tmp_dir: dir} do
+      skills_dir = Path.join(dir, ".agents/skills")
+      create_skill(skills_dir, "minga-ux", description: "UX review")
+
+      skills = Skills.discover(dir)
+      assert [skill] = Enum.filter(skills, &(&1.name == "minga-ux"))
+      assert skill.source == :project
+      assert skill.description == "UX review"
+      assert {:ok, ^skill} = Skills.find("minga-ux", dir)
+    end
+
+    test "prefers .minga/skills over .agents/skills on name collision without duplicates", %{
+      tmp_dir: dir
+    } do
+      create_skill(Path.join(dir, ".agents/skills"), "shared", description: "From .agents")
+      create_skill(Path.join(dir, ".minga/skills"), "shared", description: "From .minga")
+      create_skill(Path.join(dir, ".agents/skills"), "only-agents", description: "Only in .agents")
+
+      skills = Skills.discover(dir)
+      shared = Enum.filter(skills, &(&1.name == "shared"))
+
+      assert [winner] = shared
+      assert winner.description == "From .minga"
+      assert winner.path == Path.join(dir, ".minga/skills/shared/SKILL.md")
+      assert Enum.any?(skills, &(&1.name == "only-agents"))
+    end
+
+    test "does not discover skills from an unrelated workspace", %{tmp_dir: dir} do
+      other_root = Path.join(dir, "other")
+      project_root = Path.join(dir, "project")
+      File.mkdir_p!(project_root)
+      create_skill(Path.join(other_root, ".agents/skills"), "other-only", description: "Other")
+
+      assert :not_found = Skills.find("other-only", project_root)
+    end
+
+    test "discovers repo's own minga-ux skill", %{} do
+      repo_root = File.cwd!()
+      assert {:ok, skill} = Skills.find("minga-ux", repo_root)
+      assert skill.name == "minga-ux"
+      assert skill.source == :project
+      assert skill.path == Path.join(repo_root, ".agents/skills/minga-ux/SKILL.md")
+      assert Skills.summary(repo_root) =~ "/skill:minga-ux"
+    end
   end
 
   describe "find/2" do

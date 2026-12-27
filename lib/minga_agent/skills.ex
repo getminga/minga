@@ -3,9 +3,10 @@ defmodule MingaAgent.Skills do
   Skills system for context-aware prompt injection.
 
   Skills are Markdown files that provide specialized instructions for
-  specific tasks. They live in `~/.config/minga/skills/` (global) and
-  `.minga/skills/` (project-local). Each skill is a directory containing
-  a `SKILL.md` file with YAML-style frontmatter and instruction body.
+  specific tasks. They live in `~/.config/minga/skills/` (global),
+  extension-registered paths, `.agents/skills/` (project-local), and
+  `.minga/skills/` (project-local legacy/override). Each skill is a directory
+  containing a `SKILL.md` file with YAML-style frontmatter and instruction body.
 
   ## Skill format
 
@@ -42,14 +43,15 @@ defmodule MingaAgent.Skills do
           source: :global | :project | :extension
         }
 
-  @project_skills_dir ".minga/skills"
+  @project_skills_dirs [".agents/skills", ".minga/skills"]
 
   # ── Discovery ───────────────────────────────────────────────────────────────
 
   @doc """
-  Discovers all available skills from global and project directories.
+  Discovers all available skills from global, extension, and project directories.
 
-  Project-local skills override global skills with the same name.
+  When multiple skills share the same name, later sources override earlier ones:
+  `global < extension < .agents/skills < .minga/skills`.
   """
   @spec discover(String.t() | nil) :: [skill()]
   def discover(project_root \\ nil) do
@@ -57,11 +59,15 @@ defmodule MingaAgent.Skills do
     extension = discover_extension_skills()
 
     project =
-      if project_root,
-        do: discover_in(Path.join(project_root, @project_skills_dir), :project),
-        else: []
+      if project_root do
+        Enum.flat_map(@project_skills_dirs, fn rel_dir ->
+          discover_in(Path.join(project_root, rel_dir), :project)
+        end)
+      else
+        []
+      end
 
-    # Later sources override earlier: global < extension < project
+    # Later sources override earlier: global < extension < .agents/skills < .minga/skills
     (global ++ extension ++ project)
     |> Enum.group_by(& &1.name)
     |> Enum.map(fn {_name, skills} -> Enum.at(skills, -1) end)
@@ -121,7 +127,7 @@ defmodule MingaAgent.Skills do
     skills = discover(project_root)
 
     if skills == [] do
-      "No skills found. Create skills in #{global_skills_dir()}/ or #{@project_skills_dir}/."
+      "No skills found. Create skills in #{global_skills_dir()}/, .agents/skills/, or .minga/skills/."
     else
       header = "Available skills (#{Enum.count(skills)}):\n"
       lines = Enum.map_join(skills, "\n", &format_skill_line/1)
