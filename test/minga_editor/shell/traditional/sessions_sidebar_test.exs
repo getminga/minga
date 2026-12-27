@@ -3524,7 +3524,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert archive.kind == :toolbar
     assert archive.key == "A"
 
-    # Dispatch Ctrl+. through Input.SessionsSidebar in both Vim (:normal) and CUA (:cua) against a live session row so the Act Menu actually opens end-to-end.
+    # Dispatch Ctrl+. in both :vim and :cua against a live row so the Act Menu opens.
     live_pid =
       spawn_link(fn ->
         receive do

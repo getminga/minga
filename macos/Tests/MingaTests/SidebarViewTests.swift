@@ -126,6 +126,55 @@ struct SidebarContainerViewTests {
         #expect(StructuredListView.extensionHoverSymbol(for: "unknown") == "ellipsis")
     }
 
+    @Test("Extension sidebar hover toolbar controls stay hidden at rest and route Archive and Actions when hovered")
+    @MainActor func extensionSidebarHoverControlsRenderAndRouteClicks() throws {
+        let state = StructuredListState(surface: .extensionSidebar)
+        let hoverActions: [Wire.StructuredListControl] = [
+            Wire.StructuredListControl(kind: .toolbar, key: "A", label: "Archive session", actionID: "archive", accessibilityLabel: "Archive session", tone: .none),
+            Wire.StructuredListControl(kind: .toolbar, key: "⌃.", label: "Actions", actionID: "act_menu", accessibilityLabel: "Actions", tone: .none),
+        ]
+        state.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 42,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 9,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 2,
+            currentID: 2,
+            title: "Sessions",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, flags: [.sectionHeader], title: "TODAY", meta: "2"),
+                Wire.StructuredListRow(id: 2, glyph: .done, tone: .success, flags: [.actionable], title: "Look around", subtitle: "1 turn", meta: "now", actions: hoverActions),
+                Wire.StructuredListRow(id: 3, glyph: .agentSession, tone: .info, flags: [.actionable], title: "Fix session sidebar hover controls", subtitle: "3 turns · GPT-5.6", meta: "4m", actions: hoverActions),
+            ]
+        ))
+
+        let resting = StructuredListView(state: state, sendAction: { _ in }, availableHeight: 400)
+            .environment(\.themeColors, ThemeColors())
+        let restingLabels = try resting.inspect().findAll(ViewType.Button.self).compactMap { try? $0.accessibilityLabel().string() }
+        #expect(!restingLabels.contains("Archive session"))
+        #expect(!restingLabels.contains("Actions"))
+
+        var emitted: [StructuredListView.Action] = []
+        let hovered = StructuredListView(state: state, sendAction: { emitted.append($0) }, availableHeight: 400, initialHoveredRowID: 2)
+            .environment(\.themeColors, ThemeColors())
+            .environment(\.motionPaused, true)
+        let hoveredButtons = try hovered.inspect().findAll(ViewType.Button.self)
+        let archiveButton = try #require(hoveredButtons.first { (try? $0.accessibilityLabel().string()) == "Archive session" })
+        let actionsButton = try #require(hoveredButtons.first { (try? $0.accessibilityLabel().string()) == "Actions" })
+        try archiveButton.tap()
+        try actionsButton.tap()
+        #expect(emitted == [
+            .trigger(surface: .extensionSidebar, offer: 9, actionID: "archive", rowID: 2),
+            .trigger(surface: .extensionSidebar, offer: 9, actionID: "act_menu", rowID: 2),
+        ])
+    }
+
     @Test("Extension sidebar renders section headers and routes toolbar and secondary row actions")
     @MainActor func extensionSidebarSectionsAndActions() throws {
         let state = StructuredListState(surface: .extensionSidebar)

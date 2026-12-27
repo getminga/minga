@@ -29,10 +29,16 @@ public struct StructuredListView: View {
     @State private var lastAppliedExternalQuery: String?
     @State private var hoveredRowID: UInt64?
 
-    public init(state: StructuredListState, sendAction: ViewActionHandler<Action>?, availableHeight: CGFloat) {
+    public init(
+        state: StructuredListState,
+        sendAction: ViewActionHandler<Action>?,
+        availableHeight: CGFloat,
+        initialHoveredRowID: UInt64? = nil
+    ) {
         self.state = state
         self.sendAction = sendAction
         self.availableHeight = availableHeight
+        _hoveredRowID = State(initialValue: initialHoveredRowID)
     }
 
     public var body: some View {
@@ -1078,8 +1084,8 @@ public struct StructuredListView: View {
                             LinearGradient(
                                 stops: [
                                     .init(color: .clear, location: 0),
-                                    .init(color: .white, location: 0.28),
-                                    .init(color: .white, location: 1)
+                                    .init(color: theme.treeBg, location: 0.28),
+                                    .init(color: theme.treeBg, location: 1)
                                 ],
                                 startPoint: .leading,
                                 endPoint: .trailing
@@ -1091,13 +1097,17 @@ public struct StructuredListView: View {
                     .padding(.trailing, Spacing.xs)
                 }
             }
-            .onHover { hovering in
-                if hovering {
-                    hoveredRowID = row.id
-                } else if hoveredRowID == row.id {
-                    hoveredRowID = nil
+            .background {
+                ExtensionRowHoverTracker { hovering in
+                    if hovering {
+                        hoveredRowID = row.id
+                    } else if hoveredRowID == row.id {
+                        hoveredRowID = nil
+                    }
                 }
+                .accessibilityHidden(true)
             }
+            .contentShape(Rectangle())
             .accessibilityActions {
                 ForEach(Array(hoverControls.enumerated()), id: \.offset) { _, control in
                     if sendAction != nil && list.offer != 0 && !control.flags.contains(.disabled) {
@@ -2763,6 +2773,68 @@ private struct OptionalAccessibilityIdentifier: ViewModifier {
             content.accessibilityIdentifier(id)
         } else {
             content
+        }
+    }
+}
+
+private struct ExtensionRowHoverTracker: NSViewRepresentable {
+    let onHoverChange: (Bool) -> Void
+
+    func makeNSView(context: Context) -> TrackingView {
+        let view = TrackingView()
+        view.onHoverChange = onHoverChange
+        view.refreshTrackingArea()
+        return view
+    }
+
+    func updateNSView(_ view: TrackingView, context: Context) {
+        view.onHoverChange = onHoverChange
+        view.refreshTrackingArea()
+    }
+
+    final class TrackingView: NSView {
+        var onHoverChange: ((Bool) -> Void)?
+        private var trackingArea: NSTrackingArea?
+        private var isHovering = false
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        func refreshTrackingArea() {
+            if let trackingArea { removeTrackingArea(trackingArea) }
+            let area = NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            )
+            addTrackingArea(area)
+            trackingArea = area
+        }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            refreshTrackingArea()
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            guard !isHovering else { return }
+            isHovering = true
+            onHoverChange?(true)
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            guard isHovering else { return }
+            isHovering = false
+            onHoverChange?(false)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window == nil && isHovering {
+                isHovering = false
+                let callback = onHoverChange
+                DispatchQueue.main.async { callback?(false) }
+            }
         }
     }
 }
