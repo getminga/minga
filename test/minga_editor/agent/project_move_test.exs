@@ -5766,131 +5766,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       if Process.alive?(coord_2), do: GenServer.stop(coord_2)
     end
 
-    test "blocks concurrent task-attributed public buffer edits during the final before_rename scan immediately before saving",
-         %{tmp_dir: dir} do
-      session_id = "session-final-pass-fence-#{System.unique_integer([:positive])}"
-      source = Path.join(dir, "final-pass-source")
-      target = Path.join(dir, "final-pass-target")
-      File.mkdir_p!(Path.join(source, ".git"))
-      File.mkdir_p!(Path.join(target, ".git"))
-      {:ok, canon_source} = Minga.Project.Root.canonical_path(source)
-      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
-      store_dir = Path.join(dir, "final-pass-store")
-
-      session =
-        start_move_session(
-          session_id: session_id,
-          provider: Minga.Test.SessionMockProvider,
-          persist?: true,
-          session_store_dir: store_dir,
-          provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
-        )
-
-      first_path = Path.join(canon_source, "first_final.ex")
-      second_path = Path.join(canon_source, "second_final.ex")
-      File.write!(first_path, "defmodule FirstFinal do end\n")
-
-      {:ok, buf_1} =
-        start_supervised(
-          {BufferProcess, file_path: first_path, swap_dir: Path.join(dir, "final-swap")}
-        )
-
-      test_pid = self()
-      armed = :atomics.new(1, [])
-
-      buf_2 =
-        start_supervised!(
-          {Task,
-           fn ->
-             {:ok, _} = Registry.register(Minga.Buffer.Registry, second_path, nil)
-             send(test_pid, {:final_buf2_ready, self()})
-             mid_scan_shim_loop(armed, test_pid)
-           end},
-          id: {:final_buf2, System.unique_integer([:positive])}
-        )
-
-      assert_receive {:final_buf2_ready, ^buf_2}
-
-      final_context = %{
-        displayed_pending?: false,
-        buffers: [buf_1, buf_2],
-        events_registry: Minga.Events.default_registry(),
-        acquire_opts: [swap_dir: nil]
-      }
-
-      task =
-        Task.async(fn ->
-          execute_move(
-            session,
-            {:project, canon_source},
-            {:existing, canon_target},
-            false,
-            session_id: session_id,
-            refresh_review_context: fn ->
-              tmp_written? =
-                case File.ls(SessionStore.sessions_dir(store_dir)) do
-                  {:ok, entries} -> Enum.any?(entries, &String.ends_with?(&1, ".tmp"))
-                  _ -> false
-                end
-
-              if tmp_written?, do: :atomics.put(armed, 1, 1)
-              {:ok, final_context}
-            end,
-            review_context: final_context,
-            session_call_opts: [
-              before_commit_timeout: 5_000,
-              timeout: 5_000
-            ]
-          )
-        end)
-
-      assert_receive {:scanning_second_buffer, ^buf_2}
-
-      # While the final before_rename pass already scanned buf_1 as clean and is waiting on buf_2,
-      # a concurrent task-attributed public edit on buf_1 is blocked by CancellationGate's task halt.
-      assert {:error, :stopped} =
-               BufferProcess.apply_edit(
-                 buf_1,
-                 0,
-                 0,
-                 0,
-                 0,
-                 "# late final edit\n",
-                 EditSource.minga(session_id, "step-1")
-               )
-
-      assert {:error, :stopped} =
-               BufferProcess.replace_lines(
-                 buf_1,
-                 0,
-                 0,
-                 "# line edit\n",
-                 EditSource.minga(session_id, "step-2")
-               )
-
-      assert {:error, :stopped} =
-               BufferProcess.find_and_replace(
-                 buf_1,
-                 "FirstFinal",
-                 "Blocked",
-                 EditSource.minga(session_id, "step-3")
-               )
-
-      assert {:error, :stopped} =
-               BufferProcess.replace_content(
-                 buf_1,
-                 "# replaced content\n",
-                 EditSource.minga(session_id, "step-4")
-               )
-
-      send(buf_2, :proceed_second_buffer)
-
-      assert {:ok, ^canon_target, false, false} = Task.await(task, Call.timeout())
-      assert Session.working_folder(session) == {:project, canon_target}
-      assert Minga.Buffer.TaskReject.scope({:minga, session_id}, [buf_1], []).changes == 0
-    end
-
-    test "blocks Buffer.restore_review for the moving task during the final before_rename scan while waiting on another buffer",
+    test "the final before_rename scan blocks new edits and restoring a rejected edit until the move commits",
          %{tmp_dir: dir} do
       session_id = "session-restore-fence-#{System.unique_integer([:positive])}"
       source = Path.join(dir, "restore-fence-source")
@@ -5978,16 +5854,50 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
             end,
             review_context: final_context,
             session_call_opts: [
-              before_commit_timeout: 5_000,
-              timeout: 5_000
+              before_commit_timeout: Call.timeout(),
+              timeout: Call.timeout()
             ]
           )
         end)
 
       assert_receive {:scanning_second_buffer, ^buf_2}
 
-      # While before_rename already scanned buf_1 as clean and waits on buf_2, restoring the
-      # rejected unit for session_id is blocked by the move halt before publishing anything.
+      # The final scan has already accepted buf_1 as clean and is held on buf_2.
+      assert {:error, :stopped} =
+               BufferProcess.apply_edit(
+                 buf_1,
+                 0,
+                 0,
+                 0,
+                 0,
+                 "# late final edit\n",
+                 EditSource.minga(session_id, "step-2")
+               )
+
+      assert {:error, :stopped} =
+               BufferProcess.replace_lines(
+                 buf_1,
+                 0,
+                 0,
+                 "# line edit\n",
+                 EditSource.minga(session_id, "step-3")
+               )
+
+      assert {:error, :stopped} =
+               BufferProcess.find_and_replace(
+                 buf_1,
+                 "Restorable",
+                 "Blocked",
+                 EditSource.minga(session_id, "step-4")
+               )
+
+      assert {:error, :stopped} =
+               BufferProcess.replace_content(
+                 buf_1,
+                 "# replaced content\n",
+                 EditSource.minga(session_id, "step-5")
+               )
+
       assert {:error, :stopped} = Buffer.restore_review(buf_1, receipt)
       assert Minga.Buffer.TaskReject.scope({:minga, session_id}, [buf_1], []).changes == 0
 

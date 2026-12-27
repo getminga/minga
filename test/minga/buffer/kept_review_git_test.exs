@@ -10,7 +10,6 @@ defmodule Minga.Buffer.KeptReviewGitTest do
   alias Minga.Git.Repo
   alias Minga.Git.Stub, as: GitStub
   alias Minga.Git.System, as: GitSystem
-  alias Minga.Test.Call
 
   @moduletag timeout: 60_000
 
@@ -23,20 +22,27 @@ defmodule Minga.Buffer.KeptReviewGitTest do
     {"GIT_COMMITTER_EMAIL", "test@test.com"}
   ]
 
-  setup do
+  setup_all do
     root = Minga.Test.TempDir.create!()
-    path = Path.join(root, "owned.txt")
     git!(root, ["init", "-q", "-b", "main"])
-    File.write!(path, "a\nb\n")
+    File.write!(Path.join(root, "owned.txt"), "a\nb\n")
     git!(root, ["add", "owned.txt"])
     git!(root, ["commit", "-qm", "initial"])
-    assert {:ok, {git_root, _, _}} = Minga.Git.System.review_baseline(path)
+    %{git_template: Path.join(root, ".git"), initial_oid: head_oid(root)}
+  end
+
+  setup %{git_template: git_template, initial_oid: initial_oid} do
+    root = Minga.Test.TempDir.create!()
+    path = Path.join(root, "owned.txt")
+    File.cp_r!(git_template, Path.join(root, ".git"))
+    File.write!(path, "a\nb\n")
+
     events = :"kept_review_git_events_#{System.unique_integer([:positive, :monotonic])}"
     start_supervised!({Events, name: events})
     Events.subscribe(:buffer_review_changed, registry: events)
-    repo = start_supervised!({Repo, git_root: git_root, events_registry: events})
-    refresh(repo, git_root)
-    %{root: git_root, path: path, swap_dir: Path.join(root, "swap"), events: events, repo: repo}
+    repo = start_supervised!({Repo, git_root: root, events_registry: events})
+    refresh(repo, root, initial_oid)
+    %{root: root, path: path, swap_dir: Path.join(root, "swap"), events: events, repo: repo}
   end
 
   test "a partial commit clears only the included human row after undo eviction", ctx do
@@ -246,48 +252,6 @@ defmodule Minga.Buffer.KeptReviewGitTest do
     assert Buffer.content(buffer) == "aX\nb"
   end
 
-  test "a Git change observed before publication invalidates a previously completed proof", ctx do
-    caller = self()
-
-    observe = fn path, ledger, cache ->
-      case GitEvidence.prove(path, ledger, cache) do
-        {:ok, [_ | _], _} = result ->
-          send(caller, {:proof_ready, self()})
-
-          receive do
-            :publish_proof -> result
-          after
-            wait_timeout() -> exit(:test_gate_not_released)
-          end
-
-        result ->
-          send(caller, {:proof_without_match, self()})
-          result
-      end
-    end
-
-    git!(ctx.root, ["branch", "alternate"])
-    buffer = start_buffer(ctx, kept_proof_observer: observe)
-    replace(buffer, {0, 1}, 0, "X", "pending")
-    assert :ok = Buffer.save(buffer)
-    keep_at(buffer, 1)
-    assert_receive {:proof_without_match, _}
-    git!(ctx.root, ["add", "owned.txt"])
-    git!(ctx.root, ["commit", "-qm", "proves Keep on main"])
-    refresh(ctx.repo, ctx.root)
-    assert_receive {:proof_ready, worker}
-
-    git!(ctx.root, ["symbolic-ref", "HEAD", "refs/heads/alternate"])
-    GitStub.set_branch(ctx.root, "alternate")
-    refresh(ctx.repo, ctx.root)
-    assert %{kept_proof: {^worker, _, _, _, _, true}} = Call.state(buffer)
-
-    send(worker, :publish_proof)
-    assert_receive {:proof_without_match, _}
-    assert kept(buffer) == [{:kept, {0, 1}, 0}]
-    assert Buffer.content(buffer) == "aX\nb\n"
-  end
-
   defp keep_at(buffer, point) do
     assert {:ok, target, _, 1} = Buffer.prepare_review(buffer, {:at_byte, point})
     assert :ok = Buffer.decide_review(buffer, target, :keep)
@@ -326,8 +290,11 @@ defmodule Minga.Buffer.KeptReviewGitTest do
     Enum.filter(regions, &match?({:kept, _, _}, &1))
   end
 
-  defp refresh(repo, root) do
-    oid = root |> git!(["rev-parse", "HEAD"]) |> String.trim()
+  defp head_oid(root), do: root |> git!(["rev-parse", "HEAD"]) |> String.trim()
+
+  defp refresh(repo, root), do: refresh(repo, root, head_oid(root))
+
+  defp refresh(repo, root, oid) do
     GitStub.set_head_commit(root, oid, "same message")
     Repo.refresh(repo)
     assert :ok = Repo.await_refresh(repo)

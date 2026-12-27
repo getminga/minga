@@ -3,6 +3,7 @@ defmodule Minga.Buffer.ReviewRecoveryTest do
 
   alias Minga.Buffer
   alias Minga.Buffer.EditSource
+  alias Minga.Buffer.KeptReview.{Ledger, Proof}
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Events
   alias Minga.Buffer.ControllableFileSystem
@@ -55,6 +56,65 @@ defmodule Minga.Buffer.ReviewRecoveryTest do
 
     assert {:reply, {:error, :stale_review}} = :gen_server.receive_response(request, 1_000)
     assert {:ok, _updated, @task, 1} = Buffer.prepare_review(buffer, :latest)
+  end
+
+  test "a Git head change invalidates a kept-edit proof held before publication", ctx do
+    File.write!(ctx.path, "a\nb\n")
+    root = Path.dirname(ctx.path)
+    oid = String.duplicate("a", 40)
+    baseline = {root, "owned.txt", {"refs/heads/main", oid, {0, <<0::256>>}}}
+    events = :"review_proof_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Events, name: events})
+    caller = self()
+    first_proof = :atomics.new(1, [])
+
+    prove = fn _path, ledger, _cache ->
+      if :atomics.add_get(first_proof, 1, 1) == 1 do
+        assert [{saved, [{^baseline, [source]}]}] = Ledger.jobs(ledger, baseline)
+        intervals = Proof.included(saved, [source], "a\nb\n", "aX\nb\n")
+        assert intervals == [{:insert, source.id, 0, 1}]
+        send(caller, {:proof_ready, self()})
+
+        receive do
+          :publish_proof -> {:ok, intervals, nil}
+        after
+          wait_timeout() -> exit(:test_gate_not_released)
+        end
+      else
+        send(caller, :proof_retried)
+        {:ok, [], nil}
+      end
+    end
+
+    buffer =
+      start_buffer(ctx,
+        events_registry: events,
+        keep_observer: fn _path, false -> {baseline, nil} end,
+        kept_proof_observer: prove
+      )
+
+    replace(buffer, {0, 1}, 0, "X", @first)
+    assert :ok = Buffer.save(buffer)
+    assert {:ok, target, @task, 1} = Buffer.prepare_review(buffer, :latest)
+    assert :ok = Buffer.decide_review(buffer, target, :keep)
+    assert_receive {:proof_ready, worker}
+    proof_monitor = Process.monitor(worker)
+
+    Events.broadcast(
+      :git_head_changed,
+      %Events.GitHeadEvent{git_root: root, branch: "alternate", head_oid: oid},
+      events
+    )
+
+    # Wait for the Buffer to process the notification before the held proof can arrive.
+    assert Buffer.content(buffer) == "aX\nb\n"
+    send(worker, :publish_proof)
+    assert_receive {:DOWN, ^proof_monitor, :process, ^worker, :normal}
+    assert_receive :proof_retried
+
+    %{review_lease: lease} = Buffer.renderer_consume(buffer)
+    assert {:ok, [{:kept, {0, 1}, 0}]} = Buffer.render_review_regions(buffer, lease, [{0, 0}])
+    assert Buffer.content(buffer) == "aX\nb\n"
   end
 
   test "explicit save before dirty debounce reopens without layout, with exact authorship", ctx do
