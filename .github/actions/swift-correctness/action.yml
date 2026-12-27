@@ -16,6 +16,12 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Download the Swift sources verified by Linux conformance
+      uses: actions/download-artifact@v4
+      with:
+        name: swift-protocol-${{ github.sha }}
+        path: macos/Packages/MingaProtocol/Sources/MingaProtocol
+
     - uses: ./.github/actions/setup-macos-swift
       id: swift-setup
       with:
@@ -97,7 +103,7 @@ runs:
         logs=$(mktemp -d "$RUNNER_TEMP/native-process-checks.XXXXXX")
         python3 test/scripts/lsp_process_cleanup_test.py > "$logs/lsp.log" 2>&1 &
         lsp_pid=$!
-        python3 test/zig/run_protocol_test.py priv/minga-run > "$logs/run.log" 2>&1 &
+        python3 test/zig/run_protocol_test.py "$PWD/priv/minga-run" --parallel > "$logs/run.log" 2>&1 &
         run_pid=$!
 
         lsp_status=0

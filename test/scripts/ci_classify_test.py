@@ -133,6 +133,10 @@ class ClassifyChangedPathsTest(unittest.TestCase):
         self.assertEqual(decisions["swift_release_link"], "true")
         self.assertEqual(decisions["elixir"], "false")
 
+    def test_conformance_build_reuse_changes_run_swift(self):
+        decisions = self.classify("scripts/ci_conformance_beam.py")
+        self.assertEqual(decisions["swift"], "true")
+
     def test_elixir_suite_workflow_does_not_trigger_swift(self):
         decisions = self.classify(".github/workflows/elixir-suite.yml")
         self.assertEqual(decisions["swift"], "false")

@@ -177,6 +177,7 @@ jobs:
               ".github/actions/setup-macos-beam/**",
               ".github/actions/setup-macos-swift/**",
               ".github/actions/swift-correctness/**",
+              "scripts/ci_conformance_beam.py",
               *MACOS_CORE,
               "rust/minga-helpers/**",
               "lib/minga/lsp/**",
@@ -594,8 +595,10 @@ jobs:
       - name: Check the drive server's checkout resolution
         run: python3 -m unittest discover -s test/scripts -p minga_drive_test.py
 
-      - name: Check changed-path classification
-        run: python3 -m unittest discover -s test/scripts -p ci_classify_test.py
+      - name: Check changed-path classification and conformance build reuse
+        run: |
+          python3 test/scripts/ci_classify_test.py
+          python3 test/scripts/ci_conformance_beam_test.py
 
       - name: Check native result classification and document types
         run: |
@@ -642,6 +645,9 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' && (needs.changes.outputs.elixir == 'true' || needs.changes.outputs.swift == 'true') }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       conformance_sha: ${{ steps.conformance.outputs.sha }}
     steps:
@@ -681,12 +687,31 @@ jobs:
       - name: Reject ignored and legacy generated protocol paths
         if: github.event_name == 'pull_request'
         run: scripts/check_protocol_generated_edits "${{ github.event.pull_request.base.sha }}"
+      - name: Look up a verified BEAM build with identical inputs
+        id: beam-reuse
+        if: >-
+          github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' &&
+          needs.changes.outputs.swift == 'true' && needs.changes.outputs.elixir == 'false' &&
+          needs.changes.outputs.recovery == 'false'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_conformance_beam.py restore "$BASE_SHA"
       - name: Check generated production conformance corpus
         id: conformance
+        env:
+          BEAM_REUSED: ${{ steps.beam-reuse.outputs.reused }}
         run: |
-          # The recovery collector can reuse the producer only after this checkout has built it from scratch.
-          mix clean
-          mix conformance.gen --check
+          if [[ "$BEAM_REUSED" == "true" ]]; then
+            rm -rf _build/test/lib/minga
+            tar -xf "$RUNNER_TEMP/reused-minga-test-ebin.tar"
+            test -s _build/test/lib/minga/ebin/minga.app
+            mix do app.start --no-compile + conformance.gen --check
+          else
+            # Recovery evidence requires a clean build of the exact revision it proves.
+            mix clean
+            mix conformance.gen --check
+          fi
           printf 'sha=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       # The corpus is committed and verified above. Only the ignored Swift sources need transport.
       - name: Publish Swift protocol inputs for this checkout
@@ -700,11 +725,16 @@ jobs:
           retention-days: 30
       - name: Package compiled BEAM modules for the render and macOS checks
         run: tar -cf "$RUNNER_TEMP/minga-test-ebin.tar" _build/test/lib/minga
+      - name: Record reusable BEAM build identity on protected main
+        if: github.ref == 'refs/heads/main' && github.ref_protected && steps.beam-reuse.outputs.reused != 'true'
+        run: python3 scripts/ci_conformance_beam.py record
       - name: Publish compiled BEAM modules for this checkout
         uses: actions/upload-artifact@v4
         with:
           name: minga-test-ebin-${{ github.sha }}
-          path: ${{ runner.temp }}/minga-test-ebin.tar
+          path: |
+            ${{ runner.temp }}/minga-test-ebin.tar
+            ${{ runner.temp }}/minga-test-ebin-identity.json
           if-no-files-found: error
           overwrite: ${{ github.run_attempt != '1' }}
           retention-days: 30
@@ -1210,10 +1240,11 @@ jobs:
 
   swift-release:
     name: Swift (macOS Release link)
-    needs: [changes, elixir-conformance]
-    # Release does not use the Debug test products or the BEAM toolchain. Start both jobs from the same verified protocol.
+    needs: changes
+    # Release only needs the generated Swift sources. CI gate still requires Linux conformance and the Debug replay.
     if: >-
-      ${{ !cancelled() && needs.elixir-conformance.result == 'success' &&
+      ${{ !cancelled() && needs.changes.outputs.should_run == 'true' &&
+        needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' &&
         needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.swift == 'true' &&
         needs.changes.outputs.swift_release_link == 'true' }}
     runs-on: xcode-27
@@ -1221,7 +1252,16 @@ jobs:
     steps:
       - *macos-checkout
       - *verify-xcode-27
-      - *require-conformance-sha
+      - uses: ./.github/actions/setup-macos-beam
+      - name: Generate Swift protocol inputs from this checkout
+        run: |
+          mix deps.get
+          mix protocol.gen
+          changes=$(git status --porcelain --untracked-files=all -- generated/elixir rust)
+          if [ -n "$changes" ]; then
+            printf 'Run mix protocol.gen and commit the generated source changes:\n%s\n' "$changes"
+            exit 1
+          fi
       - uses: ./.github/actions/setup-macos-swift
         id: swift-setup
         with:
