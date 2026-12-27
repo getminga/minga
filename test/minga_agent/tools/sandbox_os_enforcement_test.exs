@@ -2,7 +2,7 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
   # Starts real sandboxed OS processes, a loopback listener and mutates the process environment.
   use ExUnit.Case, async: false
 
-  alias Minga.Test.SandboxProbe
+  alias Minga.Test.{FifoGate, ProcessTreeSignal, SandboxProbe}
   alias MingaAgent.Session.JobLedger.Record
   alias MingaAgent.Tools.JobOwner
   alias MingaAgent.Tools.ProcessBackend.System, as: SystemBackend
@@ -74,13 +74,13 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
 
   defp run(command, ctx, opts \\ []) do
     policy = Keyword.get(opts, :policy, ctx.policy)
+    shell_opts = Keyword.take(opts, [:monotonic_ms])
 
     Shell.execute(
       command,
       ctx.workspace,
       Keyword.get(opts, :timeout, 20),
-      sandbox: policy,
-      sandbox_backend: SandboxProbe.backend()
+      [sandbox: policy, sandbox_backend: SandboxProbe.backend()] ++ shell_opts
     )
   end
 
@@ -388,14 +388,32 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
   end
 
   describe "timeout" do
-    test "descendants that outlive a timed-out command do not keep writing", ctx do
-      marker = Path.join(ctx.workspace, "late.txt")
+    test "a timed-out sandbox command closes its descendant's write descriptor", ctx do
+      signal = ProcessTreeSignal.open!(ctx.workspace)
+      gate = FifoGate.open!(ctx.workspace)
+      clock = :atomics.new(1, [])
+      timeout = 20
 
-      assert {:error, {:incomplete, :timeout, _output}} =
-               run("(sleep 2; echo late > #{marker}) & sleep 30", ctx, timeout: 1)
+      command = """
+      #{ProcessTreeSignal.shell_open(signal)}
+      (echo child-ready >&9; #{FifoGate.shell_wait(gate)}; echo late > late.txt) &
+      wait
+      """
 
-      Process.sleep(2_500)
-      refute File.exists?(marker)
+      task =
+        Task.async(fn ->
+          run(command, ctx,
+            timeout: timeout,
+            monotonic_ms: fn -> :atomics.get(clock, 1) end
+          )
+        end)
+
+      signal = ProcessTreeSignal.await_line(signal, "child-ready")
+      :atomics.put(clock, 1, :timer.seconds(timeout))
+
+      assert {:error, {:incomplete, :timeout, _output}} = Task.await(task, wait_timeout())
+      assert ProcessTreeSignal.await_closed(signal) == ""
+      refute File.exists?(Path.join(ctx.workspace, "late.txt"))
     end
   end
 
