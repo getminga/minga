@@ -16,6 +16,12 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Download the Swift sources verified by Linux conformance
+      uses: actions/download-artifact@v4
+      with:
+        name: swift-protocol-${{ github.sha }}
+        path: macos/Packages/MingaProtocol/Sources/MingaProtocol
+
     - uses: ./.github/actions/setup-macos-swift
       id: swift-setup
       with:

@@ -1244,8 +1244,7 @@ jobs:
           test -n "$macos_build"
           printf 'macos-build=%s\n' "$macos_build" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/setup-macos-beam
-      - &require-conformance-sha
-        name: Require Linux corpus verification for this checkout
+      - name: Require Linux corpus verification for this checkout
         env:
           CHECKED_SHA: ${{ needs.elixir-conformance.outputs.conformance_sha }}
         run: |
@@ -1265,15 +1264,16 @@ jobs:
         # This worker is the fallback when the Release link job will not run.
         if: >-
           ${{ !cancelled() && needs.changes.outputs.release == 'true' &&
-            (needs.changes.outputs.swift_release_link != 'true' || needs.elixir-conformance.result != 'success') }}
+            needs.changes.outputs.swift_release_link != 'true' }}
         uses: ./.github/actions/native-release-prerequisites
 
   swift-release:
     name: Swift (macOS Release link)
-    needs: [changes, elixir-conformance]
-    # Release does not use the Debug test products or the BEAM toolchain. Start both jobs from the same verified protocol.
+    needs: changes
+    # Release only needs the generated Swift sources. CI gate still requires Linux conformance and the Debug replay.
     if: >-
-      ${{ !cancelled() && needs.elixir-conformance.result == 'success' &&
+      ${{ !cancelled() && needs.changes.outputs.should_run == 'true' &&
+        needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' &&
         needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.swift == 'true' &&
         needs.changes.outputs.swift_release_link == 'true' }}
     runs-on: xcode-27
@@ -1281,7 +1281,16 @@ jobs:
     steps:
       - *macos-checkout
       - *verify-xcode-27
-      - *require-conformance-sha
+      - uses: ./.github/actions/setup-macos-beam
+      - name: Generate Swift protocol inputs from this checkout
+        run: |
+          mix deps.get
+          mix protocol.gen
+          changes=$(git status --porcelain --untracked-files=all -- generated/elixir rust)
+          if [ -n "$changes" ]; then
+            printf 'Run mix protocol.gen and commit the generated source changes:\n%s\n' "$changes"
+            exit 1
+          fi
       - uses: ./.github/actions/setup-macos-swift
         id: swift-setup
         with:
