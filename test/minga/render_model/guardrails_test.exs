@@ -513,7 +513,7 @@ defmodule Minga.RenderModel.GuardrailsTest do
            ]
   end
 
-  test "purity check follows calls across render modules even when the callee read is baselined" do
+  test "purity check follows calls across render modules and same-module helpers even when the callee read is baselined" do
     caller_path =
       write_guardrail_fixture("""
       defmodule MingaEditor.RenderPipeline.CallerFixture do
@@ -528,6 +528,7 @@ defmodule Minga.RenderModel.GuardrailsTest do
       defmodule MingaEditor.RenderModel.UI.CalleeFixture do
         alias MingaAgent.SessionStore
 
+        def fallback_load, do: load_sessions()
         def load_sessions, do: SessionStore.list(nil)
       end
       """)
@@ -544,6 +545,9 @@ defmodule Minga.RenderModel.GuardrailsTest do
     {untracked, stale} = diff_purity_baseline(baseline, actual)
 
     assert untracked == [
+             {"MingaEditor.RenderModel.UI.CalleeFixture.fallback_load/0",
+              "MingaEditor.RenderModel.UI.CalleeFixture.load_sessions/0",
+              "MingaAgent.SessionStore.list/1"},
              {"MingaEditor.RenderPipeline.CallerFixture.capture/0",
               "MingaEditor.RenderModel.UI.CalleeFixture.load_sessions/0",
               "MingaAgent.SessionStore.list/1"}
@@ -1563,13 +1567,8 @@ defmodule Minga.RenderModel.GuardrailsTest do
   defp record_shortest_violation([sink | _] = reversed_path, acc) do
     path = Enum.reverse(reversed_path)
     [entry, first_hop | _] = path
-
-    if elem(first_hop, 0) != elem(entry, 0) or purity_sink?(first_hop) do
-      key = {format_mfa(entry), format_mfa(first_hop), format_mfa(sink)}
-      put_shorter_path(acc, key, path)
-    else
-      acc
-    end
+    key = {format_mfa(entry), format_mfa(first_hop), format_mfa(sink)}
+    put_shorter_path(acc, key, path)
   end
 
   defp put_shorter_path(acc, key, path) do
