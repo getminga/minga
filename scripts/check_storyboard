@@ -68,7 +68,11 @@ if [[ "$host_os" == "Darwin" ]]; then
   python3 design/tools/storyboard/renders.py check-frames ${validation[@]+"${validation[@]}"}
   python3 design/tools/storyboard/audit.py --check ${validation[@]+"${validation[@]}"}
   printf '{"native_tooltip":%s}\n' "$native_tooltip" > _build/storyboard/validation.json
-  python3 scripts/lib/visual_receipt.py write --host-os "$host_os" ${only[@]+"${only[@]}"}
+  if [[ "$skip_build" == true ]]; then
+    echo "Note: --skip-build skipped writing _build/storyboard/receipt.json; rerun scripts/check_storyboard without --skip-build for a fresh pre-PR receipt."
+  else
+    python3 scripts/lib/visual_receipt.py write --host-os "$host_os" ${only[@]+"${only[@]}"}
+  fi
 else
   if [[ "$skip_build" != true ]]; then
     mix deps.check >/dev/null 2>&1 || mix deps.get
@@ -76,5 +80,9 @@ else
   fi
   python3 design/tools/storyboard/renders.py render --check ${only[@]+"${only[@]}"}
   python3 design/tools/storyboard/renders.py render-gtk ${replay[@]+"${replay[@]}"}
-  python3 scripts/lib/visual_receipt.py write --host-os "$host_os" ${only[@]+"${only[@]}"}
+  if [[ "$skip_build" == true ]]; then
+    echo "Note: --skip-build skipped writing _build/storyboard/receipt.json; rerun scripts/check_storyboard without --skip-build for a fresh pre-PR receipt."
+  else
+    python3 scripts/lib/visual_receipt.py write --host-os "$host_os" ${only[@]+"${only[@]}"}
+  fi
 fi

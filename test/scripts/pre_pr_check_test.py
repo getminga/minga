@@ -29,6 +29,7 @@ class PrePrCheckTest(unittest.TestCase):
         (self.repo / "scripts" / "lib").mkdir(parents=True)
         for rel in (
             "scripts/pre_pr_check",
+            "scripts/check_storyboard",
             "scripts/lib/changed_files.sh",
             "scripts/lib/visual_receipt.py",
             "scripts/check_spec_code_paths.py",
@@ -36,6 +37,7 @@ class PrePrCheckTest(unittest.TestCase):
             dest = self.repo / rel
             shutil.copy2(ROOT / rel, dest)
         (self.repo / "scripts/pre_pr_check").chmod(0o755)
+        (self.repo / "scripts/check_storyboard").chmod(0o755)
         (self.repo / "scripts/lib/visual_receipt.py").chmod(0o755)
 
         # Stub `scripts/lint` inside the repo so we can observe calls cleanly without invoking Mix.
@@ -68,6 +70,7 @@ class PrePrCheckTest(unittest.TestCase):
         uname_stub.chmod(0o755)
 
         self.env = {
+            "HOME": str(self.root),
             "PATH": str(self.bin_dir),
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": "/dev/null",
@@ -348,6 +351,49 @@ class PrePrCheckTest(unittest.TestCase):
         passed, _ = self.run_gate()
         self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
         self.assertIn("[pass] storyboard", passed.stdout)
+
+    def test_check_storyboard_skip_build_never_issues_a_pre_pr_receipt(self):
+        # Stub mix and storyboard design tools inside the fixture repo so the real scripts/check_storyboard runs end to end.
+        mix_stub = self.bin_dir / "mix"
+        mix_stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        mix_stub.chmod(0o755)
+        for tool in ("selection.py", "check.py", "renders.py", "audit.py"):
+            self.write_file(f"design/tools/storyboard/{tool}", "import sys\nraise SystemExit(0)\n")
+        (self.repo / "_build" / "storyboard").mkdir(parents=True, exist_ok=True)
+        self.commit("add storyboard stubs for skip-build test")
+
+        self.write_file("macos/Sources/Views/ExampleView.swift", "struct ExampleView { let skipBuild = 1 }\n")
+        self.commit("edit view before skip-build")
+
+        skip_run = subprocess.run(
+            ["bash", str(self.repo / "scripts/check_storyboard"), "--only", "chrome.example", "--skip-build"],
+            cwd=self.repo,
+            env=self.env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(skip_run.returncode, 0, skip_run.stdout + skip_run.stderr)
+        self.assertIn("rerun scripts/check_storyboard without --skip-build", skip_run.stdout)
+        self.assertFalse((self.repo / "_build/storyboard/receipt.json").exists())
+
+        gate_after_skip, _ = self.run_gate()
+        self.assertEqual(gate_after_skip.returncode, 1)
+        self.assertIn("[FAIL] storyboard", gate_after_skip.stdout)
+        self.assertIn("Missing Storyboard receipt", gate_after_skip.stdout)
+
+        full_build_run = subprocess.run(
+            ["bash", str(self.repo / "scripts/check_storyboard"), "--only", "chrome.example"],
+            cwd=self.repo,
+            env=self.env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(full_build_run.returncode, 0, full_build_run.stdout + full_build_run.stderr)
+        self.assertTrue((self.repo / "_build/storyboard/receipt.json").exists())
+
+        gate_after_build, _ = self.run_gate()
+        self.assertEqual(gate_after_build.returncode, 0, gate_after_build.stdout + gate_after_build.stderr)
+        self.assertIn("[pass] storyboard", gate_after_build.stdout)
 
     def test_plan_mode_prints_applicable_checks_without_running_them(self):
         self.write_file("lib/example.ex", "defmodule Example do\n  def ok, do: :plan\nend\n")
