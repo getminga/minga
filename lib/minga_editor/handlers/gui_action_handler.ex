@@ -1236,21 +1236,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   defp dispatch_action(state, {:pane_row_fit, window_id, generation, rows}) when rows > 0 do
     with_target(state, {:window, window_id, generation}, fn {:window, window} ->
-      case Map.get(Layout.get(state).window_layouts, window.id) do
-        %{content: {_r, _c, cols, allocated_rows}} = win_layout
-        when cols > 0 and allocated_rows > 0 ->
-          label_visible? = Layout.pane_header_visible?(win_layout)
-          measured_rows = min(rows, allocated_rows)
-
-          updated =
-            Window.report_row_fit(window, cols, allocated_rows, label_visible?, measured_rows)
-
-          windows = Windows.replace_window(state.workspace.windows, window.id, updated)
-          %{state | workspace: State.set_windows(state.workspace, windows)}
-
-        _unlaid ->
-          state
-      end
+      apply_pane_row_fit(state, window, rows)
     end)
   end
 
@@ -1325,6 +1311,29 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp dispatch_action(state, action) do
     Minga.Log.warning(:editor, "[gui_action] unrecognized action: #{inspect(action)}")
     state
+  end
+
+  @spec apply_pane_row_fit(state(), Window.t(), pos_integer()) :: state()
+  defp apply_pane_row_fit(state, window, rows) do
+    case Map.get(Layout.get(state).window_layouts, window.id) do
+      %{content: {_r, _c, cols, allocated_rows}} = win_layout
+      when cols > 0 and allocated_rows > 0 ->
+        label_visible? = Layout.pane_header_visible?(win_layout)
+        measured_rows = min(rows, allocated_rows)
+
+        updated =
+          Window.report_row_fit(window, cols, allocated_rows, label_visible?, measured_rows)
+
+        if updated == window do
+          state
+        else
+          windows = Windows.replace_window(state.workspace.windows, window.id, updated)
+          %{state | workspace: State.set_windows(state.workspace, windows)}
+        end
+
+      _unlaid ->
+        state
+    end
   end
 
   @spec execute_history_command(state(), :undo | :redo) :: state()

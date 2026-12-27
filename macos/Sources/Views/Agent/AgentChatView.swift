@@ -278,10 +278,10 @@ public struct AgentChatView: View {
 
             // Prompt (completion popup + input capsule)
             if state.lifecycle == .conversation || state.promptVisibleRows > 0 {
-                AgentPromptView(state: state, isInsertMode: isInsertMode, sendAction: childAction { [generation = state.promptPresentation, offer = state.draftAttachmentOffer] action in
+                AgentPromptView(state: state, isInsertMode: isInsertMode, sendAction: childAction { action in
                     switch action {
-                    case .submit: .composerSubmit(generation: generation, offer: offer)
-                    case .queue(let followUp, let target): .composerQueue(generation: generation, offer: offer, followUp: followUp, target: target)
+                    case .submit(let generation, let offer): .composerSubmit(generation: generation, offer: offer)
+                    case .queue(let generation, let offer, let followUp, let target): .composerQueue(generation: generation, offer: offer, followUp: followUp, target: target)
                     case .abort(let target): .stopTurn(target)
                     case .resume(let target): .continueTurn(target)
                     case .attachments: .executeCommand(name: "agent_draft_attachments")

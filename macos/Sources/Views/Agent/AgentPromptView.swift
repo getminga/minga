@@ -32,8 +32,8 @@ struct AgentPromptApertureKey: PreferenceKey {
 
 public struct AgentPromptView: View {
     public enum Action: Equatable, Sendable {
-        case submit
-        case queue(followUp: Bool, target: AgentQueueTarget)
+        case submit(generation: UInt64, offer: UInt64)
+        case queue(generation: UInt64, offer: UInt64, followUp: Bool, target: AgentQueueTarget)
         case abort(AgentStopTarget)
         case resume(AgentStopTarget)
         case attachments
@@ -271,12 +271,14 @@ struct AgentPromptActionButtons: View {
         let waitingForQuestion = state.question != nil
         // While Minga works, Send queues the draft for after the turn, as ↩ does; a clarification
         // the agent is waiting on reads the draft as soon as it is sent, so there it goes now.
+        let generation = state.promptPresentation
+        let offer = state.draftAttachmentOffer
         let submitAction: AgentPromptView.Action? = if waitingForQuestion {
-            queue.map { .queue(followUp: false, target: $0) }
+            queue.map { .queue(generation: generation, offer: offer, followUp: false, target: $0) }
         } else if active {
-            queue.map { .queue(followUp: true, target: $0) }
+            queue.map { .queue(generation: generation, offer: offer, followUp: true, target: $0) }
         } else {
-            sendable ? .submit : nil
+            sendable ? .submit(generation: generation, offer: offer) : nil
         }
         let sendHelp = active && !waitingForQuestion
             ? "Queue for after this turn (↩); send now (⌃↩)"
