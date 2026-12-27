@@ -225,7 +225,14 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
   def open_act_menu(%EditorState{} = state, target) do
     with :none <- FocusOwner.exclusive_modal(state),
          %ExtensionsDrawer{offer: offer} = drawer <- shown(state),
-         %{id: row_id, name: name, group: group, install_stage: install_stage, title: title} <-
+         %{
+           id: row_id,
+           name: name,
+           group: group,
+           install_stage: install_stage,
+           title: title,
+           actions: actions
+         } <-
            resolve_act_entry(drawer, target) do
       vim_state = if state.interaction.editing_model == :cua, do: :cua, else: :normal
 
@@ -253,7 +260,7 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
           else: []
 
       update_row =
-        if group == :installed,
+        if group == :installed and GroupedDrawer.has_action?(actions, "update_extension"),
           do: [
             {"This extension", "u", "Check for updates", hint.(:extensions_update), "", false,
              {:extensions_drawer, :check_updates}}

@@ -585,6 +585,33 @@ defmodule MingaEditor.Shell.Traditional.DrawerActMenusTest do
              ]
     end
 
+    test "omits Check for updates on built-in extensions in the Act Menu", ctx do
+      builtin_registry = start_supervised!({ExtRegistry, name: nil}, id: :builtin_ext_reg)
+      ExtRegistry.register_module(builtin_registry, :builtin_ext, __MODULE__, [])
+
+      builtin_base = %{
+        ctx.base
+        | extension_surfaces: %{
+            ctx.base.extension_surfaces
+            | extension_registry: builtin_registry
+          }
+      }
+
+      opened = ExtensionsDrawerWorkflow.open(builtin_base)
+      drawer = ExtensionsDrawerWorkflow.shown(opened)
+      builtin_row = Enum.find(drawer.rows, &(&1.name == :builtin_ext))
+
+      builtin_menu =
+        GuiActionHandler.dispatch(
+          opened,
+          {:surface_action, 3, drawer.offer, "act_menu", builtin_row.id}
+        )
+
+      {_m, builtin_model, builtin_rows} = menu_rows(builtin_menu)
+      assert Enum.map(builtin_model.lead, & &1.label) == ["Open config"]
+      assert Enum.map(builtin_rows, &{&1.label, &1.hint}) == [{"Open config", "e"}]
+    end
+
     test "right-clicking a section header or empty Extensions drawer is a clean no-op", ctx do
       # Odd row IDs are section headers
       header_click =
