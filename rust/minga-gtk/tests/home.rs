@@ -710,7 +710,7 @@ fn child() {
             }],
         },
         EmptyStateSection {
-            section_id: SectionId::Projects,
+            section_id: SectionId::RecentProjects,
             title: b"Recent projects".to_vec(),
             empty: Vec::new(),
             active_count: 0,
