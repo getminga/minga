@@ -13,9 +13,13 @@ defmodule MingaEditor.UI.Picker.LanguageSourceTest do
   alias MingaEditor.UI.Picker.LanguageSource
   alias MingaEditor.UI.Theme
 
-  describe "title/0" do
-    test "returns Set language" do
+  describe "title/0 and presentation callbacks" do
+    test "returns Set language with aligned metadata" do
       assert LanguageSource.title() == "Set language"
+      assert LanguageSource.row_layout() == :aligned_rail
+      assert LanguageSource.label_style() == :proportional
+      assert LanguageSource.placeholder() == "Filter languages…"
+      assert LanguageSource.confirm_word() == "set"
     end
   end
 
@@ -37,14 +41,18 @@ defmodule MingaEditor.UI.Picker.LanguageSourceTest do
       assert elixir.label =~ "Elixir"
     end
 
-    test "current filetype is marked with a bullet" do
+    test "current filetype is marked with active flag and current status chip without bullet suffix" do
       ctx = context_with_buffer("hello", :elixir)
       candidates = LanguageSource.candidates(ctx)
 
       elixir = Enum.find(candidates, fn %Item{id: id} -> id == :elixir end)
-      assert elixir.label =~ "•"
+      assert elixir.active == true
+      assert elixir.status == MingaEditor.UI.Picker.Item.Status.new(:neutral, "current")
+      refute elixir.label =~ "•"
 
       python = Enum.find(candidates, fn %Item{id: id} -> id == :python end)
+      assert python.active == false
+      assert python.status == nil
       refute python.label =~ "•"
     end
 

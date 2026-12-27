@@ -28,6 +28,18 @@ defmodule MingaEditor.UI.Picker.CommandSource do
   def title, do: "Commands"
 
   @impl true
+  @spec row_layout() :: MingaEditor.UI.Picker.Source.row_layout()
+  def row_layout, do: :aligned_rail
+
+  @impl true
+  @spec label_style() :: MingaEditor.UI.Picker.Source.label_style()
+  def label_style, do: :proportional
+
+  @impl true
+  @spec placeholder() :: String.t()
+  def placeholder, do: "Filter by description, command, or key…"
+
+  @impl true
   @spec confirm_word() :: String.t()
   def confirm_word, do: "run"
 
@@ -35,15 +47,10 @@ defmodule MingaEditor.UI.Picker.CommandSource do
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(_ctx) do
     keybind_map = build_keybind_map()
-    frecency_scores = fetch_command_frecency()
 
     try do
-      commands = Command.all_commands()
-      has_recent? = Enum.any?(commands, &(Map.get(frecency_scores, &1.name, 0) > 0))
-
-      commands
-      |> sort_commands(frecency_scores)
-      |> assign_groups(frecency_scores, has_recent?)
+      Command.all_commands()
+      |> grouped_commands("All commands", nil)
       |> Enum.map(fn {cmd, group} ->
         keybind = Map.get(keybind_map, cmd.name, "")
         annotation = if keybind != "", do: "SPC #{keybind}", else: ""
@@ -63,6 +70,22 @@ defmodule MingaEditor.UI.Picker.CommandSource do
         Minga.Log.warning(:editor, "Command registry not available")
         []
     end
+  end
+
+  @doc """
+  Sorts commands by frecency (then name) and assigns `"Recent"` / `all_group` headers.
+
+  When no command has recorded frecency, assigns `default_group` to every command.
+  """
+  @spec grouped_commands([Command.t()], String.t(), String.t() | nil) ::
+          [{Command.t(), String.t() | nil}]
+  def grouped_commands(commands, all_group, default_group) do
+    scores = fetch_command_frecency()
+    has_recent? = Enum.any?(commands, &(Map.get(scores, &1.name, 0) > 0))
+
+    commands
+    |> sort_commands(scores)
+    |> assign_groups(scores, has_recent?, all_group, default_group)
   end
 
   @impl true
@@ -160,18 +183,25 @@ defmodule MingaEditor.UI.Picker.CommandSource do
     end)
   end
 
-  @spec assign_groups([Command.t()], %{atom() => non_neg_integer()}, boolean()) ::
+  @spec assign_groups(
+          [Command.t()],
+          %{atom() => non_neg_integer()},
+          boolean(),
+          String.t(),
+          String.t() | nil
+        ) ::
           [{Command.t(), String.t() | nil}]
-  defp assign_groups(commands, _scores, false), do: Enum.map(commands, &{&1, nil})
+  defp assign_groups(commands, _scores, false, _all_group, default_group),
+    do: Enum.map(commands, &{&1, default_group})
 
-  defp assign_groups(commands, scores, true) do
+  defp assign_groups(commands, scores, true, all_group, _default_group) do
     {recent, rest} =
       Enum.split_with(commands, fn %Command{name: name} -> Map.get(scores, name, 0) > 0 end)
 
     {top_recent, extra_recent} = Enum.split(recent, @recent_group_limit)
     all_commands = Enum.sort_by(extra_recent ++ rest, &Atom.to_string(&1.name))
 
-    Enum.map(top_recent, &{&1, "Recent"}) ++ Enum.map(all_commands, &{&1, "All commands"})
+    Enum.map(top_recent, &{&1, "Recent"}) ++ Enum.map(all_commands, &{&1, all_group})
   end
 
   @spec build_keybind_map() :: %{atom() => String.t()}

@@ -25,6 +25,18 @@ defmodule MingaEditor.UI.Picker.BufferAllSource do
   def title, do: "Switch buffer (all)"
 
   @impl true
+  @spec row_layout() :: MingaEditor.UI.Picker.Source.row_layout()
+  def row_layout, do: :aligned_rail
+
+  @impl true
+  @spec label_style() :: MingaEditor.UI.Picker.Source.label_style()
+  def label_style, do: :monospaced
+
+  @impl true
+  @spec placeholder() :: String.t()
+  def placeholder, do: "Filter buffers…"
+
+  @impl true
   @spec confirm_word() :: String.t()
   def confirm_word, do: "switch"
 

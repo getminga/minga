@@ -10,10 +10,23 @@ defmodule MingaEditor.UI.Picker.OptionSource do
   alias MingaEditor.Commands.Help
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
+  alias MingaEditor.UI.Picker.Item.Status
 
   @impl true
   @spec title() :: String.t()
   def title, do: "Options"
+
+  @impl true
+  @spec row_layout() :: MingaEditor.UI.Picker.Source.row_layout()
+  def row_layout, do: :aligned_value_rail
+
+  @impl true
+  @spec label_style() :: MingaEditor.UI.Picker.Source.label_style()
+  def label_style, do: :monospaced
+
+  @impl true
+  @spec placeholder() :: String.t()
+  def placeholder, do: "Filter options or values…"
 
   @impl true
   @spec confirm_word() :: String.t()
@@ -26,7 +39,14 @@ defmodule MingaEditor.UI.Picker.OptionSource do
     filetype = current_filetype(context)
 
     (builtin_items(context) ++ extension_items(options_server, filetype))
-    |> Enum.sort_by(& &1.label)
+    |> sort_grouped()
+  end
+
+  @doc "Sorts option items with `Modified` ahead of `All Options`, alphabetically inside each group."
+  @spec sort_grouped([Item.t()]) :: [Item.t()]
+  def sort_grouped(items) do
+    {modified, defaults} = Enum.split_with(items, &(&1.group == "Modified"))
+    Enum.sort_by(modified, & &1.label) ++ Enum.sort_by(defaults, & &1.label)
   end
 
   @impl true
@@ -51,14 +71,7 @@ defmodule MingaEditor.UI.Picker.OptionSource do
 
     Enum.map(option_specs(names), fn {name, _type, default, description} ->
       current = current_value(options_server, name, filetype, buffer)
-      changed? = current != default
-
-      %Item{
-        id: name,
-        label: option_label(name, changed?),
-        description: "#{inspect(current)}  #{description}",
-        annotation: option_annotation(changed?)
-      }
+      build_option_item(name, Atom.to_string(name), current, default, description)
     end)
   end
 
@@ -83,15 +96,30 @@ defmodule MingaEditor.UI.Picker.OptionSource do
       current =
         Options.get_extension_option_for_filetype(options_server, extension, name, filetype)
 
-      changed? = current != default
-
-      %Item{
-        id: {:extension, extension, name},
-        label: option_label("#{extension}.#{name}", changed?),
-        description: "#{inspect(current)}  #{description}",
-        annotation: option_annotation(changed?)
-      }
+      build_option_item(
+        {:extension, extension, name},
+        "#{extension}.#{name}",
+        current,
+        default,
+        description
+      )
     end)
+  end
+
+  @spec build_option_item(term(), String.t(), term(), term(), String.t()) :: Item.t()
+  defp build_option_item(id, label, current, default, description) do
+    changed? = current != default
+    value = inspect(current)
+
+    %Item{
+      id: id,
+      label: label,
+      description: value,
+      annotation: description,
+      status: if(changed?, do: Status.new(:warn, "modified"), else: nil),
+      group: if(changed?, do: "Modified", else: "All Options"),
+      search_text: String.trim("#{label} #{value} #{description}")
+    }
   end
 
   @spec current_value(Options.server(), Options.option_name(), atom() | nil, pid() | nil) ::
@@ -108,14 +136,6 @@ defmodule MingaEditor.UI.Picker.OptionSource do
   defp current_value(options_server, name, filetype, _buffer) do
     Options.get_for_filetype(options_server, name, filetype)
   end
-
-  @spec option_label(atom() | String.t(), boolean()) :: String.t()
-  defp option_label(name, true), do: "● #{name}"
-  defp option_label(name, false), do: "  #{name}"
-
-  @spec option_annotation(boolean()) :: String.t()
-  defp option_annotation(true), do: "modified"
-  defp option_annotation(false), do: ""
 
   @spec options_server(Context.t()) :: Options.server()
   defp options_server(%Context{options_server: nil}), do: Options.default_server()

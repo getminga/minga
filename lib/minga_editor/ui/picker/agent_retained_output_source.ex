@@ -51,6 +51,10 @@ defmodule MingaEditor.UI.Picker.AgentRetainedOutputSource do
   def confirm_word, do: "copy"
 
   @impl true
+  @spec label_style() :: MingaEditor.UI.Picker.Source.label_style()
+  def label_style, do: :monospaced
+
+  @impl true
   @spec async?() :: boolean()
   def async?, do: true
 

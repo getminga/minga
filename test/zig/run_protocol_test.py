@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Serial, disposable-process packet4 tests for minga-run, on native Linux and Darwin."""
+"""Disposable-process packet4 tests for minga-run on native Linux and Darwin."""
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import os
 from pathlib import Path
@@ -346,7 +347,65 @@ class ProtocolTest(unittest.TestCase):
             gone(*pids)
 
 
+def run_parallel():
+    cases = [
+        f"{ProtocolTest.__name__}.{name}"
+        for name in unittest.defaultTestLoader.getTestCaseNames(ProtocolTest)
+    ]
+    command = [sys.executable, str(Path(__file__).resolve()), str(HELPER)]
+    stop_signal = None
+
+    def request_stop(signum, _frame):
+        nonlocal stop_signal
+        stop_signal = stop_signal or signum
+
+    def run_case(case):
+        if stop_signal:
+            return None
+        # Only this worker starts, signals, and reaps its case. The dispatcher
+        # records cancellation without interrupting a spawn in progress.
+        with subprocess.Popen(
+            [*command, case],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="backslashreplace",
+        ) as child:
+            while not stop_signal:
+                try:
+                    output, _ = child.communicate(timeout=0.1)
+                    return child.returncode, output
+                except subprocess.TimeoutExpired:
+                    continue
+            # The case owns the helper's control pipe; ending the case sends EOF.
+            child.terminate()
+            output, _ = child.communicate()
+            return child.returncode, output
+
+    failed = 0
+    with contextlib.ExitStack() as stack:
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            previous = signal.signal(sig, request_stop)
+            stack.callback(signal.signal, sig, previous)
+        workers = stack.enter_context(ThreadPoolExecutor(max_workers=4))
+        # Print complete case logs in serial suite order, even if a case fails.
+        for case, result in zip(cases, workers.map(run_case, cases)):
+            if result is None:
+                continue
+            returncode, output = result
+            print(f"=== {case} (exit {returncode}) ===")
+            print(output, end="", flush=True)
+            failed += returncode != 0
+    if stop_signal:
+        print(f"Cancelled protocol cases ({signal.Signals(stop_signal).name})")
+        return 128 + stop_signal
+    print(f"Finished {len(cases)} isolated protocol cases ({failed} failed)")
+    return int(failed != 0)
+
+
 if __name__ == "__main__":
     if HELPER is None:
-        raise SystemExit("usage: run_protocol_test.py /absolute/path/to/minga-run")
+        raise SystemExit("usage: run_protocol_test.py /absolute/path/to/minga-run [--parallel | unittest arguments]")
+    if sys.argv[1:] == ["--parallel"]:
+        raise SystemExit(run_parallel())
     unittest.main(verbosity=2)

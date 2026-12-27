@@ -302,15 +302,29 @@ defmodule MingaEditor.Commands.HelpTest do
       Options.set(state.interaction.options_server, :agent_model, "test-model")
 
       item = option_item(state, :agent_model)
-      assert item.description =~ "\"test-model\""
-      assert item.annotation == "modified"
+      assert item.label == "agent_model"
+      assert item.description == "\"test-model\""
+      assert item.group == "Modified"
+      assert item.status == MingaEditor.UI.Picker.Item.Status.new(:warn, "modified")
+      assert item.annotation != ""
 
       buffer = state.workspace.buffers.active
       monitor = Process.monitor(buffer)
       GenServer.stop(buffer)
       assert_receive {:DOWN, ^monitor, :process, ^buffer, _reason}
 
-      assert option_item(state, :agent_model).description =~ "\"test-model\""
+      assert option_item(state, :agent_model).description == "\"test-model\""
+    end
+
+    test "indent option picker puts Modified options before All Options" do
+      state = build_state()
+      BufferProcess.set_option(state.workspace.buffers.active, :tab_width, 6)
+      ctx = MingaEditor.UI.Picker.Context.from_editor_state(state)
+
+      assert [
+               %{id: :tab_width, group: "Modified"},
+               %{id: :indent_with, group: "All Options"}
+             ] = MingaEditor.UI.Picker.IndentOptionSource.candidates(ctx)
     end
   end
 
