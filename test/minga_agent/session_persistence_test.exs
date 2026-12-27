@@ -331,14 +331,16 @@ defmodule MingaAgent.SessionPersistenceTest do
       prompt = "Original task: " <> String.duplicate("x", 81)
 
       messages = [
+        {:assistant, "Hello. What would you like to work on?"},
         {:user, prompt, []},
+        {:thinking, "Measured reasoning", true, 3_400},
         {:assistant, ""},
         {:assistant, " \nSecond line"},
         {:user, "Follow-up"},
         {:assistant, "Later reply"}
       ]
 
-      ids = [40, 90, 20, 75, 100]
+      ids = [5, 40, 63, 90, 20, 75, 100]
 
       original = %{
         id: "titled-record",
@@ -354,51 +356,10 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert :ok = SessionStore.save(original, dir)
       assert :ok = Session.load_session(session, original.id)
 
-      assert %{title: ^prompt, first_prompt: ^prompt, message_count: 5, turn_count: 2} =
+      assert %{title: ^prompt, first_prompt: ^prompt, message_count: 7, turn_count: 2} =
                Session.metadata(session)
 
-      assert :ok =
-               SessionStore.save(
-                 %{
-                   original
-                   | id: "assistant-greeting-record",
-                     title: nil,
-                     messages: [
-                       {:assistant, "Hello. What would you like to work on?"},
-                       {:user, "Fix parser retry loop"}
-                     ],
-                     message_ids: [1, 2]
-                 },
-                 dir
-               )
-
-      assert :ok = Session.load_session(session, "assistant-greeting-record")
-      assert %{title: "Fix parser retry loop"} = Session.metadata(session)
-
-      assert :ok =
-               SessionStore.save(
-                 %{
-                   original
-                   | id: "thinking-duration-record",
-                     messages: [
-                       {:user, "Check timings"},
-                       {:thinking, "Measured reasoning", true, 3_400},
-                       {:assistant, "Done"}
-                     ],
-                     message_ids: [1, 2, 3]
-                 },
-                 dir
-               )
-
-      assert :ok = Session.load_session(session, "thinking-duration-record")
-
-      assert [
-               {:user, "Check timings"},
-               {:thinking, "Measured reasoning", true, 3_400},
-               {:assistant, "Done"}
-             ] = Session.messages(session)
-
-      assert :ok = Session.load_session(session, original.id)
+      assert {:thinking, "Measured reasoning", true, 3_400} in Session.messages(session)
 
       target = Session.editor_snapshot(session).connection.target
       assert {:ok, "Release review"} = Session.rename_conversation(target, "Release review")
@@ -3357,35 +3318,17 @@ defmodule MingaAgent.SessionPersistenceTest do
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
-        persist?: true
+        persist?: false
       )
 
     provider = Session.get_provider(session)
     assert :ok = Session.subscribe(session)
 
-    for {prompt, reply} <- [{"turn one", "answer one"}, {"turn two", "answer two"}] do
-      assert :ok = Session.send_prompt(session, prompt)
-      assert_receive {:continuation_request, req}
+    turn_one_end = seed_two_completed_turns(session)
 
-      assert :ok =
-               Minga.Test.SessionContinuationProvider.complete(
-                 provider,
-                 req,
-                 Enum.concat(req.messages, [ReqLLM.Context.assistant(reply)])
-               )
-
-      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
-    end
-
-    turn_one_end =
-      Enum.find_index(
-        Session.messages(session),
-        &match?({:tool_call, %ToolCall{id: "display-tool-call"}}, &1)
-      )
-
-    assert is_integer(turn_one_end)
     assert {:ok, _notice} = Session.branch_at(session, turn_one_end)
     assert :ok = Session.switch_branch(session, 0)
+    publish_live_baseline!(session)
 
     assert :ok = Session.send_prompt(session, "turn three")
     assert_receive {:continuation_request, req3}
@@ -3493,7 +3436,7 @@ defmodule MingaAgent.SessionPersistenceTest do
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
-        persist?: true
+        persist?: false
       )
 
     assert :ok = Session.subscribe(session)
@@ -3569,6 +3512,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert_receive {:agent_event, ^session, {:display_status_changed, :approval_waiting}}
 
     assert Process.alive?(waiter.pid)
+    publish_live_baseline!(session)
 
     %{
       session: session,
@@ -3582,43 +3526,22 @@ defmodule MingaAgent.SessionPersistenceTest do
     }
   end
 
-  test "Stop winning the race before ToolStart creates a strictly fresh boundary attached to a selectable transcript entry",
-       %{tmp_dir: dir} do
+  test "Stop winning the race before ToolStart creates a strictly fresh boundary attached to a selectable transcript entry" do
     session =
       start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
-        provider_opts: [test_pid: self()],
-        session_store_dir: dir,
-        persist?: true
+        provider_opts: [test_pid: self()]
       )
 
-    provider = Session.get_provider(session)
     assert :ok = Session.subscribe(session)
 
-    for {prompt, reply} <- [{"turn one", "answer one"}, {"turn two", "answer two"}] do
-      assert :ok = Session.send_prompt(session, prompt)
-      assert_receive {:continuation_request, req}
-
-      assert :ok =
-               Minga.Test.SessionContinuationProvider.complete(
-                 provider,
-                 req,
-                 Enum.concat(req.messages, [ReqLLM.Context.assistant(reply)])
-               )
-
-      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
-    end
-
-    turn_one_end =
-      Enum.find_index(
-        Session.messages(session),
-        &match?({:tool_call, %ToolCall{id: "display-tool-call"}}, &1)
-      )
+    turn_one_end = seed_two_completed_turns(session)
 
     assert {:ok, _branch_notice} = Session.branch_at(session, turn_one_end)
 
     pre_stop = Call.state(session).continuation
     prior_max_id = max_recorded_boundary_id(pre_stop)
+    assert Enum.all?(pre_stop.boundaries, &(&1.transcript_id < prior_max_id))
 
     assert :ok = Session.send_prompt(session, "race stop")
     assert_receive {:continuation_request, req3}
@@ -3747,35 +3670,18 @@ defmodule MingaAgent.SessionPersistenceTest do
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
-        persist?: true
+        persist?: false
       )
 
-    provider = Session.get_provider(session)
     assert :ok = Session.subscribe(session)
 
-    for {prompt, reply} <- [{"turn one", "answer one"}, {"turn two", "answer two"}] do
-      assert :ok = Session.send_prompt(session, prompt)
-      assert_receive {:continuation_request, req}
-
-      assert :ok =
-               Minga.Test.SessionContinuationProvider.complete(
-                 provider,
-                 req,
-                 Enum.concat(req.messages, [ReqLLM.Context.assistant(reply)])
-               )
-
-      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
-    end
-
-    turn_one_end =
-      Enum.find_index(
-        Session.messages(session),
-        &match?({:tool_call, %ToolCall{id: "display-tool-call"}}, &1)
-      )
+    turn_one_end = seed_two_completed_turns(session)
 
     assert {:ok, _branch_notice} = Session.branch_at(session, turn_one_end)
 
-    prior_max_id = max_recorded_boundary_id(Call.state(session).continuation)
+    before_crash = Call.state(session).continuation
+    prior_max_id = max_recorded_boundary_id(before_crash)
+    assert Enum.all?(before_crash.boundaries, &(&1.transcript_id < prior_max_id))
     session_id = Session.session_id(session)
 
     assert :ok = Session.send_prompt(session, "race crash")
@@ -3796,6 +3702,8 @@ defmodule MingaAgent.SessionPersistenceTest do
                {:checkpoint_tool_group, req3.request_id, Enum.concat(req3.messages, [assistant]),
                 calls}
              )
+
+    publish_live_baseline!(session)
 
     reloaded =
       start_persistence_session(
@@ -3954,6 +3862,7 @@ defmodule MingaAgent.SessionPersistenceTest do
         is_error: false
       })
 
+    publish_live_baseline!(session2)
     sessions_dir = SessionStore.sessions_dir(dir)
     backup = sessions_dir <> ".g2-blocked"
     File.rename!(sessions_dir, backup)
@@ -4173,7 +4082,7 @@ defmodule MingaAgent.SessionPersistenceTest do
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
-        persist?: true
+        persist?: false
       )
 
     assert :ok = Session.subscribe(session)
@@ -4197,26 +4106,18 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert :ok = Session.subscribe(session)
 
     padding = String.duplicate("context ", 45)
+    first_reply = {:assistant, "done 1 #{padding}"}
 
+    # Seed each pair separately so each turn has its own selectable boundary.
     for n <- 1..3 do
-      assert :ok = Session.send_prompt(session, "task #{n} #{padding}")
-      assert_receive {:continuation_request, req}
-
       assert :ok =
-               Minga.Test.SessionContinuationProvider.complete(
-                 provider,
-                 req,
-                 Enum.concat(req.messages, [Context.assistant("done #{n} #{padding}")])
-               )
-
-      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+               Session.seed_messages(session, [
+                 {:user, "task #{n} #{padding}"},
+                 {:assistant, "done #{n} #{padding}"}
+               ])
     end
 
-    turn_one_end =
-      Enum.find_index(
-        Session.messages(session),
-        &match?({:tool_call, %ToolCall{id: "display-tool-call"}}, &1)
-      )
+    turn_one_end = Enum.find_index(Session.messages(session), &(&1 == first_reply))
 
     # 1. branch_at while :stopped clears stopped_request_id and continue_target.
     assert :ok = Session.send_prompt(session, "will stop before branch")
@@ -4479,39 +4380,29 @@ defmodule MingaAgent.SessionPersistenceTest do
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
         artifact_runtime: runtime,
-        persist?: true
+        persist?: false
       )
 
-    provider = Session.get_provider(session)
     assert :ok = Session.subscribe(session)
-
-    for {p, reply} <- [{"turn one", "answer one"}, {"turn two", "answer two"}] do
-      assert :ok = Session.send_prompt(session, p)
-      assert_receive {:continuation_request, r}
-
-      assert :ok =
-               Minga.Test.SessionContinuationProvider.complete(
-                 provider,
-                 r,
-                 Enum.concat(r.messages, [Context.assistant(reply)])
-               )
-
-      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
-    end
-
-    turn_one_end =
-      Enum.find_index(
-        Session.messages(session),
-        &match?({:tool_call, %ToolCall{id: "display-tool-call"}}, &1)
-      )
-
+    turn_one_end = seed_two_completed_turns(session)
     assert {:ok, _notice} = Session.branch_at(session, turn_one_end)
-    prior_max_id = max_recorded_boundary_id(Call.state(session).continuation)
+
+    branched = Call.state(session).continuation
+    prior_max_id = max_recorded_boundary_id(branched)
+    assert Enum.all?(branched.boundaries, &(&1.transcript_id < prior_max_id))
 
     {_req, _cp1_id, _cp2_id, assistant2, _args2} =
       advance_to_second_tool_group(session, "g2 race")
 
+    publish_live_baseline!(session)
     {session, prior_max_id, assistant2}
+  end
+
+  defp seed_two_completed_turns(session) do
+    assert :ok = Session.seed_messages(session, [{:user, "turn one"}, {:assistant, "answer one"}])
+    assert :ok = Session.seed_messages(session, [{:user, "turn two"}, {:assistant, "answer two"}])
+
+    Enum.find_index(Session.messages(session), &(&1 == {:assistant, "answer one"}))
   end
 
   defp advance_to_second_tool_group(session, prompt) do
@@ -5968,7 +5859,7 @@ defmodule MingaAgent.SessionPersistenceTest do
         session_store_dir: dir,
         artifact_runtime: runtime,
         session_store_fault_injector: injector_group2,
-        persist?: true
+        persist?: false
       )
 
     g2_id = Session.session_id(session_g2)
@@ -5976,6 +5867,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     {req_g2, _cp1_id, group2_messages, calls2, assistant2, _args2} =
       complete_first_tool_group(session_g2, "group2 uncertain")
 
+    publish_live_baseline!(session_g2)
     :atomics.put(armed_group2, 1, 1)
 
     assert {:error, {:tool_checkpoint_uncertain, :injected_post_rename_fault}} =
@@ -6011,7 +5903,7 @@ defmodule MingaAgent.SessionPersistenceTest do
         session_store_dir: dir,
         artifact_runtime: runtime,
         session_store_fault_injector: injector_admit,
-        persist?: true
+        persist?: false
       )
 
     admit_id = Session.session_id(session_admit)
@@ -6034,6 +5926,7 @@ defmodule MingaAgent.SessionPersistenceTest do
                 Enum.concat(req_admit.messages, [assistant]), calls}
              )
 
+    publish_live_baseline!(session_admit)
     :atomics.put(armed_admit, 1, 1)
 
     assert {:error, {:effect_admission_uncertain, :injected_post_rename_fault}} =
