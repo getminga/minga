@@ -396,24 +396,32 @@ defmodule MingaAgent.Tools.SandboxOsEnforcementTest do
 
       command = """
       #{ProcessTreeSignal.shell_open(signal)}
-      (echo child-ready >&9; #{FifoGate.shell_wait(gate)}; echo late > late.txt) &
+      (
+        exec 8<"#{Path.basename(gate.path)}" || exit 1
+        echo child-ready >&9
+        IFS= read -r line <&8
+        echo late > late.txt
+      ) &
       wait
       """
 
-      task =
-        Task.async(fn ->
-          run(command, ctx,
-            timeout: timeout,
-            monotonic_ms: fn -> :atomics.get(clock, 1) end
-          )
-        end)
+      # Opening both ends doesn't block. Keep the write end open without sending bytes so the child cannot pass the gate.
+      File.open!(gate.path, [:read, :write, :raw], fn _gate_writer ->
+        task =
+          Task.async(fn ->
+            run(command, ctx,
+              timeout: timeout,
+              monotonic_ms: fn -> :atomics.get(clock, 1) end
+            )
+          end)
 
-      signal = ProcessTreeSignal.await_line(signal, "child-ready")
-      :atomics.put(clock, 1, :timer.seconds(timeout))
+        signal = ProcessTreeSignal.await_line(signal, "child-ready")
+        :atomics.put(clock, 1, :timer.seconds(timeout))
 
-      assert {:error, {:incomplete, :timeout, _output}} = Task.await(task, wait_timeout())
-      assert ProcessTreeSignal.await_closed(signal) == ""
-      refute File.exists?(Path.join(ctx.workspace, "late.txt"))
+        assert {:error, {:incomplete, :timeout, _output}} = Task.await(task, wait_timeout())
+        assert ProcessTreeSignal.await_closed(signal) == ""
+        refute File.exists?(Path.join(ctx.workspace, "late.txt"))
+      end)
     end
   end
 
