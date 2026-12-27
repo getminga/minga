@@ -1271,7 +1271,10 @@ defmodule MingaEditor.Input.ActMenuTest do
                id: "display_only",
                display_name: "Display Only",
                visible?: true,
-               rows: [%{id: "item_1", title: "Row 1"}]
+               snapshot:
+                 MingaEditor.Extension.Sidebar.Snapshot.new(
+                   rows: [%{id: "item_1", text: "Row 1"}]
+                 )
              })
 
     entry = MingaEditor.Extension.Sidebar.get(table, "display_only")

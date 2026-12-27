@@ -687,6 +687,15 @@ public struct StructuredListView: View {
                         .padding(.vertical, Spacing.xs)
                 }
             }
+            .overlay {
+                if !isSection {
+                    SecondaryClick {
+                        guard list.offer != 0 else { return }
+                        emit(actionID: "act_menu", rowID: row.id, from: list)
+                    }
+                    .accessibilityHidden(true)
+                }
+            }
         )
     }
 
@@ -974,16 +983,14 @@ public struct StructuredListView: View {
                         .allowsHitTesting(false)
                 }
             }
-            .padding(.horizontal, Spacing.xs)
-        }
-        .overlay {
-            if !isSection {
+            .overlay {
                 SecondaryClick {
                     guard list.offer != 0 else { return }
                     emit(actionID: "act_menu", rowID: row.id, from: list)
                 }
                 .accessibilityHidden(true)
             }
+            .padding(.horizontal, Spacing.xs)
         }
     }
 
