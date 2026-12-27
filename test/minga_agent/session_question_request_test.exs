@@ -6,6 +6,8 @@ defmodule MingaAgent.SessionQuestionRequestTest do
   alias MingaAgent.Session
   alias Minga.Test.ProviderRequest
 
+  @moduletag :share_session_artifacts
+
   defmodule QuestionRequestProvider do
     @behaviour MingaAgent.Provider
 
@@ -101,7 +103,8 @@ defmodule MingaAgent.SessionQuestionRequestTest do
       start_test_session(
         provider: QuestionRequestProvider,
         provider_opts: Keyword.merge([test_pid: self()], provider_opts),
-        persist?: false
+        persist?: false,
+        start_job_owner?: false
       )
 
     :ok = Session.subscribe(session, self(), subscribe_opts)

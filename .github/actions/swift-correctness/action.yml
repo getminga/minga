@@ -24,44 +24,28 @@ runs:
         macos-build: ${{ inputs.macos-build }}
         macos-core-sources: ${{ inputs.macos-core-sources }}
 
-    - name: Restore BEAM test build cache
-      id: beam-test-cache
-      uses: actions/cache/restore@v6
-      with:
-        path: |
-          deps
-          _build/test
-        key: swift-beam-test-v1-${{ runner.arch }}-${{ inputs.macos-build }}-${{ hashFiles('.tool-versions', 'mix.exs', 'mix.lock', 'config/**') }}
-        restore-keys: swift-beam-test-v1-${{ runner.arch }}-${{ inputs.macos-build }}-
-
     - name: Download compiled BEAM modules from Linux conformance
       uses: actions/download-artifact@v4
       with:
         name: minga-test-ebin-${{ github.sha }}
         path: ${{ runner.temp }}
 
-    - name: Prepare BEAM for native helper tests
+    - name: Install qualified BEAM modules for native helper tests
       id: native-helper-beam
       shell: bash
       run: |
         set -euo pipefail
-        TIMEFORMAT='[timing] Native helper BEAM setup: %3Rs'
-        time bash -c '
-          set -euo pipefail
-          mix deps.get
-          MIX_ENV=test mix deps.loadpaths
-          rm -rf _build/test/lib/minga
-          tar -xf "$RUNNER_TEMP/minga-test-ebin.tar"
-        '
-
-    - name: Save BEAM test build cache
-      if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.beam-test-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v6
-      with:
-        path: |
-          deps
-          _build/test
-        key: ${{ steps.beam-test-cache.outputs.cache-primary-key }}
+        archive="$RUNNER_TEMP/minga-test-ebin.tar"
+        upload="minga-test-ebin-${GITHUB_SHA:?}"
+        if [[ ! -s "$archive" ]]; then
+          echo "::error::Missing minga-test-ebin.tar from the Linux conformance upload $upload"
+          exit 1
+        fi
+        rm -rf _build/test/lib/minga
+        if ! tar -xf "$archive" || [[ ! -s _build/test/lib/minga/ebin/minga.app ]]; then
+          echo "::error::Linux conformance upload $upload did not install a usable _build/test/lib/minga/ebin/minga.app"
+          exit 1
+        fi
 
     - name: Restore built Rust helpers
       id: rust-helpers
@@ -103,17 +87,28 @@ runs:
           priv/minga-atomic-save
         key: ${{ steps.rust-helpers.outputs.cache-primary-key }}
 
-    - name: Verify language server cleanup on quit and SIGKILL
+    # The fixtures use separate temporary roots and supervise only their own processes.
+    - name: Verify native language server and run helper process cleanup
       shell: bash
       run: |
+        set -euo pipefail
         codesign --force --sign - --identifier minga-lsp-guard priv/minga-lsp-guard
-        python3 test/scripts/lsp_process_cleanup_test.py
-
-    - name: Verify native run helper protocol and process cleanup
-      shell: bash
-      run: |
         codesign --force --sign - --identifier minga-run priv/minga-run
-        python3 test/zig/run_protocol_test.py priv/minga-run
+        logs=$(mktemp -d "$RUNNER_TEMP/native-process-checks.XXXXXX")
+        python3 test/scripts/lsp_process_cleanup_test.py > "$logs/lsp.log" 2>&1 &
+        lsp_pid=$!
+        python3 test/zig/run_protocol_test.py priv/minga-run > "$logs/run.log" 2>&1 &
+        run_pid=$!
+
+        lsp_status=0
+        run_status=0
+        wait "$lsp_pid" || lsp_status=$?
+        wait "$run_pid" || run_status=$?
+        printf 'Language server cleanup (exit %d)\n' "$lsp_status"
+        cat "$logs/lsp.log"
+        printf 'Run helper protocol and process cleanup (exit %d)\n' "$run_status"
+        cat "$logs/run.log"
+        (( lsp_status == 0 && run_status == 0 ))
 
     # Timing, inverse mutations, and a second warm run live in swift-evidence.yml.
     # The canonical unit runner still executes all Metal and production-view regressions here.
@@ -148,7 +143,8 @@ runs:
       shell: bash
       run: |
         codesign --force --sign - --identifier minga-hook-runner priv/minga-hook-runner
-        mix test --no-compile --warnings-as-errors --trace test/minga/clipboard/system_test.exs --only native_clipboard_contract
+        elixir -pa _build/test/lib/minga/ebin test/macos/run_native_helper_tests.exs \
+          test/minga/clipboard/system_test.exs --only native_clipboard_contract
 
     - name: Upload native unit test summary and logs
       if: ${{ success() }}
@@ -198,9 +194,8 @@ runs:
         "$HELPER" nonce | grep -E '^[0-9a-f-]{36}$'
         export MINGA_IPC_HELPER="$HELPER"
         TIMEFORMAT='[timing] Packaged IPC execution: %3Rs'
-        time env MIX_ENV=test mix test --no-compile \
-          test/macos/native_ipc_helper_integration_test.exs \
-          --include macos_ipc_helper || exit $?
+        time elixir -pa _build/test/lib/minga/ebin test/macos/run_native_helper_tests.exs \
+          test/macos/native_ipc_helper_integration_test.exs || exit $?
 
     - name: Download recovery producer evidence from Linux conformance
       if: inputs.recovery == 'true'
@@ -213,8 +208,11 @@ runs:
       if: inputs.recovery == 'true'
       env:
         XCODE_XCCONFIG_FILE: ${{ runner.temp }}/swift-cache.xcconfig
+        GENERATED_PROJECT_SHA256: ${{ steps.swift-setup.outputs.generated-project-sha256 }}
       shell: bash
-      run: scripts/check_conformance_recovery --replay-from "$RUNNER_TEMP/conformance-recovery-producer"
+      run: |
+        scripts/check_conformance_recovery --replay-from "$RUNNER_TEMP/conformance-recovery-producer" \
+          --generated-project-sha256 "${GENERATED_PROJECT_SHA256:?}"
 
     - name: Upload recovery generation evidence
       if: ${{ !cancelled() && inputs.recovery == 'true' }}

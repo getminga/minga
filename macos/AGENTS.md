@@ -320,7 +320,8 @@ Run the native checks with `scripts/test_macos_unit`. The test scheme builds the
 
 Run the native unit entrypoint from the repository root after generating the Xcode project.
 The `MingaUnitTests` scheme builds `MingaTests` bare and `MingaHostedTests` hosted by `MingaTestHost` in one `xcodebuild build-for-testing` pass and verifies both targets with one `-showBuildSettings -json` probe.
-The canonical script then runs `ordinary` (`MingaTests`), `focus-policy` (`MingaHostedTests/EditorFocusPolicyTests`, all 14 policy functions), and `focus-replay` (`MingaHostedTests/FocusReplayWindowTests`) in separate processes via `test-without-building` from pinned copies of the current `.xctestrun` plan.
+The canonical script runs `ordinary` and `isolated-layout` side by side with separate pinned plans and results from the same build. Only the audited layout suites use in-process parallelism; they must not activate the application, change the key window, or touch the system clipboard. New suites run in `ordinary` by default.
+After both bare runners finish, the script runs `focus-policy` (`MingaHostedTests/EditorFocusPolicyTests`, all 14 policy functions), then `focus-replay` (`MingaHostedTests/FocusReplayWindowTests`) via `test-without-building` from pinned copies of the current `.xctestrun` plan.
 Only accepted policy execution authorizes production-window focus replay in a separate process from a replay copy of that same input, with its original product root bound and suite selectors explicit.
 The host owns AppKit launch and its normal event loop, never production startup or responder policy.
 Query settings with `build-for-testing -showBuildSettings -json`, not the default build graph that omits testing-only targets.
@@ -328,7 +329,7 @@ For this scheme, require the observed format-1 multi-target plan containing bare
 Require resolved product/loader settings and actual runtime identity, not merely requested flags.
 Keep the unit build receipt and raw pre/post plan receipts; failed builds and missing, ambiguous, stale, or wrong-mode plans leave dependent runners explicitly unexecuted.
 The scheduled evidence workflow runs the complete native gate once, then rebuilds without clearing DerivedData and verifies one named test in each of the bare and hosted bundles. The actual warm executions are recorded under `runs.warm-unit` in `conformance-pixel-evidence/evidence.json`.
-Preserve aggregate failure when ordinary tests fail, even if later focused diagnostics pass.
+Preserve aggregate failure when either bare action fails, even if later focused diagnostics pass.
 Keep production `Minga.app` out of `TEST_HOST` and preserve its deep-codesigning safeguard.
 Native-field AX replay requires application focus to equal the exact `field.cell` and `cell.controlView` to equal that production field; the shared field editor remains the separate responder assertion.
 Use `--output-dir PATH` to retain the actual result summaries, test trees, logs, and `.xcresult` bundles.
