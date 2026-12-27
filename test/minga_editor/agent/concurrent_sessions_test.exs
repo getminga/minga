@@ -443,7 +443,7 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
 
     test "a late capture cannot update another conversation or a later visit to the same one" do
       a = start_supervised!({StubServer, []}, id: :outgoing)
-      b = start_supervised!({StubServer, arrival_observer: self()}, id: :busy)
+      b = start_supervised!({StubServer, arrival_observer: {self(), :hold_fence}}, id: :busy)
       p = approval_for("session-b", "turn-b", "call-p")
       q = approval_for("session-b", "turn-b", "call-q")
 
@@ -455,6 +455,7 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
       observe_sync()
       first_visit = switch_conversation(state, 2)
       assert_receive {:capture_requested, ^b, old_token}
+      first_visit = handle(first_visit, {:agent_arrival_deadline, old_token})
       assert_receive {:switch_calls, :unavailable, 2}
       assert %{lifecycle: :unavailable} = Minga.Test.AgentWorkflowDriver.chat_model(first_visit)
 
@@ -502,7 +503,12 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
       alias MingaEditor.StatusBar.Data
 
       a = start_supervised!({StubServer, []}, id: :restored_source)
-      b = start_supervised!({StubServer, arrival_observer: self()}, id: :restored_task)
+
+      b =
+        start_supervised!({StubServer, arrival_observer: {self(), :hold_fence}},
+          id: :restored_task
+        )
+
       id = fixture_id(2)
       approval = approval_for(id, "restored-turn", "approval")
 
