@@ -226,7 +226,6 @@ defmodule Minga.Protocol.Encode do
   def encode_structured_list_surface(:install_output), do: 3
   def encode_structured_list_surface(:observatory), do: 4
   def encode_structured_list_surface(:edit_timeline), do: 5
-  def encode_structured_list_surface(:git_status), do: 6
   def encode_structured_list_surface(:extension_sidebar), do: 7
   def encode_structured_list_surface(_), do: 0
 
