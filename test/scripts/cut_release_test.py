@@ -1,11 +1,12 @@
 """Unit tests for the one-step Cut Release orchestrator."""
 
 import importlib.util
+import json
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts/cut_release.py"
 SPEC = importlib.util.spec_from_file_location("cut_release", SCRIPT)
@@ -32,15 +33,13 @@ def make_ci_run(run_id, sha, *, status="completed", conclusion="success", event=
     }
 
 
-def make_release_run(run_id, sha, *, status="completed", conclusion="success", event="workflow_dispatch"):
+def make_release_run(run_id, workflow_sha, ci_run_id, attempt):
     return {
         "id": run_id,
-        "path": ".github/workflows/release.yml",
-        "event": event,
-        "head_branch": "main",
-        "head_sha": sha,
-        "status": status,
-        "conclusion": conclusion,
+        "head_sha": workflow_sha,
+        "display_title": f"Prepare Release Candidate from CI {ci_run_id} attempt {attempt}",
+        "status": "in_progress",
+        "event": "workflow_run",
     }
 
 
@@ -62,77 +61,67 @@ class CutReleaseTest(unittest.TestCase):
 
     def test_reuses_passing_ci_and_dispatches_release_for_that_sha(self):
         ci_run = make_ci_run(101, MAIN_SHA)
-        release_run = make_release_run(202, MAIN_SHA, status="queued", conclusion=None)
-        release_list_calls = 0
 
         def fake_api(path):
-            nonlocal release_list_calls
             if path == f"repos/{REPO}/commits/main":
                 return {"sha": MAIN_SHA}
             if path.startswith(f"repos/{REPO}/actions/workflows/ci.yml/runs?branch=main&head_sha={MAIN_SHA}"):
                 return {"total_count": 1, "workflow_runs": [ci_run]}
             if path == f"repos/{REPO}/actions/runs/101/attempts/1/jobs?per_page=100":
                 return {"total_count": 1, "jobs": [make_coverage_job(101, MAIN_SHA)]}
-            if path == f"repos/{REPO}/actions/workflows/release.yml/runs?branch=main&per_page=10":
-                release_list_calls += 1
-                return {"workflow_runs": [make_release_run(200, MAIN_SHA)]}
-            if path == f"repos/{REPO}/actions/workflows/release.yml/runs?branch=main&event=workflow_dispatch&per_page=10":
-                return {"workflow_runs": [release_run]}
             raise AssertionError(f"Unexpected API path: {path}")
 
-        gh_calls = []
         with tempfile.TemporaryDirectory() as tmpdir:
             summary_path = Path(tmpdir) / "summary.md"
-            with patch.object(cut_release.coverage, "api", side_effect=fake_api), patch.object(cut_release, "run_gh", side_effect=gh_calls.append):
+            with (
+                patch.object(cut_release.coverage, "api", side_effect=fake_api),
+                patch.object(cut_release, "dispatch_workflow", return_value=202) as dispatch,
+                patch.object(cut_release, "watch_run") as watch,
+            ):
                 result = cut_release.cut_release(REPO, summary_file=str(summary_path))
 
             self.assertEqual(result, (101, MAIN_SHA, 202))
-            self.assertEqual(gh_calls, [
-                ["workflow", "run", "release.yml", "--repo", REPO, "--ref", "main", "-f", f"source_sha={MAIN_SHA}", "-f", "publish=true"],
-                ["run", "watch", "202", "--repo", REPO, "--interval", "15", "--exit-status"],
-            ])
+            dispatch.assert_called_once_with(REPO, "release.yml", source_sha=MAIN_SHA, publish=True)
+            watch.assert_called_once_with(REPO, 202)
             summary = summary_path.read_text(encoding="utf-8")
             self.assertIn(MAIN_SHA, summary)
             self.assertIn("actions/runs/101", summary)
             self.assertIn("actions/runs/202", summary)
 
-    def test_waits_for_in_progress_ci_and_follows_workflow_run_release(self):
-        in_progress_ci = make_ci_run(101, MAIN_SHA, status="in_progress", conclusion=None, event="schedule")
-        completed_ci = make_ci_run(101, MAIN_SHA, status="completed", conclusion="success", event="schedule")
-        triggered_release = make_release_run(205, MAIN_SHA, status="queued", conclusion=None, event="workflow_run")
+    def test_follows_the_release_for_the_exact_ci_attempt_after_main_advances(self):
+        in_progress_ci = make_ci_run(101, MAIN_SHA, status="in_progress", conclusion=None, attempt=2)
+        completed_ci = make_ci_run(101, MAIN_SHA, attempt=2)
+        matched_release = make_release_run(205, MOVED_SHA, 101, 2)
+        previous_attempt_release = make_release_run(206, MAIN_SHA, 101, 1)
+        other_ci_release = make_release_run(207, MAIN_SHA, 102, 2)
 
         def fake_api(path):
             if path == f"repos/{REPO}/commits/main":
                 return {"sha": MAIN_SHA}
             if path.startswith(f"repos/{REPO}/actions/workflows/ci.yml/runs?branch=main&head_sha={MAIN_SHA}"):
-                run = in_progress_ci if not gh_calls else completed_ci
+                run = completed_ci if watch.called else in_progress_ci
                 return {"total_count": 1, "workflow_runs": [run]}
-            if path == f"repos/{REPO}/actions/runs/101":
+            if path in (f"repos/{REPO}/actions/runs/101", f"repos/{REPO}/actions/runs/101/attempts/2"):
                 return completed_ci
-            if path == f"repos/{REPO}/actions/runs/101/attempts/1":
-                return completed_ci
-            if path == f"repos/{REPO}/actions/runs/101/attempts/1/jobs?per_page=100":
-                return {"total_count": 1, "jobs": [make_coverage_job(101, MAIN_SHA)]}
-            if path == f"repos/{REPO}/actions/workflows/release.yml/runs?branch=main&per_page=10":
-                return {"workflow_runs": [make_release_run(200, MAIN_SHA)]}
+            if path == f"repos/{REPO}/actions/runs/101/attempts/2/jobs?per_page=100":
+                return {"total_count": 1, "jobs": [make_coverage_job(101, MAIN_SHA, attempt=2)]}
             if path == f"repos/{REPO}/actions/workflows/release.yml/runs?branch=main&event=workflow_run&per_page=10":
-                return {"workflow_runs": [triggered_release]}
+                return {"workflow_runs": [other_ci_release, previous_attempt_release, matched_release]}
             raise AssertionError(f"Unexpected API path: {path}")
 
-        gh_calls = []
-        with patch.object(cut_release.coverage, "api", side_effect=fake_api), patch.object(cut_release, "run_gh", side_effect=gh_calls.append):
+        with (
+            patch.object(cut_release.coverage, "api", side_effect=fake_api),
+            patch.object(cut_release, "dispatch_workflow") as dispatch,
+            patch.object(cut_release, "watch_run") as watch,
+        ):
             result = cut_release.cut_release(REPO)
 
         self.assertEqual(result, (101, MAIN_SHA, 205))
-        self.assertEqual(gh_calls, [
-            ["run", "watch", "101", "--repo", REPO, "--interval", "15", "--exit-status"],
-            ["run", "watch", "205", "--repo", REPO, "--interval", "15", "--exit-status"],
-        ])
+        dispatch.assert_not_called()
+        self.assertEqual(watch.call_args_list, [call(REPO, 101), call(REPO, 205)])
 
     def test_dispatches_ci_then_uses_dispatched_sha_for_release(self):
-        dispatched_ci = make_ci_run(105, MOVED_SHA, status="queued", conclusion=None, event="workflow_dispatch")
-        completed_ci = make_ci_run(105, MOVED_SHA, status="completed", conclusion="success", event="workflow_dispatch")
-        dispatched_release = make_release_run(210, MOVED_SHA, status="queued", conclusion=None, event="workflow_dispatch")
+        completed_ci = make_ci_run(105, MOVED_SHA, event="workflow_dispatch")
 
         def fake_api(path):
             if path == f"repos/{REPO}/commits/main":
@@ -141,72 +130,60 @@ class CutReleaseTest(unittest.TestCase):
                 return {"total_count": 0, "workflow_runs": []}
             if path.startswith(f"repos/{REPO}/actions/workflows/ci.yml/runs?branch=main&head_sha={MOVED_SHA}"):
                 return {"total_count": 1, "workflow_runs": [completed_ci]}
-            if path == f"repos/{REPO}/actions/workflows/ci.yml/runs?branch=main&per_page=10":
-                return {"workflow_runs": [make_ci_run(100, MAIN_SHA, conclusion="failure")]}
-            if path == f"repos/{REPO}/actions/workflows/ci.yml/runs?branch=main&event=workflow_dispatch&per_page=10":
-                return {"workflow_runs": [dispatched_ci]}
             if path == f"repos/{REPO}/actions/runs/105":
                 return completed_ci
             if path == f"repos/{REPO}/actions/runs/105/attempts/1":
                 return completed_ci
             if path == f"repos/{REPO}/actions/runs/105/attempts/1/jobs?per_page=100":
                 return {"total_count": 1, "jobs": [make_coverage_job(105, MOVED_SHA)]}
-            if path == f"repos/{REPO}/actions/workflows/release.yml/runs?branch=main&per_page=10":
-                return {"workflow_runs": [make_release_run(200, MAIN_SHA)]}
             if path == f"repos/{REPO}/actions/workflows/release.yml/runs?branch=main&event=workflow_run&per_page=10":
-                return {"workflow_runs": []}
-            if path == f"repos/{REPO}/actions/workflows/release.yml/runs?branch=main&event=workflow_dispatch&per_page=10":
-                return {"workflow_runs": [dispatched_release]}
+                return {"workflow_runs": [make_release_run(208, MOVED_SHA, 104, 1)]}
             raise AssertionError(f"Unexpected API path: {path}")
 
-        gh_calls = []
-        with patch.object(cut_release.coverage, "api", side_effect=fake_api), patch.object(cut_release, "run_gh", side_effect=gh_calls.append):
+        def fake_dispatch_api(args, *, input, text):
+            self.assertIn("POST", args)
+            self.assertIn("X-GitHub-Api-Version: 2026-03-10", args)
+            payload = json.loads(input)
+            if f"repos/{REPO}/actions/workflows/ci.yml/dispatches" in args:
+                self.assertEqual(payload, {"ref": "main"})
+                return '{"workflow_run_id": 105}'
+            if f"repos/{REPO}/actions/workflows/release.yml/dispatches" in args:
+                self.assertEqual(payload, {"ref": "main", "inputs": {"source_sha": MOVED_SHA, "publish": True}})
+                return '{"workflow_run_id": 210}'
+            raise AssertionError(f"Unexpected dispatch: {args}")
+
+        with (
+            patch.object(cut_release.coverage, "api", side_effect=fake_api),
+            patch.object(subprocess, "check_output", side_effect=fake_dispatch_api),
+            patch.object(cut_release, "watch_run") as watch,
+        ):
             result = cut_release.cut_release(REPO)
 
         self.assertEqual(result, (105, MOVED_SHA, 210))
-        self.assertEqual(gh_calls, [
-            ["workflow", "run", "ci.yml", "--repo", REPO, "--ref", "main"],
-            ["run", "watch", "105", "--repo", REPO, "--interval", "15", "--exit-status"],
-            ["workflow", "run", "release.yml", "--repo", REPO, "--ref", "main", "-f", f"source_sha={MOVED_SHA}", "-f", "publish=true"],
-            ["run", "watch", "210", "--repo", REPO, "--interval", "15", "--exit-status"],
-        ])
+        self.assertEqual(watch.call_args_list, [call(REPO, 105), call(REPO, 210)])
 
     def test_aborts_before_release_when_ci_fails(self):
-        dispatched_ci = make_ci_run(105, MAIN_SHA, status="queued", conclusion=None, event="workflow_dispatch")
-
         def fake_api(path):
             if path == f"repos/{REPO}/commits/main":
                 return {"sha": MAIN_SHA}
             if path.startswith(f"repos/{REPO}/actions/workflows/ci.yml/runs?branch=main&head_sha={MAIN_SHA}"):
                 return {"total_count": 0, "workflow_runs": []}
-            if path == f"repos/{REPO}/actions/workflows/ci.yml/runs?branch=main&per_page=10":
-                return {"workflow_runs": [make_ci_run(100, MAIN_SHA, conclusion="failure")]}
-            if path == f"repos/{REPO}/actions/workflows/ci.yml/runs?branch=main&event=workflow_dispatch&per_page=10":
-                return {"workflow_runs": [dispatched_ci]}
-            if path == f"repos/{REPO}/actions/workflows/release.yml/runs?branch=main&per_page=10":
-                return {"workflow_runs": []}
             raise AssertionError(f"Unexpected API path: {path}")
 
-        gh_calls = []
+        with (
+            patch.object(cut_release.coverage, "api", side_effect=fake_api),
+            patch.object(cut_release, "dispatch_workflow", return_value=105) as dispatch,
+            patch.object(cut_release, "watch_run", side_effect=subprocess.CalledProcessError(1, ["gh", "run", "watch"])) as watch,
+            self.assertRaises(subprocess.CalledProcessError),
+        ):
+            cut_release.cut_release(REPO)
 
-        def fake_run_gh(args):
-            gh_calls.append(args)
-            if args[:2] == ["run", "watch"]:
-                raise subprocess.CalledProcessError(1, ["gh", *args])
-
-        with patch.object(cut_release.coverage, "api", side_effect=fake_api), patch.object(cut_release, "run_gh", side_effect=fake_run_gh):
-            with self.assertRaises(subprocess.CalledProcessError):
-                cut_release.cut_release(REPO)
-
-        self.assertEqual(gh_calls, [
-            ["workflow", "run", "ci.yml", "--repo", REPO, "--ref", "main"],
-            ["run", "watch", "105", "--repo", REPO, "--interval", "15", "--exit-status"],
-        ])
+        dispatch.assert_called_once_with(REPO, "ci.yml")
+        watch.assert_called_once_with(REPO, 105)
 
     def test_reuses_passing_ci_even_after_newer_noop_scheduled_run(self):
         passing_ci = make_ci_run(101, MAIN_SHA, event="workflow_dispatch")
         noop_ci = make_ci_run(102, MAIN_SHA, event="schedule")
-        release_run = make_release_run(202, MAIN_SHA, status="queued", conclusion=None)
 
         def fake_api(path):
             if path == f"repos/{REPO}/commits/main":
@@ -217,21 +194,18 @@ class CutReleaseTest(unittest.TestCase):
                 return {"total_count": 1, "jobs": [make_coverage_job(102, MAIN_SHA, conclusion="skipped")]}
             if path == f"repos/{REPO}/actions/runs/101/attempts/1/jobs?per_page=100":
                 return {"total_count": 1, "jobs": [make_coverage_job(101, MAIN_SHA, conclusion="success")]}
-            if path == f"repos/{REPO}/actions/workflows/release.yml/runs?branch=main&per_page=10":
-                return {"workflow_runs": [make_release_run(200, MAIN_SHA)]}
-            if path == f"repos/{REPO}/actions/workflows/release.yml/runs?branch=main&event=workflow_dispatch&per_page=10":
-                return {"workflow_runs": [release_run]}
             raise AssertionError(f"Unexpected API path: {path}")
 
-        gh_calls = []
-        with patch.object(cut_release.coverage, "api", side_effect=fake_api), patch.object(cut_release, "run_gh", side_effect=gh_calls.append):
+        with (
+            patch.object(cut_release.coverage, "api", side_effect=fake_api),
+            patch.object(cut_release, "dispatch_workflow", return_value=202) as dispatch,
+            patch.object(cut_release, "watch_run") as watch,
+        ):
             result = cut_release.cut_release(REPO)
 
         self.assertEqual(result, (101, MAIN_SHA, 202))
-        self.assertEqual(gh_calls, [
-            ["workflow", "run", "release.yml", "--repo", REPO, "--ref", "main", "-f", f"source_sha={MAIN_SHA}", "-f", "publish=true"],
-            ["run", "watch", "202", "--repo", REPO, "--interval", "15", "--exit-status"],
-        ])
+        dispatch.assert_called_once_with(REPO, "release.yml", source_sha=MAIN_SHA, publish=True)
+        watch.assert_called_once_with(REPO, 202)
 
 
 if __name__ == "__main__":
