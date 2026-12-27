@@ -1133,9 +1133,13 @@ private struct PickerItemRow: View {
         if showsStatusColumn {
             if showsActiveColumn {
                 statusChip
-            } else {
+            } else if item.hasStatus {
                 statusChip
                     .frame(width: 68, alignment: .trailing)
+            } else {
+                Color.clear
+                    .frame(width: 68, height: 1)
+                    .accessibilityHidden(true)
             }
         }
     }
@@ -1157,8 +1161,14 @@ private struct PickerItemRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
         if showsStatusColumn {
-            statusChip
-                .frame(minWidth: 68, alignment: .trailing)
+            if item.hasStatus {
+                statusChip
+                    .frame(minWidth: 68, alignment: .trailing)
+            } else {
+                Color.clear
+                    .frame(width: 68, height: 1)
+                    .accessibilityHidden(true)
+            }
         }
     }
 

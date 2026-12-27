@@ -7,12 +7,43 @@ defmodule MingaEditor.UI.Picker.HelpSourceTest do
 
   describe "candidates/1" do
     test "builds sorted module and function candidates from supplied exports" do
-      labels =
-        [{String, [upcase: 1]}, {Enum, [map: 2]}]
-        |> HelpSource.candidates_from_exports()
-        |> Enum.map(& &1.label)
+      items = HelpSource.candidates_from_exports([{String, [upcase: 1]}, {Enum, [map: 2]}])
 
-      assert labels == ["Enum", "Enum.map/2", "String", "String.upcase/1"]
+      assert Enum.map(items, & &1.label) == ["Enum", "Enum.map/2", "String", "String.upcase/1"]
+      assert Enum.map(items, & &1.annotation) == ["module", "function", "module", "function"]
+      assert Enum.all?(items, &(&1.description == ""))
+      assert HelpSource.row_layout() == :aligned_rail
+      assert HelpSource.label_style() == :monospaced
+      assert HelpSource.confirm_word() == "describe"
+    end
+
+    test "enrich/1 populates first-line moduledoc and doc summaries and falls back cleanly" do
+      defmodule UndocumentedHelpSample do
+        @spec no_doc() :: :ok
+        def no_doc, do: :ok
+      end
+
+      items =
+        HelpSource.candidates_from_exports([
+          {Enum, [map: 2]},
+          {UndocumentedHelpSample, [no_doc: 0]},
+          {:nonexistent_help_module_xyz, [missing: 1]}
+        ])
+
+      enriched = HelpSource.enrich(items)
+      by_label = Map.new(enriched, &{&1.label, &1})
+
+      assert by_label["Enum"].description =~ "Functions for working with collections"
+      assert by_label["Enum"].annotation == "module"
+      assert by_label["Enum.map/2"].description != ""
+      assert by_label["Enum.map/2"].description != "Function documentation"
+      assert by_label["Enum.map/2"].annotation == "function"
+      refute String.contains?(by_label["Enum.map/2"].description, "\n")
+
+      assert by_label[inspect(UndocumentedHelpSample)].description == ""
+      assert by_label["#{inspect(UndocumentedHelpSample)}.no_doc/0"].description == ""
+      assert by_label[":nonexistent_help_module_xyz"].description == ""
+      assert by_label[":nonexistent_help_module_xyz.missing/1"].description == ""
     end
 
     @tag :heavy

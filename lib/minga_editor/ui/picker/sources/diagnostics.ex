@@ -8,6 +8,7 @@ defmodule MingaEditor.UI.Picker.Sources.Diagnostics do
   @behaviour MingaEditor.UI.Picker.Source
 
   alias MingaEditor.UI.Picker.Item
+  alias MingaEditor.UI.Picker.Item.Status
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Empty
   alias MingaEditor.UI.Picker.LocationSource
@@ -25,12 +26,20 @@ defmodule MingaEditor.UI.Picker.Sources.Diagnostics do
   def title, do: "Diagnostics"
 
   @impl true
-  @spec opens_in_window?() :: boolean()
-  def opens_in_window?, do: true
+  @spec row_layout() :: Source.row_layout()
+  def row_layout, do: :aligned_rail
 
   @impl true
-  @spec label_style() :: MingaEditor.UI.Picker.Source.label_style()
-  def label_style, do: :monospaced
+  @spec label_style() :: Source.label_style()
+  def label_style, do: :proportional
+
+  @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "jump"
+
+  @impl true
+  @spec opens_in_window?() :: boolean()
+  def opens_in_window?, do: true
 
   @doc "Opens the diagnostics list for the active buffer, even when it has nothing to report."
   @spec open(MingaEditor.State.t()) :: MingaEditor.State.t()
@@ -108,13 +117,24 @@ defmodule MingaEditor.UI.Picker.Sources.Diagnostics do
   @spec format_candidate(Diagnostic.t(), %{non_neg_integer() => String.t()}, pid()) :: Item.t()
   defp format_candidate(diag, lines, buf) do
     {line, byte_col} = Diagnostic.start_position(diag, Map.get(lines, diag.range.start_line, ""))
-    icon = severity_icon(diag.severity)
     display_line = line + 1
     display_col = byte_col + 1
-    source_tag = if diag.source, do: " (#{diag.source})", else: ""
-    label = "#{icon} #{display_line}:#{display_col}  #{diag.message}#{source_tag}"
+    location = "#{display_line}:#{display_col}"
+    source = if is_binary(diag.source) and diag.source != "", do: diag.source
+    description = if source, do: "#{location} · #{source}", else: location
 
-    %Item{id: {buf, line, byte_col}, label: label}
+    search_text =
+      [location, source, severity_search_words(diag.severity)]
+      |> Enum.reject(&(&1 in [nil, ""]))
+      |> Enum.join(" ")
+
+    %Item{
+      id: {buf, line, byte_col},
+      label: diag.message,
+      description: description,
+      status: severity_status(diag.severity),
+      search_text: search_text
+    }
   end
 
   @impl true
@@ -174,9 +194,15 @@ defmodule MingaEditor.UI.Picker.Sources.Diagnostics do
   defp unavailable(state),
     do: MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, @unavailable)
 
-  @spec severity_icon(Diagnostics.Diagnostic.severity()) :: String.t()
-  defp severity_icon(:error), do: "E"
-  defp severity_icon(:warning), do: "W"
-  defp severity_icon(:info), do: "I"
-  defp severity_icon(:hint), do: "H"
+  @spec severity_status(Diagnostic.severity()) :: Status.t()
+  defp severity_status(:error), do: Status.new(:error, "error")
+  defp severity_status(:warning), do: Status.new(:warn, "warn")
+  defp severity_status(:info), do: Status.new(:neutral, "info")
+  defp severity_status(:hint), do: Status.new(:neutral, "hint")
+
+  @spec severity_search_words(Diagnostic.severity()) :: String.t()
+  defp severity_search_words(:error), do: "error"
+  defp severity_search_words(:warning), do: "warning warn"
+  defp severity_search_words(:info), do: "info"
+  defp severity_search_words(:hint), do: "hint"
 end

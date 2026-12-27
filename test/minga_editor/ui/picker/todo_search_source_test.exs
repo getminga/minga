@@ -85,6 +85,10 @@ defmodule MingaEditor.UI.Picker.TodoSearchSourceTest do
       assert item.icon_color != nil
       assert {:ok, canonical_file} = Root.canonical_path(file)
       assert item.id.path == canonical_file
+      assert item.search_text == "#{canonical_file}:1 # NOTE explain"
+      assert TodoSearchSource.row_layout() == :aligned_rail
+      assert TodoSearchSource.label_style() == :monospaced
+      assert TodoSearchSource.confirm_word() == "jump"
     end
 
     test "empty results produce no items" do

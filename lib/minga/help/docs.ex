@@ -13,6 +13,7 @@ defmodule Minga.Help.Docs do
   @type doc_content :: map() | String.t() | :none | :hidden | nil
   @type doc_entry :: {doc_id(), term(), [String.t()], doc_content(), map()}
   @type doc_id :: {:function | :macro | :callback | :macrocallback, atom(), arity_t()}
+  @type summaries :: {String.t(), %{{atom(), arity_t()} => String.t()}}
   @type spec_entry :: {{atom(), arity_t()}, [tuple()]}
 
   @no_docs "No documentation available"
@@ -54,6 +55,18 @@ defmodule Minga.Help.Docs do
     end
   end
 
+  @doc "Returns the first non-empty line of the moduledoc and each function doc for `module`, or empty fallbacks when unavailable."
+  @spec fetch_summaries(module()) :: summaries()
+  def fetch_summaries(module) when is_atom(module) do
+    case fetch_docs(module) do
+      {:ok, %{format: "text/markdown", moduledoc: moduledoc, docs: docs}} ->
+        {first_line(moduledoc), function_summaries(docs)}
+
+      _ ->
+        {"", %{}}
+    end
+  end
+
   @spec fetch_docs(module()) :: docs_result()
   defp fetch_docs(module) do
     case Code.fetch_docs(module) do
@@ -87,6 +100,30 @@ defmodule Minga.Help.Docs do
   defp doc_text(%{"en" => doc}) when is_binary(doc), do: {:ok, doc}
   defp doc_text(doc) when is_binary(doc), do: {:ok, doc}
   defp doc_text(_doc), do: :error
+
+  @spec first_line(doc_content()) :: String.t()
+  defp first_line(content) do
+    case doc_text(content) do
+      {:ok, doc} ->
+        doc
+        |> String.split("\n")
+        |> Stream.map(&String.trim/1)
+        |> Enum.find("", &(&1 != ""))
+
+      :error ->
+        ""
+    end
+  end
+
+  @spec function_summaries([doc_entry()]) :: %{{atom(), arity_t()} => String.t()}
+  defp function_summaries(docs) do
+    for {{:function, name, arity}, _line, _sigs, doc, _meta} <- docs,
+        summary = first_line(doc),
+        summary != "",
+        into: %{} do
+      {{name, arity}, summary}
+    end
+  end
 
   @spec signature_block(module(), atom(), [String.t()]) :: String.t()
   defp signature_block(module, function, signatures) do
