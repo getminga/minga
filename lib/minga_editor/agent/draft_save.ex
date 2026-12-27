@@ -3,7 +3,7 @@ defmodule MingaEditor.Agent.DraftSave do
 
   alias MingaAgent.DraftSnapshot
   alias MingaAgent.DraftAttachment
-  alias MingaAgent.Session.TurnExecution
+  alias MingaAgent.Session.{QueuedInputSummary, TurnExecution}
 
   @type target :: {pid(), String.t()}
   @type marker :: {non_neg_integer(), DraftSnapshot.position()}
@@ -60,6 +60,7 @@ defmodule MingaEditor.Agent.DraftSave do
           offer: pos_integer() | nil,
           retirement: {reference(), TurnExecution.queue_receipt()} | nil,
           held_presses: [held_press()],
+          held_recalls: [QueuedInputSummary.identity()],
           sending: {reference(), String.t()} | nil,
           queued_raw: String.t() | nil,
           next_input: {String.t(), pos_integer()} | nil,
@@ -81,6 +82,7 @@ defmodule MingaEditor.Agent.DraftSave do
     :next_input,
     :submission_revision,
     held_presses: [],
+    held_recalls: [],
     attachments: [],
     rearm_on_save_failure: false
   ]
@@ -454,12 +456,53 @@ defmodule MingaEditor.Agent.DraftSave do
   @spec drop_held(t()) :: t()
   def drop_held(%__MODULE__{} = save), do: %{save | held_presses: []}
 
-  @doc "Carries held presses, and a send still out to the Session, onto a draft whose load was issued again."
+  @doc "Carries held presses, held recalls, and a send still out to the Session, onto a draft whose load was issued again."
   @spec keep_held(t(), t() | nil) :: t()
-  def keep_held(%__MODULE__{} = save, %__MODULE__{held_presses: presses, sending: sending}),
-    do: %{save | held_presses: presses, sending: sending}
+  def keep_held(%__MODULE__{} = save, %__MODULE__{
+        held_presses: presses,
+        held_recalls: recalls,
+        sending: sending
+      }),
+      do: %{save | held_presses: presses, held_recalls: recalls, sending: sending}
 
   def keep_held(%__MODULE__{} = save, nil), do: save
+
+  @doc "Holds a single-row recall while a draft write is in flight so it runs once the draft is ready."
+  @spec hold_recall(t(), QueuedInputSummary.identity()) ::
+          {:ok, t()} | {:already_held, t()} | :pending
+  def hold_recall(%__MODULE__{} = save, {id, rev} = identity)
+      when is_integer(id) and is_integer(rev) do
+    cond do
+      not busy?(save) -> :pending
+      identity in save.held_recalls -> {:already_held, save}
+      true -> {:ok, %{save | held_recalls: save.held_recalls ++ [identity]}}
+    end
+  end
+
+  @doc """
+  Releases the first held single-row recall once the draft and any earlier held presses have settled.
+
+  Returns `{:run, identity, save}` when ready, `{:drop, save}` when the draft ended in a state that cannot recall, and `:none` while nothing is held or the draft is still busy.
+  """
+  @spec release_held_recall(t()) ::
+          {:run, QueuedInputSummary.identity(), t()} | {:drop, t()} | :none
+  def release_held_recall(%__MODULE__{held_recalls: []}), do: :none
+  def release_held_recall(%__MODULE__{held_presses: [_ | _]}), do: :none
+  def release_held_recall(%__MODULE__{retirement: {_, _}}), do: :none
+
+  def release_held_recall(%__MODULE__{} = save) do
+    cond do
+      busy?(save) ->
+        :none
+
+      match?({:ready, _, _}, save.request) ->
+        [identity | rest] = save.held_recalls
+        {:run, identity, %{save | held_recalls: rest}}
+
+      true ->
+        {:drop, %{save | held_recalls: []}}
+    end
+  end
 
   @doc """
   Releases the first held press once the draft has answered: `{:run, press, save}` when the composer is ready (the rest stay held, in order), `{:drop, save}` when the answer left it unable to take presses (all of them are dropped; their text is still in the composer), and `:none` when nothing is held or the draft is still busy.

@@ -171,6 +171,21 @@ defmodule MingaEditor.Agent.QueueSurfaceTest do
     end
   end
 
+  test "correlates a single-row edit request even while the queue is unfocused" do
+    origin = {1, self(), "saved"}
+    ref = make_ref()
+
+    collapsed =
+      %QueueSurface{}
+      |> QueueSurface.bind(origin)
+      |> refresh(origin, [row(1)])
+      |> QueueSurface.begin_edit(ref)
+
+    refute QueueSurface.focused?(collapsed)
+    assert {:current, settled} = QueueSurface.finish_edit(collapsed, ref)
+    assert :stale = QueueSurface.finish_edit(settled, ref)
+  end
+
   defp refresh(queue, origin, pending),
     do: QueueSurface.refresh(queue, origin, %{pending: pending, removed: []})
 

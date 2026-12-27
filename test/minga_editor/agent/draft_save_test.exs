@@ -376,4 +376,45 @@ defmodule MingaEditor.Agent.DraftSaveTest do
       assert DraftSave.next_input(answered, "turn-2") == nil
     end
   end
+
+  describe "held single-row recalls" do
+    test "holds unique identities while busy, releases in FIFO order when ready, and drops when blocked" do
+      %{saving: saving, blocked: blocked} = requests()
+
+      assert :pending = DraftSave.hold_recall(ready(), {1, 1})
+      assert :pending = DraftSave.hold_recall(blocked, {1, 1})
+
+      assert {:ok, held} = DraftSave.hold_recall(saving, {1, 1})
+      assert {:already_held, ^held} = DraftSave.hold_recall(held, {1, 1})
+      assert {:ok, held} = DraftSave.hold_recall(held, {2, 1})
+      assert :none = DraftSave.release_held_recall(held)
+
+      # Held presses and receipt retirement go before a held recall.
+      {:ok, with_press} = DraftSave.hold_press(held, queue_press("next"))
+      assert :none = DraftSave.release_held_recall(%{with_press | request: {:ready, 1, @marker}})
+
+      assert :none =
+               DraftSave.release_held_recall(%{
+                 held
+                 | request: {:ready, 1, @marker},
+                   retirement: {make_ref(), {"t", 1, :follow_up, "r"}}
+               })
+
+      assert {:run, {1, 1}, after_first} =
+               DraftSave.release_held_recall(%{held | request: {:ready, 1, @marker}})
+
+      assert {:run, {2, 1}, after_second} = DraftSave.release_held_recall(after_first)
+      assert :none = DraftSave.release_held_recall(after_second)
+
+      assert {:drop, %{held_recalls: []}} =
+               DraftSave.release_held_recall(%{held | request: :blocked})
+    end
+
+    test "keep_held/2 carries held recalls onto a reissued load" do
+      {:ok, held} = DraftSave.hold_recall(requests().loading, {3, 2})
+      reissued = DraftSave.loading({self(), "record"}, self(), make_ref(), @marker)
+
+      assert %{held_recalls: [{3, 2}]} = DraftSave.keep_held(reissued, held)
+    end
+  end
 end

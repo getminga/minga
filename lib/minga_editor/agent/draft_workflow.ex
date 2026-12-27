@@ -130,6 +130,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
         # it is released here rather than in `handle_result/6`.
         {:unchanged, arm_remote_writer(ui, owner, session)}
         |> release_held_press(state, owner, {session, record})
+        |> release_held_recall(owner)
 
       _other ->
         case initial_read_marker(pending) do
@@ -837,7 +838,9 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   def release_next(state, owner) do
     update_origin(state, owner, fn
       %UIState{draft_save: %DraftSave{target: target}} = ui ->
-        release_held_press({:unchanged, ui}, state, owner, target)
+        {:unchanged, ui}
+        |> release_held_press(state, owner, target)
+        |> release_held_recall(owner)
 
       ui ->
         {:unchanged, ui}
@@ -1092,7 +1095,10 @@ defmodule MingaEditor.Agent.DraftWorkflow do
          state,
          owner
        ),
-       do: release_held_press({outcome, arm(ui, owner)}, state, owner, target)
+       do:
+         {outcome, arm(ui, owner)}
+         |> release_held_press(state, owner, target)
+         |> release_held_recall(owner)
 
   defp release_after_send(ui, outcome, _state, _owner), do: {outcome, ui}
 
@@ -1324,6 +1330,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
       {:ok, updated} ->
         {mention_report(result), UIState.project_draft_save(ui, updated)}
         |> release_held_press(state, owner, target)
+        |> release_held_recall(owner)
 
       :stale ->
         {:unchanged, ui}
@@ -1641,6 +1648,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
         {:failed, UIState.project_draft_save(ui, rebound)}
         |> release_held_press(state, owner, {replacement, record})
+        |> release_held_recall(owner)
         |> release_held_images()
     end
   end
@@ -1678,6 +1686,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
         |> UIState.project_draft_save(rebound)
         |> finish_queue_recall(old_ref, :recall_refused, {:error, :session_restarted})
         |> release_held_press(state, owner, {replacement, record})
+        |> release_held_recall(owner)
         |> release_held_images()
     end
   end
@@ -1698,6 +1707,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     |> UIState.project_draft_save(rebound)
     |> ImageAttach.settle(ref, :failed, {:error, :session_restarted})
     |> release_held_press(state, owner, {replacement, record})
+    |> release_held_recall(owner)
     |> release_held_images()
   end
 
@@ -1715,6 +1725,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
     {:failed, UIState.project_draft_save(ui, rebound)}
     |> release_held_press(state, owner, {replacement, record})
+    |> release_held_recall(owner)
     |> release_held_images()
   end
 
@@ -2373,26 +2384,82 @@ defmodule MingaEditor.Agent.DraftWorkflow do
        when node(session) == node() do
     marker = Buffer.inspection_marker(buffer)
 
-    with {:ok, revision, pending} <- DraftSave.begin_recall(save, ref, marker),
-         {:ok, snapshot} <- PromptBuffer.draft_snapshot(ui, save.attachments) do
-      :ok =
-        Session.request_composer_draft(
-          session,
-          id,
-          {owner, ref},
-          recall_operation(scope, revision, snapshot)
-        )
+    case DraftSave.begin_recall(save, ref, marker) do
+      {:ok, revision, pending} ->
+        dispatch_recall(ui, session, id, owner, ref, scope, revision, pending)
 
-      ui = UIState.project_draft_save(ui, pending)
-      {:unchanged, mark_queue_recall(ui, scope, ref)}
-    else
-      _not_ready -> recall_not_ready(ui, scope)
+      :pending ->
+        hold_or_refuse_recall(ui, save, scope)
     end
   catch
     :exit, _reason -> recall_not_ready(ui, scope)
   end
 
   defp capture_recall(ui, _owner, _ref, scope), do: recall_not_ready(ui, scope)
+
+  @spec dispatch_recall(
+          UIState.t(),
+          pid(),
+          String.t(),
+          Conversation.id(),
+          reference(),
+          recall_scope(),
+          DraftSave.revision(),
+          DraftSave.t()
+        ) :: {term(), UIState.t()}
+  defp dispatch_recall(ui, session, id, owner, ref, scope, revision, pending) do
+    case PromptBuffer.draft_snapshot(ui, pending.attachments) do
+      {:ok, snapshot} ->
+        :ok =
+          Session.request_composer_draft(
+            session,
+            id,
+            {owner, ref},
+            recall_operation(scope, revision, snapshot)
+          )
+
+        ui = UIState.project_draft_save(ui, pending)
+        {:unchanged, mark_queue_recall(ui, scope, ref)}
+
+      _not_ready ->
+        recall_not_ready(ui, scope)
+    end
+  end
+
+  @spec hold_or_refuse_recall(UIState.t(), DraftSave.t(), recall_scope()) :: {term(), UIState.t()}
+  defp hold_or_refuse_recall(ui, save, {:one, identity}) do
+    case DraftSave.hold_recall(save, identity) do
+      {:ok, held} -> {:queue_recall_waiting, UIState.project_draft_save(ui, held)}
+      {:already_held, _save} -> {:queue_recall_waiting, ui}
+      :pending -> recall_not_ready(ui, {:one, identity})
+    end
+  end
+
+  defp hold_or_refuse_recall(ui, _save, scope), do: recall_not_ready(ui, scope)
+
+  @spec release_held_recall({term(), UIState.t()}, Conversation.id()) :: {term(), UIState.t()}
+  defp release_held_recall({outcome, %UIState{draft_save: %DraftSave{} = save} = ui}, owner) do
+    case DraftSave.release_held_recall(save) do
+      :none ->
+        {outcome, ui}
+
+      {:drop, released} ->
+        {{:queue_recall_refused, :draft_not_ready}, UIState.project_draft_save(ui, released)}
+
+      {:run, identity, released} ->
+        case ui
+             |> UIState.project_draft_save(released)
+             |> capture_recall(owner, make_ref(), {:one, identity}) do
+          {:unchanged, updated} ->
+            {outcome, updated}
+
+          {refusal, updated} ->
+            {refusal, updated} |> release_held_recall(owner)
+        end
+    end
+  end
+
+  defp release_held_recall(result, _owner), do: result
 
   @spec recall_operation(recall_scope(), DraftSave.revision(), DraftSnapshot.t() | nil) ::
           Session.composer_draft_operation()
@@ -2434,6 +2501,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
         # Presses held behind the retiring receipt run now, in order.
         {:unchanged, retired}
         |> release_held_press(state, owner, {session, id})
+        |> release_held_recall(owner)
         |> release_held_images()
 
       ui ->
@@ -2456,6 +2524,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
         {outcome, acknowledged}
         |> release_held_press(state, owner, {session, id})
+        |> release_held_recall(owner)
         |> release_held_images()
 
       ui ->
@@ -2492,6 +2561,10 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
   @spec queue_recall_notice(term(), result()) :: term()
   defp queue_recall_notice(:recalled, _result), do: :queue_recalled
+
+  defp queue_recall_notice(_outcome, {:error, :no_pending_inputs}),
+    do: {:queue_recall_refused, :already_consumed}
+
   defp queue_recall_notice(_outcome, {:error, reason}), do: {:queue_recall_refused, reason}
   defp queue_recall_notice(outcome, _result), do: outcome
 
@@ -3338,6 +3411,9 @@ defmodule MingaEditor.Agent.DraftWorkflow do
             ],
        do: report(state, outcome)
 
+  defp report_inactive(state, :queue_recall_waiting = outcome, _label),
+    do: report(state, outcome)
+
   defp report_inactive(state, {:queue_recall_refused, _reason} = outcome, _label),
     do: report(state, outcome)
 
@@ -3453,6 +3529,14 @@ defmodule MingaEditor.Agent.DraftWorkflow do
       |> MingaEditor.schedule_render(16)
 
   defp report(state, :queue_recalled), do: state |> QueueWorkflow.recalled() |> report(:recalled)
+
+  defp report(state, :queue_recall_waiting),
+    do:
+      state
+      |> NoticeWorkflow.publish(
+        "Waiting for the composer draft to finish. That message will be recalled next."
+      )
+      |> MingaEditor.schedule_render(16)
 
   defp report(state, {:queue_recall_refused, reason}),
     do: state |> QueueWorkflow.refuse(reason) |> MingaEditor.schedule_render(16)

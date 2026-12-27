@@ -220,6 +220,146 @@ defmodule MingaEditor.Journeys.QueueDuringDraftSaveTest do
   # Re-issues the saved draft's read the way opening a conversation does, so the
   # test decides when it answers. The Session's draft is unchanged, so the answer
   # repeats the revision it already holds.
+  describe "clicking the queued-message pencil while a draft write is in flight" do
+    test "clicking while a draft autosave is in flight holds and then recalls the message",
+         %{editor_ctx: ctx, session: session} do
+      :ok = Session.send_prompt(session, "start")
+      await_working(ctx)
+      {_session, record} = draft_save(ctx).target
+
+      # Queue a first message and confirm it is displayed in the queue surface.
+      send_keys_sync(ctx, "queued one")
+      send_key_sync(ctx, 13, 0)
+
+      wait_until(
+        ctx,
+        fn state ->
+          match?(
+            %{contents: %{pending: [_ | _]}},
+            state.workspace.agent_ui.queue
+          )
+        end,
+        observe: [session],
+        message: "expected the queued message to appear in the queue surface"
+      )
+
+      [%{identity: identity}] = elem(Session.queued_input_summaries(session, record), 1)
+
+      # Type unrelated draft text, start an autosave, and click the pencil while it is in flight.
+      send_keys_sync(ctx, "unrelated draft")
+      start_autosave_while_held(ctx, owner(ctx))
+
+      target = MingaEditor.Agent.QueueSurface.control_origin({owner(ctx), session, record})
+
+      send(
+        ctx.editor,
+        {:minga_input, {:gui_action, {:agent_queue_action, target, :edit, identity, nil}}}
+      )
+
+      :ok = :sys.resume(ctx.editor)
+
+      wait_until(
+        ctx,
+        fn _state ->
+          Session.get_queued_messages(session) == {[], []} and
+            prompt(ctx) =~ "queued one" and
+            prompt(ctx) =~ "unrelated draft"
+        end,
+        observe: [session],
+        message:
+          "expected the held pencil recall to restore the queued message alongside the draft"
+      )
+
+      refute minibuffer(ctx) =~ "Wait for the composer draft"
+    end
+
+    test "clicking immediately while a second queue write is in flight holds and then recalls the message",
+         %{editor_ctx: ctx, session: session} do
+      :ok = Session.send_prompt(session, "start")
+      await_working(ctx)
+      {_session, record} = draft_save(ctx).target
+
+      send_keys_sync(ctx, "queued one")
+      send_key_sync(ctx, 13, 0)
+
+      wait_until(
+        ctx,
+        fn state ->
+          match?(%{contents: %{pending: [_ | _]}}, state.workspace.agent_ui.queue)
+        end,
+        observe: [session],
+        message: "expected the first queued message to appear in the queue surface"
+      )
+
+      [%{identity: identity}] = elem(Session.queued_input_summaries(session, record), 1)
+
+      send_keys_sync(ctx, "queued two")
+      target = MingaEditor.Agent.QueueSurface.control_origin({owner(ctx), session, record})
+
+      # Hold the Editor so queueing the second message and clicking the first message's pencil
+      # both arrive before the Session answers the queue request.
+      :ok = :sys.suspend(ctx.editor)
+      send(ctx.editor, {:minga_input, {:key_press, 13, 0}})
+
+      send(
+        ctx.editor,
+        {:minga_input, {:gui_action, {:agent_queue_action, target, :edit, identity, nil}}}
+      )
+
+      :ok = :sys.resume(ctx.editor)
+
+      wait_until(
+        ctx,
+        fn _state ->
+          Session.get_queued_messages(session) == {[], ["queued two"]} and
+            prompt(ctx) =~ "queued one"
+        end,
+        observe: [session],
+        message:
+          "expected the pencil click behind a queue write to recall only the selected message"
+      )
+
+      refute minibuffer(ctx) =~ "Wait for the composer draft"
+    end
+
+    test "clicking the pencil on a collapsed queue reports when the message already left the queue",
+         %{editor_ctx: ctx, session: session} do
+      :ok = Session.send_prompt(session, "start")
+      await_working(ctx)
+      {_session, record} = draft_save(ctx).target
+
+      send_keys_sync(ctx, "queued one")
+      send_key_sync(ctx, 13, 0)
+
+      wait_until(
+        ctx,
+        fn state ->
+          match?(%{contents: %{pending: [_ | _]}}, state.workspace.agent_ui.queue)
+        end,
+        observe: [session],
+        message: "expected the queued message to appear in the queue surface"
+      )
+
+      [%{identity: identity}] = elem(Session.queued_input_summaries(session, record), 1)
+
+      # Remove the message from the Session behind the UI's back so the collapsed pencil click races it.
+      {:ok, _} = Session.change_queued_input(session, record, identity, :remove)
+
+      target = MingaEditor.Agent.QueueSurface.control_origin({owner(ctx), session, record})
+
+      Call.replace_state(ctx.editor, fn state ->
+        MingaEditor.Agent.QueueWorkflow.click(state, target, :edit, identity, nil)
+      end)
+
+      wait_until(
+        ctx,
+        fn _state -> minibuffer(ctx) == "That message already left the queue." end,
+        observe: [session],
+        message: "expected a collapsed pencil click on a gone message to say it already left"
+      )
+    end
+  end
+
   defp begin_load(ctx) do
     owner = owner(ctx)
     ref = make_ref()
