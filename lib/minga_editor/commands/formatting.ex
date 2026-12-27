@@ -117,7 +117,7 @@ defmodule MingaEditor.Commands.Formatting do
           {:ok, state()} | {:failed, {:lsp_request_rejected, atom()}, state()} | :not_available
   defp try_lsp_format(state, buf, continuation) when is_pid(buf) do
     buf
-    |> SyncServer.clients_for_buffer()
+    |> SyncServer.clients_for_buffer(state.lsp.sync_table)
     |> Enum.find_value(:not_available, fn client ->
       if supports_formatting?(client) do
         request_lsp_format(state, buf, client, continuation)
@@ -176,7 +176,8 @@ defmodule MingaEditor.Commands.Formatting do
           client,
           identity,
           "textDocument/formatting",
-          params
+          params,
+          state.lsp.sync_server
         )
 
       context = %DocumentContext{

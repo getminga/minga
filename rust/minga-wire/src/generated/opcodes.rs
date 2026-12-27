@@ -5,7 +5,7 @@
 use crate::framing::Framing;
 
 /// The exact wire-contract version the frontend sends in `ready`. The BEAM admits only an exact match.
-pub const PROTOCOL_VERSION: u16 = 135;
+pub const PROTOCOL_VERSION: u16 = 137;
 
 /// `key_press`, frontend_to_beam.
 pub const KEY_PRESS: u8 = 0x01;
@@ -203,8 +203,6 @@ pub const GUI_CURSOR_ANIMATION: u8 = 0x95;
 pub const GUI_WINDOW_CONTENT: u8 = 0x80;
 /// `gui_split_separators`, beam_to_frontend.
 pub const GUI_SPLIT_SEPARATORS: u8 = 0x84;
-/// `gui_git_status`, beam_to_frontend.
-pub const GUI_GIT_STATUS: u8 = 0x85;
 /// `gui_agent_transcript`, beam_to_frontend.
 pub const GUI_AGENT_TRANSCRIPT: u8 = 0x86;
 /// `gui_request`, beam_to_frontend.
@@ -215,16 +213,10 @@ pub const GUI_CONFIG_STATE: u8 = 0x97;
 pub const GUI_MENU_BAR: u8 = 0xAD;
 /// `gui_notifications`, beam_to_frontend.
 pub const GUI_NOTIFICATIONS: u8 = 0x99;
-/// `gui_observatory`, beam_to_frontend.
-pub const GUI_OBSERVATORY: u8 = 0x9A;
-/// `gui_edit_timeline`, beam_to_frontend.
-pub const GUI_EDIT_TIMELINE: u8 = 0x9B;
 /// `gui_extension_overlay`, beam_to_frontend.
 pub const GUI_EXTENSION_OVERLAY: u8 = 0x9C;
 /// `gui_search_state`, beam_to_frontend.
 pub const GUI_SEARCH_STATE: u8 = 0x9E;
-/// `gui_sidebars`, beam_to_frontend.
-pub const GUI_SIDEBARS: u8 = 0x9F;
 /// `gui_window_overlay_delta`, beam_to_frontend.
 pub const GUI_WINDOW_OVERLAY_DELTA: u8 = 0xA0;
 /// `gui_window_viewport_delta`, beam_to_frontend.
@@ -290,20 +282,6 @@ pub const GUI_ACTION_FILE_TREE_REFRESH: u8 = 0x10;
 pub const GUI_ACTION_AGENT_TOOL_TOGGLE: u8 = 0x15;
 /// The `execute_command` GUI action.
 pub const GUI_ACTION_EXECUTE_COMMAND: u8 = 0x16;
-/// The `git_stage_file` GUI action.
-pub const GUI_ACTION_GIT_STAGE_FILE: u8 = 0x18;
-/// The `git_unstage_file` GUI action.
-pub const GUI_ACTION_GIT_UNSTAGE_FILE: u8 = 0x19;
-/// The `git_discard_file` GUI action.
-pub const GUI_ACTION_GIT_DISCARD_FILE: u8 = 0x1A;
-/// The `git_stage_all` GUI action.
-pub const GUI_ACTION_GIT_STAGE_ALL: u8 = 0x1B;
-/// The `git_unstage_all` GUI action.
-pub const GUI_ACTION_GIT_UNSTAGE_ALL: u8 = 0x1C;
-/// The `git_commit` GUI action.
-pub const GUI_ACTION_GIT_COMMIT: u8 = 0x1D;
-/// The `git_open_file` GUI action.
-pub const GUI_ACTION_GIT_OPEN_FILE: u8 = 0x1E;
 /// The `space_leader_gesture` GUI action.
 pub const GUI_ACTION_SPACE_LEADER_GESTURE: u8 = 0x82;
 /// The `text_commit` GUI action.
@@ -324,22 +302,10 @@ pub const GUI_ACTION_SYSTEM_DID_WAKE: u8 = 0x35;
 pub const GUI_ACTION_CMD_COPY: u8 = 0x36;
 /// The `cmd_cut` GUI action.
 pub const GUI_ACTION_CMD_CUT: u8 = 0x37;
-/// The `git_push` GUI action.
-pub const GUI_ACTION_GIT_PUSH: u8 = 0x38;
-/// The `git_pull` GUI action.
-pub const GUI_ACTION_GIT_PULL: u8 = 0x39;
-/// The `git_fetch` GUI action.
-pub const GUI_ACTION_GIT_FETCH: u8 = 0x3A;
-/// The `git_commit_amend` GUI action.
-pub const GUI_ACTION_GIT_COMMIT_AMEND: u8 = 0x3B;
-/// The `git_pull_and_retry` GUI action.
-pub const GUI_ACTION_GIT_PULL_AND_RETRY: u8 = 0x3C;
 /// The `file_tree_drop` GUI action.
 pub const GUI_ACTION_FILE_TREE_DROP: u8 = 0x40;
 /// The `fold_toggle_at_line` GUI action.
 pub const GUI_ACTION_FOLD_TOGGLE_AT_LINE: u8 = 0x41;
-/// The `git_open_diff` GUI action.
-pub const GUI_ACTION_GIT_OPEN_DIFF: u8 = 0x42;
 /// The `config_update` GUI action.
 pub const GUI_ACTION_CONFIG_UPDATE: u8 = 0x43;
 /// The `config_query` GUI action.
@@ -350,8 +316,6 @@ pub const GUI_ACTION_NOTIFICATION_DISMISS: u8 = 0x45;
 pub const GUI_ACTION_NOTIFICATION_ACTION: u8 = 0x46;
 /// The `power_thermal_state` GUI action.
 pub const GUI_ACTION_POWER_THERMAL_STATE: u8 = 0x47;
-/// The `observatory_inspect` GUI action.
-pub const GUI_ACTION_OBSERVATORY_INSPECT: u8 = 0x4D;
 /// The `font_size_adjust` GUI action.
 pub const GUI_ACTION_FONT_SIZE_ADJUST: u8 = 0x4E;
 /// The `search_query` GUI action.
@@ -478,7 +442,7 @@ pub const GUI_ACTION_ONBOARDING_RETRY_FAILED: u8 = 0xAF;
 pub const GUI_ACTION_ONBOARDING_OPEN_HOME: u8 = 0xB0;
 
 /// Every `beam_to_frontend` opcode, in numeric order. `minga-wire` consumes each one: `Command` has a variant for every entry.
-pub const BEAM_TO_FRONTEND: [u8; 72] = [
+pub const BEAM_TO_FRONTEND: [u8; 68] = [
     BEGIN_FRAME,
     COMMIT_FRAME,
     RENDERER_SHUTDOWN,
@@ -508,7 +472,6 @@ pub const BEAM_TO_FRONTEND: [u8; 72] = [
     GUI_MINIBUFFER,
     GUI_WINDOW_CONTENT,
     GUI_SPLIT_SEPARATORS,
-    GUI_GIT_STATUS,
     GUI_AGENT_TRANSCRIPT,
     GUI_REQUEST,
     CLIPBOARD_WRITE,
@@ -519,11 +482,8 @@ pub const BEAM_TO_FRONTEND: [u8; 72] = [
     GUI_CURSOR_ANIMATION,
     GUI_CONFIG_STATE,
     GUI_NOTIFICATIONS,
-    GUI_OBSERVATORY,
-    GUI_EDIT_TIMELINE,
     GUI_EXTENSION_OVERLAY,
     GUI_SEARCH_STATE,
-    GUI_SIDEBARS,
     GUI_WINDOW_OVERLAY_DELTA,
     GUI_WINDOW_VIEWPORT_DELTA,
     GUI_WINDOW_ROWS_DELTA,
@@ -554,7 +514,7 @@ pub const BEAM_TO_FRONTEND: [u8; 72] = [
 ];
 
 /// The `beam_to_frontend` opcodes whose decoder is hand-written, in a module under `crate::hand`. The rest are decoded by generated code.
-pub const HAND_WRITTEN: [u8; 49] = [
+pub const HAND_WRITTEN: [u8; 46] = [
     BEGIN_FRAME,
     COMMIT_FRAME,
     RENDERER_SHUTDOWN,
@@ -587,9 +547,6 @@ pub const HAND_WRITTEN: [u8; 49] = [
     GUI_FILE_TREE_SELECTION,
     GUI_CURSOR_ANIMATION,
     GUI_CONFIG_STATE,
-    GUI_OBSERVATORY,
-    GUI_EDIT_TIMELINE,
-    GUI_SIDEBARS,
     GUI_WINDOW_OVERLAY_DELTA,
     GUI_WINDOW_VIEWPORT_DELTA,
     GUI_WINDOW_ROWS_DELTA,
@@ -638,7 +595,6 @@ pub fn beam_to_frontend_name(opcode: u8) -> Option<&'static str> {
         GUI_MINIBUFFER => Some("gui_minibuffer"),
         GUI_WINDOW_CONTENT => Some("gui_window_content"),
         GUI_SPLIT_SEPARATORS => Some("gui_split_separators"),
-        GUI_GIT_STATUS => Some("gui_git_status"),
         GUI_AGENT_TRANSCRIPT => Some("gui_agent_transcript"),
         GUI_REQUEST => Some("gui_request"),
         CLIPBOARD_WRITE => Some("clipboard_write"),
@@ -649,11 +605,8 @@ pub fn beam_to_frontend_name(opcode: u8) -> Option<&'static str> {
         GUI_CURSOR_ANIMATION => Some("gui_cursor_animation"),
         GUI_CONFIG_STATE => Some("gui_config_state"),
         GUI_NOTIFICATIONS => Some("gui_notifications"),
-        GUI_OBSERVATORY => Some("gui_observatory"),
-        GUI_EDIT_TIMELINE => Some("gui_edit_timeline"),
         GUI_EXTENSION_OVERLAY => Some("gui_extension_overlay"),
         GUI_SEARCH_STATE => Some("gui_search_state"),
-        GUI_SIDEBARS => Some("gui_sidebars"),
         GUI_WINDOW_OVERLAY_DELTA => Some("gui_window_overlay_delta"),
         GUI_WINDOW_VIEWPORT_DELTA => Some("gui_window_viewport_delta"),
         GUI_WINDOW_ROWS_DELTA => Some("gui_window_rows_delta"),
@@ -717,7 +670,6 @@ pub fn framing_of(opcode: u8) -> Option<Framing> {
         GUI_MINIBUFFER => Some(Framing::Custom),
         GUI_WINDOW_CONTENT => Some(Framing::Len32),
         GUI_SPLIT_SEPARATORS => Some(Framing::Custom),
-        GUI_GIT_STATUS => Some(Framing::Custom),
         GUI_AGENT_TRANSCRIPT => Some(Framing::Len32),
         GUI_REQUEST => Some(Framing::Len16),
         CLIPBOARD_WRITE => Some(Framing::Len32),
@@ -728,11 +680,8 @@ pub fn framing_of(opcode: u8) -> Option<Framing> {
         GUI_CURSOR_ANIMATION => Some(Framing::Len16),
         GUI_CONFIG_STATE => Some(Framing::Len16),
         GUI_NOTIFICATIONS => Some(Framing::Len16),
-        GUI_OBSERVATORY => Some(Framing::Len32),
-        GUI_EDIT_TIMELINE => Some(Framing::Len16),
         GUI_EXTENSION_OVERLAY => Some(Framing::Len16),
         GUI_SEARCH_STATE => Some(Framing::Len16),
-        GUI_SIDEBARS => Some(Framing::Len32),
         GUI_WINDOW_OVERLAY_DELTA => Some(Framing::Custom),
         GUI_WINDOW_VIEWPORT_DELTA => Some(Framing::Sectioned32),
         GUI_WINDOW_ROWS_DELTA => Some(Framing::Sectioned32),

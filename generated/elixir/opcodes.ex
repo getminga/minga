@@ -7,7 +7,7 @@ defmodule Minga.Protocol.Opcodes do
 
   # Protocol version
   @spec protocol_version() :: non_neg_integer()
-  def protocol_version, do: 135
+  def protocol_version, do: 137
 
   # Input
   @spec key_press() :: non_neg_integer()
@@ -222,8 +222,6 @@ defmodule Minga.Protocol.Opcodes do
   def gui_window_content, do: 0x80
   @spec gui_split_separators() :: non_neg_integer()
   def gui_split_separators, do: 0x84
-  @spec gui_git_status() :: non_neg_integer()
-  def gui_git_status, do: 0x85
   @spec gui_agent_transcript() :: non_neg_integer()
   def gui_agent_transcript, do: 0x86
   @spec gui_request() :: non_neg_integer()
@@ -234,16 +232,10 @@ defmodule Minga.Protocol.Opcodes do
   def gui_menu_bar, do: 0xAD
   @spec gui_notifications() :: non_neg_integer()
   def gui_notifications, do: 0x99
-  @spec gui_observatory() :: non_neg_integer()
-  def gui_observatory, do: 0x9A
-  @spec gui_edit_timeline() :: non_neg_integer()
-  def gui_edit_timeline, do: 0x9B
   @spec gui_extension_overlay() :: non_neg_integer()
   def gui_extension_overlay, do: 0x9C
   @spec gui_search_state() :: non_neg_integer()
   def gui_search_state, do: 0x9E
-  @spec gui_sidebars() :: non_neg_integer()
-  def gui_sidebars, do: 0x9F
   @spec gui_window_overlay_delta() :: non_neg_integer()
   def gui_window_overlay_delta, do: 0xA0
   @spec gui_window_viewport_delta() :: non_neg_integer()
@@ -307,20 +299,6 @@ defmodule Minga.Protocol.Opcodes do
   def gui_action_agent_tool_toggle, do: 0x15
   @spec gui_action_execute_command() :: non_neg_integer()
   def gui_action_execute_command, do: 0x16
-  @spec gui_action_git_stage_file() :: non_neg_integer()
-  def gui_action_git_stage_file, do: 0x18
-  @spec gui_action_git_unstage_file() :: non_neg_integer()
-  def gui_action_git_unstage_file, do: 0x19
-  @spec gui_action_git_discard_file() :: non_neg_integer()
-  def gui_action_git_discard_file, do: 0x1A
-  @spec gui_action_git_stage_all() :: non_neg_integer()
-  def gui_action_git_stage_all, do: 0x1B
-  @spec gui_action_git_unstage_all() :: non_neg_integer()
-  def gui_action_git_unstage_all, do: 0x1C
-  @spec gui_action_git_commit() :: non_neg_integer()
-  def gui_action_git_commit, do: 0x1D
-  @spec gui_action_git_open_file() :: non_neg_integer()
-  def gui_action_git_open_file, do: 0x1E
   @spec gui_action_space_leader_gesture() :: non_neg_integer()
   def gui_action_space_leader_gesture, do: 0x82
   @spec gui_action_text_commit() :: non_neg_integer()
@@ -341,22 +319,10 @@ defmodule Minga.Protocol.Opcodes do
   def gui_action_cmd_copy, do: 0x36
   @spec gui_action_cmd_cut() :: non_neg_integer()
   def gui_action_cmd_cut, do: 0x37
-  @spec gui_action_git_push() :: non_neg_integer()
-  def gui_action_git_push, do: 0x38
-  @spec gui_action_git_pull() :: non_neg_integer()
-  def gui_action_git_pull, do: 0x39
-  @spec gui_action_git_fetch() :: non_neg_integer()
-  def gui_action_git_fetch, do: 0x3A
-  @spec gui_action_git_commit_amend() :: non_neg_integer()
-  def gui_action_git_commit_amend, do: 0x3B
-  @spec gui_action_git_pull_and_retry() :: non_neg_integer()
-  def gui_action_git_pull_and_retry, do: 0x3C
   @spec gui_action_file_tree_drop() :: non_neg_integer()
   def gui_action_file_tree_drop, do: 0x40
   @spec gui_action_fold_toggle_at_line() :: non_neg_integer()
   def gui_action_fold_toggle_at_line, do: 0x41
-  @spec gui_action_git_open_diff() :: non_neg_integer()
-  def gui_action_git_open_diff, do: 0x42
   @spec gui_action_config_update() :: non_neg_integer()
   def gui_action_config_update, do: 0x43
   @spec gui_action_config_query() :: non_neg_integer()
@@ -367,8 +333,6 @@ defmodule Minga.Protocol.Opcodes do
   def gui_action_notification_action, do: 0x46
   @spec gui_action_power_thermal_state() :: non_neg_integer()
   def gui_action_power_thermal_state, do: 0x47
-  @spec gui_action_observatory_inspect() :: non_neg_integer()
-  def gui_action_observatory_inspect, do: 0x4D
   @spec gui_action_font_size_adjust() :: non_neg_integer()
   def gui_action_font_size_adjust, do: 0x4E
   @spec gui_action_search_query() :: non_neg_integer()

@@ -1,0 +1,89 @@
+name: Cancel closed PR workflows
+
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  cancel:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      pull-requests: read
+    steps:
+      # This job uses only GitHub metadata. Never check out or run code from a PR.
+      - name: Cancel active runs for closed PRs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from functools import cache
+
+          repo = f"repos/{os.environ['GITHUB_REPOSITORY']}"
+          repo_id = int(os.environ["GITHUB_REPOSITORY_ID"])
+
+          def api(path, *args):
+              return json.loads(subprocess.check_output(["gh", "api", f"{repo}/{path}", *args], text=True))
+
+          def pages(path, *fields):
+              args = [arg for field in fields for arg in ("-f", field)]
+              return api(path, "--method", "GET", "--paginate", "--slurp", "-f", "per_page=100", *args)
+
+          @cache
+          def pr_number_for_head(head_repo_id, owner, branch):
+              # The same branch can have both open and closed PRs. Only fall back if its entire PR history is unambiguous.
+              matches = {
+                  pr["number"]
+                  for page in pages("pulls", "state=all", f"head={owner}:{branch}")
+                  for pr in page
+                  if (pr["head"]["repo"] or {}).get("id") == head_repo_id and pr["head"]["ref"] == branch
+              }
+              return matches.pop() if len(matches) == 1 else None
+
+          def pr_number_for_run(run):
+              associated = run.get("pull_requests") or []
+              if associated:
+                  if len(associated) == 1 and associated[0]["base"]["repo"]["id"] == repo_id:
+                      return associated[0]["number"]
+                  return None
+
+              head_repo = run.get("head_repository")
+              if head_repo and run["head_branch"]:
+                  return pr_number_for_head(head_repo["id"], head_repo["owner"]["login"], run["head_branch"])
+              return None
+
+          failed = []
+          seen = set()
+          for status in ("in_progress", "queued", "pending", "requested", "waiting"):
+              for page in pages("actions/runs", "event=pull_request", f"status={status}"):
+                  for run in page["workflow_runs"]:
+                      run_id = run["id"]
+                      if run_id in seen or run["event"] != "pull_request" or run["status"] == "completed":
+                          continue
+                      seen.add(run_id)
+                      number = pr_number_for_run(run)
+                      if number is None:
+                          continue
+                      # A PR can reopen while this sweep processes its runs.
+                      pr = api(f"pulls/{number}")
+                      if pr["state"] != "closed" or not pr["created_at"] <= run["created_at"] <= pr["closed_at"]:
+                          continue
+
+                      path = f"actions/runs/{run_id}"
+                      result = subprocess.run(["gh", "api", "--method", "POST", f"{repo}/{path}/cancel", "--silent"])
+                      if result.returncode == 0:
+                          print(f"Requested cancellation of {run['html_url']} for closed PR #{pr['number']}.")
+                      elif api(path)["status"] != "completed":
+                          failed.append(run_id)
+
+          if failed:
+              raise SystemExit(f"Could not cancel active runs: {failed}")
+          PY

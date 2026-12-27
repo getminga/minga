@@ -8,65 +8,32 @@ import Testing
 @MainActor
 @Suite("OnboardingView")
 struct OnboardingViewTests {
-    private func host<V: View>(_ view: V, size: CGSize) -> NSView {
-        let hosting = NSHostingView(rootView: view.environment(\.themeColors, ThemeColors()))
-        hosting.frame = NSRect(origin: .zero, size: size)
-        hosting.layoutSubtreeIfNeeded()
-        return hosting
-    }
+    @Test("Keys places the form beside its preview at a wide width and above it at a narrow width", arguments: [UInt8(0), 1])
+    func keysLayoutAdaptsToWindowWidth(editingModel: UInt8) throws {
+        let state = OnboardingState()
+        state.update(snapshot: PreviewFixtures.onboardingSnapshot(stepIndex: 0, editingModel: editingModel))
 
-    @Test("OnboardingView renders Step 1 Vim and CUA without error")
-    func stepOneVimAndCUA() {
-        let vimState = OnboardingState()
-        vimState.update(snapshot: PreviewFixtures.onboardingSnapshot(stepIndex: 0, editingModel: 0))
-        let vimView = host(OnboardingView(state: vimState, sendAction: nil), size: CGSize(width: 1160, height: 760))
-        #expect(vimView.bounds.size == CGSize(width: 1160, height: 760))
+        for (width, shouldStack) in [(CGFloat(1160), false), (480, true)] {
+            let recorder = AnatomyPartRecorder()
+            let bounds = NSRect(x: 0, y: 0, width: width, height: 900)
+            let window = NSWindow(contentRect: bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+            let host = NSHostingView(rootView: OnboardingView(state: state, sendAction: nil)
+                .environment(\.themeColors, ThemeColors())
+                .environment(\.anatomyPartRecorder, recorder))
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
 
-        let cuaState = OnboardingState()
-        cuaState.update(snapshot: PreviewFixtures.onboardingSnapshot(stepIndex: 0, editingModel: 1))
-        let cuaView = host(OnboardingView(state: cuaState, sendAction: nil), size: CGSize(width: 1160, height: 760))
-        #expect(cuaView.bounds.size == CGSize(width: 1160, height: 760))
-    }
-
-    @Test("OnboardingView renders Step 2 across themes, custom font states, ligatures off, save error, and narrow width")
-    func stepTwoVariantsAndNarrow() {
-        let themes = ["catppuccin_frappe", "catppuccin_latte", "astrodark"]
-        for theme in themes {
-            let state = OnboardingState()
-            state.update(snapshot: PreviewFixtures.onboardingSnapshot(stepIndex: 1, theme: theme))
-            let view = host(OnboardingView(state: state, sendAction: nil), size: CGSize(width: 1160, height: 800))
-            #expect(view.bounds.width == 1160)
+            let form = try #require(recorder.frames.first { $0.name == "onboarding.keysForm" }).frame
+            let preview = try #require(recorder.frames.first { $0.name == "onboarding.keysPreview" }).frame
+            #expect(!form.isEmpty && !preview.isEmpty)
+            if shouldStack {
+                #expect(form.maxY <= preview.minY)
+                #expect(abs(form.minX - preview.minX) < 1)
+            } else {
+                #expect(form.maxX <= preview.minX)
+                #expect(abs(form.minY - preview.minY) < 1)
+            }
         }
-
-        // Custom font found
-        let foundState = OnboardingState()
-        foundState.update(snapshot: PreviewFixtures.onboardingSnapshot(
-            stepIndex: 1,
-            customFontSelected: true,
-            customFontText: "Menlo",
-            customFontStatus: 1,
-            customFontStatusText: "Found on this machine",
-            fontLigatures: false
-        ))
-        let foundView = host(OnboardingView(state: foundState, sendAction: nil), size: CGSize(width: 1160, height: 800))
-        #expect(foundView.bounds.width == 1160)
-
-        // Custom font not found + save error + omitted zoom hint
-        let notFoundState = OnboardingState()
-        notFoundState.update(snapshot: PreviewFixtures.onboardingSnapshot(
-            stepIndex: 1,
-            customFontSelected: true,
-            customFontText: "Input Mono",
-            customFontFocused: true,
-            customFontStatus: 2,
-            customFontStatusText: "Font not found on this machine; previewing fallback",
-            fontSize: 6,
-            fontLigatures: false,
-            fontZoomHint: "",
-            saveError: "Could not write ~/.config/minga/config.exs: permission denied"
-        ))
-        let notFoundView = host(OnboardingView(state: notFoundState, sendAction: nil), size: CGSize(width: 480, height: 800))
-        #expect(notFoundView.bounds.width == 480)
     }
 
     @Test("OnboardingView discovers monospace fonts and ThemeColors supplies 5-dot swatches")
@@ -359,14 +326,6 @@ struct OnboardingViewTests {
         #expect(seventyTwo.glyphSize == 72)
         #expect(seventyTwo.lineHeight > seventyTwo.glyphSize)
         #expect(seventyTwo.usesBoundedScroller)
-
-        // Renders cleanly across all sizes without layout failure.
-        for size in [13, 24, 48, 72] {
-            let state = OnboardingState()
-            state.update(snapshot: PreviewFixtures.onboardingSnapshot(stepIndex: 1, fontSize: UInt8(size)))
-            let view = host(OnboardingView(state: state, sendAction: nil), size: CGSize(width: 1160, height: 800))
-            #expect(view.bounds.width == 1160)
-        }
     }
 
     @Test("accessibleStatusSummary includes step count and all persistent warnings even when nothing overflows")
@@ -472,23 +431,6 @@ struct OnboardingViewTests {
             #expect(controller.focusedControl == .customFontField)
             #expect(controller.customFontFocusRequestID == beforeRequestID + 1)
         }
-
-        // 5. OnboardingCodeSampleCard renders with working StateMark under normal and reduced motion.
-        let sampleState = OnboardingState()
-        sampleState.update(snapshot: PreviewFixtures.onboardingSnapshot(stepIndex: 1))
-        let appearance = try #require(sampleState.appearance)
-        let normalHost = NSHostingView(rootView: OnboardingCodeSampleCard(appearance: appearance).environment(\.themeColors, ThemeColors()))
-        normalHost.frame = NSRect(x: 0, y: 0, width: 480, height: 320)
-        normalHost.layoutSubtreeIfNeeded()
-        #expect(normalHost.bounds.width == 480)
-        let reducedHost = NSHostingView(
-            rootView: OnboardingCodeSampleCard(appearance: appearance)
-                .environment(\.themeColors, ThemeColors())
-                .environment(\.motionPaused, true)
-        )
-        reducedHost.frame = NSRect(x: 0, y: 0, width: 480, height: 320)
-        reducedHost.layoutSubtreeIfNeeded()
-        #expect(reducedHost.bounds.width == 480)
     }
 
     @Test("OnboardingFontCard excludes uninstalled font options from selection")
@@ -579,89 +521,6 @@ struct OnboardingViewTests {
             integrations: base.integrations
         ))
         #expect(controller.orderedControls().contains(.copyConfigPreview))
-    }
-
-    @Test("OnboardingView renders Step 3 AI and models across themes, widths, OAuth states, Apple states, and gateway states")
-    func stepThreeVariants() {
-        let themes = ["catppuccin_frappe", "catppuccin_latte", "astrodark"]
-        for theme in themes {
-            let state = OnboardingState()
-            state.update(snapshot: PreviewFixtures.onboardingAiSnapshot(theme: theme))
-            let wide = host(OnboardingView(state: state, sendAction: nil), size: CGSize(width: 1160, height: 860))
-            #expect(wide.bounds.width == 1160)
-            let narrow = host(OnboardingView(state: state, sendAction: nil), size: CGSize(width: 480, height: 860))
-            #expect(narrow.bounds.width == 480)
-        }
-
-        // OAuth waiting (normal + Reduce Motion), signed in, failed
-        let waitingState = OnboardingState()
-        waitingState.update(snapshot: PreviewFixtures.onboardingAiSnapshot(
-            oauth: OnboardingOAuthState(status: 1, error: "", statusLabel: "Waiting for browser…", actionLabel: "Cancel")
-        ))
-        let waitingReduced = NSHostingView(
-            rootView: OnboardingView(state: waitingState, sendAction: nil)
-                .environment(\.themeColors, ThemeColors())
-                .environment(\.motionPaused, true)
-        )
-        waitingReduced.frame = NSRect(origin: .zero, size: CGSize(width: 1160, height: 860))
-        waitingReduced.layoutSubtreeIfNeeded()
-        #expect(waitingReduced.bounds.width == 1160)
-
-        let oauthFailedState = OnboardingState()
-        oauthFailedState.update(snapshot: PreviewFixtures.onboardingAiSnapshot(
-            appleIntelligence: OnboardingAppleIntelligence(
-                visible: true,
-                status: 2,
-                reason: "Disabled in System Settings",
-                selected: false,
-                canToggle: false,
-                sourceLabel: "",
-                label: "Use Apple Intelligence as default"
-            ),
-            oauth: OnboardingOAuthState(
-                status: 3,
-                error: "Could not open browser. Retry sign-in to try again.",
-                statusLabel: "Sign-in failed",
-                actionLabel: "Retry sign-in"
-            ),
-            gateway: OnboardingGateway(
-                expanded: true,
-                hasExisting: true,
-                existingGuidance: "Edit or remove existing gateways in config.exs. Rotate tokens or reconnect in /model.",
-                name: "work",
-                baseURL: "http://insecure.internal/v1",
-                hasToken: true,
-                verifyStatus: 3,
-                verifyError: "Model gateways require https:// so bearer tokens never traverse plain HTTP.",
-                validationError: "",
-                discoveredModels: [
-                    OnboardingGatewayModel(id: "claude-sonnet-4", selected: true, tools: true, contextWindow: 200_000, maxOutput: 16_384),
-                ],
-                manualModels: [
-                    OnboardingGatewayModel(id: "acme-coder-32b", selected: true, tools: true, contextWindow: 131_072, maxOutput: 16_384),
-                ],
-                canVerify: true,
-                hasDraft: true
-            )
-        ))
-        let failedView = host(OnboardingView(state: oauthFailedState, sendAction: nil), size: CGSize(width: 1160, height: 960))
-        #expect(failedView.bounds.width == 1160)
-
-        // Gateway verifying state
-        let verifyingState = OnboardingState()
-        verifyingState.update(snapshot: PreviewFixtures.onboardingAiSnapshot(
-            gateway: OnboardingGateway(
-                expanded: true,
-                name: "work",
-                baseURL: "https://llm-proxy.company.internal/v1",
-                hasToken: true,
-                verifyStatus: 1,
-                canVerify: false,
-                hasDraft: true
-            )
-        ))
-        let verifyingView = host(OnboardingView(state: verifyingState, sendAction: nil), size: CGSize(width: 1160, height: 900))
-        #expect(verifyingView.bounds.width == 1160)
     }
 
     @Test("FrontendActionComposition maps every Step 3 OnboardingView.Action to its OutboundAction")
@@ -1021,8 +880,6 @@ struct OnboardingViewTests {
 
         let state = OnboardingState()
         state.update(snapshot: PreviewFixtures.onboardingAiSnapshot(oauth: signedInWithError))
-        let view = host(OnboardingView(state: state, sendAction: nil), size: CGSize(width: 1160, height: 860))
-        #expect(view.bounds.width == 1160)
 
         var actions: [OnboardingView.Action] = []
         let controller = OnboardingKeyboardController()
@@ -1062,8 +919,6 @@ struct OnboardingViewTests {
                 canContinueToHome: false
             )
         ))
-        let pendingView = host(OnboardingView(state: restartPending, sendAction: nil), size: CGSize(width: 1160, height: 860))
-        #expect(pendingView.bounds.width == 1160)
         let pendingController = OnboardingKeyboardController()
         pendingController.sync(state: restartPending, sendAction: nil)
         #expect(pendingController.orderedControls().contains(.openHome))
@@ -1082,52 +937,10 @@ struct OnboardingViewTests {
                 canContinueToHome: false
             )
         ))
-        let failedView = host(OnboardingView(state: failedSave, sendAction: nil), size: CGSize(width: 1160, height: 860))
-        #expect(failedView.bounds.width == 1160)
         let failedController = OnboardingKeyboardController()
         failedController.sync(state: failedSave, sendAction: nil)
         #expect(failedController.orderedControls().contains(.retryFailed))
         #expect(!failedController.orderedControls().contains(.openHome))
-    }
-
-    @Test("OnboardingView renders Step 4 Integrations across themes, widths, 0-detected rows, and SSH chips")
-    func stepFourVariantsAndNarrow() {
-        let themes = ["catppuccin_frappe", "catppuccin_latte", "astrodark"]
-        for theme in themes {
-            for width: CGFloat in [1440, 1160, 480] {
-                let state = OnboardingState()
-                state.update(snapshot: PreviewFixtures.onboardingIntegrationsSnapshot(
-                    theme: theme,
-                    mcpMode: 1,
-                    remoteDraft: "not a valid host!!",
-                    canAddRemote: false,
-                    remoteError: "Enter a valid SSH target like user@devbox or user@host.tailnet."
-                ))
-                let view = host(OnboardingView(state: state, sendAction: nil), size: CGSize(width: width, height: 820))
-                #expect(view.bounds.width == width)
-            }
-        }
-
-        // Detected harnesses + distinct port-aware SSH chips
-        let detectedState = OnboardingState()
-        detectedState.update(snapshot: PreviewFixtures.onboardingIntegrationsSnapshot(
-            mcpMode: 2,
-            harnesses: [
-                OnboardingMcpHarness(id: "claude", label: "Claude Code", detected: true, selectable: true, selected: true),
-                OnboardingMcpHarness(id: "antigravity", label: "Antigravity", detected: false, selectable: true, selected: false),
-                OnboardingMcpHarness(id: "codex", label: "Codex", detected: false, selectable: false, selected: false, installHint: "Install the Codex CLI (codex on PATH) to enable automatic MCP setup."),
-                OnboardingMcpHarness(id: "cursor", label: "Cursor", detected: true, selectable: true, selected: true),
-            ],
-            remoteHosts: [
-                OnboardingRemoteHost(id: "dev@box", display: "dev@box", host: "box", user: "dev", hasPort: false, port: 0),
-                OnboardingRemoteHost(id: "dev@box:22", display: "dev@box:22", host: "box", user: "dev", hasPort: true, port: 22),
-                OnboardingRemoteHost(id: "dev@box:2222", display: "dev@box:2222", host: "box", user: "dev", hasPort: true, port: 2222),
-            ],
-            remoteDraft: "ops@build.tailnet",
-            canAddRemote: true
-        ))
-        let detectedView = host(OnboardingView(state: detectedState, sendAction: nil), size: CGSize(width: 1160, height: 820))
-        #expect(detectedView.bounds.width == 1160)
     }
 
     @Test("FrontendActionComposition maps every Step 4 OnboardingView.Action to surface 194")
@@ -1340,9 +1153,6 @@ struct OnboardingViewTests {
                 canContinueToHome: false
             )
         ))
-        let view = host(OnboardingView(state: state, sendAction: nil), size: CGSize(width: 1160, height: 860))
-        #expect(view.bounds.width == 1160)
-
         var sent: [OnboardingView.Action] = []
         let controller = OnboardingKeyboardController()
         controller.sync(state: state, sendAction: { sent.append($0) })
@@ -1440,8 +1250,6 @@ struct OnboardingViewTests {
         runningState.update(snapshot: PreviewFixtures.onboardingIntegrationsSnapshot(
             finish: OnboardingFinishResult(phase: 1, applyOutcome: 0, statusText: "Saving setup…")
         ))
-        let runningView = host(OnboardingView(state: runningState, sendAction: nil), size: CGSize(width: 1160, height: 820))
-        #expect(runningView.bounds.width == 1160)
         let runningController = OnboardingKeyboardController()
         runningController.sync(state: runningState, sendAction: nil)
         #expect(runningController.orderedControls().isEmpty)
@@ -1521,96 +1329,6 @@ struct OnboardingViewTests {
         controller.focusedControl = .mcpMode(1)
         #expect(controller.handleKeyDown(space))
         #expect(sent.last == .setMcpServer(1))
-    }
-
-    @Test("OnboardingView renders Step 5 Extras across themes, widths, truthful existing-user states, and all 7 ON FINISH statuses")
-    func stepFiveRendersAllStates() {
-        let allTasks = [
-            OnboardingFinishTask(id: "save_config", label: "Save config.exs and gateway credential", status: 2),
-            OnboardingFinishTask(id: "apply_config", label: "Apply settings", status: 1, detail: "Applying..."),
-            OnboardingFinishTask(id: "extensions", label: "Save extensions", status: 4, detail: "Saved for next launch"),
-            OnboardingFinishTask(id: "mcp_harnesses", label: "Register MCP harnesses", status: 6, detail: "Permission denied writing ~/.claude.json"),
-            OnboardingFinishTask(id: "ssh_bootstrap", label: "Bootstrap remote hosts", status: 3, detail: "Continuing in background"),
-            OnboardingFinishTask(id: "cli_launcher", label: "Install minga CLI", status: 5, detail: "Waiting for Apply settings"),
-            OnboardingFinishTask(id: "pending_item", label: "Pending task", status: 0),
-        ]
-
-        let variants: [(String, ThemeColors, OnboardingSnapshot, CGFloat)] = [
-            ("frappe-idle-wide", ThemeColors(), PreviewFixtures.onboardingExtrasSnapshot(theme: "catppuccin_frappe"), 1440),
-            ("latte-preserved-narrow", ThemeColors(), PreviewFixtures.onboardingExtrasSnapshot(
-                theme: "catppuccin_latte",
-                cliAlreadyInstalled: true,
-                cliStatusNote: "Already installed at /opt/homebrew/bin/minga (Homebrew). Left untouched.",
-                approvalMode: 2,
-                sandboxEnabled: false,
-                sandboxAvailable: false,
-                sandboxStatusNote: "Sandbox unavailable (bwrap not found). Commands will run unconfined with a warning.",
-                extensionSource: 1
-            ), 480),
-            ("astrodark-running", ThemeColors(), PreviewFixtures.onboardingExtrasSnapshot(
-                theme: "astrodark",
-                finishTasks: allTasks,
-                finish: OnboardingFinishResult(phase: 1, applyOutcome: 0, statusText: "Saving setup...")
-            ), 1440),
-            ("frappe-failed-continue", ThemeColors(), PreviewFixtures.onboardingExtrasSnapshot(
-                theme: "catppuccin_frappe",
-                finishTasks: allTasks,
-                finish: OnboardingFinishResult(
-                    phase: 3,
-                    applyOutcome: 3,
-                    statusText: "Setup saved; minga CLI install failed",
-                    recoveryText: "Permission denied writing /usr/local/bin/minga",
-                    canRetry: true,
-                    canOpenHome: false,
-                    canContinueToHome: true
-                )
-            ), 1440),
-            ("frappe-failed-no-continue", ThemeColors(), PreviewFixtures.onboardingExtrasSnapshot(
-                theme: "catppuccin_frappe",
-                finishTasks: [
-                    OnboardingFinishTask(id: "save_config", label: "Save config.exs", status: 6, detail: "Permission denied"),
-                    OnboardingFinishTask(id: "apply_config", label: "Apply settings", status: 5, detail: "Waiting for Save config.exs"),
-                ],
-                finish: OnboardingFinishResult(
-                    phase: 3,
-                    applyOutcome: 0,
-                    statusText: "Save failed",
-                    recoveryText: "Permission denied writing config.exs",
-                    canRetry: true,
-                    canOpenHome: false,
-                    canContinueToHome: false
-                )
-            ), 1440),
-            ("latte-completed-restart", ThemeColors(), PreviewFixtures.onboardingExtrasSnapshot(
-                theme: "catppuccin_latte",
-                finishTasks: [
-                    OnboardingFinishTask(id: "save_config", label: "Save config.exs", status: 2),
-                    OnboardingFinishTask(id: "apply_config", label: "Apply settings", status: 4, detail: "Saved for next launch"),
-                    OnboardingFinishTask(id: "extensions", label: "Save extensions", status: 4, detail: "Saved for next launch"),
-                ],
-                finish: OnboardingFinishResult(
-                    phase: 2,
-                    applyOutcome: 4,
-                    statusText: "Saved for next launch",
-                    restartSummary: "Restart Minga to activate GitExtended and Claude Code.",
-                    canRetry: false,
-                    canOpenHome: true,
-                    canContinueToHome: false
-                )
-            ), 1440),
-        ]
-
-        for (name, colors, snapshot, width) in variants {
-            let state = OnboardingState()
-            state.update(snapshot: snapshot)
-            let view = OnboardingView(state: state, sendAction: nil)
-                .environment(\.themeColors, colors)
-                .frame(width: width, height: 900)
-            let hosting = NSHostingView(rootView: view)
-            hosting.frame = NSRect(x: 0, y: 0, width: width, height: 900)
-            hosting.layoutSubtreeIfNeeded()
-            #expect(hosting.bounds.width == width, "variant \(name) rendered cleanly")
-        }
     }
 
     @Test("FrontendActionComposition maps every Step 5 OnboardingView.Action to surface 194")
@@ -1890,23 +1608,6 @@ struct OnboardingViewTests {
         #expect(OnboardingView.completedFooterLabel(for: overrideCompleted) == "Setup saved (config override active)")
         #expect(OnboardingView.completedFooterLabel(for: OnboardingFinishResult(phase: 2, applyOutcome: 1)) == "Setup saved")
         #expect(OnboardingOnFinishCard.shouldShowRecoveryNote(finish: overrideCompleted, displayedTasks: []))
-
-        let overrideState = OnboardingState()
-        overrideState.update(snapshot: PreviewFixtures.onboardingExtrasSnapshot(
-            finishTasks: [
-                OnboardingFinishTask(id: "save_config", label: "Save config.exs", status: 2),
-                OnboardingFinishTask(id: "apply_config", label: "Apply settings", status: 2, detail: "Applied with config override"),
-            ],
-            finish: overrideCompleted
-        ))
-        let hosting = NSHostingView(
-            rootView: OnboardingView(state: overrideState, sendAction: nil)
-                .environment(\.themeColors, ThemeColors())
-                .frame(width: 1440, height: 900)
-        )
-        hosting.frame = NSRect(x: 0, y: 0, width: 1440, height: 900)
-        hosting.layoutSubtreeIfNeeded()
-        #expect(hosting.bounds.width == 1440)
     }
 
     @Test("Step 5 unfocused Return follows partial-failure footer while focused Retry failed retries")

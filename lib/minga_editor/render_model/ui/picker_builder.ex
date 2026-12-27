@@ -101,7 +101,10 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilder do
       preview_lines: preview_lines,
       empty: empty_model(picker.empty),
       list_keys?: Picker.list_keys?(picker),
-      hints: hints(picker, presentation, display_source, callback_source, bindings)
+      hints: hints(picker, presentation, display_source, callback_source, bindings),
+      row_layout: source_row_layout(display_source, callback_source),
+      label_style: source_label_style(display_source, callback_source),
+      placeholder: source_placeholder(display_source, callback_source)
     }
   end
 
@@ -137,6 +140,27 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilder do
   defp key_preview(:picker_prev), do: :previous
   defp key_preview(:picker_complete), do: :completion
   defp key_preview(_command), do: :none
+
+  @spec source_row_layout(module() | nil, MingaEditor.State.Picker.callback_source()) ::
+          PickerModel.row_layout()
+  defp source_row_layout(nil, _callback_source), do: :inline
+
+  defp source_row_layout(source, callback_source),
+    do: Picker.Source.row_layout(source, callback_source)
+
+  @spec source_label_style(module() | nil, MingaEditor.State.Picker.callback_source()) ::
+          PickerModel.label_style()
+  defp source_label_style(nil, _callback_source), do: :proportional
+
+  defp source_label_style(source, callback_source),
+    do: Picker.Source.label_style(source, callback_source)
+
+  @spec source_placeholder(module() | nil, MingaEditor.State.Picker.callback_source()) ::
+          String.t()
+  defp source_placeholder(nil, _callback_source), do: "Filter…"
+
+  defp source_placeholder(source, callback_source),
+    do: Picker.Source.placeholder(source, callback_source)
 
   @spec hints(
           Picker.t(),

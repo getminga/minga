@@ -63,6 +63,17 @@ struct ReadbackImage {
     let bytesPerRow: Int
     let bytes: [UInt8]
 
+    /// Compare every readback byte, including row padding, without a Swift loop over the texture.
+    func hasSameBytes(as other: Self) -> Bool {
+        guard bytes.count == other.bytes.count else { return false }
+        return bytes.withUnsafeBytes { actual in
+            other.bytes.withUnsafeBytes { expected in
+                guard let a = actual.baseAddress, let b = expected.baseAddress else { return actual.isEmpty }
+                return memcmp(a, b, actual.count) == 0
+            }
+        }
+    }
+
     /// Sample the pixel at (x, y). Texture bytes are BGRA8 (sRGB-encoded).
     func pixel(x: Int, y: Int) -> PixelColor {
         precondition(x >= 0 && x < width && y >= 0 && y < height, "pixel out of bounds")

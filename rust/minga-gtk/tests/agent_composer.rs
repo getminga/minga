@@ -1135,8 +1135,8 @@ fn child() {
     agent_surface.present(presented);
     settle(&integ_win);
 
-    // Exactly one Active lease for window 1 (from EditorSurface) and one for 65_534 (from AgentComposer).
-    let leases: Vec<(u16, u64, PresentationLifetime)> = integ_sent
+    // Each pane activates its own lease. The editor activates at draw, independently of the composer.
+    let mut leases: Vec<(u16, u64, PresentationLifetime)> = integ_sent
         .borrow()
         .iter()
         .filter_map(|m| match m {
@@ -1148,6 +1148,7 @@ fn child() {
             _ => None,
         })
         .collect();
+    leases.sort_unstable_by_key(|(window_id, _, _)| *window_id);
     assert_eq!(
         leases,
         vec![

@@ -20,6 +20,7 @@ defmodule Minga.Frontend.Adapter.GUI.PickerEncoder do
   @section_picker_keys 0x08
   @section_picker_enter_selection 0x09
   @section_picker_hints 0x0A
+  @section_picker_presentation 0x0B
 
   @spec encode(Picker.t(), Caches.t()) :: {binary() | nil, Caches.t()}
   def encode(%Picker{} = model, %Caches{} = caches) do
@@ -76,7 +77,10 @@ defmodule Minga.Frontend.Adapter.GUI.PickerEncoder do
         model.list_keys?,
         model.keys,
         model.enter_selects?,
-        model.hints
+        model.hints,
+        model.row_layout,
+        model.label_style,
+        model.placeholder
       })
 
     preview = :erlang.phash2(model.preview_lines)
@@ -108,10 +112,16 @@ defmodule Minga.Frontend.Adapter.GUI.PickerEncoder do
   # a plain key rename with no derivation.
   @spec encode_picker(Picker.t()) :: binary()
   defp encode_picker(%Picker{} = model) do
+    section_count =
+      7 +
+        if(model.empty != nil, do: 1, else: 0) +
+        if(send_hints?(model), do: 1, else: 0) +
+        if(send_presentation?(model), do: 1, else: 0)
+
     :gui_picker
     |> Writer.new()
     |> Writer.append(<<@op_gui_picker>>)
-    |> Writer.uint8(:section_count, if(model.empty || send_hints?(model), do: 8, else: 7))
+    |> Writer.uint8(:section_count, section_count)
     |> section(
       :picker_header,
       @section_picker_header,
@@ -155,6 +165,7 @@ defmodule Minga.Frontend.Adapter.GUI.PickerEncoder do
       })
     )
     |> encode_hints_section(model)
+    |> encode_presentation_section(model)
     |> Writer.finish()
   end
 
@@ -191,6 +202,29 @@ defmodule Minga.Frontend.Adapter.GUI.PickerEncoder do
     if send_hints?(model) do
       hints = Enum.map(model.hints, fn {keys, word} -> %{keys: keys, word: word} end)
       section(writer, :picker_hints, @section_picker_hints, Encode.encode_gui_picker_hints(hints))
+    else
+      writer
+    end
+  end
+
+  @spec send_presentation?(Picker.t()) :: boolean()
+  defp send_presentation?(%Picker{} = model) do
+    model.row_layout != :inline or
+      model.label_style != :proportional or
+      model.placeholder != "Filter…"
+  end
+
+  @spec encode_presentation_section(Writer.t(), Picker.t()) :: Writer.t()
+  defp encode_presentation_section(writer, model) do
+    if send_presentation?(model) do
+      payload =
+        Encode.encode_gui_picker_picker_presentation(%{
+          row_layout: model.row_layout,
+          label_style: model.label_style,
+          placeholder: model.placeholder
+        })
+
+      section(writer, :picker_presentation, @section_picker_presentation, payload)
     else
       writer
     end

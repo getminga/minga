@@ -20,11 +20,13 @@ defmodule MingaAgent.ModelGateway.ChatCompletions do
   @typep http_acc :: {Req.Request.t(), Req.Response.t()}
   @typep reader_state :: {reference(), :open | :done}
 
-  @doc "Fetches supported, unique model IDs in the order the gateway publishes them."
+  @doc "Fetches supported, unique model IDs, optionally with a shorter overall deadline."
   @spec list_models(String.t(), String.t()) :: catalog_result()
-  def list_models(base_url, token) do
+  @spec list_models(String.t(), String.t(), pos_integer()) :: catalog_result()
+  def list_models(base_url, token, deadline_ms \\ @catalog_timeout)
+      when is_integer(deadline_ms) and deadline_ms > 0 and deadline_ms <= @catalog_timeout do
     {_worker, _reply, result} =
-      start_request(@catalog_timeout, fn reply ->
+      start_request(deadline_ms, fn reply ->
         send(reply, {reply, request_catalog(base_url <> "/models", token)})
       end)
 

@@ -2,7 +2,12 @@ defmodule MingaEditor.Agent.ProjectMoveScratchTransferTest do
   # These cases exercise native metadata and staged filesystem publication.
   use ExUnit.Case, async: false
 
-  import Minga.Test.ProjectMoveFixture, only: [attach_session: 3, make_state: 1, start_session: 1]
+  import Minga.Test.ProjectMoveFixture,
+    only: [attach_session: 3, await_event: 1, make_state: 1, start_session: 1]
+
+  alias Minga.Buffer.EditSource
+  alias Minga.Buffer.Process, as: BufferProcess
+  alias Minga.Project
 
   alias MingaAgent.Session
   alias MingaAgent.WorkingFolder
@@ -14,6 +19,219 @@ defmodule MingaEditor.Agent.ProjectMoveScratchTransferTest do
   end
 
   describe "atomic scratch transfer guarantees (#6119)" do
+    test "moves empty scratch to a new project in place, keeps history, appends one notice, and deletes empty scratch",
+         %{tmp_dir: dir} do
+      session_id = "session-move-empty-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [
+            working_folder: scratch,
+            project_root: scratch_dir
+          ]
+        )
+
+      Session.add_system_message(session, "Earlier brainstorming note")
+      before_messages = Session.messages(session)
+      assert Enum.any?(before_messages, &match?({:system, "Earlier brainstorming note", _}, &1))
+
+      state = attach_session(make_state(dir), session_id, session)
+      target = Path.join(dir, "brand-new-project")
+
+      updated =
+        state
+        |> ProjectMove.submit_target(target)
+        |> await_event()
+        |> await_event()
+
+      {:ok, canonical_target} = Minga.Project.Root.canonical_path(target)
+
+      assert Session.working_folder(session) == {:project, canonical_target}
+      refute File.exists?(scratch_dir)
+      assert {:ok, ^canonical_target} = Minga.Git.System.root_for(canonical_target)
+      assert Project.root(state.interaction.project_server) == canonical_target
+      assert updated.workspace.file_tree.project_root == canonical_target
+
+      after_messages = Session.messages(session)
+      assert length(after_messages) == length(before_messages) + 1
+      assert Enum.any?(after_messages, &match?({:system, "Earlier brainstorming note", _}, &1))
+
+      assert Enum.any?(after_messages, fn
+               {:system, text, _} -> text =~ "Working folder changed to"
+               _ -> false
+             end)
+    end
+
+    test "never deletes a .git repository that appeared during preparation", %{tmp_dir: dir} do
+      session_id = "session-raced-git-#{System.unique_integer([:positive])}"
+      source_proj = Path.join(dir, "raced-git-source")
+      File.mkdir_p!(Path.join(source_proj, ".git"))
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
+        )
+
+      late_file = Path.join(canon_source, "late_git.ex")
+      File.write!(late_file, "initial\n")
+      late_buf = start_supervised!({BufferProcess, file_path: late_file}, id: :raced_git_buf)
+
+      :ok =
+        BufferProcess.apply_edit(
+          late_buf,
+          0,
+          0,
+          0,
+          0,
+          "pending ",
+          EditSource.minga(session_id, "raced-git-call")
+        )
+
+      clean_context = %{
+        displayed_pending?: false,
+        buffers: [],
+        events_registry: Minga.Events.default_registry(),
+        acquire_opts: [swap_dir: nil]
+      }
+
+      # Another process creates the target directory and its own .git repo during preparation,
+      # before the move's second commit check refuses.
+      raced_repo = Path.join(dir, "raced-existing-repo")
+      raced_git = Path.join(raced_repo, ".git")
+      raced_config = Path.join(raced_git, "config")
+      calls = :atomics.new(1, [])
+
+      assert {:error, {:unreviewed_edits, "raced-git-source"}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 {:project, canon_source},
+                 {:create, raced_repo},
+                 false,
+                 session_id: session_id,
+                 review_context: clean_context,
+                 refresh_review_context: fn ->
+                   case :atomics.add_get(calls, 1, 1) do
+                     1 ->
+                       File.mkdir_p!(raced_repo)
+                       :ok = Minga.Git.System.init_repo(raced_repo)
+                       File.write!(raced_config, File.read!(raced_config) <> "\n# user repo\n")
+                       clean_context
+
+                     _ ->
+                       %{clean_context | buffers: [late_buf]}
+                   end
+                 end
+               )
+
+      assert File.dir?(raced_git)
+      assert File.read!(raced_config) =~ "# user repo"
+      assert Path.wildcard(Path.join(dir, ".minga-project-stage-*")) == []
+    end
+
+    test "scratch transfer rejects unreadable scratch directories, detects late unlisted entries, and preserves 0o7777 sticky modes",
+         %{tmp_dir: dir} do
+      # Case 1: Late-appearing file in scratch_dir during publish is rejected before deleting sources.
+      {:scratch, scratch_a} =
+        WorkingFolder.scratch("late-unlisted-src-#{System.unique_integer([:positive])}")
+
+      on_exit(fn -> File.rm_rf(scratch_a) end)
+      dest_a = Path.join(dir, "late-unlisted-dest")
+      File.mkdir_p!(dest_a)
+      File.write!(Path.join(scratch_a, "first.txt"), "frozen entry")
+
+      spawn_late_file = fn staged_file, dst ->
+        with :ok <- File.ln(staged_file, dst) do
+          File.write!(Path.join(scratch_a, "late-comer.txt"), "appeared after prestage")
+        end
+      end
+
+      assert {:error, {:incomplete_transfer, ^dest_a, preserved}} =
+               ProjectMove.move_scratch_files(scratch_a, dest_a, link_fn: spawn_late_file)
+
+      assert preserved == [Path.join(scratch_a, "first.txt")]
+      assert File.read!(Path.join(scratch_a, "first.txt")) == "frozen entry"
+      assert File.read!(Path.join(scratch_a, "late-comer.txt")) == "appeared after prestage"
+
+      # Case 2: Unreadable scratch_dir surfaces {:file_move_failed, dir, :eacces}.
+      scratch_c = Path.join(dir, "frozen-unreadable-src")
+      dest_c = Path.join(dir, "frozen-unreadable-dest")
+      File.mkdir_p!(scratch_c)
+      File.mkdir_p!(dest_c)
+
+      on_exit(fn -> _ = File.chmod(scratch_c, 0o700) end)
+      File.chmod!(scratch_c, 0o000)
+
+      if match?({:error, :eacces}, File.ls(scratch_c)) do
+        assert {:error, {:file_move_failed, ^scratch_c, :eacces}} =
+                 ProjectMove.move_scratch_files(scratch_c, dest_c)
+      end
+
+      # Case 3: Preserves non-default file/directory modes and 0o1770 sticky bits across atomic staging.
+      {:scratch, scratch_sticky} =
+        WorkingFolder.scratch("sticky-mode-src-#{System.unique_integer([:positive])}")
+
+      dest_sticky = Path.join(dir, "sticky-mode-dst")
+      sub_dir = Path.join(scratch_sticky, "sticky")
+      leaf_dir = Path.join(sub_dir, "leaf")
+      File.mkdir_p!(leaf_dir)
+      File.mkdir_p!(dest_sticky)
+      script = Path.join(leaf_dir, "run.sh")
+      File.write!(script, "#!/bin/sh\necho ok\n")
+      File.chmod!(script, 0o740)
+      File.chmod!(leaf_dir, 0o700)
+      {_, 0} = System.cmd("chmod", ["--", "1770", sub_dir])
+
+      on_exit(fn ->
+        if File.exists?(sub_dir), do: File.chmod(sub_dir, 0o700)
+
+        if File.exists?(Path.join(dest_sticky, "sticky")),
+          do: File.chmod(Path.join(dest_sticky, "sticky"), 0o700)
+
+        File.rm_rf(scratch_sticky)
+      end)
+
+      assert :ok = ProjectMove.move_scratch_files(scratch_sticky, dest_sticky)
+      assert Bitwise.band(File.lstat!(Path.join(dest_sticky, "sticky")).mode, 0o7777) == 0o1770
+      assert Bitwise.band(File.lstat!(Path.join(dest_sticky, "sticky/leaf")).mode, 0o777) == 0o700
+
+      assert Bitwise.band(File.lstat!(Path.join(dest_sticky, "sticky/leaf/run.sh")).mode, 0o777) ==
+               0o740
+
+      refute File.exists?(scratch_sticky)
+
+      # Case 4: Fails with {:mode_not_preserved, ...} and leaves src intact if special bits are stripped.
+      {:scratch, scratch_drop} =
+        WorkingFolder.scratch("sticky-drop-src-#{System.unique_integer([:positive])}")
+
+      dest_drop = Path.join(dir, "sticky-drop-dst")
+      sticky_drop = Path.join(scratch_drop, "sticky-drop")
+      File.mkdir_p!(sticky_drop)
+      File.mkdir_p!(dest_drop)
+      File.write!(Path.join(sticky_drop, "item.txt"), "keep untouched")
+      {_, 0} = System.cmd("chmod", ["--", "1770", sticky_drop])
+
+      on_exit(fn ->
+        if File.exists?(sticky_drop), do: File.chmod(sticky_drop, 0o700)
+        File.rm_rf(scratch_drop)
+      end)
+
+      strip_special_bits = fn path, mode -> File.chmod(path, Bitwise.band(mode, 0o777)) end
+
+      assert {:error, {:file_move_failed, ^sticky_drop, {:mode_not_preserved, _, 0o1770, 0o770}}} =
+               ProjectMove.move_scratch_files(
+                 scratch_drop,
+                 dest_drop,
+                 chmod_fn: strip_special_bits
+               )
+
+      assert File.read!(Path.join(sticky_drop, "item.txt")) == "keep untouched"
+      refute File.exists?(Path.join(dest_drop, "sticky-drop"))
+    end
+
     test "refuses moving scratch into itself or a subdirectory of itself", %{tmp_dir: dir} do
       session_id = "session-self-move-#{System.unique_integer([:positive])}"
       {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)

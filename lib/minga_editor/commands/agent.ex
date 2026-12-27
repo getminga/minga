@@ -1256,10 +1256,8 @@ defmodule MingaEditor.Commands.Agent do
   end
 
   @spec images_accepted?(UIState.t()) :: boolean()
-  defp images_accepted?(%UIState{
-         connection: %{model_selection: %MingaAgent.ModelSelection{} = selection}
-       }),
-       do: MingaAgent.ModelSelection.images?(selection)
+  defp images_accepted?(%UIState{connection: %ConnectionSnapshot{} = connection}),
+    do: ConnectionSnapshot.images?(connection)
 
   defp images_accepted?(%UIState{}), do: false
 

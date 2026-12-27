@@ -33,7 +33,9 @@ struct ChromeTokenGuardrailTests {
     }
 
     private static func isGuarded(_ path: String) -> Bool {
-        !path.hasPrefix("Editor/") && path != "Shared/ChromeTokens.swift"
+        !path.hasPrefix("Editor/") &&
+            path != "Shared/ChromeTokens.swift" &&
+            path != "Shared/ChromeMetrics.generated.swift"
     }
 
     private static func ratchetFailures(

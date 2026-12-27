@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 import uuid
+from contextlib import suppress
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -27,6 +28,15 @@ HOSTED_TARGET = "MingaHostedTests"
 POLICY = "EditorFocusPolicyTests"
 REPLAY = "FocusReplayWindowTests"
 ALLOWED_PLAN_TARGETS = {ORDINARY_TARGET, HOSTED_TARGET}
+BARE_ACTIONS = {"ordinary", "isolated-layout"}
+# These suites stay within their own test state and mounted views without taking application focus or touching the system clipboard.
+ISOLATED_LAYOUT_SUITES = (
+    "AgentChatViewTests", "AgentConversationListInvalidationTests", "AgentQuestionCardTests",
+    "AgentQueueTests", "AgentWorkspaceNarrowLayoutTests", "ChromeTokenGuardrailTests",
+    "EditorAccessibilityTests", "GUIObservationGuardrailTests", "HomeHubViewTests",
+    "RendererResidentSliceTests", "SidebarContainerViewTests", "TemporalOffscreenMetalTests",
+    "TitleBarTests", "WhichKeyOverlayViewTests",
+)
 PACKAGE_TEST_SUITES = {
     "Latency Recorder", "Native render performance gate", "Protocol Schema: Swift Constants Match",
     "Render performance comparator", "Semantic Protocol Types", "Core committed state",
@@ -95,20 +105,39 @@ def validate_action(name, summary, tests, log, exit_code):
         errors.append("Failed test or suite (or skipped execution) in xcresult: " + ", ".join(dict.fromkeys(node.get("nodeIdentifier") or node.get("name") or node["nodeType"] for node in failures)))
 
     pids = sorted({int(pid) for pid in re.findall(r"\[Focus application .+?\] startup pid=(\d+)\b", log)})
-    if name == "ordinary":
-        passed_suites = {
-            suite.get("name") for node, ancestors in nodes
-            if node.get("nodeType") == "Test Case" and node.get("result") == "Passed"
-            for suite in ancestors if suite.get("nodeType") == "Test Suite" and suite.get("result") == "Passed"
-        }
-        if missing := PACKAGE_TEST_SUITES - passed_suites:
-            errors.append(f"Missing passed Swift package suites: {sorted(missing)}")
+    if name in BARE_ACTIONS:
+        cases = [node for node, _ in nodes if node["nodeType"] == "Test Case"]
+        case_ids = [node.get("nodeIdentifier") for node in cases]
+        case_suites = {identifier.partition("/")[0] for identifier in case_ids if isinstance(identifier, str)}
+        isolated = set(ISOLATED_LAYOUT_SUITES)
+        if name == "isolated-layout":
+            passed_suites = {
+                identifier.partition("/")[0] for identifier, node in zip(case_ids, cases)
+                if isinstance(identifier, str) and "/" in identifier and node.get("result") == "Passed"
+            }
+            if passed_suites != isolated or case_suites - isolated:
+                errors.append(f"Wrong isolated layout suite coverage: missing={sorted(isolated - passed_suites)}, unexpected={sorted(case_suites - isolated)}")
+            if any(not isinstance(identifier, str) or not identifier.partition("/")[2] for identifier in case_ids):
+                errors.append("Isolated layout action included a case without a suite-qualified identifier")
+            elif len(case_ids) != len(set(case_ids)):
+                errors.append("Isolated layout action executed duplicate test cases")
+        else:
+            if overlap := isolated & case_suites:
+                errors.append(f"Ordinary action included isolated layout suites: {sorted(overlap)}")
+            passed_suites = {
+                suite.get("name") for node, ancestors in nodes
+                if node["nodeType"] == "Test Case" and node.get("result") == "Passed"
+                for suite in ancestors if suite["nodeType"] == "Test Suite" and suite.get("result") == "Passed"
+            }
+            if missing := PACKAGE_TEST_SUITES - passed_suites:
+                errors.append(f"Missing passed Swift package suites: {sorted(missing)}")
+        label = "Ordinary" if name == "ordinary" else "Isolated layout"
         if any(belongs_to(ancestors, suite) for _, ancestors in nodes for suite in (POLICY, REPLAY)):
-            errors.append("Ordinary action included an isolated focus suite")
+            errors.append(f"{label} action included an isolated focus suite")
         if any(HOSTED_TARGET in node_text(node) for _, ancestors in nodes for node in ancestors):
-            errors.append("Ordinary action included MingaHostedTests")
+            errors.append(f"{label} action included MingaHostedTests")
         if pids:
-            errors.append("Ordinary action launched a focus application scope")
+            errors.append(f"{label} action launched a focus application scope")
         return errors, pids
 
     suite = POLICY if name == "focus-policy" else REPLAY
@@ -309,12 +338,15 @@ def pin_focus_plan(plan, products, destination, suite):
     return pinned
 
 
-def pin_ordinary_plan(plan, products, destination):
+def pin_ordinary_plan(plan, products, destination, *, parallel=False):
     pinned = bind_plan_paths(plan, products)
     pinned.pop(HOSTED_TARGET, None)
     target = plan_target(pinned, ORDINARY_TARGET)
     target.pop("SkipTestIdentifiers", None)
     target.pop("OnlyTestIdentifiers", None)
+    target["InProcessParallelizationEnabled"] = parallel
+    # Both bare runners have the same bundle ID, so their renderers must not repair or evict each other's Metal archives.
+    target.setdefault("EnvironmentVariables", {})["XDG_CACHE_HOME"] = str(destination.resolve().with_suffix(".cache"))
     with destination.open("wb") as stream:
         plistlib.dump(pinned, stream)
     return pinned
@@ -378,20 +410,23 @@ def prepare_unit_build(common, products, run, cwd):
         errors.append(f"Unit build-for-testing exited {exit_code}; log={log}")
     if probe["error"]:
         errors.append(f"unit-build: {probe['error']}; JSON={probe['stdout']}; stderr={probe['stderr']}")
-    ordinary_plan, policy_plan = None, None
+    policy_plan = None
     try:
         source, plan = select_hosted_plan(before, after, products, exit_code == 0)
         receipt["source_plan"] = source
         if not errors:
             ordinary_path = run / "ordinary.xctestrun"
-            ordinary_plan = pin_ordinary_plan(plan, products, ordinary_path)
-            receipt["ordinary_plan"] = str(ordinary_path.relative_to(run.parent))
+            layout_path = run / "isolated-layout.xctestrun"
             policy_path = run / "focus-policy.xctestrun"
+            pin_ordinary_plan(plan, products, ordinary_path)
+            pin_ordinary_plan(plan, products, layout_path, parallel=True)
             policy_plan = pin_focus_plan(plan, products, policy_path, POLICY)
+            receipt["ordinary_plan"] = str(ordinary_path.relative_to(run.parent))
+            receipt["isolated_layout_plan"] = str(layout_path.relative_to(run.parent))
             receipt["policy_plan"] = str(policy_path.relative_to(run.parent))
     except (ValueError, OSError) as error:
         errors.append(str(error))
-    return settings, receipt, errors, ordinary_plan, policy_plan
+    return settings, receipt, errors, policy_plan
 
 
 def extract_result(bundle, kind, destination):
@@ -830,17 +865,82 @@ def save_results(output, actions, started, build_receipt=None):
     geometry_ready = geometry.get("summary") is None and geometry.get("tests") is None and all(
         geometry.get(key) == list(GEOMETRY_WIDTHS) for key in ("attempted_widths", "observed_widths", "captured_widths", "passed_widths")
     )
+    required_actions = BARE_ACTIONS | {"focus-policy", "focus-replay", "approval-geometry"}
     result = {
         "actions": actions,
         "total_passed_tests": total("passedTests"),
         "total_failed_tests": total("failedTests"),
         "seconds": time.monotonic() - started,
-        "success": {action["name"] for action in actions} == {"ordinary", "focus-policy", "focus-replay", "approval-geometry"} and len(actions) == 4 and all(action["success"] for action in actions) and geometry_ready,
+        "success": {action["name"] for action in actions} == required_actions and len(actions) == len(required_actions) and all(action["success"] for action in actions) and geometry_ready,
     }
     if build_receipt is not None:
         result["build"] = build_receipt
     (output / "results.json").write_text(json.dumps(result, indent=2) + "\n")
     return result
+
+
+def run_test_batch(batch, cwd, output, products, settings, preparation_errors):
+    """Own every child of a phase until it exits, then validate each result from its own log and bundle."""
+    started = time.monotonic()
+    children = []
+    try:
+        for action, dependency_error in batch:
+            log = output / action["log"]
+            with log.open("w") as stream:
+                if dependency_error:
+                    stream.write(dependency_error + "\n")
+                    continue
+                try:
+                    child = subprocess.Popen(action["command"], cwd=cwd, stdout=stream, stderr=subprocess.STDOUT)
+                except OSError as error:
+                    stream.write(str(error) + "\n")
+                    action["exit_code"] = 127
+                    continue
+                action["executed"] = True
+                children.append((action, child))
+        for action, child in children:
+            action["exit_code"] = child.wait()
+    except BaseException:
+        for _, child in children:
+            if child.poll() is None:
+                with suppress(ProcessLookupError):
+                    child.terminate()
+        for _, child in children:
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+        raise
+
+    elapsed = time.monotonic() - started
+    if len(batch) == 1:
+        action, _ = batch[0]
+        if action["executed"]:
+            action["command_seconds"] = elapsed
+            print(f"[timing] Native {action['name']} execution: {elapsed:.1f}s (exit {action['exit_code']})", flush=True)
+    elif children:
+        print(f"[timing] Native ordinary and isolated layout execution: {elapsed:.1f}s", flush=True)
+
+    for action, dependency_error in batch:
+        name = action["name"]
+        log = (output / action["log"]).read_text(errors="replace")
+        bundle = output / action["result_bundle"]
+        summary = extract_result(bundle, "summary", bundle.with_suffix(".summary.json")) if bundle.is_dir() else None
+        tests = extract_result(bundle, "tests", bundle.with_suffix(".tests.json")) if bundle.is_dir() else None
+        errors, pids = validate_action(name, summary, tests, log, action["exit_code"])
+        errors = list(preparation_errors) + errors
+        if dependency_error:
+            errors.append(dependency_error)
+        errors.extend(validate_execution_identity(settings, log, products, name not in BARE_ACTIONS))
+        if not bundle.is_dir():
+            errors.append("No xcresult bundle was produced; inspect the retained test log")
+        action.update({
+            "seconds": time.monotonic() - started, "summary": summary, "tests": tests,
+            "validation_errors": errors, "test_process_ids": pids, "success": not errors,
+        })
+    if len(batch) > 1 and children:
+        print(f"[timing] Native ordinary and isolated layout including result extraction: {time.monotonic() - started:.1f}s", flush=True)
 
 
 def normalize_only_selector(value):
@@ -925,88 +1025,64 @@ def main():
     products = root / "macos/DerivedData/Build/Products"
     if args.only:
         return run_focused_tests(root, common, products, run, output, args.only, args.skip_build)
-    # One build-for-testing builds MingaTests bare and MingaHostedTests hosted; each test action runs via test-without-building in its own process.
-    selections = [
-        ("ordinary", [f"-only-testing:{ORDINARY_TARGET}"], run / "ordinary.xctestrun"),
-        ("focus-policy", [f"-only-testing:{HOSTED_TARGET}/{POLICY}"], run / "focus-policy.xctestrun"),
-        ("focus-replay", [f"-only-testing:{HOSTED_TARGET}/{REPLAY}"], run / "focus-replay.xctestrun"),
+    layout_selectors = [f"{ORDINARY_TARGET}/{suite}" for suite in ISOLATED_LAYOUT_SUITES]
+    batches = [
+        [
+            ("ordinary", [f"-only-testing:{ORDINARY_TARGET}", *(f"-skip-testing:{suite}" for suite in layout_selectors)]),
+            ("isolated-layout", [f"-only-testing:{suite}" for suite in layout_selectors]),
+        ],
+        [("focus-policy", [f"-only-testing:{HOSTED_TARGET}/{POLICY}"])],
+        [("focus-replay", [f"-only-testing:{HOSTED_TARGET}/{REPLAY}"])],
     ]
     started = time.monotonic()
     actions = []
     pinned_plan = run / "focus-replay.xctestrun"
-    unit_settings, unit_receipt, preparation_errors, ordinary_plan, policy_plan = prepare_unit_build(common, products, run, root / "macos")
+    unit_settings, unit_receipt, preparation_errors, policy_plan = prepare_unit_build(common, products, run, root / "macos")
     save_results(output, actions, started, unit_receipt)
+    focus_policy = None
     try:
-        for name, selectors, input_plan in selections:
-            bundle = run / f"{name}.xcresult"
-            log = run / f"{name}.log"
-            command = ["xcodebuild", "test-without-building", "-xctestrun", str(input_plan), "-destination", "platform=macOS", "-enableCodeCoverage", "NO", *selectors, "-resultBundlePath", str(bundle)]
-            action_started = time.monotonic()
-            receipt = dict(unit_receipt)
-            focus_policy = next((item for item in actions if item["name"] == "focus-policy"), {})
-            if name == "ordinary":
-                executed = not preparation_errors and ordinary_plan is not None and input_plan.is_file()
-            elif name == "focus-policy":
-                executed = not preparation_errors and policy_plan is not None and input_plan.is_file()
-            else:
-                executed = bool(focus_policy.get("success")) and pinned_plan.is_file()
-            action_errors = list(preparation_errors)
-            action = {
-                "name": name, "command": command, "exit_code": 125, "seconds": 0,
-                "summary": None, "tests": None, "log": str(log.relative_to(output)),
-                "result_bundle": str(bundle.relative_to(output)), "validation_errors": action_errors,
-                "test_process_ids": [], "success": False, "executed": False, "execution_identity": receipt,
-            }
-            actions.append(action)
-            save_results(output, actions, started, unit_receipt)
-            command_started = time.monotonic()
-            with log.open("w") as stream:
-                if not executed:
-                    dependency = "unit build" if name != "focus-replay" else "policy execution"
-                    stream.write(f"{name} dependency failed: no verified current successful {dependency}\n")
-                    exit_code = 125
+        for selections in batches:
+            batch = []
+            for name, selectors in selections:
+                input_plan = run / f"{name}.xctestrun"
+                bundle = run / f"{name}.xcresult"
+                command = ["xcodebuild", "test-without-building", "-xctestrun", str(input_plan), "-destination", "platform=macOS", "-enableCodeCoverage", "NO", *selectors, "-resultBundlePath", str(bundle)]
+                if name == "focus-replay":
+                    ready = focus_policy["success"] and input_plan.is_file()
+                    dependency = "policy execution"
                 else:
-                    try:
-                        exit_code = subprocess.run(command, cwd=root / "macos", stdout=stream, stderr=subprocess.STDOUT, check=False).returncode
-                    except OSError as error:
-                        stream.write(str(error) + "\n")
-                        exit_code = 127
-            if executed:
-                action["command_seconds"] = time.monotonic() - command_started
-                print(f"[timing] Native {name} execution: {action['command_seconds']:.1f}s (exit {exit_code})", flush=True)
-            summary = extract_result(bundle, "summary", run / f"{name}.summary.json") if bundle.is_dir() else None
-            tests = extract_result(bundle, "tests", run / f"{name}.tests.json") if bundle.is_dir() else None
-            errors, pids = validate_action(name, summary, tests, log.read_text(errors="replace"), exit_code)
-            errors = list(preparation_errors) + errors
-            if not executed:
-                dependency = "unit build" if name != "focus-replay" else "policy execution"
-                errors.append(f"{name} dependency failed: no verified current successful {dependency}")
-            errors.extend(validate_execution_identity(unit_settings, log.read_text(errors="replace"), products, name != "ordinary"))
-            if name == "focus-policy":
-                if not errors:
-                    try:
-                        pin_focus_plan(policy_plan, products, pinned_plan, REPLAY)
-                        receipt["replay_plan"] = str(pinned_plan.relative_to(output))
-                    except (ValueError, OSError) as error:
-                        errors.append(f"Could not pin replay from the accepted policy input: {error}")
-                unit_receipt = receipt
-            if not bundle.is_dir():
-                errors.append("No xcresult bundle was produced; inspect the retained test log")
-            action.update({
-                "exit_code": exit_code, "seconds": time.monotonic() - action_started,
-                "summary": summary, "tests": tests,
-                "validation_errors": errors, "test_process_ids": pids, "success": not errors,
-                "executed": executed,
-            })
-            if name == "focus-replay":
-                policy_pids = focus_policy.get("test_process_ids", [])
-                if pids and set(pids) & set(policy_pids):
-                    action["validation_errors"].append("Focus suites reused the same test-runner PID")
-                    action["success"] = False
+                    ready = not preparation_errors and input_plan.is_file()
+                    dependency = "unit build"
+                blocked = None if ready else f"{name} dependency failed: no verified current successful {dependency}"
+                action = {
+                    "name": name, "command": command, "exit_code": 125, "seconds": 0,
+                    "summary": None, "tests": None, "log": str((run / f"{name}.log").relative_to(output)),
+                    "result_bundle": str(bundle.relative_to(output)), "validation_errors": list(preparation_errors),
+                    "test_process_ids": [], "success": False, "executed": False, "execution_identity": dict(unit_receipt),
+                }
+                actions.append(action)
+                batch.append((action, blocked))
             save_results(output, actions, started, unit_receipt)
-            print(f"{'PASS' if action['success'] else 'FAIL'} {name}: xcresult: {bundle}\nTest log: {log}")
-            for error in action["validation_errors"]:
-                print(error)
+            run_test_batch(batch, root / "macos", output, products, unit_settings, preparation_errors)
+            for action, _ in batch:
+                name = action["name"]
+                errors = action["validation_errors"]
+                if name == "focus-policy":
+                    focus_policy = action
+                    if action["success"]:
+                        try:
+                            pin_focus_plan(policy_plan, products, pinned_plan, REPLAY)
+                            unit_receipt = {**unit_receipt, "replay_plan": str(pinned_plan.relative_to(output))}
+                            action["execution_identity"] = unit_receipt
+                        except (ValueError, OSError) as error:
+                            errors.append(f"Could not pin replay from the accepted policy input: {error}")
+                if name == "focus-replay" and set(action["test_process_ids"]) & set(focus_policy["test_process_ids"]):
+                    errors.append("Focus suites reused the same test-runner PID")
+                action["success"] = not errors
+                print(f"{'PASS' if action['success'] else 'FAIL'} {name}: xcresult: {output / action['result_bundle']}\nTest log: {output / action['log']}")
+                for error in errors:
+                    print(error)
+            save_results(output, actions, started, unit_receipt)
         geometry = approval_geometry_action(run)
         actions.append(geometry)
         save_results(output, actions, started, unit_receipt)

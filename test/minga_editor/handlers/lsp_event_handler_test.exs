@@ -3,14 +3,13 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
   Handler tests for `MingaEditor.Handlers.LspEventHandler`.
   """
 
-  # async: false because these tests register clients in the singleton LSP SyncServer ETS table
-  # and exercise shell switching through the global shell registry.
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   alias Minga.Buffer
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Editing.Completion
   alias Minga.Test.Call
+  alias Minga.Test.CallCounter
   alias Minga.Test.WorkspaceLsp
   alias MingaEditor.CompletionHandling
   alias MingaEditor.Session.State, as: SessionState
@@ -29,7 +28,8 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
   alias MingaEditor.RenderModel.Window.{SourceOffsetMap, VisualRow}
   alias Minga.RenderModel.Window.Row
   alias MingaEditor.State.Render
-  alias MingaEditor.Shell.Registry, as: ShellRegistry
+  alias MingaEditor.Shell.Entry
+  alias MingaEditor.Shell.Registry.Snapshot
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.CodeHoverWorkflow
   alias MingaEditor.Shell.Traditional.ModalWorkflow
@@ -56,40 +56,52 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
   alias MingaEditor.Window
   alias MingaEditor.WindowTree
 
-  setup do
-    ShellRegistry.reset_for_test()
-    ShellRegistry.seed_builtin()
+  @sync __MODULE__.Sync
+  @sync_table __MODULE__.Clients
+  @events __MODULE__.Events
 
-    :ok =
-      ShellRegistry.register({:extension, :lsp_handler_fake_shell}, %{
-        id: :fake,
-        module: FakeShell,
-        display_name: "Fake",
-        description: "Fake shell",
-        capabilities: [:tui]
-      })
+  setup_all do
+    start_supervised!({Minga.Events, name: @events})
+    start_supervised!({Registry, keys: :unique, name: __MODULE__.Buffers})
+    start_supervised!({Minga.LSP.Supervisor, name: __MODULE__.LSP})
+    options = start_supervised!({Minga.Config.Options, name: nil, events_registry: @events})
 
-    on_exit(fn ->
-      ShellRegistry.reset_for_test()
-      ShellRegistry.seed_builtin()
-    end)
+    start_supervised!(
+      {Minga.LSP.SyncServer,
+       name: @sync,
+       table: @sync_table,
+       events_registry: @events,
+       buffer_registry: __MODULE__.Buffers,
+       lsp_supervisor: __MODULE__.LSP,
+       options_server: options}
+    )
 
     :ok
   end
 
   describe "handle/2" do
     test "scheduled code lens and inlay hint refresh uses the active buffer" do
-      {state, inactive_path, active_path} = two_file_buffer_state()
+      {state, _inactive_path, active_path} = two_file_buffer_state()
       inactive_client = start_fake_lsp_client()
       active_client = start_fake_lsp_client()
       [inactive_buffer, active_buffer] = state.workspace.buffers.list
       register_lsp_client(inactive_buffer, inactive_client)
       register_lsp_client(active_buffer, active_client)
 
-      {new_state, effects} = LspEventHandler.handle(state, :request_code_lens_and_inlay_hints)
+      assert {2, {new_state, effects}} =
+               CallCounter.count({Minga.LSP.SyncServer, :request_document_async, 6}, fn ->
+                 result = LspEventHandler.handle(state, :request_code_lens_and_inlay_hints)
+
+                 # A request stops if its owner exits, so keep the traced caller alive through admission.
+                 for _ <- 1..2 do
+                   assert_receive {:lsp_document_admitted, _,
+                                   %{buffer: ^active_buffer, client: ^active_client}}
+                 end
+
+                 result
+               end)
 
       active_uri = Minga.LSP.SyncServer.path_to_uri(active_path)
-      inactive_uri = Minga.LSP.SyncServer.path_to_uri(inactive_path)
       assert effects == []
 
       assert_receive {:lsp_request, "textDocument/codeLens",
@@ -118,8 +130,6 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
                {:ok,
                 {:inlay_hint, active_client, active_buffer, snapshot, nil, request_top,
                  request_rows}}
-
-      refute_receive {:lsp_request, _, %{"textDocument" => %{"uri" => ^inactive_uri}}, _, _}
     end
 
     test "documentHighlight and call hierarchy map bare CR and clamp interior CRLF under UTF-8" do
@@ -224,8 +234,10 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       client = start_fake_lsp_client()
       register_lsp_client(buffer, client)
 
-      assert MingaEditor.LspActions.code_lens(state) == state
-      refute_receive {:lsp_request, "textDocument/codeLens", _params, _caller, _ref}
+      assert {0, ^state} =
+               CallCounter.count({Minga.LSP.SyncServer, :request_document_async, 6}, fn ->
+                 MingaEditor.LspActions.code_lens(state)
+               end)
     end
 
     test "L08 stale responses are taken once without touching presentation" do
@@ -248,7 +260,10 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
         )
         |> LSPState.set_code_lenses([%{line: 0, title: "old"}])
 
-      other = start_supervised!({BufferProcess, content: "other"}, id: {:buffer, make_ref()})
+      other =
+        start_supervised!({BufferProcess, content: "other", events_registry: @events},
+          id: {:buffer, make_ref()}
+        )
 
       stale = %{
         state
@@ -578,7 +593,9 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       assert_receive {:lsp_request, "textDocument/rename", _params, _caller, ref}
 
       target =
-        start_supervised!({BufferProcess, file_path: target_path, content: "  active()\n"},
+        start_supervised!(
+          {BufferProcess,
+           file_path: target_path, content: "  active()\n", events_registry: @events},
           id: {:buffer, make_ref()}
         )
 
@@ -657,7 +674,9 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       assert {:ok, ^target_path} = Minga.Buffer.close_if_clean(target)
 
       reopened =
-        start_supervised!({BufferProcess, file_path: target_path, content: "  active()\n"},
+        start_supervised!(
+          {BufferProcess,
+           file_path: target_path, content: "  active()\n", events_registry: @events},
           id: {:buffer, make_ref()}
         )
 
@@ -755,7 +774,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       result = CodeActionSource.on_select(item, picker_state)
 
       assert NoticeWorkflow.message(result) =~ "target document changed"
-      refute_receive {:lsp_request, "workspace/executeCommand", _params, _caller, _ref}
+      assert_no_execute_command(client)
       assert Minga.Buffer.content(target) == "# pending review\n  active()\n"
     end
 
@@ -814,7 +833,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
                MingaEditor.handle_info({:effect_result, scheduler, outcome}, state)
 
       assert NoticeWorkflow.message(result) =~ "target document changed"
-      refute_receive {:lsp_request, "workspace/executeCommand", _params, _caller, _ref}
+      assert_no_execute_command(client)
       assert Minga.Buffer.content(target) == "# pending review\n  active()\n"
     end
 
@@ -867,7 +886,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
       result = CodeActionSource.on_select(%Item{id: {0, action, context}, label: "stale"}, state)
 
-      refute_receive {:lsp_request, "workspace/executeCommand", _params, _caller, _ref}
+      assert_no_execute_command(client)
 
       assert NoticeWorkflow.message(result) ==
                "Code action rejected because its source document changed"
@@ -901,7 +920,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       result =
         CodeActionSource.on_select(%Item{id: {0, action, context}, label: "invalid"}, state)
 
-      refute_receive {:lsp_request, "workspace/executeCommand", _params, _caller, _ref}
+      assert_no_execute_command(client)
       assert Minga.Buffer.content(buffer) == "hello\n"
       assert NoticeWorkflow.message(result) =~ "could not apply edits"
     end
@@ -937,7 +956,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
           picker_state
         )
 
-      refute_receive {:lsp_request, "workspace/executeCommand", _params, _caller, _ref}
+      assert_no_execute_command(client)
       assert Minga.Buffer.version(buffer) == version
       assert Minga.Buffer.content(buffer) == "hello\n"
       assert NoticeWorkflow.message(result) =~ "invalid workspace edit"
@@ -1107,7 +1126,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       stale_item = %Item{id: {0, action, first_context, first_generation}, label: "stale"}
       result = CodeActionSource.on_select(stale_item, unchanged)
 
-      refute_receive {:lsp_request, "workspace/executeCommand", _params, _caller, _ref}
+      assert_no_execute_command(client)
 
       assert NoticeWorkflow.message(result) ==
                "Code action rejected because its source document changed"
@@ -1280,7 +1299,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       origin = state.workspace.buffers.active
 
       other =
-        start_supervised!({BufferProcess, content: "other\nline two\n"},
+        start_supervised!({BufferProcess, content: "other\nline two\n", events_registry: @events},
           id: {:buffer, make_ref()}
         )
 
@@ -1440,12 +1459,14 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       assert state.workspace.document_highlights == nil
 
       for ref <- [incoming_ref, outgoing_ref] do
-        {_state, [:render_now]} =
-          LspEventHandler.handle(state, {:lsp_response, ref, {:ok, [%{"name" => "target"}]}})
+        assert {0, {_state, [:render_now]}} =
+                 CallCounter.count({Minga.LSP.SyncServer, :request_document_async, 6}, fn ->
+                   LspEventHandler.handle(
+                     state,
+                     {:lsp_response, ref, {:ok, [%{"name" => "target"}]}}
+                   )
+                 end)
       end
-
-      refute_receive {:lsp_request, "callHierarchy/incomingCalls", _, _, _}
-      refute_receive {:lsp_request, "callHierarchy/outgoingCalls", _, _, _}
     end
 
     for {prepare, direction, field} <- [
@@ -1497,7 +1518,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       state = file_buffer_state("target\n")
       buffer = state.workspace.buffers.active
       register_lsp_client(buffer, start_fake_lsp_client())
-      sync = Process.whereis(Minga.LSP.SyncServer)
+      sync = Process.whereis(@sync)
 
       :ok = :sys.suspend(sync)
 
@@ -1554,11 +1575,14 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       register_lsp_client(buffer, client)
       cursor = Minga.Buffer.cursor(buffer)
 
-      assert {:handled, focused} =
-               state |> CodeHoverWorkflow.open_cursor() |> Hover.handle_key(?K, 0)
+      assert {1, {:handled, focused}} =
+               CallCounter.count({Minga.LSP.SyncServer, :request_document_async, 6}, fn ->
+                 result = state |> CodeHoverWorkflow.open_cursor() |> Hover.handle_key(?K, 0)
+                 assert_receive {:lsp_document_admitted, _, %{buffer: ^buffer, client: ^client}}
+                 result
+               end)
 
       assert_receive {:lsp_request, "textDocument/hover", _, _, ref}
-      refute_receive {:lsp_request, "textDocument/hover", _, _, _}
 
       response = {:ok, %{"contents" => %{"kind" => "markdown", "value" => "**Current docs**"}}}
       {updated, [:render_now]} = LspEventHandler.handle(focused, {:lsp_response, ref, response})
@@ -1870,7 +1894,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
         assert_receive {:lsp_request, "textDocument/hover", _, _, ref}
         clients = if client_change == :removed, do: [], else: [start_fake_lsp_client(), client]
-        Minga.LSP.SyncServer.put_clients(buffer, clients)
+        Minga.LSP.SyncServer.put_clients(buffer, clients, @sync_table)
 
         {updated, [:render_now]} = LspEventHandler.handle(focused, {:lsp_response, ref, response})
 
@@ -2725,7 +2749,9 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
       assert effects == []
       assert new_state == state
-      refute_receive {:lsp_request, "completionItem/resolve", _, _, _}, 50
+
+      Call.state(client)
+      refute_received {:lsp_request, "completionItem/resolve", _, _, _}
     end
 
     test "signature help sends and tracks nothing when cursor context capture fails" do
@@ -2777,12 +2803,11 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
         )
 
       {new_state, effects} =
-        LspEventHandler.handle(state, {:lsp_response, ref, {:ok, %{"items" => []}}})
+        handle_without_completion_worker(state, {:lsp_response, ref, {:ok, %{"items" => []}}})
 
       assert effects == [:render_now]
       assert LSPState.fetch_pending_request(new_state.lsp, ref) == :error
       assert_receive {:buffer_cursor_context_requested, ^buffer}
-      refute_receive {:completion_processed, _, _, _, _, _, _}, 50
     end
 
     test "signature help cannot adopt a caret moved after observing the trigger" do
@@ -2790,13 +2815,15 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       buffer = state.workspace.buffers.active
       register_lsp_client(buffer, start_fake_lsp_client())
       :ok = Buffer.move_to(buffer, {0, 4})
-      :ok = WorkspaceLsp.queue_after_capture(buffer, [{:move_to, {0, 0}}])
       state = %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
 
-      _state = CompletionHandling.maybe_handle(state, true, ?(, 0)
+      assert {0, _state} =
+               CallCounter.count({Minga.LSP.SyncServer, :request_document_async, 6}, fn ->
+                 :ok = WorkspaceLsp.queue_after_capture(buffer, [{:move_to, {0, 0}}])
+                 CompletionHandling.maybe_handle(state, true, ?(, 0)
+               end)
 
       assert Buffer.cursor(buffer) == {0, 0}
-      refute_receive {:lsp_request, "textDocument/signatureHelp", _, _, _}
     end
 
     for revision <- [:current, :restored] do
@@ -2957,12 +2984,12 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
            ]
          }}
 
-      {new_state, effects} = LspEventHandler.handle(state, {:lsp_response, ref, response})
+      {new_state, effects} =
+        handle_without_completion_worker(state, {:lsp_response, ref, response})
 
       assert effects == [:render_now]
       assert LSPState.fetch_pending_request(new_state.lsp, ref) == :error
       assert Runtime.state(new_state.shell_runtime) == foreign_shell_state
-      refute_receive {:completion_processed, _, _, _, _, _, _}, 50
 
       restored = ShellWorkflow.switch(new_state, :traditional)
       assert Runtime.state(restored.shell_runtime).modal == :none
@@ -3060,12 +3087,20 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       }
 
       {new_state, effects} =
-        LspEventHandler.handle(state, {:lsp_response, ref, {:ok, completion_result}})
+        handle_without_completion_worker(state, {:lsp_response, ref, {:ok, completion_result}})
 
       assert effects == [:render_now]
       assert new_state == state
-      refute_receive {:completion_processed, _, _, _, _, _, _}, 50
     end
+  end
+
+  defp handle_without_completion_worker(state, message) do
+    assert {0, result} =
+             CallCounter.count({Task.Supervisor, :start_child, 2}, fn ->
+               LspEventHandler.handle(state, message)
+             end)
+
+    result
   end
 
   test "document highlights survive a client exiting without calling its capability mailbox" do
@@ -3191,8 +3226,13 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
         Minga.Test.EditorCase.start_editor("hello world",
           file_path: path,
           rendering: :disabled,
-          clipboard_server: clipboard
+          clipboard_server: clipboard,
+          events_registry: @events
         )
+
+      Call.replace_state(ctx.editor, fn state ->
+        %{state | lsp: LSPState.new(sync_table: @sync_table, sync_server: @sync)}
+      end)
 
       register_lsp_client(ctx.buffer, start_fake_lsp_client())
 
@@ -3377,7 +3417,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
     test "a confirmed selection reply applies while the client mailbox is suspended" do
       {state, buffer} = selection_state("hello world\n")
-      [client] = Minga.LSP.SyncServer.clients_for_buffer(buffer)
+      [client] = Minga.LSP.SyncServer.clients_for_buffer(buffer, @sync_table)
       state = smart_expand(state)
       assert_receive {:lsp_request, "textDocument/selectionRange", _params, worker, ref}
       state = flush_lsp_admitted(state, ref)
@@ -3565,9 +3605,9 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
     test "a current response is accepted from the capable server behind a linter" do
       {state, buffer} = selection_state("hello world\n")
-      [provider] = Minga.LSP.SyncServer.clients_for_buffer(buffer)
+      [provider] = Minga.LSP.SyncServer.clients_for_buffer(buffer, @sync_table)
       linter = start_unresponsive_lsp_client(%{"hoverProvider" => true})
-      Minga.LSP.SyncServer.put_clients(buffer, [linter, provider])
+      Minga.LSP.SyncServer.put_clients(buffer, [linter, provider], @sync_table)
       state = smart_expand(state)
       assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, ref}
       state = selection_reply(state, ref, [selection_result(0, 5)])
@@ -3580,9 +3620,11 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       buffer = state.workspace.buffers.active
       register_lsp_client(buffer, start_unresponsive_lsp_client(%{"hoverProvider" => true}))
 
-      state = MingaEditor.LspActions.selection_expand(state)
+      assert {0, state} =
+               CallCounter.count({Minga.LSP.SyncServer, :request_document_async, 6}, fn ->
+                 MingaEditor.LspActions.selection_expand(state)
+               end)
 
-      refute_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, _ref}
       # No parser serves this test buffer, so the syntax tree has nothing to offer either.
       assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(state) ==
                "No larger syntax node to select"
@@ -4195,9 +4237,26 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
   end
 
   defp switch_to_fake_shell(state) do
+    entry = %Entry{
+      id: :fake,
+      source: {:extension, :lsp_handler_fake_shell},
+      module: FakeShell,
+      display_name: "Fake",
+      description: "Fake shell",
+      capabilities: [:tui],
+      generation: 1
+    }
+
     table = Module.concat(__MODULE__, "Sidebar#{System.unique_integer([:positive])}")
     start_supervised!({Sidebar, name: table, notify: false})
-    extension_surfaces = ExtensionSurfaces.new(sidebar_registry: table)
+
+    extension_surfaces =
+      ExtensionSurfaces.new(
+        sidebar_registry: table,
+        events_registry: @events,
+        shell_registry_snapshot: Snapshot.from_entries([Runtime.default_entry(), entry])
+      )
+
     ShellWorkflow.switch(%{state | extension_surfaces: extension_surfaces}, :fake)
   end
 
@@ -4206,25 +4265,24 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
   end
 
   defp buffer_state(content) do
-    buffer = start_supervised!({BufferProcess, content: content}, id: {:buffer, make_ref()})
+    buffer =
+      start_supervised!({BufferProcess, content: content, events_registry: @events},
+        id: {:buffer, make_ref()}
+      )
+
     workspace = workspace_for(buffer)
 
     %EditorState{
       frontend: %MingaEditor.State.Frontend{port_manager: self()},
+      lsp: LSPState.new(sync_table: @sync_table, sync_server: @sync),
+      extension_surfaces: ExtensionSurfaces.new(events_registry: @events),
       workspace: workspace
     }
   end
 
   defp register_lsp_client(buffer, client) do
-    Minga.LSP.SyncServer.put_clients(buffer, [client])
-
-    on_exit(fn ->
-      try do
-        Minga.LSP.SyncServer.remove_buffer(buffer)
-      rescue
-        ArgumentError -> :ok
-      end
-    end)
+    Minga.LSP.SyncServer.put_clients(buffer, [client], @sync_table)
+    on_exit(fn -> Minga.LSP.SyncServer.remove_buffer(buffer, @sync_table) end)
   end
 
   defp document_context(client, buffer) do
@@ -4414,7 +4472,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
     buffer =
       start_supervised!(
-        {BufferProcess, file_path: path, content: content},
+        {BufferProcess, file_path: path, content: content, events_registry: @events},
         id: {:buffer, make_ref()}
       )
 
@@ -4422,6 +4480,8 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
     %EditorState{
       frontend: %MingaEditor.State.Frontend{port_manager: self()},
+      lsp: LSPState.new(sync_table: @sync_table, sync_server: @sync),
+      extension_surfaces: ExtensionSurfaces.new(events_registry: @events),
       workspace: workspace
     }
   end
@@ -4436,13 +4496,14 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
     inactive_buffer =
       start_supervised!(
-        {BufferProcess, file_path: inactive_path, content: target_content},
+        {BufferProcess,
+         file_path: inactive_path, content: target_content, events_registry: @events},
         id: {:buffer, make_ref()}
       )
 
     active_buffer =
       start_supervised!(
-        {BufferProcess, file_path: active_path, content: "active\n"},
+        {BufferProcess, file_path: active_path, content: "active\n", events_registry: @events},
         id: {:buffer, make_ref()}
       )
 
@@ -4466,6 +4527,8 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
          port_manager: self(),
          terminal_viewport: terminal_viewport
        },
+       lsp: LSPState.new(sync_table: @sync_table, sync_server: @sync),
+       extension_surfaces: ExtensionSurfaces.new(events_registry: @events),
        workspace: workspace
      }, inactive_path, active_path}
   end
@@ -4694,6 +4757,12 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       {FakeLspClient, {self(), valid_wire_version, workspace_baselines, encoding}},
       id: {:fake_lsp_client, make_ref()}
     )
+  end
+
+  defp assert_no_execute_command(client) do
+    # The client reports requests while handling their casts. This call is ordered after those casts.
+    _ = Call.state(client)
+    refute_received {:lsp_request, "workspace/executeCommand", _params, _caller, _ref}
   end
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)

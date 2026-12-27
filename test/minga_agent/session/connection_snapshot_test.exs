@@ -115,15 +115,66 @@ defmodule MingaAgent.Session.ConnectionSnapshotTest do
     end
   end
 
-  defp provider(restart \\ []) do
+  test "images?/1 reflects external provider capabilities and native model selection" do
+    alias MingaAgent.Test.ModelSelectionFixture
+
+    target = ConnectionTarget.new(self(), "session", nil, make_ref())
+
+    with_images = provider([], capabilities: [:streaming, :images])
+    without_images = provider([], capabilities: [:streaming])
+
+    assert ConnectionSnapshot.images?(
+             ConnectionSnapshot.new(target, :configured, nil, with_images, :idle, nil)
+           )
+
+    refute ConnectionSnapshot.images?(
+             ConnectionSnapshot.new(target, :configured, nil, without_images, :idle, nil)
+           )
+
+    native_with_images =
+      ProviderLifecycle.new(
+        module: Minga.Test.StubProvider,
+        id: "native",
+        source: :builtin,
+        provider_opts: [],
+        capabilities: [:images],
+        model_name: "model",
+        provider_name: "native",
+        restart: []
+      )
+
+    no_image_selection =
+      ModelSelectionFixture.selection(
+        capabilities: %{tools: true, images: false, streaming: true}
+      )
+
+    refute ConnectionSnapshot.images?(
+             ConnectionSnapshot.new(
+               target,
+               :configured,
+               no_image_selection,
+               native_with_images,
+               :idle,
+               nil
+             )
+           )
+
+    refute ConnectionSnapshot.images?(
+             ConnectionSnapshot.new(target, :configured, nil, native_with_images, :idle, nil)
+           )
+  end
+
+  defp provider(restart \\ [], extra \\ []) do
     ProviderLifecycle.new(
-      module: Minga.Test.StubProvider,
-      id: "test",
-      source: :builtin,
-      provider_opts: [],
-      model_name: "model",
-      provider_name: "test",
-      restart: restart
+      [
+        module: Minga.Test.StubProvider,
+        id: "test",
+        source: :builtin,
+        provider_opts: [],
+        model_name: "model",
+        provider_name: "test",
+        restart: restart
+      ] ++ extra
     )
   end
 end

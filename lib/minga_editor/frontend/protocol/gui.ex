@@ -150,13 +150,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @gui_action_review_ribbon_act Opcodes.gui_action_review_ribbon_act()
   @gui_action_act_menu_target Opcodes.gui_action_act_menu_target()
   @gui_action_execute_command Opcodes.gui_action_execute_command()
-  @gui_action_git_stage_file Opcodes.gui_action_git_stage_file()
-  @gui_action_git_unstage_file Opcodes.gui_action_git_unstage_file()
-  @gui_action_git_discard_file Opcodes.gui_action_git_discard_file()
-  @gui_action_git_stage_all Opcodes.gui_action_git_stage_all()
-  @gui_action_git_unstage_all Opcodes.gui_action_git_unstage_all()
-  @gui_action_git_commit Opcodes.gui_action_git_commit()
-  @gui_action_git_open_file Opcodes.gui_action_git_open_file()
   @gui_action_space_leader_gesture Opcodes.gui_action_space_leader_gesture()
   @gui_action_text_commit Opcodes.gui_action_text_commit()
   @gui_action_which_key_press Opcodes.gui_action_which_key_press()
@@ -172,19 +165,12 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @gui_action_power_thermal_state Opcodes.gui_action_power_thermal_state()
   @gui_action_cmd_copy Opcodes.gui_action_cmd_copy()
   @gui_action_cmd_cut Opcodes.gui_action_cmd_cut()
-  @gui_action_git_push Opcodes.gui_action_git_push()
-  @gui_action_git_pull Opcodes.gui_action_git_pull()
-  @gui_action_git_fetch Opcodes.gui_action_git_fetch()
-  @gui_action_git_commit_amend Opcodes.gui_action_git_commit_amend()
-  @gui_action_git_pull_and_retry Opcodes.gui_action_git_pull_and_retry()
   @gui_action_file_tree_drop Opcodes.gui_action_file_tree_drop()
   @gui_action_fold_toggle_at_line Opcodes.gui_action_fold_toggle_at_line()
-  @gui_action_git_open_diff Opcodes.gui_action_git_open_diff()
   @gui_action_config_update Opcodes.gui_action_config_update()
   @gui_action_config_query Opcodes.gui_action_config_query()
   @gui_action_notification_dismiss Opcodes.gui_action_notification_dismiss()
   @gui_action_notification_action Opcodes.gui_action_notification_action()
-  @gui_action_observatory_inspect Opcodes.gui_action_observatory_inspect()
   @gui_action_font_size_adjust Opcodes.gui_action_font_size_adjust()
   @gui_action_extension_action Opcodes.gui_action_extension_action()
   @gui_action_chat_scrolled_away_from_bottom Opcodes.gui_action_chat_scrolled_away_from_bottom()
@@ -333,14 +319,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
              | {:task, String.t(), non_neg_integer()}}
           | {:agent_tool_approval, ApprovalTarget.t(), MingaAgent.Session.approval_decision()}
           | {:execute_command, name :: String.t()}
-          | {:git_stage_file, panel_id :: pos_integer(), path :: String.t(), section :: 0..3}
-          | {:git_unstage_file, panel_id :: pos_integer(), path :: String.t(), section :: 0..3}
-          | {:git_discard_file, panel_id :: pos_integer(), path :: String.t(), section :: 0..3}
-          | {:git_stage_all, panel_id :: pos_integer()}
-          | {:git_unstage_all, panel_id :: pos_integer()}
-          | {:git_commit, panel_id :: pos_integer(), message :: String.t(), amend? :: boolean()}
-          | {:git_open_file, panel_id :: pos_integer(), path :: String.t(), section :: 0..3}
-          | {:git_open_diff, panel_id :: pos_integer(), path :: String.t(), section :: 0..3}
           | {:space_leader_gesture, :begin | :tap | :repeat_initial | :repeat_next | :cancel}
           | {:space_leader_gesture,
              {:chord, codepoint :: non_neg_integer(), modifiers :: non_neg_integer()}}
@@ -365,15 +343,10 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
           | {:power_thermal_state, low_power? :: boolean(), thermal_state()}
           | :cmd_copy
           | :cmd_cut
-          | {:git_push, panel_id :: pos_integer()}
-          | {:git_pull, panel_id :: pos_integer()}
-          | {:git_fetch, panel_id :: pos_integer()}
-          | {:git_pull_and_retry, non_neg_integer()}
           | {:config_update, Options.option_name(), term()}
           | :config_query
           | {:notification_dismiss, notification_id :: String.t()}
           | {:notification_action, notification_id :: String.t(), action_id :: String.t()}
-          | {:observatory_inspect, pid_string :: String.t()}
           | {:font_size_adjust, direction :: :decrease | :increase | :reset}
           | {:picker_query_changed, generation :: non_neg_integer(),
              edit_seq :: non_neg_integer(), query :: String.t()}
@@ -1252,70 +1225,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
       ),
       do: {:ok, {:execute_command, name}}
 
-  def decode_gui_action(
-        @gui_action_git_stage_file,
-        <<panel_id::64, path_len::16, path::binary-size(path_len), section::8>>
-      )
-      when panel_id > 0 and section in 0..3,
-      do: {:ok, {:git_stage_file, panel_id, path, section}}
-
-  def decode_gui_action(
-        @gui_action_git_unstage_file,
-        <<panel_id::64, path_len::16, path::binary-size(path_len), section::8>>
-      )
-      when panel_id > 0 and section in 0..3,
-      do: {:ok, {:git_unstage_file, panel_id, path, section}}
-
-  def decode_gui_action(
-        @gui_action_git_discard_file,
-        <<panel_id::64, path_len::16, path::binary-size(path_len), section::8>>
-      )
-      when panel_id > 0 and section in 0..3,
-      do: {:ok, {:git_discard_file, panel_id, path, section}}
-
-  def decode_gui_action(@gui_action_git_stage_all, <<panel_id::64>>) when panel_id > 0,
-    do: {:ok, {:git_stage_all, panel_id}}
-
-  def decode_gui_action(@gui_action_git_unstage_all, <<panel_id::64>>) when panel_id > 0,
-    do: {:ok, {:git_unstage_all, panel_id}}
-
-  def decode_gui_action(
-        @gui_action_git_commit,
-        <<panel_id::64, amend_byte::8, msg_len::16, message::binary-size(msg_len)>>
-      )
-      when panel_id > 0 and amend_byte in [0, 1],
-      do: {:ok, {:git_commit, panel_id, message, amend_byte == 1}}
-
-  def decode_gui_action(
-        @gui_action_git_open_file,
-        <<panel_id::64, path_len::16, path::binary-size(path_len), section::8>>
-      )
-      when panel_id > 0 and section in 0..3,
-      do: {:ok, {:git_open_file, panel_id, path, section}}
-
-  def decode_gui_action(
-        @gui_action_git_open_diff,
-        <<panel_id::64, path_len::16, path::binary-size(path_len), section::8>>
-      )
-      when panel_id > 0 and section in 0..3,
-      do: {:ok, {:git_open_diff, panel_id, path, section}}
-
-  def decode_gui_action(@gui_action_git_push, <<panel_id::64>>) when panel_id > 0,
-    do: {:ok, {:git_push, panel_id}}
-
-  def decode_gui_action(@gui_action_git_pull, <<panel_id::64>>) when panel_id > 0,
-    do: {:ok, {:git_pull, panel_id}}
-
-  def decode_gui_action(@gui_action_git_fetch, <<panel_id::64>>) when panel_id > 0,
-    do: {:ok, {:git_fetch, panel_id}}
-
-  def decode_gui_action(
-        @gui_action_git_commit_amend,
-        <<panel_id::64, msg_len::16, message::binary-size(msg_len)>>
-      )
-      when panel_id > 0,
-      do: {:ok, {:git_commit, panel_id, message, true}}
-
   def decode_gui_action(@gui_action_space_leader_gesture, <<0>>),
     do: {:ok, {:space_leader_gesture, :begin}}
 
@@ -1434,9 +1343,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   def decode_gui_action(@gui_action_cmd_cut, <<>>),
     do: {:ok, :cmd_cut}
 
-  def decode_gui_action(@gui_action_git_pull_and_retry, <<id::unsigned-big-64>>) when id > 0,
-    do: {:ok, {:git_pull_and_retry, id}}
-
   def decode_gui_action(@gui_action_config_query, <<>>), do: {:ok, :config_query}
 
   def decode_gui_action(
@@ -1464,13 +1370,6 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
         <<id_len::16, id::binary-size(id_len), action_len::16, action::binary-size(action_len)>>
       ) do
     {:ok, {:notification_action, id, action}}
-  end
-
-  def decode_gui_action(
-        @gui_action_observatory_inspect,
-        <<pid_len::16, pid_string::binary-size(pid_len)>>
-      ) do
-    {:ok, {:observatory_inspect, pid_string}}
   end
 
   def decode_gui_action(@gui_action_font_size_adjust, <<0x00>>),

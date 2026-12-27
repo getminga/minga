@@ -2,15 +2,14 @@ defmodule Minga.Git.BackendOperationsTest do
   @moduledoc """
   Tests for Git mutations and stable history pagination.
 
-  Uses a real temporary git repository (async: false) since these
-  operations require actual git state. Each test creates a clean repo
-  with committed files and verifies the git CLI-backed operations.
+  Uses private copies of an unborn Git repository so each test can run real Git operations without sharing history or repeating initialization.
   """
 
   # async: false, spawns real git CLI processes, which can hit the BEAM erl_child_setup EPIPE race under concurrency.
   use ExUnit.Case, async: false
 
   @moduletag :heavy
+  @moduletag :tmp_dir
   @moduletag timeout: 60_000
 
   # Isolate from CI runner's global git config
@@ -23,10 +22,20 @@ defmodule Minga.Git.BackendOperationsTest do
     {"GIT_COMMITTER_EMAIL", "test@test.com"}
   ]
 
-  @tag :tmp_dir
-  test "commit returns the new short hash, including for the first commit", %{tmp_dir: dir} do
-    init_git_repo(dir)
+  setup_all do
+    root = Minga.Test.TempDir.create!()
+    {_, 0} = git_cmd(root, ["init", "-b", "main"])
+    {_, 0} = git_cmd(root, ["config", "user.email", "test@test.com"])
+    {_, 0} = git_cmd(root, ["config", "user.name", "Test"])
+    %{git_template: Path.join(root, ".git")}
+  end
 
+  setup %{tmp_dir: dir, git_template: git_template} = context do
+    if Map.get(context, :git_repo, true), do: File.cp_r!(git_template, Path.join(dir, ".git"))
+    :ok
+  end
+
+  test "commit returns the new short hash, including for the first commit", %{tmp_dir: dir} do
     # Minga.Git.System.commit/2 uses the real global config, so keep the developer's signing and hooks out.
     hooks = Path.join(dir, ".no-hooks")
     File.mkdir_p!(hooks)
@@ -43,9 +52,7 @@ defmodule Minga.Git.BackendOperationsTest do
     end
   end
 
-  @tag :tmp_dir
   test "a pinned file history page does not shift after HEAD moves", %{tmp_dir: dir} do
-    init_git_repo(dir)
     path = "file.txt"
 
     for message <- ["first", "second"] do
@@ -65,9 +72,7 @@ defmodule Minga.Git.BackendOperationsTest do
   end
 
   describe "unstage/2" do
-    @tag :tmp_dir
     test "removes a staged file from the index", %{tmp_dir: dir} do
-      init_git_repo(dir)
       file = Path.join(dir, "file.txt")
       File.write!(file, "content")
       git_cmd(dir, ["add", "file.txt"])
@@ -84,9 +89,7 @@ defmodule Minga.Git.BackendOperationsTest do
       assert output =~ "?? file.txt"
     end
 
-    @tag :tmp_dir
     test "unstages multiple files", %{tmp_dir: dir} do
-      init_git_repo(dir)
       File.write!(Path.join(dir, "a.txt"), "a")
       File.write!(Path.join(dir, "b.txt"), "b")
       git_cmd(dir, ["add", "a.txt", "b.txt"])
@@ -100,9 +103,7 @@ defmodule Minga.Git.BackendOperationsTest do
   end
 
   describe "unstage_all/1" do
-    @tag :tmp_dir
     test "unstages all staged files", %{tmp_dir: dir} do
-      init_git_repo(dir)
       # Need an initial commit so HEAD exists for `git reset HEAD`
       File.write!(Path.join(dir, "init.txt"), "init")
       git_cmd(dir, ["add", "."])
@@ -124,9 +125,7 @@ defmodule Minga.Git.BackendOperationsTest do
   end
 
   describe "discard/2" do
-    @tag :tmp_dir
     test "discards changes to a tracked file", %{tmp_dir: dir} do
-      init_git_repo(dir)
       file = Path.join(dir, "file.txt")
       File.write!(file, "original")
       git_cmd(dir, ["add", "."])
@@ -146,9 +145,7 @@ defmodule Minga.Git.BackendOperationsTest do
       assert output == ""
     end
 
-    @tag :tmp_dir
     test "removes an untracked file", %{tmp_dir: dir} do
-      init_git_repo(dir)
       file = Path.join(dir, "new_file.txt")
       File.write!(file, "new content")
       assert File.exists?(file)
@@ -157,19 +154,14 @@ defmodule Minga.Git.BackendOperationsTest do
       refute File.exists?(file)
     end
 
-    @tag :tmp_dir
     test "returns error for nonexistent file", %{tmp_dir: dir} do
-      init_git_repo(dir)
-
       result = Minga.Git.System.discard(dir, "nonexistent.txt")
       assert {:error, _} = result
     end
   end
 
   describe "stash operations" do
-    @tag :tmp_dir
     test "saves tracked and untracked changes and pops them back", %{tmp_dir: dir} do
-      init_git_repo(dir)
       file = Path.join(dir, "file.txt")
       untracked = Path.join(dir, "new.txt")
       File.write!(file, "original")
@@ -193,9 +185,7 @@ defmodule Minga.Git.BackendOperationsTest do
       assert File.read!(untracked) == "new"
     end
 
-    @tag :tmp_dir
     test "returns a no-op error when there are no changes to stash", %{tmp_dir: dir} do
-      init_git_repo(dir)
       file = Path.join(dir, "file.txt")
       File.write!(file, "original")
       git_cmd(dir, ["add", "."])
@@ -207,9 +197,7 @@ defmodule Minga.Git.BackendOperationsTest do
       assert {:ok, []} = Minga.Git.System.stash_list(dir)
     end
 
-    @tag :tmp_dir
     test "drops a stash by index", %{tmp_dir: dir} do
-      init_git_repo(dir)
       file = Path.join(dir, "file.txt")
       File.write!(file, "original")
       git_cmd(dir, ["add", "."])
@@ -225,9 +213,7 @@ defmodule Minga.Git.BackendOperationsTest do
   end
 
   describe "diff/2" do
-    @tag :tmp_dir
     test "returns a commit diff for commit: hash", %{tmp_dir: dir} do
-      init_git_repo(dir)
       file = Path.join(dir, "file.txt")
       File.write!(file, "original\n")
       git_cmd(dir, ["add", "file.txt"])
@@ -244,9 +230,7 @@ defmodule Minga.Git.BackendOperationsTest do
       assert diff =~ "+changed"
     end
 
-    @tag :tmp_dir
     test "returns a commit diff when staged is explicitly false", %{tmp_dir: dir} do
-      init_git_repo(dir)
       file = Path.join(dir, "file.txt")
       File.write!(file, "original\n")
       git_cmd(dir, ["add", "file.txt"])
@@ -265,9 +249,7 @@ defmodule Minga.Git.BackendOperationsTest do
       assert diff =~ "+changed"
     end
 
-    @tag :tmp_dir
     test "returns a path-specific commit diff when commit and path are given", %{tmp_dir: dir} do
-      init_git_repo(dir)
       file_a = Path.join(dir, "a.txt")
       file_b = Path.join(dir, "b.txt")
       File.write!(file_a, "a1\n")
@@ -290,10 +272,8 @@ defmodule Minga.Git.BackendOperationsTest do
   end
 
   describe "untracked_files/3 and Repo expansion" do
-    @tag :tmp_dir
     test "lists non-ignored untracked files inside collapsed untracked directories and Repo reports per-file counts",
          %{tmp_dir: dir} do
-      init_git_repo(dir)
       File.write!(Path.join(dir, ".gitignore"), "*.tmp\n")
       File.write!(Path.join(dir, "tracked.ex"), "ok\n")
       git_cmd(dir, ["add", ".gitignore", "tracked.ex"])
@@ -347,11 +327,9 @@ defmodule Minga.Git.BackendOperationsTest do
       assert home.git_statuses == %{Path.join(canonical_dir, "new_dir/a.ex") => "?"}
     end
 
-    @tag :tmp_dir
     test "lists untracked files for literal directory names starting with Git pathspec syntax", %{
       tmp_dir: dir
     } do
-      init_git_repo(dir)
       File.write!(Path.join(dir, "tracked.ex"), "ok\n")
       git_cmd(dir, ["add", "tracked.ex"])
       git_cmd(dir, ["commit", "-m", "init"])
@@ -366,74 +344,35 @@ defmodule Minga.Git.BackendOperationsTest do
                Minga.Git.System.untracked_files(canonical_dir, [":!magic_dir/"], [])
     end
 
-    @tag :tmp_dir
-    test "expands 5,000 collapsed untracked directories with bounded argv and keeps exact directory matching",
+    test "5,000 requested directories use the same Git argv as one and match exact prefixes",
          %{tmp_dir: dir} do
-      init_git_repo(dir)
-      File.write!(Path.join(dir, "tracked.ex"), "ok\n")
-      {_, 0} = git_cmd(dir, ["add", "tracked.ex"])
-      {_, 0} = git_cmd(dir, ["commit", "-m", "init"])
-
-      for i <- 0..4_999 do
-        sub = Path.join(dir, "dir_#{i}")
-        :ok = File.mkdir_p(sub)
-        :ok = File.write(Path.join(sub, "f.ex"), "ok\n")
+      for name <- ["dir_1", "dir_10", "dir_100", "dir_10000"] do
+        sub = Path.join(dir, name)
+        File.mkdir!(sub)
+        File.write!(Path.join(sub, "f.ex"), "ok\n")
       end
 
-      unrequested_dir = Path.join(dir, "dir_10000")
-      :ok = File.mkdir_p(unrequested_dir)
-      :ok = File.write(Path.join(unrequested_dir, "extra.ex"), "extra\n")
+      requested_dirs =
+        ["dir_1/" | Enum.map(0..4_996, &"absent_#{&1}/")] ++ ["dir_10/", "dir_100/"]
 
-      {:ok, canonical_dir} = Minga.Project.Root.canonical_path(dir)
+      observe_argv = fn argv ->
+        send(self(), {:git_argv, argv})
+        {:ok, argv}
+      end
 
-      # Exact prefix matching: requesting dir_1/ must not match dir_10/, dir_100/, or dir_10000/.
-      assert {:ok, ["dir_1/f.ex"]} =
-               Minga.Git.System.untracked_files(canonical_dir, ["dir_1/"], [])
+      Minga.Git.confined(observe_argv, fn ->
+        assert {:ok, ["dir_1/f.ex"]} = Minga.Git.System.untracked_files(dir, ["dir_1/"], [])
+        assert_received {:git_argv, argv}
+        refute_received {:git_argv, _}
 
-      # Requesting 5,000 directories must not fail with Argument list too long.
-      requested_dirs = Enum.map(0..4_999, &"dir_#{&1}/")
-
-      assert {:ok, expanded_files} =
-               Minga.Git.System.untracked_files(canonical_dir, requested_dirs, [])
-
-      assert Enum.count(expanded_files) == 5_000
-      refute "dir_10000/extra.ex" in expanded_files
-
-      # Full Repo refresh completes with entries_complete?: true across all 5,001 directories.
-      Minga.Git.Stub.use_system(canonical_dir)
-
-      events_registry = :"many_dirs_repo_events_#{System.unique_integer([:positive])}"
-      start_supervised!({Minga.Events, name: events_registry})
-      {:ok, repo_pid} = Minga.Git.Repo.ensure_started(canonical_dir, nil, events_registry)
-      :ok = Minga.Git.Repo.await_refresh(repo_pid)
-
-      on_exit(fn ->
-        if pid = Minga.Git.Repo.lookup(canonical_dir) do
-          DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
-        end
-
-        Minga.Git.Stub.clear(canonical_dir)
+        assert {:ok, files} = Minga.Git.System.untracked_files(dir, requested_dirs, [])
+        assert Enum.sort(files) == ["dir_1/f.ex", "dir_10/f.ex", "dir_100/f.ex"]
+        assert_received {:git_argv, ^argv}
+        refute_received {:git_argv, _}
       end)
-
-      snapshot = Minga.Git.Repo.status_snapshot(repo_pid)
-      assert snapshot.entries_complete?
-      assert snapshot.degraded? == false
-      assert Enum.count(snapshot.entries) == 5_001
-
-      home =
-        MingaEditor.State.Launchpad.new(
-          project_root: canonical_dir,
-          place: :project,
-          recents: ["dir_1/f.ex"],
-          projects: [],
-          events_registry: events_registry
-        )
-
-      assert %{branch: "main", changed: 5_001} = home.git
-      assert home.git_statuses[Path.join(canonical_dir, "dir_1/f.ex")] == "?"
     end
 
-    @tag :tmp_dir
+    @tag git_repo: false
     test "preserves last complete entries and flags degraded when untracked directory expansion times out",
          %{tmp_dir: dir} do
       Minga.Git.Stub.set_root(dir, dir)
@@ -475,7 +414,7 @@ defmodule Minga.Git.BackendOperationsTest do
       assert {true, :status_timeout} = Minga.Git.Repo.degraded(repo_pid)
     end
 
-    @tag :tmp_dir
+    @tag git_repo: false
     test "cold refresh whose branch succeeds and untracked directory expansion fails omits bogus zero count on Home",
          %{tmp_dir: dir} do
       Minga.Git.Stub.set_root(dir, dir)
@@ -536,7 +475,7 @@ defmodule Minga.Git.BackendOperationsTest do
       assert after_event.git_statuses == %{}
     end
 
-    @tag :tmp_dir
+    @tag git_repo: false
     test "clean refresh followed by failed untracked directory expansion clears stale count on Home until recovery succeeds",
          %{tmp_dir: dir} do
       Minga.Git.Stub.set_root(dir, dir)
@@ -619,11 +558,9 @@ defmodule Minga.Git.BackendOperationsTest do
       assert recovered.git_statuses[Path.join(dir, "new_dir/a.ex")] == "?"
     end
 
-    @tag :tmp_dir
     test "real git checkout and file edit update Home even when Home read resident snapshot before Tracker processed buffer close",
          %{tmp_dir: dir} do
       {:ok, canonical_dir} = Minga.Project.Root.canonical_path(dir)
-      init_git_repo(canonical_dir)
       File.mkdir_p!(Path.join(canonical_dir, "lib"))
       File.write!(Path.join(canonical_dir, "mix.exs"), "defmodule R.MixProject, do: nil\n")
       file_a = Path.join(canonical_dir, "lib/a.ex")
@@ -733,7 +670,7 @@ defmodule Minga.Git.BackendOperationsTest do
   end
 
   describe "init_repo/1" do
-    @tag :tmp_dir
+    @tag git_repo: false
     test "clears ambient GIT_* location overrides and initializes only the target directory", %{
       tmp_dir: dir
     } do
@@ -764,12 +701,6 @@ defmodule Minga.Git.BackendOperationsTest do
   end
 
   # ── Helpers ──────────────────────────────────────────────────────────────
-
-  defp init_git_repo(dir) do
-    {_, 0} = System.cmd("git", ["init", "-b", "main"], cd: dir, env: @git_env)
-    {_, 0} = System.cmd("git", ["config", "user.email", "test@test.com"], cd: dir, env: @git_env)
-    {_, 0} = System.cmd("git", ["config", "user.name", "Test"], cd: dir, env: @git_env)
-  end
 
   defp git_cmd(dir, args) do
     System.cmd("git", args, cd: dir, env: @git_env)

@@ -69,8 +69,6 @@ pub enum Command {
     GuiWindowContent(hand::gui_window_content::GuiWindowContent),
     /// `gui_split_separators` (0x84).
     GuiSplitSeparators(hand::gui_split_separators::GuiSplitSeparators),
-    /// `gui_git_status` (0x85).
-    GuiGitStatus(messages::GuiGitStatus),
     /// `gui_agent_transcript` (0x86).
     GuiAgentTranscript(hand::gui_agent_transcript::GuiAgentTranscript),
     /// `gui_request` (0x87).
@@ -91,16 +89,10 @@ pub enum Command {
     GuiConfigState(hand::gui_config_state::GuiConfigState),
     /// `gui_notifications` (0x99).
     GuiNotifications(messages::GuiNotifications),
-    /// `gui_observatory` (0x9A).
-    GuiObservatory(hand::gui_observatory::GuiObservatory),
-    /// `gui_edit_timeline` (0x9B).
-    GuiEditTimeline(hand::gui_edit_timeline::GuiEditTimeline),
     /// `gui_extension_overlay` (0x9C).
     GuiExtensionOverlay(messages::GuiExtensionOverlay),
     /// `gui_search_state` (0x9E).
     GuiSearchState(messages::GuiSearchState),
-    /// `gui_sidebars` (0x9F).
-    GuiSidebars(hand::gui_sidebars::GuiSidebars),
     /// `gui_window_overlay_delta` (0xA0).
     GuiWindowOverlayDelta(hand::gui_window_overlay_delta::GuiWindowOverlayDelta),
     /// `gui_window_viewport_delta` (0xA1).
@@ -190,7 +182,6 @@ impl Command {
             Command::GuiMinibuffer(_) => opcodes::GUI_MINIBUFFER,
             Command::GuiWindowContent(_) => opcodes::GUI_WINDOW_CONTENT,
             Command::GuiSplitSeparators(_) => opcodes::GUI_SPLIT_SEPARATORS,
-            Command::GuiGitStatus(_) => opcodes::GUI_GIT_STATUS,
             Command::GuiAgentTranscript(_) => opcodes::GUI_AGENT_TRANSCRIPT,
             Command::GuiRequest(_) => opcodes::GUI_REQUEST,
             Command::ClipboardWrite(_) => opcodes::CLIPBOARD_WRITE,
@@ -201,11 +192,8 @@ impl Command {
             Command::GuiCursorAnimation(_) => opcodes::GUI_CURSOR_ANIMATION,
             Command::GuiConfigState(_) => opcodes::GUI_CONFIG_STATE,
             Command::GuiNotifications(_) => opcodes::GUI_NOTIFICATIONS,
-            Command::GuiObservatory(_) => opcodes::GUI_OBSERVATORY,
-            Command::GuiEditTimeline(_) => opcodes::GUI_EDIT_TIMELINE,
             Command::GuiExtensionOverlay(_) => opcodes::GUI_EXTENSION_OVERLAY,
             Command::GuiSearchState(_) => opcodes::GUI_SEARCH_STATE,
-            Command::GuiSidebars(_) => opcodes::GUI_SIDEBARS,
             Command::GuiWindowOverlayDelta(_) => opcodes::GUI_WINDOW_OVERLAY_DELTA,
             Command::GuiWindowViewportDelta(_) => opcodes::GUI_WINDOW_VIEWPORT_DELTA,
             Command::GuiWindowRowsDelta(_) => opcodes::GUI_WINDOW_ROWS_DELTA,
@@ -268,7 +256,6 @@ impl Command {
             Command::GuiMinibuffer(_) => "gui_minibuffer",
             Command::GuiWindowContent(_) => "gui_window_content",
             Command::GuiSplitSeparators(_) => "gui_split_separators",
-            Command::GuiGitStatus(_) => "gui_git_status",
             Command::GuiAgentTranscript(_) => "gui_agent_transcript",
             Command::GuiRequest(_) => "gui_request",
             Command::ClipboardWrite(_) => "clipboard_write",
@@ -279,11 +266,8 @@ impl Command {
             Command::GuiCursorAnimation(_) => "gui_cursor_animation",
             Command::GuiConfigState(_) => "gui_config_state",
             Command::GuiNotifications(_) => "gui_notifications",
-            Command::GuiObservatory(_) => "gui_observatory",
-            Command::GuiEditTimeline(_) => "gui_edit_timeline",
             Command::GuiExtensionOverlay(_) => "gui_extension_overlay",
             Command::GuiSearchState(_) => "gui_search_state",
-            Command::GuiSidebars(_) => "gui_sidebars",
             Command::GuiWindowOverlayDelta(_) => "gui_window_overlay_delta",
             Command::GuiWindowViewportDelta(_) => "gui_window_viewport_delta",
             Command::GuiWindowRowsDelta(_) => "gui_window_rows_delta",
@@ -322,9 +306,8 @@ macro_rules! schema_text_bytes {
     ($command:expr) => {
         match $command {
             $crate::Command::GuiCompletion(value) => value.items.iter().map(|entry| entry.label.len().saturating_add(entry.detail.len()).saturating_add(entry.id.len()).saturating_add(entry.source.len())).fold(0usize, usize::saturating_add).saturating_add(value.selected_item_id.len()),
-            $crate::Command::GuiPicker(value) => value.header.as_ref().map_or(0, |section| section.title.len()).saturating_add(value.query.as_ref().map_or(0, |section| section.text.len())).saturating_add(value.items.as_ref().map_or(0, |section| section.iter().map(|entry| entry.label.len().saturating_add(entry.description.len()).saturating_add(entry.annotation.len()).saturating_add(entry.status.len()).saturating_add(entry.group.len()).saturating_add(entry.subgroup.len())).fold(0usize, usize::saturating_add))).saturating_add(value.mode_prefix.as_ref().map_or(0, |section| section.text.len())).saturating_add(value.load_status.as_ref().map_or(0, |section| section.message.len())).saturating_add(value.empty.as_ref().map_or(0, |section| section.empty.glyph.len().saturating_add(section.empty.title.len()).saturating_add(section.empty.why.len()).saturating_add(section.empty.actions.iter().map(|entry| entry.id.len().saturating_add(entry.key.len()).saturating_add(entry.label.len())).fold(0usize, usize::saturating_add)).saturating_add(section.hints.iter().map(|entry| entry.keys.len().saturating_add(entry.word.len())).fold(0usize, usize::saturating_add)))).saturating_add(value.hints.as_ref().map_or(0, |section| section.iter().map(|entry| entry.keys.len().saturating_add(entry.word.len())).fold(0usize, usize::saturating_add))),
+            $crate::Command::GuiPicker(value) => value.header.as_ref().map_or(0, |section| section.title.len()).saturating_add(value.query.as_ref().map_or(0, |section| section.text.len())).saturating_add(value.items.as_ref().map_or(0, |section| section.iter().map(|entry| entry.label.len().saturating_add(entry.description.len()).saturating_add(entry.annotation.len()).saturating_add(entry.status.len()).saturating_add(entry.group.len()).saturating_add(entry.subgroup.len())).fold(0usize, usize::saturating_add))).saturating_add(value.mode_prefix.as_ref().map_or(0, |section| section.text.len())).saturating_add(value.load_status.as_ref().map_or(0, |section| section.message.len())).saturating_add(value.empty.as_ref().map_or(0, |section| section.empty.glyph.len().saturating_add(section.empty.title.len()).saturating_add(section.empty.why.len()).saturating_add(section.empty.actions.iter().map(|entry| entry.id.len().saturating_add(entry.key.len()).saturating_add(entry.label.len())).fold(0usize, usize::saturating_add)).saturating_add(section.hints.iter().map(|entry| entry.keys.len().saturating_add(entry.word.len())).fold(0usize, usize::saturating_add)))).saturating_add(value.hints.as_ref().map_or(0, |section| section.iter().map(|entry| entry.keys.len().saturating_add(entry.word.len())).fold(0usize, usize::saturating_add))).saturating_add(value.picker_presentation.as_ref().map_or(0, |section| section.placeholder.len())),
             $crate::Command::GuiGutter(value) => value.entries.as_ref().map_or(0, |section| section.iter().map(|entry| entry.sign_text.len()).fold(0usize, usize::saturating_add)).saturating_add(value.resident_overrides.as_ref().map_or(0, |section| section.iter().map(|entry| entry.sign_text.len()).fold(0usize, usize::saturating_add))).saturating_add(value.cursor_diagnostic.as_ref().map_or(0, |section| section.message.len())).saturating_add(value.authorship_labels.as_ref().map_or(0, |section| section.iter().map(|entry| entry.label.len()).fold(0usize, usize::saturating_add))),
-            $crate::Command::GuiGitStatus(value) => value.branch.len().saturating_add(value.entries.iter().map(|entry| entry.path.len()).fold(0usize, usize::saturating_add)).saturating_add(value.toast.message.len()).saturating_add(value.entry_base_path.len()).saturating_add(value.last_commit_message.len()).saturating_add(value.empty.glyph.len()).saturating_add(value.empty.title.len()).saturating_add(value.empty.why.len()).saturating_add(value.empty.actions.iter().map(|entry| entry.id.len().saturating_add(entry.key.len()).saturating_add(entry.label.len())).fold(0usize, usize::saturating_add)),
             $crate::Command::GuiNotifications(value) => value.notifications.iter().map(|entry| entry.id.len().saturating_add(entry.title.len()).saturating_add(entry.body.len()).saturating_add(entry.source.len()).saturating_add(entry.actions.iter().map(|entry| entry.id.len().saturating_add(entry.label.len()).saturating_add(entry.key.len())).fold(0usize, usize::saturating_add))).fold(0usize, usize::saturating_add),
             $crate::Command::GuiExtensionOverlay(value) => value.entries.iter().map(|entry| entry.extension.len().saturating_add(entry.overlay_id.len()).saturating_add(entry.content.len())).fold(0usize, usize::saturating_add),
             $crate::Command::GuiSearchState(value) => value.query.len(),
@@ -406,7 +389,6 @@ pub fn decode_command(packet: &[u8], offset: usize) -> Result<(Command, usize), 
         opcodes::GUI_MINIBUFFER => decode_gui_minibuffer_command(packet, offset, opcode),
         opcodes::GUI_WINDOW_CONTENT => decode_gui_window_content_command(packet, offset, opcode),
         opcodes::GUI_SPLIT_SEPARATORS => decode_gui_split_separators_command(packet, offset, opcode),
-        opcodes::GUI_GIT_STATUS => decode_gui_git_status_command(packet, offset, opcode),
         opcodes::GUI_AGENT_TRANSCRIPT => decode_gui_agent_transcript_command(packet, offset, opcode),
         opcodes::GUI_REQUEST => decode_gui_request_command(packet, offset, opcode),
         opcodes::CLIPBOARD_WRITE => decode_clipboard_write_command(packet, offset, opcode),
@@ -417,11 +399,8 @@ pub fn decode_command(packet: &[u8], offset: usize) -> Result<(Command, usize), 
         opcodes::GUI_CURSOR_ANIMATION => decode_gui_cursor_animation_command(packet, offset, opcode),
         opcodes::GUI_CONFIG_STATE => decode_gui_config_state_command(packet, offset, opcode),
         opcodes::GUI_NOTIFICATIONS => decode_gui_notifications_command(packet, offset, opcode),
-        opcodes::GUI_OBSERVATORY => decode_gui_observatory_command(packet, offset, opcode),
-        opcodes::GUI_EDIT_TIMELINE => decode_gui_edit_timeline_command(packet, offset, opcode),
         opcodes::GUI_EXTENSION_OVERLAY => decode_gui_extension_overlay_command(packet, offset, opcode),
         opcodes::GUI_SEARCH_STATE => decode_gui_search_state_command(packet, offset, opcode),
-        opcodes::GUI_SIDEBARS => decode_gui_sidebars_command(packet, offset, opcode),
         opcodes::GUI_WINDOW_OVERLAY_DELTA => decode_gui_window_overlay_delta_command(packet, offset, opcode),
         opcodes::GUI_WINDOW_VIEWPORT_DELTA => decode_gui_window_viewport_delta_command(packet, offset, opcode),
         opcodes::GUI_WINDOW_ROWS_DELTA => decode_gui_window_rows_delta_command(packet, offset, opcode),
@@ -877,18 +856,6 @@ fn decode_gui_split_separators_command(packet: &[u8], offset: usize, opcode: u8)
     }
 }
 
-/// Decodes the `gui_git_status` command whose opcode byte is at `offset` in `packet`.
-fn decode_gui_git_status_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
-    let mut body = Cursor {
-        bytes: packet,
-        pos: offset + 1,
-    };
-    match decode::decode_gui_git_status(&mut body) {
-        Ok(message) => Ok((Command::GuiGitStatus(message), body.pos)),
-        Err(kind) => Err(fail(opcode, body.pos, kind)),
-    }
-}
-
 /// Decodes the `gui_agent_transcript` command whose opcode byte is at `offset` in `packet`.
 fn decode_gui_agent_transcript_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
     let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
@@ -1049,38 +1016,6 @@ fn decode_gui_notifications_command(packet: &[u8], offset: usize, opcode: u8) ->
     }
 }
 
-/// Decodes the `gui_observatory` command whose opcode byte is at `offset` in `packet`.
-fn decode_gui_observatory_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
-    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let mut body = Cursor {
-        bytes: &packet[..end],
-        pos: offset + 5,
-    };
-    match hand::gui_observatory::decode(&mut body) {
-        Ok(message) => finish(Command::GuiObservatory(message), opcode, &body),
-        Err(kind) => Err(fail(opcode, body.pos, kind)),
-    }
-}
-
-/// Decodes the `gui_edit_timeline` command whose opcode byte is at `offset` in `packet`.
-fn decode_gui_edit_timeline_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
-    let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let mut body = Cursor {
-        bytes: &packet[..end],
-        pos: offset + 3,
-    };
-    match hand::gui_edit_timeline::decode(&mut body) {
-        Ok(message) => finish(Command::GuiEditTimeline(message), opcode, &body),
-        Err(kind) => Err(fail(opcode, body.pos, kind)),
-    }
-}
-
 /// Decodes the `gui_extension_overlay` command whose opcode byte is at `offset` in `packet`.
 fn decode_gui_extension_overlay_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
     let end = match framing::known_end(packet, offset, opcode, Framing::Len16) {
@@ -1109,22 +1044,6 @@ fn decode_gui_search_state_command(packet: &[u8], offset: usize, opcode: u8) -> 
     };
     match decode::decode_gui_search_state(&mut body) {
         Ok(message) => finish(Command::GuiSearchState(message), opcode, &body),
-        Err(kind) => Err(fail(opcode, body.pos, kind)),
-    }
-}
-
-/// Decodes the `gui_sidebars` command whose opcode byte is at `offset` in `packet`.
-fn decode_gui_sidebars_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
-    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let mut body = Cursor {
-        bytes: &packet[..end],
-        pos: offset + 5,
-    };
-    match hand::gui_sidebars::decode(&mut body) {
-        Ok(message) => finish(Command::GuiSidebars(message), opcode, &body),
         Err(kind) => Err(fail(opcode, body.pos, kind)),
     }
 }
@@ -1674,16 +1593,6 @@ pub fn command_end(packet: &[u8], offset: usize) -> Result<usize, DecodeError> {
                 Err(kind) => Err(fail(opcode, body.pos, kind)),
             }
         }
-        opcodes::GUI_GIT_STATUS => {
-            let mut body = Cursor {
-                bytes: packet,
-                pos: offset + 1,
-            };
-            match decode::decode_gui_git_status(&mut body) {
-                Ok(_) => Ok(body.pos),
-                Err(kind) => Err(fail(opcode, body.pos, kind)),
-            }
-        }
         opcodes::GUI_WINDOW_OVERLAY_DELTA => {
             let mut body = Cursor {
                 bytes: packet,
@@ -1754,13 +1663,6 @@ pub fn encode_command(command: &Command, out: &mut Vec<u8>) -> Result<(), Encode
         Command::GuiGutter(message) => {
             out.push(opcode);
             if encode::encode_gui_gutter(message, out).is_err() {
-                return Err(too_large(opcode, out.len()));
-            }
-            Ok(())
-        }
-        Command::GuiGitStatus(message) => {
-            out.push(opcode);
-            if encode::encode_gui_git_status(message, out).is_err() {
                 return Err(too_large(opcode, out.len()));
             }
             Ok(())

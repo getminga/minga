@@ -99,8 +99,10 @@ public struct GUIDisplayColumnMap: Sendable {
             || (value >= 0x20D0 && value <= 0x20FF) || (value >= 0xFE20 && value <= 0xFE2F)
             || value == 0x200B || value == 0x200C || value == 0x200D || value == 0xFEFF
             || (value >= 0xFE00 && value <= 0xFE0F) || (value >= 0xE0100 && value <= 0xE01EF) { return 0 }
+        // CJK Extension B ends at U+2A6DF; extensions C–F are contiguous from U+2A700.
         if (value >= 0x4E00 && value <= 0x9FFF) || (value >= 0x3400 && value <= 0x4DBF)
-            || (value >= 0x20000 && value <= 0x2EBEF) || (value >= 0x30000 && value <= 0x3134F)
+            || (value >= 0x20000 && value <= 0x2A6DF) || (value >= 0x2A700 && value <= 0x2EBEF)
+            || (value >= 0x30000 && value <= 0x3134F)
             || (value >= 0xF900 && value <= 0xFAFF) || (value >= 0x2F800 && value <= 0x2FA1F)
             || (value >= 0xAC00 && value <= 0xD7AF) || (value >= 0x2E80 && value <= 0x33FF)
             || (value >= 0xFE30 && value <= 0xFE6F) || (value >= 0xFF01 && value <= 0xFF60)

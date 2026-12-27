@@ -6,6 +6,8 @@ defmodule MingaAgent.SessionApprovalTest do
   alias MingaAgent.ToolApproval.Public
   alias MingaAgent.ToolApproval.Target
 
+  @moduletag share_session_artifacts: true
+
   describe "tool approval" do
     test "ToolApproval event stores pending approval and broadcasts" do
       session =

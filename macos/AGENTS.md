@@ -119,7 +119,7 @@ Preserve input method composition when changing the resolver or policy. The shar
 
 ## Chrome tokens
 
-Use the frontend scales in `Sources/Views/Shared/ChromeTokens.swift` instead of inventing a padding, gap, font size, or corner radius. They describe chrome, not editor cells. They do not read the theme, protocol state, or editor font.
+Use `Spacing`, `Radius`, and `Typography` instead of inventing a padding, gap, font size, or corner radius. `../docs/design_tokens.toml` is the source for the scales and the measurements shared with GTK; `mix codegen` refreshes both frontends. `Sources/Views/Shared/ChromeTokens.swift` keeps native font helpers and macOS-only metrics. These scales describe chrome, not editor cells.
 
 ### Spacing
 
@@ -173,7 +173,7 @@ The symbol and heading extensions preserve existing intentional sizes. Do not sh
 
 `ChromeTokenGuardrailTests` scans `Sources/Views` for numeric literals anywhere inside balanced `.padding(...)`, `spacing:`, `.font(.system(size:...))`, and `cornerRadius` arguments. Ternaries, arithmetic, and nested wrappers do not bypass it. Metric constants are scanned through complete balanced initializers, including conditional result branches and multiline wrappers. Named `CGFloat` padding/spacing/inset/radius parameters retain their external call labels even when their internal names differ. The only allowed numeric token in guarded arguments is `0`, meaning no spacing. The migration allowlist is empty, and a stale or unexplained entry fails.
 
-`Views/Editor` and `EditorScrollTrack.Metrics` are excluded. `ChromeTokens.swift` is the constant owner, not a consuming view. Frames, row heights, line spacing, editor-cell sizing, and scroll-track geometry keep their own metrics. For runtime layout, retain the arithmetic and replace point-valued offsets with tokens; counts and dimensionless ratios are not spacing steps.
+`Views/Editor` and `EditorScrollTrack.Metrics` are excluded. `ChromeTokens.swift` and `ChromeMetrics.generated.swift` own metrics rather than consuming them. Frames, row heights, line spacing, editor-cell sizing, and scroll-track geometry keep their own metrics. For runtime layout, retain the arithmetic and replace point-valued offsets with tokens; counts and dimensionless ratios are not spacing steps.
 
 On macOS with the pinned Xcode/XcodeGen and generated protocol sources, run `scripts/preview.sh --all` to capture every name in `PreviewRegistry.swift`. The command creates its ignored snapshot output directory and prints each generated image path; set `PREVIEW_OUTPUT_DIR` to choose another destination. One named preview still works. Extend a scale only with an intent and a before/after preview, rather than adding a literal or a per-view wrapper constant.
 
@@ -189,7 +189,7 @@ The base must compile on the pinned SDK before its pixels can be compared. Use i
 
 The [local Storyboard check](../docs/design/storyboard.md#run-storyboard-on-a-mac) draws the macOS scenarios before opening a PR that affects them. PreviewHost's storyboard mode (`PreviewRegistry+Storyboard.swift`) replays the packets the BEAM recorded for a scenario through the production decoder, `CommandDispatcher`, `ContentView` and Metal editor, captures the window, and exports every view tagged with `.anatomyPart("surface.part", text:, font:)`. The layout audit measures the exported frames, text and text baselines in window points against `docs/design/anatomy.md`. It also carries the inks sampled from the captured pixels under the Act menu's text parts and a closed fold's capsule and count (`PreviewRegistry+StoryboardPixels.swift`), which the audit uses to check that those parts drew visible text.
 
-Tag each part a surface's anatomy names, with the anatomy's words (`whichKey.entryKey`, `modeline.segment`), on the view whose frame is the part. In the app the modifier changes nothing; it records only while `AnatomyPartRecorder.shared` is set. A new chrome surface is not done until its parts are tagged.
+Tag each part a surface's anatomy names, with the anatomy's words (`whichKey.entryKey`, `modeline.segment`), on the view whose frame is the part. The modifier changes nothing unless the host provides an `AnatomyPartRecorder` in the SwiftUI environment. Storyboard, driven windows and layout tests each supply their own recorder. A new chrome surface is not done until its parts are tagged.
 
 When designing or polishing a surface, follow [docs/design/style_guide.md](../docs/design/style_guide.md) alongside `docs/design/anatomy.md`. Never branch visual contrast on `@Environment(\.colorScheme)` because Storyboard renders light themes such as Catppuccin Latte while the host Mac may be in Dark Mode; compute luminance from the active `ThemeColors` surface slot instead. Before opening any UI PR, render the target board to a gitignored PNG with `python3 design/tools/storyboard/review.py board <board>` and inspect the rendered AstroDark, Catppuccin Frappé, and Catppuccin Latte Storyboard PNGs yourself (`audit.py` proves layout bounds, not visual proportion or craft).
 
@@ -320,15 +320,16 @@ Run the native checks with `scripts/test_macos_unit`. The test scheme builds the
 
 Run the native unit entrypoint from the repository root after generating the Xcode project.
 The `MingaUnitTests` scheme builds `MingaTests` bare and `MingaHostedTests` hosted by `MingaTestHost` in one `xcodebuild build-for-testing` pass and verifies both targets with one `-showBuildSettings -json` probe.
-The canonical script then runs `ordinary` (`MingaTests`), `focus-policy` (`MingaHostedTests/EditorFocusPolicyTests`, all 14 policy functions), and `focus-replay` (`MingaHostedTests/FocusReplayWindowTests`) in separate processes via `test-without-building` from pinned copies of the current `.xctestrun` plan.
+The canonical script runs `ordinary` and `isolated-layout` side by side with separate pinned plans and results from the same build. Only the audited layout suites use in-process parallelism; they must not activate the application, change the key window, or touch the system clipboard. New suites run in `ordinary` by default.
+After both bare runners finish, the script runs `focus-policy` (`MingaHostedTests/EditorFocusPolicyTests`, all 14 policy functions), then `focus-replay` (`MingaHostedTests/FocusReplayWindowTests`) via `test-without-building` from pinned copies of the current `.xctestrun` plan.
 Only accepted policy execution authorizes production-window focus replay in a separate process from a replay copy of that same input, with its original product root bound and suite selectors explicit.
 The host owns AppKit launch and its normal event loop, never production startup or responder policy.
 Query settings with `build-for-testing -showBuildSettings -json`, not the default build graph that omits testing-only targets.
 For this scheme, require the observed format-1 multi-target plan containing bare `MingaTests` and hosted `MingaHostedTests` with application-bundle `TestHostPath` pointing to `MingaTestHost.app`; do not infer the plan host path from the executable-valued build setting.
 Require resolved product/loader settings and actual runtime identity, not merely requested flags.
 Keep the unit build receipt and raw pre/post plan receipts; failed builds and missing, ambiguous, stale, or wrong-mode plans leave dependent runners explicitly unexecuted.
-CI repeats the canonical unit lifecycle without clearing DerivedData and retains `conformance-pixel-evidence/unit-bundle/warm/results.json` to prove warm incremental reuse across both bare and hosted targets.
-Preserve aggregate failure when ordinary tests fail, even if later focused diagnostics pass.
+The scheduled evidence workflow runs the complete native gate once, then rebuilds without clearing DerivedData and verifies one named test in each of the bare and hosted bundles. The actual warm executions are recorded under `runs.warm-unit` in `conformance-pixel-evidence/evidence.json`.
+Preserve aggregate failure when either bare action fails, even if later focused diagnostics pass.
 Keep production `Minga.app` out of `TEST_HOST` and preserve its deep-codesigning safeguard.
 Native-field AX replay requires application focus to equal the exact `field.cell` and `cell.controlView` to equal that production field; the shared field editor remains the separate responder assertion.
 Use `--output-dir PATH` to retain the actual result summaries, test trees, logs, and `.xcresult` bundles.

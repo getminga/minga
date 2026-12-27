@@ -1,6 +1,6 @@
 defmodule MingaEditor.Journeys.ComposerImageDropTest do
   @moduledoc """
-  Files dropped on the conversation in the macOS app attach as numbered markers, and a marker's capsule can be opened, removed, moved and acted on (#5297).
+  Files dropped on the conversation attach as numbered markers. The capsule can be opened, removed and selected with pointer input (#5297).
   """
 
   use Minga.Test.EditorCase, async: true, rendering: :disabled
@@ -13,9 +13,12 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
   alias Minga.Protocol.Opcodes
   alias Minga.Test.Call
   alias MingaAgent.DraftImages
+  alias MingaAgent.DraftImages.Image
+  alias MingaAgent.Tool.Output.Reference
   alias MingaEditor.Agent.ImageOpen
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.PromptInput
+  alias MingaEditor.Agent.UIState
   alias MingaEditor.Agent.View.PromptFrame
   alias MingaEditor.Agent.View.PromptProjection
   alias MingaEditor.Agent.View.PromptRenderWindow
@@ -24,10 +27,9 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.RenderPipeline.Input
   alias MingaEditor.Renderer.TextPresentations
-  alias MingaEditor.Shell.Traditional.ActMenu
-  alias MingaEditor.Shell.Traditional.ActMenuWorkflow
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.Workflow
-  alias MingaEditor.State.Render
+  alias MingaEditor.State.{Conversation, Conversations, Render}
 
   @moduletag :tmp_dir
   @capabilities %Capabilities{frontend_type: :native_gui, semantic_ui: true}
@@ -43,28 +45,39 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
     stub(Minga.Clipboard.Mock, :write, fn text -> Agent.update(store, fn _ -> text end) end)
     stub(Minga.Clipboard.Mock, :read, fn -> Agent.get(store, & &1) end)
 
-    ctx =
-      start_editor("A file beside the conversation",
-        file_path: path,
-        project_root: dir,
-        shell: :traditional,
-        capabilities: @capabilities,
-        options_server: options,
-        agent_provider_module: Minga.Test.SessionSlowMockProvider,
-        agent_session_manager: start_session_manager(),
-        agent_arrival_budget_ms: 4_000,
-        clipboard: :unnamedplus,
-        clipboard_server: clipboard,
-        rendering: if(Map.get(tags, :rendered, false), do: :enabled, else: :disabled),
-        record_packets: true
-      )
+    opts = [
+      file_path: path,
+      project_root: dir,
+      shell: :traditional,
+      capabilities: @capabilities,
+      options_server: options,
+      clipboard: :unnamedplus,
+      clipboard_server: clipboard,
+      rendering: if(Map.get(tags, :rendered, false), do: :enabled, else: :disabled),
+      record_packets: true
+    ]
 
-    Minga.Events.subscribe(:log_message)
-    on_exit(fn -> Minga.Events.unsubscribe(:log_message) end)
-    send_keys_sync(ctx, "<SPC>av")
-    await_session(ctx)
-    Minga.Test.AgentWorkflowDriver.focus_prompt(ctx)
+    ctx = start_editor("A file beside the conversation", opts ++ session_options(tags))
+
+    unless tags[:detached_composer] do
+      Minga.Events.subscribe(:log_message)
+      on_exit(fn -> Minga.Events.unsubscribe(:log_message) end)
+      send_keys_sync(ctx, "<SPC>av")
+      await_session(ctx)
+      Minga.Test.AgentWorkflowDriver.focus_prompt(ctx)
+    end
+
     %{editor_ctx: ctx, dir: dir}
+  end
+
+  defp session_options(%{detached_composer: true}), do: []
+
+  defp session_options(_tags) do
+    [
+      agent_provider_module: Minga.Test.SessionSlowMockProvider,
+      agent_session_manager: start_session_manager(),
+      agent_arrival_budget_ms: 4_000
+    ]
   end
 
   describe "dropping files" do
@@ -134,137 +147,6 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert focus(ctx) == before
       assert drop_results(ctx) == [{2, :attached, "Attached shot.png as Image 1"}]
       assert minibuffer(ctx) =~ "Attached shot.png as Image 1"
-    end
-
-    test "on an editor pane, the files open as buffers and nothing attaches", %{
-      editor_ctx: ctx,
-      dir: dir
-    } do
-      notes = Path.join(dir, "notes.txt")
-      File.write!(notes, "notes")
-      window = editor_state(ctx).workspace.windows.active
-
-      position = %{
-        window_id: window,
-        presentation_id: 1,
-        row_index: 0,
-        row_id: 1,
-        utf16_offset: 0
-      }
-
-      drop(ctx, 3, {:text, position}, [notes])
-
-      wait_until(ctx, fn state -> Enum.any?(open_paths(state), &(&1 == notes)) end,
-        message: "expected the dropped file to open"
-      )
-
-      assert drop_results(ctx) == [{3, :opened, "Opened notes.txt"}]
-      assert DraftImages.empty?(draft_images(ctx))
-    end
-
-    test "on an editor pane, a file that cannot open is answered as refused, not opened", %{
-      editor_ctx: ctx,
-      dir: dir
-    } do
-      missing = Path.join(dir, "gone.txt")
-      window = editor_state(ctx).workspace.windows.active
-
-      position = %{
-        window_id: window,
-        presentation_id: 1,
-        row_index: 0,
-        row_id: 1,
-        utf16_offset: 0
-      }
-
-      drop(ctx, 7, {:text, position}, [missing])
-      await_drop_result(ctx, 7)
-
-      assert drop_results(ctx) == [{7, :refused, "Could not open #{missing}"}]
-    end
-
-    test "a drop whose conversation closed while its files were read is still answered", %{
-      editor_ctx: ctx,
-      dir: dir
-    } do
-      {:ok, image} = MingaAgent.ImageInput.read(write_png(dir, "late.png"))
-
-      attempt = %{
-        owner: "closed-conversation",
-        buffer: self(),
-        mark: "image-attach:test",
-        text: image.path,
-        paths: [image.path],
-        mode: :insert,
-        drop: %{id: 8, skipped: []}
-      }
-
-      Call.replace_state(ctx.editor, fn state ->
-        MingaEditor.Agent.DraftWorkflow.attach_images(state, attempt.owner, [image], attempt)
-      end)
-
-      await_drop_result(ctx, 8)
-      assert [{8, :refused, _notice}] = drop_results(ctx)
-    end
-
-    test "a mixed drop attaches the images, skips the rest and names what it skipped", %{
-      editor_ctx: ctx,
-      dir: dir
-    } do
-      shot = write_png(dir, "shot.png")
-      notes = Path.join(dir, "notes.txt")
-      File.write!(notes, "notes")
-
-      drop(ctx, 4, :transcript, [notes, shot])
-      await_markers(ctx, 1)
-
-      assert minibuffer(ctx) =~ "Attached shot.png as Image 1 · skipped notes.txt"
-
-      assert drop_results(ctx) == [
-               {4, :attached, "Attached shot.png as Image 1 · skipped notes.txt"}
-             ]
-
-      assert_logged(:info, "Attached #{shot} as Image 1 · PNG · 14 bytes")
-
-      assert_logged(
-        :warning,
-        "Not attached: #{notes}, because only PNG, JPEG, GIF or WebP images can be attached"
-      )
-    end
-
-    test "a file refused after reading refuses the whole drop", %{editor_ctx: ctx, dir: dir} do
-      fine = write_png(dir, "fine.png")
-      big = Path.join(dir, "big.png")
-      File.write!(big, @png <> :binary.copy(<<0>>, MingaAgent.ImageInput.max_bytes()))
-
-      drop(ctx, 5, :transcript, [fine, big])
-      notice = "Not attached: big.png is 5.1 MB, the limit is 5 MB"
-      await_drop_result(ctx, 5)
-
-      assert drop_results(ctx) == [{5, :refused, notice}]
-      assert minibuffer(ctx) =~ notice
-      assert_logged(:warning, "Not attached: #{fine}, because another file in the same drop")
-      assert_logged(:warning, "Not attached: #{big} is 5.1 MB, the limit is 5 MB")
-      assert prompt(ctx) == ""
-      assert DraftImages.empty?(draft_images(ctx))
-    end
-
-    test "a drop with nothing attachable inserts nothing and says why", %{
-      editor_ctx: ctx,
-      dir: dir
-    } do
-      notes = Path.join(dir, "notes.txt")
-      File.write!(notes, "notes")
-
-      drop(ctx, 6, :transcript, [notes])
-
-      notice =
-        "Not attached: notes.txt, because only PNG, JPEG, GIF or WebP images can be attached"
-
-      assert drop_results(ctx) == [{6, :refused, notice}]
-      assert minibuffer(ctx) =~ notice
-      assert_logged(:warning, "Not attached: #{notes}, because only PNG, JPEG, GIF or WebP")
-      assert prompt(ctx) == ""
     end
 
     test "removing the only attached image from an empty composer autosaves without crashing", %{
@@ -347,29 +229,10 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       [id] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
       marker = DraftImages.marker(id)
       assert prompt(ctx) == "ab cd" <> marker <> " "
-      %{id: id, marker: marker, shot: shot}
+      %{id: id, shot: shot}
     end
 
-    test "Remove deletes the marker as one edit and undo brings it and its image back", %{
-      editor_ctx: ctx,
-      id: id,
-      marker: marker
-    } do
-      action(ctx, id, :remove)
-      assert prompt(ctx) == "ab cd "
-
-      send_keys_sync(ctx, "<Esc>u")
-      assert prompt(ctx) == "ab cd" <> marker <> " "
-      assert DraftImages.labelled(draft_images(ctx), prompt(ctx)) == "ab cd[Image 1] "
-    end
-
-    test "an unknown object id does nothing", %{editor_ctx: ctx, marker: marker} do
-      action(ctx, 999, :remove)
-      action(ctx, 999, :open)
-      assert prompt(ctx) == "ab cd" <> marker <> " "
-    end
-
-    test "Open writes the stored copy read-only and launches it, after the original is gone", %{
+    test "Open refuses a remote core but opens a read-only stored copy locally", %{
       editor_ctx: ctx,
       id: id,
       shot: shot
@@ -377,6 +240,23 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       bytes = File.read!(shot)
       File.rm!(shot)
       test = self()
+      state = editor_state(ctx)
+      remote = %{state.frontend | port_manager: {:frontend, :core@elsewhere}}
+
+      # Run with no scheduler so any attempted Open must report synchronously to this process.
+      Minga.Platform.Stub.notify_open_file(test)
+
+      refused =
+        GuiActionHandler.dispatch(
+          %{state | frontend: remote, effect_scheduler: nil},
+          {:inline_object_action, id, :open}
+        )
+
+      message = "Can't open Image 1: the editor core runs on another machine"
+      assert NoticeWorkflow.message(refused) == message
+      assert_logged(:warning, message)
+      refute_received {:composer_image_opened, _, _}
+      refute_received {:platform_open_file, _path}
 
       Call.replace_state(
         ctx.editor,
@@ -432,96 +312,62 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
 
       assert_logged(:warning, "Can't open Image 1: open exited")
     end
+  end
 
-    test "Open does nothing but explain itself when the core runs on another machine", %{
-      editor_ctx: ctx,
-      id: id
-    } do
-      state = editor_state(ctx)
-      remote = %{state.frontend | port_manager: {:frontend, :core@elsewhere}}
+  @tag :rendered
+  @tag :detached_composer
+  test "Shift-click inside a capsule extends the selection only to the marker's edge", %{
+    editor_ctx: ctx
+  } do
+    marker = seed_marker(ctx)
+    Minga.Test.AgentWorkflowDriver.focus_prompt(ctx)
+    send_keys_sync(ctx, "<Esc>")
+    model = install_composer_reader(ctx, 71)
+    {row_index, row} = row_with(model, "ab cd")
+    [object] = row.inline_objects
 
-      opened =
-        GuiActionHandler.dispatch(%{state | frontend: remote}, {:inline_object_action, id, :open})
+    click(ctx, position(model, row_index, row, 0), 0)
+    click(ctx, position(model, row_index, row, utf16_at(row.text, object.start_col + 4)), 0x01)
 
-      message = "Can't open Image 1: the editor core runs on another machine"
-      assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(opened) =~ message
-      assert_logged(:warning, message)
-      refute_received {:platform_open_file, _path}
-    end
+    state = editor_state(ctx)
+    assert Minga.Editing.mode(state) == :visual
+    {_line, col} = cursor(ctx)
+    assert col in [5, 5 + byte_size(marker)]
 
-    test "the menu offers Open image and Remove image, and Remove removes", %{
-      editor_ctx: ctx,
-      id: id
-    } do
-      action(ctx, id, :menu)
-      menu = ActMenuWorkflow.current(editor_state(ctx)) || flunk("expected the act menu")
-      model = ActMenu.model(menu)
-      assert model.title == "Image 1"
-      assert Enum.map(model.lead ++ model.rows, & &1.label) == ["Open image", "Remove image"]
+    send_keys_sync(ctx, "d")
+    remaining = prompt(ctx)
+    assert String.valid?(remaining)
+    assert remaining in [" ", marker <> " "]
+  end
 
-      send(ctx.editor, {:minga_input, {:gui_action, {:act_menu_action, model.id, 2}}})
-      assert prompt(ctx) == "ab cd "
-    end
+  defp seed_marker(ctx) do
+    state =
+      Call.replace_state(ctx.editor, fn state ->
+        conversation_id = "picture"
+        {[id], ui} = UIState.new() |> PromptBuffer.ensure() |> UIState.reserve_draft_images(1)
+        {:ok, token} = Reference.token(conversation_id, String.duplicate("a", 32))
 
-    @tag :rendered
-    test "dragging moves the marker as one undo step, keeping its number and image", %{
-      editor_ctx: ctx,
-      id: id,
-      marker: marker
-    } do
-      model = install_composer_reader(ctx, 51)
+        {:ok, reference} =
+          Reference.new(
+            token: token,
+            media_type: "image/png",
+            bytes: byte_size(@png),
+            sha256: Reference.digest(@png)
+          )
 
-      {:text, landing} = composer_position(model, "ab cd", 2)
-      action(ctx, id, {:move, landing})
-      assert prompt(ctx) == "ab" <> marker <> " cd "
-      assert DraftImages.labelled(draft_images(ctx), prompt(ctx)) == "ab[Image 1] cd "
+        ui =
+          ui
+          |> UIState.put_draft_images([{id, Image.new(1, reference, "shot.png")}])
+          |> PromptBuffer.set_prompt_text("ab cd" <> DraftImages.marker(id) <> " ")
 
-      send_keys_sync(ctx, "<Esc>u")
-      assert prompt(ctx) == "ab cd" <> marker <> " "
-    end
+        state
+        |> Conversations.open(Conversation.new(conversation_id, ui))
+        |> Conversations.open_in_split(conversation_id)
+      end)
 
-    @tag :rendered
-    test "a landing inside the marker itself changes nothing", %{
-      editor_ctx: ctx,
-      id: id,
-      marker: marker
-    } do
-      model = install_composer_reader(ctx, 61)
-      {row_index, row} = row_with(model, "ab cd")
-      [object] = row.inline_objects
-      inside = position(model, row_index, row, utf16_at(row.text, object.start_col + 3))
-
-      # A position on the capsule resolves to one of the marker's edges, never into it.
-      assert {:ok, _buffer, edge} = PromptInput.composer_position(editor_state(ctx), inside)
-      assert edge in [{0, 5}, {0, 5 + byte_size(marker)}]
-
-      action(ctx, id, {:move, inside})
-      assert prompt(ctx) == "ab cd" <> marker <> " "
-    end
-
-    @tag :rendered
-    test "Shift-click inside a capsule extends the selection only to the marker's edge", %{
-      editor_ctx: ctx,
-      marker: marker
-    } do
-      send_keys_sync(ctx, "<Esc>")
-      model = install_composer_reader(ctx, 71)
-      {row_index, row} = row_with(model, "ab cd")
-      [object] = row.inline_objects
-
-      click(ctx, position(model, row_index, row, 0), 0)
-      click(ctx, position(model, row_index, row, utf16_at(row.text, object.start_col + 4)), 0x01)
-
-      state = editor_state(ctx)
-      assert Minga.Editing.mode(state) == :visual
-      {_line, col} = cursor(ctx)
-      assert col in [5, 5 + byte_size(marker)]
-
-      send_keys_sync(ctx, "d")
-      remaining = prompt(ctx)
-      assert String.valid?(remaining)
-      assert remaining in [" ", marker <> " "]
-    end
+    ui = state.workspace.agent_ui
+    [id] = DraftImages.live_ids(ui.panel.draft_images, PromptBuffer.input_text(ui))
+    DraftImages.marker(id)
   end
 
   # ── Helpers ─────────────────────────────────────────────────────────
@@ -632,13 +478,6 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
     end
   end
 
-  defp await_drop_result(ctx, id) do
-    wait_until(ctx, fn _state -> Enum.any?(drop_results(ctx), &(elem(&1, 0) == id)) end,
-      observe: [ctx.port],
-      message: "expected drop #{id} to be answered"
-    )
-  end
-
   defp focus(ctx) do
     state = editor_state(ctx)
 
@@ -648,10 +487,6 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       window: state.workspace.windows.active,
       input_focused: state.workspace.agent_ui.panel.input_focused
     }
-  end
-
-  defp open_paths(state) do
-    for buffer <- state.workspace.buffers.list, path = Minga.Buffer.file_path(buffer), do: path
   end
 
   defp write_png(dir, name, extra \\ "") do

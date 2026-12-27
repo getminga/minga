@@ -51,12 +51,12 @@ fn read_extension_overlay_shape(cursor: &mut Cursor<'_>) -> Result<ExtensionOver
     }
 }
 
-fn read_git_file_status(cursor: &mut Cursor<'_>) -> Result<GitFileStatus, ErrorKind> {
+fn read_gui_picker_label_style(cursor: &mut Cursor<'_>) -> Result<GuiPickerLabelStyle, ErrorKind> {
     let raw = match cursor.read_u8() {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    match GitFileStatus::from_wire(raw) {
+    match GuiPickerLabelStyle::from_wire(raw) {
         Some(v) => Ok(v),
         None => {
             cursor.pos -= 1;
@@ -65,40 +65,12 @@ fn read_git_file_status(cursor: &mut Cursor<'_>) -> Result<GitFileStatus, ErrorK
     }
 }
 
-fn read_git_repo_state(cursor: &mut Cursor<'_>) -> Result<GitRepoState, ErrorKind> {
+fn read_gui_picker_row_layout(cursor: &mut Cursor<'_>) -> Result<GuiPickerRowLayout, ErrorKind> {
     let raw = match cursor.read_u8() {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    match GitRepoState::from_wire(raw) {
-        Some(v) => Ok(v),
-        None => {
-            cursor.pos -= 1;
-            Err(ErrorKind::UnknownEnumValue)
-        }
-    }
-}
-
-fn read_git_toast_action(cursor: &mut Cursor<'_>) -> Result<GitToastAction, ErrorKind> {
-    let raw = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    match GitToastAction::from_wire(raw) {
-        Some(v) => Ok(v),
-        None => {
-            cursor.pos -= 1;
-            Err(ErrorKind::UnknownEnumValue)
-        }
-    }
-}
-
-fn read_git_toast_level(cursor: &mut Cursor<'_>) -> Result<GitToastLevel, ErrorKind> {
-    let raw = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    match GitToastLevel::from_wire(raw) {
+    match GuiPickerRowLayout::from_wire(raw) {
         Some(v) => Ok(v),
         None => {
             cursor.pos -= 1;
@@ -695,26 +667,6 @@ fn read_array_u16_document_highlight(cursor: &mut Cursor<'_>) -> Result<Vec<Docu
     let mut index = 0;
     while index < count {
         match decode_document_highlight(cursor) {
-            Ok(v) => items.push(v),
-            Err(e) => return Err(e),
-        }
-        index += 1;
-    }
-    Ok(items)
-}
-
-fn read_array_u16_git_status_entry(cursor: &mut Cursor<'_>) -> Result<Vec<GitStatusEntry>, ErrorKind> {
-    let count = match cursor.read_u16() {
-        Ok(v) => v as usize,
-        Err(e) => return Err(e),
-    };
-    if count > cursor.remaining() / 8 {
-        return Err(ErrorKind::CountExceedsWindow);
-    }
-    let mut items = Vec::new();
-    let mut index = 0;
-    while index < count {
-        match decode_git_status_entry(cursor) {
             Ok(v) => items.push(v),
             Err(e) => return Err(e),
         }
@@ -1475,46 +1427,6 @@ fn read_array_u8_composer_hint(cursor: &mut Cursor<'_>) -> Result<Vec<ComposerHi
     let mut index = 0;
     while index < count {
         match decode_composer_hint(cursor) {
-            Ok(v) => items.push(v),
-            Err(e) => return Err(e),
-        }
-        index += 1;
-    }
-    Ok(items)
-}
-
-fn read_array_u8_edit_timeline_entry(cursor: &mut Cursor<'_>) -> Result<Vec<EditTimelineEntry>, ErrorKind> {
-    let count = match cursor.read_u8() {
-        Ok(v) => v as usize,
-        Err(e) => return Err(e),
-    };
-    if count > cursor.remaining() / 6 {
-        return Err(ErrorKind::CountExceedsWindow);
-    }
-    let mut items = Vec::new();
-    let mut index = 0;
-    while index < count {
-        match decode_edit_timeline_entry(cursor) {
-            Ok(v) => items.push(v),
-            Err(e) => return Err(e),
-        }
-        index += 1;
-    }
-    Ok(items)
-}
-
-fn read_array_u8_edit_timeline_file(cursor: &mut Cursor<'_>) -> Result<Vec<EditTimelineFile>, ErrorKind> {
-    let count = match cursor.read_u8() {
-        Ok(v) => v as usize,
-        Err(e) => return Err(e),
-    };
-    if count > cursor.remaining() / 12 {
-        return Err(ErrorKind::CountExceedsWindow);
-    }
-    let mut items = Vec::new();
-    let mut index = 0;
-    while index < count {
-        match decode_edit_timeline_file(cursor) {
             Ok(v) => items.push(v),
             Err(e) => return Err(e),
         }
@@ -5196,58 +5108,6 @@ pub fn decode_subagent_peek_pane(cursor: &mut Cursor<'_>) -> Result<SubagentPeek
     })
 }
 
-/// Decodes one `EditTimelineEntry`.
-pub fn decode_edit_timeline_entry(cursor: &mut Cursor<'_>) -> Result<EditTimelineEntry, ErrorKind> {
-    let f_index = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_tool_name = match cursor.read_string8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_timestamp_delta = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(EditTimelineEntry {
-        index: f_index,
-        tool_name: f_tool_name,
-        timestamp_delta: f_timestamp_delta,
-    })
-}
-
-/// Decodes one `EditTimelineFile`.
-pub fn decode_edit_timeline_file(cursor: &mut Cursor<'_>) -> Result<EditTimelineFile, ErrorKind> {
-    let f_path = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_entry_count = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_lines_added = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_lines_removed = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_review_status = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(EditTimelineFile {
-        path: f_path,
-        entry_count: f_entry_count,
-        lines_added: f_lines_added,
-        lines_removed: f_lines_removed,
-        review_status: f_review_status,
-    })
-}
-
 /// Decodes one `NotificationCard`.
 pub fn decode_notification_card(cursor: &mut Cursor<'_>) -> Result<NotificationCard, ErrorKind> {
     let f_id = match cursor.read_string16() {
@@ -5378,69 +5238,6 @@ pub fn decode_extension_overlay_entry(cursor: &mut Cursor<'_>) -> Result<Extensi
         fg: f_fg,
         opacity: f_opacity,
         content: f_content,
-    })
-}
-
-/// Decodes one `GitStatusEntry`.
-pub fn decode_git_status_entry(cursor: &mut Cursor<'_>) -> Result<GitStatusEntry, ErrorKind> {
-    let f_path_hash = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_section = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_status = match read_git_file_status(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_path = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(GitStatusEntry {
-        path_hash: f_path_hash,
-        section: f_section,
-        status: f_status,
-        path: f_path,
-    })
-}
-
-/// Decodes one `GitToast`.
-pub fn decode_git_toast(cursor: &mut Cursor<'_>) -> Result<GitToast, ErrorKind> {
-    let f_present = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let mut f_level: GitToastLevel = GitToastLevel::default();
-    let mut f_action: GitToastAction = GitToastAction::default();
-    let mut f_message: Vec<u8> = Vec::new();
-    let mut f_id: u64 = 0;
-    if f_present == 1 {
-        f_level = match read_git_toast_level(cursor) {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        f_action = match read_git_toast_action(cursor) {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        f_message = match cursor.read_string16() {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        f_id = match cursor.read_u64() {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-    }
-    Ok(GitToast {
-        present: f_present,
-        level: f_level,
-        action: f_action,
-        message: f_message,
-        id: f_id,
     })
 }
 
@@ -6758,6 +6555,27 @@ pub fn decode_gui_picker_hints(cursor: &mut Cursor<'_>) -> Result<Vec<KeyHint>, 
     read_array_u8_key_hint(cursor)
 }
 
+/// Decodes one `GuiPickerPickerPresentation`.
+pub fn decode_gui_picker_picker_presentation(cursor: &mut Cursor<'_>) -> Result<GuiPickerPickerPresentation, ErrorKind> {
+    let f_row_layout = match read_gui_picker_row_layout(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_label_style = match read_gui_picker_label_style(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_placeholder = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiPickerPickerPresentation {
+        row_layout: f_row_layout,
+        label_style: f_label_style,
+        placeholder: f_placeholder,
+    })
+}
+
 /// Decodes one `GuiAgentChatHeader`.
 pub fn decode_gui_agent_chat_header(cursor: &mut Cursor<'_>) -> Result<GuiAgentChatHeader, ErrorKind> {
     let f_visible = match cursor.read_u8() {
@@ -7255,87 +7073,6 @@ pub fn decode_gui_split_separators_prefix(cursor: &mut Cursor<'_>) -> Result<Gui
     Ok(GuiSplitSeparatorsPrefix {
         bg: f_bg,
         vertical_count: f_vertical_count,
-    })
-}
-
-/// Decodes one `GuiGitStatus`.
-pub fn decode_gui_git_status(cursor: &mut Cursor<'_>) -> Result<GuiGitStatus, ErrorKind> {
-    let f_repo_state = match read_git_repo_state(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_syncing = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_ahead = match cursor.read_u16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_behind = match cursor.read_u16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_branch = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_entries = match read_array_u16_git_status_entry(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_toast = match decode_git_toast(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_entry_base_path = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_last_commit_message = match cursor.read_string16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_stash_count = match cursor.read_u16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_terminal_cursor = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_terminal_collapsed = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_panel_id = match cursor.read_u64() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_commit_target_id = match cursor.read_u64() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_empty = match decode_empty_list(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(GuiGitStatus {
-        repo_state: f_repo_state,
-        syncing: f_syncing,
-        ahead: f_ahead,
-        behind: f_behind,
-        branch: f_branch,
-        entries: f_entries,
-        toast: f_toast,
-        entry_base_path: f_entry_base_path,
-        last_commit_message: f_last_commit_message,
-        stash_count: f_stash_count,
-        terminal_cursor: f_terminal_cursor,
-        terminal_collapsed: f_terminal_collapsed,
-        panel_id: f_panel_id,
-        commit_target_id: f_commit_target_id,
-        empty: f_empty,
     })
 }
 
@@ -8101,32 +7838,6 @@ pub fn decode_gui_act_menu(cursor: &mut Cursor<'_>) -> Result<GuiActMenu, ErrorK
     })
 }
 
-/// Decodes one `GuiEditTimelinePrefix`.
-pub fn decode_gui_edit_timeline_prefix(cursor: &mut Cursor<'_>) -> Result<GuiEditTimelinePrefix, ErrorKind> {
-    let f_visible = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_viewing_index = match cursor.read_u16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_entries = match read_array_u8_edit_timeline_entry(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_files = match read_array_u8_edit_timeline_file(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(GuiEditTimelinePrefix {
-        visible: f_visible,
-        viewing_index: f_viewing_index,
-        entries: f_entries,
-        files: f_files,
-    })
-}
-
 /// Decodes one `GuiNotifications`.
 pub fn decode_gui_notifications(cursor: &mut Cursor<'_>) -> Result<GuiNotifications, ErrorKind> {
     let f_version = match cursor.read_u8() {
@@ -8140,22 +7851,6 @@ pub fn decode_gui_notifications(cursor: &mut Cursor<'_>) -> Result<GuiNotificati
     Ok(GuiNotifications {
         version: f_version,
         notifications: f_notifications,
-    })
-}
-
-/// Decodes one `GuiSidebarsPrefix`.
-pub fn decode_gui_sidebars_prefix(cursor: &mut Cursor<'_>) -> Result<GuiSidebarsPrefix, ErrorKind> {
-    let f_visible = match cursor.read_u8() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let f_sidebar_count = match cursor.read_u16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(GuiSidebarsPrefix {
-        visible: f_visible,
-        sidebar_count: f_sidebar_count,
     })
 }
 
@@ -8286,6 +7981,13 @@ fn decode_gui_picker_section(cursor: &mut Cursor<'_>, message: &mut GuiPicker) -
         },
         10 => match decode_gui_picker_hints(&mut section) {
             Ok(v) => message.hints = Some(v),
+            Err(e) => {
+                cursor.pos = section.pos;
+                return Err(e);
+            }
+        },
+        11 => match decode_gui_picker_picker_presentation(&mut section) {
+            Ok(v) => message.picker_presentation = Some(v),
             Err(e) => {
                 cursor.pos = section.pos;
                 return Err(e);

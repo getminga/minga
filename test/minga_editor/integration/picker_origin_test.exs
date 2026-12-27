@@ -1,5 +1,5 @@
 defmodule MingaEditor.Integration.PickerOriginTest do
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Buffer
   alias Minga.Project
@@ -7,10 +7,8 @@ defmodule MingaEditor.Integration.PickerOriginTest do
   alias Minga.Project.SlowFileFind
   alias MingaEditor.Target
 
-  @tag :tmp_dir
-  test "clicking outside the buffer picker cancels its live preview before the next edit", %{
-    tmp_dir: dir
-  } do
+  test "clicking outside the buffer picker cancels its live preview before the next edit" do
+    dir = Minga.Test.TempDir.create!()
     preview_path = Path.join(dir, "preview.txt")
     origin_path = Path.join(dir, "origin.txt")
     File.write!(preview_path, "preview")
@@ -18,13 +16,13 @@ defmodule MingaEditor.Integration.PickerOriginTest do
     ctx = start_editor("preview", file_path: preview_path)
 
     send_keys_sync(ctx, ":e #{origin_path}<CR>G0")
-    origin = active_window_buffer(ctx)
+    origin = own_opened_buffer(ctx)
 
     state = send_keys_sync(ctx, "<Space>bBpreview")
     assert active_window_buffer(ctx) == ctx.buffer
     {:picker, %{picker_ui: picker}} = state.shell_runtime.state.modal
 
-    send_gui_action(ctx, %Target{
+    send_gui_action_sync(ctx, %Target{
       surface: :picker,
       intent: :dismiss,
       generation: picker.activation_offer.generation,
@@ -36,11 +34,8 @@ defmodule MingaEditor.Integration.PickerOriginTest do
     assert Buffer.content(ctx.buffer) == "preview"
   end
 
-  @tag :tmp_dir
-  test "cancelling after switching a recent-file preview to commands restores its original file",
-       %{
-         tmp_dir: dir
-       } do
+  test "cancelling after switching a recent-file preview to commands restores its original file" do
+    dir = Minga.Test.TempDir.create!()
     preview_path = Path.join(dir, "preview.txt")
     origin_path = Path.join(dir, "origin.txt")
     File.write!(preview_path, "preview")
@@ -74,14 +69,14 @@ defmodule MingaEditor.Integration.PickerOriginTest do
     :ok = Project.record_file(project, origin_path)
 
     send_keys_sync(ctx, "G0<Space>pr<C-j>")
-    preview = active_window_buffer(ctx)
+    preview = own_opened_buffer(ctx)
     assert Buffer.file_path(preview) == preview_path
 
     state = send_keys_sync(ctx, ">")
     {:picker, %{picker_ui: picker}} = state.shell_runtime.state.modal
     assert picker.source == MingaEditor.UI.Picker.CommandSource
 
-    send_gui_action(ctx, %Target{
+    send_gui_action_sync(ctx, %Target{
       surface: :picker,
       intent: :dismiss,
       generation: picker.activation_offer.generation,
@@ -115,11 +110,8 @@ defmodule MingaEditor.Integration.PickerOriginTest do
     assert buffer_cursor(ctx) == {2, 0}
   end
 
-  @tag :tmp_dir
-  test "retiring the opening buffer while the picker is active does not move the replacement cursor",
-       %{
-         tmp_dir: dir
-       } do
+  test "retiring the opening buffer while the picker is active does not move the replacement cursor" do
+    dir = Minga.Test.TempDir.create!()
     preview_path = Path.join(dir, "preview.txt")
     origin_path = Path.join(dir, "origin.txt")
     File.write!(preview_path, "preview\nsecond")
@@ -127,7 +119,7 @@ defmodule MingaEditor.Integration.PickerOriginTest do
     ctx = start_editor("preview\nsecond", file_path: preview_path)
     send_keys_sync(ctx, "G0")
     send_keys_sync(ctx, ":e #{origin_path}<CR>")
-    origin = active_window_buffer(ctx)
+    origin = own_opened_buffer(ctx)
 
     send_keys_sync(ctx, "<Space>bBpreview")
     assert active_window_buffer(ctx) == ctx.buffer
@@ -144,10 +136,8 @@ defmodule MingaEditor.Integration.PickerOriginTest do
     assert Buffer.content(ctx.buffer) == "preview\n!second"
   end
 
-  @tag :tmp_dir
-  test "retiring an earlier buffer while the picker is active does not change its origin", %{
-    tmp_dir: dir
-  } do
+  test "retiring an earlier buffer while the picker is active does not change its origin" do
+    dir = Minga.Test.TempDir.create!()
     retired_path = Path.join(dir, "retired.txt")
     preview_path = Path.join(dir, "preview.txt")
     origin_path = Path.join(dir, "origin.txt")
@@ -156,9 +146,9 @@ defmodule MingaEditor.Integration.PickerOriginTest do
     File.write!(origin_path, "origin\nsecond")
     ctx = start_editor("retired", file_path: retired_path)
     send_keys_sync(ctx, ":e #{preview_path}<CR>")
-    preview = active_window_buffer(ctx)
+    preview = own_opened_buffer(ctx)
     send_keys_sync(ctx, ":e #{origin_path}<CR>G0")
-    origin = active_window_buffer(ctx)
+    origin = own_opened_buffer(ctx)
 
     send_keys_sync(ctx, "<Space>bBpreview")
     assert active_window_buffer(ctx) == preview
@@ -175,8 +165,18 @@ defmodule MingaEditor.Integration.PickerOriginTest do
     assert Buffer.content(preview) == "preview"
   end
 
+  defp own_opened_buffer(ctx) do
+    buffer = active_window_buffer(ctx)
+
+    on_exit({:opened_buffer, buffer}, fn ->
+      DynamicSupervisor.terminate_child(Buffer.Supervisor, buffer)
+    end)
+
+    buffer
+  end
+
   defp focus(ctx, id) do
     pane = editor_state(ctx).workspace.windows.map[id]
-    send_gui_action(ctx, {:focus_window, id, pane.accessibility_generation})
+    send_gui_action_sync(ctx, {:focus_window, id, pane.accessibility_generation})
   end
 end

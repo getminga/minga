@@ -8,6 +8,21 @@ defmodule Minga.Config.OnboardingWriterTest do
 
   alias Minga.Config.OnboardingExtensions
   alias Minga.Config.OnboardingWriter
+  alias Minga.Config.Options
+
+  defp assert_config_options(source, expected) do
+    options = start_supervised!({Options, name: nil}, id: make_ref())
+    previous = Process.put(:minga_config_options, options)
+
+    try do
+      Code.eval_string(source)
+      for {name, value} <- expected, do: assert(Options.get(options, name) == value)
+    after
+      if previous,
+        do: Process.put(:minga_config_options, previous),
+        else: Process.delete(:minga_config_options)
+    end
+  end
 
   describe "generate_fresh/1" do
     test "generates formatted Elixir config with use Minga.Config and managed block" do
@@ -160,24 +175,24 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert {:ok, _ast} = Code.string_to_quoted(merged)
     end
 
-    test "replaces markers that have trailing spaces or tabs" do
-      existing =
-        "# BEGIN minga onboarding (managed by :setup)  \t\n" <>
-          "set :theme, :catppuccin_frappe\n" <>
-          "# END minga onboarding\t  \n"
+    test "replaces markers that have trailing spaces or tabs and keeps unmanaged settings" do
+      for suffix <- ["   ", "\t", " \t "] do
+        existing =
+          "Minga.Config.set(:tab_width, 4)\n\n" <>
+            "# BEGIN minga onboarding (managed by :setup)  \t\n" <>
+            "set :editing_model, :vim\n" <>
+            "set :theme, :catppuccin_frappe\n" <>
+            "# END minga onboarding#{suffix}\n"
 
-      merged =
-        OnboardingWriter.merge_existing(existing, %{
-          editing_model: :cua,
-          theme: :astrodark
-        })
+        choices = %{editing_model: :cua, theme: :astrodark, font_size: 16}
+        merged = OnboardingWriter.merge_existing(existing, choices)
 
-      assert [_single_begin] = Regex.scan(~r/# BEGIN minga onboarding/, merged)
-      assert [_single_end] = Regex.scan(~r/# END minga onboarding/, merged)
-      refute merged =~ "set :theme, :catppuccin_frappe"
-      assert merged =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
-      assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
-      assert {:ok, _ast} = Code.string_to_quoted(merged)
+        assert [_single_begin] = Regex.scan(~r/# BEGIN minga onboarding/, merged)
+        assert [_single_end] = Regex.scan(~r/# END minga onboarding/, merged)
+        refute merged =~ "set :editing_model, :vim"
+        refute merged =~ "set :theme, :catppuccin_frappe"
+        assert_config_options(merged, Map.put(choices, :tab_width, 4))
+      end
     end
 
     test "preserves annotated legacy closers (parenthesized or colon-suffixed) and rejects pairs that span another opener" do
@@ -200,11 +215,8 @@ defmodule Minga.Config.OnboardingWriterTest do
 
         assert first =~ "Minga.Config.set(:tab_width, 4)"
 
-        second =
-          OnboardingWriter.merge_existing(first, %{
-            editing_model: :vim,
-            theme: :catppuccin_latte
-          })
+        choices = %{editing_model: :vim, theme: :catppuccin_latte, font_size: 15}
+        second = OnboardingWriter.merge_existing(first, choices)
 
         assert [_single_begin] = Regex.scan(~r/# BEGIN minga onboarding/, second)
 
@@ -212,8 +224,8 @@ defmodule Minga.Config.OnboardingWriterTest do
                  Regex.scan(~r/# END minga onboarding#{Regex.escape(closer_suffix)}/, second)
 
         assert second =~ "Minga.Config.set(:tab_width, 4)"
-        assert second =~ "Elixir.Minga.Config.set(:theme, :catppuccin_latte)"
         refute second =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+        assert_config_options(second, Map.put(choices, :tab_width, 4))
       end
 
       unclosed_then_closed = """
@@ -364,52 +376,53 @@ defmodule Minga.Config.OnboardingWriterTest do
       end
     end
 
-    test "ignores marker comments inside a single parenthesized unary not expression" do
-      for expr <- [
-            "(\n# BEGIN minga onboarding\nnot\nMinga.Config.set(:tab_width, 6)\n# END minga onboarding\n)",
-            "(\n# BEGIN minga onboarding\nnot\nMinga.Config.set(:tab_width, 6)\n# END minga onboarding\n)\n"
-          ] do
-        merged =
-          OnboardingWriter.merge_existing(expr, %{
-            editing_model: :cua,
-            theme: :astrodark
-          })
+    test "ignores marker comments inside a single parenthesized unary expression" do
+      for {operator, operand} <- [
+            {"not", "(Minga.Config.set(:tab_width, 6) != :ok)"},
+            {"!", "Minga.Config.set(:tab_width, 6)"}
+          ],
+          ending <- ["", "\n"] do
+        expr =
+          "(\n# BEGIN minga onboarding\n#{operator}\n#{operand}\n# END minga onboarding\n)" <>
+            ending
 
-        assert merged =~ "Minga.Config.set(:tab_width, 6)"
-        assert merged =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
-        assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
-        assert {:ok, _ast} = Code.string_to_quoted(merged)
+        choices = %{editing_model: :cua, theme: :astrodark, font_size: 15}
+        merged = OnboardingWriter.merge_existing(expr, choices)
+        assert String.starts_with?(merged, expr)
+        assert_config_options(merged, Map.put(choices, :tab_width, 6))
       end
     end
 
     test "ignores markers separated by indented standalone and UTF-8 comments inside parenthesized unary expressions" do
-      existing = """
-      (
-      # BEGIN minga onboarding
-        # café indented comment before inner expression
-      not
-      (Minga.Config.set(:tab_width, 6) != :ok) # café inline comment
-        # indented comment before closer
-      # END minga onboarding
-      )
+      choices = %{editing_model: :cua, theme: :astrodark, font_size: 17}
 
-      # BEGIN minga onboarding (managed by :setup)
-      set :theme, :old_theme
-      # END minga onboarding
-      """
+      for {operator, operand} <- [
+            {"not", "(Minga.Config.set(:tab_width, 6) != :ok)"},
+            {"!", "Minga.Config.set(:tab_width, 6)"}
+          ] do
+        unmanaged = """
+        (
+        # BEGIN minga onboarding
+          # café indented comment before inner expression
+        #{operator}
+        #{operand} # café inline comment
+          # indented comment before closer
+        # END minga onboarding
+        )
+        """
 
-      merged =
-        OnboardingWriter.merge_existing(existing, %{
-          editing_model: :cua,
-          theme: :astrodark
-        })
+        existing =
+          unmanaged <>
+            "\n# BEGIN minga onboarding (managed by :setup)\n" <>
+            "set :editing_model, :vim\nset :theme, :old_theme\n# END minga onboarding\n"
 
-      assert merged =~ "Minga.Config.set(:tab_width, 6)"
-      assert merged =~ "café indented comment before inner expression"
-      refute merged =~ "set :theme, :old_theme"
-      assert merged =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
-      assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
-      assert {:ok, _ast} = Code.string_to_quoted(merged)
+        merged = OnboardingWriter.merge_existing(existing, choices)
+
+        assert String.starts_with?(merged, unmanaged)
+        refute merged =~ "set :editing_model, :vim"
+        refute merged =~ "set :theme, :old_theme"
+        assert_config_options(merged, Map.put(choices, :tab_width, 6))
+      end
     end
 
     test "ignores markers separated by continuation-backslash lines inside parenthesized unary expressions" do
