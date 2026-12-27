@@ -6432,7 +6432,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       {:ok, dir} = Minga.Project.Root.canonical_path(dir)
       parent = self()
 
-      for outcome_kind <- [:ok, :committed_with_error] do
+      for outcome_kind <- [:ok, :collision] do
         id = "session-second-restart-stale-#{outcome_kind}"
         scratch = {:scratch, Path.join(dir, "scratch-#{outcome_kind}")}
         canon_a = Path.join(dir, "stale-rst-a-#{outcome_kind}")
@@ -6495,8 +6495,8 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
             :ok ->
               {:ok, canon_a, false, true}
 
-            :committed_with_error ->
-              {:committed_with_error, canon_a, {:collision, Path.join(canon_a, "proto.ex")}}
+            :collision ->
+              {:error, {:collision, Path.join(canon_a, "proto.ex")}}
           end
 
         after_worker_a = report_completed_move(after_rst_2, id, ref_a, pid_1, canon_a, result)
