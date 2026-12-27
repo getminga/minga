@@ -455,10 +455,10 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
     project_root = Keyword.get_lazy(opts, :project_root, &safe_project_root/0)
 
     project_files =
-      opts
-      |> Keyword.get_lazy(:project_files, &safe_project_files/0)
-      |> Enum.map(&normalize_project_file/1)
-      |> MapSet.new()
+      case Keyword.fetch(opts, :project_files) do
+        {:ok, files} -> files |> Enum.map(&normalize_project_file/1) |> MapSet.new()
+        :error -> nil
+      end
 
     %{ctx | project_root: project_root, project_files: project_files, resolved?: true}
   end
@@ -547,8 +547,19 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
   end
 
   @spec known_project_file?(String.t(), token_context()) :: boolean()
+  defp known_project_file?(path, %{project_files: nil}) do
+    safe_known_project_file?(path)
+  end
+
   defp known_project_file?(path, %{project_files: project_files}) do
     MapSet.member?(project_files, normalize_project_file(path))
+  end
+
+  @spec safe_known_project_file?(String.t()) :: boolean()
+  defp safe_known_project_file?(path) do
+    Minga.Project.known_file?(path)
+  catch
+    :exit, _ -> false
   end
 
   @spec existing_project_file?(String.t(), String.t() | nil) :: boolean()
@@ -675,13 +686,6 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
         severity: :error
       }
     end)
-  end
-
-  @spec safe_project_files() :: [String.t()]
-  defp safe_project_files do
-    Minga.Project.files()
-  catch
-    :exit, _ -> []
   end
 
   @spec safe_project_root() :: String.t() | nil

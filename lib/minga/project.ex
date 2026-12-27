@@ -181,6 +181,12 @@ defmodule Minga.Project do
     GenServer.call(server, :files)
   end
 
+  @doc "Returns true when `path` (normalized for leading `./`) is in the cached project inventory."
+  @spec known_file?(String.t(), GenServer.server()) :: boolean()
+  def known_file?(path, server \\ __MODULE__) when is_binary(path) do
+    GenServer.call(server, {:known_file?, path})
+  end
+
   @doc "Returns the list of known project roots."
   @spec known_projects(GenServer.server()) :: [String.t()]
   def known_projects(server \\ __MODULE__) do
@@ -447,6 +453,10 @@ defmodule Minga.Project do
 
   def handle_call(:files, _from, state) do
     {:reply, workspace_files(state.workspace), state}
+  end
+
+  def handle_call({:known_file?, path}, _from, state) do
+    {:reply, WorkspaceSnapshot.known_file?(state.workspace, path), state}
   end
 
   def handle_call(:known_projects, _from, state) do
