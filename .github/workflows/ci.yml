@@ -839,8 +839,8 @@ jobs:
       - elixir-partition-2
       - elixir-isolated
       - elixir-highlight
-    # Branch protection accepts skipped checks. Report a failure for unfinished lanes, even on cancellation, unless the pull request is Rust-only or skips Elixir.
-    if: ${{ always() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.rust_only != 'true' && needs.changes.outputs.elixir != 'false' }}
+    # Branch protection accepts skipped checks. Report a failure for unfinished lanes, even on cancellation, unless the pull request is a draft, Rust-only, or skips Elixir.
+    if: ${{ always() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' && needs.changes.outputs.elixir != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 1
     permissions: {}
