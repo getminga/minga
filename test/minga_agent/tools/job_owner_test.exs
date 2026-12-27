@@ -69,12 +69,24 @@ defmodule MingaAgent.Tools.JobOwnerTest do
       assert_received {:job_settled, "job-1", @epoch, :failed, 42, _output}
     end
 
-    test "a failed final capture keeps the observed successful exit and the preview", %{
+    test "capture failure keeps the preview and distinguishes zero, nonzero, and absent exits", %{
       owner: owner,
       id: id,
       cwd: cwd
     } do
       quota = start_supervised!({ArtifactQuota, root: cwd, synchronous: :off})
+      fail_on_append = :atomics.new(1, [])
+
+      disk_failure = fn
+        :before_blob_rename ->
+          if :atomics.get(fail_on_append, 1) == 0, do: {:error, :enospc}, else: :ok
+
+        :before_blob_write ->
+          if :atomics.get(fail_on_append, 1) == 1, do: {:error, :enospc}, else: :ok
+
+        _ ->
+          :ok
+      end
 
       store =
         start_supervised!(
@@ -83,25 +95,53 @@ defmodule MingaAgent.Tools.JobOwnerTest do
            quota: quota,
            session_id: "job-output",
            synchronous: :off,
-           fault_injector: %{before_blob_rename: {:error, :enospc}}}
+           fault_injector: disk_failure}
         )
 
+      for {status, outcome} <- [{0, :completed}, {7, :failed}] do
+        job_id = "job-#{status}"
+
+        caller =
+          start_foreground(owner, record(cwd, job_id, "echo hello"), id,
+            artifact_store: store,
+            capture_key: {:delivery, "checkpoint", job_id}
+          )
+
+        pid = await_command(id)
+        feed(pid, id, "hello\n")
+        FakeCommand.emit(pid, id, {:exit_status, status})
+
+        assert {:settled,
+                {:error, %Output{capture: {:incomplete, :disk_full}, reference: nil, view: view}},
+                {^outcome, ^status}} = Task.await(caller, wait_timeout())
+
+        assert view == "hello\n"
+        assert_received {:job_settled, ^job_id, @epoch, ^outcome, ^status, %{preview: ^view}}
+      end
+
       caller =
-        start_foreground(owner, record(cwd, "job-1", "echo hello"), id,
+        start_foreground(owner, record(cwd, "unobserved", "echo hello"), id,
           artifact_store: store,
-          capture_key: {:delivery, "checkpoint", "call-id"}
+          capture_key: {:delivery, "checkpoint", "unobserved"}
         )
 
       pid = await_command(id)
       feed(pid, id, "hello\n")
-      FakeCommand.emit(pid, id, {:exit_status, 0})
+      # Capture can stop the command before the exit callback has any status to report.
+      :atomics.put(fail_on_append, 1, 1)
+      FakeCommand.emit(pid, id, {:data, "more output\n"})
 
       assert {:settled,
-              {:error, %Output{capture: {:incomplete, :disk_full}, reference: nil, view: view}},
-              {:completed, 0}} = Task.await(caller, wait_timeout())
+              {:error,
+               %Output{capture: {:incomplete, :disk_full}, reference: reference, view: view}},
+              {:failed, nil}} = Task.await(caller, wait_timeout())
 
-      assert view == "hello\n"
-      assert_received {:job_settled, "job-1", @epoch, :completed, 0, %{preview: ^view}}
+      assert reference.bytes == byte_size("hello\n")
+      assert view =~ "hello\n"
+      assert_received {:fake_command, ^id, :stopped}
+
+      assert_received {:job_settled, "unobserved", @epoch, :failed, nil,
+                       %{preview: ^view, reference: ^reference}}
     end
 
     test "at its deadline a job is stopped and settles as timeout, keeping its output", %{

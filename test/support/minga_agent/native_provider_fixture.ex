@@ -247,8 +247,15 @@ defmodule MingaAgent.Test.NativeProviderFixture do
         provider_subscriber_loop(owner, owner_ref, store)
 
       {:"$gen_call", from,
-       {:complete_tool_effect, request_id, checkpoint_id, tool_call_id, result_message, _change,
+       {:complete_tool_effect, request_id, checkpoint_id, tool_call_id, result_message, change,
         _preview}} ->
+        if change,
+          do:
+            send(
+              owner,
+              {:native_file_completion, {request_id, checkpoint_id, tool_call_id}, change}
+            )
+
         remember_completed_result(request_id, checkpoint_id, tool_call_id, result_message)
         GenServer.reply(from, :ok)
         provider_subscriber_loop(owner, owner_ref, store)

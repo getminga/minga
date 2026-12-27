@@ -2284,6 +2284,165 @@ defmodule MingaAgent.SessionPersistenceTest do
     Enum.find(snapshot.entries, &(&1.message == message))
   end
 
+  test "committed file sources revise only their own transcript row when a later turn reuses a call ID",
+       %{tmp_dir: dir} do
+    session =
+      start_persistence_session(
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self()],
+        session_store_dir: dir,
+        persist?: true,
+        start_job_owner?: false
+      )
+
+    id = "reused"
+    name = "write_file"
+    large = Enum.map_join(1..258, &"new-#{&1}\n")
+
+    receipts =
+      for {file, contents, counts} <- [
+            {"first.txt", large, nil},
+            {"second.txt", "second\n", {1, 1}}
+          ] do
+        assert :ok = Session.send_prompt(session, "Edit #{file}")
+        assert_receive {:continuation_request, request}
+        :ok = admit_stub_dispatch!(session, request.request_id)
+        send_provider_event(session, %Event.AgentStart{})
+
+        path = Path.join(dir, file)
+        args = %{"path" => file}
+        calls = [%{tool_call_id: id, name: name, arguments: args}]
+
+        assistant =
+          Context.assistant("", tool_calls: [ReqLLM.ToolCall.new(id, name, JSON.encode!(args))])
+
+        messages = request.messages ++ [assistant]
+
+        assert {:ok, checkpoint} =
+                 Call.call(session, {:checkpoint_tool_group, request.request_id, messages, calls})
+
+        key = {request.request_id, checkpoint, id}
+
+        send_provider_event(session, %Event.ToolStart{
+          tool_call_id: id,
+          name: name,
+          args: args,
+          invocation_key: key
+        })
+
+        assert {:ok, _store} =
+                 Call.call(
+                   session,
+                   {:admit_tool_effect, request.request_id, checkpoint, id, name, args}
+                 )
+
+        assert {:snapshot, snapshot} = Session.transcript_since(session, :snapshot)
+
+        assert %{
+                 id: row,
+                 content_revision: running,
+                 message: {:tool_call, %{status: :running, source: nil}}
+               } =
+                 Enum.find(
+                   snapshot.entries,
+                   &match?(%{message: {:tool_call, %{invocation_key: ^key}}}, &1)
+                 )
+
+        text = "Wrote #{file}"
+
+        result =
+          Context.tool_result_message(name, id, text, %{tool_outcome: :complete, is_error: false})
+
+        source = %{identity: key, path: path}
+
+        change = %FileChange{
+          identity: key,
+          path: path,
+          before: :unavailable,
+          after: :unavailable,
+          source_verified?: true
+        }
+
+        assert :ok =
+                 Call.call(
+                   session,
+                   {:complete_tool_effect, request.request_id, checkpoint, id, result, change,
+                    counts}
+                 )
+
+        send_provider_event(session, %Event.ToolFileChanged{
+          tool_call_id: id,
+          path: path,
+          before_content: "original\n",
+          after_content: contents
+        })
+
+        send_provider_event(session, %Event.ToolEnd{
+          tool_call_id: id,
+          name: name,
+          result: text,
+          outcome: :complete
+        })
+
+        assert {:changes, %{entries: revised}} =
+                 Session.transcript_since(session, snapshot.cursor)
+
+        assert [
+                 %{
+                   id: ^row,
+                   content_revision: revision,
+                   message:
+                     {:tool_call,
+                      %ToolCall{
+                        invocation_key: ^key,
+                        source: ^source,
+                        status: :complete,
+                        result: ^text,
+                        diff_counts: ^counts,
+                        preview: preview
+                      }}
+                 }
+               ] = Enum.filter(revised, &match?(%{message: {:tool_call, _}}, &1))
+
+        assert revision > running
+
+        if is_nil(counts) do
+          assert %{kind: :target, lines: lines} = preview
+          assert "Change is too large to preview." in lines
+        end
+
+        outcome = Outcome.new(request, messages ++ [result, Context.assistant("Done.")])
+        send_provider_event(session, %Event.AgentEnd{outcome: outcome})
+        assert Session.status(session) == :idle
+
+        {row, source, text, counts}
+      end
+
+    [{first, first_source, _, _}, {second, second_source, _, _}] = receipts
+    refute first == second
+    refute first_source.identity == second_source.identity
+
+    assert {:ok, saved} = SessionStore.load(Session.session_id(session), dir)
+
+    saved_receipts =
+      for {row,
+           {:tool_call,
+            %ToolCall{
+              id: ^id,
+              status: :complete,
+              source: source,
+              result: text,
+              diff_counts: counts
+            }}} <-
+            Enum.zip(saved.message_ids, saved.messages),
+          do: {row, source, text, counts}
+
+    assert saved_receipts == receipts
+
+    assert MapSet.new(saved.file_changes, &{&1.identity, &1.path}) ==
+             MapSet.new(receipts, fn {_, source, _, _} -> {source.identity, source.path} end)
+  end
+
   test "only successful admitted and saved file mutations receive source references", %{
     tmp_dir: dir
   } do

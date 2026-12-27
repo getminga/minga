@@ -905,7 +905,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
 
     test "refuses after a successful stop while an untracked file write still owns its commit",
          ctx do
-      session = start_slow_agent(ctx)
+      session = start_slow_agent(ctx, start_job_owner?: false)
       :ok = AgentSession.send_prompt(session, "Work on this file")
       task = AgentSession.session_id(session)
       {path, origin} = file_buffer(ctx, "offered.txt", "a\n")
@@ -979,12 +979,15 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
     end
   end
 
-  defp await_halt_cleanup(task) do
+  defp await_halt_cleanup(task),
+    do: await_cancellation_registry(fn -> not CancellationGate.task_halt_reserved?(task) end)
+
+  defp await_cancellation_registry(ready?) do
     # A process DOWN does not order the Registry's removal of its registrations.
     key = make_ref()
     {:ok, partition} = Registry.register(CancellationGate.Registry, key, nil)
     Registry.unregister(CancellationGate.Registry, key)
-    HandledObserver.await(partition, fn _ -> not CancellationGate.task_halt_reserved?(task) end)
+    HandledObserver.await_any([partition], ready?)
   end
 
   defp current_task(ctx) do
@@ -1038,7 +1041,8 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
     )
   end
 
-  defp start_slow_agent(ctx), do: start_agent(ctx, Minga.Test.SessionSlowMockProvider, [])
+  defp start_slow_agent(ctx, opts \\ []),
+    do: start_agent(ctx, Minga.Test.SessionSlowMockProvider, opts)
 
   defp start_agent(ctx, provider, opts) do
     defaults = [
