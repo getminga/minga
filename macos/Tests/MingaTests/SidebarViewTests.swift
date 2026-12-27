@@ -118,6 +118,14 @@ struct SidebarContainerViewTests {
         #expect(!strings.contains("Unsupported sidebar"))
     }
 
+    @Test("Extension sidebar hover toolbar actions map to expected SF Symbols")
+    @MainActor func extensionSidebarHoverSymbols() {
+        #expect(StructuredListView.extensionHoverSymbol(for: "archive") == "archivebox")
+        #expect(StructuredListView.extensionHoverSymbol(for: "restore") == "arrow.uturn.backward")
+        #expect(StructuredListView.extensionHoverSymbol(for: "act_menu") == "ellipsis")
+        #expect(StructuredListView.extensionHoverSymbol(for: "unknown") == "ellipsis")
+    }
+
     @Test("Extension sidebar renders section headers and routes toolbar and secondary row actions")
     @MainActor func extensionSidebarSectionsAndActions() throws {
         let state = StructuredListState(surface: .extensionSidebar)

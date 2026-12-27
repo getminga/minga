@@ -47,7 +47,7 @@ defmodule Minga.Keymap.Scope.SessionsSidebar do
          {"A", "Archive / restore session"},
          {"R", "Review changes"},
          {"y / a / t / l / = / n", "Answer approval when a Needs you row is selected"},
-         {"g.", "Open Actions menu"},
+         {"⌃. / g.", "Open Actions menu"},
          {"q / esc", "Clear filter, then close"}
        ]}
     ]
@@ -79,6 +79,7 @@ defmodule Minga.Keymap.Scope.SessionsSidebar do
     |> Bindings.bind(~k(l), :sessions_approve_rule, "Trust commands like this")
     |> Bindings.bind(~k(=), :sessions_show_diff, "Show diff")
     |> Bindings.bind(~k(n), :sessions_deny, "Deny")
+    |> Bindings.bind(~k(C-.), :sessions_act_menu, "Act on selected session")
     |> Bindings.bind(~k(g .), :sessions_act_menu, "Act on selected session")
     |> Bindings.bind(~k(q), :sessions_close, "Close sessions sidebar")
     |> Bindings.bind(~k(ESC), :sessions_escape, "Clear filter or close")
