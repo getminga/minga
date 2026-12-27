@@ -60,7 +60,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatResident do
             fallbacks: %{},
             selection: nil,
             cached_messages: [],
-            content_version: 0
+            content_version: {0, 0}
 
   @type t :: %__MODULE__{
           identity: TranscriptUpdate.identity(),
@@ -81,7 +81,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatResident do
           fallbacks: %{optional(key()) => atom()},
           selection: {pos_integer(), selection(), boolean()} | nil,
           cached_messages: [AgentChat.message()],
-          content_version: non_neg_integer()
+          content_version: {non_neg_integer(), non_neg_integer()}
         }
 
   @typedoc "`:reseed` leaves the last good root untouched and asks the Editor for a seed."
@@ -409,16 +409,18 @@ defmodule MingaEditor.RenderModel.UI.AgentChatResident do
           content_version: previous.content_version
       }
     else
-      materialize_selection(root, max_bytes, previous.content_version + 1)
+      {seed_hash, step} = previous.content_version
+      materialize_selection(root, max_bytes, {seed_hash, step + 1})
     end
   end
 
   defp select(root, max_bytes, %__MODULE__{} = previous) do
-    materialize_selection(root, max_bytes, previous.content_version + 1)
+    {seed_hash, step} = previous.content_version
+    materialize_selection(root, max_bytes, {seed_hash, step + 1})
   end
 
   defp select(root, max_bytes, _previous) do
-    materialize_selection(root, max_bytes, 0)
+    materialize_selection(root, max_bytes, :seed)
   end
 
   defp materialize_selection(root, max_bytes, version) do
@@ -431,12 +433,19 @@ defmodule MingaEditor.RenderModel.UI.AgentChatResident do
     {pinned, state} = fit_trie(root.pinned, state)
     selection = {pinned, pinned_sep, hidden_sep, rows, empty, footer}
     messages = materialize_messages(root, selection)
+    truncated? = state == :closed
+
+    content_version =
+      case version do
+        :seed -> {:erlang.phash2({root.epoch, truncated?, messages}, 4_294_967_296), 0}
+        next -> next
+      end
 
     %{
       root
-      | selection: {max_bytes, selection, state == :closed},
+      | selection: {max_bytes, selection, truncated?},
         cached_messages: messages,
-        content_version: version
+        content_version: content_version
     }
   end
 
@@ -501,8 +510,6 @@ defmodule MingaEditor.RenderModel.UI.AgentChatResident do
 
   defp slot_message(acc, %Entry{message: message}, :all), do: [message | acc]
   defp slot_message(acc, _entry, _selection), do: acc
-
-  defp footer_messages(acc, _entries, :none), do: acc
 
   defp footer_messages(acc, entries, :all),
     do: Enum.reduce(entries, acc, fn %Entry{message: message}, acc -> [message | acc] end)
