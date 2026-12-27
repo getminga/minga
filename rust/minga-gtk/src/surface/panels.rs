@@ -726,7 +726,7 @@ impl EditTimelineStripView {
             btn.connect_clicked(move |_| {
                 if !disabled && current_offer.get() == offer && offer != 0 {
                     sink.action(GuiAction::SurfaceAction {
-                        surface_id: StructuredListSurface::EditTimeline as u8,
+                        surface_id: StructuredListSurface::EditTimeline.to_wire(),
                         offer,
                         action_id: action_id.clone(),
                         row_id: 0,
@@ -813,7 +813,7 @@ impl EditTimelineStripView {
                 btn.connect_clicked(move |_| {
                     if current_offer.get() == offer && offer != 0 {
                         sink.action(GuiAction::SurfaceAction {
-                            surface_id: StructuredListSurface::EditTimeline as u8,
+                            surface_id: StructuredListSurface::EditTimeline.to_wire(),
                             offer,
                             action_id: b"review_file".to_vec(),
                             row_id,

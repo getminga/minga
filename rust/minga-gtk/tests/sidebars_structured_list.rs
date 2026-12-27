@@ -547,13 +547,13 @@ fn exercise_surfaces() {
     );
 
     assert!(sent.borrow().contains(&(
-        StructuredListSurface::ExtensionSidebar as u8,
+        StructuredListSurface::ExtensionSidebar.to_wire(),
         10,
         b"refresh".to_vec(),
         0
     )));
     assert!(sent.borrow().contains(&(
-        StructuredListSurface::ExtensionSidebar as u8,
+        StructuredListSurface::ExtensionSidebar.to_wire(),
         10,
         b"pin".to_vec(),
         2
@@ -709,7 +709,7 @@ fn exercise_surfaces() {
     assert_ne!(focused_sb.accessible_role(), gtk::AccessibleRole::Heading);
     focused_sb.emit_clicked();
     assert!(sent.borrow().iter().any(|(s, offer, _, _)| {
-        *s == StructuredListSurface::ExtensionSidebar as u8 && *offer == 10
+        *s == StructuredListSurface::ExtensionSidebar.to_wire() && *offer == 10
     }));
 
     assert_eq!(
@@ -796,7 +796,7 @@ fn exercise_surfaces() {
     );
     a_pill.emit_clicked();
     assert!(sent.borrow().contains(&(
-        StructuredListSurface::EditTimeline as u8,
+        StructuredListSurface::EditTimeline.to_wire(),
         21,
         b"review_file".to_vec(),
         2
@@ -1002,7 +1002,7 @@ fn exercise_surfaces() {
     refocused.emit_clicked();
     assert!(
         sent.borrow().contains(&(
-            StructuredListSurface::Observatory as u8,
+            StructuredListSurface::Observatory.to_wire(),
             101,
             b"inspect".to_vec(),
             3
@@ -1058,7 +1058,7 @@ fn exercise_surfaces() {
         "q inside Observatory should dispatch its close hint"
     );
     assert!(sent.borrow().contains(&(
-        StructuredListSurface::Observatory as u8,
+        StructuredListSurface::Observatory.to_wire(),
         102,
         b"close".to_vec(),
         0
@@ -1338,7 +1338,7 @@ fn exercise_surfaces() {
         .expect("offer 151 Close button");
     new_close_btn.emit_clicked();
     assert!(sent.borrow().contains(&(
-        StructuredListSurface::Observatory as u8,
+        StructuredListSurface::Observatory.to_wire(),
         151,
         b"close".to_vec(),
         0
@@ -1616,7 +1616,7 @@ fn exercise_surfaces() {
     moved_btn.emit_clicked();
     assert!(
         sent.borrow().contains(&(
-            StructuredListSurface::Observatory as u8,
+            StructuredListSurface::Observatory.to_wire(),
             351,
             b"inspect".to_vec(),
             38
