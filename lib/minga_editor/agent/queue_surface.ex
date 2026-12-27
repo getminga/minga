@@ -87,12 +87,10 @@ defmodule MingaEditor.Agent.QueueSurface do
 
   def cancel_removal(%__MODULE__{} = surface), do: %{surface | removal_prefix: nil}
 
-  @doc "Correlates an Enter action while this queue still owns focus."
+  @doc "Correlates a single-row edit request with the queue projection."
   @spec begin_edit(t(), reference()) :: t()
-  def begin_edit(%__MODULE__{focus: {:focused, _}} = surface, ref),
+  def begin_edit(%__MODULE__{} = surface, ref) when is_reference(ref),
     do: %{surface | edit_request: ref}
-
-  def begin_edit(%__MODULE__{focus: :unfocused} = surface, _ref), do: surface
 
   @doc "Rebinds an in-flight edit request ref when its local session restarts."
   @spec rebind_edit(t(), reference(), reference()) :: t()

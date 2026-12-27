@@ -201,7 +201,7 @@ defmodule MingaEditor.Agent.QueueWorkflow do
        when action in [:send_now, :remove, :edit] do
     case QueueSurface.pending_row(queue, identity) do
       %QueuedInputSummary{} = row -> click_row(state, queue, action, row, nil)
-      nil -> state
+      nil -> stale_row_click(state, action)
     end
   end
 
@@ -236,11 +236,15 @@ defmodule MingaEditor.Agent.QueueWorkflow do
   defp apply_click(state, %{focus: {:focused, _}} = queue, action, identity, source) do
     case QueueSurface.pending_row(queue, identity) do
       %QueuedInputSummary{} = row -> click_row(state, queue, action, row, source)
-      nil -> state
+      nil -> stale_row_click(state, action)
     end
   end
 
   defp apply_click(state, _queue, _action, _row, _source), do: state
+
+  @spec stale_row_click(State.t(), Queue.action()) :: State.t()
+  defp stale_row_click(state, :edit), do: refuse(state, :already_consumed)
+  defp stale_row_click(state, _action), do: state
 
   @spec click_row(
           State.t(),
@@ -637,6 +641,9 @@ defmodule MingaEditor.Agent.QueueWorkflow do
 
   defp refusal(:recall_not_ready),
     do: "Wait for the composer draft to finish saving. The queued message was kept."
+
+  defp refusal(:draft_not_ready),
+    do: "The composer draft could not be updated, so the queued message stayed in the queue."
 
   defp refusal({:stale_draft_revision, _}),
     do: "The saved composer draft changed. Reload it before recalling the message."

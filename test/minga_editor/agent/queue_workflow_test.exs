@@ -138,6 +138,26 @@ defmodule MingaEditor.Agent.QueueWorkflowTest do
              "Stopped the current turn and sent the queued message."
   end
 
+  test "stale pencil click reports that the message already left the queue in both collapsed and expanded states" do
+    session = self()
+    id = "conv-stale-edit"
+    origin = {id, session, id}
+    target = QueueSurface.control_origin(origin)
+
+    collapsed =
+      %QueueSurface{}
+      |> QueueSurface.bind(origin)
+      |> QueueSurface.refresh(origin, %{pending: [row(1)], removed: []})
+
+    expanded = QueueSurface.open(collapsed, :composer)
+
+    for surface <- [collapsed, expanded] do
+      state = editor_state(id, session, surface)
+      next = QueueWorkflow.click(state, target, :edit, {99, 1}, nil)
+      assert next.shell_runtime.state.notice.message == "That message already left the queue."
+    end
+  end
+
   defp assert_scheduled_send_now(_state, scheduler, identity, kind) do
     assert_receive {:"$gen_call", from, {:send_queued_input_now, _record, ^identity}}
     GenServer.reply(from, :ok)
