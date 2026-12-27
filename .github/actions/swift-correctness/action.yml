@@ -143,7 +143,7 @@ runs:
       shell: bash
       run: |
         codesign --force --sign - --identifier minga-hook-runner priv/minga-hook-runner
-        elixir -pa _build/test/lib/minga/ebin test/macos/run_native_helper_tests.exs \
+        elixir -pa _build/test/lib/minga/ebin scripts/run_native_helper_tests.exs \
           test/minga/clipboard/system_test.exs --only native_clipboard_contract
 
     - name: Upload native unit test summary and logs
@@ -194,7 +194,7 @@ runs:
         "$HELPER" nonce | grep -E '^[0-9a-f-]{36}$'
         export MINGA_IPC_HELPER="$HELPER"
         TIMEFORMAT='[timing] Packaged IPC execution: %3Rs'
-        time elixir -pa _build/test/lib/minga/ebin test/macos/run_native_helper_tests.exs \
+        time elixir -pa _build/test/lib/minga/ebin scripts/run_native_helper_tests.exs \
           test/macos/native_ipc_helper_integration_test.exs || exit $?
 
     - name: Download recovery producer evidence from Linux conformance
