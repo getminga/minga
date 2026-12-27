@@ -26,7 +26,7 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
     path = Path.join(dir, "journey.txt")
     File.write!(path, "A file beside the conversation")
     options = start_supervised!(Supervisor.child_spec({Options, name: nil}, id: make_ref()))
-    clipboard_opts = if tags[:system_clipboard], do: clipboard_options(), else: []
+    clipboard_opts = if tags[:clipboard_fixture], do: clipboard_options(), else: []
 
     ctx =
       start_editor(
@@ -90,7 +90,7 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
     assert DraftImages.upcoming_numbers(restored_images, 1) == [3]
   end
 
-  @tag :system_clipboard
+  @tag :clipboard_fixture
   test "the system clipboard gets the label, and a put still brings the image back", %{
     editor_ctx: ctx,
     clipboard: clipboard,

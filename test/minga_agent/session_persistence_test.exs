@@ -5477,36 +5477,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert persisted_target.continuation.tool_checkpoint != nil
   end
 
-  test "foreign managed record reload rolls back identity and provider on pre-rename refusal",
-       %{tmp_dir: dir} do
-    runtime = start_artifact_runtime(dir)
-    manager = start_test_session_manager()
-
-    {target_id, raw_target, target_record_path} =
-      save_interrupted_target_record(dir, runtime, "pre-rename-reload-target", "target-model")
-
-    fault_injector = nth_rename_fault_injector(:before_session_snapshot_rename, 2, :disk_full)
-
-    {:ok, initial_id, loader} =
-      start_managed_loader_session(
-        manager,
-        dir,
-        runtime,
-        [test_pid: self(), model: "loader-initial-model"],
-        session_store_fault_injector: fault_injector
-      )
-
-    assert {:error, {:checkpoint_reconciliation_failed, :disk_full}} =
-             Session.load_session(loader, target_id)
-
-    assert File.read!(target_record_path) == raw_target
-    assert Session.session_id(loader) == initial_id
-    assert {:ok, ^loader} = MingaAgent.SessionManager.get_session(manager, initial_id)
-    assert {:error, :not_found} = MingaAgent.SessionManager.get_session(manager, target_id)
-    assert Call.state(loader).provider.model_name == "loader-initial-model"
-  end
-
-  test "managed reload keeps source registered and target reserved while disk write is held",
+  test "managed reload keeps source registered while writing and releases the target after refusal",
        %{tmp_dir: dir} do
     runtime = start_artifact_runtime(dir)
     manager = start_test_session_manager()
@@ -5553,28 +5524,30 @@ defmodule MingaAgent.SessionPersistenceTest do
              Task.await(load_task, wait_timeout())
 
     assert File.read!(target_record_path) == raw_target
+    assert Session.session_id(loader) == initial_id
+    assert {:ok, ^loader} = SessionManager.get_session(manager, initial_id)
+    assert {:ok, ^initial_token} = SessionManager.session_token(manager, initial_id)
+    assert {:error, :not_found} = SessionManager.get_session(manager, target_id)
+    assert Call.state(loader).provider.model_name == "loader-initial-model"
+
+    # Retrying the same target proves the refusal released that reservation.
+    :atomics.put(control, 1, 0)
+    commit_task = Task.async(fn -> Session.load_session(loader, target_id) end)
+    assert_receive {:reload_write_paused, commit_writer_pid}
     assert {:ok, ^loader} = SessionManager.get_session(manager, initial_id)
     assert {:error, :not_found} = SessionManager.get_session(manager, target_id)
 
-    # Once rolled back, the target reservation is released so another session may claim target_id,
-    # and a later committed reload swaps source_id to the new target cleanly.
-    {commit_target_id, _raw_commit, _commit_path} =
-      save_interrupted_target_record(dir, runtime, "held-write-commit", "target-model")
-
-    :atomics.put(control, 1, 0)
-    commit_task = Task.async(fn -> Session.load_session(loader, commit_target_id) end)
-    assert_receive {:reload_write_paused, commit_writer_pid}
-    assert {:ok, ^loader} = SessionManager.get_session(manager, initial_id)
-    assert {:error, :not_found} = SessionManager.get_session(manager, commit_target_id)
-
     assert {:error, :session_id_in_use} =
-             SessionManager.start_session(manager, session_id: commit_target_id)
+             SessionManager.start_session(manager, session_id: target_id)
 
     send(commit_writer_pid, {:release_reload_write, :ok})
     assert :ok = Task.await(commit_task, wait_timeout())
 
-    assert {:ok, ^loader} = SessionManager.get_session(manager, commit_target_id)
+    assert {:ok, ^loader} = SessionManager.get_session(manager, target_id)
     assert {:error, :not_found} = SessionManager.get_session(manager, initial_id)
+
+    assert {:ok, %{continuation: %{tool_checkpoint: nil}}} =
+             SessionStore.load(target_id, dir, artifact_runtime: runtime)
 
     assert {:ok, ^initial_id, replacement} =
              SessionManager.start_session(manager, session_id: initial_id, persist?: false)
