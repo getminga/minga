@@ -16,6 +16,10 @@ defmodule MingaEditor.UI.Picker.OptionSource do
   def title, do: "Options"
 
   @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "describe"
+
+  @impl true
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(%Context{} = context) do
     options_server = options_server(context)

@@ -142,6 +142,13 @@ defmodule MingaEditor.PickerUITest do
 
     @impl true
     def live_preview?, do: true
+
+    @impl true
+    def actions(_item), do: [{"Open", :open}, {"Inspect", :inspect}]
+
+    @impl true
+    def on_action(:open, item, state), do: on_select(item, state)
+    def on_action(:inspect, item, state), do: on_select(item, state)
   end
 
   defmodule BlockingAsyncSource do
@@ -225,7 +232,7 @@ defmodule MingaEditor.PickerUITest do
     def on_cancel(state), do: state
 
     @impl true
-    def actions(_item), do: [{"Fail", :fail}]
+    def actions(_item), do: [{"Fail", :fail}, {"Inspect", :inspect}]
 
     @impl true
     def on_action(:fail, %Item{id: id}, %MingaEditor.State{} = state) do
@@ -615,9 +622,10 @@ defmodule MingaEditor.PickerUITest do
       for {source, split?} <- [
             {MingaEditor.UI.Picker.BufferSource, true},
             {MingaEditor.UI.Picker.BufferAllSource, true},
-            # Opening a file creates a tab today, which would leave the split behind (#4063).
-            {MingaEditor.UI.Picker.FileSource, false},
-            {MingaEditor.UI.Picker.ProjectSearchSource, false}
+            {MingaEditor.UI.Picker.FileSource, true},
+            {MingaEditor.UI.Picker.ProjectSearchSource, true},
+            {MingaEditor.UI.Picker.ThemeSource, false},
+            {MingaEditor.UI.Picker.CommandSource, false}
           ] do
         context = PickerUI.picker_keymap_context(state, %PickerState{source: source})
         assert Keyword.fetch!(context, :picker_split) == split?, inspect(source)
@@ -739,7 +747,12 @@ defmodule MingaEditor.PickerUITest do
       menu = PickerUI.handle_key(state, ?., MingaEditor.Input.mod_ctrl())
 
       model = menu |> ActMenuWorkflow.current() |> ActMenu.model()
-      assert [%{id: id, label: "Delete", destructive?: true}] = model.rows
+
+      assert [
+               %{id: id, label: "Delete", destructive?: true},
+               %{label: "Discard", destructive?: true}
+             ] = model.rows
+
       assert model.selected == nil
       {:handled, untouched} = ActMenuInput.handle_key(menu, 13, 0)
       assert untouched == menu
@@ -1006,7 +1019,7 @@ defmodule MingaEditor.PickerUITest do
         end)
 
       model = state |> ActMenuWorkflow.current() |> ActMenu.model()
-      [%{id: choose_id, label: "Choose this item"}] = model.rows
+      [%{id: choose_id, label: "Open"}] = model.lead
       result = GuiActionHandler.dispatch(state, {:act_menu_action, model.id, choose_id})
 
       assert result.shell_runtime.state.modal == :none

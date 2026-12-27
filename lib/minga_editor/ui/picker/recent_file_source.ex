@@ -16,11 +16,16 @@ defmodule MingaEditor.UI.Picker.RecentFileSource do
 
   alias Minga.Project
   alias Minga.Language.Devicon
+  alias MingaEditor.State.Pins
   alias MingaEditor.UI.Picker.Source
 
   @impl true
   @spec title() :: String.t()
   def title, do: "Recent files"
+
+  @impl true
+  @spec opens_in_window?() :: boolean()
+  def opens_in_window?, do: true
 
   @impl true
   @spec preview?() :: boolean()
@@ -32,7 +37,7 @@ defmodule MingaEditor.UI.Picker.RecentFileSource do
 
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]
-  def candidates(%Context{project_server: project}) do
+  def candidates(%Context{project_server: project, pins: pins}) do
     case Project.recent_file_candidates(project) do
       {root, activation_id, files} ->
         for path <- files,
@@ -40,13 +45,15 @@ defmodule MingaEditor.UI.Picker.RecentFileSource do
           filename = Path.basename(path)
           dir = Path.dirname(path)
           {icon, color} = filename |> Language.detect_filetype() |> Devicon.icon_and_color()
+          abs_path = Path.join(root.path, path)
 
           %Item{
             id: candidate,
             label: "#{icon} #{filename}",
             search_text: path,
             description: if(dir == ".", do: "", else: dir),
-            icon_color: color
+            icon_color: color,
+            meta: %{pinned?: match?(%Pins{}, pins) and Pins.pinned?(pins, abs_path)}
           }
         end
 
@@ -60,6 +67,14 @@ defmodule MingaEditor.UI.Picker.RecentFileSource do
   @impl true
   @spec on_select(Item.t(), term()) :: term()
   def on_select(item, state), do: FileSource.on_select(item, state)
+
+  @impl true
+  @spec on_open_split(Item.t(), term()) :: term()
+  def on_open_split(item, state), do: FileSource.on_open_split(item, state)
+
+  @impl true
+  @spec pin_path(Item.t()) :: String.t() | nil
+  def pin_path(item), do: FileSource.pin_path(item)
 
   @impl true
   @spec selection_disposition(Item.t(), GenServer.server()) :: Source.selection_disposition()

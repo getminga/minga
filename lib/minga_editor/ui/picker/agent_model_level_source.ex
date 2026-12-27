@@ -18,6 +18,10 @@ defmodule MingaEditor.UI.Picker.AgentModelLevelSource do
   def title, do: "Thinking level"
 
   @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "apply"
+
+  @impl true
   @spec layout() :: MingaEditor.UI.Picker.Source.layout()
   def layout, do: :centered
 

@@ -10,6 +10,8 @@ defmodule MingaEditor.UI.Picker.Sources.Diagnostics do
   alias MingaEditor.UI.Picker.Item
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Empty
+  alias MingaEditor.UI.Picker.LocationSource
+  alias MingaEditor.UI.Picker.Source
 
   alias Minga.Buffer
   alias Minga.Diagnostics
@@ -21,6 +23,10 @@ defmodule MingaEditor.UI.Picker.Sources.Diagnostics do
   @impl true
   @spec title() :: String.t()
   def title, do: "Diagnostics"
+
+  @impl true
+  @spec opens_in_window?() :: boolean()
+  def opens_in_window?, do: true
 
   @doc "Opens the diagnostics list for the active buffer, even when it has nothing to report."
   @spec open(MingaEditor.State.t()) :: MingaEditor.State.t()
@@ -129,6 +135,36 @@ defmodule MingaEditor.UI.Picker.Sources.Diagnostics do
   end
 
   def on_select(%Item{id: {_buf, _line, _col}}, state), do: unavailable(state)
+
+  @impl true
+  @spec actions(Item.t()) :: [Source.action_entry()]
+  def actions(%Item{id: {buf, _line, _col}}) when is_pid(buf),
+    do: LocationSource.location_actions()
+
+  def actions(_item), do: []
+
+  @impl true
+  @spec on_action(term(), Item.t(), term()) :: term()
+  def on_action(:open, item, state), do: on_select(item, state)
+
+  def on_action(:open_split, item, state) do
+    state
+    |> Source.split_vertical_focused()
+    |> then(&on_select(item, &1))
+  end
+
+  def on_action(:copy_location, %Item{id: {buf, line, _col}}, state) when is_pid(buf) do
+    path =
+      try do
+        Buffer.file_path(buf) || Buffer.buffer_name(buf)
+      catch
+        :exit, _ -> nil
+      end
+
+    LocationSource.copy_location(state, path, line + 1)
+  end
+
+  def on_action(_action, _item, state), do: state
 
   @spec unavailable(MingaEditor.State.t()) :: MingaEditor.State.t()
   defp unavailable(state),

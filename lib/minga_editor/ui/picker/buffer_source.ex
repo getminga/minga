@@ -30,6 +30,10 @@ defmodule MingaEditor.UI.Picker.BufferSource do
   def title, do: "Switch buffer"
 
   @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "switch"
+
+  @impl true
   @spec preview?() :: boolean()
   def preview?, do: true
 
@@ -134,13 +138,21 @@ defmodule MingaEditor.UI.Picker.BufferSource do
 
   @impl true
   @spec actions(Item.t()) :: [MingaEditor.UI.Picker.Source.action_entry()]
+  def actions(%Item{id: {:next_step, _step}}), do: []
+
   def actions(_item) do
-    [{"Switch", :switch}, {"Kill", :kill}]
+    [{"Switch", :switch}, {"Open in split", :open_split}, {"Kill", :kill}]
   end
 
   @impl true
   @spec on_action(term(), Item.t(), term()) :: term()
   def on_action(:switch, item, state), do: on_select(item, state)
+
+  def on_action(:open_split, item, state) do
+    state
+    |> MingaEditor.UI.Picker.Source.split_vertical_focused()
+    |> then(&on_select(item, &1))
+  end
 
   def on_action(:kill, %Item{id: {:buffer, pid}} = item, state) do
     if MapSet.member?(state.buffer_lifecycle.retained_files, pid) and
