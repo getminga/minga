@@ -561,7 +561,9 @@ package final class CoreTextMetalRenderer {
         var rightmostClipColumn = 0
         for committedSurface in surfaces {
             let clip = committedSurface.paneGeometry.clipRect
-            rightmostClipColumn = max(rightmostClipColumn, Int(clip.col) + Int(clip.width))
+            if committedSurface.windowId != 65_534 {
+                rightmostClipColumn = max(rightmostClipColumn, Int(clip.col) + Int(clip.width))
+            }
             let surface = Self.presentedSurface(committedSurface, foldMotion: foldMotion)
             let content = surface.content
             let gutter = surface.renderGutter
