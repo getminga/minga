@@ -2876,6 +2876,9 @@ button.minga-structured-list-row-action {{
 }}
 .minga-structured-list-key {{ font-family: monospace; font-size: {small}px; font-weight: 600; color: @minga_focus; }}
 .minga-structured-list-row-container {{ background-color: alpha(@minga_text, {row_fill}); }}
+.minga-structured-list-row-container.minga-structured-list-top-hairline {{
+  box-shadow: inset 0 {pixel}px alpha(@minga_border, 0.14);
+}}
 .minga-structured-list-row-container.minga-structured-list-tinted.minga-structured-list-tone-error {{
   background-color: alpha(@minga_failure, {tint_fill});
 }}

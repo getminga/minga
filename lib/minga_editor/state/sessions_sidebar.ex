@@ -35,6 +35,7 @@ defmodule MingaEditor.State.SessionsSidebar do
           },
           expanded_subagents: MapSet.t(String.t()),
           collapsed_projects: MapSet.t(String.t()),
+          section_overrides: %{String.t() => :expanded | :collapsed},
           renaming_key: String.t() | nil,
           pending_review_session_id: String.t() | nil,
           awaited_key: Bindings.node_t() | nil,
@@ -60,6 +61,7 @@ defmodule MingaEditor.State.SessionsSidebar do
             offered_approvals: %{},
             expanded_subagents: MapSet.new(),
             collapsed_projects: MapSet.new(),
+            section_overrides: %{},
             renaming_key: nil,
             pending_review_session_id: nil,
             awaited_key: nil,
@@ -297,6 +299,19 @@ defmodule MingaEditor.State.SessionsSidebar do
         else: MapSet.put(set, project_key)
 
     %{state | collapsed_projects: next, offer: bump_if_visible(state)}
+  end
+
+  @doc "Sets the user's explicit expand/collapse override for a time-bucket section header."
+  @spec toggle_section(t(), String.t(), boolean()) :: t()
+  def toggle_section(%__MODULE__{section_overrides: overrides} = state, section_key, collapsed?)
+      when is_binary(section_key) and is_boolean(collapsed?) do
+    override = if collapsed?, do: :expanded, else: :collapsed
+
+    %{
+      state
+      | section_overrides: Map.put(overrides, section_key, override),
+        offer: bump_if_visible(state)
+    }
   end
 
   @doc "Sets the row key currently awaiting rename input, or nil."
