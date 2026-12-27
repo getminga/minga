@@ -225,7 +225,7 @@ jobs:
           test "$(uname -m)" = '${{ matrix.uname }}'
           if [ "$TARGET_OS" = macos ]; then test "$(uname -s)" = Darwin; else test "$(uname -s)" = Linux; fi
           root="$RUNNER_TEMP/candidate-$PAYLOAD"
-          mkdir -p "$root"/{home,config,data,cache,state,tmp,mix,hex,rebar,rustup,cargo,erts-input,out-headless,out-dmg}
+          mkdir -p "$root"/{home,config,data,cache,state,tmp,mix,hex,rebar,rustup,cargo,out-headless,out-dmg}
           printf 'CANDIDATE_RUNNER_HOME=%s\n' "$HOME" >> "$GITHUB_ENV"
           for entry in "HOME=home" "XDG_CONFIG_HOME=config" "XDG_DATA_HOME=data" "XDG_CACHE_HOME=cache" "XDG_STATE_HOME=state" "TMPDIR=tmp" "MIX_HOME=mix" "HEX_HOME=hex" "REBAR_CACHE_DIR=rebar" "RUSTUP_HOME=rustup" "CARGO_HOME=cargo"; do
             printf '%s=%s/%s\n' "${entry%%=*}" "$root" "${entry#*=}" >> "$GITHUB_ENV"
@@ -384,17 +384,19 @@ jobs:
         id: erts-cache
         uses: actions/cache/restore@v6
         with:
+          # Cache versions include the exact paths and their order. Match native-release-prerequisites so CI and packaging share one qualified input.
           path: &release-erts-paths |
-            ${{ env.CANDIDATE_ROOT }}/erts-input/erts.tar.gz
-            ${{ env.CANDIDATE_ROOT }}/erts-input/receipt.json
+            ${{ runner.temp }}/erts-input/erts.tar.gz
+            ${{ runner.temp }}/erts-input/receipt.json
           key: &release-erts-key release-erts-v1-${{ matrix.os }}-${{ matrix.arch }}-${{ steps.erts-env.outputs.env_key }}-${{ hashFiles('source/scripts/release_erts_sources.json', 'source/scripts/build-release-erts.py') }}
       - name: Build and qualify the pinned local ERTS input
         run: |
           set -euo pipefail
-          receipt="$CANDIDATE_ROOT/erts-input/receipt.json"
-          archive="$CANDIDATE_ROOT/erts-input/erts.tar.gz"
+          input="$RUNNER_TEMP/erts-input"
+          receipt="$input/receipt.json"
+          archive="$input/erts.tar.gz"
           if [ ! -s "$receipt" ] || [ ! -s "$archive" ]; then
-            python3 scripts/build-release-erts.py --os "$TARGET_OS" --arch "$TARGET_ARCH" --output "$CANDIDATE_ROOT/erts-input"
+            python3 scripts/build-release-erts.py --os "$TARGET_OS" --arch "$TARGET_ARCH" --output "$input"
           else
             echo "Reusing cached pinned ERTS input for $TARGET_OS/$TARGET_ARCH (${{ steps.erts-env.outputs.env_key }})."
           fi

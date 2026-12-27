@@ -65,9 +65,6 @@ The BEAM-side encoder must use a documented length-prefixed envelope for all new
 | 0x93 | gui_file_tree | Semantic file tree rows for the native sidebar view. Uses a 32-bit payload length because expanded project trees can exceed 64KB. |
 | 0x94 | gui_file_tree_selection | Lightweight file tree selection and focus update. |
 | 0x95 | gui_cursor_animation | Cursor movement animation preference for GUI renderers. |
-| 0x9A | gui_observatory | BEAM Observatory process tree and metrics for native sidebars. Uses a 32-bit payload length because large supervision trees can exceed 64KB. |
-| 0x9B | gui_edit_timeline | Persistent Agent changed-file timeline with per-file summaries appended after the per-entry list. Uses a 16-bit payload length. |
-| 0x9F | gui_sidebars | Semantic sidebar host metadata. Uses a 32-bit payload length so future sidebar lists can grow without changing the envelope. |
 | 0xA3 | gui_extension_runtime | Generic frontend-extension runtime envelope. Uses a 32-bit payload length so extension-owned payloads can grow without changing the shared envelope. |
 | 0xA6 | gui_completion_selection | Narrow completion selection and documentation update. |
 | 0xA7 | gui_picker_selection | Narrow picker item selection update. |
@@ -99,50 +96,9 @@ Payload:
 
 This envelope is for extension-owned runtime state. New shared chrome should still use a normal Semantic UI opcode instead of hiding shared product contracts inside extension payloads.
 
-### 0x9F — gui_sidebars
+### 0x9A, 0x9B, 0x9F: retired sidebar, observatory, and edit timeline opcodes
 
-Native frontends receive sidebar identity and placement separately from rich sidebar payloads. The BEAM remains the source of truth for which sidebars exist, which one is visible or focused, and how user actions should route back. The frontend selects a compiled-in native adapter by `semantic_kind`; it must not load arbitrary extension frontend code at runtime.
-
-```
-opcode(1) + payload_len(4) + payload(payload_len)
-
-Payload v1:
-  version(1) + sidebar_count(2) + active_id_len(2) + active_id(active_id_len) + sidebars...
-
-Sidebar entry:
-  id_len(2) + id(id_len) + display_name_len(2) + display_name(display_name_len) + semantic_kind_len(2) + semantic_kind(semantic_kind_len) + icon_len(2) + icon(icon_len) + order(2) + flags(1) + preferred_width(2) + badge_count(2)
-```
-
-Flag bits:
-  bit 0: visible
-  bit 1: focused
-
-`badge_count == 0xFFFF` means no badge. Known semantic kinds in the macOS frontend are `file_tree`, `git_status`, and `observatory`. Unknown kinds must not crash the frontend. A frontend may ignore them or show a generic fallback and should log one concise warning.
-
-Open a sidebar through the Sidebars picker. A click activates the selected picker item; the BEAM resolves its registered source and sidebar ID. File Tree, Git Status and Observatory keep their own content and input messages.
-
-### 0x9A — gui_observatory
-
-The BEAM Observatory receives a length-prefixed, sectioned process tree snapshot. The BEAM remains the source of truth for process identity, hierarchy, class, metrics, and message-queue history. Frontends render the tree or graph directly and send process inspection requests back through `observatory_inspect`.
-
-```
-opcode(1) + payload_len(4) + payload(payload_len)
-
-Sections:
-  0x01 header: visible(1) + node_count(2)
-  0x02 nodes: node entries... (may repeat; concatenate entries in order)
-  0x03 sparklines: sparkline entries... (may repeat; later entries for the same pid replace earlier ones)
-
-Node entry:
-  pid_len(1) + pid + parent_pid_len(1) + parent_pid + name_len(2) + name + class(1) + depth(1) + memory(4) + message_queue_len(2) + reductions(4)
-
-Sparkline entry:
-  pid_len(1) + pid + sample_count(1) + samples(sample_count * 2)
-```
-
-Process class values: `0 = supervisor`, `1 = buffer`, `2 = agent_session`, `3 = lsp`, `4 = service`, `5 = worker`. Sparkline samples are unsigned 16-bit normalized values in `[0, 65535]`, representing message queue pressure over recent samples.
-
-When `visible == 0`, the frontend should hide the Observatory and clear selected process state.
+Protocol version 136 (#6045, #6056) retires `gui_observatory` (`0x9A`), `gui_edit_timeline` (`0x9B`), `gui_sidebars` (`0x9F`), and `observatory_inspect` (`0x4D`). Observatory, Edit Timeline, and extension sidebars now render exclusively through `gui_structured_list` (`0xBB`) and `surface_action` (`0x89`).
 
 ### 0x93 — gui_file_tree
 
@@ -300,7 +256,7 @@ The selected item's identity and documentation. It follows every visible `gui_co
 opcode(1) + payload_len(2) + generation(4) + selected_item_id_len(1) + selected_item_id(selected_item_id_len) + documentation_len(2) + documentation(documentation_len)
 ```
 
-`documentation` is `line_count(2) + lines...`, and each line uses the `gui_hover_popup` line layout (`line_type(1) + segment_count(2) + segments...`), so documentation Markdown is parsed once, in the BEAM, and drawn like hover. A `documentation_len` of 0 means the item has no documentation. The length lets a decoder that does not draw documentation skip the field whole. The BEAM caps the Markdown source at 4 KiB.
+`documentation` is `line_count(2) + lines...`, where each line is `line_type(1) + segment_count(2) + segments...` and each segment starts with `style(1)`: style `13` adds `rgb(3) + flags(1)` before the text, styles `14` and `15` add `link_id(2)`, and every segment ends with `text_len(2) + text`. A `documentation_len` of 0 means the item has no documentation. The length lets a decoder that does not draw documentation skip the field whole. The BEAM caps the Markdown source at 4 KiB.
 
 Apply the update only to the matching completion generation. A frontend may retain a different local preview when its item ID remains in the committed same-generation item set.
 
@@ -429,6 +385,7 @@ Fuzzy finder / command palette state. Uses sectioned envelope: `opcode(1) + sect
 | 0x08 | Keys | resolved single-key commands and the local preview each permits |
 | 0x09 | EnterSelection | permission for plain Enter to activate the locally previewed row |
 | 0x0A | Hints | the switcher's resolved action hints when it has no Empty section |
+| 0x0B | PickerPresentation | optional source-declared row column layout, label font style, and filter placeholder |
 
 ```
 When visible:
@@ -481,6 +438,12 @@ EnterSelection section 0x09 payload (protocol_version 54):
 
 Hints section 0x0A payload (protocol_version 84):
   hint_count(1) + key_hint * hint_count
+
+PickerPresentation section 0x0B payload (protocol_version 137):
+  row_layout(1: 0 inline, 1 aligned_rail, 2 aligned_value_rail)
+  + label_style(1: 0 proportional, 1 monospaced)
+  + placeholder(string16)
+  Omitted when all three fields are at their defaults (inline, proportional, "Filter…"). When absent, frontends use those defaults.
 
 icon_color is a 24-bit RGB value for the item's icon.
 flags bits:
@@ -1327,37 +1290,9 @@ border_color_rgb is 24-bit RGB from theme.editor.split_border_fg.
 When no splits are active, the BEAM sends counts of 0 for both separator types.
 ```
 
-### 0x85 — gui_git_status
+### 0x85: retired `gui_git_status`
 
-Git status panel data for both sidebars, plus remote operation feedback used by the sidebar and status bar.
-
-```
-opcode(1) + repo_state(1) + syncing(1) + ahead(2) + behind(2) + branch_len(2) + branch(branch_len) + entry_count(2) + entries... + toast_present(1) + toast? + entry_base_path_len(2) + entry_base_path(entry_base_path_len) + last_commit_message_len(2) + last_commit_message(last_commit_message_len) + stash_count(2) + terminal_cursor(4) + terminal_collapsed(1) + panel_id(8) + commit_target_id(8) + empty_list
-
-Per entry:
-  path_hash(4) + section(1) + status(1) + path_len(2) + path(path_len)
-
-Toast when toast_present == 1:
-  level(1) + action(1) + msg_len(2) + msg(msg_len) + toast_id(8)
-```
-
-`repo_state`: 0 = normal, 1 = not_a_repo, 2 = loading.
-`entry_base_path`: absolute base path for the displayed entry paths. This is usually the project root, and can differ from the repository root in monorepos.
-`syncing`: 1 while a git remote operation is in flight, otherwise 0.
-`section`: 0 = staged, 1 = changed, 2 = untracked, 3 = conflicted.
-`status`: 0 = unknown, 1 = modified, 2 = added, 3 = deleted, 4 = renamed, 5 = copied, 6 = untracked, 7 = conflict.
-`level`: 0 = success, 1 = error.
-`action`: 0 = none, 1 = pull_and_retry.
-`toast_id`: identifies the exact toast that offered the action. Send this identifier when activating Pull & Retry; the editor rejects an action from a replaced toast.
-`stash_count`: number of stashes in the repository. It must fit the u16 carrier; an out-of-range value rejects the frame before any bytes reach the frontend. Frontends should show it only when greater than zero.
-`terminal_cursor`: zero-based row in the terminal list, including section headers. The display order is Conflicts, Staged, Changes, Untracked, omitting empty sections.
-`terminal_collapsed`: one bit per section ID. A collapsed section shows its header but not its entries. The native sidebar ignores these two terminal fields.
-`panel_id`: identifies the installed panel's displayed status snapshot. Zero means no installed panel. A status refresh retires the previous ID. A frontend sends the ID from the frame that offered the action, including actions offered before a confirmation dialog opened.
-`commit_target_id`: identifies the commit draft's repository and branch within the installed panel. It stays stable across status-only refreshes, but changes on branch changes or panel replacement. The frontend retains a local draft for this target and sends the current, displayed `panel_id` when submitting it. Zero means no installed panel.
-
-`empty_list` (see gui_picker) is always present. A clean tree (normal repository, no entries) fills it: "Nothing to commit on main." with the Done glyph, a why line that counts the commits waiting on each side, and the next steps in the panel's own keys, the one that moves waiting commits first (Push `P`, Pull `l`, Fetch `f`). Any other state sends it with an empty title, and frontends draw nothing for it. j/k move `selected` and ↩ runs it; a click sends `execute_command` (0x16) with the action's id.
-
-When the git status panel is closed, the BEAM sends `repo_state = not_a_repo`, no entries, and an empty `entry_base_path` as the hide signal. A non-git project opened in the Source Control tab also uses `repo_state = not_a_repo`, but includes the project root so the frontend can show the native "Not a git repository" empty state instead of hiding the panel. The frontend should still copy `syncing` and `toast` so remote operation feedback remains accurate while the panel is hidden.
+Protocol version 136 (#6045, #6057) retires `gui_git_status` (`0x85`), the 12 legacy `git_*` outbound actions (`0x18..0x1E`, `0x38..0x3A`, `0x3C`, `0x42`), and the legacy alias `git_commit_amend` (`0x3B`). Git Status now lives in the external `minga_git_extended` extension and renders through `gui_structured_list` (`0xBB`), `surface_action` (`0x89`), and `surface_action_payload` (`0x8A`).
 
 ### 0x86 — gui_agent_transcript
 
@@ -1501,36 +1436,6 @@ The order of `notifications` is oldest first, so the last one is the newest. Eve
 
 macOS draws the newest three cards at the bottom right (docs/design/anatomy.md, "Error card"). The Go TUI draws only the newest notification as one card inside its registry placement, which the BEAM right-aligns and sizes with `MingaEditor.Layout.NotificationCard`; each action is a clickable "Label key" that sends the same `notification_action` as the macOS button, and `x` sends `notification_dismiss`. The BEAM records every error card in `*Messages*` at error level, so the error survives after its card is dismissed.
 
-### 0x9B — gui_edit_timeline
-
-Persistent Agent changed-file timeline data for both frontends. The BEAM sends the active entry list and aggregate changed-file summaries together so per-entry scrubbing and per-file Review use the same committed source.
-
-```
-opcode(1) + payload_len(2) + payload(payload_len)
-
-Payload:
-  visible(1) + viewing_index(2) + entry_count(1) + entries... + file_count(1) + files...
-  + generation(4) + entry_ids...
-
-Per entry:
-  index(1) + tool_name_len(1) + tool_name(tool_name_len) + timestamp_delta(4)
-
-Per file:
-  path_len(2) + path(path_len) + entry_count(1) + lines_added(4) + lines_removed(4) + review_status(1)
-
-Per entry ID (same order as entries):
-  entry_id_len(2) + entry_id(entry_id_len)
-```
-
-`viewing_index` is `0xFFFF` when the timeline is live at the latest state. When `file_count` is greater than zero, frontends should show the aggregate changed-file view and use the per-file rows for navigation and review status.
-`review_status`: 0 = pending, 1 = reviewing, 2 = pending with line counts unavailable, 3 = reviewing with line counts unavailable. Ignore both line count fields for statuses 2 and 3.
-
-The opaque entry ID binds the entry to its file. The timeline owner advances `generation` when entries change or the timeline resets. Activate with `semantic_item_activate` surface 5, intent 1. Navigation uses the resolved file and entry, never the active buffer or a list offset. Hidden timelines retain the existing header and empty-list fields and omit the identity trailer.
-
-An active Agent chat or Review body keeps the timeline visible even when both lists are empty. Surface 24 has its own persistent placement, outside the floating-overlay winner. The terminal receives a fixed three-row band above status and any visible minibuffer, with one locally scrollable file row; file count does not move the composer or footer actions. Native chrome keeps a fixed height outside its reported content grid. Outside Agent bodies the timeline is hidden without discarding retained changes.
-
-The inline file list is bounded by this frame's row and byte limits. **All Changes** opens a searchable list of all attributed files, including files omitted from the inline strip. The picker binds each activation to the displayed conversation, Changes generation, and exact file path.
-
 ## GUI Action Input Opcode (Frontend → BEAM)
 
 The frontend sends user interactions with native chrome back to the BEAM using the `gui_action` opcode (0x07). This opcode lives in the input event range, not the GUI chrome range.
@@ -1558,13 +1463,7 @@ Scrolling changes only the BEAM-owned logical/continuation viewport anchor, neve
 | 0x10 | file_tree_refresh | (empty) | Refresh file tree |
 | 0x15 | agent_tool_toggle | message_id(4) | Toggle collapse/expand of the agent tool or thinking entry with the stable transcript message ID |
 | 0x16 | execute_command | name_len(2) + name(name_len) | Execute a named command or editor-owned semantic input request |
-| 0x18 | git_stage_file | panel_id(8) + path_len(2) + path(path_len) + section(1) | Stage the displayed file |
-| 0x19 | git_unstage_file | panel_id(8) + path_len(2) + path(path_len) + section(1) | Unstage the displayed file |
-| 0x1A | git_discard_file | panel_id(8) + path_len(2) + path(path_len) + section(1) | Discard the displayed working-tree changes |
-| 0x1B | git_stage_all | panel_id(8) | Stage all changes in the offered Git Status panel's repository |
-| 0x1C | git_unstage_all | panel_id(8) | Unstage all changes in the offered Git Status panel's repository |
-| 0x1D | git_commit | panel_id(8) + amend(1) + msg_len(2) + msg(msg_len) | Commit with the draft message, or amend when `amend` is 1 |
-| 0x1E | git_open_file | panel_id(8) + path_len(2) + path(path_len) + section(1) | Open the displayed file in the editor |
+| 0x18–0x1E | retired | - | Legacy `git_status` sidebar actions retired in protocol v136 in favor of `surface_action` (`0x89`) / `surface_action_payload` (`0x8A`) |
 | 0x22–0x23 | retired | — | Replaced by `space_leader_gesture`; rejected by protocol v85 |
 | 0x82 | space_leader_gesture | phase(1), plus codepoint(4) + modifiers(1) for phase 4 | Begin (0), tap (1), initial repeat (2), subsequent repeat (3), chord (4), or cancel (5) a physical Space press. Begin binds the original BEAM owner without an edit; resolutions from a changed or interrupted owner are ignored. |
 | 0x83 | text_commit | origin(1), plus window_id(2) + presentation_id(8) for origin 1, then text_len(2) + UTF-8 text | One committed native string. Ordered input (0) is resolved by the current keyboard owner; marked document composition (1) is admitted only against its original displayed source. CUA document text is a single bulk edit, not separate key presses. |
@@ -1579,7 +1478,7 @@ Scrolling changes only the BEAM-owned logical/continuation viewport anchor, neve
 | 0x45 | notification_dismiss | id_len(2) + id | Dismiss one notification |
 | 0x46 | notification_action | id_len(2) + id + action_id_len(2) + action_id | Invoke one inline notification action |
 | 0x47 | power_thermal_state | low_power(1) + thermal_state(1) | Report low power mode and thermal pressure changes. `thermal_state` is 0 nominal, 1 fair, 2 serious, 3 critical, 255 unknown. |
-| 0x4D | observatory_inspect | pid_len(2) + pid | Inspect a BEAM Observatory process PID |
+| 0x4D | retired | - | `observatory_inspect` retired in protocol v136 in favor of `surface_action` (`0x89`) |
 | 0x58 | extension_action | extension_id_len(2) + extension_id + action_len(2) + action + extension_payload | Invoke an extension-owned frontend action through the active shell; the trailing payload is opaque to shared GUI action decoding |
 | 0x5A | system_will_unmount | path_len(2) + path | A volume is about to unmount; BEAM protects buffers under the mount path |
 | 0x5C | chat_scrolled_away_from_bottom | (empty) | Reader left the transcript bottom; pauses BEAM-side auto-follow (pin flag only, no offset move) |
@@ -1615,12 +1514,7 @@ Scrolling changes only the BEAM-owned logical/continuation viewport anchor, neve
 | 0x35 | system_did_wake | (empty) | System woke and BEAM should refresh external state |
 | 0x36 | cmd_copy | (empty) | Execute mode-aware copy from the macOS menu or the Linux ⌃⇧C chord |
 | 0x37 | cmd_cut | (empty) | Execute mode-aware cut from the macOS menu |
-| 0x38 | git_push | panel_id(8) | Push the offered Git Status panel's branch |
-| 0x39 | git_pull | panel_id(8) | Pull from the offered Git Status panel's upstream branch |
-| 0x3A | git_fetch | panel_id(8) | Fetch remote refs for the offered Git Status panel |
-| 0x3B | git_commit_amend | panel_id(8) + msg_len(2) + msg(msg_len) | Scoped amend alias. Frontends use `git_commit` with `amend = 1`. |
-| 0x3C | git_pull_and_retry | toast_id(8) | Pull, then retry the push for the repository captured by that toast |
-| 0x42 | git_open_diff | panel_id(8) + path_len(2) + path(path_len) + section(1) | Open a diff for the displayed file and section |
+| 0x38–0x3C, 0x42 | retired | - | Legacy `git_status` sidebar actions retired in protocol v136 in favor of `surface_action` (`0x89`) / `surface_action_payload` (`0x8A`) |
 | 0x7F | agent_folder_recovery | message_id(4) + folder_recovery_offer(16) | Choose a folder from the exact blocked step. Both fields must be nonzero (protocol version 79). |
 | 0x81 | agent_open_transcript_source | message_id(4) + source_offer(16) | Open the exact verified local file offered by the displayed completed step; both fields must be nonzero (protocol version 83). |
 | 0x84 | drop_files | drop_id(4) + target(1) + target fields + path_count(2) + paths(string16 each) | Files dropped on the frontend. `drop_id` is the frontend's own number for the drop, which `gui_drop_result` (`0xB7`) echoes. Target `0` is a text position, followed by window_id(2) + presentation_id(8) + row_index(4) + row_id(8) + utf16_offset(4), as `editor_text_event` names one; target `1` is the agent transcript, with no further fields, and attaches at the composer's cursor. The BEAM decides what the drop means: images attach to the composer, other files open or are refused, and it answers with `gui_drop_result` (protocol version 98). |
@@ -2038,7 +1932,7 @@ A GUI frontend must satisfy these requirements:
 
 2. **Render cell-grid commands to a pixel surface** (Metal, OpenGL, Vulkan). The BEAM sends editor window content as cell-grid commands. The GUI frontend must maintain a cell grid and render it to a texture/surface.
 
-3. **Render GUI chrome natively.** File tree, status bar, breadcrumb, which-key, completion, picker, agent chat, hover popup, and signature help should be rendered using native UI frameworks (SwiftUI, GTK4, Qt). Do not render them from the cell grid.
+3. **Render GUI chrome natively.** File tree, status bar, breadcrumb, which-key, completion, picker, agent chat, structured lists, and popover cards should be rendered using native UI frameworks (SwiftUI, GTK4, Qt). Do not render them from the cell grid.
 
 4. **Send `gui_action` events for user interactions with chrome.** When a user clicks a tab, selects a completion item, or toggles a panel, encode the action and send it to the BEAM on stdout.
 
@@ -2051,7 +1945,7 @@ A GUI frontend must satisfy these requirements:
 Within a single render cycle (one `{:packet, 4}` framed batch):
 
 1. Cell-grid commands: `clear`, `define_region`, `draw_text` (multiple), `set_cursor`, `set_cursor_shape`, `batch_end`
-2. GUI chrome commands: `gui_theme` (if changed), `gui_file_tree`, `gui_which_key`, `gui_completion`, `gui_status_bar`, `gui_picker`, `gui_agent_chat`, `gui_bottom_panel`, `gui_hover_popup`, `gui_signature_help`
+2. GUI chrome commands: `gui_theme` (if changed), `gui_file_tree`, `gui_which_key`, `gui_completion`, `gui_status_bar`, `gui_picker`, `gui_agent_chat`, `gui_structured_list`, `gui_popover_card`
 
 Note: GUI chrome commands are sent after `batch_end`. They are separate from the cell-grid frame because they update native UI state, not the pixel surface. The frontend should process them after committing the cell-grid frame to the GPU.
 

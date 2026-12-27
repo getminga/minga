@@ -761,90 +761,6 @@ impl ExtensionOverlayShape {
     }
 }
 
-/// The `git_repo_state` vocabulary, sent as a u8.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum GitRepoState {
-    Normal,
-    #[default]
-    NotARepo,
-    Loading,
-}
-
-impl GitRepoState {
-    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
-    pub fn from_wire(raw: u8) -> Option<GitRepoState> {
-        match raw {
-            0 => Some(GitRepoState::Normal),
-            1 => Some(GitRepoState::NotARepo),
-            2 => Some(GitRepoState::Loading),
-            _ => None,
-        }
-    }
-
-    /// The value's wire byte.
-    pub fn to_wire(self) -> u8 {
-        match self {
-            GitRepoState::Normal => 0,
-            GitRepoState::NotARepo => 1,
-            GitRepoState::Loading => 2,
-        }
-    }
-}
-
-/// The `git_toast_level` vocabulary, sent as a u8.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum GitToastLevel {
-    #[default]
-    Success,
-    Error,
-}
-
-impl GitToastLevel {
-    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
-    pub fn from_wire(raw: u8) -> Option<GitToastLevel> {
-        match raw {
-            0 => Some(GitToastLevel::Success),
-            1 => Some(GitToastLevel::Error),
-            _ => None,
-        }
-    }
-
-    /// The value's wire byte.
-    pub fn to_wire(self) -> u8 {
-        match self {
-            GitToastLevel::Success => 0,
-            GitToastLevel::Error => 1,
-        }
-    }
-}
-
-/// The `git_toast_action` vocabulary, sent as a u8.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum GitToastAction {
-    #[default]
-    None,
-    PullAndRetry,
-}
-
-impl GitToastAction {
-    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
-    pub fn from_wire(raw: u8) -> Option<GitToastAction> {
-        match raw {
-            0 => Some(GitToastAction::None),
-            1 => Some(GitToastAction::PullAndRetry),
-            _ => None,
-        }
-    }
-
-    /// The value's wire byte.
-    pub fn to_wire(self) -> u8 {
-        match self {
-            GitToastAction::None => 0,
-            GitToastAction::PullAndRetry => 1,
-        }
-    }
-}
-
 /// The `operation_kind` vocabulary, sent as a u8.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OperationKind {
@@ -2116,6 +2032,63 @@ impl AgentQueueAction {
             AgentQueueAction::Composer => 6,
             AgentQueueAction::SendNow => 7,
             AgentQueueAction::Unknown => 255,
+        }
+    }
+}
+
+/// The `gui_picker_row_layout` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GuiPickerRowLayout {
+    #[default]
+    Inline,
+    AlignedRail,
+    AlignedValueRail,
+}
+
+impl GuiPickerRowLayout {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<GuiPickerRowLayout> {
+        match raw {
+            0 => Some(GuiPickerRowLayout::Inline),
+            1 => Some(GuiPickerRowLayout::AlignedRail),
+            2 => Some(GuiPickerRowLayout::AlignedValueRail),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            GuiPickerRowLayout::Inline => 0,
+            GuiPickerRowLayout::AlignedRail => 1,
+            GuiPickerRowLayout::AlignedValueRail => 2,
+        }
+    }
+}
+
+/// The `gui_picker_label_style` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GuiPickerLabelStyle {
+    #[default]
+    Proportional,
+    Monospaced,
+}
+
+impl GuiPickerLabelStyle {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<GuiPickerLabelStyle> {
+        match raw {
+            0 => Some(GuiPickerLabelStyle::Proportional),
+            1 => Some(GuiPickerLabelStyle::Monospaced),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            GuiPickerLabelStyle::Proportional => 0,
+            GuiPickerLabelStyle::Monospaced => 1,
         }
     }
 }

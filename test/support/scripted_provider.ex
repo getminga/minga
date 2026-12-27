@@ -26,6 +26,7 @@ defmodule Minga.Test.ScriptedProvider do
           active_request: Request.t() | nil,
           working_folder: MingaAgent.Provider.working_folder(),
           response_text: String.t(),
+          prompt_count: non_neg_integer(),
           waiting_for_abort?: boolean(),
           waiting_for_continue?: boolean()
         }
@@ -44,6 +45,10 @@ defmodule Minga.Test.ScriptedProvider do
     GenServer.cast(pid, :continue)
     :ok
   end
+
+  @doc "Returns the number of prompt requests received by this provider."
+  @spec prompt_count(GenServer.server()) :: non_neg_integer()
+  def prompt_count(pid), do: Call.call(pid, :prompt_count)
 
   @impl MingaAgent.Provider
   @spec start_link(keyword()) :: GenServer.on_start()
@@ -87,7 +92,7 @@ defmodule Minga.Test.ScriptedProvider do
 
   @impl MingaAgent.Provider
   @spec get_commands(GenServer.server()) :: {:ok, [map()]}
-  def get_commands(_pid), do: {:ok, []}
+  def get_commands(pid), do: Call.call(pid, :get_commands)
 
   @impl MingaAgent.Provider
   @spec set_thinking_level(GenServer.server(), String.t()) :: :ok
@@ -124,6 +129,7 @@ defmodule Minga.Test.ScriptedProvider do
        active_request: nil,
        working_folder: Keyword.get(opts, :working_folder, {:unavailable, :none}),
        response_text: "",
+       prompt_count: 0,
        waiting_for_abort?: false,
        waiting_for_continue?: false
      }}
@@ -141,6 +147,7 @@ defmodule Minga.Test.ScriptedProvider do
         current_script: [],
         active_request: request,
         response_text: "",
+        prompt_count: state.prompt_count + 1,
         waiting_for_abort?: false,
         waiting_for_continue?: false
     }
@@ -182,6 +189,8 @@ defmodule Minga.Test.ScriptedProvider do
 
   @impl GenServer
   def handle_call(:working_folder, _from, state), do: {:reply, state.working_folder, state}
+  def handle_call(:get_commands, _from, state), do: {:reply, {:ok, []}, state}
+  def handle_call(:prompt_count, _from, state), do: {:reply, state.prompt_count, state}
 
   @impl GenServer
   def handle_info({:DOWN, _ref, :process, _pid, _reason}, state) do

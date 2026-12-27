@@ -25,6 +25,10 @@ defmodule MingaEditor.UI.Picker.CommandSource do
   def title, do: "Commands"
 
   @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "run"
+
+  @impl true
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(_ctx) do
     keybind_map = build_keybind_map()

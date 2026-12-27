@@ -229,6 +229,70 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
       assert model.preview_lines == [[{"preview: One", 0xABCDEF, true}]]
     end
 
+    test "defaults presentation fields and projects source callbacks including CommandSource confirm_word" do
+      defmodule CustomPresentationSource do
+        @behaviour MingaEditor.UI.Picker.Source
+
+        @impl true
+        def title, do: "Custom"
+
+        @impl true
+        def candidates(_ctx), do: []
+
+        @impl true
+        def on_select(_item, state), do: state
+
+        @impl true
+        def row_layout, do: :aligned_value_rail
+
+        @impl true
+        def label_style, do: :monospaced
+
+        @impl true
+        def placeholder, do: "Search options…"
+
+        @impl true
+        def confirm_word, do: "describe"
+      end
+
+      keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+      state = state_with_keymap(keymap)
+      item = %Item{id: :one, label: "one"}
+
+      default_model =
+        PickerState.new([item], title: "Files")
+        |> picker_modal(RecentFileSource, "", :ready)
+        |> build_context(state)
+        |> PickerBuilder.build()
+
+      assert default_model.row_layout == :inline
+      assert default_model.label_style == :proportional
+      assert default_model.placeholder == "Filter…"
+      assert {"↩", "open"} in default_model.hints
+
+      command_model =
+        PickerState.new([item], title: "Commands")
+        |> picker_modal(MingaEditor.UI.Picker.CommandSource, "", :ready)
+        |> build_context(state)
+        |> PickerBuilder.build()
+
+      assert command_model.row_layout == :inline
+      assert command_model.label_style == :proportional
+      assert command_model.placeholder == "Filter…"
+      assert {"↩", "run"} in command_model.hints
+
+      custom_model =
+        PickerState.new([item], title: "Custom")
+        |> picker_modal(CustomPresentationSource, "", :ready)
+        |> build_context(state)
+        |> PickerBuilder.build()
+
+      assert custom_model.row_layout == :aligned_value_rail
+      assert custom_model.label_style == :monospaced
+      assert custom_model.placeholder == "Search options…"
+      assert {"↩", "describe"} in custom_model.hints
+    end
+
     test "presents and offers activation for the selected command past the first results page" do
       items = for id <- 1..240, do: %Item{id: id, label: "Command #{id}"}
 

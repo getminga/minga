@@ -590,17 +590,22 @@ struct NonBlockingWriterTests {
 
     @Test("saturated transport admission does not wait for pipe writability")
     @MainActor
-    func saturationDoesNotBlockMainActor() {
+    func saturationDoesNotBlockMainActor() async throws {
         let pipe = Pipe()
-        let encoder = try! ProtocolWriter(output: pipe.fileHandleForWriting)
+        let encoder = try ProtocolWriter(output: pipe.fileHandleForWriting)
         fillPipeUntilWouldBlock(pipe.fileHandleForWriting.fileDescriptor)
         let start = ContinuousClock.now
 
-        encoder.send(.keyPress(codepoint: 0x61, modifiers: 0, sequence: 0))
+        let result = encoder.send(.keyPress(codepoint: 0x61, modifiers: 0, sequence: 0))
 
         #expect(start.duration(to: .now) < .milliseconds(100))
-        pipe.fileHandleForWriting.closeFile()
-        pipe.fileHandleForReading.closeFile()
+        #expect(result == .accepted)
+        // A queued drain must retire before closing either end of the pipe.
+        await withCheckedContinuation { (retired: CheckedContinuation<Void, Never>) in
+            encoder.disconnect(reason: .expectedTeardown) { retired.resume() }
+        }
+        try pipe.fileHandleForWriting.close()
+        try pipe.fileHandleForReading.close()
     }
 
     @Test("expected teardown discards buffered writes without reporting failure")

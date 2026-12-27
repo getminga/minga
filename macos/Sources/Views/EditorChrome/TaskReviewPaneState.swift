@@ -156,7 +156,6 @@ public final class TaskReviewPaneState {
 
 /// Native list pitch and fit, measured once against the allocated pane rather than the editor's cell pitch.
 public struct TaskReviewFit: Equatable, Sendable {
-    public static let rowPitch: CGFloat = 28
     public let columns: UInt16
     public let rows: UInt16
 

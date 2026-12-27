@@ -5,9 +5,8 @@ Usage, from the repository root, after `renders.py render` and `renders.py rende
   python3 design/tools/storyboard/audit.py [--out DIR] [--frontends macos] [--check]
 
 It reads the parts macOS measured in its renders (the views tagged with `anatomyPart`), and the pixel inks macOS
-sampled under the text parts whose visibility a rule checks. It reads every measurement it expects from the token scale
-in `macos/Sources/Views/Shared/ChromeTokens.swift`, the component spacing constants in `StatusBarView.swift` and
-`WhichKeyOverlay.swift`, and the row pitch from `docs/design/anatomy.md`, so it carries no numbers of its own.
+sampled under the text parts whose visibility a rule checks. It reads shared measurements from `docs/design_tokens.toml`,
+native measurements from Swift, and the minimum row pitch from `docs/design/anatomy.md`.
 
 It writes DIR/audit.json, one row per finding:
 
@@ -35,6 +34,7 @@ import selection  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_OUT = ROOT / "_build" / "storyboard"
+DESIGN_TOKENS = ROOT / "docs/design_tokens.toml"
 SWIFT_TOKENS = ROOT / "macos/Sources/Views/Shared/ChromeTokens.swift"
 STATUS_BAR = ROOT / "macos/Sources/Views/EditorChrome/StatusBarView.swift"
 WHICH_KEY_OVERLAY = ROOT / "macos/Sources/Views/Overlays/WhichKeyOverlay.swift"
@@ -65,13 +65,30 @@ def _spacing_expr(points, source, name, default=None):
     raise Failure(f"unsupported spacing expression for {name}: {expr}")
 
 
+def _shared_points(metrics, name):
+    group, key = name.split(".")
+    if group == "type_steps":
+        return next(step["points"] for step in metrics[group] if step["id"] == key)
+    value = metrics[group][key]
+    if isinstance(value, int):
+        return value
+    match value.split():
+        case [ref]:
+            return _shared_points(metrics, ref)
+        case [left, "+", right]:
+            return _shared_points(metrics, left) + _shared_points(metrics, right)
+        case [left, "-", right]:
+            return _shared_points(metrics, left) - _shared_points(metrics, right)
+        case _:
+            raise Failure(f"unsupported shared point measurement for {name}: {value}")
+
+
 class Scale:
-    """Every measurement the audit expects, read from the Swift token sources and the anatomy."""
+    """Every measurement the audit expects, read from shared or native token sources."""
 
     def __init__(self):
-        swift = SWIFT_TOKENS.read_text()
-        spacing = re.search(r"enum Spacing \{(.*?)\n\}", swift, re.S).group(1)
-        self.points = {name: float(value) for name, value in re.findall(r"static let (\w+): CGFloat = ([\d.]+)", spacing)}
+        shared = tomllib.loads(DESIGN_TOKENS.read_text())["chrome_metrics"]
+        self.points = shared["spacing"]
         sb_source = STATUS_BAR.read_text()
         side_inset = re.search(r"static let sideInset: CGFloat = Spacing\.(\w+)", sb_source).group(1)
         self.modeline_mac_inset = self.points[side_inset]
@@ -87,9 +104,9 @@ class Scale:
         self.metrics = {"whichKeyColumnGap": wk_col_gap, "modelineSegmentGap": sb_gap}
         anatomy = ANATOMY.read_text()
         self.row_pitch = float(re.search(r"every clickable row is (\d+) pt", anatomy).group(1))
-        pane_header_block = re.search(r"enum PaneHeaderMetrics \{(.*?)\n\}", swift, re.S).group(1)
-        self.pane_header_height = _spacing_expr(self.points, pane_header_block, "height")
-        self.pane_header_inset = _spacing_expr(self.points, pane_header_block, "railPaddingH")
+        self.pane_header_height = _shared_points(shared, "pane_header.height")
+        self.pane_header_inset = _shared_points(shared, "pane_header.rail_padding_h")
+        swift = SWIFT_TOKENS.read_text()
         home_block = re.search(r"enum HomeMetrics \{(.*?)\n\}", swift, re.S).group(1)
         self.home_max_width = _spacing_expr(self.points, home_block, "maxWidth")
         self.home_column_gap = _spacing_expr(self.points, home_block, "columnGap")

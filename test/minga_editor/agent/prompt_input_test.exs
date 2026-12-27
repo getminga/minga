@@ -2,12 +2,23 @@ defmodule MingaEditor.Agent.PromptInputTest do
   use ExUnit.Case, async: true
 
   alias Minga.Buffer
+  alias Minga.Events
+  alias Minga.Events.LogMessageEvent
   alias Minga.Frontend.Adapter.GUI
   alias Minga.Frontend.Adapter.GUI.Caches
   alias Minga.Frontend.Adapter.GUI.WindowEncoder
   alias Minga.Project.FileTree, as: ProjectFileTree
   alias Minga.Protocol.Opcodes
+  alias Minga.Test.HeadlessPort
+  alias Minga.Test.PickerProjectFixture
+  alias MingaAgent.ArtifactRuntimeCase
+  alias MingaAgent.DraftImages
+  alias MingaAgent.DraftImages.Image
+  alias MingaAgent.EventLog
+  alias MingaAgent.ImageInput
   alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget}
+  alias MingaAgent.Test.NullEventLogBackend
+  alias MingaAgent.Tool.Output.Reference
   alias MingaEditor.Agent.DraftSave
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.PromptInput
@@ -16,22 +27,594 @@ defmodule MingaEditor.Agent.PromptInputTest do
   alias MingaEditor.Agent.View.PromptProjection
   alias MingaEditor.Agent.View.PromptRenderWindow
   alias MingaEditor.Agent.ViewContext
+  alias MingaEditor.EffectScheduler
+  alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.Frontend.Protocol
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Input.AgentPanel
+  alias MingaEditor.MinibufferData
   alias MingaEditor.Mouse
   alias MingaEditor.Mouse.TextEvent
   alias MingaEditor.RenderPipeline.Input
   alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.Renderer.TextInteractionIndex.Reader
   alias MingaEditor.Renderer.TextPresentations
+  alias MingaEditor.Shell.Traditional.ActMenu
+  alias MingaEditor.Shell.Traditional.ActMenuWorkflow
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.FileTree, as: FileTreeState
   alias MingaEditor.State.Render
   alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.State.Windows
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Shell.Traditional.Workflow
   alias MingaEditor.Window
+
+  @png <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, "pixels">>
+  @drop_result Opcodes.gui_drop_result()
+  @drop_capabilities %Capabilities{frontend_type: :native_gui, semantic_ui: true}
+
+  describe "image pastes and drops that do not store an image" do
+    @describetag :tmp_dir
+
+    setup do
+      tasks = start_supervised!(Task.Supervisor)
+      scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
+      Events.subscribe(:log_message)
+      %{scheduler: scheduler}
+    end
+
+    test "a file over 5 MB inserts nothing and says why", %{scheduler: scheduler, tmp_dir: dir} do
+      path = oversized_image(dir)
+      state = paste_image_paths(image_input_state(scheduler), path)
+
+      refute MinibufferData.from_state(state).visible
+      assert NoticeWorkflow.message(state) == "Not attached: big.png is 5.1 MB, the limit is 5 MB"
+      message = "[agent/warning] Not attached: #{path} is 5.1 MB, the limit is 5 MB"
+
+      assert_received {:minga_event, :log_message,
+                       %LogMessageEvent{level: :warning, text: ^message}}
+
+      assert composer_text(state) == ""
+    end
+
+    test "an unsupported image refuses the entire paste and reports each path in order", %{
+      scheduler: scheduler,
+      tmp_dir: dir
+    } do
+      bmp = Path.join(dir, "notes.bmp")
+      good = Path.join(dir, "fine.png")
+      File.write!(bmp, "BM......")
+      File.write!(good, @png)
+
+      state = paste_image_paths(image_input_state(scheduler), "#{good} #{bmp}")
+
+      refute MinibufferData.from_state(state).visible
+
+      assert NoticeWorkflow.message(state) ==
+               "Not attached: notes.bmp isn't a PNG, JPEG, GIF or WebP image"
+
+      skipped =
+        "[agent/warning] Not attached: #{good}, because another file in the same paste could not be attached"
+
+      refused = "[agent/warning] Not attached: #{bmp} isn't a PNG, JPEG, GIF or WebP image"
+      {:messages, messages} = Process.info(self(), :messages)
+
+      assert [^skipped, ^refused] =
+               for(
+                 {:minga_event, :log_message, %LogMessageEvent{level: :warning, text: text}} <-
+                   messages,
+                 text in [skipped, refused],
+                 do: text
+               )
+
+      assert composer_text(state) == ""
+    end
+
+    test "a path that names no file stays ordinary pasted text", %{
+      scheduler: scheduler,
+      tmp_dir: dir
+    } do
+      missing = Path.join(dir, "missing.png")
+      state = paste_image_paths(image_input_state(scheduler), missing)
+
+      assert composer_text(state) == missing
+      assert DraftImages.empty?(state.workspace.agent_ui.panel.draft_images)
+    end
+
+    test "a file refused after reading refuses the whole drop", %{
+      scheduler: scheduler,
+      tmp_dir: dir
+    } do
+      fine = Path.join(dir, "fine.png")
+      File.write!(fine, @png)
+      big = oversized_image(dir)
+      {state, port} = image_drop_state(scheduler)
+
+      state = drop_image_paths(state, 5, [fine, big])
+      assert_receive {:composer_images_read, %{paths: [^fine, ^big]}, _result} = reply
+      assert {:noreply, state} = MingaEditor.handle_info(reply, state)
+
+      notice = "Not attached: big.png is 5.1 MB, the limit is 5 MB"
+      assert_drop_reply(port, 5, 1, notice)
+      refute MinibufferData.from_state(state).visible
+      assert NoticeWorkflow.message(state) == notice
+
+      assert_drop_warning(
+        "[agent/warning] Not attached: #{fine}, because another file in the same drop could not be attached"
+      )
+
+      assert_drop_warning("[agent/warning] Not attached: #{big} is 5.1 MB, the limit is 5 MB")
+      assert composer_text(state) == ""
+      assert DraftImages.empty?(state.workspace.agent_ui.panel.draft_images)
+    end
+
+    test "a drop with nothing attachable inserts nothing and says why", %{
+      scheduler: scheduler,
+      tmp_dir: dir
+    } do
+      notes = Path.join(dir, "notes.txt")
+      File.write!(notes, "notes")
+      {state, port} = image_drop_state(scheduler)
+
+      state = drop_image_paths(state, 6, [notes])
+
+      notice =
+        "Not attached: notes.txt, because only PNG, JPEG, GIF or WebP images can be attached"
+
+      assert_drop_reply(port, 6, 1, notice)
+      refute MinibufferData.from_state(state).visible
+      assert NoticeWorkflow.message(state) == notice
+
+      assert_drop_warning(
+        "[agent/warning] Not attached: #{notes}, because only PNG, JPEG, GIF or WebP images can be attached"
+      )
+
+      assert composer_text(state) == ""
+    end
+
+    test "a drop whose conversation closed while its files were read is still answered", %{
+      scheduler: scheduler,
+      tmp_dir: dir
+    } do
+      image = Path.join(dir, "late.png")
+      File.write!(image, @png)
+      {state, port} = image_drop_state(scheduler)
+      owner = state.last_conversation
+
+      state = drop_image_paths(state, 8, [image])
+      closed = Conversations.close(state, owner)
+      assert_receive {:composer_images_read, %{owner: ^owner}, [{^image, {:ok, _image}}]} = reply
+      assert {:noreply, _state} = MingaEditor.handle_info(reply, closed)
+
+      assert_drop_reply(
+        port,
+        8,
+        1,
+        "Not attached: late.png, because the composer is not ready to save attachments. Try again in a moment"
+      )
+    end
+  end
+
+  describe "dropping files on an editor pane" do
+    @describetag :tmp_dir
+
+    test "the file opens as a buffer and nothing attaches", %{tmp_dir: dir} do
+      notes = Path.join(dir, "notes.txt")
+      File.write!(notes, "notes")
+      {state, port, target} = file_drop_state()
+
+      on_exit(fn ->
+        case Buffer.registered_file_buffer(notes) do
+          {:ok, pid} -> Buffer.close_if_clean(pid)
+          :not_found -> :ok
+        end
+      end)
+
+      opened = GuiActionHandler.dispatch(state, {:drop_files, 3, target, [notes]})
+
+      assert [buffer] =
+               Enum.filter(opened.workspace.buffers.list, &(Buffer.file_path(&1) == notes))
+
+      assert Buffer.content(buffer) == "notes"
+      assert_drop_reply(port, 3, 2, "Opened notes.txt")
+      assert DraftImages.empty?(opened.workspace.agent_ui.panel.draft_images)
+    end
+
+    test "a missing file is answered as refused and no buffer opens", %{tmp_dir: dir} do
+      missing = Path.join(dir, "gone.txt")
+      {state, port, target} = file_drop_state()
+
+      refused = GuiActionHandler.dispatch(state, {:drop_files, 7, target, [missing]})
+
+      refute Enum.any?(refused.workspace.buffers.list, &(Buffer.file_path(&1) == missing))
+      assert_drop_reply(port, 7, 1, "Could not open #{missing}")
+      assert NoticeWorkflow.message(refused) == "Could not open #{missing}"
+    end
+  end
+
+  @tag :tmp_dir
+  test "a mixed drop with one image names the attached and skipped files", %{tmp_dir: dir} do
+    shot = Path.join(dir, "shot.png")
+    notes = Path.join(dir, "notes.txt")
+    File.write!(shot, @png)
+    File.write!(notes, "notes")
+    :ok = Events.subscribe(:log_message)
+
+    {attached, port} = attach_drop(dir, 4, [notes, shot], [shot])
+    images = attached.workspace.agent_ui.panel.draft_images
+    [id] = DraftImages.live_ids(images, composer_text(attached))
+    assert {:ok, %{number: 1, name: ^shot}} = DraftImages.fetch(images, id)
+    assert composer_text(attached) == DraftImages.marker(id) <> " "
+
+    notice = "Attached shot.png as Image 1 · skipped notes.txt"
+    assert_drop_reply(port, 4, 0, notice)
+    assert NoticeWorkflow.message(attached) == notice
+
+    log = "[agent/info] Attached #{shot} as Image 1 · PNG · 14 bytes"
+    assert_received {:minga_event, :log_message, %LogMessageEvent{level: :info, text: ^log}}
+
+    assert_drop_warning(
+      "[agent/warning] Not attached: #{notes}, because only PNG, JPEG, GIF or WebP images can be attached"
+    )
+  end
+
+  @tag :tmp_dir
+  test "a mixed drop attaches images in input order and lists skipped files in that order", %{
+    tmp_dir: dir
+  } do
+    second = Path.join(dir, "second.png")
+    first = Path.join(dir, "first.png")
+    z_notes = Path.join(dir, "z.txt")
+    a_notes = Path.join(dir, "a.txt")
+    for image <- [second, first], do: File.write!(image, @png)
+    for notes <- [z_notes, a_notes], do: File.write!(notes, "notes")
+    :ok = Events.subscribe(:log_message)
+
+    {attached, port} =
+      attach_drop(dir, 4, [z_notes, second, a_notes, first], [second, first])
+
+    images = attached.workspace.agent_ui.panel.draft_images
+    [one, two] = DraftImages.live_ids(images, composer_text(attached))
+    assert {:ok, %{number: 1, name: ^second}} = DraftImages.fetch(images, one)
+    assert {:ok, %{number: 2, name: ^first}} = DraftImages.fetch(images, two)
+    assert composer_text(attached) == DraftImages.marker(one) <> DraftImages.marker(two) <> " "
+    assert_drop_reply(port, 4, 0, "Attached 2 images · skipped z.txt, a.txt")
+
+    assert NoticeWorkflow.message(attached) ==
+             "Attached 2 images as Image 1 to Image 2 · skipped z.txt, a.txt"
+
+    for {path, number} <- [{second, 1}, {first, 2}] do
+      text = "[agent/info] Attached #{path} as Image #{number} · PNG · 14 bytes"
+      assert_received {:minga_event, :log_message, %LogMessageEvent{level: :info, text: ^text}}
+    end
+
+    for notes <- [z_notes, a_notes] do
+      assert_drop_warning(
+        "[agent/warning] Not attached: #{notes}, because only PNG, JPEG, GIF or WebP images can be attached"
+      )
+    end
+  end
+
+  defp attach_drop(dir, id, paths, expected_images) do
+    {state, port} = image_drop_state(nil)
+    owner = state.last_conversation
+    {state, session} = attach_draft_session(state, owner, dir)
+    state = drop_image_paths(state, id, paths)
+
+    assert_receive {:composer_images_read, %{owner: ^owner, drop: %{id: ^id}}, result} = reply
+    assert Enum.map(result, fn {path, {:ok, _image}} -> path end) == expected_images
+    assert {:noreply, state} = MingaEditor.handle_info(reply, state)
+
+    assert_receive {:composer_draft_result, ^session, ^owner, {^owner, _ref},
+                    {:ok, 1, {:images, _}}} = ack
+
+    assert {:noreply, attached} = MingaEditor.handle_info(ack, state)
+    {attached, port}
+  end
+
+  defp attach_draft_session(state, owner, dir) do
+    options = start_supervised!({Minga.Config.Options, name: nil})
+    runtime = ArtifactRuntimeCase.start_artifact_runtime(Path.join(dir, "artifacts"))
+
+    journal =
+      start_supervised!(
+        {EventLog,
+         name: nil,
+         db_dir: Path.join(dir, "journal"),
+         retention_days: 30,
+         retention_sweep?: false,
+         health_check: :none,
+         store_backend: NullEventLogBackend}
+      )
+
+    session =
+      Minga.Test.SessionCase.start_test_session(
+        session_id: owner,
+        session_store_dir: Path.join(dir, "sessions"),
+        provider: Minga.Test.SessionMockProvider,
+        provider_opts: [project_root: dir],
+        options_server: options,
+        artifact_runtime: runtime,
+        event_log_server: journal,
+        persist?: true,
+        hooks_enabled?: false,
+        start_job_owner?: false
+      )
+
+    ui = state.workspace.agent_ui
+    buffer = ui.panel.prompt_buffer
+    marker = Buffer.inspection_marker(buffer)
+
+    save =
+      DraftSave.loading({session, owner}, buffer, make_ref(), marker)
+      |> DraftSave.loaded(0, marker, nil)
+
+    state =
+      state
+      |> Conversations.update(owner, &Conversation.attach(&1, session))
+      |> Workflow.install_agent_ui(UIState.project_draft_save(ui, save))
+
+    {state, session}
+  end
+
+  defp image_input_state(scheduler, opts \\ []) do
+    {state, _regular} =
+      prompt_state("", [effect_scheduler: scheduler, rendering: :disabled] ++ opts)
+
+    state
+  end
+
+  defp oversized_image(dir) do
+    path = Path.join(dir, "big.png")
+
+    :ok =
+      File.open!(path, [:write, :binary], fn file ->
+        :ok = IO.binwrite(file, @png)
+        {:ok, _offset} = :file.position(file, ImageInput.max_bytes() + byte_size(@png) - 1)
+        IO.binwrite(file, <<0>>)
+      end)
+
+    path
+  end
+
+  defp image_drop_state(scheduler) do
+    port = start_drop_port()
+    {image_input_state(scheduler, port_manager: port, capabilities: @drop_capabilities), port}
+  end
+
+  defp file_drop_state do
+    port = start_drop_port()
+    project = PickerProjectFixture.start()
+
+    state =
+      TestHelpers.base_state(
+        rendering: :disabled,
+        port_manager: port,
+        capabilities: @drop_capabilities,
+        events_registry: project.events_registry
+      )
+      |> PickerProjectFixture.attach(project)
+
+    position = %{
+      window_id: state.workspace.windows.active,
+      presentation_id: 1,
+      row_index: 0,
+      row_id: 1,
+      utf16_offset: 0
+    }
+
+    {state, port, {:text, position}}
+  end
+
+  defp start_drop_port do
+    start_supervised!(
+      {HeadlessPort, capabilities: @drop_capabilities, record_packets: true, record_only: true}
+    )
+  end
+
+  defp drop_image_paths(state, id, paths) do
+    assert {:noreply, state} =
+             MingaEditor.handle_info(
+               {:minga_input, {:gui_action, {:drop_files, id, :transcript, paths}}},
+               state
+             )
+
+    state
+  end
+
+  defp assert_drop_reply(port, id, outcome, notice) do
+    drop_packets =
+      for <<@drop_result, _::binary>> = packet <- HeadlessPort.packets(port), do: packet
+
+    assert [
+             <<@drop_result, _length::32, ^id::32, ^outcome, size::16,
+               ^notice::binary-size(size)>>
+           ] =
+             drop_packets
+  end
+
+  defp assert_drop_warning(text) do
+    assert_received {:minga_event, :log_message, %LogMessageEvent{level: :warning, text: ^text}}
+  end
+
+  defp paste_image_paths(state, paths) do
+    assert {:noreply, state} =
+             MingaEditor.handle_info({:minga_input, {:paste_event, paths}}, state)
+
+    assert_receive {:composer_images_read, %{text: ^paths}, _result} = reply
+    assert {:noreply, state} = MingaEditor.handle_info(reply, state)
+    state
+  end
+
+  describe "editing an attached image marker" do
+    setup tags do
+      {state, regular} = prompt_state("")
+      ui = state.workspace.agent_ui
+      {[id], ui} = UIState.reserve_draft_images(ui, 1)
+      {:ok, token} = Reference.token("fixture-agent", String.duplicate("a", 32))
+
+      {:ok, reference} =
+        Reference.new(
+          token: token,
+          media_type: "image/png",
+          bytes: 3,
+          sha256: Reference.digest("png")
+        )
+
+      marker = DraftImages.marker(id)
+
+      ui =
+        ui
+        |> UIState.put_draft_images([{id, Image.new(1, reference, "shot.png")}])
+        |> PromptBuffer.set_prompt_text(Map.get(tags, :marker_prefix, "ab") <> marker <> " ")
+
+      state = Workflow.install_agent_ui(state, ui)
+      %{state: panel_keys(state, [27]), marker: marker, id: id, regular: regular}
+    end
+
+    test "h and l traverse the entire marker", %{state: state, marker: marker} do
+      state = panel_keys(state, ~c"0l")
+      assert composer_cursor(state) == {0, 1}
+      state = panel_keys(state, ~c"l")
+      assert composer_cursor(state) == {0, 2}
+      state = panel_keys(state, ~c"l")
+      assert composer_cursor(state) == {0, 2 + byte_size(marker)}
+      assert composer_cursor(panel_keys(state, ~c"h")) == {0, 2}
+    end
+
+    test "x takes the whole marker and u brings it back", %{
+      state: state,
+      marker: marker,
+      regular: regular
+    } do
+      state = panel_keys(state, ~c"0llx")
+      assert composer_text(state) == "ab "
+      assert composer_text(panel_keys(state, ~c"u")) == "ab" <> marker <> " "
+      assert Buffer.content(regular) == "regular source"
+    end
+
+    test "Visual delete removes a selected marker whole", %{state: state} do
+      assert composer_text(panel_keys(state, ~c"0lvld")) == "a "
+    end
+
+    test "dw from the marker removes it", %{state: state} do
+      refute DraftImages.markers?(composer_text(panel_keys(state, ~c"0lldw")))
+    end
+
+    test "putting a marker already in the message keeps one and reports why", %{
+      state: state,
+      marker: marker
+    } do
+      state = panel_keys(state, ~c"0llvyp")
+      assert composer_text(state) == "ab" <> marker <> " "
+      assert NoticeWorkflow.message(state) =~ "Image 1 is already in this message"
+    end
+
+    test "deleting a marker and putting it elsewhere moves the image", %{
+      state: state,
+      marker: marker
+    } do
+      state = panel_keys(state, ~c"0llx0P")
+      assert composer_text(state) == marker <> "ab "
+      refute (NoticeWorkflow.message(state) || "") =~ "already in this message"
+    end
+
+    test "image actions remove an attached marker in one edit and leave unknown markers alone", %{
+      state: state,
+      id: id,
+      marker: marker
+    } do
+      state = GuiActionHandler.dispatch(state, {:inline_object_action, id + 1, :remove})
+      state = GuiActionHandler.dispatch(state, {:inline_object_action, id + 1, :open})
+      assert composer_text(state) == "ab" <> marker <> " "
+      assert NoticeWorkflow.message(state) == nil
+
+      removed = GuiActionHandler.dispatch(state, {:inline_object_action, id, :remove})
+      assert composer_text(removed) == "ab "
+
+      restored = panel_keys(removed, ~c"u")
+      assert composer_text(restored) == "ab" <> marker <> " "
+
+      assert DraftImages.labelled(
+               restored.workspace.agent_ui.panel.draft_images,
+               composer_text(restored)
+             ) ==
+               "ab[Image 1] "
+
+      menu_state = GuiActionHandler.dispatch(restored, {:inline_object_action, id, :menu})
+      model = menu_state |> ActMenuWorkflow.current() |> ActMenu.model()
+      assert model.title == "Image 1"
+      assert Enum.map(model.lead ++ model.rows, & &1.label) == ["Open image", "Remove image"]
+
+      assert menu_state
+             |> GuiActionHandler.dispatch({:act_menu_action, model.id, 2})
+             |> composer_text() == "ab "
+    end
+
+    @tag marker_prefix: "ab cd"
+    test "dragging moves the marker in one undo step and keeps the image identity", %{
+      state: state,
+      id: id,
+      marker: marker
+    } do
+      {state, _output, model, _lease, _registry} = present(state, 60, 51)
+      [row | _] = model.rows
+      landing = presented_position(model, row, 2)
+      images = state.workspace.agent_ui.panel.draft_images
+      assert {:ok, image} = DraftImages.fetch(images, id)
+
+      moved = GuiActionHandler.dispatch(state, {:inline_object_action, id, {:move, landing}})
+      assert composer_text(moved) == "ab" <> marker <> " cd "
+      assert {:ok, ^image} = DraftImages.fetch(moved.workspace.agent_ui.panel.draft_images, id)
+      assert DraftImages.labelled(images, composer_text(moved)) == "ab[Image 1] cd "
+      assert composer_text(panel_keys(moved, ~c"u")) == "ab cd" <> marker <> " "
+    end
+
+    @tag marker_prefix: "ab cd"
+    test "dragging within the presented capsule leaves the marker in place", %{
+      state: state,
+      id: id,
+      marker: marker
+    } do
+      {state, _output, model, _lease, _registry} = present(state, 60, 61)
+      [row | _] = model.rows
+      [object] = row.inline_objects
+      # The text before and inside this capsule label is ASCII, so columns equal UTF-16 offsets.
+      inside = presented_position(model, row, object.start_col + 3)
+      assert {:ok, _buffer, edge} = PromptInput.composer_position(state, inside)
+      assert edge in [{0, 5}, {0, 5 + byte_size(marker)}]
+
+      moved = GuiActionHandler.dispatch(state, {:inline_object_action, id, {:move, inside}})
+      assert composer_text(moved) == "ab cd" <> marker <> " "
+    end
+
+    test "prompt history stores the label instead of the marker", %{state: state} do
+      ui = PromptBuffer.save_to_history(state.workspace.agent_ui)
+      assert ui.panel.prompt_history == ["ab[Image 1] "]
+    end
+  end
+
+  defp panel_keys(state, keys) do
+    Enum.reduce(keys, state, fn key, acc ->
+      assert {:handled, next} = AgentPanel.handle_key(acc, key, 0)
+      next
+    end)
+  end
+
+  defp presented_position(model, row, utf16_offset) do
+    %{
+      window_id: 65_534,
+      presentation_id: model.text_presentation_id,
+      row_index: 0,
+      row_id: row.row_id,
+      utf16_offset: utf16_offset
+    }
+  end
+
+  defp composer_text(state), do: PromptBuffer.input_text(state.workspace.agent_ui)
+  defp composer_cursor(state), do: PromptBuffer.input_cursor(state.workspace.agent_ui)
 
   test "an absent renderer reader admits neither prompt observations nor focus" do
     {state, _regular} = prompt_state("retained draft")

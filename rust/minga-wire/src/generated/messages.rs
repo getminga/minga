@@ -943,24 +943,6 @@ pub struct SubagentPeekPane {
     pub notice: Vec<u8>,
 }
 
-/// The `edit_timeline_entry` structure.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct EditTimelineEntry {
-    pub index: u8,
-    pub tool_name: Vec<u8>,
-    pub timestamp_delta: u32,
-}
-
-/// The `edit_timeline_file` structure.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct EditTimelineFile {
-    pub path: Vec<u8>,
-    pub entry_count: u8,
-    pub lines_added: u32,
-    pub lines_removed: u32,
-    pub review_status: u8,
-}
-
 /// The `notification_card` structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NotificationCard {
@@ -997,25 +979,6 @@ pub struct ExtensionOverlayEntry {
     pub fg: u32,
     pub opacity: u8,
     pub content: Vec<u8>,
-}
-
-/// The `git_status_entry` structure.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GitStatusEntry {
-    pub path_hash: u32,
-    pub section: u8,
-    pub status: GitFileStatus,
-    pub path: Vec<u8>,
-}
-
-/// The `git_toast` structure.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GitToast {
-    pub present: u8,
-    pub level: GitToastLevel,
-    pub action: GitToastAction,
-    pub message: Vec<u8>,
-    pub id: u64,
 }
 
 /// Section 1 (`header`) of `gui_window_content`.
@@ -1438,6 +1401,14 @@ pub struct GuiPickerEnterSelection {
     pub selects: u8,
 }
 
+/// Section 11 (`picker_presentation`) of `gui_picker`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiPickerPickerPresentation {
+    pub row_layout: GuiPickerRowLayout,
+    pub label_style: GuiPickerLabelStyle,
+    pub placeholder: Vec<u8>,
+}
+
 /// Section 1 (`header`) of `gui_agent_chat`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiAgentChatHeader {
@@ -1633,26 +1604,6 @@ pub struct GuiSplitSeparatorsPrefix {
     pub vertical_count: u8,
 }
 
-/// The `gui_git_status` command.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiGitStatus {
-    pub repo_state: GitRepoState,
-    pub syncing: u8,
-    pub ahead: u16,
-    pub behind: u16,
-    pub branch: Vec<u8>,
-    pub entries: Vec<GitStatusEntry>,
-    pub toast: GitToast,
-    pub entry_base_path: Vec<u8>,
-    pub last_commit_message: Vec<u8>,
-    pub stash_count: u16,
-    pub terminal_cursor: u32,
-    pub terminal_collapsed: u8,
-    pub panel_id: u64,
-    pub commit_target_id: u64,
-    pub empty: EmptyList,
-}
-
 /// The `gui_gutter_sep` command.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiGutterSep {
@@ -1846,27 +1797,11 @@ pub struct GuiActMenu {
     pub rows: Vec<ActMenuRow>,
 }
 
-/// The leading fields of the `gui_edit_timeline` command; the rest is decoded by hand in `crate::hand::gui_edit_timeline`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiEditTimelinePrefix {
-    pub visible: u8,
-    pub viewing_index: u16,
-    pub entries: Vec<EditTimelineEntry>,
-    pub files: Vec<EditTimelineFile>,
-}
-
 /// The `gui_notifications` command.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiNotifications {
     pub version: u8,
     pub notifications: Vec<NotificationCard>,
-}
-
-/// The leading fields of the `gui_sidebars` command; the rest is decoded by hand in `crate::hand::gui_sidebars`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GuiSidebarsPrefix {
-    pub visible: u8,
-    pub sidebar_count: u16,
 }
 
 /// The `gui_extension_overlay` command.
@@ -1901,6 +1836,7 @@ pub struct GuiPicker {
     pub keys: Option<Vec<PickerKey>>,
     pub enter_selection: Option<GuiPickerEnterSelection>,
     pub hints: Option<Vec<KeyHint>>,
+    pub picker_presentation: Option<GuiPickerPickerPresentation>,
 }
 
 /// The `gui_gutter` command (0x7B). A section the frame did not send is `None`.

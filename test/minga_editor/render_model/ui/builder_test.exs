@@ -25,7 +25,6 @@ defmodule MingaEditor.RenderModel.UI.BuilderTest do
       assert ui.notifications.items == []
       assert %Minga.RenderModel.UI.SearchState{} = ui.search_state
       assert ui.search_state.active == false
-      assert ui.git_status == nil
       assert ui.output_drawer == RenderModel.UI.OutputDrawer.hidden()
     end
 

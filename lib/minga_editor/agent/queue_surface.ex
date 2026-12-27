@@ -94,6 +94,14 @@ defmodule MingaEditor.Agent.QueueSurface do
 
   def begin_edit(%__MODULE__{focus: :unfocused} = surface, _ref), do: surface
 
+  @doc "Rebinds an in-flight edit request ref when its local session restarts."
+  @spec rebind_edit(t(), reference(), reference()) :: t()
+  def rebind_edit(%__MODULE__{edit_request: old_ref} = surface, old_ref, new_ref)
+      when is_reference(old_ref) and is_reference(new_ref),
+      do: %{surface | edit_request: new_ref}
+
+  def rebind_edit(%__MODULE__{} = surface, _old_ref, _new_ref), do: surface
+
   @spec finish_edit(t(), reference()) :: {:current, t()} | :stale
   def finish_edit(%__MODULE__{edit_request: ref} = surface, ref) when is_reference(ref),
     do: {:current, %{surface | edit_request: nil}}

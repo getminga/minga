@@ -71,6 +71,7 @@ struct MingaApp: App {
             )
                 .environment(\.editorFocusPolicy, appDelegate.appState.editorNSView?.focusPolicy)
                 .environment(\.agentPromptSurface, appDelegate.appState.editorNSView.map { AgentPromptSurface(editor: $0) })
+                .environment(\.anatomyPartRecorder, appDelegate.anatomyPartRecorder)
                 .frame(minWidth: 160, minHeight: 80)
                 .allowsHitTesting(appDelegate.appState.hasReceivedFirstFrame)
                 .accessibilityHidden(!appDelegate.appState.hasReceivedFirstFrame)
@@ -663,6 +664,7 @@ struct MingaMenuCommands: Commands {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let appState: AppState
+    fileprivate let anatomyPartRecorder: AnatomyPartRecorder?
 
     private var beamManager: BEAMProcessManager?
     private var protocolConnection: ProtocolConnection?
@@ -697,12 +699,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let environment = ProcessInfo.processInfo.environment
         let appState = AppState(applicationEnvironment: environment)
 #if DEBUG
+        anatomyPartRecorder = driverSocketPath.map { _ in AnatomyPartRecorder() }
         if environment[MenuSnapshotProbe.connectedEnvironmentKey] == "1" {
             appState.encoder = ClosureOutboundActionEncoder { action in
                 MenuSnapshotProbe.record(action)
                 return .rejected(.disconnected)
             }
         }
+#else
+        anatomyPartRecorder = nil
 #endif
         self.appState = appState
         super.init()
@@ -711,9 +716,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) {
 #if DEBUG
         if driverSocketPath != nil {
-            // A driven instance (#4656) records anatomy parts from the first view it builds, so every capture can export them.
-            AnatomyPartRecorder.shared = AnatomyPartRecorder()
-            // It never activates and keeps its windows out of sight (#4795), from before AppKit handles the launch event.
+            // A driven instance never activates and keeps its windows out of sight from before AppKit handles the launch event.
             DriverBackground.begin()
         }
 #endif
@@ -1017,7 +1020,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         editor.focusPolicy.activatesApplication = false
         // Named targets (#4664) read SwiftUI's accessibility elements, which SwiftUI builds only once accessibility is asked for.
         DriverAccessibility.enable()
-        let controller = DriverController(session: DriverSession(editor: editor, quit: { NSApp.terminate(nil) }, observedPanelDirectory: { [weak self] panel in
+        let controller = DriverController(session: DriverSession(editor: editor, anatomyPartRecorder: anatomyPartRecorder, quit: { NSApp.terminate(nil) }, observedPanelDirectory: { [weak self] panel in
             guard let self, self.activeFilePanel === panel else { return nil }
             return self.drivenPanelDirectory ?? panel.directoryURL
         }))

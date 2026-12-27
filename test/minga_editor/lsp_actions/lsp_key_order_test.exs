@@ -6,8 +6,7 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
   aliasing safety across undo/redo.
   """
 
-  # async: false because fake clients register in the singleton SyncServer ETS table.
-  use Minga.Test.EditorCase, async: false, rendering: :disabled
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Buffer
   alias Minga.Buffer.Process, as: BufferProcess
@@ -18,6 +17,7 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
   alias Minga.LSP.DocumentContext
   alias Minga.LSP.SyncServer
   alias Minga.Test.Call
+  alias Minga.Test.WorkspaceLsp
   alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.Commands.Formatting
   alias MingaEditor.Handlers.BufferRegistry
@@ -32,6 +32,13 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
   alias MingaEditor.State.Windows
   alias MingaEditor.UI.Picker.{BufferSource, CodeActionSource, SwitcherSource}
 
+  @sync __MODULE__.Sync
+  @sync_table __MODULE__.Clients
+
+  setup_all do
+    WorkspaceLsp.start_private!(__MODULE__, @sync, @sync_table)
+  end
+
   @moduletag :tmp_dir
   @ctrl_g {?g, 0x02}
 
@@ -39,13 +46,13 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
        %{tmp_dir: dir} do
     path = Path.join(dir, "nav.ex")
     File.write!(path, "alpha\nbeta\ngamma\n")
-    ctx = start_editor("alpha\nbeta\ngamma\n", file_path: path, project_root: dir)
+    ctx = start_lsp_editor("alpha\nbeta\ngamma\n", file_path: path, project_root: dir)
     parent = self()
 
     client = start_test_client(parent)
 
-    SyncServer.put_clients(ctx.buffer, [client])
-    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
+    SyncServer.put_clients(ctx.buffer, [client], @sync_table)
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer, @sync_table) end)
 
     # 1) Non-blocking wait + QueueBehindWait + KeyOrder: goto_definition holds while "jjx" queues.
     send(ctx.editor, {:minga_input, {:gui_action, {:execute_command, "goto_definition"}}})
@@ -96,14 +103,14 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
        %{tmp_dir: dir} do
     path = Path.join(dir, "api_nav.ex")
     File.write!(path, "alpha\nbeta\ngamma\n")
-    ctx = start_editor("alpha\nbeta\ngamma\n", file_path: path, project_root: dir)
+    ctx = start_lsp_editor("alpha\nbeta\ngamma\n", file_path: path, project_root: dir)
     parser = start_supervised!({Minga.Test.ParserQueryFixture, self()})
 
     Call.replace_state(ctx.editor, fn s -> %{s | parser: %{s.parser | parser_manager: parser}} end)
 
     client = start_test_client(self())
-    SyncServer.put_clients(ctx.buffer, [client])
-    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
+    SyncServer.put_clients(ctx.buffer, [client], @sync_table)
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer, @sync_table) end)
 
     # 1) Direct API navigation holds later edits until its LSP reply settles.
     :ok = Minga.API.execute(:goto_definition, ctx.editor)
@@ -141,11 +148,11 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
        %{tmp_dir: dir} do
     path = Path.join(dir, "select.ex")
     File.write!(path, "hello world\nkeep me\n")
-    ctx = start_editor("hello world\nkeep me\n", file_path: path, project_root: dir)
+    ctx = start_lsp_editor("hello world\nkeep me\n", file_path: path, project_root: dir)
 
     client = start_test_client(self())
-    SyncServer.put_clients(ctx.buffer, [client])
-    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
+    SyncServer.put_clients(ctx.buffer, [client], @sync_table)
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer, @sync_table) end)
 
     # 1) Held LSP selectionRange reply queues `x` until Visual mode is active on the selection.
     Enum.each([?\s, ?c, ?v, ?x], &send(ctx.editor, {:minga_input, {:key_press, &1, 0}}))
@@ -240,7 +247,7 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
 
     worker = editor_state(ctx).lsp.async_workers[ref_exit]
     monitor = Process.monitor(worker)
-    SyncServer.remove_buffer(ctx.buffer)
+    SyncServer.remove_buffer(ctx.buffer, @sync_table)
     Process.exit(client, :kill)
     assert_receive {:DOWN, ^monitor, :process, ^worker, _}
     Call.state(ctx.editor)
@@ -253,10 +260,10 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
        %{tmp_dir: dir} do
     path = Path.join(dir, "select_caret.ex")
     File.write!(path, "hello world\n")
-    ctx = start_editor("hello world\n", file_path: path)
+    ctx = start_lsp_editor("hello world\n", file_path: path)
     client = start_test_client(self())
-    SyncServer.put_clients(ctx.buffer, [client])
-    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
+    SyncServer.put_clients(ctx.buffer, [client], @sync_table)
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer, @sync_table) end)
 
     send_keys_sync(ctx, "<Space>cvx")
     assert_receive {:lsp_event, {:request_document, "textDocument/selectionRange", _, _, ref}}
@@ -274,13 +281,13 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
        } do
     path = Path.join(dir, "refs.ex")
     File.write!(path, "alpha\nbeta\n")
-    ctx = start_editor("alpha\nbeta\n", file_path: path, project_root: dir)
+    ctx = start_lsp_editor("alpha\nbeta\n", file_path: path, project_root: dir)
     parent = self()
 
     client = start_test_client(parent)
 
-    SyncServer.put_clients(ctx.buffer, [client])
-    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
+    SyncServer.put_clients(ctx.buffer, [client], @sync_table)
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer, @sync_table) end)
 
     send(ctx.editor, {:minga_input, {:gui_action, {:execute_command, "find_references"}}})
     Enum.each([?d, ?d], &send(ctx.editor, {:minga_input, {:key_press, &1, 0}}))
@@ -299,13 +306,13 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
        } do
     path = Path.join(dir, "fenced.ex")
     File.write!(path, "v0\n")
-    ctx = start_editor("v0\n", file_path: path, project_root: dir)
+    ctx = start_lsp_editor("v0\n", file_path: path, project_root: dir)
     parent = self()
 
     client = start_test_client(parent)
 
-    SyncServer.put_clients(ctx.buffer, [client])
-    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
+    SyncServer.put_clients(ctx.buffer, [client], @sync_table)
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer, @sync_table) end)
 
     actions = [
       {"textDocument/references", fn s -> LspActions.find_references(s) end},
@@ -330,7 +337,7 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
       {ver, seq} = Buffer.sync_revision(ctx.buffer)
 
       send(
-        Minga.LSP.SyncServer,
+        @sync,
         {:minga_event, :buffer_changed,
          %Events.BufferChangedEvent{
            buffer: ctx.buffer,
@@ -341,9 +348,13 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
          }}
       )
 
+      Call.state(@sync)
       Call.replace_state(ctx.editor, action_fn)
 
-      assert_receive {:lsp_event, {:did_change, ^text}}
+      assert_receive {:lsp_event, next_event}
+                     when elem(next_event, 0) in [:did_change, :request_document]
+
+      assert next_event == {:did_change, text}
       assert_receive {:lsp_event, {:request_document, ^method, _params, snap, _ref}}
       assert snap.content == text
 
@@ -358,13 +369,13 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
        %{tmp_dir: dir} do
     path = Path.join(dir, "alias.ex")
     File.write!(path, "def foo, do: :ok\n")
-    ctx = start_editor("def foo, do: :ok\n", file_path: path, project_root: dir)
+    ctx = start_lsp_editor("def foo, do: :ok\n", file_path: path, project_root: dir)
     parent = self()
 
     client = start_test_client(parent)
 
-    SyncServer.put_clients(ctx.buffer, [client])
-    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
+    SyncServer.put_clients(ctx.buffer, [client], @sync_table)
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer, @sync_table) end)
 
     # Initial state at {version=0, sequence=0}.
     assert Buffer.sync_revision(ctx.buffer) == {0, 0}
@@ -466,17 +477,17 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
        %{tmp_dir: dir} do
     path = Path.join(dir, "non_blocking_lsp.ex")
     File.write!(path, "foo(\nbar\nbaz\n")
-    ctx = start_editor("foo(\nbar\nbaz\n", file_path: path, project_root: dir)
+    ctx = start_lsp_editor("foo(\nbar\nbaz\n", file_path: path, project_root: dir)
     parent = self()
     client = start_test_client(parent)
-    SyncServer.put_clients(ctx.buffer, [client])
-    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
+    SyncServer.put_clients(ctx.buffer, [client], @sync_table)
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer, @sync_table) end)
 
-    :sys.suspend(SyncServer)
+    :sys.suspend(@sync)
 
     on_exit(fn ->
       try do
-        :sys.resume(SyncServer)
+        :sys.resume(@sync)
       catch
         :exit, _ -> :ok
       end
@@ -490,7 +501,7 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
     assert Ordered.waiting?(editor_state(ctx))
     assert buffer_cursor(ctx) == {0, 0}
 
-    :sys.resume(SyncServer)
+    :sys.resume(@sync)
 
     assert_receive {:lsp_event, {:request_document, "textDocument/definition", _, _snap, nav_ref}}
 
@@ -499,7 +510,7 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
     assert buffer_cursor(ctx) == {2, 0}
 
     # SignatureHelp also admits via SyncServer.request_document_async without blocking Editor.
-    :sys.suspend(SyncServer)
+    :sys.suspend(@sync)
     BufferProcess.move_to(ctx.buffer, {0, 4})
 
     Call.replace_state(ctx.editor, fn state ->
@@ -512,7 +523,7 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
     end)
 
     assert is_atom(GenServer.call(ctx.editor, :api_mode))
-    :sys.resume(SyncServer)
+    :sys.resume(@sync)
 
     assert_receive {:lsp_event,
                     {:request_document, "textDocument/signatureHelp", _, _snap, _sig_ref}}
@@ -522,16 +533,16 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
        %{tmp_dir: dir} do
     path = Path.join(dir, "nonblocking.ex")
     File.write!(path, "alpha()\n")
-    ctx = start_editor("alpha()\n", file_path: path, project_root: dir)
+    ctx = start_lsp_editor("alpha()\n", file_path: path, project_root: dir)
     parent = self()
 
     {:ok, client} = GenServer.start_link(__MODULE__.SuspendableClient, parent)
     on_exit(fn -> if Process.alive?(client), do: GenServer.stop(client) end)
 
-    SyncServer.put_clients(ctx.buffer, [client])
-    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
+    SyncServer.put_clients(ctx.buffer, [client], @sync_table)
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer, @sync_table) end)
 
-    :sys.suspend(SyncServer)
+    :sys.suspend(@sync)
     :sys.suspend(client)
 
     try do
@@ -549,7 +560,7 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
       assert map_size(editor_state(ctx).lsp.async_workers) >= 4
     after
       :sys.resume(client)
-      :sys.resume(SyncServer)
+      :sys.resume(@sync)
     end
 
     for expected_method <- [
@@ -593,10 +604,10 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
   } do
     path = Path.join(dir, "hover_retire.ex")
     File.write!(path, "alpha\n")
-    ctx = start_editor("alpha\n", file_path: path, project_root: dir)
+    ctx = start_lsp_editor("alpha\n", file_path: path, project_root: dir)
     client = start_test_client(self())
-    SyncServer.put_clients(ctx.buffer, [client])
-    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
+    SyncServer.put_clients(ctx.buffer, [client], @sync_table)
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer, @sync_table) end)
 
     Call.replace_state(ctx.editor, &CodeHoverWorkflow.open_cursor/1)
     assert_receive {:lsp_event, {:request_document, "textDocument/hover", _, _, hover_ref}}
@@ -630,22 +641,22 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
        %{tmp_dir: dir} do
     path = Path.join(dir, "admitted_live.ex")
     File.write!(path, "alpha\n")
-    ctx = start_editor("alpha\n", file_path: path, project_root: dir)
+    ctx = start_lsp_editor("alpha\n", file_path: path, project_root: dir)
     parent = self()
     uri = SyncServer.path_to_uri(path)
 
     {:ok, client} = GenServer.start_link(__MODULE__.AdmittingVersionClient, parent)
     on_exit(fn -> if Process.alive?(client), do: GenServer.stop(client) end)
 
-    SyncServer.put_clients(ctx.buffer, [client])
-    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
+    SyncServer.put_clients(ctx.buffer, [client], @sync_table)
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer, @sync_table) end)
 
     # First open/admit at version 1 so any subsequent edit advances wire version >= 2.
     send(ctx.editor, {:minga_input, {:key_press, ?i, 0}})
     Enum.each(~c"beta ", &send(ctx.editor, {:minga_input, {:key_press, &1, 0}}))
     send(ctx.editor, {:minga_input, {:key_press, 27, 0}})
     GenServer.call(ctx.editor, :api_mode)
-    SyncServer.open_document(ctx.buffer)
+    SyncServer.open_document(ctx.buffer, @sync)
 
     # 1) code_action after edit: Editor must apply {:lsp_document_admitted, ref, context} (lsp_version >= 2).
     Call.replace_state(ctx.editor, &LspActions.code_action/1)
@@ -771,15 +782,15 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
        %{tmp_dir: dir} do
     path = Path.join(dir, "code_action_fence.ex")
     File.write!(path, "alpha beta\n")
-    ctx = start_editor("alpha beta\n", file_path: path, project_root: dir)
+    ctx = start_lsp_editor("alpha beta\n", file_path: path, project_root: dir)
     parent = self()
 
     {:ok, client} = GenServer.start_link(__MODULE__.AdmittingVersionClient, parent)
     on_exit(fn -> if Process.alive?(client), do: GenServer.stop(client) end)
 
-    SyncServer.put_clients(ctx.buffer, [client])
-    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
-    SyncServer.open_document(ctx.buffer)
+    SyncServer.put_clients(ctx.buffer, [client], @sync_table)
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer, @sync_table) end)
+    SyncServer.open_document(ctx.buffer, @sync)
 
     send(ctx.editor, {:minga_input, {:gui_action, {:execute_command, "split_vertical"}}})
     GenServer.call(ctx.editor, :api_mode)
@@ -918,15 +929,15 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
        %{tmp_dir: dir} do
     path = Path.join(dir, "prepare_rename_fence.ex")
     File.write!(path, "alpha beta\n")
-    ctx = start_editor("alpha beta\n", file_path: path, project_root: dir)
+    ctx = start_lsp_editor("alpha beta\n", file_path: path, project_root: dir)
     parent = self()
 
     {:ok, client} = GenServer.start_link(__MODULE__.AdmittingVersionClient, parent)
     on_exit(fn -> if Process.alive?(client), do: GenServer.stop(client) end)
 
-    SyncServer.put_clients(ctx.buffer, [client])
-    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
-    SyncServer.open_document(ctx.buffer)
+    SyncServer.put_clients(ctx.buffer, [client], @sync_table)
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer, @sync_table) end)
+    SyncServer.open_document(ctx.buffer, @sync)
 
     send(ctx.editor, {:minga_input, {:gui_action, {:execute_command, "split_vertical"}}})
     GenServer.call(ctx.editor, :api_mode)
@@ -1053,14 +1064,14 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
        %{tmp_dir: dir} do
     path = Path.join(dir, "workspace_reply_order.ex")
     File.write!(path, "alpha beta\n")
-    ctx = start_editor("alpha beta\n", file_path: path, project_root: dir)
+    ctx = start_lsp_editor("alpha beta\n", file_path: path, project_root: dir)
 
     {:ok, client} = GenServer.start_link(__MODULE__.AdmittingVersionClient, self())
     on_exit(fn -> if Process.alive?(client), do: GenServer.stop(client) end)
 
-    SyncServer.put_clients(ctx.buffer, [client])
-    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
-    SyncServer.open_document(ctx.buffer)
+    SyncServer.put_clients(ctx.buffer, [client], @sync_table)
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer, @sync_table) end)
+    SyncServer.open_document(ctx.buffer, @sync)
 
     Call.replace_state(ctx.editor, &LspActions.code_action/1)
     assert_receive {:admitted_request, "textDocument/codeAction", action_ref, action_worker, _}
@@ -1095,11 +1106,11 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
     target_path = Path.join(dir, "rename_target.ex")
     File.write!(source_path, "old_name\n")
     File.write!(target_path, "old_name\n")
-    ctx = start_editor("old_name\n", file_path: source_path)
+    ctx = start_lsp_editor("old_name\n", file_path: source_path)
     {:ok, client} = GenServer.start_link(__MODULE__.AdmittingVersionClient, self())
     on_exit(fn -> if Process.alive?(client), do: GenServer.stop(client) end)
-    SyncServer.put_clients(ctx.buffer, [client])
-    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
+    SyncServer.put_clients(ctx.buffer, [client], @sync_table)
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer, @sync_table) end)
 
     :ok = Minga.API.open(target_path, ctx.editor)
     original = active_buffer(ctx)
@@ -1149,11 +1160,11 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
     secondary_path = Path.join(dir, "rename_secondary.ex")
     File.write!(source_path, "old_name\n")
     File.write!(secondary_path, "old_name\n")
-    ctx = start_editor("old_name\n", file_path: source_path)
+    ctx = start_lsp_editor("old_name\n", file_path: source_path)
     {:ok, client} = GenServer.start_link(__MODULE__.AdmittingVersionClient, self())
     on_exit(fn -> if Process.alive?(client), do: GenServer.stop(client) end)
-    SyncServer.put_clients(ctx.buffer, [client])
-    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
+    SyncServer.put_clients(ctx.buffer, [client], @sync_table)
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer, @sync_table) end)
 
     send_gui_action_sync(ctx, {:execute_command, "split_vertical"})
     origin = active_window_id(ctx)
@@ -1179,15 +1190,15 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
        %{tmp_dir: dir} do
     path = Path.join(dir, "retire_settle.ex")
     File.write!(path, "alpha\nbeta\n")
-    ctx = start_editor("alpha\nbeta\n", file_path: path, project_root: dir)
+    ctx = start_lsp_editor("alpha\nbeta\n", file_path: path, project_root: dir)
     parent = self()
 
     {:ok, client} = GenServer.start_link(__MODULE__.AdmittingVersionClient, parent)
     on_exit(fn -> if Process.alive?(client), do: GenServer.stop(client) end)
 
-    SyncServer.put_clients(ctx.buffer, [client])
-    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
-    SyncServer.open_document(ctx.buffer)
+    SyncServer.put_clients(ctx.buffer, [client], @sync_table)
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer, @sync_table) end)
+    SyncServer.open_document(ctx.buffer, @sync)
 
     {:ok, true} = BufferProcess.set_option(ctx.buffer, :format_on_save, true)
     :ok = BufferProcess.insert_text(ctx.buffer, "dirty ")
@@ -1266,15 +1277,15 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
   test "retiring a buffer clears an active Ordered LSP selection wait", %{tmp_dir: dir} do
     path = Path.join(dir, "retire_selection.ex")
     File.write!(path, "alpha\n")
-    ctx = start_editor("alpha\n", file_path: path, project_root: dir)
+    ctx = start_lsp_editor("alpha\n", file_path: path, project_root: dir)
     parent = self()
 
     {:ok, client} = GenServer.start_link(__MODULE__.AdmittingVersionClient, parent)
     on_exit(fn -> if Process.alive?(client), do: GenServer.stop(client) end)
 
-    SyncServer.put_clients(ctx.buffer, [client])
-    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
-    SyncServer.open_document(ctx.buffer)
+    SyncServer.put_clients(ctx.buffer, [client], @sync_table)
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer, @sync_table) end)
+    SyncServer.open_document(ctx.buffer, @sync)
 
     other = start_supervised!({BufferProcess, content: "other\n"}, id: :retire_sel_other_buf)
 
@@ -1294,6 +1305,12 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
 
     assert :error ==
              MingaEditor.State.LSP.PendingRequests.fetch(retired.lsp.pending_requests, sel_ref)
+  end
+
+  defp start_lsp_editor(content, opts) do
+    ctx = start_editor(content, opts)
+    :ok = WorkspaceLsp.bind_editor(ctx.editor, @sync, @sync_table)
+    ctx
   end
 
   defp start_retire_lifecycle_port(parent) do

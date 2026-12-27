@@ -177,7 +177,9 @@ version = "2.0.0"
 # protocol_version 133 (#6182) extends gui_onboarding (0xBE) with Step 4 onboarding_integrations_section (MCP server mode and summary, harness entries with detection/selectability/latest Finish result, remote headless server entries preserving unspecified vs explicit port, draft host text, can_add_remote, and inline remote_error) appended after font_selection_seq, and documents the 6 Step 4 outbound actions on singleton surface 194 (surface_action 0x89 / surface_action_payload 0x8A, offer = 1) with zero new gui_action sub-opcodes.
 # protocol_version 134 (#6183) extends gui_onboarding (0xBE) with Step 5 onboarding_extras_section (Install minga CLI state, Agent safety approval mode preserving :all without silent downgrade, OS sandbox availability/copy/tooltip, optional editor extension catalog rows and Hex/Git source, and ordered ON FINISH task rows across all 7 statuses) appended after integrations, and documents the 5 Step 5 outbound actions on singleton surface 194 (surface_action 0x89 / surface_action_payload 0x8A, offer = 1) with zero new gui_action sub-opcodes, reusing onboarding_retry_failed (0xAF) and onboarding_open_home (0xB0).
 # protocol_version 135 (#6045) retires gui_hover_popup (0x81), gui_signature_help (0x82), gui_float_popup (0x83), gui_hover_action (0x96), gui_extension_panel (0x9D), gui_output_drawer (0xB4), gui_install_output_drawer (0xBA), output_drawer_row, install_stage, install_output_action, install_output_hint, install_output_line, popover outbound actions (0x3F, 0x50, 0x59, 0x7E), output drawer outbound actions (0x7C, 0x87), and legacy Home/New project/Onboarding outbound actions (0x8B..0xA2) in favor of gui_popover_card (0xBC), gui_structured_list (0xBB), surface_action (0x89), and surface_action_payload (0x8A).
-protocol_version = 135
+# protocol_version 136 (#6045, #6056, #6057) retires gui_git_status (0x85), gui_observatory (0x9A), gui_edit_timeline (0x9B), gui_sidebars (0x9F), observatory_inspect (0x4D), the 12 legacy git_* outbound actions (0x18..0x1E, 0x38..0x3A, 0x3C, 0x42) plus alias git_commit_amend (0x3B), and their exclusive enums and structures (git_repo_state, git_toast_level, git_toast_action, edit_timeline_entry, edit_timeline_file, git_status_entry, git_toast).
+# protocol_version 137 (#6277) adds gui_picker_row_layout, gui_picker_label_style, and optional section 0x0B (picker_presentation) on gui_picker (0x77) so picker sources declare row column layout, label font style, and filter placeholder over the wire instead of frontends branching on title strings.
+protocol_version = 137
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -990,14 +992,6 @@ direction = "beam_to_frontend"
 consumers = ["swift", "go", "rust"]
 framing = "custom"
 
-[[opcodes]]
-category = "gui_semantic"
-name = "gui_git_status"
-value = 0x85
-direction = "beam_to_frontend"
-consumers = ["swift", "go", "rust"]
-framing = "custom"
-
 # gui_agent_transcript (#2654) carries the resident agent-chat transcript (the
 # display-window-scoped conversation, byte-capped to a contiguous most-recent
 # suffix with a truncated flag) decoupled from the small gui_agent_chat (0x78)
@@ -1068,22 +1062,6 @@ framing = "len16"
 
 [[opcodes]]
 category = "gui_semantic"
-name = "gui_observatory"
-value = 0x9A
-direction = "beam_to_frontend"
-consumers = ["swift", "go", "rust"]
-framing = "len32"
-
-[[opcodes]]
-category = "gui_semantic"
-name = "gui_edit_timeline"
-value = 0x9B
-direction = "beam_to_frontend"
-consumers = ["swift", "go", "rust"]
-framing = "len16"
-
-[[opcodes]]
-category = "gui_semantic"
 name = "gui_extension_overlay"
 value = 0x9C
 direction = "beam_to_frontend"
@@ -1097,14 +1075,6 @@ value = 0x9E
 direction = "beam_to_frontend"
 consumers = ["swift", "go", "rust"]
 framing = "len16"
-
-[[opcodes]]
-category = "gui_semantic"
-name = "gui_sidebars"
-value = 0x9F
-direction = "beam_to_frontend"
-consumers = ["swift", "go", "rust"]
-framing = "len32"
 
 [[opcodes]]
 category = "gui_semantic"
@@ -1389,41 +1359,7 @@ value = 0x15
 name = "execute_command"
 value = 0x16
 
-[[gui_actions]]
-# Payload: panel_id(u64) + path(string16) + section(u8).
-name = "git_stage_file"
-value = 0x18
-
-[[gui_actions]]
-# Payload: panel_id(u64) + path(string16) + section(u8).
-name = "git_unstage_file"
-value = 0x19
-
-[[gui_actions]]
-# Payload: panel_id(u64) + path(string16) + section(u8).
-name = "git_discard_file"
-value = 0x1A
-
-[[gui_actions]]
-# Payload: panel_id(u64).
-name = "git_stage_all"
-value = 0x1B
-
-[[gui_actions]]
-# Payload: panel_id(u64).
-name = "git_unstage_all"
-value = 0x1C
-
-[[gui_actions]]
-# Payload: panel_id(u64) + amend(u8: 0 or 1) + message(string16).
-name = "git_commit"
-value = 0x1D
-
-[[gui_actions]]
-# Payload: panel_id(u64) + path(string16) + section(u8).
-name = "git_open_file"
-value = 0x1E
-
+# 0x18..0x1E retired: legacy git_status sidebar actions.
 # 0x22 and 0x23 retired: speculative Space chord/retract.
 
 [[gui_actions]]
@@ -1472,31 +1408,7 @@ value = 0x36
 name = "cmd_cut"
 value = 0x37
 
-[[gui_actions]]
-# Payload: panel_id(u64).
-name = "git_push"
-value = 0x38
-
-[[gui_actions]]
-# Payload: panel_id(u64).
-name = "git_pull"
-value = 0x39
-
-[[gui_actions]]
-# Payload: panel_id(u64).
-name = "git_fetch"
-value = 0x3A
-
-[[gui_actions]]
-# Payload: panel_id(u64) + message(string16).
-name = "git_commit_amend"
-value = 0x3B
-legacy = true
-canonical = "git_commit"
-
-[[gui_actions]]
-name = "git_pull_and_retry"
-value = 0x3C
+# 0x38..0x3C and 0x42 retired: legacy git_status sidebar actions.
 
 [[gui_actions]]
 # Payload retains target observation metadata and appends generation(u32).
@@ -1507,11 +1419,6 @@ value = 0x40
 # Payload: window_id(u16) + generation(u64) + buffer_line(u32).
 name = "fold_toggle_at_line"
 value = 0x41
-
-[[gui_actions]]
-# Payload: panel_id(u64) + path(string16) + section(u8).
-name = "git_open_diff"
-value = 0x42
 
 [[gui_actions]]
 name = "config_update"
@@ -1533,9 +1440,7 @@ value = 0x46
 name = "power_thermal_state"
 value = 0x47
 
-[[gui_actions]]
-name = "observatory_inspect"
-value = 0x4D
+# 0x4D retired: observatory_inspect.
 
 [[gui_actions]]
 name = "font_size_adjust"
@@ -2229,39 +2134,6 @@ values = [
   { name = "cursor_with_label", value = 1 },
   { name = "label", value = 2 },
   { name = "indicator", value = 3 },
-]
-
-# Byte values copied exactly from git_status_encoder.ex encode_repo_state/1.
-[[enums]]
-name = "git_repo_state"
-repr = "u8"
-default = "not_a_repo"
-values = [
-  { name = "normal", value = 0 },
-  { name = "not_a_repo", value = 1 },
-  { name = "loading", value = 2 },
-]
-
-# Byte values copied exactly from git_status_encoder.ex encode_toast_level/1.
-[[enums]]
-name = "git_toast_level"
-repr = "u8"
-default = "success"
-values = [
-  { name = "success", value = 0 },
-  { name = "error", value = 1 },
-]
-
-# Byte values copied exactly from git_status_encoder.ex encode_toast_action/1.
-# A nil action maps to the `none` default byte (0); the builder normalizes nil
-# to :none so the wire stays non-nullable.
-[[enums]]
-name = "git_toast_action"
-repr = "u8"
-default = "none"
-values = [
-  { name = "none", value = 0 },
-  { name = "pull_and_retry", value = 1 },
 ]
 
 [[enums]]
@@ -3751,24 +3623,6 @@ fields = [
   { name = "notice", type = "string16" },
 ]
 
-[[structures]]
-name = "edit_timeline_entry"
-fields = [
-  { name = "index", type = "u8" },
-  { name = "tool_name", type = "string8" },
-  { name = "timestamp_delta", type = "u32" },
-]
-
-[[structures]]
-name = "edit_timeline_file"
-fields = [
-  { name = "path", type = "string16" },
-  { name = "entry_count", type = "u8" },
-  { name = "lines_added", type = "u32" },
-  { name = "lines_removed", type = "u32" },
-  { name = "review_status", type = "u8" },
-]
-
 # One gui_notifications card (notifications_encoder.ex). flags bit 0 is dismissable; auto_dismiss_ms 0xFFFFFFFF never auto-dismisses.
 [[structures]]
 name = "notification_card"
@@ -3808,29 +3662,6 @@ fields = [
   { name = "opacity", type = "u8" },
   { name = "content", type = "string16" },
 ]
-
-[[structures]]
-name = "git_status_entry"
-fields = [
-  { name = "path_hash", type = "u32" },
-  { name = "section", type = "u8" },
-  { name = "status", type = "enum", enum = "git_file_status" },
-  { name = "path", type = "string16" },
-]
-
-# git_status_encoder.ex encode_git_toast/1: an absent toast is just a presence
-# byte (0); a present toast adds level, action, and the message string. The
-# Layer 2 builder normalizes a missing toast to %{present: 0} so the wire stays
-# non-nullable.
-[[structures]]
-name = "git_toast"
-fields = [{ name = "present", type = "u8" }]
-conditional_tail = { guard = "present == 1", fields = [
-  { name = "level", type = "enum", enum = "git_toast_level" },
-  { name = "action", type = "enum", enum = "git_toast_action" },
-  { name = "message", type = "string16" },
-  { name = "id", type = "u64" },
-] }
 
 # ── Section layouts for sectioned commands ────────────────────────────────
 #
@@ -4604,6 +4435,27 @@ name = "enter_selection"
 # Whether unmodified Enter resolves to picker_select now. Other keys, remapped Enter, and act-menu Enter go to the BEAM.
 fields = [{ name = "selects", type = "u8" }]
 
+# Row column layout for a popup picker (gui_picker section 0x0B, #6277).
+[[enums]]
+name = "gui_picker_row_layout"
+repr = "u8"
+default = "inline"
+values = [
+  { name = "inline", value = 0 },
+  { name = "aligned_rail", value = 1 },
+  { name = "aligned_value_rail", value = 2 },
+]
+
+# Label font style for a popup picker (gui_picker section 0x0B, #6277).
+[[enums]]
+name = "gui_picker_label_style"
+repr = "u8"
+default = "proportional"
+values = [
+  { name = "proportional", value = 0 },
+  { name = "monospaced", value = 1 },
+]
+
 [[sections]]
 opcode = "gui_picker"
 id = 0x0A
@@ -4612,6 +4464,17 @@ name = "hints"
 layout = "counted_array"
 count_type = "u8"
 element = "key_hint"
+
+[[sections]]
+opcode = "gui_picker"
+id = 0x0B
+name = "picker_presentation"
+# Optional presentation metadata declared by the picker source (row layout, label font style, filter placeholder).
+fields = [
+  { name = "row_layout", type = "enum", enum = "gui_picker_row_layout" },
+  { name = "label_style", type = "enum", enum = "gui_picker_label_style" },
+  { name = "placeholder", type = "string16" },
+]
 
 # gui_agent_chat (0x78) sections
 
@@ -4868,33 +4731,6 @@ fields = [
 ]
 
 [[command_fields]]
-opcode = "gui_git_status"
-# git_status_encoder.ex encode_git_status_binary/1: the fixed header (repo_state,
-# syncing, ahead, behind, branch), then the entries counted array, the toast
-# structure, and the base_path/last_commit_message/stash_count tail. The Layer 2
-# builder owns all derivation (path hashing, the section predicate, utf8
-# truncation, the stash clamp, toast normalization); the wire layout is exactly
-# this field list.
-fields = [
-  { name = "repo_state", type = "enum", enum = "git_repo_state" },
-  { name = "syncing", type = "u8" },
-  { name = "ahead", type = "u16" },
-  { name = "behind", type = "u16" },
-  { name = "branch", type = "string16" },
-  { name = "entries", type = "counted_array", count_type = "u16", element = "git_status_entry" },
-  { name = "toast", type = "struct", element = "git_toast" },
-  { name = "entry_base_path", type = "string16" },
-  { name = "last_commit_message", type = "string16" },
-  { name = "stash_count", type = "u16" },
-  { name = "terminal_cursor", type = "u32" },
-  { name = "terminal_collapsed", type = "u8" },
-  { name = "panel_id", type = "u64" }, # 0 means no installed panel
-  { name = "commit_target_id", type = "u64" }, # stable across status refreshes of the same commit target
-  # A clean tree's empty-state anatomy: what happened and the next steps. An empty title means there is none.
-  { name = "empty", type = "struct", element = "empty_list" },
-]
-
-[[command_fields]]
 opcode = "gui_gutter_sep"
 fields = [{ name = "col", type = "u16" }, { name = "bg", type = "rgb" }]
 
@@ -5112,31 +4948,12 @@ conditional_tail = { guard = "visible == 1", fields = [
   { name = "rows", type = "counted_array", count_type = "u16", element = "act_menu_row" },
 ] }
 
-[[command_fields]]
-opcode = "gui_edit_timeline"
-prefix = true
-# A visible timeline (visible == 1) appends generation(u32) and one entry_id(string16) per entry, counted by the entries array, which the schema format cannot share between two lists (docs/GUI_PROTOCOL.md, 0x9B).
-fields = [
-  { name = "visible", type = "u8" },
-  { name = "viewing_index", type = "u16" },
-  { name = "entries", type = "counted_array", count_type = "u8", element = "edit_timeline_entry" },
-  { name = "files", type = "counted_array", count_type = "u8", element = "edit_timeline_file" },
-]
-
 # The first byte is the payload version, 2 since protocol_version 102; it is not a visibility flag, and an empty list is a closed stack.
 [[command_fields]]
 opcode = "gui_notifications"
 fields = [
   { name = "version", type = "u8" },
   { name = "notifications", type = "counted_array", count_type = "u16", element = "notification_card" },
-]
-
-[[command_fields]]
-opcode = "gui_sidebars"
-prefix = true
-fields = [
-  { name = "visible", type = "u8" },
-  { name = "sidebar_count", type = "u16" },
 ]
 
 [[command_fields]]

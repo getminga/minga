@@ -426,6 +426,7 @@ struct GUIObservationGuardrailTests {
     }
 
     private func observableDeclarations(in source: ProductionSource) throws -> [String] {
+        guard source.tokenSet.contains("Observable") else { return [] }
         let regex = try NSRegularExpression(
             pattern: #"@Observable(?:(?:\s+@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?)|(?:\s+(?:public|private|fileprivate|internal|package|final)))*\s+(?:class|struct|actor)\s+([A-Za-z_][A-Za-z0-9_]*)"#
         )
@@ -437,6 +438,7 @@ struct GUIObservationGuardrailTests {
     }
 
     private func ignoredDeclarations(in source: ProductionSource) -> [String] {
+        guard source.tokenSet.contains("ObservationIgnored") else { return [] }
         let originalLines = source.contents.split(separator: "\n", omittingEmptySubsequences: false)
         let sanitizedLines = source.sanitized.split(separator: "\n", omittingEmptySubsequences: false)
         return zip(originalLines, sanitizedLines).compactMap { original, sanitized in
@@ -459,10 +461,12 @@ struct GUIObservationGuardrailTests {
     }
 
     private func revisionDrivenIdentityCalls(in source: String, original: String? = nil) throws -> [String] {
-        let aliases = try correlationAliases(in: source)
         let regex = try NSRegularExpression(pattern: #"\.\s*`?id`?\s*\("#)
         let fullRange = NSRange(source.startIndex..<source.endIndex, in: source)
-        return regex.matches(in: source, range: fullRange).compactMap { match in
+        let calls = regex.matches(in: source, range: fullRange)
+        guard !calls.isEmpty else { return [] }
+        let aliases = try correlationAliases(in: source)
+        return calls.compactMap { match in
             guard let matchRange = Range(match.range, in: source) else { return nil }
             let open = source.index(before: matchRange.upperBound)
             let argumentStart = source.index(after: open)
@@ -625,11 +629,12 @@ struct GUIObservationGuardrailTests {
             pattern: #"\b(?:let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^;\n]+)"#
         )
         let range = NSRange(source.startIndex..<source.endIndex, in: source)
+        let assignments = regex.matches(in: source, range: range)
         var aliases: Set<String> = []
         var changed = true
         while changed {
             changed = false
-            for match in regex.matches(in: source, range: range) {
+            for match in assignments {
                 guard let nameRange = Range(match.range(at: 1), in: source),
                       let valueRange = Range(match.range(at: 2), in: source) else { continue }
                 let name = String(source[nameRange])

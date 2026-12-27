@@ -530,8 +530,6 @@ struct AgentPromptPresentationTests {
         _ = try publish(2, separators(verticals: [vertical]))
 
         let recorder = AnatomyPartRecorder()
-        AnatomyPartRecorder.shared = recorder
-        defer { AnatomyPartRecorder.shared = nil }
         let root = ContentView(
             gui: gui, encoder: { editor.encoder },
             editorGeometry: { EditorGeometry(editorNSView: editor) },
@@ -540,6 +538,7 @@ struct AgentPromptPresentationTests {
             EditorView(editorNSView: editor)
                 .background { Color.clear.anatomyPart("test.editor").accessibilityHidden(true).allowsHitTesting(false) }
         }
+        .environment(\.anatomyPartRecorder, recorder)
         .environment(\.editorFocusPolicy, editor.focusPolicy)
         .environment(\.agentPromptSurface, AgentPromptSurface(editor: editor))
         .environment(\.displayScale, 2)

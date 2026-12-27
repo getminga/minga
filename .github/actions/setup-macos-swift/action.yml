@@ -14,6 +14,9 @@ inputs:
     description: Digest of the tracked Rust sources linked by the macOS core
     required: true
 outputs:
+  generated-project-sha256:
+    description: Fingerprint of the Xcode project generated for this build
+    value: ${{ steps.project.outputs.sha256 }}
   compiler-cache-hit:
     description: Whether this configuration restored the exact Xcode compiler cache
     value: ${{ steps.compiler-cache.outputs.cache-hit }}
@@ -74,8 +77,12 @@ runs:
         EOF
 
     - name: Generate Xcode project
+      id: project
       shell: bash
-      run: cd macos && xcodegen generate
+      run: |
+        cd macos
+        xcodegen generate
+        shasum -a 256 Minga.xcodeproj/project.pbxproj | awk '{print "sha256=" $1}' >> "$GITHUB_OUTPUT"
 
     # The CI path classifier computes this key's source digest from Cargo's transitive path dependencies.
     - name: Restore built Rust macOS core

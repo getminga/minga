@@ -12,6 +12,7 @@ defmodule MingaAgent.InferenceRouteSessionTest do
   alias MingaAgent.Test.FixtureInferenceRoute
 
   @moduletag :tmp_dir
+  @moduletag share_session_artifacts: true
   @source {:extension, :fixture_session_bridge}
 
   setup %{tmp_dir: dir} do
@@ -242,7 +243,8 @@ defmodule MingaAgent.InferenceRouteSessionTest do
 
     assert_receive {:agent_event, ^session, {:error, message}}
     assert message == "Fixture route is rate limited."
-    refute_receive {:agent_event, ^session, {:model_limit_reached, _message}}, 200
+    assert {:system, message, :error} in Session.messages(session)
+    refute_received {:agent_event, ^session, {:model_limit_reached, _message}}
   end
 
   test "a route that reports a usage limit itself keeps its sentence and offers a model switch",
@@ -267,7 +269,8 @@ defmodule MingaAgent.InferenceRouteSessionTest do
     assert message == "Fixture route is rate limited."
 
     # Without a refusing window and its reset time there is no plan limit to announce.
-    refute_receive {:agent_event, ^session, {:model_limit_reached, _message}}, 200
+    assert {:system, message, :error} in Session.messages(session)
+    refute_received {:agent_event, ^session, {:model_limit_reached, _message}}
   end
 
   test "an invalid route event fails the turn with a clear message instead of crashing", ctx do

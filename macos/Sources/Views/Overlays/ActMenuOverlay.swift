@@ -18,7 +18,7 @@ struct ActMenuOverlay: View {
         if let menu = state.menu {
             GeometryReader { proxy in
                 let size = proxy.size
-                let width = max(0, min(420, size.width - 2 * Spacing.md))
+                let width = max(0, min(ActMenuMetrics.maxWidth, size.width - 2 * ActMenuMetrics.windowInset))
                 let anchor = anchorRect(menu.anchor, in: proxy)
                 ZStack(alignment: .topLeading) {
                     // A click outside the panel closes the menu. minga-drive's resolver knows this hidden layer (`DriverTargets.modalPanels`).
@@ -30,7 +30,7 @@ struct ActMenuOverlay: View {
                         }
                         .accessibilityHidden(true)
 
-                    ActMenuPlacement(anchor: anchor, inset: Spacing.md, gap: Spacing.xs) {
+                    ActMenuPlacement(anchor: anchor, inset: ActMenuMetrics.windowInset, gap: ActMenuMetrics.anchorGap) {
                         ActMenuPanel(menu: menu, width: width,
                                      maxLabelHeight: max(0, size.height - 2 * (Spacing.md + Spacing.lg)),
                                      requestPresentation: state.requestPresentation, sendAction: sendAction)
@@ -155,8 +155,10 @@ private struct ActMenuPanel: View {
         .frame(width: width)
         .background(theme.popupBg)
         .overlay(alignment: .leading) {
-            Rectangle().fill(border).frame(width: Spacing.hairline + Spacing.pixel)
-                .allowsHitTesting(false)
+            if menu.role != .neutral {
+                Rectangle().fill(border).frame(width: ActMenuMetrics.edgeWidth)
+                    .allowsHitTesting(false)
+            }
         }
         .clipShape(RoundedRectangle(cornerRadius: Radius.lg))
         .overlay {
@@ -264,7 +266,7 @@ private struct ActMenuPanel: View {
                 }
                 action(row) {
                     HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
-                        key(row.key).frame(minWidth: Spacing.panel, alignment: .leading)
+                        key(row.key).frame(minWidth: ActMenuMetrics.rowKeyWidth, alignment: .leading)
                         wording(row)
                         if !row.hint.isEmpty {
                             shortcut(row.hint)
@@ -285,7 +287,7 @@ private struct ActMenuPanel: View {
         action(row, decision: true) {
             VStack(alignment: .leading, spacing: Spacing.xs) {
                 HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
-                    key(row.key).frame(minWidth: TaskReviewMetrics.keyColumnMinWidth, alignment: .leading)
+                    key(row.key).frame(minWidth: ActMenuMetrics.decisionKeyWidth, alignment: .leading)
                     Text(row.label)
                         .font(Typography.font(.emphasis, weight: .semibold))
                         .foregroundStyle(theme.popupFg)
@@ -299,7 +301,7 @@ private struct ActMenuPanel: View {
                         .lineLimit(3)
                         .fixedSize(horizontal: false, vertical: true)
                         .anatomyPart("actMenu.detail", text: row.detail, font: .body)
-                        .padding(.leading, TaskReviewMetrics.keyColumnMinWidth + Spacing.md)
+                        .padding(.leading, ActMenuMetrics.decisionDetailIndent)
                 }
                 if showsShortcut {
                     Spacer(minLength: 0)
@@ -375,7 +377,7 @@ private struct ActMenuPanel: View {
             label()
                 .padding(.horizontal, Spacing.lg)
                 .padding(.vertical, vPad)
-                .frame(minHeight: decision ? 48 : 28)
+                .frame(minHeight: decision ? ActMenuMetrics.decisionMinHeight : ActMenuMetrics.rowMinHeight)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background { actionBackground(decision: decision, selected: selected) }
                 .contentShape(Rectangle())
@@ -401,8 +403,8 @@ private struct ActMenuPanel: View {
         } else if selected {
             border.opacity(0.08)
                 .overlay(alignment: .leading) {
-                    Rectangle().fill(border).frame(width: Spacing.hairline)
-                        .padding(.leading, Spacing.xs)
+                    Rectangle().fill(border).frame(width: ActMenuMetrics.rowStripeWidth)
+                        .padding(.leading, ActMenuMetrics.rowStripeInset)
                 }
         }
     }

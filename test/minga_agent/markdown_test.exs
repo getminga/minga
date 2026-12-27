@@ -697,4 +697,122 @@ defmodule MingaAgent.MarkdownTest do
                Markdown.parse_blocks("```elixir\nIO.puts(:hi)")
     end
   end
+
+  describe "bare and angle-bracket URL autolinks" do
+    test "autolinks bare http and https URLs in prose and list items" do
+      line =
+        "- **minga**: https://github.com/getminga/minga/pull/6262 (`feat/external-provider-images`)"
+
+      assert [{segments, :list_item}] = Markdown.parse(line)
+
+      assert Enum.member?(
+               segments,
+               {"https://github.com/getminga/minga/pull/6262",
+                {:link, "https://github.com/getminga/minga/pull/6262"}}
+             )
+
+      assert Enum.member?(segments, {"feat/external-provider-images", :code})
+    end
+
+    test "trims trailing sentence punctuation and unmatched closing delimiters while preserving balanced parens" do
+      assert [
+               {"See ", :plain},
+               {"https://example.com/a", {:link, "https://example.com/a"}},
+               {", (", :plain},
+               {"https://example.com/b", {:link, "https://example.com/b"}},
+               {"), and ", :plain},
+               {"https://en.wikipedia.org/wiki/Elixir_(programming_language)",
+                {:link, "https://en.wikipedia.org/wiki/Elixir_(programming_language)"}},
+               {".", :plain}
+             ] =
+               Markdown.parse_inline(
+                 "See https://example.com/a, (https://example.com/b), and https://en.wikipedia.org/wiki/Elixir_(programming_language)."
+               )
+    end
+
+    test "keeps underscores inside bare URLs intact instead of splitting into italics" do
+      assert [
+               {"https://example.com/_foo_bar_", {:link, "https://example.com/_foo_bar_"}}
+             ] = Markdown.parse_inline("https://example.com/_foo_bar_")
+    end
+
+    test "parses angle-bracket autolinks and bold or italic bare URLs" do
+      assert [
+               {"Docs: ", :plain},
+               {"https://example.com/docs", {:link, "https://example.com/docs"}},
+               {" or ", :plain},
+               {"mailto:hi@example.com", {:link, "mailto:hi@example.com"}}
+             ] =
+               Markdown.parse_inline(
+                 "Docs: <https://example.com/docs> or <mailto:hi@example.com>"
+               )
+
+      assert [{"https://example.com/bold", {:bold_link, "https://example.com/bold"}}] =
+               Markdown.parse_inline("**https://example.com/bold**")
+
+      assert [{"https://example.com/italic", {:link, "https://example.com/italic"}}] =
+               Markdown.parse_inline("*https://example.com/italic*")
+
+      assert [
+               {"Read ", :bold},
+               {"https://example.com/docs", {:bold_link, "https://example.com/docs"}}
+             ] = Markdown.parse_inline("__Read https://example.com/docs__")
+
+      assert [
+               {"Read ", :italic},
+               {"https://example.com/docs", {:link, "https://example.com/docs"}}
+             ] = Markdown.parse_inline("_Read <https://example.com/docs>_")
+
+      assert [
+               {"see ", :italic},
+               {"https://example.com/a_b", {:link, "https://example.com/a_b"}}
+             ] = Markdown.parse_inline("_see https://example.com/a_b_")
+    end
+
+    test "does not autolink inline code, word-attached URLs, or malformed URLs" do
+      assert [{"https://example.com", :code}] = Markdown.parse_inline("`https://example.com`")
+
+      assert [{"foohttps://example.com", :plain}] =
+               Markdown.parse_inline("foohttps://example.com")
+
+      assert [{"https:// and https://%zz", :plain}] =
+               Markdown.parse_inline("https:// and https://%zz")
+    end
+
+    test "keeps inline code inside italic spans as code instead of autolinking" do
+      assert [
+               {"see ", :italic},
+               {"https://example.com", :code},
+               {" and ", :italic},
+               {"<https://example.com>", :code},
+               {" here", :italic}
+             ] =
+               Markdown.parse_inline(
+                 "*see `https://example.com` and `<https://example.com>` here*"
+               )
+    end
+
+    test "still autolinks after an unclosed bracket inside bold and italic spans" do
+      assert [
+               {"[WIP ", :bold},
+               {"https://example.com", {:bold_link, "https://example.com"}}
+             ] = Markdown.parse_inline("**[WIP https://example.com**")
+
+      assert [
+               {"[WIP ", :italic},
+               {"https://example.com", {:link, "https://example.com"}}
+             ] = Markdown.parse_inline("*[WIP https://example.com*")
+    end
+
+    test "stays linear on adversarial trailing brackets and angle brackets" do
+      for input <- [
+            "https://example.com/" <> String.duplicate(")", 20_000),
+            "https://example.com/" <> String.duplicate("]", 20_000),
+            String.duplicate("<", 20_000) <> "a"
+          ] do
+        {micros, _segments} = :timer.tc(fn -> Markdown.parse_inline(input) end)
+        assert micros < 500_000, "took #{micros}us for adversarial autolink input"
+      end
+    end
+  end
 end

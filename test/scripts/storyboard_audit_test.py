@@ -5,10 +5,12 @@ Run: python3 -m unittest discover -s test/scripts -p 'storyboard_audit_test.py'
 
 import importlib.util
 import json
+import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "design/tools/storyboard"))
@@ -119,6 +121,21 @@ class RuleTest(unittest.TestCase):
         self.assertEqual(self.rules(), {("modeline", "leading inset"), ("modeline.segment", "gap between segments"),
                                         ("modeline", "hit target at least one row pitch"),
                                         ("modeline.control", "hit target at least one row pitch")})
+
+    def test_modeline_hit_target_minimum_ignores_empty_state_pitch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tokens = Path(directory) / "design_tokens.toml"
+            source = audit.DESIGN_TOKENS.read_text()
+            tokens.write_text(re.sub(r"(?m)^action_pitch = .*$", 'action_pitch = "spacing.lg"', source))
+            with patch.object(audit, "DESIGN_TOKENS", tokens):
+                result = audit.Audit(audit.Scale())
+
+        parts = [part("modeline", 0, 870, 1440, 22), part("modeline.control", 16, 870, 26, 22),
+                 part("modeline.segment", 50, 872, 50, 18)]
+        audit.modeline(result, FRAME, parts, mac=True)
+        hit_targets = {finding["part"]: finding["expected"] for finding in result.findings
+                       if finding["rule"] == "hit target at least one row pitch"}
+        self.assertEqual(hit_targets, {"modeline": 24, "modeline.control": 24})
 
     def test_act_menu_cannot_pass_with_unequal_buttons_or_unmeasured_text(self):
         frame = {**FRAME, "scenario": "minga.act_menu"}

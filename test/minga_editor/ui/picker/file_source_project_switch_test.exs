@@ -1,13 +1,13 @@
 defmodule MingaEditor.UI.Picker.FileSourceProjectSwitchTest do
-  @moduledoc "Tests delayed project-file choices against the globally registered Project."
+  @moduledoc "Tests delayed project-file choices against isolated active workspaces."
 
-  # Candidate production must reroot the globally registered Project between workspaces.
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   alias Minga.Project
   alias Minga.Project.Root
   alias Minga.RenderModel.UI.Picker, as: PickerModel
   alias Minga.Test.Call
+  alias Minga.Test.PickerProjectFixture, as: Workspace
   alias MingaEditor.PickerUI
   alias MingaEditor.RenderModel.UI.PickerBuilder
   alias MingaEditor.RenderPipeline.TestHelpers
@@ -23,16 +23,10 @@ defmodule MingaEditor.UI.Picker.FileSourceProjectSwitchTest do
 
   @moduletag :tmp_dir
 
-  setup do
-    original_workspace = Project.snapshot()
-
-    on_exit(fn -> restore_project(original_workspace) end)
-  end
+  setup do: %{project: Workspace.start()}
 
   test "delayed Project A actions are rejected after switching to B and stale delete is harmless",
-       %{
-         tmp_dir: tmp_dir
-       } do
+       %{tmp_dir: tmp_dir, project: %{project_server: server} = workspace} do
     project_a = Path.join(tmp_dir, "project_a")
     project_b = Path.join(tmp_dir, "project_b")
 
@@ -51,15 +45,16 @@ defmodule MingaEditor.UI.Picker.FileSourceProjectSwitchTest do
     {:ok, root_a} = Root.directory(project_a)
     {:ok, root_b} = Root.directory(project_b)
 
-    activate_project!(root_a)
+    Workspace.activate!(workspace, root_a)
 
     Enum.each(1..2, fn _ ->
-      Project.record_file_for_root(root_a, "marked/two.txt")
-      _ = Call.state(Project)
+      Project.record_file_for_root(server, root_a, "marked/two.txt")
+      _ = Call.state(server)
     end)
 
     production_state =
       TestHelpers.base_state(content: "initial")
+      |> Workspace.attach(workspace)
       |> set_file_tree(%FileTree{project_root: project_a})
 
     items =
@@ -77,10 +72,11 @@ defmodule MingaEditor.UI.Picker.FileSourceProjectSwitchTest do
                item.meta == %{git: nil}
            end)
 
-    activate_project!(root_b)
+    Workspace.activate!(workspace, root_b)
 
     rerooted_state =
       TestHelpers.base_state(content: "initial")
+      |> Workspace.attach(workspace)
       |> set_file_tree(%FileTree{project_root: project_b})
 
     single_picker_state = open_single_picker(rerooted_state, items_by_path["single.txt"])
@@ -126,25 +122,23 @@ defmodule MingaEditor.UI.Picker.FileSourceProjectSwitchTest do
     assert attempted.shell_runtime.state.notice.message ==
              "The target changed. Open the act menu again."
 
-    assert Project.frecency_scores() == %{}
+    assert Project.frecency_scores(server) == %{}
 
     assert %Minga.Project.WorkspaceSnapshot{
              root: ^root_b,
              files: project_b_files,
              rebuilding?: false
-           } = Project.snapshot()
+           } = Project.snapshot(server)
 
     assert Enum.sort(project_b_files) == Enum.sort(relative_paths)
 
-    activate_project!(root_a)
-    assert Project.recent_files() == ["marked/two.txt"]
-    refute Map.has_key?(Project.frecency_scores(), "single.txt")
+    Workspace.activate!(workspace, root_a)
+    assert Project.recent_files(server) == ["marked/two.txt"]
+    refute Map.has_key?(Project.frecency_scores(server), "single.txt")
   end
 
   test "a stale nested-root candidate cannot open or attribute a buffer after activation changes",
-       %{
-         tmp_dir: tmp_dir
-       } do
+       %{tmp_dir: tmp_dir, project: %{project_server: server} = workspace} do
     project_b = Path.join(tmp_dir, "live_project")
 
     project_a =
@@ -161,16 +155,17 @@ defmodule MingaEditor.UI.Picker.FileSourceProjectSwitchTest do
     {:ok, root_a} = Root.directory(project_a)
     {:ok, root_b} = Root.directory(project_b)
 
-    snapshot_a = activate_project!(root_a)
+    snapshot_a = Workspace.activate!(workspace, root_a)
 
     {:ok, stale_candidate} =
       ProjectFileCandidate.new(root_a, relative_path, snapshot_a.activation_id)
 
-    existing_score = Map.get(Project.frecency_scores(), relative_path, 0)
-    activate_project!(root_b)
+    existing_score = Map.get(Project.frecency_scores(server), relative_path, 0)
+    Workspace.activate!(workspace, root_b)
 
     initial_state =
       TestHelpers.base_state(content: "initial")
+      |> Workspace.attach(workspace)
       |> set_file_tree(%FileTree{project_root: project_b})
 
     selected_state =
@@ -179,44 +174,48 @@ defmodule MingaEditor.UI.Picker.FileSourceProjectSwitchTest do
         initial_state
       )
 
-    _ = Call.state(Project)
+    _ = Call.state(server)
 
     assert Minga.Buffer.file_path(selected_state.workspace.buffers.active) == nil
     assert selected_state.shell_runtime.state.notice.message =~ "Project changed"
-    assert Project.recent_files() == []
-    assert Project.frecency_scores() == %{}
+    assert Project.recent_files(server) == []
+    assert Project.frecency_scores(server) == %{}
 
-    activate_project!(root_a)
-    assert Project.recent_files() == []
-    assert Map.get(Project.frecency_scores(), relative_path, 0) == existing_score
+    Workspace.activate!(workspace, root_a)
+    assert Project.recent_files(server) == []
+    assert Map.get(Project.frecency_scores(server), relative_path, 0) == existing_score
   end
 
-  @spec activate_project!(Root.t()) :: Minga.Project.WorkspaceSnapshot.t()
-  defp activate_project!(%Root{path: path} = root) do
-    Minga.Events.subscribe(:project_rebuilt)
-    assert {:ok, snapshot} = Project.activate(root)
+  test "rerooting one workspace does not invalidate or record another's same-named file",
+       %{tmp_dir: tmp_dir, project: first} do
+    second = Workspace.start()
+    name = "same.txt"
+    path_a = Path.join(tmp_dir, "first")
+    path_b = Path.join(tmp_dir, "second")
+    write_workspace(path_a, [name], "A")
+    write_workspace(path_b, [name], "B")
+    assert {:ok, root_a} = Root.directory(path_a)
+    assert {:ok, root_b} = Root.directory(path_b)
 
-    if snapshot.rebuilding? do
-      assert_receive {:minga_event, :project_rebuilt,
-                      %Minga.Events.ProjectRebuiltEvent{root: ^path}}
-    end
+    Workspace.activate!(first, root_a)
+    Workspace.activate!(second, root_b)
 
-    _ = Call.state(Project)
-    Project.snapshot()
-  end
+    state_a = TestHelpers.base_state() |> Workspace.attach(first)
+    state_b = TestHelpers.base_state() |> Workspace.attach(second)
+    assert [choice_a] = state_a |> Context.from_editor_state() |> FileSource.candidates()
+    assert [choice_b] = state_b |> Context.from_editor_state() |> FileSource.candidates()
 
-  @spec restore_project(Minga.Project.WorkspaceSnapshot.t() | nil) :: :ok
-  defp restore_project(nil) do
-    Project.close()
-    _ = Call.state(Project)
-    :ok
-  end
+    Workspace.activate!(first, root_b)
+    refused = FileSource.on_select(choice_a, state_a)
+    opened = FileSource.on_select(choice_b, state_b)
+    buffer = opened.workspace.buffers.active
+    on_exit(fn -> if Process.alive?(buffer), do: GenServer.stop(buffer) end)
 
-  defp restore_project(%Minga.Project.WorkspaceSnapshot{root: root}) do
-    Project.close()
-    _ = Call.state(Project)
-    _ = Project.activate(root)
-    :ok
+    assert refused.workspace.buffers.active == state_a.workspace.buffers.active
+    assert refused.shell_runtime.state.notice.message =~ "Project changed"
+    assert Minga.Buffer.content(buffer) == "B:same.txt"
+    assert Project.recent_files(first.project_server) == []
+    assert Project.recent_files(second.project_server) == [name]
   end
 
   @spec write_workspace(String.t(), [String.t()], String.t()) :: :ok
