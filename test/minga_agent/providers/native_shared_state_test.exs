@@ -91,6 +91,7 @@ defmodule MingaAgent.Providers.NativeSharedStateTest do
         start_provider(
           tmp_dir: dir,
           llm_client: client,
+          retain_artifacts?: true,
           tools: nil,
           config: agent_config(tool_approval: :none)
         )

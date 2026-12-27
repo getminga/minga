@@ -39,15 +39,21 @@ defmodule Minga.Extension.CoreDecouplingGuardrailTest do
   ]
 
   setup_all do
-    # Alias segments can be separated by whitespace. Quoted atoms can also spell module names using escapes.
+    # Alias segments can be separated by whitespace, so search for the final segment.
     socket_suffixes =
       Enum.map(@removed_socket_modules, fn module -> module |> Module.split() |> List.last() end)
+
+    # The names above contain only ASCII identifier characters. Quoted names can supply
+    # those bytes through hex, Unicode, or identity escapes, or join them with a line continuation.
+    identifier_bytes = Enum.concat([?a..?z, ?A..?Z, ?0..?9, [?_]])
+    escapes = Enum.map(identifier_bytes, &<<?\\, &1>>)
 
     pattern =
       :binary.compile_pattern([
         @concrete_namespace,
         Atom.to_string(@extension_registry_key),
-        "\\" | socket_suffixes
+        "\\\n",
+        "\\\r\n" | socket_suffixes ++ escapes
       ])
 
     %{candidate_pattern: pattern}
@@ -79,8 +85,13 @@ defmodule Minga.Extension.CoreDecouplingGuardrailTest do
 
     for {escaped_only, kind} <- [
           {~S(:"Elixir.MingaGitExten\x64ed.Feature"), :concrete_extension_namespace},
-          {~S(:"minga_git_exten\x64ed"), :extension_registry_key},
-          {~S(:"Elixir.MingaEditor.Extension.Git\x53tatus"),
+          {~S(:"minga_\git_extended"), :extension_registry_key},
+          {~S(["minga_git_exten\u0064ed": true]), :extension_registry_key},
+          {":\"minga_git_exten\\\nded\"", :extension_registry_key},
+          {":\"minga_git_exten\\\r\nded\"", :extension_registry_key},
+          {"receiver. # gap\n  \"minga_git_exten\\x64ed\"()", :extension_registry_key},
+          {~S|"prefix #{:"minga_git_exten\x64ed"}"|, :extension_registry_key},
+          {~S(:"Elixir.MingaEditor.Extension.Git\u{53}tatus"),
            {:removed_git_status_socket, MingaEditor.Extension.GitStatus}}
         ] do
       assert [{"fixture.ex", 0, ^kind}] = collect_violations(escaped_only, "fixture.ex", pattern)

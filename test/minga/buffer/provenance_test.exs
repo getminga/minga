@@ -1747,9 +1747,11 @@ defmodule Minga.Buffer.ProvenanceTest do
   end
 
   # The author of every byte; compaction may rename the step that wrote it, never the author.
-  defp spans(prov, text) do
+  defp spans(prov, text), do: byte_authors(prov, byte_size(text))
+
+  defp byte_authors(prov, size) do
     prov
-    |> Provenance.spans(0, byte_size(text))
+    |> Provenance.spans(0, size)
     |> Enum.flat_map(fn {from, to, author, _key} -> List.duplicate(author, to - from) end)
   end
 
@@ -1802,16 +1804,11 @@ defmodule Minga.Buffer.ProvenanceTest do
 
     changes = disjoint_changes(text, a, b, inserted)
     batch = Provenance.edit_all(prov, id, changes, :batch)
-
     each = Provenance.edit_all(prov, id, changes, :each)
-
-    assert same_record?(batch, each, open_ids(model))
-    assert byte_records(batch) == byte_records(each)
+    assert_same_record(batch, each, open_ids(model))
 
     # The one pass merges what typing forward merges, so it never holds more runs; the budget never sees it inflate.
     assert Provenance.run_count(batch) <= Provenance.run_count(each)
-
-    prov = batch
 
     model =
       changes
@@ -1820,42 +1817,43 @@ defmodule Minga.Buffer.ProvenanceTest do
         ProvenanceModel.edit(acc, id, start, byte_size(removed), new)
       end)
 
-    {prov, model, apply_changes(text, changes)}
+    {batch, model, apply_changes(text, changes)}
   end
 
-  # The same record as far as any caller can tell: authors, size, blockers, overlap marks, drafts, and tombstones.
-  defp same_record?(one, other, ids) do
-    spans =
-      &(Provenance.spans(&1, 0, Provenance.size(&1))
-        |> Enum.flat_map(fn {from, to, author, _key} -> List.duplicate(author, to - from) end))
+  defp assert_same_record(one, other, ids) do
+    size = Provenance.size(one)
+    assert size == Provenance.size(other)
+    assert byte_authors(one, size) == byte_authors(other, size)
 
-    Provenance.size(one) == Provenance.size(other) and spans.(one) == spans.(other) and
-      Enum.all?(ids, fn id ->
-        Provenance.blocker(one, id) == Provenance.blocker(other, id) and
-          MapSet.new(Provenance.overlaps_among(one, [id]), &elem(&1, 0)) ==
-            MapSet.new(Provenance.overlaps_among(other, [id]), &elem(&1, 0))
-      end) and draft_bytes(one) == draft_bytes(other) and
-      dead_text(one) == dead_text(other)
+    for id <- ids do
+      assert Provenance.blocker(one, id) == Provenance.blocker(other, id)
+
+      assert MapSet.new(Provenance.overlaps_among(one, [id]), &elem(&1, 0)) ==
+               MapSet.new(Provenance.overlaps_among(other, [id]), &elem(&1, 0))
+    end
+
+    one_runs = Provenance.runs(one)
+    other_runs = Provenance.runs(other)
+    assert draft_bytes(one, one_runs) == draft_bytes(other, other_runs)
+    assert dead_text(one_runs) == dead_text(other_runs)
+
+    assert byte_records(one_runs, Provenance.change_records(one)) ==
+             byte_records(other_runs, Provenance.change_records(other))
   end
 
   # How many dead bytes are drafts; how runs split does not change it.
-  defp draft_bytes(prov) do
+  defp draft_bytes(prov, runs) do
     drafts = MapSet.new(Provenance.drafts(prov), &elem(&1, 1))
 
-    for run <- Provenance.runs(prov),
+    for run <- runs,
         MapSet.member?(drafts, run.id),
         reduce: 0,
         do: (acc -> acc + run.bytes)
   end
 
-  # Every byte's replacement fields, live or dead, in order; the links between records; and the next id. Two records
-  # whose runs split differently give the same bytes.
   # Every byte's record facts and every record's links, with records numbered by where they first appear (bytes in
   # order, then links), since one pass may number records differently than changes one at a time.
-  defp byte_records(prov) do
-    runs = Provenance.runs(prov)
-    records = Provenance.change_records(prov)
-
+  defp byte_records(runs, records) do
     order =
       runs
       |> Enum.flat_map(&[&1.made_by | Enum.sort(&1.replaced_by)])
@@ -1935,8 +1933,8 @@ defmodule Minga.Buffer.ProvenanceTest do
   end
 
   # The deleted text each group set of a tombstone keeps, in document order.
-  defp dead_text(prov) do
-    for run <- Provenance.runs(prov), not run.live, reduce: [] do
+  defp dead_text(runs) do
+    for run <- runs, not run.live, reduce: [] do
       [{key, text} | rest] when key == {run.group, run.deletions} ->
         [{key, text <> run.text} | rest]
 
@@ -2043,9 +2041,11 @@ defmodule Minga.Buffer.ProvenanceTest do
     Enum.reduce(commands, oracle_world(original, focus?), fn command, world ->
       before = world
       world = oracle_run(command, world)
-      assert ProvenanceModel.text(world.model) == world.text
       assert Provenance.size(world.prov) == byte_size(world.text)
-      assert spans(world.prov, world.text) == ProvenanceModel.authors(world.model)
+
+      assert ProvenanceModel.text_and_authors(world.model) ==
+               {world.text, spans(world.prov, world.text)}
+
       runs = Provenance.runs(world.prov)
       records = Provenance.change_records(world.prov)
       assert_records(world.prov, runs, records)
@@ -2391,31 +2391,22 @@ defmodule Minga.Buffer.ProvenanceTest do
     do: model.groups[id].author == :you and model.groups[id].applied
 
   defp assert_matches({prov, model, text}) do
-    assert ProvenanceModel.text(model) == text
     assert Provenance.size(prov) == byte_size(text)
+    assert ProvenanceModel.text_and_authors(model) == {text, spans(prov, text)}
 
-    authors =
-      prov
-      |> Provenance.spans(0, byte_size(text))
-      |> Enum.flat_map(fn {from, to, author, _key} -> List.duplicate(author, to - from) end)
+    {blockers, overlaps} = ProvenanceModel.singleton_refusals(model)
+    empty = MapSet.new()
 
-    assert authors == ProvenanceModel.authors(model)
-
-    live_ids = for {id, group} <- model.groups, not group.final, do: id
-
-    for id <- live_ids do
-      blockers = ProvenanceModel.blockers(model, id)
+    for {id, group} <- model.groups, not group.final do
+      expected_blockers = Map.get(blockers, id, empty)
 
       case Provenance.blocker(prov, id) do
-        nil -> assert blockers == MapSet.new()
-        key -> assert key in blockers
+        nil -> assert expected_blockers == empty
+        key -> assert key in expected_blockers
       end
-    end
 
-    for id <- live_ids do
       keys = prov |> Provenance.overlaps_among([id]) |> MapSet.new(&elem(&1, 0))
-
-      assert keys == ProvenanceModel.overlaps_among(model, [id])
+      assert keys == Map.get(overlaps, id, empty)
     end
 
     runs = Provenance.runs(prov)

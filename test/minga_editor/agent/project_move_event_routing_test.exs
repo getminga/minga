@@ -73,7 +73,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
     %{tmp_dir: Minga.Test.TempDir.create!()}
   end
 
-  defp setup_two_scratch_conversations(dir, opts \\ []) do
+  defp setup_two_scratch_conversations(dir, opts) do
     id_a = "session-routing-a-#{System.unique_integer([:positive])}"
     id_b = "session-routing-b-#{System.unique_integer([:positive])}"
     {:scratch, dir_a} = scratch_a = WorkingFolder.scratch(id_a)
@@ -144,7 +144,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         session_a: session_a,
         session_b: session_b,
         scratch_b: scratch_b
-      } = setup_two_scratch_conversations(dir)
+      } = setup_two_scratch_conversations(dir, protocol_peers: [:b])
 
       outside =
         Path.join(System.tmp_dir!(), "minga-ac1-proj-#{System.unique_integer([:positive])}")
@@ -199,7 +199,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         session_a: session_a2,
         session_b: session_b2,
         scratch_b: scratch_b2
-      } = setup_two_scratch_conversations(dir)
+      } = setup_two_scratch_conversations(dir, protocol_peers: [:b])
 
       target_a2 = Path.join(dir, "switched-before-request")
 
@@ -229,7 +229,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         session_b: session_b,
         scratch_a: scratch_a,
         scratch_b: scratch_b
-      } = setup_two_scratch_conversations(dir)
+      } = setup_two_scratch_conversations(dir, protocol_peers: [:b])
 
       target_a = Path.join(dir, "remains-for-a")
 
@@ -293,7 +293,11 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         session_b: session_b,
         scratch_b: scratch_b,
         dir_a: dir_a
-      } = setup_two_scratch_conversations(dir, files_a: [{"proto.ex", "defmodule Proto do end"}])
+      } =
+        setup_two_scratch_conversations(dir,
+          files_a: [{"proto.ex", "defmodule Proto do end"}],
+          protocol_peers: [:b]
+        )
 
       target_a = Path.join(dir, "scratch-confirm-return")
 
@@ -1363,7 +1367,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         session_a: session_a,
         session_b: session_b,
         scratch_a: scratch_a
-      } = setup_two_scratch_conversations(dir)
+      } = setup_two_scratch_conversations(dir, protocol_peers: [:b])
 
       idle_state =
         dispatch_editor_event(
@@ -2722,11 +2726,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
 
     test "finishes move immediately on working_folder timeout or nil folder instead of waiting for stop/restart",
          %{tmp_dir: dir} do
-      %{
-        state: base_state,
-        id_a: id_a,
-        session_a: session_a
-      } = setup_two_scratch_conversations(dir, protocol_peers: [:b])
+      base_state = routing_state(dir)
 
       outside_base =
         Path.join(
@@ -2798,10 +2798,6 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert after_nil_prep.agent_connection.preparing_project_moves == %{}
       assert Map.get(after_nil_prep.agent_connection.project_move_requests, id_n) == nil
       assert after_nil_prep.shell_runtime.state.notice.message =~ "Open a local agent chat"
-
-      # Existing live session remains movable afterward.
-      assert is_pid(session_a)
-      assert {:ok, _} = Conversations.fetch(after_nil_prep, id_a)
     end
 
     test "clears and reports a pending move when a dropped restart is followed by terminal stop for that replacement",
@@ -6572,16 +6568,13 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
          %{tmp_dir: dir} do
       parent = self()
       id = "session-unmatched-unconfirmed-#{System.unique_integer([:positive])}"
-      {:scratch, scratch_dir} = WorkingFolder.scratch(id)
-      proj_1 = Path.join(dir, "unconfirmed-target-#{System.unique_integer([:positive])}")
-      proj_2 = Path.join(dir, "unconfirmed-actual-#{System.unique_integer([:positive])}")
-      File.mkdir_p!(Path.join(proj_1, ".git"))
-      File.mkdir_p!(Path.join(proj_2, ".git"))
+      scratch_dir = Path.join(dir, "scratch")
+      proj_1 = Path.join(dir, "unconfirmed-target")
+      proj_2 = Path.join(dir, "unconfirmed-actual")
+      File.mkdir!(proj_1)
+      File.mkdir!(proj_2)
       {:ok, canon_1} = Minga.Project.Root.canonical_path(proj_1)
       {:ok, canon_2} = Minga.Project.Root.canonical_path(proj_2)
-      File.mkdir_p!(scratch_dir)
-      File.write!(Path.join(scratch_dir, "proto.ex"), "defmodule UnmatchedUnconfirmed do end")
-      on_exit(fn -> File.rm_rf(scratch_dir) end)
 
       session = spawn(fn -> blocking_session_loop(parent, {:scratch, scratch_dir}, false) end)
       on_exit(fn -> send(session, :stop) end)

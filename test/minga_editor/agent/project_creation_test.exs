@@ -2,7 +2,7 @@ defmodule MingaEditor.Agent.ProjectCreationTest do
   # Project creation starts real Git processes.
   use ExUnit.Case, async: false
 
-  import Minga.Test.ProjectMoveFixture, only: [make_state: 1, await_event: 1]
+  import Minga.Test.ProjectMoveFixture, only: [make_state: 1, make_state: 2, await_event: 1]
 
   alias Minga.Project
   alias Minga.Test.Call
@@ -85,7 +85,8 @@ defmodule MingaEditor.Agent.ProjectCreationTest do
       File.mkdir_p!(Path.join(new_path, ".git"))
       {:ok, canonical} = Minga.Project.Root.canonical_path(new_path)
 
-      state = make_state(dir)
+      buffer = start_supervised!({Minga.Buffer.Process, content: "open before project creation"})
+      state = make_state(dir, buffer)
       # Start from a buffer tab so opening Home has to leave the buffer and enter Launchpad.
       assert is_pid(state.workspace.buffers.active)
       assert state.workspace.launchpad == nil

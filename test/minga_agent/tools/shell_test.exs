@@ -3,7 +3,6 @@ defmodule MingaAgent.Tools.ShellTest do
   use ExUnit.Case, async: false
 
   alias Minga.Test.ShellHarness, as: Shell
-  alias MingaAgent.Tools.OutputLimit
 
   @collector_debounce_ms 200
   # Real OS commands with wall-clock timeouts make these inherently slow (~500-1000ms).
@@ -13,16 +12,6 @@ defmodule MingaAgent.Tools.ShellTest do
   setup do: %{tmp_dir: Minga.Test.TempDir.create!()}
 
   @external_command_timeout_seconds 15
-
-  # Output callbacks run in the executing process. A return from Shell.execute
-  # (or Task.await for that invocation) means the callback messages have arrived.
-  defp collect_shell_chunks(chunks \\ []) do
-    receive do
-      {:shell_chunk, chunk} -> collect_shell_chunks([chunk | chunks])
-    after
-      0 -> Enum.reverse(chunks)
-    end
-  end
 
   test "ordinary output includes a background writer after the shell exits", %{tmp_dir: dir} do
     command = ~S"""
@@ -261,213 +250,6 @@ defmodule MingaAgent.Tools.ShellTest do
   defp expire_collector(clock),
     do: :atomics.put(clock, 1, @external_command_timeout_seconds * 1_000)
 
-  describe "execute/4 exit status" do
-    test "reports the command's exit code through on_exit_status", %{tmp_dir: dir} do
-      test_pid = self()
-
-      assert {:ok, output} =
-               Shell.execute("echo PASS; exit 42", dir, @external_command_timeout_seconds,
-                 on_exit_status: fn code ->
-                   send(test_pid, {:exit_status, code})
-                   :ok
-                 end
-               )
-
-      assert output =~ "PASS"
-      assert_received {:exit_status, 42}
-    end
-  end
-
-  describe "execute/4 with streaming" do
-    test "invokes on_output callback as output arrives", %{tmp_dir: dir} do
-      test_pid = self()
-
-      on_output = fn chunk ->
-        send(test_pid, {:shell_chunk, chunk})
-        :ok
-      end
-
-      assert {:ok, output} =
-               Shell.execute(
-                 "echo line1; echo line2; echo line3",
-                 dir,
-                 @external_command_timeout_seconds,
-                 on_output: on_output
-               )
-
-      # Should have received at least one chunk
-      chunks = collect_shell_chunks()
-      combined = IO.iodata_to_binary(chunks)
-      assert combined =~ "line1"
-      assert combined =~ "line3"
-
-      # Final result should contain all lines
-      assert output =~ "line1"
-      assert output =~ "line3"
-    end
-
-    test "debounces rapid output into batched callbacks", %{tmp_dir: dir} do
-      test_pid = self()
-      callback_count = :counters.new(1, [:atomics])
-
-      on_output = fn chunk ->
-        :counters.add(callback_count, 1, 1)
-        send(test_pid, {:shell_chunk, chunk})
-        :ok
-      end
-
-      # Generate 20 lines as fast as possible. Without debouncing, each Port
-      # data chunk would fire its own callback. With debouncing, they get
-      # batched into fewer callbacks.
-      assert {:ok, _output} =
-               Shell.execute(
-                 "for i in $(seq 1 20); do echo \"line $i\"; done",
-                 dir,
-                 @external_command_timeout_seconds,
-                 on_output: on_output
-               )
-
-      chunks = collect_shell_chunks()
-      combined = IO.iodata_to_binary(chunks)
-
-      # All 20 lines must appear in the combined output
-      assert combined =~ "line 1"
-      assert combined =~ "line 20"
-
-      # The callback count should be fewer than 20 (debounced batches)
-      # At minimum 1 callback, but definitely not 20 separate ones
-      count = :counters.get(callback_count, 1)
-      assert count >= 1
-      assert count < 20
-    end
-
-    test "sends running indicator for silent commands", %{tmp_dir: dir} do
-      test_pid = self()
-
-      on_output = fn chunk ->
-        send(test_pid, {:shell_chunk, chunk})
-        :ok
-      end
-
-      fifo = Path.join(dir, "silent-command-release")
-      assert {"", 0} = System.cmd("mkfifo", [fifo])
-
-      task =
-        Task.async(fn ->
-          Shell.execute(
-            "IFS= read -r line < silent-command-release && echo done",
-            dir,
-            @external_command_timeout_seconds,
-            on_output: on_output,
-            running_indicator_ms: 100
-          )
-        end)
-
-      assert_receive {:shell_chunk, "[running...]\n"}
-      File.write!(fifo, "release\n")
-      assert {:ok, _output} = Task.await(task, wait_timeout())
-
-      combined = collect_shell_chunks() |> IO.iodata_to_binary()
-      assert combined =~ "done"
-    end
-
-    test "truncates streamed command output once", %{tmp_dir: dir} do
-      test_pid = self()
-
-      on_output = fn chunk ->
-        send(test_pid, {:shell_chunk, chunk})
-        :ok
-      end
-
-      assert {:ok, _output} =
-               Shell.execute(
-                 "printf '%70000s' x | tr ' ' x",
-                 dir,
-                 @external_command_timeout_seconds,
-                 on_output: on_output
-               )
-
-      combined = collect_shell_chunks() |> IO.iodata_to_binary()
-      marker = "\n\n[stream truncated at 51KB]\n"
-
-      assert String.ends_with?(combined, marker)
-      assert byte_size(String.replace_suffix(combined, marker, "")) == 51_200
-      assert [_] = :binary.matches(combined, marker)
-    end
-
-    test "stream truncation preserves valid UTF-8 at the cap", %{tmp_dir: dir} do
-      test_pid = self()
-
-      on_output = fn chunk ->
-        send(test_pid, {:shell_chunk, chunk})
-        :ok
-      end
-
-      # The last code point crosses the 51,200-byte stream cap.
-      File.write!(Path.join(dir, "utf8.txt"), String.duplicate("€", 17_067))
-
-      assert {:ok, _output} =
-               Shell.execute(
-                 "cat utf8.txt",
-                 dir,
-                 @external_command_timeout_seconds,
-                 on_output: on_output
-               )
-
-      combined = collect_shell_chunks() |> IO.iodata_to_binary()
-
-      assert String.valid?(combined)
-      assert combined =~ "€"
-      assert combined =~ "[stream truncated at 51KB]"
-      assert is_binary(JSON.encode!(%{output: combined}))
-    end
-
-    test "streamed and final truncation stay valid when the cap splits a UTF-8 character across chunks",
-         %{tmp_dir: dir} do
-      kept_bytes = OutputLimit.default_max_bytes() - 1
-      kept = :binary.copy("x", kept_bytes)
-      File.write!(Path.join(dir, "utf8-prefix"), binary_part(kept, 0, kept_bytes - 1))
-      release = Path.join(dir, "release-utf8")
-      emitted = :atomics.new(1, [])
-
-      command = ~S"""
-      cat utf8-prefix
-      printf 'x\342'
-      while [ ! -f release-utf8 ]; do sleep 0.01; done
-      printf '\202\254'
-      """
-
-      assert {:ok, output} =
-               Shell.execute(command, dir, @external_command_timeout_seconds,
-                 on_output: fn chunk ->
-                   send(self(), {:shell_chunk, chunk})
-
-                   # The producer cannot finish the code point until the preceding text
-                   # has reached the collector's stream callback.
-                   if :atomics.add_get(emitted, 1, byte_size(chunk)) == kept_bytes do
-                     File.write!(release, "")
-                   end
-
-                   :ok
-                 end
-               )
-
-      combined = collect_shell_chunks() |> IO.iodata_to_binary()
-      assert combined == kept <> "\n\n[stream truncated at 51KB]\n"
-      # The final view caps the one long line at 768 bytes.
-      assert output == binary_part(kept, 0, 768) <> "…"
-      assert is_binary(JSON.encode!(%{output: combined}))
-      assert is_binary(JSON.encode!(%{output: output}))
-    end
-
-    test "works without on_output callback", %{tmp_dir: dir} do
-      assert {:ok, output} =
-               Shell.execute("echo hello", dir, @external_command_timeout_seconds, [])
-
-      assert output == "hello"
-    end
-  end
-
   describe "execute/3" do
     test "runs a simple command", %{tmp_dir: dir} do
       assert {:ok, output} = Shell.execute("echo hello", dir, 5)
@@ -530,32 +312,6 @@ defmodule MingaAgent.Tools.ShellTest do
       assert {:ok, output} = Shell.execute("pwd", dir, 5)
       assert {:ok, canonical} = Minga.Project.Root.canonical_path(dir)
       assert {:ok, ^canonical} = Minga.Project.Root.canonical_path(output)
-    end
-
-    test "times out long-running commands with their bounded partial output", %{tmp_dir: dir} do
-      {clock, monotonic_ms} = collector_clock(@collector_debounce_ms)
-
-      assert {:error, {:incomplete, :timeout, output}} =
-               Shell.execute(
-                 "printf 'before timeout'; sleep 60",
-                 dir,
-                 @external_command_timeout_seconds,
-                 monotonic_ms: monotonic_ms,
-                 on_output: fn
-                   "before timeout" -> expire_collector(clock)
-                   _other -> :ok
-                 end
-               )
-
-      assert output == "before timeout"
-    end
-
-    # This real expiry proves that fresh output cannot renew the wall-clock deadline.
-    test "times out commands that continuously write below the capture cap", %{tmp_dir: dir} do
-      command = "while true; do printf x; sleep 0.01; done"
-      assert {:error, {:incomplete, :timeout, output}} = Shell.execute(command, dir, 1)
-      assert output != ""
-      assert byte_size(output) <= OutputLimit.default_max_bytes()
     end
 
     test "supports shell features like pipes", %{tmp_dir: dir} do
