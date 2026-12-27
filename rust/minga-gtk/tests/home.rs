@@ -92,7 +92,7 @@ fn stage_home(model: &mut Model, chrome: &Chrome, seq: u32, home: EmptyStateHome
     let ReferenceEnd::Commit(end) = rf.end() else {
         unreachable!("committed frame")
     };
-    let (status, staged) = model.apply_checked(
+    let (status, staged) = model.apply_staged(
         &Frame {
             begin: rf.begin(),
             commands: rf.commands(),

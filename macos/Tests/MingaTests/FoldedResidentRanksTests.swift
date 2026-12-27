@@ -379,11 +379,11 @@ struct FoldedResidentFixture {
         let oldRank = try #require(previous.residentAnchorRank)
         let target = try #require(previous.scrollTarget(atVisibleRank: oldRank + pending))
         let newCommittedRank = try #require(next.residentAnchorRank)
-        guard let resolved = next.residentClampedRank(anchorLine: target.line, visualRowOffset: Int(target.offset)) else {
+        guard let rank = next.committedResidentClampedRank(anchorLine: target.line, visualRowOffset: target.offset) else {
             return newCommittedRank
         }
         let local = try bounds(next)
-        return next.presentationRowOrigin + min(max(resolved.rank - newCommittedRank, -local.payloadBefore), local.payloadAfter)
+        return next.presentationRowOrigin + min(max(rank - newCommittedRank, -local.payloadBefore), local.payloadAfter)
     }
 
     private let foldAboveViewport = FoldedResidentFixture(
@@ -441,31 +441,53 @@ struct FoldedResidentFixture {
         // Five rows down from line 8 reach line 33 through the fold over lines 10 to 30.
         let before = try FoldedResidentFixture.middle.content(anchorTop: 8)
         let after = try FoldedResidentFixture.middle.content(anchorTop: 33)
-        let resolved = try #require(after.residentClampedRank(anchorLine: 33, visualRowOffset: 0))
-        #expect(resolved.rank == 13)
+        #expect(after.committedResidentClampedRank(anchorLine: 33, visualRowOffset: 0) == 13)
         #expect(try rebasedTop(pending: 5, from: before, to: after) == 13)
     }
 
     @Test("a virtual row target resolves its exact rank inside the line group")
     func echoOntoVirtualRowCountsOffset() throws {
         let after = try FoldedResidentFixture.virtual.content(anchorTop: 1, anchorOffset: 1)
-        let resolved = try #require(after.residentClampedRank(anchorLine: 1, visualRowOffset: 1))
-        #expect(resolved.rank == 2)
+        #expect(after.committedResidentClampedRank(anchorLine: 1, visualRowOffset: 1) == 2)
     }
 
-    @Test("a target hidden inside a closed fold returns nil from residentClampedRank", arguments: [
+    @Test("a target hidden inside a closed fold has no committed visible rank", arguments: [
         UInt32(15), UInt32(20), UInt32(25)
     ])
     func echoHiddenByFoldIsUnmeasured(targetLine: UInt32) throws {
         let after = try FoldedResidentFixture.middle.content(anchorTop: 33)
-        #expect(after.residentClampedRank(anchorLine: targetLine, visualRowOffset: 0) == nil)
+        #expect(after.committedResidentClampedRank(anchorLine: targetLine, visualRowOffset: 0) == nil)
+    }
+
+    @Test("committed anchor ranks keep leading virtual rows and distinguish zero from an absent target")
+    func committedAnchorRanksKeepLeadingVirtualRows() throws {
+        let fixture = FoldedResidentFixture(plan: [.virtual, .virtual, .line, .line])
+        let resident = try fixture.content(anchorTop: 0)
+        #expect(resident.committedResidentClampedRank(anchorLine: 0, visualRowOffset: 0) == 0)
+        #expect(resident.committedResidentClampedRank(anchorLine: 0, visualRowOffset: 1) == 1)
+        #expect(resident.committedResidentClampedRank(anchorLine: 0, visualRowOffset: .max) == 2)
+        #expect(resident.committedResidentClampedRank(anchorLine: .max, visualRowOffset: .max) == 3)
+
+        let empty = try FoldedResidentFixture(plan: []).content(anchorTop: 0)
+        #expect(empty.committedResidentClampedRank(anchorLine: 0, visualRowOffset: 0) == nil)
+        let windowed = try fixture.content(anchorTop: 0, mode: .windowed)
+        #expect(windowed.committedResidentClampedRank(anchorLine: 0, visualRowOffset: 0) == nil)
+    }
+
+    @Test("a native fold animation can draw rows that still have no committed anchor rank")
+    func animationMaskDoesNotChangeCommittedAnchorRank() throws {
+        let closed = try FoldedResidentFixture.middle.content(anchorTop: 5)
+        let animating = closed.presenting(hiddenRows: .empty)
+        #expect(animating.residentRank(anchorLine: 15, visualRowOffset: 0) == 15)
+        #expect(animating.committedResidentClampedRank(anchorLine: 15, visualRowOffset: 0) == nil)
+        #expect(animating.committedResidentClampedRank(anchorLine: 33, visualRowOffset: 0) == 13)
     }
 
     @Test("a target past a fold header resolves after the collapsed range")
     func echoFromFoldHeaderIsMeasured() throws {
         let after = try FoldedResidentFixture.middle.content(anchorTop: 10)
-        let resolved = try #require(after.residentClampedRank(anchorLine: 32, visualRowOffset: 0))
-        #expect(resolved.rank - (after.residentAnchorRank ?? 0) == 2)
+        let rank = try #require(after.committedResidentClampedRank(anchorLine: 32, visualRowOffset: 0))
+        #expect(rank - (after.residentAnchorRank ?? 0) == 2)
     }
 
     @Test("the cursor diagnostic follows the last row of the cursor line or of the fold header that hides it")
@@ -636,9 +658,9 @@ struct FoldedResidentFixture {
             #expect(resident.residentLineScrollTarget(nearRank: Int(anchor))?.line == anchor)
         }
         let next = try FoldedResidentFixture.plain.content(anchorTop: 12)
-        #expect(next.residentClampedRank(anchorLine: 12, visualRowOffset: 0)?.rank == 12)
+        #expect(next.committedResidentClampedRank(anchorLine: 12, visualRowOffset: 0) == 12)
         // Out-of-bounds line clamps cleanly to the last document rank (`NoBackstep` / EOF clamp).
-        #expect(next.residentClampedRank(anchorLine: 70, visualRowOffset: 0)?.rank == 49)
+        #expect(next.committedResidentClampedRank(anchorLine: 70, visualRowOffset: 0) == 49)
     }
 
     // MARK: - Drawing, hits, semantics and accessibility past a fold

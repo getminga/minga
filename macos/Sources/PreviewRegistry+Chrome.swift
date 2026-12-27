@@ -400,6 +400,62 @@ extension PreviewRegistry {
         .environment(\.themeColors, theme)
     }
 
+    static func toolsDrawerPreview(themeSlots: [(UInt8, UInt8, UInt8, UInt8)] = catppuccinFrappeSlots()) -> some View {
+        let theme = ThemeColors()
+        theme.applySlots(themeSlots)
+        let state = StructuredListState(surface: .installOutput)
+        let controls: [Wire.StructuredListControl] = [
+            .init(kind: .filter, label: "All (6)", actionID: "filter_all", accessibilityLabel: "Show all tools", flags: [.active]),
+            .init(kind: .filter, label: "Installing (1)", actionID: "filter_installing", accessibilityLabel: "Show installing tools"),
+            .init(kind: .filter, label: "Updates (1)", actionID: "filter_updates", accessibilityLabel: "Show tools with updates"),
+            .init(kind: .filter, label: "Installed (3)", actionID: "filter_installed", accessibilityLabel: "Show installed tools"),
+            .init(kind: .filter, key: "/", label: "Filter tools...", actionID: "set_query", accessibilityLabel: "Filter tools"),
+            .init(kind: .toolbar, key: "u", label: "Check updates", actionID: "check_updates", accessibilityLabel: "Check for tool updates"),
+            .init(kind: .toolbar, key: "q", label: "close", actionID: "close", accessibilityLabel: "Close Tools"),
+        ]
+        let rows: [Wire.StructuredListRow] = [
+            .init(id: 1, glyph: .none, tone: .muted, flags: [.sectionHeader], title: "Installing"),
+            .init(id: 2, glyph: .working, tone: .muted, title: "expert", subtitle: "elixir · Official Elixir LSP · 11s elapsed", meta: "Compiling", actions: [
+                .init(kind: .rowAction, label: "Output", actionID: "show_output", accessibilityLabel: "Output expert"),
+            ]),
+            .init(id: 3, glyph: .none, tone: .muted, flags: [.sectionHeader], title: "Update Available"),
+            .init(id: 4, glyph: .warning, tone: .warning, title: "rust-analyzer", subtitle: "rust · Rust Language Server", meta: "v2026-12-14 → v2026-12-21", actions: [
+                .init(kind: .rowAction, label: "Update", actionID: "update_tool", accessibilityLabel: "Update rust-analyzer"),
+                .init(kind: .rowAction, label: "Uninstall", actionID: "uninstall_tool", accessibilityLabel: "Uninstall rust-analyzer"),
+            ]),
+            .init(id: 5, glyph: .none, tone: .muted, flags: [.sectionHeader], title: "Failed"),
+            .init(id: 6, glyph: .failed, tone: .error, flags: [.edgeMark], title: "swiftlint", subtitle: "swift · checksum mismatch while extracting archive", meta: "Failed", actions: [
+                .init(kind: .rowAction, label: "Retry", actionID: "retry_tool", accessibilityLabel: "Retry swiftlint"),
+                .init(kind: .rowAction, label: "Output", actionID: "show_output", accessibilityLabel: "Output swiftlint"),
+            ]),
+            .init(id: 7, glyph: .none, tone: .muted, flags: [.sectionHeader], title: "Installed"),
+            .init(id: 8, glyph: .done, tone: .success, title: "elixir-ls", subtitle: "elixir · Elixir Language Server", meta: "v0.24.1", actions: [
+                .init(kind: .rowAction, label: "Uninstall", actionID: "uninstall_tool", accessibilityLabel: "Uninstall elixir-ls"),
+            ]),
+            .init(id: 10, glyph: .done, tone: .success, title: "prettier", subtitle: "js, ts, css · Code formatter", meta: "v3.4.2", actions: [
+                .init(kind: .rowAction, label: "Uninstall", actionID: "uninstall_tool", accessibilityLabel: "Uninstall prettier"),
+            ]),
+            .init(id: 11, glyph: .none, tone: .muted, flags: [.sectionHeader], title: "Available"),
+            .init(id: 12, glyph: .hint, tone: .muted, title: "stylua", subtitle: "lua · Opinionated Lua code formatter", meta: "available", actions: [
+                .init(kind: .rowAction, label: "Install", actionID: "install_tool", accessibilityLabel: "Install stylua"),
+            ]),
+        ]
+        state.update(Wire.StructuredList(
+            surface: .installOutput, offer: 1, focused: true, flags: [.selectionOnlyWhenFocused],
+            status: .error, statusLabel: "1 failed", heightPercent: 0,
+            selectedID: 2, currentID: 0,
+            title: "Tools", subtitle: "◌ 1 installing · ↑ 1 update · ◆ 1 failed",
+            hints: [], controls: controls, empty: nil, rows: rows
+        ))
+        return VStack(spacing: 0) {
+            Spacer()
+            StructuredListView(state: state, sendAction: { _ in }, availableHeight: 840)
+        }
+        .frame(width: 960, height: 340)
+        .background(theme.roleColor(.surface))
+        .environment(\.themeColors, theme)
+    }
+
     // MARK: - SettingsView
 
     static func settingsPreview() -> some View {

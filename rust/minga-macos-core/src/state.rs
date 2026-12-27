@@ -25,8 +25,7 @@ use minga_frontend_core::{Chrome, Effect, effect_of};
 use crate::quit::ApplicationQuit;
 use minga_model::connection::Delivery;
 use minga_model::{Committed, Conversation, Frame, Model};
-use minga_wire::generated::enums::{FrameRejectionDisposition, FrameRejectionReason};
-use minga_wire::outbound::{Outbound, WindowRefMiss};
+use minga_wire::outbound::Outbound;
 
 use crate::encode::encode_packet4;
 use crate::facts::{FrameFacts, FrameTarget, presentation_target};
@@ -110,7 +109,7 @@ pub enum SettleStep {
 pub struct MingaCore {
     /// Frames the stream for the `feed_bytes` test seam only; the app frames on its reader thread.
     assembler: PacketAssembler,
-    pending: VecDeque<Pending>,
+    pending: VecDeque<Delivery>,
     /// Everything a settlement reads and changes: the committed model, chrome, sidecar, revision and facts.
     settled: Settled,
     quit: ApplicationQuit,
@@ -161,7 +160,7 @@ impl Default for Settled {
 /// One packet settled ahead of time on a fork of the session's state, by the reader thread. It owns the packet's deliveries, so a step the session cannot install is settled again from them the ordinary way.
 #[derive(Debug)]
 pub struct PreparedPacket {
-    pending: Vec<Option<Pending>>,
+    pending: Vec<Option<Delivery>>,
     steps: Vec<PreparedStep>,
     /// The state the last step left, which the reader prepares its next packet on; the fork's own state when the packet held no delivery.
     result: Settled,
@@ -223,48 +222,6 @@ impl PreparedStep {
     }
 }
 
-/// A delivery waiting to be settled. The refusal reason the framer decided travels with the delivery it belongs to, so replacing the connection drops both together.
-#[derive(Debug)]
-struct Pending {
-    delivery: Delivery,
-    /// The framer abandoned this transaction for growing past the frame resource limits.
-    over_budget: bool,
-}
-
-impl Pending {
-    /// One packet's deliveries, each with whether the framer abandoned it for size. The framer reports a transaction over the limits in the packet whose bytes pushed it over, together with that transaction's failed delivery.
-    fn of_packet(
-        deliveries: Vec<Delivery>,
-        over_budget: Vec<(u32, u32)>,
-    ) -> impl Iterator<Item = Pending> {
-        deliveries.into_iter().map(move |delivery| {
-            let over_budget = matches!(&delivery, Delivery::Failed(failure)
-                if failure.begin.as_ref().is_some_and(|b| over_budget.contains(&(b.generation, b.frame_seq))));
-            Pending {
-                delivery,
-                over_budget,
-            }
-        })
-    }
-}
-
-/// Turns a `missing_window_reference` rejection the chrome traced to one window into a `window_ref_miss` for that window.
-fn window_ref_miss(status: Option<Outbound>, missed_window_ref: Option<u16>) -> Option<Outbound> {
-    match (status, missed_window_ref) {
-        (Some(Outbound::FrameRejected(rejected)), Some(window_id))
-            if rejected.reason == FrameRejectionReason::MissingWindowReference.to_wire() =>
-        {
-            Some(Outbound::WindowRefMiss(WindowRefMiss {
-                generation: rejected.generation,
-                frame_seq: rejected.frame_seq,
-                last_applied_frame_seq: rejected.last_applied_frame_seq,
-                window_id,
-            }))
-        }
-        (status, _) => status,
-    }
-}
-
 impl MingaCore {
     /// Creates an empty session before any frame has been committed.
     pub fn new() -> Self {
@@ -286,7 +243,7 @@ impl MingaCore {
         loop {
             match self.assembler.next_packet() {
                 Ok(Some(packet)) => {
-                    self.receive_packet(packet.deliveries, packet.over_budget);
+                    self.receive(packet.deliveries);
                     loop {
                         match self.settle_step() {
                             SettleStep::Exhausted => break,
@@ -331,13 +288,7 @@ impl MingaCore {
 
     /// Takes one packet's deliveries from the reader thread, to be settled in order by [`Self::settle_step`].
     pub fn receive(&mut self, deliveries: Vec<Delivery>) {
-        self.receive_packet(deliveries, Vec::new());
-    }
-
-    /// [`Self::receive`] for a packet that also abandoned transactions over the resource limits (`Packet::over_budget`).
-    pub fn receive_packet(&mut self, deliveries: Vec<Delivery>, over_budget: Vec<(u32, u32)>) {
-        self.pending
-            .extend(Pending::of_packet(deliveries, over_budget));
+        self.pending.extend(deliveries);
     }
 
     /// Whether deliveries are waiting to be settled.
@@ -461,14 +412,8 @@ impl MingaCore {
 
 impl Settled {
     /// Settles one packet ahead of time, on a copy of this state, as the session would settle it: each delivery in wire order, each on the state the one before it left. Nothing is committed; the main thread installs the steps into the session ([`MingaCore::install`]).
-    pub fn prepare(
-        &self,
-        deliveries: Vec<Delivery>,
-        over_budget: Vec<(u32, u32)>,
-    ) -> PreparedPacket {
-        let pending: Vec<Option<Pending>> = Pending::of_packet(deliveries, over_budget)
-            .map(Some)
-            .collect();
+    pub fn prepare(&self, deliveries: Vec<Delivery>) -> PreparedPacket {
+        let pending: Vec<Option<Delivery>> = deliveries.into_iter().map(Some).collect();
         let mut state = self.clone();
         let mut steps = Vec::with_capacity(pending.len());
         for delivery in pending.iter().flatten() {
@@ -502,11 +447,7 @@ impl Settled {
     }
 
     /// Settles one delivery, queueing its status and effects in `queues`. The state gets a new token whatever the delivery did.
-    fn settle(&mut self, pending: &Pending, queues: &mut Queues) -> SettleStep {
-        let Pending {
-            delivery,
-            over_budget,
-        } = pending;
+    fn settle(&mut self, delivery: &Delivery, queues: &mut Queues) -> SettleStep {
         self.token = next_token();
         match delivery {
             Delivery::Commands(commands) => {
@@ -523,13 +464,7 @@ impl Settled {
             Delivery::Failed(failure) => {
                 let last_applied = self.model.committed().last_applied_frame_seq();
                 let begin = failure.begin.as_ref();
-                let mut status = self.model.handle(delivery);
-                // A transaction the framer abandoned for size is refused under the resource policy, terminally.
-                if *over_budget && let Some(Outbound::FrameRejected(rejected)) = &mut status {
-                    rejected.reason = FrameRejectionReason::ResourcePolicy.to_wire();
-                    rejected.disposition =
-                        FrameRejectionDisposition::TerminalFrontendFailure.to_wire();
-                }
+                let status = self.model.handle(delivery);
                 let settlement = settle(
                     status.as_ref(),
                     begin.map_or((0, 0, 0), |b| (b.generation, b.frame_seq, b.base_frame_seq)),
@@ -548,12 +483,9 @@ impl Settled {
                 );
                 let last_applied = self.model.committed().last_applied_frame_seq();
                 let chrome: &Chrome = &self.chrome;
-                let mut missed_window_ref: Option<u16> = None;
-                let (status, kept) = self.model.handle_checked(delivery, |next, staged| {
-                    chrome.stage_recording_miss(next, staged, &mut missed_window_ref)
-                });
-                // A delta whose retained document the chrome cannot find names its window, so the BEAM recovers that window alone, as GTK does (`DeltaRefMissIsTargeted`).
-                let status = window_ref_miss(status, missed_window_ref);
+                let (status, kept) = self
+                    .model
+                    .handle_checked(delivery, |next, frame| chrome.stage(next, frame));
                 if let Some(staged) = kept {
                     self.facts = Arc::new(FrameFacts::of(base_frame_seq == 0, &frame.commands));
                     self.chrome = Arc::new(staged.chrome);

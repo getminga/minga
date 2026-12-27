@@ -208,7 +208,7 @@ fn a_begin_while_a_frame_is_open_rejects_the_open_frame_as_truncated() {
 
     assert!(matches!(
         &items[0],
-        Delivery::Failed(DecodeFailure { begin: Some(b), cause: FailureCause::Truncated }) if b.frame_seq == 1
+        Delivery::Failed(AssemblyFailure { begin: Some(b), cause: FailureCause::Truncated }) if b.frame_seq == 1
     ));
     assert!(matches!(&items[1], Delivery::Frame(f) if f.begin.frame_seq == 2));
     assert_eq!(
@@ -336,8 +336,9 @@ fn a_message_the_wire_cannot_hold_is_refused_and_nothing_is_queued() {
 }
 
 #[test]
-fn a_nested_main_loop_never_applies_a_second_item() {
-    let bytes = stream(&[empty_frame(1, 1), empty_frame(1, 2)]);
+fn a_nested_main_loop_never_applies_a_second_item_from_the_same_packet() {
+    let payload = [empty_frame(1, 1), empty_frame(1, 2)].concat();
+    let bytes = packet(&payload);
     let (input, _) = closed_pipe(&bytes);
     let waker = Waker::new();
     let connection = Connection::open(input, Output::default(), ready(), waker.callback()).unwrap();
@@ -345,7 +346,6 @@ fn a_nested_main_loop_never_applies_a_second_item() {
     let mut nested = Vec::new();
     let step = connection.deliver(|item| {
         // A nested main loop runs while this frame is applied.
-        thread::sleep(Duration::from_millis(20));
         nested.push(connection.deliver(|_| Handled::new(None)));
         Handled::new(accept_all(&item))
     });

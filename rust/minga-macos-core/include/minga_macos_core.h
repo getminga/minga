@@ -2937,6 +2937,9 @@ bool minga_editor_snapshot_line_group(const MingaEditorSnapshot *snapshot, uint1
 /** Writes the store row the resident anchor (`line`, `offset`) names: the first row of the line's group plus `offset` rows, while still on the group's first line. False when the store has no such line or the offset leaves it. */
 bool minga_editor_snapshot_resolve_anchor(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint32_t line, uint32_t offset, uint64_t *out);
 
+/** Writes the clamped visible rank of a requested anchor in the committed resident window. False for a missing, windowed or empty window, or a target hidden by a fold. */
+bool minga_editor_snapshot_resident_clamped_rank(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint32_t line, uint16_t offset, uint64_t *out);
+
 /** Writes the source line store row `index` of `window_id` is on now: the line it was sent with in a windowed store, the first line of its group in a resident one. False for a row the store does not hold. Logarithmic in the row count. */
 bool minga_editor_snapshot_row_line(const MingaEditorSnapshot *snapshot, uint16_t window_id, uint64_t index, uint64_t *out);
 

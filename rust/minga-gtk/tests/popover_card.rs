@@ -92,7 +92,7 @@ fn verify_popover_cards() {
         let minga_reference::FrameEnd::Commit(end) = frame.end() else {
             unreachable!("committed frame")
         };
-        let (status, staged) = model.apply_checked(
+        let (status, staged) = model.apply_staged(
             &Frame {
                 begin: frame.begin(),
                 commands: frame.commands(),

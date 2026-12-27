@@ -258,7 +258,7 @@ fn publish_frame(
         commands: rf.commands(),
         end: FrameEnd::Commit(commit),
     };
-    let (_, staged) = model.apply_checked(&frame, |next, frame| chrome.stage(next, frame));
+    let (_, staged) = model.apply_staged(&frame, |next, frame| chrome.stage(next, frame));
     *chrome = staged.expect("frame staged").chrome;
 }
 

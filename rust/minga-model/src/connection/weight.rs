@@ -1,12 +1,9 @@
-//! The resource ceilings an open transaction may grow to while the macOS framer retains it.
-//!
-//! The framer is the only place a frame accumulates across packets, so it is where the core refuses a transaction too large to hold: these structural ceilings (the ones Swift's retired staging used), plus the frame byte limit the frontend advertises and the BEAM checks before it sends a frame. A refusal here is the core's only resource refusal.
+//! Resource ceilings for an open transaction before it is handed to the model.
 
 use minga_wire::Command;
 use minga_wire::hand::window_rows::{RowEntry, RowRef, WindowSections};
 
-/// The frame byte limit macOS advertises in its capabilities (`RESOURCE_MAX_FRAME_BYTES`). The BEAM refuses to send a frame whose encoded commands, from `begin_frame` through `commit_frame`, exceed it.
-pub const MAX_FRAME_BYTES: u32 = 64 * 1024 * 1024;
+use crate::limits::{MAX_FRAME_COMMANDS, MAX_STAGING_BYTES};
 
 /// The structural dimensions a transaction is charged for window rows and overlays.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -129,9 +126,9 @@ fn section_overlays(sections: &WindowSections) -> usize {
 /// Everything an open transaction may grow to while the framer retains it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TransactionLimits {
-    /// Commands retained, as `minga_model::limits::MAX_FRAME_COMMANDS`.
+    /// Commands retained, excluding begin and commit.
     pub commands: usize,
-    /// Owned text bytes retained, counted by `minga_model::limits::command_staged_bytes`.
+    /// Owned text bytes retained by the decoded commands.
     pub staged_bytes: usize,
     /// Encoded bytes from `begin_frame` through the latest command, against the advertised frame byte limit.
     pub wire_bytes: usize,
@@ -140,9 +137,9 @@ pub struct TransactionLimits {
 
 impl TransactionLimits {
     pub const DEFAULT: TransactionLimits = TransactionLimits {
-        commands: minga_model::limits::MAX_FRAME_COMMANDS,
-        staged_bytes: minga_model::limits::MAX_STAGING_BYTES,
-        wire_bytes: MAX_FRAME_BYTES as usize,
+        commands: MAX_FRAME_COMMANDS,
+        staged_bytes: MAX_STAGING_BYTES,
+        wire_bytes: minga_wire::MAX_PACKET_BYTES,
         structural: StructuralWeight::STAGING,
     };
 }

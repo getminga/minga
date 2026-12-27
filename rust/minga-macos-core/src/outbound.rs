@@ -6,6 +6,7 @@
 
 use std::num::NonZeroU64;
 
+use minga_wire::generated::enums::{PopoverCardSurface, StructuredListSurface};
 use minga_wire::generated::opcodes as op;
 use minga_wire::outbound::{
     ActMenuAction, ActMenuTarget, AgentQueueAction, ApplicationQuitDecision,
@@ -868,7 +869,7 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
                 row_id,
             }
         }
-        // surface_action_payload: u8s[0] surface_id (0..=7, 128..=131, or 192..=194), u64s[0] offer, bytes[0] action_id, u64s[1] row_id, u64s[2] aux_id, bytes[1] payload.
+        // surface_action_payload: u8s[0] surface_id (0..=5, 7, 128..=131, or 192..=194), u64s[0] offer, bytes[0] action_id, u64s[1] row_id, u64s[2] aux_id, bytes[1] payload.
         op::GUI_ACTION_SURFACE_ACTION_PAYLOAD => {
             let surface_id = s.u8s[0];
             let offer = s.u64s[0];
@@ -876,7 +877,13 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
             let row_id = s.u64s[1];
             let aux_id = s.u64s[2];
             let payload = s.bytes(1);
-            if !(matches!(surface_id, 0..=7 | 128..=131 | 192..=194))
+            let valid_surface = StructuredListSurface::from_wire(surface_id).is_some()
+                || PopoverCardSurface::from_wire(surface_id).is_some()
+                || matches!(
+                    surface_id,
+                    SURFACE_EMPTY_STATE | SURFACE_NEW_PROJECT_MODAL | SURFACE_ONBOARDING
+                );
+            if !valid_surface
                 || offer == 0
                 || action_id.is_empty()
                 || action_id.len() > 255
@@ -1375,5 +1382,19 @@ mod tests {
         assert!(build(&unit(0, 2, b"close")).is_some());
         assert!(build(&unit(128, 2, b"close")).is_some());
         assert!(build(&with_payload(2, 2, b"set_query", b"warn")).is_some());
+    }
+
+    #[test]
+    fn surface_action_payload_rejects_retired_git_status_id_6_and_accepts_7() {
+        let with_payload = |surface_id: u8| OutboundSlots {
+            opcode: op::GUI_ACTION,
+            action: op::GUI_ACTION_SURFACE_ACTION_PAYLOAD,
+            u8s: [surface_id, 0, 0, 0],
+            u64s: [9, 0, 0, 0],
+            bytes: [b"commit", b"fix", &[]],
+            ..OutboundSlots::default()
+        };
+        assert!(build(&with_payload(6)).is_none());
+        assert!(build(&with_payload(7)).is_some());
     }
 }

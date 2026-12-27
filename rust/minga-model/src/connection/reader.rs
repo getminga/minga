@@ -2,13 +2,11 @@
 
 use std::io::{self, Read};
 
-use minga_wire::generated::opcodes;
-use minga_wire::hand::begin_frame::BeginFrame;
-use minga_wire::{Command, DecodeError, MAX_PACKET_BYTES, decode_command, next_command};
+use minga_wire::MAX_PACKET_BYTES;
 
-use super::delivery::{DecodeFailure, Delivery, FailureCause, Frame};
 use super::handoff::Slot;
 use super::writer::{Closing, Outbox};
+use super::{Assembler, Delivery};
 use super::{TransportEnd, Wake};
 
 /// The reader thread's loop. It owns the slot before every read, puts each item it decodes in the slot, and wakes the main loop. It stops when the slot is closed or the input ends; an end also closes the writer queue after what is already queued, and is reported to the main loop.
@@ -86,125 +84,178 @@ fn input_error(error: io::Error) -> TransportEnd {
     }
 }
 
-/// Splits packets into commands and groups them into items. It owns no bytes: the caller passes the current packet to each call.
-#[derive(Default)]
-struct Assembler {
-    /// Where the next command starts in the current packet.
-    pos: usize,
-    /// The transaction whose `commit_frame` has not arrived yet.
-    open: Option<Staged>,
-    /// A transaction failed before its `commit_frame`: its remaining commands are dropped up to that commit, or up to the next `begin_frame`, so they never arrive as commands outside a transaction.
-    discarding: bool,
-}
+#[cfg(test)]
+mod tests {
+    use minga_wire::Command;
+    use minga_wire::generated::enums::{
+        FrameRejectionDisposition as Disposition, FrameRejectionReason as Reason,
+    };
+    use minga_wire::generated::opcodes;
+    use minga_wire::outbound::{FrameRejected, Outbound};
 
-struct Staged {
-    begin: BeginFrame,
-    commands: Vec<Command>,
-}
+    use super::*;
+    use crate::Model;
+    use crate::connection::test_support::{begin_frame, commit_frame, packet, set_title};
+    use crate::connection::{AssemblyFailure, FailureCause, TransactionLimits};
+    use crate::pure::theme::REQUIRED_THEME_SLOTS;
 
-impl Assembler {
-    fn start_packet(&mut self) {
-        self.pos = 0;
+    fn keyframe(seq: u32, generation: u32) -> Vec<u8> {
+        let mut bytes = begin_frame(seq, 0, generation);
+        bytes.extend([opcodes::GUI_THEME, REQUIRED_THEME_SLOTS.len() as u8]);
+        for slot in REQUIRED_THEME_SLOTS {
+            bytes.extend([slot, 0, 0, 0]);
+        }
+        bytes.extend(commit_frame(seq, 0));
+        bytes
     }
 
-    /// Decodes from the current position until one item is whole, and returns `None` when the packet runs out first.
-    ///
-    /// Commands outside a transaction collect into one item that ends at the packet's end or before the next `begin_frame`. A `begin_frame` while a transaction is open fails the open one and is read again on the next call. A command that cannot be sized or decoded fails the open transaction (or the run of commands outside one) and drops the rest of the packet; the rest of a failed transaction is then dropped up to its `commit_frame` or the next `begin_frame`, even in later packets. If that commit was in the dropped part of the packet, commands outside a transaction that follow are dropped too until the next frame; the rejection asks the BEAM for a keyframe, which resends the title and background. An unknown opcode the framing can size (0x90 and above) is skipped, as `docs/GUI_PROTOCOL.md` says.
-    fn next(&mut self, packet: &[u8]) -> Option<Delivery> {
-        let mut outside = Vec::new();
-        while self.pos < packet.len() {
-            if self.discarding {
-                self.discard(packet);
-                continue;
-            }
-            let span = match next_command(packet, self.pos) {
-                Ok(span) => span,
-                Err(error) => return Some(self.fail(packet.len(), error)),
-            };
-            if span.name().is_none() {
-                self.pos = span.end;
-                continue;
-            }
-            let command = match decode_command(packet, span.start) {
-                Ok((command, _)) => command,
-                Err(error) => return Some(self.fail(packet.len(), error)),
-            };
-            match command {
-                Command::BeginFrame(begin) => {
-                    if let Some(open) = self.open.take() {
-                        return Some(Delivery::Failed(DecodeFailure {
-                            begin: Some(open.begin),
-                            cause: FailureCause::Truncated,
-                        }));
-                    }
-                    if !outside.is_empty() {
-                        return Some(Delivery::Commands(outside));
-                    }
-                    self.pos = span.end;
-                    self.open = Some(Staged {
-                        begin,
-                        commands: Vec::new(),
-                    });
-                }
-                Command::ResetProbe(probe) => {
-                    self.open = None;
-                    self.discarding = false;
-                    if !outside.is_empty() {
-                        return Some(Delivery::Commands(outside));
-                    }
-                    self.pos = span.end;
-                    outside.push(Command::ResetProbe(probe));
-                    return Some(Delivery::Commands(outside));
-                }
-                Command::CommitFrame(commit) if self.open.is_some() => {
-                    self.pos = span.end;
-                    let staged = self.open.take()?;
-                    return Some(Delivery::Frame(Frame {
-                        begin: staged.begin,
-                        commands: staged.commands,
-                        commit,
-                    }));
-                }
-                command => {
-                    self.pos = span.end;
-                    match &mut self.open {
-                        Some(staged) => staged.commands.push(command),
-                        None => outside.push(command),
-                    }
-                }
-            }
-        }
-        if outside.is_empty() {
-            None
-        } else {
-            Some(Delivery::Commands(outside))
+    fn small_stream() -> PacketStream {
+        PacketStream {
+            assembler: Assembler::new(TransactionLimits {
+                commands: 1,
+                ..TransactionLimits::DEFAULT
+            }),
+            ..PacketStream::default()
         }
     }
 
-    /// Fails the open transaction, or the run of commands outside one, and skips to the end of the packet. A failed transaction's remaining commands are discarded from then on.
-    fn fail(&mut self, packet_len: usize, error: DecodeError) -> Delivery {
-        self.pos = packet_len;
-        let begin = self.open.take().map(|staged| staged.begin);
-        self.discarding = begin.is_some();
-        Delivery::Failed(DecodeFailure {
-            begin,
-            cause: FailureCause::Decode(error),
-        })
+    #[test]
+    fn split_oversized_frames_are_refused_on_the_committed_lineage_and_recover() {
+        let mut bytes = packet(&keyframe(10, 2));
+        let attempts = [
+            (1, 11, 10, None),
+            (
+                2,
+                9,
+                10,
+                Some((
+                    Reason::FrameSequenceNotIncreasing,
+                    Disposition::RetryableRecovery,
+                )),
+            ),
+            (
+                2,
+                11,
+                9,
+                Some((Reason::BaseSequenceMismatch, Disposition::RetryableRecovery)),
+            ),
+            (
+                3,
+                11,
+                10,
+                Some((Reason::BaseSequenceMismatch, Disposition::RetryableRecovery)),
+            ),
+            (
+                2,
+                12,
+                10,
+                Some((Reason::ResourcePolicy, Disposition::TerminalFrontendFailure)),
+            ),
+        ];
+        for &(generation, seq, base, _) in &attempts {
+            let first = [
+                begin_frame(seq, base, generation),
+                set_title(b"never staged"),
+            ]
+            .concat();
+            bytes.extend(packet(&first));
+            let mut second = [
+                set_title(b"over the limit"),
+                set_title(b"discarded"),
+                commit_frame(seq, 0),
+            ]
+            .concat();
+            if seq == 12 {
+                second.extend(keyframe(13, 3));
+            }
+            bytes.extend(packet(&second));
+        }
+
+        let mut input = bytes.as_slice();
+        let mut stream = small_stream();
+        let mut model = Model::new();
+        let initial = read_transaction(&mut input, &mut stream).unwrap();
+        assert!(
+            matches!(model.handle(&initial), Some(Outbound::FrameApplied(ack)) if ack.frame_seq == 10)
+        );
+        for (generation, frame_seq, _, expected) in attempts {
+            let item = read_transaction(&mut input, &mut stream).unwrap();
+            assert!(matches!(
+                &item,
+                Delivery::Failed(AssemblyFailure { begin: Some(b), cause: FailureCause::ResourcePolicy })
+                    if (b.generation, b.frame_seq) == (generation, frame_seq)
+            ));
+            let (status, kept) = model.handle_checked(&item, |_, _| -> Result<(), _> {
+                panic!("a failed frame must not stage")
+            });
+            assert_eq!(kept, None);
+            assert_eq!(
+                status,
+                expected.map(
+                    |(reason, disposition)| Outbound::FrameRejected(FrameRejected {
+                        generation,
+                        frame_seq,
+                        last_applied_frame_seq: 10,
+                        reason: reason.to_wire(),
+                        disposition: disposition.to_wire(),
+                    })
+                )
+            );
+            assert_eq!(model.committed().last_applied_frame_seq(), 10);
+        }
+
+        let recovery = read_transaction(&mut input, &mut stream).unwrap();
+        assert!(
+            matches!(model.handle(&recovery), Some(Outbound::FrameApplied(ack)) if ack.frame_seq == 13)
+        );
+        assert_eq!(model.committed().last_applied_frame_seq(), 13);
+        assert_eq!(
+            read_transaction(&mut input, &mut stream),
+            Err(TransportEnd::InputEnded)
+        );
     }
 
-    /// Steps past one command of a failed transaction. A `commit_frame` is consumed and ends the discarding; a `begin_frame` ends it and is read again as the start of the next transaction. A command that cannot be sized drops the rest of the packet.
-    fn discard(&mut self, packet: &[u8]) {
-        match next_command(packet, self.pos) {
-            Ok(span)
-                if span.opcode == opcodes::BEGIN_FRAME || span.opcode == opcodes::RESET_PROBE =>
-            {
-                self.discarding = false
-            }
-            Ok(span) => {
-                self.pos = span.end;
-                self.discarding = span.opcode != opcodes::COMMIT_FRAME;
-            }
-            Err(_) => self.pos = packet.len(),
-        }
+    #[test]
+    fn reset_probe_ends_discard_even_before_the_abandoned_commit() {
+        let bytes = [
+            packet(
+                &[
+                    begin_frame(7, 0, 1),
+                    set_title(b"first"),
+                    set_title(b"over the limit"),
+                ]
+                .concat(),
+            ),
+            packet(
+                &[
+                    vec![0x63, 0, 0, 0, 9],
+                    set_title(b"after probe"),
+                    keyframe(1, 1),
+                ]
+                .concat(),
+            ),
+        ]
+        .concat();
+        let mut input = bytes.as_slice();
+        let mut stream = small_stream();
+        assert!(matches!(
+            read_transaction(&mut input, &mut stream).unwrap(),
+            Delivery::Failed(AssemblyFailure {
+                cause: FailureCause::ResourcePolicy,
+                ..
+            })
+        ));
+        assert!(matches!(
+            read_transaction(&mut input, &mut stream).unwrap(),
+            Delivery::Commands(commands) if matches!(commands.as_slice(), [Command::ResetProbe(probe)] if probe.epoch == 9)
+        ));
+        assert!(matches!(
+            read_transaction(&mut input, &mut stream).unwrap(),
+            Delivery::Commands(commands) if matches!(commands.as_slice(), [Command::SetTitle(title)] if title.title == b"after probe")
+        ));
+        assert!(matches!(
+            read_transaction(&mut input, &mut stream).unwrap(),
+            Delivery::Frame(frame) if frame.begin.frame_seq == 1
+        ));
     }
 }

@@ -9,6 +9,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   alias Minga.Buffer.ReviewRibbon
   alias Minga.Diagnostics
   alias Minga.Diagnostics.Diagnostic
+  alias Minga.Keymap.Scope
   alias Minga.LSP.SyncServer
   alias Minga.Project.FileTree
   alias Minga.Mode.VisualState
@@ -25,6 +26,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   alias MingaEditor.Commands.Editing
   alias MingaEditor.Commands.Folding
   alias MingaEditor.Effects.ActMenuReviewDiff
+  alias MingaEditor.FileTree.EmptyFolder
   alias MingaEditor.FileTree.Row, as: FileTreeRow
   alias MingaEditor.FocusOwner
   alias MingaEditor.Frontend
@@ -173,6 +175,11 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
 
   def open_for_typing(%State{
         shell_runtime: %Runtime{state: %ShellState{modal: {:new_project, _}}}
+      }),
+      do: :unbound
+
+  def open_for_typing(%State{
+        shell_runtime: %Runtime{state: %ShellState{modal: {:onboarding, _}}}
       }),
       do: :unbound
 
@@ -551,42 +558,60 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
 
   @spec tree_choices(State.t(), boolean()) :: {[ActMenu.choice()], [ActMenu.choice()]}
   defp tree_choices(state, dir?) do
+    vim_state = if state.interaction.editing_model == :cua, do: :cua, else: :normal
+
+    bindings =
+      Scope.single_key_bindings(:file_tree, vim_state,
+        keymap_server: state.interaction.keymap_server
+      )
+
+    hint = &EmptyFolder.key_hint(bindings, &1)
+
     lead = [
-      {"This entry", "↩", if(dir?, do: "Toggle folder", else: "Open"), "↩", "", false,
-       {:file_tree, :primary}}
+      {"This entry", "↩", if(dir?, do: "Toggle folder", else: "Open"),
+       hint.(:tree_open_or_toggle), "", false, {:file_tree, :primary}}
     ]
 
     entry =
       if dir? do
         [
-          {"This folder", "f", "New file…", "", "", false, {:file_tree, :new_file}},
-          {"This folder", "d", "New folder…", "", "", false, {:file_tree, :new_folder}}
+          {"This folder", "f", "New file…", hint.(:tree_new_file), "", false,
+           {:file_tree, :new_file}},
+          {"This folder", "d", "New folder…", hint.(:tree_new_folder), "", false,
+           {:file_tree, :new_folder}}
         ]
       else
         [{"This entry", "s", "Open in split", "", "", false, {:file_tree, :open_in_split}}]
       end
 
     common = [
-      {"This entry", "r", "Rename", "", "", false, {:file_tree, :rename}},
+      {"This entry", "r", "Rename", hint.(:tree_rename), "", false, {:file_tree, :rename}},
       {"This entry", "u", "Duplicate", "", "", false, {:file_tree, :duplicate}},
-      {"This entry", "p", "Copy path", "", "", false, {:file_tree, :copy_path}},
+      {"This entry", "p", "Copy path", hint.(:tree_copy_path), "", false,
+       {:file_tree, :copy_path}},
       {"This entry", "l", "Copy relative path", "", "", false, {:file_tree, :copy_relative}},
-      {"This entry", "x", "Move to Trash", "", "Removes this entry from the project", true,
-       {:file_tree, :delete}}
+      {"This entry", "x", "Move to Trash", hint.(:tree_delete),
+       "Removes this entry from the project", true, {:file_tree, :delete}}
     ]
 
     native =
-      if Capabilities.gui?(state.frontend.capabilities) do
-        [
-          {"This entry", "v", "Reveal in Finder", "", "", false, {:file_tree, :reveal}},
-          {"This entry", "t", "Open in Terminal", "", "", false, {:file_tree, :terminal}}
-        ]
-      else
-        []
+      case reveal_label(state.frontend.capabilities) do
+        nil ->
+          []
+
+        label ->
+          [
+            {"This entry", "v", label, "", "", false, {:file_tree, :reveal}},
+            {"This entry", "t", "Open in Terminal", "", "", false, {:file_tree, :terminal}}
+          ]
       end
 
     {lead, entry ++ common ++ native}
   end
+
+  @spec reveal_label(Capabilities.t()) :: String.t() | nil
+  defp reveal_label(%Capabilities{platform: :macos}), do: "Reveal in Finder"
+  defp reveal_label(%Capabilities{}), do: nil
 
   @spec click(State.t(), non_neg_integer(), non_neg_integer(), boolean()) :: State.t()
   def click(state, offer, action, visible? \\ false) do

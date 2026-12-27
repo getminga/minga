@@ -1,4 +1,5 @@
-# These native integration suites start their own resources. Load the compiled app modules without booting Minga or the full test helper.
+# These native integration suites start their own resources.
+# Load the compiled app modules without booting Minga or the full test helper.
 {options, [test_file]} = OptionParser.parse!(System.argv(), strict: [only: :string])
 
 filters =

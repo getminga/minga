@@ -71,7 +71,7 @@ public struct StructuredListView: View {
                     .frame(height: Spacing.pixel)
             }
 
-            if !list.controls.filter({ $0.kind == .filter || $0.kind == .toolbar }).isEmpty {
+            if !list.controls.filter({ ($0.kind == .filter && $0.actionID != "set_query") || $0.kind == .toolbar }).isEmpty {
                 ViewThatFits(in: .horizontal) {
                     controlHeader(list, compact: false)
                     controlHeader(list, compact: true)
@@ -86,6 +86,19 @@ public struct StructuredListView: View {
                 }
             } else {
                 header(list)
+            }
+
+            if let queryControl = list.controls.first(where: { $0.kind == .filter && $0.actionID == "set_query" }),
+               queryControl.flags.contains(.active) || !queryControl.value.isEmpty || (list.surface == .installOutput && !list.flags.contains(.contiguousIDs)) {
+                queryFilterBar(queryControl, list: list)
+                    .padding(.horizontal, ListDrawerMetrics.sideInset)
+                    .padding(.vertical, Spacing.xs)
+                    .background(theme.roleColor(.surfaceBar))
+                    .overlay(alignment: .bottom) {
+                        Rectangle()
+                            .fill(theme.roleColor(.border).opacity(0.28))
+                            .frame(height: Spacing.pixel)
+                    }
             }
 
             if isInstallLog {
@@ -172,71 +185,9 @@ public struct StructuredListView: View {
             }
 
             if let queryControl, queryControl.flags.contains(.active) || !queryControl.value.isEmpty {
-                HStack(spacing: Spacing.xs) {
-                    Image(systemName: "magnifyingglass")
-                        .font(Typography.font(.small))
-                        .foregroundStyle(theme.roleColor(.textMuted))
-                    TextField(queryControl.label.isEmpty ? "Filter..." : queryControl.label, text: $queryDraft)
-                        .textFieldStyle(.plain)
-                        .font(Typography.font(.body))
-                        .foregroundStyle(theme.roleColor(.text))
-                        .onChange(of: queryDraft) { _, next in
-                            handleQueryDraftChange(next, list: list)
-                        }
-                        .onSubmit {
-                            emit(actionID: "finish_filter", rowID: 0, from: list)
-                        }
-                        .onExitCommand {
-                            pendingQueryDraft = nil
-                            lastSentQueryOffer = 0
-                            setQueryDraftSilently("")
-                            emit(actionID: "clear_filter", rowID: 0, from: list)
-                        }
-                        .onAppear {
-                            setQueryDraftSilently(pendingQueryDraft ?? queryControl.value)
-                        }
-                    if !queryDraft.isEmpty {
-                        Button {
-                            pendingQueryDraft = nil
-                            lastSentQueryOffer = 0
-                            setQueryDraftSilently("")
-                            emit(actionID: "clear_filter", rowID: 0, from: list)
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(Typography.font(.small))
-                                .foregroundStyle(theme.roleColor(.textMuted))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Clear filter")
-                    }
-                }
-                .padding(.horizontal, Spacing.md)
-                .padding(.vertical, Spacing.xs)
-                .background(theme.agentCodeBg, in: RoundedRectangle(cornerRadius: Radius.md))
-                .overlay {
-                    if isFocused(rowID: 0, actionID: "set_query") {
-                        RoundedRectangle(cornerRadius: Radius.md).stroke(theme.accent, lineWidth: 1)
-                    }
-                }
-                .padding(.horizontal, Spacing.lg)
-                .padding(.top, Spacing.sm)
-                .onDisappear {
-                    pendingQueryDraft = nil
-                    lastSentQueryOffer = 0
-                    lastAppliedExternalQuery = nil
-                    queryDraft = ""
-                }
-                .onChange(of: list.offer) { _, nextOffer in
-                    reconcileQueryDraft(control: queryControl, offer: nextOffer, list: list)
-                }
-                .onChange(of: queryControl.value) { _, _ in
-                    reconcileQueryDraft(control: queryControl, offer: list.offer, list: list)
-                }
-                .onChange(of: state.clearPendingQueryCount) { _, _ in
-                    pendingQueryDraft = nil
-                    lastSentQueryOffer = 0
-                    setQueryDraftSilently("")
-                }
+                queryFilterBar(queryControl, list: list)
+                    .padding(.horizontal, Spacing.lg)
+                    .padding(.top, Spacing.sm)
             }
 
             if !filters.isEmpty {
@@ -734,6 +685,15 @@ public struct StructuredListView: View {
                         .padding(.vertical, Spacing.xs)
                 }
             }
+            .overlay {
+                if !isSection {
+                    SecondaryClick {
+                        guard list.offer != 0 else { return }
+                        emit(actionID: "act_menu", rowID: row.id, from: list)
+                    }
+                    .accessibilityHidden(true)
+                }
+            }
         )
     }
 
@@ -1088,6 +1048,13 @@ public struct StructuredListView: View {
                     hoveredRowID = nil
                 }
             }
+            .overlay {
+                SecondaryClick {
+                    guard list.offer != 0 else { return }
+                    emit(actionID: "act_menu", rowID: row.id, from: list)
+                }
+                .accessibilityHidden(true)
+            }
             .padding(.horizontal, Spacing.xs)
         }
     }
@@ -1365,6 +1332,77 @@ public struct StructuredListView: View {
         }
     }
 
+    private func queryFilterBar(_ queryControl: Wire.StructuredListControl, list: Wire.StructuredList) -> some View {
+        HStack(spacing: Spacing.xs) {
+            Image(systemName: "magnifyingglass")
+                .font(Typography.font(.small))
+                .foregroundStyle(theme.roleColor(.textMuted))
+            TextField(
+                "",
+                text: $queryDraft,
+                prompt: Text(queryControl.label.isEmpty ? "Filter..." : queryControl.label)
+                    .foregroundStyle(theme.roleColor(.textMuted))
+            )
+                .textFieldStyle(.plain)
+                .font(Typography.font(.body))
+                .foregroundStyle(theme.roleColor(.text))
+                .onChange(of: queryDraft) { _, next in
+                    handleQueryDraftChange(next, list: list)
+                }
+                .onSubmit {
+                    emit(actionID: "finish_filter", rowID: 0, from: list)
+                }
+                .onExitCommand {
+                    pendingQueryDraft = nil
+                    lastSentQueryOffer = 0
+                    setQueryDraftSilently("")
+                    emit(actionID: "clear_filter", rowID: 0, from: list)
+                }
+                .onAppear {
+                    setQueryDraftSilently(pendingQueryDraft ?? queryControl.value)
+                }
+            if !queryDraft.isEmpty {
+                Button {
+                    pendingQueryDraft = nil
+                    lastSentQueryOffer = 0
+                    setQueryDraftSilently("")
+                    emit(actionID: "clear_filter", rowID: 0, from: list)
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(Typography.font(.small))
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear filter")
+            }
+        }
+        .padding(.horizontal, Spacing.md)
+        .padding(.vertical, Spacing.xs)
+        .background(theme.agentCodeBg, in: RoundedRectangle(cornerRadius: Radius.md))
+        .overlay {
+            if isFocused(rowID: 0, actionID: "set_query") {
+                RoundedRectangle(cornerRadius: Radius.md).stroke(theme.accent, lineWidth: 1)
+            }
+        }
+        .onDisappear {
+            pendingQueryDraft = nil
+            lastSentQueryOffer = 0
+            lastAppliedExternalQuery = nil
+            queryDraft = ""
+        }
+        .onChange(of: list.offer) { _, nextOffer in
+            reconcileQueryDraft(control: queryControl, offer: nextOffer, list: list)
+        }
+        .onChange(of: queryControl.value) { _, _ in
+            reconcileQueryDraft(control: queryControl, offer: list.offer, list: list)
+        }
+        .onChange(of: state.clearPendingQueryCount) { _, _ in
+            pendingQueryDraft = nil
+            lastSentQueryOffer = 0
+            setQueryDraftSilently("")
+        }
+    }
+
     private func setQueryDraftSilently(_ value: String) {
         guard queryDraft != value else { return }
         lastAppliedExternalQuery = value
@@ -1588,7 +1626,7 @@ public struct StructuredListView: View {
     }
 
     private func controlHeader(_ list: Wire.StructuredList, compact: Bool) -> some View {
-        let filters = list.controls.filter { $0.kind == .filter }
+        let filters = list.controls.filter { $0.kind == .filter && $0.actionID != "set_query" }
         let toolbar = list.controls.filter { $0.kind == .toolbar }
         return HStack(spacing: ListDrawerMetrics.headerGap) {
             Text(list.title)
@@ -1919,6 +1957,13 @@ public struct StructuredListView: View {
         .accessibilityLabel(row.title)
         .accessibilityValue(failing ? "failing line" : "")
         .accessibilityAddTraits(list.selectedID == row.id ? .isSelected : [])
+        .overlay {
+            SecondaryClick {
+                guard list.offer != 0 else { return }
+                emit(actionID: "act_menu", rowID: row.id, from: list)
+            }
+            .accessibilityHidden(true)
+        }
     }
 
     private func standardListBody(_ list: Wire.StructuredList) -> some View {
@@ -2138,6 +2183,13 @@ public struct StructuredListView: View {
             }
         }
         .anatomyPart("listRow")
+        .overlay {
+            SecondaryClick {
+                guard list.offer != 0 else { return }
+                emit(actionID: "act_menu", rowID: row.id, from: list)
+            }
+            .accessibilityHidden(true)
+        }
     }
 
     @ViewBuilder
@@ -2154,9 +2206,14 @@ public struct StructuredListView: View {
                 case .working:
                     StateMark(state: .working, color: theme.roleColor(.waiting))
                         .frame(width: Spacing.lg, height: Spacing.lg)
-                case .waiting:
+                case .waiting, .hint:
                     StateMark(state: .waiting, color: theme.roleColor(.waiting))
                         .frame(width: Spacing.md, height: Spacing.md)
+                case .warning:
+                    Image(systemName: "arrow.up")
+                        .font(Typography.font(.small, weight: .bold))
+                        .foregroundStyle(theme.roleColor(.warning))
+                        .frame(width: Spacing.lg, height: Spacing.lg)
                 case .failed, .error:
                     StateMark(state: .failed, color: theme.roleColor(.failure))
                         .frame(width: Spacing.lg, height: Spacing.lg)
@@ -2195,12 +2252,13 @@ public struct StructuredListView: View {
 
     private func metaColumnWidth(for rows: StructuredListState.Rows, isExtensions: Bool = false) -> CGFloat {
         let font = isExtensions
-            ? NSFont.systemFont(ofSize: Typography.Step.body.rawValue, weight: .regular)
+            ? NSFont.monospacedDigitSystemFont(ofSize: Typography.Step.body.rawValue, weight: .regular)
             : NSFont.monospacedSystemFont(ofSize: Typography.Step.body.rawValue, weight: .regular)
-        return rows.reduce(0) { widest, row in
+        let widest = rows.reduce(CGFloat(0)) { widest, row in
             guard !row.meta.isEmpty else { return widest }
             return max(widest, ceil((row.meta as NSString).size(withAttributes: [.font: font]).width))
         }
+        return isExtensions && widest > 0 ? widest + Spacing.xs : widest
     }
 
     private func actionsColumnWidth(for rows: StructuredListState.Rows) -> CGFloat {
@@ -2558,6 +2616,13 @@ private struct OutputStructuredRows: View {
         .anatomyPart("listRow")
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("output-drawer-row-\(row.id)")
+        .overlay {
+            SecondaryClick {
+                guard list.offer != 0 else { return }
+                send("act_menu", row.id, nil, nil)
+            }
+            .accessibilityHidden(true)
+        }
     }
 
     private func severityMark(_ glyph: Wire.StructuredListGlyph, color: Color) -> some View {

@@ -15,6 +15,7 @@ use minga_frontend_core::authorship::Authorship;
 use minga_frontend_core::columns::checked_text;
 use minga_frontend_core::effects::{file_location_path, suggested_path};
 use minga_frontend_core::{Chrome, CommitOwner, Effect, QuitPhase};
+use minga_model::connection::{StructuralWeight, TransactionLimits};
 use minga_model::pure::rows::StoreMode;
 use minga_model::window::Window;
 use minga_wire::generated::enums::ApplicationQuitOutcome;
@@ -619,7 +620,7 @@ pub unsafe extern "C" fn minga_core_feed_bytes(
 pub struct MingaInboundFramer(PacketAssembler);
 
 /// Opaque deliveries decoded from one packet, owned by whoever holds the pointer until `minga_core_receive` takes them.
-pub struct MingaDeliveries(Vec<Delivery>, Vec<(u32, u32)>);
+pub struct MingaDeliveries(Vec<Delivery>);
 
 /// One frame the core settled; see [`crate::state::Settlement`].
 #[repr(C)]
@@ -686,7 +687,7 @@ pub extern "C" fn minga_framer_new(max_packet_bytes: usize) -> *mut MingaInbound
     .unwrap_or(ptr::null_mut())
 }
 
-/// The ceilings an open transaction may grow to while a framer retains it (`crate::weight::TransactionLimits`).
+/// The ceilings an open transaction may grow to while a framer retains it ([`TransactionLimits`]).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MingaTransactionLimits {
@@ -700,8 +701,8 @@ pub struct MingaTransactionLimits {
     pub locator_entries: u64,
 }
 
-impl From<crate::weight::TransactionLimits> for MingaTransactionLimits {
-    fn from(limits: crate::weight::TransactionLimits) -> Self {
+impl From<TransactionLimits> for MingaTransactionLimits {
+    fn from(limits: TransactionLimits) -> Self {
         let s = limits.structural;
         Self {
             commands: limits.commands as u64,
@@ -716,14 +717,14 @@ impl From<crate::weight::TransactionLimits> for MingaTransactionLimits {
     }
 }
 
-impl From<MingaTransactionLimits> for crate::weight::TransactionLimits {
+impl From<MingaTransactionLimits> for TransactionLimits {
     fn from(limits: MingaTransactionLimits) -> Self {
         let size = |v: u64| usize::try_from(v).unwrap_or(usize::MAX);
         Self {
             commands: size(limits.commands),
             staged_bytes: size(limits.staged_bytes),
             wire_bytes: size(limits.wire_bytes),
-            structural: crate::weight::StructuralWeight {
+            structural: StructuralWeight {
                 rows: size(limits.rows),
                 spans: size(limits.spans),
                 overlays: size(limits.overlays),
@@ -742,7 +743,7 @@ impl From<MingaTransactionLimits> for crate::weight::TransactionLimits {
 pub unsafe extern "C" fn minga_transaction_limits_default(out: *mut MingaTransactionLimits) {
     if !out.is_null() {
         // SAFETY: the caller guarantees `out` is valid for one write.
-        unsafe { out.write(crate::weight::TransactionLimits::DEFAULT.into()) };
+        unsafe { out.write(TransactionLimits::DEFAULT.into()) };
     }
 }
 
@@ -756,7 +757,7 @@ pub unsafe extern "C" fn minga_framer_new_with_limits(
     limits: *const MingaTransactionLimits,
 ) -> *mut MingaInboundFramer {
     let limits = if limits.is_null() {
-        crate::weight::TransactionLimits::DEFAULT
+        TransactionLimits::DEFAULT
     } else {
         // SAFETY: the caller guarantees a non-null `limits` is valid for one read.
         unsafe { limits.read() }.into()
@@ -871,10 +872,7 @@ pub unsafe extern "C" fn minga_framer_next_packet(
                 unsafe {
                     *out_payload = payload.as_ptr();
                     *out_payload_len = payload.len();
-                    *out_deliveries = Box::into_raw(Box::new(MingaDeliveries(
-                        packet.deliveries,
-                        packet.over_budget,
-                    )));
+                    *out_deliveries = Box::into_raw(Box::new(MingaDeliveries(packet.deliveries)));
                 }
                 1
             }
@@ -922,10 +920,7 @@ pub unsafe extern "C" fn minga_core_receive(
             return;
         }
         // SAFETY: `handle` is non-null and exclusively owned by this call.
-        let MingaDeliveries(deliveries, over_budget) = *owned;
-        unsafe { &mut *handle }
-            .0
-            .receive_packet(deliveries, over_budget);
+        unsafe { &mut *handle }.0.receive(owned.0);
     }));
 }
 

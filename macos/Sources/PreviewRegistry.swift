@@ -187,6 +187,12 @@ enum PreviewRegistry {
             extensionsDrawerPreview(themeSlots: astroDarkSlots())
         case "ExtensionsDrawerLatte":
             extensionsDrawerPreview(themeSlots: catppuccinLatteSlots())
+        case "ToolsDrawer":
+            toolsDrawerPreview()
+        case "ToolsDrawerAstroDark":
+            toolsDrawerPreview(themeSlots: astroDarkSlots())
+        case "ToolsDrawerLatte":
+            toolsDrawerPreview(themeSlots: catppuccinLatteSlots())
         case "MinibufferView":
             minibufferPreview()
         case "WhichKeyOverlay":

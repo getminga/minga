@@ -274,7 +274,7 @@ fn publish_frame(
         commands: rf.commands(),
         end: FrameEnd::Commit(commit),
     };
-    let (status, staged) = model.apply_checked(&frame, |next, f| chrome.stage(next, f));
+    let (status, staged) = model.apply_staged(&frame, |next, f| chrome.stage(next, f));
     assert!(matches!(status, Some(minga_model::Status::Applied(_))));
     *chrome = staged.expect("frame staged").chrome;
 }

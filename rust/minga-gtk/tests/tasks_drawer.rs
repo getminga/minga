@@ -514,7 +514,7 @@ fn publish_frame(model: &mut Model, chrome: &mut Chrome, mut commands: Vec<Comma
         minga_reference::FrameEnd::Commit(commit) => FrameEnd::Commit(commit),
         _ => panic!("expected commit frame"),
     };
-    let (status, staged) = model.apply_checked(
+    let (status, staged) = model.apply_staged(
         &Frame {
             begin: frame.begin(),
             commands: frame.commands(),

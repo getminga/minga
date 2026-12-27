@@ -1,0 +1,23 @@
+# Replay admitted picker frames in commit order. Each case starts with a fresh reconciler.
+# echo: generation, acknowledged edit sequence, incoming text, expected decision
+# edit: expected outgoing generation, expected outgoing edit sequence, native field text
+case	late echo after two edits
+echo	7	0		adopt
+edit	7	1	caf
+edit	7	2	café
+echo	7	1	caf	ignore
+echo	7	2	Café	adopt
+case	replacement generation while edits are pending
+echo	7	0	old	adopt
+edit	7	1	local
+edit	7	2	local draft
+echo	8	0	lib/	adopt
+edit	8	1	lib/m
+echo	8	0	lib/	ignore
+echo	8	1	lib/minga/	adopt
+case	first presentation already acknowledges an edit
+echo	12	5	~/pro	adopt
+edit	12	6	~/proj
+echo	12	5	~/pro	ignore
+echo	12	6	~/proj	adopt
+echo	12	6	~/projects/	adopt

@@ -375,6 +375,11 @@ fn wrapped_resident_scroll_target_resolves_visual_offset_and_closed_fold_clears_
     cmds.extend(window_commands(&w));
     apply_frame(&mut wrapped_model, 1, 0, cmds);
     let s_wrapped = source_of(&wrapped_model, 1);
+    let window = s_wrapped.window();
+    assert_eq!(window.resident_clamped_rank(0, 1), Some(1));
+    assert_eq!(window.resident_clamped_rank(0, u16::MAX), Some(2));
+    assert_eq!(window.resident_clamped_rank(u32::MAX, u16::MAX), Some(3));
+
     let mut vs = VerticalScrollState::default();
     let b1 = vs.prepare_intent(&s_wrapped, 1, 2);
     assert_eq!(b1.flags, 1);

@@ -242,8 +242,8 @@ package final class CommittedWindow: Sendable {
     package func residentRank(anchorLine line: UInt32, visualRowOffset offset: Int) -> Int? {
         projection.residentRank(anchorLine: line, visualRowOffset: offset)
     }
-    package func residentClampedRank(anchorLine line: UInt32, visualRowOffset offset: Int) -> (rank: Int, clampedOffset: UInt16)? {
-        projection.residentClampedRank(anchorLine: line, visualRowOffset: offset)
+    package func committedResidentClampedRank(anchorLine line: UInt32, visualRowOffset offset: UInt16) -> Int? {
+        projection.committedResidentClampedRank(anchorLine: line, visualRowOffset: offset)
     }
     package func scrollTarget(atVisibleRank rank: Int) -> (line: UInt32, offset: UInt16, rowID: UInt64)? {
         projection.scrollTarget(atVisibleRank: rank)
