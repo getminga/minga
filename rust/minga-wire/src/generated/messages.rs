@@ -1401,6 +1401,14 @@ pub struct GuiPickerEnterSelection {
     pub selects: u8,
 }
 
+/// Section 11 (`picker_presentation`) of `gui_picker`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiPickerPickerPresentation {
+    pub row_layout: GuiPickerRowLayout,
+    pub label_style: GuiPickerLabelStyle,
+    pub placeholder: Vec<u8>,
+}
+
 /// Section 1 (`header`) of `gui_agent_chat`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiAgentChatHeader {
@@ -1828,6 +1836,7 @@ pub struct GuiPicker {
     pub keys: Option<Vec<PickerKey>>,
     pub enter_selection: Option<GuiPickerEnterSelection>,
     pub hints: Option<Vec<KeyHint>>,
+    pub picker_presentation: Option<GuiPickerPickerPresentation>,
 }
 
 /// The `gui_gutter` command (0x7B). A section the frame did not send is `None`.

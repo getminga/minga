@@ -230,6 +230,24 @@ defmodule MingaEditor.UI.Picker.Source do
   """
   @callback on_open_split(Picker.item(), MingaEditor.State.t()) :: MingaEditor.State.t()
 
+  @typedoc "Row column layout mode for a popup picker source."
+  @type row_layout :: :inline | :aligned_rail | :aligned_value_rail
+
+  @typedoc "Label font style for a popup picker source."
+  @type label_style :: :proportional | :monospaced
+
+  @doc "Returns the row column layout mode for this picker source. Defaults to `:inline`."
+  @callback row_layout() :: row_layout()
+
+  @doc "Returns the primary label font style for this picker source. Defaults to `:proportional`."
+  @callback label_style() :: label_style()
+
+  @doc "Returns the filter input placeholder for this picker source. Defaults to `\"Filter…\"`."
+  @callback placeholder() :: String.t()
+
+  @doc "Returns the confirm verb shown for Enter in the popup picker footer. Defaults to `\"open\"`."
+  @callback confirm_word() :: String.t()
+
   @optional_callbacks [
     title: 1,
     pin_path: 1,
@@ -249,7 +267,11 @@ defmodule MingaEditor.UI.Picker.Source do
     enrich: 1,
     selection_disposition: 2,
     complete: 2,
-    empty: 1
+    empty: 1,
+    row_layout: 0,
+    label_style: 0,
+    placeholder: 0,
+    confirm_word: 0
   ]
 
   @doc "Captures the exact buffer and pane owning the cursor when the picker opens."
@@ -583,6 +605,60 @@ defmodule MingaEditor.UI.Picker.Source do
       invoke_value(module, :layout, [], source, &(&1 in [:bottom, :centered]), :bottom)
     else
       :bottom
+    end
+  end
+
+  @doc "Returns the validated row column layout mode for a popup picker source."
+  @spec row_layout(module(), ContributionCleanup.contribution_source() | nil) :: row_layout()
+  def row_layout(module, source \\ nil) do
+    if exported?(module, :row_layout, 0) do
+      invoke_value(
+        module,
+        :row_layout,
+        [],
+        source,
+        &(&1 in [:inline, :aligned_rail, :aligned_value_rail]),
+        :inline
+      )
+    else
+      :inline
+    end
+  end
+
+  @doc "Returns the validated primary label font style for a popup picker source."
+  @spec label_style(module(), ContributionCleanup.contribution_source() | nil) :: label_style()
+  def label_style(module, source \\ nil) do
+    if exported?(module, :label_style, 0) do
+      invoke_value(
+        module,
+        :label_style,
+        [],
+        source,
+        &(&1 in [:proportional, :monospaced]),
+        :proportional
+      )
+    else
+      :proportional
+    end
+  end
+
+  @doc "Returns the validated filter input placeholder for a popup picker source."
+  @spec placeholder(module(), ContributionCleanup.contribution_source() | nil) :: String.t()
+  def placeholder(module, source \\ nil) do
+    if exported?(module, :placeholder, 0) do
+      invoke_value(module, :placeholder, [], source, &is_binary/1, "Filter…")
+    else
+      "Filter…"
+    end
+  end
+
+  @doc "Returns the validated confirm verb shown for Enter in the popup picker footer."
+  @spec confirm_word(module(), ContributionCleanup.contribution_source() | nil) :: String.t()
+  def confirm_word(module, source \\ nil) do
+    if exported?(module, :confirm_word, 0) do
+      invoke_value(module, :confirm_word, [], source, &is_binary/1, "open")
+    else
+      "open"
     end
   end
 
