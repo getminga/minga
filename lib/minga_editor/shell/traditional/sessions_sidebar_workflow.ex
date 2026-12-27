@@ -861,6 +861,13 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp toggle_expand(editor, %{kind: :project_header, key: key}, opts),
     do: editor |> update(&SessionsSidebar.toggle_project(&1, key)) |> sync_registry(opts)
 
+  defp toggle_expand(editor, %{kind: :section_header, key: key, detail: detail}, opts)
+       when detail in ["collapsed", "expanded"],
+       do:
+         editor
+         |> update(&SessionsSidebar.toggle_section(&1, key, detail == "collapsed"))
+         |> sync_registry(opts)
+
   defp toggle_expand(editor, %{key: key, child_count: count}, opts) when count > 0,
     do: editor |> update(&SessionsSidebar.toggle_subagents(&1, key)) |> sync_registry(opts)
 

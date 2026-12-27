@@ -268,6 +268,116 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     refute row.subtitle =~ "collapsed_children"
   end
 
+  test "resting rows show rich metadata and Earlier auto-collapses past threshold with toggle",
+       ctx do
+    now = System.os_time(:millisecond)
+    p_remote = spawn(fn -> Process.sleep(:infinity) end)
+    p_turns = spawn(fn -> Process.sleep(:infinity) end)
+
+    on_exit(fn ->
+      for pid <- [p_remote, p_turns], Process.alive?(pid), do: Process.exit(pid, :kill)
+    end)
+
+    put_fake_entry(ctx, p_remote, %Entry{
+      pid: p_remote,
+      seq: 10,
+      task_id: "t-remote",
+      title: "Benchmark tree-sitter parse",
+      host: "basement",
+      model: "anthropic/claude-sonnet-4-6",
+      started_at: now - 600_000,
+      changed_at: now - 120_000,
+      status: :idle,
+      turns: 4
+    })
+
+    put_fake_entry(ctx, p_turns, %Entry{
+      pid: p_turns,
+      seq: 11,
+      task_id: "t-turns",
+      title: "Check grammar rules",
+      started_at: now - 700_000,
+      changed_at: now - 180_000,
+      status: :idle,
+      turns: 3
+    })
+
+    earlier_saved =
+      for i <- 1..6 do
+        %{
+          id: "earlier-#{i}",
+          title: "Older session #{i}",
+          last_message_at: now - (200_000 + i * 1_000) * 1_000,
+          model_name: "claude-opus-4-6",
+          turn_count: i,
+          archived?: false
+        }
+      end
+
+    state =
+      SessionsSidebarWorkflow.open(editor_state(ctx),
+        now: now,
+        saved_sessions: earlier_saved
+      )
+
+    list =
+      SessionsSidebarBuilder.build_for_editor(state, true,
+        now: now,
+        saved_sessions: earlier_saved
+      )
+
+    remote_row = Enum.find(list.rows, &(&1.title == "Benchmark tree-sitter parse"))
+    assert remote_row.icon == "server.rack"
+    assert remote_row.subtitle == "on basement · Sonnet 4.6"
+
+    turns_row = Enum.find(list.rows, &(&1.title == "Check grammar rules"))
+    assert turns_row.subtitle == "3 turns"
+
+    today_header = Enum.find(list.rows, &(&1.title == "Today"))
+    assert today_header.meta == "2"
+
+    earlier_header = Enum.find(list.rows, &(&1.title == "Earlier"))
+    assert earlier_header.meta == "6"
+    assert band(earlier_header.flags, StructuredList.row_expandable()) != 0
+    assert band(earlier_header.flags, StructuredList.row_expanded()) == 0
+    refute Enum.any?(list.rows, &String.starts_with?(&1.title, "Older session "))
+
+    expanded_state =
+      SessionsSidebarWorkflow.handle_surface_action(
+        state,
+        list.offer,
+        "toggle",
+        earlier_header.id,
+        now: now,
+        saved_sessions: earlier_saved
+      )
+
+    expanded_list =
+      SessionsSidebarBuilder.build_for_editor(expanded_state, true,
+        now: now,
+        saved_sessions: earlier_saved
+      )
+
+    expanded_header = Enum.find(expanded_list.rows, &(&1.title == "Earlier"))
+    assert band(expanded_header.flags, StructuredList.row_expanded()) != 0
+    assert Enum.any?(expanded_list.rows, &(&1.title == "Older session 1"))
+
+    # Shrinking Earlier from 6 to 5 items (crossing the auto-collapse threshold)
+    # must preserve the user's explicit :expanded override instead of flipping it.
+    five_earlier = Enum.take(earlier_saved, 5)
+
+    shrunk_list =
+      SessionsSidebarBuilder.build_for_editor(expanded_state, true,
+        now: now,
+        saved_sessions: five_earlier
+      )
+
+    shrunk_header = Enum.find(shrunk_list.rows, &(&1.title == "Earlier"))
+    assert shrunk_header.meta == "5"
+    assert band(shrunk_header.flags, StructuredList.row_expanded()) != 0
+    assert Enum.any?(shrunk_list.rows, &(&1.title == "Older session 1"))
+  end
+
   test "surface_action and surface_action_payload reject stale offers and filter/scope when current",
        ctx do
     _ = StoryboardSession.press(session(ctx), "SPC a l")

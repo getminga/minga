@@ -13,6 +13,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   alias MingaAgent.SessionStore
   alias MingaAgent.ToolApproval.Preview
   alias MingaAgent.WorkingFolder
+  alias MingaEditor.Agent.EditTimeline
   alias MingaEditor.Agent.PendingApproval
   alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Agent.Tasks
@@ -281,11 +282,22 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
   @spec to_wire_row(row_entry(), index(), non_neg_integer(), boolean()) :: Row.t()
   defp to_wire_row(%{kind: :section_header} = entry, _idx, _selected_id, _focused?) do
+    flags =
+      if entry.detail in ["collapsed", "expanded"] do
+        expanded? = entry.detail != "collapsed"
+
+        StructuredList.row_section_header()
+        |> bor(StructuredList.row_expandable())
+        |> bor(if expanded?, do: StructuredList.row_expanded(), else: 0)
+      else
+        StructuredList.row_section_header()
+      end
+
     %Row{
       id: entry.row_id,
       parent_id: 0,
       depth: 0,
-      flags: StructuredList.row_section_header(),
+      flags: flags,
       title: entry.title,
       meta: entry.meta
     }
@@ -523,11 +535,20 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
         state_kind = normalize_entry_state(Entry.state(entry))
         sort_at = entry.changed_at
+        remote_host = remote_host(entry)
+        diff_part = conversation_diff_part(conv)
 
         key =
           if is_binary(session_id),
             do: "session:#{session_id}",
             else: "live:#{inspect(entry.pid)}"
+
+        icon =
+          cond do
+            ro? -> "lock"
+            remote_host != nil -> "server.rack"
+            true -> ""
+          end
 
         parent_row = %{
           key: key,
@@ -548,10 +569,11 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
           child_count: length(subagents),
           parent_key: nil,
           depth: 0,
-          subtitle: entry_subtitle(entry, state_kind, cross?, entry_project_name),
+          subtitle:
+            entry_subtitle(entry, state_kind, cross?, entry_project_name, saved_meta, diff_part),
           detail: approval_detail(entry.approval),
           meta: relative_time(sort_at, now),
-          icon: if(ro?, do: "lock", else: ""),
+          icon: icon,
           bucket: time_bucket(state_kind, sort_at, now),
           sort_at: sort_at
         }
@@ -676,7 +698,13 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     folder = Map.get(meta, :project_path) || Map.get(meta, :working_dir)
     {entry_project, cross?, ro?} = saved_project_info(meta, folder, project_root, project_name)
     sort_at = parse_unix_ms(Map.get(meta, :last_message_at) || Map.get(meta, :timestamp), now)
-    model = clean_model_name(Map.get(meta, :model_name) || "")
+    model = short_model_name(Map.get(meta, :model_name))
+
+    turns =
+      case Map.get(meta, :turn_count) do
+        n when is_integer(n) and n > 0 -> n
+        _ -> 0
+      end
 
     %{
       key: "session:#{id}",
@@ -697,7 +725,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       child_count: 0,
       parent_key: nil,
       depth: 0,
-      subtitle: saved_subtitle(cross?, entry_project, model),
+      subtitle: saved_subtitle(cross?, entry_project, model, turns),
       detail: "",
       meta: relative_time(sort_at, now),
       icon: if(ro?, do: "lock", else: ""),
@@ -706,10 +734,56 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     }
   end
 
-  @spec saved_subtitle(boolean(), String.t(), String.t()) :: String.t()
-  defp saved_subtitle(true, project, ""), do: project
-  defp saved_subtitle(true, project, model), do: "#{project} · #{model}"
-  defp saved_subtitle(false, _project, model), do: model
+  @spec saved_subtitle(boolean(), String.t(), String.t(), non_neg_integer()) :: String.t()
+  defp saved_subtitle(cross?, project, model, turns) do
+    info =
+      cond do
+        model != "" -> model
+        turns > 0 -> format_turns(turns)
+        true -> ""
+      end
+
+    case {cross?, info} do
+      {true, ""} -> project
+      {true, text} -> "#{project} · #{text}"
+      {false, ""} -> state_label(:idle)
+      {false, text} -> text
+    end
+  end
+
+  @spec short_model_name(term()) :: String.t()
+  defp short_model_name(nil), do: ""
+
+  defp short_model_name(name) when is_binary(name) do
+    cleaned = clean_model_name(name)
+
+    if cleaned == "" do
+      ""
+    else
+      cleaned
+      |> String.split("/")
+      |> List.last()
+      |> format_known_model()
+    end
+  end
+
+  defp short_model_name(_other), do: ""
+
+  @spec format_known_model(String.t()) :: String.t()
+  defp format_known_model(name) do
+    case String.downcase(name) do
+      "claude-sonnet-4-6" <> _ -> "Sonnet 4.6"
+      "claude-sonnet-4-5" <> _ -> "Sonnet 4.5"
+      "claude-sonnet-4" <> _ -> "Sonnet 4"
+      "claude-opus-4-6" <> _ -> "Opus 4.6"
+      "claude-opus-4-5" <> _ -> "Opus 4.5"
+      "claude-opus-4" <> _ -> "Opus 4"
+      "claude-haiku-4-5" <> _ -> "Haiku 4.5"
+      "claude-haiku-3-5" <> _ -> "Haiku 3.5"
+      "gpt-5.6-luna" <> _ -> "GPT-5.6 Luna"
+      _ -> name
+    end
+  end
 
   @spec clean_model_name(String.t()) :: String.t()
   defp clean_model_name("ms2_" <> _opaque), do: ""
@@ -723,8 +797,6 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       name
     end
   end
-
-  defp clean_model_name(_other), do: ""
 
   @spec saved_project_info(map(), term(), String.t(), String.t()) ::
           {String.t(), boolean(), boolean()}
@@ -814,6 +886,8 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     end
   end
 
+  @earlier_collapse_threshold 5
+
   @spec time_bucket_rows(
           {atom(), String.t()},
           [row_entry()],
@@ -826,8 +900,28 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
         []
 
       items ->
+        section_key = "section:#{bucket}"
+        count = length(items)
+        collapsible? = bucket == :earlier
+        default_collapsed? = collapsible? and count > @earlier_collapse_threshold
+
+        collapsed? =
+          case {collapsible?, Map.get(sidebar.section_overrides, section_key)} do
+            {false, _} -> false
+            {true, :expanded} -> false
+            {true, :collapsed} -> true
+            {true, nil} -> default_collapsed?
+          end
+
+        detail =
+          cond do
+            not collapsible? -> ""
+            collapsed? -> "collapsed"
+            true -> "expanded"
+          end
+
         header = %{
-          key: "section:#{bucket}",
+          key: section_key,
           kind: :section_header,
           row_id: 1,
           title: label,
@@ -846,15 +940,19 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
           parent_key: nil,
           depth: 0,
           subtitle: "",
-          detail: "",
-          meta: "",
+          detail: detail,
+          meta: Integer.to_string(count),
           icon: "",
           bucket: bucket,
           sort_at: 0
         }
 
-        sorted = Enum.sort_by(items, &(-&1.sort_at))
-        [header | expand_subagents(sorted, children_by_parent, sidebar)]
+        if collapsed? do
+          [header]
+        else
+          sorted = Enum.sort_by(items, &(-&1.sort_at))
+          [header | expand_subagents(sorted, children_by_parent, sidebar)]
+        end
     end
   end
 
@@ -966,22 +1064,113 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
   defp entry_title(_entry, _conv, _saved_meta), do: "New session"
 
-  @spec entry_subtitle(Entry.t(), state_kind(), boolean(), String.t()) :: String.t()
-  defp entry_subtitle(%Entry{} = _entry, :needs_you, _cross?, _proj), do: "Needs you"
+  @spec entry_subtitle(
+          Entry.t(),
+          state_kind(),
+          boolean(),
+          String.t(),
+          map() | nil,
+          String.t() | nil
+        ) :: String.t()
+  defp entry_subtitle(%Entry{} = _entry, :needs_you, _cross?, _proj, _saved_meta, _diff),
+    do: "Needs you"
 
-  defp entry_subtitle(%Entry{failure: reason}, :failed, _cross?, _proj)
+  defp entry_subtitle(%Entry{failure: reason}, :failed, _cross?, _proj, _saved_meta, _diff)
        when is_binary(reason) and reason != "",
        do: "Failed · #{reason}"
 
-  defp entry_subtitle(_entry, :failed, _cross?, _proj), do: "Failed"
+  defp entry_subtitle(_entry, :failed, _cross?, _proj, _saved_meta, _diff), do: "Failed"
 
-  defp entry_subtitle(%Entry{activity: %{active_action: text}}, :working, _cross?, _proj)
+  defp entry_subtitle(
+         %Entry{activity: %{active_action: text}},
+         :working,
+         _cross?,
+         _proj,
+         _saved_meta,
+         _diff
+       )
        when is_binary(text) and text != "",
        do: text
 
-  defp entry_subtitle(_entry, :working, _cross?, _proj), do: "Working…"
-  defp entry_subtitle(_entry, state, true, proj), do: "#{proj} · #{state_label(state)}"
-  defp entry_subtitle(_entry, state, false, _proj), do: state_label(state)
+  defp entry_subtitle(_entry, :working, _cross?, _proj, _saved_meta, _diff), do: "Working…"
+
+  defp entry_subtitle(%Entry{} = entry, state, cross?, proj, saved_meta, diff_part),
+    do: resting_subtitle(entry, state, cross?, proj, saved_meta, diff_part)
+
+  @spec resting_subtitle(
+          Entry.t(),
+          state_kind(),
+          boolean(),
+          String.t(),
+          map() | nil,
+          String.t() | nil
+        ) :: String.t()
+  defp resting_subtitle(entry, state, cross?, proj, saved_meta, diff_part) do
+    host_part = if host = remote_host(entry), do: "on #{host}"
+    cross_part = if cross?, do: proj
+    fallback = entry_fallback_meta(entry, saved_meta)
+
+    parts =
+      [host_part, diff_part, cross_part, fallback]
+      |> Enum.reject(&(&1 in [nil, ""]))
+      |> Enum.take(2)
+
+    if parts == [], do: state_label(state), else: Enum.join(parts, " · ")
+  end
+
+  @spec entry_fallback_meta(Entry.t(), map() | nil) :: String.t() | nil
+  defp entry_fallback_meta(entry, saved_meta) do
+    raw_model = entry.model || (is_map(saved_meta) && Map.get(saved_meta, :model_name)) || nil
+    model = short_model_name(raw_model)
+
+    cond do
+      model != "" -> model
+      is_integer(entry.turns) and entry.turns > 0 -> format_turns(entry.turns)
+      is_binary(entry.waiting) and entry.waiting != "" -> entry.waiting
+      true -> nil
+    end
+  end
+
+  @spec remote_host(Entry.t()) :: String.t() | nil
+  defp remote_host(%Entry{host: host}) when is_binary(host) and host != "", do: host
+  defp remote_host(_entry), do: nil
+
+  @spec conversation_diff_part(Conversation.t() | nil) :: String.t() | nil
+  defp conversation_diff_part(%Conversation{ui: %{edit_timeline: %EditTimeline{} = timeline}}) do
+    case EditTimeline.file_summaries(timeline) do
+      [] -> nil
+      summaries -> summarize_diff_parts(summaries)
+    end
+  end
+
+  defp conversation_diff_part(_conv), do: nil
+
+  @spec summarize_diff_parts([EditTimeline.file_summary()]) :: String.t()
+  defp summarize_diff_parts(summaries) do
+    if Enum.any?(summaries, &(&1.review_status == :counts_unavailable)) do
+      format_diff_stat(0, 0, length(summaries))
+    else
+      {added, removed} =
+        Enum.reduce(summaries, {0, 0}, fn summary, {a, r} ->
+          {a + summary.lines_added, r + summary.lines_removed}
+        end)
+
+      format_diff_stat(added, removed, length(summaries))
+    end
+  end
+
+  @spec format_diff_stat(non_neg_integer(), non_neg_integer(), pos_integer()) :: String.t()
+  defp format_diff_stat(added, removed, _files) when added > 0 and removed > 0,
+    do: "+#{added} \u2212#{removed}"
+
+  defp format_diff_stat(added, 0, _files) when added > 0, do: "+#{added}"
+  defp format_diff_stat(0, removed, _files) when removed > 0, do: "\u2212#{removed}"
+  defp format_diff_stat(0, 0, 1), do: "1 file"
+  defp format_diff_stat(0, 0, count), do: "#{count} files"
+
+  @spec format_turns(pos_integer()) :: String.t()
+  defp format_turns(1), do: "1 turn"
+  defp format_turns(count), do: "#{count} turns"
 
   @spec state_label(state_kind()) :: String.t()
   defp state_label(:needs_you), do: "Needs you"

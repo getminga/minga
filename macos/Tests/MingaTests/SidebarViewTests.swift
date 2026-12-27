@@ -2211,6 +2211,60 @@ struct ObservatoryViewTests {
         #expect(allShapes.count >= 2)
     }
 
+    @Test("Extension sidebar renders diff stats, remote host icon, and expandable Earlier section header")
+    @MainActor func extensionSidebarDenseMetadataAndExpandableTimeBucket() throws {
+        let state = StructuredListState(surface: .extensionSidebar)
+        let earlierHeader = Wire.StructuredListRow(
+            id: 10,
+            flags: [.sectionHeader, .expandable],
+            title: "Earlier",
+            meta: "6"
+        )
+        let remoteRow = Wire.StructuredListRow(
+            id: 11,
+            glyph: .agentSession,
+            tone: .info,
+            flags: [.actionable],
+            icon: "server.rack",
+            title: "Benchmark parse",
+            subtitle: "on basement · +84 −12",
+            meta: "18m"
+        )
+        state.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 88,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 99,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Sessions",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [remoteRow, earlierHeader]
+        ))
+
+        var received: [StructuredListView.Action] = []
+        let sut = StructuredListView(state: state, sendAction: { received.append($0) }, availableHeight: 400)
+            .environment(\.themeColors, ThemeColors())
+        let inspected = try sut.inspect()
+        let texts = inspected.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(texts.contains("on basement"))
+        #expect(texts.contains("+84"))
+        #expect(texts.contains("−12"))
+        #expect(texts.contains("6"))
+
+        let buttons = inspected.findAll(ViewType.Button.self)
+        let toggleEarlier = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Expand Earlier" })
+        try toggleEarlier.tap()
+        #expect(received == [
+            .trigger(surface: .extensionSidebar, offer: 99, actionID: "toggle", rowID: 10),
+        ])
+    }
+
     @Test("Extension sidebar renders non-empty row meta and includes it in the accessible label")
     @MainActor func extensionSidebarRendersRowMetaAndIncludesAccessibleLabel() throws {
         let withMeta = Wire.StructuredListRow(
