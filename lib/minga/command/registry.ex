@@ -55,6 +55,7 @@ defmodule Minga.Command.Registry do
     MingaEditor.Commands.Health,
     MingaEditor.Commands.Help,
     MingaEditor.Commands.Launchpad,
+    MingaEditor.Commands.Onboarding,
     MingaEditor.Commands.Tutor,
     MingaEditor.Commands.Tasks,
     MingaEditor.Commands.UI,

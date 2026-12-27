@@ -474,6 +474,10 @@ struct MingaMenuCommands: Commands {
                 appState.gui.settingsState.selectedTab = .externalTools
                 openSettings()
             }
+            Button("Setup Guide…") {
+                sendMenuCommand("open_setup")
+            }
+            .disabled(!menuCommandsAvailable)
             Button("Restart Minga") {
                 sendMenuCommand("restart_editor")
             }

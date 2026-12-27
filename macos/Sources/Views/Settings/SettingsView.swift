@@ -12,6 +12,7 @@ public struct SettingsView: View {
 
     public let state: SettingsState
     public let sendAction: ViewActionHandler<Action>?
+    @Environment(\.dismiss) private var dismiss
 
     public init(state: SettingsState, sendAction: ViewActionHandler<Action>?) {
         self.state = state
@@ -20,32 +21,50 @@ public struct SettingsView: View {
 
     public var body: some View {
         @Bindable var bindableState = state
-        TabView(selection: $bindableState.selectedTab) {
-            AppearanceSettingsView(state: state, onOpenFontPanel: state.openFontPanel)
-                .tabItem {
-                    Label("Appearance", systemImage: "paintpalette")
-                }
-                .tag(SettingsTab.appearance)
+        VStack(spacing: 0) {
+            TabView(selection: $bindableState.selectedTab) {
+                AppearanceSettingsView(state: state, onOpenFontPanel: state.openFontPanel)
+                    .tabItem {
+                        Label("Appearance", systemImage: "paintpalette")
+                    }
+                    .tag(SettingsTab.appearance)
 
-            EditorSettingsView(state: state)
-                .tabItem {
-                    Label("Editor", systemImage: "chevron.left.forwardslash.chevron.right")
-                }
-                .tag(SettingsTab.editor)
+                EditorSettingsView(state: state)
+                    .tabItem {
+                        Label("Editor", systemImage: "chevron.left.forwardslash.chevron.right")
+                    }
+                    .tag(SettingsTab.editor)
 
-            KeybindingsSettingsView(state: state, sendAction: keybindingsAction)
-                .tabItem {
-                    Label("Keybindings", systemImage: "keyboard")
-                }
-                .tag(SettingsTab.keybindings)
+                KeybindingsSettingsView(state: state, sendAction: keybindingsAction)
+                    .tabItem {
+                        Label("Keybindings", systemImage: "keyboard")
+                    }
+                    .tag(SettingsTab.keybindings)
 
-            ExternalToolsSettingsView(state: state)
-                .tabItem {
-                    Label("External Tools", systemImage: "cable.connector")
+                ExternalToolsSettingsView(state: state)
+                    .tabItem {
+                        Label("External Tools", systemImage: "cable.connector")
+                    }
+                    .tag(SettingsTab.externalTools)
+            }
+            .tabViewStyle(.automatic)
+
+            Divider()
+
+            HStack(spacing: Spacing.md) {
+                Text("Reopen the guided setup for keys, appearance, AI, and integrations.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Open Setup Guide…") {
+                    sendAction?(.executeCommand(name: "open_setup"))
+                    dismiss()
                 }
-                .tag(SettingsTab.externalTools)
+                .disabled(sendAction == nil)
+            }
+            .padding(.horizontal, Spacing.xxl)
+            .padding(.vertical, Spacing.md)
         }
-        .tabViewStyle(.automatic)
         .frame(minWidth: 560, minHeight: 440)
         .background(WindowIdentifierSetter(identifier: "MingaSettingsWindow"))
         .onAppear {

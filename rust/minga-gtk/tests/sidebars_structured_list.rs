@@ -1786,6 +1786,124 @@ fn exercise_surfaces() {
         );
     }
 
+    // Populated Sessions extension sidebar keeps scope filter labels ("All", "Active 6",
+    // "Archived") visible on their own row at both default (288 px) and narrow (200 px) widths.
+    let sessions_scope = GuiStructuredList {
+        surface_id: StructuredListSurface::ExtensionSidebar,
+        instance_id: 120,
+        placement: StructuredListPlacement::Sidebar,
+        offer: 501,
+        focused: 1,
+        flags: 0,
+        status: StructuredListStatus::Waiting,
+        status_label: b"2 waiting".to_vec(),
+        title: b"minga.sessions".to_vec(),
+        subtitle: b"\xc2\xb7 Sessions".to_vec(),
+        controls: vec![
+            StructuredListControl {
+                kind: StructuredListControlKind::Toolbar,
+                key: b"/".to_vec(),
+                label: b"Filter".to_vec(),
+                action_id: b"toggle_filter".to_vec(),
+                accessibility_label: b"Filter sessions".to_vec(),
+                ..Default::default()
+            },
+            StructuredListControl {
+                kind: StructuredListControlKind::Toolbar,
+                key: b"F".to_vec(),
+                label: b"All projects".to_vec(),
+                action_id: b"toggle_projects".to_vec(),
+                accessibility_label: b"All projects".to_vec(),
+                ..Default::default()
+            },
+            StructuredListControl {
+                kind: StructuredListControlKind::Toolbar,
+                key: b"c".to_vec(),
+                label: b"New".to_vec(),
+                action_id: b"new_session".to_vec(),
+                accessibility_label: b"New session".to_vec(),
+                ..Default::default()
+            },
+            StructuredListControl {
+                kind: StructuredListControlKind::Toolbar,
+                key: b"q".to_vec(),
+                label: b"Close".to_vec(),
+                action_id: b"close".to_vec(),
+                accessibility_label: b"Close".to_vec(),
+                ..Default::default()
+            },
+            StructuredListControl {
+                kind: StructuredListControlKind::Filter,
+                label: b"All".to_vec(),
+                action_id: b"scope_all".to_vec(),
+                accessibility_label: b"All".to_vec(),
+                flags: 0x01,
+                ..Default::default()
+            },
+            StructuredListControl {
+                kind: StructuredListControlKind::Filter,
+                key: b"[".to_vec(),
+                label: b"Active".to_vec(),
+                value: b"6".to_vec(),
+                action_id: b"scope_active".to_vec(),
+                accessibility_label: b"Active".to_vec(),
+                tone: StructuredListTone::Warning,
+                ..Default::default()
+            },
+            StructuredListControl {
+                kind: StructuredListControlKind::Filter,
+                key: b"]".to_vec(),
+                label: b"Archived".to_vec(),
+                action_id: b"scope_archived".to_vec(),
+                accessibility_label: b"Archived".to_vec(),
+                ..Default::default()
+            },
+        ],
+        replace_rows: 1,
+        rows: vec![StructuredListRow {
+            id: 1,
+            flags: ROW_ACTIONABLE,
+            title: b"Audit storyboard spacing".to_vec(),
+            subtitle: b"Editing mod.rs".to_vec(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    session.apply_cmd(
+        Command::GuiStructuredList(sessions_scope),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    for width in [288, 200] {
+        sidebar.widget().set_width_request(width);
+        settle(&window);
+        for expected in ["All", "Active 6", "Archived"] {
+            let label_visible = buttons_under(&sidebar.widget()).into_iter().any(|btn| {
+                let mut stack = vec![btn.upcast::<gtk::Widget>()];
+                while let Some(node) = stack.pop() {
+                    if let Ok(label) = node.clone().downcast::<gtk::Label>()
+                        && label.text() == expected
+                        && label.is_visible()
+                    {
+                        return true;
+                    }
+                    let mut child = node.first_child();
+                    while let Some(c) = child {
+                        stack.push(c.clone());
+                        child = c.next_sibling();
+                    }
+                }
+                false
+            });
+            assert!(
+                label_visible,
+                "Sessions scope control '{expected}' must keep visible label at width {width}px"
+            );
+        }
+    }
+    sidebar.widget().set_width_request(-1);
+
     // Hide custom extension sidebar before divider resize and current-vs-selected checks.
     session.apply_cmd(
         Command::GuiStructuredList(GuiStructuredList {
@@ -1921,7 +2039,7 @@ fn exercise_surfaces() {
     assert_eq!(sidebar.drag_sidebar_width(1000), Some(560));
     sidebar.reset_sidebar_width();
     settle(&window);
-    assert_eq!(sidebar.widget().width_request(), 280);
+    assert_eq!(sidebar.widget().width_request(), 288);
 
     // Extension sidebar distinguishes current_id from selected_id visually and via CSS classes.
     session.apply_cmd(

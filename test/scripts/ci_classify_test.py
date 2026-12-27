@@ -137,10 +137,10 @@ class ClassifyChangedPathsTest(unittest.TestCase):
         decisions = self.classify(".github/workflows/elixir-suite.yml")
         self.assertEqual(decisions["swift"], "false")
 
-    def test_release_erts_mix_file_skips_swift_and_runs_release(self):
-        decisions = self.classify("mix/release_erts.ex")
-        self.assertEqual(decisions["swift"], "false")
-        self.assertEqual(decisions["release"], "true")
+    def test_packaging_change_does_not_add_release_link_to_swift_checks(self):
+        decisions = self.classify("macos/Sources/Views/Shared/ThemeColors.swift", "scripts/build-package-repos")
+        self.assertEqual(decisions["swift"], "true")
+        self.assertEqual(decisions["swift_release_link"], "false")
 
     def test_dialyzer_mix_task_skips_swift(self):
         decisions = self.classify("mix/tasks/dialyzer.incremental.ex")
@@ -154,10 +154,6 @@ class ClassifyChangedPathsTest(unittest.TestCase):
         decisions = self.classify("lib/mix/tasks/conformance.gen.ex")
         self.assertEqual(decisions["swift"], "true")
 
-    def test_app_assemble_task_runs_release(self):
-        decisions = self.classify("mix/tasks/app.assemble.ex")
-        self.assertEqual(decisions["release"], "true")
-
     def test_macos_only_pr_skips_elixir_and_keeps_swift(self):
         decisions = self.classify(
             "macos/Sources/MingaApp.swift",
@@ -170,7 +166,6 @@ class ClassifyChangedPathsTest(unittest.TestCase):
     def test_release_workflow_only_pr_skips_elixir_and_swift(self):
         decisions = self.classify(".github/workflows/release.yml")
         self.assertEqual(decisions["elixir"], "false")
-        self.assertEqual(decisions["release"], "true")
         self.assertEqual(decisions["swift"], "false")
         self.assertEqual(decisions["rust_only"], "false")
 
@@ -184,11 +179,10 @@ class ClassifyChangedPathsTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(self.classify(path)["elixir"], "true")
 
-    def test_script_tests_only_pr_skips_elixir_swift_and_release(self):
+    def test_script_tests_only_pr_skips_elixir_and_swift(self):
         decisions = self.classify("test/scripts/ci_classify_test.py")
         self.assertEqual(decisions["elixir"], "false")
         self.assertEqual(decisions["swift"], "false")
-        self.assertEqual(decisions["release"], "false")
 
     def test_renderer_unit_tests_only_run_elixir(self):
         decisions = self.classify(

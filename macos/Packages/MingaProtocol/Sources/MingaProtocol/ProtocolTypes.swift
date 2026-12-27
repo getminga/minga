@@ -447,7 +447,6 @@ public enum Wire {
         case installOutput = 3
         case observatory = 4
         case editTimeline = 5
-        case gitStatus = 6
         case extensionSidebar = 7
     }
 

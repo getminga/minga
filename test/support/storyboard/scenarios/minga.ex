@@ -703,14 +703,26 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         ]
       ),
       Entry.built("minga.session_resume",
-        start: [tasks: @settled_tasks],
+        start: [
+          tasks: @settled_tasks,
+          conversation: [
+            prompt: "Audit Storyboard spacing on narrow splits",
+            open?: false,
+            turn: :completed
+          ]
+        ],
         reach: "SPC a a",
         recognize: &match?(%Model{picker_title: "Sessions"}, &1),
         checks: [
-          Check.new("the quick switcher is titled Sessions", fn model ->
-            assert model.picker_title == "Sessions"
-            model
-          end)
+          Check.new(
+            "the quick switcher is titled Sessions and lists the conversation",
+            fn model ->
+              assert model.picker_title == "Sessions"
+              assert model.ui.picker != nil
+              assert Enum.any?(model.ui.picker.items, &(&1.label =~ "Audit Storyboard spacing"))
+              model
+            end
+          )
         ]
       ),
       Entry.built("minga.sessions_sidebar",

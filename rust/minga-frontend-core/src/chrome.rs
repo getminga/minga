@@ -501,14 +501,11 @@ impl Chrome {
         let structured_observatory = self
             .structured_list(StructuredListSurface::Observatory)
             .is_some_and(StructuredListChrome::visible);
-        let structured_git_status = self
-            .structured_list(StructuredListSurface::GitStatus)
-            .is_some_and(StructuredListChrome::visible);
         let structured_extension = self
             .structured_lists_for(StructuredListSurface::ExtensionSidebar)
             .any(StructuredListChrome::visible);
 
-        structured_observatory || structured_git_status || structured_extension
+        structured_observatory || structured_extension
     }
 
     /// The last structured list command that landed for singleton `(surface, 0)`.
@@ -1181,15 +1178,13 @@ impl Chrome {
                             StructuredListSurface::EditTimeline => {
                                 chrome.open.insert(SurfaceKind::EditTimeline, open);
                             }
-                            StructuredListSurface::Observatory
-                            | StructuredListSurface::GitStatus
-                            | StructuredListSurface::ExtensionSidebar => {}
+                            // Sidebar surfaces update SurfaceKind::Sidebar via sidebar_open() below.
+                            _ => {}
                         }
                     }
                     if matches!(
                         list.surface_id,
                         StructuredListSurface::Observatory
-                            | StructuredListSurface::GitStatus
                             | StructuredListSurface::ExtensionSidebar
                     ) {
                         let open = chrome.sidebar_open();
