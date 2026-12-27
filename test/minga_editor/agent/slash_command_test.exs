@@ -1025,9 +1025,9 @@ defmodule MingaEditor.Agent.SlashCommandTest do
         end)
 
       assert {:ok, ^state} = SlashCommand.execute(state, "/skills")
-      assert_receive {:agent_event, ^session, {:skills_report, result} = payload}
+      assert_receive {:remote_skills_report, ^id, ^session, result} = payload
 
-      reported_state = MingaEditor.Agent.Events.dispatch(state, session, payload)
+      {:noreply, reported_state} = MingaEditor.handle_info(payload, state)
       assert {:ok, skills, _active} = result
       assert Enum.any?(skills, &(&1.name == "remote-only"))
       refute Enum.any?(skills, &(&1.name == "desktop-only"))
@@ -1041,11 +1041,20 @@ defmodule MingaEditor.Agent.SlashCommandTest do
                  false
              end)
 
+      # Stale report for another session pid is ignored without overwriting notice.
+      {:noreply, ignored_state} =
+        MingaEditor.handle_info(
+          {:remote_skills_report, id, self(), {:error, :unavailable}},
+          reported_state
+        )
+
+      assert ignored_state.shell_runtime.state.notice.message == "Available skills (1):"
+
       GenServer.stop(session)
 
       assert {:ok, ^state} = SlashCommand.execute(state, "/skills")
-      assert_receive {:agent_event, ^session, {:skills_report, {:error, :unavailable}} = err}
-      unavailable_state = MingaEditor.Agent.Events.dispatch(state, session, err)
+      assert_receive {:remote_skills_report, ^id, ^session, {:error, :unavailable}} = err
+      {:noreply, unavailable_state} = MingaEditor.handle_info(err, state)
 
       assert unavailable_state.shell_runtime.state.notice.message ==
                "Remote skills list is unavailable."

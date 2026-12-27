@@ -1512,9 +1512,9 @@ defmodule MingaEditor.Agent.SlashCommand do
 
   @spec do_skills(state()) :: state()
   defp do_skills(state) do
-    case remote_skills_session(state) do
-      session when is_pid(session) ->
-        request_remote_skills(session)
+    case remote_skills_target(state) do
+      {conversation_id, session} ->
+        request_remote_skills(conversation_id, session)
         state
 
       nil ->
@@ -1541,23 +1541,23 @@ defmodule MingaEditor.Agent.SlashCommand do
     publish_first_line(state, message)
   end
 
-  @spec remote_skills_session(state()) :: pid() | nil
-  defp remote_skills_session(%MingaEditor.State{last_conversation: id} = state)
+  @spec remote_skills_target(state()) :: {String.t(), pid()} | nil
+  defp remote_skills_target(%MingaEditor.State{last_conversation: id} = state)
        when is_binary(id) do
     case Conversations.fetch(state, id) do
       {:ok, %{remote_session: %MingaEditor.State.Conversation.RemoteSession{}, session: session}}
       when is_pid(session) ->
-        session
+        {id, session}
 
       _ ->
         nil
     end
   end
 
-  defp remote_skills_session(_state), do: nil
+  defp remote_skills_target(_state), do: nil
 
-  @spec request_remote_skills(pid()) :: :ok
-  defp request_remote_skills(session) do
+  @spec request_remote_skills(String.t(), pid()) :: :ok
+  defp request_remote_skills(conversation_id, session) do
     editor = self()
 
     _ =
@@ -1570,7 +1570,7 @@ defmodule MingaEditor.Agent.SlashCommand do
             :exit, _ -> {:error, :unavailable}
           end
 
-        send(editor, {:agent_event, session, {:skills_report, result}})
+        send(editor, {:remote_skills_report, conversation_id, session, result})
       end)
 
     :ok
