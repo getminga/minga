@@ -37,3 +37,19 @@ site_only_changed() {
   non_empty=$(grep -v '^$' <<<"$1") || return 1
   ! grep -qv -E '^site/|^wrangler\.jsonc$|^scripts/build_site\.sh$|^scripts/check_site_links\.py$|^test/scripts/check_site_links_test\.py$|^\.github/workflows/site\.yml$' <<<"$non_empty"
 }
+
+rust_changed() {
+  grep -q -E '^rust/|^docs/protocol_schema\.toml$|^docs/design_tokens\.toml$|^mix/protocol_generator|^mix/design_token_generator\.ex$' <<<"$1"
+}
+
+macos_visual_changed() {
+  grep -q -E '^macos/Sources/(Views|Renderer|Font)/|^design/boards/|^docs/design/(scenarios\.toml|anatomy\.md|style_guide\.md)$|^docs/design_tokens\.toml$|^lib/minga_editor/render_model/ui/|^lib/minga/theme' <<<"$1"
+}
+
+gtk_visual_changed() {
+  grep -q -E '^rust/minga-gtk/src/|^design/boards/|^docs/design/(scenarios\.toml|anatomy\.md|style_guide\.md)$|^docs/design_tokens\.toml$|^lib/minga_editor/render_model/ui/|^lib/minga/theme' <<<"$1"
+}
+
+visual_changed() {
+  macos_visual_changed "$1" || gtk_visual_changed "$1"
+}

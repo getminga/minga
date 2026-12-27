@@ -230,6 +230,10 @@ class CheckStoryboardArgumentsTest(unittest.TestCase):
                              "python3 design/tools/storyboard/renders.py render-macos --interactive-tooltip")
             self.assertEqual(self.step(calls, "check-frames"), "python3 design/tools/storyboard/renders.py check-frames")
             self.assertEqual(self.step(calls, "audit.py"), "python3 design/tools/storyboard/audit.py --check")
+            self.assertEqual(
+                self.step(calls, "visual_receipt.py"),
+                "python3 scripts/lib/visual_receipt.py write --host-os Darwin --only edit.modeline.* --only chrome.tooltip",
+            )
             self.assertEqual((self.repo / "_build/storyboard/validation.json").read_text(), '{"native_tooltip":true}\n')
 
     def test_without_options_the_steps_are_unchanged(self):
@@ -243,6 +247,7 @@ class CheckStoryboardArgumentsTest(unittest.TestCase):
             "python3 design/tools/storyboard/renders.py render-macos",
             "python3 design/tools/storyboard/renders.py check-frames --quarantine-native-tooltip",
             "python3 design/tools/storyboard/audit.py --check --quarantine-native-tooltip",
+            "python3 scripts/lib/visual_receipt.py write --host-os Darwin",
         ])
         self.assertEqual((self.repo / "_build/storyboard/validation.json").read_text(), '{"native_tooltip":false}\n')
 

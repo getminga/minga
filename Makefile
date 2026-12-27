@@ -1,4 +1,4 @@
-.PHONY: help clean done lint lint.full lint.format lint.credo lint.credo.changed lint.compile lint.dialyzer lint.dialyzer.incremental lint.ex-dna lint.reach lint.fix test test.llm \
+.PHONY: help clean done pre-pr lint lint.full lint.format lint.credo lint.credo.changed lint.compile lint.dialyzer lint.dialyzer.incremental lint.ex-dna lint.reach lint.fix test test.llm \
        native.support native.headless native.mcp native.gtk xcodegen-install xcodegen-generate \
        release release-headless release-mac install install-headless install-mac install-rust-gtk uninstall
 
@@ -13,6 +13,7 @@ help:
 	@printf "  \033[1mbin/minga --headless\033[0m Start a headless BEAM daemon\n\n"
 	@printf "  \033[1mmake clean\033[0m         Reset this worktree's Minga development profile\n\n"
 	@printf "\033[1;36mQuality checks\033[0m\n"
+	@printf "  \033[1mmake pre-pr\033[0m        Diff-aware pre-PR gate: spec/code check, changed Elixir/Rust lint, and Storyboard receipt\n"
 	@printf "  \033[1mmake done\033[0m          Optional local sweep: lint, non-heavy tests, and applicable site/macOS checks\n"
 	@printf "  \033[1mmake lint\033[0m          Local static checks: format, changed Credo, ExDNA, compile, incremental Dialyzer, Reach arch policy\n"
 	@printf "  \033[1mmake lint.full\033[0m     Full gate: format, Credo, ExDNA, compile, classic Dialyzer, Reach arch and smells\n"
@@ -75,6 +76,9 @@ RUST_GTK_ICONS := $(RUST_GTK_ICON_DIR)/scalable/apps/$(RUST_GTK_APP_ID).svg $(fo
 # ── Lint ────────────────────────────────────────────────────────────────
 
 # Local lint gates. scripts/lint runs independent checks concurrently, replays each log in a fixed order, skips the compile chain on docs-only branches, and keeps Reach smells (advisory-only, exit 0, about 4 minutes) in the full gate only; the Reach arch policy is a 12s gate in both.
+pre-pr:
+	@scripts/pre_pr_check
+
 done:
 	@scripts/lint done
 

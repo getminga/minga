@@ -1,0 +1,253 @@
+"""Tests for `scripts/pre_pr_check` and `scripts/lib/visual_receipt.py`.
+
+Run: python3 -m unittest discover -s test/scripts -p 'pre_pr_check_test.py'
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class PrePrCheckTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.repo = self.root / "repo"
+        self.bin_dir = self.root / "bin"
+        self.log = self.root / "calls.log"
+        self.repo.mkdir()
+        self.bin_dir.mkdir()
+
+        # Copy the real gate scripts and helpers into the isolated repo.
+        (self.repo / "scripts" / "lib").mkdir(parents=True)
+        for rel in (
+            "scripts/pre_pr_check",
+            "scripts/lib/changed_files.sh",
+            "scripts/lib/visual_receipt.py",
+            "scripts/check_spec_code_paths.py",
+        ):
+            dest = self.repo / rel
+            shutil.copy2(ROOT / rel, dest)
+        (self.repo / "scripts/pre_pr_check").chmod(0o755)
+        (self.repo / "scripts/lib/visual_receipt.py").chmod(0o755)
+
+        # Stub `scripts/lint` inside the repo so we can observe calls cleanly without invoking Mix.
+        lint_stub = self.repo / "scripts/lint"
+        lint_stub.write_text(
+            f'#!/bin/sh\necho "lint $*" >> "{self.log}"\nexit "${{LINT_EXIT:-0}}"\n',
+            encoding="utf-8",
+        )
+        lint_stub.chmod(0o755)
+
+        # Provide controlled PATH binaries: real git/bash/grep/awk/tr/mktemp/cat/rm/mkdir/python3, plus stubbed cargo and uname.
+        for cmd in ("bash", "git", "grep", "awk", "tr", "mktemp", "cat", "rm", "mkdir"):
+            resolved = shutil.which(cmd)
+            self.assertIsNotNone(resolved, f"expected {cmd} on PATH")
+            (self.bin_dir / cmd).symlink_to(resolved)
+        (self.bin_dir / "python3").symlink_to(sys.executable)
+
+        cargo_stub = self.bin_dir / "cargo"
+        cargo_stub.write_text(
+            f'#!/bin/sh\necho "cargo $*" >> "{self.log}"\nexit "${{CARGO_EXIT:-0}}"\n',
+            encoding="utf-8",
+        )
+        cargo_stub.chmod(0o755)
+
+        uname_stub = self.bin_dir / "uname"
+        uname_stub.write_text(
+            '#!/bin/sh\necho "${FAKE_HOST_OS:-Darwin}"\n',
+            encoding="utf-8",
+        )
+        uname_stub.chmod(0o755)
+
+        self.env = {
+            "PATH": str(self.bin_dir),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_AUTHOR_NAME": "Pre PR Test",
+            "GIT_AUTHOR_EMAIL": "pre-pr@example.com",
+            "GIT_COMMITTER_NAME": "Pre PR Test",
+            "GIT_COMMITTER_EMAIL": "pre-pr@example.com",
+            "CREDO_CHANGED_BASE_REF": "main",
+        }
+
+        self.git("init", "-b", "main")
+        self.write_file(".gitignore", "_build/\n")
+        self.write_file("README.md", "baseline\n")
+        self.write_file("lib/example.ex", "defmodule Example do\nend\n")
+        self.write_file("rust/Cargo.toml", "[workspace]\n")
+        self.write_file("macos/Sources/Views/ExampleView.swift", "struct ExampleView {}\n")
+        self.write_file("rust/minga-gtk/src/main.rs", "fn main() {}\n")
+        self.commit("initial")
+        self.git("checkout", "-b", "feature")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def git(self, *args):
+        subprocess.run(["git", *args], cwd=self.repo, env=self.env, check=True, capture_output=True, text=True)
+
+    def write_file(self, rel, content):
+        path = self.repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+    def commit(self, message):
+        self.git("add", "-A")
+        self.git("commit", "-m", message)
+
+    def run_gate(self, *args, extra_env=None):
+        env = dict(self.env)
+        if extra_env:
+            env.update(extra_env)
+        result = subprocess.run(
+            ["bash", str(self.repo / "scripts/pre_pr_check"), *args],
+            cwd=self.repo,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        calls = self.log.read_text(encoding="utf-8").splitlines() if self.log.is_file() else []
+        return result, calls
+
+    def run_receipt(self, *args, extra_env=None):
+        env = dict(self.env)
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run(
+            [sys.executable, str(self.repo / "scripts/lib/visual_receipt.py"), *args],
+            cwd=self.repo,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_docs_only_branch_skips_elixir_rust_and_storyboard(self):
+        self.write_file("README.md", "updated docs\n")
+        self.commit("docs change")
+
+        result, calls = self.run_gate()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(calls, [])
+        self.assertIn("[pass] spec-code", result.stdout)
+        self.assertIn("[skip] elixir.lint", result.stdout)
+        self.assertIn("[skip] rust.fmt", result.stdout)
+        self.assertIn("[skip] storyboard", result.stdout)
+
+    def test_elixir_only_branch_runs_lint_fast_and_skips_rust_and_storyboard(self):
+        self.write_file("lib/example.ex", "defmodule Example do\n  def ok, do: :ok\nend\n")
+        self.commit("elixir change")
+
+        result, calls = self.run_gate()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(calls, ["lint fast"])
+        self.assertIn("[pass] elixir.lint", result.stdout)
+        self.assertIn("[skip] rust.fmt", result.stdout)
+        self.assertIn("[skip] storyboard", result.stdout)
+
+    def test_serial_flag_forwards_to_lint(self):
+        self.write_file("lib/example.ex", "defmodule Example do\n  def ok, do: :serial\nend\n")
+        self.commit("elixir change")
+
+        result, calls = self.run_gate("--serial")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(calls, ["lint --serial fast"])
+
+    def test_rust_only_branch_runs_cargo_fmt_and_clippy(self):
+        self.write_file("rust/minga-wire/src/lib.rs", "pub fn ok() {}\n")
+        self.commit("rust change")
+
+        result, calls = self.run_gate()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            calls,
+            [
+                "cargo fmt --check",
+                "cargo clippy --locked --workspace --all-targets -- -D warnings",
+            ],
+        )
+        self.assertIn("[skip] elixir.lint", result.stdout)
+        self.assertIn("[pass] rust.fmt", result.stdout)
+        self.assertIn("[pass] rust.clippy", result.stdout)
+        self.assertIn("[skip] storyboard", result.stdout)
+
+    def test_macos_visual_change_fails_without_receipt_and_passes_with_fresh_receipt(self):
+        self.write_file("macos/Sources/Views/ExampleView.swift", "struct ExampleView { let x = 1 }\n")
+        self.commit("macos view change")
+
+        missing, _ = self.run_gate()
+        self.assertEqual(missing.returncode, 1)
+        self.assertIn("[FAIL] storyboard", missing.stdout)
+        self.assertIn("Missing Storyboard receipt", missing.stdout)
+        self.assertIn("macos/Sources/Views/ExampleView.swift", missing.stdout)
+
+        wrote = self.run_receipt("write", "--host-os", "Darwin", "--only", "chrome.example")
+        self.assertEqual(wrote.returncode, 0, wrote.stderr)
+        receipt = json.loads((self.repo / "_build/storyboard/receipt.json").read_text(encoding="utf-8"))
+        self.assertEqual(receipt["host_os"], "Darwin")
+        self.assertEqual(receipt["only"], ["chrome.example"])
+
+        passed, _ = self.run_gate()
+        self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
+        self.assertIn("[pass] storyboard", passed.stdout)
+
+        # Editing the visual file after Storyboard ran invalidates the receipt.
+        self.write_file("macos/Sources/Views/ExampleView.swift", "struct ExampleView { let x = 2 }\n")
+        stale, _ = self.run_gate()
+        self.assertEqual(stale.returncode, 1)
+        self.assertIn("[FAIL] storyboard", stale.stdout)
+        self.assertIn("Storyboard receipt is stale", stale.stdout)
+        self.assertIn("macos/Sources/Views/ExampleView.swift", stale.stdout)
+
+    def test_platform_scoping_for_macos_vs_gtk_visual_files(self):
+        self.write_file("macos/Sources/Views/ExampleView.swift", "struct ExampleView { let x = 3 }\n")
+        self.commit("macos view change")
+
+        linux_result, _ = self.run_gate(extra_env={"FAKE_HOST_OS": "Linux"})
+        self.assertEqual(linux_result.returncode, 0, linux_result.stdout + linux_result.stderr)
+        self.assertIn("[skip] storyboard", linux_result.stdout)
+        self.assertIn("macOS-only visual files changed", linux_result.stdout)
+
+    def test_gtk_visual_change_requires_receipt_on_linux_and_skips_macos_storyboard(self):
+        self.write_file("rust/minga-gtk/src/main.rs", "fn main() { let _ = 1; }\n")
+        self.commit("gtk view change")
+
+        darwin_result, _ = self.run_gate(extra_env={"FAKE_HOST_OS": "Darwin"})
+        self.assertEqual(darwin_result.returncode, 0, darwin_result.stdout + darwin_result.stderr)
+        self.assertIn("[skip] storyboard", darwin_result.stdout)
+        self.assertIn("Linux GTK-only visual files changed", darwin_result.stdout)
+
+        linux_missing, _ = self.run_gate(extra_env={"FAKE_HOST_OS": "Linux"})
+        self.assertEqual(linux_missing.returncode, 1)
+        self.assertIn("[FAIL] storyboard", linux_missing.stdout)
+
+        wrote = self.run_receipt("write", "--host-os", "Linux")
+        self.assertEqual(wrote.returncode, 0, wrote.stderr)
+
+        linux_ok, _ = self.run_gate(extra_env={"FAKE_HOST_OS": "Linux"})
+        self.assertEqual(linux_ok.returncode, 0, linux_ok.stdout + linux_ok.stderr)
+        self.assertIn("[pass] storyboard", linux_ok.stdout)
+
+    def test_plan_mode_prints_applicable_checks_without_running_them(self):
+        self.write_file("lib/example.ex", "defmodule Example do\n  def ok, do: :plan\nend\n")
+        self.write_file("macos/Sources/Views/ExampleView.swift", "struct ExampleView { let p = 1 }\n")
+        self.commit("elixir and macos view change")
+
+        result, calls = self.run_gate("--plan")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(calls, [])
+        self.assertIn("[run]  spec-code", result.stdout)
+        self.assertIn("[run]  elixir.lint", result.stdout)
+        self.assertIn("[skip] rust.fmt", result.stdout)
+        self.assertIn("[run]  storyboard", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
