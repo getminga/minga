@@ -293,11 +293,12 @@ struct SemanticPopupViewTests {
                 blocks: [Wire.PopoverBlock(kind: .paragraph, spans: [span])]
             ))
             var actions: [PopoverCardView.Action] = []
-            let overlay = PopoverCardView(card: state.card, scrollState: state, sendAction: { actions.append($0) })
+            let body = try PopoverCardView(card: state.card, scrollState: state, sendAction: { actions.append($0) })
                 .environment(\.themeColors, ThemeColors())
-            let texts = try overlay.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+                .inspect()
+            let texts = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
             #expect(texts.contains(hasLinks ? "Focused · j/k scroll · Tab/↩ link" : "Focused · j/k scroll"))
-            let buttons = try overlay.inspect().findAll(ViewType.Button.self)
+            let buttons = body.findAll(ViewType.Button.self)
             #expect(try buttons.map { try $0.accessibilityLabel().string() } == ["Copy", "Close", "Actions"])
             for button in buttons { try button.tap() }
             #expect(actions == [
@@ -1313,7 +1314,7 @@ struct AgentChatViewTests {
         let segments = AgentTranscriptSegmentation.build(state.messages, peekState: nil, showWorkingTail: false).segments
         #expect(segments.compactMap(\.timestamp) == ["8:55 PM", "8:56 PM"])
 
-        let body = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+        let body = try AgentConversationList(state: state, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
             .inspect()
         let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
@@ -1335,7 +1336,7 @@ struct AgentChatViewTests {
             (.thinking(id: 4, text: "Check the result", collapsed: true), nil)
         ])
         let spy = SpyEncoder()
-        let body = try AgentChatView(state: state, isInsertMode: false, sendAction: { action in
+        let body = try AgentConversationList(state: state, sendAction: { action in
             _ = spy.send(FrontendActionComposition.outbound(action))
         })
         .environment(\.themeColors, ThemeColors())
@@ -1366,7 +1367,7 @@ struct AgentChatViewTests {
             (.usage(id: 6, input: 10, output: 10, cacheRead: 0, cacheWrite: 0, costMicros: 0), nil)
         ])
 
-        let body = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+        let body = try AgentConversationList(state: state, sendAction: nil)
             .environment(\.themeColors, ThemeColors()).inspect()
         let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         #expect(strings.contains("1 file changed"))
@@ -1447,7 +1448,7 @@ struct AgentChatViewTests {
         #expect(segments.first(where: { $0.id == .message(7) })?.usage == usage)
 
         // At rest with motionPaused, only the >15m divider renders; no permanent token counters appear.
-        let body = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+        let body = try AgentConversationList(state: state, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
             .environment(\.motionPaused, true)
             .environment(\.agentConversationReferenceNow, Date(timeIntervalSince1970: Double(t2 + 18 * 60 * 1_000) / 1_000))
@@ -1559,16 +1560,17 @@ struct AgentChatViewTests {
         state.seed(messages: [entry])
         state.setRailFolded(false, firstMessageID: Int(id), isWorking: false)
         let spy = SpyEncoder()
-        let body = try AgentConversationList(state: state, sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) })
+        let rail = try AgentConversationList(state: state, sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) })
             .environment(\.themeColors, ThemeColors())
             .inspect()
-        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+            .find(AgentActivityRailView.self)
+        let strings = rail.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         #expect(strings.contains(step.text))
         #expect(strings.filter { $0 == offer.label }.count == 1)
         #expect(strings.contains("+0"))
         #expect(strings.contains("−3"))
         #expect(strings.contains(output) == !collapsed)
-        let buttons = try body.findAll(ViewType.Button.self)
+        let buttons = rail.findAll(ViewType.Button.self)
         let link = try #require(buttons.first { (try? $0.labelView().text().string()) == offer.label })
         #expect(try link.accessibilityLabel().string() == "Open café.ex in editor")
         try link.tap()
@@ -1859,20 +1861,14 @@ struct AgentChatViewTests {
                 .init(key: "n", decision: .reject, label: "Deny")
             ]
         )
-        let state = chatState(messages: [
-            .approvalToolCall(id: 1, name: "shell", summary: "Run `gh pr view 42`?", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 2, previewLines: ["$ gh pr view 42"], offer: offer)
-        ])
-
-        let sut = AgentChatView(state: state, isInsertMode: false, sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) })
+        let card = AgentApprovalCard(name: "shell", summary: "Run `gh pr view 42`?", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 2, previewLines: ["$ gh pr view 42"], offer: offer, sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) })
             .environment(\.themeColors, ThemeColors())
-        let body = try sut.inspect()
+        let body = try card.inspect()
         let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         #expect(strings.contains("Network access"))
         #expect(strings.contains("Why: read the pull request"))
 
-        // Only the card's own controls: the composer below it has buttons of its own.
-        let card = try body.find(AgentApprovalCard.self)
-        let buttons = card.findAll(ViewType.Button.self)
+        let buttons = body.findAll(ViewType.Button.self)
         let titles = buttons.compactMap { try? $0.accessibilityLabel().string() }
         // The labels are drawn verbatim, backticks included, in the BEAM's order. The card offers them as a row and as a
         // column (`ViewThatFits`), and the inspector sees both, so each layout must carry the same four, in that order.
@@ -1893,28 +1889,19 @@ struct AgentChatViewTests {
 
     @Test("An approval card with no access lines draws nothing for them, and one with no actions draws no buttons")
     @MainActor func approvalCardDrawsOnlyWhatTheOfferCarries() throws {
-        let state = chatState(messages: [
-            .approvalToolCall(id: 1, name: "shell", summary: "Run `ls`?", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 2, previewLines: ["$ ls"], offer: Wire.ApprovalOffer(accessLines: [], ruleText: "", actions: []))
-        ])
-        let sut = AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+        let offer = Wire.ApprovalOffer(accessLines: [], ruleText: "", actions: [])
+        let card = AgentApprovalCard(name: "shell", summary: "Run `ls`?", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 2, previewLines: ["$ ls"], offer: offer, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
-        let body = try sut.inspect()
-        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
-        #expect(strings.contains("Run `ls`?"))
-        #expect(strings.contains("$ ls"))
-        let titles = body.findAll(ViewType.Button.self).compactMap { try? $0.labelView().text().string() }
-        #expect(!titles.contains { $0.hasPrefix("[") })
+        let body = try card.inspect()
+        #expect(body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() } == ["Run `ls`?", "$ ls"])
+        #expect(body.findAll(ViewType.Button.self).isEmpty)
     }
 
     @Test("An approval card's title is the BEAM's question, with no words of the frontend's and no raw tool name")
     @MainActor func approvalCardTitleIsTheQuestion() throws {
-        let state = chatState(messages: [
-            .approvalToolCall(id: 1, name: "write_file", summary: "Write ./notes.txt?", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 1, previewLines: ["+hello"], offer: Self.standardApprovalOffer)
-        ])
-
-        let sut = AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+        let card = AgentApprovalCard(name: "write_file", summary: "Write ./notes.txt?", toolCallId: "call-1", sessionId: "session-a", requestId: "request-a", previewKind: 1, previewLines: ["+hello"], offer: Self.standardApprovalOffer, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
-        let strings = try sut.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        let strings = try card.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
 
         #expect(strings.contains("Write ./notes.txt?"))
         #expect(!strings.contains("write_file"))
@@ -2056,9 +2043,15 @@ struct AgentChatViewTests {
             prompt: "", promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 0,
             promptMode: .normal, promptVisibleRows: 1, promptCompletion: nil, stopTarget: target
         )
-        let foldedBody = try AgentConversationList(state: state, sendAction: nil)
-            .environment(\.themeColors, ThemeColors())
-            .inspect()
+
+        func renderedRail() throws -> InspectableView<ViewType.View<AgentActivityRailView>> {
+            try AgentConversationList(state: state, sendAction: nil)
+                .environment(\.themeColors, ThemeColors())
+                .inspect()
+                .find(AgentActivityRailView.self)
+        }
+
+        let foldedBody = try renderedRail()
         let foldedTexts = foldedBody.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         #expect(foldedTexts.contains("Running mix test…"))
         #expect(foldedTexts.contains("⌘.") == (target?.keyHint != nil))
@@ -2067,9 +2060,7 @@ struct AgentChatViewTests {
         try foldedBody.find(ViewType.Button.self) {
             (try? $0.accessibilityHint().string()) == "Expands activity steps"
         }.tap()
-        let expandedBody = try AgentConversationList(state: state, sendAction: nil)
-            .environment(\.themeColors, ThemeColors())
-            .inspect()
+        let expandedBody = try renderedRail()
         let texts = expandedBody.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         #expect(texts.contains("Working · 1 step"))
         #expect(texts.contains("Running mix test"))
@@ -2618,9 +2609,20 @@ struct AgentChatViewTests {
         let segmentation = AgentTranscriptSegmentation.build(messages, peekState: nil, showWorkingTail: false)
         state.reconcileRailChoices(in: segmentation.segments, messages: messages)
 
-        let finished = try AgentConversationList(state: state, sendAction: nil)
-            .environment(\.themeColors, ThemeColors())
-            .inspect()
+        let segment = try #require(segmentation.segments.first { $0.id == .rail(2) })
+        guard case .rail(let range, let isActivePhase, let followedByProse) = segment.kind else {
+            Issue.record("Expected the finished steps to form an activity rail")
+            return
+        }
+        let railEntries = range.map { messages[$0] }
+
+        func renderedRail(_ state: AgentChatState) throws -> InspectableView<ViewType.ClassifiedView> {
+            try AgentActivityRailView(entries: railEntries, state: state, isActivePhase: isActivePhase, followedByProse: followedByProse, sendAction: nil)
+                .environment(\.themeColors, ThemeColors())
+                .inspect()
+        }
+
+        let finished = try renderedRail(state)
         let header = try finished.find(ViewType.Button.self) {
             (try? $0.accessibilityHint().string())?.hasSuffix("activity steps") == true
         }
@@ -2630,18 +2632,14 @@ struct AgentChatViewTests {
             #expect(!texts.contains("Pin to 5"))
             #expect(texts.contains { $0.contains("Check the edge case.") })
 
-            let untouched = try AgentConversationList(state: chatState(messages: final), sendAction: nil)
-                .environment(\.themeColors, ThemeColors())
-                .inspect()
+            let untouched = try renderedRail(chatState(messages: final))
             #expect(untouched.findAll(AgentToolCallCard.self).count == 1)
             return
         }
 
         #expect(try header.accessibilityHint().string() == "Expands activity steps")
         try header.tap()
-        let reopened = try AgentConversationList(state: state, sendAction: nil)
-            .environment(\.themeColors, ThemeColors())
-            .inspect()
+        let reopened = try renderedRail(state)
         let texts = reopened.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         #expect(!texts.contains("Show all"))
         #expect(texts.contains { $0.contains("Check the edge case.") })
@@ -2662,50 +2660,55 @@ struct AgentChatViewTests {
                 )
             )
         }
-        let state = chatState(messages: entries)
-        state.update(
-            visible: true, status: .executingTool, model: "", thinkingLevel: "",
-            prompt: "", promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 0,
-            promptMode: .normal, promptVisibleRows: 1, promptCompletion: nil,
-            stopTarget: .init(sessionID: "session", requestID: "request", keyHint: hasStopKey ? "⌘." : nil)
+        let rail = AgentActivityRailView(
+            entries: entries, state: AgentChatState(), isActivePhase: true, followedByProse: false,
+            canStop: hasStopKey, sendAction: nil
         )
+        .environment(\.themeColors, ThemeColors())
 
         // Default folded active rail displays the running status, clock, and Stop hint on the single header line.
-        let foldedRail = try AgentConversationList(state: state, sendAction: nil)
-            .environment(\.themeColors, ThemeColors())
-            .inspect()
-            .find(AgentActivityRailView.self)
-        let foldedTexts = foldedRail.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
-        #expect(foldedTexts.contains("Running command \(runningIndex)…"))
-        #expect(!foldedTexts.contains("Show all 6"))
-        #expect(foldedRail.findAll(AgentToolCallCard.self).isEmpty)
-        let foldedMetadata = foldedRail.findAll(AgentToolRunningMetadata.self)
-        #expect(foldedMetadata.count == 1)
-        #expect(try #require(foldedMetadata.first).actualView().startedAtUnixMs == start)
-        #expect(foldedTexts.filter { $0 == "⌘." }.count == (hasStopKey ? 1 : 0))
-        #expect(foldedTexts.filter { $0 == "stop" }.count == (hasStopKey ? 1 : 0))
+        let foldedRail = try rail.inspect()
+        let folded = try inspectRunningRail(foldedRail)
+        #expect(folded.text.contains("Running command \(runningIndex)…"))
+        #expect(!folded.text.contains("Show all 6"))
+        #expect(folded.toolCards == 0)
+        #expect(folded.clockStarts == [start])
+        #expect(folded.text.filter { $0 == "⌘." }.count == (hasStopKey ? 1 : 0))
+        #expect(folded.text.filter { $0 == "stop" }.count == (hasStopKey ? 1 : 0))
 
         // Expanding renders all 6 rows, a quiet group header, and keeps the single clock on the running row.
         try foldedRail.find(ViewType.Button.self) {
             (try? $0.accessibilityHint().string()) == "Expands activity steps"
         }.tap()
-        let expandedRail = try AgentConversationList(state: state, sendAction: nil)
-            .environment(\.themeColors, ThemeColors())
-            .inspect()
-            .find(AgentActivityRailView.self)
-        let texts = expandedRail.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
-        #expect(!texts.contains("Show all 6"))
-        #expect(expandedRail.findAll(AgentToolCallCard.self).count == 6)
-        #expect(texts.contains("Working · 6 steps"))
-        #expect(!texts.contains("Running command \(runningIndex)…"))
-        #expect(texts.contains("Running command \(runningIndex)"))
+        let expanded = try inspectRunningRail(rail.inspect())
+        #expect(!expanded.text.contains("Show all 6"))
+        #expect(expanded.toolCards == 6)
+        #expect(expanded.text.contains("Working · 6 steps"))
+        #expect(!expanded.text.contains("Running command \(runningIndex)…"))
+        #expect(expanded.text.contains("Running command \(runningIndex)"))
+        #expect(expanded.clockStarts == [start])
+        #expect(expanded.text.filter { $0 == "⌘." }.count == (hasStopKey ? 1 : 0))
+        #expect(expanded.text.filter { $0 == "stop" }.count == (hasStopKey ? 1 : 0))
+    }
 
-        let metadata = expandedRail.findAll(AgentToolRunningMetadata.self)
-        #expect(metadata.count == 1)
-        let clock = try #require(metadata.first).actualView()
-        #expect(clock.startedAtUnixMs == start)
-        #expect(texts.filter { $0 == "⌘." }.count == (hasStopKey ? 1 : 0))
-        #expect(texts.filter { $0 == "stop" }.count == (hasStopKey ? 1 : 0))
+    @MainActor
+    private func inspectRunningRail(_ rail: InspectableView<ViewType.ClassifiedView>) throws -> (text: [String], toolCards: Int, clockStarts: [UInt64?]) {
+        let nodes = rail.findAll { node in
+            (try? node.text()) != nil || (try? node.view(AgentToolCallCard.self)) != nil || (try? node.view(AgentToolRunningMetadata.self)) != nil
+        }
+        var text: [String] = []
+        var toolCards = 0
+        var clockStarts: [UInt64?] = []
+        for node in nodes {
+            if let label = try? node.text().string() {
+                text.append(label)
+            } else if (try? node.view(AgentToolCallCard.self)) != nil {
+                toolCards += 1
+            } else if let clock = try? node.view(AgentToolRunningMetadata.self) {
+                clockStarts.append(try clock.actualView().startedAtUnixMs)
+            }
+        }
+        return (text, toolCards, clockStarts)
     }
 
     @Test("An expanded active rail never shows a duplicate Working footer row")
