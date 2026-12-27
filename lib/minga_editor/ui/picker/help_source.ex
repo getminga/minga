@@ -24,6 +24,10 @@ defmodule MingaEditor.UI.Picker.HelpSource do
   def confirm_word, do: "describe"
 
   @impl true
+  @spec label_style() :: MingaEditor.UI.Picker.Source.label_style()
+  def label_style, do: :monospaced
+
+  @impl true
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(%Context{}) do
     entries = module_exports()

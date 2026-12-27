@@ -650,6 +650,9 @@ pub struct MingaPicker {
     pub key_count: usize,
     pub hint_count: usize,
     pub selected_item_id: u32,
+    pub row_layout: u8,
+    pub label_style: u8,
+    pub placeholder: MingaBytes,
 }
 
 impl Default for MingaPicker {
@@ -676,6 +679,9 @@ impl Default for MingaPicker {
             key_count: 0,
             hint_count: 0,
             selected_item_id: 0,
+            row_layout: 0,
+            label_style: 0,
+            placeholder: NO_BYTES,
         }
     }
 }
@@ -844,6 +850,9 @@ pub unsafe extern "C" fn minga_chrome_snapshot_picker(
                 key_count: p.keys.len(),
                 hint_count: p.hints.len(),
                 selected_item_id: p.selected_item_id,
+                row_layout: p.row_layout.to_wire(),
+                label_style: p.label_style.to_wire(),
+                placeholder: bytes(&p.placeholder),
             })
         })
     }

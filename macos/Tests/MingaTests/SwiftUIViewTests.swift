@@ -3483,7 +3483,7 @@ struct PickerOverlayActivationTests {
             rawItems: [
                 Wire.PickerItem(iconColor: 0x98BE65, flags: 0, label: "editor.ex", description: "lib/minga/editor.ex", annotation: "", matchPositions: [], activationID: 2),
             ],
-            activationGeneration: 11
+            activationGeneration: 11, labelStyle: .monospaced
         )
         let fileBody = try PickerOverlay(state: fileState, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
@@ -3496,16 +3496,56 @@ struct PickerOverlayActivationTests {
         let commandState = PickerState()
         commandState.update(
             visible: true, selectedIndex: 0, filteredCount: 1, totalCount: 1,
-            title: "Commands", query: "", hasPreview: false,
+            title: "Describe Command", query: "", hasPreview: false,
             rawItems: [
-                Wire.PickerItem(iconColor: 0, flags: 0, label: "save: Save current buffer", description: "", annotation: "SPC f s", matchPositions: [], activationID: 3),
+                Wire.PickerItem(iconColor: 0, flags: 0, label: "Save current file", description: ":save", annotation: "SPC f s", matchPositions: [], activationID: 3, group: "Recent"),
             ],
-            activationGeneration: 12
+            activationGeneration: 12,
+            rowLayout: .alignedRail, labelStyle: .proportional, placeholder: "Filter by description, command, or key…"
         )
         let commandBody = try PickerOverlay(state: commandState, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
             .inspect()
-        #expect(try commandBody.find(text: "save: Save current buffer").attributes().font() == Typography.font(.emphasis, weight: .medium))
+        #expect(try commandBody.find(text: "Save current file").attributes().font() == Typography.font(.emphasis, weight: .medium))
+        #expect(try commandBody.find(text: ":save").attributes().font() == Typography.font(.body, design: .monospaced))
+        #expect(commandState.placeholder == "Filter by description, command, or key…")
+
+        let optionState = PickerState()
+        optionState.update(
+            visible: true, selectedIndex: 0, filteredCount: 1, totalCount: 1,
+            title: "Options", query: "", hasPreview: false,
+            rawItems: [
+                Wire.PickerItem(iconColor: 0, flags: 0, label: "line_numbers", description: ":relative", annotation: "Line number style", matchPositions: [], activationID: 4, status: "modified", statusTone: .warn, group: "Modified"),
+            ],
+            activationGeneration: 13,
+            hints: [.init(keys: "↩", word: "describe")],
+            rowLayout: .alignedValueRail, labelStyle: .monospaced, placeholder: "Filter options or values…"
+        )
+        #expect(PickerOverlay.rowHeight(optionState.items[0], rowLayout: optionState.rowLayout) == PickerOverlay.itemHeight)
+        let optionBody = try PickerOverlay(state: optionState, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        #expect(try optionBody.find(text: "line_numbers").attributes().font() == Typography.font(.emphasis, weight: .medium, design: .monospaced))
+        #expect(try optionBody.find(text: ":relative").attributes().font() == Typography.font(.body, design: .monospaced).monospacedDigit())
+        #expect(try optionBody.find(text: "Line number style").attributes().font() == Typography.font(.body))
+        #expect(try optionBody.find(text: "modified").attributes().font() == Typography.font(.body).monospacedDigit())
+        #expect(try optionBody.find(text: "describe").string() == "describe")
+
+        let symbolState = PickerState()
+        symbolState.update(
+            visible: true, selectedIndex: 0, filteredCount: 1, totalCount: 1,
+            title: "Document symbols", query: "", hasPreview: false,
+            rawItems: [
+                Wire.PickerItem(iconColor: 0, flags: 0, label: "ƒ open_result", description: ":109", annotation: "function", matchPositions: [], activationID: 5),
+            ],
+            activationGeneration: 14,
+            rowLayout: .alignedRail, labelStyle: .monospaced
+        )
+        #expect(PickerOverlay.hasLineNumberRail(symbolState.items))
+        let symbolBody = try PickerOverlay(state: symbolState, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        #expect(try symbolBody.find(text: ":109").attributes().font() == Typography.font(.body, design: .monospaced).monospacedDigit())
     }
 
     @Test("Switcher drawer uses 42 pt ListDrawerMetrics header, 32 pt rows, 13 pt file names, 12 pt details, and 24 pt plain-key hint buttons")

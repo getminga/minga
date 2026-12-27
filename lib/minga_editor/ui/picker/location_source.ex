@@ -37,6 +37,10 @@ defmodule MingaEditor.UI.Picker.LocationSource do
   def opens_in_window?, do: true
 
   @impl true
+  @spec label_style() :: MingaEditor.UI.Picker.Source.label_style()
+  def label_style, do: :monospaced
+
+  @impl true
   @spec title(Context.t()) :: String.t()
   def title(%Context{picker_ui: %{context: %{title: title}}})
       when is_binary(title) and title != "",

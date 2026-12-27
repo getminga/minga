@@ -28,6 +28,18 @@ defmodule MingaEditor.UI.Picker.CommandSource do
   def title, do: "Commands"
 
   @impl true
+  @spec row_layout() :: MingaEditor.UI.Picker.Source.row_layout()
+  def row_layout, do: :aligned_rail
+
+  @impl true
+  @spec label_style() :: MingaEditor.UI.Picker.Source.label_style()
+  def label_style, do: :proportional
+
+  @impl true
+  @spec placeholder() :: String.t()
+  def placeholder, do: "Filter by description, command, or key…"
+
+  @impl true
   @spec confirm_word() :: String.t()
   def confirm_word, do: "run"
 

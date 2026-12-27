@@ -97,7 +97,7 @@ public struct PickerOverlay: View {
                             .fill(theme.roleColor(.border).opacity(0.28))
                             .frame(height: Spacing.pixel)
 
-                        let totalItemsHeight = Self.listContentHeight(state.items)
+                        let totalItemsHeight = Self.listContentHeight(state.items, rowLayout: state.rowLayout)
                         let maxHeight = max(geo.size.height - 116, 160)
                         let listHeight = min(totalItemsHeight, maxHeight)
                         resultsList(maxListHeight: listHeight, isNarrow: isNarrow)
@@ -393,7 +393,7 @@ public struct PickerOverlay: View {
             authoritativeText: state.query,
             generation: state.queryGeneration,
             acknowledgedEditSequence: state.acknowledgedQueryEditSeq,
-            placeholder: isDrawer ? "" : (state.title == "Commands" ? "Filter by description, command, or key…" : "Filter…"),
+            placeholder: isDrawer ? "" : (state.placeholder.isEmpty ? "Filter…" : state.placeholder),
             placeholderColor: theme.roleColor(.textMuted),
             style: InlineEditFieldStyle(
                 textColor: theme.roleColor(.text),
@@ -447,6 +447,9 @@ public struct PickerOverlay: View {
 
             let showsActiveColumn = state.items.contains(where: \.isActive)
             let showsAnnotationColumn = !isDrawer && state.items.contains(where: { !$0.annotation.isEmpty })
+            let showsIconColumn = state.items.contains(where: \.hasLeadingIcon)
+            let showsStatusColumn = !isDrawer && state.items.contains(where: \.hasStatus)
+            let hasLineNumberRail = Self.hasLineNumberRail(state.items)
             let emptyLeadingInset = (isDrawer ? ListDrawerMetrics.sideInset : Spacing.lg) + (showsActiveColumn ? ListDrawerMetrics.iconWidth + Spacing.sm : 0)
 
             if let empty = state.empty {
@@ -486,6 +489,9 @@ public struct PickerOverlay: View {
                                             item,
                                             showsActiveColumn: showsActiveColumn,
                                             showsAnnotationColumn: showsAnnotationColumn,
+                                            showsIconColumn: showsIconColumn,
+                                            showsStatusColumn: showsStatusColumn,
+                                            hasLineNumberRail: hasLineNumberRail,
                                             isNarrow: isNarrow
                                         )
                                     }
@@ -537,12 +543,15 @@ public struct PickerOverlay: View {
         _ item: PickerItem,
         showsActiveColumn: Bool,
         showsAnnotationColumn: Bool,
+        showsIconColumn: Bool,
+        showsStatusColumn: Bool,
+        hasLineNumberRail: Bool,
         isNarrow: Bool
     ) -> some View {
         let isSelected: Bool = item.id == state.effectiveSelectedIndex
-        let rowHeight: CGFloat = isDrawer ? Self.drawerItemHeight : Self.rowHeight(item)
+        let effectiveLayout: Wire.PickerRowLayout = (isDrawer || state.empty != nil) ? .inline : state.rowLayout
+        let rowHeight: CGFloat = isDrawer ? Self.drawerItemHeight : Self.rowHeight(item, rowLayout: effectiveLayout)
         let isNextStep = state.empty != nil
-        let isCommands = !isDrawer && !isNextStep && state.title == "Commands"
         PickerItemRow(
             item: item,
             isSelected: isSelected,
@@ -550,43 +559,35 @@ public struct PickerOverlay: View {
             itemHeight: rowHeight,
             isNextStep: isNextStep,
             isDrawer: isDrawer,
-            isCommands: isCommands,
+            rowLayout: effectiveLayout,
             isNarrow: isNarrow,
             showsActiveColumn: showsActiveColumn,
             showsAnnotationColumn: showsAnnotationColumn,
-            usesMonospacedLabel: Self.usesMonospacedLabel(title: state.title, item: item, isNextStep: isNextStep, isDrawer: isDrawer)
+            showsIconColumn: showsIconColumn,
+            showsStatusColumn: showsStatusColumn,
+            hasLineNumberRail: hasLineNumberRail,
+            usesMonospacedLabel: Self.usesMonospacedLabel(labelStyle: state.labelStyle, isNextStep: isNextStep, isDrawer: isDrawer)
         )
         .contentShape(Rectangle())
     }
 
-    private static let monospacedPickerTitles: Set<String> = [
-        "Find file",
-        "Find File",
-        "Recent files",
-        "Remote files",
-        "Switch buffer",
-        "Switch buffer (all)",
-        "Search project",
-        "Search TODOs",
-        "Locations",
-        "Jump list",
-        "Document symbols",
-        "Workspace Symbols",
-        "Describe function",
-        "Diagnostics",
-        "Options",
-        "Agent changed files",
-        "Open source from completed step",
-        "Attach project file to Agent",
-        "Unsaved text",
-        "Retained tool output",
-    ]
-
-    static func usesMonospacedLabel(title: String, item: PickerItem, isNextStep: Bool, isDrawer: Bool) -> Bool {
+    static func usesMonospacedLabel(labelStyle: Wire.PickerLabelStyle, isNextStep: Bool, isDrawer: Bool) -> Bool {
         if isNextStep || isDrawer { return false }
-        if monospacedPickerTitles.contains(title) { return true }
-        if title == "Mixed Rows" { return item.iconColor != 0 }
-        return false
+        return labelStyle == .monospaced
+    }
+
+    static func hasLineNumberRail(_ items: [PickerItem]) -> Bool {
+        var sawAny = false
+        for item in items {
+            if item.description.isEmpty { continue }
+            sawAny = true
+            guard item.description.hasPrefix(":") else { return false }
+            let digits = item.description.dropFirst()
+            if digits.isEmpty || digits.count > 7 || !digits.allSatisfy({ $0.isASCII && $0.isNumber }) {
+                return false
+            }
+        }
+        return sawAny
     }
 
     @ViewBuilder
@@ -628,6 +629,10 @@ public struct PickerOverlay: View {
         item.stacksDescription ? stackedItemHeight : itemHeight
     }
 
+    static func rowHeight(_ item: PickerItem, rowLayout: Wire.PickerRowLayout) -> CGFloat {
+        rowLayout == .inline && item.stacksDescription ? stackedItemHeight : itemHeight
+    }
+
     /// The subgroup to name in a sub-header above `items[index]`, or nil. A sub-header goes above an item whose subgroup is not empty and differs from the previous item's, or whose group changed.
     static func subgroupHeader(_ items: [PickerItem], at index: Int) -> String? {
         guard items.indices.contains(index) else { return nil }
@@ -655,7 +660,8 @@ public struct PickerOverlay: View {
 
     /// The fit to report for the open picker, or nil while it has no result rows to show.
     static func fit(_ state: PickerState, listHeight: CGFloat) -> Fit? {
-        let rows = visibleRowCount(state.items, listHeight: listHeight, selectedIndex: state.effectiveSelectedIndex)
+        let layout: Wire.PickerRowLayout = state.empty != nil ? .inline : state.rowLayout
+        let rows = visibleRowCount(state.items, listHeight: listHeight, selectedIndex: state.effectiveSelectedIndex, rowLayout: layout)
         guard state.visible, state.activationGeneration > 0, rows > 0 else { return nil }
         return Fit(generation: state.activationGeneration, rows: UInt16(clamping: rows))
     }
@@ -663,12 +669,12 @@ public struct PickerOverlay: View {
     /// The number of result rows that fit whole in a list `listHeight` tall.
     ///
     /// The list keeps the highlighted row centered, so the count grows outward from that row, below and above in turn. A row counts only when it fits together with the section header above it. The highlighted row always counts, so a page never moves zero rows.
-    static func visibleRowCount(_ items: [PickerItem], listHeight: CGFloat, selectedIndex: Int) -> Int {
+    static func visibleRowCount(_ items: [PickerItem], listHeight: CGFloat, selectedIndex: Int, rowLayout: Wire.PickerRowLayout = .inline) -> Int {
         guard !items.isEmpty, listHeight > 0 else { return 0 }
         let selected = min(max(selectedIndex, 0), items.count - 1)
         // Half a point of slack keeps a list sized to exactly N rows from losing one to rounding.
         let budget = listHeight + 0.5
-        var used = rowCost(items, at: selected)
+        var used = rowCost(items, at: selected, rowLayout: rowLayout)
         var count = 1
         var below = selected + 1
         var above = selected - 1
@@ -677,7 +683,7 @@ public struct PickerOverlay: View {
 
         while growBelow || growAbove {
             if growBelow {
-                let cost = rowCost(items, at: below)
+                let cost = rowCost(items, at: below, rowLayout: rowLayout)
                 if used + cost <= budget {
                     used += cost
                     count += 1
@@ -688,7 +694,7 @@ public struct PickerOverlay: View {
                 }
             }
             if growAbove {
-                let cost = rowCost(items, at: above)
+                let cost = rowCost(items, at: above, rowLayout: rowLayout)
                 if used + cost <= budget {
                     used += cost
                     count += 1
@@ -703,15 +709,15 @@ public struct PickerOverlay: View {
     }
 
     /// The height one row takes in the list, with the section header drawn above it.
-    private static func rowCost(_ items: [PickerItem], at index: Int) -> CGFloat {
-        rowHeight(items[index]) + headerHeight(items, at: index)
+    private static func rowCost(_ items: [PickerItem], at index: Int, rowLayout: Wire.PickerRowLayout) -> CGFloat {
+        rowHeight(items[index], rowLayout: rowLayout) + headerHeight(items, at: index)
     }
 
     /// The unclipped height of every row and section header, which bounds the scrolling list.
-    static func listContentHeight(_ items: [PickerItem]) -> CGFloat {
+    static func listContentHeight(_ items: [PickerItem], rowLayout: Wire.PickerRowLayout = .inline) -> CGFloat {
         var height: CGFloat = 0
         for index in items.indices {
-            height += rowHeight(items[index]) + headerHeight(items, at: index)
+            height += rowHeight(items[index], rowLayout: rowLayout) + headerHeight(items, at: index)
         }
         return height
     }
@@ -963,54 +969,53 @@ private struct PickerItemRow: View {
     let itemHeight: CGFloat
     let isNextStep: Bool
     let isDrawer: Bool
-    let isCommands: Bool
+    let rowLayout: Wire.PickerRowLayout
     let isNarrow: Bool
     let showsActiveColumn: Bool
     let showsAnnotationColumn: Bool
+    let showsIconColumn: Bool
+    let showsStatusColumn: Bool
+    let hasLineNumberRail: Bool
     let usesMonospacedLabel: Bool
 
     @Environment(\.themeColors) private var theme
 
     var body: some View {
-        HStack(spacing: isCommands ? Spacing.lg : Spacing.sm) {
+        HStack(spacing: rowLayout == .inline ? Spacing.sm : Spacing.lg) {
             if showsActiveColumn {
                 leadingSlot
             }
             itemIcon
-            if item.stacksDescription && !isDrawer {
-                VStack(alignment: .leading, spacing: Spacing.hairline) {
-                    HStack(spacing: Spacing.sm) {
-                        highlightedLabel
-                        Spacer(minLength: Spacing.xs)
-                        itemAnnotation
-                        statusChip
+            switch rowLayout {
+            case .inline:
+                if item.stacksDescription && !isDrawer {
+                    VStack(alignment: .leading, spacing: Spacing.hairline) {
+                        HStack(spacing: Spacing.sm) {
+                            highlightedLabel
+                            Spacer(minLength: Spacing.xs)
+                            itemAnnotation
+                            statusChip
+                        }
+                        highlightedDescription
                     }
-                    highlightedDescription
-                }
-            } else if isCommands {
-                highlightedLabel
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    highlightedLabel
 
-                commandNameCell
-                    .frame(width: isNarrow ? 165 : 185, alignment: .leading)
+                    if !item.description.isEmpty {
+                        highlightedDescription
+                    }
 
-                if showsAnnotationColumn {
-                    itemAnnotation
-                        .frame(width: 74, alignment: .leading)
+                    Spacer(minLength: Spacing.xs)
+                    if showsAnnotationColumn || !item.annotation.isEmpty {
+                        itemAnnotation
+                            .frame(width: showsAnnotationColumn && !isDrawer ? 74 : nil, alignment: .leading)
+                    }
+                    statusChip
                 }
-            } else {
-                highlightedLabel
-
-                if !item.description.isEmpty {
-                    highlightedDescription
-                }
-
-                Spacer(minLength: Spacing.xs)
-                if showsAnnotationColumn || !item.annotation.isEmpty {
-                    itemAnnotation
-                        .frame(width: showsAnnotationColumn && !isDrawer ? 74 : nil, alignment: .leading)
-                }
-                statusChip
+            case .alignedRail:
+                alignedRailContent
+            case .alignedValueRail:
+                alignedValueRailContent
             }
         }
         .padding(.horizontal, isDrawer ? ListDrawerMetrics.sideInset : Spacing.lg)
@@ -1084,34 +1089,139 @@ private struct PickerItemRow: View {
     }
 
     @ViewBuilder
+    private var alignedRailContent: some View {
+        if showsActiveColumn {
+            highlightedLabel
+                .frame(width: isNarrow ? 165 : 190, alignment: .leading)
+
+            railTextCell(
+                monospaced: usesMonospacedLabel,
+                color: isSelected ? theme.roleColor(.text) : theme.roleColor(.textMuted),
+                truncation: usesMonospacedLabel ? .head : .tail,
+                tabular: false
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else if usesMonospacedLabel && hasLineNumberRail {
+            highlightedLabel
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            railTextCell(
+                monospaced: true,
+                color: isSelected ? theme.roleColor(.text) : theme.roleColor(.textMuted),
+                truncation: .tail,
+                tabular: true
+            )
+            .frame(width: 60, alignment: .trailing)
+        } else {
+            highlightedLabel
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            railTextCell(
+                monospaced: true,
+                color: isSelected ? theme.roleColor(.text) : theme.roleColor(.textMuted),
+                truncation: usesMonospacedLabel ? .head : .tail,
+                tabular: usesMonospacedLabel
+            )
+            .frame(width: usesMonospacedLabel ? (isNarrow ? 180 : 220) : (isNarrow ? 165 : 185), alignment: .leading)
+        }
+
+        if showsAnnotationColumn {
+            itemAnnotation
+                .frame(width: 74, alignment: .leading)
+        }
+
+        if showsStatusColumn {
+            statusChip
+        }
+    }
+
+    @ViewBuilder
+    private var alignedValueRailContent: some View {
+        highlightedLabel
+            .frame(width: isNarrow ? 128 : 148, alignment: .leading)
+
+        railTextCell(
+            monospaced: true,
+            color: theme.roleColor(.info),
+            truncation: .tail,
+            tabular: true
+        )
+        .frame(width: isNarrow ? 120 : 144, alignment: .leading)
+
+        proseAnnotationCell
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+        if showsStatusColumn {
+            statusChip
+                .frame(minWidth: 68, alignment: .trailing)
+        }
+    }
+
+    @ViewBuilder
     private var itemIcon: some View {
         if item.hasLeadingIcon {
             Text(item.icon)
                 .font(.custom("Symbols Nerd Font Mono", size: Typography.Step.emphasis.rawValue))
                 .foregroundStyle(iconColor(item.iconColor))
                 .frame(width: 18, alignment: .center)
+        } else if showsIconColumn {
+            Color.clear
+                .frame(width: 18, height: 1)
+                .accessibilityHidden(true)
         }
     }
 
     @ViewBuilder
-    private var commandNameCell: some View {
+    private func railTextCell(monospaced: Bool, color: Color, truncation: Text.TruncationMode, tabular: Bool) -> some View {
         let desc = item.description
         let descPositions = TextHighlighting.fuzzyMatchPositions(desc, query: query)
-        let fg = isSelected ? theme.roleColor(.text) : theme.roleColor(.textMuted)
-        let font = Typography.font(.body, design: .monospaced)
+        let design: Font.Design = monospaced ? .monospaced : .default
+        let baseFont = Typography.font(.body, design: design)
+        let matchFont = Typography.font(.body, weight: .semibold, design: design)
+        let font = tabular ? baseFont.monospacedDigit() : baseFont
 
         if descPositions.isEmpty {
             Text(desc)
                 .font(font)
-                .foregroundStyle(fg)
+                .foregroundStyle(color)
                 .lineLimit(1)
-                .truncationMode(.tail)
+                .truncationMode(truncation)
         } else {
             Text(TextHighlighting.attributedString(
                 desc,
                 matchPositions: descPositions,
                 baseFont: font,
-                matchFont: Typography.font(.body, weight: .semibold, design: .monospaced),
+                matchFont: tabular ? matchFont.monospacedDigit() : matchFont,
+                baseColor: color,
+                matchColor: theme.roleColor(.focus)
+            ))
+            .lineLimit(1)
+            .truncationMode(truncation)
+        }
+    }
+
+    @ViewBuilder
+    private var proseAnnotationCell: some View {
+        let text = item.annotation
+        let fg = isSelected ? theme.roleColor(.text) : theme.roleColor(.textMuted)
+        let matchPositions = TextHighlighting.fuzzyMatchPositions(text, query: query)
+
+        if text.isEmpty {
+            Color.clear
+                .frame(height: 1)
+                .accessibilityHidden(true)
+        } else if matchPositions.isEmpty {
+            Text(text)
+                .font(Typography.font(.body))
+                .foregroundStyle(fg)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        } else {
+            Text(TextHighlighting.attributedString(
+                text,
+                matchPositions: matchPositions,
+                baseFont: Typography.font(.body),
+                matchFont: Typography.font(.body, weight: .semibold),
                 baseColor: fg,
                 matchColor: theme.roleColor(.focus)
             ))
@@ -1267,7 +1377,8 @@ private func pickerPreviewState() -> PickerState {
             Wire.PickerItem(iconColor: 0xECBE7B, flags: 0, label: "\u{f085}edit_mode.ex", description: "lib/minga/mode/edit_mode.ex", annotation: "", matchPositions: [1, 2, 3, 4]),
             Wire.PickerItem(iconColor: 0xC678DD, flags: 0, label: "\u{f0e7}editor_config.ex", description: "lib/minga/editor/config.ex", annotation: "", matchPositions: [1, 2, 3, 4]),
         ],
-        modePrefix: ""
+        modePrefix: "",
+        labelStyle: .monospaced
     )
     return state
 }

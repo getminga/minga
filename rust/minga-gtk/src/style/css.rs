@@ -3514,6 +3514,13 @@ entry.minga-picker-query text selection {{
 .minga-picker-surface:backdrop .minga-picker-active-dot {{ color: @minga_text_muted; }}
 
 .minga-picker-desc {{ color: @minga_text_muted; }}
+.minga-picker-value-rail {{
+  color: @minga_info;
+  font-feature-settings: \"tnum\";
+}}
+.minga-picker-tabular-rail {{
+  font-feature-settings: \"tnum\";
+}}
 .minga-picker-list row.minga-picker-row.minga-picker-row-selected .minga-picker-desc {{
   color: alpha(@minga_text, 0.80);
 }}

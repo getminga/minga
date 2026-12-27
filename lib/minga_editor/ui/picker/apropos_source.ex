@@ -17,14 +17,26 @@ defmodule MingaEditor.UI.Picker.AproposSource do
   def title, do: "Apropos"
 
   @impl true
+  @spec row_layout() :: MingaEditor.UI.Picker.Source.row_layout()
+  def row_layout, do: :aligned_rail
+
+  @impl true
+  @spec label_style() :: MingaEditor.UI.Picker.Source.label_style()
+  def label_style, do: :proportional
+
+  @impl true
+  @spec placeholder() :: String.t()
+  def placeholder, do: "Filter by description, command, or key…"
+
+  @impl true
   @spec confirm_word() :: String.t()
   def confirm_word, do: "describe"
 
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(%Context{} = context) do
-    commands = Enum.map(CommandHelpSource.candidates(context), &tag(&1, :command, "Commands"))
-    options = Enum.map(OptionSource.candidates(context), &tag(&1, :option, "Options"))
+    commands = Enum.map(CommandHelpSource.candidates(context), &tag_command/1)
+    options = Enum.map(OptionSource.candidates(context), &tag_option/1)
     commands ++ options
   end
 
@@ -38,6 +50,21 @@ defmodule MingaEditor.UI.Picker.AproposSource do
 
   def on_select(_item, state), do: state
 
-  @spec tag(Item.t(), :command | :option, String.t()) :: Item.t()
-  defp tag(%Item{id: id} = item, kind, group), do: %{item | id: {kind, id}, group: group}
+  @spec tag_command(Item.t()) :: Item.t()
+  defp tag_command(%Item{id: id} = item), do: %{item | id: {:command, id}, group: "Commands"}
+
+  @spec tag_option(Item.t()) :: Item.t()
+  defp tag_option(%Item{id: id, label: name, description: value, annotation: prose} = item) do
+    display_label = if prose in [nil, ""], do: name, else: prose
+
+    %{
+      item
+      | id: {:option, id},
+        label: display_label,
+        description: name,
+        annotation: value,
+        search_text: String.trim("#{name} #{value} #{prose}"),
+        group: "Options"
+    }
+  end
 end

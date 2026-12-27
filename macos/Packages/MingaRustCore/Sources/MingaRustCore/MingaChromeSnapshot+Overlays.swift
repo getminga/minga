@@ -141,7 +141,8 @@ extension MingaChromeSnapshot {
             acknowledgedQueryEditSeq: raw.acknowledged_query_edit_seq, modePrefix: MingaText.string(raw.mode_prefix),
             loadStatus: raw.load_status, loadMessage: MingaText.string(raw.load_message), empty: empty,
             listKeys: raw.list_keys, enterSelects: raw.enter_selects, items: items, keys: keys, hints: hints,
-            selectedItemID: raw.selected_item_id
+            selectedItemID: raw.selected_item_id, rowLayout: raw.row_layout, labelStyle: raw.label_style,
+            placeholder: MingaText.string(raw.placeholder)
         )
     }
 
@@ -312,6 +313,9 @@ public struct MingaPicker: Sendable, Equatable {
     public let keys: [MingaPickerKey]
     public let hints: [MingaKeyHint]
     public let selectedItemID: UInt32
+    public let rowLayout: UInt8
+    public let labelStyle: UInt8
+    public let placeholder: String
 }
 
 public struct MingaPickerItem: Sendable, Equatable {

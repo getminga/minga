@@ -40,6 +40,10 @@ defmodule MingaEditor.UI.Picker.JumpListSource do
   def opens_in_window?, do: true
 
   @impl true
+  @spec label_style() :: MingaEditor.UI.Picker.Source.label_style()
+  def label_style, do: :monospaced
+
+  @impl true
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(%Context{
         picker_ui: %{context: %{origin: origin, history: %JumpList{} = jump_list}},

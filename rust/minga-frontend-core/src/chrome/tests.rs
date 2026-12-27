@@ -4913,3 +4913,60 @@ fn popover_cards_isolate_extension_panels_and_clear_on_keyframe() {
     assert!(!cleared.is_open(SurfaceKind::Extension));
     assert_eq!(cleared.popover_card_count(PopoverCardSurface::Hover), 0);
 }
+
+#[test]
+fn picker_presentation_section_0x0b_defaults_and_overrides() {
+    use minga_wire::generated::enums::{GuiPickerLabelStyle, GuiPickerRowLayout};
+    use minga_wire::generated::messages::GuiPickerPickerPresentation;
+
+    let mut model = Model::new();
+    let base_picker = |presentation| {
+        Command::GuiPicker(GuiPicker {
+            header: Some(GuiPickerHeader {
+                visible: 1,
+                title: b"Options".to_vec(),
+                activation_generation: 1,
+                ..Default::default()
+            }),
+            query: Some(GuiPickerQuery {
+                generation: 1,
+                ..Default::default()
+            }),
+            picker_presentation: presentation,
+            ..Default::default()
+        })
+    };
+
+    // Omitted section 0x0B uses inline / proportional / "Filter…".
+    let default_chrome = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(1, vec![resident_window(1), base_picker(None)]),
+    )
+    .unwrap()
+    .chrome;
+    let default_p = default_chrome.picker().expect("picker open");
+    assert_eq!(default_p.row_layout, GuiPickerRowLayout::Inline);
+    assert_eq!(default_p.label_style, GuiPickerLabelStyle::Proportional);
+    assert_eq!(default_p.placeholder, "Filter…".as_bytes());
+
+    // Explicit section 0x0B propagates cleanly.
+    let custom_chrome = stage(
+        &mut model,
+        &default_chrome,
+        &delta(
+            2,
+            vec![base_picker(Some(GuiPickerPickerPresentation {
+                row_layout: GuiPickerRowLayout::AlignedValueRail,
+                label_style: GuiPickerLabelStyle::Monospaced,
+                placeholder: b"Filter options or values...".to_vec(),
+            }))],
+        ),
+    )
+    .unwrap()
+    .chrome;
+    let custom_p = custom_chrome.picker().expect("picker open");
+    assert_eq!(custom_p.row_layout, GuiPickerRowLayout::AlignedValueRail);
+    assert_eq!(custom_p.label_style, GuiPickerLabelStyle::Monospaced);
+    assert_eq!(custom_p.placeholder, b"Filter options or values...");
+}

@@ -406,5 +406,35 @@ defmodule MingaEditor.LspActions.CodeActionTest do
 
       assert picker_ui.source == MingaEditor.UI.Picker.CodeActionSource
     end
+
+    test "CodeActionSource groups by kind, uses preferred chip, and declares apply verb" do
+      assert CodeActionSource.row_layout() == :inline
+      assert CodeActionSource.label_style() == :proportional
+      assert CodeActionSource.placeholder() == "Filter actions…"
+      assert CodeActionSource.confirm_word() == "apply"
+
+      actions = [
+        %{"title" => "Organize aliases", "kind" => "source.organizeImports"},
+        %{"title" => "Extract helper", "kind" => "refactor.extract"},
+        %{"title" => "Prefix unused _", "kind" => "quickfix"},
+        %{"title" => "Alias Minga.Buffer", "kind" => "quickfix", "isPreferred" => true}
+      ]
+
+      ctx = Context.from_editor_state(stub_state(), %{actions: actions})
+      items = CodeActionSource.candidates(ctx)
+
+      assert Enum.map(items, & &1.group) == ["Quick Fixes", "Quick Fixes", "Refactor", "Source"]
+
+      assert Enum.map(items, & &1.label) == [
+               "Alias Minga.Buffer",
+               "Prefix unused _",
+               "Extract helper",
+               "Organize aliases"
+             ]
+
+      assert Enum.all?(items, &(&1.description == ""))
+      assert hd(items).status == MingaEditor.UI.Picker.Item.Status.new(:ready, "preferred")
+      assert Enum.at(items, 1).status == nil
+    end
   end
 end

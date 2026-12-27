@@ -12,12 +12,25 @@ defmodule MingaEditor.UI.Picker.ThemeSource do
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
+  alias MingaEditor.UI.Picker.Item.Status
 
   alias MingaEditor.UI.Theme
 
   @impl true
   @spec title() :: String.t()
   def title, do: "Theme"
+
+  @impl true
+  @spec row_layout() :: MingaEditor.UI.Picker.Source.row_layout()
+  def row_layout, do: :aligned_rail
+
+  @impl true
+  @spec label_style() :: MingaEditor.UI.Picker.Source.label_style()
+  def label_style, do: :proportional
+
+  @impl true
+  @spec placeholder() :: String.t()
+  def placeholder, do: "Filter themes…"
 
   @impl true
   @spec confirm_word() :: String.t()
@@ -29,11 +42,25 @@ defmodule MingaEditor.UI.Picker.ThemeSource do
 
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]
-  def candidates(_ctx) do
+  def candidates(ctx) do
+    current_name = current_theme_name(ctx)
+
     Theme.available()
-    |> Enum.sort()
     |> Enum.map(fn name ->
-      %Item{id: name, label: "󰏘 #{display_name(name)}", description: description(name)}
+      {group, family} = theme_metadata(name)
+      active? = name == current_name
+
+      %Item{
+        id: name,
+        label: "󰏘 #{display_name(name)}",
+        description: family,
+        group: group,
+        active: active?,
+        status: if(active?, do: Status.new(:neutral, "current"), else: nil)
+      }
+    end)
+    |> Enum.sort_by(fn %Item{id: name, group: group} ->
+      {if(group == "Dark", do: 0, else: 1), name}
     end)
   end
 
@@ -74,13 +101,33 @@ defmodule MingaEditor.UI.Picker.ThemeSource do
     |> Enum.map_join(" ", &String.capitalize/1)
   end
 
-  @spec description(atom()) :: String.t()
-  defp description(name) do
-    case name do
-      :astrodark -> "Dark, AstroNvim"
-      :catppuccin_frappe -> "Dark, Catppuccin family"
-      :catppuccin_latte -> "Light, Catppuccin family"
-      _ -> ""
-    end
+  @spec current_theme_name(term()) :: atom() | nil
+  defp current_theme_name(%Context{theme: %Theme{name: name}}) when is_atom(name), do: name
+  defp current_theme_name(_ctx), do: nil
+
+  @spec theme_metadata(atom()) :: {String.t(), String.t()}
+  defp theme_metadata(:astrodark), do: {"Dark", "AstroNvim"}
+  defp theme_metadata(:catppuccin_frappe), do: {"Dark", "Catppuccin"}
+  defp theme_metadata(:catppuccin_latte), do: {"Light", "Catppuccin"}
+
+  defp theme_metadata(name) do
+    group =
+      case Theme.get(name) do
+        {:ok, %Theme{editor: %{bg: bg}}} when is_integer(bg) ->
+          if light_color?(bg), do: "Light", else: "Dark"
+
+        _ ->
+          "Dark"
+      end
+
+    {group, ""}
+  end
+
+  @spec light_color?(non_neg_integer()) :: boolean()
+  defp light_color?(rgb) do
+    r = Bitwise.band(Bitwise.bsr(rgb, 16), 0xFF)
+    g = Bitwise.band(Bitwise.bsr(rgb, 8), 0xFF)
+    b = Bitwise.band(rgb, 0xFF)
+    0.299 * r + 0.587 * g + 0.114 * b >= 140.0
   end
 end

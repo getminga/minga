@@ -13,7 +13,9 @@ use gtk::subclass::prelude::*;
 use gtk::{gdk, gio, glib, graphene, pango};
 use gtk4 as gtk;
 use minga_model::design_tokens::{ColorRole, SpineState};
-use minga_wire::generated::enums::{PickerKeyPreview, PickerStatusTone};
+use minga_wire::generated::enums::{
+    GuiPickerLabelStyle, GuiPickerRowLayout, PickerKeyPreview, PickerStatusTone,
+};
 use minga_wire::generated::messages::{
     EmptyList, GuiPickerLoadStatus, KeyHint, PickerItem, PickerKey,
 };
@@ -56,29 +58,8 @@ const POPUP_SIDE_MARGIN_PX: i32 = 40;
 const DRAWER_DEFAULT_SHARE: f64 = metrics::list_drawer::DEFAULT_SHARE;
 const DRAWER_MIN_HEIGHT_PX: i32 = metrics::list_drawer::MINIMUM_HEIGHT_PX as i32;
 
-/// Titles that render item labels in monospace (`PickerOverlay.swift:482-503`).
-const MONOSPACED_PICKER_TITLES: &[&str] = &[
-    "Find file",
-    "Find File",
-    "Recent files",
-    "Remote files",
-    "Switch buffer",
-    "Switch buffer (all)",
-    "Search project",
-    "Search TODOs",
-    "Locations",
-    "Jump list",
-    "Document symbols",
-    "Workspace Symbols",
-    "Describe function",
-    "Diagnostics",
-    "Options",
-    "Agent changed files",
-    "Open source from completed step",
-    "Attach project file to Agent",
-    "Unsaved text",
-    "Retained tool output",
-];
+/// Default filter placeholder when the BEAM omits section `0x0B` (`picker_presentation`).
+pub const DEFAULT_PLACEHOLDER: &str = "Filter…";
 
 /// An edit recorded locally and sent as `picker_query_changed`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -258,20 +239,32 @@ fn grapheme_positions_to_byte_ranges(text: &str, positions: &HashSet<usize>) -> 
     ranges
 }
 
-/// Whether the row label uses monospace (`PickerOverlay.swift:505-510`).
+/// Whether the row label uses monospace from the BEAM-declared `label_style`.
 pub fn uses_monospaced_label(
-    title: &str,
-    item: &PickerItem,
+    label_style: GuiPickerLabelStyle,
     is_next_step: bool,
     is_drawer: bool,
 ) -> bool {
-    if is_next_step || is_drawer {
-        return false;
+    !is_next_step && !is_drawer && label_style == GuiPickerLabelStyle::Monospaced
+}
+
+/// Whether all non-empty item descriptions are short tabular `:line` tokens.
+pub fn has_line_number_rail(items: &[PickerItem]) -> bool {
+    let mut saw_any = false;
+    for item in items {
+        if item.description.is_empty() {
+            continue;
+        }
+        saw_any = true;
+        let text = checked_text(&item.description);
+        let Some(rest) = text.strip_prefix(':') else {
+            return false;
+        };
+        if rest.is_empty() || rest.len() > 7 || !rest.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
     }
-    if MONOSPACED_PICKER_TITLES.contains(&title) {
-        return true;
-    }
-    title == "Mixed Rows" && item.icon_color != 0
+    saw_any
 }
 
 /// Whether `item` has a visible status chip (`PickerState.swift:55-57`).
@@ -280,15 +273,22 @@ pub fn item_has_status(item: &PickerItem) -> bool {
 }
 
 /// Whether `item` stacks its description on a second line (`PickerState.swift:60-62`).
-pub fn item_stacks_description(item: &PickerItem, is_drawer: bool) -> bool {
-    !is_drawer && item_has_status(item) && !item.description.is_empty()
+pub fn item_stacks_description(
+    item: &PickerItem,
+    is_drawer: bool,
+    row_layout: GuiPickerRowLayout,
+) -> bool {
+    !is_drawer
+        && row_layout == GuiPickerRowLayout::Inline
+        && item_has_status(item)
+        && !item.description.is_empty()
 }
 
 /// Single-row height for `item` in popup or drawer presentation (`PickerOverlay.swift:467, 547-549`).
-pub fn item_row_height(item: &PickerItem, is_drawer: bool) -> i32 {
+pub fn item_row_height(item: &PickerItem, is_drawer: bool, row_layout: GuiPickerRowLayout) -> i32 {
     if is_drawer {
         DRAWER_ITEM_HEIGHT_PX
-    } else if item_stacks_description(item, false) {
+    } else if item_stacks_description(item, false, row_layout) {
         STACKED_ITEM_HEIGHT_PX
     } else {
         ITEM_HEIGHT_PX
@@ -341,11 +341,11 @@ pub fn drawer_header_height_at(items: &[PickerItem], index: usize) -> i32 {
 }
 
 /// Unclipped height of every popup row and header (`PickerOverlay.swift:630-636`).
-pub fn list_content_height(items: &[PickerItem]) -> i32 {
+pub fn list_content_height(items: &[PickerItem], row_layout: GuiPickerRowLayout) -> i32 {
     items
         .iter()
         .enumerate()
-        .map(|(i, item)| item_row_height(item, false) + header_height_at(items, i))
+        .map(|(i, item)| item_row_height(item, false, row_layout) + header_height_at(items, i))
         .sum()
 }
 
@@ -354,6 +354,7 @@ pub fn visible_popup_row_count(
     items: &[PickerItem],
     list_height: f64,
     selected_index: usize,
+    row_layout: GuiPickerRowLayout,
 ) -> u16 {
     if items.is_empty() || list_height <= 0.0 {
         return 0;
@@ -361,7 +362,7 @@ pub fn visible_popup_row_count(
     let selected = selected_index.min(items.len() - 1);
     let budget = list_height + 0.5;
     let row_cost = |idx: usize| -> f64 {
-        f64::from(item_row_height(&items[idx], false) + header_height_at(items, idx))
+        f64::from(item_row_height(&items[idx], false, row_layout) + header_height_at(items, idx))
     };
     let mut used = row_cost(selected);
     let mut count = 1usize;
@@ -1501,12 +1502,13 @@ impl PickerInner {
         ) {
             self.apply_authoritative_query(&adopted);
         }
+        let placeholder = checked_text(&picker.placeholder);
         self.query_entry.set_placeholder_text(if is_switcher {
             None
-        } else if title_raw.is_empty() {
-            Some("Search...")
+        } else if placeholder.is_empty() {
+            Some(DEFAULT_PLACEHOLDER)
         } else {
-            Some(title)
+            Some(placeholder.as_ref())
         });
 
         // Header / Search bar
@@ -1520,6 +1522,8 @@ impl PickerInner {
                 prev.header.title == picker.header.title
                     && prev.header.activation_generation == picker.header.activation_generation
                     && prev.header.list_revision == picker.header.list_revision
+                    && prev.row_layout == picker.row_layout
+                    && prev.label_style == picker.label_style
                     && prev.items == picker.items
                     && prev.empty == picker.empty
                     && prev.load_status == picker.load_status
@@ -1856,12 +1860,19 @@ impl PickerInner {
         let shows_active_column = picker.items.iter().any(|it| it.flags & FLAG_IS_ACTIVE != 0);
         let shows_annotation_column =
             !is_switcher && picker.items.iter().any(|it| !it.annotation.is_empty());
+        let shows_status_column = !is_switcher && picker.items.iter().any(item_has_status);
         let shows_icon_column = picker.items.iter().any(|it| {
             !split_leading_icon(checked_text(&it.label).as_ref())
                 .0
                 .is_empty()
         });
+        let line_number_rail = has_line_number_rail(&picker.items);
         let is_next_step = picker.empty.is_some();
+        let effective_layout = if is_switcher || is_next_step {
+            GuiPickerRowLayout::Inline
+        } else {
+            picker.row_layout
+        };
         let selected_idx = usize::from(picker.header.selected_index);
         let is_backdrop = self.host.state_flags().contains(gtk::StateFlags::BACKDROP);
         let colors = self.current_colors.get();
@@ -1881,14 +1892,17 @@ impl PickerInner {
             let meta = self.build_item_row(
                 item,
                 index,
-                title,
                 query_str.as_ref(),
                 is_selected,
                 is_next_step,
                 is_switcher,
+                effective_layout,
+                picker.label_style,
                 shows_active_column,
                 shows_annotation_column,
+                shows_status_column,
                 shows_icon_column,
+                line_number_rail,
                 is_backdrop,
                 colors,
                 gen_id,
@@ -2002,14 +2016,17 @@ impl PickerInner {
         &self,
         item: &PickerItem,
         index: usize,
-        title: &str,
         query: &str,
         is_selected: bool,
         is_next_step: bool,
         is_drawer: bool,
+        row_layout: GuiPickerRowLayout,
+        label_style: GuiPickerLabelStyle,
         shows_active_column: bool,
         shows_annotation_column: bool,
+        shows_status_column: bool,
         shows_icon_column: bool,
+        line_number_rail: bool,
         is_backdrop: bool,
         colors: (Rgb, Rgb, Rgb),
         activation_generation: u32,
@@ -2020,9 +2037,8 @@ impl PickerInner {
         let ann = checked_text(&item.annotation);
         let status = checked_text(&item.status);
         let has_status = item_has_status(item);
-        let stacks = item_stacks_description(item, is_drawer);
-        let is_commands = !is_drawer && !is_next_step && title == "Commands";
-        let mono_label = uses_monospaced_label(title, item, is_next_step, is_drawer);
+        let stacks = item_stacks_description(item, is_drawer, row_layout);
+        let mono_label = uses_monospaced_label(label_style, is_next_step, is_drawer);
         let is_active = item.flags & FLAG_IS_ACTIVE != 0;
         let is_available = activation_generation != 0 && item.activation_id != 0;
 
@@ -2049,7 +2065,7 @@ impl PickerInner {
 
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(if is_commands {
+            .spacing(if row_layout != GuiPickerRowLayout::Inline {
                 metrics::spacing::LG as i32
             } else {
                 metrics::spacing::SM as i32
@@ -2113,34 +2129,104 @@ impl PickerInner {
         } else {
             fuzzy_match_byte_ranges(desc.as_ref(), query)
         };
-        let desc_widget = if desc.is_empty() && !is_commands {
+        let is_aligned = row_layout != GuiPickerRowLayout::Inline;
+        let desc_widget = if desc.is_empty() && !is_aligned {
             None
         } else {
-            let ellipsize = if has_status || is_commands {
-                pango::EllipsizeMode::End
-            } else {
-                pango::EllipsizeMode::Start
+            let (classes, ellipsize, width, xalign, hexpand) = match row_layout {
+                GuiPickerRowLayout::AlignedValueRail => (
+                    vec!["monospace", "minga-text-body", "minga-picker-value-rail"],
+                    pango::EllipsizeMode::End,
+                    Some(144),
+                    0.0,
+                    false,
+                ),
+                GuiPickerRowLayout::AlignedRail if shows_active_column => (
+                    if mono_label {
+                        vec!["monospace", "minga-text-body", "minga-picker-desc"]
+                    } else {
+                        vec!["minga-text-body", "minga-picker-desc"]
+                    },
+                    if mono_label {
+                        pango::EllipsizeMode::Start
+                    } else {
+                        pango::EllipsizeMode::End
+                    },
+                    None,
+                    0.0,
+                    true,
+                ),
+                GuiPickerRowLayout::AlignedRail if mono_label && line_number_rail => (
+                    vec![
+                        "monospace",
+                        "minga-text-body",
+                        "minga-picker-desc",
+                        "minga-picker-tabular-rail",
+                    ],
+                    pango::EllipsizeMode::End,
+                    Some(60),
+                    1.0,
+                    false,
+                ),
+                GuiPickerRowLayout::AlignedRail => (
+                    if mono_label {
+                        vec![
+                            "monospace",
+                            "minga-text-body",
+                            "minga-picker-desc",
+                            "minga-picker-tabular-rail",
+                        ]
+                    } else {
+                        vec!["monospace", "minga-text-body", "minga-picker-desc"]
+                    },
+                    if mono_label {
+                        pango::EllipsizeMode::Start
+                    } else {
+                        pango::EllipsizeMode::End
+                    },
+                    Some(if mono_label { 220 } else { 185 }),
+                    0.0,
+                    false,
+                ),
+                GuiPickerRowLayout::Inline => (
+                    vec!["minga-text-body", "minga-picker-desc"],
+                    if has_status {
+                        pango::EllipsizeMode::End
+                    } else {
+                        pango::EllipsizeMode::Start
+                    },
+                    None,
+                    0.0,
+                    true,
+                ),
             };
             let lbl = gtk::Label::builder()
                 .label(desc.as_ref())
-                .xalign(0.0)
-                .hexpand(!is_commands)
+                .xalign(xalign)
+                .hexpand(hexpand)
                 .single_line_mode(true)
                 .ellipsize(ellipsize)
-                .css_classes(if is_commands {
-                    vec!["monospace", "minga-text-small", "minga-picker-desc"]
-                } else {
-                    vec!["minga-text-body", "minga-picker-desc"]
-                })
+                .css_classes(classes)
                 .build();
-            if is_commands {
-                lbl.set_width_request(185);
+            if let Some(w) = width {
+                lbl.set_width_request(w);
             }
             lbl.set_attributes(build_highlight_attrs(&desc_ranges, is_backdrop, colors).as_ref());
             Some(lbl)
         };
 
-        let ann_widget = if ann.is_empty() && !shows_annotation_column {
+        let ann_widget = if row_layout == GuiPickerRowLayout::AlignedValueRail {
+            let lbl = gtk::Label::builder()
+                .label(ann.as_ref())
+                .xalign(0.0)
+                .hexpand(true)
+                .single_line_mode(true)
+                .ellipsize(pango::EllipsizeMode::End)
+                .valign(gtk::Align::Center)
+                .css_classes(["minga-text-body", "minga-picker-desc"])
+                .build();
+            Some(lbl)
+        } else if ann.is_empty() && !shows_annotation_column {
             None
         } else {
             let mut classes = vec!["monospace", "minga-text-small", "minga-picker-annotation"];
@@ -2194,14 +2280,44 @@ impl PickerInner {
                 vbox.append(d);
             }
             content.append(&vbox);
-        } else if is_commands {
-            label_widget.set_hexpand(true);
+        } else if row_layout == GuiPickerRowLayout::AlignedValueRail {
+            label_widget.set_width_request(148);
+            label_widget.set_hexpand(false);
             content.append(&label_widget);
             if let Some(d) = &desc_widget {
                 content.append(d);
             }
             if let Some(a) = &ann_widget {
                 content.append(a);
+            }
+            if shows_status_column {
+                let slot = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Horizontal)
+                    .halign(gtk::Align::End)
+                    .valign(gtk::Align::Center)
+                    .width_request(68)
+                    .build();
+                if let Some(c) = &chip_widget {
+                    slot.append(c);
+                }
+                content.append(&slot);
+            }
+        } else if row_layout == GuiPickerRowLayout::AlignedRail {
+            if shows_active_column {
+                label_widget.set_width_request(190);
+                label_widget.set_hexpand(false);
+            } else {
+                label_widget.set_hexpand(true);
+            }
+            content.append(&label_widget);
+            if let Some(d) = &desc_widget {
+                content.append(d);
+            }
+            if let Some(a) = &ann_widget {
+                content.append(a);
+            }
+            if let Some(c) = &chip_widget {
+                content.append(c);
             }
         } else {
             content.append(&label_widget);
@@ -2499,10 +2615,16 @@ impl PickerInner {
             visible_drawer_rows(&picker.items, vadj.value(), viewport_h)
         } else {
             let list_h = f64::from(self.list_scroll.max_content_height().max(1));
+            let row_layout = if picker.empty.is_some() {
+                GuiPickerRowLayout::Inline
+            } else {
+                picker.row_layout
+            };
             visible_popup_row_count(
                 &picker.items,
                 list_h,
                 usize::from(picker.header.selected_index),
+                row_layout,
             )
         };
         if rows == 0 {
@@ -2962,7 +3084,10 @@ mod tests {
     fn visible_popup_and_drawer_row_counts_respect_headers_and_height() {
         let items: Vec<PickerItem> = (0..10).map(|i| item(&format!("f{i}.ex"))).collect();
         // 5 * 25 = 125 <= 140.5 < 6 * 25 = 150
-        assert_eq!(visible_popup_row_count(&items, 140.0, 5), 5);
+        assert_eq!(
+            visible_popup_row_count(&items, 140.0, 5, GuiPickerRowLayout::Inline),
+            5
+        );
         // 32 px rows + 2 px gaps: 3 rows = 32 + 2 + 32 + 2 + 32 = 100 px
         assert_eq!(visible_drawer_rows(&items, 0.0, 100.0), 3);
     }
@@ -3053,5 +3178,54 @@ mod tests {
             ),
             QueryKeyDecision::DeleteWordBackward
         );
+    }
+
+    #[test]
+    fn presentation_helpers_follow_declarative_metadata() {
+        assert!(uses_monospaced_label(
+            GuiPickerLabelStyle::Monospaced,
+            false,
+            false
+        ));
+        assert!(!uses_monospaced_label(
+            GuiPickerLabelStyle::Monospaced,
+            true,
+            false
+        ));
+        assert!(!uses_monospaced_label(
+            GuiPickerLabelStyle::Monospaced,
+            false,
+            true
+        ));
+        assert!(!uses_monospaced_label(
+            GuiPickerLabelStyle::Proportional,
+            false,
+            false
+        ));
+
+        let mut sym = item("ƒ open_result");
+        sym.description = b":109".to_vec();
+        assert!(has_line_number_rail(&[sym]));
+
+        let mut opt = item("tab_width");
+        opt.description = b"2".to_vec();
+        opt.status = b"modified".to_vec();
+        opt.status_tone = PickerStatusTone::Warn;
+        assert!(!has_line_number_rail(&[opt.clone()]));
+        assert!(item_stacks_description(
+            &opt,
+            false,
+            GuiPickerRowLayout::Inline
+        ));
+        assert!(!item_stacks_description(
+            &opt,
+            false,
+            GuiPickerRowLayout::AlignedValueRail
+        ));
+        assert!(!item_stacks_description(
+            &opt,
+            false,
+            GuiPickerRowLayout::AlignedRail
+        ));
     }
 }

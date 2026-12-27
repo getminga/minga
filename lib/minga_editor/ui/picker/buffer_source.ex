@@ -12,6 +12,7 @@ defmodule MingaEditor.UI.Picker.BufferSource do
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Empty
   alias MingaEditor.UI.Picker.Item
+  alias MingaEditor.UI.Picker.Item.Status
   alias MingaEditor.UI.Picker.SwitcherNextSteps
 
   alias Minga.Buffer
@@ -28,6 +29,18 @@ defmodule MingaEditor.UI.Picker.BufferSource do
   @impl true
   @spec title() :: String.t()
   def title, do: "Switch buffer"
+
+  @impl true
+  @spec row_layout() :: MingaEditor.UI.Picker.Source.row_layout()
+  def row_layout, do: :aligned_rail
+
+  @impl true
+  @spec label_style() :: MingaEditor.UI.Picker.Source.label_style()
+  def label_style, do: :monospaced
+
+  @impl true
+  @spec placeholder() :: String.t()
+  def placeholder, do: "Filter buffers…"
 
   @impl true
   @spec confirm_word() :: String.t()
@@ -55,19 +68,24 @@ defmodule MingaEditor.UI.Picker.BufferSource do
     Defaults to `false`.
   """
   @spec build_candidates(Context.t(), keyword()) :: [Item.t()]
-  def build_candidates(%Context{buffers: buffers_state, retained_files: retained}, opts \\ []) do
+  def build_candidates(
+        %Context{buffers: buffers_state, retained_files: retained, project_root: project_root},
+        opts \\ []
+      ) do
     buffers = listed_pids(buffers_state.list, retained)
     include_special = Keyword.get(opts, :include_special, false)
+    active_buf = buffers_state.active
+    root = project_root || Minga.Project.root()
 
     listed =
       for pid <- buffers,
           info = read_listing_info(pid),
           listed?(info, include_special) do
-        format_candidate(pid, {:buffer, pid}, info)
+        format_candidate(pid, {:buffer, pid}, info, active_buf, root)
       end
 
     if include_special do
-      listed ++ extra_special_buffers(buffers_state)
+      listed ++ extra_special_buffers(buffers_state, root)
     else
       listed
     end
@@ -85,14 +103,14 @@ defmodule MingaEditor.UI.Picker.BufferSource do
   its listing metadata can be read. The `{:pid, pid}` key distinguishes it from
   registered `{:buffer, pid}` items.
   """
-  @spec extra_special_buffers(Buffers.t()) :: [Item.t()]
-  def extra_special_buffers(%Buffers{list: list}) do
+  @spec extra_special_buffers(Buffers.t(), String.t() | nil) :: [Item.t()]
+  def extra_special_buffers(%Buffers{list: list, active: active_buf}, root \\ nil) do
     pid = Minga.Log.MessagesBuffer.pid()
 
     if is_pid(pid) and not Enum.member?(list, pid) do
       case read_listing_info(pid) do
         nil -> []
-        info -> [format_candidate(pid, {:pid, pid}, info)]
+        info -> [format_candidate(pid, {:pid, pid}, info, active_buf, root)]
       end
     else
       []
@@ -325,20 +343,60 @@ defmodule MingaEditor.UI.Picker.BufferSource do
   defp special_name?(nil), do: false
   defp special_name?(name), do: String.match?(name, ~r/^\*.+\*$/)
 
-  @spec format_candidate(pid(), term(), Buffer.listing_info()) :: Item.t()
-  defp format_candidate(pid, key, info) do
+  @spec format_candidate(
+          pid(),
+          term(),
+          Buffer.listing_info(),
+          pid() | nil,
+          String.t() | nil
+        ) :: Item.t()
+  defp format_candidate(pid, key, info, active_buf, root) do
     name = info.name || Path.basename(info.file_path || "[no file]")
     {icon, color} = Devicon.icon_and_color(info.filetype)
-    desc = info.file_path || content_preview(pid)
-    dirty = if info.dirty, do: " [+]", else: ""
-    ro = if info.read_only, do: " [RO]", else: ""
+    desc = buffer_location(pid, info.file_path, root)
 
     %Item{
       id: key,
-      label: "#{icon} #{name}#{dirty}#{ro}",
+      label: "#{icon} #{name}",
       description: desc,
-      icon_color: color
+      icon_color: color,
+      active: pid == active_buf,
+      status: buffer_status(info.dirty, info.read_only)
     }
+  end
+
+  @spec buffer_status(boolean(), boolean()) :: Status.t() | nil
+  defp buffer_status(true, true), do: Status.new(:warn, "modified · read-only")
+  defp buffer_status(true, false), do: Status.new(:warn, "modified")
+  defp buffer_status(false, true), do: Status.new(:neutral, "read-only")
+  defp buffer_status(false, false), do: nil
+
+  @spec buffer_location(pid(), String.t() | nil, String.t() | nil) :: String.t()
+  defp buffer_location(pid, nil, _root), do: content_preview(pid)
+
+  defp buffer_location(_pid, file_path, root) when is_binary(root) and root != "" do
+    expanded_root = Path.expand(root)
+    expanded_path = Path.expand(file_path)
+
+    if String.starts_with?(expanded_path, expanded_root <> "/") do
+      case Path.dirname(Path.relative_to(expanded_path, expanded_root)) do
+        "." -> "./"
+        dir -> "#{dir}/"
+      end
+    else
+      parent_dir(file_path)
+    end
+  end
+
+  defp buffer_location(_pid, file_path, _root), do: parent_dir(file_path)
+
+  @spec parent_dir(String.t()) :: String.t()
+  defp parent_dir(file_path) do
+    case Path.dirname(file_path) do
+      "." -> "./"
+      "/" -> "/"
+      dir -> "#{dir}/"
+    end
   end
 
   # First non-blank line of a pathless buffer, truncated for the picker's

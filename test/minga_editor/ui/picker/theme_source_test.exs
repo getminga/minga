@@ -12,9 +12,13 @@ defmodule MingaEditor.UI.Picker.ThemeSourceTest do
 
   import MingaEditor.RenderPipeline.TestHelpers
 
-  describe "title/0" do
-    test "returns Theme" do
+  describe "title/0 and presentation callbacks" do
+    test "returns Theme with aligned metadata" do
       assert ThemeSource.title() == "Theme"
+      assert ThemeSource.row_layout() == :aligned_rail
+      assert ThemeSource.label_style() == :proportional
+      assert ThemeSource.placeholder() == "Filter themes…"
+      assert ThemeSource.confirm_word() == "apply"
     end
   end
 
@@ -30,22 +34,44 @@ defmodule MingaEditor.UI.Picker.ThemeSourceTest do
       assert Enum.count(items) >= 4
     end
 
-    test "items are sorted alphabetically by name" do
+    test "items are grouped Dark then Light and sorted alphabetically within each group" do
       items = ThemeSource.candidates(%{})
-      names = Enum.map(items, fn %Item{id: name} -> name end)
-      assert names == Enum.sort(names)
+      groups = items |> Enum.map(& &1.group) |> Enum.dedup()
+      assert groups == ["Dark", "Light"]
+
+      for group <- groups do
+        names = items |> Enum.filter(&(&1.group == group)) |> Enum.map(& &1.id)
+        assert names == Enum.sort(names)
+      end
     end
 
-    test "each item has a human-readable label" do
+    test "each item has a human-readable label and family rail" do
       items = ThemeSource.candidates(%{})
-      %Item{label: label} = Enum.find(items, fn %Item{id: n} -> n == :catppuccin_frappe end)
-      assert label == "󰏘 Catppuccin Frappe"
+      frappe = Enum.find(items, fn %Item{id: n} -> n == :catppuccin_frappe end)
+      assert frappe.label == "󰏘 Catppuccin Frappe"
+      assert frappe.group == "Dark"
+      assert frappe.description == "Catppuccin"
+
+      latte = Enum.find(items, fn %Item{id: n} -> n == :catppuccin_latte end)
+      assert latte.group == "Light"
+      assert latte.description == "Catppuccin"
     end
 
-    test "each item has a description with dark/light classification" do
-      items = ThemeSource.candidates(%{})
-      %Item{description: desc} = Enum.find(items, fn %Item{id: n} -> n == :catppuccin_latte end)
-      assert desc =~ "Light"
+    test "marks the active theme with active flag and current status chip" do
+      ctx =
+        MingaEditor.UI.Picker.Context.from_editor_state(
+          base_state()
+          |> EditorState.apply_theme(Theme.get!(:catppuccin_frappe))
+        )
+
+      items = ThemeSource.candidates(ctx)
+      frappe = Enum.find(items, &(&1.id == :catppuccin_frappe))
+      astro = Enum.find(items, &(&1.id == :astrodark))
+
+      assert frappe.active == true
+      assert frappe.status == MingaEditor.UI.Picker.Item.Status.new(:neutral, "current")
+      assert astro.active == false
+      assert astro.status == nil
     end
   end
 

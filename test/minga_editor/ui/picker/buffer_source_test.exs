@@ -96,9 +96,10 @@ defmodule MingaEditor.UI.Picker.BufferSourceTest do
     end
 
     @tag :tmp_dir
-    test "a named file buffer uses its name, its file path, and ordered status suffixes", %{
-      tmp_dir: dir
-    } do
+    test "a named file buffer uses clean name, active flag, status chip, and relative directory",
+         %{
+           tmp_dir: dir
+         } do
       path = Path.join(dir, "example.ex")
       File.write!(path, "code")
       buf = start_buffer(file_path: path, buffer_name: "Logical name", filetype: :elixir)
@@ -115,10 +116,31 @@ defmodule MingaEditor.UI.Picker.BufferSourceTest do
              }
 
       {icon, color} = Devicon.icon_and_color(:elixir)
-      label = "#{icon} Logical name [+] [RO]"
+      label = "#{icon} Logical name"
 
-      assert [%Item{id: {:buffer, ^buf}, label: ^label, description: ^path, icon_color: ^color}] =
-               BufferSource.candidates(fake_state([buf]))
+      ctx = %{
+        fake_state([buf])
+        | buffers: %Buffers{list: [buf], active: buf, active_index: 0},
+          project_root: dir
+      }
+
+      status = MingaEditor.UI.Picker.Item.Status.new(:warn, "modified · read-only")
+
+      assert [
+               %Item{
+                 id: {:buffer, ^buf},
+                 label: ^label,
+                 description: "./",
+                 icon_color: ^color,
+                 active: true,
+                 status: ^status
+               }
+             ] = BufferSource.candidates(ctx)
+
+      assert BufferSource.row_layout() == :aligned_rail
+      assert BufferSource.label_style() == :monospaced
+      assert BufferSource.placeholder() == "Filter buffers…"
+      assert BufferSource.confirm_word() == "switch"
     end
 
     @tag :tmp_dir
@@ -133,14 +155,15 @@ defmodule MingaEditor.UI.Picker.BufferSourceTest do
       buffers = [file, hidden, scratch]
       {icon, _color} = Devicon.icon_and_color(:elixir)
       file_label = "#{icon} unnamed.ex"
+      ctx = %{fake_state(buffers) | project_root: dir}
 
       for pid <- buffers, do: :erlang.trace(pid, true, [:receive, {:tracer, self()}])
 
       try do
         assert [
-                 %Item{id: {:buffer, ^file}, label: ^file_label, description: ^path},
+                 %Item{id: {:buffer, ^file}, label: ^file_label, description: "./"},
                  %Item{id: {:buffer, ^scratch}, description: "visible preview"}
-               ] = BufferSource.candidates(fake_state(buffers))
+               ] = BufferSource.candidates(ctx)
 
         for pid <- buffers do
           delivery_ref = :erlang.trace_delivered(pid)
@@ -203,14 +226,13 @@ defmodule MingaEditor.UI.Picker.BufferSourceTest do
       assert candidates == []
     end
 
-    test "labels dirty buffers" do
+    test "marks dirty buffers with a semantic modified status chip" do
       buf = start_buffer(content: "clean")
       Buffer.insert_text(buf, "x")
 
-      candidates = BufferSource.candidates(fake_state([buf]))
-      labels = Enum.map(candidates, fn %Item{label: label} -> label end)
-
-      assert Enum.any?(labels, &String.contains?(&1, "[+]"))
+      [item] = BufferSource.candidates(fake_state([buf]))
+      refute String.contains?(item.label, "[+]")
+      assert item.status == MingaEditor.UI.Picker.Item.Status.new(:warn, "modified")
     end
   end
 
@@ -307,8 +329,12 @@ defmodule MingaEditor.UI.Picker.BufferSourceTest do
   end
 
   describe "BufferAllSource delegates correctly" do
-    test "title indicates all buffers" do
+    test "title indicates all buffers with aligned metadata" do
       assert BufferAllSource.title() == "Switch buffer (all)"
+      assert BufferAllSource.row_layout() == :aligned_rail
+      assert BufferAllSource.label_style() == :monospaced
+      assert BufferAllSource.placeholder() == "Filter buffers…"
+      assert BufferAllSource.confirm_word() == "switch"
     end
 
     test "preview is enabled" do
