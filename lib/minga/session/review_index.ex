@@ -111,10 +111,18 @@ defmodule Minga.Session.ReviewIndex do
   """
   @spec version(String.t(), [option()]) :: version() | nil
   def version(root, opts \\ []) when is_binary(root) do
-    case lookup(key(root), opts) do
+    case lookup_path(root, opts) do
       {_pid, table} -> safe_lookup_element(table, 2, nil)
       nil -> nil
     end
+  end
+
+  @doc "True when any review index is registered."
+  @spec any_running?(atom()) :: boolean()
+  def any_running?(registry \\ @registry) when is_atom(registry) do
+    Registry.count(registry) > 0
+  rescue
+    ArgumentError -> false
   end
 
   @doc """
@@ -124,7 +132,7 @@ defmodule Minga.Session.ReviewIndex do
   """
   @spec files(String.t(), [option()]) :: [String.t()]
   def files(root, opts \\ []) when is_binary(root) do
-    case lookup(key(root), opts) do
+    case lookup_path(root, opts) do
       {_pid, table} -> safe_lookup_element(table, 3, [])
       nil -> []
     end
@@ -133,7 +141,7 @@ defmodule Minga.Session.ReviewIndex do
   @doc "How many files of the project at `root` hold unreviewed Minga changes. Zero when no index runs for `root`."
   @spec count(String.t(), [option()]) :: non_neg_integer()
   def count(root, opts \\ []) when is_binary(root) do
-    case lookup(key(root), opts) do
+    case lookup_path(root, opts) do
       {_pid, table} -> safe_lookup_element(table, 4, 0)
       nil -> 0
     end
@@ -162,6 +170,18 @@ defmodule Minga.Session.ReviewIndex do
       {_pid, _table} -> path
       nil when path == "/" -> nil
       nil -> find_root(Path.dirname(path))
+    end
+  end
+
+  @spec lookup_path(String.t(), [option()]) :: {pid(), :ets.tid()} | nil
+  defp lookup_path(root, opts) do
+    registry = Keyword.get(opts, :registry, @registry)
+
+    if any_running?(registry) do
+      case Registry.lookup(registry, key(root)) do
+        [{pid, table}] -> {pid, table}
+        [] -> nil
+      end
     end
   end
 

@@ -356,25 +356,40 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
 
   @spec review_index_versions(EditorState.t()) :: %{String.t() => store_version()}
   defp review_index_versions(%EditorState{} = state) do
-    project_root = MingaEditor.Session.State.project_root(state.workspace)
+    if ReviewIndex.any_running?() do
+      project_root = MingaEditor.Session.State.project_root(state.workspace)
 
-    launchpad_roots =
       case state.workspace.launchpad do
-        %Launchpad{root: root, canonical_root: canonical_root} -> [root, canonical_root]
-        _other -> []
-      end
+        %Launchpad{root: root, canonical_root: canonical_root} ->
+          %{}
+          |> put_review_index_version(project_root)
+          |> put_review_index_version(root)
+          |> put_review_index_version(canonical_root)
 
-    [project_root | launchpad_roots]
-    |> Enum.filter(&is_binary/1)
-    |> Enum.map(&Path.expand/1)
-    |> Enum.uniq()
-    |> Enum.reduce(%{}, fn root, acc ->
-      case ReviewIndex.version(root) do
-        nil -> acc
-        version -> Map.put(acc, root, version)
+        _other ->
+          put_review_index_version(%{}, project_root)
       end
-    end)
+    else
+      %{}
+    end
   end
+
+  @spec put_review_index_version(%{String.t() => store_version()}, String.t() | nil) ::
+          %{String.t() => store_version()}
+  defp put_review_index_version(acc, root) when is_binary(root) do
+    expanded = Path.expand(root)
+
+    if Map.has_key?(acc, expanded) do
+      acc
+    else
+      case ReviewIndex.version(expanded) do
+        nil -> acc
+        version -> Map.put(acc, expanded, version)
+      end
+    end
+  end
+
+  defp put_review_index_version(acc, _root), do: acc
 
   # The macOS app always tells ⌃↩ from ↩; a terminal does only with the Kitty keyboard protocol.
   @spec ctrl_enter?(MingaEditor.State.Frontend.t()) :: boolean()

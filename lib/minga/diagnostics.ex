@@ -46,6 +46,9 @@ defmodule Minga.Diagnostics do
   alias Minga.Diagnostics.Diagnostic
   alias Minga.LSP.SyncServer
 
+  @default_table :"#{__MODULE__}_ets"
+  @default_version_key {__MODULE__, @default_table}
+
   @typedoc "A named producer, or a language server instance whose publications expire when its process exits."
   @type source :: atom() | {atom(), pid()}
 
@@ -184,7 +187,10 @@ defmodule Minga.Diagnostics do
   @doc "Returns the table-level `{epoch, rev}` version in `O(1)` without copying diagnostic payloads, or `nil` if unavailable."
   @spec version(GenServer.server()) :: version() | nil
   def version(server \\ __MODULE__) do
-    case :persistent_term.get({__MODULE__, table_name(server)}, nil) do
+    key =
+      if server == __MODULE__, do: @default_version_key, else: {__MODULE__, table_name(server)}
+
+    case :persistent_term.get(key, nil) do
       {_uri_index, _published, _lines, version_table} ->
         :ets.lookup_element(version_table, :global_version, 2, nil)
 
@@ -801,6 +807,7 @@ defmodule Minga.Diagnostics do
   end
 
   @spec table_name(GenServer.server()) :: atom()
+  defp table_name(__MODULE__), do: @default_table
   defp table_name(name) when is_atom(name), do: :"#{name}_ets"
   defp table_name(pid) when is_pid(pid), do: GenServer.call(pid, :table_name)
 end
