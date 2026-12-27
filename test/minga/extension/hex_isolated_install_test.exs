@@ -21,7 +21,7 @@ defmodule Minga.Extension.HexIsolatedInstallTest do
     %{root: root, install_dir: Path.join(root, "install")}
   end
 
-  test "installs a package outside the Mix project and admits it through the Hex source path",
+  test "builds and records a Hex package that stays admitted until Minga restarts",
        %{root: root, install_dir: install_dir} do
     suffix = System.unique_integer([:positive])
     app = :"hex_iso_ext_#{suffix}"
@@ -44,43 +44,47 @@ defmodule Minga.Extension.HexIsolatedInstallTest do
       """)
 
     host_extension_beam = :code.which(Minga.Extension)
-
-    assert {:ok, ebins} =
-             HexIsolatedInstall.install([{app, ">= 0.0.0", path: package}], [app],
-               install_dir: install_dir
-             )
-
-    on_exit(fn -> Enum.each(ebins, &Code.delete_path/1) end)
-
-    assert Enum.any?(ebins, &String.ends_with?(&1, "/#{app}/ebin"))
-    assert Enum.all?(ebins, &String.starts_with?(&1, install_dir <> "/"))
-
-    # The SDK detects the host modules on the child's code path and compiles no stubs.
-    assert [sdk_ebin] = Path.wildcard(Path.join(install_dir, "*/*/_build/*/lib/minga_sdk/ebin"))
-    assert Path.wildcard(Path.join(sdk_ebin, "*.beam")) == []
-    assert :code.which(Minga.Extension) == host_extension_beam
-
-    admission = start_admission()
-    entry = %Entry{source: {:hex, %{package: "#{app}", version: nil, app: app}}}
-
-    assert {:ok, artifact} = Source.prepare(app, entry, artifact_admission: admission)
-    assert artifact.module == module
-    assert List.to_string(:code.which(module)) =~ install_dir
-  end
-
-  test "a completed install is recorded as admitted where the cache looks for it",
-       %{root: root, install_dir: install_dir} do
-    suffix = System.unique_integer([:positive])
-    app = :"hex_iso_recorded_#{suffix}"
-    package = write_package(root, app, "defmodule HexIsoRecorded#{suffix} do\nend\n")
     deps = [{app, ">= 0.0.0", path: package}]
 
     assert {:ok, ebins} = HexIsolatedInstall.install(deps, [app], install_dir: install_dir)
     on_exit(fn -> Enum.each(ebins, &Code.delete_path/1) end)
 
     project_dir = HexIsolatedInstall.project_dir(install_dir, deps)
-    assert Path.join([project_dir, "_build", "dev", "lib", "#{app}", "ebin"]) in ebins
+    first = Path.join([project_dir, "_build", "dev", "lib", "#{app}", "ebin"])
+    assert first in ebins
+    assert Enum.all?(ebins, &String.starts_with?(&1, install_dir <> "/"))
     assert HexIsolatedInstall.installed?(deps, [app], install_dir: install_dir)
+
+    # The SDK detects the host modules on the child's code path and compiles no stubs.
+    assert [sdk_ebin] = Path.wildcard(Path.join(install_dir, "*/*/_build/*/lib/minga_sdk/ebin"))
+    assert Path.wildcard(Path.join(sdk_ebin, "*.beam")) == []
+    assert :code.which(Minga.Extension) == host_extension_beam
+
+    # Version selection must keep the admitted build even before the application starts.
+    refute List.keymember?(Application.started_applications(), app, 0)
+    same = copy_ebin(first, install_dir, app, "same")
+    assert {:ok, []} = HexIsolatedInstall.admit_ebins([same], install_dir, [app])
+
+    newer = copy_ebin(first, install_dir, app, "newer")
+    app_file = Path.join(newer, "#{app}.app")
+    assert {:ok, [{:application, ^app, properties}]} = :file.consult(app_file)
+    properties = Keyword.replace!(properties, :vsn, ~c"0.2.0")
+    File.write!(app_file, :io_lib.format("~tp.~n", [{:application, app, properties}]))
+
+    assert {:error, message} = HexIsolatedInstall.admit_ebins([newer], install_dir, [app])
+    assert message =~ "restart Minga to switch :#{app} from 0.1.0 to 0.2.0"
+    assert List.to_string(:code.which(module)) =~ first
+
+    assert [^first] =
+             :code.get_path()
+             |> Enum.map(&List.to_string/1)
+             |> Enum.filter(&String.ends_with?(&1, "/#{app}/ebin"))
+
+    admission = start_admission()
+    entry = %Entry{source: {:hex, %{package: "#{app}", version: nil, app: app}}}
+    assert {:ok, artifact} = Source.prepare(app, entry, artifact_admission: admission)
+    assert artifact.module == module
+    assert List.to_string(:code.which(module)) =~ first
   end
 
   test "refuses a dependency that would shadow a host module and adds no code path",
@@ -192,45 +196,6 @@ defmodule Minga.Extension.HexIsolatedInstallTest do
            }
   end
 
-  test "a later install in this VM keeps the same version and refuses a different one",
-       %{root: root, install_dir: install_dir} do
-    suffix = System.unique_integer([:positive])
-    app = :"hex_iso_version_#{suffix}"
-    module = Module.concat([:"HexIsoVersion#{suffix}"])
-    source = "defmodule #{inspect(module)} do\n  def version, do: 1\nend\n"
-    package = write_package(root, app, source, version: "0.1.0")
-
-    assert {:ok, ebins} =
-             HexIsolatedInstall.install([{app, ">= 0.0.0", path: package}], [app],
-               install_dir: install_dir
-             )
-
-    on_exit(fn -> Enum.each(ebins, &Code.delete_path/1) end)
-
-    assert first = Enum.find(ebins, &String.ends_with?(&1, "/#{app}/ebin"))
-
-    # Version selection happens on the host after Mix reports build paths. Use the real installed
-    # artifacts in two distinct build directories without booting Mix again for the comparison.
-    same = copy_ebin(first, install_dir, app, "same")
-    assert {:ok, []} = HexIsolatedInstall.admit_ebins([same], install_dir, [app])
-
-    newer = copy_ebin(first, install_dir, app, "newer")
-    app_file = Path.join(newer, "#{app}.app")
-    assert {:ok, [{:application, ^app, properties}]} = :file.consult(app_file)
-    properties = Keyword.replace!(properties, :vsn, ~c"0.2.0")
-    File.write!(app_file, :io_lib.format("~tp.~n", [{:application, app, properties}]))
-
-    assert {:error, message} = HexIsolatedInstall.admit_ebins([newer], install_dir, [app])
-
-    assert message =~ "restart Minga to switch :#{app} from 0.1.0 to 0.2.0"
-    assert List.to_string(:code.which(module)) =~ first
-
-    assert [^first] =
-             :code.get_path()
-             |> Enum.map(&List.to_string/1)
-             |> Enum.filter(&String.ends_with?(&1, "/#{app}/ebin"))
-  end
-
   defp copy_ebin(source, install_dir, app, build) do
     target = Path.join([install_dir, "fixture", build, "_build", "prod", "lib", "#{app}", "ebin"])
     File.mkdir_p!(Path.dirname(target))
@@ -238,23 +203,16 @@ defmodule Minga.Extension.HexIsolatedInstallTest do
     target
   end
 
-  defp write_package(root, app, source, opts \\ []) do
+  defp write_package(root, app, source) do
     dir = Path.join(root, Atom.to_string(app))
     File.mkdir_p!(Path.join(dir, "lib"))
-    version = Keyword.get(opts, :version, "0.1.0")
-
-    deps =
-      Enum.join(
-        ["{:minga_sdk, path: #{inspect(@sdk_path)}}" | Keyword.get(opts, :deps, [])],
-        ", "
-      )
 
     File.write!(Path.join(dir, "mix.exs"), """
     defmodule #{Macro.camelize(Atom.to_string(app))}.MixProject do
       use Mix.Project
 
       def project do
-        [app: #{inspect(app)}, version: #{inspect(version)}, deps: [#{deps}]]
+        [app: #{inspect(app)}, version: "0.1.0", deps: [{:minga_sdk, path: #{inspect(@sdk_path)}}]]
       end
 
       def application, do: [extra_applications: [:logger]]

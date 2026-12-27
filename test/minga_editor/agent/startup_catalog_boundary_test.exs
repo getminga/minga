@@ -140,19 +140,31 @@ defmodule MingaEditor.Agent.StartupCatalogBoundaryTest do
     assert_receive {:start_requested, ^manager, _opts}
   end
 
-  for {description, change} <- [
-        {"keeps the surviving source folder after the split closes", :unchanged},
-        {"refuses a symlink redirected to another directory", :symlink},
-        {"refuses a different directory at the original path", :replaced}
-      ] do
-    test "a deferred conversation #{description}", do: assert_deferred_folder(unquote(change))
-  end
+  @typep folder_change :: :unchanged | :symlink | :replaced
+  @typep deferred_folder :: %{
+           change: folder_change(),
+           state: MingaEditor.State.t(),
+           id: String.t(),
+           folder: Path.t(),
+           manager: pid(),
+           scheduler: pid()
+         }
 
-  @spec assert_deferred_folder(:unchanged | :symlink | :replaced) :: term()
-  defp assert_deferred_folder(change) do
+  test "deferred conversations share a cold load but start only with their original source folder" do
     tasks = start_supervised!(Task.Supervisor)
     hold_catalog_load(tasks)
-    scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
+
+    pending = Enum.map([:unchanged, :symlink, :replaced], &defer_from_folder(&1, tasks))
+
+    assert_receive {:catalog_loading, loader}
+    send(loader, :finish_load)
+
+    Enum.each(pending, &assert_folder_outcome/1)
+  end
+
+  @spec defer_from_folder(folder_change(), pid()) :: deferred_folder()
+  defp defer_from_folder(change, tasks) do
+    scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks}, id: make_ref())
     :ok = EffectScheduler.attach(scheduler, self())
 
     assert {:ok, root} = Minga.Project.Root.canonical_path(TempDir.create!())
@@ -160,10 +172,10 @@ defmodule MingaEditor.Agent.StartupCatalogBoundaryTest do
     File.mkdir!(folder)
     file = Path.join(folder, "notes.txt")
     File.write!(file, "source\n")
-    buffer = start_supervised!({BufferProcess, file_path: file})
+    buffer = start_supervised!({BufferProcess, file_path: file}, id: make_ref())
     buffers = %Buffers{active: buffer, list: [buffer], active_index: 0}
 
-    options = start_supervised!({Minga.Config.Options, name: nil})
+    options = start_supervised!({Minga.Config.Options, name: nil}, id: make_ref())
     manager = silent_manager()
     state = agent_open_state(options, manager)
     workspace = SessionState.activate_buffer(state.workspace, buffers)
@@ -183,7 +195,6 @@ defmodule MingaEditor.Agent.StartupCatalogBoundaryTest do
     id = Conversations.focused_id(opened)
     assert is_binary(id) and id != previous_id
     assert %Window{launched_from: 1} = Windows.active_struct(opened.workspace.windows)
-    assert_receive {:catalog_loading, loader}
     refute_received {:start_requested, ^manager, _opts}
 
     departed = AgentCommands.return_to_editor(opened)
@@ -199,7 +210,27 @@ defmodule MingaEditor.Agent.StartupCatalogBoundaryTest do
       end
     end
 
-    send(loader, :finish_load)
+    %{
+      change: change,
+      state: departed,
+      id: id,
+      folder: folder,
+      manager: manager,
+      scheduler: scheduler
+    }
+  end
+
+  @spec assert_folder_outcome(deferred_folder()) :: term()
+  defp assert_folder_outcome(pending) do
+    %{
+      change: change,
+      state: departed,
+      id: id,
+      folder: folder,
+      manager: manager,
+      scheduler: scheduler
+    } =
+      pending
 
     assert_receive {:effect_result, ^scheduler,
                     %Outcome{request: %{handler: CatalogStartup}, value: {:completed, :ready}}} =
@@ -275,7 +306,8 @@ defmodule MingaEditor.Agent.StartupCatalogBoundaryTest do
              send(test, {:start_requested, self(), opts})
              receive(do: (:never -> :ok))
          end
-       end}
+       end},
+      id: make_ref()
     )
   end
 
