@@ -1512,10 +1512,80 @@ defmodule MingaEditor.Agent.SlashCommand do
 
   @spec do_skills(state()) :: state()
   defp do_skills(state) do
-    root = detect_project_root()
-    summary = Skills.summary(root)
-    emit_system_message(state, summary)
+    case remote_skills_target(state) do
+      {conversation_id, session} ->
+        request_remote_skills(conversation_id, session)
+        state
+
+      nil ->
+        root = skills_project_root(state)
+        summary = Skills.summary(root)
+        emit_system_message(state, summary)
+    end
   end
+
+  @doc "Publishes a skills report received asynchronously from a remote session."
+  @spec apply_skills_report(state(), pid(), {:ok, [map()], [String.t()]} | {:error, term()}) ::
+          state()
+  def apply_skills_report(state, session, result) when is_pid(session) do
+    {message, level} =
+      case result do
+        {:ok, skills, _active} when is_list(skills) ->
+          {Skills.format_summary(skills), :info}
+
+        {:error, _reason} ->
+          {"Remote skills list is unavailable.", :error}
+      end
+
+    deliver_system_message(state, session, message, level)
+    publish_first_line(state, message)
+  end
+
+  @spec remote_skills_target(state()) :: {String.t(), pid()} | nil
+  defp remote_skills_target(%MingaEditor.State{last_conversation: id} = state)
+       when is_binary(id) do
+    case Conversations.fetch(state, id) do
+      {:ok, %{remote_session: %MingaEditor.State.Conversation.RemoteSession{}, session: session}}
+      when is_pid(session) ->
+        {id, session}
+
+      _ ->
+        nil
+    end
+  end
+
+  defp remote_skills_target(_state), do: nil
+
+  @spec request_remote_skills(String.t(), pid()) :: :ok
+  defp request_remote_skills(conversation_id, session) do
+    editor = self()
+
+    _ =
+      Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, fn ->
+        result =
+          try do
+            # minga:allow-blocking — runs inside Task.Supervisor.start_child off the editor process
+            Session.list_skills(session)
+          catch
+            :exit, _ -> {:error, :unavailable}
+          end
+
+        send(editor, {:remote_skills_report, conversation_id, session, result})
+      end)
+
+    :ok
+  end
+
+  @spec skills_project_root(state()) :: String.t() | nil
+  defp skills_project_root(%MingaEditor.State{last_conversation: id} = state)
+       when is_binary(id) do
+    case Conversations.fetch(state, id) do
+      {:ok, %{project_root: root}} when is_binary(root) -> root
+      _ -> detect_project_root()
+    end
+  end
+
+  defp skills_project_root(_state), do: detect_project_root()
 
   @spec do_activate_skill(state(), String.t()) :: {:ok, state()} | {:error, String.t()}
   defp do_activate_skill(state, name) do

@@ -2289,6 +2289,23 @@ defmodule MingaEditor do
     end
   end
 
+  def handle_info({:remote_skills_report, conversation_id, session, result}, state) do
+    case MingaEditor.State.Conversations.fetch(state, conversation_id) do
+      {:ok, %{session: ^session}} ->
+        if session == MingaEditor.State.Conversations.session(state) do
+          {:noreply,
+           state
+           |> MingaEditor.Agent.SlashCommand.apply_skills_report(session, result)
+           |> schedule_render(16)}
+        else
+          {:noreply, state}
+        end
+
+      _stale ->
+        {:noreply, state}
+    end
+  end
+
   def handle_info({:remote_agent_authority_ready, endpoint, session}, state) do
     state =
       case MingaEditor.Remote.SessionClient.driver(state, session) do
