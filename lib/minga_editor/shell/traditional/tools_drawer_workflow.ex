@@ -137,15 +137,8 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawerWorkflow do
   @spec uninstall_tool(EditorState.t(), non_neg_integer()) :: EditorState.t()
   def uninstall_tool(%EditorState{} = state, row_id \\ 0) do
     case target_entry(state, row_id) do
-      %{name: name, actions: actions} ->
-        if Enum.any?(actions, fn {_label, action_id} -> action_id == "uninstall_tool" end) do
-          run_uninstall(state, name)
-        else
-          state
-        end
-
-      nil ->
-        state
+      %{name: name, actions: actions} -> maybe_uninstall(state, name, actions)
+      nil -> state
     end
   end
 
@@ -219,6 +212,15 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawerWorkflow do
   def kept(%EditorState{}), do: nil
 
   # ── Private helpers ─────────────────────────────────────────────────────────
+
+  @spec maybe_uninstall(EditorState.t(), atom(), [{String.t(), String.t()}]) :: EditorState.t()
+  defp maybe_uninstall(state, name, actions) do
+    if Enum.any?(actions, fn {_label, action_id} -> action_id == "uninstall_tool" end) do
+      run_uninstall(state, name)
+    else
+      state
+    end
+  end
 
   @spec dispatch_click(EditorState.t(), String.t(), non_neg_integer()) :: EditorState.t()
   defp dispatch_click(state, "close", 0), do: close(state)

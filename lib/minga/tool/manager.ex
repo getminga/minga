@@ -349,22 +349,7 @@ defmodule Minga.Tool.Manager do
     if MapSet.member?(state.installing, name) do
       {:reply, {:error, :installing}, state}
     else
-      case RecipeRegistry.get(name) do
-        nil ->
-          {:reply, {:error, :unknown_tool}, state}
-
-        recipe ->
-          case do_uninstall(recipe, state) do
-            :ok ->
-              :ets.delete(state.table, name)
-              state = forget_update(state, name)
-              broadcast(state, :tool_uninstall_complete, %{name: name})
-              {:reply, :ok, state}
-
-            error ->
-              {:reply, error, state}
-          end
-      end
+      reply_uninstall(name, state)
     end
   end
 
@@ -511,6 +496,26 @@ defmodule Minga.Tool.Manager do
   end
 
   def handle_info(_msg, state), do: {:noreply, state}
+
+  @spec reply_uninstall(atom(), State.t()) :: {:reply, :ok | {:error, term()}, State.t()}
+  defp reply_uninstall(name, state) do
+    case RecipeRegistry.get(name) do
+      nil ->
+        {:reply, {:error, :unknown_tool}, state}
+
+      recipe ->
+        case do_uninstall(recipe, state) do
+          :ok ->
+            :ets.delete(state.table, name)
+            state = forget_update(state, name)
+            broadcast(state, :tool_uninstall_complete, %{name: name})
+            {:reply, :ok, state}
+
+          error ->
+            {:reply, error, state}
+        end
+    end
+  end
 
   @spec record_progress(State.t(), atom(), pos_integer(), atom(), term()) ::
           {:noreply, State.t()}
