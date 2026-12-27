@@ -106,7 +106,7 @@ fn structured_list_empty(chrome: &Chrome, surface_id: u8, instance_id: u64) -> O
 fn fill_structured_list(held: &minga_frontend_core::StructuredListChrome) -> MingaStructuredList {
     let d = &held.drawer;
     MingaStructuredList {
-        surface_id: d.surface_id as u8,
+        surface_id: d.surface_id.to_wire(),
         instance_id: d.instance_id,
         placement: d.placement as u8,
         offer: d.offer,
