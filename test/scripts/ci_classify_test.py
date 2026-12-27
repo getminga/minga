@@ -146,6 +146,11 @@ class ClassifyChangedPathsTest(unittest.TestCase):
         decisions = self.classify("mix/tasks/dialyzer.incremental.ex")
         self.assertEqual(decisions["swift"], "false")
 
+    def test_picker_query_echo_fixture_runs_both_native_suites(self):
+        decisions = self.classify("test/fixtures/picker_query_echo.tsv")
+        self.assertEqual(decisions["swift"], "true")
+        self.assertEqual(decisions["rust"], "true")
+
     def test_protocol_generator_runs_swift(self):
         decisions = self.classify("mix/protocol_generator.ex")
         self.assertEqual(decisions["swift"], "true")
