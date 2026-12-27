@@ -653,8 +653,8 @@ defmodule MingaEditor.FilesystemFindFileTest do
       home = project_home(dir)
       assert %Window{id: home_pane, content: {:empty, :semantic}} = active_window(home)
 
-      {first, b, draft_b} = add_conversation(home, "Draft for B")
-      {newest, a, draft_a} = add_conversation(first, "Draft for A")
+      {first, b, draft_b} = add_source_conversation(home, "Draft for B")
+      {newest, a, draft_a} = add_source_conversation(first, "Draft for A", "source-a")
       second = AgentCommands.open_session(newest, b)
       assert {chat, _window} = Windows.find_conversation(second.workspace.windows, b)
       assert WindowTree.leaves(second.workspace.windows.tree) == [chat]
@@ -703,7 +703,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
 
       assert :ok = Buffer.move_to(dirty, {0, 2})
       manual = dir |> project_home() |> manual_split(sibling, dirty)
-      {second, b, draft_b} = add_conversation(manual, "Keep the work")
+      {second, b, draft_b} = add_source_conversation(manual, "Keep the work")
 
       selected =
         second
@@ -732,7 +732,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
       buffer = start_supervised!({BufferProcess, file_path: path})
       assert :ok = Buffer.insert_text(buffer, "dirty ")
       state = dir |> project_home() |> BufferRegistry.retain_open_file(buffer)
-      {conversation, b, draft} = add_conversation(state, "Hold this draft")
+      {conversation, b, draft} = add_source_conversation(state, "Hold this draft")
       ready = conversation |> open_project_picker() |> select_project_file("replace.txt")
       history = Project.recent_files(ready.interaction.project_server)
       File.rm!(path)
@@ -755,7 +755,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
         sibling = start_supervised!({BufferProcess, file_path: sibling_path}, id: :sibling)
         assert :ok = Buffer.insert_text(target, "dirty ")
         manual = dir |> project_home() |> manual_split(sibling, target)
-        {conversation, b, draft} = add_conversation(manual, "Stay here")
+        {conversation, b, draft} = add_source_conversation(manual, "Stay here")
         ready = conversation |> open_project_picker() |> select_project_file("target.txt")
         history = Project.recent_files(ready.interaction.project_server)
 
@@ -782,7 +782,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
       sibling = start_supervised!({BufferProcess, file_path: sibling_path}, id: :sibling)
       assert :ok = Buffer.move_to(target, {0, 3})
       manual = dir |> project_home() |> manual_split(sibling, target)
-      {conversation, b, draft} = add_conversation(manual, "Do not leave")
+      {conversation, b, draft} = add_source_conversation(manual, "Do not leave")
       ready = conversation |> open_project_picker() |> select_project_file("target.txt")
       history = Project.recent_files(ready.interaction.project_server)
       ref = pause_buffer_call(target, {:validate_local_file_navigation, path})
@@ -811,7 +811,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
         assert :ok = Buffer.insert_text(target, "dirty ")
         assert :ok = Buffer.move_to(target, {0, 3})
         manual = dir |> project_home() |> manual_split(sibling, target)
-        {conversation, b, draft} = add_conversation(manual, "Stay here")
+        {conversation, b, draft} = add_source_conversation(manual, "Stay here")
         ready = conversation |> open_project_picker() |> select_project_file("target.txt")
         history = Project.recent_files(ready.interaction.project_server)
         events = ready.extension_surfaces.events_registry
@@ -840,7 +840,10 @@ defmodule MingaEditor.FilesystemFindFileTest do
         other_dir = Path.join(dir, "other")
         File.mkdir!(other_dir)
         {:ok, other} = Root.directory(other_dir)
-        {conversation, b, draft} = dir |> project_home() |> add_conversation("Do not leave")
+
+        {conversation, b, draft} =
+          dir |> project_home() |> add_source_conversation("Do not leave")
+
         ready = open_project_picker(conversation)
         history = Project.recent_files(ready.interaction.project_server)
         events = ready.extension_surfaces.events_registry
@@ -877,7 +880,10 @@ defmodule MingaEditor.FilesystemFindFileTest do
          %{tmp_dir: dir} do
       path = project_file!(dir, "will-vanish.txt", "temporary")
       _binary = project_file!(dir, "binary.dat", <<255, 254, 253>>)
-      {conversation, b, draft} = dir |> project_home() |> add_conversation("Do not lose this")
+
+      {conversation, b, draft} =
+        dir |> project_home() |> add_source_conversation("Do not lose this")
+
       ready = open_project_picker(conversation)
 
       preview = Router.dispatch(ready, ?j, 2)
@@ -917,7 +923,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
       _path = project_file!(old, "old.txt", "old")
       new = Path.join(dir, "new")
       _path = project_file!(new, "new.txt", "new")
-      {conversation, b, draft} = old |> project_home() |> add_conversation("Keep this")
+      {conversation, b, draft} = old |> project_home() |> add_retained_conversation("Keep this")
       ready = open_project_picker(conversation)
       generation = picker_state(ready).query_generation
       empty = PickerUI.replace_query(ready, generation, 1, "new-file.txt")
@@ -951,7 +957,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
     test "a local selection opens disk content despite a remote path collision",
          %{tmp_dir: dir} do
       path = project_file!(dir, "shared.txt", "local bytes")
-      {state, b, _draft} = dir |> project_home() |> add_conversation("Keep my draft")
+      {state, b, _draft} = dir |> project_home() |> add_source_conversation("Keep my draft")
 
       remote =
         start_supervised!({BufferProcess, file_path: path, storage: {:remote, node(), path}})
@@ -1033,8 +1039,8 @@ defmodule MingaEditor.FilesystemFindFileTest do
          %{tmp_dir: dir} do
       _path = project_file!(dir, "return.txt", "file content")
       home = project_home(dir)
-      {first, a, draft_a} = add_conversation(home, "Leave A alone")
-      {second, b, _draft_b} = add_conversation(first, "This destination will change")
+      {first, a, draft_a} = add_source_conversation(home, "Leave A alone", "source-a")
+      {second, b, _draft_b} = add_source_conversation(first, "This destination will change")
       opened = second |> open_project_picker() |> keys("\r")
       on_exit(fn -> stop_added_buffers(opened, home) end)
       %Window{id: source, content: {:buffer, buffer}} = active_window(opened)
@@ -1051,7 +1057,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
          %{tmp_dir: dir} do
       _path = project_file!(dir, "return.txt", "file content")
       home = project_home(dir)
-      {first, a, draft_a} = add_conversation(home, "Draft for A")
+      {first, a, draft_a} = add_source_conversation(home, "Draft for A", "source-a")
       store = Path.join(dir, "records")
       id = "restart-return"
 
@@ -1275,8 +1281,8 @@ defmodule MingaEditor.FilesystemFindFileTest do
       api = project_file!(dir, "apps/api/config/settings.txt", "identical")
       web = project_file!(dir, "apps/web/config/settings.txt", "identical")
       home = project_home(dir, effects?: false)
-      {first, a, draft_a} = add_conversation(home, "Draft for A")
-      {second, b, draft_b} = add_conversation(first, "Draft for B")
+      {first, a, draft_a} = add_source_conversation(home, "Draft for A", "source-a")
+      {second, b, draft_b} = add_source_conversation(first, "Draft for B")
 
       assert {:ok, opened} = BufferRegistry.open_file_by_path_result(second, web)
       buffer = opened.workspace.buffers.active
@@ -1316,7 +1322,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
       assert :ok = Buffer.insert_text(dirty, "unsaved ")
 
       manual = dir |> project_home(effects?: false) |> manual_split(sibling, dirty)
-      {second, b, draft_b} = add_conversation(manual, "Keep the work")
+      {second, b, draft_b} = add_retained_conversation(manual, "Keep the work")
 
       assert {:ok, opened, ^dirty, _status} = BufferRegistry.open_or_activate_path(second, web)
 
@@ -1337,7 +1343,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
       path = project_file!(dir, "shared.txt", "local bytes")
 
       {state, b, _draft} =
-        dir |> project_home(effects?: false) |> add_conversation("Keep my draft")
+        dir |> project_home(effects?: false) |> add_retained_conversation("Keep my draft")
 
       remote =
         start_supervised!({BufferProcess, file_path: path, storage: {:remote, node(), path}})
@@ -1360,7 +1366,10 @@ defmodule MingaEditor.FilesystemFindFileTest do
          %{tmp_dir: dir} do
       path = project_file!(dir, "picked.txt", "picked")
       file = start_supervised!({BufferProcess, file_path: path}, id: :picked)
-      {state, b, draft} = dir |> project_home(effects?: false) |> add_conversation("Picker draft")
+
+      {state, b, draft} =
+        dir |> project_home(effects?: false) |> add_retained_conversation("Picker draft")
+
       conversation = BufferRegistry.retain_open_file(state, file)
 
       opened =
@@ -1390,7 +1399,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
         |> ProjectFixture.attach(ProjectFixture.start())
         |> EditorState.enter_empty_state()
 
-      {conversation, b, draft} = add_conversation(empty, "Keep my chat draft")
+      {conversation, b, draft} = add_retained_conversation(empty, "Keep my chat draft")
 
       loading = open_directory_picker(conversation, browse_dir)
       assert picker_state(loading).source == DirectorySource
@@ -1442,7 +1451,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
 
       on_exit(fn -> stop_added_buffers(base, base0) end)
 
-      {conversation, b, _draft} = add_conversation(base, "Chat before toggle")
+      {conversation, b, _draft} = add_retained_conversation(base, "Chat before toggle")
 
       loading = open_directory_at(conversation, dir)
       assert picker_state(loading).source == DirectorySource
@@ -1591,7 +1600,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
 
       on_exit(fn -> stop_added_buffers(base, base0) end)
 
-      {conversation, b, _draft} = add_conversation(base, "Chat before async toggle")
+      {conversation, b, _draft} = add_retained_conversation(base, "Chat before async toggle")
 
       # Receive the fetch result without applying it so cancellation and stale claim rejection
       # are deterministic regardless of task scheduling.
@@ -1702,7 +1711,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
          %{tmp_dir: dir} do
       path = project_file!(dir, "stopped.txt", "stopped")
       home = project_home(dir)
-      {first, a, draft_a} = add_conversation(home, "Draft for A")
+      {first, a, draft_a} = add_source_conversation(home, "Draft for A", "source-a")
       session = start_conversation_session()
       {conversation, b, draft_b} = add_conversation(first, "Draft for B", session)
 
@@ -1894,7 +1903,9 @@ defmodule MingaEditor.FilesystemFindFileTest do
 
     test "a picker preview from a conversation stays in the conversation", %{tmp_dir: dir} do
       path = project_file!(dir, "preview.txt", "preview")
-      {state, b, _draft} = dir |> project_home() |> add_conversation("Still here")
+
+      {state, b, _draft} =
+        dir |> project_home(effects?: false) |> add_retained_conversation("Still here")
 
       preview = %{
         state
@@ -2785,14 +2796,19 @@ defmodule MingaEditor.FilesystemFindFileTest do
     Buffer.file_identity(path)
   end
 
-  defp add_conversation(state, text, session \\ nil) do
-    session = session || start_conversation_session()
-
+  defp add_conversation(state, text, session) do
     entry =
       session
       |> Session.session_id()
       |> Conversation.new(UIState.new(), state.workspace.file_tree.project_root)
       |> Conversation.attach(session)
+
+    mount_conversation(state, entry, text)
+  end
+
+  defp add_retained_conversation(state, text) do
+    entry =
+      Conversation.new("retained-chat", UIState.new(), state.workspace.file_tree.project_root)
 
     mount_conversation(state, entry, text)
   end
