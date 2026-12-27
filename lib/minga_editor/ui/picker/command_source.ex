@@ -128,6 +128,11 @@ defmodule MingaEditor.UI.Picker.CommandSource do
 
   def on_action(_action, _item, state), do: state
 
+  @impl true
+  @spec action_disposition(term(), Item.t()) :: Source.action_disposition()
+  def action_disposition(:copy_name, _item), do: :stay_open
+  def action_disposition(_action, _item), do: :close
+
   # ── Private ─────────────────────────────────────────────────────────────────
 
   @spec lookup_command(atom()) :: Command.t() | nil

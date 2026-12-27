@@ -213,6 +213,10 @@ defmodule MingaEditor.UI.Picker.ProjectSearchSource do
 
   def on_action(_action, _item, state), do: state
 
+  @impl true
+  @spec action_disposition(term(), Item.t()) :: Source.action_disposition()
+  def action_disposition(action, item), do: LocationSource.action_disposition(action, item)
+
   @doc "Captures the authorized root and query together when starting project search."
   @spec query_context(MingaEditor.State.t(), String.t()) :: map()
   def query_context(state, query),

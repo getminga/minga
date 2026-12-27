@@ -91,4 +91,8 @@ defmodule MingaEditor.UI.Picker.RecentFileSource do
   @impl true
   @spec on_action(term(), Item.t(), term()) :: term()
   def on_action(action, item, state), do: FileSource.on_action(action, item, state)
+
+  @impl true
+  @spec action_disposition(term(), Item.t()) :: Source.action_disposition()
+  def action_disposition(action, item), do: FileSource.action_disposition(action, item)
 end

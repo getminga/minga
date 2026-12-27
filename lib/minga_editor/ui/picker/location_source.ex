@@ -127,6 +127,11 @@ defmodule MingaEditor.UI.Picker.LocationSource do
 
   def on_action(_action, _item, state), do: state
 
+  @impl true
+  @spec action_disposition(term(), Item.t()) :: MingaEditor.UI.Picker.Source.action_disposition()
+  def action_disposition(:copy_location, _item), do: :stay_open
+  def action_disposition(_action, _item), do: :close
+
   @spec open_location(
           MingaEditor.State.t(),
           String.t(),

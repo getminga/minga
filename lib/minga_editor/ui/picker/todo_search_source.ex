@@ -106,6 +106,10 @@ defmodule MingaEditor.UI.Picker.TodoSearchSource do
 
   def on_action(_action, _item, state), do: state
 
+  @impl true
+  @spec action_disposition(term(), Item.t()) :: Source.action_disposition()
+  def action_disposition(action, item), do: LocationSource.action_disposition(action, item)
+
   @spec parse_records(binary(), output_format(), non_neg_integer(), [marker()]) :: [marker()]
   defp parse_records(_output, _format, 0, acc), do: Enum.reverse(acc)
   defp parse_records("", _format, _remaining, acc), do: Enum.reverse(acc)

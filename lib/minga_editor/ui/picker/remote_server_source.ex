@@ -114,6 +114,11 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
 
   def on_action(_action, _item, state), do: state
 
+  @impl true
+  @spec action_disposition(term(), Item.t()) :: Source.action_disposition()
+  def action_disposition(:upgrade, _item), do: :stay_open
+  def action_disposition(_action, _item), do: :close
+
   @spec picker_context(Context.t()) :: map()
   defp picker_context(%Context{picker_ui: %{context: context}}) when is_map(context), do: context
   defp picker_context(%Context{}), do: %{}

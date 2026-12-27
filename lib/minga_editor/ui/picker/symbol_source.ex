@@ -133,6 +133,10 @@ defmodule MingaEditor.UI.Picker.SymbolSource do
 
   def on_action(_action, _item, state), do: state
 
+  @impl true
+  @spec action_disposition(term(), Item.t()) :: Source.action_disposition()
+  def action_disposition(action, item), do: LocationSource.action_disposition(action, item)
+
   @spec active_buffer_path(EditorState.t()) :: String.t() | nil
   defp active_buffer_path(%{workspace: %{buffers: %{active: buf}}}) when is_pid(buf) do
     Buffer.file_path(buf) || Buffer.buffer_name(buf)

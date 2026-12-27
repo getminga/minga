@@ -190,6 +190,10 @@ defmodule MingaEditor.UI.Picker.Sources.Diagnostics do
 
   def on_action(_action, _item, state), do: state
 
+  @impl true
+  @spec action_disposition(term(), Item.t()) :: Source.action_disposition()
+  def action_disposition(action, item), do: LocationSource.action_disposition(action, item)
+
   @spec unavailable(MingaEditor.State.t()) :: MingaEditor.State.t()
   defp unavailable(state),
     do: MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, @unavailable)
