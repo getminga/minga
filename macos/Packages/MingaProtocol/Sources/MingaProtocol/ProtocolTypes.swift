@@ -1263,33 +1263,6 @@ public enum Wire {
         public var ownsAgentQueue: Bool { surface == Self.agentQueueSurface }
     }
 
-    // MARK: - Sidebars
-
-    /// Semantic sidebar metadata decoded from the BEAM sidebar host payload.
-    public struct SidebarMetadata: Sendable, Equatable, Identifiable {
-        public let id: String
-        public let displayName: String
-        public let semanticKind: String
-        public let icon: String
-        public let order: UInt16
-        public let visible: Bool
-        public let focused: Bool
-        public let preferredWidth: UInt16
-        public let badgeCount: UInt16?
-
-        public init(id: String, displayName: String, semanticKind: String, icon: String, order: UInt16, visible: Bool, focused: Bool, preferredWidth: UInt16, badgeCount: UInt16?) {
-            self.id = id
-            self.displayName = displayName
-            self.semanticKind = semanticKind
-            self.icon = icon
-            self.order = order
-            self.visible = visible
-            self.focused = focused
-            self.preferredWidth = preferredWidth
-            self.badgeCount = badgeCount
-        }
-    }
-
     // MARK: - Notifications
 
     /// A BEAM-owned editor notification decoded from gui_notifications.
