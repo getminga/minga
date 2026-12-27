@@ -228,19 +228,20 @@ defmodule Minga.DoneGateTest do
   end
 
   @tag :swift_tools
-  test "a protocol schema change generates inputs before ExUnit and builds the app once", ctx do
+  test "schema changes generate inputs before ExUnit or the native gate starts", ctx do
     write!(ctx.dir, "docs/protocol_schema.toml", "changed\n")
+
+    executable!(Path.join(ctx.dir, "scripts"), "test_macos_unit", """
+    test -f results/protocol-ready &&
+      test "$MINGA_APP_PROTOCOL_PREGENERATED" = 1 &&
+      test "$#" = 2 &&
+      test "$1" = --output-dir &&
+      test "$2" = "$MINGA_DONE_DIR/native-unit"
+    """)
+
     {output, 0} = gate(ctx, [{"EXPECT_PROTOCOL_READY", "1"}])
+    assert output =~ "[pass] test.llm"
     assert output =~ "[pass] swift.test"
-
-    bundle =
-      Path.join(
-        ctx.dir,
-        "macos/DerivedData/Build/Products/Debug/MingaTestHost.app/Contents/PlugIns/MingaHostedTests.xctest"
-      )
-
-    assert File.dir?(bundle)
-    assert native_results(ctx.dir)["success"]
   end
 
   @tag :swift_tools
@@ -354,6 +355,14 @@ defmodule Minga.DoneGateTest do
     refute layout["success"]
     refute evidence["success"]
     assert Enum.all?([ordinary, policy, replay, geometry], & &1["success"])
+
+    bundle =
+      Path.join(
+        ctx.dir,
+        "macos/DerivedData/Build/Products/Debug/MingaTestHost.app/Contents/PlugIns/MingaHostedTests.xctest"
+      )
+
+    assert File.dir?(bundle)
   end
 
   test "site-only changes skip Elixir and Swift gates and run site checks", ctx do
