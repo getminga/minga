@@ -106,13 +106,13 @@ fn structured_list_empty(chrome: &Chrome, surface_id: u8, instance_id: u64) -> O
 fn fill_structured_list(held: &minga_frontend_core::StructuredListChrome) -> MingaStructuredList {
     let d = &held.drawer;
     MingaStructuredList {
-        surface_id: d.surface_id as u8,
+        surface_id: d.surface_id.to_wire(),
         instance_id: d.instance_id,
-        placement: d.placement as u8,
+        placement: d.placement.to_wire(),
         offer: d.offer,
         focused: d.focused,
         flags: d.flags,
-        status: d.status as u8,
+        status: d.status.to_wire(),
         status_label: bytes(&d.status_label),
         height_percent: d.height_percent,
         selected_id: d.selected_id,
@@ -240,13 +240,13 @@ pub unsafe extern "C" fn minga_chrome_snapshot_structured_list_instance_control(
                 .controls
                 .get(index)?;
             Some(MingaStructuredListControl {
-                kind: control.kind as u8,
+                kind: control.kind.to_wire(),
                 key: bytes(&control.key),
                 label: bytes(&control.label),
                 value: bytes(&control.value),
                 action_id: bytes(&control.action_id),
                 accessibility_label: bytes(&control.accessibility_label),
-                tone: control.tone as u8,
+                tone: control.tone.to_wire(),
                 flags: control.flags,
             })
         })
@@ -294,7 +294,7 @@ pub unsafe extern "C" fn minga_chrome_snapshot_structured_list_instance_banner(
             }
             Some(MingaStructuredListBanner {
                 id: banner.id,
-                tone: banner.tone as u8,
+                tone: banner.tone.to_wire(),
                 message: bytes(&banner.message),
                 action_id: bytes(&banner.action_id),
                 action_label: bytes(&banner.action_label),
@@ -453,13 +453,13 @@ pub unsafe extern "C" fn minga_chrome_snapshot_structured_list_instance_row_acti
                 .actions
                 .get(action_index)?;
             Some(MingaStructuredListControl {
-                kind: control.kind as u8,
+                kind: control.kind.to_wire(),
                 key: bytes(&control.key),
                 label: bytes(&control.label),
                 value: bytes(&control.value),
                 action_id: bytes(&control.action_id),
                 accessibility_label: bytes(&control.accessibility_label),
-                tone: control.tone as u8,
+                tone: control.tone.to_wire(),
                 flags: control.flags,
             })
         })
@@ -530,8 +530,8 @@ pub unsafe extern "C" fn minga_chrome_snapshot_structured_list_instance_row(
                 id: row.id,
                 parent_id: row.parent_id,
                 depth: row.depth,
-                glyph: row.glyph as u8,
-                tone: row.tone as u8,
+                glyph: row.glyph.to_wire(),
+                tone: row.tone.to_wire(),
                 flags: row.flags,
                 icon: bytes(&row.icon),
                 title: bytes(&row.title),

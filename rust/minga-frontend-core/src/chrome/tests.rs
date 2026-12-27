@@ -4913,3 +4913,42 @@ fn popover_cards_isolate_extension_panels_and_clear_on_keyframe() {
     assert!(!cleared.is_open(SurfaceKind::Extension));
     assert_eq!(cleared.popover_card_count(PopoverCardSurface::Hover), 0);
 }
+
+#[test]
+fn extension_sidebar_uses_wire_surface_id_7_not_discriminant_6() {
+    use minga_wire::generated::enums::StructuredListSurface;
+    use minga_wire::generated::messages::GuiStructuredList;
+
+    assert_eq!(StructuredListSurface::ExtensionSidebar.to_wire(), 7);
+
+    let mut model = Model::new();
+    let frame = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                Command::GuiStructuredList(GuiStructuredList {
+                    surface_id: StructuredListSurface::ExtensionSidebar,
+                    instance_id: 42,
+                    offer: 9,
+                    title: b"Git Status".to_vec(),
+                    ..GuiStructuredList::default()
+                }),
+            ],
+        ),
+    )
+    .unwrap()
+    .chrome;
+
+    assert_eq!(
+        frame.structured_list_count(StructuredListSurface::ExtensionSidebar),
+        1
+    );
+    assert!(
+        frame
+            .structured_list_instance(StructuredListSurface::ExtensionSidebar, 42)
+            .is_some()
+    );
+}

@@ -2097,6 +2097,58 @@ mod ffi_tests {
     }
 
     #[test]
+    fn extension_sidebar_ffi_snapshot_preserves_wire_surface_id_7() {
+        use minga_wire::generated::enums::{StructuredListPlacement, StructuredListSurface};
+        use minga_wire::generated::messages::GuiStructuredList;
+        use minga_wire::{Command, encode_command};
+
+        let keyframe = build_valid_keyframe();
+        let mut frame = keyframe[4..keyframe.len() - 9].to_vec();
+        encode_command(
+            &Command::GuiStructuredList(GuiStructuredList {
+                surface_id: StructuredListSurface::ExtensionSidebar,
+                instance_id: 42,
+                placement: StructuredListPlacement::Sidebar,
+                offer: 9,
+                focused: 1,
+                title: b"Git Status".to_vec(),
+                ..GuiStructuredList::default()
+            }),
+            &mut frame,
+        )
+        .unwrap();
+        frame.extend_from_slice(&keyframe[keyframe.len() - 9..]);
+
+        // SAFETY: every pointer is valid for the duration of this test.
+        unsafe {
+            let handle = minga_core_new();
+            let mut status = MingaFeedStatus::default();
+            let packet = packet4(&frame);
+            assert!(minga_core_feed_bytes(
+                handle,
+                packet.as_ptr(),
+                packet.len(),
+                &mut status
+            ));
+            assert_eq!((status.frames_committed, status.frames_rejected), (1, 0));
+
+            let snapshot = minga_core_chrome_snapshot(handle);
+            let mut out = MingaStructuredList::default();
+            assert!(minga_chrome_snapshot_structured_list_instance(
+                snapshot, 7, 42, &mut out
+            ));
+            assert_eq!(out.surface_id, 7);
+            assert_eq!(out.instance_id, 42);
+            assert!(!minga_chrome_snapshot_structured_list_instance(
+                snapshot, 6, 42, &mut out
+            ));
+
+            minga_chrome_snapshot_free(snapshot);
+            minga_core_free(handle);
+        }
+    }
+
+    #[test]
     fn outbound_surface_action_validates_popover_card_surfaces() {
         let valid = |surface_id: u8, offer: u64, action_id: &[u8], row_id: u64| {
             let mut u8s = [0u8; 4];
