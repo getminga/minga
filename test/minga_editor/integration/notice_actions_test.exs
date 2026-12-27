@@ -221,16 +221,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
   defp assert_settlement_owner(dir, surface) do
     {editor, path} = blocked_file_editor(dir, rendering: :disabled)
     buffer = editor.buffer
-    test = self()
-
-    Call.replace_state(buffer, fn state ->
-      put_in(state.local_persistence.file_system_options, controller: test)
-    end)
-
-    open_blocked_picker(editor)
-    action = reject_picker_action(editor)
-    send(editor.editor, {:minga_input, {:gui_action, action}})
-    assert_receive {:local_save_before_commit, ^buffer, _temporary, ^path}
+    hold_review_reject(editor, path)
 
     try do
       send_keys_async(editor, if(surface == :messages, do: "q", else: "0"))
@@ -271,7 +262,8 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
       blocked_file_editor(dir,
         parser_manager: parser,
         name: "blocked.ex",
-        content: "(world) tail"
+        content: "(world) tail",
+        rendering: :disabled
       )
 
     source_tab = editor_state(editor).shell_runtime.state.tab_bar.active_id
@@ -287,16 +279,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
     assert active_buffer(editor) == buffer
     send_keys_sync(editor, "u")
 
-    test = self()
-
-    Call.replace_state(buffer, fn state ->
-      put_in(state.local_persistence.file_system_options, controller: test)
-    end)
-
-    open_blocked_picker(editor)
-    action = reject_picker_action(editor)
-    send(editor.editor, {:minga_input, {:gui_action, action}})
-    assert_receive {:local_save_before_commit, ^buffer, _temporary, ^path}
+    hold_review_reject(editor, path)
 
     try do
       send_keys_async(editor, "0%x:bnext<CR>x")
@@ -317,9 +300,15 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
     assert_receive {:parser_query, reply, ^buffer, _, {:match_item, {0, 0}}, _}
     assert buffer_content(editor) == "(world) tail"
     GenServer.reply(reply, {:ok, {0, 6}})
-    await_input(editor)
-    assert buffer_content(editor) == "(world tail"
-    assert active_buffer(editor) == other_buffer
+
+    wait_until(
+      editor,
+      fn state ->
+        state.workspace.buffers.active == other_buffer and buffer_content(editor) == "(world tail"
+      end,
+      observe: [buffer]
+    )
+
     assert Buffer.content(other_buffer) == "unrelated"
     assert NoticeWorkflow.message(editor_state(editor)) == "The quickfix list is empty"
   end
@@ -328,18 +317,9 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
   test "global Save waits behind the held Reject and saves the preceding queued edit", %{
     tmp_dir: dir
   } do
-    {editor, path} = blocked_file_editor(dir)
+    {editor, path} = blocked_file_editor(dir, rendering: :disabled)
     buffer = editor.buffer
-    test = self()
-
-    Call.replace_state(buffer, fn state ->
-      put_in(state.local_persistence.file_system_options, controller: test)
-    end)
-
-    open_blocked_picker(editor)
-    action = reject_picker_action(editor)
-    send(editor.editor, {:minga_input, {:gui_action, action}})
-    assert_receive {:local_save_before_commit, ^buffer, _temporary, ^path}
+    hold_review_reject(editor, path)
 
     try do
       send(editor.editor, {:minga_input, {:key_press, ?0, 0}})
@@ -359,8 +339,9 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
       send(buffer, :continue_local_save_commit)
     end
 
-    await_input(editor)
-    assert File.read!(path) == "saved hello world"
+    wait_until(editor, fn _state -> File.read(path) == {:ok, "saved hello world"} end,
+      observe: [buffer]
+    )
   end
 
   @tag :tmp_dir
@@ -477,7 +458,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
   @tag :tmp_dir
   test "periodic session capture and native Quit await an inactive Reject without dropping its file",
        %{tmp_dir: dir} do
-    {editor, path} = blocked_file_editor(dir, project_root: dir)
+    {editor, path} = blocked_file_editor(dir, project_root: dir, rendering: :disabled)
     other = Path.join(Path.dirname(path), "other.txt")
     File.write!(other, "other")
     :ok = MingaEditor.open_file(editor.editor, other)
@@ -516,15 +497,19 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
       &match?(%{pending_quit: %{origin: {:application, 521}, unsaved: 1}}, &1.session)
     )
 
-    wait_until_screen(editor, fn ->
-      case Minga.Session.load(store) do
-        {:ok, %{active_file: ^other, buffers: entries}} ->
-          MapSet.new(entries, & &1.file) == MapSet.new([path, other])
+    wait_until(
+      editor,
+      fn _state ->
+        case Minga.Session.load(store) do
+          {:ok, %{active_file: ^other, buffers: entries}} ->
+            MapSet.new(entries, & &1.file) == MapSet.new([path, other])
 
-        _missing ->
-          false
-      end
-    end)
+          _missing ->
+            false
+        end
+      end,
+      observe: [editor_state(editor).effect_scheduler]
+    )
 
     assert File.read!(path) == "hello world"
   end
@@ -652,7 +637,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
 
   @tag :tmp_dir
   test "native Quit inventories after a parser-suspended physical tail", %{tmp_dir: dir} do
-    {editor, path} = parser_blocked_file_editor(dir)
+    {editor, path} = parser_blocked_file_editor(dir, rendering: :disabled)
     buffer = editor.buffer
     hold_review_reject(editor, path)
 
@@ -681,7 +666,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
   test "native Quit cancels rather than discard a physical edit parked in another document", %{
     tmp_dir: dir
   } do
-    {editor, path} = blocked_file_editor(dir)
+    {editor, path} = blocked_file_editor(dir, rendering: :disabled)
     other = Path.join(Path.dirname(path), "other.txt")
     File.write!(other, "unrelated")
     :ok = MingaEditor.open_file(editor.editor, other)
@@ -702,8 +687,11 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
     wait_until(editor, &(&1.session.application_quit == :idle))
     assert buffer_content(editor) == "hello world"
     send_gui_action_sync(editor, {:execute_command, "buffer_prev"})
-    await_input(editor)
-    assert buffer_content(editor) == "ello world"
+
+    wait_until(editor, fn _state -> buffer_content(editor) == "ello world" end,
+      observe: [editor.buffer]
+    )
+
     assert File.read!(path) == "hello world"
   end
 
@@ -757,7 +745,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
       text
     end)
 
-    {editor, path} = blocked_file_editor(dir, clipboard_server: clipboard)
+    {editor, path} = blocked_file_editor(dir, clipboard_server: clipboard, rendering: :disabled)
     hold_review_reject(editor, path)
 
     try do
@@ -773,8 +761,10 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
       send(editor.buffer, :continue_local_save_commit)
     end
 
-    await_input(editor)
-    assert buffer_content(editor) =~ "original paste "
+    wait_until(editor, fn _state -> buffer_content(editor) =~ "original paste " end,
+      observe: [editor.buffer]
+    )
+
     refute buffer_content(editor) =~ "replacement paste "
   end
 
@@ -976,7 +966,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
   test "Quickfix refuses a real-path jump to a symlink-open Buffer without waiting", %{
     tmp_dir: dir
   } do
-    {editor, link} = blocked_file_editor(dir, symlink: true)
+    {editor, link} = blocked_file_editor(dir, symlink: true, rendering: :disabled)
     buffer = editor.buffer
     real = Path.join(Path.dirname(link), "real.txt")
     assert {:ok, ^buffer} = Buffer.registered_file_buffer(real)
@@ -998,7 +988,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
       send(buffer, :continue_local_save_commit)
     end
 
-    await_input(editor)
+    wait_until(editor, &is_nil(&1.interaction.keep_requests))
     assert File.read!(real) == "hello world"
   end
 

@@ -9,7 +9,7 @@ defmodule MingaEditor.ProjectHomeTest do
   alias Minga.Frontend.Adapter.GUI.Caches
   alias Minga.Frontend.Adapter.GUI.EmptyStateEncoder
   alias Minga.RenderModel.UI.EmptyState
-  alias Minga.Test.{Call, HandledObserver, ScriptedProvider}
+  alias Minga.Test.{AgentSessionStart, Call, HandledObserver, ScriptedProvider}
   alias MingaAgent.Session
   alias MingaEditor.CommandStateHelpers
   alias MingaEditor.EffectScheduler
@@ -232,6 +232,53 @@ defmodule MingaEditor.ProjectHomeTest do
       )
 
     %{state | interaction: Interaction.new(editing_model: editing_model)}
+  end
+
+  defp submit_connected_home(root, text) do
+    state =
+      home_state(
+        home: [project_root: root, provider_status: :connected],
+        options_server: home_options()
+      )
+
+    file_tree = FileTree.set_project_root(state.workspace.file_tree, root)
+    workspace = SessionState.set_file_tree(state.workspace, file_tree)
+
+    owner = self()
+    manager = start_supervised!({Task, fn -> home_start_manager(owner) end}, id: make_ref())
+
+    connection =
+      AgentConnection.new(
+        ScriptedProvider,
+        [],
+        AgentConnection.default_arrival_budget_ms(),
+        manager
+      )
+
+    pending =
+      %{state | agent_connection: connection, workspace: workspace}
+      |> decoded_input(
+        {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, text}}
+      )
+      |> decoded_input({:gui_action, {:surface_action, 192, 1, "composer_submit", 0}})
+
+    {pending, manager}
+  end
+
+  defp home_start_manager(owner) do
+    receive do
+      {:"$gen_call", from, {:start_session, opts}} ->
+        send(owner, {:home_start_requested, from, opts})
+
+      {:reply, from, result} ->
+        GenServer.reply(from, result)
+    end
+
+    home_start_manager(owner)
+  end
+
+  defp settle_home_start(state) do
+    AgentSessionStart.settle(state, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
   end
 
   defp open_home(ctx, opts \\ []) do
@@ -2093,127 +2140,70 @@ defmodule MingaEditor.ProjectHomeTest do
     end
 
     test "editing or clearing the restored draft before Retry does not send the original Home prompt",
-         ctx do
+         %{root: root} do
       test_pid = self()
 
       for action <- [:edit, :clear] do
-        editor =
-          open_home(ctx,
-            agent_provider_module: MingaAgent.Providers.Native,
-            agent_session_manager: self(),
-            agent_provider_opts: [
-              credential_opts: [
-                env: %{"OPENAI_API_KEY" => "fixture-openai-key"},
-                credentials_reader: fn _path -> {:ok, %{}} end
-              ],
-              model_resolver_opts:
-                MingaAgent.Test.ModelSelectionFixture.resolver_opts(model_id: "gpt-6.1-sol")
-            ]
-          )
+        {pending, manager} = submit_connected_home(root, "Original draft")
+        id = Conversations.focused_id(pending)
+        assert_receive {:home_start_requested, from, opts}
+        assert Keyword.fetch!(opts, :session_id) == id
+        send(manager, {:reply, from, {:error, :start_rejected}})
 
-        send(
-          editor.editor,
-          {:minga_input,
-           {:gui_action,
-            {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Original draft"}}}
-        )
+        failed = settle_home_start(pending)
+        assert {:failed, _} = failed.workspace.agent_ui.chat_lifecycle
 
-        send(
-          editor.editor,
-          {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
-        )
+        assert MingaEditor.Agent.PromptBuffer.prompt_text(failed.workspace.agent_ui) ==
+                 "Original draft"
 
-        assert_receive {:"$gen_call", from, {:start_session, _opts}}
-        GenServer.reply(from, {:error, :start_rejected})
-
-        wait_until(editor, fn st ->
-          match?({:failed, _}, st.workspace.agent_ui.chat_lifecycle)
-        end)
-
-        buf = editor_state(editor).workspace.agent_ui.panel.prompt_buffer
+        buf = failed.workspace.agent_ui.panel.prompt_buffer
         expected_text = if action == :edit, do: "Edited after failure", else: ""
         :ok = Minga.Buffer.replace_content(buf, expected_text)
 
-        Call.replace_state(editor.editor, &MingaEditor.Commands.AgentSession.retry_start/1)
-        assert_receive {:"$gen_call", retry_from, {:start_session, retry_opts}}
-        retry_id = Keyword.fetch!(retry_opts, :session_id)
+        retrying = MingaEditor.Commands.AgentSession.retry_start(failed)
+        assert_receive {:home_start_requested, retry_from, retry_opts}
+        assert Keyword.fetch!(retry_opts, :session_id) == id
 
         session =
           start_supervised!({Task, fn -> retry_session_loop(test_pid) end}, id: make_ref())
 
-        GenServer.reply(retry_from, {:ok, retry_id, session})
-
-        wait_until(editor, fn st ->
-          Conversations.session(st) == session
-        end)
+        send(manager, {:reply, retry_from, {:ok, id, session}})
+        bound = settle_home_start(retrying)
+        assert Conversations.session(bound) == session
 
         fence = make_ref()
-
-        Call.replace_state(editor.editor, fn state ->
-          send(session, {:retry_fence, fence})
-          state
-        end)
-
+        send(session, {:retry_fence, fence})
         assert_receive {:retry_fence_passed, ^fence}
         refute_received {:unexpected_retry_send, _}
 
-        assert MingaEditor.Agent.PromptBuffer.prompt_text(editor_state(editor).workspace.agent_ui) ==
+        assert MingaEditor.Agent.PromptBuffer.prompt_text(bound.workspace.agent_ui) ==
                  expected_text
       end
     end
 
-    test "retains draft and shows the reason when session start fails before binding", ctx do
-      editor =
-        open_home(ctx,
-          agent_provider_module: MingaAgent.Providers.Native,
-          agent_session_manager: self(),
-          agent_provider_opts: [
-            credential_opts: [
-              env: %{"OPENAI_API_KEY" => "fixture-openai-key"},
-              credentials_reader: fn _path -> {:ok, %{}} end
-            ],
-            model_resolver_opts:
-              MingaAgent.Test.ModelSelectionFixture.resolver_opts(model_id: "gpt-6.1-sol")
-          ]
-        )
+    test "retains draft and shows the reason when session start fails before binding", %{
+      root: root
+    } do
+      text = "Preserve on start failure"
+      {pending, manager} = submit_connected_home(root, text)
+      id = Conversations.focused_id(pending)
+      assert_receive {:home_start_requested, from, opts}
+      assert Keyword.fetch!(opts, :session_id) == id
+      send(manager, {:reply, from, {:error, :start_rejected}})
 
-      send(
-        editor.editor,
-        {:minga_input,
-         {:gui_action,
-          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Preserve on start failure"}}}
-      )
-
-      send(
-        editor.editor,
-        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
-      )
-
-      assert_receive {:"$gen_call", from, {:start_session, _opts}}
-      GenServer.reply(from, {:error, :start_rejected})
-
-      wait_until(editor, fn state ->
-        match?({:failed, _failure}, state.workspace.agent_ui.chat_lifecycle)
-      end)
-
-      state = editor_state(editor)
-      assert {:failed, failure} = state.workspace.agent_ui.chat_lifecycle
+      failed = settle_home_start(pending)
+      assert {:failed, failure} = failed.workspace.agent_ui.chat_lifecycle
       assert failure.message != ""
+      assert MingaEditor.Agent.PromptBuffer.prompt_text(failed.workspace.agent_ui) == text
 
-      assert MingaEditor.Agent.PromptBuffer.prompt_text(state.workspace.agent_ui) ==
-               "Preserve on start failure"
+      retrying = MingaEditor.Commands.AgentSession.retry_start(failed)
+      assert_receive {:home_start_requested, retry_from, retry_opts}
+      assert Keyword.fetch!(retry_opts, :session_id) == id
+      send(manager, {:reply, retry_from, {:error, :start_rejected_again}})
 
-      # Retrying a failed Home start does not duplicate the restored draft.
-      Call.replace_state(editor.editor, &MingaEditor.Commands.AgentSession.retry_start/1)
-      assert_receive {:"$gen_call", retry_from, {:start_session, _opts}}
-      GenServer.reply(retry_from, {:error, :start_rejected_again})
-
-      wait_until(editor, fn st ->
-        match?({:failed, _failure}, st.workspace.agent_ui.chat_lifecycle)
-      end)
-
-      assert MingaEditor.Agent.PromptBuffer.prompt_text(editor_state(editor).workspace.agent_ui) ==
-               "Preserve on start failure"
+      failed_again = settle_home_start(retrying)
+      assert {:failed, _} = failed_again.workspace.agent_ui.chat_lifecycle
+      assert MingaEditor.Agent.PromptBuffer.prompt_text(failed_again.workspace.agent_ui) == text
     end
 
     @tag :no_project_fixture
@@ -2348,37 +2338,15 @@ defmodule MingaEditor.ProjectHomeTest do
                editor_state(editor).shell_runtime.state.modal
     end
 
-    test "retains draft and shows the reason when the started session rejects the prompt", ctx do
+    test "retains draft and shows the reason when the started session rejects the prompt", %{
+      root: root
+    } do
       test_pid = self()
-
-      editor =
-        open_home(ctx,
-          agent_provider_module: MingaAgent.Providers.Native,
-          agent_session_manager: self(),
-          agent_provider_opts: [
-            credential_opts: [
-              env: %{"OPENAI_API_KEY" => "fixture-openai-key"},
-              credentials_reader: fn _path -> {:ok, %{}} end
-            ],
-            model_resolver_opts:
-              MingaAgent.Test.ModelSelectionFixture.resolver_opts(model_id: "gpt-6.1-sol")
-          ]
-        )
-
-      send(
-        editor.editor,
-        {:minga_input,
-         {:gui_action,
-          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep rejected draft"}}}
-      )
-
-      send(
-        editor.editor,
-        {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
-      )
-
-      assert_receive {:"$gen_call", from, {:start_session, opts}}
-      id = Keyword.fetch!(opts, :session_id)
+      text = "Keep rejected draft"
+      {pending, manager} = submit_connected_home(root, text)
+      id = Conversations.focused_id(pending)
+      assert_receive {:home_start_requested, from, opts}
+      assert Keyword.fetch!(opts, :session_id) == id
 
       # Start a session stand-in that rejects the send_prompt follow-up.
       session =
@@ -2390,15 +2358,15 @@ defmodule MingaEditor.ProjectHomeTest do
           id: :home_reject_session
         )
 
-      GenServer.reply(from, {:ok, id, session})
-      assert_receive {:rejected_send_prompt, "Keep rejected draft"}
+      send(manager, {:reply, from, {:ok, id, session}})
+      bound = settle_home_start(pending)
+      assert_receive {:rejected_send_prompt, ^text}
+      rejected = AgentSessionStart.settle_follow_ups(bound)
 
-      wait_until(editor, fn state ->
-        MingaEditor.Agent.PromptBuffer.prompt_text(state.workspace.agent_ui) ==
-          "Keep rejected draft" and
-          is_binary(state.shell_runtime.state.notice.message) and
-          state.shell_runtime.state.notice.message =~ "Could not send prompt"
-      end)
+      assert MingaEditor.Agent.PromptBuffer.prompt_text(rejected.workspace.agent_ui) == text
+
+      assert NoticeWorkflow.message(rejected) ==
+               "Could not send prompt: the model was still starting"
     end
 
     test "implicit Codex OAuth-only or Apple-only setup shows :connected with empty label until a model is picked, while keeping the picker available",
@@ -3137,15 +3105,13 @@ defmodule MingaEditor.ProjectHomeTest do
       File.mkdir_p!(second_project)
 
       project_server =
-        start_supervised!(
-          {Minga.Project,
-           name: :"home_act_menu_proj_#{System.unique_integer([:positive])}", persist: false}
-        )
+        start_supervised!({Minga.Project, name: nil, subscribe: false, command_frecency: %{}})
 
-      {:ok, root_dir} = Minga.Project.Root.directory(root)
-      {:ok, second_dir} = Minga.Project.Root.directory(second_project)
-      assert {:ok, _} = Minga.Project.activate(project_server, root_dir)
-      assert {:ok, _} = Minga.Project.activate(project_server, second_dir)
+      Minga.Project.add(project_server, root)
+      Minga.Project.add(project_server, second_project)
+
+      assert Enum.sort(Minga.Project.known_projects(project_server)) ==
+               Enum.sort([root, second_project])
 
       state =
         home_state(
@@ -3189,6 +3155,7 @@ defmodule MingaEditor.ProjectHomeTest do
       refute second_project in after_remove.workspace.launchpad.projects
       assert root in after_remove.workspace.launchpad.projects
       assert after_remove.workspace.launchpad.focused_id == "project-1"
+      assert Minga.Project.known_projects(project_server) == [root]
     end
 
     test "File Act Menu on recent-* offers Open, Open in split, Pin/Unpin, Copy path, Copy relative path, and macOS Reveal",
