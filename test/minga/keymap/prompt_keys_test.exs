@@ -11,7 +11,7 @@ defmodule Minga.Keymap.PromptKeysTest do
 
   describe "picker_trie/1" do
     test "binds the established picker keys" do
-      trie = PromptKeys.picker_trie(split: true)
+      trie = PromptKeys.picker_trie(split: true, act_menu: true)
 
       assert Bindings.lookup(trie, {?j, @ctrl}) == {:command, :picker_next}
       assert Bindings.lookup(trie, {?k, @ctrl}) == {:command, :picker_prev}
@@ -28,6 +28,14 @@ defmodule Minga.Keymap.PromptKeysTest do
 
     test "binds ⌃V only for sources whose selection shows in the focused window" do
       assert Bindings.lookup(PromptKeys.picker_trie(), {?v, @ctrl}) == :not_found
+    end
+
+    test "binds ⌃. only when act_menu: true" do
+      assert Bindings.lookup(PromptKeys.picker_trie(), {?., @ctrl}) == :not_found
+      assert Bindings.lookup(PromptKeys.picker_trie(act_menu: false), {?., @ctrl}) == :not_found
+
+      assert Bindings.lookup(PromptKeys.picker_trie(act_menu: true), {?., @ctrl}) ==
+               {:command, :picker_act_menu}
     end
 
     test "leaves typing, text editing and the retired chords unbound" do
@@ -168,7 +176,7 @@ defmodule Minga.Keymap.PromptKeysTest do
 
     test "which-key lists the picker keys with their labels" do
       labels =
-        PromptKeys.picker_trie(split: true)
+        PromptKeys.picker_trie(split: true, act_menu: true)
         |> Bindings.children()
         |> Map.new(fn {key, label, _kind} -> {key, label} end)
 

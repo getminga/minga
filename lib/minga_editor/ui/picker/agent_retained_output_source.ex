@@ -47,6 +47,10 @@ defmodule MingaEditor.UI.Picker.AgentRetainedOutputSource do
   def title, do: "Retained tool output"
 
   @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "copy"
+
+  @impl true
   @spec async?() :: boolean()
   def async?, do: true
 
@@ -113,6 +117,57 @@ defmodule MingaEditor.UI.Picker.AgentRetainedOutputSource do
   end
 
   def on_select(%Item{}, state), do: stale_selection(state)
+
+  @impl true
+  @spec actions(Item.t()) :: [Source.action_entry()]
+  def actions(%Item{id: {:copy, _selection}, meta: %{source: source, copy: bytes}})
+      when is_binary(bytes) do
+    total = source.reference.bytes
+
+    read_all =
+      if total > @page_size and total <= @clipboard_limit and source.selection != :copy_all do
+        [{"Read all retained bytes", :read_all}]
+      else
+        []
+      end
+
+    [{"Copy output", :copy}] ++ read_all ++ [{"Open in scratch buffer", :open_buffer}]
+  end
+
+  def actions(_item), do: []
+
+  @impl true
+  @spec on_action(term(), Item.t(), State.t()) :: State.t()
+  def on_action(:copy, item, state), do: on_select(item, state)
+
+  def on_action(:read_all, %Item{meta: %{source: %{origin: origin} = source}}, state) do
+    if current?(state, origin) do
+      reopen(state, %{source | selection: :copy_all})
+    else
+      stale_selection(state)
+    end
+  end
+
+  def on_action(:open_buffer, %Item{meta: %{source: %{origin: origin}, view: view}}, state)
+      when is_binary(view) do
+    if current?(state, origin) do
+      case Minga.Buffer.start_link(
+             content: view,
+             buffer_name: "*retained-output*",
+             read_only: true
+           ) do
+        {:ok, pid} ->
+          MingaEditor.Handlers.BufferRegistry.add_buffer(state, pid)
+
+        {:error, _reason} ->
+          NoticeWorkflow.publish(state, "Could not open retained output buffer.")
+      end
+    else
+      stale_selection(state)
+    end
+  end
+
+  def on_action(_action, _item, state), do: state
 
   @spec stale_selection(State.t()) :: State.t()
   defp stale_selection(state) do

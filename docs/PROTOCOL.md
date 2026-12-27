@@ -1176,6 +1176,8 @@ Version 132 (#6131, #6132) appends `generation(u32)` and `acknowledged_edit_seq(
 
 Version 131 (#6139) appends `font_selection_seq` (`u32`) to `gui_onboarding` (`0xBE`) and lets `surface_action_payload` (`0x8A`) on singleton surface `194` (`"set_font_family"`) carry the correlation sequence in `aux_id` (`0..0xFFFF_FFFF`, echoed back in `gui_onboarding.font_selection_seq`).
 
+Version 138 retires the unused `git_status` (`6`) value from `structured_list_surface` following #6057 and #6276.
+
 Version 137 (#6277) adds `gui_picker_row_layout`, `gui_picker_label_style`, and optional section `0x0B` (`picker_presentation`) on `gui_picker` (`0x77`), carrying `row_layout(u8)`, `label_style(u8)`, and `placeholder(string16)`. Omitted when all three fields are at their defaults (`inline`, `proportional`, `"Filter…"`).
 
 Version 136 (#6045, #6056, #6057) retires `gui_git_status` (`0x85`), `gui_observatory` (`0x9A`), `gui_edit_timeline` (`0x9B`), `gui_sidebars` (`0x9F`), `observatory_inspect` (`0x4D`), the 12 legacy `git_*` outbound actions (`0x18..0x1E`, `0x38..0x3A`, `0x3C`, `0x42`) plus alias `git_commit_amend` (`0x3B`), and their exclusive enums and structures (`git_repo_state`, `git_toast_level`, `git_toast_action`, `edit_timeline_entry`, `edit_timeline_file`, `git_status_entry`, `git_toast`) in favor of `gui_structured_list` (`0xBB`), `surface_action` (`0x89`), and `surface_action_payload` (`0x8A`).

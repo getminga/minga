@@ -31,7 +31,7 @@ defmodule MingaEditor.UI.Prompt.AgentSessionRename do
           SessionOrganization.origin() | {:saved, String.t(), String.t() | nil} | nil
         ) :: State.t()
   def on_submit(title, state, %{target: _target} = displayed) do
-    if SessionOrganization.origin(state) == displayed,
+    if SessionOrganization.origin_current?(state, displayed),
       do: SessionOrganization.start(state, displayed, {:rename, title}),
       else: on_submit(title, state, nil)
   end

@@ -37,7 +37,6 @@ jobs:
       gtk: ${{ steps.classify.outputs.gtk }}
       swift_performance: ${{ steps.classify.outputs.swift_performance }}
       recovery: ${{ steps.classify.outputs.recovery }}
-      release: ${{ steps.classify.outputs.release }}
       keystroke: ${{ steps.classify.outputs.keystroke }}
       tla_models: ${{ steps.classify.outputs.tla_models }}
       rust_proofs: ${{ steps.classify.outputs.rust_proofs }}
@@ -221,7 +220,7 @@ jobs:
               "test/minga/clipboard/system_test.exs",
           ]
 
-          # Full Release (-O whole-module) link + arch verification runs on PRs that touch build configuration, Rust core inputs, release paths, or Swift files with #if DEBUG guards; scheduled main runs still verify it hourly.
+          # Verify the optimized app link and architecture on PRs that touch build configuration, Rust core inputs, or Swift files with #if DEBUG guards. Full CI on main also runs this check.
           SWIFT_RELEASE_LINK = ALWAYS + [
               ".github/actions/setup-macos-swift/**",
               ".github/actions/swift-correctness/**",
@@ -279,84 +278,6 @@ jobs:
               "scripts/bench_native_render_performance_ab",
               "scripts/check_native_render_performance",
               "scripts/check_native_render_measurement_result",
-          ]
-
-          # Native release producer and consumer boundaries.
-          RELEASE = ALWAYS + [
-              ".github/actions/native-release-prerequisites/**",
-              ".github/workflows/cut-release.yml",
-              ".github/workflows/release.yml",
-              ".github/workflows/verify-release-candidate.yml",
-              ".github/rolling-release-run-baseline",
-              ".github/release-targets.json",
-              "scripts/stamp-rolling-app",
-              "scripts/qualify-homebrew-upgrade",
-              "scripts/stage-homebrew-publication.py",
-              "scripts/publish-homebrew-release",
-              "scripts/publish-homebrew-tap",
-              "test/scripts/*homebrew*test.py",
-              "scripts/build-release-erts.py",
-              "scripts/release_erts_sources.json",
-              "scripts/check-release-contents",
-              "scripts/release_candidate.py",
-              "scripts/release_ci_coverage.py",
-              "scripts/cut_release.py",
-              "test/scripts/cut_release_test.py",
-              "scripts/fetch-run-artifact",
-              "test/scripts/fetch_run_artifact_test.py",
-              "mix/release_erts.ex",
-              "mix/compilers/minga_rust_helpers.ex",
-              "mix/tasks/app.assemble.ex",
-              "mix/tasks/native_build*.ex",
-              "mix/tasks/release.headless.ex",
-              "rel/**",
-              "bin/lib/**",
-              "bin/minga*",
-              "scripts/dev_profile.py",
-              "rust/minga-mcp/**",
-              "rust/minga-helpers/**",
-              "rust/minga-parser/**",
-              "rust/minga-parser-core/**",
-              "rust/minga-treesitter-sys/**",
-              "rust/Cargo.toml",
-              "rust/Cargo.lock",
-              "rust/rust-toolchain.toml",
-              "rust/.cargo/**",
-              "rust/minga-wire/**",
-              "rust/minga-model/**",
-              "rust/minga-frontend-core/**",
-              "rust/minga-macos-core/**",
-              "rust/minga-gtk/**",
-              "macos/Resources/bin/minga*",
-              "test/scripts/release_erts_producer_test.py",
-              "test/scripts/release_contents_test.py",
-              "test/scripts/release_candidate_test.py",
-              "test/scripts/release_ci_coverage_test.py",
-              "scripts/rust_cache_mtimes.py",
-              "test/scripts/rust_cache_mtimes_test.py",
-              "scripts/find_macho_files.py",
-              "test/scripts/find_macho_files_test.py",
-              "scripts/prune_gh_caches.py",
-              "test/scripts/prune_gh_caches_test.py",
-              "scripts/render-tui-formula",
-              "test/scripts/render_tui_formula_test.py",
-              "scripts/build-linux-packages",
-              "test/scripts/build_linux_packages_test.py",
-              "scripts/render-aur-pkgbuild",
-              "packaging/linux/**",
-              "test/scripts/render_aur_pkgbuild_test.py",
-              "scripts/smoke-linux-packages",
-              "scripts/smoke-linux-gtk-package",
-              "scripts/smoke-fedora-gtk-package",
-              "scripts/smoke-installed-linux-gtk",
-              "test/scripts/frontend_launcher_test.py",
-              "scripts/linux-packaging-toolchain",
-              "scripts/build-package-repos",
-              "scripts/test-package-repos",
-              "scripts/upload-package-repos",
-              "test/scripts/upload_package_repos_test.py",
-              "test/scripts/package_repo_fixtures.py",
-              "test/scripts/package_repos_e2e.sh",
           ]
 
           # The Aeneas and Anneal proofs run when the proofs themselves change (their trial crates, scripts and pinned tool versions in rust/proofs/tools.env), when a proved workspace input changes, or when a Rust source they are checked against changes. Changes to unrelated workspace members in rust/Cargo.toml or unrelated crates in rust/Cargo.lock do not trigger the proofs.
@@ -436,13 +357,12 @@ jobs:
           # or Extension SDK tests. The two Elixir guardrail tests that scan Swift sources
           # (frontend_token_guardrails_test.exs and picker_hint_literals_test.exs) and
           # agents_md_test.exs also run inside elixir-conformance, which stays enabled
-          # whenever swift or release runs.
+          # whenever Swift checks run.
           NON_ELIXIR_ONLY = [
               "macos/**",
               ".github/workflows/release.yml",
               ".github/actions/swift-correctness/**",
               ".github/actions/swift-performance/**",
-              ".github/actions/native-release-prerequisites/**",
               ".github/actions/setup-macos-beam/**",
               ".github/actions/setup-macos-swift/**",
               "packaging/**",
@@ -595,13 +515,11 @@ jobs:
               "macos_core_sources": macos_core_sources,
               "swift_release_link": (
                   required(SWIFT_RELEASE_LINK)
-                  or required(RELEASE)
                   or (changed is not None and swift_changes_use_debug_guard(changed, parents[0]))
               ),
               "gtk": required_without_rust_generators(GTK),
               "swift_performance": swift_performance_enabled and required(SWIFT_PERFORMANCE),
               "recovery": recovery,
-              "release": event == "pull_request" and required(RELEASE),
               "keystroke": required(KEYSTROKE),
               "rust_proofs": required(RUST_PROOFS + proof_sources()) or workspace_proof_deps_changed,
               "rust_fuzz": required(RUST_FUZZ),
@@ -722,7 +640,7 @@ jobs:
   elixir-conformance:
     name: Elixir conformance and render gates
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' && (needs.changes.outputs.elixir == 'true' || needs.changes.outputs.swift == 'true' || needs.changes.outputs.release == 'true') }}
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' && (needs.changes.outputs.elixir == 'true' || needs.changes.outputs.swift == 'true') }}
     runs-on: ubuntu-latest
     outputs:
       conformance_sha: ${{ steps.conformance.outputs.sha }}
@@ -1215,7 +1133,7 @@ jobs:
         needs.elixir-conformance.result == 'success') &&
         needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.swift == 'true' }}
     runs-on: xcode-27
-    # Leave room for shared setup and cleanup outside the two step timeouts.
+    # Leave room for setup and cleanup outside the Swift correctness step timeout.
     timeout-minutes: 65
     env:
       MINGA_REQUIRE_METAL: "1"
@@ -1261,12 +1179,6 @@ jobs:
           macos-build: ${{ steps.xcode.outputs.macos-build }}
           macos-core-sources: ${{ needs.changes.outputs.macos_core_sources }}
           recovery: ${{ needs.changes.outputs.recovery }}
-      - name: Native release prerequisites
-        # This worker is the fallback when the Release link job will not run.
-        if: >-
-          ${{ !cancelled() && needs.changes.outputs.release == 'true' &&
-            (needs.changes.outputs.swift_release_link != 'true' || needs.elixir-conformance.result != 'success') }}
-        uses: ./.github/actions/native-release-prerequisites
 
   swift-release:
     name: Swift (macOS Release link)
@@ -1309,10 +1221,6 @@ jobs:
         with:
           path: ${{ runner.temp }}/swift-compiler-cas
           key: ${{ steps.swift-setup.outputs.compiler-cache-key }}
-      # Run the release-only prerequisites on this existing worker, in parallel with Debug.
-      - name: Native release prerequisites
-        if: ${{ !cancelled() && needs.changes.outputs.release == 'true' }}
-        uses: ./.github/actions/native-release-prerequisites
 
   swift-performance:
     name: Swift (macOS performance)
@@ -1420,72 +1328,11 @@ jobs:
           path: _build/dev/dialyzer_incremental
           key: *dialyzer-inc-key
 
-  # Separate jobs keep a selective rerun from masking an unfinished Linux architecture behind a single matrix result.
-  release-prerequisites-linux-x64:
-    name: Native release prerequisites (ubuntu-24.04)
-    needs: changes
-    if: &release-prerequisites-linux-required ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.release == 'true' }}
-    runs-on: ubuntu-24.04
-    # The Linux x86_64 runner also builds package repositories and installs from them in four containers.
-    timeout-minutes: 30
-    permissions: &release-prerequisites-linux-permissions
-      contents: read
-    outputs: &release-prerequisites-linux-outputs
-      run_attempt: ${{ steps.record-attempt.outputs.run_attempt }}
-    steps: &release-prerequisites-linux-steps
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - uses: ./.github/actions/native-release-prerequisites
-      - name: Verify Debian and RPM package assembly
-        run: |
-          set -euo pipefail
-          sudo apt-get install -y --no-install-recommends rpm rpm2cpio cpio desktop-file-utils
-          python3 -B test/scripts/build_linux_packages_test.py
-          python3 -B test/scripts/frontend_launcher_test.py
-      - name: Build signed package repositories and install from them
-        if: runner.arch == 'X64'
-        run: test/scripts/package_repos_e2e.sh
-      - name: Verify Homebrew promotion without publication credentials
-        run: python3 -B -m unittest discover -s test/scripts -p '*homebrew*test.py'
-      - name: Record successful native prerequisites
-        id: record-attempt
-        run: &record-ci-attempt |
-          printf 'run_attempt=%s\n' "${GITHUB_RUN_ATTEMPT:?}" >> "$GITHUB_OUTPUT"
-
-  release-prerequisites-linux-arm64:
-    name: Native release prerequisites (ubuntu-24.04-arm)
-    needs: changes
-    if: *release-prerequisites-linux-required
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
-    permissions: *release-prerequisites-linux-permissions
-    outputs: *release-prerequisites-linux-outputs
-    steps: *release-prerequisites-linux-steps
-
-  release-prerequisites-macos:
-    # Retain the existing check name; it no longer describes the worker's runner label.
-    name: Native release prerequisites (macos-15)
-    needs: [changes, elixir-conformance]
-    # Run standalone only when there is no Swift worker. The Release worker takes priority when both Swift jobs run.
-    if: >-
-      ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
-        needs.elixir-conformance.result == 'success') &&
-        needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.release == 'true' && needs.changes.outputs.swift != 'true' }}
-    runs-on: xcode-27
-    timeout-minutes: 30
-    steps:
-      - *macos-checkout
-      - *verify-xcode-27
-      - name: Native release prerequisites
-        uses: ./.github/actions/native-release-prerequisites
-
-  # Runs release and packaging script unit tests on main as well as release-affecting PRs without rebuilding ERTS or Docker repos on every main commit.
+  # Run release and packaging script tests in full CI. Release preparation and publication check the real runtime and packages.
   release-scripts:
     name: Release script checks
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.native_detection == 'success' && (needs.changes.outputs.full_suite == 'true' || needs.changes.outputs.release == 'true') }}
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.full_suite == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -1543,7 +1390,8 @@ jobs:
 
       - name: Record successful release script checks
         id: record-attempt
-        run: *record-ci-attempt
+        run: &record-ci-attempt |
+          printf 'run_attempt=%s\n' "${GITHUB_RUN_ATTEMPT:?}" >> "$GITHUB_OUTPUT"
 
   # Model-checks the TLA+ protocol models under specs/ that this change affects, and all of them nightly: each model's main config and its bug and finding configs. The exhaustive checks/ slices run in the nightly tla-simulate.yml, which files an issue for each violation, because checking them for every model takes far longer than this job may run (docs/agents/protocol-models.md).
   tla-models:
@@ -1992,9 +1840,6 @@ jobs:
       - swift-release
       - swift-performance
       - dialyzer
-      - release-prerequisites-linux-x64
-      - release-prerequisites-linux-arm64
-      - release-prerequisites-macos
       - release-scripts
       - tla-models
       - spec-code-separation
@@ -2021,8 +1866,6 @@ jobs:
           no_swift = native_valid and decisions.get("swift") == "false"
           no_swift_release = native_valid and decisions.get("swift_release_link") == "false"
           no_swift_performance = native_valid and decisions.get("swift_performance") == "false"
-          no_release = native_valid and decisions.get("release") == "false"
-          no_release_scripts = native_valid and decisions.get("full_suite") != "true" and decisions.get("release") == "false"
           # GitHub leaves an empty job output out of `needs`, so a missing `tla_models` means no model was affected.
           no_tla = native_valid and decisions.get("tla_models", "") == ""
           no_rust_proofs = native_valid and decisions.get("rust_proofs") == "false"
@@ -2033,24 +1876,21 @@ jobs:
           elixir_skips = (
               "test", "test-extensions", "conformance", "dialyzer",
           )
-          linux_release_jobs = ("release-prerequisites-linux-x64", "release-prerequisites-linux-arm64")
           skippable = {
-              # Rust-only PRs skip lint and elixir-conformance, which skips macOS swift-tests and macOS release prerequisites while Linux checks still run.
+              # Rust-only PRs skip lint and elixir-conformance, so the dependent Swift jobs also skip.
               "swift-tests": no_swift or (event == "pull_request" and rust_only),
               "swift-release": no_swift or no_swift_release or (event == "pull_request" and rust_only),
               "test-gtk4": native_valid and decisions.get("gtk") == "false",
               "swift-performance": no_swift_performance,
               "keystroke-latency-baseline": (native_valid and decisions.get("keystroke") == "false") or rust_only,
-              **dict.fromkeys(linux_release_jobs, no_release),
-              "release-prerequisites-macos": no_release or (event == "pull_request" and rust_only) or (native_valid and decisions.get("swift") == "true"),
-              "release-scripts": no_release_scripts,
+              "release-scripts": event == "pull_request",
               "tla-models": no_tla,
               "rust-proofs-aeneas": no_rust_proofs,
               "rust-proofs-anneal": no_rust_proofs,
               "rust-wire-fuzz": no_rust_fuzz,
               "test-rust": no_rust,
               "lint": rust_only,
-              "elixir-conformance": rust_only or (no_elixir and no_swift and no_release),
+              "elixir-conformance": rust_only or (no_elixir and no_swift),
               **dict.fromkeys(elixir_skips, rust_only or no_elixir),
           }
           failed = {
@@ -2059,11 +1899,6 @@ jobs:
               if details.get("result") != "success"
               and not (details.get("result") == "skipped" and skippable.get(job, False))
           }
-          if not no_release and event in ("push", "schedule", "workflow_dispatch"):
-              attempt = os.environ["GITHUB_RUN_ATTEMPT"]
-              for job in linux_release_jobs:
-                  if needs[job].get("outputs", {}).get("run_attempt") != attempt:
-                      failed.setdefault(job, "missing success for this attempt. Select Re-run all jobs.")
           if event in ("push", "schedule", "workflow_dispatch"):
               attempt = os.environ["GITHUB_RUN_ATTEMPT"]
               if needs["release-scripts"].get("outputs", {}).get("run_attempt") != attempt:

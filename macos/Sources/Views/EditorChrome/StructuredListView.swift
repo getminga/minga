@@ -27,6 +27,7 @@ public struct StructuredListView: View {
     @State private var pendingQueryDraft: String?
     @State private var lastSentQueryOffer: UInt64 = 0
     @State private var lastAppliedExternalQuery: String?
+    @State private var hoveredRowID: UInt64?
 
     public init(state: StructuredListState, sendAction: ViewActionHandler<Action>?, availableHeight: CGFloat) {
         self.state = state
@@ -36,13 +37,18 @@ public struct StructuredListView: View {
 
     public var body: some View {
         let list = state.list
-        if list.placement == Wire.StructuredListPlacement.sidebar.rawValue {
-            sidebarBody(list)
-        } else if list.placement == Wire.StructuredListPlacement.strip.rawValue {
-            stripBody(list)
-        } else {
-            drawerBody(list)
+        Group {
+            if list.placement == Wire.StructuredListPlacement.sidebar.rawValue {
+                sidebarBody(list)
+            } else if list.placement == Wire.StructuredListPlacement.strip.rawValue {
+                stripBody(list)
+            } else {
+                drawerBody(list)
+            }
         }
+        .onChange(of: list.instanceID) { _, _ in hoveredRowID = nil }
+        .onChange(of: list.offer) { _, _ in hoveredRowID = nil }
+        .onDisappear { hoveredRowID = nil }
     }
 
     private func drawerBody(_ list: Wire.StructuredList) -> some View {
@@ -280,9 +286,14 @@ public struct StructuredListView: View {
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: Spacing.hairline) {
-                            ForEach(state.rows.refs) { ref in
-                                sidebarRow(state.rows[ref.index], list: list)
+                        let extensionHints = list.surface == .extensionSidebar
+                            ? Self.extensionRowVisualHints(rows: state.rows, list: list)
+                            : []
+                        LazyVStack(alignment: .leading, spacing: list.surface == .extensionSidebar ? Spacing.xs : Spacing.hairline) {
+                            ForEach(Array(state.rows.refs.enumerated()), id: \.element.id) { pos, ref in
+                                let row = state.rows[ref.index]
+                                let hint = pos < extensionHints.count ? extensionHints[pos] : ExtensionRowVisualHint()
+                                sidebarRow(row, list: list, visualHint: hint)
                                     .id(ref.id)
                             }
                         }
@@ -532,7 +543,42 @@ public struct StructuredListView: View {
         }
     }
 
-    private func sidebarRow(_ row: Wire.StructuredListRow, list: Wire.StructuredList) -> some View {
+    private struct ExtensionRowVisualHint {
+        var showTopHairline: Bool = false
+        var isOlderBucket: Bool = false
+    }
+
+    private static func extensionRowVisualHints(rows: StructuredListState.Rows, list: Wire.StructuredList) -> [ExtensionRowVisualHint] {
+        var hints: [ExtensionRowVisualHint] = []
+        hints.reserveCapacity(rows.refs.count)
+        var prevPlain = false
+        var olderBucket = false
+        for ref in rows.refs {
+            let row = rows[ref.index]
+            let isSection = row.flags.contains(.sectionHeader)
+            if isSection {
+                let lower = row.title.lowercased()
+                if lower == "yesterday" || lower == "earlier" {
+                    olderBucket = true
+                } else if lower == "today" {
+                    olderBucket = false
+                }
+                hints.append(ExtensionRowVisualHint(showTopHairline: false, isOlderBucket: olderBucket))
+                prevPlain = false
+            } else {
+                let rawSelected = row.id == list.selectedID && list.selectedID != 0
+                let isSelected = list.flags.contains(.selectionOnlyWhenFocused) ? (list.focused && rawSelected) : rawSelected
+                let isCurrent = list.currentID != 0 && row.id == list.currentID
+                let isTinted = row.flags.contains(.tinted)
+                let isPlain = !isTinted && !isSelected && !isCurrent
+                hints.append(ExtensionRowVisualHint(showTopHairline: isPlain && prevPlain, isOlderBucket: olderBucket))
+                prevPlain = isPlain
+            }
+        }
+        return hints
+    }
+
+    private func sidebarRow(_ row: Wire.StructuredListRow, list: Wire.StructuredList, visualHint: ExtensionRowVisualHint = ExtensionRowVisualHint()) -> some View {
         let rawSelected = row.id == list.selectedID && list.selectedID != 0
         let isSelected = list.flags.contains(.selectionOnlyWhenFocused) ? (list.focused && rawSelected) : rawSelected
         let isExpandable = row.flags.contains(.expandable)
@@ -549,7 +595,8 @@ public struct StructuredListView: View {
                     isExpandable: isExpandable,
                     isExpanded: isExpanded,
                     isSection: isSection,
-                    isCurrent: isCurrent
+                    isCurrent: isCurrent,
+                    visualHint: visualHint
                 )
             )
         }
@@ -649,13 +696,58 @@ public struct StructuredListView: View {
         isExpandable: Bool,
         isExpanded: Bool,
         isSection: Bool,
-        isCurrent: Bool
+        isCurrent: Bool,
+        visualHint: ExtensionRowVisualHint
     ) -> some View {
         let statusColor = extensionToneColor(row.tone)
         let isTinted = row.flags.contains(.tinted)
         let rowActions = row.actions.filter { $0.kind == .rowAction }
+        let isTimeBucket = ["today", "yesterday", "earlier"].contains(row.title.lowercased())
 
-        if isSection && isExpandable {
+        if isSection && isExpandable && isTimeBucket {
+            Button {
+                emit(actionID: "toggle", rowID: row.id, from: list)
+            } label: {
+                HStack(spacing: Spacing.sm) {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(Typography.font(.caption, weight: .semibold))
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                    Text(row.title)
+                        .textCase(.uppercase)
+                        .font(Typography.font(.small, weight: .medium))
+                        .tracking(0.7)
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                        .lineLimit(1)
+                    Rectangle()
+                        .fill(theme.treeSeparatorFg.opacity(0.22))
+                        .frame(height: Spacing.pixel)
+                    if !row.badge.isEmpty {
+                        Text(row.badge)
+                            .font(Typography.font(.small, weight: .medium).monospacedDigit())
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    if !row.meta.isEmpty {
+                        Text(row.meta)
+                            .font(Typography.font(.small).monospacedDigit())
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+                .frame(height: 24)
+                .padding(.horizontal, Spacing.lg)
+                .padding(.top, Spacing.sm)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .overlay {
+                if isFocused(rowID: row.id, actionID: "toggle") {
+                    RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.roleColor(.focus), lineWidth: 1)
+                }
+            }
+            .accessibilityLabel(isExpanded ? "Collapse \(row.title)" : "Expand \(row.title)")
+            .accessibilityAddTraits(.isHeader)
+        } else if isSection && isExpandable {
             Button {
                 emit(actionID: "toggle", rowID: row.id, from: list)
             } label: {
@@ -734,6 +826,7 @@ public struct StructuredListView: View {
             .accessibilityLabel(Self.rowAccessibleLabel(row))
             .accessibilityAddTraits(.isHeader)
         } else {
+            let isHovered = hoveredRowID == row.id
             let cardFill: Color = {
                 if isTinted {
                     return statusColor.opacity(isSelected ? 0.13 : 0.065)
@@ -743,6 +836,9 @@ public struct StructuredListView: View {
                 }
                 if isCurrent {
                     return theme.treeSelectionBg.opacity(0.42)
+                }
+                if isHovered {
+                    return theme.treeSelectionBg.opacity(0.28)
                 }
                 return Color.clear
             }()
@@ -789,7 +885,7 @@ public struct StructuredListView: View {
                                 .foregroundStyle(
                                     (isSelected || isCurrent || isTinted)
                                         ? theme.roleColor(.text)
-                                        : theme.roleColor(.text).opacity(0.80)
+                                        : theme.roleColor(.text).opacity(visualHint.isOlderBucket ? 0.72 : 0.88)
                                 )
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .contentShape(Rectangle())
@@ -925,6 +1021,24 @@ public struct StructuredListView: View {
                         .allowsHitTesting(false)
                 }
             }
+            .overlay(alignment: .top) {
+                if visualHint.showTopHairline {
+                    Rectangle()
+                        .fill(theme.treeSeparatorFg.opacity(0.14))
+                        .frame(height: Spacing.pixel)
+                        .padding(.leading, CGFloat(row.depth) * Spacing.lg + Spacing.md + Self.extensionMarkSlotWidth + Spacing.sm)
+                        .padding(.trailing, Spacing.md)
+                        .offset(y: -(Spacing.xs / 2))
+                        .allowsHitTesting(false)
+                }
+            }
+            .onHover { hovering in
+                if hovering {
+                    hoveredRowID = row.id
+                } else if hoveredRowID == row.id {
+                    hoveredRowID = nil
+                }
+            }
             .padding(.horizontal, Spacing.xs)
         }
     }
@@ -959,10 +1073,63 @@ public struct StructuredListView: View {
                 .font(Typography.font(.small))
                 .foregroundStyle(statusColor)
         } else {
-            Text(subtitle)
+            let parts = subtitle.components(separatedBy: " · ")
+            HStack(spacing: Spacing.xs) {
+                ForEach(Array(parts.enumerated()), id: \.offset) { idx, part in
+                    if idx > 0 {
+                        Text("·")
+                            .font(Typography.font(.small))
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                    }
+                    extensionMetadataSegment(part)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func extensionMetadataSegment(_ part: String) -> some View {
+        if let diff = Self.parseDiffStatSegment(part) {
+            HStack(spacing: Spacing.xs) {
+                if let added = diff.added {
+                    Text(added)
+                        .font(Typography.font(.small, design: .monospaced))
+                        .foregroundStyle(theme.roleColor(.done))
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                if let removed = diff.removed {
+                    Text(removed)
+                        .font(Typography.font(.small, design: .monospaced))
+                        .foregroundStyle(theme.roleColor(.failure))
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+        } else if part.hasPrefix("on ") {
+            Text(part)
+                .font(Typography.font(.small))
+                .foregroundStyle(theme.gutterInfoFg)
+        } else {
+            Text(part)
                 .font(Typography.font(.small))
                 .foregroundStyle(theme.roleColor(.textMuted))
         }
+    }
+
+    private static func parseDiffStatSegment(_ part: String) -> (added: String?, removed: String?)? {
+        let tokens = part.split(separator: " ").map(String.init)
+        guard !tokens.isEmpty, tokens.count <= 2 else { return nil }
+        var added: String?
+        var removed: String?
+        for token in tokens {
+            if token.hasPrefix("+"), token.count > 1, token.dropFirst().allSatisfy(\.isNumber) {
+                added = token
+            } else if (token.hasPrefix("−") || token.hasPrefix("-")), token.count > 1, token.dropFirst().allSatisfy(\.isNumber) {
+                removed = token
+            } else {
+                return nil
+            }
+        }
+        return (added != nil || removed != nil) ? (added, removed) : nil
     }
 
     @ViewBuilder
@@ -1065,7 +1232,11 @@ public struct StructuredListView: View {
                     .fill(theme.roleColor(.done))
                     .frame(width: 5, height: 5)
             case .agentSession:
-                if !row.icon.isEmpty {
+                if row.icon == "server.rack" {
+                    Image(systemName: "server.rack")
+                        .font(Typography.font(.caption))
+                        .foregroundStyle(theme.gutterInfoFg)
+                } else if !row.icon.isEmpty {
                     Image(systemName: row.icon)
                         .font(Typography.font(.small))
                         .foregroundStyle(statusColor)
@@ -1075,7 +1246,11 @@ public struct StructuredListView: View {
                         .frame(width: 4, height: 4)
                 }
             default:
-                if !row.icon.isEmpty {
+                if row.icon == "server.rack" {
+                    Image(systemName: "server.rack")
+                        .font(Typography.font(.caption))
+                        .foregroundStyle(theme.gutterInfoFg)
+                } else if !row.icon.isEmpty {
                     Image(systemName: row.icon)
                         .font(Typography.font(.small))
                         .foregroundStyle(statusColor)

@@ -181,6 +181,7 @@ defmodule MingaEditor.Extension.PickerTest do
     assert selected.shell_runtime.state.modal == :none
 
     state = selected |> open(args) |> apply_result(:picker_fetch)
+    assert {"⌃.", "actions"} in picker_model(state).hints
     menu = PickerUI.handle_key(state, ?., @ctrl)
     assert_receive {:offered_actions, ^args, :first}
     act_menu = menu |> ActMenuWorkflow.current() |> ActMenu.model()
@@ -460,16 +461,12 @@ defmodule MingaEditor.Extension.PickerTest do
 
   test "malformed action lists do not interrupt picker input", %{state: state} do
     state = state |> open(args(:invalid_actions)) |> apply_result(:picker_fetch)
-    menu = PickerUI.handle_key(state, ?., @ctrl)
+    after_act = PickerUI.handle_key(state, ?., @ctrl)
 
-    assert %{lead: [], selected: nil, rows: [%{id: id, label: "Choose this item"}]} =
-             model = menu |> ActMenuWorkflow.current() |> ActMenu.model()
+    assert ActMenuWorkflow.current(after_act) == nil
+    assert {:picker, _} = after_act.shell_runtime.state.modal
 
-    assert {:handled, untouched} = MingaEditor.Input.ActMenu.handle_key(menu, 13, 0)
-    assert {:picker, _} = untouched.shell_runtime.state.modal
-    refute_received {:selected, _, _, _}
-
-    selected = ActMenuWorkflow.click(menu, model.id, id)
+    selected = PickerUI.handle_key(after_act, 13, 0)
     assert_receive {:selected, %Item{id: :first}, _, :none}
     assert selected.shell_runtime.state.modal == :none
   end

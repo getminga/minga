@@ -82,14 +82,11 @@ defmodule MingaEditor.Commands.JumpListKeysTest do
     assert {28, _} = buffer_cursor(ctx)
   end
 
-  test "the jump picker does not offer a split-opening key" do
+  test "the jump picker opens the selected entry in a vertical split on ⌃V" do
     ctx = start_editor(@content)
     send_keys_sync(ctx, "5jG<Space>sj<C-v>")
-    assert window_count(ctx) == 1
-    assert picker_open?(ctx)
-    assert {29, _} = buffer_cursor(ctx)
-
-    send_keys_sync(ctx, "<CR>")
+    assert window_count(ctx) == 2
+    refute picker_open?(ctx)
     assert buffer_cursor(ctx) == {5, 0}
   end
 

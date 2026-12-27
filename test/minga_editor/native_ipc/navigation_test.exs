@@ -40,6 +40,12 @@ defmodule MingaEditor.NativeIPC.NavigationTest do
 
     @impl true
     def on_select(_item, state), do: state
+
+    @impl true
+    def actions(_item), do: [{"Open", :open}, {"Inspect", :inspect}]
+
+    @impl true
+    def on_action(_action, _item, state), do: state
   end
 
   defmodule LargeChoiceSource do
@@ -62,6 +68,12 @@ defmodule MingaEditor.NativeIPC.NavigationTest do
 
     @impl true
     def on_select(_item, state), do: state
+
+    @impl true
+    def actions(_item), do: [{"Open", :open}, {"Inspect", :inspect}]
+
+    @impl true
+    def on_action(_action, _item, state), do: state
   end
 
   defmodule InterleavingBuffer do
@@ -647,8 +659,10 @@ defmodule MingaEditor.NativeIPC.NavigationTest do
     assert {:ok, inspection} = Navigation.inspect(first, identity, nil, 10)
     offer = inspection["authoritative"]["picker"]
 
-    assert [%{"kind" => "action", "action" => "Choose this item", "activation_id" => id}] =
-             offer["choices"]
+    assert [
+             %{"kind" => "action", "action" => "Open", "activation_id" => id},
+             %{"kind" => "action", "action" => "Inspect"}
+           ] = offer["choices"]
 
     command =
       command!(%{

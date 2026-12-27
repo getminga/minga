@@ -1,5 +1,5 @@
 defmodule MingaAgent.SessionChildAgentsTest do
-  # Child agents are real managed Sessions started through a SessionManager, so the test owns named processes.
+  # Child Sessions and the replacement opened by /clear still use the application journal and record directory.
   use ExUnit.Case, async: false
 
   alias Minga.Config.Options
@@ -10,13 +10,14 @@ defmodule MingaAgent.SessionChildAgentsTest do
   alias MingaAgent.ArtifactSupervisor
   alias MingaAgent.Credentials
   alias MingaAgent.Event
-  alias MingaAgent.OAuth
+  alias MingaAgent.EventLog
   alias MingaAgent.Providers.Native
   alias MingaAgent.Session
   alias MingaAgent.Session.ChildLedger.Record
   alias MingaAgent.Session.JobNotice
   alias MingaAgent.SessionManager
   alias MingaAgent.Test.ModelSelectionFixture
+  alias MingaAgent.Test.NullEventLogBackend
   alias MingaAgent.Tool.Invocation
   alias MingaAgent.Tool.Registry, as: ToolRegistry
   alias MingaAgent.Tools
@@ -32,10 +33,28 @@ defmodule MingaAgent.SessionChildAgentsTest do
 
   setup_all do
     assert [_ | _] = LLMDB.models()
-    :ok
+    opts = ModelSelectionFixture.oauth_fixture_opts(Minga.Test.TempDir.create!())
+    path = Keyword.fetch!(opts, :oauth_path)
+    %{oauth_ref: identity} = Credentials.snapshot(opts)
+
+    binding = %{
+      provider_key: identity.provider_key,
+      account_id: identity.account_id,
+      oauth_file: path,
+      token: "fixture-access"
+    }
+
+    # The Native route still pins the fixture account. Its request binding can reuse the test token.
+    credential_opts =
+      Keyword.merge(opts,
+        oauth_identity_probe: fn -> identity end,
+        oauth_resolver: fn :openai_codex, oauth_file: ^path -> {:ok, binding} end
+      )
+
+    %{credential_opts: credential_opts}
   end
 
-  setup do
+  setup %{credential_opts: credential_opts} do
     dir = Minga.Test.TempDir.create!()
     suffix = System.unique_integer([:positive])
     events = :"child_agent_events_#{suffix}"
@@ -51,24 +70,16 @@ defmodule MingaAgent.SessionChildAgentsTest do
       assert :ok = ToolRegistry.register(tools, spec)
     end
 
-    oauth_path = Path.join(dir, "credentials/oauth.json")
-
-    assert :ok =
-             OAuth.write_oauth_file(
-               %{
-                 access: "fixture-access",
-                 refresh: "fixture-refresh",
-                 expires: System.system_time(:millisecond) + 3_600_000,
-                 account_id: "fixture-account"
-               },
-               oauth_path
-             )
-
-    credential_opts = [
-      config_dir: Path.dirname(oauth_path),
-      oauth_path: oauth_path,
-      env: Map.new(Credentials.known_providers(), &{Credentials.env_var_for(&1), nil})
-    ]
+    journal =
+      start_supervised!(
+        {EventLog,
+         name: nil,
+         db_dir: Path.join(dir, "journal"),
+         retention_days: 30,
+         retention_sweep?: false,
+         health_check: :none,
+         store_backend: NullEventLogBackend}
+      )
 
     resolver_opts =
       [model_id: "gpt-6.1-sol"]
@@ -123,6 +134,7 @@ defmodule MingaAgent.SessionChildAgentsTest do
         {SessionManager,
          name: :"child_agent_manager_#{suffix}",
          session_supervisor: sessions,
+         artifact_runtime: artifact_runtime,
          background_provider_opts:
            Keyword.merge(provider_opts, llm_client: child_client, project_root: root)}
       )
@@ -134,7 +146,7 @@ defmodule MingaAgent.SessionChildAgentsTest do
       tools: tools,
       manager: manager,
       runners: runners,
-      artifact_runtime: artifact_runtime,
+      journal: journal,
       provider_opts: provider_opts
     }
   end
@@ -321,7 +333,7 @@ defmodule MingaAgent.SessionChildAgentsTest do
     assert {:ok, %Record{status: :running, output: "pass 1 done"}} =
              Session.child(parent, "agent-1")
 
-    refute_receive {:agent_event, ^parent, {:child_agent_settled, _, _, "stale"}}, 50
+    refute_received {:agent_event, ^parent, {:child_agent_settled, _, _, "stale"}}
 
     send(turn2, {:answer, "pass 2 done"})
     assert_receive {:parent_request, messages}
@@ -672,7 +684,7 @@ defmodule MingaAgent.SessionChildAgentsTest do
       model_name: @model,
       persist?: false,
       session_store_dir: ctx.store_dir,
-      artifact_runtime: ctx.artifact_runtime,
+      event_log_server: ctx.journal,
       options_server: ctx.options,
       hooks_enabled?: false,
       child_runner_supervisor: ctx.runners,

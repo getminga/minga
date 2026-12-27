@@ -27,6 +27,10 @@ defmodule MingaEditor.UI.Picker.CodeActionSource do
   def title, do: "Code Actions"
 
   @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "apply"
+
+  @impl true
   @spec layout() :: :centered
   def layout, do: :centered
 

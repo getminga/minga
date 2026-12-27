@@ -272,6 +272,24 @@ defmodule MingaEditor.UI.Picker.AgentDraftAttachmentSource do
   def on_select(%Item{id: :list}, state), do: open(state)
   def on_select(_item, state), do: state
 
+  @impl true
+  @spec actions(Item.t()) :: [Source.action_entry()]
+  def actions(%Item{id: {:page, _origin, {_identity, 0, []}}}) do
+    [{"Inspect snapshot", :inspect}, {"Remove attachment", :remove}]
+  end
+
+  def actions(_item), do: []
+
+  @impl true
+  @spec on_action(term(), Item.t(), State.t()) :: State.t()
+  def on_action(:inspect, item, state), do: on_select(item, state)
+
+  def on_action(:remove, %Item{id: {:page, origin, {identity, _, _}}}, state) do
+    on_select(%Item{id: {:confirm_remove, origin, identity}, label: ""}, state)
+  end
+
+  def on_action(_action, _item, state), do: state
+
   @spec attachment_fetch(State.t(), origin(), identity()) ::
           {:ok, (-> term())} | :unavailable
   defp attachment_fetch(state, {:new_task, _} = origin, identity) do

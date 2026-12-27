@@ -17,6 +17,10 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
   def title, do: "Start agent"
 
   @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "start"
+
+  @impl true
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(%Context{} = ctx) do
     picker_ctx = picker_context(ctx)

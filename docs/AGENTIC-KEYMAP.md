@@ -202,6 +202,7 @@ Each `task` call in the parent conversation draws one **Started** row ("Started 
 | `SPC h l` | Show your recent keystrokes |
 | `SPC h m` | Inspect the complete modeline, including facts that do not fit and their keys; also works in Visual mode. `Tab` / `Shift-Tab` select an actionable fact; `↩` activates it. Scroll with `j` / `k`, return with `q` or `esc` |
 | `SPC h r` | Reload your config |
+| `SPC h s` | Open the setup guide (`:setup`), even when `config.exs` already exists |
 | `SPC h t` | Pick a theme |
 | `SPC h T` | Start the interactive tutorial |
 | `SPC h e l` | Open the Extensions bottom drawer (grouped by Installing, Failed, and Installed, with each background install's stage); the modeline's Installing chip opens it too. Filter with `1`/`a` (All), `2`/`i` (Installing), `3`/`f` (Failed), or `Tab` (cycle); use `o` (or `↩`) for output, `r` to retry a failed install, `e` to open your config, and `q` or `esc` to close |

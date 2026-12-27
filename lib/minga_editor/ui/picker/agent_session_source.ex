@@ -22,11 +22,13 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
   alias MingaEditor.Agent.SessionOrganization
   alias MingaEditor.PickerUI
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
   alias MingaEditor.State
   alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.Commands.Agent
   alias MingaEditor.Agent.DraftWorkflow
   alias MingaEditor.Agent.SessionFollowUp
+  alias MingaEditor.UI.Picker.Source
 
   @typedoc "How a saved record reopens: a conversation, an unsent draft, or a legacy import."
   @type saved_kind :: :disk | :draft_only | :legacy_import
@@ -46,26 +48,56 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(%Context{} = ctx) do
+    store_dir = session_store_dir(ctx)
+
     {archived, recent} =
-      ctx
-      |> session_store_dir()
+      store_dir
       |> SessionStore.list_recoverable()
       |> Enum.split_with(&archived_recovery?/1)
 
     origin = saved_origin(ctx)
     now = System.os_time(:second)
+    project_root = ctx.project_root || ""
 
     if archive_view?(ctx) do
-      [
-        archive_navigation(ctx, :recent)
-        | merge_candidates(local_candidates(ctx, :archived, now), archived, origin, now)
-      ]
+      sessions =
+        local_candidates(ctx, :archived, now, project_root, store_dir)
+        |> merge_candidates(archived, origin, now, project_root, store_dir)
+        |> group_by_project(project_root)
+
+      [archive_navigation(ctx, :recent) | sessions]
     else
-      local_candidates(ctx, :recent, now)
-      |> merge_candidates(recent, origin, now)
+      local_candidates(ctx, :recent, now, project_root, store_dir)
+      |> merge_candidates(recent, origin, now, project_root, store_dir)
+      |> group_by_project(project_root)
       |> maybe_add_archive_navigation(archived, ctx)
     end
   end
+
+  @impl true
+  @spec actions(Item.t()) :: [Source.action_entry()]
+  def actions(%Item{meta: %{session_action: %{} = session_meta}}) do
+    SessionsSidebarWorkflow.session_action_entries(session_meta)
+  end
+
+  def actions(_item), do: []
+
+  @impl true
+  @spec on_action(term(), Item.t(), term()) :: term()
+  def on_action(:open, item, state), do: on_select(item, state)
+
+  def on_action(action, %Item{meta: %{session_action: %{} = session_meta}}, state)
+      when action in [:peek, :open_split, :switch_project, :review, :rename, :archive, :restore] do
+    opts =
+      case Map.get(session_meta, :session_store_dir) do
+        dir when is_binary(dir) -> [config_dir: dir]
+        _ -> []
+      end
+
+    SessionsSidebarWorkflow.run_session_action(state, session_meta, action, opts)
+  end
+
+  def on_action(_action, _item, state), do: state
 
   @impl true
   @spec empty(Empty.request()) :: Empty.t()
@@ -161,28 +193,104 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
   defp legacy_import_failure_message(_reason),
     do: "Could not import legacy agent history. The original record remains unchanged."
 
-  @spec conversation_candidates(Context.t(), :recent | :archived, integer()) :: [Item.t()]
-  defp conversation_candidates(ctx, view, now) do
+  @spec conversation_candidates(
+          Context.t(),
+          :recent | :archived,
+          integer(),
+          String.t(),
+          String.t() | nil
+        ) ::
+          [Item.t()]
+  defp conversation_candidates(ctx, view, now, project_root, store_dir) do
     task_states = Map.new(ctx.tasks, fn %{id: id, state: state} -> {id, state} end)
+    done_word = Tokens.state_word(:done)
 
-    for {id, %Conversation{session: session}} <- ctx.conversations,
+    for {id, %Conversation{session: session} = conv} <- ctx.conversations,
         is_pid(session),
         {:ok, %{id: ^id} = meta} <- [session_metadata(session)],
         view == :recent or meta.archived? do
       task_state = Map.get(task_states, id)
+      {session_path, project_name, cross?} = live_project_info(conv, project_root)
+      label = format_label(meta)
+      unreviewed? = task_state == done_word
 
       {sort_key(meta, task_state),
        %Item{
          id: {id, {:live, session}},
-         label: format_label(meta),
+         label: label,
          description: format_desc(meta, now),
          search_text: meta.first_prompt || "",
          annotation: live_annotation(meta, task_state),
-         active: session == ctx.agent_session
+         active: session == ctx.agent_session,
+         meta: %{
+           session_action: %{
+             session_id: id,
+             pid: session,
+             title: label,
+             project: project_name,
+             project_path: session_path,
+             cross_project?: cross?,
+             archived?: meta.archived?,
+             unreviewed?: unreviewed?,
+             session_store_dir: store_dir
+           }
+         }
        }}
     end
     |> Enum.sort_by(fn {key, _item} -> key end)
     |> Enum.map(fn {_key, item} -> item end)
+  end
+
+  @spec live_project_info(Conversation.t(), String.t()) ::
+          {String.t() | nil, String.t(), boolean()}
+  defp live_project_info(%Conversation{project_root: conv_root}, project_root)
+       when is_binary(conv_root) and conv_root != "" do
+    cross? = project_root != "" and conv_root != project_root
+    {conv_root, Path.basename(conv_root), cross?}
+  end
+
+  defp live_project_info(%Conversation{launch_folder: {{:ok, path}, _}}, project_root)
+       when is_binary(path) and path != "" do
+    cross? = project_root != "" and path != project_root
+    {path, Path.basename(path), cross?}
+  end
+
+  defp live_project_info(
+         %Conversation{launch_folder: {{:unavailable, {:elsewhere, path}}, _}},
+         _project_root
+       )
+       when is_binary(path) and path != "" do
+    {path, Path.basename(path), true}
+  end
+
+  defp live_project_info(_conv, project_root) do
+    name = if project_root != "", do: Path.basename(project_root), else: "project"
+    path = if project_root != "", do: project_root, else: nil
+    {path, name, false}
+  end
+
+  @spec group_by_project([Item.t()], String.t()) :: [Item.t()]
+  defp group_by_project(items, ""), do: items
+
+  defp group_by_project(items, _project_root) do
+    has_other? =
+      Enum.any?(items, fn
+        %Item{meta: %{session_action: %{cross_project?: true}}} -> true
+        _ -> false
+      end)
+
+    if has_other? do
+      {current, other} =
+        Enum.split_with(items, fn
+          %Item{meta: %{session_action: %{cross_project?: true}}} -> false
+          _ -> true
+        end)
+
+      Enum.map(current, &%{&1 | group: "Current project"}) ++
+        Enum.map(other, &%{&1 | group: "Other projects"})
+    else
+      items
+    end
   end
 
   @spec sort_key(Session.metadata(), String.t() | nil) :: {non_neg_integer(), integer()}
@@ -206,9 +314,8 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
     end
   end
 
-  @spec timestamp_sort_value(DateTime.t() | nil) :: integer()
+  @spec timestamp_sort_value(DateTime.t()) :: integer()
   defp timestamp_sort_value(%DateTime{} = dt), do: DateTime.to_unix(dt, :microsecond)
-  defp timestamp_sort_value(_other), do: 0
 
   @spec session_metadata(pid()) :: {:ok, Session.metadata()} | :error
   defp session_metadata(pid) do
@@ -349,12 +456,19 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
   defp insert_control([], control), do: [control]
   defp insert_control([first | rest], control), do: [first, control | rest]
 
-  @spec local_candidates(Context.t(), :recent | :archived, integer()) :: [Item.t()]
-  defp local_candidates(ctx, view, now) do
+  @spec local_candidates(
+          Context.t(),
+          :recent | :archived,
+          integer(),
+          String.t(),
+          String.t() | nil
+        ) ::
+          [Item.t()]
+  defp local_candidates(ctx, view, now, project_root, store_dir) do
     if persisted_only?(ctx) do
       []
     else
-      conversations = conversation_candidates(ctx, view, now)
+      conversations = conversation_candidates(ctx, view, now, project_root, store_dir)
       if view == :recent, do: conversations ++ remote_candidates(now), else: conversations
     end
   end
@@ -363,20 +477,22 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
           [Item.t()],
           [SessionStore.recovery_entry()],
           saved_origin() | nil,
-          integer()
+          integer(),
+          String.t(),
+          String.t() | nil
         ) ::
           [Item.t()]
-  defp merge_candidates([], entries, origin, now),
-    do: Enum.map(entries, &recovery_candidate(&1, origin, now))
+  defp merge_candidates([], entries, origin, now, project_root, store_dir),
+    do: Enum.map(entries, &recovery_candidate(&1, origin, now, project_root, store_dir))
 
-  defp merge_candidates(live, [], _origin, _now), do: live
+  defp merge_candidates(live, [], _origin, _now, _project_root, _store_dir), do: live
 
-  defp merge_candidates(live, entries, origin, now) do
+  defp merge_candidates(live, entries, origin, now, project_root, store_dir) do
     live_ids = MapSet.new(live, fn %Item{id: {id, _}} -> id end)
 
     disk =
       for entry <- entries, not MapSet.member?(live_ids, recovery_id(entry)) do
-        recovery_candidate(entry, origin, now)
+        recovery_candidate(entry, origin, now, project_root, store_dir)
       end
 
     live ++ disk
@@ -397,19 +513,58 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
 
   defp saved_origin(_context), do: nil
 
-  @spec recovery_candidate(SessionStore.recovery_entry(), saved_origin() | nil, integer()) ::
+  @spec recovery_candidate(
+          SessionStore.recovery_entry(),
+          saved_origin() | nil,
+          integer(),
+          String.t(),
+          String.t() | nil
+        ) ::
           Item.t()
-  defp recovery_candidate({:conversation, meta}, origin, now) do
+  defp recovery_candidate({:conversation, meta}, origin, now, project_root, store_dir) do
+    kind = disk_candidate_kind(meta.continuation_kind)
+    label = archive_label(meta.archived?, disk_label(meta))
+    folder = Map.get(meta, :project_path) || Map.get(meta, :working_dir)
+    has_folder? = is_binary(folder) and folder != ""
+    cross? = has_folder? and project_root != "" and folder != project_root
+
+    project_name =
+      cond do
+        has_folder? -> Path.basename(folder)
+        project_root != "" -> Path.basename(project_root)
+        true -> "project"
+      end
+
+    item_meta =
+      if kind == :disk do
+        %{
+          session_action: %{
+            session_id: meta.id,
+            pid: nil,
+            title: label,
+            project: project_name,
+            project_path: if(has_folder?, do: folder, else: nil),
+            cross_project?: cross?,
+            archived?: meta.archived?,
+            unreviewed?: false,
+            session_store_dir: store_dir
+          }
+        }
+      else
+        %{}
+      end
+
     %Item{
-      id: {meta.id, {disk_candidate_kind(meta.continuation_kind), origin}},
-      label: archive_label(meta.archived?, disk_label(meta)),
+      id: {meta.id, {kind, origin}},
+      label: label,
       description: disk_description(meta, now),
       annotation: format_turn_count(meta.turn_count),
-      search_text: "#{meta.preview} #{meta.recent_messages}"
+      search_text: "#{meta.preview} #{meta.recent_messages}",
+      meta: item_meta
     }
   end
 
-  defp recovery_candidate({:draft_only, id, timestamp}, origin, now) do
+  defp recovery_candidate({:draft_only, id, timestamp}, origin, now, _project_root, _store_dir) do
     %Item{
       id: {id, {:draft_only, origin}},
       label: "Unsent session draft",
