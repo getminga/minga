@@ -213,6 +213,7 @@ jobs:
               "scripts/install_xcodegen",
               "scripts/check_macos_release_optimization",
               "scripts/test_macos_unit",
+              "scripts/run_native_helper_tests.exs",
               "scripts/xcode_build_settings.py",
               "scripts/check_conformance_recovery",
               "lib/minga/clipboard.ex",

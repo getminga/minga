@@ -11,6 +11,12 @@ defmodule Minga.RenderModel.UI.Picker do
   @typedoc "The tone a frontend draws a picker item's status chip in. `:none` means the item has no chip."
   @type status_tone :: :none | :ready | :warn | :error | :checking | :neutral
 
+  @typedoc "Row column layout mode declared by the picker source."
+  @type row_layout :: :inline | :aligned_rail | :aligned_value_rail
+
+  @typedoc "Primary label font style declared by the picker source."
+  @type label_style :: :proportional | :monospaced
+
   @typedoc """
   A wire-shaped picker item. The Layer 2 builder normalizes each source item
   into this map (flags packed, nil-vs-empty defaulted, match_positions clamped),
@@ -66,7 +72,10 @@ defmodule Minga.RenderModel.UI.Picker do
           preview_lines: [[preview_segment()]] | nil,
           empty: EmptyList.t() | nil,
           list_keys?: boolean(),
-          hints: [{String.t(), String.t()}]
+          hints: [{String.t(), String.t()}],
+          row_layout: row_layout(),
+          label_style: label_style(),
+          placeholder: String.t()
         }
 
   defstruct visible?: false,
@@ -90,5 +99,8 @@ defmodule Minga.RenderModel.UI.Picker do
             preview_lines: nil,
             empty: nil,
             list_keys?: false,
-            hints: []
+            hints: [],
+            row_layout: :inline,
+            label_style: :proportional,
+            placeholder: "Filter…"
 end

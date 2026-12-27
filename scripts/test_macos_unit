@@ -29,10 +29,13 @@ POLICY = "EditorFocusPolicyTests"
 REPLAY = "FocusReplayWindowTests"
 ALLOWED_PLAN_TARGETS = {ORDINARY_TARGET, HOSTED_TARGET}
 BARE_ACTIONS = {"ordinary", "isolated-layout"}
-# These suites can use their own mounted views without taking application focus or touching the system clipboard.
+# These suites stay within their own test state and mounted views without taking application focus or touching the system clipboard.
 ISOLATED_LAYOUT_SUITES = (
-    "AgentChatViewTests", "AgentQuestionCardTests", "AgentQueueTests",
-    "AgentWorkspaceNarrowLayoutTests", "HomeHubViewTests", "TitleBarTests",
+    "AgentChatViewTests", "AgentConversationListInvalidationTests", "AgentQuestionCardTests",
+    "AgentQueueTests", "AgentWorkspaceNarrowLayoutTests", "ChromeTokenGuardrailTests",
+    "EditorAccessibilityTests", "GUIObservationGuardrailTests", "HomeHubViewTests",
+    "RendererResidentSliceTests", "SidebarContainerViewTests", "TemporalOffscreenMetalTests",
+    "TitleBarTests", "WhichKeyOverlayViewTests",
 )
 PACKAGE_TEST_SUITES = {
     "Latency Recorder", "Native render performance gate", "Protocol Schema: Swift Constants Match",
@@ -342,6 +345,8 @@ def pin_ordinary_plan(plan, products, destination, *, parallel=False):
     target.pop("SkipTestIdentifiers", None)
     target.pop("OnlyTestIdentifiers", None)
     target["InProcessParallelizationEnabled"] = parallel
+    # Both bare runners have the same bundle ID, so their renderers must not repair or evict each other's Metal archives.
+    target.setdefault("EnvironmentVariables", {})["XDG_CACHE_HOME"] = str(destination.resolve().with_suffix(".cache"))
     with destination.open("wb") as stream:
         plistlib.dump(pinned, stream)
     return pinned

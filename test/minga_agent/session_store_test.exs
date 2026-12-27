@@ -435,10 +435,9 @@ defmodule MingaAgent.SessionStoreTest do
     |> ToolCall.bind_source(source)
   end
 
-  test "saves checklist facts without changing the conversation or its unsent draft", %{
-    tmp_dir: dir
-  } do
-    data = sample_data("checklist-with-draft")
+  test "saving a checklist preserves the conversation, job ledger, and draft", %{tmp_dir: dir} do
+    ledger = settled_ledger(nil)
+    data = Map.put(sample_data("checklist-with-draft"), :job_ledger, ledger)
     draft = draft_snapshot("Unsent alongside the checklist")
 
     tasks = [
@@ -459,6 +458,8 @@ defmodule MingaAgent.SessionStoreTest do
     assert :ok = SessionStore.save(Map.put(data, :checklist, checklist), dir)
     assert {:ok, restored} = SessionStore.load(data.id, dir)
     assert Map.delete(restored, :checklist) == previous
+    assert restored.job_ledger == ledger
+    assert %{"conversation" => %{"jobs" => %{"next_seq" => 2}}} = read_saved_record(dir, data.id)
 
     assert MingaAgent.Checklist.snapshot(restored.checklist) ==
              MingaAgent.Checklist.snapshot(checklist)
@@ -838,6 +839,9 @@ defmodule MingaAgent.SessionStoreTest do
       assert {:ok, saved} = SessionStore.load(data.id, dir)
       assert saved.messages == data.messages
       assert saved.message_ids == data.message_ids
+      assert saved.provider_id == nil
+      assert %{"version" => 7, "conversation" => conversation} = read_saved_record(dir, record_id)
+      refute Map.has_key?(conversation, "jobs")
       assert [{:conversation, %{id: ^record_id}}] = SessionStore.list_recoverable(dir)
     end
 
@@ -1375,10 +1379,31 @@ defmodule MingaAgent.SessionStoreTest do
   end
 
   describe "save and load round-trip" do
-    test "round-trips a mixed transcript with its usage, branches, and identity", %{tmp_dir: dir} do
-      data = sample_data()
-      assert :ok = SessionStore.save(data, dir)
+    test "round-trips a mixed transcript, its active request, and executable selection", %{
+      tmp_dir: dir
+    } do
+      sample = sample_data()
+      selection = model_selection()
+      attachments = [%{filename: "chart.png", size_kb: 42}]
 
+      assert {:ok, request, continuation} =
+               Continuation.begin_request(sample.continuation, "request-in-flight", 20, [
+                 ReqLLM.Context.user("Hello, how are you?")
+               ])
+
+      data =
+        sample
+        |> Map.merge(%{
+          continuation: continuation,
+          model_selection: selection,
+          provider_id: "agy_acp",
+          messages:
+            sample.messages ++
+              [{:user, "see image", attachments}, {:user, "use :rand", attachments, :sent_now}],
+          message_ids: [10, 20, 30, 40, 50, 60, 70, 80]
+        })
+
+      assert :ok = SessionStore.save(data, dir)
       assert {:ok, loaded} = SessionStore.load(data.id, dir)
       assert loaded.id == data.id
       assert loaded.model_name == "claude-sonnet-4"
@@ -1386,25 +1411,30 @@ defmodule MingaAgent.SessionStoreTest do
       assert loaded.usage == data.usage
       assert loaded.title == "Hello, how are you?"
       assert loaded.provider_name == "native"
+      assert loaded.provider_id == "agy_acp"
       assert [%Branch{name: "branch-1"} = branch] = loaded.branches
       assert Branch.messages(branch) == [{:user, "branch prompt"}]
       assert Branch.entry_ids(branch) == [8]
-      assert loaded.message_ids == [10, 20, 30, 40, 50, 60]
+      assert loaded.message_ids == data.message_ids
       assert loaded.pinned_ids == MapSet.new([20, 50])
       assert loaded.memory =~ "Use concise answers"
-      assert loaded.provider_id == nil
       assert loaded.stored_working_folder == nil
-      path = Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")
-      refute Map.has_key?(JSON.decode!(File.read!(path)), "working_folder")
-    end
+      assert loaded.continuation.active_request == request
+      assert %ModelSelection.Stored{} = loaded.model_selection
+      assert ModelSelection.id(loaded.model_selection) == ModelSelection.id(selection)
 
-    test "round-trips optional provider_id while keeping legacy records without it compatible",
-         %{tmp_dir: dir} do
-      data = Map.put(sample_data("ext-provider-id"), :provider_id, "agy_acp")
-      assert :ok = SessionStore.save(data, dir)
+      record = read_saved_record(dir, data.id)
+      refute Map.has_key?(record, "working_folder")
+      assert record["version"] == 6
 
-      assert {:ok, loaded} = SessionStore.load(data.id, dir)
-      assert loaded.provider_id == "agy_acp"
+      assert record["model_selection"]["credential"] == %{
+               "kind" => "api_key",
+               "provider" => "test",
+               "source" => "env"
+             }
+
+      refute Map.has_key?(record["model_selection"], "api_key")
+      refute Map.has_key?(record["model_selection"], "access_token")
     end
 
     test "a save keeps the sessions folder private, even after something opened it up",
@@ -1459,31 +1489,6 @@ defmodule MingaAgent.SessionStoreTest do
       assert {:ok, %{id: ^id, stored_working_folder: ^stored}} = SessionStore.load(id, dir)
     end
 
-    test "persists a versioned secret-free executable selection", %{tmp_dir: dir} do
-      selection = model_selection()
-      data = Map.put(sample_data("selected-route"), :model_selection, selection)
-
-      assert :ok = SessionStore.save(data, dir)
-      path = Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")
-      raw = File.read!(path)
-      record = JSON.decode!(raw)
-
-      assert record["version"] == 6
-
-      assert record["model_selection"]["credential"] == %{
-               "kind" => "api_key",
-               "provider" => "test",
-               "source" => "env"
-             }
-
-      refute Map.has_key?(record["model_selection"], "api_key")
-      refute Map.has_key?(record["model_selection"], "access_token")
-
-      assert {:ok, loaded} = SessionStore.load(data.id, dir)
-      assert %ModelSelection.Stored{} = loaded.model_selection
-      assert ModelSelection.id(loaded.model_selection) == ModelSelection.id(selection)
-    end
-
     test "loads version two model strings as deterministic correction intent", %{tmp_dir: dir} do
       id = "version-two-selection"
       path = fixture_path(dir, id)
@@ -1491,6 +1496,7 @@ defmodule MingaAgent.SessionStoreTest do
       File.write!(path, JSON.encode!(record))
 
       assert {:ok, loaded} = SessionStore.load(id, dir)
+      assert loaded.provider_id == nil
       assert loaded.model_selection == nil
 
       assert loaded.selection_intent == %{
@@ -1545,49 +1551,6 @@ defmodule MingaAgent.SessionStoreTest do
         assert {:ok, upgraded} = SessionStore.load(id, dir)
         assert ModelSelection.id(upgraded.model_selection) == ModelSelection.id(selection)
       end
-    end
-
-    test "persists the exact active request for restart recovery", %{tmp_dir: dir} do
-      data = sample_data()
-
-      assert {:ok, request, continuation} =
-               Continuation.begin_request(data.continuation, "request-in-flight", 21, [
-                 ReqLLM.Context.user("continue this exact prompt")
-               ])
-
-      assert :ok = SessionStore.save(%{data | continuation: continuation}, dir)
-      assert {:ok, loaded} = SessionStore.load(data.id, dir)
-      assert loaded.continuation.active_request == request
-      assert loaded.continuation.active_request.messages == request.messages
-    end
-
-    test "preserves user message attachments", %{tmp_dir: dir} do
-      data = %{
-        sample_data()
-        | messages: [{:user, "see image", [%{filename: "chart.png", size_kb: 42}]}],
-          message_ids: [10],
-          pinned_ids: MapSet.new()
-      }
-
-      SessionStore.save(data, dir)
-
-      {:ok, loaded} = SessionStore.load(data.id, dir)
-      assert loaded.messages == [{:user, "see image", [%{filename: "chart.png", size_kb: 42}]}]
-    end
-
-    test "keeps a message sent now marked as sent now, with its attachments", %{tmp_dir: dir} do
-      sent_now = {:user, "use :rand", [%{filename: "chart.png", size_kb: 42}], :sent_now}
-
-      data = %{
-        sample_data()
-        | messages: [{:user, "fix it"}, {:assistant, "on it"}, sent_now],
-          message_ids: [10, 11, 12],
-          pinned_ids: MapSet.new()
-      }
-
-      assert :ok = SessionStore.save(data, dir)
-      assert {:ok, loaded} = SessionStore.load(data.id, dir)
-      assert List.last(loaded.messages) == sent_now
     end
 
     test "old notebook tool results remain readable as conversation history", %{tmp_dir: dir} do
@@ -2151,33 +2114,34 @@ defmodule MingaAgent.SessionStoreTest do
     test "lists saved conversations newest first with the metadata shown in the picker", %{
       tmp_dir: dir
     } do
-      old_data = %{
-        sample_data("old")
-        | timestamp: "2026-01-01T00:00:00Z",
-          last_message_at: "2026-01-01T00:00:00Z"
-      }
+      newest_activity = "2026-01-03T00:00:00Z"
 
-      new_data = %{
-        sample_data("new")
-        | timestamp: "2026-01-01T00:00:00Z",
-          last_message_at: "2026-01-03T00:00:00Z"
-      }
+      for {id, activity} <- [
+            {"old", "2026-01-01T00:00:00Z"},
+            {"new", newest_activity},
+            {"middle", "2026-01-02T00:00:00Z"}
+          ] do
+        record =
+          Map.merge(version_six_record(id), %{
+            "last_message_at" => activity,
+            "title" => "Hello, how are you?",
+            "model_name" => "claude-sonnet-4",
+            "messages" => [
+              %{"type" => "system", "text" => "Session started", "level" => "info"},
+              %{"type" => "user", "text" => "Hello, how are you?"},
+              %{"type" => "assistant", "text" => "I'm doing great!"}
+            ],
+            "message_ids" => [10, 20, 30]
+          })
 
-      middle_data = %{
-        sample_data("middle")
-        | timestamp: "2026-01-01T00:00:00Z",
-          last_message_at: "2026-01-02T00:00:00Z"
-      }
-
-      assert :ok = SessionStore.save(old_data, dir)
-      assert :ok = SessionStore.save(new_data, dir)
-      assert :ok = SessionStore.save(middle_data, dir)
+        File.write!(fixture_path(dir, id), JSON.encode!(record))
+      end
 
       assert [%{id: "new"} = newest, %{id: "middle"}, %{id: "old"}] = SessionStore.list(dir)
       assert newest.preview =~ "Hello"
       assert newest.model_name == "claude-sonnet-4"
       assert newest.title == "Hello, how are you?"
-      assert newest.last_message_at == new_data.last_message_at
+      assert newest.last_message_at == newest_activity
       assert newest.turn_count == 1
       assert newest.recent_messages =~ "doing great"
     end
@@ -2463,6 +2427,9 @@ defmodule MingaAgent.SessionStoreTest do
       assert :ok = ArtifactStore.release(store, committed_delivery)
       assert {:ok, 1} = ArtifactStore.cleanup_unreferenced(store)
       assert {:error, :expired} = ArtifactStore.fetch(store, old.reference, old.selection)
+
+      assert {:ok, %{messages: [{:tool_call, %ToolCall{output: ^committed}}]}} =
+               SessionStore.load(id, config_dir, opts)
 
       {uncertain, uncertain_delivery} =
         store_output(store, "uncertain", "uncertain bytes", "text/plain")
@@ -2961,11 +2928,13 @@ defmodule MingaAgent.SessionStoreTest do
 
       assert {:ok, _stored} = ArtifactStore.finish(store, active, :complete)
       assert :ok = SessionStore.delete(session_id, config_dir, artifact_runtime: runtime)
+
+      assert {:error, :enoent} =
+               SessionStore.load(session_id, config_dir, artifact_runtime: runtime)
+
       assert %{namespaces: 0, artifacts: 0} = ArtifactQuota.usage(runtime.quota)
     end
   end
-
-  # ── Delete ──────────────────────────────────────────────────────────────────
 
   describe "job ledger" do
     test "a record without a jobs section loads an empty ledger, bare or enveloped", %{
@@ -2977,22 +2946,10 @@ defmodule MingaAgent.SessionStoreTest do
       assert bare == JobLedger.new()
 
       id = "enveloped-without-jobs"
-      assert {:ok, 1} = SessionStore.save_presentation(id, 0, draft_snapshot("draft"), dir)
-      assert :ok = SessionStore.save(sample_data(id), dir)
-      assert %{"version" => 7, "conversation" => conversation} = read_saved_record(dir, id)
-      refute Map.has_key?(conversation, "jobs")
+      record = version_seven_record(id, draft_snapshot("draft"))
+      File.write!(fixture_path(dir, id), JSON.encode!(record))
       assert {:ok, %{job_ledger: enveloped}} = SessionStore.load(id, dir)
       assert enveloped == JobLedger.new()
-    end
-
-    test "a ledger saved inside a draft envelope loads unchanged", %{tmp_dir: dir} do
-      id = "enveloped-jobs"
-      ledger = settled_ledger(nil)
-      assert {:ok, 1} = SessionStore.save_presentation(id, 0, draft_snapshot("draft"), dir)
-      assert :ok = SessionStore.save(Map.put(sample_data(id), :job_ledger, ledger), dir)
-
-      assert %{"conversation" => %{"jobs" => %{"next_seq" => 2}}} = read_saved_record(dir, id)
-      assert {:ok, %{job_ledger: ^ledger}} = SessionStore.load(id, dir)
     end
 
     test "an invalid jobs section rejects the record instead of dropping history", %{
@@ -3022,16 +2979,6 @@ defmodule MingaAgent.SessionStoreTest do
     |> Path.join("#{id}.json")
     |> File.read!()
     |> JSON.decode!()
-  end
-
-  describe "delete/2" do
-    test "deletes a saved session", %{tmp_dir: dir} do
-      data = sample_data()
-      SessionStore.save(data, dir)
-
-      assert :ok = SessionStore.delete(data.id, dir)
-      assert {:error, _} = SessionStore.load(data.id, dir)
-    end
   end
 
   describe "scratch_cleanup_status/2" do
@@ -3191,23 +3138,6 @@ defmodule MingaAgent.SessionStoreTest do
   # ── Atomic writes ──────────────────────────────────────────────────────────
 
   describe "atomic writes" do
-    test "overwrites an existing session", %{tmp_dir: dir} do
-      data1 = %{
-        sample_data()
-        | messages: [{:user, "first"}],
-          message_ids: [1],
-          pinned_ids: MapSet.new()
-      }
-
-      data2 = %{data1 | messages: [{:user, "second"}]}
-
-      SessionStore.save(data1, dir)
-      SessionStore.save(data2, dir)
-
-      {:ok, loaded} = SessionStore.load(data1.id, dir)
-      assert [{:user, "second"}] = loaded.messages
-    end
-
     test "a non-serializable pid leaves the prior durable snapshot unchanged", %{tmp_dir: dir} do
       data = %{
         sample_data("pid-rejected")
@@ -3263,8 +3193,10 @@ defmodule MingaAgent.SessionStoreTest do
       old_ts = now |> DateTime.add(-60, :day) |> DateTime.to_iso8601()
       new_ts = DateTime.to_iso8601(now)
 
-      assert :ok = SessionStore.save(%{sample_data("old-session") | timestamp: old_ts}, dir)
-      assert :ok = SessionStore.save(%{sample_data("new-session") | timestamp: new_ts}, dir)
+      for {id, timestamp} <- [{"old-session", old_ts}, {"new-session", new_ts}] do
+        record = version_six_record(id) |> Map.put("timestamp", timestamp)
+        File.write!(fixture_path(dir, id), JSON.encode!(record))
+      end
 
       assert SessionStore.prune(30, dir) == 1
       assert {:error, :enoent} = SessionStore.load("old-session", dir)
