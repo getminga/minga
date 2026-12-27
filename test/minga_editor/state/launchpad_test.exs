@@ -1024,41 +1024,32 @@ defmodule MingaEditor.State.LaunchpadTest do
     File.mkdir_p!(refreshed_proj)
     File.mkdir_p!(uninitialized_proj)
 
-    Minga.Git.Stub.set_root(refreshed_proj, refreshed_proj)
-    Minga.Git.Stub.set_branch(refreshed_proj, "main")
-
-    Minga.Git.Stub.set_status(refreshed_proj, [
-      %Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false}
-    ])
-
-    {:ok, repo_pid} = Minga.Git.Repo.ensure_started(refreshed_proj)
-    :ok = Minga.Git.Repo.await_refresh(repo_pid)
-    :sys.suspend(repo_pid)
+    snapshot =
+      Minga.Git.Repo.StatusSnapshot.new(%{
+        git_root: refreshed_proj,
+        entry_base_path: refreshed_proj,
+        branch: "main",
+        entries: [%Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false}]
+      })
 
     test_pid = self()
 
-    pending_pid =
-      spawn_link(fn ->
-        {:ok, _} = Registry.register(Minga.Git.Repo.Registry, uninitialized_proj, nil)
-        send(test_pid, {:pending_registered, self()})
+    # Publish both resident entries without a process that can answer repository calls.
+    tracked_pid =
+      start_supervised!(
+        {Task,
+         fn ->
+           {:ok, _} = Registry.register(Minga.Git.Repo.Registry, refreshed_proj, snapshot)
+           {:ok, _} = Registry.register(Minga.Git.Repo.Registry, uninitialized_proj, nil)
+           send(test_pid, {:registered_repos, self()})
 
-        receive do
-          :stop -> :ok
-        end
-      end)
+           receive do
+             :stop -> :ok
+           end
+         end}
+      )
 
-    assert_receive {:pending_registered, ^pending_pid}
-
-    on_exit(fn ->
-      if Process.alive?(repo_pid), do: :sys.resume(repo_pid)
-
-      if pid = Minga.Git.Repo.lookup(refreshed_proj) do
-        DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
-      end
-
-      Minga.Git.Stub.clear(refreshed_proj)
-      send(pending_pid, :stop)
-    end)
+    assert_receive {:registered_repos, ^tracked_pid}
 
     lp =
       Launchpad.new(
