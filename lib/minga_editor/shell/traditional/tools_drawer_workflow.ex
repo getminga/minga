@@ -133,12 +133,19 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawerWorkflow do
     end
   end
 
-  @doc "Uninstalls the selected tool, or the row matching `row_id`."
+  @doc "Uninstalls the selected tool, or the row matching `row_id`, only when that row offers Uninstall."
   @spec uninstall_tool(EditorState.t(), non_neg_integer()) :: EditorState.t()
   def uninstall_tool(%EditorState{} = state, row_id \\ 0) do
     case target_entry(state, row_id) do
-      %{name: name} -> run_uninstall(state, name)
-      nil -> state
+      %{name: name, actions: actions} ->
+        if Enum.any?(actions, fn {_label, action_id} -> action_id == "uninstall_tool" end) do
+          run_uninstall(state, name)
+        else
+          state
+        end
+
+      nil ->
+        state
     end
   end
 

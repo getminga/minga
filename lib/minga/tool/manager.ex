@@ -193,7 +193,8 @@ defmodule Minga.Tool.Manager do
   end
 
   @doc "Uninstalls a tool by name."
-  @spec uninstall(atom(), server()) :: :ok | {:error, :not_installed | :unknown_tool}
+  @spec uninstall(atom(), server()) ::
+          :ok | {:error, :installing | :not_installed | :unknown_tool}
   def uninstall(name, server \\ __MODULE__) when is_atom(name) do
     GenServer.call(server, {:uninstall, name})
   end
@@ -345,21 +346,25 @@ defmodule Minga.Tool.Manager do
   end
 
   def handle_call({:uninstall, name}, _from, state) do
-    case RecipeRegistry.get(name) do
-      nil ->
-        {:reply, {:error, :unknown_tool}, state}
+    if MapSet.member?(state.installing, name) do
+      {:reply, {:error, :installing}, state}
+    else
+      case RecipeRegistry.get(name) do
+        nil ->
+          {:reply, {:error, :unknown_tool}, state}
 
-      recipe ->
-        case do_uninstall(recipe, state) do
-          :ok ->
-            :ets.delete(state.table, name)
-            state = forget_update(state, name)
-            broadcast(state, :tool_uninstall_complete, %{name: name})
-            {:reply, :ok, state}
+        recipe ->
+          case do_uninstall(recipe, state) do
+            :ok ->
+              :ets.delete(state.table, name)
+              state = forget_update(state, name)
+              broadcast(state, :tool_uninstall_complete, %{name: name})
+              {:reply, :ok, state}
 
-          error ->
-            {:reply, error, state}
-        end
+            error ->
+              {:reply, error, state}
+          end
+      end
     end
   end
 

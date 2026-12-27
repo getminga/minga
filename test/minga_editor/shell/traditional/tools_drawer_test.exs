@@ -374,4 +374,40 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawerTest do
            ) ==
              ["Installing gopls...", "Downloading...", "Extracting...", "Installed gopls v0.17.0"]
   end
+
+  test "pressing x does not uninstall rows that do not offer Uninstall" do
+    ctx = start_editor("hello")
+    drawer = ToolsDrawer.new(1, sample_statuses(), :all)
+
+    state =
+      editor_state(ctx)
+      |> then(fn st ->
+        shell = ShellState.open_tools_drawer(st.shell_runtime.state, drawer)
+
+        %{
+          st
+          | shell_runtime:
+              MingaEditor.Shell.Runtime.install_traditional_state(st.shell_runtime, shell)
+        }
+      end)
+
+    # First row is :expert (:installing), which offers only Output.
+    assert ToolsDrawer.selected_entry(drawer).name == :expert
+    assert ToolsDrawer.selected_entry(drawer).actions == [{"Output", "show_output"}]
+
+    Minga.Test.Call.replace_state(ctx.editor, fn _ -> state end)
+    send_keys_sync(ctx, "x")
+    after_x = editor_state(ctx)
+
+    # No uninstall error/success notice was published; drawer stayed open on :expert.
+    assert ToolsDrawerWorkflow.focused?(after_x)
+    assert ToolsDrawerWorkflow.shown(after_x).selected == :expert
+    assert after_x.shell_runtime.state.notice.message == state.shell_runtime.state.notice.message
+
+    # Calling uninstall_tool directly on :installing, :failed, or :available rows is a no-op.
+    for target <- [:expert, :swiftlint, :stylua] do
+      row = Enum.find(drawer.rows, &(&1.name == target))
+      assert ToolsDrawerWorkflow.uninstall_tool(state, row.id) == state
+    end
+  end
 end

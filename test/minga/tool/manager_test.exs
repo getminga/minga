@@ -158,6 +158,17 @@ defmodule Minga.Tool.ManagerTest do
       assert {:error, :unknown_tool} = Manager.uninstall(:nonexistent_xyz)
     end
 
+    test "returns error when uninstalling a tool that is currently installing" do
+      gate_ref = Stub.block_next_install()
+      assert :ok = Manager.install(:black)
+      assert_receive {:install_blocked, ^gate_ref, install_pid, :black}
+
+      assert {:error, :installing} = Manager.uninstall(:black)
+
+      Stub.release_install(install_pid, gate_ref)
+      await_install(:black)
+    end
+
     test "uninstalls an installed tool" do
       Stub.set_install_result({:ok, "1.0.0"})
       Manager.install(:zls)

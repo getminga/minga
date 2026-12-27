@@ -3102,6 +3102,39 @@ impl Surface for Rc<StructuredListDrawer> {
     }
 }
 
+/// Routes key presses when a bottom `StructuredListDrawer` filter entry has GTK focus.
+pub fn route_query_entry_key_press(
+    drawers: &[Rc<StructuredListDrawer>],
+    restore_editor_focus: impl FnOnce(),
+    keyval: gdk::Key,
+    state: gdk::ModifierType,
+) -> Option<glib::Propagation> {
+    let drawer = drawers.iter().find(|d| d.query_entry_focused())?;
+    let has_non_shift_mod = state.intersects(
+        gdk::ModifierType::CONTROL_MASK
+            | gdk::ModifierType::ALT_MASK
+            | gdk::ModifierType::SUPER_MASK,
+    );
+    if has_non_shift_mod {
+        return Some(glib::Propagation::Proceed);
+    }
+    if keyval == gdk::Key::Escape && !state.contains(gdk::ModifierType::SHIFT_MASK) {
+        drawer.clear_filter();
+        drawer.clear_pending_focus();
+        restore_editor_focus();
+        return Some(glib::Propagation::Stop);
+    }
+    if matches!(keyval, gdk::Key::Return | gdk::Key::KP_Enter)
+        && !state.contains(gdk::ModifierType::SHIFT_MASK)
+    {
+        drawer.finish_filter();
+        drawer.clear_pending_focus();
+        restore_editor_focus();
+        return Some(glib::Propagation::Stop);
+    }
+    Some(glib::Propagation::Proceed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
