@@ -56,23 +56,49 @@ def find_workflow_run_release(repo, ci_run_id, ci_attempt):
     return next((run["id"] for run in runs if run.get("display_title") == title), None)
 
 
-def ensure_ci_passes(repo, main_sha):
-    latest = coverage.latest_substantive_run(repo, main_sha)
-    if latest and ci_run_has_release_coverage(repo, latest):
-        print(f"Reusing passing CI run {latest['id']} for {main_sha}")
-        return latest, False
-
-    if latest and latest.get("status") in ("queued", "in_progress", "waiting"):
-        ci_run_id = latest["id"]
-    else:
-        print(f"Dispatching CI on main (HEAD {main_sha})")
-        ci_run_id = dispatch_workflow(repo, CI_WORKFLOW)
-
-    print(f"Watching CI run {ci_run_id}")
+def wait_for_ci(repo, ci_run_id, attempt):
+    print(f"Watching CI run {ci_run_id} attempt {attempt}")
     watch_run(repo, ci_run_id)
-    ci_run = coverage.api(f"repos/{repo}/actions/runs/{ci_run_id}")
-    coverage.require_coverage(repo, ci_run["head_sha"], ci_run_id, ci_run["run_attempt"], latest=True)
-    return ci_run, True
+    # The CLI watches a run ID. Read the selected attempt even if it was rerun during the watch.
+    return coverage.api(f"repos/{repo}/actions/runs/{ci_run_id}/attempts/{attempt}")
+
+
+def ensure_ci_passes(repo, main_sha):
+    ci_run = coverage.latest_substantive_run(repo, main_sha)
+    check_workflow_run = True
+    if ci_run and ci_run_has_release_coverage(repo, ci_run):
+        check_workflow_run = False
+    elif not ci_run or ci_run["status"] not in ("queued", "in_progress", "waiting"):
+        print(f"Dispatching CI on main (HEAD {main_sha})")
+        ci_run = wait_for_ci(repo, dispatch_workflow(repo, CI_WORKFLOW), 1)
+
+    qualified_floor = None
+    while True:
+        if ci_run["status"] != "completed":
+            ci_run = wait_for_ci(repo, ci_run["id"], ci_run["run_attempt"])
+
+        ci_sha = ci_run["head_sha"]
+        identity = (ci_run["id"], ci_run["run_attempt"])
+        if coverage.is_noop_scheduled_run(repo, ci_run):
+            ci_run = coverage.latest_substantive_run(repo, ci_sha, observed_attempt=identity)
+            if ci_run is None:
+                raise ValueError(f"no qualifying main CI attempt found after a scheduled no-op for {ci_sha}")
+            replacement = (ci_run["id"], ci_run["run_attempt"])
+            if qualified_floor is not None and replacement < qualified_floor:
+                raise ValueError("main run inventory fell behind already qualified coverage")
+            # A prior release may have been rejected while the no-op was pending.
+            check_workflow_run = replacement > identity or ci_run["status"] != "completed"
+            continue
+
+        try:
+            coverage.require_coverage(repo, ci_sha, *identity, latest=True)
+        except coverage.CoverageSuperseded as superseded:
+            qualified_floor = identity
+            ci_run = superseded.newer_run
+            print(f"Newer CI run {ci_run['id']} takes precedence for {ci_sha}")
+            check_workflow_run = True
+        else:
+            return ci_run, check_workflow_run
 
 
 def trigger_and_watch_release(repo, ci_run, *, check_workflow_run):
