@@ -49,12 +49,14 @@ defmodule MingaEditor.UI.Picker.ThemeSource do
     |> Enum.map(fn name ->
       {group, family} = theme_metadata(name)
       active? = name == current_name
+      display = display_name(name)
 
       %Item{
         id: name,
-        label: "󰏘 #{display_name(name)}",
+        label: "󰏘 #{display}",
         description: family,
         group: group,
+        search_text: String.trim("#{display} #{group} #{family}"),
         active: active?,
         status: if(active?, do: Status.new(:neutral, "current"), else: nil)
       }

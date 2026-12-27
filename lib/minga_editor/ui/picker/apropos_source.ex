@@ -51,7 +51,8 @@ defmodule MingaEditor.UI.Picker.AproposSource do
   def on_select(_item, state), do: state
 
   @spec tag_command(Item.t()) :: Item.t()
-  defp tag_command(%Item{id: id} = item), do: %{item | id: {:command, id}, group: "Commands"}
+  defp tag_command(%Item{id: id, group: orig_group} = item),
+    do: %{item | id: {:command, id}, group: "Commands", subgroup: orig_group}
 
   @spec tag_option(Item.t()) :: Item.t()
   defp tag_option(%Item{id: id, label: name, description: value, annotation: prose} = item) do

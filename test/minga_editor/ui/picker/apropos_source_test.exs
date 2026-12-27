@@ -31,7 +31,16 @@ defmodule MingaEditor.UI.Picker.AproposSourceTest do
 
     save = Enum.find(candidates, &match?(%{id: {:command, :save}}, &1))
     assert save.group == "Commands"
+    assert save.subgroup in ["Recent", "All Commands"]
     assert save.description == ":save"
+
+    command_subgroups =
+      candidates
+      |> Enum.filter(&(&1.group == "Commands"))
+      |> Enum.map(& &1.subgroup)
+      |> Enum.dedup()
+
+    assert command_subgroups in [["All Commands"], ["Recent", "All Commands"]]
 
     tab_width = Enum.find(candidates, &match?(%{id: {:option, :tab_width}}, &1))
     assert tab_width.group == "Options"

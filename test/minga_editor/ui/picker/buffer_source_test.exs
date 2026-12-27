@@ -156,6 +156,24 @@ defmodule MingaEditor.UI.Picker.BufferSourceTest do
     end
 
     @tag :tmp_dir
+    test "filtering Switch buffer (all) with a full file path matches that buffer", %{
+      tmp_dir: dir
+    } do
+      path = Path.join(dir, "unique_target.ex")
+      File.write!(path, "code")
+      buf = start_buffer(file_path: path, filetype: :elixir)
+      other = start_buffer(content: "scratch")
+      ctx = %{fake_state([buf, other]) | project_root: dir}
+
+      filtered =
+        BufferAllSource.candidates(ctx)
+        |> MingaEditor.UI.Picker.new(title: BufferAllSource.title())
+        |> MingaEditor.UI.Picker.filter(path)
+
+      assert [%Item{id: {:buffer, ^buf}, description: "./"}] = filtered.filtered
+    end
+
+    @tag :tmp_dir
     test "reads listing info once per buffer and previews only admitted pathless buffers", %{
       tmp_dir: dir
     } do

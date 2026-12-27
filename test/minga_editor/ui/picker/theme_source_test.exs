@@ -73,6 +73,16 @@ defmodule MingaEditor.UI.Picker.ThemeSourceTest do
       assert astro.active == false
       assert astro.status == nil
     end
+
+    test "filtering with light matches light themes via search_text" do
+      filtered =
+        ThemeSource.candidates(%{})
+        |> MingaEditor.UI.Picker.new(title: ThemeSource.title())
+        |> MingaEditor.UI.Picker.filter("light")
+
+      assert Enum.any?(filtered.filtered, &(&1.id == :catppuccin_latte))
+      refute Enum.any?(filtered.filtered, &(&1.id == :catppuccin_frappe))
+    end
   end
 
   describe "on_select/2" do
