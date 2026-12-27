@@ -831,73 +831,11 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   defp choose_source(state, {:file_tree, target}, {:file_tree, action}, _snapshot),
     do: GuiActionHandler.dispatch(state, %{target | intent: action})
 
-  defp choose_source(state, {:home, _item_id, {:project, root}}, {:home, :open}, _snapshot),
-    do: LaunchpadCommands.open_project(state, root)
-
-  defp choose_source(state, {:home, _item_id, {:project, root}}, {:home, action}, _snapshot)
-       when action in [:copy_path, :reveal, :terminal, :remove],
-       do: ProjectSource.run_project_action(action, root, state)
-
-  defp choose_source(
-         state,
-         {:home, _item_id, {:file, abs_path, _rel}},
-         {:home, :open},
-         _snapshot
-       ),
-       do: Commands.execute(state, {:execute_ex_command, {:edit, abs_path}})
-
-  defp choose_source(
-         state,
-         {:home, _item_id, {:file, abs_path, _rel}},
-         {:home, :open_split},
-         _snapshot
-       ) do
-    state
-    |> PickerSource.split_vertical_focused()
-    |> BufferRegistry.open_path_in_focused_window(abs_path)
+  defp choose_source(state, {:home, _item_id, _target} = source, {:home, action}, snapshot) do
+    if source_current?(state, source, snapshot),
+      do: perform_home(state, source, action),
+      else: stale(state)
   end
-
-  defp choose_source(
-         state,
-         {:home, _item_id, {:file, abs_path, _rel}},
-         {:home, :toggle_pin},
-         _snapshot
-       ),
-       do: PinWorkflow.toggle(state, abs_path)
-
-  defp choose_source(
-         state,
-         {:home, _item_id, {:file, abs_path, _rel}},
-         {:home, :copy_path},
-         _snapshot
-       ) do
-    Clipboard.write_async(abs_path)
-    NoticeWorkflow.publish(state, "Copied #{abs_path}")
-  end
-
-  defp choose_source(
-         state,
-         {:home, _item_id, {:file, _abs_path, rel_path}},
-         {:home, :copy_relative},
-         _snapshot
-       )
-       when is_binary(rel_path) do
-    Clipboard.write_async(rel_path)
-    NoticeWorkflow.publish(state, "Copied #{rel_path}")
-  end
-
-  defp choose_source(
-         state,
-         {:home, _item_id, {:file, abs_path, _rel}},
-         {:home, :reveal},
-         _snapshot
-       ),
-       do: ProjectSource.run_project_action(:reveal, abs_path, state)
-
-  defp choose_source(state, {:home, _item_id, {:chat, session_meta}}, {:home, action}, _snapshot),
-    do: SessionsSidebarWorkflow.run_session_action(state, session_meta, action)
-
-  defp choose_source(state, {:home, _item_id, _target}, {:home, _action}, _snapshot), do: state
 
   defp choose_source(
          state,
@@ -1447,7 +1385,64 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   defp source_current?(state, {:file, {_, buffer, _, cursor} = file}, snapshot),
     do: file_current?(state, file, snapshot) and Buffer.cursor(buffer) == cursor
 
+  defp source_current?(state, {:home, item_id, target}, _snapshot) do
+    EmptyStateBuilder.home_actionable?(state) and
+      home_target_matches?(target, resolve_home_target(state, item_id))
+  end
+
   defp source_current?(_state, _source, _snapshot), do: false
+
+  @spec home_target_matches?(ActMenu.home_target(), ActMenu.home_target() | nil) :: boolean()
+  defp home_target_matches?({:project, root}, {:project, root}), do: true
+  defp home_target_matches?({:file, abs_path, rel_path}, {:file, abs_path, rel_path}), do: true
+
+  defp home_target_matches?({:chat, expected}, {:chat, actual}) do
+    expected.session_id == actual.session_id and
+      expected.cross_project? == actual.cross_project? and
+      expected.unreviewed? == actual.unreviewed? and
+      expected.archived? == actual.archived?
+  end
+
+  defp home_target_matches?(_expected, _actual), do: false
+
+  @spec perform_home(State.t(), {:home, String.t(), ActMenu.home_target()}, atom()) :: State.t()
+  defp perform_home(state, {:home, _item_id, {:project, root}}, :open),
+    do: LaunchpadCommands.open_project(state, root)
+
+  defp perform_home(state, {:home, _item_id, {:project, root}}, action)
+       when action in [:copy_path, :reveal, :terminal, :remove],
+       do: ProjectSource.run_project_action(action, root, state)
+
+  defp perform_home(state, {:home, _item_id, {:file, abs_path, _rel}}, :open),
+    do: Commands.execute(state, {:execute_ex_command, {:edit, abs_path}})
+
+  defp perform_home(state, {:home, _item_id, {:file, abs_path, _rel}}, :open_split) do
+    state
+    |> PickerSource.split_vertical_focused()
+    |> BufferRegistry.open_path_in_focused_window(abs_path)
+  end
+
+  defp perform_home(state, {:home, _item_id, {:file, abs_path, _rel}}, :toggle_pin),
+    do: PinWorkflow.toggle(state, abs_path)
+
+  defp perform_home(state, {:home, _item_id, {:file, abs_path, _rel}}, :copy_path) do
+    Clipboard.write_async(abs_path)
+    NoticeWorkflow.publish(state, "Copied #{abs_path}")
+  end
+
+  defp perform_home(state, {:home, _item_id, {:file, _abs_path, rel_path}}, :copy_relative)
+       when is_binary(rel_path) do
+    Clipboard.write_async(rel_path)
+    NoticeWorkflow.publish(state, "Copied #{rel_path}")
+  end
+
+  defp perform_home(state, {:home, _item_id, {:file, abs_path, _rel}}, :reveal),
+    do: ProjectSource.run_project_action(:reveal, abs_path, state)
+
+  defp perform_home(state, {:home, _item_id, {:chat, session_meta}}, action),
+    do: SessionsSidebarWorkflow.run_session_action(state, session_meta, action)
+
+  defp perform_home(state, _source, _action), do: state
 
   @spec file_current?(State.t(), ActMenu.file_source(), TextSnapshot.identity() | nil) ::
           boolean()

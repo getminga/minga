@@ -3359,5 +3359,70 @@ defmodule MingaEditor.ProjectHomeTest do
       after_ctrl_dot = decoded_input(on_all_sessions, {:key_press, ?., 0x02})
       assert ActMenuWorkflow.current(after_ctrl_dot) == nil
     end
+
+    test "choosing an action on a stale Home target reports stale and does not execute",
+         %{root: root} do
+      second_project = Path.join(Minga.Test.TempDir.create!(), "stale-proj")
+      File.mkdir_p!(second_project)
+
+      state =
+        home_state(home: [place: :outside, projects: [root, second_project], recents: []])
+        |> with_macos_gui()
+
+      opened = decoded_keys(state, ~c"g.")
+      {model, rows} = menu_rows(opened)
+      remove_row = Enum.find(rows, &(&1.label == "Remove from known projects"))
+
+      # Reorder projects underneath the open Act Menu so project-1 now points elsewhere
+      reordered_home = %{opened.workspace.launchpad | projects: [second_project]}
+
+      reordered = %{
+        opened
+        | workspace: SessionState.set_launchpad(opened.workspace, reordered_home)
+      }
+
+      after_stale = ActMenuWorkflow.click(reordered, model.id, remove_row.id, true)
+      assert ActMenuWorkflow.current(after_stale) == nil
+      assert after_stale.shell_runtime.state.modal == :none
+      assert after_stale.shell_runtime.state.notice.message =~ "changed"
+
+      # Replacing *home* with a buffer also makes a pending File Act Menu stale
+      file_state = file_home(root, recents: ["lib/a.ex"]) |> with_macos_gui()
+      file_opened = decoded_keys(file_state, ~c"g.")
+      {file_model, file_rows} = menu_rows(file_opened)
+      pin_row = Enum.find(file_rows, &(&1.label == "Pin"))
+
+      replaced =
+        MingaEditor.Commands.execute(
+          file_opened,
+          {:execute_ex_command, {:edit, Path.join(root, "lib/a.ex")}}
+        )
+
+      refute HomeInput.showing_home?(replaced)
+      after_replaced = ActMenuWorkflow.click(replaced, file_model.id, pin_row.id, true)
+      assert ActMenuWorkflow.current(after_replaced) == nil
+      refute MingaEditor.State.Pins.pinned?(after_replaced.pins, Path.join(root, "lib/a.ex"))
+      assert after_replaced.shell_runtime.state.notice.message =~ "changed"
+    end
+
+    test "protocol decoder rejects malformed surface_action_payload frames for Home act_menu" do
+      alias MingaEditor.Frontend.Protocol.GUI, as: ProtocolGUI
+
+      valid_payload =
+        <<192::8, 1::64, 8::8, "act_menu", 0::64, 0::64, 9::16, "project-1">>
+
+      assert {:ok, {:surface_action_payload, 192, 1, "act_menu", 0, 0, "project-1"}} =
+               ProtocolGUI.decode_gui_action(0x8A, valid_payload)
+
+      empty_payload =
+        <<192::8, 1::64, 8::8, "act_menu", 0::64, 0::64, 0::16>>
+
+      assert :error = ProtocolGUI.decode_gui_action(0x8A, empty_payload)
+
+      nonzero_row =
+        <<192::8, 1::64, 8::8, "act_menu", 1::64, 0::64, 9::16, "project-1">>
+
+      assert :error = ProtocolGUI.decode_gui_action(0x8A, nonzero_row)
+    end
   end
 end
