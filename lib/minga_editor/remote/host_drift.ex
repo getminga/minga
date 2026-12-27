@@ -8,9 +8,11 @@ defmodule MingaEditor.Remote.HostDrift do
   alias MingaEditor.Effects.RemoteStatusCheck
   alias MingaEditor.Effects.RemoteUpgrade
   alias MingaEditor.Handlers.Notifications
+  alias MingaEditor.PickerUI
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Feedback
+  alias MingaEditor.UI.Picker.RemoteServerSource
 
   @doc "Seeds initial host compatibility state and schedules version checks for hosts already known to `ConnectionManager` at editor boot."
   @spec sync_initial(EditorState.t()) :: EditorState.t()
@@ -36,6 +38,7 @@ defmodule MingaEditor.Remote.HostDrift do
       state
       | feedback: Feedback.report_remote_upgrade_required(state.feedback, server_name, reason)
     }
+    |> PickerUI.refresh_source(RemoteServerSource)
   end
 
   @doc "Applies a `RemoteAPI.status/0` reading from `server_name` and enforces the active `:remote_auto_upgrade` policy."
@@ -47,17 +50,19 @@ defmodule MingaEditor.Remote.HostDrift do
     active_tasks = Map.get(status_info, :active_tasks, 0)
 
     if is_binary(remote_version) and remote_version != "" do
-      state = %{
-        state
-        | feedback:
-            Feedback.report_remote_version(
-              state.feedback,
-              server_name,
-              remote_version,
-              local_version,
-              active_tasks
-            )
-      }
+      state =
+        %{
+          state
+          | feedback:
+              Feedback.report_remote_version(
+                state.feedback,
+                server_name,
+                remote_version,
+                local_version,
+                active_tasks
+              )
+        }
+        |> PickerUI.refresh_source(RemoteServerSource)
 
       if remote_version != local_version do
         enforce_drift_policy(
@@ -107,17 +112,19 @@ defmodule MingaEditor.Remote.HostDrift do
       {:completed, %{version: new_version}} ->
         Minga.API.message("Upgraded remote host #{server_name} to #{new_version}")
 
-        next = %{
-          state
-          | feedback:
-              Feedback.report_remote_version(
-                state.feedback,
-                server_name,
-                new_version,
-                local_version,
-                0
-              )
-        }
+        next =
+          %{
+            state
+            | feedback:
+                Feedback.report_remote_version(
+                  state.feedback,
+                  server_name,
+                  new_version,
+                  local_version,
+                  0
+                )
+          }
+          |> PickerUI.refresh_source(RemoteServerSource)
 
         if auto?,
           do: next,

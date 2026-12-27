@@ -1205,23 +1205,68 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
       refute Process.alive?(clean_buf)
     end
 
-    test "RemoteServerSource Upgrade stays open instead of dismissing the picker" do
+    test "RemoteServerSource Upgrade stays open and refreshes row status when upgrade completes" do
       base = TestHelpers.base_state(content: "hello")
-      item = %Item{id: {:remote, "dev-gpu"}, label: "dev-gpu"}
-      assert Source.action_disposition(RemoteServerSource, :upgrade, item) == :stay_open
-      assert Source.action_disposition(RemoteServerSource, :start_agent, item) == :close
-      assert Source.action_disposition(RemoteServerSource, :messages, item) == :close
 
-      opened = open_custom_picker(base, RemoteServerSource, [item])
-      {with_menu, model, upgrade_row} = open_act_menu_row(opened, "Upgrade remote host")
+      lagging_feedback =
+        MingaEditor.State.Feedback.report_remote_version(
+          base.feedback,
+          "dev-gpu",
+          "0.1.0",
+          "0.2.0",
+          0
+        )
+
+      state = %{base | feedback: lagging_feedback}
+      sample_item = %Item{id: {:remote, "dev-gpu"}, label: "dev-gpu"}
+      assert Source.action_disposition(RemoteServerSource, :upgrade, sample_item) == :stay_open
+      assert Source.action_disposition(RemoteServerSource, :start_agent, sample_item) == :close
+      assert Source.action_disposition(RemoteServerSource, :messages, sample_item) == :close
+
+      opened =
+        PickerUI.open(state, RemoteServerSource, %{
+          nodes: [{"dev-gpu", :"dev@lan.local", :connected}]
+        })
+
+      {:picker, %{picker_ui: %{picker: initial_picker}}} = opened.shell_runtime.state.modal
+      dev_idx = Enum.find_index(initial_picker.items, &(&1.id == {:remote, "dev-gpu"}))
+      assert is_integer(dev_idx)
+
+      initial_row = Enum.at(initial_picker.items, dev_idx)
+      assert %{tone: :warn, text: "update"} = initial_row.status
+      assert initial_row.search_text == "update available"
+
+      moved =
+        Enum.reduce(List.duplicate(:down, dev_idx), opened, fn :down, acc ->
+          PickerUI.handle_key(acc, ?j, @ctrl)
+        end)
+
+      {with_menu, model, upgrade_row} = open_act_menu_row(moved, "Upgrade remote host")
       after_upgrade = ActMenuWorkflow.click(with_menu, model.id, upgrade_row.id)
 
       assert ActMenuWorkflow.current(after_upgrade) == nil
 
-      assert {:picker, %{picker_ui: %{source: RemoteServerSource, picker: after_picker}}} =
+      assert {:picker, %{picker_ui: %{source: RemoteServerSource}}} =
                after_upgrade.shell_runtime.state.modal
 
-      assert after_picker.items == [item]
+      completed =
+        MingaEditor.Remote.HostDrift.apply_upgrade_result(
+          after_upgrade,
+          "dev-gpu",
+          false,
+          {:completed, %{version: "0.2.0"}},
+          local_version: "0.2.0"
+        )
+
+      assert completed.shell_runtime.state.notice.message == "Upgraded dev-gpu to 0.2.0"
+
+      assert {:picker, %{picker_ui: %{source: RemoteServerSource, picker: refreshed}}} =
+               completed.shell_runtime.state.modal
+
+      upgraded_row = Enum.find(refreshed.items, &(&1.id == {:remote, "dev-gpu"}))
+      assert upgraded_row != nil
+      assert upgraded_row.status == nil
+      assert upgraded_row.search_text == ""
     end
 
     test "representative copy actions close only the Act Menu and preserve picker query and items" do
