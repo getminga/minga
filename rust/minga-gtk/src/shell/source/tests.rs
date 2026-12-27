@@ -92,6 +92,39 @@ fn rows_a_fold_hides_are_skipped_and_mapped_back_to_the_store() {
     assert_eq!(source.hit(2, 0).unwrap().store_index, 5);
 }
 
+#[test]
+fn committed_resident_anchor_ranks_distinguish_zero_from_an_absent_target() {
+    let mut folded = text_window(
+        1,
+        1,
+        StoreMode::Resident,
+        &["above", "a", "inside", "after"],
+    );
+    let above = &mut folded.rows[0];
+    above.row_type = 2;
+    above.source_lines = 0;
+    above.content_hash = content_hash(above);
+    let header = &mut folded.rows[1];
+    header.row_type = 1;
+    header.content_hash = content_hash(header);
+    folded.hidden_rows = vec![HiddenRange {
+        start_row: 2,
+        row_count: 1,
+    }];
+    set_resident_sections(&mut folded);
+    let folded_source = source(&folded);
+    let folded = folded_source.window();
+    assert_eq!(folded.resident_clamped_rank(0, 0), Some(0));
+    assert_eq!(folded.resident_clamped_rank(0, u16::MAX), Some(1));
+    assert_eq!(folded.resident_clamped_rank(1, 0), None);
+    assert_eq!(folded.resident_clamped_rank(u32::MAX, 0), Some(2));
+
+    let empty = source(&text_window(1, 1, StoreMode::Resident, &[]));
+    assert_eq!(empty.window().resident_clamped_rank(0, 0), None);
+    let windowed = source(&text_window(1, 1, StoreMode::Windowed, &["a"]));
+    assert_eq!(windowed.window().resident_clamped_rank(0, 0), None);
+}
+
 /// A resident window's source lines resolve thousands of rows from the top, through the store's line index, where they once stopped 1024 rows from it.
 #[test]
 fn source_lines_resolve_anywhere_in_a_large_resident_window() {
@@ -110,6 +143,6 @@ fn source_lines_resolve_anywhere_in_a_large_resident_window() {
     assert_eq!(source.source_line(4_000), Some(3_999));
     assert_eq!(source.source_line(4_999), Some(4_998));
     assert_eq!(source.scroll_target(4_000), Some((3_999, 0)));
-    assert_eq!(source.resident_clamped_rank(3_999, 0), Some((4_000, 0)));
+    assert_eq!(source.window().resident_clamped_rank(3_999, 0), Some(4_000));
     assert_eq!(source.last_text_source_line(), 4_998);
 }

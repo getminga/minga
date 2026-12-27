@@ -450,32 +450,9 @@ public struct MingaWindowProjection: Sendable {
         shownCountRow(ofSourceLine: Int(line))?.bufLine ?? line
     }
 
-    /// Resolves `(line, offset)` to a visible rank in a resident store, clamping the line to the store and the offset to the line's group when narrower wrapping shrank it. Nil when a fold hides the line or the store is windowed or empty.
-    public func residentClampedRank(anchorLine line: UInt32, visualRowOffset offset: Int) -> (rank: Int, clampedOffset: UInt16)? {
-        guard mode.isResident else { return nil }
-        let totalLines = sourceLineCount
-        guard totalLines > 0 else { return nil }
-        let clampedLine = min(Int(line), max(totalLines - 1, 0))
-        guard let group = group(containingSourceLine: clampedLine) else { return nil }
-        if hiddenRows.isHidden(storeIndex: group.countRow) { return nil }
-        let clampedOffset: Int
-        if mode == .residentWrapped || (clampedLine == 0 && group.firstRow < group.countRow) {
-            clampedOffset = min(max(offset, 0), lastRowOfGroup(group) - group.firstRow)
-        } else {
-            clampedOffset = 0
-        }
-        let storeIndex = group.firstRow + clampedOffset
-        guard let rank = hiddenRows.visibleRank(ofStoreIndex: storeIndex) else { return nil }
-        return (rank, UInt16(clamping: clampedOffset))
-    }
-
-    /// The last store row of `group`: the row before the next counting row, or the store's last row.
-    private func lastRowOfGroup(_ group: MingaLineGroup) -> Int {
-        var probe = group.countRow + 1
-        while probe < rowCount, let count = snapshot.withRow(windowID: windowID, index: probe, { view, _ in view.sourceLines }), count == 0 {
-            probe += 1
-        }
-        return probe - 1
+    /// Resolves a pending anchor against the committed snapshot, not a transient fold-animation mask.
+    public func committedResidentClampedRank(anchorLine line: UInt32, visualRowOffset offset: UInt16) -> Int? {
+        snapshot.residentClampedRank(windowID: windowID, line: line, offset: offset)
     }
 
     /// Converts a visible rank into a `(line, offset, rowID)` scroll target. A resident store clamps the rank to its rows; a windowed one answers nil outside them.
