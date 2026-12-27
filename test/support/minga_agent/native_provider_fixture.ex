@@ -98,15 +98,14 @@ defmodule MingaAgent.Test.NativeProviderFixture do
     end
   end
 
+  @doc "Starts a provider fixture. Pass `retain_artifacts?: true` and a `:tmp_dir` when the case captures real artifacts."
   @spec start_provider(keyword()) :: {:ok, pid()} | {:error, term()}
   def start_provider(opts) do
+    {retain_artifacts?, opts} = Keyword.pop(opts, :retain_artifacts?, false)
+
     subscriber =
       Keyword.get_lazy(opts, :subscriber, fn ->
-        store =
-          if Keyword.get(opts, :tools, []) != [] do
-            start_retention_store(opts[:tmp_dir] || System.tmp_dir!())
-          end
-
+        store = if retain_artifacts?, do: start_retention_store(Keyword.fetch!(opts, :tmp_dir))
         start_provider_subscriber(self(), store, Keyword.get(opts, :approval_tools, []))
       end)
 

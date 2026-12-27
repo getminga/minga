@@ -927,13 +927,11 @@ defmodule MingaAgent.Providers.NativeTest do
         ])
       end
 
-      store = start_retention_store(dir)
-
       subscriber =
         start_effect_barrier_subscriber(
           self(),
           {:ok, "owner-checkpoint"},
-          {:ok, store}
+          {:ok, nil}
         )
 
       Process.unlink(subscriber)
@@ -1318,6 +1316,7 @@ defmodule MingaAgent.Providers.NativeTest do
         start_provider(
           tmp_dir: root,
           llm_client: client,
+          retain_artifacts?: true,
           tools: nil,
           config: agent_config(tool_approval: :none)
         )
@@ -1469,7 +1468,12 @@ defmodule MingaAgent.Providers.NativeTest do
       end
 
       {:ok, pid} =
-        start_provider(tmp_dir: dir, llm_client: client, tools: Tools.all(project_root: dir))
+        start_provider(
+          tmp_dir: dir,
+          llm_client: client,
+          retain_artifacts?: true,
+          tools: Tools.all(project_root: dir)
+        )
 
       assert :ok = send_prompt(pid, "Read large.png")
       events = collect_run_events()
@@ -1550,6 +1554,7 @@ defmodule MingaAgent.Providers.NativeTest do
           tmp_dir: dir,
           model_selection: selection,
           llm_client: client,
+          retain_artifacts?: true,
           tools: Tools.all(project_root: dir)
         )
 
@@ -1729,6 +1734,7 @@ defmodule MingaAgent.Providers.NativeTest do
         start_provider(
           tmp_dir: dir,
           llm_client: client,
+          retain_artifacts?: true,
           tools: Tools.all(project_root: dir)
         )
 
@@ -1867,6 +1873,7 @@ defmodule MingaAgent.Providers.NativeTest do
         start_provider(
           tmp_dir: dir,
           llm_client: client,
+          retain_artifacts?: true,
           tools: specs,
           config: agent_config(tool_approval: :none)
         )
@@ -2242,7 +2249,13 @@ defmodule MingaAgent.Providers.NativeTest do
       end
 
       {:ok, pid} =
-        start_provider(tmp_dir: root, llm_client: client, project_view: project_view, tools: nil)
+        start_provider(
+          tmp_dir: root,
+          llm_client: client,
+          project_view: project_view,
+          retain_artifacts?: true,
+          tools: nil
+        )
 
       assert :ok = send_prompt(pid, "Read the file through ProjectView")
 
@@ -2305,6 +2318,7 @@ defmodule MingaAgent.Providers.NativeTest do
         start_provider(
           tmp_dir: dir,
           llm_client: client,
+          retain_artifacts?: true,
           tools: nil,
           config: agent_config(tool_approval: :none)
         )
@@ -2357,7 +2371,10 @@ defmodule MingaAgent.Providers.NativeTest do
       end
 
       tools = Tools.all(project_root: dir)
-      {:ok, pid} = start_provider(tmp_dir: dir, llm_client: client, tools: tools)
+
+      {:ok, pid} =
+        start_provider(tmp_dir: dir, llm_client: client, retain_artifacts?: true, tools: tools)
+
       :ok = send_prompt(pid, "Read nonexistent.txt")
       _events = collect_run_events()
 

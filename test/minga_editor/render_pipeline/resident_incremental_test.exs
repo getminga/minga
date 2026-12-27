@@ -34,6 +34,8 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
   alias MingaEditor.RenderPipeline.Intent
   alias MingaEditor.RenderPipeline.Scroll
   alias MingaEditor.Renderer.BufferChanges
+  alias MingaEditor.Renderer.ObservedBuffers
+  alias MingaEditor.Renderer.SourceAuthorship
   alias Minga.Perf.ProductionGate
   alias MingaEditor.Renderer.RenderReceipt
   alias MingaEditor.Renderer.Submission
@@ -166,8 +168,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
     {model, %{editor: editor, renderer: renderer, output: output, cursor: cursor}}
   end
 
-  # Two seed frames: a full-document keyframe, then a no-change reuse frame, so
-  # the resident store and digest are warm before the assertion frame.
+  # A cold window paints in windowed mode first, then promotes. Two frames reach steady-state resident reuse.
   defp warm(state) do
     {_model, state} = build_frame(state)
     {_model, state} = build_frame(state)
@@ -957,18 +958,22 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
                                                                             {state, caches} ->
         state = perform_presentation_operation(state, operation)
         {model, state} = build_frame(state)
-        fresh = fresh_resident_frame(state.editor)
         caches = if operation == :recovery, do: Caches.new(), else: caches
         {commands, caches} = GUI.encode_windows([model], caches)
-        {fresh_commands, _} = GUI.encode_windows([fresh], Caches.new())
         base = if operation == :recovery, do: 0, else: seq - 1
         :accepted = HeadlessPort.send_transaction(incremental_port, seq, base, 0, commands)
-        :accepted = HeadlessPort.send_transaction(fresh_port, seq, 0, 0, fresh_commands)
 
         assert HeadlessPort.production_state(incremental_port).outcome == :accepted,
                inspect(operation)
 
-        assert HeadlessPort.production_state(fresh_port).outcome == :accepted, inspect(operation)
+        if operation != :unchanged do
+          fresh = fresh_resident_frame(state.editor)
+          {fresh_commands, _} = GUI.encode_windows([fresh], Caches.new())
+          :accepted = HeadlessPort.send_transaction(fresh_port, seq, 0, 0, fresh_commands)
+
+          assert HeadlessPort.production_state(fresh_port).outcome == :accepted,
+                 inspect(operation)
+        end
 
         assert HeadlessPort.get_screen(incremental_port).grid ==
                  HeadlessPort.get_screen(fresh_port).grid,
@@ -1014,10 +1019,11 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
         :unchanged
       ]
 
-      Enum.reduce(operations, {state, initial.rows}, fn operation, {state, rows} ->
+      Enum.reduce(operations, {state, initial.rows, initial}, fn operation,
+                                                                 {state, rows, oracle} ->
         state = perform_presentation_operation(state, operation)
         {incremental, state} = build_frame(state)
-        oracle = fresh_resident_frame(state.editor)
+        oracle = if operation == :unchanged, do: oracle, else: fresh_resident_frame(state.editor)
         rows = apply_row_update(rows, incremental)
 
         assert length(rows) == length(oracle.rows),
@@ -1031,7 +1037,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
         assert gutter_projection(incremental) == gutter_projection(oracle), inspect(operation)
         assert scroll_projection(incremental) == scroll_projection(oracle), inspect(operation)
 
-        {state, rows}
+        {state, rows, oracle}
       end)
     end
 
@@ -1053,28 +1059,25 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
     end
 
     test "windowed scrolling inside the same ribbon reuses its observed source rows" do
-      editor = gui_state(content: long_content(66_000), rows: 12, cols: 60, filetype: :text)
+      content = long_content(96) <> :binary.copy("\n", 65_537 - 96)
+      editor = gui_state(content: content, rows: 12, cols: 60, filetype: :text)
       buffer = editor.workspace.buffers.active
       assert {:ok, false} = BufferProcess.set_option(buffer, :wrap, false)
-
-      for line <- 0..29 do
-        source = EditSource.minga("task", "step-#{line}")
-
-        assert {:ok, _} =
-                 BufferProcess.replace_byte_range_if_version(
-                   buffer,
-                   BufferProcess.version(buffer),
-                   {line, 0},
-                   0,
-                   "X",
-                   source
-                 )
-      end
+      source = EditSource.minga("task", "step")
+      assert :ok = BufferProcess.insert_text(buffer, :binary.copy("X\n", 30), source)
 
       assert :ok = BufferProcess.move_to(buffer, {0, 0})
       {marked, state} = build_frame(editor)
       assert marked.row_store_mode == :windowed
       assert [{:text, _unit, {0, 0}, 29}] = marks = Authorship.regions(marked.gutter.authorship)
+      {_, sequence} = BufferProcess.sync_revision(buffer)
+
+      review_base =
+        state.renderer.observed_buffers
+        |> ObservedBuffers.review_source(buffer)
+        |> SourceAuthorship.base()
+
+      assert {_lease, ^sequence} = review_base
 
       assert :ok = BufferProcess.move_to(buffer, {10, 0})
       editor = simulate_scroll(state.editor, 5)
@@ -1089,6 +1092,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
 
       assert Enum.all?(scrolled.gutter.entries, &is_atom(&1.sign_type))
       assert Authorship.regions(scrolled.gutter.authorship) == marks
+      assert [^review_base] = for({:renderer_consume, _, base} <- calls.messages, do: base)
       refute Enum.any?(calls.messages, &match?({:render_review_regions, _, _}, &1))
     end
 
@@ -3353,42 +3357,60 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
   end
 
   describe "frames drawn before the highlight follows the edits (#4475)" do
-    # Every line is one letter, painted with the capture of that letter, so a row painted from another line's
-    # records shows a different color.
+    # Each letter has its own color, so a neighboring line's paint records are visibly wrong.
     @letters ["a", "b", "c"]
 
     defp lettered_state(wrap?, opts \\ []) do
+      {editor, highlight} = lettered_fixture(wrap?, opts)
+      {_model, state} = build_frame(editor)
+      warm(%{state | editor: put_lettered_highlight(state.editor, highlight)})
+    end
+
+    defp lettered_fixture(wrap?, opts) do
       count = Keyword.get(opts, :lines, 300)
+      colored = Keyword.get(opts, :colored_lines, count)
       width = Keyword.get(opts, :width, 1)
 
-      content =
+      prefix =
         Enum.map_join(
-          0..(count - 1),
+          0..(colored - 1),
           "\n",
           &String.duplicate(Enum.at(@letters, rem(&1, 3)), width)
         )
 
+      content = prefix <> :binary.copy("\n", count - colored)
       editor = gui_state(content: content, rows: 12, cols: 60, filetype: :text)
       buffer = editor.workspace.buffers.active
       assert {:ok, ^wrap?} = BufferProcess.set_option(buffer, :wrap, wrap?)
       editor = fold(editor, Keyword.get(opts, :fold))
-      {_model, state} = build_frame(editor)
+
+      lines = Minga.Test.LineSpansEncoder.encode(letter_spans(prefix), prefix)
+
+      lines =
+        if colored == count do
+          lines
+        else
+          records =
+            lines |> Tuple.to_list() |> Enum.with_index(fn line, index -> {index + 1, line} end)
+
+          :erlang.make_tuple(count, "", records)
+        end
+
+      {_version, sequence} = BufferProcess.sync_revision(buffer)
 
       highlight =
         editor.appearance.theme
         |> Highlight.from_theme()
         |> Highlight.put_names(["comment", "string", "keyword"])
-        |> with_spans(buffer, 1, letter_spans(content))
+        |> Minga.Test.HighlightFixture.put_lines(lines, sequence)
 
-      highlighting =
-        Highlighting.put_highlight(state.editor.parser.highlighting, buffer, highlight)
+      {editor, highlight}
+    end
 
-      editor = %{
-        state.editor
-        | parser: Parser.accept_highlighting(state.editor.parser, highlighting)
-      }
-
-      warm(%{state | editor: editor})
+    defp put_lettered_highlight(editor, highlight) do
+      buffer = editor.workspace.buffers.active
+      highlighting = Highlighting.put_highlight(editor.parser.highlighting, buffer, highlight)
+      %{editor | parser: Parser.accept_highlighting(editor.parser, highlighting)}
     end
 
     defp letter_spans(text) do
@@ -3440,12 +3462,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
       buffer = state.editor.workspace.buffers.active
 
       for line <- lines do
-        offset =
-          BufferProcess.content(buffer)
-          |> String.split("\n")
-          |> Enum.take(line)
-          |> Enum.reduce(0, &(byte_size(&1) + 1 + &2))
-
+        offset = BufferProcess.byte_offset_for_line(buffer, line)
         BufferProcess.move_to(buffer, {line, 0})
         :ok = BufferProcess.insert_text(buffer, "\n")
 
@@ -3581,36 +3598,34 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
       assert Enum.any?(before, fn {_text, spans} -> Enum.any?(spans, &(&1.fg != nil)) end)
     end
 
-    # Edits at {1, 2}, each with the lines it leaves changed in the new text.
+    # Half-open edits, the affected lines, and a colored line that survives below each splice.
     @windowed_edits [
-      {"a new line", {1, 2, 1, 2, "\n\n"}, 1..3},
-      {"a joined line", {1, 4, 2, 0, ""}, 1..1},
-      {"a pasted block", {1, 2, 1, 2, "x\ny\nz"}, 1..3}
+      {"a new line", {1, 2, 1, 3, "\n\n"}, 1..3, {4, "cccc"}},
+      {"a joined line", {1, 4, 2, 1, ""}, 1..1, {2, "aaaa"}},
+      {"a pasted block", {1, 2, 1, 3, "x\ny\nz"}, 1..3, {4, "cccc"}}
     ]
 
-    # Each window the windowed path paints: past the residence limit, and folded with wrapping. An unwrapped
-    # folded window is resident (#4388); its case is with the resident ones above.
+    # Keep the oversized case windowed even after deleting a line. Only the painted prefix needs color.
     @windowed_windows [
-      {"a buffer too large for residence", [lines: 65_600, width: 4], false},
+      {"a buffer too large for residence", [lines: 65_538, colored_lines: 96, width: 4], false},
       {"a folded wrapped window", [width: 4, fold: {8, 10}], true}
     ]
 
     for {window_name, opts, wrap?} <- @windowed_windows,
-        {edit_name, edit, changed} <- @windowed_edits do
+        {edit_name, edit, changed, below} <- @windowed_edits do
       test "#{window_name}: #{edit_name} drawn before its buffer change keeps every other line's colors" do
-        state = lettered_state(unquote(wrap?), unquote(opts))
-        {_model, state} = build_frame(state)
-        buffer = state.editor.workspace.buffers.active
-        {l1, c1, l2, c2, text} = unquote(Macro.escape(edit))
-        delta = edit_delta(buffer, {l1, c1}, {l2, c2}, text)
-        assert :ok = BufferProcess.apply_edit(buffer, l1, c1, l2, c2, text)
-        revision = BufferProcess.sync_revision(buffer)
+        {editor, highlight} = lettered_fixture(unquote(wrap?), unquote(opts))
+        {baseline, state} = editor |> put_lettered_highlight(highlight) |> build_frame()
+        assert baseline.row_store_mode == :windowed
 
+        {delta, revision} = splice_fixture_edit(state, unquote(Macro.escape(edit)))
         {keystroke, state} = build_frame(state)
         assert keystroke.row_store_mode == :windowed
 
         state = follow_edit(state, delta, revision)
-        fresh = windowed_rows(fresh_frame(state.editor))
+        {oracle, _state} = build_frame(state.editor)
+        assert oracle.row_store_mode == :windowed
+        fresh = windowed_rows(oracle)
         changed = unquote(Macro.escape(changed))
 
         # Folds follow the edit only with its buffer change, so rows are compared where both frames show the same
@@ -3618,23 +3633,54 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
         unchanged =
           for {{_type, line, _index} = key, {text, spans}} <- windowed_rows(keystroke),
               line not in changed,
-              {^text, _fresh_spans} <- [Map.get(fresh, key)],
-              do: {key, spans}
+              {^text, fresh_spans} <- [Map.get(fresh, key)],
+              do: {key, text, spans, fresh_spans}
 
         assert Enum.count_until(unchanged, 6) == 6
 
-        assert Enum.all?(unchanged, fn {key, spans} ->
-                 elem(Map.fetch!(fresh, key), 1) == spans
+        assert Enum.all?(unchanged, fn {_key, _text, spans, fresh_spans} ->
+                 spans == fresh_spans
                end)
+
+        for {line, text} <- [{0, "aaaa"}, unquote(Macro.escape(below))] do
+          assert Enum.any?(unchanged, fn
+                   {{:normal, ^line, _index}, ^text, spans, _} ->
+                     Enum.any?(spans, &(&1.fg != nil))
+
+                   _row ->
+                     false
+                 end)
+        end
       end
     end
 
-    defp edit_delta(buffer, {l1, c1}, {l2, c2}, text) do
-      lines = buffer |> BufferProcess.content() |> String.split("\n")
+    # Replaces the half-open range and returns the buffer change without delivering it to the highlight.
+    defp splice_fixture_edit(state, {l1, c1, l2, c2, text}) do
+      buffer = state.editor.workspace.buffers.active
+      delta = edit_delta(buffer, {l1, c1}, {l2, c2}, text)
+      length = delta.old_end_byte - delta.start_byte
+      version = BufferProcess.version(buffer)
 
-      byte = fn line, col ->
-        (lines |> Enum.take(line) |> Enum.reduce(0, &(byte_size(&1) + 1 + &2))) + col
-      end
+      assert {:ok, _version} =
+               BufferProcess.replace_byte_range_if_version(
+                 buffer,
+                 version,
+                 {l1, c1},
+                 length,
+                 text
+               )
+
+      {delta, BufferProcess.sync_revision(buffer)}
+    end
+
+    defp edit_delta(buffer, {l1, c1} = start, {l2, c2} = stop, text) do
+      line_start = BufferProcess.byte_offset_for_line(buffer, l1)
+      start_byte = line_start + c1
+
+      stop_byte =
+        if l1 == l2,
+          do: line_start + c2,
+          else: BufferProcess.byte_offset_for_line(buffer, l2) + c2
 
       new_end =
         case text |> String.split("\n") |> Enum.reverse() do
@@ -3642,15 +3688,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
           [last | earlier] -> {l1 + length(earlier), byte_size(last)}
         end
 
-      %EditDelta{
-        start_byte: byte.(l1, c1),
-        old_end_byte: byte.(l2, c2),
-        new_end_byte: byte.(l1, c1) + byte_size(text),
-        start_position: {l1, c1},
-        old_end_position: {l2, c2},
-        new_end_position: new_end,
-        inserted_text: text
-      }
+      EditDelta.replacement(start_byte, stop_byte, start, stop, text, new_end)
     end
 
     defp fresh_frame(editor) do
@@ -4424,26 +4462,6 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
       assert [{^top, _row} | _rows] = visible_rows(state)
     end
 
-    # Replaces the half-open range from `{l1, c1}` to `{l2, c2}` with `text`.
-    # Returns the edit's buffer change, which the highlight has not followed yet.
-    defp scroll_edit(state, {l1, c1, l2, c2, text}) do
-      buffer = state.editor.workspace.buffers.active
-      delta = edit_delta(buffer, {l1, c1}, {l2, c2}, text)
-      length = delta.old_end_byte - delta.start_byte
-      version = BufferProcess.version(buffer)
-
-      assert {:ok, _version} =
-               BufferProcess.replace_byte_range_if_version(
-                 buffer,
-                 version,
-                 {l1, c1},
-                 length,
-                 text
-               )
-
-      {delta, BufferProcess.sync_revision(buffer)}
-    end
-
     defp parse_scroll_text(state) do
       text = BufferProcess.content(state.editor.workspace.buffers.active)
       deliver_parse(state, scroll_spans(text))
@@ -4461,7 +4479,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
         method = unquote(method)
         state = scroll_state()
         fgs = letter_fgs(state)
-        {delta, revision} = scroll_edit(state, @recolor)
+        {delta, revision} = splice_fixture_edit(state, @recolor)
         {_edit_frame, state} = state |> follow_edit(delta, revision) |> present()
 
         # The edit repainted line 5 from its old records; only its result paints it as an "a" line.
@@ -4516,7 +4534,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
       test "#{method} scroll around #{edit_name} before its buffer change: rows paint their own lines' colors" do
         method = unquote(method)
         state = scroll_state()
-        {delta, revision} = scroll_edit(state, unquote(Macro.escape(edit)))
+        {delta, revision} = splice_fixture_edit(state, unquote(Macro.escape(edit)))
 
         # Drawn before the buffer change reaches the highlight: the frame paints from the records the edit moved.
         {_unsynced, state} = state |> scroll_to(method, 100) |> present()
@@ -4546,7 +4564,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
     test "a string opened at line 5 restyles the lines below it, sending those rows alone while the view scrolls" do
       state = scroll_state()
       string_fg = Map.fetch!(letter_fgs(state), 1)
-      {delta, revision} = scroll_edit(state, {5, 0, 5, 1, "\""})
+      {delta, revision} = splice_fixture_edit(state, {5, 0, 5, 1, "\""})
       {_edit_frame, state} = state |> follow_edit(delta, revision) |> present()
       {_scrolled, state} = state |> scroll_to(:wheel, 200) |> present()
       before = held(state)
@@ -4609,7 +4627,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
       # A typed edit moves the cursor to the edit, and the view follows the cursor there instead.
       buffer = state.editor.workspace.buffers.active
       cursor = BufferProcess.cursor(buffer)
-      {delta, revision} = scroll_edit(state, {5, 0, 5, 0, "x\ny\nz\n"})
+      {delta, revision} = splice_fixture_edit(state, {5, 0, 5, 0, "x\ny\nz\n"})
       assert :ok = BufferProcess.move_to(buffer, cursor)
       {edit_frame, state} = state |> follow_edit(delta, revision) |> present()
 
@@ -4647,7 +4665,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
       test "#{window_name}: a result for a region off screen paints it as a fresh frame when it scrolls in" do
         state = scroll_state(unquote(opts))
         assert state.frontend.mode == :windowed
-        {delta, revision} = scroll_edit(state, @recolor)
+        {delta, revision} = splice_fixture_edit(state, @recolor)
         {_edit_frame, state} = state |> follow_edit(delta, revision) |> present()
         {_scrolled, state} = state |> scroll_to(:wheel, 200) |> present()
         assert_shows(state, 200)
@@ -4665,7 +4683,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
       test "#{window_name}: scrolls around a new line before its buffer change paint each line's own colors" do
         state = scroll_state(unquote(opts))
         assert state.frontend.mode == :windowed
-        {delta, revision} = scroll_edit(state, {5, 0, 5, 0, "\n"})
+        {delta, revision} = splice_fixture_edit(state, {5, 0, 5, 0, "\n"})
         {_unsynced, state} = state |> scroll_to(:wheel, 100) |> present()
         assert_shows(state, 100)
         assert_own_colors(state)
