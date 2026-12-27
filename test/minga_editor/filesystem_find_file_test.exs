@@ -3,8 +3,6 @@ defmodule MingaEditor.FilesystemFindFileTest do
 
   @moduletag :share_session_artifacts
 
-  @moduletag :tmp_dir
-
   alias Minga.Buffer
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Config.Options
@@ -18,6 +16,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
   alias Minga.Test.ScopedInputHelpers
   alias Minga.Test.SessionCase
   alias Minga.Test.StubServer
+  alias Minga.Test.TempDir
   alias MingaAgent.DraftSnapshot
   alias MingaAgent.EventLog.EventRecord
   alias MingaAgent.ProjectView
@@ -89,9 +88,20 @@ defmodule MingaEditor.FilesystemFindFileTest do
   @gui_action_picker_query_changed Opcodes.gui_action_picker_query_changed()
   @gui_action_picker_item_activate Opcodes.gui_action_picker_item_activate()
 
-  setup %{tmp_dir: root} do
-    on_exit(fn -> terminate_tmp_dir_buffers(root) end)
-    :ok
+  setup_all do
+    %{fixture_root: TempDir.create!()}
+  end
+
+  setup %{fixture_root: parent} do
+    root = Path.join(parent, "finder-#{System.unique_integer([:positive])}")
+    File.mkdir!(root)
+
+    on_exit(fn ->
+      terminate_tmp_dir_buffers(root)
+      File.rm_rf!(root)
+    end)
+
+    %{tmp_dir: root}
   end
 
   test "project finder switches to an absolute directory and restores the captured project source",
@@ -2144,14 +2154,11 @@ defmodule MingaEditor.FilesystemFindFileTest do
     end
 
     test "source offers expire across receipt replacement, connection epoch, project activation and remote collision",
-         %{tmp_dir: dir} do
+         %{tmp_dir: fixture_dir} do
+      dir = Path.join(fixture_dir, "project")
       api_path = project_file!(dir, "api/settings.txt", "API")
       web_path = project_file!(dir, "web/settings.txt", "WEB")
-
-      outside_path =
-        project_file!(Path.dirname(dir), "#{Path.basename(dir)}-outside.txt", "outside")
-
-      on_exit(fn -> File.rm(outside_path) end)
+      outside_path = project_file!(fixture_dir, "outside.txt", "outside")
 
       {state, b, draft} =
         dir |> project_home(effects?: false) |> add_source_conversation("Stay in B")
@@ -3264,27 +3271,14 @@ defmodule MingaEditor.FilesystemFindFileTest do
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 
   defp terminate_tmp_dir_buffers(root) do
-    prefixes =
-      [Path.expand(root), canonical_or_expanded(root)]
-      |> Enum.uniq()
-      |> Enum.map(&(&1 <> "/"))
+    prefix = root <> "/"
 
     Minga.Buffer.Registry
     |> Registry.select([{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}])
     |> Enum.each(fn {path, pid} ->
-      if Enum.any?(
-           prefixes,
-           &(path == String.trim_trailing(&1, "/") or String.starts_with?(path, &1))
-         ) do
+      if path == root or String.starts_with?(path, prefix) do
         _ = DynamicSupervisor.terminate_child(Minga.Buffer.Supervisor, pid)
       end
     end)
-  end
-
-  defp canonical_or_expanded(root) do
-    case Minga.Project.Root.canonical_path(root) do
-      {:ok, canonical} -> canonical
-      {:error, _reason} -> Path.expand(root)
-    end
   end
 end
