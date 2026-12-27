@@ -153,8 +153,10 @@ defmodule Minga.Session.ReviewIndexTest do
     # Restarting produces a fresh non-zero 64-bit random epoch.
     ref = Process.monitor(index)
     supervisor = Keyword.fetch!(ctx.opts, :supervisor)
+    registry = Keyword.fetch!(ctx.opts, :registry)
     :ok = DynamicSupervisor.terminate_child(supervisor, index)
     assert_receive {:DOWN, ^ref, :process, ^index, _reason}
+    wait_until_unregistered(registry, Path.expand(ctx.project))
 
     {:ok, restarted} = ReviewIndex.ensure_started(ctx.project, ctx.opts)
     _ = Call.state(restarted)
@@ -162,6 +164,25 @@ defmodule Minga.Session.ReviewIndexTest do
     assert {epoch2, _rev} = ReviewIndex.version(ctx.project, ctx.opts)
     assert is_integer(epoch2) and epoch2 > 0
     assert epoch2 != epoch1
+  end
+
+  defp wait_until_unregistered(registry, key) do
+    wait_until_unregistered(registry, key, System.monotonic_time(:millisecond) + 1_000)
+  end
+
+  defp wait_until_unregistered(registry, key, deadline_ms) do
+    case Registry.lookup(registry, key) do
+      [] ->
+        :ok
+
+      _entries ->
+        if System.monotonic_time(:millisecond) >= deadline_ms do
+          flunk("expected #{inspect(key)} to be unregistered from #{inspect(registry)}")
+        else
+          :erlang.yield()
+          wait_until_unregistered(registry, key, deadline_ms)
+        end
+    end
   end
 
   defp buffer_event(path), do: %Events.BufferEvent{buffer: self(), path: path}
