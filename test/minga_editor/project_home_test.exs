@@ -3103,7 +3103,7 @@ defmodule MingaEditor.ProjectHomeTest do
       assert model.title == Path.basename(root)
       assert hd(model.lead).label == "Open project"
       assert "Copy path" in labels
-      assert "Reveal in Finder" in labels
+      assert MingaEditor.UI.Picker.ProjectSource.reveal_label() in labels
       assert "Open in Terminal" in labels
       last_row = Enum.at(rows, -1)
       assert last_row.label == "Remove from known projects"
@@ -3206,7 +3206,7 @@ defmodule MingaEditor.ProjectHomeTest do
       assert "Pin" in labels
       assert "Copy path" in labels
       assert "Copy relative path" in labels
-      assert "Reveal in Finder" in labels
+      assert MingaEditor.UI.Picker.ProjectSource.reveal_label() in labels
 
       # Pinning toggles to Unpin on reopen
       pin_row = Enum.find(rows, &(&1.label == "Pin"))
