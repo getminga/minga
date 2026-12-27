@@ -11,7 +11,6 @@ defmodule Minga.RenderModel.UI.StructuredList do
           | :install_output
           | :observatory
           | :edit_timeline
-          | :git_status
           | :extension_sidebar
   @type placement :: :drawer | :sidebar | :strip
   @type status :: :ready | :loading | :empty | :error | :waiting | :working

@@ -276,7 +276,7 @@ struct OutboundWireMessageTests {
         (.surfaceAction(surface: .structuredList(.quickfix), offer: maxU64, actionID: "visit", rowID: maxU64), .fixture("gui_action.surface_action.quickfix_visit_limits")),
         (.surfaceActionPayload(surface: .structuredList(.output), offer: 9, actionID: "set_query", rowID: 0, auxID: 0, payload: "error λ"), .fixture("gui_action.surface_action_payload.output_set_query")),
         (.surfaceActionPayload(surface: .structuredList(.output), offer: 9, actionID: "scroll_away", rowID: 42, auxID: 5, payload: ""), .fixture("gui_action.surface_action_payload.output_scroll_away")),
-        (.surfaceActionPayload(surface: .structuredList(.gitStatus), offer: maxU64, actionID: "commit", rowID: 0, auxID: 0, payload: "fix: λ\n\nbody"), .fixture("gui_action.surface_action_payload.git_commit")),
+        (.surfaceActionPayload(surface: .structuredList(.extensionSidebar), offer: maxU64, actionID: "commit", rowID: 0, auxID: 0, payload: "fix: λ\n\nbody"), .fixture("gui_action.surface_action_payload.git_commit")),
         (.agentNotificationOpen(alert: UUID(uuid: (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16))), .fixture("gui_action.agent_notification_open.typical")),
         (.pickerQueryChanged(generation: 4, editSequence: 9, text: multibyte), .fixture("gui_action.picker_query_changed.typical")),
         (.pickerItemActivate(generation: 4, activationID: 17), .fixture("gui_action.picker_item_activate.typical")),

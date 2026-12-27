@@ -226,7 +226,6 @@ defmodule Minga.Protocol.Encode do
   def encode_structured_list_surface(:install_output), do: 3
   def encode_structured_list_surface(:observatory), do: 4
   def encode_structured_list_surface(:edit_timeline), do: 5
-  def encode_structured_list_surface(:git_status), do: 6
   def encode_structured_list_surface(:extension_sidebar), do: 7
   def encode_structured_list_surface(_), do: 0
 
@@ -495,6 +494,17 @@ defmodule Minga.Protocol.Encode do
   def encode_agent_queue_action(:send_now), do: 7
   def encode_agent_queue_action(:unknown), do: 255
   def encode_agent_queue_action(_), do: 255
+
+  @spec encode_gui_picker_row_layout(atom()) :: non_neg_integer()
+  def encode_gui_picker_row_layout(:inline), do: 0
+  def encode_gui_picker_row_layout(:aligned_rail), do: 1
+  def encode_gui_picker_row_layout(:aligned_value_rail), do: 2
+  def encode_gui_picker_row_layout(_), do: 0
+
+  @spec encode_gui_picker_label_style(atom()) :: non_neg_integer()
+  def encode_gui_picker_label_style(:proportional), do: 0
+  def encode_gui_picker_label_style(:monospaced), do: 1
+  def encode_gui_picker_label_style(_), do: 0
 
   @spec encode_thinking_option(map()) :: iodata()
   def encode_thinking_option(model), do: encode_thinking_option(model, :thinking_option, [])
@@ -2734,6 +2744,18 @@ defmodule Minga.Protocol.Encode do
     count = Enum.count(items)
     validate_uint!(command, path, count, 255)
     [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_key_hint(value, command, [index | path]) end)]
+  end
+
+  @spec encode_gui_picker_picker_presentation(map()) :: iodata()
+  def encode_gui_picker_picker_presentation(model), do: encode_gui_picker_picker_presentation(model, :gui_picker, [:picker_presentation])
+
+  @spec encode_gui_picker_picker_presentation(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_picker_picker_presentation(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:row_layout | path], value, 255); <<value::8>> end).(encode_gui_picker_row_layout(Map.fetch!(model, :row_layout))),
+      (fn value -> validate_uint!(command, [:label_style | path], value, 255); <<value::8>> end).(encode_gui_picker_label_style(Map.fetch!(model, :label_style))),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:placeholder | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :placeholder)),
+    ]
   end
 
   @spec encode_gui_agent_chat_header(map()) :: iodata()

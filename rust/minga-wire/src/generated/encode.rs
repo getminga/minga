@@ -3891,6 +3891,17 @@ pub fn encode_gui_picker_hints(value: &[KeyHint], out: &mut Vec<u8>) -> Result<(
     write_array_u8_key_hint(out, value)
 }
 
+/// Encodes one `GuiPickerPickerPresentation`.
+pub fn encode_gui_picker_picker_presentation(value: &GuiPickerPickerPresentation, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.row_layout.to_wire());
+    out.push(value.label_style.to_wire());
+    match write_string16(out, &value.placeholder) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
 /// Encodes one `GuiAgentChatHeader`.
 pub fn encode_gui_agent_chat_header(value: &GuiAgentChatHeader, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.visible);
@@ -4634,6 +4645,10 @@ pub fn encode_gui_picker(value: &GuiPicker, out: &mut Vec<u8>) -> Result<(), Too
         Ok(n) => n,
         Err(e) => return Err(e),
     };
+    count += match encode_gui_picker_picker_presentation_section(&value.picker_presentation, out) {
+        Ok(n) => n,
+        Err(e) => return Err(e),
+    };
     out[count_at] = count;
     Ok(())
 }
@@ -4806,6 +4821,26 @@ fn encode_gui_picker_hints_section(value: &Option<Vec<KeyHint>>, out: &mut Vec<u
             let at = out.len();
             out.extend_from_slice(&[0, 0, 0, 0]);
             match encode_gui_picker_hints(section, out) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            match patch_len32(out, at) {
+                Ok(()) => Ok(1),
+                Err(e) => Err(e),
+            }
+        }
+        None => Ok(0),
+    }
+}
+
+/// Writes section 11 (`picker_presentation`) of a `gui_picker` command when it is present, and returns how many sections it wrote.
+fn encode_gui_picker_picker_presentation_section(value: &Option<GuiPickerPickerPresentation>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+    match value {
+        Some(section) => {
+            out.push(11);
+            let at = out.len();
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            match encode_gui_picker_picker_presentation(section, out) {
                 Ok(()) => {}
                 Err(e) => return Err(e),
             }

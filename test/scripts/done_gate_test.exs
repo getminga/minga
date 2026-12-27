@@ -498,6 +498,17 @@ defmodule Minga.DoneGateTest do
         if bare and not bare_bundle.is_dir():
             print("Missing bare test product")
             sys.exit(70)
+        if bare:
+            cases = json.loads((Path(__file__).parent / "xcresults/isolated-layout/tests.json").read_text())["testNodes"][0]["children"]
+            suites = {case["nodeIdentifier"].split("/")[0] for case in cases}
+            prefix = "-only-testing:" if layout else "-skip-testing:"
+            expected = {f"{prefix}MingaTests/{suite}" for suite in suites}
+            if not layout:
+                expected.add("-only-testing:MingaTests")
+            selectors = {arg for arg in args if arg.startswith(("-only-testing:MingaTests", "-skip-testing:MingaTests"))}
+            if selectors != expected:
+                print(f"Unexpected bare selectors: missing={sorted(expected - selectors)}, extra={sorted(selectors - expected)}")
+                sys.exit(70)
         if not bare and (not hosted_bundle.is_dir() or not host.is_file()):
             print("Missing hosted test product")
             sys.exit(70)
@@ -562,7 +573,7 @@ defmodule Minga.DoneGateTest do
 
     layouts =
       for suite <-
-            ~w(AgentChatViewTests AgentQuestionCardTests AgentQueueTests AgentWorkspaceNarrowLayoutTests HomeHubViewTests TitleBarTests) do
+            ~w(AgentChatViewTests AgentConversationListInvalidationTests AgentQuestionCardTests AgentQueueTests AgentWorkspaceNarrowLayoutTests ChromeTokenGuardrailTests EditorAccessibilityTests GUIObservationGuardrailTests HomeHubViewTests RendererResidentSliceTests SidebarContainerViewTests TemporalOffscreenMetalTests TitleBarTests WhichKeyOverlayViewTests) do
         test_case("#{suite}/layout()")
       end
 
