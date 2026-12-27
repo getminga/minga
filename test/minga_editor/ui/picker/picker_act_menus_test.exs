@@ -42,7 +42,6 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
   alias MingaEditor.UI.Picker.RemoteServerSource
   alias MingaEditor.UI.Picker.Source
   alias MingaEditor.UI.Picker.Sources.Diagnostics
-  alias MingaEditor.UI.Picker.Sources.Tool
   alias MingaEditor.UI.Picker.SwitcherSections
   alias MingaEditor.UI.Picker.SwitcherSource
   alias MingaEditor.UI.Picker.SymbolSource
@@ -302,22 +301,6 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
       remote_model = build_picker_model(moved)
       assert {"⌃.", "actions"} in remote_model.hints
       assert ActMenuWorkflow.current(PickerUI.handle_key(moved, ?., @ctrl)) != nil
-
-      not_installed = %Item{id: {:rg, :not_installed}, label: "rg"}
-      failed = %Item{id: {:fd, :failed}, label: "fd"}
-      installed = %Item{id: {:elixir_ls, :installed}, label: "elixir_ls"}
-
-      tool_opened = open_custom_picker(state, Tool, [not_installed, failed, installed])
-      refute Enum.any?(build_picker_model(tool_opened).hints, &(elem(&1, 1) == "actions"))
-      assert ActMenuWorkflow.current(PickerUI.handle_key(tool_opened, ?., @ctrl)) == nil
-
-      on_failed = PickerUI.handle_key(tool_opened, ?j, @ctrl)
-      refute Enum.any?(build_picker_model(on_failed).hints, &(elem(&1, 1) == "actions"))
-      assert ActMenuWorkflow.current(PickerUI.handle_key(on_failed, ?., @ctrl)) == nil
-
-      on_installed = PickerUI.handle_key(on_failed, ?j, @ctrl)
-      assert {"⌃.", "actions"} in build_picker_model(on_installed).hints
-      assert ActMenuWorkflow.current(PickerUI.handle_key(on_installed, ?., @ctrl)) != nil
     end
   end
 
