@@ -10,6 +10,7 @@
 (* - Non-replacement row-store epoch changes advance content_epoch without emitting reset_required and keep frontend local presentation and valid same-attachment wheel intents intact, while renderer-only identity resets (RowSlotExhaustedError in content.ex) advance the renderer epoch and emit reset_required on the rendered frame without advancing the editor's wheel fence until Observe integrates the receipt. *)
 (* - Each frontend owns pixel-native row fit (ready/resize/pane_row_fit), immediate local scroll presentation over its resident row store, and ordered, sequence-numbered, versioned, epoch/authority/fold-fenced scroll intents acknowledged in ScrollPresentation. *)
 (* - Layout-generation changes that do not advance authoritative scroll_seq or trigger reset_required preserve unacknowledged local scroll motion, wrapped continuation offsets (including wide-then-narrow resize roundtrips before acknowledgement), and active gestures. *)
+(* - The editor geometry generation advances on each resize even when the pane returns to its earlier dimensions. The renderer uses it to identify stale pre-reanchor snapshots, and the editor uses it to reject receipts from older geometry. It is distinct from the frontend layout generation. *)
 (*                                                                         *)
 (* Frontend symmetry under Defect = "none":                                *)
 (*   Under Defect = "none", variable fe appears only in Init (fe \in Frontends), TypeOK (fe \in AllFrontends), and UNCHANGED <<fe, ...>> (noLocal is gated on Defect = "rust-no-local-scroll"). Therefore Frontends = {"macos"} and Frontends = {"rust"} generate bit-for-bit isomorphic reachable state graphs, so complementary slices distribute across "macos" and "rust" without duplicating identical checks. *)
@@ -63,7 +64,7 @@ Pos(l, c) == [line |-> l, col |-> c]
 NoPos == [line |-> NONE, col |-> 0]
 NoObs == [top |-> NONE, fresh |-> FALSE, ver |-> NONE, auth |-> [b |-> 0, r |-> 0], cursor |-> NoPos,
           detach |-> NoPos, echo |-> NONE, folds |-> [on |-> FALSE, f |-> 0, l |-> 0],
-          fg |-> 0, epoch |-> 0, resetEpoch |-> 0, editorEpoch |-> 0, attachId |-> 0, rows |-> RowsA, narrow |-> FALSE,
+          fg |-> 0, epoch |-> 0, resetEpoch |-> 0, editorEpoch |-> 0, attachId |-> 0, geometryGen |-> 0,
           reattached |-> FALSE, reanchored |-> FALSE, wheelGen |-> 0]
 NoFold == [on |-> FALSE, f |-> 0, l |-> 0]
 NoPending == [seq |-> 0, line |-> NONE, off |-> 0, v |-> 0, a |-> [b |-> 0, r |-> 0]]
@@ -252,7 +253,7 @@ InitBuf(bId) == IF bId = 1 THEN [i \in 1..N0 |-> i] ELSE [i \in 1..Max(N0 - 1, 3
 
 SnapOf(ps, bId, b, ver) ==
     [bufId |-> bId, buf |-> b, top |-> ps.top, cursor |-> ps.cursor, detach |-> ps.detach,
-     echo |-> ps.echo, auth |-> ps.auth, rows |-> ps.rows, narrow |-> ps.narrow,
+     echo |-> ps.echo, auth |-> ps.auth, rows |-> ps.rows, narrow |-> ps.narrow, geometryGen |-> ps.geometryGen,
      folds |-> ps.folds, fg |-> ps.fg, acked |-> ps.acked, jumpTarget |-> ps.jumpTarget,
      ver |-> ver, anchorVer |-> ps.anchorVer, jn |-> ps.jn, epoch |-> ps.epoch,
      editorEpoch |-> ps.editorEpoch, fenceEpoch |-> ps.fenceEpoch, attachId |-> ps.attachId,
@@ -315,7 +316,7 @@ InitPaneRec(p, t, c, nr) ==
         ech == IF followed = t THEN NONE ELSE t
     IN [bufId |-> 1, epoch |-> 1, editorEpoch |-> 1, fenceEpoch |-> 1, attachId |-> 1,
         top |-> t, cursor |-> c, detach |-> det, echo |-> ech,
-        auth |-> Auth0, rows |-> RowsA, narrow |-> nr, folds |-> NoFold, fg |-> 0, acked |-> 0,
+        auth |-> Auth0, rows |-> RowsA, narrow |-> nr, geometryGen |-> 0, folds |-> NoFold, fg |-> 0, acked |-> 0,
         jumpTarget |-> NONE, jn |-> 0, anchorVer |-> 0, wheelGen |-> 0, lastWheelAuth |-> Auth0]
 
 InitRendRec(ps) ==
@@ -323,7 +324,7 @@ InitRendRec(ps) ==
     IN [snaps |-> <<>>, lastBuf |-> b, lastBufId |-> 1, lastAnchor |-> ps.top,
         lastAuth |-> Auth0, lastVer |-> 0, lastFolds |-> NoFold, lastNarrow |-> ps.narrow,
         lastEpoch |-> 1, lastResetEpoch |-> 1, lastAttachId |-> 1, lastFg |-> 0, lastCursor |-> ps.cursor, seq |-> 0, lgen |-> 0,
-        lastRows |-> RowsA, obs |-> NoObs]
+        lastRows |-> RowsA, lastGeometryGen |-> ps.geometryGen, obs |-> NoObs]
 
 InitComRec(ps) ==
     LET b == InitBuf(1)
@@ -622,10 +623,10 @@ BeamResize ==
        \E tShifted \in {BufToVis(b, preTopLo[1], preTopLo[2], ps.folds, nr)} :
        \E postTop \in {ResolveAt(b, tShifted, curNow, ps.detach, r, nr, ps.folds)} :
        \E reanchors \in {preTop # ps.top \/ postTop # tShifted \/ (ps.narrow /\ ~nr /\ preTopLo[2] > 0)} :
-       \E ps1 \in {[ps EXCEPT !.rows = r, !.narrow = nr, !.top = postTop, !.cursor = curNow,
+       \E ps1 \in {[ps EXCEPT !.rows = r, !.narrow = nr, !.geometryGen = @ + 1, !.top = postTop, !.cursor = curNow,
                                !.auth = IF reanchors THEN NextBeamAuth(ps.auth, rend[p].lastAuth) ELSE ps.auth,
                                !.echo = IF reanchors THEN NONE ELSE IF ps.echo = NONE THEN NONE ELSE tShifted]} :
-       \E rp1 \in {[refPane[p] EXCEPT !.rows = r, !.narrow = nr, !.top = postTop, !.cursor = curNow, !.echo = ps1.echo]} :
+       \E rp1 \in {[refPane[p] EXCEPT !.rows = r, !.narrow = nr, !.geometryGen = ps1.geometryGen, !.top = postTop, !.cursor = curNow, !.echo = ps1.echo]} :
           /\ pane' = [pane EXCEPT ![p] = ps1]
           /\ refPane' = [refPane EXCEPT ![p] = rp1]
           /\ rend' = SubmitPane(p, ps1, rend)
@@ -797,7 +798,7 @@ Observe(p) ==
        \E bId \in {ps.bufId} :
        \E vLive \in {Len(edits[bId])} :
        \E cRebased \in {RebaseCur(bId, o.cursor, o.ver, vLive)} :
-       \E superseded \in {o.attachId # ps.attachId \/ o.editorEpoch # ps.editorEpoch \/ AuthLt(o.auth, ps.auth) \/ o.fg < ps.fg \/ o.rows # ps.rows \/ o.narrow # ps.narrow \/ (IF p = ActivePane THEN bufCur[bId] ELSE RebaseCur(bId, ps.cursor, ps.anchorVer, vLive)) # cRebased} :
+       \E superseded \in {o.attachId # ps.attachId \/ o.editorEpoch # ps.editorEpoch \/ AuthLt(o.auth, ps.auth) \/ o.fg < ps.fg \/ o.geometryGen # ps.geometryGen \/ (IF p = ActivePane THEN bufCur[bId] ELSE RebaseCur(bId, ps.cursor, ps.anchorVer, vLive)) # cRebased} :
           /\ IF superseded THEN
                  /\ rend' = [rend EXCEPT ![p].obs = NoObs]
                  /\ UNCHANGED <<pane, refPane, reattachClobbered>>
@@ -859,7 +860,7 @@ RenderStep(p, resetNow) ==
     \E cNow \in {s.cursor} :
     \E resolved \in {ResolveAt(b, s.top, cNow, s.detach, s.rows, s.narrow, s.folds)} :
     \E preLastAuth \in {s.attachId = r.lastAttachId /\ AuthLt(s.auth, r.lastAuth) /\ AuthLt(s.lastWheelAuth, r.lastAuth)} :
-    \E stalePreReanchor \in {preLastAuth /\ s.rows = r.lastRows /\ s.narrow = r.lastNarrow /\ s.fg = r.lastFg /\ s.cursor = RebaseCur(bId, r.lastCursor, r.lastVer, vLive)} :
+    \E stalePreReanchor \in {preLastAuth /\ s.geometryGen = r.lastGeometryGen /\ s.fg = r.lastFg /\ s.cursor = RebaseCur(bId, r.lastCursor, r.lastVer, vLive)} :
     \E rebasedLastAnchor \in {IF r.lastAnchor = NONE \/ r.lastBufId # bId THEN NONE
                                 ELSE LET oldLo == VisToBuf(r.lastBuf, r.lastAnchor, r.lastFolds, r.lastNarrow)
                                          rLine == Rebase(bId, oldLo[1], r.lastVer, vLive)
@@ -906,7 +907,7 @@ RenderStep(p, resetNow) ==
                          detach |-> IF stalePreReanchor THEN prevObsDetach ELSE s.detach,
                          echo |-> echoEff, folds |-> s.folds, fg |-> s.fg, epoch |-> ep2,
                          resetEpoch |-> resetEpoch2, editorEpoch |-> s.editorEpoch, attachId |-> s.attachId,
-                         rows |-> s.rows, narrow |-> s.narrow,
+                         geometryGen |-> s.geometryGen,
                          reattached |-> (reattached \/ (stalePreReanchor /\ prevObsReatt)),
                          reanchored |-> (reanchored \/ (stalePreReanchor /\ prevObsReanc)),
                          wheelGen |-> s.wheelGen]
@@ -916,7 +917,7 @@ RenderStep(p, resetNow) ==
                              !.lastAuth = a2, !.lastVer = vLive, !.lastFolds = s.folds,
                              !.lastNarrow = s.narrow, !.lastEpoch = ep2,
                              !.lastResetEpoch = resetEpoch2, !.lastAttachId = s.attachId, !.lastFg = s.fg, !.lastCursor = cNow,
-                             !.lgen = lgen2, !.lastRows = s.rows, !.obs = newObs, !.snaps = nextSnaps]} :
+                             !.lgen = lgen2, !.lastRows = s.rows, !.lastGeometryGen = s.geometryGen, !.obs = newObs, !.snaps = nextSnaps]} :
        /\ rend' = [rend EXCEPT ![p] = nextR]
        /\ fq' = Append(fq, frame)
        /\ resetMissed' = (resetMissed \/ (wantReset /\ ~resetReq))

@@ -83,7 +83,7 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawer do
       when is_integer(offer) and offer > 0 and is_list(statuses) do
     all_rows = build_rows(statuses)
     rows = apply_filters(all_rows, drawer.filter, drawer.query)
-    selected = keep_selection(rows, drawer.selected)
+    selected = GroupedDrawer.keep_selection(rows, drawer.selected)
 
     %{
       drawer
@@ -101,7 +101,7 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawer do
   def set_filter(%__MODULE__{} = drawer, offer, filter)
       when filter in [:all, :installing, :updates, :installed] and is_integer(offer) and offer > 0 do
     rows = apply_filters(drawer.all_rows, filter, drawer.query)
-    selected = keep_selection(rows, drawer.selected)
+    selected = GroupedDrawer.keep_selection(rows, drawer.selected)
     %{drawer | offer: offer, filter_offer: nil, filter: filter, rows: rows, selected: selected}
   end
 
@@ -121,92 +121,22 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawer do
 
   @doc "Sets the filter query string, bumping `offer` while preserving the source offer for rapid filter exits."
   @spec set_query(t(), pos_integer(), String.t(), pos_integer() | nil) :: t()
-  def set_query(drawer, offer, query, source_offer \\ nil)
-
-  def set_query(%__MODULE__{query: query} = drawer, _offer, query, source_offer) do
-    if is_integer(source_offer) and source_offer > 0 do
-      %{drawer | filter_offer: source_offer, query_active?: true}
-    else
-      drawer
-    end
-  end
-
-  def set_query(%__MODULE__{} = drawer, offer, query, source_offer)
-      when is_integer(offer) and offer > 0 and is_binary(query) do
-    rows = apply_filters(drawer.all_rows, drawer.filter, query)
-    selected = keep_selection(rows, drawer.selected)
-
-    filter_offer =
-      if is_integer(source_offer) and source_offer > 0 do
-        source_offer
-      else
-        drawer.filter_offer
-      end
-
-    query_active? = drawer.query_active? or (is_integer(source_offer) and source_offer > 0)
-
-    %{
-      drawer
-      | offer: offer,
-        filter_offer: filter_offer,
-        query: query,
-        query_active?: query_active?,
-        rows: rows,
-        selected: selected
-    }
-  end
+  def set_query(drawer, offer, query, source_offer \\ nil),
+    do: GroupedDrawer.set_query(drawer, offer, query, source_offer, &apply_filters/3)
 
   @doc "Activates or deactivates keyboard focus on the query filter input."
   @spec set_query_active(t(), pos_integer(), boolean()) :: t()
-  def set_query_active(
-        %__MODULE__{query_active?: active, filter_offer: nil} = drawer,
-        _offer,
-        active
-      )
-      when active == false,
-      do: drawer
-
-  def set_query_active(%__MODULE__{query_active?: true} = drawer, _offer, true), do: drawer
-
-  def set_query_active(%__MODULE__{} = drawer, offer, true)
-      when is_integer(offer) and offer > 0 do
-    %{drawer | offer: offer, filter_offer: offer, query_active?: true}
-  end
-
-  def set_query_active(%__MODULE__{} = drawer, offer, false)
-      when is_integer(offer) and offer > 0 do
-    %{drawer | offer: offer, filter_offer: nil, query_active?: false}
-  end
+  def set_query_active(drawer, offer, active),
+    do: GroupedDrawer.set_query_active(drawer, offer, active)
 
   @doc "Clears the query string and deactivates query focus."
   @spec clear_query(t(), pos_integer()) :: t()
-  def clear_query(
-        %__MODULE__{query: "", query_active?: false, filter_offer: nil} = drawer,
-        _offer
-      ),
-      do: drawer
-
-  def clear_query(%__MODULE__{} = drawer, offer) when is_integer(offer) and offer > 0 do
-    rows = apply_filters(drawer.all_rows, drawer.filter, "")
-    selected = keep_selection(rows, drawer.selected)
-
-    %{
-      drawer
-      | offer: offer,
-        filter_offer: nil,
-        query: "",
-        query_active?: false,
-        rows: rows,
-        selected: selected
-    }
-  end
+  def clear_query(drawer, offer),
+    do: GroupedDrawer.clear_query(drawer, offer, &apply_filters/3)
 
   @doc "Moves selection one row up or down."
   @spec move(t(), :next | :previous) :: t()
-  def move(%__MODULE__{rows: []} = drawer, _direction), do: drawer
-
-  def move(%__MODULE__{rows: rows, selected: selected} = drawer, direction),
-    do: %{drawer | selected: GroupedDrawer.move_selection(rows, selected, direction)}
+  def move(%__MODULE__{} = drawer, direction), do: GroupedDrawer.move(drawer, direction)
 
   @doc "Selects the visible row matching `row_id`."
   @spec select_id(t(), pos_integer()) :: t()
@@ -249,15 +179,7 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawer do
     statuses
     |> Enum.map(&build_entry(&1, now))
     |> Enum.sort_by(fn entry -> {group_rank(entry.group), String.downcase(entry.title)} end)
-    |> assign_wire_ids()
-  end
-
-  @spec assign_wire_ids([map()]) :: [row_entry()]
-  defp assign_wire_ids(entries) do
-    entries
-    |> Enum.with_index(1)
-    # Even IDs leave strictly ascending odd slots (`id - 1`) for section headers on the wire.
-    |> Enum.map(fn {entry, idx} -> Map.put(entry, :id, idx * 2) end)
+    |> GroupedDrawer.assign_wire_ids()
   end
 
   @spec group_rank(group()) :: 0 | 1 | 2 | 3 | 4
@@ -485,17 +407,6 @@ defmodule MingaEditor.Shell.Traditional.ToolsDrawer do
 
         String.contains?(haystack, needle)
       end)
-    end
-  end
-
-  @spec keep_selection([row_entry()], atom() | nil) :: atom() | nil
-  defp keep_selection([], _selected), do: nil
-
-  defp keep_selection(rows, selected) do
-    if Enum.any?(rows, &(&1.name == selected)) do
-      selected
-    else
-      hd(rows).name
     end
   end
 end

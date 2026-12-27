@@ -85,6 +85,14 @@ defmodule MingaEditor.UI.Picker.WorkspaceSymbolSourceTest do
       {applied, _outcome} = FetchEffect.apply(typed, outcome)
 
       assert picker_ui(applied).picker.query == "fo"
+      assert WorkspaceSymbolSource.row_layout() == :aligned_rail
+      assert WorkspaceSymbolSource.label_style() == :monospaced
+      assert WorkspaceSymbolSource.confirm_word() == "jump"
+
+      [first_row, second_row] = picker_ui(applied).picker.filtered
+      assert first_row.annotation == "function"
+      assert first_row.description =~ ":1"
+      assert second_row.search_text == "Foo"
 
       names =
         Enum.map(

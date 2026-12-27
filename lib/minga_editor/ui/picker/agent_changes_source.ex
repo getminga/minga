@@ -42,6 +42,10 @@ defmodule MingaEditor.UI.Picker.AgentChangesSource do
   def confirm_word, do: "review"
 
   @impl true
+  @spec label_style() :: MingaEditor.UI.Picker.Source.label_style()
+  def label_style, do: :monospaced
+
+  @impl true
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(%Context{picker_ui: %{context: %{files: files, origin: origin}}}) do
     base = shared_directory(files)
@@ -141,6 +145,11 @@ defmodule MingaEditor.UI.Picker.AgentChangesSource do
   end
 
   def on_action(_action, _item, state), do: state
+
+  @impl true
+  @spec action_disposition(term(), Item.t()) :: Source.action_disposition()
+  def action_disposition(:copy_path, _item), do: :stay_open
+  def action_disposition(_action, _item), do: :close
 
   @spec current_file(EditTimeline.t(), String.t()) :: :ok | :stale
   defp current_file(timeline, path) do

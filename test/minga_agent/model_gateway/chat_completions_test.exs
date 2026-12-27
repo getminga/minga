@@ -91,7 +91,6 @@ defmodule MingaAgent.ModelGateway.ChatCompletionsTest do
     send(server, :close)
   end
 
-  @tag timeout: 3_000
   test "a catalog deadline cannot be extended by continued body data" do
     test = self()
 
@@ -102,9 +101,21 @@ defmodule MingaAgent.ModelGateway.ChatCompletionsTest do
         continue_catalog(conn)
       end)
 
-    # The socket timeout remains four seconds. Only the overall deadline can end this request first.
-    assert ChatCompletions.list_models(base_url, @token, 500) == {:error, :unavailable}
-    assert_received {:catalog_streaming, server}
+    schedule_deadline = fn watcher, message, _deadline ->
+      send(test, {:deadline_armed, fn -> send(watcher, message) end})
+    end
+
+    request =
+      Task.async(fn ->
+        ChatCompletions.list_models(base_url, @token, schedule_deadline: schedule_deadline)
+      end)
+
+    assert_receive {:deadline_armed, expire}
+    assert_receive {:catalog_streaming, server}
+    refute Task.yield(request, 0)
+
+    expire.()
+    assert Task.await(request, timeout()) == {:error, :unavailable}
     send(server, :close)
   end
 

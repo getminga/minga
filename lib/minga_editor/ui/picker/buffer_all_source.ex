@@ -25,6 +25,18 @@ defmodule MingaEditor.UI.Picker.BufferAllSource do
   def title, do: "Switch buffer (all)"
 
   @impl true
+  @spec row_layout() :: MingaEditor.UI.Picker.Source.row_layout()
+  def row_layout, do: :aligned_rail
+
+  @impl true
+  @spec label_style() :: MingaEditor.UI.Picker.Source.label_style()
+  def label_style, do: :monospaced
+
+  @impl true
+  @spec placeholder() :: String.t()
+  def placeholder, do: "Filter buffers…"
+
+  @impl true
   @spec confirm_word() :: String.t()
   def confirm_word, do: "switch"
 
@@ -65,6 +77,10 @@ defmodule MingaEditor.UI.Picker.BufferAllSource do
 
   def on_action(_action, %Item{id: {:conversation, _id}}, state), do: state
   def on_action(action, item, state), do: BufferSource.on_action(action, item, state)
+
+  @impl true
+  @spec action_disposition(term(), Item.t()) :: MingaEditor.UI.Picker.Source.action_disposition()
+  def action_disposition(action, item), do: BufferSource.action_disposition(action, item)
 
   @spec conversation_candidates(Context.t()) :: [Item.t()]
   defp conversation_candidates(%Context{conversations: conversations, tasks: tasks})

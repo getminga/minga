@@ -261,15 +261,10 @@ struct AgentWorkspaceNarrowLayoutTests {
         #expect(fullRow <= SidebarSizing.defaultWidth, "full header row width \(fullRow)")
     }
 
-    @Test("A registered but hidden sidebar leaves the whole width to the editor")
+    @Test("A hidden sidebar leaves the whole width to the editor")
     func hiddenSidebarLeavesEditorAtLeftEdge() throws {
         let gui = agentWorkspaceGUI()
-        gui.sidebarHostState.update(activeId: "file_tree", sidebars: [
-            Wire.SidebarMetadata(
-                id: "file_tree", displayName: "File Tree", semanticKind: "file_tree", icon: "folder",
-                order: 10, visible: false, focused: false, preferredWidth: 30, badgeCount: nil
-            )
-        ])
+        gui.fileTreeState.visible = false
 
         let editor = try editorColumnFrame(gui, windowWidth: narrowWindowWidth)
 
@@ -307,8 +302,7 @@ struct AgentWorkspaceNarrowLayoutTests {
     func sidebarColumnHasNoHandleGap() throws {
         let gui = agentWorkspaceGUI()
         showFileTreeSidebar(gui)
-        let active = try #require(gui.sidebarHostState.activeSidebar)
-        let container = SidebarContainer(input: gui.shellInput, activeSidebar: active, sendAction: nil, sidebarWidth: .constant(SidebarSizing.defaultWidth))
+        let container = SidebarContainer(input: gui.shellInput, activeSlot: .fileTree, sendAction: nil, sidebarWidth: .constant(SidebarSizing.defaultWidth))
 
         #expect(width(container, offered: 2000) == SidebarSizing.defaultWidth)
         // The header's sidebar section uses the same minimum, so the two rows narrow together and stay aligned.
@@ -413,12 +407,6 @@ struct AgentWorkspaceNarrowLayoutTests {
     private func showFileTreeSidebar(_ gui: GUIState) {
         PreviewFixtures.populateFileTree(gui.fileTreeState)
         gui.fileTreeState.visible = true
-        gui.sidebarHostState.update(activeId: "file_tree", sidebars: [
-            Wire.SidebarMetadata(
-                id: "file_tree", displayName: "File Tree", semanticKind: "file_tree", icon: "folder",
-                order: 10, visible: true, focused: true, preferredWidth: 30, badgeCount: nil
-            )
-        ])
     }
 
     private func editorColumnSize(_ gui: GUIState, windowWidth: CGFloat) -> CGSize {

@@ -87,7 +87,6 @@ public final class GUIState {
     @ObservationIgnored public lazy private(set) var shellInput: ShellHostInput = ShellHostInput(
         theme: themeBacking,
         emptyStateState: emptyStateState,
-        sidebarHostState: sidebarHostState,
         fileTreeState: fileTreeState,
         observatoryListState: observatoryListState,
         extensionSidebarsState: extensionSidebarsState,
@@ -155,7 +154,6 @@ public final class GUIState {
         emptyStateState.hide()
         newProjectModalState.hide()
         onboardingState.hide()
-        sidebarHostState.update(activeId: "", sidebars: [])
         fileTreeState.hide()
         observatoryListState.hide()
         extensionSidebarsState.hideAll()
@@ -205,9 +203,6 @@ public final class GUIState {
     public let onboardingState = OnboardingState()
 
     /// Workspace header and active-workspace file tab state.
-
-    /// Native sidebar host state.
-    public let sidebarHostState = SidebarHostState()
 
     /// Rich sidebar payload state.
     public let localPresentationStore: LocalPresentationStore
@@ -323,7 +318,6 @@ public final class GUIState {
 public final class ShellHostInput {
     fileprivate let theme: GUIThemeBacking
     public let emptyStateState: EmptyStateState
-    public let sidebarHostState: SidebarHostState
     public let fileTreeState: FileTreeState
     public let observatoryListState: StructuredListState
     public let extensionSidebarsState: StructuredListCollectionState
@@ -369,7 +363,6 @@ public final class ShellHostInput {
     fileprivate init(
         theme: GUIThemeBacking,
         emptyStateState: EmptyStateState,
-        sidebarHostState: SidebarHostState,
         fileTreeState: FileTreeState,
         observatoryListState: StructuredListState,
         extensionSidebarsState: StructuredListCollectionState,
@@ -384,7 +377,6 @@ public final class ShellHostInput {
     ) {
         self.theme = theme
         self.emptyStateState = emptyStateState
-        self.sidebarHostState = sidebarHostState
         self.fileTreeState = fileTreeState
         self.observatoryListState = observatoryListState
         self.extensionSidebarsState = extensionSidebarsState

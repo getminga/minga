@@ -535,9 +535,23 @@ defmodule MingaEditor.FileSwitcherTest do
     offer = editor |> editor_state() |> ActMenuWorkflow.current() |> ActMenu.model()
     pin = Enum.find(offer.rows, &(&1.label == "Pin"))
     send_gui_action(editor, {:act_menu_action, offer.id, pin.id})
+    await_picker_fetch(editor)
 
+    assert ActMenuWorkflow.current(editor_state(editor)) == nil
+    assert {:picker, _} = editor_state(editor).shell_runtime.state.modal
     assert notice_message(editor) == "Pinned a.ex: SPC 1"
     assert Pins.paths(editor_state(editor).pins) == [path(ctx, "lib/a.ex")]
+    assert Enum.any?(section_rows(editor), &match?({"Pinned", "a.ex", "SPC 1"}, &1))
+
+    send_keys_sync(editor, "<C-.>")
+    offer = editor |> editor_state() |> ActMenuWorkflow.current() |> ActMenu.model()
+    copy_rel = Enum.find(offer.rows, &(&1.label == "Copy relative path"))
+    Mox.stub(Minga.Clipboard.Mock, :write, fn _ -> :ok end)
+    send_gui_action(editor, {:act_menu_action, offer.id, copy_rel.id})
+
+    assert ActMenuWorkflow.current(editor_state(editor)) == nil
+    assert {:picker, _} = editor_state(editor).shell_runtime.state.modal
+    assert notice_message(editor) =~ "Copied "
   end
 
   test "pins belong to the project and come back after a restart", ctx do

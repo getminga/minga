@@ -1,12 +1,9 @@
 //! Per-pane vertical scroll presentation state and BEAM reconciliation (`Scroll.tla`).
 //!
-//! Mirrors macOS's `PendingVerticalScroll` + `CommandDispatcher` edit-history rebasing
-//! without requiring any GTK display server, so the whole state machine is unit-testable.
+//! Uses the same edit-splice history as macOS, without requiring a GTK display server.
 
-use std::collections::VecDeque;
-
+use minga_frontend_core::scroll::ScrollEditHistory;
 use minga_model::pure::rows::StoreMode;
-use minga_model::window::SourceLineShift;
 use minga_wire::generated::messages::GuiWindowContentScrollPresentation;
 use minga_wire::outbound::{ScrollBatch, ScrollDirection};
 
@@ -33,14 +30,6 @@ pub struct PendingVerticalScroll {
     pub windowed_fallback_batches: Vec<(u32, i32)>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct EditRecord {
-    from_seq: u64,
-    to_seq: u64,
-    shifts: Vec<SourceLineShift>,
-    shifts_known: bool,
-}
-
 /// Result of reconciling a pane against a newly committed frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReconcileOutcome {
@@ -49,20 +38,24 @@ pub struct ReconcileOutcome {
     pub horizontal_pan_ack: u32,
 }
 
-/// Vertical scroll tracker and edit-splice rebaser for a single editor pane.
-#[derive(Clone, Debug, Default)]
+/// Vertical scroll tracker for a single editor pane.
 pub struct VerticalScrollState {
     pending: Option<PendingVerticalScroll>,
-    edit_history: VecDeque<EditRecord>,
+    edit_history: ScrollEditHistory,
+}
+
+impl Default for VerticalScrollState {
+    fn default() -> Self {
+        Self {
+            pending: None,
+            edit_history: ScrollEditHistory::new(MAX_EDIT_HISTORY),
+        }
+    }
 }
 
 impl VerticalScrollState {
     pub fn pending(&self) -> Option<&PendingVerticalScroll> {
         self.pending.as_ref()
-    }
-
-    pub fn clear(&mut self) {
-        self.pending = None;
     }
 
     fn is_same_anchor_key(
@@ -108,77 +101,6 @@ impl VerticalScrollState {
             return !Self::is_same_anchor_key(prev, next);
         }
         false
-    }
-
-    /// Records buffer transitions when `buffer_sequence` advances on a non-reset frame.
-    pub fn record_transition(
-        &mut self,
-        prev_scroll: Option<&GuiWindowContentScrollPresentation>,
-        next_scroll: Option<&GuiWindowContentScrollPresentation>,
-        shifts: &[SourceLineShift],
-        shifts_known: bool,
-    ) {
-        let (Some(prev), Some(next)) = (prev_scroll, next_scroll) else {
-            return;
-        };
-        if next.buffer_sequence == prev.buffer_sequence {
-            return;
-        }
-        if next.buffer_sequence < prev.buffer_sequence {
-            self.edit_history.clear();
-            return;
-        }
-        if self
-            .edit_history
-            .back()
-            .is_some_and(|last| last.to_seq != prev.buffer_sequence)
-        {
-            self.edit_history.clear();
-        }
-        self.edit_history.push_back(EditRecord {
-            from_seq: prev.buffer_sequence,
-            to_seq: next.buffer_sequence,
-            shifts: shifts.to_vec(),
-            shifts_known,
-        });
-        while self.edit_history.len() > MAX_EDIT_HISTORY {
-            self.edit_history.pop_front();
-        }
-    }
-
-    fn rebase_line(&self, line: u32, from_seq: u64, to_seq: u64, max_fallback_line: u32) -> u32 {
-        if from_seq == to_seq {
-            return line;
-        }
-        let Some(start_idx) = self
-            .edit_history
-            .iter()
-            .position(|record| record.from_seq == from_seq)
-        else {
-            return line.min(max_fallback_line);
-        };
-        if self
-            .edit_history
-            .back()
-            .is_none_or(|last| last.to_seq != to_seq)
-        {
-            return line.min(max_fallback_line);
-        }
-        let mut current_line = line;
-        let mut expected_from = from_seq;
-        for record in self.edit_history.iter().skip(start_idx) {
-            if record.from_seq != expected_from || !record.shifts_known {
-                return line.min(max_fallback_line);
-            }
-            for shift in &record.shifts {
-                current_line = shift.shifted_line(current_line, shift.new_last_text_line);
-            }
-            expected_from = record.to_seq;
-        }
-        if expected_from != to_seq {
-            return line.min(max_fallback_line);
-        }
-        current_line
     }
 
     /// Builds an anchored (or unanchored windowed-overscan) `ScrollBatch` and updates `pending`.
@@ -300,7 +222,8 @@ impl VerticalScrollState {
         source: &ModelSource,
         prev_scroll: Option<&GuiWindowContentScrollPresentation>,
     ) -> ReconcileOutcome {
-        let next_scroll = source.window().scroll_presentation();
+        let window = source.window();
+        let next_scroll = window.scroll_presentation();
         let mut outcome = ReconcileOutcome {
             reset_remainder: false,
             scroll_ack: next_scroll.map_or(0, |s| s.scroll_ack),
@@ -314,18 +237,21 @@ impl VerticalScrollState {
             return outcome;
         }
 
-        self.record_transition(
-            prev_scroll,
-            next_scroll,
-            source.window().source_line_shifts(),
-            source.window().source_line_shifts_known(),
-        );
-
         let Some(scroll) = next_scroll else {
             self.pending = None;
             outcome.reset_remainder = true;
             return outcome;
         };
+
+        if let Some(prev) = prev_scroll {
+            self.edit_history.record(
+                prev.buffer_sequence,
+                scroll.buffer_sequence,
+                window
+                    .source_line_shifts_known()
+                    .then(|| window.source_line_shifts()),
+            );
+        }
 
         let Some(mut pending) = self.pending.take() else {
             return outcome;
@@ -341,7 +267,7 @@ impl VerticalScrollState {
         }
 
         if scroll.buffer_sequence != pending.buffer_sequence {
-            let max_line = if source.window().mode() == StoreMode::Windowed {
+            let max_line = if window.mode() == StoreMode::Windowed {
                 source.last_text_source_line()
             } else {
                 source
@@ -349,7 +275,7 @@ impl VerticalScrollState {
                     .and_then(|rank| source.scroll_target(rank as isize))
                     .map_or_else(|| source.last_text_source_line(), |(line, _)| line)
             };
-            pending.anchor_line = self.rebase_line(
+            pending.anchor_line = self.edit_history.rebase(
                 pending.anchor_line,
                 pending.buffer_sequence,
                 scroll.buffer_sequence,
@@ -359,10 +285,9 @@ impl VerticalScrollState {
         }
         pending.last_committed_anchor_top = scroll.anchor_top;
 
-        if source.window().mode() != StoreMode::Windowed {
+        if window.mode() != StoreMode::Windowed {
             // A reflow can temporarily hide a continuation. Keep the requested offset until acknowledgement.
-            if source
-                .window()
+            if window
                 .resident_clamped_rank(pending.anchor_line, pending.anchor_offset)
                 .is_none()
             {

@@ -122,13 +122,23 @@ defmodule MingaEditor.UI.Picker.Source do
   """
   @callback actions(Picker.item()) :: [action_entry()]
 
+  @typedoc "Whether an Act Menu action closes the picker, keeps it open as-is, or keeps it open and refreshes items."
+  @type action_disposition :: :close | :stay_open | :refresh
+
+  @doc """
+  Declares whether running `action` from the act menu (`⌃.`) closes the picker (`:close`, the default), keeps it open without reloading (`:stay_open`), or keeps it open and refreshes items (`:refresh`).
+  """
+  @callback action_disposition(term(), Picker.item()) :: action_disposition()
+
   @doc """
   Executes an alternative action on a picker item.
   Called when the user runs an action from the act menu (`⌃.`).
 
-  Like `on_select/2`, this runs *after* the picker has been closed. Any
-  context required must travel with the `Picker.item()`; do not read
-  `state.shell_runtime.state.modal` here.
+  When `action_disposition/2` returns `:close` (the default), this runs *after*
+  the picker has been closed; any context required must travel with the
+  `Picker.item()` and callers must not read `state.shell_runtime.state.modal`.
+  When it returns `:stay_open` or `:refresh`, the picker stays open while this
+  callback runs (and `:refresh` calls `refresh_items/1` immediately afterward).
   """
   @callback on_action(term(), Picker.item(), MingaEditor.State.t()) :: MingaEditor.State.t()
 
@@ -258,6 +268,7 @@ defmodule MingaEditor.UI.Picker.Source do
     gui_preview?: 0,
     preview: 2,
     actions: 1,
+    action_disposition: 2,
     on_action: 3,
     layout: 0,
     keep_open_on_select?: 0,
@@ -611,6 +622,28 @@ defmodule MingaEditor.UI.Picker.Source do
       invoke_value(module, :actions, [item], source, &is_list/1, [])
     else
       []
+    end
+  end
+
+  @doc "Returns whether running `action` from the act menu closes, keeps open, or refreshes the picker."
+  @spec action_disposition(
+          module(),
+          term(),
+          Picker.item(),
+          ContributionCleanup.contribution_source() | nil
+        ) :: action_disposition()
+  def action_disposition(module, action, item, source \\ nil) do
+    if exported?(module, :action_disposition, 2) do
+      invoke_value(
+        module,
+        :action_disposition,
+        [action, item],
+        source,
+        &(&1 in [:close, :stay_open, :refresh]),
+        :close
+      )
+    else
+      :close
     end
   end
 

@@ -8,10 +8,7 @@ defmodule MingaEditor.Commands.MCPTest do
   alias MingaEditor.Commands.MCP, as: MCPCommands
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.Effects.McpSetup, as: McpSetupEffect
-  alias MingaEditor.PickerUI
-  alias MingaEditor.UI.Picker.Context
-  alias MingaEditor.UI.Picker.Item
-  alias MingaEditor.UI.Picker.Sources.McpSetup, as: McpSetupSource
+  alias MingaEditor.Shell.Traditional.McpSetupDrawerWorkflow
 
   describe "command registration" do
     test ":mcp_setup, :mcp_doctor, and :mcp_stop are registered commands" do
@@ -26,8 +23,18 @@ defmodule MingaEditor.Commands.MCPTest do
     end
   end
 
-  describe "McpSetup picker source" do
-    test "async_fetch/1 builds detected/other items and surfaces :mcp_server == :off note" do
+  describe "McpSetup effect and :mcp-setup command" do
+    test ":mcp-setup opens the bottom-docked MCP Setup drawer with keyboard focus" do
+      ctx = start_editor("hello")
+      state = Call.state(ctx.editor)
+
+      next_state = MCPCommands.execute(state, :mcp_setup)
+
+      assert McpSetupDrawerWorkflow.focused?(next_state)
+      assert McpSetupDrawerWorkflow.shown(next_state) != nil
+    end
+
+    test "inspect_request/1 runs minga-mcp setup --json and applies rows onto the drawer" do
       fake_exe = write_fake_minga_mcp!()
       ctx = start_editor("hello")
 
@@ -36,17 +43,7 @@ defmodule MingaEditor.Commands.MCPTest do
           JSON.encode!(%{
             "ok" => true,
             "applied" => false,
-            "scope" => "user",
-            "project_dir" => "/tmp/proj",
-            "minga_bin" => "/Applications/Minga.app/Contents/Resources/bin/minga",
-            "config" => %{
-              "path" => "/tmp/.config/minga/config.exs",
-              "exists" => false,
-              "mcp_server" => "off",
-              "configured" => false,
-              "enabled" => false,
-              "source" => "default"
-            },
+            "config" => %{"enabled" => false, "mcp_server" => "off"},
             "harnesses" => [
               %{
                 "id" => "claude",
@@ -55,19 +52,8 @@ defmodule MingaEditor.Commands.MCPTest do
                 "detected" => true,
                 "cli_available" => true,
                 "selected_scope" => "user",
-                "target" => "/tmp/.claude.json",
-                "command" =>
-                  "claude mcp add --scope user minga -- /Applications/Minga.app/Contents/Resources/bin/minga mcp",
-                "registered" => false
-              },
-              %{
-                "id" => "omp",
-                "name" => "omp",
-                "kind" => "json",
-                "detected" => true,
-                "cli_available" => true,
-                "selected_scope" => "user",
-                "target" => "/tmp/.omp/agent/mcp.json",
+                "target" => "~/.claude.json",
+                "command" => "claude mcp add --scope user minga -- minga mcp",
                 "registered" => false
               },
               %{
@@ -77,7 +63,7 @@ defmodule MingaEditor.Commands.MCPTest do
                 "detected" => false,
                 "cli_available" => false,
                 "selected_scope" => "user",
-                "target" => "/tmp/.cursor/mcp.json",
+                "target" => "~/.cursor/mcp.json",
                 "registered" => true
               }
             ]
@@ -86,61 +72,29 @@ defmodule MingaEditor.Commands.MCPTest do
         {json, 0}
       end
 
-      editor_state = Call.state(ctx.editor)
+      state =
+        ctx.editor
+        |> Call.state()
+        |> McpSetupDrawerWorkflow.open(inspect?: false, executable: fake_exe, runner: runner)
 
-      picker_context =
-        Context.from_editor_state(editor_state, %{
-          executable: fake_exe,
-          runner: runner
-        })
+      request = McpSetupEffect.inspect_request(executable: fake_exe, runner: runner)
+      assert {:ok, payload} = McpSetupEffect.run(request.effect)
+      outcome = %Outcome{request: request, value: {:completed, payload}}
+      {applied_state, ^outcome} = McpSetupEffect.apply(state, outcome)
 
-      assert {:ok, items, meta} = McpSetupSource.async_fetch(picker_context)
-      assert meta.status =~ ":mcp_server is currently :off"
-
-      assert [connect_all, claude_item, omp_item, cursor_item] = items
-      assert {:apply_all, ["claude", "omp"], _, ^fake_exe, _} = connect_all.id
-      assert connect_all.label =~ "Connect all detected tools"
-
-      assert claude_item.label == "Claude Code (user)"
-      assert claude_item.group == "Detected"
-      assert claude_item.status.text == "detected"
-
-      assert omp_item.label == "omp (user)"
-      assert omp_item.group == "Detected"
-
-      assert cursor_item.label == "Cursor (user)"
-      assert cursor_item.group == "Other"
-      assert cursor_item.active == true
-      assert cursor_item.status.text == "connected"
+      drawer = McpSetupDrawerWorkflow.shown(applied_state)
+      refute drawer.loading?
+      refute drawer.mcp_server_enabled?
+      assert Enum.map(drawer.rows, & &1.name) == ["claude", "cursor"]
     end
 
-    test "async_fetch/1 returns an error when minga-mcp fails" do
+    test "inspect_request/1 returns an error when minga-mcp fails" do
       fake_exe = write_fake_minga_mcp!()
-      ctx = start_editor("hello")
-      editor_state = Call.state(ctx.editor)
-
       runner = fn ^fake_exe, _args -> {"broken binary", 1} end
 
-      picker_context =
-        Context.from_editor_state(editor_state, %{
-          executable: fake_exe,
-          runner: runner
-        })
-
-      assert {:error, msg} = McpSetupSource.async_fetch(picker_context)
+      request = McpSetupEffect.inspect_request(executable: fake_exe, runner: runner)
+      assert {:error, msg} = McpSetupEffect.run(request.effect)
       assert msg =~ "broken binary"
-    end
-  end
-
-  describe "McpSetup effect and :mcp-setup command" do
-    test ":mcp-setup opens the McpSetup picker asynchronously without blocking" do
-      ctx = start_editor("hello")
-      state = Call.state(ctx.editor)
-
-      next_state = MCPCommands.execute(state, :mcp_setup)
-
-      assert {:picker, %{picker_ui: %{source: McpSetupSource}}} =
-               next_state.shell_runtime.state.modal
     end
 
     test "apply_setup_outcome/2 publishes result and includes :mcp_server == :off notice when disabled" do
@@ -178,7 +132,7 @@ defmodule MingaEditor.Commands.MCPTest do
       refute enabled_msg =~ ":mcp_server is :off"
     end
 
-    test "on_select/2 schedules apply effect through EffectScheduler and applies outcome" do
+    test "apply_request/2 updates open drawer in place without losing selection or focus" do
       fake_exe = write_fake_minga_mcp!()
       options = start_supervised!({Options, name: nil})
       ctx = start_editor("hello", options_server: options)
@@ -192,7 +146,7 @@ defmodule MingaEditor.Commands.MCPTest do
                     "--scope",
                     "user",
                     "--project",
-                    "/tmp/proj"
+                    "proj"
                   ] ->
         {JSON.encode!(%{
            "ok" => true,
@@ -204,20 +158,45 @@ defmodule MingaEditor.Commands.MCPTest do
          }), 0}
       end
 
-      item = %Item{
-        id: {:apply, "omp", "user", "/tmp/proj", fake_exe, runner},
-        label: "omp (user)"
+      inspect_report = %{
+        "config" => %{"enabled" => false},
+        "harnesses" => [
+          %{
+            "id" => "claude",
+            "name" => "Claude Code",
+            "kind" => "cli",
+            "detected" => true,
+            "cli_available" => true,
+            "selected_scope" => "user",
+            "target" => "~/.claude.json",
+            "registered" => false
+          },
+          %{
+            "id" => "omp",
+            "name" => "omp",
+            "kind" => "json",
+            "detected" => true,
+            "cli_available" => true,
+            "selected_scope" => "user",
+            "target" => "~/.omp/agent/mcp.json",
+            "registered" => false
+          }
+        ]
       }
 
-      state = Call.state(ctx.editor)
-      scheduled_state = McpSetupSource.on_select(item, state)
-      assert scheduled_state.shell_runtime.state.notice.message =~ "Connecting omp (user)"
+      state =
+        ctx.editor
+        |> Call.state()
+        |> McpSetupDrawerWorkflow.open(inspect?: false, executable: fake_exe, runner: runner)
+        |> McpSetupDrawerWorkflow.apply_inspect_report(inspect_report)
+        |> McpSetupDrawerWorkflow.move(:next)
 
-      # Also verify McpSetupEffect.run/1 + apply/2 directly.
+      assert McpSetupDrawerWorkflow.shown(state).selected == "omp"
+
       request =
         McpSetupEffect.apply_request(["omp"],
           scope: "user",
-          project_dir: "/tmp/proj",
+          project_dir: "proj",
           executable: fake_exe,
           runner: runner
         )
@@ -225,8 +204,16 @@ defmodule MingaEditor.Commands.MCPTest do
       assert {:ok, decoded} = McpSetupEffect.run(request.effect)
       outcome = %Outcome{request: request, value: {:completed, decoded}}
       {applied_state, ^outcome} = McpSetupEffect.apply(state, outcome)
+
       assert applied_state.shell_runtime.state.notice.message =~ "Connected MCP: omp"
       assert applied_state.shell_runtime.state.notice.message =~ ":mcp_server is :off"
+      assert McpSetupDrawerWorkflow.focused?(applied_state)
+      drawer = McpSetupDrawerWorkflow.shown(applied_state)
+      assert drawer.selected == "omp"
+      omp_row = Enum.find(drawer.rows, &(&1.name == "omp"))
+      assert omp_row.registered?
+      assert omp_row.glyph == :done
+      assert omp_row.actions == [{"Reconnect", "connect_harness"}]
     end
 
     test "run_doctor/2 schedules doctor effect and displays output in *Help* buffer" do
@@ -248,11 +235,15 @@ defmodule MingaEditor.Commands.MCPTest do
       assert help_content =~ "read_only"
     end
 
-    test "PickerUI.open/3 with McpSetup opens without crashing even when scheduler is nil" do
+    test "McpSetupDrawerWorkflow.open/2 handles nil effect_scheduler gracefully" do
       ctx = start_editor("hello")
       state = %{Call.state(ctx.editor) | effect_scheduler: nil}
-      opened = PickerUI.open(state, McpSetupSource)
-      assert {:picker, %{picker_ui: %{source: McpSetupSource}}} = opened.shell_runtime.state.modal
+
+      opened = McpSetupDrawerWorkflow.open(state)
+      assert McpSetupDrawerWorkflow.focused?(opened)
+      drawer = McpSetupDrawerWorkflow.shown(opened)
+      refute drawer.loading?
+      assert drawer.error =~ "effect scheduler unavailable"
     end
   end
 

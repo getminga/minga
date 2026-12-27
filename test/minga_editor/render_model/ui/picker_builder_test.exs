@@ -230,6 +230,19 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
     end
 
     test "defaults presentation fields and projects source callbacks including CommandSource confirm_word" do
+      defmodule DefaultPresentationSource do
+        @behaviour MingaEditor.UI.Picker.Source
+
+        @impl true
+        def title, do: "Default"
+
+        @impl true
+        def candidates(_ctx), do: []
+
+        @impl true
+        def on_select(_item, state), do: state
+      end
+
       defmodule CustomPresentationSource do
         @behaviour MingaEditor.UI.Picker.Source
 
@@ -260,8 +273,8 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
       item = %Item{id: :one, label: "one"}
 
       default_model =
-        PickerState.new([item], title: "Files")
-        |> picker_modal(RecentFileSource, "", :ready)
+        PickerState.new([item], title: "Default")
+        |> picker_modal(DefaultPresentationSource, "", :ready)
         |> build_context(state)
         |> PickerBuilder.build()
 
@@ -270,15 +283,26 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
       assert default_model.placeholder == "Filter…"
       assert {"↩", "open"} in default_model.hints
 
+      recent_model =
+        PickerState.new([item], title: "Recent files")
+        |> picker_modal(RecentFileSource, "", :ready)
+        |> build_context(state)
+        |> PickerBuilder.build()
+
+      assert recent_model.row_layout == :inline
+      assert recent_model.label_style == :monospaced
+      assert recent_model.placeholder == "Filter…"
+      assert {"↩", "open"} in recent_model.hints
+
       command_model =
         PickerState.new([item], title: "Commands")
         |> picker_modal(MingaEditor.UI.Picker.CommandSource, "", :ready)
         |> build_context(state)
         |> PickerBuilder.build()
 
-      assert command_model.row_layout == :inline
+      assert command_model.row_layout == :aligned_rail
       assert command_model.label_style == :proportional
-      assert command_model.placeholder == "Filter…"
+      assert command_model.placeholder == "Filter by description, command, or key…"
       assert {"↩", "run"} in command_model.hints
 
       custom_model =

@@ -119,7 +119,7 @@ public struct PreviewSegment: Identifiable {
 
 @Observable
 public final class PickerState {
-    public init(visible: Bool = false, selectedIndex: Int = 0, previewSelectedIndex: Int? = nil, filteredCount: Int = 0, totalCount: Int = 0, title: String = "", query: String = "", modePrefix: String = "", hasPreview: Bool = false, loadStatus: Wire.PickerLoadStatus = .ready, items: [PickerItem] = [], previewLines: [PreviewLine] = [], queryGeneration: UInt32 = 0, acknowledgedQueryEditSeq: UInt32 = 0, localPresentationStore: LocalPresentationStore = LocalPresentationStore()) {
+    public init(visible: Bool = false, selectedIndex: Int = 0, previewSelectedIndex: Int? = nil, filteredCount: Int = 0, totalCount: Int = 0, title: String = "", query: String = "", modePrefix: String = "", hasPreview: Bool = false, loadStatus: Wire.PickerLoadStatus = .ready, items: [PickerItem] = [], previewLines: [PreviewLine] = [], queryGeneration: UInt32 = 0, acknowledgedQueryEditSeq: UInt32 = 0, rowLayout: Wire.PickerRowLayout = .inline, labelStyle: Wire.PickerLabelStyle = .proportional, placeholder: String = "Filter…", localPresentationStore: LocalPresentationStore = LocalPresentationStore()) {
         self.localPresentationStore = localPresentationStore
         self.visible = visible
         self.selectedIndex = selectedIndex
@@ -135,11 +135,17 @@ public final class PickerState {
         self.loadStatus = loadStatus
         self.items = items
         self.previewLines = previewLines
+        self.rowLayout = rowLayout
+        self.labelStyle = labelStyle
+        self.placeholder = placeholder
         self.activationGeneration = items.first?.activation.generation ?? 0
     }
     @ObservationIgnored private let localPresentationStore: LocalPresentationStore
     public var visible: Bool = false
     public private(set) var presentation: Wire.PickerPresentation = .popup
+    public private(set) var rowLayout: Wire.PickerRowLayout = .inline
+    public private(set) var labelStyle: Wire.PickerLabelStyle = .proportional
+    public private(set) var placeholder: String = "Filter…"
     public var switcherVisible: Bool { visible && presentation == .switcher }
     public var selectedIndex: Int = 0
     public var previewSelectedIndex: Int?
@@ -178,7 +184,7 @@ public final class PickerState {
     /// The displayed key hints, resolved by the BEAM from the live keymap.
     public var hints: [Wire.KeyHint] = []
 
-    public func update(visible: Bool, selectedIndex: UInt16, filteredCount: UInt16, totalCount: UInt16, title: String, query: String, hasPreview: Bool, rawItems: [Wire.PickerItem], modePrefix: String = "", loadStatus: Wire.PickerLoadStatus = .ready, queryGeneration: UInt32 = 0, acknowledgedQueryEditSeq: UInt32 = 0, activationGeneration: UInt32 = 0, listRevision: UInt32 = 0, empty: Wire.EmptyList? = nil, listKeys: Bool = false, keys: [Wire.PickerKey] = [], enterSelects: Bool = false, hints: [Wire.KeyHint] = [], presentation: Wire.PickerPresentation = .popup) {
+    public func update(visible: Bool, selectedIndex: UInt16, filteredCount: UInt16, totalCount: UInt16, title: String, query: String, hasPreview: Bool, rawItems: [Wire.PickerItem], modePrefix: String = "", loadStatus: Wire.PickerLoadStatus = .ready, queryGeneration: UInt32 = 0, acknowledgedQueryEditSeq: UInt32 = 0, activationGeneration: UInt32 = 0, listRevision: UInt32 = 0, empty: Wire.EmptyList? = nil, listKeys: Bool = false, keys: [Wire.PickerKey] = [], enterSelects: Bool = false, hints: [Wire.KeyHint] = [], presentation: Wire.PickerPresentation = .popup, rowLayout: Wire.PickerRowLayout = .inline, labelStyle: Wire.PickerLabelStyle = .proportional, placeholder: String = "Filter…") {
         if !visible {
             pendingNavigationInput = nil
             completionInput = nil
@@ -189,6 +195,9 @@ public final class PickerState {
         }
         self.visible = visible
         self.presentation = presentation
+        self.rowLayout = rowLayout
+        self.labelStyle = labelStyle
+        self.placeholder = placeholder.isEmpty ? "Filter…" : placeholder
         self.empty = empty
         self.listKeys = listKeys
         self.keys = keys
@@ -354,6 +363,9 @@ public final class PickerState {
         localPresentationStore.discard(.picker)
         visible = false
         presentation = .popup
+        rowLayout = .inline
+        labelStyle = .proportional
+        placeholder = "Filter…"
         items = []
         previewLines = []
         previewSelectedIndex = nil

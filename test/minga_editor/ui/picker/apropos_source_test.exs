@@ -21,11 +21,31 @@ defmodule MingaEditor.UI.Picker.AproposSourceTest do
     })
   end
 
-  test "SPC h a searches commands and options in one list, grouped by kind" do
+  test "SPC h a searches commands and options in one aligned list, grouped by kind" do
+    assert AproposSource.row_layout() == :aligned_rail
+    assert AproposSource.label_style() == :proportional
+    assert AproposSource.placeholder() == "Filter by description, command, or key…"
+    assert AproposSource.confirm_word() == "describe"
+
     candidates = AproposSource.candidates(build_context())
 
-    assert Enum.any?(candidates, &match?(%{id: {:command, :save}, group: "Commands"}, &1))
-    assert Enum.any?(candidates, &match?(%{id: {:option, :tab_width}, group: "Options"}, &1))
+    save = Enum.find(candidates, &match?(%{id: {:command, :save}}, &1))
+    assert save.group == "Commands"
+    assert save.subgroup in ["Recent", "All Commands"]
+    assert save.description == ":save"
+
+    command_subgroups =
+      candidates
+      |> Enum.filter(&(&1.group == "Commands"))
+      |> Enum.map(& &1.subgroup)
+      |> Enum.dedup()
+
+    assert command_subgroups in [["All Commands"], ["Recent", "All Commands"]]
+
+    tab_width = Enum.find(candidates, &match?(%{id: {:option, :tab_width}}, &1))
+    assert tab_width.group == "Options"
+    assert tab_width.description == "tab_width"
+    assert tab_width.annotation == "2"
 
     groups = candidates |> Enum.map(& &1.group) |> Enum.dedup()
     assert groups == ["Commands", "Options"]

@@ -14,11 +14,6 @@ public enum SidebarSizing {
     public static let maxExtraWidth: CGFloat = 144
     public static let hardMaxWidth: CGFloat = 560
 
-    public static func preferredWidth(for item: SidebarItem?) -> CGFloat {
-        guard let item else { return defaultWidth }
-        return max(defaultWidth, CGFloat(item.preferredWidth) * columnWidth)
-    }
-
     public static func preferredWidth(for slot: ActiveSidebarSlot?, fileTreeColumns: Int = 30) -> CGFloat {
         guard let slot else { return defaultWidth }
         return slot.preferredWidth(fileTreeColumns: fileTreeColumns)
@@ -40,28 +35,6 @@ public enum SidebarSizing {
 
     public static func draggedWidth(start: CGFloat, preference: CGFloat, translation: CGFloat, for slot: ActiveSidebarSlot?, fileTreeColumns: Int = 30) -> CGFloat {
         let proposed = clamp(start + translation, for: slot, fileTreeColumns: fileTreeColumns)
-        guard proposed >= start else { return proposed }
-        return max(proposed, preference)
-    }
-
-    public static func maxWidth(for item: SidebarItem?) -> CGFloat {
-        let preferred = preferredWidth(for: item)
-        guard preferred > defaultWidth else { return baseMaxWidth }
-        return min(max(baseMaxWidth, preferred + maxExtraWidth), hardMaxWidth)
-    }
-
-    public static func clamp(_ width: CGFloat, for item: SidebarItem?) -> CGFloat {
-        min(max(width, minWidth), maxWidth(for: item))
-    }
-
-    public static func widthByApplyingPreferred(for item: SidebarItem?, currentWidth: CGFloat) -> CGFloat {
-        clamp(max(currentWidth, preferredWidth(for: item)), for: item)
-    }
-
-    /// The saved width after a resize drag that started at `start`, the width on screen.
-    /// In a narrow window `start` is below `preference`, and widening the drag cannot show more because the layout pins the width. So a drag that does not narrow the sidebar keeps the saved preference; only a drag that narrows it lowers the preference.
-    public static func draggedWidth(start: CGFloat, preference: CGFloat, translation: CGFloat, for item: SidebarItem?) -> CGFloat {
-        let proposed = clamp(start + translation, for: item)
         guard proposed >= start else { return proposed }
         return max(proposed, preference)
     }
@@ -110,23 +83,6 @@ public struct SidebarContainer: View {
         self.sendAction = sendAction
         self._sidebarWidth = sidebarWidth
         self.frameProbe = frameProbe
-    }
-
-    public init(input: ShellHostInput, activeSidebar: SidebarItem, sendAction: ViewActionHandler<Action>?, sidebarWidth: Binding<CGFloat>) {
-        self.input = input
-        self.activeSlot = Self.slot(for: activeSidebar, input: input)
-        self.sendAction = sendAction
-        self._sidebarWidth = sidebarWidth
-        frameProbe = nil
-    }
-
-    private static func slot(for item: SidebarItem, input: ShellHostInput) -> ActiveSidebarSlot {
-        switch item.semanticKind {
-        case .fileTree: .fileTree
-        case .observatory: .structuredList(input.observatoryListState)
-        case .unsupported:
-            input.extensionSidebarsState.activeState.map(ActiveSidebarSlot.structuredList) ?? .fileTree
-        }
     }
 
     public let input: ShellHostInput

@@ -1,4 +1,5 @@
 name: Prepare Release Candidate
+run-name: ${{ github.event_name == 'workflow_run' && format('Prepare Release Candidate from CI {0} attempt {1}', github.event.workflow_run.id, github.event.workflow_run.run_attempt) || 'Prepare Release Candidate' }}
 
 on:
   workflow_run:

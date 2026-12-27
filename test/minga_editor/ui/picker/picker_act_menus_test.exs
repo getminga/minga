@@ -24,7 +24,6 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
   alias MingaEditor.UI.Picker.CommandSource
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.DirectorySource
-  alias MingaEditor.UI.Picker.ExtensionSource
   alias MingaEditor.UI.Picker.FileSource
   alias MingaEditor.UI.Picker.FilesystemCandidate
   alias MingaEditor.UI.Picker.HelpSource
@@ -379,11 +378,18 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
             {ProjectSource, "switch"},
             {CommandSource, "run"},
             {ThemeSource, "apply"},
-            {LanguageSource, "apply"},
+            {LanguageSource, "set"},
             {ProjectRemoveSource, "remove"},
             {OptionSource, "describe"},
+            {HelpSource, "describe"},
             {BufferSource, "switch"},
-            {FileSource, "open"}
+            {FileSource, "open"},
+            {LocationSource, "jump"},
+            {JumpListSource, "jump"},
+            {ProjectSearchSource, "jump"},
+            {TodoSearchSource, "jump"},
+            {Diagnostics, "jump"},
+            {RemoteServerSource, "start"}
           ] do
         opened = open_custom_picker(state, source, [%Item{id: :one, label: "One"}])
         model = build_picker_model(opened)
@@ -391,6 +397,68 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
         assert {"↩", expected_word} in model.hints,
                "expected #{inspect(source)} confirm hint to be #{expected_word}, got #{inspect(model.hints)}"
       end
+    end
+
+    test "wave-2 search, navigation, diagnostics, help, and remote server sources emit aligned_rail presentation metadata" do
+      state = TestHelpers.base_state()
+
+      for {source, expected_layout, expected_label_style, expected_word} <- [
+            {LocationSource, :aligned_rail, :monospaced, "jump"},
+            {JumpListSource, :aligned_rail, :monospaced, "jump"},
+            {ProjectSearchSource, :aligned_rail, :monospaced, "jump"},
+            {TodoSearchSource, :aligned_rail, :monospaced, "jump"},
+            {HelpSource, :aligned_rail, :monospaced, "describe"},
+            {Diagnostics, :aligned_rail, :proportional, "jump"},
+            {RemoteServerSource, :aligned_rail, :proportional, "start"}
+          ] do
+        opened = open_custom_picker(state, source, [%Item{id: :one, label: "One"}])
+        model = build_picker_model(opened)
+
+        assert model.row_layout == expected_layout, inspect(source)
+        assert model.label_style == expected_label_style, inspect(source)
+        assert {"↩", expected_word} in model.hints, inspect(source)
+      end
+    end
+
+    @tag :tmp_dir
+    test "LocationSource and JumpListSource keep full paths and line numbers in search_text", %{
+      tmp_dir: tmp_dir
+    } do
+      target_file = Path.join(tmp_dir, "lib/sample.ex")
+      File.mkdir_p!(Path.dirname(target_file))
+      File.write!(target_file, "line 1\nline 2\n  def sample, do: :ok\n")
+
+      state = TestHelpers.base_state(content: "scratch")
+      ctx = Context.from_editor_state(state)
+
+      loc_ctx = %{
+        ctx
+        | picker_ui: %{
+            context: %{
+              locations: [{target_file, 2, 2, "  def sample, do: :ok"}],
+              project_root: tmp_dir
+            }
+          }
+      }
+
+      assert [loc_item] = LocationSource.candidates(loc_ctx)
+      assert loc_item.label == "lib/sample.ex:3:3"
+      assert loc_item.description == "def sample, do: :ok"
+      assert loc_item.search_text == "#{target_file}:3:3"
+
+      buf = state.workspace.buffers.active
+      :ok = Minga.Buffer.save_as(buf, target_file)
+      jump_list = MingaEditor.JumpList.record(MingaEditor.JumpList.new(), buf, {2, 2})
+      origin = Source.capture_origin(state)
+
+      jump_ctx = %{
+        ctx
+        | picker_ui: %{context: %{origin: origin, history: jump_list}}
+      }
+
+      assert [jump_item] = JumpListSource.candidates(jump_ctx)
+      assert jump_item.label == "sample.ex:3:3"
+      assert jump_item.search_text == "#{target_file}:3:3"
     end
   end
 
@@ -475,11 +543,6 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
       assert CommandSource.actions(%Item{id: :save, label: "Save"}) == [
                {"Run", :run},
                {"Copy command name", :copy_name}
-             ]
-
-      assert ExtensionSource.actions(%Item{id: :my_ext, label: "my_ext"}) == [
-               {"Check for updates", :update},
-               {"Open config", :open_config}
              ]
 
       assert AgentChangesSource.actions(%Item{id: "/a.ex", label: "a.ex"}) == [
@@ -813,6 +876,481 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
                after_copy.shell_runtime.state.modal
 
       refute after_copy.shell_runtime.state.notice.message == "Copied retained output."
+    end
+  end
+
+  describe "Act Menu stay-open and refresh dispositions" do
+    defp open_act_menu_row(state, label) do
+      with_menu = PickerUI.handle_key(state, ?., @ctrl)
+      menu = ActMenuWorkflow.current(with_menu)
+      assert menu != nil
+      model = ActMenu.model(menu)
+      row = Enum.find(model.lead ++ model.rows, &(&1.label == label))
+      assert row != nil, "expected row #{inspect(label)} in #{inspect(model.lead ++ model.rows)}"
+      {with_menu, model, row}
+    end
+
+    test "AgentSessionSource Archive and Restore keep the Sessions picker open and refresh" do
+      dir = Minga.Test.TempDir.create!()
+      on_exit(fn -> File.rm_rf!(dir) end)
+
+      :ok =
+        MingaAgent.SessionStore.save(
+          %{
+            id: "archive-me",
+            timestamp: "2026-11-01T14:30:00Z",
+            title: "Archive me",
+            model_name: "test-model",
+            messages: [{:user, "Hello"}],
+            usage: MingaAgent.TurnUsage.new(),
+            continuation: MingaAgent.Session.Continuation.new()
+          },
+          dir
+        )
+
+      opened = AgentSessionSource.open(TestHelpers.base_state(), %{session_store_dir: dir})
+      {with_menu, model, archive_row} = open_act_menu_row(opened, "Archive")
+      assert archive_row.key == "b"
+
+      after_archive = ActMenuWorkflow.click(with_menu, model.id, archive_row.id)
+      assert ActMenuWorkflow.current(after_archive) == nil
+
+      assert {:picker, %{picker_ui: %{source: AgentSessionSource, picker: recent_picker}}} =
+               after_archive.shell_runtime.state.modal
+
+      refute Enum.any?(recent_picker.items, fn
+               %Item{id: {"archive-me", _}} -> true
+               _ -> false
+             end)
+
+      assert Enum.any?(recent_picker.items, fn
+               %Item{id: {:archive_navigation, %{archive_view: true}}} -> true
+               _ -> false
+             end)
+
+      # Open the archive view and restore it; the picker stays open and drops it from archived items.
+      archived_view =
+        after_archive
+        |> PickerUI.close()
+        |> AgentSessionSource.open(%{session_store_dir: dir, archive_view: true})
+
+      {:picker, %{picker_ui: %{picker: initial_archived}}} =
+        archived_view.shell_runtime.state.modal
+
+      archived_idx =
+        Enum.find_index(initial_archived.items, fn
+          %Item{id: {"archive-me", _}} -> true
+          _ -> false
+        end)
+
+      assert is_integer(archived_idx)
+
+      archived_moved =
+        Enum.reduce(1..archived_idx, archived_view, fn _, acc ->
+          PickerUI.handle_key(acc, ?j, @ctrl)
+        end)
+
+      {archived_menu, archived_model, restore_row} =
+        open_act_menu_row(archived_moved, "Restore")
+
+      assert restore_row.key == "b"
+
+      after_restore = ActMenuWorkflow.click(archived_menu, archived_model.id, restore_row.id)
+      assert ActMenuWorkflow.current(after_restore) == nil
+
+      assert {:picker, %{picker_ui: %{source: AgentSessionSource, picker: restored_picker}}} =
+               after_restore.shell_runtime.state.modal
+
+      refute Enum.any?(restored_picker.items, fn
+               %Item{id: {"archive-me", _}} -> true
+               _ -> false
+             end)
+    end
+
+    test "AgentSessionSource live session Archive stays open and refreshes on receive_result" do
+      dir = Minga.Test.TempDir.create!()
+      on_exit(fn -> File.rm_rf!(dir) end)
+
+      test_pid = self()
+
+      bg_pid =
+        spawn(fn ->
+          loop = fn self_fn, archived? ->
+            receive do
+              {:"$gen_call", from, :metadata} ->
+                GenServer.reply(from, %{
+                  id: "live-arch-1",
+                  title: "Live session",
+                  first_prompt: "hi",
+                  status: :idle,
+                  archived?: archived?,
+                  provider_name: "test",
+                  model_name: "test-model",
+                  turn_count: 1,
+                  message_count: 1,
+                  cost: 0.0,
+                  last_message_at: DateTime.utc_now()
+                })
+
+                self_fn.(self_fn, archived?)
+
+              {:"$gen_call", from, {:set_archived, _target, next_archived?}} ->
+                GenServer.reply(from, :ok)
+                send(test_pid, {:stub_archived, next_archived?})
+                self_fn.(self_fn, next_archived?)
+
+              {:"$gen_call", from, _other} ->
+                GenServer.reply(from, :ok)
+                self_fn.(self_fn, archived?)
+            end
+          end
+
+          loop.(loop, false)
+        end)
+
+      on_exit(fn -> Process.exit(bg_pid, :kill) end)
+
+      target = MingaAgent.Session.ConnectionTarget.new(bg_pid, "live-arch-1", nil, make_ref())
+
+      bg_conv = %MingaEditor.State.Conversation{
+        id: "live-arch-1",
+        session: bg_pid,
+        ui: %MingaEditor.Agent.UIState{
+          connection: %{target: target, persistent_drafts?: true}
+        }
+      }
+
+      bg_item = %Item{
+        id: {"live-arch-1", {:live, bg_pid}},
+        label: "Live session",
+        meta: %{
+          session_action: %{
+            session_id: "live-arch-1",
+            pid: bg_pid,
+            title: "Live session",
+            project: "minga",
+            project_path: "/code/minga",
+            cross_project?: false,
+            archived?: false,
+            unreviewed?: false,
+            session_store_dir: dir
+          }
+        }
+      }
+
+      base = %{
+        TestHelpers.base_state(rendering: :disabled)
+        | conversations: %{"live-arch-1" => bg_conv}
+      }
+
+      picker_state =
+        %PickerState{
+          picker: Picker.new([bg_item], title: AgentSessionSource.title()),
+          source: AgentSessionSource,
+          context: %{session_store_dir: dir}
+        }
+        |> PickerState.begin_query_session()
+
+      opened = ModalWorkflow.open(base, {:picker, PickerPayload.new(picker_state)})
+      {with_menu, model, archive_row} = open_act_menu_row(opened, "Archive")
+
+      after_archive = ActMenuWorkflow.click(with_menu, model.id, archive_row.id)
+      assert ActMenuWorkflow.current(after_archive) == nil
+
+      assert {:picker, %{picker_ui: %{source: AgentSessionSource}}} =
+               after_archive.shell_runtime.state.modal
+
+      # When the async metadata write finishes, receive_result refreshes the open Sessions picker.
+      :ok =
+        MingaAgent.SessionStore.save(
+          %{
+            id: "disk-after-live",
+            timestamp: "2026-11-01T14:30:00Z",
+            title: "Disk after live",
+            model_name: "test-model",
+            messages: [{:user, "Hello"}],
+            usage: MingaAgent.TurnUsage.new(),
+            continuation: MingaAgent.Session.Continuation.new()
+          },
+          dir
+        )
+
+      assert_receive {:stub_archived, true}
+
+      refreshed =
+        MingaEditor.Agent.SessionOrganization.receive_result(
+          after_archive,
+          %{target: target},
+          {:archive, true},
+          :ok
+        )
+
+      assert {:picker, %{picker_ui: %{source: AgentSessionSource, picker: updated_picker}}} =
+               refreshed.shell_runtime.state.modal
+
+      assert Enum.any?(updated_picker.items, fn
+               %Item{id: {"live-arch-1", {:live, ^bg_pid}}, label: "[Archived] Live session"} ->
+                 true
+
+               _ ->
+                 false
+             end)
+
+      assert Enum.any?(updated_picker.items, fn
+               %Item{id: {"disk-after-live", _}} -> true
+               _ -> false
+             end)
+    end
+
+    test "BufferSource Kill keeps the picker open, updates preview, and closes cleanly when killing the last buffer" do
+      {:ok, extra_buf} = Minga.Buffer.start_link(content: "extra buffer")
+      base = TestHelpers.base_state(content: "keep buffer")
+      keep_buf = base.workspace.buffers.active
+      state = MingaEditor.Handlers.BufferRegistry.add_buffer(base, extra_buf)
+
+      opened = PickerUI.open(state, BufferSource)
+      {:picker, %{picker_ui: %{picker: initial_picker}}} = opened.shell_runtime.state.modal
+
+      extra_idx =
+        Enum.find_index(initial_picker.items, fn
+          %Item{id: {:buffer, ^extra_buf}} -> true
+          _ -> false
+        end)
+
+      assert is_integer(extra_idx)
+
+      moved =
+        Enum.reduce(List.duplicate(:down, extra_idx), opened, fn :down, acc ->
+          PickerUI.handle_key(acc, ?j, @ctrl)
+        end)
+
+      {with_menu, model, kill_row} = open_act_menu_row(moved, "Kill")
+      after_kill = ActMenuWorkflow.click(with_menu, model.id, kill_row.id)
+
+      assert ActMenuWorkflow.current(after_kill) == nil
+
+      assert {:picker, %{picker_ui: %{source: BufferSource, picker: refreshed}}} =
+               after_kill.shell_runtime.state.modal
+
+      refute Enum.any?(refreshed.items, fn
+               %Item{id: {:buffer, ^extra_buf}} -> true
+               _ -> false
+             end)
+
+      refute Process.alive?(extra_buf)
+      assert after_kill.workspace.buffers.active == keep_buf
+
+      # Killing the last open buffer closes the picker cleanly over the launchpad.
+      {last_menu, last_model, last_kill_row} = open_act_menu_row(after_kill, "Kill")
+      after_last = ActMenuWorkflow.click(last_menu, last_model.id, last_kill_row.id)
+
+      assert ActMenuWorkflow.current(after_last) == nil
+      assert after_last.shell_runtime.state.modal == :none
+      assert after_last.workspace.buffers.list == []
+      refute Process.alive?(keep_buf)
+    end
+
+    test "SwitcherSource Close buffer skips refresh when dirty and refreshes when clean" do
+      {:ok, dirty_buf} = Minga.Buffer.start_link(content: "dirty switcher buffer")
+      :ok = Minga.Buffer.insert_text(dirty_buf, "!")
+      {:ok, clean_buf} = Minga.Buffer.start_link(content: "clean switcher buffer")
+      base = TestHelpers.base_state(content: "keep switcher buffer")
+
+      state =
+        base
+        |> MingaEditor.Handlers.BufferRegistry.add_buffer(dirty_buf)
+        |> MingaEditor.Handlers.BufferRegistry.add_buffer(clean_buf)
+
+      items = [
+        %Item{id: {:buffer, dirty_buf}, label: "dirty"},
+        %Item{id: {:buffer, clean_buf}, label: "clean"}
+      ]
+
+      picker_state =
+        %PickerState{
+          picker: Picker.new(items, title: SwitcherSource.title()),
+          source: SwitcherSource,
+          load_status: :ready
+        }
+        |> PickerState.begin_query_session()
+
+      opened = ModalWorkflow.open(state, {:picker, PickerPayload.new(picker_state)})
+      {dirty_menu, dirty_model, dirty_close} = open_act_menu_row(opened, "Close buffer")
+      after_dirty = ActMenuWorkflow.click(dirty_menu, dirty_model.id, dirty_close.id)
+
+      assert ActMenuWorkflow.current(after_dirty) == nil
+
+      assert {:picker, %{picker_ui: %{source: SwitcherSource, load_status: :ready}}} =
+               after_dirty.shell_runtime.state.modal
+
+      assert after_dirty.shell_runtime.state.notice.message =~ "unsaved changes"
+      assert Process.alive?(dirty_buf)
+
+      # Clean buffer closes and triggers refresh (no effect scheduler in unit test -> :error status).
+      moved = PickerUI.handle_key(after_dirty, ?j, @ctrl)
+      {clean_menu, clean_model, clean_close} = open_act_menu_row(moved, "Close buffer")
+      after_clean = ActMenuWorkflow.click(clean_menu, clean_model.id, clean_close.id)
+
+      assert ActMenuWorkflow.current(after_clean) == nil
+
+      assert {:picker, %{picker_ui: %{source: SwitcherSource, load_status: {:error, _}}}} =
+               after_clean.shell_runtime.state.modal
+
+      refute Process.alive?(clean_buf)
+    end
+
+    test "RemoteServerSource Upgrade stays open and refreshes row status when upgrade completes" do
+      base = TestHelpers.base_state(content: "hello")
+
+      lagging_feedback =
+        MingaEditor.State.Feedback.report_remote_version(
+          base.feedback,
+          "dev-gpu",
+          "0.1.0",
+          "0.2.0",
+          0
+        )
+
+      state = %{base | feedback: lagging_feedback}
+      sample_item = %Item{id: {:remote, "dev-gpu"}, label: "dev-gpu"}
+      assert Source.action_disposition(RemoteServerSource, :upgrade, sample_item) == :stay_open
+      assert Source.action_disposition(RemoteServerSource, :start_agent, sample_item) == :close
+      assert Source.action_disposition(RemoteServerSource, :messages, sample_item) == :close
+
+      opened =
+        PickerUI.open(state, RemoteServerSource, %{
+          nodes: [{"dev-gpu", :"dev@lan.local", :connected}]
+        })
+
+      {:picker, %{picker_ui: %{picker: initial_picker}}} = opened.shell_runtime.state.modal
+      dev_idx = Enum.find_index(initial_picker.items, &(&1.id == {:remote, "dev-gpu"}))
+      assert is_integer(dev_idx)
+
+      initial_row = Enum.at(initial_picker.items, dev_idx)
+      assert %{tone: :warn, text: "update"} = initial_row.status
+      assert initial_row.search_text == "update available"
+
+      moved =
+        Enum.reduce(List.duplicate(:down, dev_idx), opened, fn :down, acc ->
+          PickerUI.handle_key(acc, ?j, @ctrl)
+        end)
+
+      {with_menu, model, upgrade_row} = open_act_menu_row(moved, "Upgrade remote host")
+      after_upgrade = ActMenuWorkflow.click(with_menu, model.id, upgrade_row.id)
+
+      assert ActMenuWorkflow.current(after_upgrade) == nil
+
+      assert {:picker, %{picker_ui: %{source: RemoteServerSource}}} =
+               after_upgrade.shell_runtime.state.modal
+
+      completed =
+        MingaEditor.Remote.HostDrift.apply_upgrade_result(
+          after_upgrade,
+          "dev-gpu",
+          false,
+          {:completed, %{version: "0.2.0"}},
+          local_version: "0.2.0"
+        )
+
+      assert completed.shell_runtime.state.notice.message == "Upgraded dev-gpu to 0.2.0"
+
+      assert {:picker, %{picker_ui: %{source: RemoteServerSource, picker: refreshed}}} =
+               completed.shell_runtime.state.modal
+
+      upgraded_row = Enum.find(refreshed.items, &(&1.id == {:remote, "dev-gpu"}))
+      assert upgraded_row != nil
+      assert upgraded_row.status == nil
+      assert upgraded_row.search_text == ""
+    end
+
+    test "representative copy actions close only the Act Menu and preserve picker query and items" do
+      Mox.stub(Minga.Clipboard.Mock, :write, fn _text -> :ok end)
+      base = TestHelpers.base_state(content: "hello")
+
+      cases = [
+        {CommandSource, [%Item{id: :save, label: "save"}], "sav", "Copy command name"},
+        {ProjectSource, [%Item{id: "/work/example", label: "example"}], "ex", "Copy path"},
+        {LocationSource, [%Item{id: {"lib/a.ex", 1, 0}, label: "lib/a.ex:2"}], "lib",
+         "Copy file:line"},
+        {DirectorySource,
+         [
+           %Item{
+             id: FilesystemCandidate.new(make_ref(), "/work", "/work/a.ex", :file),
+             label: "a.ex"
+           }
+         ], "a.e", "Copy path"},
+        {AgentChangesSource, [%Item{id: "lib/a.ex", label: "lib/a.ex"}], "a.e", "Copy path"}
+      ]
+
+      for {source, items, query, label} <- cases do
+        opened =
+          base
+          |> open_custom_picker(source, items)
+          |> PickerUI.update_picker(fn ps ->
+            PickerState.update_picker(ps, Picker.filter(ps.picker, query))
+          end)
+
+        {with_menu, model, row} = open_act_menu_row(opened, label)
+        after_action = ActMenuWorkflow.click(with_menu, model.id, row.id)
+
+        assert ActMenuWorkflow.current(after_action) == nil, inspect(source)
+
+        assert {:picker, %{picker_ui: %{source: ^source, picker: after_picker}}} =
+                 after_action.shell_runtime.state.modal,
+               inspect(source)
+
+        assert after_picker.query == query, inspect(source)
+        assert after_picker.items == items, inspect(source)
+      end
+    end
+
+    test "navigating and prompt actions keep :close disposition across all location and item sources" do
+      item = %Item{id: :x, label: "x"}
+
+      for {source, action} <- [
+            {AgentSessionSource, :open},
+            {AgentSessionSource, :open_split},
+            {AgentSessionSource, :rename},
+            {BufferSource, :switch},
+            {BufferSource, :open_split},
+            {BufferAllSource, :switch},
+            {SwitcherSource, :open},
+            {SwitcherSource, :open_split},
+            {FileSource, :open},
+            {FileSource, :open_split},
+            {RecentFileSource, :open},
+            {DirectorySource, :open},
+            {DirectorySource, :open_split},
+            {ProjectSource, :switch},
+            {ProjectSource, :remove},
+            {AgentChangesSource, :review},
+            {AgentChangesSource, :open},
+            {CommandSource, :run},
+            {LocationSource, :open},
+            {LocationSource, :open_split},
+            {JumpListSource, :open},
+            {ProjectSearchSource, :open},
+            {TodoSearchSource, :open},
+            {Diagnostics, :open},
+            {SymbolSource, :open},
+            {WorkspaceSymbolSource, :open}
+          ] do
+        assert Source.action_disposition(source, action, item) == :close,
+               "#{inspect(source)} #{inspect(action)} should close"
+      end
+
+      for source <- [
+            LocationSource,
+            JumpListSource,
+            ProjectSearchSource,
+            TodoSearchSource,
+            Diagnostics,
+            SymbolSource,
+            WorkspaceSymbolSource
+          ] do
+        assert Source.action_disposition(source, :copy_location, item) == :stay_open,
+               inspect(source)
+      end
     end
   end
 end

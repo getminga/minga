@@ -46,6 +46,22 @@ defmodule MingaEditor.UI.Picker.SymbolSource do
   def opens_in_window?, do: true
 
   @impl true
+  @spec row_layout() :: MingaEditor.UI.Picker.Source.row_layout()
+  def row_layout, do: :aligned_rail
+
+  @impl true
+  @spec label_style() :: MingaEditor.UI.Picker.Source.label_style()
+  def label_style, do: :monospaced
+
+  @impl true
+  @spec placeholder() :: String.t()
+  def placeholder, do: "Filter symbols…"
+
+  @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "jump"
+
+  @impl true
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(%Context{
         picker_ui: %{context: %{document_symbols: symbols, symbol_origin: origin}}
@@ -117,6 +133,10 @@ defmodule MingaEditor.UI.Picker.SymbolSource do
 
   def on_action(_action, _item, state), do: state
 
+  @impl true
+  @spec action_disposition(term(), Item.t()) :: Source.action_disposition()
+  def action_disposition(action, item), do: LocationSource.action_disposition(action, item)
+
   @spec active_buffer_path(EditorState.t()) :: String.t() | nil
   defp active_buffer_path(%{workspace: %{buffers: %{active: buf}}}) when is_pid(buf) do
     Buffer.file_path(buf) || Buffer.buffer_name(buf)
@@ -135,7 +155,7 @@ defmodule MingaEditor.UI.Picker.SymbolSource do
     %Item{
       id: {origin, {row, col}},
       label: "#{kind_icon(kind)} #{name}",
-      description: "line #{row + 1}",
+      description: ":#{row + 1}",
       annotation: kind_label(kind)
     }
   end

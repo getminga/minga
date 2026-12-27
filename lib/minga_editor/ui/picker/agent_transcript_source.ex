@@ -34,6 +34,10 @@ defmodule MingaEditor.UI.Picker.AgentTranscriptSource do
   def title, do: "Open source from completed step"
 
   @impl true
+  @spec label_style() :: MingaEditor.UI.Picker.Source.label_style()
+  def label_style, do: :monospaced
+
+  @impl true
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(%Context{picker_ui: %{context: %{items: items}}}), do: items
 

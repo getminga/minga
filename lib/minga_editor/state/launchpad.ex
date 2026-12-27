@@ -2797,8 +2797,73 @@ defmodule MingaEditor.State.Launchpad do
   @spec focus(t(), String.t(), [String.t()]) :: t()
   def focus(%__MODULE__{} = home, id, task_ids) do
     if id in item_ids(home, task_ids),
-      do: %{home | focused_id: id, composer_focused?: false},
+      do: %{home | focused_id: id, composer_focused?: false, pending_g?: false},
       else: home
+  end
+
+  @doc "Refreshes the Outside Home recent projects list after a project is removed."
+  @spec refresh_projects(t(), GenServer.server(), String.t() | nil, [String.t()]) :: t()
+  def refresh_projects(home, project_server, removed_path \\ nil, task_ids \\ [])
+
+  def refresh_projects(
+        %__MODULE__{place: :outside} = home,
+        project_server,
+        removed_path,
+        task_ids
+      ) do
+    removed_canonical = if is_binary(removed_path), do: canonical(removed_path)
+    visits = projects_of(:outside, project_server)
+
+    {projects, project_visits} =
+      if visits != [] do
+        filtered =
+          visits
+          |> Enum.reject(fn {path, _at} ->
+            matches_project_path?(path, removed_path, removed_canonical)
+          end)
+          |> Enum.take(@max_rows)
+
+        {Enum.map(filtered, &elem(&1, 0)), Map.new(filtered)}
+      else
+        remaining =
+          home.projects
+          |> Enum.reject(&matches_project_path?(&1, removed_path, removed_canonical))
+          |> Enum.take(@max_rows)
+
+        {remaining, Map.take(home.project_visits, remaining)}
+      end
+
+    canonical_projects = Map.new(projects, &{&1, canonical(&1)})
+
+    updated = %{
+      home
+      | projects: projects,
+        project_visits: project_visits,
+        canonical_projects: canonical_projects,
+        project_git: Map.take(home.project_git, projects),
+        project_git_roots: Map.take(home.project_git_roots, projects),
+        waiting: MapSet.intersection(home.waiting, MapSet.new(projects))
+    }
+
+    ids = item_ids(updated, task_ids)
+
+    focused_id =
+      cond do
+        updated.composer_focused? -> updated.focused_id
+        is_binary(updated.focused_id) and updated.focused_id in ids -> updated.focused_id
+        true -> List.first(ids)
+      end
+
+    %{updated | focused_id: focused_id}
+  end
+
+  def refresh_projects(%__MODULE__{} = home, _project_server, _removed_path, _task_ids), do: home
+
+  @spec matches_project_path?(String.t(), String.t() | nil, String.t() | nil) :: boolean()
+  defp matches_project_path?(_path, nil, _removed_canonical), do: false
+
+  defp matches_project_path?(path, removed_path, removed_canonical) do
+    path == removed_path or canonical(path) == removed_canonical
   end
 
   @doc """

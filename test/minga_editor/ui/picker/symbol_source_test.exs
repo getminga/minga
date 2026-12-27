@@ -22,7 +22,12 @@ defmodule MingaEditor.UI.Picker.SymbolSourceTest do
       assert SymbolSource.candidates(Context.from_editor_state(base_state(), %{})) == []
     end
 
-    test "formats symbols with jump position, name, kind, and one-based line" do
+    test "formats symbols with jump position, name, kind, and tabular :line rail" do
+      assert SymbolSource.row_layout() == :aligned_rail
+      assert SymbolSource.label_style() == :monospaced
+      assert SymbolSource.placeholder() == "Filter symbols…"
+      assert SymbolSource.confirm_word() == "jump"
+
       symbol = %Symbol{kind: :function, name: "run", range: {2, 4, 3, 8}}
       state = base_state(content: "one\ntwo\nthree")
       origin = {Target.focus(state), Buffer.edit_marker(state.workspace.buffers.active)}
@@ -33,7 +38,7 @@ defmodule MingaEditor.UI.Picker.SymbolSourceTest do
       assert %Item{
                id: {^origin, {2, 4}},
                label: label,
-               description: "line 3",
+               description: ":3",
                annotation: "function"
              } = item
 

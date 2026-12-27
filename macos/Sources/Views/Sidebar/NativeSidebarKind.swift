@@ -36,39 +36,6 @@ public enum ActiveSidebarSlot: Equatable {
     }
 }
 
-/// The fixed native sidebar implementations understood by the macOS frontend.
-public enum NativeSidebarKind: Equatable {
-    case fileTree
-    case observatory
-    case unsupported(String)
-
-    /// Parses the semantic sidebar kind supplied by the BEAM while preserving unsupported identities.
-    public init(_ semanticKind: String) {
-        switch semanticKind {
-        case "file_tree": self = .fileTree
-        case "observatory": self = .observatory
-        default: self = .unsupported(semanticKind)
-        }
-    }
-
-    /// The original wire value used for warnings and fallback identity.
-    public var wireValue: String {
-        switch self {
-        case .fileTree: "file_tree"
-        case .observatory: "observatory"
-        case let .unsupported(semanticKind): semanticKind
-        }
-    }
-
-    /// Whether this frontend has a compiled-in view for the kind.
-    public var isSupported: Bool {
-        switch self {
-        case .fileTree, .observatory: true
-        case .unsupported: false
-        }
-    }
-}
-
 struct NativeSidebarHeader: View {
     let input: ShellHostInput
     let slot: ActiveSidebarSlot

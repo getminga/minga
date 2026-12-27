@@ -35,6 +35,18 @@ defmodule MingaEditor.UI.Picker.TodoSearchSource do
   def title, do: "Search TODOs"
 
   @impl true
+  @spec row_layout() :: Source.row_layout()
+  def row_layout, do: :aligned_rail
+
+  @impl true
+  @spec label_style() :: Source.label_style()
+  def label_style, do: :monospaced
+
+  @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "jump"
+
+  @impl true
   @spec opens_in_window?() :: boolean()
   def opens_in_window?, do: true
 
@@ -93,6 +105,10 @@ defmodule MingaEditor.UI.Picker.TodoSearchSource do
     do: LocationSource.copy_location(state, path, line)
 
   def on_action(_action, _item, state), do: state
+
+  @impl true
+  @spec action_disposition(term(), Item.t()) :: Source.action_disposition()
+  def action_disposition(action, item), do: LocationSource.action_disposition(action, item)
 
   @spec parse_records(binary(), output_format(), non_neg_integer(), [marker()]) :: [marker()]
   defp parse_records(_output, _format, 0, acc), do: Enum.reverse(acc)
@@ -176,11 +192,14 @@ defmodule MingaEditor.UI.Picker.TodoSearchSource do
     filetype = Language.detect_filetype(filename)
     {icon, color} = Devicon.icon_and_color(filetype)
 
+    desc = String.trim(marker.text)
+
     %Item{
       id: %{path: path, line: marker.line, index: idx, text: marker.text},
       label: "#{icon} #{rel_path}:#{marker.line}",
-      description: String.trim(marker.text),
-      icon_color: color
+      description: desc,
+      icon_color: color,
+      search_text: "#{path}:#{marker.line} #{desc}"
     }
   end
 end

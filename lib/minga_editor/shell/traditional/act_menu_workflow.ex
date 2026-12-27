@@ -7,11 +7,13 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   alias Minga.Buffer.TextSnapshot
   alias Minga.Buffer.UndoHistory
   alias Minga.Buffer.ReviewRibbon
+  alias Minga.Clipboard
   alias Minga.Diagnostics
   alias Minga.Diagnostics.Diagnostic
   alias Minga.Keymap.Scope
   alias Minga.LSP.SyncServer
   alias Minga.Project.FileTree
+  alias Minga.Project.Root
   alias Minga.Mode.VisualState
   alias Minga.RenderModel.AgentLabel
   alias Minga.RenderModel.UI.ActMenu, as: Model
@@ -20,11 +22,14 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.PromptInput
   alias MingaEditor.Agent.Tasks
+  alias MingaEditor.Agent.Tasks.Entry, as: TaskEntry
   alias MingaEditor.Agent.TaskWorkflow
+  alias MingaEditor.Commands
   alias MingaEditor.Commands.Agent, as: AgentCommands
   alias MingaEditor.Commands.AgentSubStates
   alias MingaEditor.Commands.Editing
   alias MingaEditor.Commands.Folding
+  alias MingaEditor.Commands.Launchpad, as: LaunchpadCommands
   alias MingaEditor.Effects.ActMenuReviewDiff
   alias MingaEditor.FileTree.EmptyFolder
   alias MingaEditor.FileTree.Row, as: FileTreeRow
@@ -32,28 +37,41 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   alias MingaEditor.Frontend
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.Frontend.Protocol
+  alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.HoverPopup
   alias MingaEditor.Input.Ordered
   alias MingaEditor.Input.Router
   alias MingaEditor.PickerUI
+  alias MingaEditor.PinWorkflow
   alias MingaEditor.PromptUI
+  alias MingaEditor.RenderModel.UI.EmptyStateBuilder
+  alias MingaEditor.RenderModel.UI.SessionsSidebarBuilder
   alias MingaEditor.Renderer.TextInteractionIndex.Reader
   alias MingaEditor.ResultListWorkflow
   alias MingaEditor.UI.Picker.MatchEffect
+  alias MingaEditor.UI.Picker.ProjectSource
+  alias MingaEditor.UI.Picker.Source, as: PickerSource
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.ActMenu
   alias MingaEditor.Shell.Traditional.CodeHoverWorkflow
+  alias MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow
   alias MingaEditor.Shell.Traditional.HoverPopupWorkflow
   alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.Shell.Traditional.TasksDrawerWorkflow
   alias MingaEditor.Shell.Traditional.WhichKeyWorkflow
   alias MingaEditor.State
   alias MingaEditor.State.Agent, as: AgentState
   alias MingaEditor.State.FileTree, as: FileTreeState
+  alias MingaEditor.State.Launchpad
+  alias MingaEditor.State.Pins
   alias MingaEditor.State.Prompt
   alias MingaEditor.State.Tab
   alias MingaEditor.State.Tab.Context, as: TabContext
@@ -474,9 +492,16 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
           {:picker, non_neg_integer(), pos_integer()}
           | {:fold, Window.id(), pos_integer(), non_neg_integer()}
           | {:file_tree, non_neg_integer(), String.t()}
+          | {:home, String.t()}
           | {:approval, ApprovalTarget.t()}
           | {:task, String.t(), non_neg_integer()}
           | {:inline_object, pos_integer(), String.t()}
+
+  @doc "Returns true when `item_id` resolves to an actionable `*home*` row with an Act Menu."
+  @spec home_row_actionable?(State.t(), String.t()) :: boolean()
+  def home_row_actionable?(%State{} = state, item_id) when is_binary(item_id) do
+    EmptyStateBuilder.home_actionable?(state) and resolve_home_target(state, item_id) != nil
+  end
 
   @spec open_target(State.t(), chrome_target()) :: State.t()
   def open_target(state, {:picker, _, _} = target) do
@@ -520,6 +545,62 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
 
       _removed ->
         stale(state)
+    end
+  end
+
+  defp open_chrome(state, {:home, item_id}) do
+    if EmptyStateBuilder.home_actionable?(state) do
+      case resolve_home_target(state, item_id) do
+        {:project, root} ->
+          {lead, rows} = home_project_choices(state)
+
+          replace(
+            state,
+            ActMenu.new(
+              Path.basename(root),
+              :neutral,
+              nil,
+              {:home, item_id, {:project, root}},
+              lead,
+              rows
+            )
+          )
+
+        {:file, abs_path, rel_path} ->
+          {lead, rows} = home_file_choices(state, abs_path, rel_path)
+
+          replace(
+            state,
+            ActMenu.new(
+              Path.basename(abs_path),
+              :neutral,
+              nil,
+              {:home, item_id, {:file, abs_path, rel_path}},
+              lead,
+              rows
+            )
+          )
+
+        {:chat, session_meta} ->
+          {lead, rows} = SessionsSidebarWorkflow.session_act_menu_choices(session_meta, :home)
+
+          replace(
+            state,
+            ActMenu.new(
+              session_meta.title,
+              :neutral,
+              nil,
+              {:home, item_id, {:chat, session_meta}},
+              lead,
+              rows
+            )
+          )
+
+        nil ->
+          state
+      end
+    else
+      state
     end
   end
 
@@ -778,6 +859,12 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
 
   defp choose_source(state, {:file_tree, target}, {:file_tree, action}, _snapshot),
     do: GuiActionHandler.dispatch(state, %{target | intent: action})
+
+  defp choose_source(state, {:home, _item_id, _target} = source, {:home, action}, snapshot) do
+    if source_current?(state, source, snapshot),
+      do: perform_home(state, source, action),
+      else: stale(state)
+  end
 
   defp choose_source(
          state,
@@ -1327,7 +1414,76 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   defp source_current?(state, {:file, {_, buffer, _, cursor} = file}, snapshot),
     do: file_current?(state, file, snapshot) and Buffer.cursor(buffer) == cursor
 
+  defp source_current?(state, {:home, item_id, target}, _snapshot) do
+    EmptyStateBuilder.home_actionable?(state) and
+      home_target_matches?(target, resolve_home_target(state, item_id))
+  end
+
+  defp source_current?(state, {:diagnostics_drawer, offer_id, row_id}, _snapshot),
+    do: DiagnosticsDrawerWorkflow.act_source_current?(state, offer_id, row_id)
+
+  defp source_current?(state, {:quickfix_drawer, list_id, index, entry}, _snapshot),
+    do: QuickfixDrawerWorkflow.act_source_current?(state, list_id, index, entry)
+
+  defp source_current?(state, {:extensions_drawer, offer, row_id, name, group}, _snapshot),
+    do: ExtensionsDrawerWorkflow.act_source_current?(state, offer, row_id, name, group)
+
+  defp source_current?(state, {:output_drawer, offer, stream_instance, row_id}, _snapshot),
+    do: OutputDrawerWorkflow.act_source_current?(state, offer, stream_instance, row_id)
+
   defp source_current?(_state, _source, _snapshot), do: false
+
+  @spec home_target_matches?(ActMenu.home_target(), ActMenu.home_target() | nil) :: boolean()
+  defp home_target_matches?({:project, root}, {:project, root}), do: true
+  defp home_target_matches?({:file, abs_path, rel_path}, {:file, abs_path, rel_path}), do: true
+
+  defp home_target_matches?({:chat, expected}, {:chat, actual}) do
+    expected.session_id == actual.session_id and
+      expected.cross_project? == actual.cross_project? and
+      expected.unreviewed? == actual.unreviewed? and
+      expected.archived? == actual.archived?
+  end
+
+  defp home_target_matches?(_expected, _actual), do: false
+
+  @spec perform_home(State.t(), {:home, String.t(), ActMenu.home_target()}, atom()) :: State.t()
+  defp perform_home(state, {:home, _item_id, {:project, root}}, :open),
+    do: LaunchpadCommands.open_project(state, root)
+
+  defp perform_home(state, {:home, _item_id, {:project, root}}, action)
+       when action in [:copy_path, :reveal, :terminal, :remove],
+       do: ProjectSource.run_project_action(action, root, state)
+
+  defp perform_home(state, {:home, _item_id, {:file, abs_path, _rel}}, :open),
+    do: Commands.execute(state, {:execute_ex_command, {:edit, abs_path}})
+
+  defp perform_home(state, {:home, _item_id, {:file, abs_path, _rel}}, :open_split) do
+    state
+    |> PickerSource.split_vertical_focused()
+    |> BufferRegistry.open_path_in_focused_window(abs_path)
+  end
+
+  defp perform_home(state, {:home, _item_id, {:file, abs_path, _rel}}, :toggle_pin),
+    do: PinWorkflow.toggle(state, abs_path)
+
+  defp perform_home(state, {:home, _item_id, {:file, abs_path, _rel}}, :copy_path) do
+    Clipboard.write_async(abs_path)
+    NoticeWorkflow.publish(state, "Copied #{abs_path}")
+  end
+
+  defp perform_home(state, {:home, _item_id, {:file, _abs_path, rel_path}}, :copy_relative)
+       when is_binary(rel_path) do
+    Clipboard.write_async(rel_path)
+    NoticeWorkflow.publish(state, "Copied #{rel_path}")
+  end
+
+  defp perform_home(state, {:home, _item_id, {:file, abs_path, _rel}}, :reveal),
+    do: ProjectSource.run_project_action(:reveal, abs_path, state)
+
+  defp perform_home(state, {:home, _item_id, {:chat, session_meta}}, action),
+    do: SessionsSidebarWorkflow.run_session_action(state, session_meta, action)
+
+  defp perform_home(state, _source, _action), do: state
 
   @spec file_current?(State.t(), ActMenu.file_source(), TextSnapshot.identity() | nil) ::
           boolean()
@@ -1498,6 +1654,38 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
     end
   end
 
+  defp perform(
+         state,
+         {:diagnostics_drawer, offer_id, row_id},
+         {:diagnostics_drawer, action},
+         _snapshot
+       ),
+       do: DiagnosticsDrawerWorkflow.run_act_menu_action(state, offer_id, row_id, action)
+
+  defp perform(
+         state,
+         {:quickfix_drawer, list_id, index, entry},
+         {:quickfix_drawer, action},
+         _snapshot
+       ),
+       do: QuickfixDrawerWorkflow.run_act_menu_action(state, list_id, index, entry, action)
+
+  defp perform(
+         state,
+         {:extensions_drawer, offer, row_id, name, _group},
+         {:extensions_drawer, action},
+         _snapshot
+       ),
+       do: ExtensionsDrawerWorkflow.run_act_menu_action(state, offer, row_id, name, action)
+
+  defp perform(
+         state,
+         {:output_drawer, offer, stream_instance, row_id},
+         {:output_drawer, action},
+         _snapshot
+       ),
+       do: OutputDrawerWorkflow.run_act_menu_action(state, offer, stream_instance, row_id, action)
+
   @spec finish_selection_action(State.t(), Tab.id() | nil, Minga.Mode.state()) :: State.t()
   defp finish_selection_action(state, tab_id, visual) do
     if active_tab_id(state) == tab_id,
@@ -1613,4 +1801,176 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
 
   defp approval_effect(:approve_rule_project),
     do: "Runs commands like this without asking in every session in this project"
+
+  @spec resolve_home_target(State.t(), String.t()) :: ActMenu.home_target() | nil
+  defp resolve_home_target(%State{workspace: %{launchpad: %Launchpad{} = home}} = state, item_id)
+       when is_binary(item_id) do
+    chat_ids = EmptyStateBuilder.retained_chat_ids(state)
+    home = Launchpad.put_git_status_available(home, Launchpad.git_status_available?(state))
+
+    if item_id in Launchpad.item_ids(home, chat_ids) do
+      do_resolve_home_target(state, home, item_id)
+    else
+      nil
+    end
+  end
+
+  defp resolve_home_target(_state, _item_id), do: nil
+
+  @spec do_resolve_home_target(State.t(), Launchpad.t(), String.t()) ::
+          ActMenu.home_target() | nil
+  defp do_resolve_home_target(_state, home, "project-" <> _ = item_id) do
+    case Launchpad.activation(home, item_id) do
+      {:open_project, root} when is_binary(root) -> {:project, root}
+      _other -> nil
+    end
+  end
+
+  defp do_resolve_home_target(_state, home, "recent-" <> _ = item_id) do
+    case Launchpad.activation(home, item_id) do
+      {:edit, abs_path} when is_binary(abs_path) ->
+        {:file, abs_path, home_relative_path(home, abs_path)}
+
+      _other ->
+        nil
+    end
+  end
+
+  defp do_resolve_home_target(state, home, "task-" <> conv_id) when byte_size(conv_id) > 0 do
+    %{agent_connection: %{tasks: tasks}, conversations: conversations} = state
+
+    case Enum.find(Launchpad.tasks(tasks, conversations, home), &match?({^conv_id, _, _}, &1)) do
+      {^conv_id, %TaskEntry{} = entry, conv_root} ->
+        {:chat, home_chat_meta(state, home, conv_id, entry, conv_root)}
+
+      nil ->
+        nil
+    end
+  end
+
+  defp do_resolve_home_target(_state, _home, _item_id), do: nil
+
+  @spec home_relative_path(Launchpad.t(), String.t()) :: String.t() | nil
+  defp home_relative_path(%Launchpad{place: place, root: root}, abs_path)
+       when place in [:project, :folder] and is_binary(root) and root != "" do
+    rel = Path.relative_to(abs_path, root)
+    if rel != abs_path and not String.starts_with?(rel, ".."), do: rel, else: nil
+  end
+
+  defp home_relative_path(_home, _abs_path), do: nil
+
+  @spec home_project_choices(State.t()) :: {[ActMenu.choice()], [ActMenu.choice()]}
+  defp home_project_choices(state) do
+    file_location_actions? =
+      Capabilities.supports_file_location_actions?(state.frontend.capabilities)
+
+    lead = [{"This project", "↩", "Open project", "↩", "", false, {:home, :open}}]
+
+    rows =
+      ProjectSource.project_actions(file_location_actions?: file_location_actions?)
+      |> Enum.reject(fn {_label, action} -> action in [:switch, :open_home] end)
+      |> Enum.map(fn {label, action} ->
+        {key, destructive?} = home_project_action_meta(action)
+        {"This project", key, label, "", "", destructive?, {:home, action}}
+      end)
+
+    {lead, rows}
+  end
+
+  @spec home_project_action_meta(atom()) :: {String.t(), boolean()}
+  defp home_project_action_meta(:copy_path), do: {"p", false}
+  defp home_project_action_meta(:reveal), do: {"v", false}
+  defp home_project_action_meta(:terminal), do: {"t", false}
+  defp home_project_action_meta(:remove), do: {"x", true}
+  defp home_project_action_meta(_action), do: {"", false}
+
+  @spec home_file_choices(State.t(), String.t(), String.t() | nil) ::
+          {[ActMenu.choice()], [ActMenu.choice()]}
+  defp home_file_choices(state, abs_path, rel_path) do
+    lead = [{"This file", "↩", "Open", "↩", "", false, {:home, :open}}]
+    pinned? = home_file_pinned?(state, abs_path)
+    pin_label = if pinned?, do: "Unpin", else: "Pin"
+
+    base = [
+      {"This file", "s", "Open in split", "", "", false, {:home, :open_split}},
+      {"This file", "i", pin_label, "", "", false, {:home, :toggle_pin}},
+      {"This file", "p", "Copy path", "", "", false, {:home, :copy_path}}
+    ]
+
+    relative =
+      if is_binary(rel_path),
+        do: [{"This file", "l", "Copy relative path", "", "", false, {:home, :copy_relative}}],
+        else: []
+
+    native =
+      if Capabilities.supports_file_location_actions?(state.frontend.capabilities),
+        do: [{"This file", "v", ProjectSource.reveal_label(), "", "", false, {:home, :reveal}}],
+        else: []
+
+    {lead, base ++ relative ++ native}
+  end
+
+  @spec home_file_pinned?(State.t(), String.t()) :: boolean()
+  defp home_file_pinned?(%State{pins: %Pins{} = pins}, abs_path) do
+    canonical =
+      case Root.canonical_path(abs_path) do
+        {:ok, path} -> path
+        {:error, _reason} -> Path.expand(abs_path)
+      end
+
+    Pins.pinned?(pins, canonical) or Pins.pinned?(pins, abs_path)
+  end
+
+  @spec home_chat_meta(State.t(), Launchpad.t(), String.t(), TaskEntry.t(), String.t() | nil) ::
+          map()
+  defp home_chat_meta(state, home, conv_id, %TaskEntry{} = entry, conv_root) do
+    cross? = home_chat_cross_project?(state, home, conv_root)
+
+    project =
+      if is_binary(conv_root) and conv_root != "", do: Path.basename(conv_root), else: "Scratch"
+
+    %{
+      key: "session:#{conv_id}",
+      session_id: conv_id,
+      pid: entry.pid,
+      title: TaskEntry.title(entry),
+      project: project,
+      project_path: conv_root,
+      cross_project?: cross?,
+      archived?: home_chat_archived?(conv_id),
+      unreviewed?: TaskEntry.state(entry) == :done and not cross?
+    }
+  end
+
+  @spec home_chat_cross_project?(State.t(), Launchpad.t(), String.t() | nil) :: boolean()
+  defp home_chat_cross_project?(_state, _home, nil), do: false
+  defp home_chat_cross_project?(_state, _home, ""), do: false
+
+  defp home_chat_cross_project?(state, %Launchpad{root: home_root}, conv_root)
+       when is_binary(conv_root) do
+    active_root = home_root || state.workspace.file_tree.project_root
+
+    case {canonical_home_root(active_root), canonical_home_root(conv_root)} do
+      {nil, _conv} -> true
+      {active, conv} -> active != conv
+    end
+  end
+
+  @spec canonical_home_root(String.t() | nil) :: String.t() | nil
+  defp canonical_home_root(root) when is_binary(root) and root != "" do
+    case Root.canonical_path(root) do
+      {:ok, canonical} -> canonical
+      {:error, _reason} -> Path.expand(root)
+    end
+  end
+
+  defp canonical_home_root(_root), do: nil
+
+  @spec home_chat_archived?(String.t()) :: boolean()
+  defp home_chat_archived?(conv_id) when is_binary(conv_id) do
+    SessionsSidebarBuilder.load_saved_sessions()
+    |> Enum.any?(fn meta ->
+      Map.get(meta, :id) == conv_id and Map.get(meta, :archived?) == true
+    end)
+  end
 end

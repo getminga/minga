@@ -11,6 +11,7 @@ defmodule MingaEditor.Commands.DiagnosticsPickerTest do
   alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
+  alias MingaEditor.UI.Picker.Item.Status
   alias MingaEditor.UI.Picker.Sources.Diagnostics, as: DiagnosticsSource
 
   @tag :tmp_dir
@@ -60,12 +61,46 @@ defmodule MingaEditor.Commands.DiagnosticsPickerTest do
     assert picker_ui.source == DiagnosticsSource
 
     assert picker_ui.picker.items == [
-             %Item{id: {buffer, 1, 4}, label: "I 2:5  code point"},
-             %Item{id: {buffer, 1, 4}, label: "W 2:5  code units"},
-             %Item{id: {buffer, 1, 4}, label: "E 2:5  bytes (expert)"},
-             %Item{id: {buffer, 5, 0}, label: "H 6:1  no line text"},
-             %Item{id: {buffer, 5, 3}, label: "I 6:4  raw byte column"}
+             %Item{
+               id: {buffer, 1, 4},
+               label: "code point",
+               description: "2:5",
+               status: Status.new(:neutral, "info"),
+               search_text: "2:5 info"
+             },
+             %Item{
+               id: {buffer, 1, 4},
+               label: "code units",
+               description: "2:5",
+               status: Status.new(:warn, "warn"),
+               search_text: "2:5 warning warn"
+             },
+             %Item{
+               id: {buffer, 1, 4},
+               label: "bytes",
+               description: "2:5 · expert",
+               status: Status.new(:error, "error"),
+               search_text: "2:5 expert error"
+             },
+             %Item{
+               id: {buffer, 5, 0},
+               label: "no line text",
+               description: "6:1",
+               status: Status.new(:neutral, "hint"),
+               search_text: "6:1 hint"
+             },
+             %Item{
+               id: {buffer, 5, 3},
+               label: "raw byte column",
+               description: "6:4",
+               status: Status.new(:neutral, "info"),
+               search_text: "6:4 info"
+             }
            ]
+
+    assert DiagnosticsSource.row_layout() == :aligned_rail
+    assert DiagnosticsSource.label_style() == :proportional
+    assert DiagnosticsSource.confirm_word() == "jump"
   end
 
   @tag :tmp_dir

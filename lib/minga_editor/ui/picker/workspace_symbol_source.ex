@@ -33,6 +33,22 @@ defmodule MingaEditor.UI.Picker.WorkspaceSymbolSource do
   def opens_in_window?, do: true
 
   @impl true
+  @spec row_layout() :: MingaEditor.UI.Picker.Source.row_layout()
+  def row_layout, do: :aligned_rail
+
+  @impl true
+  @spec label_style() :: MingaEditor.UI.Picker.Source.label_style()
+  def label_style, do: :monospaced
+
+  @impl true
+  @spec placeholder() :: String.t()
+  def placeholder, do: "Filter workspace symbols…"
+
+  @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "jump"
+
+  @impl true
   @spec preview?() :: boolean()
   def preview?, do: true
 
@@ -129,6 +145,10 @@ defmodule MingaEditor.UI.Picker.WorkspaceSymbolSource do
 
   def on_action(_action, _item, state), do: state
 
+  @impl true
+  @spec action_disposition(term(), Item.t()) :: Source.action_disposition()
+  def action_disposition(action, item), do: LocationSource.action_disposition(action, item)
+
   # ── Private ────────────────────────────────────────────────────────────────
 
   @spec format_symbol(map(), PositionEncoding.encoding()) :: Item.t()
@@ -143,23 +163,19 @@ defmodule MingaEditor.UI.Picker.WorkspaceSymbolSource do
 
     name = sym["name"]
     kind = symbol_kind_icon(sym["kind"])
+    kind_label = symbol_kind_label(sym["kind"])
     container = Map.get(sym, "containerName", "")
 
     label = "#{kind} #{name}"
     display_path = shorten_path(path)
     line_num = line + 1
 
-    description =
-      if container != "" do
-        "#{container}  #{display_path}:#{line_num}"
-      else
-        "#{display_path}:#{line_num}"
-      end
-
     %Item{
       id: {path, line, col},
       label: label,
-      description: description,
+      description: "#{display_path}:#{line_num}",
+      annotation: kind_label,
+      search_text: container,
       meta: %{lsp_encoding: encoding}
     }
   end
@@ -207,4 +223,20 @@ defmodule MingaEditor.UI.Picker.WorkspaceSymbolSource do
   defp symbol_kind_icon(14), do: ""
   defp symbol_kind_icon(23), do: ""
   defp symbol_kind_icon(_), do: "󰊕"
+
+  @spec symbol_kind_label(non_neg_integer() | nil) :: String.t()
+  defp symbol_kind_label(1), do: "file"
+  defp symbol_kind_label(2), do: "module"
+  defp symbol_kind_label(3), do: "namespace"
+  defp symbol_kind_label(5), do: "class"
+  defp symbol_kind_label(6), do: "method"
+  defp symbol_kind_label(8), do: "field"
+  defp symbol_kind_label(9), do: "constructor"
+  defp symbol_kind_label(10), do: "enum"
+  defp symbol_kind_label(11), do: "interface"
+  defp symbol_kind_label(12), do: "function"
+  defp symbol_kind_label(13), do: "variable"
+  defp symbol_kind_label(14), do: "constant"
+  defp symbol_kind_label(23), do: "struct"
+  defp symbol_kind_label(_), do: "symbol"
 end

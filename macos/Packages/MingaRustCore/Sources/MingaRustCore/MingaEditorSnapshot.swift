@@ -101,17 +101,6 @@ public final class MingaEditorSnapshot: @unchecked Sendable {
         return list(count, CMingaMacosCore.MingaWindowAnnotation(), { minga_editor_snapshot_annotation(handle, windowID, $0, &$1) }, MingaWindowAnnotation.init)
     }
 
-    /// The source-line shifts `windowID`'s last row splice made, for rebasing a pending scroll line.
-    public func sourceLineShifts(windowID: UInt16) -> [MingaSourceLineShift] {
-        let count = window(id: windowID)?.sourceLineShiftCount ?? 0
-        return list(count, CMingaMacosCore.MingaSourceLineShift(), { minga_editor_snapshot_source_line_shift(handle, windowID, $0, &$1) }) {
-            MingaSourceLineShift(
-                startLine: $0.start_line, deletedLines: $0.deleted_lines, insertedLines: $0.inserted_lines,
-                previousLastTextLine: $0.previous_last_text_line, newLastTextLine: $0.new_last_text_line
-            )
-        }
-    }
-
     // MARK: Rows
 
     /// Reads store row `index` of `windowID` (hidden rows included) in place. The buffer points into the snapshot's own row text and must not escape `body`.
@@ -380,7 +369,6 @@ public struct MingaEditorWindow: Sendable, Equatable {
     public let diagnosticCount: Int
     public let documentHighlightCount: Int
     public let annotationCount: Int
-    public let sourceLineShiftCount: Int
 
     init(_ raw: CMingaMacosCore.MingaEditorWindow) {
         windowID = raw.window_id
@@ -406,7 +394,6 @@ public struct MingaEditorWindow: Sendable, Equatable {
         diagnosticCount = raw.diagnostic_count
         documentHighlightCount = raw.document_highlight_count
         annotationCount = raw.annotation_count
-        sourceLineShiftCount = raw.source_line_shift_count
     }
 }
 
@@ -555,15 +542,6 @@ public struct MingaInlineObject: Sendable, Equatable {
     public let objectID: UInt32
     public let label: String
     public let accessibilityLabel: String
-}
-
-/// One source-line shift a row splice made.
-public struct MingaSourceLineShift: Sendable, Equatable {
-    public let startLine: UInt32
-    public let deletedLines: UInt32
-    public let insertedLines: UInt32
-    public let previousLastTextLine: UInt32
-    public let newLastTextLine: UInt32
 }
 
 /// What the last `gui_resident_semantics` left for a resident window. Rows are store indices.

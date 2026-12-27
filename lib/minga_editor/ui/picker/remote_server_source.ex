@@ -11,10 +11,19 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
   alias MingaEditor.UI.Picker.Item.Status
+  alias MingaEditor.UI.Picker.Source
 
   @impl true
   @spec title() :: String.t()
   def title, do: "Start agent"
+
+  @impl true
+  @spec row_layout() :: Source.row_layout()
+  def row_layout, do: :aligned_rail
+
+  @impl true
+  @spec label_style() :: Source.label_style()
+  def label_style, do: :proportional
 
   @impl true
   @spec confirm_word() :: String.t()
@@ -105,6 +114,11 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
 
   def on_action(_action, _item, state), do: state
 
+  @impl true
+  @spec action_disposition(term(), Item.t()) :: Source.action_disposition()
+  def action_disposition(:upgrade, _item), do: :stay_open
+  def action_disposition(_action, _item), do: :close
+
   @spec picker_context(Context.t()) :: map()
   defp picker_context(%Context{picker_ui: %{context: context}}) when is_map(context), do: context
   defp picker_context(%Context{}), do: %{}
@@ -120,32 +134,35 @@ defmodule MingaEditor.UI.Picker.RemoteServerSource do
 
   @spec remote_item(term(), String.t(), node(), atom(), Context.t()) :: Item.t()
   defp remote_item(id, name, node, status, ctx) do
+    {chip, search_text} = remote_status(name, status, ctx)
+
     %Item{
       id: id,
       label: name,
       description: Atom.to_string(node),
-      status: remote_status(name, status, ctx),
+      status: chip,
+      search_text: search_text,
       meta: %{status: status}
     }
   end
 
-  @spec remote_status(String.t(), atom(), Context.t()) :: Status.t() | nil
+  @spec remote_status(String.t(), atom(), Context.t()) :: {Status.t() | nil, String.t()}
   defp remote_status(_name, :upgrade_required, _ctx) do
-    Status.new(:error, "upgrade required")
+    {Status.new(:error, "upgrade"), "upgrade required"}
   end
 
   defp remote_status(name, :connected, %Context{} = ctx) do
     cond do
       Map.has_key?(ctx.remote_upgrade_required, name) ->
-        Status.new(:error, "upgrade required")
+        {Status.new(:error, "upgrade"), "upgrade required"}
 
       match?(%{lagging?: true}, Map.get(ctx.remote_versions, name)) ->
-        Status.new(:warn, "update available")
+        {Status.new(:warn, "update"), "update available"}
 
       true ->
-        nil
+        {nil, ""}
     end
   end
 
-  defp remote_status(_name, _status, _ctx), do: nil
+  defp remote_status(_name, _status, _ctx), do: {nil, ""}
 end

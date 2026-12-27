@@ -34,6 +34,10 @@ defmodule MingaEditor.UI.Picker.DirectorySource do
   def opens_in_window?, do: true
 
   @impl true
+  @spec label_style() :: MingaEditor.UI.Picker.Source.label_style()
+  def label_style, do: :monospaced
+
+  @impl true
   @spec async?() :: boolean()
   def async?, do: true
 
@@ -423,6 +427,13 @@ defmodule MingaEditor.UI.Picker.DirectorySource do
   end
 
   def on_action(_action, _item, state), do: state
+
+  @impl true
+  @spec action_disposition(term(), Item.t()) :: MingaEditor.UI.Picker.Source.action_disposition()
+  def action_disposition(action, _item) when action in [:copy_path, :copy_relative, :reveal],
+    do: :stay_open
+
+  def action_disposition(_action, _item), do: :close
 
   @spec create_file(MingaEditor.State.t(), String.t()) :: MingaEditor.State.t()
   defp create_file(state, path) do

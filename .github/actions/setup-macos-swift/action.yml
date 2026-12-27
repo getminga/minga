@@ -32,12 +32,6 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Download the Swift sources verified by Test (Elixir)
-      uses: actions/download-artifact@v4
-      with:
-        name: swift-protocol-${{ github.sha }}
-        path: macos/Packages/MingaProtocol/Sources/MingaProtocol
-
     - name: Install pinned XcodeGen
       shell: bash
       run: scripts/install_xcodegen "$RUNNER_TEMP/xcodegen" >> "$GITHUB_PATH"

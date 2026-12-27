@@ -18,7 +18,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.Shell.Traditional.HoverPopupWorkflow
   alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.McpSetupDrawerWorkflow
   alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.ModelineInspection
   alias MingaEditor.Shell.Traditional.Observatory, as: ObservatoryState
@@ -276,6 +278,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
       {"visit", row} when row > 0 ->
         DiagnosticsDrawerWorkflow.click(state, offer, {:visit, row})
 
+      {"act_menu", row} when row > 0 ->
+        DiagnosticsDrawerWorkflow.click(state, offer, {:act_menu, row})
+
       {"lsp_restart", 0} ->
         DiagnosticsDrawerWorkflow.click(state, offer, {:remedy, :lsp_restart})
 
@@ -293,14 +298,13 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp dispatch_action(state, {:surface_action, 1, offer, action_id, row_id}) do
     case {action_id, row_id} do
       {"close", 0} ->
-        MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow.click(state, offer, :close)
+        QuickfixDrawerWorkflow.click(state, offer, :close)
 
       {"visit", row} when row > 0 ->
-        MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow.click(
-          state,
-          offer,
-          {:visit, row - 1}
-        )
+        QuickfixDrawerWorkflow.click(state, offer, {:visit, row - 1})
+
+      {"act_menu", row} when row > 0 ->
+        QuickfixDrawerWorkflow.click(state, offer, {:act_menu, row - 1})
 
       _unknown ->
         state
@@ -341,6 +345,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
       ToolsDrawerWorkflow.shown(state) != nil ->
         ToolsDrawerWorkflow.click(state, offer, action_id, row_id)
 
+      McpSetupDrawerWorkflow.shown(state) != nil ->
+        McpSetupDrawerWorkflow.click(state, offer, action_id, row_id)
+
       true ->
         case {action_id, row_id} do
           {"close", 0} ->
@@ -362,7 +369,16 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
          state,
          {:surface_action_payload, 3, offer, action_id, row_id, aux_id, payload}
        ) do
-    ToolsDrawerWorkflow.payload(state, offer, action_id, row_id, aux_id, payload)
+    cond do
+      ToolsDrawerWorkflow.shown(state) != nil ->
+        ToolsDrawerWorkflow.payload(state, offer, action_id, row_id, aux_id, payload)
+
+      McpSetupDrawerWorkflow.shown(state) != nil ->
+        McpSetupDrawerWorkflow.payload(state, offer, action_id, row_id, aux_id, payload)
+
+      true ->
+        state
+    end
   end
 
   defp dispatch_action(state, {:surface_action, 4, offer, action_id, row_id}) do
@@ -545,6 +561,18 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
        when aux_id in 0..0xFFFF_FFFF do
     if EmptyStateBuilder.home_actionable?(state) do
       Commands.Launchpad.change_composer(state, text, aux_id)
+    else
+      state
+    end
+  end
+
+  defp dispatch_action(
+         state,
+         {:surface_action_payload, 192, 1, "act_menu", 0, 0, item_id}
+       )
+       when byte_size(item_id) > 0 do
+    if EmptyStateBuilder.home_actionable?(state) do
+      Commands.Launchpad.open_act_menu(state, item_id)
     else
       state
     end
@@ -1948,6 +1976,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp output_surface_action(action_id, 0), do: Map.get(@output_unit_actions, action_id)
   defp output_surface_action("visit", row) when row > 0, do: {:visit, row}
   defp output_surface_action("select", row) when row > 0, do: {:select, row}
+  defp output_surface_action("act_menu", row) when row > 0, do: {:act_menu, row}
   defp output_surface_action("toggle_level", index) when index in 0..3, do: {:toggle_level, index}
 
   defp output_surface_action("toggle_subsystem", index) when index in 0..7,

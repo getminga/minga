@@ -1751,8 +1751,20 @@ defmodule MingaEditor.PickerUI do
          action,
          item
        ) do
-    next = state |> restore_picker_origin() |> close()
-    Source.on_action(source, action, item, next, owner)
+    case Source.action_disposition(source, action, item, owner) do
+      :stay_open ->
+        Source.on_action(source, action, item, state, owner)
+
+      :refresh ->
+        state
+        |> then(&Source.on_action(source, action, item, &1, owner))
+        |> refresh_items()
+        |> maybe_preview_selection()
+
+      :close ->
+        next = state |> restore_picker_origin() |> close()
+        Source.on_action(source, action, item, next, owner)
+    end
   end
 
   @spec type_printable_char(EditorState.t(), PickerState.t(), String.t()) :: EditorState.t()
@@ -2363,19 +2375,35 @@ defmodule MingaEditor.PickerUI do
     if Source.async?(source, callback_source) do
       refresh_async_items(state, source, callback_source)
     else
-      ctx = Context.from_editor_state(state)
-      title = Source.title(source, callback_source, fn -> ctx end)
-
-      refreshed =
-        picker
-        |> Picker.replace_items(Source.candidates(source, ctx, callback_source))
-        |> Picker.retitle(title)
-
-      update_picker(state, &PickerState.update_picker(&1, refreshed))
+      refresh_sync_items(state, picker, source, callback_source)
     end
   end
 
   def refresh_items(state), do: state
+
+  @spec refresh_sync_items(state(), Picker.t(), module(), PickerState.callback_source()) ::
+          state()
+  defp refresh_sync_items(state, picker, source, callback_source) do
+    ctx = Context.from_editor_state(state)
+    title = Source.title(source, callback_source, fn -> ctx end)
+
+    refreshed =
+      picker
+      |> Picker.replace_items(Source.candidates(source, ctx, callback_source))
+      |> Picker.retitle(title)
+
+    updated =
+      state
+      |> picker_state()
+      |> PickerState.update_picker(refreshed)
+      |> offer_fallback_when_empty()
+
+    if updated.picker.items == [] and updated.picker.empty == nil do
+      close(state)
+    else
+      update_picker(state, fn _current -> updated end)
+    end
+  end
 
   @doc "Refreshes the open picker only when its active source matches `source_module`."
   @spec refresh_source(state(), module()) :: state()
@@ -2765,6 +2793,8 @@ defmodule MingaEditor.PickerUI do
       state
     end
   end
+
+  defp maybe_preview_selection(state), do: state
 
   @spec initial_query(module(), term()) :: String.t()
   defp initial_query(DirectorySource, %FilesystemContext{query: query}), do: query.text

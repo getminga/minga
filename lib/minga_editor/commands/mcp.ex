@@ -8,12 +8,11 @@ defmodule MingaEditor.Commands.MCP do
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Effects.McpSetup, as: McpSetupEffect
   alias MingaEditor.MCP.Server
-  alias MingaEditor.PickerUI
   alias MingaEditor.Session.State, as: SessionWorkspace
+  alias MingaEditor.Shell.Traditional.McpSetupDrawerWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Session, as: SessionState
-  alias MingaEditor.UI.Picker.Sources.McpSetup, as: McpSetupSource
 
   @type state :: EditorState.t()
 
@@ -42,7 +41,7 @@ defmodule MingaEditor.Commands.MCP do
   end
 
   def execute(%EditorState{} = state, :mcp_setup) do
-    PickerUI.open(state, McpSetupSource)
+    McpSetupDrawerWorkflow.open(state)
   end
 
   def execute(%EditorState{} = state, :mcp_doctor) do

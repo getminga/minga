@@ -16,7 +16,10 @@ use minga_model::model::{Font, Theme};
 use minga_model::{Committed, Frame, FrameEnd};
 pub use minga_model::{MAX_FRAME_COMMANDS, MAX_STAGING_BYTES, MAX_WINDOW_ROWS};
 use minga_wire::Command;
-use minga_wire::generated::enums::{AgentQueueAction, FrameRejectionReason, StructuredListSurface};
+use minga_wire::generated::enums::{
+    AgentQueueAction, FrameRejectionReason, GuiPickerLabelStyle, GuiPickerRowLayout,
+    StructuredListSurface,
+};
 use minga_wire::generated::messages::{
     GuiActMenu, GuiAgentChatPaneTarget, GuiAgentQueue, GuiCompletion, GuiExtensionOverlay,
     GuiFocusOwner, GuiGutter, GuiGutterSep, GuiGutterWindow, GuiNewProjectModal, GuiOnboarding,
@@ -122,8 +125,11 @@ pub struct WindowChrome {
     pub minga_cursors: Arc<[PaneMingaCursor]>,
 }
 
+/// Default filter placeholder when section `0x0B` (`picker_presentation`) is omitted.
+pub const DEFAULT_PICKER_PLACEHOLDER: &str = "Filter…";
+
 /// The committed picker payload retained across deltas until closed or replaced by a keyframe.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PickerChrome {
     pub header: GuiPickerHeader,
     pub query: GuiPickerQuery,
@@ -135,6 +141,29 @@ pub struct PickerChrome {
     pub enter_selects: bool,
     pub hints: Vec<KeyHint>,
     pub selected_item_id: u32,
+    pub row_layout: GuiPickerRowLayout,
+    pub label_style: GuiPickerLabelStyle,
+    pub placeholder: Vec<u8>,
+}
+
+impl Default for PickerChrome {
+    fn default() -> Self {
+        Self {
+            header: GuiPickerHeader::default(),
+            query: GuiPickerQuery::default(),
+            items: Vec::new(),
+            mode_prefix: Vec::new(),
+            load_status: GuiPickerLoadStatus::default(),
+            empty: None,
+            keys: Vec::new(),
+            enter_selects: false,
+            hints: Vec::new(),
+            selected_item_id: 0,
+            row_layout: GuiPickerRowLayout::Inline,
+            label_style: GuiPickerLabelStyle::Proportional,
+            placeholder: DEFAULT_PICKER_PLACEHOLDER.as_bytes().to_vec(),
+        }
+    }
 }
 
 /// The committed completion popup, with the selection merged into it since its `gui_completion` command.
@@ -921,6 +950,23 @@ impl Chrome {
                             .clone()
                             .or_else(|| picker.empty.as_ref().map(|e| e.hints.clone()))
                             .unwrap_or_default();
+                        let (row_layout, label_style, placeholder) =
+                            match picker.picker_presentation.as_ref() {
+                                Some(presentation) => (
+                                    presentation.row_layout,
+                                    presentation.label_style,
+                                    if presentation.placeholder.is_empty() {
+                                        DEFAULT_PICKER_PLACEHOLDER.as_bytes().to_vec()
+                                    } else {
+                                        presentation.placeholder.clone()
+                                    },
+                                ),
+                                None => (
+                                    GuiPickerRowLayout::Inline,
+                                    GuiPickerLabelStyle::Proportional,
+                                    DEFAULT_PICKER_PLACEHOLDER.as_bytes().to_vec(),
+                                ),
+                            };
                         chrome.open.insert(SurfaceKind::Picker, true);
                         chrome.picker = Some(Arc::new(PickerChrome {
                             header,
@@ -939,6 +985,9 @@ impl Chrome {
                                 .is_some_and(|e| e.selects != 0),
                             hints,
                             selected_item_id,
+                            row_layout,
+                            label_style,
+                            placeholder,
                         }));
                         chrome.picker_command = Some(Arc::new(()));
                     }

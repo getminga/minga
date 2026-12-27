@@ -60,6 +60,23 @@ fn find_descendant<T: IsA<gtk::Widget>>(root: &gtk::Widget) -> Option<T> {
     find_descendant_matching(root, &|_| true)
 }
 
+fn collect_descendants_matching<T: IsA<gtk::Widget>>(
+    root: &gtk::Widget,
+    pred: &impl Fn(&T) -> bool,
+    out: &mut Vec<T>,
+) {
+    if let Ok(typed) = root.clone().downcast::<T>()
+        && pred(&typed)
+    {
+        out.push(typed);
+    }
+    let mut child = root.first_child();
+    while let Some(c) = child {
+        collect_descendants_matching::<T>(&c, pred, out);
+        child = c.next_sibling();
+    }
+}
+
 fn find_descendant_matching<T: IsA<gtk::Widget>>(
     root: &gtk::Widget,
     pred: &impl Fn(&T) -> bool,
@@ -669,5 +686,161 @@ fn child() {
             action_id: b"pick_model".to_vec(),
             row_id: 0,
         }]
+    );
+
+    // 7. Actionable Home rows (project, file, chat) each expose a separately accessible
+    // "Show actions" button for Orca/AT-SPI that emits surface_action_payload (192, "act_menu", item_id),
+    // while quick-action buttons and All sessions do not.
+    sent_actions.borrow_mut().clear();
+    let mut outside_act_home = home_payload(b"");
+    outside_act_home.place = 0;
+    outside_act_home.composer_focused = 0;
+    outside_act_home.focused_id = b"project-1".to_vec();
+    outside_act_home.sections = vec![
+        EmptyStateSection {
+            section_id: SectionId::NextActions,
+            title: b"Next".to_vec(),
+            empty: Vec::new(),
+            active_count: 0,
+            items: vec![EmptyStateItem {
+                kind: ItemKind::Action,
+                id: b"action-project_new".to_vec(),
+                label: b"New project".to_vec(),
+                ..EmptyStateItem::default()
+            }],
+        },
+        EmptyStateSection {
+            section_id: SectionId::RecentProjects,
+            title: b"Recent projects".to_vec(),
+            empty: Vec::new(),
+            active_count: 0,
+            items: vec![EmptyStateItem {
+                kind: ItemKind::Project,
+                id: b"project-1".to_vec(),
+                label: b"minga".to_vec(),
+                detail: b"~/code/minga".to_vec(),
+                ..EmptyStateItem::default()
+            }],
+        },
+        EmptyStateSection {
+            section_id: SectionId::RecentChats,
+            title: b"Recent chats".to_vec(),
+            empty: Vec::new(),
+            active_count: 1,
+            items: vec![
+                EmptyStateItem {
+                    kind: ItemKind::RecentChat,
+                    id: b"task-chat-1".to_vec(),
+                    label: b"Fix parser".to_vec(),
+                    group: 1,
+                    ..EmptyStateItem::default()
+                },
+                EmptyStateItem {
+                    kind: ItemKind::Action,
+                    id: b"action-agent_session_history".to_vec(),
+                    label: b"All sessions".to_vec(),
+                    ..EmptyStateItem::default()
+                },
+            ],
+        },
+    ];
+    let chrome = stage_home(&mut model, &chrome, 7, outside_act_home);
+    surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+
+    let mut action_btns = Vec::new();
+    collect_descendants_matching::<gtk::Button>(
+        &root,
+        &|b| b.has_css_class("minga-home-row-actions-btn"),
+        &mut action_btns,
+    );
+    assert_eq!(
+        action_btns.len(),
+        2,
+        "only project-1 and task-chat-1 should expose Show actions buttons (not action-project_new or All sessions)"
+    );
+    for btn in &action_btns {
+        assert_eq!(btn.tooltip_text().as_deref(), Some("Show actions"));
+        btn.emit_clicked();
+    }
+    pump_until("act_menu actions from Show actions buttons", || {
+        sent_actions.borrow().len() == 2
+    });
+    assert_eq!(
+        sent_actions.borrow().as_slice(),
+        &[
+            GuiAction::SurfaceActionPayload {
+                surface_id: SURFACE_EMPTY_STATE,
+                offer: SINGLETON_OFFER,
+                action_id: b"act_menu".to_vec(),
+                row_id: 0,
+                aux_id: 0,
+                payload: b"project-1".to_vec(),
+            },
+            GuiAction::SurfaceActionPayload {
+                surface_id: SURFACE_EMPTY_STATE,
+                offer: SINGLETON_OFFER,
+                action_id: b"act_menu".to_vec(),
+                row_id: 0,
+                aux_id: 0,
+                payload: b"task-chat-1".to_vec(),
+            },
+        ]
+    );
+
+    // Recent file rows on Project Home also expose "Show actions" and keep primary click intact.
+    sent_actions.borrow_mut().clear();
+    let mut file_act_home = home_payload(b"");
+    file_act_home.place = 1;
+    file_act_home.composer_focused = 0;
+    file_act_home.focused_id = b"recent-1".to_vec();
+    file_act_home.sections = vec![EmptyStateSection {
+        section_id: SectionId::RecentFiles,
+        title: b"Recent files".to_vec(),
+        empty: Vec::new(),
+        active_count: 0,
+        items: vec![EmptyStateItem {
+            kind: ItemKind::RecentFile,
+            id: b"recent-1".to_vec(),
+            label: b"a.ex".to_vec(),
+            detail: b"lib".to_vec(),
+            ..EmptyStateItem::default()
+        }],
+    }];
+    let chrome = stage_home(&mut model, &chrome, 8, file_act_home);
+    surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+
+    let file_show_actions = find_descendant_matching::<gtk::Button>(&root, &|b| {
+        b.has_css_class("minga-home-row-actions-btn")
+    })
+    .expect("recent-1 exposes Show actions button");
+    file_show_actions.emit_clicked();
+    let file_primary_btn =
+        find_descendant_matching::<gtk::Button>(&root, &|b| b.has_css_class("minga-home-row"))
+            .expect("recent-1 primary row button remains clickable");
+    file_primary_btn.emit_clicked();
+    pump_until("file Show actions and primary click", || {
+        sent_actions.borrow().len() == 2
+    });
+    assert_eq!(
+        sent_actions.borrow().as_slice(),
+        &[
+            GuiAction::SurfaceActionPayload {
+                surface_id: SURFACE_EMPTY_STATE,
+                offer: SINGLETON_OFFER,
+                action_id: b"act_menu".to_vec(),
+                row_id: 0,
+                aux_id: 0,
+                payload: b"recent-1".to_vec(),
+            },
+            GuiAction::EmptyStateActivate {
+                item_id: b"recent-1".to_vec(),
+            },
+        ]
     );
 }

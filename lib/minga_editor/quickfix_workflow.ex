@@ -4,6 +4,7 @@ defmodule MingaEditor.QuickfixWorkflow do
   alias Minga.Buffer
   alias Minga.Command.Parser
   alias MingaEditor.Commands.BufferManagement
+  alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.Input.Ordered
   alias MingaEditor.KeyDispatch
   alias MingaEditor.Layout
@@ -46,8 +47,9 @@ defmodule MingaEditor.QuickfixWorkflow do
 
   A list that was replaced since the caller saw it returns `:stale` and moves nothing. `:error` means the location was unavailable; the state then carries the notice that says so.
   """
-  @spec jump(State.t(), Quickfix.id(), non_neg_integer()) :: {:ok | :error, State.t()} | :stale
-  def jump(state, id, index) do
+  @spec jump(State.t(), Quickfix.id(), non_neg_integer(), keyword()) ::
+          {:ok | :error, State.t()} | :stale
+  def jump(state, id, index, opts \\ []) do
     case Quickfix.select(state.interaction.quickfix, id, index) do
       :stale ->
         :stale
@@ -55,7 +57,7 @@ defmodule MingaEditor.QuickfixWorkflow do
       {entry, list} ->
         state
         |> State.put_quickfix(list)
-        |> visit(entry)
+        |> visit(entry, opts)
         |> clear_quickfix_selection()
         |> announced()
     end
@@ -153,8 +155,10 @@ defmodule MingaEditor.QuickfixWorkflow do
   @spec normal_at_item({:normal, :whole_buffer, String.t()}) :: Parser.parsed()
   defp normal_at_item({:normal, :whole_buffer, keys}), do: {:normal, :current_line, keys}
 
-  @spec visit(State.t(), Quickfix.entry()) :: {:ok | :error, State.t()}
-  defp visit(state, {_path, _, {:review_unit, buffer, unit, _target}}) do
+  @spec visit(State.t(), Quickfix.entry(), keyword()) :: {:ok | :error, State.t()}
+  defp visit(state, entry, opts \\ [])
+
+  defp visit(state, {_path, _, {:review_unit, buffer, unit, _target}}, _opts) do
     window_id =
       case TaskReviewWorkflow.focused(state) do
         {_, {_, _, parent}} -> parent
@@ -164,7 +168,7 @@ defmodule MingaEditor.QuickfixWorkflow do
     visit_unit(state, window_id, buffer, unit)
   end
 
-  defp visit(state, {path, _position, {kind, _target}} = entry)
+  defp visit(state, {path, _position, {kind, _target}} = entry, _opts)
        when kind in [:captured_file, :picker_file] do
     visit_file_path(state, path, fn ->
       case ResultListWorkflow.open_location(state, entry) do
@@ -174,8 +178,12 @@ defmodule MingaEditor.QuickfixWorkflow do
     end)
   end
 
-  defp visit(state, {path, position, :file}) do
-    visit_file_path(state, path, fn -> visit_plain_file(state, path, position) end)
+  defp visit(state, {path, position, :file}, opts) do
+    in_focused_window? = Keyword.get(opts, :in_focused_window?, false)
+
+    visit_file_path(state, path, fn ->
+      visit_plain_file(state, path, position, in_focused_window?)
+    end)
   end
 
   @spec visit_file_path(State.t(), Path.t(), (-> {:ok | :error, State.t()})) ::
@@ -184,9 +192,13 @@ defmodule MingaEditor.QuickfixWorkflow do
     if InFileReview.rejecting_path?(state, path), do: {:error, state}, else: visit.()
   end
 
-  @spec visit_plain_file(State.t(), Path.t(), Buffer.position()) :: {:ok | :error, State.t()}
-  defp visit_plain_file(state, path, position) do
-    opened = BufferManagement.execute(state, {:execute_ex_command, {:edit, path}})
+  @spec visit_plain_file(State.t(), Path.t(), Buffer.position(), boolean()) ::
+          {:ok | :error, State.t()}
+  defp visit_plain_file(state, path, position, in_focused_window?) do
+    opened =
+      if in_focused_window?,
+        do: BufferRegistry.open_path_in_focused_window(state, path),
+        else: BufferManagement.execute(state, {:execute_ex_command, {:edit, path}})
 
     with buffer when is_pid(buffer) <- opened.workspace.buffers.active,
          false <- InFileReview.rejecting_buffer?(opened, buffer),

@@ -4781,7 +4781,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert Session.working_folder(session) == {:project, canon_source}
 
-      # Case 2: Delayed commit succeeds right after the caller times out; probe reconciles it as {:ok, ...}.
+      # Case 2: The commit succeeds without a reply, so the caller recovers it through the snapshot.
       delayed_target = Path.join(dir, "delayed-commit-target")
 
       delayed_shim =
