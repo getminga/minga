@@ -1299,6 +1299,10 @@ defmodule MingaEditor.Agent.SlashCommand do
     end
   end
 
+  @doc "Starts manual OAuth sign-in on the active remote session (keeping direct remote sign-in available)."
+  @spec execute_remote_manual_login(state()) :: state()
+  def execute_remote_manual_login(state), do: start_manual_oauth_flow(state)
+
   @spec start_manual_oauth_flow(state()) :: state()
   defp start_manual_oauth_flow(state) do
     case MingaEditor.State.Conversations.session(state) do

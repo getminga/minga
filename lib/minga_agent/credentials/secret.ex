@@ -154,6 +154,25 @@ defmodule MingaAgent.Credentials.Secret do
 
   def persist_api_key(_secret, _provider, _opts), do: {:error, :invalid_secret}
 
+  @doc "Opens sealed API-key material only to pass a single-line JSON payload to a guarded transport callback, without returning the secret."
+  @spec with_api_key_payload(t(), String.t(), (String.t() -> result)) ::
+          result | {:error, :invalid_secret}
+        when result: var
+  def with_api_key_payload(%__MODULE__{material: key}, provider, transport_fun)
+      when is_binary(key) and byte_size(key) > 0 and is_binary(provider) and
+             is_function(transport_fun, 1) do
+    if is_binary(Credentials.env_var_for(provider)) and String.valid?(key) and
+         String.trim(key) != "" and :binary.match(key, [<<0>>, "\r", "\n"]) == :nomatch do
+      Process.flag(:sensitive, true)
+      payload_line = JSON.encode!(%{provider: provider, key: key}) <> "\n"
+      transport_fun.(payload_line)
+    else
+      {:error, :invalid_secret}
+    end
+  end
+
+  def with_api_key_payload(_secret, _provider, _transport_fun), do: {:error, :invalid_secret}
+
   @doc "Opens sealed redirect text only for completion of an owned OAuth flow."
   @spec complete_manual_oauth(t(), String.t(), keyword()) :: OAuth.Flow.connection_result()
   def complete_manual_oauth(%__MODULE__{material: redirect}, flow_ref, opts)

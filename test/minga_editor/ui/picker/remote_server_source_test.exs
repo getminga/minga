@@ -84,6 +84,8 @@ defmodule MingaEditor.UI.Picker.RemoteServerSourceTest do
              meta: %{status: :connected}
            }) == [
              {"Start agent session", :start_agent},
+             {"Send provider credentials…", :send_credentials},
+             {"Remove remote provider credential…", :remove_credentials},
              {"Inspect remote messages", :messages},
              {"Upgrade remote host", :upgrade}
            ]
@@ -93,7 +95,9 @@ defmodule MingaEditor.UI.Picker.RemoteServerSourceTest do
              label: "old-box",
              meta: %{status: :upgrade_required}
            }) == [
-             {"Upgrade remote host", :upgrade}
+             {"Upgrade remote host", :upgrade},
+             {"Send provider credentials…", :send_credentials},
+             {"Remove remote provider credential…", :remove_credentials}
            ]
   end
 

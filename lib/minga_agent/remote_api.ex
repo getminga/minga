@@ -14,7 +14,9 @@ defmodule MingaAgent.RemoteAPI do
   alias Minga.Log.MessagesBuffer
   alias Minga.Project
   alias Minga.UserPaths
+  alias MingaAgent.Credentials
   alias MingaAgent.EventLog
+  alias MingaAgent.ModelDiscovery
   alias MingaAgent.OAuth.Flow, as: OAuthFlow
   alias MingaAgent.RemoteAPI.AttachResult
   alias MingaAgent.RemoteAPI.LogSubscriber
@@ -356,6 +358,30 @@ defmodule MingaAgent.RemoteAPI do
     with :ok <- authorize_driver(session_id, token, client_pid) do
       complete_authorized_oauth(session_id, client_pid, ref, pasted)
     end
+  end
+
+  @doc "Returns secret-free credential readiness for one provider on this daemon."
+  @spec credential_status(String.t(), keyword()) :: Credentials.single_provider_status()
+  def credential_status(provider, opts \\ []) when is_binary(provider) and is_list(opts) do
+    Credentials.provider_status(provider, opts)
+  end
+
+  @doc """
+  Reloads credentials on this daemon after a verified out-of-band update to `credentials.json`, invalidating discovery cache and refreshing every live session.
+
+  Returns secret-free readiness for `provider`. Never reads or returns secret material.
+  """
+  @spec reload_credentials(String.t(), keyword()) ::
+          {:ok, Credentials.single_provider_status()}
+  def reload_credentials(provider, opts \\ []) when is_binary(provider) and is_list(opts) do
+    path = Credentials.credentials_path(opts)
+
+    if Process.whereis(ModelDiscovery) do
+      ModelDiscovery.credential_file_changed(path, :api_key)
+    end
+
+    refresh_all_session_credentials()
+    {:ok, Credentials.provider_status(provider, opts)}
   end
 
   @doc "Adds a system message to a session through the broker."
@@ -763,8 +789,14 @@ defmodule MingaAgent.RemoteAPI do
 
   @spec refresh_all_session_credentials() :: :ok
   defp refresh_all_session_credentials do
-    SessionManager.list_sessions()
-    |> Enum.each(fn %SessionListing{pid: pid} -> Session.refresh_credentials(pid) end)
+    if Process.whereis(SessionManager) do
+      SessionManager.list_sessions()
+      |> Enum.each(fn %SessionListing{pid: pid} -> Session.refresh_credentials(pid) end)
+    end
+
+    :ok
+  catch
+    :exit, _reason -> :ok
   end
 
   @spec session_info(String.t(), pid(), String.t()) :: session_info()
