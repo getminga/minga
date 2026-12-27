@@ -27,6 +27,26 @@ def recipes(version, checksum="1" * 64):
     }
 
 
+class TapVersionDecisionTest(unittest.TestCase):
+    def test_orders_both_the_release_base_and_workflow_run_numerically(self):
+        previous = recipes("0.9.0beta10")
+        for base, run, expected in (
+            ("0.9.0", 9, "stale"), ("0.9.0", 11, "publish"),
+            ("0.8.0", 11, "stale"), ("0.10.0", 9, "stale"),
+            ("0.10.0", 11, "publish"),
+        ):
+            with self.subTest(base=base, run=run):
+                self.assertEqual(PROMOTION.decide(previous, recipes(f"{base}beta{run}"), base, run), expected)
+
+    def test_does_not_supersede_a_real_stable_release_with_an_older_beta(self):
+        previous = recipes("1.2.3")
+        for base, run, expected in (
+            ("1.1.0", 1000, "stale"), ("1.2.3", 1000, "stale"), ("1.2.4", 1001, "publish"),
+        ):
+            with self.subTest(base=base, run=run):
+                self.assertEqual(PROMOTION.decide(previous, recipes(f"{base}beta{run}"), base, run), expected)
+
+
 class PublishHomebrewTapTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="minga tap ")
@@ -94,28 +114,6 @@ class PublishHomebrewTapTest(unittest.TestCase):
         self.assertEqual(self.promote("prepare", bundle, version, fresh), "current")
         with self.assertRaisesRegex(ValueError, "rev-parse"):
             self.promote("push", bundle, version, fresh)
-
-    def test_orders_both_the_release_base_and_workflow_run_numerically(self):
-        baseline = self.seed(recipes("0.9.0beta10"))
-        for index, (version, expected) in enumerate((
-            ("0.9.0-dev.9", "stale"), ("0.9.0-dev.11", "publish"),
-            ("0.8.0-dev.11", "stale"), ("0.10.0-dev.9", "stale"),
-            ("0.10.0-dev.11", "publish"),
-        )):
-            with self.subTest(version=version):
-                bundle = self.bundle(version, name=f"bundle-{index}")
-                self.assertEqual(self.promote("prepare", bundle, version, self.root / f"tap-{index}"), expected)
-        self.assertEqual(self.tip(), baseline)
-
-    def test_does_not_supersede_a_real_stable_release_with_an_older_beta(self):
-        baseline = self.seed(recipes("1.2.3"))
-        for index, (version, expected) in enumerate((
-            ("1.1.0-dev.1000", "stale"), ("1.2.3-dev.1000", "stale"), ("1.2.4-dev.1001", "publish"),
-        )):
-            with self.subTest(version=version):
-                bundle = self.bundle(version, name=f"bundle-{index}")
-                self.assertEqual(self.promote("prepare", bundle, version, self.root / f"tap-{index}"), expected)
-        self.assertEqual(self.tip(), baseline)
 
     def test_rejects_inconsistent_or_ambiguous_tap_recipes(self):
         version = "0.1.0-dev.11"
