@@ -1,71 +1,13 @@
 module
 public import MingaProofs.WireHandBase
-public meta import MingaProofs.Total
 @[expose] public section
-open Aeneas Aeneas.Std Result MingaProofs
-open Lean Elab Command
+open Aeneas Aeneas.Std Result
 
 set_option linter.unusedTactic false
 
 namespace minga_wire
 
 attribute [local simp] usize_as_u64 u32_as_u64 u16_as_u64
-
-/-! ## The observatory, whose two lists live inside the message -/
-
--- Guarded so `hand/gui_observatory.rs` can be deleted in a separate PR without breaking Lean elaboration before this file drops the retired theorems.
--- Disable macro hygiene so quoted theorem names and `minga_wire.hand` keep their exact un-scoped names for `prove_total_callees` and `audit_total`.
-set_option hygiene false in
-elab "prove_gui_observatory_if_present" : command => do
-  if (← getEnv).contains `minga_wire.hand.gui_observatory.decode then
-    elabCommand (← `(command| prove_total_callees minga_wire.hand hand.gui_observatory.decode_section))
-    elabCommand (← `(command|
-      @[step]
-      theorem hand.gui_observatory.GuiObservatory.Insts.CoreDefaultDefault.default.spec :
-          hand.gui_observatory.GuiObservatory.Insts.CoreDefaultDefault.default ⦃ m =>
-            m.nodes.length = 0 ∧ m.sparklines.length = 0 ⦄ := by
-        unfold hand.gui_observatory.GuiObservatory.Insts.CoreDefaultDefault.default
-        simp [alloc.vec.Vec.Insts.CoreDefaultDefault.default, core.option.Option.Insts.CoreDefaultDefault.default]))
-    elabCommand (← `(command|
-      set_option maxRecDepth 8192 in
-      @[step]
-      theorem hand.gui_observatory.decode_section.spec (cursor : codec.Cursor)
-          (message : hand.gui_observatory.GuiObservatory) (hn : message.nodes.length ≤ cursor.pos.val)
-          (hs : message.sparklines.length ≤ cursor.pos.val) :
-          hand.gui_observatory.decode_section cursor message ⦃ r after message' =>
-            after.bytes = cursor.bytes ∧ after.pos.val ≤ max cursor.pos.val cursor.bytes.length ∧
-            OkForward r (cursor.pos.val + 3) after.pos.val ∧ OkForward r message'.nodes.length after.pos.val ∧
-            OkForward r message'.sparklines.length after.pos.val ⦄ := by
-        unfold hand.gui_observatory.decode_section
-        total_steps))
-    elabCommand (← `(command|
-      set_option maxRecDepth 8192 in
-      @[step]
-      theorem hand.gui_observatory.decode_loop.spec (cursor : codec.Cursor)
-          (message : hand.gui_observatory.GuiObservatory) (hn : message.nodes.length ≤ cursor.pos.val)
-          (hs : message.sparklines.length ≤ cursor.pos.val) :
-          hand.gui_observatory.decode_loop cursor message ⦃ r after =>
-            after.bytes = cursor.bytes ∧ after.pos.val ≤ max cursor.pos.val cursor.bytes.length ∧
-            OkForward r cursor.pos.val after.pos.val ⦄ := by
-        unfold hand.gui_observatory.decode_loop
-        apply loop.spec_decr_nat
-          (fun (p : codec.Cursor × hand.gui_observatory.GuiObservatory) => Usize.max - p.1.pos.val)
-          (fun p => cursor.pos.val ≤ p.1.pos.val ∧ p.1.bytes = cursor.bytes ∧
-            p.1.pos.val ≤ max cursor.pos.val cursor.bytes.length ∧ p.2.nodes.length ≤ p.1.pos.val ∧
-            p.2.sparklines.length ≤ p.1.pos.val)
-        · simp only [Prod.forall]
-          intros
-          unfold hand.gui_observatory.decode_loop.body
-          total_steps
-        · total_close))
-    elabCommand (← `(command|
-      @[step]
-      theorem hand.gui_observatory.decode.total : total_of% hand.gui_observatory.decode := by
-        intros
-        unfold hand.gui_observatory.decode
-        total_steps))
-
-prove_gui_observatory_if_present
 
 /-! ## Status bar, whose sections track agent_body bounds -/
 
