@@ -147,7 +147,6 @@ private struct ProductionFrameProbe: View {
 private enum ObservationOwnerProbePoint: CaseIterable {
     case shellChrome
     case outputDrawer
-    case sidebar
     case editorOverlay
     case windowOverlay
     case agent
@@ -243,7 +242,6 @@ private struct ObservationOwnerProbe<Owner: AnyObject>: View {
 private struct ObservationOwnerProbeMatrix: View {
     let statusBar: StatusBarState
     let outputDrawer: StructuredListState
-    let sidebar: SidebarHostState
     let completion: CompletionState
     let picker: PickerState
     let agentChat: AgentChatState
@@ -258,7 +256,6 @@ private struct ObservationOwnerProbeMatrix: View {
             ObservationOwnerProbe(point: .outputDrawer, owner: outputDrawer, materialize: {
                 "\($0.list.heightPercent)|\($0.rows.last?.title ?? "")|\($0.list.flags.contains(.follow))"
             }, recorder: recorder)
-            ObservationOwnerProbe(point: .sidebar, owner: sidebar, materialize: { $0.activeId }, recorder: recorder)
             ObservationOwnerProbe(point: .editorOverlay, owner: completion, materialize: { $0.content?.items.first?.label ?? "" }, recorder: recorder)
             ObservationOwnerProbe(point: .windowOverlay, owner: picker, materialize: { $0.items.first?.label ?? "" }, recorder: recorder)
             ObservationOwnerProbe(point: .agent, owner: agentChat, materialize: { $0.model }, recorder: recorder)
@@ -661,7 +658,6 @@ struct GUIFrameSwiftUIInvalidationTests {
     func directObservationUpdatesPresentationOwnerMatrix() async throws {
         let statusBar = StatusBarState()
         let outputDrawer = StructuredListState(surface: .output)
-        let sidebar = SidebarHostState()
         let completion = CompletionState()
         let picker = PickerState()
         let agentChat = AgentChatState()
@@ -674,7 +670,6 @@ struct GUIFrameSwiftUIInvalidationTests {
         let root = ObservationOwnerProbeMatrix(
             statusBar: statusBar,
             outputDrawer: outputDrawer,
-            sidebar: sidebar,
             completion: completion,
             picker: picker,
             agentChat: agentChat,
@@ -690,7 +685,6 @@ struct GUIFrameSwiftUIInvalidationTests {
         let initialValues: [ObservationOwnerProbePoint: String] = [
             .shellChrome: "",
             .outputDrawer: "0||false",
-            .sidebar: "file_tree",
             .editorOverlay: "",
             .windowOverlay: "",
             .agent: "",
@@ -708,9 +702,6 @@ struct GUIFrameSwiftUIInvalidationTests {
         }
         await expectOnlyOwnerProbeUpdate(.outputDrawer, value: "40||true", recorder: recorder) {
             outputDrawer.update(OutputDrawerFixture.update(height: 40), rows: nil)
-        }
-        await expectOnlyOwnerProbeUpdate(.sidebar, value: "git_status", recorder: recorder) {
-            sidebar.update(activeId: "git_status", sidebars: [Self.sidebarMetadata(id: "git_status", kind: "git_status")])
         }
         await expectOnlyOwnerProbeUpdate(.editorOverlay, value: "complete-me", recorder: recorder) {
             completion.update(
@@ -886,9 +877,6 @@ struct GUIFrameSwiftUIInvalidationTests {
             ("FileTreeState", "Sources/Views/Sidebar/FileTreeState.swift", [
                 "@ObservationIgnored private let localPresentationStore: LocalPresentationStore",
             ]),
-            ("SidebarHostState", "Sources/Views/Sidebar/SidebarHostState.swift", [
-                "@ObservationIgnored private var warnedUnknownKinds: Set<String> = []",
-            ]),
             ("FocusOwnerState", "Sources/Views/Shared/FocusOwnerState.swift", []),
             ("CompletionState", "Sources/Views/Overlays/CompletionState.swift", [
                 "@ObservationIgnored private let localPresentationStore: LocalPresentationStore",
@@ -920,7 +908,6 @@ struct GUIFrameSwiftUIInvalidationTests {
             ]),
         ]
         let ignoredReasons = [
-            "@ObservationIgnored private var warnedUnknownKinds: Set<String> = []": "cache",
             "@ObservationIgnored private var showTask: Task<Void, Never>?": "task",
             "@ObservationIgnored private var holdTask: Task<Void, Never>?": "task",
             "@ObservationIgnored private var spinnerOnTime: Duration?": "clock",
@@ -1256,20 +1243,6 @@ struct GUIFrameSwiftUIInvalidationTests {
             filename: "",
             backgroundSubagentCount: 0,
             backgroundSubagentLabel: ""
-        )
-    }
-
-    private static func sidebarMetadata(id: String, kind: String) -> Wire.SidebarMetadata {
-        Wire.SidebarMetadata(
-            id: id,
-            displayName: id,
-            semanticKind: kind,
-            icon: "",
-            order: 0,
-            visible: true,
-            focused: true,
-            preferredWidth: 30,
-            badgeCount: nil
         )
     }
 

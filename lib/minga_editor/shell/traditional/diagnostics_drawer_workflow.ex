@@ -2,22 +2,43 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow do
   @moduledoc "Captures a buffer's diagnostics and applies drawer actions to the exact offered window and publication."
 
   alias Minga.Buffer
+  alias Minga.Clipboard
   alias Minga.Diagnostics
   alias Minga.Diagnostics.Diagnostic
   alias Minga.LSP.SyncServer
+  alias MingaEditor.Commands.InlineAsk
   alias MingaEditor.Commands.Lsp, as: LspCommands
+  alias MingaEditor.FocusOwner
+  alias MingaEditor.Layout
+  alias MingaEditor.LspActions
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
-  alias MingaEditor.Shell.Traditional.{DiagnosticsDrawer, NoticeWorkflow}
+
+  alias MingaEditor.Shell.Traditional.{
+    ActMenu,
+    ActMenuWorkflow,
+    DiagnosticsDrawer,
+    GroupedDrawer,
+    NoticeWorkflow
+  }
+
   alias MingaEditor.Shell.Traditional.Drawers
   alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.Windows
+  alias MingaEditor.UI.Picker.{LocationSource, Source}
   alias MingaEditor.{Window, WindowFocus}
 
   @type action ::
-          :close | {:visit, DiagnosticsDrawer.row_id()} | {:remedy, DiagnosticsDrawer.remedy()}
+          :close
+          | {:visit, DiagnosticsDrawer.row_id()}
+          | {:act_menu, DiagnosticsDrawer.row_id()}
+          | {:remedy, DiagnosticsDrawer.remedy()}
+
+  @type act_action ::
+          :open | :open_in_split | :fix | :ask | :copy_message | :copy_location
 
   @doc "Whether the diagnostics drawer has the keyboard."
   @spec focused?(EditorState.t()) :: boolean()
@@ -138,10 +159,28 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow do
     end
   end
 
+  @doc "The start of a two-key drawer binding (`g.`) the drawer is waiting to finish, or nil."
+  @spec awaited_key(EditorState.t()) :: Minga.Keymap.Bindings.node_t() | nil
+  def awaited_key(%EditorState{} = state), do: GroupedDrawer.awaited_key(state)
+
+  @doc "Remembers the start of a two-key drawer binding, or clears it with nil."
+  @spec await_key(EditorState.t(), Minga.Keymap.Bindings.node_t() | nil) :: EditorState.t()
+  def await_key(%EditorState{} = state, prefix), do: GroupedDrawer.await_key(state, prefix)
+
   @doc "Applies a mouse action only to the visible offer it names."
   @spec click(EditorState.t(), DiagnosticsDrawer.offer_id(), action()) :: EditorState.t()
+  def click(state, offer, {:act_menu, row}) do
+    with :none <- FocusOwner.exclusive_modal(state),
+         drawer when drawer != nil <- current(state),
+         {^offer, _rows} <- DiagnosticsDrawer.publication(drawer) do
+      open_act_menu(state, {:row, offer, row})
+    else
+      _stale -> state
+    end
+  end
+
   def click(state, offer, action) do
-    with :diagnostics <- MingaEditor.FocusOwner.derive(state).surface,
+    with :diagnostics <- FocusOwner.derive(state).surface,
          drawer when drawer != nil <- current(state),
          {^offer, _rows} <- DiagnosticsDrawer.publication(drawer) do
       case action do
@@ -151,6 +190,92 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow do
       end
     else
       _stale -> state
+    end
+  end
+
+  @doc "Opens the Act Menu for the selected diagnostic row or a specific offered row."
+  @spec open_act_menu(
+          EditorState.t(),
+          :selected | {:row, DiagnosticsDrawer.offer_id(), DiagnosticsDrawer.row_id()}
+        ) :: EditorState.t()
+  def open_act_menu(%EditorState{} = state, target) do
+    with :none <- FocusOwner.exclusive_modal(state),
+         drawer when drawer != nil <- current(state),
+         {offer_id, row_id} when is_integer(row_id) <- resolve_act_row(drawer, target),
+         {:ok, {{_window, _gen}, buffer, _version, uri, _revision},
+          {^row_id, {line, _col}, severity, _message, _producer}} <-
+           DiagnosticsDrawer.row(drawer, offer_id, row_id) do
+      path = if is_binary(uri), do: SyncServer.uri_to_path(uri)
+
+      title =
+        if is_binary(path),
+          do: "#{Path.basename(path)}:#{line + 1}",
+          else: "Diagnostic at line #{line + 1}"
+
+      role = if severity == :error, do: :failure, else: :neutral
+      lead = [{"This diagnostic", "↩", "Open", "↩", "", false, {:diagnostics_drawer, :open}}]
+
+      fix_row =
+        if code_action_available?(state, buffer, uri),
+          do: [{"This diagnostic", "f", "Fix…", "", "", false, {:diagnostics_drawer, :fix}}],
+          else: []
+
+      location_row =
+        if is_binary(path),
+          do: [
+            {"This diagnostic", "l", "Copy file:line", "", "", false,
+             {:diagnostics_drawer, :copy_location}}
+          ],
+          else: []
+
+      rows =
+        [
+          {"This diagnostic", "s", "Open in split", "", "", false,
+           {:diagnostics_drawer, :open_in_split}}
+        ] ++
+          fix_row ++
+          [
+            {"This diagnostic", "a", "Ask Minga to fix", "", "", false,
+             {:diagnostics_drawer, :ask}},
+            {"This diagnostic", "y", "Copy message", "", "", false,
+             {:diagnostics_drawer, :copy_message}}
+          ] ++ location_row
+
+      menu = ActMenu.new(title, role, nil, {:diagnostics_drawer, offer_id, row_id}, lead, rows)
+      ActMenuWorkflow.replace(state, menu)
+    else
+      _empty_or_stale -> state
+    end
+  end
+
+  @doc "Returns true when the Diagnostics drawer still shows the exact offered row."
+  @spec act_source_current?(
+          EditorState.t(),
+          DiagnosticsDrawer.offer_id(),
+          DiagnosticsDrawer.row_id()
+        ) :: boolean()
+  def act_source_current?(%EditorState{} = state, offer_id, row_id) do
+    case current(state) do
+      nil -> false
+      drawer -> match?({:ok, _source, _row}, DiagnosticsDrawer.row(drawer, offer_id, row_id))
+    end
+  end
+
+  @doc "Executes a chosen action from a Diagnostics drawer Act Menu."
+  @spec run_act_menu_action(
+          EditorState.t(),
+          DiagnosticsDrawer.offer_id(),
+          DiagnosticsDrawer.row_id(),
+          act_action()
+        ) :: EditorState.t()
+  def run_act_menu_action(%EditorState{} = state, offer_id, row_id, action) do
+    with drawer when drawer != nil <- current(state),
+         {:ok, source, {^row_id, position, severity, message, _producer}} <-
+           DiagnosticsDrawer.row(drawer, offer_id, row_id) do
+      snapshot = DiagnosticsDrawer.snapshot(drawer)
+      dispatch_act_action(state, source, snapshot, position, severity, message, action)
+    else
+      _stale -> NoticeWorkflow.publish(state, "The target changed. Open the act menu again.")
     end
   end
 
@@ -321,7 +446,23 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow do
           Diagnostic.position(),
           Minga.Buffer.TextSnapshot.identity() | nil
         ) :: EditorState.t()
-  defp visit(state, {{window, generation}, buffer, version, uri, revision}, position, snapshot) do
+  defp visit(state, source, position, snapshot) do
+    {_status, next} = visit_result(state, source, position, snapshot)
+    next
+  end
+
+  @spec visit_result(
+          EditorState.t(),
+          DiagnosticsDrawer.source(),
+          Diagnostic.position(),
+          Minga.Buffer.TextSnapshot.identity() | nil
+        ) :: {:ok | :error, EditorState.t()}
+  defp visit_result(
+         state,
+         {{window, generation}, buffer, version, uri, revision},
+         position,
+         snapshot
+       ) do
     with %Window{accessibility_generation: ^generation} <-
            Map.get(state.workspace.windows.map, window),
          {:ok, prepared} <- WindowFocus.prepare_buffer_focus_result(state, window, buffer),
@@ -330,13 +471,194 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow do
          {:ok, _point} <- move_to_diagnostic(buffer, version, snapshot, position) do
       next = prepared |> WindowFocus.prepared_buffer_focus_state() |> close()
       next = %{next | workspace: SessionState.mark_authoritative_scroll(next.workspace)}
-      WindowFocus.commit_prepared_buffer_focus(prepared, next)
+      {:ok, WindowFocus.commit_prepared_buffer_focus(prepared, next)}
     else
-      _stale -> NoticeWorkflow.publish(state, "These diagnostics changed. Open the list again.")
+      _stale ->
+        {:error, NoticeWorkflow.publish(state, "These diagnostics changed. Open the list again.")}
+    end
+  catch
+    :exit, _unavailable ->
+      {:error, NoticeWorkflow.publish(state, "This diagnostic's buffer is no longer available.")}
+  end
+
+  @spec resolve_act_row(
+          DiagnosticsDrawer.t(),
+          :selected | {:row, DiagnosticsDrawer.offer_id(), DiagnosticsDrawer.row_id()}
+        ) :: {DiagnosticsDrawer.offer_id(), DiagnosticsDrawer.row_id()} | nil
+  defp resolve_act_row(drawer, :selected) do
+    {offer_id, _rows} = DiagnosticsDrawer.publication(drawer)
+
+    case DiagnosticsDrawer.selected(drawer) do
+      row_id when is_integer(row_id) -> {offer_id, row_id}
+      nil -> nil
+    end
+  end
+
+  defp resolve_act_row(_drawer, {:row, offer_id, row_id}), do: {offer_id, row_id}
+
+  @spec code_action_available?(EditorState.t(), pid(), Diagnostics.uri() | nil) :: boolean()
+  defp code_action_available?(_state, _buffer, nil), do: false
+
+  defp code_action_available?(state, buffer, _uri),
+    do: LspActions.code_action_client_for(state, buffer) != nil
+
+  @spec dispatch_act_action(
+          EditorState.t(),
+          DiagnosticsDrawer.source(),
+          Minga.Buffer.TextSnapshot.identity() | nil,
+          Diagnostic.position(),
+          Diagnostic.severity(),
+          String.t(),
+          act_action()
+        ) :: EditorState.t()
+  defp dispatch_act_action(state, source, snapshot, position, _severity, _message, :open),
+    do: visit(state, source, position, snapshot)
+
+  defp dispatch_act_action(
+         state,
+         source,
+         snapshot,
+         position,
+         _severity,
+         _message,
+         :open_in_split
+       ),
+       do: visit_in_split(state, source, position, snapshot)
+
+  defp dispatch_act_action(state, source, snapshot, position, _severity, _message, :fix) do
+    case visit_result(state, source, position, snapshot) do
+      {:ok, visited} -> LspActions.code_action(visited)
+      {:error, noticed} -> noticed
+    end
+  end
+
+  defp dispatch_act_action(
+         state,
+         {_, buffer, _, uri, _} = source,
+         snapshot,
+         {line, _col} = position,
+         severity,
+         message,
+         :ask
+       ) do
+    case visit_result(state, source, position, snapshot) do
+      {:ok, visited} ->
+        path = if is_binary(uri), do: SyncServer.uri_to_path(uri)
+        line_text = safe_line_text(buffer, line)
+        context = diagnostic_ask_context(path, line, severity, message, line_text)
+        InlineAsk.open_with_context(visited, buffer, line, {line, line}, context)
+
+      {:error, noticed} ->
+        noticed
+    end
+  end
+
+  defp dispatch_act_action(
+         state,
+         _source,
+         _snapshot,
+         _position,
+         _severity,
+         message,
+         :copy_message
+       ) do
+    Clipboard.write_async(message)
+    NoticeWorkflow.publish(state, "Copied diagnostic message")
+  end
+
+  defp dispatch_act_action(
+         state,
+         {_, _buffer, _, uri, _},
+         _snapshot,
+         {line, _col},
+         _severity,
+         _message,
+         :copy_location
+       )
+       when is_binary(uri) do
+    LocationSource.copy_location(state, SyncServer.uri_to_path(uri), line + 1)
+  end
+
+  defp dispatch_act_action(state, _source, _snapshot, _position, _severity, _message, _action),
+    do: state
+
+  @spec visit_in_split(
+          EditorState.t(),
+          DiagnosticsDrawer.source(),
+          Diagnostic.position(),
+          Minga.Buffer.TextSnapshot.identity() | nil
+        ) :: EditorState.t()
+  defp visit_in_split(
+         state,
+         {{window, generation}, buffer, version, uri, revision},
+         position,
+         snapshot
+       ) do
+    with %Window{accessibility_generation: ^generation} <-
+           Map.get(state.workspace.windows.map, window),
+         ^uri <- buffer_uri(buffer),
+         ^revision <- Diagnostics.revision(uri),
+         :ok <- check_buffer_revision(buffer, version, snapshot) do
+      split_state = Source.split_vertical_focused(state)
+      new_window_id = split_state.workspace.windows.active
+      new_window = Map.fetch!(split_state.workspace.windows.map, new_window_id)
+
+      attached =
+        new_window
+        |> Window.show_buffer(buffer)
+        |> MingaEditor.WindowSync.attach_window()
+
+      windows = Windows.replace_window(split_state.workspace.windows, new_window_id, attached)
+      focused = WindowFocus.focus_surviving_window(split_state, windows, new_window_id)
+
+      case move_to_diagnostic(buffer, version, snapshot, position) do
+        {:ok, point} ->
+          updated_window =
+            focused.workspace.windows.map
+            |> Map.fetch!(new_window_id)
+            |> Window.set_cursor(point)
+
+          updated_windows =
+            Windows.replace_window(focused.workspace.windows, new_window_id, updated_window)
+
+          next =
+            focused
+            |> WindowFocus.focus_surviving_window(updated_windows, new_window_id)
+            |> close()
+            |> Layout.invalidate()
+
+          %{next | workspace: SessionState.mark_authoritative_scroll(next.workspace)}
+
+        {:error, _stale} ->
+          NoticeWorkflow.publish(state, "These diagnostics changed. Open the list again.")
+      end
+    else
+      _stale ->
+        NoticeWorkflow.publish(state, "These diagnostics changed. Open the list again.")
     end
   catch
     :exit, _unavailable ->
       NoticeWorkflow.publish(state, "This diagnostic's buffer is no longer available.")
+  end
+
+  @spec safe_line_text(pid(), non_neg_integer()) :: String.t()
+  defp safe_line_text(buffer, line) do
+    Buffer.content_on_lines(buffer, line, line)
+  catch
+    :exit, _gone -> ""
+  end
+
+  @spec diagnostic_ask_context(
+          String.t() | nil,
+          non_neg_integer(),
+          Diagnostic.severity(),
+          String.t(),
+          String.t()
+        ) :: String.t()
+  defp diagnostic_ask_context(path, line, severity, message, line_text) do
+    where = if is_binary(path), do: "#{Path.basename(path)}:#{line + 1}", else: "line #{line + 1}"
+    header = "Fix this #{severity} diagnostic at #{where}: #{message}"
+    if line_text == "", do: header, else: header <> "\n\n" <> line_text
   end
 
   @spec check_buffer_revision(

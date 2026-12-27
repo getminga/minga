@@ -1490,24 +1490,8 @@ private func fullShellPreviewGUI() -> GUIState {
     PreviewFixtures.applyPreviewTheme(to: gui.themeColors)
     PreviewFixtures.populateFileTree(gui.fileTreeState)
     gui.statusBarState.update(from: PreviewFixtures.statusBarUpdate(agentVisible: false))
-    // Mark the file-tree sidebar visible + active so the shell shows the sidebar.
+    // Mark the file-tree sidebar visible so the shell shows the sidebar.
     gui.fileTreeState.visible = true
-    gui.sidebarHostState.update(
-        activeId: "file_tree",
-        sidebars: [
-            Wire.SidebarMetadata(
-                id: "file_tree",
-                displayName: "File Tree",
-                semanticKind: "file_tree",
-                icon: "folder",
-                order: 10,
-                visible: true,
-                focused: true,
-                preferredWidth: 30,
-                badgeCount: nil
-            )
-        ]
-    )
     return gui
 }
 

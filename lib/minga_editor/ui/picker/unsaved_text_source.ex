@@ -27,6 +27,10 @@ defmodule MingaEditor.UI.Picker.UnsavedTextSource do
   def confirm_word, do: "recover"
 
   @impl true
+  @spec label_style() :: MingaEditor.UI.Picker.Source.label_style()
+  def label_style, do: :monospaced
+
+  @impl true
   @spec layout() :: Source.layout()
   def layout, do: :centered
 

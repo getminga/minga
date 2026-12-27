@@ -12,6 +12,12 @@ VERDICT = "Release coverage"
 RUN_BASELINE = ".github/rolling-release-run-baseline"
 
 
+class CoverageSuperseded(ValueError):
+    def __init__(self, newer_run):
+        super().__init__("release coverage has been superseded")
+        self.newer_run = newer_run
+
+
 def api(path):
     return json.loads(subprocess.check_output(["gh", "api", path]))
 
@@ -60,9 +66,14 @@ def list_source_runs(repo, source):
     return [candidate for candidate in all_runs if run_for_source(candidate, repo, source)]
 
 
-def latest_substantive_run(repo, source):
-    """Return the newest non-no-op CI run for source on main, or None."""
-    runs = sorted(list_source_runs(repo, source), key=lambda item: item["id"], reverse=True)
+def latest_substantive_run(repo, source, *, observed_attempt=None):
+    """Return the newest non-no-op CI run, requiring the inventory to include any observed attempt or its rerun."""
+    runs = list_source_runs(repo, source)
+    if observed_attempt is not None:
+        observed_id, attempt = observed_attempt
+        if not any(run["id"] == observed_id and run["run_attempt"] >= attempt for run in runs):
+            raise ValueError("main run inventory is missing the observed CI attempt")
+    runs.sort(key=lambda item: item["id"], reverse=True)
     for candidate in runs:
         if is_noop_scheduled_run(repo, candidate):
             continue
@@ -94,17 +105,16 @@ def require_coverage(repo, source, run_id, attempt, *, latest=False):
 
     if latest:
         runs = sorted(list_source_runs(repo, source), key=lambda item: item["id"], reverse=True)
-        newest = {}
+        expected = (run_id, attempt)
         for candidate in runs:
-            if candidate.get("id") == run_id and candidate.get("run_attempt") == attempt:
-                newest = candidate
+            identity = (candidate["id"], candidate["run_attempt"])
+            if identity == expected:
+                return
+            if identity < expected:
                 break
-            if is_noop_scheduled_run(repo, candidate):
-                continue
-            newest = candidate
-            break
-        if newest.get("id") != run_id or newest.get("run_attempt") != attempt:
-            raise ValueError("release coverage has been superseded")
+            if not is_noop_scheduled_run(repo, candidate):
+                raise CoverageSuperseded(candidate)
+        raise ValueError("qualified CI attempt is missing from the main run inventory")
 
 
 def resolve_latest_coverage(repo, source):

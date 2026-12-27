@@ -683,12 +683,14 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
     state =
       wait_until(ctx, fn s ->
         match?(
-          {:picker, %{picker_ui: %{picker: %{items: [%{label: "Fix it [quickfix]"}]}}}},
+          {:picker,
+           %{picker_ui: %{picker: %{items: [%{label: "Fix it", group: "Quick Fixes"}]}}}},
           MingaEditor.Shell.Runtime.state(s.shell_runtime).modal
         )
       end)
 
-    assert {:picker, %{picker_ui: %{picker: %{items: [%{label: "Fix it [quickfix]"}]}}}} =
+    assert {:picker,
+            %{picker_ui: %{picker: %{items: [%{label: "Fix it", group: "Quick Fixes"}]}}}} =
              MingaEditor.Shell.Runtime.state(state.shell_runtime).modal
 
     # Selecting the action validates DocumentContext wire version via Client.Metadata without calling Client.

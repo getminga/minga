@@ -1453,6 +1453,14 @@ extension CoreCommittedStateTests {
         let query = object(expected["Query"]) ?? [:]
         expectText(picker.query, query["Text"], "\(label) query")
         #expect(UInt64(picker.queryGeneration) == number(query["Generation"]) && UInt64(picker.acknowledgedQueryEditSeq) == number(query["AcknowledgedEditSeq"]), "\(label) query identity")
+        let presentationMeta = object(expected["PickerPresentation"])
+        #expect(UInt64(picker.rowLayout) == (presentationMeta.map { number($0["RowLayout"]) } ?? 0), "\(label) row layout")
+        #expect(UInt64(picker.labelStyle) == (presentationMeta.map { number($0["LabelStyle"]) } ?? 0), "\(label) label style")
+        if let wantPlaceholder = presentationMeta?["Placeholder"] {
+            expectText(picker.placeholder, wantPlaceholder, "\(label) placeholder")
+        } else {
+            #expect(picker.placeholder == "Filter…", "\(label) default placeholder")
+        }
         expectText(picker.modePrefix, object(expected["ModePrefix"])?["Text"], "\(label) mode prefix")
         let load = object(expected["LoadStatus"]) ?? [:]
         #expect(UInt64(picker.loadStatus) == number(load["Status"]), "\(label) load status")

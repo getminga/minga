@@ -32,6 +32,18 @@ defmodule MingaEditor.UI.Picker.ProjectSearchSource do
   def title, do: "Search project"
 
   @impl true
+  @spec row_layout() :: Source.row_layout()
+  def row_layout, do: :aligned_rail
+
+  @impl true
+  @spec label_style() :: Source.label_style()
+  def label_style, do: :monospaced
+
+  @impl true
+  @spec confirm_word() :: String.t()
+  def confirm_word, do: "jump"
+
+  @impl true
   @spec opens_in_window?() :: boolean()
   def opens_in_window?, do: true
 
@@ -236,6 +248,7 @@ defmodule MingaEditor.UI.Picker.ProjectSearchSource do
   @spec build_items([ProjectSearch.match()], String.t()) :: [Item.t()]
   defp build_items(matches, root) do
     Enum.map(matches, fn match ->
+      abs_path = Path.expand(match.file, root)
       filename = Path.basename(match.file)
       ft = Language.detect_filetype(filename)
       {icon, color} = Devicon.icon_and_color(ft)
@@ -243,10 +256,11 @@ defmodule MingaEditor.UI.Picker.ProjectSearchSource do
       desc = String.trim(match.text)
 
       %Item{
-        id: %{match | file: Path.expand(match.file, root)},
+        id: %{match | file: abs_path},
         label: label,
         description: desc,
-        icon_color: color
+        icon_color: color,
+        search_text: "#{abs_path}:#{match.line} #{desc}"
       }
     end)
   end

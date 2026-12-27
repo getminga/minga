@@ -40,8 +40,6 @@ package final class CommittedWindow: Sendable {
     package let accessibilityGeneration: UInt64
     package let accessibilityCursor: GUIAccessibilityCursor?
     package let accessibilitySelectionRanges: [GUIAccessibilityRange]
-    /// Source-line shifts the last exact row splice made, matching `ShiftScrollLine` in `Scroll.tla`.
-    package let sourceLineShifts: [GUISourceLineShift]
     /// The window's resident semantics, or nil when it has none.
     package let semantics: CommittedSemantics?
     /// The display width of the row the cursor is on, once a draw has measured it; `.some(nil)` when the store holds no such row.
@@ -110,10 +108,6 @@ package final class CommittedWindow: Sendable {
         accessibilitySelectionRanges = (pane?.accessibility?.ranges ?? []).map {
             GUIAccessibilityRange(row: $0.row, startUTF16: $0.startUTF16, endUTF16: $0.endUTF16)
         }
-        sourceLineShifts = projection.sourceLineShifts.map {
-            GUISourceLineShift(startLine: $0.startLine, deletedLines: Int($0.deletedLines), insertedLines: Int($0.insertedLines),
-                               previousLastTextLine: $0.previousLastTextLine, newLastTextLine: $0.newLastTextLine)
-        }
         semantics = projection.semantics.map { CommittedSemantics(projection: projection, semantics: $0) }
     }
 
@@ -146,7 +140,6 @@ package final class CommittedWindow: Sendable {
         accessibilityGeneration = window.accessibilityGeneration
         accessibilityCursor = window.accessibilityCursor
         accessibilitySelectionRanges = window.accessibilitySelectionRanges
-        sourceLineShifts = window.sourceLineShifts
         semantics = window.semantics.map { CommittedSemantics(projection: projection, semantics: $0.values) }
     }
 
@@ -203,7 +196,7 @@ package final class CommittedWindow: Sendable {
     package var rowCount: Int { projection.rowCount }
     /// Source lines the store stands for.
     package var sourceLineCount: Int { projection.sourceLineCount }
-    /// Whether `sourceLineShifts` is the exact record of the last frame's splice, as the core keeps it.
+    /// Whether the core knows the exact source-line shifts from the last frame.
     package var sourceLineShiftsKnown: Bool { projection.sourceLineShiftsKnown }
     package var presentationRowCount: Int { projection.presentationRowCount }
     package var residentAnchorRank: Int? { projection.residentAnchorRank }

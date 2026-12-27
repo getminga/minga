@@ -318,30 +318,6 @@ unsafe fn assert_parity(session: &mut Session, snapshot: *const MingaEditorSnaps
                 );
                 assert_eq!(text(got.text), a.text.as_bytes());
             }
-            assert_eq!(
-                header.source_line_shift_count,
-                window.source_line_shifts().len()
-            );
-            for (i, shift) in window.source_line_shifts().iter().enumerate() {
-                let got = read(|out| minga_editor_snapshot_source_line_shift(snapshot, id, i, out))
-                    .unwrap();
-                assert_eq!(
-                    (
-                        got.start_line,
-                        got.deleted_lines,
-                        got.inserted_lines,
-                        got.previous_last_text_line,
-                        got.new_last_text_line
-                    ),
-                    (
-                        shift.start_line,
-                        shift.deleted_lines,
-                        shift.inserted_lines,
-                        shift.previous_last_text_line,
-                        shift.new_last_text_line
-                    )
-                );
-            }
 
             let geometry = read(|out| minga_editor_snapshot_geometry(snapshot, id, out));
             assert_eq!(geometry.is_some(), window.geometry().is_some());

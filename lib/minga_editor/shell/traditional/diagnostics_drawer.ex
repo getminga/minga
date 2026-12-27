@@ -133,4 +133,15 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawer do
   end
 
   def target(%__MODULE__{}, _stale_offer, _row_id), do: :stale
+
+  @doc "Resolves an explicit offered row to its captured source and full row tuple."
+  @spec row(t(), offer_id(), row_id()) :: {:ok, source(), row()} | :stale
+  def row(%__MODULE__{id: id, rows: rows, row_indices: indices, source: source}, id, row_id) do
+    case Map.fetch(indices, row_id) do
+      {:ok, index} -> {:ok, source, elem(rows, index)}
+      :error -> :stale
+    end
+  end
+
+  def row(%__MODULE__{}, _stale_offer, _row_id), do: :stale
 end

@@ -3538,6 +3538,13 @@ entry.minga-picker-query text selection {{
 .minga-picker-surface:backdrop .minga-picker-active-dot {{ color: @minga_text_muted; }}
 
 .minga-picker-desc {{ color: @minga_text_muted; }}
+.minga-picker-value-rail {{
+  color: @minga_info;
+  font-feature-settings: \"tnum\";
+}}
+.minga-picker-tabular-rail {{
+  font-feature-settings: \"tnum\";
+}}
 .minga-picker-list row.minga-picker-row.minga-picker-row-selected .minga-picker-desc {{
   color: alpha(@minga_text, 0.80);
 }}
@@ -4202,6 +4209,26 @@ button.minga-home-row.minga-home-row-focused:backdrop {{
 }}
 button.minga-home-row.minga-home-row-needs-you:backdrop {{
   border-color: alpha(@minga_needs_you, 0.24);
+}}
+button.minga-home-row-actions-btn {{
+  opacity: 0;
+  min-width: 1px;
+  min-height: 1px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background-color: transparent;
+  color: @minga_text_muted;
+}}
+button.minga-home-row-actions-btn:focus-visible {{
+  opacity: 1;
+  min-width: 20px;
+  min-height: 20px;
+  padding: 0 4px;
+  border-radius: {btn_r}px;
+  background-color: alpha(@minga_focus, 0.14);
+  border: 1px solid alpha(@minga_focus, 0.50);
+  color: @minga_focus;
 }}
 .minga-home-row-well {{
   min-width: {row_well}px;

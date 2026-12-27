@@ -16,14 +16,27 @@ defmodule MingaEditor.UI.Picker.LanguageSource do
   alias Minga.Language.Devicon
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
+  alias MingaEditor.UI.Picker.Item.Status
 
   @impl true
   @spec title() :: String.t()
   def title, do: "Set language"
 
   @impl true
+  @spec row_layout() :: MingaEditor.UI.Picker.Source.row_layout()
+  def row_layout, do: :aligned_rail
+
+  @impl true
+  @spec label_style() :: MingaEditor.UI.Picker.Source.label_style()
+  def label_style, do: :proportional
+
+  @impl true
+  @spec placeholder() :: String.t()
+  def placeholder, do: "Filter languages…"
+
+  @impl true
   @spec confirm_word() :: String.t()
-  def confirm_word, do: "apply"
+  def confirm_word, do: "set"
 
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]
@@ -47,13 +60,15 @@ defmodule MingaEditor.UI.Picker.LanguageSource do
   defp format_candidate(%Language{} = lang, current_ft) do
     {icon, color} = Devicon.icon_and_color(lang.name)
     exts = format_extensions(lang.extensions)
-    current = if lang.name == current_ft, do: " •", else: ""
+    active? = lang.name == current_ft
 
     %Item{
       id: lang.name,
-      label: "#{icon} #{lang.label}#{current}",
+      label: "#{icon} #{lang.label}",
       description: exts,
-      icon_color: color
+      icon_color: color,
+      active: active?,
+      status: if(active?, do: Status.new(:neutral, "current"), else: nil)
     }
   end
 

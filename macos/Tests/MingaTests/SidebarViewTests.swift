@@ -31,9 +31,6 @@ struct SidebarContainerViewTests {
         let guiState = GUIState()
         guiState.fileTreeState.projectRoot = "/tmp/minga"
 
-        let fileTree = sidebarItem(id: "file_tree", displayName: "File Tree", kind: "file_tree")
-        let observatory = sidebarItem(id: "observatory", displayName: "BEAM Observatory", kind: "observatory")
-
         let fileTreeHeader = NativeSidebarHeader(input: guiState.shellInput, slot: .fileTree, sendAction: nil, projectName: "minga", gitBranch: "main", leadingPadding: 10)
         guiState.observatoryListState.update(Wire.StructuredList(
             surface: .observatory, placement: Wire.StructuredListPlacement.sidebar.rawValue,
@@ -56,27 +53,32 @@ struct SidebarContainerViewTests {
 
     @Test("Observatory preferred width expands initial and maximum sidebar width")
     @MainActor func observatoryPreferredWidthExpandsSidebarWidth() {
-        let item = SidebarItem(Wire.SidebarMetadata(id: "observatory", displayName: "BEAM Observatory", semanticKind: "observatory", icon: "network", order: 30, visible: true, focused: true, preferredWidth: 52, badgeCount: nil))
+        let observatoryState = StructuredListState(surface: .observatory)
+        observatoryState.update(Wire.StructuredList(
+            surface: .observatory, placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 1, focused: true, flags: [], status: .ready, statusLabel: "0",
+            selectedID: 0, currentID: 0, title: "BEAM Observatory", hints: [], empty: nil
+        ))
+        let slot: ActiveSidebarSlot = .structuredList(observatoryState)
 
-        #expect(SidebarSizing.preferredWidth(for: item) == 416)
-        #expect(SidebarSizing.maxWidth(for: item) == 560)
-        #expect(SidebarSizing.widthByApplyingPreferred(for: item, currentWidth: 240) == 416)
+        #expect(SidebarSizing.preferredWidth(for: slot) == 416)
+        #expect(SidebarSizing.maxWidth(for: slot) == 560)
+        #expect(SidebarSizing.widthByApplyingPreferred(for: slot, currentWidth: 240) == 416)
     }
 
     @Test("Default-width sidebars keep compact maximum width")
     @MainActor func defaultWidthSidebarsKeepCompactMaximumWidth() {
-        let item = SidebarItem(Wire.SidebarMetadata(id: "file_tree", displayName: "File Tree", semanticKind: "file_tree", icon: "folder", order: 10, visible: true, focused: true, preferredWidth: 30, badgeCount: nil))
+        let slot: ActiveSidebarSlot = .fileTree
 
-        #expect(SidebarSizing.preferredWidth(for: item) == 240)
-        #expect(SidebarSizing.maxWidth(for: item) == 360)
-        #expect(SidebarSizing.widthByApplyingPreferred(for: item, currentWidth: 240) == 240)
+        #expect(SidebarSizing.preferredWidth(for: slot) == 240)
+        #expect(SidebarSizing.maxWidth(for: slot) == 360)
+        #expect(SidebarSizing.widthByApplyingPreferred(for: slot, currentWidth: 240) == 240)
     }
 
     @Test("The resize handle is an 8 point drag target centred on the sidebar's trailing edge (#4682)")
     @MainActor func resizeHandleStraddlesBoundary() throws {
         let guiState = GUIState()
-        let fileTree = sidebarItem(id: "file_tree", displayName: "File Tree", kind: "file_tree")
-        let sut = SidebarContainer(input: guiState.shellInput, activeSidebar: fileTree, sendAction: nil, sidebarWidth: .constant(240))
+        let sut = SidebarContainer(input: guiState.shellInput, activeSlot: .fileTree, sendAction: nil, sidebarWidth: .constant(240))
             .environment(\.themeColors, ThemeColors())
         let handle = try sut.inspect().find(viewWithAccessibilityLabel: "Sidebar resize handle")
 
@@ -1564,20 +1566,6 @@ struct SidebarContainerViewTests {
 
         #expect(inspected.findAll(FileTreeView.self).isEmpty)
         #expect(try inspected.findAll(StructuredListView.self).count == 1)
-    }
-
-    @MainActor private func sidebarItem(id: String, displayName: String, kind: String) -> SidebarItem {
-        SidebarItem(Wire.SidebarMetadata(
-            id: id,
-            displayName: displayName,
-            semanticKind: kind,
-            icon: "",
-            order: 10,
-            visible: true,
-            focused: true,
-            preferredWidth: 30,
-            badgeCount: nil
-        ))
     }
 }
 

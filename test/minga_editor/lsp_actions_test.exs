@@ -244,7 +244,7 @@ defmodule MingaEditor.LspActionsTest do
   end
 
   describe "CodeActionSource" do
-    test "candidates expose quickfix labels, preferred marker, and empty context behavior" do
+    test "candidates expose clean labels, groups, preferred status chip, and empty context behavior" do
       actions = [
         %{"title" => "Fix import", "kind" => "quickfix"},
         %{"title" => "Extract variable", "kind" => "refactor.extract", "isPreferred" => true}
@@ -253,8 +253,13 @@ defmodule MingaEditor.LspActionsTest do
       items = CodeActionSource.candidates(picker_context(actions))
 
       assert Enum.count(items) == 2
-      assert Enum.any?(items, fn item -> String.contains?(item.label, "Fix import") end)
-      assert Enum.any?(items, fn item -> String.contains?(item.label, "★") end)
+      assert [quickfix, refactor] = items
+      assert quickfix.label == "Fix import"
+      assert quickfix.group == "Quick Fixes"
+      assert quickfix.status == nil
+      assert refactor.label == "Extract variable"
+      assert refactor.group == "Refactor"
+      assert refactor.status == MingaEditor.UI.Picker.Item.Status.new(:ready, "preferred")
       assert CodeActionSource.candidates(%{}) == []
     end
   end

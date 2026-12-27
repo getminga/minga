@@ -155,6 +155,18 @@ defmodule MingaEditor.Shell.Traditional.GroupedDrawer do
   @spec next_offer() :: pos_integer()
   def next_offer, do: System.unique_integer([:positive, :monotonic])
 
+  @doc "The start of a two-key drawer binding the active drawer is waiting to finish, or nil."
+  @spec awaited_key(EditorState.t()) :: Minga.Keymap.Bindings.node_t() | nil
+  def awaited_key(%EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell}}),
+    do: TraditionalState.drawers(shell).prefix
+
+  def awaited_key(%EditorState{}), do: nil
+
+  @doc "Remembers the start of a two-key drawer binding, or clears it with nil."
+  @spec await_key(EditorState.t(), Minga.Keymap.Bindings.node_t() | nil) :: EditorState.t()
+  def await_key(%EditorState{} = state, prefix),
+    do: update_traditional_state(state, &TraditionalState.await_drawer_key(&1, prefix))
+
   @doc "Applies `fun` to the active traditional shell state when present."
   @spec update_traditional_state(EditorState.t(), (TraditionalState.t() -> TraditionalState.t())) ::
           EditorState.t()

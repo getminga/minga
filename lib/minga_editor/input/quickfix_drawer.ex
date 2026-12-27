@@ -70,6 +70,9 @@ defmodule MingaEditor.Input.QuickfixDrawer do
   defp dispatch({:command, :quickfix_previous}, state, _cp, _mods, _mode),
     do: {:handled, Drawer.step(state, :previous)}
 
+  defp dispatch({:command, :quickfix_drawer_act_menu}, state, _cp, _mods, _mode),
+    do: {:handled, Drawer.open_act_menu(state, :selected)}
+
   defp dispatch({:command, :quickfix_drawer_close}, state, _cp, _mods, _mode),
     do: {:handled, Drawer.close(state)}
 

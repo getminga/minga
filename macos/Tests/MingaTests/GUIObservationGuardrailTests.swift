@@ -77,7 +77,6 @@ struct GUIObservationGuardrailTests {
         "Sources/Views/Shared/LocalPresentationStore.swift#LocalPresentationStore": "local presentation identity owner",
         "Sources/Views/Shared/ThemeColors.swift#ThemeColors": "observable theme slots",
         "Sources/Views/Sidebar/FileTreeState.swift#FileTreeState": "protocol presentation owner",
-        "Sources/Views/Sidebar/SidebarHostState.swift#SidebarHostState": "protocol presentation owner",
     ]
 
     /// Path-qualified declarations make both a new ignored owner and a new ignored rendered field fail.
@@ -119,7 +118,6 @@ struct GUIObservationGuardrailTests {
         "Sources/Views/Shared/GUIState.swift: @ObservationIgnored public lazy private(set) var shellInput: ShellHostInput = ShellHostInput(": "stable host dependency bundle, not rendered state",
         "Sources/Views/Shared/GUIState.swift: @ObservationIgnored public lazy private(set) var windowOverlayInput = WindowOverlayHostInput(": "stable host dependency bundle, not rendered state",
         "Sources/Views/Sidebar/FileTreeState.swift: @ObservationIgnored private let localPresentationStore: LocalPresentationStore": "stable local presentation dependency; owned preview fields remain observed",
-        "Sources/Views/Sidebar/SidebarHostState.swift: @ObservationIgnored private var warnedUnknownKinds: Set<String> = []": "diagnostic de-duplication cache, not rendered state",
     ]
 
     /// Review field identities cancel native press tracking on a replacement

@@ -72,10 +72,17 @@ class ReleaseCoverageTest(unittest.TestCase):
                 coverage.require_coverage(REPO, SOURCE, 100, 2, latest=True)
 
     def test_superseded_attempt_cannot_publish_but_retains_historical_provenance(self):
-        self.responses[LATEST]["workflow_runs"] = [dict(self.run, run_attempt=3, status="in_progress")]
-        with self.assertRaisesRegex(ValueError, "has been superseded"):
+        newer = dict(self.run, run_attempt=3, status="in_progress")
+        self.responses[LATEST]["workflow_runs"] = [newer]
+        with self.assertRaises(coverage.CoverageSuperseded) as error:
             coverage.require_coverage(REPO, SOURCE, 100, 2, latest=True)
+        self.assertEqual(error.exception.newer_run, newer)
         coverage.require_coverage(REPO, SOURCE, 100, 2)
+
+    def test_missing_attempt_cannot_fall_back_to_older_coverage(self):
+        self.responses[LATEST]["workflow_runs"] = [dict(self.run, id=99)]
+        with self.assertRaisesRegex(ValueError, "missing from the main run inventory"):
+            coverage.require_coverage(REPO, SOURCE, 100, 2, latest=True)
 
     def test_noop_scheduled_run_does_not_supersede_or_hide_passing_coverage(self):
         noop_run = dict(self.run, id=101, run_attempt=1, event="schedule", status="completed", conclusion="success")

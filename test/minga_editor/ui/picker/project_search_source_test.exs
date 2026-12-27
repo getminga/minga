@@ -74,8 +74,13 @@ defmodule MingaEditor.UI.Picker.ProjectSearchSourceTest do
       state = ProjectSearchSource.on_select(row, base_state(content: "scratch"))
       expected = %{match | file: Path.join(root.path, ".chosen")}
 
-      assert {:ok, [%Item{id: ^expected}], %{project_search: {^root, :all, 3}}} =
+      assert {:ok, [%Item{id: ^expected} = item], %{project_search: {^root, :all, 3}}} =
                ProjectSearchSource.async_fetch(Context.from_editor_state(state))
+
+      assert item.search_text == "#{expected.file}:2 needle"
+      assert ProjectSearchSource.row_layout() == :aligned_rail
+      assert ProjectSearchSource.label_style() == :monospaced
+      assert ProjectSearchSource.confirm_word() == "jump"
     end
   end
 

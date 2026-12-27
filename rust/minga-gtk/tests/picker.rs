@@ -295,6 +295,7 @@ fn base_popup_chrome(
         enter_selects: true,
         hints: vec![key_hint("RET", "open"), key_hint("ESC", "close")],
         selected_item_id,
+        ..Default::default()
     }
 }
 

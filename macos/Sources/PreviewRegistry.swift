@@ -163,6 +163,20 @@ enum PreviewRegistry {
             pickerCommandsPreview(themeSlots: astroDarkSlots())
         case "PickerCommandsLatte":
             pickerCommandsPreview(themeSlots: catppuccinLatteSlots())
+        case "PickerOptions":
+            pickerOptionsPreview()
+        case "PickerOptionsAstroDark":
+            pickerOptionsPreview(themeSlots: astroDarkSlots())
+        case "PickerOptionsLatte":
+            pickerOptionsPreview(themeSlots: catppuccinLatteSlots())
+        case "PickerSymbols":
+            pickerSymbolsPreview()
+        case "PickerCodeActions":
+            pickerCodeActionsPreview()
+        case "PickerTheme":
+            pickerThemePreview()
+        case "PickerSwitchBuffer":
+            pickerSwitchBufferPreview()
         case "PickerModelRows":
             pickerModelRowsPreview()
         case "PickerMixedScroll":
@@ -385,14 +399,6 @@ enum PreviewRegistry {
             // A completed, immutable transcript has no indeterminate progress
             // indicator. Freeze fixture motion here, never live agent behavior.
             appState.gui.agentChatState.status = .idle
-            appState.gui.sidebarHostState.update(
-                activeId: "file_tree",
-                sidebars: [
-                    Wire.SidebarMetadata(
-                        id: "file_tree", displayName: "File Tree", semanticKind: "file_tree",
-                        icon: "folder", order: 10, visible: true, focused: false,
-                        preferredWidth: 30, badgeCount: nil)
-                ])
         } else if mode == .insert {
             // Completion fires while typing, so show it in the insert-mode
             // preview. The normal-mode editor stays clean so its snapshot

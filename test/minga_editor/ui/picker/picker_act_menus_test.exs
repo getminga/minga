@@ -378,11 +378,18 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
             {ProjectSource, "switch"},
             {CommandSource, "run"},
             {ThemeSource, "apply"},
-            {LanguageSource, "apply"},
+            {LanguageSource, "set"},
             {ProjectRemoveSource, "remove"},
             {OptionSource, "describe"},
+            {HelpSource, "describe"},
             {BufferSource, "switch"},
-            {FileSource, "open"}
+            {FileSource, "open"},
+            {LocationSource, "jump"},
+            {JumpListSource, "jump"},
+            {ProjectSearchSource, "jump"},
+            {TodoSearchSource, "jump"},
+            {Diagnostics, "jump"},
+            {RemoteServerSource, "start"}
           ] do
         opened = open_custom_picker(state, source, [%Item{id: :one, label: "One"}])
         model = build_picker_model(opened)
@@ -390,6 +397,68 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
         assert {"↩", expected_word} in model.hints,
                "expected #{inspect(source)} confirm hint to be #{expected_word}, got #{inspect(model.hints)}"
       end
+    end
+
+    test "wave-2 search, navigation, diagnostics, help, and remote server sources emit aligned_rail presentation metadata" do
+      state = TestHelpers.base_state()
+
+      for {source, expected_layout, expected_label_style, expected_word} <- [
+            {LocationSource, :aligned_rail, :monospaced, "jump"},
+            {JumpListSource, :aligned_rail, :monospaced, "jump"},
+            {ProjectSearchSource, :aligned_rail, :monospaced, "jump"},
+            {TodoSearchSource, :aligned_rail, :monospaced, "jump"},
+            {HelpSource, :aligned_rail, :monospaced, "describe"},
+            {Diagnostics, :aligned_rail, :proportional, "jump"},
+            {RemoteServerSource, :aligned_rail, :proportional, "start"}
+          ] do
+        opened = open_custom_picker(state, source, [%Item{id: :one, label: "One"}])
+        model = build_picker_model(opened)
+
+        assert model.row_layout == expected_layout, inspect(source)
+        assert model.label_style == expected_label_style, inspect(source)
+        assert {"↩", expected_word} in model.hints, inspect(source)
+      end
+    end
+
+    @tag :tmp_dir
+    test "LocationSource and JumpListSource keep full paths and line numbers in search_text", %{
+      tmp_dir: tmp_dir
+    } do
+      target_file = Path.join(tmp_dir, "lib/sample.ex")
+      File.mkdir_p!(Path.dirname(target_file))
+      File.write!(target_file, "line 1\nline 2\n  def sample, do: :ok\n")
+
+      state = TestHelpers.base_state(content: "scratch")
+      ctx = Context.from_editor_state(state)
+
+      loc_ctx = %{
+        ctx
+        | picker_ui: %{
+            context: %{
+              locations: [{target_file, 2, 2, "  def sample, do: :ok"}],
+              project_root: tmp_dir
+            }
+          }
+      }
+
+      assert [loc_item] = LocationSource.candidates(loc_ctx)
+      assert loc_item.label == "lib/sample.ex:3:3"
+      assert loc_item.description == "def sample, do: :ok"
+      assert loc_item.search_text == "#{target_file}:3:3"
+
+      buf = state.workspace.buffers.active
+      :ok = Minga.Buffer.save_as(buf, target_file)
+      jump_list = MingaEditor.JumpList.record(MingaEditor.JumpList.new(), buf, {2, 2})
+      origin = Source.capture_origin(state)
+
+      jump_ctx = %{
+        ctx
+        | picker_ui: %{context: %{origin: origin, history: jump_list}}
+      }
+
+      assert [jump_item] = JumpListSource.candidates(jump_ctx)
+      assert jump_item.label == "sample.ex:3:3"
+      assert jump_item.search_text == "#{target_file}:3:3"
     end
   end
 

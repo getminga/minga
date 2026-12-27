@@ -1,10 +1,16 @@
 defmodule MingaEditor.Shell.Traditional.OutputDrawerWorkflow do
   @moduledoc "Applies keyboard and semantic actions to the live output offer."
 
+  alias Minga.Clipboard
+  alias MingaEditor.FocusOwner
   alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.OutputDrawer
   alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Shell.Traditional.ActMenu
+  alias MingaEditor.Shell.Traditional.ActMenuWorkflow
   alias MingaEditor.Shell.Traditional.Drawers
+  alias MingaEditor.Shell.Traditional.GroupedDrawer
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State
   alias MingaEditor.UI.Panel.MessageStore
@@ -14,6 +20,7 @@ defmodule MingaEditor.Shell.Traditional.OutputDrawerWorkflow do
   @type local_action ::
           :close
           | :visit
+          | :act_menu
           | :hold
           | :latest
           | :reset_filters
@@ -22,6 +29,7 @@ defmodule MingaEditor.Shell.Traditional.OutputDrawerWorkflow do
           | :open_subsystems
           | {:move, OutputDrawer.move()}
           | {:resize_by, -5 | 5}
+  @type act_action :: :copy_message | :filter_source
   @type target :: {OutputDrawer.offer(), MessageStore.stream_instance()}
 
   @doc "Opens a new offer even when the same preset was already showing."
@@ -100,9 +108,75 @@ defmodule MingaEditor.Shell.Traditional.OutputDrawerWorkflow do
     end
   end
 
+  @doc "The start of a two-key drawer binding (`g.`) the drawer is waiting to finish, or nil."
+  @spec awaited_key(State.t()) :: Minga.Keymap.Bindings.node_t() | nil
+  def awaited_key(%State{} = state), do: GroupedDrawer.awaited_key(state)
+
+  @doc "Remembers the start of a two-key drawer binding, or clears it with nil."
+  @spec await_key(State.t(), Minga.Keymap.Bindings.node_t() | nil) :: State.t()
+  def await_key(%State{} = state, prefix), do: GroupedDrawer.await_key(state, prefix)
+
+  @doc "Returns true when the Output drawer still renders the exact offered log row."
+  @spec act_source_current?(
+          State.t(),
+          OutputDrawer.offer(),
+          MessageStore.stream_instance(),
+          pos_integer()
+        ) :: boolean()
+  def act_source_current?(%State{} = state, offer, stream_instance, row_id) do
+    store = state.render.message_store
+
+    case current(state) do
+      {_shell, %OutputDrawer{offer: ^offer} = drawer}
+      when store.stream_instance == stream_instance ->
+        OutputDrawer.rendered?(drawer, store, row_id)
+
+      _closed_or_changed ->
+        false
+    end
+  end
+
+  @doc "Executes a chosen action from an Output drawer Act Menu."
+  @spec run_act_menu_action(
+          State.t(),
+          OutputDrawer.offer(),
+          MessageStore.stream_instance(),
+          pos_integer(),
+          act_action()
+        ) :: State.t()
+  def run_act_menu_action(%State{} = state, offer, stream_instance, row_id, action) do
+    store = state.render.message_store
+
+    with {shell, %OutputDrawer{offer: ^offer} = drawer} <- current(state),
+         %MessageStore{stream_instance: ^stream_instance} <- store,
+         {:ok, row} <- fetch_rendered_row(drawer, store, row_id) do
+      apply_act_action(state, shell, drawer, row, action)
+    else
+      _stale -> NoticeWorkflow.publish(state, "The target changed. Open the act menu again.")
+    end
+  end
+
+  @spec apply_act_action(
+          State.t(),
+          ShellState.t(),
+          OutputDrawer.t(),
+          Minga.RenderModel.UI.OutputDrawer.row(),
+          act_action()
+        ) :: State.t()
+  defp apply_act_action(state, _shell, _drawer, row, :copy_message) do
+    Clipboard.write_async(row.text)
+    NoticeWorkflow.publish(state, "Copied message")
+  end
+
+  defp apply_act_action(state, shell, drawer, row, :filter_source),
+    do: change(state, shell, drawer, {:only_subsystem, row.subsystem})
+
   @spec dispatch_key(State.t(), ShellState.t(), OutputDrawer.t(), local_action()) :: State.t()
   defp dispatch_key(state, shell, drawer, :visit),
     do: dispatch(state, shell, drawer, {:visit, drawer.selected_id})
+
+  defp dispatch_key(state, shell, drawer, :act_menu),
+    do: dispatch(state, shell, drawer, {:act_menu, drawer.selected_id})
 
   defp dispatch_key(state, shell, drawer, {action, _value} = key)
        when action in [:move, :resize_by],
@@ -132,6 +206,8 @@ defmodule MingaEditor.Shell.Traditional.OutputDrawerWorkflow do
     end
   end
 
+  defp dispatch(state, _shell, drawer, {:act_menu, id}), do: open_act_menu(state, drawer, id)
+
   defp dispatch(state, shell, drawer, {:select, id} = action) do
     if OutputDrawer.rendered?(drawer, state.render.message_store, id) do
       change(state, ShellState.focus_drawer(shell), drawer, action)
@@ -152,6 +228,54 @@ defmodule MingaEditor.Shell.Traditional.OutputDrawerWorkflow do
     do: change(state, shell, drawer, action)
 
   defp dispatch(state, _shell, _drawer, _action), do: state
+
+  @spec open_act_menu(State.t(), OutputDrawer.t(), non_neg_integer()) :: State.t()
+  defp open_act_menu(state, drawer, row_id) when is_integer(row_id) and row_id > 0 do
+    store = state.render.message_store
+
+    with :none <- FocusOwner.exclusive_modal(state),
+         {:ok, row} <- fetch_rendered_row(drawer, store, row_id) do
+      trimmed = row.text |> String.trim() |> String.slice(0, 60)
+      title = if trimmed == "", do: "Message", else: trimmed
+
+      lead = [
+        {"This message", "↩", "Copy message", "", "", false, {:output_drawer, :copy_message}}
+      ]
+
+      filter_row =
+        case OutputDrawer.subsystem_name(row.subsystem) do
+          source_name when is_binary(source_name) ->
+            [
+              {"This message", "f", "Filter by #{source_name}", "", "", false,
+               {:output_drawer, :filter_source}}
+            ]
+
+          nil ->
+            []
+        end
+
+      source = {:output_drawer, drawer.offer, store.stream_instance, row_id}
+      menu = ActMenu.new(title, :neutral, nil, source, lead, filter_row)
+      ActMenuWorkflow.replace(state, menu)
+    else
+      _empty_or_stale -> state
+    end
+  end
+
+  defp open_act_menu(state, _drawer, _row_id), do: state
+
+  @spec fetch_rendered_row(OutputDrawer.t(), MessageStore.t(), pos_integer()) ::
+          {:ok, Minga.RenderModel.UI.OutputDrawer.row()} | :error
+  defp fetch_rendered_row(drawer, store, row_id) do
+    if OutputDrawer.rendered?(drawer, store, row_id) do
+      case MessageStore.row(store, row_id) do
+        {:value, row} -> {:ok, row}
+        :none -> :error
+      end
+    else
+      :error
+    end
+  end
 
   @spec change(State.t(), ShellState.t(), OutputDrawer.t(), term()) :: State.t()
   defp change(state, shell, drawer, action) do

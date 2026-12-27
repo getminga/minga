@@ -18,6 +18,7 @@ defmodule Minga.Keymap.Scope.Diagnostics do
     |> Bindings.bind([{0xF700, 0}], :diagnostics_previous, "Previous row")
     |> Bindings.bind(~k(RET), :diagnostics_visit, "Open")
     |> Bindings.bind(~k(r), :diagnostics_first_remedy, "Restart language server")
+    |> Bindings.bind(~k(g .), :diagnostics_act_menu, "Act on selected diagnostic")
     |> Bindings.bind(~k(q), :diagnostics_close, "Close")
     |> Bindings.bind(~k(ESC), :diagnostics_close, "Close")
   end
@@ -31,6 +32,9 @@ defmodule Minga.Keymap.Scope.Diagnostics do
   @impl true
   @spec help_groups(atom()) :: [Minga.Keymap.Scope.help_group()]
   def help_groups(_focus) do
-    [{"Diagnostics", [{"j / k", "Move"}, {"↩", "Open"}, {"q / esc", "Close"}]}]
+    [
+      {"Diagnostics",
+       [{"j / k", "Move"}, {"↩", "Open"}, {"g.", "Open Actions menu"}, {"q / esc", "Close"}]}
+    ]
   end
 end

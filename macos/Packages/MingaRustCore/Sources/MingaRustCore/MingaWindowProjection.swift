@@ -224,7 +224,6 @@ public struct MingaWindowProjection: Sendable {
     public let diagnostics: [MingaOverlayRange]
     public let documentHighlights: [MingaOverlayRange]
     public let annotations: [MingaWindowAnnotation]
-    public let sourceLineShifts: [MingaSourceLineShift]
     public let semantics: MingaResidentSemantics?
     /// The text presentation identity, pane labels, accessibility and task cursors the chrome keeps beside the window.
     public let paneChrome: MingaPaneChrome?
@@ -257,7 +256,6 @@ public struct MingaWindowProjection: Sendable {
         diagnostics = window.diagnosticCount == 0 ? [] : snapshot.diagnostics(windowID: windowID)
         documentHighlights = window.documentHighlightCount == 0 ? [] : snapshot.documentHighlights(windowID: windowID)
         annotations = window.annotationCount == 0 ? [] : snapshot.annotations(windowID: windowID)
-        sourceLineShifts = window.sourceLineShiftCount == 0 ? [] : snapshot.sourceLineShifts(windowID: windowID)
         semantics = window.hasSemantics ? snapshot.semantics(windowID: windowID) : nil
         paneChrome = snapshot.paneChrome(windowID: windowID)
         let gutter = snapshot.gutter(windowID: windowID)
@@ -302,7 +300,7 @@ public struct MingaWindowProjection: Sendable {
     public var scrollLeft: UInt16 { window.scrollLeft }
     public var selection: MingaEditorWindow.Selection? { window.selection }
     public var cursorline: MingaEditorWindow.Cursorline? { window.cursorline }
-    /// Whether `sourceLineShifts` are an exact row splice's rather than a replacement's.
+    /// Whether the core knows the exact source-line shifts instead of replacing the rows.
     public var sourceLineShiftsKnown: Bool { window.sourceLineShiftsKnown }
     /// The document's last line of text, as the core rebases a pending scroll line by it.
     public var lastTextSourceLine: UInt32 { window.lastTextLine }

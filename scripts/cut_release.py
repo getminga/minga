@@ -2,6 +2,7 @@
 """Ensure full main CI passes for main HEAD, then trigger and watch the release workflow."""
 
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -14,8 +15,6 @@ import release_ci_coverage as coverage
 
 CI_WORKFLOW = "ci.yml"
 RELEASE_WORKFLOW = "release.yml"
-POLL_INTERVAL_SECONDS = 5
-DISPATCH_TIMEOUT_SECONDS = 120
 WORKFLOW_RUN_GRACE_SECONDS = 10
 WATCH_INTERVAL_SECONDS = 15
 
@@ -38,76 +37,84 @@ def ci_run_has_release_coverage(repo, run):
     return len(verdicts) == 1 and verdicts[0].get("conclusion") == "success"
 
 
-def latest_ci_run_for_sha(repo, sha):
-    return coverage.latest_substantive_run(repo, sha)
+def dispatch_workflow(repo, workflow_file, **inputs):
+    request = {"ref": "main"}
+    if inputs:
+        request["inputs"] = inputs
+    response = subprocess.check_output(
+        ["gh", "api", "--method", "POST", "-H", "X-GitHub-Api-Version: 2026-03-10", f"repos/{repo}/actions/workflows/{workflow_file}/dispatches", "--input", "-"],
+        input=json.dumps(request),
+        text=True,
+    )
+    return json.loads(response)["workflow_run_id"]
 
 
-def latest_workflow_run_id(repo, workflow_file):
-    runs = coverage.api(f"repos/{repo}/actions/workflows/{workflow_file}/runs?branch=main&per_page=10").get("workflow_runs", [])
-    return max((run["id"] for run in runs), default=0)
+def find_workflow_run_release(repo, ci_run_id, ci_attempt):
+    runs = coverage.api(f"repos/{repo}/actions/workflows/{RELEASE_WORKFLOW}/runs?branch=main&event=workflow_run&per_page=10")["workflow_runs"]
+    # The release's head SHA identifies the workflow checkout, not its triggering CI.
+    title = f"Prepare Release Candidate from CI {ci_run_id} attempt {ci_attempt}"
+    return next((run["id"] for run in runs if run.get("display_title") == title), None)
 
 
-def wait_for_dispatched_run(repo, workflow_file, min_id, *, timeout=DISPATCH_TIMEOUT_SECONDS, poll_interval=POLL_INTERVAL_SECONDS):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        runs = coverage.api(f"repos/{repo}/actions/workflows/{workflow_file}/runs?branch=main&event=workflow_dispatch&per_page=10").get("workflow_runs", [])
-        candidates = [run for run in runs if run["id"] > min_id]
-        if candidates:
-            return min(candidates, key=lambda run: run["id"])
-        time.sleep(poll_interval)
-    raise TimeoutError(f"Timed out waiting for dispatched {workflow_file} run after ID {min_id}")
-
-
-def find_active_workflow_run_release(repo, sha, min_id):
-    runs = coverage.api(f"repos/{repo}/actions/workflows/{RELEASE_WORKFLOW}/runs?branch=main&event=workflow_run&per_page=10").get("workflow_runs", [])
-    matching = [
-        run for run in runs
-        if run["id"] > min_id and run.get("head_sha") == sha and run.get("status") in ("queued", "in_progress", "waiting")
-    ]
-    return max(matching, key=lambda run: run["id"], default=None)
+def wait_for_ci(repo, ci_run_id, attempt):
+    print(f"Watching CI run {ci_run_id} attempt {attempt}")
+    watch_run(repo, ci_run_id)
+    # The CLI watches a run ID. Read the selected attempt even if it was rerun during the watch.
+    return coverage.api(f"repos/{repo}/actions/runs/{ci_run_id}/attempts/{attempt}")
 
 
 def ensure_ci_passes(repo, main_sha):
-    latest = latest_ci_run_for_sha(repo, main_sha)
-    if latest and ci_run_has_release_coverage(repo, latest):
-        print(f"Reusing passing CI run {latest['id']} for {main_sha}")
-        return latest["id"], main_sha
+    ci_run = coverage.latest_substantive_run(repo, main_sha)
+    check_workflow_run = True
+    if ci_run and ci_run_has_release_coverage(repo, ci_run):
+        check_workflow_run = False
+    elif not ci_run or ci_run["status"] not in ("queued", "in_progress", "waiting"):
+        print(f"Dispatching CI on main (HEAD {main_sha})")
+        ci_run = wait_for_ci(repo, dispatch_workflow(repo, CI_WORKFLOW), 1)
 
-    if latest and latest.get("status") in ("queued", "in_progress", "waiting"):
-        print(f"Waiting for in-progress CI run {latest['id']} for {main_sha}")
-        watch_run(repo, latest["id"])
-        refreshed = coverage.api(f"repos/{repo}/actions/runs/{latest['id']}")
-        coverage.require_coverage(repo, main_sha, refreshed["id"], refreshed["run_attempt"], latest=True)
-        return refreshed["id"], main_sha
+    qualified_floor = None
+    while True:
+        if ci_run["status"] != "completed":
+            ci_run = wait_for_ci(repo, ci_run["id"], ci_run["run_attempt"])
 
-    prev_id = latest_workflow_run_id(repo, CI_WORKFLOW)
-    print(f"Dispatching CI on main (HEAD {main_sha})")
-    run_gh(["workflow", "run", CI_WORKFLOW, "--repo", repo, "--ref", "main"])
-    ci_run = wait_for_dispatched_run(repo, CI_WORKFLOW, prev_id)
+        ci_sha = ci_run["head_sha"]
+        identity = (ci_run["id"], ci_run["run_attempt"])
+        if coverage.is_noop_scheduled_run(repo, ci_run):
+            ci_run = coverage.latest_substantive_run(repo, ci_sha, observed_attempt=identity)
+            if ci_run is None:
+                raise ValueError(f"no qualifying main CI attempt found after a scheduled no-op for {ci_sha}")
+            replacement = (ci_run["id"], ci_run["run_attempt"])
+            if qualified_floor is not None and replacement < qualified_floor:
+                raise ValueError("main run inventory fell behind already qualified coverage")
+            # A prior release may have been rejected while the no-op was pending.
+            check_workflow_run = replacement > identity or ci_run["status"] != "completed"
+            continue
+
+        try:
+            coverage.require_coverage(repo, ci_sha, *identity, latest=True)
+        except coverage.CoverageSuperseded as superseded:
+            qualified_floor = identity
+            ci_run = superseded.newer_run
+            print(f"Newer CI run {ci_run['id']} takes precedence for {ci_sha}")
+            check_workflow_run = True
+        else:
+            return ci_run, check_workflow_run
+
+
+def trigger_and_watch_release(repo, ci_run, *, check_workflow_run):
+    release_run_id = None
     ci_sha = ci_run["head_sha"]
-    print(f"Watching CI run {ci_run['id']} for {ci_sha}")
-    watch_run(repo, ci_run["id"])
-    refreshed = coverage.api(f"repos/{repo}/actions/runs/{ci_run['id']}")
-    coverage.require_coverage(repo, ci_sha, refreshed["id"], refreshed["run_attempt"], latest=True)
-    return refreshed["id"], ci_sha
-
-
-def trigger_and_watch_release(repo, ci_sha, prev_release_id, *, check_workflow_run=True):
     if check_workflow_run:
         time.sleep(WORKFLOW_RUN_GRACE_SECONDS)
-        existing = find_active_workflow_run_release(repo, ci_sha, prev_release_id)
-        if existing:
-            print(f"Following workflow_run release {existing['id']} for {ci_sha}")
-            watch_run(repo, existing["id"])
-            return existing["id"]
+        release_run_id = find_workflow_run_release(repo, ci_run["id"], ci_run["run_attempt"])
 
-    current_max_id = latest_workflow_run_id(repo, RELEASE_WORKFLOW)
-    print(f"Dispatching {RELEASE_WORKFLOW} for {ci_sha} (publish=true)")
-    run_gh(["workflow", "run", RELEASE_WORKFLOW, "--repo", repo, "--ref", "main", "-f", f"source_sha={ci_sha}", "-f", "publish=true"])
-    release_run = wait_for_dispatched_run(repo, RELEASE_WORKFLOW, max(prev_release_id, current_max_id))
-    print(f"Watching release run {release_run['id']} for {ci_sha}")
-    watch_run(repo, release_run["id"])
-    return release_run["id"]
+    if release_run_id is None:
+        print(f"Dispatching {RELEASE_WORKFLOW} for {ci_sha} (publish=true)")
+        release_run_id = dispatch_workflow(repo, RELEASE_WORKFLOW, source_sha=ci_sha, publish=True)
+
+    print(f"Watching release run {release_run_id} for {ci_sha}")
+    watch_run(repo, release_run_id)
+    return release_run_id
 
 
 def write_summary(summary_file, repo, ci_sha, ci_run_id, release_run_id):
@@ -127,13 +134,10 @@ def cut_release(repo, *, summary_file=None):
     main_sha = coverage.api(f"repos/{repo}/commits/main")["sha"]
     if not re.fullmatch(r"[0-9a-f]{40}", main_sha):
         raise ValueError(f"Invalid main SHA: {main_sha}")
-    prev_release_id = latest_workflow_run_id(repo, RELEASE_WORKFLOW)
-    already_passing = latest_ci_run_for_sha(repo, main_sha)
-    reused_ci = bool(already_passing and ci_run_has_release_coverage(repo, already_passing))
-    ci_run_id, ci_sha = ensure_ci_passes(repo, main_sha)
-    release_run_id = trigger_and_watch_release(repo, ci_sha, prev_release_id, check_workflow_run=not reused_ci)
-    write_summary(summary_file, repo, ci_sha, ci_run_id, release_run_id)
-    return ci_run_id, ci_sha, release_run_id
+    ci_run, check_workflow_run = ensure_ci_passes(repo, main_sha)
+    release_run_id = trigger_and_watch_release(repo, ci_run, check_workflow_run=check_workflow_run)
+    write_summary(summary_file, repo, ci_run["head_sha"], ci_run["id"], release_run_id)
+    return ci_run["id"], ci_run["head_sha"], release_run_id
 
 
 def main():
@@ -143,7 +147,7 @@ def main():
     args = parser.parse_args()
     try:
         cut_release(args.repo, summary_file=args.summary_file)
-    except (KeyError, TimeoutError, ValueError, subprocess.CalledProcessError) as error:
+    except (KeyError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Cut release failed: {error}\n")
 
 

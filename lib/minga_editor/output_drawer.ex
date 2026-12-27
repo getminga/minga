@@ -13,6 +13,7 @@ defmodule MingaEditor.OutputDrawer do
           | {:visit, pos_integer()}
           | {:toggle_level, 0..3}
           | {:toggle_subsystem, 0..7}
+          | {:only_subsystem, 0..7}
           | {:query, String.t()}
           | :reset_filters
           | {:scrolled_away, pos_integer(), pos_integer()}
@@ -100,6 +101,13 @@ defmodule MingaEditor.OutputDrawer do
   @doc "Names each subsystem bit, lowest first. The drawer calls a subsystem a source."
   @spec subsystem_names() :: [String.t()]
   def subsystem_names, do: @subsystem_names
+
+  @doc "Returns the display name for a subsystem index (`0..7`), or nil when out of range."
+  @spec subsystem_name(term()) :: String.t() | nil
+  def subsystem_name(index) when is_integer(index) and index in 0..7,
+    do: Enum.at(@subsystem_names, index)
+
+  def subsystem_name(_other), do: nil
 
   @doc """
   Says in words which levels a mask shows, such as `Info and up` or `Warnings and errors`.
@@ -242,6 +250,9 @@ defmodule MingaEditor.OutputDrawer do
         bxor(drawer.subsystem_mask, 1 <<< index),
         drawer.query
       )
+
+  def change(drawer, store, {:only_subsystem, index}) when index in 0..7,
+    do: refilter(drawer, store, drawer.level_mask, 1 <<< index, drawer.query)
 
   def change(drawer, store, {:query, query})
       when is_binary(query) and byte_size(query) <= 65_535 do

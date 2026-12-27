@@ -54,7 +54,8 @@ extension PreviewRegistry {
                 Wire.PickerItem(iconColor: 0xECBE7B, flags: 0, label: "\u{f085}edit_mode.ex", description: "lib/minga/mode/edit_mode.ex", annotation: "", matchPositions: [1, 2, 3, 4]),
                 Wire.PickerItem(iconColor: 0xC678DD, flags: 0, label: "\u{f0e7}editor_config.ex", description: "lib/minga/editor/config.ex", annotation: "", matchPositions: [1, 2, 3, 4]),
             ],
-            modePrefix: ""
+            modePrefix: "",
+            labelStyle: .monospaced
         )
 
         return ZStack {
@@ -107,7 +108,10 @@ extension PreviewRegistry {
                 Wire.KeyHint(keys: "⌃.", word: "actions"),
                 Wire.KeyHint(keys: "⌃J ⌃K", word: "move"),
                 Wire.KeyHint(keys: "esc", word: "close"),
-            ]
+            ],
+            rowLayout: .alignedRail,
+            labelStyle: .proportional,
+            placeholder: "Filter by description, command, or key…"
         )
 
         return ZStack {
@@ -115,6 +119,133 @@ extension PreviewRegistry {
             PickerOverlay(state: state, sendAction: { _ in })
         }
         .frame(width: 960, height: 640)
+        .clipped()
+        .environment(\.themeColors, theme)
+    }
+
+    static func pickerOptionsPreview(themeSlots: [(UInt8, UInt8, UInt8, UInt8)] = catppuccinFrappeSlots()) -> some View {
+        let theme = ThemeColors()
+        theme.applySlots(themeSlots)
+        let state = PickerState()
+        let items: [Wire.PickerItem] = [
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "line_numbers", description: ":relative", annotation: "Line number style (none, absolute, relative)", matchPositions: [], activationID: 1, status: "modified", statusTone: .warn, group: "Modified"),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "tab_width", description: "2", annotation: "Number of spaces per tab stop", matchPositions: [], activationID: 2, status: "modified", statusTone: .warn, group: "Modified"),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "theme", description: ":catppuccin_frappe", annotation: "Active editor color theme", matchPositions: [], activationID: 3, status: "modified", statusTone: .warn, group: "Modified"),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "auto_indent", description: "true", annotation: "Automatically indent new lines", matchPositions: [], activationID: 4, group: "All Options"),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "scroll_margin", description: "5", annotation: "Minimum lines kept above and below cursor", matchPositions: [], activationID: 5, group: "All Options"),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "wrap_lines", description: "false", annotation: "Soft-wrap long lines at viewport edge", matchPositions: [], activationID: 6, group: "All Options"),
+        ]
+        state.update(
+            visible: true, selectedIndex: 0, filteredCount: UInt16(items.count), totalCount: UInt16(items.count),
+            title: "Options", query: "", hasPreview: false, rawItems: items, activationGeneration: 1,
+            hints: [Wire.KeyHint(keys: "↩", word: "describe"), Wire.KeyHint(keys: "⌃J ⌃K", word: "move"), Wire.KeyHint(keys: "esc", word: "close")],
+            rowLayout: .alignedValueRail, labelStyle: .monospaced, placeholder: "Filter options or values…"
+        )
+        return ZStack {
+            theme.roleColor(.surface)
+            PickerOverlay(state: state, sendAction: { _ in })
+        }
+        .frame(width: 960, height: 480)
+        .clipped()
+        .environment(\.themeColors, theme)
+    }
+
+    static func pickerSymbolsPreview(themeSlots: [(UInt8, UInt8, UInt8, UInt8)] = catppuccinFrappeSlots()) -> some View {
+        let theme = ThemeColors()
+        theme.applySlots(themeSlots)
+        let state = PickerState()
+        let items: [Wire.PickerItem] = [
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "M MingaEditor.PickerUI", description: ":1", annotation: "module", matchPositions: [], activationID: 1),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "ƒ open_result", description: ":109", annotation: "function", matchPositions: [], activationID: 2),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "ƒ admit_picker_open", description: ":142", annotation: "function", matchPositions: [], activationID: 3),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "ƒ open_source", description: ":178", annotation: "function", matchPositions: [], activationID: 4),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "✓ rejects modal open when busy", description: ":289", annotation: "test", matchPositions: [], activationID: 5),
+        ]
+        state.update(
+            visible: true, selectedIndex: 1, filteredCount: UInt16(items.count), totalCount: UInt16(items.count),
+            title: "Document symbols", query: "", hasPreview: false, rawItems: items, activationGeneration: 1,
+            hints: [Wire.KeyHint(keys: "↩", word: "jump"), Wire.KeyHint(keys: "⌃J ⌃K", word: "move"), Wire.KeyHint(keys: "esc", word: "close")],
+            rowLayout: .alignedRail, labelStyle: .monospaced, placeholder: "Filter symbols…"
+        )
+        return ZStack {
+            theme.roleColor(.surface)
+            PickerOverlay(state: state, sendAction: { _ in })
+        }
+        .frame(width: 960, height: 420)
+        .clipped()
+        .environment(\.themeColors, theme)
+    }
+
+    static func pickerCodeActionsPreview(themeSlots: [(UInt8, UInt8, UInt8, UInt8)] = catppuccinFrappeSlots()) -> some View {
+        let theme = ThemeColors()
+        theme.applySlots(themeSlots)
+        let state = PickerState()
+        let items: [Wire.PickerItem] = [
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "Alias Minga.Buffer", description: "", annotation: "", matchPositions: [], activationID: 1, status: "preferred", statusTone: .ready, group: "Quick Fixes"),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "Prefix unused variable with _", description: "", annotation: "", matchPositions: [], activationID: 2, group: "Quick Fixes"),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "Extract into private function", description: "", annotation: "", matchPositions: [], activationID: 3, group: "Refactor"),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "Organize module aliases", description: "", annotation: "", matchPositions: [], activationID: 4, group: "Source"),
+        ]
+        state.update(
+            visible: true, selectedIndex: 0, filteredCount: UInt16(items.count), totalCount: UInt16(items.count),
+            title: "Code Actions", query: "", hasPreview: false, rawItems: items, activationGeneration: 1,
+            hints: [Wire.KeyHint(keys: "↩", word: "apply"), Wire.KeyHint(keys: "⌃J ⌃K", word: "move"), Wire.KeyHint(keys: "esc", word: "close")],
+            rowLayout: .inline, labelStyle: .proportional, placeholder: "Filter actions…"
+        )
+        return ZStack {
+            theme.roleColor(.surface)
+            PickerOverlay(state: state, sendAction: { _ in })
+        }
+        .frame(width: 960, height: 420)
+        .clipped()
+        .environment(\.themeColors, theme)
+    }
+
+    static func pickerThemePreview(themeSlots: [(UInt8, UInt8, UInt8, UInt8)] = catppuccinFrappeSlots()) -> some View {
+        let theme = ThemeColors()
+        theme.applySlots(themeSlots)
+        let state = PickerState()
+        let items: [Wire.PickerItem] = [
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "\u{f03d8} Astrodark", description: "AstroNvim", annotation: "", matchPositions: [], activationID: 1, group: "Dark"),
+            Wire.PickerItem(iconColor: 0, flags: 0x08, label: "\u{f03d8} Catppuccin Frappe", description: "Catppuccin", annotation: "", matchPositions: [], activationID: 2, status: "current", statusTone: .neutral, group: "Dark"),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "\u{f03d8} Catppuccin Latte", description: "Catppuccin", annotation: "", matchPositions: [], activationID: 3, group: "Light"),
+        ]
+        state.update(
+            visible: true, selectedIndex: 1, filteredCount: UInt16(items.count), totalCount: UInt16(items.count),
+            title: "Theme", query: "", hasPreview: false, rawItems: items, activationGeneration: 1,
+            hints: [Wire.KeyHint(keys: "↩", word: "apply"), Wire.KeyHint(keys: "⌃J ⌃K", word: "move"), Wire.KeyHint(keys: "esc", word: "close")],
+            rowLayout: .alignedRail, labelStyle: .proportional, placeholder: "Filter themes…"
+        )
+        return ZStack {
+            theme.roleColor(.surface)
+            PickerOverlay(state: state, sendAction: { _ in })
+        }
+        .frame(width: 960, height: 400)
+        .clipped()
+        .environment(\.themeColors, theme)
+    }
+
+    static func pickerSwitchBufferPreview(themeSlots: [(UInt8, UInt8, UInt8, UInt8)] = catppuccinFrappeSlots()) -> some View {
+        let theme = ThemeColors()
+        theme.applySlots(themeSlots)
+        let state = PickerState()
+        let items: [Wire.PickerItem] = [
+            Wire.PickerItem(iconColor: 0x98BE65, flags: 0x08, label: "\u{f0e7} picker_ui.ex", description: "lib/minga_editor/", annotation: "", matchPositions: [], activationID: 1, status: "modified", statusTone: .warn),
+            Wire.PickerItem(iconColor: 0x51AFEF, flags: 0, label: "\u{f0e7} PickerOverlay.swift", description: "macos/Sources/Views/Overlays/", annotation: "", matchPositions: [], activationID: 2),
+            Wire.PickerItem(iconColor: 0xECBE7B, flags: 0, label: "\u{f0e7} README.md", description: "./", annotation: "", matchPositions: [], activationID: 3, status: "read-only", statusTone: .neutral),
+            Wire.PickerItem(iconColor: 0, flags: 0, label: "Untitled-1", description: "defmodule Scratch do", annotation: "", matchPositions: [], activationID: 4),
+        ]
+        state.update(
+            visible: true, selectedIndex: 0, filteredCount: UInt16(items.count), totalCount: UInt16(items.count),
+            title: "Switch buffer", query: "", hasPreview: false, rawItems: items, activationGeneration: 1,
+            hints: [Wire.KeyHint(keys: "↩", word: "switch"), Wire.KeyHint(keys: "⌃.", word: "actions"), Wire.KeyHint(keys: "⌃J ⌃K", word: "move"), Wire.KeyHint(keys: "esc", word: "close")],
+            rowLayout: .alignedRail, labelStyle: .monospaced, placeholder: "Filter buffers…"
+        )
+        return ZStack {
+            theme.roleColor(.surface)
+            PickerOverlay(state: state, sendAction: { _ in })
+        }
+        .frame(width: 960, height: 400)
         .clipped()
         .environment(\.themeColors, theme)
     }

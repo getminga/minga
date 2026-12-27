@@ -17,13 +17,27 @@ defmodule MingaEditor.UI.Picker.IndentOptionSource do
   def title, do: "Indent Settings"
 
   @impl true
+  @spec row_layout() :: MingaEditor.UI.Picker.Source.row_layout()
+  def row_layout, do: :aligned_value_rail
+
+  @impl true
+  @spec label_style() :: MingaEditor.UI.Picker.Source.label_style()
+  def label_style, do: :monospaced
+
+  @impl true
+  @spec placeholder() :: String.t()
+  def placeholder, do: "Filter options or values…"
+
+  @impl true
   @spec confirm_word() :: String.t()
-  def confirm_word, do: "apply"
+  def confirm_word, do: "describe"
 
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(%Context{} = context) do
-    OptionSource.builtin_items(context, @indent_options)
+    context
+    |> OptionSource.builtin_items(@indent_options)
+    |> OptionSource.sort_grouped()
   end
 
   @impl true
