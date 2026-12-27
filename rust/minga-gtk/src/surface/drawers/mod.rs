@@ -195,6 +195,23 @@ fn connect_button(
 struct ListRow {
     offer: u64,
     row: Arc<StructuredListRow>,
+    prev_plain_candidate_id: Option<u64>,
+}
+
+fn is_plain_ext_row(state: RowViewState, row_id: u64, flags: u8) -> bool {
+    state.is_extension_sidebar
+        && (flags & ROW_SECTION_HEADER == 0)
+        && (flags & ROW_TINTED == 0)
+        && state.selected_id != Some(row_id)
+        && state.current_id != Some(row_id)
+}
+
+fn plain_candidate_id(row: &StructuredListRow) -> Option<u64> {
+    if (row.flags & ROW_SECTION_HEADER == 0) && (row.flags & ROW_TINTED == 0) {
+        Some(row.id)
+    } else {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -868,6 +885,7 @@ impl RowWidgets {
             "minga-structured-list-section-header",
             row.flags & ROW_SECTION_HEADER != 0,
         );
+        self.sync_extension_plain_classes(entry, state);
 
         if state.is_output {
             self.subtitle.set_visible(false);
@@ -995,6 +1013,24 @@ impl RowWidgets {
         candidate.filter(|btn| btn.is_visible() && btn.is_sensitive())
     }
 
+    fn sync_extension_plain_classes(&self, entry: &ListRow, state: RowViewState) {
+        let is_plain = is_plain_ext_row(state, entry.row.id, entry.row.flags);
+        let top_hairline = is_plain
+            && entry
+                .prev_plain_candidate_id
+                .is_some_and(|pid| state.selected_id != Some(pid) && state.current_id != Some(pid));
+        toggle_class(
+            &self.outer,
+            "minga-structured-list-extension-plain",
+            is_plain,
+        );
+        toggle_class(
+            &self.outer,
+            "minga-structured-list-top-hairline",
+            top_hairline,
+        );
+    }
+
     fn apply_dynamic_state(&self, state: RowViewState) {
         let bound = self.bound.borrow();
         let Some(entry) = bound.as_ref() else {
@@ -1015,6 +1051,7 @@ impl RowWidgets {
         toggle_class(&self.button, "minga-structured-list-failing", failing);
         toggle_class(&self.outer, "minga-structured-list-current", current);
         toggle_class(&self.button, "minga-structured-list-current", current);
+        self.sync_extension_plain_classes(entry, state);
         let is_section = row.flags & ROW_SECTION_HEADER != 0;
         let interactive = state.allows_hits && !is_section;
         self.button.set_sensitive(interactive);
@@ -2225,15 +2262,22 @@ impl StructuredListDrawer {
                         .splice(0, dropped, &[] as &[glib::BoxedAnyObject]);
                 }
                 if append_start < next.rows.len() {
+                    let mut prev_plain = append_start
+                        .checked_sub(1)
+                        .and_then(|idx| next.rows.get(idx))
+                        .and_then(|r| plain_candidate_id(r));
                     let added: Vec<glib::BoxedAnyObject> = next
                         .rows
                         .iter()
                         .skip(append_start)
                         .map(|row| {
-                            glib::BoxedAnyObject::new(ListRow {
+                            let item = glib::BoxedAnyObject::new(ListRow {
                                 offer,
                                 row: Arc::clone(row),
-                            })
+                                prev_plain_candidate_id: prev_plain,
+                            });
+                            prev_plain = plain_candidate_id(row);
+                            item
                         })
                         .collect();
                     self.store.splice(self.store.n_items(), 0, &added);
@@ -2241,14 +2285,18 @@ impl StructuredListDrawer {
                 return;
             }
         }
+        let mut prev_plain = None;
         let items: Vec<glib::BoxedAnyObject> = next
             .rows
             .iter()
             .map(|row| {
-                glib::BoxedAnyObject::new(ListRow {
+                let item = glib::BoxedAnyObject::new(ListRow {
                     offer,
                     row: Arc::clone(row),
-                })
+                    prev_plain_candidate_id: prev_plain,
+                });
+                prev_plain = plain_candidate_id(row);
+                item
             })
             .collect();
         self.store.splice(0, self.store.n_items(), &items);
@@ -2260,6 +2308,8 @@ impl StructuredListDrawer {
         if prev.show_current_arrow != next.show_current_arrow
             || prev.allows_hits != next.allows_hits
             || prev.focused != next.focused
+            || (next.is_extension_sidebar
+                && (prev.selected_id != next.selected_id || prev.current_id != next.current_id))
         {
             for key in realized.values() {
                 if let Some((row_widgets, _)) = widgets.get(key) {
