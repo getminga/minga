@@ -70,9 +70,7 @@ defmodule MingaEditor.UI.Picker.CodeActionSource do
         search_text: kind || ""
       }
     end)
-    |> Enum.sort_by(fn %Item{group: group, status: status} ->
-      {group_rank(group), if(status != nil, do: 0, else: 1)}
-    end)
+    |> Enum.sort_by(fn %Item{group: group} -> group_rank(group) end)
   end
 
   def candidates(_state), do: []

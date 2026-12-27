@@ -426,15 +426,17 @@ defmodule MingaEditor.LspActions.CodeActionTest do
       assert Enum.map(items, & &1.group) == ["Quick Fixes", "Quick Fixes", "Refactor", "Source"]
 
       assert Enum.map(items, & &1.label) == [
-               "Alias Minga.Buffer",
                "Prefix unused _",
+               "Alias Minga.Buffer",
                "Extract helper",
                "Organize aliases"
              ]
 
       assert Enum.all?(items, &(&1.description == ""))
-      assert hd(items).status == MingaEditor.UI.Picker.Item.Status.new(:ready, "preferred")
-      assert Enum.at(items, 1).status == nil
+      assert hd(items).status == nil
+
+      assert Enum.at(items, 1).status ==
+               MingaEditor.UI.Picker.Item.Status.new(:ready, "preferred")
     end
   end
 end
