@@ -4612,6 +4612,7 @@ struct CommandDispatcherStagingTests {
             case .nativeFileLocationAction: events.append("native-file-location")
             case .needsYouCountChanged: events.append("needs-you-count")
             case .dropResult: events.append("drop-result")
+            case .inlineObjectPreview: events.append("inline-object-preview")
             }
         }
         gui.frontendExtensions.register(

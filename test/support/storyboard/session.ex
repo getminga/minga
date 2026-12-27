@@ -1250,7 +1250,64 @@ defmodule Minga.Test.Storyboard.Session do
     :ok
   end
 
-  @png <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, 0::32, "IHDR", 1::32, 1::32, 8, 6, 0, 0, 0>>
+  @spec fixture_png(String.t()) :: binary()
+  defp fixture_png(name) do
+    {c1, c2, c3} =
+      case name do
+        "before.png" -> {{140, 170, 238}, {65, 69, 89}, {229, 200, 144}}
+        "after.png" -> {{166, 209, 137}, {48, 52, 70}, {202, 158, 230}}
+        _other -> {{140, 170, 238}, {65, 69, 89}, {202, 158, 230}}
+      end
+
+    width = 160
+    height = 100
+    ihdr = <<width::32, height::32, 8, 2, 0, 0, 0>>
+
+    scanlines =
+      for y <- 0..(height - 1), into: <<>> do
+        row =
+          for x <- 0..(width - 1), into: <<>> do
+            t = (x / (width - 1) + y / (height - 1)) / 2
+            {r, g, b} = gradient_color(t, c1, c2, c3)
+            <<r, g, b>>
+          end
+
+        <<0, row::binary>>
+      end
+
+    <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A>> <>
+      png_chunk("IHDR", ihdr) <>
+      png_chunk("IDAT", :zlib.compress(scanlines)) <>
+      png_chunk("IEND", <<>>)
+  end
+
+  @spec gradient_color(
+          float(),
+          {byte(), byte(), byte()},
+          {byte(), byte(), byte()},
+          {byte(), byte(), byte()}
+        ) :: {byte(), byte(), byte()}
+  defp gradient_color(t, c1, c2, _c3) when t <= 0.55,
+    do: lerp_rgb(c1, c2, t / 0.55)
+
+  defp gradient_color(t, _c1, c2, c3),
+    do: lerp_rgb(c2, c3, (t - 0.55) / 0.45)
+
+  @spec lerp_rgb({byte(), byte(), byte()}, {byte(), byte(), byte()}, float()) ::
+          {byte(), byte(), byte()}
+  defp lerp_rgb({r1, g1, b1}, {r2, g2, b2}, u) do
+    {
+      round(r1 + (r2 - r1) * u),
+      round(g1 + (g2 - g1) * u),
+      round(b1 + (b2 - b1) * u)
+    }
+  end
+
+  @spec png_chunk(binary(), binary()) :: binary()
+  defp png_chunk(type, data) do
+    crc = :erlang.crc32([type, data])
+    <<byte_size(data)::32, type::binary, data::binary, crc::32>>
+  end
 
   # Image paths appear only in *Messages*; the composer shows the file's short name or its
   # marker, so a private directory per session keeps every render the same.
@@ -1273,7 +1330,7 @@ defmodule Minga.Test.Storyboard.Session do
 
   defp seed_draft_piece(ctx, dir, {:image, name}, _paste_draft?) do
     path = Path.join(dir, name)
-    File.write!(path, @png)
+    File.write!(path, fixture_png(name))
     before = composer_marker_count(ctx)
     :ok = send_paste(ctx, path)
 
@@ -1304,7 +1361,7 @@ defmodule Minga.Test.Storyboard.Session do
   @spec write_refused_image(Path.t(), :too_large | :unsupported) :: :ok
   defp write_refused_image(path, :too_large) do
     {:ok, file} = :file.open(path, [:write, :raw, :binary])
-    :ok = :file.write(file, @png)
+    :ok = :file.write(file, fixture_png("too_large.png"))
     {:ok, _} = :file.position(file, 7_549_747)
     :ok = :file.truncate(file)
     :ok = :file.close(file)

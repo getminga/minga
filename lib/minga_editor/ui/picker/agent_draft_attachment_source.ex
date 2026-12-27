@@ -161,7 +161,7 @@ defmodule MingaEditor.UI.Picker.AgentDraftAttachmentSource do
       for {object_id, image} <- Map.get(ctx, :images, []) do
         %Item{
           id: {:image, object_id},
-          label: "Image #{image.number} · #{literal(image.name)}",
+          label: "Image #{image.number} · #{literal(Path.basename(image.name))}",
           description:
             "#{image_format_label(image.media_type)} · #{image_size_label(image.byte_size)}"
         }

@@ -13,6 +13,7 @@
 import AppKit
 import MingaProtocol
 import MingaUI
+import SwiftUI
 import UniformTypeIdentifiers
 
 /// Fades newly appearing inline objects in over 160 ms (`design/boards/Composer_Image.dc.html`, Landing).
@@ -78,6 +79,28 @@ struct EditorInlineObjectState {
     var paneHighlight: CAShapeLayer?
     var accessibilityElements: [UInt32: EditorInlineObjectAccessibilityElement] = [:]
     var accessibilityObjectIDs: [UInt32] = []
+    var previewPopover: NSPopover?
+    var previewPopoverDelegate: InlineObjectPopoverDelegate?
+    var previewObjectID: UInt32?
+    var previewTimer: Task<Void, Never>?
+    var previewKeyMonitor: Any?
+    var popoverHovered = false
+    var previewFocused = false
+}
+
+/// Ensures transient popover closure (outside click, right-click, app switch) cleans up key monitors and state.
+final class InlineObjectPopoverDelegate: NSObject, NSPopoverDelegate {
+    private let onClose: @MainActor () -> Void
+
+    init(onClose: @escaping @MainActor () -> Void) {
+        self.onClose = onClose
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        Task { @MainActor [onClose] in
+            onClose()
+        }
+    }
 }
 
 /// Where a drag over the editor view would land.
@@ -371,6 +394,7 @@ extension EditorNSView {
     }
 
     /// Hover is local presentation: it lightens the capsule, turns its icon into × and shows the pointing hand.
+    /// Resting the pointer on a capsule for 400 ms opens its preview popover; leaving closes it after 150 ms.
     func setInlineObjectHover(_ hover: InlineObjectHover?) {
         guard hover != inlineObjectState.hover else { return }
         inlineObjectState.hover = hover
@@ -378,7 +402,182 @@ extension EditorNSView {
             inlineObjectState.handCursorPushed = hover != nil
             if hover != nil { NSCursor.pointingHand.push() } else { NSCursor.pop() }
         }
+        scheduleInlineObjectPreview(for: hover)
         invalidateLocalPresentation()
+    }
+
+    /// Shows the image preview popover after a 400 ms hover rest, or closes it after a 150 ms grace period.
+    private func scheduleInlineObjectPreview(for hover: InlineObjectHover?) {
+        inlineObjectState.previewTimer?.cancel()
+        inlineObjectState.previewTimer = nil
+        if let hover {
+            if inlineObjectState.previewObjectID == hover.objectID { return }
+            inlineObjectState.previewTimer = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(400))
+                guard !Task.isCancelled, let self else { return }
+                self.showInlineObjectPreview(windowID: hover.windowID, objectID: hover.objectID)
+            }
+        } else if inlineObjectState.previewPopover != nil {
+            scheduleInlineObjectPreviewDismiss()
+        }
+    }
+
+    private func scheduleInlineObjectPreviewDismiss() {
+        inlineObjectState.previewTimer?.cancel()
+        inlineObjectState.previewTimer = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, let self else { return }
+            if self.inlineObjectState.popoverHovered {
+                return
+            }
+            if let frame = self.inlineObjectState.previewPopover?.contentViewController?.view.window?.frame,
+               frame.insetBy(dx: -Spacing.xs, dy: -Spacing.xs).contains(NSEvent.mouseLocation) {
+                return
+            }
+            self.dismissInlineObjectPreview()
+        }
+    }
+
+    /// Computes the anchor rect and preferred edge for an inline-object preview popover in flipped coordinates.
+    ///
+    /// Keeps the marker's horizontal bounds while extending the vertical span to include the visible caret row,
+    /// so even when AppKit overrides `preferredEdge` near a screen edge, the popover stays clear of the caret line.
+    package static func inlineObjectPreviewAnchor(
+        markerRect: CGRect,
+        caretRect: CGRect?
+    ) -> (rect: CGRect, preferredEdge: NSRectEdge) {
+        guard let caretRect else { return (markerRect, .minY) }
+        let minY = min(markerRect.minY, caretRect.minY)
+        let maxY = max(markerRect.maxY, caretRect.maxY)
+        let anchorRect = CGRect(x: markerRect.minX, y: minY, width: markerRect.width, height: maxY - minY)
+        let preferredEdge: NSRectEdge = caretRect.midY < markerRect.minY ? .maxY : .minY
+        return (anchorRect, preferredEdge)
+    }
+
+    /// Opens the preview popover anchored to the capsule for `(windowID, objectID)`.
+    package func showInlineObjectPreview(windowID: UInt16, objectID: UInt32, focused: Bool = false) {
+        guard let object = dispatcher.visibleEditorPresentation?.geometry?.inlineObjects.first(where: {
+            $0.windowID == windowID && $0.objectID == objectID
+        }) else { return }
+        let cache = dispatcher.guiState.assetThumbnailCache
+
+        let view = LiveImagePreviewPopover(
+            cache: cache,
+            windowID: windowID,
+            objectID: objectID,
+            fallbackLabel: object.label,
+            fallbackDetails: object.accessibilityLabel,
+            themeColors: dispatcher.guiState.themeColors,
+            focused: focused,
+            onOpen: { [weak self] in
+                self?.dismissInlineObjectPreview()
+                self?.encoder.send(.inlineObjectAction(objectID: objectID, intent: .open))
+            },
+            onRemove: { [weak self] in
+                self?.dismissInlineObjectPreview()
+                self?.encoder.send(.inlineObjectAction(objectID: objectID, intent: .remove))
+            },
+            onHoverChanged: { [weak self] isHovering in
+                guard let self, self.inlineObjectState.previewObjectID == objectID else { return }
+                self.inlineObjectState.popoverHovered = isHovering
+                if isHovering {
+                    self.inlineObjectState.previewTimer?.cancel()
+                    self.inlineObjectState.previewTimer = nil
+                } else if !self.inlineObjectState.previewFocused, self.inlineObjectState.hover == nil {
+                    self.scheduleInlineObjectPreviewDismiss()
+                }
+            }
+        )
+
+        dismissInlineObjectPreview()
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = !scrollAnimationsReduceMotionDisabled && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let delegate = InlineObjectPopoverDelegate { [weak self, weak popover] in
+            guard let self, let popover else { return }
+            if self.inlineObjectState.previewPopover === popover {
+                self.clearInlineObjectPreviewState()
+            }
+        }
+        popover.delegate = delegate
+        let controller = NSHostingController(rootView: view)
+        popover.contentViewController = controller
+        // EditorNSView is flipped, so .minY places the popover above the anchor; extend the vertical anchor to include the caret row so AppKit flips stay clear of it too.
+        let caretRect = windowID == Self.composerWindowID ? composerCursorCaret() : nil
+        let anchor = Self.inlineObjectPreviewAnchor(markerRect: object.rect, caretRect: caretRect)
+        popover.show(relativeTo: anchor.rect, of: self, preferredEdge: anchor.preferredEdge)
+        inlineObjectState.previewPopover = popover
+        inlineObjectState.previewPopoverDelegate = delegate
+        inlineObjectState.previewObjectID = objectID
+        inlineObjectState.previewFocused = focused
+
+        if focused {
+            inlineObjectState.previewKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, self.inlineObjectState.previewObjectID == objectID else { return event }
+                let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+                // Allow Tab and Space through so VoiceOver / keyboard focus navigation and focused button activation keep working.
+                if event.keyCode == 48 || event.keyCode == 49 {
+                    return event
+                }
+                if event.keyCode == 36 || event.keyCode == 76 {
+                    if let popWindow = self.inlineObjectState.previewPopover?.contentViewController?.view.window,
+                       NSApp.keyWindow === popWindow,
+                       popWindow.firstResponder is NSButton {
+                        return event
+                    }
+                    self.dismissInlineObjectPreview()
+                    self.encoder.send(.inlineObjectAction(objectID: objectID, intent: .open))
+                    return nil
+                }
+                if event.keyCode == 53 {
+                    self.dismissInlineObjectPreview()
+                    return nil
+                }
+                if mods.isEmpty, event.charactersIgnoringModifiers == "x" {
+                    self.dismissInlineObjectPreview()
+                    self.encoder.send(.inlineObjectAction(objectID: objectID, intent: .remove))
+                    return nil
+                }
+                self.dismissInlineObjectPreview()
+                return event
+            }
+        }
+    }
+
+    /// The AppKit window hosting the active inline-object preview popover, if one is open.
+    package var inlineObjectPreviewPopoverWindow: NSWindow? {
+        inlineObjectState.previewPopover?.contentViewController?.view.window
+    }
+
+    /// Shows the preview popover for the first inline object on screen (Storyboard capture only).
+    package func showStoryboardInlineObjectPreview(focused: Bool) -> Bool {
+        guard let first = dispatcher.visibleEditorPresentation?.geometry?.inlineObjects.first else { return false }
+        if !focused {
+            setInlineObjectHover(InlineObjectHover(windowID: first.windowID, objectID: first.objectID, onRemove: false))
+        }
+        showInlineObjectPreview(windowID: first.windowID, objectID: first.objectID, focused: focused)
+        return true
+    }
+
+    /// Immediately closes any open inline-object preview popover.
+    package func dismissInlineObjectPreview() {
+        let popover = inlineObjectState.previewPopover
+        clearInlineObjectPreviewState()
+        popover?.performClose(nil)
+    }
+
+    private func clearInlineObjectPreviewState() {
+        inlineObjectState.previewTimer?.cancel()
+        inlineObjectState.previewTimer = nil
+        if let monitor = inlineObjectState.previewKeyMonitor {
+            NSEvent.removeMonitor(monitor)
+            inlineObjectState.previewKeyMonitor = nil
+        }
+        inlineObjectState.previewPopover = nil
+        inlineObjectState.previewPopoverDelegate = nil
+        inlineObjectState.previewObjectID = nil
+        inlineObjectState.popoverHovered = false
+        inlineObjectState.previewFocused = false
     }
 
     /// A left press on a capsule, without Shift (Shift extends a selection through it as text). Returns whether it took the press.
@@ -458,6 +657,10 @@ extension EditorNSView {
            !geometry.inlineObjects.contains(where: { $0.windowID == hover.windowID && $0.objectID == hover.objectID }) {
             setInlineObjectHover(nil)
         }
+        if let previewID = inlineObjectState.previewObjectID,
+           !geometry.inlineObjects.contains(where: { $0.objectID == previewID }) {
+            dismissInlineObjectPreview()
+        }
         let ids = geometry.inlineObjects.map(\.objectID)
         if ids != inlineObjectState.accessibilityObjectIDs {
             inlineObjectState.accessibilityObjectIDs = ids
@@ -467,12 +670,14 @@ extension EditorNSView {
 
     /// Ends every drop, hover and press tied to the replaced connection.
     func resetInlineObjectInteraction() {
+        dismissInlineObjectPreview()
         setInlineObjectHover(nil)
         inlineObjectState.press = nil
         inlineObjectState.acceptableDrops.removeAll()
         inlineObjectState.pendingPromises.removeAll()
         endDragFeedback()
         dispatcher.guiState.conversationDropState.showMoveCaret(nil)
+        dispatcher.guiState.assetThumbnailCache.reset()
     }
 
     // MARK: Accessibility
@@ -486,8 +691,14 @@ extension EditorNSView {
                 self?.encoder.send(.inlineObjectAction(objectID: object.objectID, intent: intent))
             }
             cache[object.objectID] = element
-            element.update(label: object.accessibilityLabel.isEmpty ? object.label : object.accessibilityLabel,
-                           frame: accessibilityScreenRect(for: object.rect), parent: parent)
+            let baseLabel = object.accessibilityLabel.isEmpty ? object.label : object.accessibilityLabel
+            let label: String
+            if let decoded = dispatcher.guiState.assetThumbnailCache.image(windowID: windowID, objectID: object.objectID) {
+                label = "\(baseLabel), \(decoded.pixelWidth) by \(decoded.pixelHeight) pixels"
+            } else {
+                label = baseLabel
+            }
+            element.update(label: label, frame: accessibilityScreenRect(for: object.rect), parent: parent)
             return element
         }
         let live = Set(objects.map(\.objectID))

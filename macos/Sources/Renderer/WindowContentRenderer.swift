@@ -294,6 +294,56 @@ package final class WindowContentRenderer {
         }
     }
 
+    /// Rasterizes a decoded square image thumbnail into the inline-object icon slot, preserving capsule width (#5298).
+    func renderInlineObjectThumbnail(
+        _ thumbnail: CGImage, sha256: String, objectId: UInt32, width: Int, windowId: UInt16,
+        atlas: LineTextureAtlas, metrics: inout FrameMetrics
+    ) -> AtlasEntry? {
+        guard width > 0, linePixelHeight > 0 else { return nil }
+        let key = AtlasKey.inlineObjectThumbnail(windowId: windowId, objectId: objectId)
+        var hash = Hasher()
+        hash.combine("thumb")
+        hash.combine(sha256)
+        hash.combine(width)
+        hash.combine(linePixelHeight)
+        guard let lookup = atlas.lookupOrReserve(key: key, contentHash: hash.finalize()) else { return nil }
+        switch lookup {
+        case .hit(let entry):
+            metrics.otherTexturesReused += 1
+            return entry
+        case .reserved(let reservation):
+            let height = CGFloat(linePixelHeight)
+            let side = max(min(CGFloat(width), height - 2 * scale), 1)
+            let corner = Radius.sm * scale
+            let image = NSImage(size: NSSize(width: CGFloat(width), height: height), flipped: false) { bounds in
+                let rect = NSRect(x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side)
+                let clip = NSBezierPath(roundedRect: rect, xRadius: corner, yRadius: corner)
+                clip.addClip()
+                NSImage(cgImage: thumbnail, size: rect.size).draw(in: rect)
+                return true
+            }
+            let result: RasterizeResult
+            do {
+                result = try rasterizer.rasterizeGutterTwist(image, width: width, height: linePixelHeight)
+            } catch let failure as NativePresentationFailure {
+                nativePresentationFailure = nativePresentationFailure ?? failure
+                return nil
+            } catch {
+                nativePresentationFailure = nativePresentationFailure ?? NativePresentationFailure(
+                    phase: .raster, dimension: .rasterContext, reason: .unavailable)
+                return nil
+            }
+            guard let entry = atlas.commitUpload(reservation: reservation, pointer: result.pointer,
+                                                 pixelWidth: width, bytesPerRow: result.bytesPerRow) else {
+                nativePresentationFailure = nativePresentationFailure ?? atlas.nativePresentationFailure
+                return nil
+            }
+            metrics.otherTexturesRasterized += 1
+            metrics.recordMiss(reservation.reason)
+            return entry
+        }
+    }
+
     /// Rasterizes an inline object's label, such as "Image 1", in the composer font (window 65534) or editor font: one slot per object and ink.
     func renderInlineObjectLabel(
         _ text: String, fg: UInt32, objectId: UInt32, onCursor: Bool, windowId: UInt16,

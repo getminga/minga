@@ -264,6 +264,8 @@ package final class CoreTextMetalRenderer {
     /// Used by helper methods (appendSelectionQuads, etc.) to read theme-driven
     /// colors without threading the parameter through every call.
     var currentThemeColors: ThemeColors?
+    /// In-memory content-addressed image thumbnail cache shared with SwiftUI chrome (#5298, #5299).
+    package var assetThumbnailCache: AssetThumbnailCache?
 
     package init?(device: MTLDevice? = MTLCreateSystemDefaultDevice(),
                   resourcePolicy: NativeRendererLimits = .default,

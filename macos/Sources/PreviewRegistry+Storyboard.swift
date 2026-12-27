@@ -148,6 +148,7 @@ enum StoryboardCapture {
             throw Failure.rejected("the production Metal renderer is unavailable")
         }
         renderer.setupRenderers(fontManager: fontManager)
+        renderer.assetThumbnailCache = appState.gui.assetThumbnailCache
 
         let rect = NSRect(x: 0, y: 0, width: size.width, height: size.height)
         let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
@@ -163,6 +164,7 @@ enum StoryboardCapture {
         window.acceptsMouseMovedEvents = tooltip
 
         var editor: EditorNSView?
+        var pendingPreview: (windowID: UInt16, objectID: UInt32)?
         // The recorded packets replay through the same core the app uses, so the core commits, and produces the effects of, every frame.
         let framer = RecordedPacketFramer()
         let core = SettlementRecordingAuthority(EditorCoreSession())
@@ -170,6 +172,9 @@ enum StoryboardCapture {
             cols: UInt16(transcript.cols), rows: UInt16(transcript.rows), guiState: appState.gui,
             frameAuthority: core,
             applicationEffectSink: { effect in
+                if case .inlineObjectPreview(let windowID, let objectID) = effect {
+                    pendingPreview = (windowID, objectID)
+                }
                 apply(effect, appState: appState, window: window, editor: editor, renderer: renderer, fontManager: fontManager, scale: scale)
             }
         )
@@ -182,8 +187,12 @@ enum StoryboardCapture {
         view.statusBarState = appState.gui.statusBarState
         editor = view
         appState.editorNSView = view
+        appState.gui.assetThumbnailCache.onThumbnailReady = { [weak view] in
+            view?.needsDisplay = true
+        }
         // Tear the SwiftUI tree down and break the effect sink's cycle before releasing the editor.
         defer {
+            view.dismissInlineObjectPreview()
             window.orderOut(nil)
             window.contentView = nil
             window.close()
@@ -278,14 +287,42 @@ enum StoryboardCapture {
             }
         }
 
+        if appState.gui.assetThumbnailCache.hasPendingDecodes {
+            let decodeClock = ContinuousClock()
+            let decodeDeadline = decodeClock.now.advanced(by: .seconds(5))
+            while appState.gui.assetThumbnailCache.hasPendingDecodes && decodeClock.now < decodeDeadline {
+                try await decodeClock.sleep(for: .milliseconds(20))
+            }
+            view.needsDisplay = true
+            host.layoutSubtreeIfNeeded()
+            host.display()
+        }
+
         if let drag = storyboardDrag(transcript.scenario) {
             guard view.showStoryboardDrag(drag.files, overComposer: drag.overComposer) else {
                 throw Failure.notPresented("\(transcript.scenario): the conversation is not on screen to drag over")
             }
         }
 
+        switch transcript.scenario {
+        case "minga.composer.image.preview.hover":
+            guard view.showStoryboardInlineObjectPreview(focused: false) else {
+                throw Failure.notPresented("\(transcript.scenario): no inline object on screen to preview")
+            }
+        case "minga.composer.image.preview.keyboard":
+            guard view.showStoryboardInlineObjectPreview(focused: true) else {
+                throw Failure.notPresented("\(transcript.scenario): no inline object on screen to preview")
+            }
+        default:
+            if let preview = pendingPreview {
+                view.showInlineObjectPreview(windowID: preview.windowID, objectID: preview.objectID, focused: true)
+            }
+        }
+
         let (png, nativeTooltip): (Data, NativeTooltip?) = if tooltip {
             try await captureNativeTooltip(window: window, host: host, parts: recorder.frames)
+        } else if view.inlineObjectPreviewPopoverWindow != nil || transcript.scenario.hasPrefix("minga.composer.image.preview.") {
+            (try await captureWithInlineObjectPopover(window: window, host: host, view: view, scenario: transcript.scenario), nil)
         } else {
             (try await settledPNG(window: window, host: host), nil)
         }
@@ -298,6 +335,29 @@ enum StoryboardCapture {
         try FileManager.default.createDirectory(at: base.deletingLastPathComponent(), withIntermediateDirectories: true)
         try (nativeTooltip?.png ?? png).write(to: base.appendingPathExtension("png"), options: .atomic)
         try export.write(to: base.appendingPathExtension("json"), options: .atomic)
+    }
+
+    /// Captures the main editor window and composites the open inline-object preview popover window above it.
+    private static func captureWithInlineObjectPopover(window: NSWindow, host: NSView, view: EditorNSView, scenario: String) async throws -> Data {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(1))
+        var popWindow: NSWindow?
+        while clock.now < deadline {
+            if let candidate = view.inlineObjectPreviewPopoverWindow,
+               candidate.frame.width > 1, candidate.frame.height > 1 {
+                popWindow = candidate
+                break
+            }
+            try await clock.sleep(for: .milliseconds(25))
+        }
+        guard let popWindow else {
+            throw Failure.notPresented("\(scenario): inline-object preview popover window did not appear")
+        }
+        popWindow.contentView?.layoutSubtreeIfNeeded()
+        popWindow.contentView?.display()
+
+        // ScreenCaptureKit captures attached NSPopover child windows as part of the parent window's frame.
+        return try await settledPNG(window: window, host: host)
     }
 
     /// The file drags the macOS-only drag scenarios show (#5297). A drag is frontend-local, so the BEAM transcript is the

@@ -86,3 +86,31 @@ struct InlineObjectFadeTests {
         #expect(!fade.isAnimating)
     }
 }
+
+@Suite("Inline object preview placement")
+struct InlineObjectPreviewPlacementTests {
+    @Test("keeps horizontal anchor and extends vertically over the caret row so flips stay clear")
+    @MainActor
+    func avoidsCursorRow() {
+        let markerOnLine2 = CGRect(x: 40, y: 120, width: 70, height: 14)
+        let caretOnLine1 = CGRect(x: 10, y: 100, width: 2, height: 16)
+        let caretOnLine2 = CGRect(x: 10, y: 118, width: 2, height: 16)
+        let caretOnLine3 = CGRect(x: 10, y: 136, width: 2, height: 16)
+
+        let noCaret = EditorNSView.inlineObjectPreviewAnchor(markerRect: markerOnLine2, caretRect: nil)
+        #expect(noCaret.preferredEdge == .minY)
+        #expect(noCaret.rect == markerOnLine2)
+
+        let above = EditorNSView.inlineObjectPreviewAnchor(markerRect: markerOnLine2, caretRect: caretOnLine1)
+        #expect(above.preferredEdge == .maxY)
+        #expect(above.rect == CGRect(x: 40, y: 100, width: 70, height: 34))
+
+        let sameRow = EditorNSView.inlineObjectPreviewAnchor(markerRect: markerOnLine2, caretRect: caretOnLine2)
+        #expect(sameRow.preferredEdge == .minY)
+        #expect(sameRow.rect == CGRect(x: 40, y: 118, width: 70, height: 16))
+
+        let below = EditorNSView.inlineObjectPreviewAnchor(markerRect: markerOnLine2, caretRect: caretOnLine3)
+        #expect(below.preferredEdge == .minY)
+        #expect(below.rect == CGRect(x: 40, y: 120, width: 70, height: 32))
+    }
+}

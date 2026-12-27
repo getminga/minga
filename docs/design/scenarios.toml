@@ -1997,6 +1997,7 @@ boards = { macos = "Composer_Image.dc.html", tui = "Composer_Image.dc.html" }
 exits = [
   { key = "↩", click = "Send", to = "minga.composer.image.sent" },
   { key = "esc", click = "image marker", to = "minga.composer.image.cursor", note = "In Normal mode the cursor moves onto a marker with h and l; a click puts the cursor on the marker it lands on." },
+  { key = "esc SPC a x l", click = "Draft attachments", to = "minga.composer.image.attachments_list", note = "Opens the draft attachments picker showing each attached image with its number." },
   { key = "esc esc SPC a v", click = "close split", to = "edit.plain" },
   { key = "esc then q (Normal mode, outside the composer)", click = "", to = "edit.plain" },
 ]
@@ -2202,6 +2203,73 @@ exits = [
   { key = "esc then q (Normal mode, outside the composer)", click = "", to = "edit.working" },
 ]
 notes = "A new draft numbers its images from 1 again. The transcript shows the marker labels as text, never paths, and the model received each image right after its label. Drawing the images in the transcript is #5299."
+
+[[scenario]]
+id = "minga.composer.image.thumbnail"
+journey = "minga"
+title = "Each image marker in the macOS composer shows a square thumbnail"
+surfaces = ["split:conversation", "composer", "modeline"]
+states = ["idle"]
+frontends = ["macos"]
+platform_only_reason = "Inline image thumbnails are decoded natively with ImageIO on macOS (#5298); the Go TUI was removed in #5639."
+status = "designed"
+boards = { macos = "Composer_Image_Preview.dc.html" }
+exits = [
+  { key = "K", click = "rest pointer 400 ms on marker", to = "minga.composer.image.preview.hover" },
+  { key = "K", click = "marker, then K", to = "minga.composer.image.preview.keyboard", note = "Pressing K in Normal mode opens the focused preview popover." },
+  { key = "esc SPC a x l", click = "Draft attachments", to = "minga.composer.image.attachments_list", note = "Opens the draft attachments picker." },
+  { key = "esc esc SPC a v", click = "close split", to = "edit.plain" },
+  { key = "esc then q (Normal mode, outside the composer)", click = "", to = "edit.plain" },
+]
+notes = "The icon slot holds a centre-cropped square thumbnail (EXIF orientation applied, GIF frame 0) without changing the capsule width. Until decoded, it shows the photo icon."
+
+[[scenario]]
+id = "minga.composer.image.preview.hover"
+journey = "minga"
+title = "Hovering an image marker opens its preview popover"
+surfaces = ["split:conversation", "composer", "popover:hover"]
+states = ["idle"]
+frontends = ["macos"]
+platform_only_reason = "Hover image preview popovers are native macOS chrome (#5298); the Go TUI was removed in #5639."
+status = "designed"
+boards = { macos = "Composer_Image_Preview.dc.html" }
+transient = true
+exits = [
+  { key = "esc", click = "leave pointer", to = "minga.composer.image.thumbnail" },
+]
+notes = "Opens above the row after 400 ms hover with a preview capped at 320 x 240 pt (never upscaled), middle-truncated filename, details line, Open, and Remove. Closes after 150 ms on leave (unless entering the popover), on any key, on scroll, or when removed."
+
+[[scenario]]
+id = "minga.composer.image.preview.keyboard"
+journey = "minga"
+title = "Pressing K on an image marker opens the focused preview popover"
+surfaces = ["split:conversation", "composer", "popover:hover"]
+states = ["idle"]
+frontends = ["macos"]
+platform_only_reason = "Native image preview popovers are macOS chrome (#5298); the Go TUI was removed in #5639."
+status = "designed"
+boards = { macos = "Composer_Image_Preview.dc.html" }
+transient = true
+exits = [
+  { key = "esc", click = "click outside popover", to = "minga.composer.image.thumbnail", note = "Dismisses the focused preview popover." },
+]
+notes = "Triggered by K in Normal mode on a marker over gui_inline_object_preview (0xC2). Return opens the image, x removes it, and Escape or any other key dismisses."
+
+[[scenario]]
+id = "minga.composer.image.attachments_list"
+journey = "minga"
+title = "Draft attachments lists each attached image with its number"
+surfaces = ["split:conversation", "composer", "picker"]
+states = ["idle"]
+frontends = ["macos"]
+platform_only_reason = "Covers the numbered image entries added with macOS thumbnails in #5298; the Go TUI was removed in #5639."
+status = "designed"
+boards = { macos = "Composer_Image_Preview.dc.html" }
+transient = true
+exits = [
+  { key = "esc", click = "click outside picker", to = "minga.composer.image.thumbnail" },
+]
+notes = "SPC a x l lists live composer images sorted by number (Image N · filename, format · size) alongside saved text snapshots, with Open image and Remove image actions."
 
 [[scenario]]
 id = "minga.conversation.mention"

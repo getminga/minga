@@ -495,8 +495,77 @@ extension MingaCoreEffect {
             return .fileLocation(kind: UInt8(truncatingIfNeeded: raw.u32_arg), path: primaryText, openable: raw.u32_aux == 1)
         case 17:
             return .dropResult(dropID: raw.u32_arg, outcome: UInt8(truncatingIfNeeded: raw.u32_aux), announcement: primaryText)
+        case 18:
+            return .assetPut(
+                sha256: primaryText,
+                totalBytes: raw.u32_arg,
+                offset: raw.u32_aux,
+                mediaType: detailText,
+                data: MingaCoreSession.copyBuffer(raw.payload_buf)
+            )
+        case 19:
+            return .assetRelease(sha256: primaryText)
+        case 20:
+            return .inlineObjectAssets(
+                windowID: UInt16(truncatingIfNeeded: raw.u32_arg),
+                entries: Self.decodeInlineObjectAssets(MingaCoreSession.copyBuffer(raw.payload_buf))
+            )
+        case 21:
+            return .inlineObjectPreview(
+                windowID: UInt16(truncatingIfNeeded: raw.u32_arg),
+                objectID: raw.u32_aux
+            )
         default:
             return nil
         }
+    }
+
+    private static func decodeInlineObjectAssets(_ data: Data) -> [MingaInlineObjectAsset] {
+        var offset = data.startIndex
+        func readU16() -> UInt16? {
+            guard data.distance(from: offset, to: data.endIndex) >= 2 else { return nil }
+            let hi = UInt16(data[offset])
+            let lo = UInt16(data[data.index(offset, offsetBy: 1)])
+            offset = data.index(offset, offsetBy: 2)
+            return (hi << 8) | lo
+        }
+        func readU32() -> UInt32? {
+            guard data.distance(from: offset, to: data.endIndex) >= 4 else { return nil }
+            var value: UInt32 = 0
+            for i in 0..<4 {
+                value = (value << 8) | UInt32(data[data.index(offset, offsetBy: i)])
+            }
+            offset = data.index(offset, offsetBy: 4)
+            return value
+        }
+        func readString16() -> String? {
+            guard let len = readU16() else { return nil }
+            let count = Int(len)
+            guard data.distance(from: offset, to: data.endIndex) >= count else { return nil }
+            let end = data.index(offset, offsetBy: count)
+            let string = String(data: data[offset..<end], encoding: .utf8) ?? ""
+            offset = end
+            return string
+        }
+        guard let count = readU16() else { return [] }
+        var entries: [MingaInlineObjectAsset] = []
+        entries.reserveCapacity(Int(count))
+        for _ in 0..<count {
+            guard let objectID = readU32(),
+                  let byteSize = readU32(),
+                  let sha256 = readString16(),
+                  let mediaType = readString16(),
+                  let filename = readString16() else {
+                break
+            }
+            entries.append(MingaInlineObjectAsset(
+                objectID: objectID,
+                sha256: sha256,
+                mediaType: mediaType,
+                byteSize: byteSize,
+                filename: filename
+            ))
+        }
+        return entries
     }
 }
