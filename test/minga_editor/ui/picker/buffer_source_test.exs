@@ -144,6 +144,18 @@ defmodule MingaEditor.UI.Picker.BufferSourceTest do
     end
 
     @tag :tmp_dir
+    test "uses Context.project_root directly without consulting global Minga.Project.root()", %{
+      tmp_dir: dir
+    } do
+      path = Path.join(dir, "standalone.ex")
+      File.write!(path, "code")
+      buf = start_buffer(file_path: path, filetype: :elixir)
+
+      assert [%Item{description: expected_dir}] = BufferSource.candidates(fake_state([buf]))
+      assert expected_dir == "#{dir}/"
+    end
+
+    @tag :tmp_dir
     test "reads listing info once per buffer and previews only admitted pathless buffers", %{
       tmp_dir: dir
     } do

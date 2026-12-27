@@ -3546,6 +3546,25 @@ struct PickerOverlayActivationTests {
             .environment(\.themeColors, ThemeColors())
             .inspect()
         #expect(try symbolBody.find(text: ":109").attributes().font() == Typography.font(.body, design: .monospaced).monospacedDigit())
+
+        let aproposState = PickerState()
+        aproposState.update(
+            visible: true, selectedIndex: 0, filteredCount: 2, totalCount: 2,
+            title: "Apropos", query: "", hasPreview: false,
+            rawItems: [
+                Wire.PickerItem(iconColor: 0, flags: 0, label: "Save current file", description: ":save", annotation: "SPC f s", matchPositions: [], activationID: 6, group: "Commands"),
+                Wire.PickerItem(iconColor: 0, flags: 0, label: "Number of spaces per tab stop", description: "tab_width", annotation: "2", matchPositions: [], activationID: 7, status: "modified", statusTone: .warn, group: "Options"),
+            ],
+            activationGeneration: 15,
+            hints: [.init(keys: "↩", word: "describe")],
+            rowLayout: .alignedRail, labelStyle: .proportional, placeholder: "Filter by description, command, or key…"
+        )
+        let aproposBody = try PickerOverlay(state: aproposState, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        #expect(try aproposBody.find(text: ":save").attributes().font() == Typography.font(.body, design: .monospaced))
+        #expect(try aproposBody.find(text: "tab_width").attributes().font() == Typography.font(.body, design: .monospaced))
+        #expect(try aproposBody.find(text: "modified").attributes().font() == Typography.font(.body).monospacedDigit())
     }
 
     @Test("Switcher drawer uses 42 pt ListDrawerMetrics header, 32 pt rows, 13 pt file names, 12 pt details, and 24 pt plain-key hint buttons")

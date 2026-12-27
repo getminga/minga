@@ -38,9 +38,14 @@ defmodule MingaEditor.UI.Picker.OptionSource do
     options_server = options_server(context)
     filetype = current_filetype(context)
 
-    items = builtin_items(context) ++ extension_items(options_server, filetype)
-    {modified, defaults} = Enum.split_with(items, &(&1.group == "Modified"))
+    (builtin_items(context) ++ extension_items(options_server, filetype))
+    |> sort_grouped()
+  end
 
+  @doc "Sorts option items with `Modified` ahead of `All Options`, alphabetically inside each group."
+  @spec sort_grouped([Item.t()]) :: [Item.t()]
+  def sort_grouped(items) do
+    {modified, defaults} = Enum.split_with(items, &(&1.group == "Modified"))
     Enum.sort_by(modified, & &1.label) ++ Enum.sort_by(defaults, & &1.label)
   end
 

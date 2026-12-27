@@ -2239,6 +2239,7 @@ impl PickerInner {
                 .label(ann.as_ref())
                 .xalign(0.0)
                 .single_line_mode(true)
+                .ellipsize(pango::EllipsizeMode::End)
                 .valign(gtk::Align::Center)
                 .css_classes(classes)
                 .build();
@@ -2298,6 +2299,7 @@ impl PickerInner {
                     .width_request(68)
                     .build();
                 if let Some(c) = &chip_widget {
+                    c.set_halign(gtk::Align::End);
                     slot.append(c);
                 }
                 content.append(&slot);
@@ -2316,8 +2318,24 @@ impl PickerInner {
             if let Some(a) = &ann_widget {
                 content.append(a);
             }
-            if let Some(c) = &chip_widget {
-                content.append(c);
+            if shows_status_column {
+                if shows_active_column {
+                    if let Some(c) = &chip_widget {
+                        content.append(c);
+                    }
+                } else {
+                    let slot = gtk::Box::builder()
+                        .orientation(gtk::Orientation::Horizontal)
+                        .halign(gtk::Align::End)
+                        .valign(gtk::Align::Center)
+                        .width_request(68)
+                        .build();
+                    if let Some(c) = &chip_widget {
+                        c.set_halign(gtk::Align::End);
+                        slot.append(c);
+                    }
+                    content.append(&slot);
+                }
             }
         } else {
             content.append(&label_widget);

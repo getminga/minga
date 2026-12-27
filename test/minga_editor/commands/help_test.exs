@@ -315,6 +315,17 @@ defmodule MingaEditor.Commands.HelpTest do
 
       assert option_item(state, :agent_model).description == "\"test-model\""
     end
+
+    test "indent option picker puts Modified options before All Options" do
+      state = build_state()
+      BufferProcess.set_option(state.workspace.buffers.active, :tab_width, 6)
+      ctx = MingaEditor.UI.Picker.Context.from_editor_state(state)
+
+      assert [
+               %{id: :tab_width, group: "Modified"},
+               %{id: :indent_with, group: "All Options"}
+             ] = MingaEditor.UI.Picker.IndentOptionSource.candidates(ctx)
+    end
   end
 
   describe "command help" do

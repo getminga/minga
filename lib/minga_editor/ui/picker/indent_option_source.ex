@@ -35,7 +35,9 @@ defmodule MingaEditor.UI.Picker.IndentOptionSource do
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(%Context{} = context) do
-    OptionSource.builtin_items(context, @indent_options)
+    context
+    |> OptionSource.builtin_items(@indent_options)
+    |> OptionSource.sort_grouped()
   end
 
   @impl true

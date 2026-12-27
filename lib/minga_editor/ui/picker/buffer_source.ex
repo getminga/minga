@@ -75,17 +75,16 @@ defmodule MingaEditor.UI.Picker.BufferSource do
     buffers = listed_pids(buffers_state.list, retained)
     include_special = Keyword.get(opts, :include_special, false)
     active_buf = buffers_state.active
-    root = project_root || Minga.Project.root()
 
     listed =
       for pid <- buffers,
           info = read_listing_info(pid),
           listed?(info, include_special) do
-        format_candidate(pid, {:buffer, pid}, info, active_buf, root)
+        format_candidate(pid, {:buffer, pid}, info, active_buf, project_root)
       end
 
     if include_special do
-      listed ++ extra_special_buffers(buffers_state, root)
+      listed ++ extra_special_buffers(buffers_state, project_root)
     else
       listed
     end
