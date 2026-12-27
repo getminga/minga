@@ -7,6 +7,11 @@ defmodule MingaAgent.Tools.FetchUrl do
 
   import Bitwise
 
+  alias MingaAgent.Tool.Context
+  alias MingaAgent.Tool.Output
+  alias MingaAgent.Tool.Output.Range
+  alias MingaAgent.Tools.OutputCapture
+
   @default_timeout_ms 10_000
   @default_max_bytes 51_200
   @hard_timeout_ms 30_000
@@ -20,7 +25,9 @@ defmodule MingaAgent.Tools.FetchUrl do
   @typedoc "Resolver used by tests to avoid real DNS calls."
   @type resolver :: (String.t() -> {:ok, [:inet.ip_address()]} | {:error, term()})
 
-  @typep fetch_result :: {:ok, String.t()} | {:error, term()}
+  @typep prefix_scope :: :text | :html_response
+  @typep fetched_text :: String.t() | {:prefix, prefix_scope(), String.t()}
+  @typep fetch_result :: {:ok, fetched_text()} | {:error, term()}
 
   @typedoc "Validated request details used to pin the actual HTTP request."
   @type request_context :: %{
@@ -29,14 +36,42 @@ defmodule MingaAgent.Tools.FetchUrl do
           connect_hostname: String.t()
         }
 
-  @doc "Fetches the URL described by tool arguments."
-  @spec execute(map()) :: {:ok, String.t()} | {:error, String.t()}
-  def execute(args), do: execute(args, &fetch/2)
+  @doc "Fetches readable text and retains the requested result for the tool call."
+  @spec execute_retained(map(), Context.t()) :: {:ok, Output.t()} | {:error, term()}
+  def execute_retained(args, %Context{} = context) do
+    fetcher = Map.get(context.metadata, :fetch_url_fetcher, &Req.get/2)
 
-  @spec execute(map(), fetcher()) :: {:ok, String.t()} | {:error, String.t()}
+    case execute(args, fetcher) do
+      {:ok, {:prefix, scope, text}} ->
+        {:ok, selection} = Range.new(:requested, :bytes, 0, byte_size(text), :unknown)
+
+        with {:ok, output} <-
+               OutputCapture.bytes(context.artifact_store, context.capture_key, text,
+                 selection: selection
+               ) do
+          {:ok, Output.prepend_notice(output, prefix_notice(scope))}
+        end
+
+      {:ok, text} ->
+        OutputCapture.bytes(context.artifact_store, context.capture_key, text, [])
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  @spec prefix_notice(prefix_scope()) :: String.t()
+  defp prefix_notice(:text), do: "[Response truncated at max_bytes. The text below is a prefix.]"
+
+  defp prefix_notice(:html_response) do
+    "[Response truncated at max_bytes. The text below was extracted from a prefix of the HTML response.]"
+  end
+
+  @doc "Fetches the URL described by tool arguments, tagging intentionally bounded text as a prefix."
+  @spec execute(map(), fetcher()) :: {:ok, fetched_text()} | {:error, String.t()}
   def execute(args, fetcher), do: execute(args, fetcher, &resolve_host_addresses/1)
 
-  @spec execute(map(), fetcher(), resolver()) :: {:ok, String.t()} | {:error, String.t()}
+  @spec execute(map(), fetcher(), resolver()) :: {:ok, fetched_text()} | {:error, String.t()}
   def execute(%{"url" => url} = args, fetcher, resolver)
       when is_binary(url) and is_function(fetcher, 2) and is_function(resolver, 1) do
     with {:ok, timeout_ms} <- timeout_ms(args),
@@ -61,7 +96,7 @@ defmodule MingaAgent.Tools.FetchUrl do
   end
 
   @spec normalize_fetch_result(fetch_result(), String.t()) ::
-          {:ok, String.t()} | {:error, String.t()}
+          {:ok, fetched_text()} | {:error, String.t()}
   defp normalize_fetch_result({:error, message}, _url) when is_binary(message),
     do: {:error, message}
 
@@ -116,18 +151,6 @@ defmodule MingaAgent.Tools.FetchUrl do
       {:error, "failed to fetch #{redacted_url(url)}: #{format_error({kind, reason})}"}
   end
 
-  @spec fetch(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
-  defp fetch(url, opts) do
-    max_fetch_bytes = Keyword.fetch!(opts, :max_fetch_bytes)
-
-    opts =
-      opts
-      |> Keyword.delete(:max_fetch_bytes)
-      |> Keyword.put(:into, bounded_body_collector(max_fetch_bytes))
-
-    Req.get(url, opts)
-  end
-
   @spec perform_fetch(request_context(), pos_integer(), pos_integer(), fetcher()) ::
           {:ok, map()} | {:error, term()}
   defp perform_fetch(
@@ -154,7 +177,7 @@ defmodule MingaAgent.Tools.FetchUrl do
       max_retries: 0,
       decode_body: false,
       redirect: false,
-      max_fetch_bytes: max_bytes + 1
+      into: bounded_body_collector(max_bytes + 1)
     ]
   end
 
@@ -192,19 +215,17 @@ defmodule MingaAgent.Tools.FetchUrl do
   @spec bounded_body_collector(pos_integer()) :: function()
   defp bounded_body_collector(max_fetch_bytes) do
     fn {:data, data}, {req, resp} ->
-      body = resp |> Map.get(:body, "") |> response_body_to_binary()
-      next_body = body <> data
-      resp = %{resp | body: utf8_prefix(next_body, max_fetch_bytes)}
+      body = resp.body
+      remaining = max_fetch_bytes - byte_size(body)
 
-      if byte_size(next_body) > max_fetch_bytes,
-        do: {:halt, {req, resp}},
-        else: {:cont, {req, resp}}
+      if byte_size(data) > remaining do
+        resp = %{resp | body: body <> binary_part(data, 0, remaining)}
+        {:halt, {req, Req.Response.put_private(resp, :minga_body_truncated, true)}}
+      else
+        {:cont, {req, %{resp | body: body <> data}}}
+      end
     end
   end
-
-  @spec response_body_to_binary(term()) :: binary()
-  defp response_body_to_binary(body) when is_binary(body), do: body
-  defp response_body_to_binary(_body), do: ""
 
   @spec validate_uri(URI.t(), String.t(), resolver()) ::
           {:ok, request_context()} | {:error, String.t()}
@@ -404,13 +425,21 @@ defmodule MingaAgent.Tools.FetchUrl do
     end
   end
 
-  @spec response_to_result(map(), pos_integer()) :: {:ok, String.t()} | {:error, String.t()}
+  @spec response_to_result(map(), pos_integer()) :: {:ok, fetched_text()} | {:error, String.t()}
   defp response_to_result(%{status: status} = response, max_bytes)
        when is_integer(status) and status >= 200 and status < 300 do
     body = response |> Map.get(:body, "") |> body_to_text()
     content_type = response |> Map.get(:headers, %{}) |> content_type()
-    text = if html_response?(content_type, body), do: html_to_text(body), else: body
-    cap_text(text, max_bytes)
+    html? = html_response?(content_type, body)
+    text = if html?, do: html_to_text(body), else: body
+    body_truncated? = match?(%{private: %{minga_body_truncated: true}}, response)
+
+    if body_truncated? or byte_size(text) > max_bytes do
+      scope = if body_truncated? and html?, do: :html_response, else: :text
+      {:ok, {:prefix, scope, utf8_prefix(text, max_bytes)}}
+    else
+      {:ok, text}
+    end
   end
 
   defp response_to_result(%{status: status} = response, _max_bytes) when is_integer(status) do
@@ -593,14 +622,6 @@ defmodule MingaAgent.Tools.FetchUrl do
   defp collapse_blank_lines([], acc), do: acc
   defp collapse_blank_lines(["", "" | rest], acc), do: collapse_blank_lines(["" | rest], acc)
   defp collapse_blank_lines([line | rest], acc), do: collapse_blank_lines(rest, [line | acc])
-
-  @spec cap_text(String.t(), pos_integer()) :: {:ok, String.t()}
-  defp cap_text(text, max_bytes) when byte_size(text) <= max_bytes, do: {:ok, text}
-
-  defp cap_text(text, max_bytes) do
-    prefix = utf8_prefix(text, max_bytes)
-    {:ok, prefix <> "\n\n[truncated at #{div(max_bytes, 1000)}KB]"}
-  end
 
   @spec utf8_prefix(binary(), pos_integer()) :: binary()
   defp utf8_prefix(binary, max_bytes) when byte_size(binary) <= max_bytes, do: binary

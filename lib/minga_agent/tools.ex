@@ -372,7 +372,7 @@ defmodule MingaAgent.Tools do
           },
           "max_bytes" => %{
             "type" => "integer",
-            "description" => "Maximum bytes of extracted text to return. Defaults to 100000."
+            "description" => "Maximum bytes of extracted text to return. Defaults to 51200."
           }
         },
         "required" => ["url"]
@@ -384,9 +384,7 @@ defmodule MingaAgent.Tools do
       capabilities: [:network],
       context_requirements: [:tool_context],
       metadata: %{pack: :read_only_tools},
-      build: fn context ->
-        fn args -> FetchUrl.execute(args) |> retained_process_result(context) end
-      end
+      build: fn context -> &FetchUrl.execute_retained(&1, context) end
     )
   end
 
