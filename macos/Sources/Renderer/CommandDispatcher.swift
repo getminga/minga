@@ -182,16 +182,7 @@ package final class CommandDispatcher {
     package private(set) var visibleEditorPresentation: VisibleEditorPresentation?
     package let textPresentationLeases = TextPresentationLeases()
 
-    private struct ScrollEditRecord: Sendable {
-        let fromBufferSequence: UInt64
-        let toBufferSequence: UInt64
-        let shifts: [GUISourceLineShift]
-        let newLastTextLine: UInt32
-        let shiftsKnown: Bool
-    }
-
-    private var scrollEditHistory: [UInt16: [ScrollEditRecord]] = [:]
-    private static let maxScrollEditHistory = 128
+    private var scrollEditHistory = MingaScrollEditHistory()
 
     /// Rebases a tracked scroll line from `fromBufferSequence` to `toBufferSequence` using recorded
     /// contiguous `0xA2` splice shifts. If history is incomplete or a non-splice snapshot occurred,
@@ -204,59 +195,10 @@ package final class CommandDispatcher {
         maxTextLine: UInt32
     ) -> UInt32 {
         guard fromBufferSequence != toBufferSequence else { return line }
-        guard let records = scrollEditHistory[windowId],
-              let startIndex = records.firstIndex(where: { $0.fromBufferSequence == fromBufferSequence }),
-              records.last?.toBufferSequence == toBufferSequence else {
-            return min(line, maxTextLine)
-        }
-        var currentLine = line
-        var expectedFrom = fromBufferSequence
-        for record in records[startIndex...] {
-            guard record.fromBufferSequence == expectedFrom, record.shiftsKnown else {
-                return min(line, maxTextLine)
-            }
-            for shift in record.shifts {
-                currentLine = shift.shiftedLine(
-                    currentLine,
-                    newLastTextLine: shift.newLastTextLine ?? record.newLastTextLine
-                )
-            }
-            expectedFrom = record.toBufferSequence
-        }
-        guard expectedFrom == toBufferSequence else {
-            return min(line, maxTextLine)
-        }
-        return currentLine
-    }
-
-    private func recordScrollTransition(windowId: UInt16, previous: CommittedWindow?, next: CommittedWindow, reset: Bool) {
-        if reset {
-            scrollEditHistory.removeValue(forKey: windowId)
-            return
-        }
-        guard let prevSeq = previous?.scrollPresentation?.bufferSequence,
-              let nextSeq = next.scrollPresentation?.bufferSequence,
-              nextSeq != prevSeq else { return }
-        if nextSeq < prevSeq {
-            scrollEditHistory.removeValue(forKey: windowId)
-            return
-        }
-        let record = ScrollEditRecord(
-            fromBufferSequence: prevSeq,
-            toBufferSequence: nextSeq,
-            shifts: next.sourceLineShifts,
-            newLastTextLine: next.lastTextSourceLine,
-            shiftsKnown: next.rowStoreMode.isResident && next.sourceLineShiftsKnown
+        return scrollEditHistory.rebase(
+            line, windowID: windowId, fromBufferSequence: fromBufferSequence,
+            toBufferSequence: toBufferSequence, maxFallbackLine: maxTextLine
         )
-        var list = scrollEditHistory[windowId, default: []]
-        if let last = list.last, last.toBufferSequence != prevSeq {
-            list.removeAll(keepingCapacity: true)
-        }
-        list.append(record)
-        if list.count > Self.maxScrollEditHistory {
-            list.removeFirst(list.count - Self.maxScrollEditHistory)
-        }
-        scrollEditHistory[windowId] = list
     }
 
     /// Backward-compatible view of the visible semantic snapshot.
@@ -860,16 +802,20 @@ package final class CommandDispatcher {
     ) {
         for surface in snapshot.surfaces where scrollChangedWindowIds.contains(surface.windowId) {
             let previous = priorSnapshot?.content(for: surface.windowId)
-            let reset = shouldResetScrollPresentation(previous: previous, next: surface.content)
-            recordScrollTransition(windowId: surface.windowId, previous: previous, next: surface.content, reset: reset)
-            if reset {
+            if shouldResetScrollPresentation(previous: previous, next: surface.content) {
+                scrollEditHistory.reset(windowID: surface.windowId)
                 effects.append(.application(.scrollPresentationReset(windowID: surface.windowId)))
+            } else if let fromSeq = previous?.scrollPresentation?.bufferSequence,
+                      let toSeq = surface.content.scrollPresentation?.bufferSequence, fromSeq != toSeq {
+                scrollEditHistory.record(
+                    snapshot: surface.content.projection.snapshot, windowID: surface.windowId, fromBufferSequence: fromSeq
+                )
             }
         }
         let contents = snapshot.windowContents
         if let priorSnapshot {
             for surface in priorSnapshot.surfaces where contents[surface.windowId] == nil {
-                scrollEditHistory.removeValue(forKey: surface.windowId)
+                scrollEditHistory.reset(windowID: surface.windowId)
                 if surface.content.scrollPresentation?.canPanHorizontally == true {
                     effects.append(.application(.scrollPresentationReset(windowID: surface.windowId)))
                 }

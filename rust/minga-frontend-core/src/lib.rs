@@ -8,6 +8,7 @@ pub mod effects;
 pub mod gutter;
 pub mod keys;
 pub mod quit;
+pub mod scroll;
 pub mod surface;
 
 pub use authorship::{AuthorMark, AuthorRole, AuthoredRegion, Authorship, AuthorshipError};
