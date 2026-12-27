@@ -127,18 +127,15 @@ struct FileTreeScrollInvalidationTests {
         func scroll(toRow row: Int, plus offset: CGFloat) throws {
             // Row n's top edge sits at topPadding + n * rowHeight below the inset content top.
             let distance = Spacing.hairline + CGFloat(row) * rowHeight + offset
-            let delta = Int32((distance - scrolledDistance()).rounded())
-            try #require(delta != 0, "The wheel event must actually move the clip view")
-            let cgEvent = try #require(CGEvent(
-                scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -delta, wheel2: 0, wheel3: 0
-            ))
-            let event = try #require(NSEvent(cgEvent: cgEvent))
-            scrollView.scrollWheel(with: event)
+            try #require(abs(distance - scrolledDistance()) > 0.5, "The clip view must actually move")
+            // Move the mounted native scroll view without relying on the desktop's wheel event state.
+            clipView.scroll(to: CGPoint(x: clipView.bounds.minX, y: distance - scrollView.contentInsets.top))
+            scrollView.reflectScrolledClipView(clipView)
 
             let reachedPosition = waitForLayout(in: hostingView) {
                 abs(scrolledDistance() - distance) <= 0.5
             }
-            try #require(reachedPosition, "Wheel did not reach distance \(distance) at row \(row); clip is at \(scrolledDistance())")
+            try #require(reachedPosition, "Scroll did not reach distance \(distance) at row \(row); clip is at \(scrolledDistance())")
         }
 
         let initial = counter.count
@@ -166,7 +163,7 @@ struct FileTreeScrollInvalidationTests {
 
         try scroll(toRow: 21, plus: 1)
         let nextRowObserved = waitForLayout(in: hostingView) { counter.count > baseline }
-        try #require(nextRowObserved, "SwiftUI did not observe the wheel crossing into row 21")
+        try #require(nextRowObserved, "SwiftUI did not observe the scroll crossing into row 21")
 
         // Observe more layout turns at distinct positions before counting. A delayed duplicate
         // from the boundary, or an evaluation inside row 21, both violate the same promise.

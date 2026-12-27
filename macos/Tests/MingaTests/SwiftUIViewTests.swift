@@ -3904,6 +3904,49 @@ struct BackgroundExtensionInstallChromeTests {
         #expect(runs[1].foregroundColor == theme.roleColor(.done))
         #expect(runs[1].backgroundColor == theme.agentCodeBg)
     }
+
+    @Test("InlineCodePillTextRenderer keeps zero horizontal displayPadding so wrapped prose stays inside the reading column")
+    @MainActor func inlineCodePillTextRendererDoesNotInflateWrapWidth() {
+        let renderer = InlineCodePillTextRenderer(fillColor: .black, borderColor: .gray)
+        #expect(renderer.displayPadding.leading == 0)
+        #expect(renderer.displayPadding.trailing == 0)
+        #expect(renderer.displayPadding.top > 0)
+        #expect(renderer.displayPadding.bottom > 0)
+
+        final class LineWidthProbe: @unchecked Sendable {
+            var maxLineX: CGFloat = 0
+            var lineCount: Int = 0
+        }
+        @MainActor
+        struct RecordingRenderer: @MainActor TextRenderer {
+            let inner: InlineCodePillTextRenderer
+            let probe: LineWidthProbe
+            var displayPadding: EdgeInsets { inner.displayPadding }
+            func draw(layout: Text.Layout, in ctx: inout GraphicsContext) {
+                probe.lineCount = layout.count
+                probe.maxLineX = layout.map { $0.typographicBounds.rect.maxX }.max() ?? 0
+                inner.draw(layout: layout, in: &ctx)
+            }
+        }
+
+        let probe = LineWidthProbe()
+        let theme = ThemeColors()
+        let width = ConversationMetrics.readingMaxWidth
+        let text = AgentInlineCode.text(
+            "To fix this, Minga needs external providers (or their reported models) to surface image capability through the session and connection state so those three gates allow images when `model_selection` is `nil`, and `minga-antigravity` needs to declare that capability.",
+            fontSize: ConversationMetrics.proseFontSize,
+            color: theme.agentTextFg,
+            theme: theme
+        )
+        let view = text
+            .font(Typography.relative(to: ConversationMetrics.proseFontSize, design: .default))
+            .textRenderer(RecordingRenderer(inner: renderer, probe: probe))
+            .frame(width: width, alignment: .leading)
+        _ = ImageRenderer(content: view).cgImage
+
+        #expect(probe.lineCount >= 3)
+        #expect(probe.maxLineX <= width + 0.5)
+    }
 }
 
 private extension AgentChatState {

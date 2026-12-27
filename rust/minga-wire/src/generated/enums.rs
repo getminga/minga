@@ -867,7 +867,6 @@ pub enum StructuredListSurface {
     InstallOutput,
     Observatory,
     EditTimeline,
-    GitStatus,
     ExtensionSidebar,
 }
 
@@ -881,7 +880,6 @@ impl StructuredListSurface {
             3 => Some(StructuredListSurface::InstallOutput),
             4 => Some(StructuredListSurface::Observatory),
             5 => Some(StructuredListSurface::EditTimeline),
-            6 => Some(StructuredListSurface::GitStatus),
             7 => Some(StructuredListSurface::ExtensionSidebar),
             _ => None,
         }
@@ -896,7 +894,6 @@ impl StructuredListSurface {
             StructuredListSurface::InstallOutput => 3,
             StructuredListSurface::Observatory => 4,
             StructuredListSurface::EditTimeline => 5,
-            StructuredListSurface::GitStatus => 6,
             StructuredListSurface::ExtensionSidebar => 7,
         }
     }
@@ -2032,6 +2029,63 @@ impl AgentQueueAction {
             AgentQueueAction::Composer => 6,
             AgentQueueAction::SendNow => 7,
             AgentQueueAction::Unknown => 255,
+        }
+    }
+}
+
+/// The `gui_picker_row_layout` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GuiPickerRowLayout {
+    #[default]
+    Inline,
+    AlignedRail,
+    AlignedValueRail,
+}
+
+impl GuiPickerRowLayout {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<GuiPickerRowLayout> {
+        match raw {
+            0 => Some(GuiPickerRowLayout::Inline),
+            1 => Some(GuiPickerRowLayout::AlignedRail),
+            2 => Some(GuiPickerRowLayout::AlignedValueRail),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            GuiPickerRowLayout::Inline => 0,
+            GuiPickerRowLayout::AlignedRail => 1,
+            GuiPickerRowLayout::AlignedValueRail => 2,
+        }
+    }
+}
+
+/// The `gui_picker_label_style` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GuiPickerLabelStyle {
+    #[default]
+    Proportional,
+    Monospaced,
+}
+
+impl GuiPickerLabelStyle {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<GuiPickerLabelStyle> {
+        match raw {
+            0 => Some(GuiPickerLabelStyle::Proportional),
+            1 => Some(GuiPickerLabelStyle::Monospaced),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            GuiPickerLabelStyle::Proportional => 0,
+            GuiPickerLabelStyle::Monospaced => 1,
         }
     }
 }
