@@ -1235,14 +1235,49 @@ defmodule MingaEditor.Agent.PromptInputTest do
     end
   end
 
-  test "redundant agent_prompt_fit with unchanged columns, rows, and wrap metrics does not reinstall the panel" do
+  test "redundant agent_prompt_fit with unchanged columns, rows, and wrap metrics queues no render snapshot" do
     {state, _regular} = prompt_state("draft")
     {state, _output, _model, _lease, _registry} = present(state, 10, 305)
-    fitted = GuiActionHandler.dispatch(state, {:agent_prompt_fit, 65_534, 305, 41, 27})
-    assert fitted.workspace.agent_ui.panel.prompt_viewport.fit == {41, 8}
 
-    # Same fit with a newer retained generation (as sent after edits) is a no-op.
-    assert PromptInput.fit(fitted, 65_534, 305, 41, 27) === fitted
+    state = %{
+      state
+      | frontend: %{state.frontend | backend: :port},
+        render:
+          Render.connect_renderer(
+            state.render,
+            self(),
+            state.render.text_interaction_reader
+          )
+    }
+
+    assert {:noreply, fitted} =
+             MingaEditor.handle_info(
+               {:minga_input, {:gui_action, {:agent_prompt_fit, 65_534, 305, 41, 27}}},
+               state
+             )
+
+    assert fitted.workspace.agent_ui.panel.prompt_viewport.fit == {41, 8}
+    assert_received {:"$gen_cast", _snapshot}
+
+    # Repeating the exact same fit through MingaEditor.handle_info/2 leaves state
+    # unchanged and queues no renderer snapshot.
+    assert {:noreply, ^fitted} =
+             MingaEditor.handle_info(
+               {:minga_input, {:gui_action, {:agent_prompt_fit, 65_534, 305, 41, 27}}},
+               fitted
+             )
+
+    refute_received {:"$gen_cast", _snapshot}
+
+    # A changed fit still queues a renderer snapshot.
+    assert {:noreply, resized} =
+             MingaEditor.handle_info(
+               {:minga_input, {:gui_action, {:agent_prompt_fit, 65_534, 305, 50, 27}}},
+               fitted
+             )
+
+    assert resized.workspace.agent_ui.panel.prompt_viewport.fit == {50, 8}
+    assert_received {:"$gen_cast", _snapshot}
   end
 
   test "fit survives edits to its owner and scrolling is bounded without draft or cursor writes" do

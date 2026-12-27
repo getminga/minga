@@ -2587,8 +2587,17 @@ defmodule MingaEditor do
         GuiActionHandler.dispatch(state, action)
       end)
 
-    Input.Router.post_action_housekeeping(new_state, snapshot)
+    if unchanged_geometry_report?(tag, state, new_state),
+      do: new_state,
+      else: Input.Router.post_action_housekeeping(new_state, snapshot)
   end
+
+  @spec unchanged_geometry_report?(atom(), state(), state()) :: boolean()
+  defp unchanged_geometry_report?(tag, state, new_state)
+       when tag in [:agent_prompt_fit, :pane_row_fit],
+       do: new_state == state
+
+  defp unchanged_geometry_report?(_tag, _state, _new_state), do: false
 
   @spec observe_input_focus(state()) :: state()
   defp observe_input_focus(state) do
