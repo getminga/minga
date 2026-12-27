@@ -11,6 +11,10 @@ defmodule MingaEditor.Shell.Traditional.ActMenu do
   alias MingaEditor.Window
 
   @type file_source :: {Window.id(), pid(), non_neg_integer(), Minga.Buffer.position()}
+  @type home_target ::
+          {:project, String.t()}
+          | {:file, String.t(), String.t() | nil}
+          | {:chat, map()}
   @type source ::
           {:file, file_source()}
           | {:review, file_source(), BufferProcess.review_target(), pos_integer(),
@@ -19,6 +23,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenu do
           | {:picker, MingaEditor.PickerUI.act_source()}
           | {:result_list, MingaEditor.ResultListWorkflow.source()}
           | {:file_tree, MingaEditor.Target.t()}
+          | {:home, String.t(), home_target()}
           | {:fold, Window.id(), pos_integer(), non_neg_integer(), pid(), non_neg_integer()}
           | {:prompt, pos_integer()}
           | {:review_confirmation, pos_integer()}
@@ -63,6 +68,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenu do
           | {:task, String.t()}
           | {:task_approval, MingaAgent.Session.approval_decision()}
           | {:sessions_sidebar, atom()}
+          | {:home, atom()}
   @type choice ::
           {String.t(), String.t(), String.t(), String.t(), String.t(), boolean(), action()}
   @type entry :: {Row.t(), action()}

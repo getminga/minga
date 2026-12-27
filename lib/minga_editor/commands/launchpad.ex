@@ -16,6 +16,7 @@ defmodule MingaEditor.Commands.Launchpad do
   alias MingaEditor.Handlers.SessionRestore
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Shell.Traditional.ActMenuWorkflow
   alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
@@ -101,6 +102,43 @@ defmodule MingaEditor.Commands.Launchpad do
   end
 
   def activate_number(state, _number), do: state
+
+  @doc "Focuses an actionable `*home*` row (if still present) and opens its Act Menu."
+  @spec open_act_menu(state(), String.t()) :: state()
+  def open_act_menu(%{workspace: %{launchpad: %Launchpad{} = home}} = state, item_id)
+      when is_binary(item_id) do
+    if ActMenuWorkflow.home_row_actionable?(state, item_id) do
+      chat_ids = EmptyStateBuilder.retained_chat_ids(state)
+      home = Launchpad.put_git_status_available(home, Launchpad.git_status_available?(state))
+
+      state
+      |> put_home(Launchpad.focus(home, item_id, chat_ids))
+      |> ActMenuWorkflow.open_target({:home, item_id})
+    else
+      state
+    end
+  end
+
+  def open_act_menu(state, _item_id), do: state
+
+  @doc "Refreshes `*home*`'s Recent Projects list in place when a known project is removed."
+  @spec refresh_projects(state(), String.t() | nil) :: state()
+  def refresh_projects(state, removed_path \\ nil)
+
+  def refresh_projects(
+        %{workspace: %{launchpad: %Launchpad{place: :outside} = home}} = state,
+        removed_path
+      ) do
+    chat_ids = EmptyStateBuilder.retained_chat_ids(state)
+    home = Launchpad.put_git_status_available(home, Launchpad.git_status_available?(state))
+
+    updated =
+      Launchpad.refresh_projects(home, state.interaction.project_server, removed_path, chat_ids)
+
+    put_home(state, updated)
+  end
+
+  def refresh_projects(state, _removed_path), do: state
 
   @doc "Focuses the `*home*` prompt composer."
   @spec focus_composer(state()) :: state()
@@ -537,8 +575,9 @@ defmodule MingaEditor.Commands.Launchpad do
   defp run_activation(state, nil), do: state
 
   # Opening a recent project makes it the root, then picks up its saved session; without one its home shows.
+  @doc "Opens a recent project root, restoring its saved session or showing its `*home*`."
   @spec open_project(state(), String.t()) :: state()
-  defp open_project(state, root) do
+  def open_project(state, root) do
     case Minga.Project.Root.directory(root) do
       {:ok, dir} -> activate_project(state, dir)
       {:error, _reason} -> NoticeWorkflow.publish(state, "Cannot open #{root}")

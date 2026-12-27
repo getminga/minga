@@ -13,6 +13,7 @@ import MingaProtocol
 public struct EmptyStateView: View {
     public enum Action: Equatable, Sendable {
         case activate(id: String)
+        case openActMenu(id: String)
         case focusComposer(Bool)
         case changeComposer(String)
         case submitComposer
@@ -1391,11 +1392,19 @@ public struct EmptyStateView: View {
             .onTapGesture {
                 sendAction?(.activate(id: item.itemId))
             }
+            .overlay {
+                SecondaryClick {
+                    sendAction?(.openActMenu(id: item.itemId))
+                }
+            }
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
             .accessibilityAddTraits(focused ? .isSelected : [])
             .accessibilityAction {
                 sendAction?(.activate(id: item.itemId))
+            }
+            .accessibilityAction(named: "Show actions") {
+                sendAction?(.openActMenu(id: item.itemId))
             }
     }
 }

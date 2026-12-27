@@ -227,6 +227,7 @@ struct OutboundWireMessageTests {
         (.emptyStateActivate(id: "recent:lib/café.ex"), .fixture("gui_action.empty_state_activate.typical")),
         (.surfaceAction(surface: .singleton(.emptyState), offer: Wire.SurfaceID.singletonOffer, actionID: "composer_focus", rowID: 1), .payload(Self.surfaceActionBytes(192, 1, "composer_focus", 1))),
         (.surfaceActionPayload(surface: .singleton(.emptyState), offer: Wire.SurfaceID.singletonOffer, actionID: "composer_change", rowID: 0, auxID: 0, payload: "Plan λ"), .payload(Self.surfaceActionPayloadBytes(192, 1, "composer_change", 0, 0, "Plan λ"))),
+        (.surfaceActionPayload(surface: .singleton(.emptyState), offer: Wire.SurfaceID.singletonOffer, actionID: "act_menu", rowID: 0, auxID: 0, payload: "project-1"), .payload(Self.surfaceActionPayloadBytes(192, 1, "act_menu", 0, 0, "project-1"))),
         (.surfaceAction(surface: .singleton(.newProjectModal), offer: Wire.SurfaceID.singletonOffer, actionID: "submit", rowID: 0), .payload(Self.surfaceActionBytes(193, 1, "submit", 0))),
         (.surfaceActionPayload(surface: .singleton(.newProjectModal), offer: Wire.SurfaceID.singletonOffer, actionID: "change", rowID: 0, auxID: 0, payload: "~/code/pulse-cli"), .payload(Self.surfaceActionPayloadBytes(193, 1, "change", 0, 0, "~/code/pulse-cli"))),
         (.surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_size", rowID: 14), .payload(Self.surfaceActionBytes(194, 1, "set_font_size", 14))),
@@ -470,6 +471,10 @@ struct OutboundWireMessageTests {
 
     @Test("Home Hub and New project modal compose to singleton surface_action messages")
     func singletonSurfaceComposition() {
+        #expect(
+            FrontendActionComposition.outbound(.openActMenu(id: "project-1"))
+                == .surfaceActionPayload(surface: .singleton(.emptyState), offer: 1, actionID: "act_menu", rowID: 0, auxID: 0, payload: "project-1")
+        )
         #expect(
             FrontendActionComposition.outbound(.focusComposer(true))
                 == .surfaceAction(surface: .singleton(.emptyState), offer: 1, actionID: "composer_focus", rowID: 1)

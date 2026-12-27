@@ -550,6 +550,18 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     end
   end
 
+  defp dispatch_action(
+         state,
+         {:surface_action_payload, 192, 1, "act_menu", 0, 0, item_id}
+       )
+       when byte_size(item_id) > 0 do
+    if EmptyStateBuilder.home_actionable?(state) do
+      Commands.Launchpad.open_act_menu(state, item_id)
+    else
+      state
+    end
+  end
+
   defp dispatch_action(state, {:surface_action, 193, 1, action_id, row_id}) do
     case {action_id, row_id} do
       {"submit", 0} -> Commands.Launchpad.new_project_modal_submit(state)
