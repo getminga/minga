@@ -21,10 +21,23 @@ defmodule MingaEditor.UI.Picker.CodeActionSource do
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
+  alias MingaEditor.UI.Picker.Item.Status
 
   @impl true
   @spec title() :: String.t()
   def title, do: "Code Actions"
+
+  @impl true
+  @spec row_layout() :: MingaEditor.UI.Picker.Source.row_layout()
+  def row_layout, do: :inline
+
+  @impl true
+  @spec label_style() :: MingaEditor.UI.Picker.Source.label_style()
+  def label_style, do: :proportional
+
+  @impl true
+  @spec placeholder() :: String.t()
+  def placeholder, do: "Filter actions…"
 
   @impl true
   @spec confirm_word() :: String.t()
@@ -41,20 +54,23 @@ defmodule MingaEditor.UI.Picker.CodeActionSource do
     document_context = Map.get(picker_context, :document_context)
     generation = Map.get(picker_context, :workspace_generation)
 
-    Enum.with_index(actions, fn action, index ->
+    actions
+    |> Enum.with_index(fn action, index ->
       title = action["title"] || "Untitled action"
       kind = action["kind"]
-      kind_label = if kind, do: " [#{format_kind(kind)}]", else: ""
-
+      group = action_group(kind)
       is_preferred = action["isPreferred"] == true
-      preferred_label = if is_preferred, do: " ★", else: ""
 
       %Item{
         id: {index, action, document_context, generation},
-        label: "#{title}#{kind_label}#{preferred_label}",
-        description: kind || ""
+        label: title,
+        description: "",
+        status: if(is_preferred, do: Status.new(:ready, "preferred"), else: nil),
+        group: group,
+        search_text: kind || ""
       }
     end)
+    |> Enum.sort_by(fn %Item{group: group} -> group_rank(group) end)
   end
 
   def candidates(_state), do: []
@@ -259,14 +275,17 @@ defmodule MingaEditor.UI.Picker.CodeActionSource do
     )
   end
 
-  @spec format_kind(String.t()) :: String.t()
-  defp format_kind("quickfix"), do: "quickfix"
-  defp format_kind("refactor"), do: "refactor"
-  defp format_kind("refactor.extract"), do: "extract"
-  defp format_kind("refactor.inline"), do: "inline"
-  defp format_kind("refactor.rewrite"), do: "rewrite"
-  defp format_kind("source"), do: "source"
-  defp format_kind("source.organizeImports"), do: "organize imports"
-  defp format_kind("source.fixAll"), do: "fix all"
-  defp format_kind(kind), do: kind
+  @spec action_group(String.t() | nil) :: String.t() | nil
+  defp action_group(nil), do: nil
+  defp action_group("quickfix" <> _rest), do: "Quick Fixes"
+  defp action_group("refactor" <> _rest), do: "Refactor"
+  defp action_group("source" <> _rest), do: "Source"
+  defp action_group(_other), do: "Other"
+
+  @spec group_rank(String.t() | nil) :: non_neg_integer()
+  defp group_rank("Quick Fixes"), do: 0
+  defp group_rank("Refactor"), do: 1
+  defp group_rank("Source"), do: 2
+  defp group_rank("Other"), do: 3
+  defp group_rank(nil), do: 4
 end

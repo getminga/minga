@@ -163,6 +163,20 @@ enum PreviewRegistry {
             pickerCommandsPreview(themeSlots: astroDarkSlots())
         case "PickerCommandsLatte":
             pickerCommandsPreview(themeSlots: catppuccinLatteSlots())
+        case "PickerOptions":
+            pickerOptionsPreview()
+        case "PickerOptionsAstroDark":
+            pickerOptionsPreview(themeSlots: astroDarkSlots())
+        case "PickerOptionsLatte":
+            pickerOptionsPreview(themeSlots: catppuccinLatteSlots())
+        case "PickerSymbols":
+            pickerSymbolsPreview()
+        case "PickerCodeActions":
+            pickerCodeActionsPreview()
+        case "PickerTheme":
+            pickerThemePreview()
+        case "PickerSwitchBuffer":
+            pickerSwitchBufferPreview()
         case "PickerModelRows":
             pickerModelRowsPreview()
         case "PickerMixedScroll":

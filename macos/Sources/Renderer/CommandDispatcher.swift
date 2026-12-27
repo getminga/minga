@@ -1484,6 +1484,9 @@ struct PickerProjection: Sendable {
     let enterSelects: Bool
     let hints: [Wire.KeyHint]
     let presentation: Wire.PickerPresentation
+    let rowLayout: Wire.PickerRowLayout
+    let labelStyle: Wire.PickerLabelStyle
+    let placeholder: String
 
     /// The picker as Swift's retired `gui_picker` decoder handed it over.
     nonisolated init(_ picker: MingaPicker) {
@@ -1528,6 +1531,9 @@ struct PickerProjection: Sendable {
         enterSelects = picker.enterSelects
         hints = picker.hints.map { Wire.KeyHint(keys: $0.keys, word: $0.word) }
         presentation = Wire.PickerPresentation(rawValue: picker.presentation) ?? .popup
+        rowLayout = Wire.PickerRowLayout(rawValue: picker.rowLayout) ?? .inline
+        labelStyle = Wire.PickerLabelStyle(rawValue: picker.labelStyle) ?? .proportional
+        placeholder = picker.placeholder.isEmpty ? "Filter…" : picker.placeholder
     }
 }
 
@@ -1541,7 +1547,8 @@ private extension PickerState {
             queryGeneration: picker.queryGeneration, acknowledgedQueryEditSeq: picker.acknowledgedQueryEditSeq,
             activationGeneration: picker.activationGeneration, listRevision: picker.listRevision, empty: picker.empty,
             listKeys: picker.listKeys, keys: picker.keys, enterSelects: picker.enterSelects, hints: picker.hints,
-            presentation: picker.presentation
+            presentation: picker.presentation, rowLayout: picker.rowLayout, labelStyle: picker.labelStyle,
+            placeholder: picker.placeholder
         )
     }
 }

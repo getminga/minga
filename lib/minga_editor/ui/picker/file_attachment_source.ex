@@ -86,6 +86,10 @@ defmodule MingaEditor.UI.Picker.FileAttachmentSource do
   def confirm_word, do: "attach"
 
   @impl true
+  @spec label_style() :: MingaEditor.UI.Picker.Source.label_style()
+  def label_style, do: :monospaced
+
+  @impl true
   @spec async?() :: boolean()
   def async?, do: true
 

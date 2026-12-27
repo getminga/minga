@@ -1874,6 +1874,19 @@ public enum Wire {
         case switcher = 1
     }
 
+    /// Declarative row column layout mode from `gui_picker` section `0x0B`.
+    public enum PickerRowLayout: UInt8, Sendable, Equatable {
+        case inline = 0
+        case alignedRail = 1
+        case alignedValueRail = 2
+    }
+
+    /// Declarative primary label font style from `gui_picker` section `0x0B`.
+    public enum PickerLabelStyle: UInt8, Sendable, Equatable {
+        case proportional = 0
+        case monospaced = 1
+    }
+
     /// Async loading status for picker sources.
     public enum PickerLoadStatus: Sendable, Equatable {
         case ready

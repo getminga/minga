@@ -28,6 +28,10 @@ defmodule MingaEditor.UI.Picker.Sources.Diagnostics do
   @spec opens_in_window?() :: boolean()
   def opens_in_window?, do: true
 
+  @impl true
+  @spec label_style() :: MingaEditor.UI.Picker.Source.label_style()
+  def label_style, do: :monospaced
+
   @doc "Opens the diagnostics list for the active buffer, even when it has nothing to report."
   @spec open(MingaEditor.State.t()) :: MingaEditor.State.t()
   def open(state),

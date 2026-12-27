@@ -805,6 +805,9 @@ typedef struct MingaPicker {
     size_t key_count;
     size_t hint_count;
     uint32_t selected_item_id;
+    uint8_t row_layout;
+    uint8_t label_style;
+    MingaBytes placeholder;
 } MingaPicker;
 
 /** One picker row. `match_positions` borrows `match_position_count` values. */

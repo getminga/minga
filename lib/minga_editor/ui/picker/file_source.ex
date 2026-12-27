@@ -37,6 +37,10 @@ defmodule MingaEditor.UI.Picker.FileSource do
   def opens_in_window?, do: true
 
   @impl true
+  @spec label_style() :: MingaEditor.UI.Picker.Source.label_style()
+  def label_style, do: :monospaced
+
+  @impl true
   @spec async?() :: boolean()
   def async?, do: true
 

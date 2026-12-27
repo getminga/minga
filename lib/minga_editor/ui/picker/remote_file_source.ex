@@ -15,6 +15,10 @@ defmodule MingaEditor.UI.Picker.RemoteFileSource do
   def title, do: "Remote files"
 
   @impl true
+  @spec label_style() :: MingaEditor.UI.Picker.Source.label_style()
+  def label_style, do: :monospaced
+
+  @impl true
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(%Context{
         picker_ui: %{context: %{server_name: server_name, node: remote_node, root: root}}
