@@ -834,6 +834,27 @@ impl RowWidgets {
         } else {
             self.sync_row_action_sensitivity(row, state.allows_hits);
         }
+        let desired_parent = if state.is_extension_sidebar {
+            &self.outer
+        } else {
+            &self.main_row
+        };
+        if self.actions_box.parent().as_ref() != Some(desired_parent.upcast_ref::<gtk::Widget>()) {
+            if self.actions_box.parent().as_ref() == Some(self.main_row.upcast_ref::<gtk::Widget>())
+            {
+                self.main_row.remove(&self.actions_box);
+            } else if self.actions_box.parent().as_ref()
+                == Some(self.outer.upcast_ref::<gtk::Widget>())
+            {
+                self.outer.remove(&self.actions_box);
+            }
+            desired_parent.append(&self.actions_box);
+        }
+        toggle_class(
+            &self.actions_box,
+            "minga-structured-list-extension-actions",
+            state.is_extension_sidebar,
+        );
         self.actions_box
             .set_visible(!row.actions.is_empty() && !state.is_output);
 
@@ -1141,6 +1162,7 @@ pub struct StructuredListDrawer {
     status_mark: gtk::Label,
     status_label: gtk::Label,
     filters_box: gtk::Box,
+    extension_tabs_scroller: Option<gtk::ScrolledWindow>,
     toolbar_box: gtk::Box,
     hints_box: gtk::Box,
     header_fit: Rc<HeaderFit>,
@@ -1238,11 +1260,30 @@ impl StructuredListDrawer {
             .visible(false)
             .css_classes(["minga-structured-list-status-label"])
             .build();
+        let is_extension_sidebar = surface == StructuredListSurface::ExtensionSidebar;
         let filters_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::HEADER_GAP_PX as i32)
+            .spacing(if is_extension_sidebar {
+                spacing::SM as i32
+            } else {
+                metrics::HEADER_GAP_PX as i32
+            })
             .valign(gtk::Align::Center)
             .build();
+        let extension_tabs_scroller = if is_extension_sidebar {
+            Some(
+                gtk::ScrolledWindow::builder()
+                    .hscrollbar_policy(gtk::PolicyType::External)
+                    .vscrollbar_policy(gtk::PolicyType::Never)
+                    .propagate_natural_height(true)
+                    .visible(false)
+                    .css_classes(["minga-structured-list-extension-tabs"])
+                    .child(&filters_box)
+                    .build(),
+            )
+        } else {
+            None
+        };
         let toolbar_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(metrics::HEADER_GAP_PX as i32)
@@ -1264,7 +1305,9 @@ impl StructuredListDrawer {
         header.append(&subtitle);
         header.append(&status_mark);
         header.append(&status_label);
-        header.append(&filters_box);
+        if extension_tabs_scroller.is_none() {
+            header.append(&filters_box);
+        }
         header.append(&spacer);
         header.append(&toolbar_box);
         header.append(&hints_box);
@@ -1637,6 +1680,9 @@ impl StructuredListDrawer {
             .hexpand(true)
             .build();
         column.append(&header);
+        if let Some(tabs) = &extension_tabs_scroller {
+            column.append(tabs);
+        }
         column.append(&query_wrap);
         column.append(&banner_btn);
         column.append(&scroller);
@@ -1731,6 +1777,7 @@ impl StructuredListDrawer {
             status_mark,
             status_label,
             filters_box,
+            extension_tabs_scroller,
             toolbar_box,
             hints_box,
             header_fit,
@@ -2338,6 +2385,7 @@ impl StructuredListDrawer {
                 Some((allows_hits, drawer.offer, drawer.controls.clone()));
             self.clear_controls();
             let mut pills = Vec::new();
+            let mut has_extension_filters = false;
             for control in &drawer.controls {
                 match control.kind {
                     StructuredListControlKind::Filter if control.action_id == b"set_query" => {}
@@ -2348,7 +2396,11 @@ impl StructuredListDrawer {
                             .borrow_mut()
                             .push((control.action_id.clone(), pill.button.clone()));
                         self.filters_box.append(&pill.button);
-                        pills.push(pill);
+                        if self.extension_tabs_scroller.is_some() {
+                            has_extension_filters = true;
+                        } else {
+                            pills.push(pill);
+                        }
                     }
                     StructuredListControlKind::Toolbar => {
                         let pill =
@@ -2369,6 +2421,9 @@ impl StructuredListDrawer {
                     }
                     StructuredListControlKind::RowAction => {}
                 }
+            }
+            if let Some(tabs) = &self.extension_tabs_scroller {
+                tabs.set_visible(has_extension_filters);
             }
             *self.header_fit.pills.borrow_mut() = pills;
             self.header_fit.measure_full();
@@ -2581,6 +2636,9 @@ impl StructuredListDrawer {
         while let Some(child) = self.filters_box.first_child() {
             self.filters_box.remove(&child);
         }
+        if let Some(tabs) = &self.extension_tabs_scroller {
+            tabs.set_visible(false);
+        }
         while let Some(child) = self.toolbar_box.first_child() {
             self.toolbar_box.remove(&child);
         }
@@ -2749,7 +2807,9 @@ fn control_icon(action_id: &[u8]) -> Option<&'static str> {
     match action_id {
         b"open_levels" => Some("≡"),
         b"open_subsystems" => Some("▤"),
-        b"open_query" => Some("⌕"),
+        b"open_query" | b"toggle_filter" => Some("⌕"),
+        b"toggle_projects" => Some("⊞"),
+        b"new_session" => Some("+"),
         b"reset_filters" => Some("↺"),
         b"follow_latest" => Some("↧"),
         b"close" => Some("×"),
@@ -2769,6 +2829,10 @@ fn build_control_pill(
     let display = if !value_text.is_empty() {
         if control.action_id == b"open_query" {
             format!("“{value_text}”")
+        } else if actions.surface == StructuredListSurface::ExtensionSidebar
+            && !label_text.is_empty()
+        {
+            format!("{label_text} {value_text}")
         } else {
             value_text.into_owned()
         }

@@ -475,6 +475,8 @@ struct AgentConversationList: View {
 
                     ForEach(Array(segmentation.segments.enumerated()), id: \.element.id) { index, segment in
                         let previousKind = index > 0 ? segmentation.segments[index - 1].kind : nil
+                        let isHovered = hoveredUserID == segment.id
+                            || segment.replyGroupID.map { hoveredReplySegments.values.contains($0) } == true
                         segmentRow(
                             segment,
                             previousKind: previousKind,
@@ -483,6 +485,7 @@ struct AgentConversationList: View {
                             focusedTarget: focusedTarget
                         )
                         .id(segment.id)
+                        .zIndex(isHovered ? 1 : 0)
                         .transition(segment.isLiveActivity && !animationsDisabled ? .opacity : .identity)
                     }
                 }
@@ -776,6 +779,8 @@ struct AgentConversationList: View {
             .overlay(alignment: .bottomTrailing) {
                 if !isUserFocused, hoveredUserID == segment.id, segment.occurredAtUnixMs > 0 {
                     AgentHoverMetaPill(occurredAtUnixMs: segment.occurredAtUnixMs, usage: nil)
+                        .padding(.trailing, Spacing.md)
+                        .alignmentGuide(.bottom) { d in d[VerticalAlignment.center] }
                 }
             }
             .background {
@@ -920,6 +925,7 @@ struct AgentConversationList: View {
                         occurredAtUnixMs: segment.occurredAtUnixMs,
                         usage: segment.usage
                     )
+                    .alignmentGuide(.bottom) { d in d[.top] - Spacing.hairline }
                 }
             }
             .padding(.top, placement.opens ? placement.gap.height : nonOpeningTopGap)
@@ -1832,8 +1838,6 @@ private struct AgentHoverMetaPill: View {
                 .padding(.vertical, Spacing.hairline)
                 .background(Capsule().fill(theme.editorBg.opacity(ConversationMetrics.hoverMetaPillOpacity)))
                 .overlay(Capsule().strokeBorder(theme.roleColor(.border).opacity(ConversationMetrics.hoverMetaBorderOpacity), lineWidth: Spacing.pixel))
-                .padding(.trailing, Spacing.xs)
-                .padding(.bottom, Spacing.xs)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }

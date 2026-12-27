@@ -22,116 +22,104 @@ defmodule MingaAgent.Session.PrefixReplayTest do
   @moduletag :share_null_journal
   @moduletag :share_artifact_runtime
 
-  # Exercise each wire encoder once. PrefixTest covers both Responses Lite model identities.
-  for model_id <- ["gpt-6.1-sol", "gpt-5.6-luna"] do
-    test "#{model_id} preserves its actual wire prefix and opaque reasoning through restart",
-         context do
-      model_id = unquote(model_id)
-      install_write_tool(context)
+  test "Responses Lite restores its historical wire prefix and opaque reasoning", context do
+    model_id = "gpt-5.6-luna"
+    install_write_tool(context)
 
-      resolver_opts =
-        ModelSelectionFixture.resolver_opts(model_id: model_id)
-        |> Keyword.delete(:credential_snapshot)
+    resolver_opts =
+      ModelSelectionFixture.resolver_opts(model_id: model_id)
+      |> Keyword.delete(:credential_snapshot)
 
-      opts = [
-        model: "openai:#{model_id}",
-        tool_call?: false,
-        wire?: true,
-        opaque?: true,
-        provider_opts: [model_resolver_opts: resolver_opts]
-      ]
+    opts = [
+      model: "openai:#{model_id}",
+      tool_call?: false,
+      wire?: true,
+      opaque?: true,
+      provider_opts: [model_resolver_opts: resolver_opts]
+    ]
 
-      session = start_session(context, opts)
-      assert :ok = Session.send_prompt(session, "first")
-      assert_receive {:transport_request, 1, _messages, _options}
-      assert_receive {:wire_request, 1, first_wire}
-      await_idle(session)
-      record = Session.session_id(session)
+    session = start_session(context, opts)
+    assert :ok = Session.send_prompt(session, "first")
+    assert_receive {:transport_request, 1, _messages, _options}
+    assert_receive {:wire_request, 1, first_wire}
+    await_idle(session)
+    record = Session.session_id(session)
 
-      assert {:ok, saved} =
-               SessionStore.load(record, context.store_dir, artifact_runtime: context.runtime)
+    assert {:ok, saved} =
+             SessionStore.load(record, context.store_dir, artifact_runtime: context.runtime)
 
-      captured =
-        PrefixStore.resolve(saved.continuation.prefixes, saved.continuation.prefixes.selected)
+    captured =
+      PrefixStore.resolve(saved.continuation.prefixes, saved.continuation.prefixes.selected)
 
-      {instructions, tools} = wire_prefix(first_wire)
-      assert instructions == captured.instructions
-      assert Enum.any?(tools, &(&1["name"] == "prefix_write"))
+    {instructions, tools} = wire_prefix(first_wire)
+    assert instructions == captured.instructions
+    assert Enum.any?(tools, &(&1["name"] == "prefix_write"))
 
-      assert :ok = stop_supervised!({:session, context.suffix})
+    assert :ok = stop_supervised!({:session, context.suffix})
 
-      # Only the historical case rewrites the record. The current case reopens what Session wrote.
-      restored =
-        if model_id == "gpt-6.1-sol" do
-          saved
-        else
-          assert {:ok, historical_prefix} =
-                   PrefixStore.candidate(
-                     :unknown,
-                     captured.instructions,
-                     captured.schemas,
-                     Map.put(captured.identity, :native_contract, :unknown),
-                     captured.skills
-                   )
+    assert {:ok, historical_prefix} =
+             PrefixStore.candidate(
+               :unknown,
+               captured.instructions,
+               captured.schemas,
+               Map.put(captured.identity, :native_contract, :unknown),
+               captured.skills
+             )
 
-          assert {:ok, :applied, initial} =
-                   Continuation.change_prefix(Continuation.new(), historical_prefix)
+    assert {:ok, :applied, initial} =
+             Continuation.change_prefix(Continuation.new(), historical_prefix)
 
-          user_id =
-            Enum.zip(saved.message_ids, saved.messages)
-            |> Enum.find_value(fn
-              {id, {:user, "first"}} -> id
-              _other -> nil
-            end)
+    user_id =
+      Enum.zip(saved.message_ids, saved.messages)
+      |> Enum.find_value(fn
+        {id, {:user, "first"}} -> id
+        _other -> nil
+      end)
 
-          assert {:ok, request, active} =
-                   Continuation.begin_request(initial, "historical-request", user_id, "first")
+    assert {:ok, request, active} =
+             Continuation.begin_request(initial, "historical-request", user_id, "first")
 
-          outcome = Outcome.new(request, saved.continuation.messages)
-          boundary = List.last(saved.continuation.boundaries)
+    outcome = Outcome.new(request, saved.continuation.messages)
+    boundary = List.last(saved.continuation.boundaries)
 
-          assert {:ok, historical} =
-                   Continuation.complete(active, outcome, boundary.transcript_id)
+    assert {:ok, historical} =
+             Continuation.complete(active, outcome, boundary.transcript_id)
 
-          historical_record = Map.put(saved, :continuation, Continuation.mark_durable(historical))
+    historical_record = Map.put(saved, :continuation, Continuation.mark_durable(historical))
 
-          assert :ok =
-                   SessionStore.save(
-                     historical_record,
-                     context.store_dir,
-                     artifact_runtime: context.runtime
-                   )
+    assert :ok =
+             SessionStore.save(
+               historical_record,
+               context.store_dir,
+               artifact_runtime: context.runtime
+             )
 
-          historical_record
-        end
+    restarted = start_session(context, opts)
+    assert :ok = Session.load_session(restarted, record)
+    assert :ok = Session.send_prompt(restarted, "second")
+    assert_receive {:transport_request, 1, second_messages, _options}
+    assert_receive {:wire_request, 1, second_wire}
+    await_idle(restarted)
 
-      restarted = start_session(context, opts)
-      assert :ok = Session.load_session(restarted, record)
-      assert :ok = Session.send_prompt(restarted, "second")
-      assert_receive {:transport_request, 1, second_messages, _options}
-      assert_receive {:wire_request, 1, second_wire}
-      await_idle(restarted)
+    assert Enum.take(second_messages, length(historical_record.continuation.messages)) ==
+             historical_record.continuation.messages
 
-      assert Enum.take(second_messages, length(restored.continuation.messages)) ==
-               restored.continuation.messages
+    assert wire_prefix(second_wire) == {instructions, tools}
 
-      assert wire_prefix(second_wire) == {instructions, tools}
+    assert Enum.any?(second_wire["input"], fn item ->
+             item["type"] == "reasoning" and item["id"] == "rs_fixture_1" and
+               item["encrypted_content"] == "fixture-opaque-1"
+           end)
 
-      assert Enum.any?(second_wire["input"], fn item ->
-               item["type"] == "reasoning" and item["id"] == "rs_fixture_1" and
-                 item["encrypted_content"] == "fixture-opaque-1"
-             end)
+    assert {:ok, final} =
+             SessionStore.load(record, context.store_dir, artifact_runtime: context.runtime)
 
-      assert {:ok, final} =
-               SessionStore.load(record, context.store_dir, artifact_runtime: context.runtime)
+    assert final.continuation.prefixes == historical_record.continuation.prefixes
 
-      assert final.continuation.prefixes == restored.continuation.prefixes
+    assert Enum.filter(Session.messages(restarted), &match?({:user, _text}, &1)) ==
+             [{:user, "first"}, {:user, "second"}]
 
-      assert Enum.filter(Session.messages(restarted), &match?({:user, _text}, &1)) ==
-               [{:user, "first"}, {:user, "second"}]
-
-      refute_received :callback_built
-    end
+    refute_received :callback_built
   end
 
   defp wire_prefix(%{"instructions" => instructions, "tools" => tools}),
@@ -1040,9 +1028,11 @@ defmodule MingaAgent.Session.PrefixReplayTest do
   test "equal source reloads and OAuth provider restart preserve opaque history and selected skills",
        context do
     write_skill(context, "selected")
+    install_write_tool(context)
     session = start_session(context, tool_call?: false, opaque?: true, wire?: true)
     assert {:ok, _skill} = Session.activate_skill(session, "selected")
     assert :ok = Session.send_prompt(session, "first")
+    assert_receive {:transport_request, 1, _first_messages, _first_options}
     await_idle(session)
     record = Session.session_id(session)
 
@@ -1061,15 +1051,22 @@ defmodule MingaAgent.Session.PrefixReplayTest do
 
     assert_receive {:wire_request, 1, first_wire}
 
+    captured =
+      PrefixStore.resolve(original.continuation.prefixes, original.continuation.prefixes.selected)
+
+    {instructions, tools} = wire_prefix(first_wire)
+    assert instructions == captured.instructions
+    assert Enum.any?(tools, &(&1["name"] == "prefix_write"))
+
     for _reload <- 1..3, spec <- ToolRegistry.all(context.registry) do
       assert :ok = ToolRegistry.register(context.registry, spec)
     end
 
     assert :ok = Session.send_prompt(session, "after identical reloads")
+    assert_receive {:transport_request, 2, _reloaded_messages, _reloaded_options}
     await_idle(session)
     assert_receive {:wire_request, 2, reloaded_wire}
-    assert reloaded_wire["instructions"] == first_wire["instructions"]
-    assert reloaded_wire["tools"] == first_wire["tools"]
+    assert wire_prefix(reloaded_wire) == {instructions, tools}
 
     assert {:ok, reloaded} =
              SessionStore.load(record, context.store_dir, artifact_runtime: context.runtime)
@@ -1081,9 +1078,21 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert {:ok, _available, ["selected"]} = Session.list_skills(restored)
     assert :ok = Session.send_prompt(restored, "after restart")
     await_idle(restored)
+    assert_receive {:transport_request, 1, restarted_messages, _options}
     assert_receive {:wire_request, 1, restarted_wire}
-    assert restarted_wire["instructions"] == first_wire["instructions"]
-    assert Enum.any?(restarted_wire["input"], &(&1["encrypted_content"] == "fixture-opaque-1"))
+
+    assert Enum.take(restarted_messages, length(reloaded.continuation.messages)) ==
+             reloaded.continuation.messages
+
+    assert wire_prefix(restarted_wire) == {instructions, tools}
+
+    assert Enum.any?(restarted_wire["input"], fn item ->
+             item["type"] == "reasoning" and item["id"] == "rs_fixture_1" and
+               item["encrypted_content"] == "fixture-opaque-1"
+           end)
+
+    assert Enum.filter(Session.messages(restored), &match?({:user, _text}, &1)) ==
+             [{:user, "first"}, {:user, "after identical reloads"}, {:user, "after restart"}]
 
     assert {:ok, saved} =
              SessionStore.load(record, context.store_dir, artifact_runtime: context.runtime)
@@ -1097,6 +1106,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
              Session.deactivate_skill(restored, "selected")
 
     assert {:ok, _available, ["selected"]} = Session.list_skills(restored)
+    refute_received :callback_built
   end
 
   test "successful activation and deactivation before history publish only the effective prefix",

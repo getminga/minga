@@ -251,7 +251,7 @@ defmodule Minga.DoneGateTest do
 
     assert output =~ "[FAIL] swift.test"
     evidence = native_results(ctx.dir)
-    [ordinary, policy, replay | _] = evidence["actions"]
+    [ordinary, _layout, policy, replay | _] = evidence["actions"]
     results_dir = Path.join(ctx.dir, "results/native-unit")
     bundle = Path.join(results_dir, ordinary["result_bundle"])
     log = Path.join(results_dir, ordinary["log"])
@@ -318,7 +318,7 @@ defmodule Minga.DoneGateTest do
     write!(ctx.dir, "macos/project.yml", "changed\n")
     {output, 1} = gate(ctx, [{"HOSTED_BUILD_EXIT", "65"}])
     evidence = native_results(ctx.dir)
-    [ordinary, policy, replay, geometry] = evidence["actions"]
+    [ordinary, layout, policy, replay, geometry] = evidence["actions"]
     assert output =~ "[FAIL] swift.test"
     assert output =~ "Unit build-for-testing exited 65"
 
@@ -330,7 +330,7 @@ defmodule Minga.DoneGateTest do
     assert geometry["success"]
     assert policy["execution_identity"]["build"]["exit_code"] == 65
 
-    for action <- [ordinary, policy, replay] do
+    for action <- [ordinary, layout, policy, replay] do
       refute action["success"]
       refute action["executed"]
       assert action["exit_code"] == 125
@@ -339,6 +339,21 @@ defmodule Minga.DoneGateTest do
     end
 
     refute evidence["success"]
+  end
+
+  @tag :swift_tools
+  test "a failed isolated layout launch fails the gate but retains the other native results",
+       ctx do
+    write!(ctx.dir, "macos/project.yml", "changed\n")
+    {output, 1} = gate(ctx, [{"ISOLATED_LAYOUT_EXIT", "65"}])
+    evidence = native_results(ctx.dir)
+    [ordinary, layout, policy, replay, geometry] = evidence["actions"]
+    assert output =~ "[FAIL] swift.test"
+    assert layout["executed"]
+    assert layout["exit_code"] == 65
+    refute layout["success"]
+    refute evidence["success"]
+    assert Enum.all?([ordinary, policy, replay, geometry], & &1["success"])
   end
 
   test "site-only changes skip Elixir and Swift gates and run site checks", ctx do
@@ -477,11 +492,23 @@ defmodule Minga.DoneGateTest do
         else:
             print("native linker failure")
         sys.exit(status)
-    bare = "-only-testing:MingaTests" in args
+    layout = any(arg.startswith("-only-testing:MingaTests/") for arg in args)
+    bare = layout or "-only-testing:MingaTests" in args
     if "test-without-building" in args:
         if bare and not bare_bundle.is_dir():
             print("Missing bare test product")
             sys.exit(70)
+        if bare:
+            cases = json.loads((Path(__file__).parent / "xcresults/isolated-layout/tests.json").read_text())["testNodes"][0]["children"]
+            suites = {case["nodeIdentifier"].split("/")[0] for case in cases}
+            prefix = "-only-testing:" if layout else "-skip-testing:"
+            expected = {f"{prefix}MingaTests/{suite}" for suite in suites}
+            if not layout:
+                expected.add("-only-testing:MingaTests")
+            selectors = {arg for arg in args if arg.startswith(("-only-testing:MingaTests", "-skip-testing:MingaTests"))}
+            if selectors != expected:
+                print(f"Unexpected bare selectors: missing={sorted(expected - selectors)}, extra={sorted(selectors - expected)}")
+                sys.exit(70)
         if not bare and (not hosted_bundle.is_dir() or not host.is_file()):
             print("Missing hosted test product")
             sys.exit(70)
@@ -495,7 +522,7 @@ defmodule Minga.DoneGateTest do
         print(f"[Focus application native fixture] startup pid={pid}")
     if bare or os.environ.get("NO_HOSTED_RESULT") != "1":
         Path(args[args.index("-resultBundlePath") + 1]).mkdir(parents=True)
-    status = int(os.environ.get("SWIFT_EXIT", "0"))
+    status = int(os.environ.get("ISOLATED_LAYOUT_EXIT" if layout else "SWIFT_EXIT", os.environ.get("SWIFT_EXIT", "0")))
     sys.exit(status)
     """
 
@@ -543,6 +570,14 @@ defmodule Minga.DoneGateTest do
 
     write_xcresult!(bin, "focus-policy", policy, "EditorFocusPolicyTests")
     write_xcresult!(bin, "focus-replay", replay, "FocusReplayWindowTests")
+
+    layouts =
+      for suite <-
+            ~w(AgentChatViewTests AgentConversationListInvalidationTests AgentQuestionCardTests AgentQueueTests AgentWorkspaceNarrowLayoutTests ChromeTokenGuardrailTests EditorAccessibilityTests GUIObservationGuardrailTests HomeHubViewTests RendererResidentSliceTests SidebarContainerViewTests TemporalOffscreenMetalTests TitleBarTests WhichKeyOverlayViewTests) do
+        test_case("#{suite}/layout()")
+      end
+
+    write_xcresult!(bin, "isolated-layout", layouts)
 
     packages =
       for suite <- [

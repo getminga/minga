@@ -2071,7 +2071,7 @@ defmodule MingaAgent.SessionPersistenceTest do
         provider: Minga.Test.SessionContinuationProvider,
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
-        persist?: true
+        persist?: false
       )
 
     assert %{created_at: %DateTime{} = created_at, connection: %{created_at: created_at}} =
@@ -2156,6 +2156,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     notice = "A notice that is not a reply entry."
     send_provider_event(session, %Event.SystemMessage{message: notice})
 
+    publish_live_baseline!(session)
     outcome = Outcome.new(second, messages ++ [Context.assistant(second_text)])
     send_provider_event(session, %Event.AgentEnd{outcome: outcome})
     assert Session.status(session) == :idle
@@ -2659,7 +2660,7 @@ defmodule MingaAgent.SessionPersistenceTest do
           provider: Minga.Test.SessionContinuationProvider,
           provider_opts: [test_pid: self()],
           session_store_dir: dir,
-          persist?: true,
+          persist?: interruption == :user_stop,
           artifact_runtime: runtime
         )
 
@@ -2791,6 +2792,8 @@ defmodule MingaAgent.SessionPersistenceTest do
 
       if interruption == :user_stop do
         send_provider_event(session, %Event.ThinkingDelta{delta: "thinking after tools"})
+      else
+        publish_live_baseline!(session)
       end
 
       expected_status =
@@ -3101,6 +3104,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     session =
       start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
+        provider_capabilities: [:images],
         provider_opts: [test_pid: self()],
         session_store_dir: dir,
         persist?: true

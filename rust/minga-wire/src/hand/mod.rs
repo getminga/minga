@@ -1,6 +1,6 @@
 //! Hand-written decoders, one module per `beam_to_frontend` opcode the schema does not describe whole.
 //!
-//! Each module has its final `decode` signature, and the generated `Command` decoder calls it. A module whose opcode is custom-framed also has `size`, which finds the command's end without decoding it. A ticket that writes one of these decoders edits only its module, and removes the opcode's fixtures from the expected-failure list in `golden_tests.rs` if it has any. `agent_conversation` is not an opcode: it holds the transcript payload and message bodies that the agent conversation opcodes share. Nor are `rich_lines`, the styled lines `gui_completion_selection` and `gui_hover_popup` share, `window_rows`, the rows the window opcodes share, or `skip`, which moves past strings for the `size` functions.
+//! Each module has its final `decode` signature, and the generated `Command` decoder calls it. A module whose opcode is custom-framed also has `size`, which finds the command's end without decoding it. A ticket that writes one of these decoders edits only its module, and removes the opcode's fixtures from the expected-failure list in `golden_tests.rs` if it has any. `agent_conversation` is not an opcode: it holds the transcript payload and message bodies that the agent conversation opcodes share. Nor are `rich_lines`, the styled lines `gui_completion_selection` uses, `window_rows`, the rows the window opcodes share, or `skip`, which moves past strings for the `size` functions.
 
 pub mod agent_conversation;
 pub mod agent_desktop_notification;
@@ -15,7 +15,6 @@ pub mod gui_completion_selection;
 pub mod gui_config_state;
 pub mod gui_cursor_animation;
 pub mod gui_drop_result;
-pub mod gui_edit_timeline;
 pub mod gui_empty_state;
 pub mod gui_extension_runtime;
 pub mod gui_file_location_action;
@@ -25,12 +24,10 @@ pub mod gui_indent_guides;
 pub mod gui_line_spacing;
 pub mod gui_menu_bar;
 pub mod gui_minibuffer;
-pub mod gui_observatory;
 pub mod gui_picker_preview;
 pub mod gui_picker_selection;
 pub mod gui_request;
 pub mod gui_resident_semantics;
-pub mod gui_sidebars;
 pub mod gui_split_separators;
 pub mod gui_status_bar;
 pub mod gui_subagent_peek_transcript;

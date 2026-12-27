@@ -2566,6 +2566,8 @@ defmodule MingaAgent.Session do
         id: provider_resolution.id,
         source: provider_resolution.source,
         provider_opts: provider_opts,
+        capabilities:
+          Keyword.get(opts, :provider_capabilities) || resolved_capabilities(provider_resolution),
         model_name: model_name,
         provider_name: provider_name,
         restart: provider_restart_options(opts)
@@ -9565,7 +9567,8 @@ defmodule MingaAgent.Session do
     combined = combine_queued_prompts(contents)
     {user_message, send_content} = build_user_message(combined)
 
-    with {:ok, prepared} <- prepare_provider_request(state),
+    with :ok <- images_accepted(state, resolved_image_count(send_content)),
+         {:ok, prepared} <- prepare_provider_request(state),
          candidate = append_msg(%{prepared | turn_execution: execution}, user_message),
          {:ok, request, admitted} <-
            admit_fresh_prompt(prepared, candidate, {send_content, authored_text}) do
@@ -10009,21 +10012,37 @@ defmodule MingaAgent.Session do
   # A composer image sits in the prompt text as a marker character. Here each marker
   # becomes its stored image, at its place in the text, and the authored text the
   # transcript shows gets the marker's label instead. A marker with no stored image
-  # is dropped, as the composer showed it as plain text.
+  # is dropped, as the composer showed it as plain text. Any already-resolved image
+  # parts (such as `@file` image mentions) are checked against the active provider or
+  # model here too so a provider switch during file resolution cannot slip an image
+  # into a text-only provider.
   @spec place_draft_images(state(), prompt_input()) ::
           {:ok, prompt_input()} | {:error, term()}
   defp place_draft_images(state, {content, authored} = input) do
     text = content |> content_texts() |> Enum.join()
+    resolved_count = resolved_image_count(content)
 
     if DraftImages.markers?(text) do
       with {:ok, images, bytes} <- stored_draft_images(state, text),
-           :ok <- images_accepted(state, images) do
+           :ok <- images_accepted(state, map_size(images.images) + resolved_count) do
         {:ok, {place_images(content, images, bytes), label_images(authored, images)}}
       end
     else
-      {:ok, input}
+      with :ok <- images_accepted(state, resolved_count) do
+        {:ok, input}
+      end
     end
   end
+
+  @spec resolved_image_count(TurnExecution.content()) :: non_neg_integer()
+  defp resolved_image_count(parts) when is_list(parts) do
+    Enum.count(parts, fn
+      %ReqLLM.Message.ContentPart{type: type} when type in [:image, :image_url] -> true
+      _other -> false
+    end)
+  end
+
+  defp resolved_image_count(_text), do: 0
 
   @spec content_texts(TurnExecution.content()) :: [String.t()]
   defp content_texts(text) when is_binary(text), do: [text]
@@ -10045,23 +10064,44 @@ defmodule MingaAgent.Session do
       else: {:ok, DraftImages.new(), %{}}
   end
 
-  @spec images_accepted(state(), DraftImages.t()) ::
+  @spec images_accepted(state(), non_neg_integer()) ::
           :ok | {:error, {:images_unsupported, pos_integer()}}
-  defp images_accepted(state, images) do
-    count = map_size(images.images)
+  defp images_accepted(_state, 0), do: :ok
 
-    cond do
-      count == 0 ->
-        :ok
-
-      match?(%ModelSelection{}, state.model_selection) and
-          ModelSelection.images?(state.model_selection) ->
-        :ok
-
-      true ->
-        {:error, {:images_unsupported, count}}
-    end
+  defp images_accepted(state, count) do
+    if images_supported?(state), do: :ok, else: {:error, {:images_unsupported, count}}
   end
+
+  @spec images_accepted_for_queued_send(state(), non_neg_integer()) ::
+          :ok | {:error, {:images_unsupported, pos_integer()}}
+  defp images_accepted_for_queued_send(_state, 0), do: :ok
+
+  defp images_accepted_for_queued_send(
+         %{queued_model_selection: %ModelSelection{} = selection},
+         count
+       ) do
+    if ModelSelection.images?(selection), do: :ok, else: {:error, {:images_unsupported, count}}
+  end
+
+  defp images_accepted_for_queued_send(state, count), do: images_accepted(state, count)
+
+  @spec images_supported?(state()) :: boolean()
+  defp images_supported?(%{model_selection: %ModelSelection{} = selection}),
+    do: ModelSelection.images?(selection)
+
+  defp images_supported?(%{model_selection: nil, provider: %ProviderLifecycle{id: id} = provider})
+       when id != "native",
+       do: ProviderLifecycle.images?(provider)
+
+  defp images_supported?(_state), do: false
+
+  @spec resolved_capabilities(ProviderResolver.resolved()) :: [
+          MingaAgent.Provider.Spec.capability()
+        ]
+  defp resolved_capabilities(%{spec: %{capabilities: capabilities}}) when is_list(capabilities),
+    do: capabilities
+
+  defp resolved_capabilities(_resolution), do: []
 
   @spec place_images(TurnExecution.content(), DraftImages.t(), %{
           DraftImages.object_id() => binary()
@@ -10475,7 +10515,9 @@ defmodule MingaAgent.Session do
          :ok <- require_restored_route(state),
          :ok <- require_active_turn(state.turn_execution),
          :ok <- require_attached_provider(state.provider),
-         {:ok, _entry, _popped} <- TurnExecution.send_queued_now(state.turn_execution, identity) do
+         {:ok, {_id, _rev, content, _attachments, _source}, _popped} <-
+           TurnExecution.send_queued_now(state.turn_execution, identity),
+         :ok <- images_accepted_for_queued_send(state, resolved_image_count(content)) do
       interrupt_and_send_queued_now(state, identity)
     else
       {:error, _reason} = error -> {:reply, error, state}
@@ -10545,7 +10587,8 @@ defmodule MingaAgent.Session do
     prepared_source = apply_queued_model(popped_state)
     {user_message, send_content} = build_user_message(content)
 
-    with {:ok, prepared} <- prepare_provider_request(prepared_source),
+    with :ok <- images_accepted(prepared_source, resolved_image_count(send_content)),
+         {:ok, prepared} <- prepare_provider_request(prepared_source),
          candidate = append_msg(prepared, user_message),
          {:ok, request, admitted} <-
            admit_fresh_prompt(prepared, candidate, {send_content, authored_text}) do
@@ -10573,7 +10616,7 @@ defmodule MingaAgent.Session do
       end
     else
       {:error, reason} ->
-        {:reply, {:error, reason}, stopped}
+        {:reply, {:error, reason}, %{prepared_source | turn_execution: stopped.turn_execution}}
 
       {:error, reason, failed} ->
         {:reply, {:error, reason}, %{failed | turn_execution: stopped.turn_execution}}
@@ -13341,6 +13384,7 @@ defmodule MingaAgent.Session do
         id: spec.id,
         source: spec.source,
         provider_opts: provider_opts,
+        capabilities: spec.capabilities,
         model_name: model_name,
         model_label: label,
         thinking_levels: levels,
@@ -13519,18 +13563,40 @@ defmodule MingaAgent.Session do
 
   defp apply_queued_thinking_level(state), do: state
 
-  # Models reported after the conversation started, or after it was restored, describe the model
-  # it runs: its name, levels and the level it keeps. A saved id that names a model and level
-  # (`gemini-4-carbon-high`) becomes the model and that level.
+  # Models and capabilities reported after the conversation started, or after it was restored,
+  # refresh the active external provider: its declared capabilities, model name, levels, and the
+  # level it keeps. A saved id that names a model and level (`gemini-4-carbon-high`) becomes the
+  # model and that level.
   @spec refresh_external_model(state()) :: state()
   defp refresh_external_model(
          %{model_selection: nil, provider: %ProviderLifecycle{id: id} = provider} = state
        )
        when id != "native" do
+    case ProviderRegistry.lookup(state.provider_registry, id) do
+      {:ok, %ProviderRegistry.Entry{spec: spec} = entry} ->
+        capabilities_changed? = spec.capabilities != provider.capabilities
+        provider = ProviderLifecycle.put_capabilities(provider, spec.capabilities)
+        state = %{state | provider: provider}
+
+        refresh_external_model_entry(state, entry, capabilities_changed?)
+
+      _other ->
+        state
+    end
+  catch
+    :exit, _reason -> state
+  end
+
+  defp refresh_external_model(state), do: state
+
+  @spec refresh_external_model_entry(state(), ProviderRegistry.Entry.t(), boolean()) :: state()
+  defp refresh_external_model_entry(
+         %{provider: provider} = state,
+         entry,
+         capabilities_changed?
+       ) do
     with explicit_model when is_binary(explicit_model) and explicit_model != "" <-
            Keyword.get(provider.opts, :model),
-         {:ok, %ProviderRegistry.Entry{} = entry} <-
-           ProviderRegistry.lookup(state.provider_registry, id),
          {%{} = reported, model_id, suffix_level} <- resolve_reported(entry, explicit_model),
          {label, levels, level} =
            external_model(reported, suffix_level || ProviderLifecycle.thinking_level(provider)),
@@ -13554,13 +13620,10 @@ defmodule MingaAgent.Session do
 
       state |> publish_connection() |> schedule_save()
     else
-      _unchanged -> state
+      _unchanged ->
+        if capabilities_changed?, do: publish_connection(state), else: state
     end
-  catch
-    :exit, _reason -> state
   end
-
-  defp refresh_external_model(state), do: state
 
   # Cycling starts from the level the next request will use, so a queued pick is not skipped.
   @spec next_external_thinking_level(ProviderLifecycle.t()) :: String.t()
@@ -14303,6 +14366,7 @@ defmodule MingaAgent.Session do
     snapshot.provider_model_label == provider.model_label and
       snapshot.provider_thinking_levels == provider.thinking_levels and
       snapshot.provider_queued_thinking_level == provider.queued_thinking_level and
+      snapshot.provider_images? == ProviderLifecycle.images?(provider) and
       snapshot.provider_thinking_level ==
         if(provider.thinking_levels == [],
           do: nil,
@@ -16791,14 +16855,17 @@ defmodule MingaAgent.Session do
   defp resolve_provider(opts) do
     case Keyword.fetch(opts, :provider) do
       {:ok, module} when is_atom(module) and not is_nil(module) ->
+        provider_id = Keyword.get(opts, :provider_id) || "explicit"
+        spec = lookup_explicit_provider_spec(opts, provider_id)
+
         {:ok,
          %ProviderResolver.Resolved{
-           id: Keyword.get(opts, :provider_id) || "explicit",
+           id: provider_id,
            source: Keyword.get(opts, :provider_source, :config),
            module: module,
            name: "explicit",
            display_name: "explicit",
-           spec: nil
+           spec: spec
          }}
 
       _ ->
@@ -16811,6 +16878,21 @@ defmodule MingaAgent.Session do
             ProviderResolver.fetch()
         end
     end
+  end
+
+  @spec lookup_explicit_provider_spec(keyword(), String.t()) ::
+          MingaAgent.Provider.Spec.t() | nil
+  defp lookup_explicit_provider_spec(_opts, "explicit"), do: nil
+
+  defp lookup_explicit_provider_spec(opts, provider_id) do
+    registry = Keyword.get(opts, :provider_registry, ProviderRegistry)
+
+    case ProviderRegistry.lookup(registry, provider_id) do
+      {:ok, %ProviderRegistry.Entry{spec: spec}} -> spec
+      _other -> nil
+    end
+  catch
+    :exit, _reason -> nil
   end
 
   # `:defer` answers `{:pending, token}` when the provider is still counting the prefix, and
@@ -18554,6 +18636,7 @@ defmodule MingaAgent.Session do
       id: spec.id,
       source: spec.source,
       provider_opts: provider_opts,
+      capabilities: spec.capabilities,
       model_name: lifecycle_model_name,
       model_label: label,
       thinking_levels: levels,
@@ -19180,6 +19263,7 @@ defmodule MingaAgent.Session do
           id: lifecycle.id,
           source: lifecycle.source,
           provider_opts: lifecycle.opts,
+          capabilities: lifecycle.capabilities,
           model_name: lifecycle.model_name,
           model_label: lifecycle.model_label,
           thinking_levels: lifecycle.thinking_levels,

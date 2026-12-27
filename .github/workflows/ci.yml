@@ -213,6 +213,7 @@ jobs:
               "scripts/install_xcodegen",
               "scripts/check_macos_release_optimization",
               "scripts/test_macos_unit",
+              "scripts/run_native_helper_tests.exs",
               "scripts/xcode_build_settings.py",
               "scripts/check_conformance_recovery",
               "lib/minga/clipboard.ex",
@@ -765,6 +766,8 @@ jobs:
       - name: Check generated production conformance corpus
         id: conformance
         run: |
+          # The recovery collector can reuse the producer only after this checkout has built it from scratch.
+          mix clean
           mix conformance.gen --check
           printf 'sha=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       # The corpus is committed and verified above. Only the ignored Swift sources need transport.
@@ -799,7 +802,9 @@ jobs:
           retention-days: 30
       - name: Prove recovery producer inverse on Linux
         if: needs.changes.outputs.recovery == 'true'
-        run: scripts/check_conformance_recovery --producer-only --output-dir conformance-recovery-producer
+        env:
+          COMPILED_PRODUCER_SHA: ${{ steps.conformance.outputs.sha }}
+        run: scripts/check_conformance_recovery --producer-only --compiled-producer-sha "${COMPILED_PRODUCER_SHA:?}" --output-dir conformance-recovery-producer
       - name: Publish recovery producer evidence for macOS replay
         if: needs.changes.outputs.recovery == 'true'
         uses: actions/upload-artifact@v4

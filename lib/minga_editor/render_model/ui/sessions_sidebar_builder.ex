@@ -187,13 +187,6 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
         true -> :ready
       end
 
-    status_label =
-      cond do
-        idx.needs_you_count > 0 -> "#{idx.needs_you_count} waiting"
-        idx.working_count > 0 -> "#{idx.working_count} working"
-        true -> ""
-      end
-
     title = if sidebar.project_scope == :all, do: "All projects", else: project_name
     rows = Enum.map(idx.entries, &to_wire_row(&1, idx, selected_id, focused?))
     empty = build_empty(idx, sidebar)
@@ -207,7 +200,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       focused?: focused?,
       flags: StructuredList.flag_selection_only_when_focused(),
       status: status,
-      status_label: status_label,
+      status_label: "",
       selected_id: selected_id,
       current_id: current_id,
       title: title,
@@ -330,11 +323,20 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       |> bor(state_flags)
       |> bor(expand_flags)
 
+    has_detail? = entry.detail not in ["", "collapsed_children"]
+
     badge =
-      if needs_you_expanded? and entry.detail != "" do
+      if needs_you_expanded? and has_detail? do
         entry.detail
       else
         ""
+      end
+
+    subtitle =
+      if entry.state == :needs_you and not needs_you_expanded? and has_detail? do
+        "Needs you · #{entry.detail}"
+      else
+        entry.subtitle
       end
 
     actions =
@@ -353,7 +355,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       flags: flags,
       icon: entry.icon,
       title: entry.title,
-      subtitle: entry.subtitle,
+      subtitle: subtitle,
       badge: badge,
       meta: entry.meta,
       actions: actions
