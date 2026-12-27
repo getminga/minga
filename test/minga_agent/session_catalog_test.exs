@@ -29,6 +29,7 @@ defmodule MingaAgent.SessionCatalogTest do
       opts
       |> Keyword.put_new(:name, name)
       |> Keyword.put_new(:events_registry, events)
+      |> Keyword.put_new(:default_dirs, [])
 
     pid = start_supervised!({SessionCatalog, catalog_opts}, id: {:catalog, id})
     %{pid: pid, name: name, events: events, opts: [server: name, table: name]}
@@ -147,7 +148,7 @@ defmodule MingaAgent.SessionCatalogTest do
       start_supervised!({Events, name: events}, id: {:events, id})
 
       sup_id = :"session_catalog_sup_#{id}"
-      child_spec = {SessionCatalog, [name: name, events_registry: events]}
+      child_spec = {SessionCatalog, [name: name, events_registry: events, default_dirs: []]}
 
       sup =
         start_supervised!(%{

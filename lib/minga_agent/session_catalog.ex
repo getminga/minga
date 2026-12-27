@@ -36,6 +36,7 @@ defmodule MingaAgent.SessionCatalog do
           | {:table, atom()}
           | {:events_registry, Events.registry()}
           | {:read_entry, (String.t(), integer() -> catalog_entry())}
+          | {:default_dirs, [String.t() | nil]}
 
   @typep stamp :: {integer(), non_neg_integer(), non_neg_integer()}
   @typep file_entry ::
@@ -50,6 +51,7 @@ defmodule MingaAgent.SessionCatalog do
            epoch: pos_integer(),
            events_registry: Events.registry(),
            read_entry: (String.t(), integer() -> catalog_entry()),
+           default_dirs: [String.t() | nil],
            dirs: %{String.t() => dir_state()}
          }
 
@@ -168,7 +170,7 @@ defmodule MingaAgent.SessionCatalog do
   # ── Server ─────────────────────────────────────────────────────────────────
 
   @impl true
-  @spec init([option()]) :: {:ok, state()}
+  @spec init([option()]) :: {:ok, state(), {:continue, :reconcile_default_dirs}}
   def init(opts) do
     table_name = table(opts)
     table = :ets.new(table_name, [:set, :protected, :named_table, read_concurrency: true])
@@ -178,10 +180,23 @@ defmodule MingaAgent.SessionCatalog do
       epoch: generate_epoch(),
       events_registry: Keyword.get(opts, :events_registry, Events.default_registry()),
       read_entry: Keyword.get(opts, :read_entry, &SessionStore.read_catalog_entry/2),
+      default_dirs: Keyword.get(opts, :default_dirs, [nil]),
       dirs: %{}
     }
 
-    {:ok, state}
+    # Reconcile off the render path after init/1 returns so restarts repopulate ETS and wake open sidebars.
+    {:ok, state, {:continue, :reconcile_default_dirs}}
+  end
+
+  @impl true
+  def handle_continue(:reconcile_default_dirs, state) do
+    state =
+      Enum.reduce(state.default_dirs, state, fn config_dir, acc ->
+        {next_state, _result} = reconcile_dir(acc, normalize_dir(config_dir), %{})
+        next_state
+      end)
+
+    {:noreply, state}
   end
 
   @impl true
