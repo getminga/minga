@@ -132,7 +132,10 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
       alias Minga.Extension.Updater
 
       Task.start(fn -> Updater.check_single(name) end)
-      NoticeWorkflow.publish(state, "Checking #{name} for updates...")
+
+      state
+      |> update(&TraditionalState.blur_drawer/1)
+      |> NoticeWorkflow.publish("Checking #{name} for updates...")
     else
       NoticeWorkflow.publish(state, "#{name} is a built-in extension and cannot be updated")
     end

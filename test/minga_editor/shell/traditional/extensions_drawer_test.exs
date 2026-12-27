@@ -6,6 +6,7 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerTest do
   alias Minga.Extension.InstallJob
   alias Minga.Extension.Registry, as: ExtRegistry
   alias Minga.Protocol.Opcodes
+  alias MingaEditor.Commands.Extensions, as: ExtensionCommands
   alias MingaEditor.ExtensionInstallWorkflow
   alias MingaEditor.Frontend.Protocol
   alias MingaEditor.RenderModel.UI.StructuredListBuilder
@@ -213,24 +214,35 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerTest do
 
     refute Enum.any?(builtin_row.actions, fn {_l, id} -> id == "update_extension" end)
 
-    # First selected row is :demo_installing, so `u` refuses to update while installing.
+    # First selected row is :demo_installing, so `u` refuses to update while installing and keeps focus.
     send_keys_sync(ctx, "u")
     assert editor_state(ctx).shell_runtime.state.notice.message =~ "not ready for update"
+    assert ExtensionsDrawerWorkflow.focused?(editor_state(ctx))
 
-    # Clicking Update on the built-in row refuses cleanly.
+    # Clicking Update on the built-in row refuses cleanly and keeps focus.
     send_gui_action(
       ctx,
       {:surface_action, 3, drawer.offer, "update_extension", builtin_row.id}
     )
 
     assert editor_state(ctx).shell_runtime.state.notice.message =~ "built-in"
+    assert ExtensionsDrawerWorkflow.focused?(editor_state(ctx))
 
-    # Moving to :demo_git and pressing `u` triggers an update check notice.
+    # Pressing `u` on :demo_git releases drawer focus so update confirmation opens right away.
     send_keys_sync(ctx, "j")
     assert ExtensionsDrawerWorkflow.shown(editor_state(ctx)).selected == :demo_git
     send_keys_sync(ctx, "u")
 
-    assert editor_state(ctx).shell_runtime.state.notice.message ==
-             "Checking demo_git for updates..."
+    after_u = editor_state(ctx)
+    assert after_u.shell_runtime.state.notice.message == "Checking demo_git for updates..."
+    refute ExtensionsDrawerWorkflow.focused?(after_u)
+
+    update_entry = %{name: :demo_git, source: :git, old_ref: "aaa", new_ref: "bbb"}
+    confirmed = ExtensionCommands.offer_updates(after_u, [update_entry])
+
+    assert confirmed.workspace.editing.mode == :extension_confirm
+
+    assert %Minga.Mode.ExtensionConfirmState{updates: [^update_entry]} =
+             confirmed.workspace.editing.mode_state
   end
 end
