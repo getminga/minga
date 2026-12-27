@@ -579,6 +579,8 @@ defmodule Minga.RenderModel.GuardrailsTest do
           MingaAgent.SessionCatalog |> :ets.update_counter(:rev, 1)
           :ets.update_element(MingaAgent.ModelCatalog, :k, {2, :v})
           :ets.take(Minga.Extension.Badge, :a)
+          Kernel.apply(:ets, :insert, [Minga.Extension.Badge, {:c, 3}])
+          apply(:ets, :delete, [Minga.Extension.Badge, :c])
         end
       end
       """)
@@ -592,6 +594,8 @@ defmodule Minga.RenderModel.GuardrailsTest do
 
     assert pairs == [
              {MingaEditor.RogueBadgeWriter, :"Elixir.Minga.Diagnostics_ets", :match_delete},
+             {MingaEditor.RogueBadgeWriter, Minga.Extension.Badge, :delete},
+             {MingaEditor.RogueBadgeWriter, Minga.Extension.Badge, :insert},
              {MingaEditor.RogueBadgeWriter, Minga.Extension.Badge, :insert},
              {MingaEditor.RogueBadgeWriter, Minga.Extension.Badge, :take},
              {MingaEditor.RogueBadgeWriter, Minga.Extension.Badge.Tabs, :insert_new},
@@ -1314,13 +1318,13 @@ defmodule Minga.RenderModel.GuardrailsTest do
       calls = [{:remote, mod, fun, arity} | calls]
       all_args = if piped_lhs == nil, do: args, else: [piped_lhs | args]
 
-      calls =
+      {calls, ets} =
         case {mod, fun, all_args} do
           {Kernel, :apply, [m_ast, f_ast, a_ast]} ->
-            elem(record_apply_call(m_ast, f_ast, a_ast, meta, ctx, {calls, ets}), 0)
+            record_apply_call(m_ast, f_ast, a_ast, meta, ctx, {calls, ets})
 
           _other ->
-            calls
+            {calls, ets}
         end
 
       ets = maybe_record_ets_write(mod, fun, all_args, meta, ctx, ets)
