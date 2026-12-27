@@ -283,10 +283,10 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   # selected suffix is the still-unmigrated adapter boundary; no body is
   # converted or sized here.
   @spec resident_transcript(Context.t()) ::
-          {[AgentChat.message()], boolean(), non_neg_integer(), pos_integer() | nil}
+          {[AgentChat.message()], boolean(), non_neg_integer(), term()}
   defp resident_transcript(%Context{workspace: %{agent_transcript: %AgentChatResident{} = root}}) do
     {messages, truncated?} = AgentChatResident.resident_messages(root)
-    {messages, truncated?, root.epoch, root.content_version}
+    {messages, truncated?, root.epoch, {root.identity, root.content_version}}
   end
 
   defp resident_transcript(%Context{}), do: {[], false, 0, nil}

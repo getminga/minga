@@ -45,6 +45,34 @@ defmodule MingaEditor.RenderModel.UI.AgentChatResidentTest do
 
       assert ids(reseeded) == [7, 8]
     end
+
+    test "an unchanged update reuses cached_messages and content_version while a change rebuilds them" do
+      root = seed(rows(1..4))
+      {initial_messages, false} = AgentChatResident.resident_messages(root)
+
+      assert {:ok, unchanged} =
+               AgentChatResident.admit(root, {:unchanged, identity(), 1, 0}, context())
+
+      assert unchanged.content_version == root.content_version
+      assert unchanged.cached_messages === initial_messages
+
+      assert {:ok, updated} =
+               AgentChatResident.admit(
+                 unchanged,
+                 {:changes, identity(), 1, 2, 0, [{:put, {3, 5}, row(5)}]},
+                 context()
+               )
+
+      assert updated.content_version != root.content_version
+      assert ids(updated) == [1, 2, 3, 4, 5]
+    end
+
+    test "two identical seeds produce identical content_version values" do
+      first = seed(rows(1..3))
+      second = seed(rows(1..3))
+      assert first.content_version == second.content_version
+      assert first === second
+    end
   end
 
   describe "byte-capped newest suffix" do

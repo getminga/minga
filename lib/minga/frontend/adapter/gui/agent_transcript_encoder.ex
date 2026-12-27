@@ -94,7 +94,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoder do
   def encode(%AgentChat{visible?: true} = model, %Caches{} = caches) do
     previous = caches.last_agent_transcript
 
-    if is_integer(model.resident_version) and model.resident_version == previous.version and
+    if model.resident_version != nil and model.resident_version == previous.version and
          model.transcript_epoch == previous.epoch and
          model.resident_truncated? == previous.truncated? do
       {nil, caches}

@@ -59,7 +59,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatResident do
             decorated: nil,
             fallbacks: %{},
             selection: nil,
-            content_version: nil
+            cached_messages: [],
+            content_version: 0
 
   @type t :: %__MODULE__{
           identity: TranscriptUpdate.identity(),
@@ -79,7 +80,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatResident do
           decorated: {key(), term()} | nil,
           fallbacks: %{optional(key()) => atom()},
           selection: {pos_integer(), selection(), boolean()} | nil,
-          content_version: pos_integer() | nil
+          cached_messages: [AgentChat.message()],
+          content_version: non_neg_integer()
         }
 
   @typedoc "`:reseed` leaves the last good root untouched and asks the Editor for a seed."
@@ -120,19 +122,10 @@ defmodule MingaEditor.RenderModel.UI.AgentChatResident do
 
   @doc "Returns the semantic messages inside the byte-capped resident suffix and whether older entries were omitted."
   @spec resident_messages(t()) :: {[AgentChat.message()], boolean()}
-  def resident_messages(%__MODULE__{selection: {_max, selection, truncated?}} = root) do
-    {pinned, pinned_sep, hidden_sep, rows, empty, footer} = selection
-
-    messages =
-      []
-      |> trie_messages(root.pinned, pinned)
-      |> slot_message(root.pinned_separator, pinned_sep)
-      |> slot_message(root.hidden_separator, hidden_sep)
-      |> trie_messages(root.rows, rows)
-      |> slot_message(root.empty, empty)
-      |> footer_messages(root.footer, footer)
-      |> Enum.reverse()
-
+  def resident_messages(%__MODULE__{
+        cached_messages: messages,
+        selection: {_max, _selection, truncated?}
+      }) do
     {messages, truncated?}
   end
 
@@ -406,14 +399,29 @@ defmodule MingaEditor.RenderModel.UI.AgentChatResident do
 
   # ── Byte-capped newest suffix ──
 
-  # Reuse the selection and content_version when neither the displayed entries, epoch, nor cap changed.
+  # Reuse selection, cached_messages, and content_version when display, epoch, and cap match.
   defp select(root, max_bytes, %__MODULE__{selection: {max_bytes, _, _} = selection} = previous) do
-    if same_display?(root, previous) and root.epoch == previous.epoch,
-      do: %{root | selection: selection, content_version: previous.content_version},
-      else: select(root, max_bytes, nil)
+    if same_display?(root, previous) and root.epoch == previous.epoch do
+      %{
+        root
+        | selection: selection,
+          cached_messages: previous.cached_messages,
+          content_version: previous.content_version
+      }
+    else
+      materialize_selection(root, max_bytes, previous.content_version + 1)
+    end
+  end
+
+  defp select(root, max_bytes, %__MODULE__{} = previous) do
+    materialize_selection(root, max_bytes, previous.content_version + 1)
   end
 
   defp select(root, max_bytes, _previous) do
+    materialize_selection(root, max_bytes, 0)
+  end
+
+  defp materialize_selection(root, max_bytes, version) do
     state = {:open, max_bytes, true}
     {footer, state} = fit_footer(root.footer, state)
     {empty, state} = fit_slot(root.empty, state)
@@ -422,12 +430,25 @@ defmodule MingaEditor.RenderModel.UI.AgentChatResident do
     {pinned_sep, state} = fit_slot(root.pinned_separator, state)
     {pinned, state} = fit_trie(root.pinned, state)
     selection = {pinned, pinned_sep, hidden_sep, rows, empty, footer}
+    messages = materialize_messages(root, selection)
 
     %{
       root
       | selection: {max_bytes, selection, state == :closed},
-        content_version: System.unique_integer([:monotonic, :positive])
+        cached_messages: messages,
+        content_version: version
     }
+  end
+
+  defp materialize_messages(root, {pinned, pinned_sep, hidden_sep, rows, empty, footer}) do
+    []
+    |> trie_messages(root.pinned, pinned)
+    |> slot_message(root.pinned_separator, pinned_sep)
+    |> slot_message(root.hidden_separator, hidden_sep)
+    |> trie_messages(root.rows, rows)
+    |> slot_message(root.empty, empty)
+    |> footer_messages(root.footer, footer)
+    |> Enum.reverse()
   end
 
   defp same_display?(root, previous) do

@@ -204,7 +204,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
           composer_hints: [composer_hint()],
           resident_messages: [message()],
           resident_truncated?: boolean(),
-          resident_version: pos_integer() | nil,
+          resident_version: term(),
           transcript_epoch: non_neg_integer()
         }
 
