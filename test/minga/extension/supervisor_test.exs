@@ -2,8 +2,7 @@ defmodule Minga.Extension.SupervisorTest do
   # Runtime code compilation and fixed Minga.TestExtensions module names are global.
   use ExUnit.Case, async: false
 
-  # Runtime code compilation makes these inherently slow (~250ms).
-  # Excluded from test.llm; runs in test.heavy and full suite.
+  # Includes real artifact compilation; runs in test.heavy and the full suite.
   @moduletag :heavy
 
   alias Minga.Command.Registry, as: CommandRegistry
@@ -33,53 +32,6 @@ defmodule Minga.Extension.SupervisorTest do
   end
 
   describe "start_extension/4" do
-    test "starts a valid extension from a local path", ctx do
-      {path, cleanup} =
-        make_extension("ValidExt", """
-        defmodule Minga.TestExtensions.ValidExt do
-          use Minga.Extension
-
-          @impl true
-          def name, do: :valid_ext
-
-          @impl true
-          def description, do: "A test extension"
-
-          @impl true
-          def version, do: "1.0.0"
-
-          @impl true
-          def init(_config), do: {:ok, %{}}
-        end
-        """)
-
-      on_exit(fn ->
-        cleanup.()
-        :code.purge(Minga.TestExtensions.ValidExt)
-        :code.delete(Minga.TestExtensions.ValidExt)
-      end)
-
-      :ok = ExtRegistry.register(ctx.registry, :valid_ext, path, [])
-      {:ok, entry} = ExtRegistry.get(ctx.registry, :valid_ext)
-      authorities = start_runtime_authorities(ctx)
-
-      assert {:ok, pid} =
-               ExtSupervisor.start_extension(
-                 ctx.supervisor,
-                 ctx.registry,
-                 :valid_ext,
-                 entry,
-                 authorities.opts
-               )
-
-      assert RuntimeSupervisor.local_child(runtime_supervisor(ctx, :valid_ext)) == {:ok, pid}
-
-      {:ok, updated} = ExtRegistry.get(ctx.registry, :valid_ext)
-      assert updated.status == :running
-      assert updated.pid == pid
-      assert updated.module == Minga.TestExtensions.ValidExt
-    end
-
     test "returns the running pid instead of starting a duplicate child", ctx do
       module =
         ExtensionFixture.resident!("""
@@ -701,7 +653,8 @@ defmodule Minga.Extension.SupervisorTest do
       assert Code.ensure_loaded?(Minga.TestExtensions.StopMe)
     end
 
-    test "same-VM restart uses the admitted artifact after source changes", ctx do
+    test "starts a local extension and same-VM restart keeps its admitted artifact after source changes",
+         ctx do
       module = Minga.TestExtensions.GenerationPinned
 
       {path, cleanup} =
@@ -729,7 +682,7 @@ defmodule Minga.Extension.SupervisorTest do
       {:ok, entry} = ExtRegistry.get(ctx.registry, :generation_pinned)
       authorities = start_runtime_authorities(ctx)
 
-      assert {:ok, _pid} =
+      assert {:ok, pid} =
                ExtSupervisor.start_extension(
                  ctx.supervisor,
                  ctx.registry,
@@ -738,7 +691,11 @@ defmodule Minga.Extension.SupervisorTest do
                  authorities.opts
                )
 
-      {:ok, running} = ExtRegistry.get(ctx.registry, :generation_pinned)
+      assert RuntimeSupervisor.local_child(runtime_supervisor(ctx, :generation_pinned)) ==
+               {:ok, pid}
+
+      assert {:ok, %{status: :running, pid: ^pid, module: ^module} = running} =
+               ExtRegistry.get(ctx.registry, :generation_pinned)
 
       assert :ok =
                ExtSupervisor.stop_extension(
@@ -1304,8 +1261,8 @@ defmodule Minga.Extension.SupervisorTest do
 
   describe "crash isolation" do
     test "temporary extension normal exit is finalized as stopped", ctx do
-      {path, cleanup} =
-        make_extension("TemporaryNormalExit", """
+      module =
+        ExtensionFixture.resident!("""
         defmodule Minga.TestExtensions.TemporaryNormalExit do
           use Minga.Extension
 
@@ -1342,14 +1299,8 @@ defmodule Minga.Extension.SupervisorTest do
         end
         """)
 
-      on_exit(fn ->
-        cleanup.()
-        :code.purge(Minga.TestExtensions.TemporaryNormalExit)
-        :code.delete(Minga.TestExtensions.TemporaryNormalExit)
-      end)
-
       config = [command_registry: ctx.command_registry]
-      :ok = ExtRegistry.register(ctx.registry, :temporary_normal_exit, path, config)
+      :ok = ExtRegistry.register_module(ctx.registry, :temporary_normal_exit, module, config)
       {:ok, entry} = ExtRegistry.get(ctx.registry, :temporary_normal_exit)
 
       authorities = start_runtime_authorities(ctx)
@@ -1378,8 +1329,8 @@ defmodule Minga.Extension.SupervisorTest do
       assert stopped_entry.status == :stopped
       assert stopped_entry.pid == nil
 
-      assert stopped_entry.module == Minga.TestExtensions.TemporaryNormalExit
-      assert Code.ensure_loaded?(Minga.TestExtensions.TemporaryNormalExit)
+      assert stopped_entry.module == module
+      assert Code.ensure_loaded?(module)
       assert :error = CommandRegistry.lookup(ctx.command_registry, :temporary_normal_exit_cmd)
     end
 

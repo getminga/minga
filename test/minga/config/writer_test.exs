@@ -312,6 +312,7 @@ defmodule Minga.Config.WriterTest do
       {:ok, writer} = start_supervised({Writer, name: nil, path: path, debounce_ms: 10_000})
 
       assert :ok = Writer.persist(writer, :editing_model, :cua)
+      assert :ok = Writer.persist(writer, :theme, :catppuccin_frappe)
       assert Writer.pending?(writer)
 
       assert :ok = Writer.clear_options(writer, [:editing_model, :theme, :font_size])
@@ -322,6 +323,15 @@ defmodule Minga.Config.WriterTest do
       refute content =~ "set :theme"
       refute content =~ "set :font_size"
       assert content =~ "set :wrap, true"
+
+      assert :ok = Writer.persist(writer, :tab_width, 4)
+      assert :ok = Writer.flush(writer)
+
+      saved = File.read!(path)
+      assert saved =~ "set :tab_width, 4"
+      refute saved =~ "set :theme"
+      refute saved =~ "set :editing_model"
+      refute saved =~ "set :font_size"
     end
 
     test "clear_options/2 returns {:error, reason} without dropping in-memory values on write failure" do
@@ -1138,7 +1148,7 @@ defmodule Minga.Config.WriterTest do
       refute saved =~ "set :theme"
     end
 
-    test "restore_cleared_overlay/3 conditions rollback on exact clear_receipt, handles concurrent persist, and removes originally missing overlays" do
+    test "restore_cleared_overlay/3 requires the exact clear receipt, preserves concurrent edits, and leaves newly created overlays in place" do
       root = tmp_dir("writer-restore-receipt")
 
       # Subcase 1: External identical-bytes atomic replacement after clear refuses restore_cleared_overlay.
@@ -1187,7 +1197,7 @@ defmodule Minga.Config.WriterTest do
       assert :ok = Writer.restore_cleared_overlay(writer2, receipt2)
       assert File.read!(gui2) == original2
 
-      # Subcase 3: Originally missing overlay created during dirty clear is removed conditionally.
+      # A write made after clear created the missing overlay is never rolled back.
       gui3 = Path.join(root, "gui3.exs")
       writer3 = start_supervised!({Writer, name: nil, path: gui3, debounce_ms: 10_000}, id: :w_r3)
       assert :ok = Writer.persist(writer3, :wrap, true)
@@ -1359,106 +1369,7 @@ defmodule Minga.Config.WriterTest do
       assert flushed1 =~ "set :wrap, true"
       assert flushed1 =~ "set :tab_width, 4"
 
-      # Subcase C: Originally missing overlay with wrap: true queued before clear_options ->
-      # restore_cleared_overlay leaves the created file in place (already holding wrap: true)
-      # and returns {:incomplete_rollback, target_path}.
-      gui3 = Path.join(root, "gui3.exs")
-      {:ok, %{target_path: resolved_gui3}} = Writer.resolve_target_location(gui3)
-      writer3 = start_supervised!({Writer, name: nil, path: gui3, debounce_ms: 10_000}, id: :w_p3)
-      assert :ok = Writer.persist(writer3, :wrap, true)
-      token3 = make_ref()
-      assert :ok = Writer.clear_options(writer3, [:theme], commit_observer: {self(), token3})
-      assert_receive {:clear_receipt, ^token3, receipt3}
-      assert receipt3.created?
-      refute receipt3.pre_exists?
-
-      assert {:error, {:incomplete_rollback, ^resolved_gui3}} =
-               Writer.restore_cleared_overlay(writer3, receipt3)
-
-      assert File.exists?(gui3)
-      assert File.read!(gui3) =~ "set :wrap, true"
-
-      # Subcase D: Queued change to a setup-managed key (:theme) BEFORE clear_options is dropped
-      # when clear succeeds, but preserved across restore_cleared_overlay and flushed cleanly.
-      gui4 = Path.join(root, "gui4.exs")
-      original4 = "use Minga.Config\n\nset :theme, :catppuccin_latte\n"
-      File.write!(gui4, original4)
-      File.chmod!(gui4, 0o600)
-
-      writer4 = start_supervised!({Writer, name: nil, path: gui4, debounce_ms: 10_000}, id: :w_p4)
-      assert :ok = Writer.persist(writer4, :theme, :catppuccin_frappe)
-      token4 = make_ref()
-      assert :ok = Writer.clear_options(writer4, [:theme], commit_observer: {self(), token4})
-      assert_receive {:clear_receipt, ^token4, receipt4}
-      assert receipt4.pre_dirty_values == %{theme: :catppuccin_frappe}
-      refute Writer.pending?(writer4)
-      refute File.read!(gui4) =~ "set :theme"
-
-      assert :ok = Writer.restore_cleared_overlay(writer4, receipt4)
-      assert File.read!(gui4) == original4
-      assert Writer.pending?(writer4)
-      assert :ok = Writer.flush(writer4)
-
-      flushed4 = File.read!(gui4)
-      assert flushed4 =~ "set :theme, :catppuccin_frappe"
-      refute flushed4 =~ ":catppuccin_latte"
-
-      # When clear succeeds without rollback, a subsequent unrelated save keeps :theme dropped.
-      gui5 = Path.join(root, "gui5.exs")
-      File.write!(gui5, original4)
-      File.chmod!(gui5, 0o600)
-
-      writer5 = start_supervised!({Writer, name: nil, path: gui5, debounce_ms: 10_000}, id: :w_p5)
-      assert :ok = Writer.persist(writer5, :theme, :catppuccin_frappe)
-      assert :ok = Writer.clear_options(writer5, [:theme])
-      assert :ok = Writer.persist(writer5, :wrap, true)
-      assert :ok = Writer.flush(writer5)
-
-      flushed5 = File.read!(gui5)
-      assert flushed5 =~ "set :wrap, true"
-      refute flushed5 =~ "set :theme"
-
-      # Subcase E: When symlink retargets before restore_cleared_overlay, Writer restores gui_a,
-      # keeps gui_link -> gui_b, and requeues pre-clear edits to rebase cleanly onto gui_b on flush.
-      gui6_a = Path.join(root, "gui6_a.exs")
-      gui6_b = Path.join(root, "gui6_b.exs")
-      gui6_link = Path.join(root, "gui6.exs")
-      original6_a = "use Minga.Config\n\nset :theme, :catppuccin_latte\n"
-      original6_b = "use Minga.Config\n\nset :tab_width, 4\n"
-
-      File.write!(gui6_a, original6_a)
-      File.write!(gui6_b, original6_b)
-      File.chmod!(gui6_a, 0o600)
-      File.chmod!(gui6_b, 0o600)
-      File.ln_s!(gui6_a, gui6_link)
-
-      writer6 =
-        start_supervised!({Writer, name: nil, path: gui6_link, debounce_ms: 10_000}, id: :w_p6)
-
-      assert :ok = Writer.persist(writer6, :wrap, true)
-      token6 = make_ref()
-      assert :ok = Writer.clear_options(writer6, [:theme], commit_observer: {self(), token6})
-      assert_receive {:clear_receipt, ^token6, receipt6}
-
-      File.rm!(gui6_link)
-      File.ln_s!(gui6_b, gui6_link)
-
-      assert :ok = Writer.restore_cleared_overlay(writer6, receipt6)
-      assert File.read!(gui6_a) == original6_a
-      assert File.read_link!(gui6_link) == gui6_b
-      assert Writer.pending?(writer6)
-      assert :ok = Writer.flush(writer6)
-
-      assert File.read!(gui6_a) == original6_a
-      assert File.read_link!(gui6_link) == gui6_b
-      flushed6_b = File.read!(gui6_b)
-      assert flushed6_b =~ "set :tab_width, 4"
-      assert flushed6_b =~ "set :wrap, true"
-      refute flushed6_b =~ "set :theme"
-
-      # Subcase F: When a newer Settings edit (wrap: false) is persisted and already flushed to
-      # the retargeted target before restore_cleared_overlay, rollback must NOT replay the older
-      # pre-clear wrap: true over it (while preserving other unreplaced pre-clear edits).
+      # Settings and imports supersede older queued values. Untouched edits still reach the retargeted file.
       gui7_a = Path.join(root, "gui7_a.exs")
       gui7_b = Path.join(root, "gui7_b.exs")
       gui7_link = Path.join(root, "gui7.exs")
@@ -1466,7 +1377,7 @@ defmodule Minga.Config.WriterTest do
       original7_b = "use Minga.Config\n\nset :tab_width, 4\n"
 
       File.write!(gui7_a, original7_a)
-      File.write!(gui7_b, original7_b)
+      File.write!(gui7_b, original7_b <> "set :line_numbers, :hybrid\n")
       File.chmod!(gui7_a, 0o600)
       File.chmod!(gui7_b, 0o600)
       File.ln_s!(gui7_a, gui7_link)
@@ -1475,6 +1386,7 @@ defmodule Minga.Config.WriterTest do
         start_supervised!({Writer, name: nil, path: gui7_link, debounce_ms: 10_000}, id: :w_p7)
 
       assert :ok = Writer.persist(writer7, :wrap, true)
+      assert :ok = Writer.persist(writer7, :line_numbers, :absolute)
       assert :ok = Writer.persist(writer7, :font_size, 15)
       token7 = make_ref()
       assert :ok = Writer.clear_options(writer7, [:theme], commit_observer: {self(), token7})
@@ -1496,8 +1408,10 @@ defmodule Minga.Config.WriterTest do
       flushed7_b = File.read!(gui7_b)
       assert flushed7_b =~ "set :tab_width, 4"
       assert flushed7_b =~ "set :wrap, false"
+      assert flushed7_b =~ "set :line_numbers, :hybrid"
       assert flushed7_b =~ "set :font_size, 15"
       refute flushed7_b =~ "set :wrap, true"
+      refute flushed7_b =~ "set :line_numbers, :absolute"
 
       # When the only pre-clear edit was replaced and flushed to gui_b, rollback leaves no pending flush
       # and a subsequent unrelated flush keeps wrap: false.
@@ -2097,45 +2011,6 @@ defmodule Minga.Config.WriterTest do
       flushed19e = File.read!(gui19e)
       assert flushed19e =~ "set :font_size, 15"
       refute flushed19e =~ "set :wrap"
-
-      # Subcase O: Flushing onto a retargeted overlay via rebase_onto_target records versions for
-      # external keys imported from gui_b (wrap: false) so rollback does not overwrite wrap: false
-      # with stale queued wrap: true, while preserving unrelated queued font_size: 15.
-      gui20_a = Path.join(root, "gui20_a.exs")
-      gui20_b = Path.join(root, "gui20_b.exs")
-      gui20_link = Path.join(root, "gui20.exs")
-
-      File.write!(gui20_a, original7_a)
-      File.write!(gui20_b, "use Minga.Config\n\nset :wrap, false\n")
-      File.chmod!(gui20_a, 0o600)
-      File.chmod!(gui20_b, 0o600)
-      File.ln_s!(gui20_a, gui20_link)
-
-      writer20 =
-        start_supervised!({Writer, name: nil, path: gui20_link, debounce_ms: 10_000}, id: :w_p20)
-
-      assert :ok = Writer.persist(writer20, :wrap, true)
-      assert :ok = Writer.persist(writer20, :font_size, 15)
-      token20 = make_ref()
-      assert :ok = Writer.clear_options(writer20, [:theme], commit_observer: {self(), token20})
-      assert_receive {:clear_receipt, ^token20, receipt20}
-
-      File.rm!(gui20_link)
-      File.ln_s!(gui20_b, gui20_link)
-
-      assert :ok = Writer.persist(writer20, :tab_width, 8)
-      assert :ok = Writer.flush(writer20)
-
-      assert :ok = Writer.restore_cleared_overlay(writer20, receipt20)
-      assert File.read!(gui20_a) == original7_a
-      assert Writer.pending?(writer20)
-      assert :ok = Writer.flush(writer20)
-
-      flushed20_b = File.read!(gui20_b)
-      assert flushed20_b =~ "set :wrap, false"
-      assert flushed20_b =~ "set :tab_width, 8"
-      assert flushed20_b =~ "set :font_size, 15"
-      refute flushed20_b =~ "set :wrap, true"
     end
 
     test "pending_clear in WriterHistory preserves queued edits across post-rename restart matched by staged_identity" do
@@ -2283,7 +2158,7 @@ defmodule Minga.Config.WriterTest do
       gui_link = Path.join(root, "gui_settings.exs")
 
       original_a = "use Minga.Config\n\nset :theme, :catppuccin_latte\n"
-      original_b = "use Minga.Config\n\nset :wrap, false\n"
+      original_b = "use Minga.Config\n\nset :wrap, false\nset :tab_width, 4\n"
       File.write!(gui_a, original_a)
       File.write!(gui_b, original_b)
       File.chmod!(gui_a, 0o600)
@@ -2307,13 +2182,18 @@ defmodule Minga.Config.WriterTest do
 
       assert :ok = Writer.restore_cleared_overlay(writer, receipt)
       assert File.read!(gui_a) == original_a
+      assert File.read_link!(gui_link) == gui_b
       assert Writer.pending?(writer)
       assert :ok = Writer.flush(writer)
 
+      assert File.read!(gui_a) == original_a
+      assert File.read_link!(gui_link) == gui_b
       flushed_b = File.read!(gui_b)
       assert flushed_b =~ "set :wrap, false"
+      assert flushed_b =~ "set :tab_width, 4"
       assert flushed_b =~ "set :font_size, 15"
       refute flushed_b =~ "set :wrap, true"
+      refute flushed_b =~ "set :theme"
     end
 
     test "WriterHistory updates snapshot and retires pending_restore atomically in one ETS record" do
@@ -2861,9 +2741,13 @@ defmodule Minga.Config.WriterTest do
       token = make_ref()
       assert :ok = Writer.clear_options(writer_1, [:theme], commit_observer: {self(), token})
       assert_receive {:clear_receipt, ^token, receipt}
+      assert receipt.pre_dirty_values == %{theme: :astrodark}
       assert WriterHistory.queued_edits(ledger, scope) == %{}
+      refute Writer.pending?(writer_1)
+      refute File.read!(gui_path) =~ "set :theme"
 
       assert :ok = Writer.restore_cleared_overlay(writer_1, receipt)
+      assert File.read!(gui_path) == original
       assert Writer.pending?(writer_1)
       assert %{theme: {:astrodark, _seq}} = WriterHistory.queued_edits(ledger, scope)
 
@@ -2882,7 +2766,9 @@ defmodule Minga.Config.WriterTest do
 
       assert Writer.pending?(writer_2)
       assert :ok = Writer.flush(writer_2)
-      assert File.read!(gui_path) =~ "set :theme, :astrodark"
+      restored = File.read!(gui_path)
+      assert restored =~ "set :theme, :astrodark"
+      refute restored =~ ":catppuccin_latte"
       assert WriterHistory.queued_edits(ledger, scope) == %{}
 
       # If a newer explicit edit is queued after clear_options, restore preserves that newer edit and seq.
