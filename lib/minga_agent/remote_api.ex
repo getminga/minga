@@ -215,7 +215,7 @@ defmodule MingaAgent.RemoteAPI do
   @doc "Starts a new session through the broker."
   @spec start_session(keyword()) :: {:ok, session_info()} | {:error, term()}
   def start_session(opts \\ []) do
-    with {:ok, session_id, pid} <- SessionManager.start_session(opts),
+    with {:ok, session_id, pid} <- SessionManager.start_session(worker_session_opts(opts)),
          {:ok, token} <- SessionManager.session_token(session_id) do
       {:ok, session_info(session_id, pid, token)}
     end
@@ -247,7 +247,10 @@ defmodule MingaAgent.RemoteAPI do
     session_id = SessionManager.stable_session_id_for_workdir(normalized_workdir)
 
     opts =
-      opts |> Keyword.put(:session_id, session_id) |> Keyword.put(:workdir, normalized_workdir)
+      opts
+      |> Keyword.put(:session_id, session_id)
+      |> Keyword.put(:workdir, normalized_workdir)
+      |> worker_session_opts()
 
     with {:ok, ^session_id, pid} <- SessionManager.start_or_get_session(session_id, opts),
          {:ok, token} <- SessionManager.session_token(session_id) do
@@ -953,13 +956,19 @@ defmodule MingaAgent.RemoteAPI do
     end
   end
 
+  @spec worker_session_opts(keyword()) :: keyword()
+  defp worker_session_opts(opts) do
+    provider_opts = Keyword.put(Keyword.get(opts, :provider_opts, []), :help_host_role, :worker)
+    Keyword.put(opts, :provider_opts, provider_opts)
+  end
+
   @spec start_remote_subagent_session(GenServer.server(), keyword(), map(), keyword()) ::
           {:ok, remote_subagent_info()} | {:error, term()}
   defp start_remote_subagent_session(manager, opts, worktree_info, session_opts) do
     task = Keyword.fetch!(opts, :task)
 
     start_opts = [
-      session_opts: session_opts,
+      session_opts: worker_session_opts(session_opts),
       model: Keyword.get(session_opts, :model_name),
       deliver_prompt: Keyword.get(opts, :deliver_prompt, false),
       call: Keyword.get(opts, :call),

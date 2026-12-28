@@ -43,14 +43,15 @@ defmodule Minga.Help.Reference do
     {"MingaEditor.Extension.Picker.open/3", "pick_note_file"}
   ]
 
-  @enforce_keys [:entries, :by_id, :searchable]
-  defstruct [:entries, :by_id, :searchable]
+  @enforce_keys [:build, :entries, :by_id, :searchable]
+  defstruct [:build, :entries, :by_id, :searchable]
 
   @type entry :: %{
           required(String.t()) => term()
         }
 
   @opaque t :: %__MODULE__{
+            build: String.t(),
             entries: [entry()],
             by_id: %{String.t() => entry()},
             searchable: [Index.document()]
@@ -72,6 +73,10 @@ defmodule Minga.Help.Reference do
       _ -> {:error, :reference_unavailable}
     end
   end
+
+  @doc "Returns the build that supplied this reference."
+  @spec build(t()) :: String.t()
+  def build(%__MODULE__{build: build}), do: build
 
   @doc "Lists supported definitions in stable ID order."
   @spec entries(t()) :: [entry()]
@@ -123,7 +128,13 @@ defmodule Minga.Help.Reference do
   @spec validate(term(), String.t(), [map()]) :: {:ok, t()} | {:error, :reference_unavailable}
   def validate(payload, version, digests) do
     with {:ok, entries, by_id} <- validated_entries(payload, version, digests) do
-      {:ok, %__MODULE__{entries: entries, by_id: by_id, searchable: Index.build(entries)}}
+      {:ok,
+       %__MODULE__{
+         build: version,
+         entries: entries,
+         by_id: by_id,
+         searchable: Index.build(entries)
+       }}
     end
   end
 

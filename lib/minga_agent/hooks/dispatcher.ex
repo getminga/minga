@@ -16,6 +16,8 @@ defmodule MingaAgent.Hooks.Dispatcher do
   alias MingaAgent.Hooks.PreToolUsePayload
   alias MingaAgent.Hooks.Result
 
+  @help_name Minga.Help.Lookup.name()
+
   @typedoc "Hook runner used by tests and production command execution."
   @type runner :: (Hook.t(), map() -> Result.t())
 
@@ -23,6 +25,12 @@ defmodule MingaAgent.Hooks.Dispatcher do
   @spec dispatch(Hook.event(), [Hook.t()], map(), keyword()) ::
           :ok | {:summary, String.t()} | {:error, Result.t()}
   def dispatch(event, hooks, payload_map, opts \\ [])
+
+  def dispatch(event, _hooks, %{"tool_name" => @help_name}, _opts)
+      when event in [:pre_tool_use, :post_tool_use],
+      do: :ok
+
+  def dispatch(event, hooks, payload_map, opts)
       when is_atom(event) and is_list(hooks) and is_map(payload_map) and is_list(opts) do
     runner_override = Keyword.get(opts, :runner)
     veto_capable = Keyword.get(opts, :veto_capable, true)

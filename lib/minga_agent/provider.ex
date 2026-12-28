@@ -26,6 +26,10 @@ defmodule MingaAgent.Provider do
   as `{:agent_provider_event, request_id, event}`. Session rejects events whose
   request identity is no longer active.
 
+  ## Installed Help
+
+  Registered providers receive a private `:help_binding` with their `:subscriber` in `start_link/1`. Use `MingaAgent.Provider.Help.list_for_session/2` after startup to read the permitted descriptors. Call `MingaAgent.Provider.Help.call_for_session/5` from a transport worker with the active Minga request ID. Session owns policy and approval. Keep the binding local and refresh it after restart.
+
   ## Interactive questions
 
   During an active turn (after emitting `%MingaAgent.Event.AgentStart{}`), a provider can emit `%MingaAgent.Event.QuestionRequest{tool_call_id: id, question: question, reply_to: self()}` to display Minga's native question card. `question` accepts either a `MingaAgent.Question.t()` or a raw map matching `MingaAgent.Question.from_arguments/1`; Session validates both forms through `MingaAgent.Question.validate/1` before publishing a card.

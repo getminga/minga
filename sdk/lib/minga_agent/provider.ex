@@ -3,6 +3,8 @@ defmodule MingaAgent.Provider do
   Behaviour for AI agent provider backends.
 
   This is a compile-time stub. At runtime, Minga's `MingaAgent.Session` calls these callbacks and receives `{:agent_provider_event, request_id, event}` messages.
+
+  Registered providers receive a private `:help_binding` with their `:subscriber` in `start_link/1`. Use `MingaAgent.Provider.Help.list_for_session/2` after startup to read the permitted descriptors. Call `MingaAgent.Provider.Help.call_for_session/5` from a transport worker with the active Minga request ID. Session owns policy and approval. Keep the binding local and refresh it after restart.
   """
 
   @typedoc "Provider configuration options."

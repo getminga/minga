@@ -9,6 +9,9 @@ defmodule MingaAgent.Tool.Registry do
 
   alias MingaAgent.Tool.BundledSources
   alias MingaAgent.Tool.Spec
+  alias MingaAgent.Tools.MingaHelp
+
+  @help_name Minga.Help.Lookup.name()
 
   @table __MODULE__
 
@@ -46,7 +49,7 @@ defmodule MingaAgent.Tool.Registry do
 
   @spec register(atom(), Spec.t() | keyword() | map()) :: :ok | {:error, register_error()}
   def register(table, %Spec{} = spec) when is_atom(table) do
-    register_validated(table, Map.from_struct(spec))
+    with :ok <- check_canonical(spec), do: register_validated(table, Map.from_struct(spec))
   end
 
   def register(table, attrs) when is_atom(table) and (is_list(attrs) or is_map(attrs)) do
@@ -171,8 +174,11 @@ defmodule MingaAgent.Tool.Registry do
   def handle_call({:resolve_execution, name}, _from, table) do
     result =
       case :ets.lookup(table, name) do
-        [{^name, spec, registration}] -> {:ok, spec, registration}
-        _missing -> {:error, {:tool_not_found, name}}
+        [{^name, spec, registration}] ->
+          with :ok <- check_canonical(spec), do: {:ok, spec, registration}
+
+        _missing ->
+          {:error, {:tool_not_found, name}}
       end
 
     {:reply, result, table}
@@ -188,6 +194,10 @@ defmodule MingaAgent.Tool.Registry do
   A tool named like a built-in inherits that built-in's declaration. Any other SDK tool carries no Minga effect declaration, so its effects are unknown and it is classified `:mutating`: the scheduler runs it alone, in model order.
   """
   @spec from_req_tool(ReqLLM.Tool.t()) :: Spec.t()
+  def from_req_tool(%ReqLLM.Tool{name: @help_name}) do
+    raise ArgumentError, "#{@help_name} is reserved for installed Help"
+  end
+
   def from_req_tool(%ReqLLM.Tool{} = tool) do
     metadata = canonical_metadata(tool.name)
 
@@ -272,7 +282,7 @@ defmodule MingaAgent.Tool.Registry do
 
   @spec register_spec(atom(), Spec.t()) :: :ok | {:error, register_error()}
   defp register_spec(table, %Spec{} = spec) do
-    case registration_allowed?(table, spec) do
+    case check_registration(table, spec) do
       :ok ->
         :ets.insert(table, {spec.name, spec, make_ref()})
         :ets.insert(table, {{__MODULE__, :revision}, make_ref()})
@@ -282,6 +292,21 @@ defmodule MingaAgent.Tool.Registry do
       {:error, _reason} = error ->
         error
     end
+  end
+
+  @doc "Verifies the installed Help declaration before granting its authority."
+  @spec check_canonical(Spec.t()) :: :ok | {:error, register_error()}
+  def check_canonical(%Spec{name: @help_name, source: source} = spec) do
+    if MingaHelp.canonical?(spec),
+      do: :ok,
+      else: {:error, {:reserved_tool_name, @help_name, :builtin, source}}
+  end
+
+  def check_canonical(%Spec{}), do: :ok
+
+  @spec check_registration(atom(), Spec.t()) :: :ok | {:error, register_error()}
+  defp check_registration(table, spec) do
+    with :ok <- check_canonical(spec), do: registration_allowed?(table, spec)
   end
 
   @spec registration_allowed?(atom(), Spec.t()) :: :ok | {:error, register_error()}

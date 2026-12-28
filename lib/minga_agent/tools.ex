@@ -89,7 +89,10 @@ defmodule MingaAgent.Tools do
   @default_destructive_tools ~w(write_file edit_file delete_file shell git_stage git_commit rename set_worktree move_to_project)
   @file_read_tools ~w(read_file list_directory find grep)
   @no_job_session "Jobs are unavailable: this tool call has no owning agent session."
-  @read_only_tools ~w(read_file memory_read fetch_output list_directory find grep fetch_url git_status git_diff git_log diagnostics definition references hover document_symbols workspace_symbols describe_runtime describe_tools produce_rewrite job_status job_output)
+  @read_only_tools [
+    Minga.Help.Lookup.name()
+    | ~w(read_file memory_read fetch_output list_directory find grep fetch_url git_status git_diff git_log diagnostics definition references hover document_symbols workspace_symbols describe_runtime describe_tools produce_rewrite job_status job_output)
+  ]
   @max_symlink_depth 40
 
   @doc """
@@ -176,6 +179,7 @@ defmodule MingaAgent.Tools do
   def specs do
     [
       read_file(),
+      MingaAgent.Tools.MingaHelp.spec(),
       fetch_output(),
       MingaAgent.Tools.Checklist.read_spec(),
       MingaAgent.Tools.Checklist.write_spec(),

@@ -1173,6 +1173,25 @@ When `MingaAgent.Session` starts your provider via `start_link/1`, `opts` includ
 
 Users can branch an external provider's conversation only from its latest answer, because `fork_session/1` does not say where to cut. To keep your remote state separate for the new branch, implement the optional `c:MingaAgent.Provider.fork_session/1` callback (`fork_session(pid) :: {:ok, String.t()} | {:error, term()}`). Minga calls it before committing the branch.
 
+### Installed Help for external providers
+
+A registered provider can offer the same installed Help lookup as Minga's native agent. Save the `:subscriber` and opaque `:help_binding` from each `start_link/1` call in the provider process. Renew them when Minga starts the provider again.
+
+From a transport worker after startup, call `MingaAgent.Provider.Help.list_for_session(subscriber, binding)` and publish only the returned tool descriptors. For each Help request, use `MingaAgent.Provider.Help.call_for_session(subscriber, binding, request.request_id, name, arguments)` with the active Minga request supplied to `send_prompt/2` or `continue/2`. Use your transport's request identifier to correlate replies to your client. Keep the binding in the Minga process that owns the provider or its workers.
+
+```elixir
+alias MingaAgent.Provider.Help
+
+with {:ok, tools} <- Help.list_for_session(subscriber, binding),
+     %{"name" => name} <- Enum.find(tools, &(&1["name"] == "minga_help")) do
+  Help.call_for_session(subscriber, binding, request.request_id, name, %{
+    "query" => "Minga.Config.command/3"
+  })
+end
+```
+
+The call can wait for Minga's approval card, so run it outside the provider's mailbox. The response contains a `status` and bounded `text`, including a distinct status when installed Help is unavailable. Session restrictions, denial, and revocation apply throughout. The provider can offer Help with the standalone MCP server off. Current editor availability is unverified.
+
 ### Interactive questions from external providers
 
 During an active turn (after emitting `%MingaAgent.Event.AgentStart{}`), a provider can ask the user structured multiple-choice or free-text questions through Minga's native question card by delivering `{:agent_provider_event, request_id, %MingaAgent.Event.QuestionRequest{tool_call_id: id, question: question, reply_to: self()}}` to its subscriber. `question` may be a `MingaAgent.Question.t()` or a raw argument map matching `MingaAgent.Question.from_arguments/1` (either `%{"questions" => [...]}` with 1 to 4 steps and 2 to 8 options per step, or `%{"prompt" => ..., "choices" => [...]}` for a legacy single prompt with optional choices). `Session` validates both struct and map payloads via `MingaAgent.Question.validate/1` before publishing a card.

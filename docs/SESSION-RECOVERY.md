@@ -78,6 +78,8 @@ The final gate reads versioned policy before Registry resolution and validates t
 
 Automatic memory injection, the built-in memory-write tool, default introspection tools, model-cycling commands, and backend choice in the default child-agent tool have been removed. Legacy `pi_rpc` configuration is rejected rather than resolved to an executable provider. Project/global instructions, selected skills, existing memory files, saved history, registered providers, and Runtime/Gateway introspection remain owned by their existing sources.
 
+Fresh tool-capable native conversations offer one `minga_help` lookup from the first request when their tool policy permits it. The agent can ask for a supported editor operation or a working example from the running build. The reference stays local until the model asks for an entry. Its answer describes supported usage and marks current availability as unverified.
+
 After the runtime starts, opt in to read-only memory discovery with `MingaAgent.ToolPacks.Memory.register()` or introspection with `MingaAgent.ToolPacks.Introspection.register()`. These packs are not registered automatically. New requests do not offer the hidden notebook tools. Existing notebook tool results remain readable in saved conversations.
 
 ## Resume unfinished tasks

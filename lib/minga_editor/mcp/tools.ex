@@ -12,6 +12,7 @@ defmodule MingaEditor.MCP.Tools do
   alias Minga.Core.PositionEncoding
   alias Minga.Diagnostics
   alias Minga.Diagnostics.Diagnostic
+  alias Minga.Help.Lookup
   alias Minga.Log.MessagesBuffer
   alias Minga.LSP.SyncServer
   alias Minga.Mode.VisualState
@@ -90,7 +91,9 @@ defmodule MingaEditor.MCP.Tools do
     internal_error: "internal error"
   }
 
+  @help_tool_name Lookup.name()
   @read_only_tool_names [
+    @help_tool_name,
     "get_context",
     "read_buffer",
     "list_diagnostics",
@@ -220,6 +223,7 @@ defmodule MingaEditor.MCP.Tools do
   @spec read_only_tool_definitions() :: [map()]
   defp read_only_tool_definitions do
     [
+      Lookup.descriptor(),
       %{
         "name" => "get_context",
         "description" =>
@@ -464,6 +468,8 @@ defmodule MingaEditor.MCP.Tools do
   defp check_tool_mode(_name, _mode), do: :ok
 
   @spec do_validate_arguments(String.t(), map()) :: {:ok, map()} | {:error, :invalid_arguments}
+  defp do_validate_arguments(@help_tool_name, args), do: Lookup.validate(args)
+
   defp do_validate_arguments("get_context", args) do
     with :ok <- allow_only_keys(args, ["continuation", "choice_limit"]),
          {:ok, continuation} <- optional_non_empty_string(args, "continuation"),
@@ -629,6 +635,8 @@ defmodule MingaEditor.MCP.Tools do
   end
 
   @spec dispatch_tool(String.t(), map(), tool_ctx()) :: {:ok, map()} | {:error, error_code()}
+  defp dispatch_tool(@help_tool_name, args, _ctx), do: Lookup.call(args, :host)
+
   defp dispatch_tool("get_context", args, ctx) do
     GenServer.call(
       ctx.editor,

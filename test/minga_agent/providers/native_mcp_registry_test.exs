@@ -91,6 +91,46 @@ defmodule MingaAgent.Providers.NativeMCPRegistryTest do
     assert Native.tools(provider) == []
   end
 
+  test "a replacement list and an empty allowlist preserve their distinct MCP and Help policies",
+       %{tmp_dir: dir} do
+    for {restriction, mcp_names} <- [
+          {[tools: []], ~w(call_mcp_tool list_mcp_tools)},
+          {[tool_allowlist: []], []}
+        ] do
+      :ok = ServerRegistry.unregister_source(@source)
+
+      provider =
+        start_supervised!(
+          {Native,
+           [
+             subscriber: self(),
+             model_selection: MingaAgent.Test.ModelSelectionFixture.selection(),
+             project_root: dir,
+             config: %AgentConfig{mcp_servers: [], tool_approval: :none},
+             mcp_enabled?: true,
+             credential_opts: [env: %{"OPENAI_API_KEY" => "fixture-key"}],
+             skip_api_key_env: true
+           ] ++ restriction},
+          id: make_ref()
+        )
+
+      assert [] == prefix_names_without_help(provider)
+      assert :ok = ServerRegistry.register_many(@source, [{:late_fixture, command: "ignored"}])
+      Call.state(provider)
+      assert mcp_names == prefix_names_without_help(provider)
+    end
+  end
+
+  defp prefix_names_without_help(provider) do
+    token = make_ref()
+    assert {:ok, prefix, ^token, :ok} = Call.call(provider, {:preview_prefix, token, :current})
+    GenServer.cast(provider, {:discard_prefix_preview, token, self()})
+
+    refute prefix.instructions =~ "minga_help"
+    refute prefix.instructions =~ Minga.Help.Lookup.descriptor()["description"]
+    Enum.map(prefix.schemas, & &1.name)
+  end
+
   test "active native providers stop clients and notify when their MCP source unloads", %{
     tmp_dir: dir
   } do

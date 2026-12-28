@@ -852,6 +852,175 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert {:ok, _skill} = Session.activate_skill(session, "selected")
   end
 
+  test "the first request offers installed Help and the next includes its complete example",
+       context do
+    {:ok, reference} = Minga.Help.Reference.load()
+    id = "Minga.Config.command/3"
+    {:ok, entry} = Minga.Help.Reference.lookup(reference, id)
+    example = "```elixir\n" <> entry["examples"]["count_nonblank"] <> "```"
+
+    session =
+      start_live_session(context,
+        wire?: true,
+        tool_calls: [{"minga_help", %{"query" => id}, "help-first"}]
+      )
+
+    assert :ok = Session.send_prompt(session, "How can I write a reusable command?")
+    assert_receive {:transport_request, 1, _messages, options}
+    assert [%{name: "minga_help"}] = Enum.filter(options[:tools], &(&1.name == "minga_help"))
+    names = Enum.map(options[:tools], & &1.name)
+
+    assert Enum.all?(
+             ~w(describe_runtime describe_tools notebook_read notebook_write),
+             &(&1 not in names)
+           )
+
+    assert_receive {:transport_request, 2, next_messages, next_options}
+    assert next_options[:tools] == options[:tools]
+    assert tool_text(next_messages, "help-first") =~ example
+
+    assert_receive {:wire_request, 1, first_wire}
+    assert_receive {:wire_request, 2, next_wire}
+    assert Enum.count(first_wire["tools"], &(&1["name"] == "minga_help")) == 1
+    assert wire_prefix(first_wire) == wire_prefix(next_wire)
+
+    assert Enum.any?(next_wire["input"], fn item ->
+             item["type"] == "function_call_output" and item["call_id"] == "help-first" and
+               String.contains?(item["output"], example)
+           end)
+  end
+
+  for permission <- [:allow, :deny] do
+    test "native Help bypasses tool hooks under #{permission} permission", context do
+      help_id = "hook-help-#{context.suffix}"
+      read_id = "hook-read-#{context.suffix}"
+      :ok = Minga.Events.subscribe(:agent_hook)
+      File.write!(Path.join(context.project, "disposable.txt"), "fixture text")
+
+      assert {:ok, _} =
+               Options.set(context.options_name, :agent_tool_permissions, %{
+                 "minga_help" => unquote(permission)
+               })
+
+      hooks =
+        for event <- [:pre_tool_use, :post_tool_use] do
+          %MingaAgent.Hooks.Hook{
+            event: event,
+            tool_pattern: "*",
+            type: :module,
+            module: __MODULE__,
+            function: :allow_fixture_tool_hook
+          }
+        end
+
+      session =
+        start_live_session(context,
+          provider_opts: [
+            config: %MingaAgent.Config{agent_hooks: hooks},
+            hook_runner: &MingaAgent.Hooks.ModuleRunner.run/2
+          ],
+          tool_calls: [
+            {"minga_help", %{"query" => "Minga.Config.command/3"}, help_id},
+            {"read_file", %{"path" => "disposable.txt"}, read_id}
+          ]
+        )
+
+      assert :ok = Session.send_prompt(session, "Look up Help and read the fixture")
+      assert_receive {:transport_request, 2, messages, _options}
+      assert tool_text(messages, read_id) =~ "fixture text"
+
+      expected = if unquote(permission) == :allow, do: "count_nonblank", else: "permission_denied"
+      assert tool_text(messages, help_id) =~ expected
+
+      assert_received {:minga_event, :agent_hook,
+                       %Minga.Events.AgentHookEvent{
+                         event: "PreToolUse",
+                         phase: :started,
+                         tool_call_id: ^read_id
+                       }}
+
+      assert_received {:minga_event, :agent_hook,
+                       %Minga.Events.AgentHookEvent{
+                         event: "PostToolUse",
+                         phase: :started,
+                         tool_call_id: ^read_id
+                       }}
+
+      refute_received {:minga_event, :agent_hook,
+                       %Minga.Events.AgentHookEvent{tool_call_id: ^help_id}}
+    end
+  end
+
+  @doc false
+  @spec allow_fixture_tool_hook(map()) :: :allow
+  def allow_fixture_tool_hook(_payload), do: :allow
+
+  test "Help works in plan mode without a working folder and file reads stay unavailable",
+       context do
+    session =
+      start_live_session(context,
+        provider_opts: [working_folder: {:unavailable, :none}],
+        tool_calls: [
+          {"minga_help", %{"query" => "Minga.API.content/0"}, "folder-free-help"},
+          {"read_file", %{"path" => "private.txt"}, "no-folder-read"}
+        ]
+      )
+
+    assert :ok = Session.enter_plan(session)
+    assert :ok = Session.send_prompt(session, "Read buffer documentation")
+    assert_receive {:transport_request, 1, _messages, options}
+    assert Enum.any?(options[:tools], &(&1.name == "minga_help"))
+    assert_receive {:transport_request, 2, next_messages, _options}
+    assert tool_text(next_messages, "folder-free-help") =~ "Minga.API.content/1"
+    assert tool_text(next_messages, "no-folder-read") =~ "working folder"
+  end
+
+  test "the first-turn Help result keeps the order of every ranked task", context do
+    fixture = Path.expand("../../fixtures/help/intent_queries.json", __DIR__)
+    queries = fixture |> File.read!() |> JSON.decode!() |> Enum.map(& &1["query"])
+
+    calls =
+      for {query, index} <- Enum.with_index(queries) do
+        {"minga_help", %{"query" => query}, "help-intent-#{index}"}
+      end
+
+    session = start_live_session(context, tool_calls: calls)
+    assert :ok = Session.send_prompt(session, "Find supported operations")
+    assert_receive {:transport_request, 1, _messages, _options}
+    assert_receive {:transport_request, 2, messages, _options}
+
+    assert Enum.map(Enum.filter(messages, &(&1.role == :tool)), & &1.tool_call_id) ==
+             Enum.map(calls, &elem(&1, 2))
+
+    for {"minga_help", args, id} <- calls do
+      assert {:ok, %{"text" => expected}} = Minga.Help.Lookup.call(args, :host)
+      assert tool_text(messages, id) == expected
+    end
+  end
+
+  test "permission withdrawn after native advertisement refuses Help before its callback",
+       context do
+    session =
+      start_live_session(context,
+        hold_transport: 1,
+        tool_calls: [{"minga_help", %{"query" => "Minga.Config.command/3"}, "revoked-help"}]
+      )
+
+    assert :ok = Session.send_prompt(session, "Help")
+    assert_receive {:transport_request, 1, _messages, options}
+    assert Enum.any?(options[:tools], &(&1.name == "minga_help"))
+    assert_receive {:transport_held, 1, transport}
+
+    assert {:ok, _} =
+             Options.set(context.options_name, :agent_tool_permissions, %{"minga_help" => :deny})
+
+    send(transport, :release_transport)
+    assert_receive {:transport_request, 2, messages, _options}
+    text = tool_text(messages, "revoked-help")
+    assert text =~ "permission_denied"
+    refute text =~ "count_nonblank"
+  end
+
   @tag share_builtin_tool_registry: false
   test "outgoing requests freeze schema order and selected instructions without optional default tools",
        context do

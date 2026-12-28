@@ -135,6 +135,7 @@ The `minga-mcp` bridge always exposes two discovery tools, and the BEAM server a
 
 | Tool | What it does |
 |---|---|
+| `minga_help` | Searches this instance’s installed Help by task or exact ID with a single `query` string. Returns up to three supported operations or one operation’s contract and example. |
 | `get_context` | Inspects live editor context: active file, cursor position, visual selection, open tabs and windows, workspace root, editor mode, and frontend capabilities. |
 | `read_buffer` | Reads bounded lines (up to 200 lines / 32 KiB) from an open buffer (including unsaved edits) or a file pinned inside `workspace_root`. |
 | `list_diagnostics` | Lists warm LSP diagnostics directly from ETS without blocking the editor mailbox, optionally filtered by `path`, `severity`, and `limit`. |
@@ -167,6 +168,8 @@ The `minga-mcp` bridge always exposes two discovery tools, and the BEAM server a
 When enabled, `MingaEditor.GenerationSupervisor` starts `MingaEditor.MCP.Supervisor` (`:one_for_all` over `MingaEditor.MCP.Tasks` and `MingaEditor.MCP.Server`) immediately after `:editor_owner` with `restart: :transient`. If the editor generation crashes and restarts, the MCP supervisor restarts with it and rotates both `core_instance_id` and the bearer token, so stale descriptors or sockets can never authenticate against a replacement generation.
 
 ### Security boundaries
+
+`minga_help` follows the selected instance and works without a workspace. Its answer includes the installed build and marks current availability as unverified. A lookup returns static documentation and grants no authority to run the operation it describes. Providers that need Help for their own active conversation use the [provider interface](EXTENSION_API.md#installed-help-for-external-providers).
 
 The BEAM MCP server is designed for local, single-user access only:
 

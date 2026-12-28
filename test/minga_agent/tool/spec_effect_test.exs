@@ -58,7 +58,7 @@ defmodule MingaAgent.Tool.SpecEffectTest do
     # Every canonical built-in and bundled tool by scheduling class. Add a new tool here deliberately.
     @concurrent ~w(
       definition describe_runtime describe_tools diagnostics document_symbols fetch_output fetch_url
-      find git_diff git_log git_status grep hover job_output job_status list_directory memory_read
+      find git_diff git_log git_status grep hover job_output job_status list_directory memory_read minga_help
       read_file references task_inspect todo_read workspace_symbols
     )
 
