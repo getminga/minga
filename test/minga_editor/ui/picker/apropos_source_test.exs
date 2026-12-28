@@ -118,6 +118,7 @@ defmodule MingaEditor.UI.Picker.AproposSourceTest do
     supported_ids = [
       @config_command,
       @extension_command,
+      {:reference, "Minga.API.findings/3"},
       {:reference, "Minga.Config.bind/4"},
       {:reference, "Minga.API.execute/2"},
       {:reference, "Minga.Config.advise/3"},
@@ -171,12 +172,14 @@ defmodule MingaEditor.UI.Picker.AproposSourceTest do
   test "a config request for publishing results explains the gap and preserves legacy matches" do
     {candidates, search_mode} = AproposSource.prepare(build_context())
     supported = Enum.filter(candidates, &match?({:reference, _}, &1.id))
-    query = "publish a navigable list from config"
+    query = "publish a navigable list across files from config"
     picker = supported |> Picker.new(search_mode: search_mode) |> Picker.filter(query)
 
     assert_projection(picker, [])
     assert %{why: reason, rows: [], typing?: true} = picker.empty
-    assert reason == "Config commands cannot publish navigable results yet."
+
+    assert reason ==
+             "Config command findings can point to locations in the one buffer the command read."
 
     command = %Item{id: {:command, :publish}, label: query, group: "Commands"}
     picker = [command | supported] |> Picker.new(search_mode: search_mode) |> Picker.filter(query)
@@ -185,13 +188,24 @@ defmodule MingaEditor.UI.Picker.AproposSourceTest do
     assert Picker.filter(picker, "").query_notice == nil
   end
 
+  test "a config request for findings leads to the public Quickfix example" do
+    {candidates, search_mode} = AproposSource.prepare(build_context())
+
+    picker =
+      candidates
+      |> Picker.new(search_mode: search_mode)
+      |> Picker.filter("populate Quickfix with locations in unsaved text")
+
+    assert [%Item{id: {:reference, "Minga.API.findings/3"}} | _rest] = Picker.all_matches(picker)
+  end
+
   test "an exact editor command takes precedence over a publication warning" do
     {:ok, reference} = Reference.load()
-    query = ":publish_navigable_results_from_config"
+    query = ":publish_navigable_results_across_files_from_config"
     assert {:unsupported, _} = Minga.Help.Search.query(reference, query, 1)
 
     command = %Item{
-      id: {:command, :publish_navigable_results_from_config},
+      id: {:command, :publish_navigable_results_across_files_from_config},
       label: "Publish config findings",
       description: query,
       group: "Commands"

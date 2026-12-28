@@ -21,6 +21,9 @@ defmodule Minga.Command.Registry do
   @typedoc "Source that contributed registry entries."
   @type contribution_source :: :builtin | :config | {:extension, atom()}
 
+  @typedoc "Identifies one insertion, even when the same command is registered again."
+  @type registration_id :: reference()
+
   @typedoc "Command registration failure reason."
   @type register_error ::
           {:duplicate_name, atom(), existing_source :: contribution_source(),
@@ -140,12 +143,28 @@ defmodule Minga.Command.Registry do
     ArgumentError -> :error
   end
 
+  @doc "Looks up the command and the identity of that exact registration in one read."
+  @spec lookup_registered(server(), atom()) :: {:ok, Command.t(), registration_id()} | :error
+  def lookup_registered(server, name) when is_atom(name) do
+    case :ets.lookup(ets_table_name(server), name) do
+      [{^name, _source, command, id}] -> {:ok, command, id}
+      [] -> :error
+    end
+  rescue
+    ArgumentError -> :error
+  end
+
+  @doc "Checks whether the earlier registration for this name is still current."
+  @spec current_registration?(server(), atom(), registration_id()) :: boolean()
+  def current_registration?(server, name, id),
+    do: match?({:ok, _command, ^id}, lookup_registered(server, name))
+
   @doc "Returns all registered commands as a list."
   @spec all(server()) :: [Command.t()]
   def all(server) do
     server
     |> ets_table_name()
-    |> :ets.select([{{:_, :_, :"$1"}, [], [:"$1"]}])
+    |> :ets.select([{{:_, :_, :"$1", :_}, [], [:"$1"]}])
   rescue
     ArgumentError -> []
   end
@@ -188,19 +207,20 @@ defmodule Minga.Command.Registry do
   end
 
   def handle_call({:unregister_source, source}, _from, table) do
-    :ets.select_delete(table, [{{:_, :"$1", :_}, [{:"=:=", :"$1", {:const, source}}], [true]}])
+    :ets.select_delete(table, [{{:_, :"$1", :_, :_}, [{:"=:=", :"$1", {:const, source}}], [true]}])
+
     {:reply, :ok, table}
   end
 
   def handle_call(:reset, _from, table) do
     rows = builtin_rows()
-    builtin_names = Map.new(rows, fn {name, :builtin, _command} -> {name, true} end)
+    builtin_names = Map.new(rows, fn {name, :builtin, _command, _id} -> {name, true} end)
 
     # Lookups read ETS directly, so install the defaults before removing other commands.
     :ets.insert(table, rows)
 
     :ets.select_delete(table, [
-      {{:"$1", :_, :_}, [{:not, {:is_map_key, :"$1", {:const, builtin_names}}}], [true]}
+      {{:"$1", :_, :_, :_}, [{:not, {:is_map_key, :"$1", {:const, builtin_names}}}], [true]}
     ])
 
     {:reply, :ok, table}
@@ -218,13 +238,13 @@ defmodule Minga.Command.Registry do
     end
   end
 
-  @spec builtin_rows() :: [{atom(), :builtin, Command.t()}]
+  @spec builtin_rows() :: [{atom(), :builtin, Command.t(), registration_id()}]
   defp builtin_rows do
     commands = Enum.flat_map(@command_modules, & &1.__commands__())
 
     case validate_command_names(commands) do
       :ok ->
-        Enum.map(commands, fn %Command{name: name} = cmd -> {name, :builtin, cmd} end)
+        Enum.map(commands, fn %Command{name: name} = cmd -> {name, :builtin, cmd, make_ref()} end)
 
       {:error, reason} ->
         raise CompileError, description: "Invalid built-in commands: #{inspect(reason)}"
@@ -237,7 +257,7 @@ defmodule Minga.Command.Registry do
     with :ok <- validate_command_names(commands),
          :ok <- validate_no_foreign_duplicates(table, source, commands) do
       Enum.each(commands, fn %Command{name: name} = cmd ->
-        :ets.insert(table, {name, source, cmd})
+        :ets.insert(table, {name, source, cmd, make_ref()})
       end)
 
       :ok

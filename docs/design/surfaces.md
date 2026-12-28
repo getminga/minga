@@ -125,6 +125,12 @@ One menu answers "what can I do with this?" for whatever is under the cursor or 
 
 On macOS the panel puts both decision cards on the same grid. Keys align to the left, headings and consequences share an inset, and direct shortcuts have their own bottom-right line, using plain monospaced glyphs separated by spacing and colour contrast rather than keycap backdrops. In the TUI the rounded border uses the target's role colour, with the header and "› filter" at the top and help at the bottom. The decision bar has two equal halves, each at least two rows high, with additional rows when the consequence needs to wrap. The selected half uses reverse video, and the editor behind the menu dims, its text drawn in the theme's text_muted role. Both frontends group actions under ruled section headings and fit the panel to its content. The reference boards are `ActMenu_DirectionA` and `ActMenu_Compare` on the design canvas; the strand-anchored alternative (direction B) did not fit targets beyond Minga's changes.
 
+## Quickfix command findings
+
+When a config command returns findings, the Quickfix header names the check, the buffer and the revision. Each row shows a one-based location and the command's message. Return, a click, `]q` and `[q` visit that same revision. When the revision is obsolete, keep the caret and the drawer selection in place and show a notice beside the list.
+
+A check that finishes while the user is typing elsewhere leaves their input in place. A check with zero findings clears its results and reports the count in the echo area. An error gives the reason there and leaves the prior list attributed to the revision it actually checked.
+
 ## Mouse
 
 Every screen can be reached and left by mouse, and every click teaches its key. The design was done keyboard first, then each scenario got a mouse path from one of seven patterns. Watch them playing on the design canvas: `Mouse_Video_ModePill`, `Mouse_Video_Modeline_MenuBar`, `Mouse_Video_ActMenu_Chips` and `Mouse_Video_TUI`.

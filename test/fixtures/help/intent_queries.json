@@ -58,5 +58,15 @@
     "query": "I want my extension to offer a few templates, then use whichever template the user selects. How do I open that chooser?",
     "target": "MingaEditor.Extension.Picker.open/3",
     "rival": "Minga.Extension.Editor.command/3"
+  },
+  {
+    "query": "I want an ordinary config command to show a list of findings in the text I’m editing so I can jump to each result.",
+    "target": "Minga.API.findings/3",
+    "rival": "Minga.API.move_to/3"
+  },
+  {
+    "query": "My config command searches for a pattern in an unsaved buffer. How can it put the matches in Quickfix with a label and line number?",
+    "target": "Minga.API.findings/3",
+    "rival": "Minga.API.content/1"
   }
 ]

@@ -170,6 +170,11 @@ defmodule MingaEditor.State do
   def put_quickfix(%__MODULE__{} = state, list),
     do: %{state | interaction: Interaction.put_quickfix(state.interaction, list)}
 
+  @doc "Records or clears the input command that can publish to Quickfix."
+  @spec put_command_findings(t(), Interaction.command_findings_request() | nil) :: t()
+  def put_command_findings(%__MODULE__{} = state, request),
+    do: %{state | interaction: Interaction.put_command_findings(state.interaction, request)}
+
   @doc "Records an in-flight onboarding save request and the wizard snapshot it owns."
   @spec start_onboarding_save(t(), reference(), MingaEditor.State.Onboarding.t()) :: t()
   def start_onboarding_save(%__MODULE__{} = state, request_id, snapshot)

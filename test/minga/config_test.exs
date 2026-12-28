@@ -253,6 +253,22 @@ defmodule Minga.ConfigTest do
   end
 
   @tag :tmp_dir
+  test "runs findings from the exact Help example without saving the source file", %{tmp_dir: dir} do
+    alias Minga.Help.Reference
+
+    assert {:ok, reference} = Reference.load()
+    assert {:ok, findings} = Reference.lookup(reference, "Minga.API.findings/3")
+    config_dir = Path.join(dir, "config/minga")
+    File.mkdir_p!(config_dir)
+    File.write!(Path.join(config_dir, "config.exs"), findings["examples"]["unfinished_comments"])
+
+    fixture = Path.expand("../fixtures/help/unfinished_comments_check.exs", __DIR__)
+    {output, status} = run_isolated_elixir([fixture], dir)
+    assert status == 0, output
+    assert output =~ "Quickfix lines 4 and 7, exact multibyte column, unchanged disk bytes"
+  end
+
+  @tag :tmp_dir
   test "the stripped runtime requires the exact reference bytes and a valid receipt", %{
     tmp_dir: dir
   } do

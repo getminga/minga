@@ -110,10 +110,16 @@ defmodule MingaEditor.MCP.GoBridgeTest do
       assert "start_session" in tool_names
       assert "send_prompt" in tool_names
 
-      args = %{"query" => "Minga.Config.command/3"}
-      assert {:ok, expected} = Minga.Help.Lookup.call(args, :host)
-      help = rpc_call(port, 30, "tools/call", %{"name" => "minga_help", "arguments" => args})
-      assert help["result"]["structuredContent"] == expected
+      for query <- [
+            "Minga.Config.command/3",
+            "Minga.API.findings/3",
+            "Minga.API.findings/3#example"
+          ] do
+        args = %{"query" => query}
+        assert {:ok, expected} = Minga.Help.Lookup.call(args, :host)
+        help = rpc_call(port, 30, "tools/call", %{"name" => "minga_help", "arguments" => args})
+        assert help["result"]["structuredContent"] == expected
+      end
 
       ctx_resp = rpc_call(port, 3, "tools/call", %{"name" => "get_context", "arguments" => %{}})
       refute ctx_resp["result"]["isError"] == true

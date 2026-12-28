@@ -6,6 +6,7 @@ defmodule Minga.Help.SearchTest do
   alias Minga.Help.Search
 
   @content "Minga.API.content/1"
+  @findings "Minga.API.findings/3"
   @config_command "Minga.Config.command/3"
   @extension_command "Minga.Extension.Editor.command/3"
   @extension_picker "MingaEditor.Extension.Picker.open/3"
@@ -100,16 +101,20 @@ defmodule Minga.Help.SearchTest do
     end
   end
 
-  test "a request to publish a navigable config list reports the unsupported step", %{
+  test "requests to publish a navigable config list find the supported entry", %{
     reference: reference
   } do
     for query <- [
           "publish a navigable list of results from an ordinary config command",
           "show findings from a config command and jump to each result"
         ] do
-      assert {:unsupported, message} = Search.query(reference, query, 3)
-      assert message == "Config commands cannot publish navigable results yet."
+      assert {:matches, [%{"id" => @findings} | _] = hits} = Search.query(reference, query, 3)
+      refute Enum.any?(hits, &(&1["context"] == "extension"))
     end
+
+    assert {:unsupported,
+            "Config command findings can point to locations in the one buffer the command read."} =
+             Search.query(reference, "Publish Quickfix results across files from config", 3)
   end
 
   test "independent questions rank their targets in the first three and ahead of their rivals", %{
@@ -117,7 +122,7 @@ defmodule Minga.Help.SearchTest do
   } do
     fixture = Path.expand("../../fixtures/help/intent_queries.json", __DIR__)
     questions = fixture |> File.read!() |> JSON.decode!()
-    assert Enum.count_until(questions, 13) == 12
+    assert Enum.count_until(questions, 15) == 14
     limit = reference |> Reference.entries() |> length()
 
     for %{"query" => query, "target" => target, "rival" => rival} <- questions do

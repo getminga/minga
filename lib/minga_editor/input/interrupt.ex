@@ -14,6 +14,7 @@ defmodule MingaEditor.Input.Interrupt do
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.QueueWorkflow
   alias MingaEditor.ChangeRecorder
+  alias MingaEditor.CommandFindingsWorkflow
   alias MingaEditor.Editing
   alias MingaEditor.Extension.Sidebar
   alias MingaEditor.Handlers.FileEventHandler
@@ -118,6 +119,7 @@ defmodule MingaEditor.Input.Interrupt do
     |> maybe_clear_agent_prefix()
     |> maybe_clear_status()
     |> log_resets()
+    |> CommandFindingsWorkflow.interrupt()
   end
 
   defp maybe_derive_scope({%{workspace: %{keymap_scope: current_scope}} = state, resets} = reset) do

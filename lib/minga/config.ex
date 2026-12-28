@@ -529,6 +529,8 @@ defmodule Minga.Config do
     end
   end
   ```
+
+  A command can also return locations in that captured text. See `Minga.API.findings/3` for a complete Quickfix example.
   """
   @doc minga_help: :config,
        minga_examples: [count_nonblank: "Count nonblank lines"],
@@ -611,9 +613,8 @@ defmodule Minga.Config do
     end
   end
 
-  defp command_executor(name, fun) when is_function(fun, 1) do
-    callback = fn input -> run_command(name, fun, [input]) end
-    fn state -> {:config_input_command, state, callback} end
+  defp command_executor(_name, fun) when is_function(fun, 1) do
+    fn state -> {:config_input_command, state, fun} end
   end
 
   @spec run_command(atom(), function(), [term()]) :: term()

@@ -153,6 +153,8 @@ defmodule Minga.Test.Storyboard.Session do
 
   `:keymap_server` supplies a private keymap for a test that changes bindings.
 
+  `:input_command` supplies `{name, binding, callback}` in a private command registry and keymap. The scenario invokes the callback through the live editor's config-command path.
+
   `:open` (default false) opens the start file with `1` and waits for its syntax before the first key, for key paths that need the parser's folds or text objects on their first key.
 
   The storyboard renderer (#4036) adds four more: `:root` (a fixed project directory, so the path the chrome shows is the same on every machine; the caller keeps it unique among concurrent sessions in one run, and the directory is written atomically and never deleted, so concurrent runs on one machine can share it), `:theme` (a built-in theme name such as `:astrodark`, set on a private options server before the editor starts), `:capabilities` (the `MingaEditor.Frontend.Capabilities` the frontend would report), and `:record_packets` (keep every packet for `packets/1`).
@@ -254,7 +256,7 @@ defmodule Minga.Test.Storyboard.Session do
         Keyword.merge(conversation_opts, Keyword.take(opts, [:agent_task_clock]))
 
     {option_opts, option_children} = fixture_options(opts)
-    {command_opts, command_children} = git_command_registry(Keyword.get(opts, :git_status))
+    {command_opts, command_children} = fixture_commands(opts[:git_status], opts[:input_command])
     {extension_opts, extension_children} = extension_registry(Keyword.get(opts, :extensions))
 
     {project_opts, project_children} =
@@ -2833,23 +2835,43 @@ defmodule Minga.Test.Storyboard.Session do
 
   defp fixture_status(status, _pid, _id), do: {status, status, nil}
 
-  # Git scenarios own their command registrations, so concurrent exports of the
-  # synchronized and no-history fixtures cannot change one another's offers.
-  @spec git_command_registry(map() | nil) :: {keyword(), [atom()]}
-  defp git_command_registry(nil), do: {[], []}
+  @typep input_command :: {atom(), String.t(), (Minga.Config.CommandInput.t() -> term())}
 
-  defp git_command_registry(facts) do
-    registry = Module.concat(__MODULE__, "GitCommands#{System.unique_integer([:positive])}")
+  # Each scenario owns its command registrations so concurrent exports cannot change its offers.
+  @spec fixture_commands(map() | nil, input_command() | nil) :: {keyword(), [term()]}
+  defp fixture_commands(nil, nil), do: {[], []}
+
+  defp fixture_commands(facts, input_command) do
+    registry = Module.concat(__MODULE__, "FixtureCommands#{System.unique_integer([:positive])}")
     ExUnit.Callbacks.start_supervised!({Minga.Command.Registry, name: registry}, id: registry)
 
-    for command <- Map.get(facts, :fixture_commands, []) do
+    for command <- Map.get(facts || %{}, :fixture_commands, []) do
       :ok =
         Minga.Command.Registry.register(registry, command, Atom.to_string(command), fn state ->
           MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, Atom.to_string(command))
         end)
     end
 
-    {[command_registry: registry], [registry]}
+    case input_command do
+      nil ->
+        {[command_registry: registry], [registry]}
+
+      {name, binding, callback} ->
+        keymap_id = make_ref()
+
+        keymap =
+          ExUnit.Callbacks.start_supervised!({Minga.Keymap.Active, name: nil}, id: keymap_id)
+
+        description = name |> Atom.to_string() |> String.replace("_", " ")
+
+        :ok =
+          Minga.Command.Registry.register(registry, name, description, fn state ->
+            {:config_input_command, state, callback}
+          end)
+
+        :ok = Minga.Keymap.Active.bind(keymap, :normal, binding, name, description)
+        {[command_registry: registry, keymap_server: keymap], [registry, keymap_id]}
+    end
   end
 
   # The extensions a scenario's config declares, in config order, in a private registry the editor lists them from.
@@ -3035,6 +3057,7 @@ defmodule Minga.Test.Storyboard.Session do
 
       pending? =
         match?(%MingaEditor.Agent.PendingQuestion{submitting: true}, agent.pending_question) or
+          state.interaction.command_findings != nil or
           TaskReviewWorkflow.pending?(state) or
           EffectScheduler.active?(scheduler, ActMenuReviewDiff) or
           EffectScheduler.active?(scheduler, RejectWorkflow) or
