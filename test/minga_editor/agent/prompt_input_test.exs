@@ -599,6 +599,15 @@ defmodule MingaEditor.Agent.PromptInputTest do
       assert NoticeWorkflow.message(state) =~ "Image 1 is already in this message"
     end
 
+    test "deleting a marker and putting it elsewhere moves the image", %{
+      state: state,
+      marker: marker
+    } do
+      state = panel_keys(state, ~c"0llx0P")
+      assert composer_text(state) == marker <> "ab "
+      refute (NoticeWorkflow.message(state) || "") =~ "already in this message"
+    end
+
     test "Visual delete writes the label to the clipboard and put restores the same image", %{
       state: state,
       marker: marker,
