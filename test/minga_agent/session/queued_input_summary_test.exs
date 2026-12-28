@@ -167,4 +167,54 @@ defmodule MingaAgent.Session.QueuedInputSummaryTest do
     assert [image] = summary.images
     assert {image.start_byte, image.end_byte} == {0, 0}
   end
+
+  test "image plus appended text snapshot preserves exact marker position after literal [Image 1] and keeps 5th-line image clipped" do
+    sha1 = String.duplicate("a", 64)
+    sha2 = String.duplicate("b", 64)
+    snapshot = {:selection, "lib/retry.ex:1-4", "lib/retry.ex:1-4", 1, "def retry, do: :ok"}
+
+    authored_inline = "Please compare [Image 1] with this: [Image 1]"
+
+    parts_inline = [
+      ContentPart.text(authored_inline),
+      ContentPart.image(<<0, 1>>, "image/png", %{
+        label: "[Image 1]",
+        filename: "real.png",
+        media_type: "image/png",
+        byte_size: 300,
+        sha256: sha1,
+        start_byte: byte_size("Please compare [Image 1] with this: "),
+        end_byte: byte_size(authored_inline)
+      }),
+      ContentPart.text("\n\nAttached selection: lib/retry.ex:1-4\ndef retry, do: :ok")
+    ]
+
+    summary_inline =
+      QueuedInputSummary.new({11, 1, parts_inline, [snapshot], authored_inline}, :follow_up)
+
+    assert [inline_img] = summary_inline.images
+    assert inline_img.start_byte == byte_size("Please compare [Image 1] with this: ")
+    assert inline_img.end_byte == byte_size(authored_inline)
+    assert summary_inline.attachments == ["lib/retry.ex:1-4", "Image"]
+
+    authored_clipped = "Literal [Image 1] on line 1\nline 2\nline 3\nline 4\nreal [Image 1]"
+
+    parts_clipped = [
+      ContentPart.text(authored_clipped),
+      ContentPart.image(<<0, 1>>, "image/png", %{
+        label: "[Image 1]",
+        filename: "line5.png",
+        media_type: "image/png",
+        byte_size: 400,
+        sha256: sha2
+      }),
+      ContentPart.text("\n\nAttached selection: lib/retry.ex:1-4\ndef retry, do: :ok")
+    ]
+
+    summary_clipped =
+      QueuedInputSummary.new({12, 1, parts_clipped, [snapshot], authored_clipped}, :follow_up)
+
+    assert [clipped_img] = summary_clipped.images
+    assert {clipped_img.start_byte, clipped_img.end_byte} == {0, 0}
+  end
 end

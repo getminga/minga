@@ -239,15 +239,23 @@ defmodule MingaAgent.DraftImages do
   """
   @spec parts(t(), String.t(), %{object_id() => binary()}) :: [ContentPart.t()]
   def parts(%__MODULE__{} = images, text, bytes) when is_map(bytes) do
-    images
-    |> segments(text)
-    |> Enum.flat_map(fn
-      {:text, piece} ->
-        [{:text, piece}]
+    {items, _offset} =
+      images
+      |> segments(text)
+      |> Enum.reduce({[], 0}, fn
+        {:text, piece}, {acc, offset} ->
+          {[{:text, piece} | acc], offset + byte_size(piece)}
 
-      {:image, object_id, image} ->
-        [{:text, label(image)}, {:image, Map.fetch!(bytes, object_id), image}]
-    end)
+        {:image, object_id, image}, {acc, offset} ->
+          marker_label = label(image)
+          end_byte = offset + byte_size(marker_label)
+          data = Map.fetch!(bytes, object_id)
+
+          {[{:image, data, image, offset, end_byte}, {:text, marker_label} | acc], end_byte}
+      end)
+
+    items
+    |> Enum.reverse()
     |> merge_text()
     |> Enum.flat_map(fn
       {:text, ""} ->
@@ -256,7 +264,7 @@ defmodule MingaAgent.DraftImages do
       {:text, piece} ->
         [ContentPart.text(piece)]
 
-      {:image, data, image} ->
+      {:image, data, image, start_byte, end_byte} ->
         [
           ContentPart.image(data, image.media_type, %{
             label: label(image),
@@ -265,7 +273,9 @@ defmodule MingaAgent.DraftImages do
             reference: image.reference,
             sha256: image.sha256,
             media_type: image.media_type,
-            byte_size: image.byte_size
+            byte_size: image.byte_size,
+            start_byte: start_byte,
+            end_byte: end_byte
           })
         ]
     end)

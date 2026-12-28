@@ -106,15 +106,10 @@ defmodule MingaAgent.Session.QueuedInputSummary do
   defp extract_text_and_images(source, parts) when is_list(parts) do
     {parts_text, part_images} = collect_parts_text_and_images(parts)
 
-    cond do
-      is_binary(source) and source != parts_text ->
-        {source, locate_image_spans(part_images, source)}
-
-      is_binary(source) ->
-        {source, part_images}
-
-      true ->
-        {parts_text, part_images}
+    if is_binary(source) do
+      {source, resolve_source_images(source, parts_text, part_images)}
+    else
+      {parts_text, Enum.map(part_images, &elem(&1, 0))}
     end
   end
 
@@ -122,7 +117,46 @@ defmodule MingaAgent.Session.QueuedInputSummary do
     {text_preview(source, content), []}
   end
 
-  @spec collect_parts_text_and_images([ReqLLM.Message.ContentPart.t()]) :: {String.t(), [image()]}
+  @spec resolve_source_images(
+          String.t(),
+          String.t(),
+          [{image(), {non_neg_integer(), non_neg_integer()} | nil}]
+        ) :: [image()]
+  defp resolve_source_images(_source, _parts_text, []), do: []
+
+  defp resolve_source_images(source, parts_text, annotated_images) do
+    cond do
+      Enum.all?(annotated_images, &valid_authored_span?(source, &1)) ->
+        Enum.map(annotated_images, fn {img, {s, e}} -> %{img | start_byte: s, end_byte: e} end)
+
+      String.starts_with?(parts_text, source) ->
+        source_bytes = byte_size(source)
+        Enum.map(annotated_images, &clip_to_prefix(elem(&1, 0), source_bytes))
+
+      true ->
+        annotated_images |> Enum.map(&elem(&1, 0)) |> locate_image_spans(source)
+    end
+  end
+
+  @spec valid_authored_span?(
+          String.t(),
+          {image(), {non_neg_integer(), non_neg_integer()} | nil}
+        ) :: boolean()
+  defp valid_authored_span?(source, {img, {s, e}})
+       when is_integer(s) and is_integer(e) and e > s do
+    e <= byte_size(source) and binary_part(source, s, e - s) == img.label
+  end
+
+  defp valid_authored_span?(_source, _other), do: false
+
+  @spec clip_to_prefix(image(), non_neg_integer()) :: image()
+  defp clip_to_prefix(%{start_byte: s, end_byte: e} = img, limit) when e > s and e <= limit,
+    do: img
+
+  defp clip_to_prefix(img, _limit), do: %{img | start_byte: 0, end_byte: 0}
+
+  @spec collect_parts_text_and_images([ReqLLM.Message.ContentPart.t()]) ::
+          {String.t(), [{image(), {non_neg_integer(), non_neg_integer()} | nil}]}
   defp collect_parts_text_and_images(parts) do
     {chunks, images, _offset} = Enum.reduce(parts, {[], [], 0}, &accumulate_part/2)
     {chunks |> Enum.reverse() |> IO.iodata_to_binary(), Enum.reverse(images)}
@@ -130,8 +164,11 @@ defmodule MingaAgent.Session.QueuedInputSummary do
 
   @spec accumulate_part(
           ReqLLM.Message.ContentPart.t(),
-          {[String.t()], [image()], non_neg_integer()}
-        ) :: {[String.t()], [image()], non_neg_integer()}
+          {[String.t()], [{image(), {non_neg_integer(), non_neg_integer()} | nil}],
+           non_neg_integer()}
+        ) ::
+          {[String.t()], [{image(), {non_neg_integer(), non_neg_integer()} | nil}],
+           non_neg_integer()}
   defp accumulate_part(
          %ReqLLM.Message.ContentPart{type: :text, text: text},
          {chunks, images, offset}
@@ -146,37 +183,47 @@ defmodule MingaAgent.Session.QueuedInputSummary do
        )
        when type in [:image, :image_url] and is_map(metadata) do
     case build_image(metadata, chunks, offset) do
-      {:ok, image} -> {chunks, [image | images], offset}
+      {:ok, annotated} -> {chunks, [annotated | images], offset}
       :skip -> {chunks, images, offset}
     end
   end
 
   defp accumulate_part(_other, acc), do: acc
 
-  @spec build_image(map(), [String.t()], non_neg_integer()) :: {:ok, image()} | :skip
+  @spec build_image(map(), [String.t()], non_neg_integer()) ::
+          {:ok, {image(), {non_neg_integer(), non_neg_integer()} | nil}} | :skip
   defp build_image(metadata, chunks, offset) do
     with label when is_binary(label) <- metadata[:label],
          sha256 when is_binary(sha256) <- metadata[:sha256],
          media_type when is_binary(media_type) <- metadata[:media_type],
          byte_size when is_integer(byte_size) <- metadata[:byte_size] do
       {start_byte, end_byte} = trailing_label_span(chunks, offset, label)
+      authored_span = authored_span_from_metadata(metadata)
 
-      {:ok,
-       %{
-         start_byte: start_byte,
-         end_byte: end_byte,
-         label: label,
-         filename: Path.basename(metadata[:filename] || "image"),
-         media_type: media_type,
-         byte_size: byte_size,
-         sha256: sha256,
-         available?: Map.get(metadata, :available?, true) == true,
-         reference: match_reference(metadata[:reference])
-       }}
+      image = %{
+        start_byte: start_byte,
+        end_byte: end_byte,
+        label: label,
+        filename: Path.basename(metadata[:filename] || "image"),
+        media_type: media_type,
+        byte_size: byte_size,
+        sha256: sha256,
+        available?: Map.get(metadata, :available?, true) == true,
+        reference: match_reference(metadata[:reference])
+      }
+
+      {:ok, {image, authored_span}}
     else
       _incomplete -> :skip
     end
   end
+
+  @spec authored_span_from_metadata(map()) :: {non_neg_integer(), non_neg_integer()} | nil
+  defp authored_span_from_metadata(%{start_byte: s, end_byte: e})
+       when is_integer(s) and is_integer(e) and s >= 0 and e > s,
+       do: {s, e}
+
+  defp authored_span_from_metadata(_metadata), do: nil
 
   @spec trailing_label_span([String.t()], non_neg_integer(), String.t()) ::
           {non_neg_integer(), non_neg_integer()}
