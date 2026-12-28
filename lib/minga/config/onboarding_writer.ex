@@ -438,11 +438,36 @@ defmodule Minga.Config.OnboardingWriter do
   @spec build_gateway(gateway_draft(), keyword()) ::
           {:ok, ModelGateway.t()} | {:error, String.t()}
   def build_gateway(draft, opts \\ []) when is_map(draft) do
+    case Keyword.fetch(opts, :existing_names) do
+      {:ok, names} ->
+        build_gateway_with_existing_names(draft, names)
+
+      :error ->
+        name = draft |> Map.get(:name, "") |> String.trim()
+        do_build_gateway(draft, name, validate_new_gateway_name(name, opts))
+    end
+  end
+
+  @doc """
+  Builds a `%ModelGateway{}` from a draft validated against pre-captured occupied gateway names.
+
+  Performs no filesystem I/O.
+  """
+  @spec build_gateway_with_existing_names(gateway_draft(), MapSet.t(String.t())) ::
+          {:ok, ModelGateway.t()} | {:error, String.t()}
+  def build_gateway_with_existing_names(draft, %MapSet{} = existing_names)
+      when is_map(draft) do
     name = draft |> Map.get(:name, "") |> String.trim()
+    do_build_gateway(draft, name, validate_gateway_name_against(name, existing_names))
+  end
+
+  @spec do_build_gateway(gateway_draft(), String.t(), :ok | {:error, String.t()}) ::
+          {:ok, ModelGateway.t()} | {:error, String.t()}
+  defp do_build_gateway(draft, name, name_check) do
     base_url = draft |> Map.get(:base_url, "") |> String.trim()
     manual_models = Map.get(draft, :manual_models, [])
 
-    with :ok <- check_gateway_name(name, opts),
+    with :ok <- name_check,
          {:ok, model_specs} <- build_manual_model_specs(manual_models) do
       gateway_opts =
         if model_specs == [] do
@@ -452,14 +477,6 @@ defmodule Minga.Config.OnboardingWriter do
         end
 
       ModelGateway.new(name, gateway_opts)
-    end
-  end
-
-  @spec check_gateway_name(String.t(), keyword()) :: :ok | {:error, String.t()}
-  defp check_gateway_name(name, opts) do
-    case Keyword.fetch(opts, :existing_names) do
-      {:ok, names} -> validate_gateway_name_against(name, names)
-      :error -> validate_new_gateway_name(name, opts)
     end
   end
 
