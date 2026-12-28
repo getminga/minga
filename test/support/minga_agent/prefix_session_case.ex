@@ -82,7 +82,12 @@ defmodule MingaAgent.Test.PrefixSessionCase do
     options_child = {:options, suffix}
     options = start_supervised!({Options, options_opts}, id: options_child)
     assert {:ok, :none} = Options.set(options_name, :agent_tool_approval, :none)
-    registry = context.shared_registry || start_tool_registry(suffix)
+
+    registry =
+      if context[:share_builtin_tool_registry],
+        do: context.shared_registry,
+        else: start_tool_registry(suffix)
+
     journal = journal_for_case(context, dir, suffix)
 
     runtime =
