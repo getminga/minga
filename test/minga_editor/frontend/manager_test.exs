@@ -8,6 +8,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
   alias Minga.Events
   alias Minga.Events.LogMessageEvent
   alias Minga.Test.Call
+  alias Minga.Test.ProcessTreeSignal
   alias MingaEditor.Frontend.Manager
   alias MingaEditor.Frontend.Protocol
   alias MingaEditor.Frontend.Protocol.GUI, as: ProtocolGUI
@@ -1641,32 +1642,46 @@ defmodule MingaEditor.Frontend.ManagerTest do
   end
 
   describe "renderer shutdown" do
-    # The fake renderer exits only after it reads renderer_shutdown, then takes
-    # a moment to "restore the terminal" before writing its marker and exiting.
+    # Acknowledge the shutdown frame, but do not finish restoring until the test permits it.
     @restoring_renderer """
+    exec 9>"$2"
     request=$(head -c 5 | od -An -tx1 | tr -d ' \\n')
     [ "$request" = "0000000114" ] || exit 3
-    sleep 0.2
+    echo restoring >&9
+    permit=$(head -c 5 | od -An -tx1 | tr -d ' \\n')
+    [ "$permit" = "0000000147" ] || exit 4
     echo restored > "$1"
     """
 
     @stuck_renderer "cat >/dev/null"
 
-    test "stopping the manager asks a spawned renderer to exit and waits for it" do
-      marker = Path.join(System.tmp_dir!(), "minga-renderer-restored-#{unique_integer()}")
-      on_exit(fn -> File.rm(marker) end)
+    @tag :tmp_dir
+    test "stopping the manager asks a spawned renderer to exit and waits for it", %{tmp_dir: dir} do
+      marker = Path.join(dir, "restored")
+      signal = ProcessTreeSignal.open!(dir)
       name = unique_name()
+      guard_ms = Call.timeout()
 
-      start_supervised!(
-        {Manager,
-         name: name,
-         renderer_path: temporary_renderer_path(),
-         port_opener: script_port_opener(@restoring_renderer, [marker])},
-        id: name
-      )
+      manager =
+        start_supervised!(
+          {Manager,
+           name: name,
+           renderer_path: temporary_renderer_path(),
+           renderer_exit_timeout_ms: guard_ms,
+           port_opener: script_port_opener(@restoring_renderer, [marker, signal.path])},
+          id: name,
+          restart: :temporary
+        )
 
-      assert_receive {:script_port, _port}
-      :ok = stop_supervised(name)
+      assert_receive {:script_port, port}
+      manager_ref = Process.monitor(manager)
+      stopping = Task.async(fn -> GenServer.stop(manager, :normal, guard_ms) end)
+
+      ProcessTreeSignal.await_line(signal, "restoring")
+      refute_receive {:DOWN, ^manager_ref, :process, ^manager, _reason}, 20
+      assert Port.command(port, "G")
+      assert :ok = Task.await(stopping, guard_ms)
+      assert_receive {:DOWN, ^manager_ref, :process, ^manager, :normal}
 
       assert File.read(marker) == {:ok, "restored\n"}
     end
@@ -2281,8 +2296,6 @@ defmodule MingaEditor.Frontend.ManagerTest do
     <<Minga.Protocol.Opcodes.presentation_operation(), operation_id::unsigned-64, 18::unsigned-64,
       3::16, 44::32, 1>>
   end
-
-  defp unique_integer, do: System.unique_integer([:positive])
 
   # Opens a real spawned port with the manager's options, running `script` as
   # the renderer. The script's positional parameters are `args`.
