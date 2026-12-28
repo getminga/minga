@@ -663,6 +663,7 @@ defmodule MingaAgent.SessionLifecycleTest do
       session = start_subscribed_session(SessionDeferredMockProvider, test_pid: self())
       assert_receive {:agent_event, ^session, {:credentials_status, :configured}}
       assert_receive {:agent_event, ^session, {:connection_changed, _snapshot}}
+      assert_receive {:agent_event, ^session, {:transcript_activity, _id, _last_message_at}}
 
       assert :ok = Session.unsubscribe(session)
       assert :ok = Session.send_prompt(session, "Test")

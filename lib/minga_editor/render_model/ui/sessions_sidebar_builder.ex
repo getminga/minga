@@ -618,7 +618,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
           entry_project(conv, saved_meta, project_root, project_name)
 
         state_kind = normalize_entry_state(Entry.state(entry))
-        sort_at = entry.changed_at
+        sort_at = live_sort_at(entry, state_kind, saved_meta)
         remote_host = remote_host(entry)
         diff_part = conversation_diff_part(conv)
 
@@ -776,12 +776,26 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
   defp live_archived?(_entry, _saved_by_id), do: false
 
+  @spec live_sort_at(Entry.t(), state_kind(), map() | nil) :: integer()
+  defp live_sort_at(entry, state, _saved_meta) when state in [:needs_you, :working, :failed],
+    do: entry.changed_at
+
+  defp live_sort_at(%Entry{last_message_at: at}, _state, _saved_meta) when is_integer(at), do: at
+
+  defp live_sort_at(entry, _state, saved_meta), do: saved_sort_at(saved_meta, entry.changed_at)
+
+  @spec saved_sort_at(map() | nil, integer()) :: integer()
+  defp saved_sort_at(nil, fallback), do: fallback
+
+  defp saved_sort_at(meta, fallback),
+    do: parse_unix_ms(Map.get(meta, :last_message_at) || Map.get(meta, :timestamp), fallback)
+
   @spec saved_to_entry(map(), String.t(), String.t(), integer()) :: row_entry()
   defp saved_to_entry(meta, project_root, project_name, now) do
     id = Map.fetch!(meta, :id)
     folder = Map.get(meta, :project_path) || Map.get(meta, :working_dir)
     {entry_project, cross?, ro?} = saved_project_info(meta, folder, project_root, project_name)
-    sort_at = parse_unix_ms(Map.get(meta, :last_message_at) || Map.get(meta, :timestamp), now)
+    sort_at = saved_sort_at(meta, now)
     model = short_model_name(Map.get(meta, :model_name))
 
     turns =

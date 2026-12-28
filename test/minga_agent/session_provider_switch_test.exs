@@ -203,18 +203,30 @@ defmodule MingaAgent.SessionProviderSwitchTest do
     assert_receive {:agent_event, ^session, {:status_changed, :idle}}
   end
 
-  test "switches from an external provider back to a native model cleanly", %{
-    session: session,
-    registry: registry
-  } do
+  test "switching between native and an external provider records each notice as transcript activity",
+       %{session: session, registry: registry} do
     :ok = MingaAgent.ProviderPacks.Native.register(registry)
+    previous_activity = Session.metadata(session).last_message_at
+
     assert :ok = Session.set_provider(session, "agy_acp", Call.timeout())
+
+    assert List.last(Session.messages(session)) ==
+             {:system, "Switched agent provider to Antigravity (ACP).", :info}
+
+    external_activity = Session.metadata(session).last_message_at
+    assert DateTime.after?(external_activity, previous_activity)
+
     provider_pid = active_provider_pid(session)
     ref = Process.monitor(provider_pid)
 
     assert :ok = Session.set_model(session, "openai:gpt-4o", Call.timeout())
     assert_receive {:DOWN, ^ref, :process, ^provider_pid, _reason}
     assert Call.state(session).provider.id == "native"
+
+    assert List.last(Session.messages(session)) ==
+             {:system, "Switched agent provider to native.", :info}
+
+    assert DateTime.after?(Session.metadata(session).last_message_at, external_activity)
   end
 
   test "rejects switching to an unavailable provider with its remedy message", %{
