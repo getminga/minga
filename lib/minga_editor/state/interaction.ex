@@ -20,6 +20,7 @@ defmodule MingaEditor.State.Interaction do
           keymap_server: Minga.Keymap.server(),
           command_registry: Minga.Command.Registry.server(),
           options_server: Minga.Config.Options.server(),
+          advice_table: atom(),
           project_server: GenServer.server(),
           file_tree_duplicate_backend: MingaEditor.Commands.FileTree.DuplicateBackend.t(),
           file_tree_new_file_backend: MingaEditor.Commands.FileTree.NewFileBackend.t(),
@@ -51,6 +52,7 @@ defmodule MingaEditor.State.Interaction do
             keymap_server: Minga.Keymap.Active,
             command_registry: Minga.Command.Registry,
             options_server: Minga.Config.Options,
+            advice_table: Minga.Config.Advice,
             project_server: Minga.Project,
             file_tree_duplicate_backend:
               {MingaEditor.Commands.FileTree.SystemDuplicateBackend, nil},
@@ -80,6 +82,7 @@ defmodule MingaEditor.State.Interaction do
       keymap_server: Keyword.get(opts, :keymap_server, Minga.Keymap.Active),
       command_registry: Keyword.get(opts, :command_registry, Minga.Command.Registry),
       options_server: Keyword.get(opts, :options_server, Minga.Config.Options),
+      advice_table: Keyword.get(opts, :advice_table, Minga.Config.Advice),
       project_server: Keyword.get(opts, :project_server, Minga.Project),
       clipboard_server: Keyword.get(opts, :clipboard_server, Minga.Clipboard),
       ordered_input: Ordered.new(),

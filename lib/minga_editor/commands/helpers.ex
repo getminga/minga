@@ -454,7 +454,9 @@ defmodule MingaEditor.Commands.Helpers do
       prepared ->
         # Before/around advice can move the cursor or select a different buffer. In that case resolve at execution.
         cmd =
-          if Minga.Config.Advice.advised?(elem(cmd, 0)), do: cmd, else: put_elem(cmd, 1, prepared)
+          if Minga.Config.Advice.advised?(state.interaction.advice_table, elem(cmd, 0)),
+            do: cmd,
+            else: put_elem(cmd, 1, prepared)
 
         {cmd, state}
     end

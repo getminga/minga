@@ -11,7 +11,6 @@ defmodule MingaEditor.KeyDispatch do
 
   alias Minga.Buffer
   alias Minga.Command
-  alias Minga.Config
   alias Minga.Config.Advice
   alias Minga.Editing, as: CoreEditing
 
@@ -352,6 +351,7 @@ defmodule MingaEditor.KeyDispatch do
 
     state =
       Advice.wrap_at_completion(
+        state.interaction.advice_table,
         command_name(command),
         core,
         &settle_after_advice(&1, &2, entry_key)
@@ -499,6 +499,7 @@ defmodule MingaEditor.KeyDispatch do
     entry_key = Ordered.waiting_for(state)
 
     Advice.wrap_at_completion(
+      state.interaction.advice_table,
       cmd_name,
       &execute_admitted_command(&1, cmd, leaving_mode_state),
       &settle_after_advice(&1, &2, entry_key)
@@ -680,7 +681,7 @@ defmodule MingaEditor.KeyDispatch do
   defp execute_character_delete(new_mode, command, mode_state, state, key) do
     execute = &commit_character_delete(&1, command, new_mode, mode_state, key)
 
-    state = Config.wrap_with_advice(command_name(command), execute).(state)
+    state = Advice.wrap(state.interaction.advice_table, command_name(command), execute).(state)
 
     case CoreEditing.mode(state) do
       :normal ->
@@ -754,7 +755,7 @@ defmodule MingaEditor.KeyDispatch do
       end
     end
 
-    state = Config.wrap_with_advice(name, execute).(state)
+    state = Advice.wrap(state.interaction.advice_table, name, execute).(state)
 
     case CoreEditing.mode(state) do
       :operator_pending ->

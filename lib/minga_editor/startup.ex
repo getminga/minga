@@ -243,6 +243,7 @@ defmodule MingaEditor.Startup do
           keymap_server: keymap_server,
           command_registry: Keyword.get(opts, :command_registry, Minga.Command.Registry),
           options_server: options_server,
+          advice_table: Keyword.get(opts, :advice_table, Minga.Config.Advice),
           project_server: Keyword.get(opts, :project_server, Minga.Project),
           clipboard_server: Keyword.get(opts, :clipboard_server, Minga.Clipboard),
           file_tree_duplicate_backend:

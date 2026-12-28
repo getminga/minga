@@ -1,6 +1,5 @@
 defmodule MingaEditor.Integration.CharacterDeleteAdviceTest do
-  # Editor command advice is registered in the shared config advice table.
-  use Minga.Test.EditorCase, async: false, rendering: :disabled
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Buffer
   alias Minga.Config.Advice
@@ -8,13 +7,12 @@ defmodule MingaEditor.Integration.CharacterDeleteAdviceTest do
   alias MingaEditor.State.Registers
 
   test "s refused by command advice never enters Insert or replaces the previous edit" do
-    ctx = start_editor("seed\nabc")
+    {ctx, advice} = start_advised_editor("seed\nabc")
     send_keys_sync(ctx, "i!<Esc>yyj0")
     :ok = Minga.Events.subscribe(:mode_changed, __MODULE__, ctx.events_registry)
-    on_exit(fn -> Advice.reset() end)
 
     :ok =
-      Advice.register(:before, :delete_chars_at, fn state ->
+      Advice.register(advice, :before, :delete_chars_at, fn state ->
         :ok = Buffer.set_read_only(ctx.buffer, true)
         state
       end)
@@ -39,17 +37,16 @@ defmodule MingaEditor.Integration.CharacterDeleteAdviceTest do
     other = Path.join(root, "other.txt")
     File.write!(original, "seed")
     File.write!(other, "protected")
-    ctx = start_editor("seed", file_path: original, project_root: root)
+    {ctx, advice} = start_advised_editor("seed", file_path: original, project_root: root)
     send_keys_sync(ctx, ":e #{other}<CR>")
     other_buffer = active_buffer(ctx)
     :ok = Buffer.set_read_only(other_buffer, true)
     send_keys_sync(ctx, ":e #{original}<CR>")
     original_buffer = active_buffer(ctx)
     send_keys_sync(ctx, "i!<Esc>yy")
-    on_exit(fn -> Advice.reset() end)
 
     :ok =
-      Advice.register(:before, :delete_chars_at, fn state ->
+      Advice.register(advice, :before, :delete_chars_at, fn state ->
         MingaEditor.Commands.execute(state, :buffer_next)
       end)
 
