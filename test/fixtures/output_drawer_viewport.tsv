@@ -1,0 +1,12 @@
+# frame: label, replaceRows, first retained ID, new first ID, new last ID, follow, resume generation, acknowledgment, viewport edge, expected row ID
+# New row IDs are inclusive, or 0/0 when there are no rows. Acknowledgment is zero, the prior hold's sequence, or the latest hold's sequence.
+# hold: label, expected first visible row after scrolling to the oldest filtered row
+# held checks the established reading anchor across a list rebuild, not whether its preceding row clips the viewport.
+frame	seed with older rows filtered out	1	1	13	40	1	0	zero	bottom	40
+hold	scroll to oldest matching row	13
+frame	same-offer replacement reveals older rows	1	1	1	40	0	0	latest	held	13
+hold	scroll to newly revealed oldest row	1
+frame	append before newer acknowledgment	2	1	41	48	0	0	prior	top	1
+frame	resume acknowledging only the first hold	0	1	0	0	1	1	prior	top	1
+frame	prune the held row	2	2	0	0	0	1	latest	top	2
+frame	resume follow at the latest acknowledgment	0	2	0	0	1	2	latest	bottom	48

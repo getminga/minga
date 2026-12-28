@@ -1146,10 +1146,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       send(gated1, {:reply_clear, {:error, :eacces}})
 
       st1 = Task.await(task1, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
-      assert %Onboarding{} = onb1 = current_onboarding(st1)
-      assert onb1.save_error =~ "permission denied"
-      refute onb1.save_error =~ "rollback"
-      refute onb1.save_error =~ "revert"
+      assert_save_error(st1, ["permission denied"], ["rollback", "revert"])
       assert File.lstat!(config1).type == :symlink
       assert band(File.stat!(target1).mode, 0o7777) == 0o600
       assert File.read!(target1) == original1
@@ -1190,10 +1187,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       send(gated2, {:reply_clear, {:error, :eacces}})
 
       st2 = Task.await(task2, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
-      assert %Onboarding{} = onb2 = current_onboarding(st2)
-      assert onb2.save_error =~ "rollback of"
-      assert onb2.save_error =~ "failed"
-      assert onb2.save_error =~ "Recovery:"
+      assert_save_error(st2, ["rollback of", "failed", "Recovery:"])
       assert File.read!(config2) =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
 
       # Case 3: Rollback commit worker lost with unverified disk state -> explicit unconfirmed recovery banner.
@@ -1232,11 +1226,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       send(gated3, {:reply_clear, {:error, :eacces}})
 
       st3 = Task.await(task3, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
-      assert %Onboarding{} = onb3 = current_onboarding(st3)
-      assert onb3.save_error =~ "rollback status of"
-      assert onb3.save_error =~ "could not be confirmed"
-      assert onb3.save_error =~ "Recovery:"
-      refute onb3.save_error =~ "failed ("
+
+      assert_save_error(st3, ["rollback status of", "could not be confirmed", "Recovery:"], [
+        "failed ("
+      ])
 
       # Case 4: Repeat Setup writes byte-identical managed block and rollback helper stops before restoring.
       config4 = Path.join(dir, "config4.exs")
@@ -1280,10 +1273,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       send(gated4, {:reply_clear, {:error, :eacces}})
 
       st4 = Task.await(task4, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
-      assert %Onboarding{} = onb4 = current_onboarding(st4)
-      assert onb4.save_error =~ "permission denied"
-      refute onb4.save_error =~ "rollback"
-      refute onb4.save_error =~ "Recovery:"
+      assert_save_error(st4, ["permission denied"], ["rollback", "Recovery:"])
       assert File.read!(config4) == identical_bytes
       assert band(File.stat!(config4).mode, 0o7777) == 0o600
 
@@ -1322,10 +1312,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       send(gated5, {:reply_clear, {:error, :eacces}})
 
       st5 = Task.await(task5, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
-      assert %Onboarding{} = onb5 = current_onboarding(st5)
-      assert onb5.save_error =~ "permission denied"
-      refute onb5.save_error =~ "rollback"
-      refute onb5.save_error =~ "Recovery:"
+      assert_save_error(st5, ["permission denied"], ["rollback", "Recovery:"])
       assert File.lstat!(config5_link).type == :symlink
       assert File.read_link!(config5_link) == config5_target
       assert File.read!(config5_target) == identical_bytes
@@ -1356,10 +1343,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       send(gated6, {:reply_clear, {:error, :eacces}})
 
       st6 = Task.await(task6, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
-      assert %Onboarding{} = onb6 = current_onboarding(st6)
-      assert onb6.save_error =~ "newer changes that were preserved"
-      assert onb6.save_error =~ "Recovery:"
-      refute onb6.save_error =~ "remove"
+      assert_save_error(st6, ["newer changes that were preserved", "Recovery:"], ["remove"])
       assert File.read!(config6) == newer_user_config
 
       # Case 7: Symlinked gui_settings.exs is retargeted to another file with matching cleared bytes
@@ -1404,13 +1388,16 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       send(gated7, {:reply_clear, {:error, :write_outcome_unconfirmed}})
 
       st7 = Task.await(task7, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
-      assert %Onboarding{} = onb7 = current_onboarding(st7)
-      assert onb7.save_error =~ "Confirmed write to"
-      assert onb7.save_error =~ config7
-      assert onb7.save_error =~ "could not confirm whether"
-      assert onb7.save_error =~ gui7_target_a
-      assert onb7.save_error =~ gui7_link
-      assert onb7.save_error =~ "preserve any newer edits"
+
+      assert_save_error(st7, [
+        "Confirmed write to",
+        config7,
+        "could not confirm whether",
+        gui7_target_a,
+        gui7_link,
+        "preserve any newer edits"
+      ])
+
       assert File.read!(config7) =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
       assert File.read!(gui7_target_a) == original_gui7
 
@@ -1456,14 +1443,13 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       )
 
       st7b = Task.await(task7b, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
-      assert %Onboarding{} = onb7b = current_onboarding(st7b)
-      assert onb7b.save_error =~ "did not commit"
-      assert onb7b.save_error =~ gui7b_target_a
-      assert onb7b.save_error =~ gui7b_link
-      assert onb7b.save_error =~ "restored"
-      assert onb7b.save_error =~ config7b
-      refute onb7b.save_error =~ "write outcome could not be confirmed"
-      refute onb7b.save_error =~ "Recovery:"
+
+      assert_save_error(
+        st7b,
+        ["did not commit", gui7b_target_a, gui7b_link, "restored", config7b],
+        ["write outcome could not be confirmed", "Recovery:"]
+      )
+
       assert File.read!(config7b) == original_config7b
       assert File.read!(gui7b_target_a) == original_gui7
       assert File.read!(gui7b_target_b) == cleared_gui7
@@ -1495,10 +1481,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       send(gated8, {:reply_clear, {:error, :eacces}})
 
       st8 = Task.await(task8, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
-      assert %Onboarding{} = onb8 = current_onboarding(st8)
-      assert onb8.save_error =~ "without verifying its contents"
-      assert onb8.save_error =~ "Recovery: inspect"
-      refute onb8.save_error =~ "remove"
+      assert_save_error(st8, ["without verifying its contents", "Recovery: inspect"], ["remove"])
       assert File.read!(config8) == newer_ro_config
       assert band(File.stat!(config8).mode, 0o7777) == 0o444
 
@@ -1542,10 +1525,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         |> OnboardingCommands.set_theme(:astrodark)
         |> OnboardingCommands.finish(writer_server: proxy9a)
 
-      assert %Onboarding{} = onb9a = current_onboarding(st9a)
-      assert onb9a.save_error =~ "restored original target"
-      assert onb9a.save_error =~ config9_target_a
-      assert onb9a.save_error =~ "Recovery:"
+      assert_save_error(st9a, ["restored original target", config9_target_a, "Recovery:"])
       assert File.lstat!(config9_link).type == :symlink
       assert File.read_link!(config9_link) == config9_target_b
       assert File.read!(config9_target_b) == stale_b
@@ -1580,10 +1560,12 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         |> OnboardingCommands.set_theme(:astrodark)
         |> OnboardingCommands.finish(writer_server: proxy9b_conflict)
 
-      assert %Onboarding{} = onb9b_c = current_onboarding(st9b_conflict)
-      assert onb9b_c.save_error =~ config9_target_a
-      assert onb9b_c.save_error =~ "newer changes that were preserved"
-      assert onb9b_c.save_error =~ "Recovery:"
+      assert_save_error(st9b_conflict, [
+        config9_target_a,
+        "newer changes that were preserved",
+        "Recovery:"
+      ])
+
       assert File.read!(config9_target_a) == newer_config9_a
       assert File.read!(config9_target_b) == stale_b
       assert File.read!(gui9) == original_gui9
@@ -1614,10 +1596,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         |> OnboardingCommands.set_theme(:astrodark)
         |> OnboardingCommands.finish(writer_server: proxy9b)
 
-      assert %Onboarding{} = onb9b = current_onboarding(st9b)
-      assert onb9b.save_error =~ "restored"
-      assert onb9b.save_error =~ config9_target_a
-      assert onb9b.save_error =~ "Recovery:"
+      assert_save_error(st9b, ["restored", config9_target_a, "Recovery:"])
       assert File.read!(config9_target_a) == original_config9_a
       assert File.read!(gui9) == original_gui9
       assert File.read!(config9_target_b) == stale_b
@@ -1658,11 +1637,13 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         |> OnboardingCommands.set_theme(:astrodark)
         |> OnboardingCommands.finish(writer_server: proxy9c)
 
-      assert %Onboarding{} = onb9c = current_onboarding(st9c)
-      assert onb9c.save_error =~ "changed before setup finished"
-      assert onb9c.save_error =~ "restored"
-      assert onb9c.save_error =~ "kept newer changes"
-      assert onb9c.save_error =~ "Recovery: inspect"
+      assert_save_error(st9c, [
+        "changed before setup finished",
+        "restored",
+        "kept newer changes",
+        "Recovery: inspect"
+      ])
+
       assert File.read!(config9_target_a) == original_config9_a
       assert File.read!(gui9) == newer_gui9
 
@@ -1695,9 +1676,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         |> OnboardingCommands.set_theme(:astrodark)
         |> OnboardingCommands.finish(writer_server: proxy10)
 
-      assert %Onboarding{} = onb10 = current_onboarding(st10)
-      assert onb10.save_error =~ "restored"
-      assert onb10.save_error =~ "Recovery:"
+      assert_save_error(st10, ["restored", "Recovery:"])
       assert File.read!(gui10) == original_gui10
       assert File.read!(config10) == newer_config10
 
@@ -1742,9 +1721,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         |> OnboardingCommands.set_theme(:astrodark)
         |> OnboardingCommands.finish(writer_server: proxy11)
 
-      assert %Onboarding{} = onb11 = current_onboarding(st11)
-      assert onb11.save_error =~ "target changed during write"
-      assert onb11.save_error =~ "restored"
+      assert_save_error(st11, ["target changed during write", "restored"])
       assert File.read!(config11) == original_config11
       assert File.read!(gui11_a) == old_gui_with_override
       assert File.read!(gui11_b) == old_gui_with_override
@@ -1776,9 +1753,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         |> OnboardingCommands.set_theme(:astrodark)
         |> OnboardingCommands.finish(writer_server: proxy11_exit)
 
-      assert %Onboarding{} = onb11_exit = current_onboarding(st11_exit)
-      assert onb11_exit.save_error =~ "target changed during write"
-      assert onb11_exit.save_error =~ "restored"
+      assert_save_error(st11_exit, ["target changed during write", "restored"])
       assert File.read!(config11) == original_config11
       assert File.read!(gui11_a) == old_gui_with_override
       assert File.read!(gui11_b) == old_gui_with_override
@@ -1829,12 +1804,14 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         |> OnboardingCommands.set_theme(:astrodark)
         |> OnboardingCommands.finish(writer_server: proxy12)
 
-      assert %Onboarding{} = onb12 = current_onboarding(st12)
-      assert onb12.save_error =~ "target changed during write"
-      assert onb12.save_error =~ "restored"
-      assert onb12.save_error =~ config12_a
-      assert onb12.save_error =~ gui12_a
-      assert onb12.save_error =~ "Recovery: inspect"
+      assert_save_error(st12, [
+        "target changed during write",
+        "restored",
+        config12_a,
+        gui12_a,
+        "Recovery: inspect"
+      ])
+
       assert File.read!(config12_a) == original_config11
       assert File.read!(gui12_a) == old_gui_with_override
       assert File.read!(config12_b) == stale_b
@@ -4654,6 +4631,12 @@ defmodule MingaEditor.OnboardingPersistenceTest do
        do: onb
 
   defp current_onboarding(_state), do: nil
+
+  defp assert_save_error(state, expected, absent \\ []) do
+    assert %Onboarding{save_error: message} = current_onboarding(state)
+    Enum.each(expected, fn text -> assert message =~ text end)
+    Enum.each(absent, fn text -> refute message =~ text end)
+  end
 
   defp tmp_dir do
     suffix = Base.url_encode64(:crypto.strong_rand_bytes(8), padding: false)

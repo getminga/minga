@@ -2988,14 +2988,28 @@ defmodule Minga.Buffer.UndoHistoryTest do
   end
 
   defp grapheme_op({author, a, b, inserted, n}, world) do
-    clusters = String.graphemes(text(world))
-    offsets = clusters |> Enum.scan(0, &(byte_size(&1) + &2)) |> then(&[0 | &1])
-    from = rem(a, length(offsets))
-    to = min(from + b, length(offsets) - 1)
-    start = Enum.at(offsets, from)
-    removed = Enum.at(offsets, to) - start
+    content = text(world)
+
+    {from, 0} =
+      case skip_graphemes(content, a) do
+        {_from, 0} = found -> found
+        {"", missing} -> skip_graphemes(content, rem(a, a - missing + 1))
+      end
+
+    {to, _missing} = skip_graphemes(from, b)
+    start = byte_size(content) - byte_size(from)
+    removed = byte_size(from) - byte_size(to)
     source = if author == :user, do: :user, else: {:minga, "task-#{rem(n, 2)}", "call-#{n}"}
     edit(world, source, start, removed, Enum.join(inserted), at: @t0 + world.version * @window)
+  end
+
+  # Count only as far as the edit needs. Unconsumed steps at EOF tell us the length for a wrapped position.
+  defp skip_graphemes(content, 0), do: {content, 0}
+  defp skip_graphemes("", count), do: {"", count}
+
+  defp skip_graphemes(content, count) do
+    {_size, rest} = String.next_grapheme_size(content)
+    skip_graphemes(rest, count - 1)
   end
 
   defp trace_history(history) do

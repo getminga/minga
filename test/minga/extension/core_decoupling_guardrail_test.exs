@@ -38,25 +38,31 @@ defmodule Minga.Extension.CoreDecouplingGuardrailTest do
     Minga.Frontend.Adapter.GUI.GitStatusEncoder
   ]
 
+  @typep candidate_patterns :: {:binary.cp(), :binary.cp(), [{String.t(), String.t()}]}
+
   setup_all do
-    # Alias segments can be separated by whitespace, so search for the final segment.
-    socket_suffixes =
-      Enum.map(@removed_socket_modules, fn module -> module |> Module.split() |> List.last() end)
+    socket_endings =
+      for module <- @removed_socket_modules do
+        [last, previous | _] = module |> Module.split() |> Enum.reverse()
+        {previous, last}
+      end
 
     # The names above contain only ASCII identifier characters. Quoted names can supply
     # those bytes through hex, Unicode, or identity escapes, or join them with a line continuation.
     identifier_bytes = Enum.concat([?a..?z, ?A..?Z, ?0..?9, [?_]])
     escapes = Enum.map(identifier_bytes, &<<?\\, &1>>)
 
-    pattern =
+    direct =
       :binary.compile_pattern([
         @concrete_namespace,
         Atom.to_string(@extension_registry_key),
         "\\\n",
-        "\\\r\n" | socket_suffixes ++ escapes
+        "\\\r\n" | escapes
       ])
 
-    %{candidate_pattern: pattern}
+    suffixes = :binary.compile_pattern(Enum.map(socket_endings, &elem(&1, 1)))
+
+    %{candidate_pattern: {direct, suffixes, socket_endings}}
   end
 
   for {files, batch} <- @core_files |> Enum.sort() |> Enum.chunk_every(160) |> Enum.with_index(1) do
@@ -98,24 +104,40 @@ defmodule Minga.Extension.CoreDecouplingGuardrailTest do
     end
   end
 
-  test "checks aliases split across lines", %{
-    candidate_pattern: pattern
-  } do
+  test "checks removed modules in split aliases and quoted atoms", %{candidate_pattern: pattern} do
     source = "alias MingaEditor.Extension.\n  GitStatus"
     kind = {:removed_git_status_socket, MingaEditor.Extension.GitStatus}
-    assert [{"fixture.ex", _line, ^kind}] = collect_violations(source, "fixture.ex", pattern)
+
+    for spelling <- [
+          source,
+          "alias Elixir.MingaEditor.\n  Extension. # gap\n  GitStatus",
+          ~S(:"Elixir.MingaEditor.Extension.GitStatus")
+        ] do
+      assert [{"fixture.ex", _line, ^kind}] = collect_violations(spelling, "fixture.ex", pattern)
+    end
 
     assert [{"lib/minga/render_model/ui/git_status.ex", _line, ^kind}] =
              collect_violations(source, "lib/minga/render_model/ui/git_status.ex", pattern)
   end
 
-  @spec collect_violations(String.t(), String.t(), :binary.cp()) :: [tuple()]
-  defp collect_violations(source, file, pattern) do
-    if :binary.match(source, pattern) == :nomatch do
-      []
-    else
+  @spec collect_violations(String.t(), String.t(), candidate_patterns()) :: [tuple()]
+  defp collect_violations(source, file, {direct, suffixes, socket_endings}) do
+    if :binary.match(source, direct) != :nomatch or
+         socket_candidate?(source, suffixes, socket_endings) do
       collect_ast_violations(Code.string_to_quoted!(source, file: file), file)
+    else
+      []
     end
+  end
+
+  @spec socket_candidate?(String.t(), :binary.cp(), [{String.t(), String.t()}]) :: boolean()
+  defp socket_candidate?(source, suffixes, socket_endings) do
+    # Unescaped names must contain both segments of the same module. Search separately
+    # so whitespace and comments between alias segments do not hide a reference.
+    :binary.match(source, suffixes) != :nomatch and
+      Enum.any?(socket_endings, fn {previous, last} ->
+        :binary.match(source, last) != :nomatch and :binary.match(source, previous) != :nomatch
+      end)
   end
 
   @spec collect_ast_violations(Macro.t(), String.t()) :: [tuple()]

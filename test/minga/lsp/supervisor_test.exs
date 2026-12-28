@@ -9,6 +9,7 @@ defmodule Minga.LSP.SupervisorTest do
   alias Minga.LSP.Client
   alias Minga.LSP.Supervisor, as: LSPSupervisor
   alias Minga.Test.Call
+  alias Minga.Test.HandledObserver
   alias Minga.Test.MockLSPServer
 
   setup do
@@ -382,7 +383,18 @@ defmodule Minga.LSP.SupervisorTest do
     assert Minga.LSP.SyncServer.clients_for_buffer(buffer, table) == [after_wake]
     assert Minga.LSP.SyncServer.clients_for_buffer(untouched, table) == []
     after_wake_monitor = Process.monitor(after_wake)
+    assert {:ok, 300_000} = Minga.Config.Options.set(options, :lsp_idle_timeout_ms, 300_000)
     Minga.LSP.SyncServer.set_visible_buffers(hidden, sync)
+
+    # The first client already exercised natural expiry. Deliver this client's armed timer directly.
+    timer =
+      HandledObserver.await(after_wake, fn
+        %{idle_timer: ref} when is_reference(ref) -> ref
+        _state -> nil
+      end)
+
+    assert is_integer(Process.cancel_timer(timer))
+    send(after_wake, {:timeout, timer, :idle_shutdown})
     assert_receive {:DOWN, ^after_wake_monitor, :process, ^after_wake, {:shutdown, :idle}}
 
     Minga.LSP.SyncServer.stop_project(root, events, sync)

@@ -7,6 +7,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Test.Call
   alias Minga.Test.ProjectMoveFixture
+  alias Minga.UserPaths
   alias MingaAgent.ProjectView
   alias MingaAgent.Credentials
   alias MingaAgent.DraftAttachment
@@ -696,7 +697,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
       line =
         "This conversation can only be read here. Start a new conversation, or restore it in " <>
-          "#{Minga.Project.collapse_home(context.folder)}."
+          "#{Minga.UserPaths.collapse_home(context.folder)}."
 
       assert Enum.count(system_lines(session), &(&1 == line)) == 1
       assert_receive {:agent_event, ^session, {:conversation_read_only, ^line}}
@@ -770,7 +771,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
       line =
         "This conversation can only be read here. Start a new conversation, or restore it in " <>
-          "#{Minga.Project.collapse_home(context.folder)}."
+          "#{Minga.UserPaths.collapse_home(context.folder)}."
 
       assert_receive {:agent_event, ^session, {:conversation_read_only, ^line}}
       state = editor_state_showing(session)
@@ -903,7 +904,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
       assert Enum.any?(
                system_lines(session),
-               &(&1 =~ "or restore it in #{Minga.Project.collapse_home(context.folder)}.")
+               &(&1 =~ "or restore it in #{Minga.UserPaths.collapse_home(context.folder)}.")
              )
     end
 
@@ -1147,7 +1148,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert_receive {:agent_event, ^session,
                     {:working_folder_changed, ^record, {:project, ^canon_dest}}}
 
-    notice = "Working folder changed to #{Project.collapse_home(canon_dest)}."
+    notice = "Working folder changed to #{UserPaths.collapse_home(canon_dest)}."
     after_messages = Session.messages(session)
     assert length(after_messages) == length(before_messages) + 1
     assert Enum.take(after_messages, length(before_messages)) == before_messages
@@ -1450,7 +1451,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     refute MingaEditor.State.folder_unconfirmed?(done, session_id)
 
     assert done.shell_runtime.state.notice.message ==
-             "Moved chat and scratch files to #{Project.collapse_home(canon_dest)}."
+             "Moved chat and scratch files to #{UserPaths.collapse_home(canon_dest)}."
 
     assert Session.working_folder(session) == {:folder, canon_dest}
     assert File.exists?(Path.join([canon_dest, ".minga", "AGENTS.md"]))

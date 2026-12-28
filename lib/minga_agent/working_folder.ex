@@ -12,6 +12,7 @@ defmodule MingaAgent.WorkingFolder do
   alias Minga.Project.Detector
   alias Minga.Project.Root
   alias Minga.Project.Trust
+  alias Minga.UserPaths
 
   @typedoc """
   Why a session has no folder.
@@ -583,19 +584,19 @@ defmodule MingaAgent.WorkingFolder do
     do: "This conversation has no working folder."
 
   def refusal({:unavailable, {:too_broad, path}}) do
-    "Minga has no folder to work in: #{Project.collapse_home(path)} is too broad. " <>
+    "Minga has no folder to work in: #{UserPaths.collapse_home(path)} is too broad. " <>
       "Open a folder inside it, or move the file into a folder."
   end
 
   def refusal({:unavailable, {:elsewhere, {kind, root}}}) when kind in [:project, :folder] do
     "This conversation can only be read here. " <>
-      "Start a new conversation, or restore it in #{Project.collapse_home(root)}."
+      "Start a new conversation, or restore it in #{UserPaths.collapse_home(root)}."
   end
 
   # A conversation that started without a folder continues only where it would start without one again.
   def refusal({:unavailable, {:elsewhere, {:unavailable, {:too_broad, path}}}}) do
     "This conversation can only be read here. Start a new conversation, " <>
-      "or restore it where it started without a folder: #{Project.collapse_home(path)}."
+      "or restore it where it started without a folder: #{UserPaths.collapse_home(path)}."
   end
 
   def refusal({:unavailable, {:elsewhere, {:unavailable, _reason}}}) do
@@ -605,12 +606,12 @@ defmodule MingaAgent.WorkingFolder do
 
   def refusal({:unavailable, {:gone, _kind, path}}) do
     "This conversation can only be read: its folder is gone. " <>
-      "Start a new conversation, or put the folder back and restore it there: #{Project.collapse_home(path)}."
+      "Start a new conversation, or put the folder back and restore it there: #{UserPaths.collapse_home(path)}."
   end
 
   def refusal({:unavailable, {:refused, path}}) do
     "This conversation can only be read: its folder is too broad for Minga to work in. " <>
-      "Start a new conversation. The folder was #{Project.collapse_home(path)}."
+      "Start a new conversation. The folder was #{UserPaths.collapse_home(path)}."
   end
 
   def refusal({:unavailable, :not_recorded}) do
@@ -626,7 +627,7 @@ defmodule MingaAgent.WorkingFolder do
   def notice({:project, _root}), do: nil
 
   def notice({:folder, root}),
-    do: "Minga is working in #{Project.collapse_home(root)}. No project was detected there."
+    do: "Minga is working in #{UserPaths.collapse_home(root)}. No project was detected there."
 
   def notice({:scratch, _dir}),
     do: "Minga is working in a scratch folder. Move it to a project anytime with SPC m p."

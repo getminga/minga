@@ -6,7 +6,10 @@ defmodule MingaEditor.Commands.ProjectTest do
 
   alias Minga.Project
   alias Minga.Project.Root
+  alias Minga.Project.SlowFileFind
   alias Minga.Test.Call
+  alias Minga.Test.PickerProjectFixture
+  alias Minga.Test.TempDir
   alias MingaEditor.Commands.FileTree, as: FileTreeCommands
   alias MingaEditor.Commands.Project, as: ProjectCommands
   alias MingaEditor.RenderPipeline.TestHelpers
@@ -23,64 +26,56 @@ defmodule MingaEditor.Commands.ProjectTest do
 
   @moduletag :tmp_dir
 
-  setup do
-    Project.close()
-    _ = Call.state(Project)
-
-    on_exit(fn ->
+  setup tags do
+    unless tags[:private_project] do
       Project.close()
       _ = Call.state(Project)
-    end)
+
+      on_exit(fn ->
+        Project.close()
+        _ = Call.state(Project)
+      end)
+    end
 
     :ok
   end
 
+  @tag :private_project
   test "switch project activates one workspace lifecycle end to end" do
-    root =
-      Path.join(System.tmp_dir!(), "minga-explicit-project-#{System.unique_integer([:positive])}")
-
+    root = TempDir.create!()
     file = Path.join(root, "inside.txt")
-    File.mkdir_p!(root)
     File.write!(file, "content")
     {:ok, canonical_root} = Root.canonical_path(root)
-    {_output, 0} = System.cmd("git", ["init"], cd: root, stderr_to_stdout: true)
-    {_output, 0} = System.cmd("git", ["add", "inside.txt"], cd: root, stderr_to_stdout: true)
-
-    on_exit(fn ->
-      Project.close()
-      _ = Call.state(Project)
-      Project.remove(root)
-      _ = Call.state(Project)
-      File.rm_rf!(root)
-    end)
-
-    Project.close()
-    _ = Call.state(Project)
-    Minga.Events.subscribe(:project_rebuilt)
-    state = TestHelpers.base_state(content: "buffer")
+    %{project_server: project, events_registry: events} = fixture = PickerProjectFixture.start()
+    state = PickerProjectFixture.attach(TestHelpers.base_state(content: "buffer"), fixture)
 
     state = ProjectSource.on_select(%Item{id: root, label: Path.basename(root)}, state)
 
-    assert Project.root() == canonical_root
-    assert %Root{kind: :directory, path: ^canonical_root} = Project.workspace_root()
+    assert Project.root(project) == canonical_root
+    assert %Root{kind: :directory, path: ^canonical_root} = Project.workspace_root(project)
     assert state.workspace.file_tree.project_root == canonical_root
-    assert canonical_root in Project.known_projects()
+    assert canonical_root in Project.known_projects(project)
+    assert %{activation_id: activation, rebuilding?: true} = Project.snapshot(project)
+
+    %{rebuild_pid: worker} = Call.state(project)
+    :ok = SlowFileFind.complete(worker, {:ok, ["inside.txt"]})
 
     assert_receive {:minga_event, :project_rebuilt,
                     %Minga.Events.ProjectRebuiltEvent{root: ^canonical_root}}
 
-    refute_receive {:minga_event, :project_rebuilt,
-                    %Minga.Events.ProjectRebuiltEvent{root: ^canonical_root}},
-                   100
+    assert %{activation_id: ^activation, rebuilding?: false} = Project.snapshot(project)
+
+    refute_received {:minga_event, :project_rebuilt,
+                     %Minga.Events.ProjectRebuiltEvent{root: ^canonical_root}}
 
     Minga.Events.broadcast(
       :buffer_opened,
-      %Minga.Events.BufferEvent{buffer: self(), path: file}
+      %Minga.Events.BufferEvent{buffer: self(), path: file},
+      events
     )
 
-    _ = Call.state(Project)
-    assert Project.recent_files() == ["inside.txt"]
-    assert Project.frecency_scores()["inside.txt"] > 0
+    assert Project.recent_files(project) == ["inside.txt"]
+    assert Project.frecency_scores(project)["inside.txt"] > 0
   end
 
   test "closing a project clears the service and file tree root", %{tmp_dir: tmp_dir} do

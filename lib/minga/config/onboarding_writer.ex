@@ -554,7 +554,7 @@ defmodule Minga.Config.OnboardingWriter do
   @doc "Formats a path for display by collapsing the user's home directory to `~`."
   @spec display_path(String.t()) :: String.t()
   def display_path(path) when is_binary(path) do
-    Minga.Project.collapse_home(path)
+    Minga.UserPaths.collapse_home(path)
   end
 
   @doc "Generates a fresh formatted `config.exs` containing `use Minga.Config` and the bounded managed block."
