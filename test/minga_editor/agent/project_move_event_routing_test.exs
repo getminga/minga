@@ -67,6 +67,35 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
     {ref, state}
   end
 
+  defp open_routed_conversation(state, id, session) do
+    conversation = Conversation.new(id, state.workspace.agent_ui) |> Conversation.attach(session)
+
+    state
+    |> Conversations.open(conversation)
+    |> ConversationWorkflow.open(id, :remote_snapshot)
+  end
+
+  # Receiver cases supply the observation after the same token and generations have been captured.
+  defp pending_restart_reply(state, id, previous, replacement, folder) do
+    state =
+      Conversations.update(
+        state,
+        id,
+        &Conversation.refresh_session_pid(&1, previous, replacement)
+      )
+
+    {_monitor, state} =
+      EditorState.reconcile_project_move_session(state, id, previous, replacement)
+
+    token = make_ref()
+    state = EditorState.put_restart_reconcile_token(state, id, token)
+    {status_gen, folder_gen} = EditorState.conversation_event_generations(state, id)
+
+    {state,
+     {:session_restarted_reconciled, id, replacement, folder, :idle, status_gen, folder_gen,
+      token}}
+  end
+
   defp report_completed_move(state, id, ref, session, destination, result) do
     attempt = %{
       ref: ref,
@@ -3531,15 +3560,11 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       {ref_1, in_flight_1} =
         dir
         |> routing_state()
-        |> attach_session(id_1, old_1)
-        |> ConversationWorkflow.open(id_1)
+        |> open_routed_conversation(id_1, old_1)
         |> begin_routed_move(id_1, old_1, {scratch_1, canon_1, true})
 
-      reconciled_1 =
-        in_flight_1
-        |> Conversations.update(id_1, &Conversation.refresh_session_pid(&1, old_1, new_1))
-        |> ProjectMove.session_restarted(id_1, old_1, new_1)
-        |> await_editor_move_event()
+      {restarting_1, reply_1} = pending_restart_reply(in_flight_1, id_1, old_1, new_1, scratch_1)
+      reconciled_1 = ProjectMove.receive_event(restarting_1, reply_1)
 
       assert [{^ref_1, _entry}] =
                Map.to_list(reconciled_1.agent_connection.scratch_transfer_watches)
@@ -3606,15 +3631,13 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       {ref_a, in_flight} =
         dir
         |> routing_state()
-        |> attach_session(id, old_s)
-        |> ConversationWorkflow.open(id)
+        |> open_routed_conversation(id, old_s)
         |> begin_routed_move(id, old_s, {scratch, canon_a, false})
 
-      reconciled =
-        in_flight
-        |> Conversations.update(id, &Conversation.refresh_session_pid(&1, old_s, new_s))
-        |> ProjectMove.session_restarted(id, old_s, new_s)
-        |> await_editor_move_event()
+      {restarting, reply} =
+        pending_restart_reply(in_flight, id, old_s, new_s, {:project, canon_a})
+
+      reconciled = ProjectMove.receive_event(restarting, reply)
 
       assert {:ok, %{project_root: ^canon_a}} = Conversations.fetch(reconciled, id)
 
@@ -3672,24 +3695,14 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
           ] do
         destination = Path.join(dir, id)
         File.mkdir_p!(destination)
-        ref = make_ref()
 
-        restarting =
+        {ref, in_flight} =
           base
-          |> attach_session(id, old)
-          |> ConversationWorkflow.open(id)
-          |> EditorState.begin_project_move(id, ref)
-          |> EditorState.start_in_flight_project_move(
-            id,
-            {ref, old, make_ref()},
-            {source, destination, true}
-          )
-          |> Conversations.update(id, &Conversation.refresh_session_pid(&1, old, replacement))
-          |> ProjectMove.session_restarted(id, old, replacement)
+          |> open_routed_conversation(id, old)
+          |> begin_routed_move(id, old, {source, destination, true})
 
-        assert_receive {:project_move_event,
-                        {:session_restarted_reconciled, ^id, ^replacement,
-                         {:project, ^replacement_root}, _, _, _, _}} = reconciled
+        {restarting, reconciled} =
+          pending_restart_reply(in_flight, id, old, replacement, {:project, replacement_root})
 
         attempt = %{
           ref: ref,
@@ -3712,11 +3725,11 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
             :success_before_read ->
               restarting
               |> dispatch_editor_event(reply)
-              |> dispatch_editor_event(reconciled)
+              |> ProjectMove.receive_event(reconciled)
 
             :collision_after_read_and_stop ->
               restarting
-              |> dispatch_editor_event(reconciled)
+              |> ProjectMove.receive_event(reconciled)
               |> dispatch_editor_event(
                 {:minga_event, :agent_session_stopped,
                  %SessionStoppedEvent{session_id: id, pid: replacement, reason: :normal}}
@@ -3728,7 +3741,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
               assert [provisional] = waiting.feedback.notifications.items
               assert provisional.title =~ "waiting to confirm chat folder"
               refute provisional.title =~ "Moved chat"
-              dispatch_editor_event(waiting, reconciled)
+              ProjectMove.receive_event(waiting, reconciled)
           end
 
         assert {:ok, %{project_root: ^replacement_root}} = Conversations.fetch(done, id)
@@ -5543,37 +5556,21 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
 
     test "buffered watched timeout reconciled after an external folder update and prior scratch transfer does not emit a stale failure card",
          %{tmp_dir: dir} do
-      parent = self()
-      id = "session-buffered-stale-timeout-reconcile-#{System.unique_integer([:positive])}"
-      {:scratch, scratch_dir} = WorkingFolder.scratch(id)
-      proj_a = Path.join(dir, "buf-stale-a-#{System.unique_integer([:positive])}")
-      File.mkdir_p!(Path.join(proj_a, ".git"))
-      {:ok, canon_a} = Minga.Project.Root.canonical_path(proj_a)
+      id = "session-buffered-stale-timeout-reconcile"
+      scratch = {:scratch, Path.join(dir, "scratch")}
+      canon_a = Path.join(dir, "buf-stale-a")
+      File.mkdir_p!(Path.join(canon_a, ".git"))
 
-      old_s = spawn(fn -> blocking_session_loop(parent, {:scratch, scratch_dir}, true) end)
-      on_exit(fn -> send(old_s, :stop) end)
-      new_s = spawn(fn -> blocking_session_loop(parent, {:project, canon_a}, false) end)
-      on_exit(fn -> send(new_s, :stop) end)
+      old_s = start_move_peer(scratch)
+      new_s = start_move_peer({:project, canon_a})
 
       {ref_1, in_flight} =
         routing_state(dir)
-        |> attach_session(id, old_s)
-        |> ConversationWorkflow.open(id)
-        |> begin_routed_move(id, old_s, {{:scratch, scratch_dir}, canon_a, true})
+        |> open_routed_conversation(id, old_s)
+        |> begin_routed_move(id, old_s, {scratch, canon_a, true})
 
-      restarted =
-        in_flight
-        |> Conversations.update(id, &Conversation.refresh_session_pid(&1, old_s, new_s))
-        |> ProjectMove.session_restarted(id, old_s, new_s)
-
-      reconcile_msg =
-        receive do
-          {:project_move_event, {:session_restarted_reconciled, ^id, ^new_s, _, _, _, _, _} = msg} ->
-            msg
-        after
-          Call.timeout() ->
-            flunk("expected reconcile message for new_s")
-        end
+      {restarted, reconcile_msg} =
+        pending_restart_reply(in_flight, id, old_s, new_s, {:project, canon_a})
 
       # Prior transfer already happened, ref_1 timeout buffers while restart_pending holds ref_1,
       # and an external working_folder_changed(canon_a) bumps confirmed_folder_seq (stale_folder? == true)
