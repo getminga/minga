@@ -1084,7 +1084,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
     }
   end
 
-  # A catalog route has a configured credential, so only a reached usage limit gets a badge. The reset comes first in its description.
+  # Only a reached usage limit gets a badge on catalog rows. The reset comes first in the description.
   defp format_candidate(%ModelCandidate{selection: selection} = candidate, choice, now) do
     route = selection.route
     policy = selection.policy
