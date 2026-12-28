@@ -73,7 +73,7 @@ defmodule Minga.Extension.CompileCacheTest do
     assert names.spawned.marker() == :spawned_generated
   end
 
-  test "disposable compiler retries a non-zero runtime exit once", context do
+  test "cache-disabled compilation retries a non-zero exit in a disposable BEAM", context do
     module = unique_module("RuntimeRetry")
     retry_marker = Path.join(context.root, "runtime-retry-marker")
     file = Path.join(context.root, "runtime_retry.ex")
@@ -87,24 +87,30 @@ defmodule Minga.Extension.CompileCacheTest do
       end
 
       defmodule #{inspect(module)} do
+        @compiler_os_pid System.pid()
+        def compiler_os_pid, do: @compiler_os_pid
         def marker, do: :retried
       end
       """
     )
 
     assert {:ok, %{source: :compiled, modules: [^module]}} =
-             load(context, [file], :runtime_retry)
+             load(context, [file], :runtime_retry, enabled: false)
 
     assert File.read!(retry_marker) == "retry"
     assert module.marker() == :retried
+    refute module.compiler_os_pid() == System.pid()
+    refute File.exists?(context.cache)
   end
 
-  test "cache hits revalidate artifacts and enforce current-generation admission", context do
+  test "cache hits still enforce current-generation admission and corrupt artifacts are rebuilt",
+       context do
     module = unique_module("CacheHit")
     file = write_module(context.root, module, ":v1")
+    compile = fixture_compiler(file)
 
     assert {:ok, %{source: :compiled, modules: [^module]}} =
-             load(context, [file], :cache_hit, compiler: fixture_compiler(file))
+             load(context, [file], :cache_hit, compiler: compile)
 
     compiler = fn _files, _dir, _opts -> {:error, "must not recompile a valid cache hit"} end
 
@@ -122,23 +128,16 @@ defmodule Minga.Extension.CompileCacheTest do
     assert {:error, ownership_error} = load(context, [file], :second_owner, compiler: compiler)
     assert ownership_error =~ "module_owned_by_source"
     assert module.marker() == :v1
-  end
 
-  test "a corrupt cache artifact recompiles through the same admission path", context do
-    module = unique_module("Corrupt")
-    file = write_module(context.root, module, ":good")
-
-    compiler = fixture_compiler(file)
-    assert {:ok, %{source: :compiled}} = load(context, [file], :corrupt, compiler: compiler)
     [beam_path] = Path.wildcard(Path.join(context.cache, "**/*.beam"))
     bytecode = File.read!(beam_path)
     File.write!(beam_path, "not a beam")
 
     assert {:ok, %{source: :compiled, modules: [^module]}} =
-             load(context, [file], :corrupt, compiler: compiler)
+             load(context, [file], :cache_hit, compiler: compile)
 
     assert File.read!(beam_path) == bytecode
-    assert module.marker() == :good
+    assert module.marker() == :v1
   end
 
   test "invalid cache layouts force recompilation without following symlinks", context do
@@ -524,52 +523,29 @@ defmodule Minga.Extension.CompileCacheTest do
     assert_commit_failure_rollback(context, :disabled, :generation_failed)
   end
 
-  test "cache-disabled compilation is still isolated and creates no artifacts", context do
-    module = unique_module("NoCache")
-    file = Path.join(context.root, "pid.ex")
+  test "a compiler deadline reports a timeout without loading the candidate", context do
+    module = unique_module("CompilerDeadline")
+    file = Path.join(context.root, "deadline.ex")
 
     File.write!(file, """
-    defmodule #{inspect(module)} do
-      @compiler_os_pid System.pid()
-      def compiler_os_pid, do: @compiler_os_pid
+    receive do
+    after
+      :infinity -> :ok
     end
-    """)
-
-    assert {:ok, %{modules: [^module], source: :compiled}} =
-             load(context, [file], :no_cache, enabled: false)
-
-    refute module.compiler_os_pid() == System.pid()
-    refute File.exists?(context.cache)
-  end
-
-  test "compiler timeout stops the standalone BEAM and its OS descendants", context do
-    module = unique_module("CompilerTimeoutDescendants")
-    file = Path.join(context.root, "timeout_descendants.ex")
-    signal = ProcessTreeSignal.open!(context.root)
-
-    # The compiler BEAM, its compile-time shell and the shell's background sleep (a grandchild of the shell) all hold
-    # the signal open, so it closes only when every one of them is dead.
-    File.write!(file, """
-    signal = File.open!(#{inspect(signal.path)}, [:write, :binary])
-    IO.binwrite(signal, "compiler \#{System.pid()}\\n")
-    System.cmd("sh", ["-c", #{inspect(ProcessTreeSignal.shell_open(signal) <> "; sleep 300 & echo ready >&9; wait")}])
     defmodule #{inspect(module)}, do: def(marker, do: :never_loaded)
     """)
 
+    # Startup need not finish before the deadline. The output-limit test witnesses the full process tree's cleanup.
     assert {:error, "isolated compiler timed out"} =
-             load(context, [file], :compiler_timeout_descendants,
+             load(context, [file], :compiler_deadline,
                enabled: false,
-               subprocess_timeout: 2_500
+               subprocess_timeout: 100
              )
 
-    assert ["compiler " <> compiler_pid, "ready", ""] =
-             signal |> ProcessTreeSignal.await_closed() |> String.split("\n")
-
-    refute compiler_pid == System.pid()
     refute Code.ensure_loaded?(module)
   end
 
-  test "compiler output limit kills a noisy blocked worker and removes every temporary artifact",
+  test "compiler output limit kills the standalone BEAM and its descendants and removes temporary artifacts",
        context do
     module = unique_module("CompilerOutputLimit")
     file = Path.join(context.root, "output_limit.ex")
@@ -577,14 +553,23 @@ defmodule Minga.Extension.CompileCacheTest do
     snapshot_root = Path.join(context.root, "output-limit-snapshots")
     File.mkdir_p!(snapshot_root)
 
-    # The compiler BEAM holds the signal open, so it closes only when that BEAM is dead.
+    # Publish readiness before producing output. The compiler, shell, and background child all hold the FIFO open.
+    shell = """
+    #{ProcessTreeSignal.shell_open(signal)}
+    sleep 300 &
+    echo ready >&9
+    i=0
+    while [ "$i" -lt 80 ]; do
+      echo '#{String.duplicate("x", 1024)}'
+      i=$((i + 1))
+    done
+    wait
+    """
+
     File.write!(file, """
-    _signal = File.open!(#{inspect(signal.path)}, [:write, :binary])
-    IO.write(:stdio, String.duplicate("x", 80 * 1024))
-    receive do
-    after
-      :infinity -> :ok
-    end
+    signal = File.open!(#{inspect(signal.path)}, [:write, :binary])
+    IO.binwrite(signal, "compiler \#{System.pid()}\\n")
+    System.cmd("sh", ["-c", #{inspect(shell)}], into: IO.stream(:stdio, :line))
     defmodule #{inspect(module)}, do: def(marker, do: :never_loaded)
     """)
 
@@ -594,7 +579,10 @@ defmodule Minga.Extension.CompileCacheTest do
                subprocess_timeout: wait_timeout()
              )
 
-    assert ProcessTreeSignal.await_closed(signal) == ""
+    assert ["compiler " <> compiler_pid, "ready", ""] =
+             signal |> ProcessTreeSignal.await_closed() |> String.split("\n")
+
+    refute compiler_pid == System.pid()
     refute Code.ensure_loaded?(module)
     assert File.ls!(snapshot_root) == []
     assert Path.wildcard(Path.join(context.cache, "**/*.beam")) == []
