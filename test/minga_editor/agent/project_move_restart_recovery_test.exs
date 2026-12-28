@@ -2014,7 +2014,8 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
         |> Conversations.update(id_b5, &Conversation.refresh_session_pid(&1, old_b5, new_b5))
         |> ProjectMove.session_restarted(id_b5, old_b5, new_b5)
 
-      assert_receive {:working_folder_blocked, _rec_b5}
+      assert_receive {:working_folder_blocked, rec_b5}
+      stop_blocked_peer_on_exit(new_b5, rec_b5)
 
       stopped_b5 =
         dispatch_editor_event(
@@ -2081,7 +2082,8 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
         |> Conversations.update(id_b6, &Conversation.refresh_session_pid(&1, old_b6, new_b6))
         |> ProjectMove.session_restarted(id_b6, old_b6, new_b6)
 
-      assert_receive {:working_folder_blocked, _rec_b6}
+      assert_receive {:working_folder_blocked, rec_b6}
+      stop_blocked_peer_on_exit(new_b6, rec_b6)
 
       {_ref, ^id_b6, mon_b6, _src, ^target_b6, :pending} =
         {ref_b6, id_b6, elem(restarting_b6.agent_connection.scratch_transfer_watches[ref_b6], 1),
@@ -2374,7 +2376,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
          %{tmp_dir: dir} do
       workers = start_supervised!(Task.Supervisor)
 
-      run_two_watches_case = fn tag, move_a_files?, move_b_files?, finish_order ->
+      run_two_watches_case = fn tag, move_a_files?, move_b_files?, finish_orders ->
         id = "session-two-watches-" <> tag
         scratch_dir = Path.join(dir, tag <> "-scratch")
         File.mkdir!(scratch_dir)
@@ -2434,52 +2436,65 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
           {:project_move_event,
            {:moved, attempt_b, id, canon_b, :tool, {:ok, canon_b, false, move_b_files?}}}
 
-        {first_result, second_result, first_root} =
-          case finish_order do
-            :a_then_b -> {moved_a, moved_b, canon_a}
-            :b_then_a -> {moved_b, moved_a, canon_b}
-          end
+        outcomes =
+          finish_orders
+          |> Enum.with_index()
+          |> Enum.map(fn {finish_order, index} ->
+            # Both replies start from the same stopped history, but project registrations must not cross replays.
+            replay =
+              if index == 0 do
+                stopped
+              else
+                project_server = recovery_state(dir).interaction.project_server
+                %{stopped | interaction: %{stopped.interaction | project_server: project_server}}
+              end
 
-        first_done = dispatch_editor_event(stopped, first_result)
-        assert {:ok, %{project_root: ^first_root}} = Conversations.fetch(first_done, id)
+            {first_result, second_result, first_root} =
+              case finish_order do
+                :a_then_b -> {moved_a, moved_b, canon_a}
+                :b_then_a -> {moved_b, moved_a, canon_b}
+              end
 
-        second_done = dispatch_editor_event(first_done, second_result)
-        assert {:ok, %{project_root: ^canon_b}} = Conversations.fetch(second_done, id)
-        assert second_done.agent_connection.scratch_transfer_watches == %{}
-        refute Map.has_key?(second_done.agent_connection.project_move_attempt_seqs, ref_a)
+            first_done = dispatch_editor_event(replay, first_result)
+            assert {:ok, %{project_root: ^first_root}} = Conversations.fetch(first_done, id)
 
-        assert MingaEditor.RenderModel.UI.NotificationsBuilder.build(
-                 second_done.feedback.notifications
-               ).items == []
+            second_done = dispatch_editor_event(first_done, second_result)
+            assert {:ok, %{project_root: ^canon_b}} = Conversations.fetch(second_done, id)
+            assert second_done.agent_connection.scratch_transfer_watches == %{}
+            refute Map.has_key?(second_done.agent_connection.project_move_attempt_seqs, ref_a)
 
-        {canon_a, canon_b, first_done, second_done}
+            assert MingaEditor.RenderModel.UI.NotificationsBuilder.build(
+                     second_done.feedback.notifications
+                   ).items == []
+
+            {first_done, second_done}
+          end)
+
+        {canon_a, canon_b, outcomes}
       end
 
-      # Order 1: A arrives first (commits A), then B arrives second (MUST still commit B!).
-      {canon_1a, canon_1b, first_1, second_1} =
-        run_two_watches_case.("order1", true, false, :a_then_b)
+      {canon_a, canon_b, [{first_1, second_1}, {first_2a, second_2a}]} =
+        run_two_watches_case.("scratch-first", true, false, [:a_then_b, :b_then_a])
 
+      # A arrives first, then B's newer completion still commits B.
       assert first_1.shell_runtime.state.notice.message =~ "Moved chat and scratch files to"
-      assert first_1.shell_runtime.state.notice.message =~ UserPaths.collapse_home(canon_1a)
+      assert first_1.shell_runtime.state.notice.message =~ UserPaths.collapse_home(canon_a)
 
       assert second_1.shell_runtime.state.notice.message ==
-               "Moved chat to #{UserPaths.collapse_home(canon_1b)}."
+               "Moved chat to #{UserPaths.collapse_home(canon_b)}."
 
-      # Order 2a: B arrives first (commits B), then A (move_files?: true) arrives stale.
-      {canon_2a, canon_2b, first_2a, second_2a} =
-        run_two_watches_case.("order2-scratch", true, false, :b_then_a)
-
+      # B arrives first, then A's stale completion still reports its scratch transfer.
       assert first_2a.shell_runtime.state.notice.message ==
-               "Moved chat to #{UserPaths.collapse_home(canon_2b)}."
+               "Moved chat to #{UserPaths.collapse_home(canon_b)}."
 
       assert second_2a.shell_runtime.state.notice.message ==
-               "Moved scratch files to #{UserPaths.collapse_home(canon_2a)}; chat remains in #{UserPaths.collapse_home(canon_2b)}."
+               "Moved scratch files to #{UserPaths.collapse_home(canon_a)}; chat remains in #{UserPaths.collapse_home(canon_b)}."
 
       refute second_2a.shell_runtime.state.notice.message =~ "Moved chat"
 
-      # Order 2b: B arrives first (commits B), then A (move_files?: false, chat-only) arrives stale.
-      {canon_3a, canon_3b, first_2b, second_2b} =
-        run_two_watches_case.("order2-chatonly", false, true, :b_then_a)
+      # B arrives first, then A's stale chat-only completion must not claim it moved scratch.
+      {canon_3a, canon_3b, [{first_2b, second_2b}]} =
+        run_two_watches_case.("chat-only-first", false, true, [:b_then_a])
 
       assert first_2b.shell_runtime.state.notice.message =~ "Moved chat and scratch files to"
       assert first_2b.shell_runtime.state.notice.message =~ UserPaths.collapse_home(canon_3b)
