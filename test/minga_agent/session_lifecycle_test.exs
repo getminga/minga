@@ -278,7 +278,7 @@ defmodule MingaAgent.SessionLifecycleTest do
 
       send(session, {:timeout, initial_timer, :idle_gc})
       assert Session.status(session) == :plan
-      refute_receive {:DOWN, ^ref, :process, ^session, :normal}, 50
+      refute_received {:DOWN, ^ref, :process, ^session, :normal}
 
       send_provider_event(session, %Event.AgentEnd{usage: nil})
 
@@ -327,7 +327,7 @@ defmodule MingaAgent.SessionLifecycleTest do
 
       send(session, {:timeout, stale_timer, :idle_gc})
       assert Session.status(session) == :plan
-      refute_receive {:DOWN, ^ref, :process, ^session, :normal}, 50
+      refute_received {:DOWN, ^ref, :process, ^session, :normal}
     end
 
     test "stale idle GC messages are ignored after a client reconnects" do
@@ -368,7 +368,7 @@ defmodule MingaAgent.SessionLifecycleTest do
 
       assert state.persistence.timer != nil
       assert state.persistence.retry_count == 1
-      refute_receive {:DOWN, ^ref, :process, ^session, _}, 50
+      refute_received {:DOWN, ^ref, :process, ^session, _}
     end
 
     @tag :tmp_dir
@@ -392,7 +392,7 @@ defmodule MingaAgent.SessionLifecycleTest do
       assert is_reference(reclaim_timer(session))
       assert Session.status(session) == :idle
       assert is_pid(Session.get_provider(session))
-      refute_receive {:DOWN, ^ref, :process, ^session, _}, 50
+      refute_received {:DOWN, ^ref, :process, ^session, _}
     end
   end
 
@@ -442,7 +442,7 @@ defmodule MingaAgent.SessionLifecycleTest do
       assert message =~ "Plan mode"
       assert message =~ "write_file"
       assert message =~ "/exec"
-      refute_receive {:write_callback_called, _args}, 20
+      refute_received {:write_callback_called, _args}
 
       assert Enum.any?(Session.messages(session), fn
                {:system, text, :info} -> text == message

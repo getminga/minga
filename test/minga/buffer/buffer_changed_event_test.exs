@@ -91,7 +91,8 @@ defmodule Minga.Buffer.BufferChangedEventTest do
                        Application.fetch_env!(:ex_unit, :assert_receive_timeout),
                        "#{name} did not publish its change"
 
-        refute_receive {:minga_event, :buffer_changed, %BufferChangedEvent{buffer: ^buf}}, 50
+        # sync_revision replies after the buffer handles its deferred broadcasts for the replacement.
+        refute_received {:minga_event, :buffer_changed, %BufferChangedEvent{buffer: ^buf}}
       end
     end
 
@@ -702,14 +703,13 @@ defmodule Minga.Buffer.BufferChangedEventTest do
 
       assert :ok = BufferProcess.replace_content(buf, "one!\ntwo", :lsp)
 
-      refute_receive {:minga_event, :buffer_changed, %BufferChangedEvent{buffer: ^buf}}, 100
-
       assert %{changes: {:ok, []}, change_sequence: ^sequence} =
                BufferProcess.renderer_consume(buf)
 
       assert {:ok, []} = BufferProcess.consume_edit_deltas(buf, :lsp)
       assert BufferProcess.changes_since(buf, sequence) == {:ok, sequence, []}
       assert BufferProcess.version(buf) == version
+      refute_received {:minga_event, :buffer_changed, %BufferChangedEvent{buffer: ^buf}}
 
       # The undo history holds only the real edit.
       assert :ok = BufferProcess.undo(buf)
@@ -750,7 +750,7 @@ defmodule Minga.Buffer.BufferChangedEventTest do
                             } = delta
                         }}
 
-        refute_receive {:minga_event, :buffer_changed, %BufferChangedEvent{buffer: ^buf}}, 50
+        refute_received {:minga_event, :buffer_changed, %BufferChangedEvent{buffer: ^buf}}
 
         # Consumers follow it as an edit; nothing makes them read the whole text again.
         assert %{changes: {:ok, [^delta]}, change_sequence: ^sequence} =
