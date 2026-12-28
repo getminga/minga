@@ -134,8 +134,8 @@ defmodule MingaAgent.RemoteAPI.ToolManagerSubscriberTest do
     assert Enum.map(entries, & &1.name) == [:gopls, :pyright]
 
     # Subscriber crash cleans up the :tool_manager_changed subscription.
-    RemoteAPI.unsubscribe_tool_manager(sub)
     mon1 = Process.monitor(sub.pid)
+    RemoteAPI.unsubscribe_tool_manager(sub)
     assert_receive {:DOWN, ^mon1, :process, _, :normal}
 
     {client, client_ref} =
