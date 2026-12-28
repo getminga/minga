@@ -89,15 +89,16 @@ defmodule Minga.Extension.HexIsolatedInstallTest do
   end
 
   test "refuses a reported build that would shadow a host module and adds no code path", %{
-    root: root,
-    install_dir: install_dir
+    root: root
   } do
+    install_dir = Path.join(root, ~s(install with 'single' and "double" quotes))
     app = :"hex_iso_shadow_#{System.unique_integer([:positive])}"
     deps = [{app, ">= 0.0.0", hex: Atom.to_string(app)}]
     project_dir = HexIsolatedInstall.project_dir(install_dir, deps)
     ebin = Path.join([project_dir, "_build", "dev", "lib", Atom.to_string(app), "ebin"])
     File.mkdir_p!(ebin)
     File.write!(Path.join(ebin, "Elixir.Minga.UserPaths.beam"), "")
+    on_exit(fn -> Code.delete_path(ebin) end)
     host_beam = :code.which(Minga.UserPaths)
 
     assert {:error, message} =

@@ -151,6 +151,7 @@ defmodule Minga.Extension.HexIsolatedInstallUnitTest do
 
       File.mkdir_p!(sibling_ebin)
       record(admitted, [sibling_ebin, ebin])
+      on_exit(fn -> Enum.each([sibling_ebin, ebin], &Code.delete_path/1) end)
       host_beam = :code.which(Minga.UserPaths)
 
       assert {:error, message} = HexIsolatedInstall.admit_cached(deps, [app], install_dir: dir)
