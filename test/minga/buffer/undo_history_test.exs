@@ -719,34 +719,25 @@ defmodule Minga.Buffer.UndoHistoryTest do
       assert work < 12 * byte_size(block), "#{work} reductions for #{byte_size(block)} bytes"
     end
 
-    # Compare reductions over a tenfold increase in steps. The bound allows the tree's log
-    # factor but rejects quadratic growth.
-    test "recording repeated Minga rewrites stays linear as tombstones pile up" do
-      {small, prefix} =
-        work(fn -> minga_rewrites(world("let x = foo;\n", shadow: false), 1..300) end)
-
-      {tail, world} = work(fn -> minga_rewrites(prefix, 301..3_000) end)
-
-      assert text(world) == "let x = w3000;\n"
-      assert small + tail < 30 * small
-    end
-
-    # The cascade a held press could repeat: one task rewrites the same word T times and you retype one letter inside
-    # the newest rewrite, so every rewrite is held through the next; the press reverts only an unrelated rename. The
-    # walks stay at two whatever T is (the held steps leave the set once), and a closure stops at the first held step,
-    # so the work for 10T stays linear, not walks times a quadratic chain.
-    test "a press over a held cascade of rewrites stays linear in its walks and its work" do
-      prefix =
+    # Both measurements use the same tenfold increase in rewrites so we only build the history once.
+    # Retyping a letter in the newest rewrite holds the whole cascade; the press can revert only the unrelated rename.
+    test "recording a rewrite cascade and pressing undo while it is held stay linear" do
+      original =
         world("let x = foo; y = bar;\n", shadow: false)
         |> edit({:minga, "task-1", "s0"}, 17, 3, "BAR")
-        |> minga_rewrites(1..300)
 
-      {small_rounds, small, _text} = press_held_cascade(prefix)
-      {large_rounds, large, text} = prefix |> minga_rewrites(301..3_000) |> press_held_cascade()
+      {small_recording, prefix} = work(fn -> minga_rewrites(original, 1..300) end)
+      {recording_tail, world} = work(fn -> minga_rewrites(prefix, 301..3_000) end)
+
+      assert text(world) == "let x = w3000; y = BAR;\n"
+      assert small_recording + recording_tail < 30 * small_recording
+
+      {small_rounds, small_press, _text} = press_held_cascade(prefix)
+      {large_rounds, large_press, text} = press_held_cascade(world)
 
       assert text == "let x = wQ000; y = bar;\n"
       assert large_rounds < 10 * small_rounds
-      assert large < 30 * small
+      assert large_press < 30 * small_press
     end
 
     test "repeated retypes over a word Minga replaced stay linear" do

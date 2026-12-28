@@ -19,7 +19,8 @@ permissions:
 jobs:
   run:
     name: Run tests
-    runs-on: ubuntu-latest
+    # Match the producer in ci.yml: the test artifact includes native dependencies.
+    runs-on: ubuntu-26.04
     env:
       MIX_ENV: test
     steps:
@@ -30,21 +31,12 @@ jobs:
         with:
           version-file: .tool-versions
           version-type: strict
-      - name: Identify Linux dependency cache platform
+      - name: Identify the highlight and Lean cache platform
+        if: inputs.lane == 'highlight' || inputs.lane == 'isolated'
         id: linux-deps-platform
         run: |
           . /etc/os-release
           printf 'image=%s-%s\n' "$ID" "$VERSION_ID" >> "$GITHUB_OUTPUT"
-      - name: Restore compiled Linux test dependencies
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            deps
-            _build/test/lib
-          key: beam-test-deps-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('.tool-versions', 'mix.exs', 'mix.lock', 'config/**/*.exs') }}
-      - run: mix deps.get
-      - name: Load or compile test dependencies
-        run: mix deps.loadpaths
       - uses: actions/download-artifact@v4
         with:
           name: elixir-test-build
