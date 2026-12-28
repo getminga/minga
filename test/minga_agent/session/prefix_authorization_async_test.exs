@@ -931,9 +931,11 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
 
     assert Enum.map(results, & &1.metadata.is_error) == [false, true, true]
 
-    refute_receive {:agent_event, ^session, {:tool_ended, %Event.ToolEnd{name: "blocked_write"}}},
-                   100
+    # Abort joins Native's request and tool workers. A Session call then drains any final
+    # events Native sent while handling the abort before we check the subscriber mailbox.
+    assert :idle = Session.status(session)
 
+    refute_received {:agent_event, ^session, {:tool_ended, %Event.ToolEnd{name: "blocked_write"}}}
     refute_received {:agent_event, ^session, {:tool_ended, %Event.ToolEnd{name: "later_write"}}}
 
     assert File.read!(target(context)) == "written\n"
