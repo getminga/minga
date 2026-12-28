@@ -277,9 +277,10 @@ defmodule Minga.Extension.CompileCacheTest do
   test "hostile BEAM metadata is rejected before admission or loading", context do
     module = unique_module("HostileMetadata")
     file = write_module(context.root, module, ":hostile_metadata")
+    compile_fixture = fixture_compiler(file)
 
     compiler = fn files, staging, opts ->
-      with {:ok, report} <- Minga.Extension.IsolatedCompiler.compile(files, staging, opts) do
+      with {:ok, report} <- compile_fixture.(files, staging, opts) do
         [beam] = Path.wildcard(Path.join(staging, "*.beam"))
         File.write!(beam, corrupt_beam_chunk(File.read!(beam), "Attr"))
         {:ok, report}
@@ -302,8 +303,10 @@ defmodule Minga.Extension.CompileCacheTest do
       "defmodule #{inspect(module)}, do: def(marker, do: #{inspect(Enum.to_list(1..100))})"
     )
 
+    compile_fixture = fixture_compiler(file)
+
     compiler = fn files, staging, opts ->
-      with {:ok, report} <- Minga.Extension.IsolatedCompiler.compile(files, staging, opts) do
+      with {:ok, report} <- compile_fixture.(files, staging, opts) do
         [beam] = Path.wildcard(Path.join(staging, "*.beam"))
         File.write!(beam, replace_chunk_prefix(File.read!(beam), "LitT", <<4_294_967_295::32>>))
         {:ok, report}
@@ -334,8 +337,10 @@ defmodule Minga.Extension.CompileCacheTest do
           "LitT" -> compressed_literal_table(encoded_atoms)
         end
 
+      compile_fixture = fixture_compiler(file)
+
       compiler = fn files, staging, opts ->
-        with {:ok, report} <- Minga.Extension.IsolatedCompiler.compile(files, staging, opts) do
+        with {:ok, report} <- compile_fixture.(files, staging, opts) do
           [beam] = Path.wildcard(Path.join(staging, "*.beam"))
           File.write!(beam, replace_beam_chunk(File.read!(beam), chunk_id, replacement))
           {:ok, report}
@@ -365,9 +370,10 @@ defmodule Minga.Extension.CompileCacheTest do
       file = write_module(context.root, module, ":compressed_size")
       encoded = <<109, byte_size(payload)::unsigned-big-32, payload::binary>>
       replacement = compressed_etf(encoded, declared)
+      compile_fixture = fixture_compiler(file)
 
       compiler = fn files, staging, opts ->
-        with {:ok, report} <- Minga.Extension.IsolatedCompiler.compile(files, staging, opts) do
+        with {:ok, report} <- compile_fixture.(files, staging, opts) do
           [beam] = Path.wildcard(Path.join(staging, "*.beam"))
           File.write!(beam, replace_beam_chunk(File.read!(beam), "Attr", replacement))
           {:ok, report}
@@ -397,9 +403,10 @@ defmodule Minga.Extension.CompileCacheTest do
     Enum.each(cases, fn {kind, replacement, expected} ->
       module = unique_module("CompressedBoundary#{kind}")
       file = write_module(context.root, module, ":compressed_boundary")
+      compile_fixture = fixture_compiler(file)
 
       compiler = fn files, staging, opts ->
-        with {:ok, report} <- Minga.Extension.IsolatedCompiler.compile(files, staging, opts) do
+        with {:ok, report} <- compile_fixture.(files, staging, opts) do
           [beam] = Path.wildcard(Path.join(staging, "*.beam"))
           File.write!(beam, replace_beam_chunk(File.read!(beam), "Attr", replacement))
           {:ok, report}
