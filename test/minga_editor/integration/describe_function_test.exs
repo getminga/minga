@@ -28,7 +28,7 @@ defmodule MingaEditor.Integration.DescribeFunctionTest do
     assert Registry.lookup(name, :count_nonblank) == :error
   end
 
-  test "mouse activation keeps both content rows distinct after a refresh and opens one page" do
+  test "mouse activation keeps both content rows distinct across refreshes and opens one page" do
     pages =
       for id <- @content_ids do
         ctx = start_editor("source")
