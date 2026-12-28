@@ -175,49 +175,22 @@ defmodule Minga.Tool.Manager do
   @doc "Returns the current `{epoch, rev}` version in `O(1)` via `:ets.lookup_element/4`, or `nil` if unavailable."
   @spec version(table()) :: version() | nil
   def version(table \\ @table) do
-    :ets.lookup_element(table, :version, 2, nil)
+    :ets.lookup_element(table, :snapshot, 2, nil)
   rescue
     ArgumentError -> nil
   end
 
   @doc """
-  Returns a consistent `{{epoch, rev}, entries}` snapshot of installed tools and valid cached updates sorted by tool name, or `nil` if unavailable.
+  Returns the atomic `{{epoch, rev}, entries}` snapshot of installed tools and valid cached updates sorted by tool name, or `nil` if unavailable.
   """
   @spec snapshot(table()) :: {version(), [tool_entry()]} | nil
   def snapshot(table \\ @table) do
-    read_consistent_snapshot(table, 8)
+    case :ets.lookup(table, :snapshot) do
+      [{:snapshot, version, entries}] -> {version, entries}
+      [] -> nil
+    end
   rescue
     ArgumentError -> nil
-  end
-
-  @spec read_consistent_snapshot(table(), non_neg_integer()) ::
-          {version(), [tool_entry()]} | nil
-  defp read_consistent_snapshot(_table, 0), do: nil
-
-  defp read_consistent_snapshot(table, attempts_left) do
-    case version(table) do
-      nil ->
-        nil
-
-      v1 ->
-        entries =
-          table
-          |> all_installed()
-          |> Enum.map(fn %Installation{name: name} = inst ->
-            %{
-              name: name,
-              installation: inst,
-              available_update: available_update(name, table)
-            }
-          end)
-          |> Enum.sort_by(& &1.name)
-
-        case version(table) do
-          ^v1 -> {v1, entries}
-          nil -> nil
-          _changed -> read_consistent_snapshot(table, attempts_left - 1)
-        end
-    end
   end
 
   @doc "Returns true if a tool is installed."
@@ -374,10 +347,10 @@ defmodule Minga.Tool.Manager do
     dir = Keyword.get(opts, :tools_dir, tools_dir())
     File.mkdir_p!(Path.join(dir, "bin"))
 
-    # Scan existing installations on startup before publishing initial version
+    # Scan existing installations on startup before publishing initial atomic snapshot.
     scan_installed(table, dir)
     epoch = new_epoch()
-    :ets.insert(table, {:version, {epoch, 1}})
+    :ets.insert(table, {:snapshot, {epoch, 1}, build_snapshot_entries(table)})
 
     # Linked, so update lookups stop when the Manager stops.
     {:ok, update_supervisor} = Task.Supervisor.start_link()
@@ -977,7 +950,7 @@ defmodule Minga.Tool.Manager do
   @spec start_install_task(Recipe.t(), State.t()) :: State.t()
   defp start_install_task(recipe, state) do
     name = recipe.name
-    state = bump_version(state)
+    state = state |> forget_update(name) |> bump_version()
     broadcast(state, :tool_install_started, %{name: name})
     log_message(state, "Installing #{recipe.label}...")
 
@@ -1023,8 +996,6 @@ defmodule Minga.Tool.Manager do
             {:error, reason}
         end
       end)
-
-    state = forget_update(state, name)
 
     %{
       state
@@ -1241,8 +1212,23 @@ defmodule Minga.Tool.Manager do
   @spec bump_version(State.t()) :: State.t()
   defp bump_version(%State{} = state) do
     rev = state.rev + 1
-    :ets.insert(state.table, {:version, {state.epoch, rev}})
+    entries = build_snapshot_entries(state.table)
+    :ets.insert(state.table, {:snapshot, {state.epoch, rev}, entries})
     %{state | rev: rev}
+  end
+
+  @spec build_snapshot_entries(table()) :: [tool_entry()]
+  defp build_snapshot_entries(table) do
+    table
+    |> all_installed()
+    |> Enum.map(fn %Installation{name: name} = inst ->
+      %{
+        name: name,
+        installation: inst,
+        available_update: available_update(name, table)
+      }
+    end)
+    |> Enum.sort_by(& &1.name)
   end
 
   @spec new_epoch() :: pos_integer()

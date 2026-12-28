@@ -234,8 +234,14 @@ defmodule MingaAgent.RemoteAPI.ToolManagerSubscriberTest do
 
     epoch = 42
     t1 = inst.(:pyright, "1.0.0")
-    :ets.insert(table, {:version, {epoch, 1}})
-    :ets.insert(table, {:pyright, t1})
+    entry = fn i -> %{name: i.name, installation: i, available_update: nil} end
+
+    put_snapshot = fn rev, items ->
+      sorted = Enum.sort_by(items, & &1.name)
+      :ets.insert(table, {:snapshot, {epoch, rev}, sorted})
+    end
+
+    put_snapshot.(1, [entry.(t1)])
 
     assert {:ok, %{ref: ref} = sub, {^epoch, 1, [%{name: :pyright, installation: ^t1}]}} =
              RemoteAPI.subscribe_tool_manager(self(),
@@ -248,17 +254,14 @@ defmodule MingaAgent.RemoteAPI.ToolManagerSubscriberTest do
 
     # First mutation uses single credit slot.
     t2 = inst.(:gopls, "0.18.0")
-    :ets.insert(table, {:gopls, t2})
-    :ets.insert(table, {:version, {epoch, 2}})
+    put_snapshot.(2, [entry.(t1), entry.(t2)])
     Events.broadcast(:tool_install_complete, %{name: :gopls, version: "0.18.0"}, events)
     assert_receive {:remote_tool_manager_delta, ^ref, {^epoch, 2, [%{name: :gopls}], []}}
 
     # While rev 2 is unacked, add :ruff and remove :pyright; both coalesce into one delta.
     hook = HandledObserver.observe(sub.pid)
     t3 = inst.(:ruff, "0.9.0")
-    :ets.insert(table, {:ruff, t3})
-    :ets.delete(table, :pyright)
-    :ets.insert(table, {:version, {epoch, 3}})
+    put_snapshot.(3, [entry.(t2), entry.(t3)])
     Events.broadcast(:tool_install_complete, %{name: :ruff, version: "0.9.0"}, events)
     assert_receive {:handled, _, {:minga_event, :tool_install_complete, %{name: :ruff}}, _}
     HandledObserver.unobserve(sub.pid, hook)
@@ -270,13 +273,23 @@ defmodule MingaAgent.RemoteAPI.ToolManagerSubscriberTest do
     assert :ok = RemoteAPI.ack_tool_manager(sub, epoch, 3)
 
     # Dirty-threshold overflow (> 2) falls back to full snapshot.
-    :ets.insert(table, {:clangd, inst.(:clangd, "19.0.0")})
-    :ets.insert(table, {:rust_analyzer, inst.(:rust_analyzer, "2026.1.0")})
-    :ets.insert(table, {:elixir_ls, inst.(:elixir_ls, "0.24.0")})
-    :ets.insert(table, {:version, {epoch, 4}})
+    put_snapshot.(4, [
+      entry.(t2),
+      entry.(t3),
+      entry.(inst.(:clangd, "19.0.0")),
+      entry.(inst.(:rust_analyzer, "2026.1.0")),
+      entry.(inst.(:elixir_ls, "0.24.0"))
+    ])
+
     Events.broadcast(:tool_install_complete, %{name: :elixir_ls, version: "0.24.0"}, events)
 
     assert_receive {:remote_tool_manager_snapshot, ^ref, {^epoch, 4, entries}}
     assert Enum.map(entries, & &1.name) == [:clangd, :elixir_ls, :gopls, :ruff, :rust_analyzer]
+  end
+
+  test "reads atomic single-row snapshot matching version/1 on real Manager table", ctx do
+    assert {{epoch, 1}, []} = Manager.snapshot(ctx.table)
+    assert [{:snapshot, {^epoch, 1}, []}] = :ets.lookup(ctx.table, :snapshot)
+    assert {^epoch, 1} = Manager.version(ctx.table)
   end
 end

@@ -199,4 +199,63 @@ defmodule MingaAgent.RemoteAPI.DiagnosticsSubscriberTest do
     assert_receive {:DOWN, ^mon2, :process, _, :normal}
     assert Registry.lookup(events, :diagnostics_updated) == []
   end
+
+  test "returns :unavailable without crashing when Diagnostics stops mid-stream", ctx do
+    alias MingaAgent.RemoteAPI.DiagnosticsSubscriber
+
+    u1 = "file:///proj/a.ex"
+    d1 = make_diag("d1")
+    :ok = Diagnostics.publish(ctx.server, :checker, u1, [d1])
+
+    missing_server = :"diag_missing_#{System.unique_integer([:positive])}"
+    adapter_state = %{server: missing_server, uri_prefix: nil, events_registry: ctx.events}
+    baseline = %{epoch: 1, rev: 1, data: %{u1 => [d1]}}
+
+    assert :unavailable =
+             DiagnosticsSubscriber.diff_or_delta(baseline, MapSet.new([u1]), adapter_state)
+
+    assert nil == DiagnosticsSubscriber.snapshot(adapter_state, :manual)
+
+    # Dirty snapshot distinguishes present vs cleared URIs atomically with version.
+    assert {{epoch, rev}, [{^u1, [^d1]}, {"file:///proj/none.ex", :deleted}]} =
+             Diagnostics.dirty_snapshot(ctx.server, [u1, "file:///proj/none.ex"])
+
+    assert {^epoch, ^rev} = Diagnostics.version(ctx.server)
+
+    # Also verify a live relay survives a server disappearance on event wakeup.
+    temp_server = :"diag_stop_#{System.unique_integer([:positive])}"
+    {:ok, temp_pid} = Diagnostics.start_link(name: temp_server, events_registry: ctx.events)
+    :ok = Diagnostics.publish(temp_server, :checker, u1, [d1])
+    {temp_epoch, temp_rev} = Diagnostics.version(temp_server)
+
+    assert {:ok, %{ref: ref} = sub, {^temp_epoch, ^temp_rev, [{^u1, [^d1]}]}} =
+             RemoteAPI.subscribe_diagnostics(self(),
+               server: temp_server,
+               events_registry: ctx.events
+             )
+
+    on_exit(fn -> RemoteAPI.unsubscribe_diagnostics(sub) end)
+
+    mon = Process.monitor(temp_pid)
+    :ok = GenServer.stop(temp_pid)
+    assert_receive {:DOWN, ^mon, :process, ^temp_pid, :normal}
+
+    Events.broadcast(
+      :diagnostics_updated,
+      %DiagnosticsUpdatedEvent{uri: u1, source: :checker},
+      ctx.events
+    )
+
+    Call.state(sub.pid)
+    assert Process.alive?(sub.pid)
+    refute_received {:remote_diagnostics_delta, ^ref, _}
+
+    start_supervised!({Diagnostics, name: temp_server, events_registry: ctx.events},
+      id: {:diag_restarted, System.unique_integer([:positive])}
+    )
+
+    :ok = Diagnostics.publish(temp_server, :checker, u1, [d1])
+    assert_receive {:remote_diagnostics_snapshot, ^ref, {epoch2, _rev2, [{^u1, [^d1]}]}}
+    assert epoch2 != temp_epoch
+  end
 end

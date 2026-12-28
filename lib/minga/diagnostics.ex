@@ -381,39 +381,30 @@ defmodule Minga.Diagnostics do
   end
 
   @doc """
-  Returns a consistent `{version(), [{uri(), [Diagnostic.t()]}]}` snapshot for all URIs under `uri_prefix` (or all URIs when `nil`), read lock-free from ETS with bounded retry and a single GenServer fallback under heavy concurrent writes.
+  Returns an atomic `{version(), [{uri(), [Diagnostic.t()]}]}` snapshot for all URIs under `uri_prefix` (or all URIs when `nil`), serialized through the owner GenServer so the version and payload can never tear.
 
-  Returns `nil` when the store is unavailable.
+  Returns `nil` when the store is unavailable. Local render paths continue to use lock-free `version/1`, `revision/2`, `on_line/3`, and `changed_since/3`.
   """
   @spec snapshot_prefix(GenServer.server(), uri() | nil) ::
           {version(), [{uri(), [Diagnostic.t()]}]} | nil
   def snapshot_prefix(server \\ __MODULE__, uri_prefix \\ nil)
       when is_binary(uri_prefix) or is_nil(uri_prefix) do
-    read_consistent_snapshot_prefix(server, uri_prefix, 8)
+    GenServer.call(server, {:snapshot_prefix, uri_prefix})
   catch
     :exit, _reason -> nil
   end
 
-  @spec read_consistent_snapshot_prefix(GenServer.server(), uri() | nil, non_neg_integer()) ::
-          {version(), [{uri(), [Diagnostic.t()]}]} | nil
-  defp read_consistent_snapshot_prefix(server, uri_prefix, 0) do
-    GenServer.call(server, {:snapshot_prefix, uri_prefix})
-  end
+  @doc """
+  Returns an atomic `{version(), [{uri(), :deleted | [Diagnostic.t()]}]}` snapshot for only the requested `uris`, serialized through the owner GenServer so the version and URI rows can never tear or stamp a newer row with an older revision.
 
-  defp read_consistent_snapshot_prefix(server, uri_prefix, attempts_left) do
-    case version(server) do
-      nil ->
-        nil
-
-      v1 ->
-        rows = all_for_uri_prefix(server, uri_prefix)
-
-        case version(server) do
-          ^v1 -> {v1, rows}
-          nil -> nil
-          _changed -> read_consistent_snapshot_prefix(server, uri_prefix, attempts_left - 1)
-        end
-    end
+  Returns `nil` when the store is unavailable.
+  """
+  @spec dirty_snapshot(GenServer.server(), [uri()]) ::
+          {version(), [{uri(), :deleted | [Diagnostic.t()]}]} | nil
+  def dirty_snapshot(server \\ __MODULE__, uris) when is_list(uris) do
+    GenServer.call(server, {:dirty_snapshot, uris})
+  catch
+    :exit, _reason -> nil
   end
 
   @doc """
@@ -561,6 +552,18 @@ defmodule Minga.Diagnostics do
       state.published
       |> collect_matching_prefix(uri_prefix)
       |> Enum.sort_by(&elem(&1, 0))
+
+    {:reply, {{state.epoch, state.rev}, rows}, state}
+  end
+
+  def handle_call({:dirty_snapshot, uris}, _from, state) do
+    rows =
+      Enum.map(uris, fn uri ->
+        case :ets.lookup(state.published, uri) do
+          [{^uri, _rev, diags, _counts, _signs, _sources}] -> {uri, diags}
+          [] -> {uri, :deleted}
+        end
+      end)
 
     {:reply, {{state.epoch, state.rev}, rows}, state}
   end

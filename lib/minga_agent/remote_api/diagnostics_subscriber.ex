@@ -2,7 +2,7 @@ defmodule MingaAgent.RemoteAPI.DiagnosticsSubscriber do
   @moduledoc """
   Per-subscriber credit-gated relay that keeps a remote client synchronized with `Minga.Diagnostics`.
 
-  Implemented as a `MingaAgent.RemoteAPI.StoreSubscriber` adapter backed by `Diagnostics.snapshot_prefix/2`, `Diagnostics.snapshot/2`, `Diagnostics.version/1`, and `:diagnostics_updated` events. On deltas it reads only the dirty URIs rather than copying unchanged diagnostic lists.
+  Implemented as a `MingaAgent.RemoteAPI.StoreSubscriber` adapter backed by `Diagnostics.snapshot_prefix/2`, `Diagnostics.dirty_snapshot/2`, `Diagnostics.version/1`, and `:diagnostics_updated` events. On deltas it reads only the dirty URIs atomically from the owner GenServer rather than copying unchanged diagnostic lists or risking torn reads.
   """
 
   @behaviour MingaAgent.RemoteAPI.StoreSubscriber
@@ -81,6 +81,8 @@ defmodule MingaAgent.RemoteAPI.DiagnosticsSubscriber do
       {{epoch, rev}, rows} ->
         {{epoch, rev, rows}, %{epoch: epoch, rev: rev, data: Map.new(rows)}}
     end
+  rescue
+    ArgumentError -> nil
   end
 
   @impl StoreSubscriber
@@ -105,7 +107,21 @@ defmodule MingaAgent.RemoteAPI.DiagnosticsSubscriber do
           adapter_state()
         ) :: StoreSubscriber.diff_result()
   def diff_or_delta(baseline, %MapSet{} = dirty_uris, state) do
-    read_dirty_delta(baseline, dirty_uris, state, 8)
+    sorted_uris = Enum.sort(dirty_uris)
+
+    case Diagnostics.dirty_snapshot(state.server, sorted_uris) do
+      nil ->
+        :unavailable
+
+      {{epoch, rev}, _rows} when epoch != baseline.epoch ->
+        {:resync, :epoch_changed, {epoch, rev}}
+
+      {{epoch, rev}, rows} ->
+        {upserts, deleted_uris, next_data} = build_dirty_diff(baseline.data, rows)
+        finalize_dirty_delta(epoch, rev, upserts, deleted_uris, next_data)
+    end
+  rescue
+    ArgumentError -> :unavailable
   catch
     :exit, _reason -> :unavailable
   end
@@ -113,75 +129,11 @@ defmodule MingaAgent.RemoteAPI.DiagnosticsSubscriber do
   def diff_or_delta(_baseline, _mode, state) do
     case snapshot(state, :manual) do
       nil -> :unavailable
-      {snapshot, next_baseline} -> {:snapshot, snapshot, next_baseline}
-    end
-  end
-
-  # ── Internal ───────────────────────────────────────────────────────────────
-
-  @spec read_dirty_delta(
-          StoreSubscriber.baseline(),
-          MapSet.t(Diagnostics.uri()),
-          adapter_state(),
-          non_neg_integer()
-        ) :: StoreSubscriber.diff_result()
-  defp read_dirty_delta(_baseline, _dirty_uris, state, 0) do
-    case snapshot(state, :manual) do
-      nil -> :unavailable
       {snap, next_baseline} -> {:snapshot, snap, next_baseline}
     end
   end
 
-  defp read_dirty_delta(baseline, dirty_uris, state, attempts_left) do
-    case safe_version(state.server) do
-      nil ->
-        :unavailable
-
-      {epoch, rev} when epoch != baseline.epoch ->
-        {:resync, :epoch_changed, {epoch, rev}}
-
-      {epoch, rev} = v1 ->
-        {upserts, deleted_uris, next_data} =
-          build_dirty_diff(baseline.data, dirty_uris, state.server)
-
-        confirm_dirty_delta(baseline, dirty_uris, state, attempts_left, v1, {
-          epoch,
-          rev,
-          upserts,
-          deleted_uris,
-          next_data
-        })
-    end
-  end
-
-  @spec confirm_dirty_delta(
-          StoreSubscriber.baseline(),
-          MapSet.t(Diagnostics.uri()),
-          adapter_state(),
-          non_neg_integer(),
-          Diagnostics.version(),
-          {pos_integer(), non_neg_integer(), [entry()], [Diagnostics.uri()],
-           %{Diagnostics.uri() => [Diagnostic.t()]}}
-        ) :: StoreSubscriber.diff_result()
-  defp confirm_dirty_delta(
-         baseline,
-         dirty_uris,
-         state,
-         attempts_left,
-         v1,
-         {epoch, rev, upserts, deleted_uris, next_data}
-       ) do
-    case safe_version(state.server) do
-      ^v1 ->
-        finalize_dirty_delta(epoch, rev, upserts, deleted_uris, next_data)
-
-      nil ->
-        :unavailable
-
-      _changed ->
-        read_dirty_delta(baseline, dirty_uris, state, attempts_left - 1)
-    end
-  end
+  # ── Internal ───────────────────────────────────────────────────────────────
 
   @spec finalize_dirty_delta(
           pos_integer(),
@@ -198,44 +150,23 @@ defmodule MingaAgent.RemoteAPI.DiagnosticsSubscriber do
 
   @spec build_dirty_diff(
           %{Diagnostics.uri() => [Diagnostic.t()]},
-          MapSet.t(Diagnostics.uri()),
-          GenServer.server()
+          [{Diagnostics.uri(), :deleted | [Diagnostic.t()]}]
         ) :: {[entry()], [Diagnostics.uri()], %{Diagnostics.uri() => [Diagnostic.t()]}}
-  defp build_dirty_diff(prev_data, dirty_uris, server) do
+  defp build_dirty_diff(prev_data, rows) do
     {upserts, deleted, next_data} =
-      dirty_uris
-      |> Enum.sort()
-      |> Enum.reduce({[], [], prev_data}, fn uri, acc ->
-        accumulate_uri_diff(server, prev_data, uri, acc)
+      Enum.reduce(rows, {[], [], prev_data}, fn row, acc ->
+        accumulate_uri_diff(prev_data, row, acc)
       end)
 
     {Enum.reverse(upserts), Enum.reverse(deleted), next_data}
   end
 
   @spec accumulate_uri_diff(
-          GenServer.server(),
           %{Diagnostics.uri() => [Diagnostic.t()]},
-          Diagnostics.uri(),
+          {Diagnostics.uri(), :deleted | [Diagnostic.t()]},
           {[entry()], [Diagnostics.uri()], %{Diagnostics.uri() => [Diagnostic.t()]}}
         ) :: {[entry()], [Diagnostics.uri()], %{Diagnostics.uri() => [Diagnostic.t()]}}
-  defp accumulate_uri_diff(server, prev_data, uri, {up_acc, del_acc, data_acc}) do
-    case Diagnostics.snapshot(server, uri) do
-      {0, _empty} ->
-        record_cleared_uri(prev_data, uri, up_acc, del_acc, data_acc)
-
-      {_uri_rev, diags} ->
-        record_updated_uri(prev_data, uri, diags, up_acc, del_acc, data_acc)
-    end
-  end
-
-  @spec record_cleared_uri(
-          %{Diagnostics.uri() => [Diagnostic.t()]},
-          Diagnostics.uri(),
-          [entry()],
-          [Diagnostics.uri()],
-          %{Diagnostics.uri() => [Diagnostic.t()]}
-        ) :: {[entry()], [Diagnostics.uri()], %{Diagnostics.uri() => [Diagnostic.t()]}}
-  defp record_cleared_uri(prev_data, uri, up_acc, del_acc, data_acc) do
+  defp accumulate_uri_diff(prev_data, {uri, :deleted}, {up_acc, del_acc, data_acc}) do
     if Map.has_key?(prev_data, uri) do
       {up_acc, [uri | del_acc], Map.delete(data_acc, uri)}
     else
@@ -243,15 +174,7 @@ defmodule MingaAgent.RemoteAPI.DiagnosticsSubscriber do
     end
   end
 
-  @spec record_updated_uri(
-          %{Diagnostics.uri() => [Diagnostic.t()]},
-          Diagnostics.uri(),
-          [Diagnostic.t()],
-          [entry()],
-          [Diagnostics.uri()],
-          %{Diagnostics.uri() => [Diagnostic.t()]}
-        ) :: {[entry()], [Diagnostics.uri()], %{Diagnostics.uri() => [Diagnostic.t()]}}
-  defp record_updated_uri(prev_data, uri, diags, up_acc, del_acc, data_acc) do
+  defp accumulate_uri_diff(prev_data, {uri, diags}, {up_acc, del_acc, data_acc}) do
     if Map.fetch(prev_data, uri) == {:ok, diags} do
       {up_acc, del_acc, data_acc}
     else
@@ -262,6 +185,8 @@ defmodule MingaAgent.RemoteAPI.DiagnosticsSubscriber do
   @spec safe_version(GenServer.server()) :: Diagnostics.version() | nil
   defp safe_version(server) do
     Diagnostics.version(server)
+  rescue
+    ArgumentError -> nil
   catch
     :exit, _reason -> nil
   end

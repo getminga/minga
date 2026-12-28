@@ -200,4 +200,22 @@ defmodule MingaAgent.RemoteAPI.GitTrackerSubscriberTest do
     assert_receive {:DOWN, ^mon2, :process, _, :normal}
     assert Registry.lookup(ctx.events, :git_tracker_changed) == []
   end
+
+  test "reads atomic single-row snapshot matching version/1 without retry loops", ctx do
+    b1 = fake_pid()
+    g1 = fake_pid()
+
+    on_exit(fn ->
+      send(b1, :stop)
+      send(g1, :stop)
+    end)
+
+    assert {{epoch, 1}, []} = Tracker.snapshot(ctx.table)
+    assert {^epoch, 1} = Tracker.version(ctx.table)
+
+    true = GenServer.call(ctx.name, {:put_mapping, b1, g1})
+    assert [{:snapshot, {^epoch, 2}, [{^b1, ^g1}]}] = :ets.lookup(ctx.table, :snapshot)
+    assert {{^epoch, 2}, [{^b1, ^g1}]} = Tracker.snapshot(ctx.table)
+    assert {^epoch, 2} = Tracker.version(ctx.table)
+  end
 end
