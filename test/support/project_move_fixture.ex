@@ -16,6 +16,7 @@ defmodule Minga.Test.ProjectMoveFixture do
   alias MingaEditor.State.AgentConnection
   alias MingaEditor.State.Conversation
   alias MingaEditor.State.Conversations
+  alias MingaEditor.UI.Prompt.MoveToProjectConfirm
 
   defmodule GitFixture do
     @moduledoc false
@@ -135,6 +136,14 @@ defmodule Minga.Test.ProjectMoveFixture do
     state
     |> Conversations.open(entry)
     |> Conversations.open_in_split(session_id)
+  end
+
+  @spec move_confirmation_context(State.t()) :: map()
+  def move_confirmation_context(state) do
+    assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: context}}} =
+             state.shell_runtime.state.modal
+
+    context
   end
 
   @spec dispatch_editor_event(State.t(), term()) :: State.t()
