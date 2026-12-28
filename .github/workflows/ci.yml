@@ -31,6 +31,7 @@ jobs:
       changed_tests: ${{ steps.classify.outputs.changed_tests }}
       native_detection: ${{ steps.classify.outcome }}
       full_suite: ${{ steps.classify.outputs.full_suite }}
+      linux_packages: ${{ steps.classify.outputs.linux_packages }}
       swift: ${{ steps.classify.outputs.swift }}
       swift_release_link: ${{ steps.classify.outputs.swift_release_link }}
       macos_core_sources: ${{ steps.classify.outputs.macos_core_sources }}
@@ -127,6 +128,24 @@ jobs:
 
           # fnmatch's "*" also matches "/", so "dir/**" covers every file below dir.
           ALWAYS = [".github/workflows/ci.yml", ".tool-versions", ".xcodegen-version", "mix.exs", "mix.lock"]
+
+          # Archive assembly, source-sensitive checks, and the files used to build the Debian/RPM fixtures.
+          LINUX_PACKAGES = [
+              ".github/workflows/ci.yml", ".github/workflows/release.yml",
+              ".tool-versions", "Makefile", "mix.exs", "mix.lock",
+              "mix/release_erts.ex", "mix/tasks/release.headless.ex", "rel/*.eex",
+              "mix/tasks/native_build_headless.ex", "mix/tasks/native_build/result.ex", "mix/compilers/**",
+              "priv/tutor.txt", "priv/tree_sitter/**", "priv/queries/**",
+              "scripts/release_erts_sources.json", "scripts/build-release-erts.py",
+              "scripts/check-release-contents", "scripts/build-linux-packages", "scripts/linux-packaging-toolchain",
+              "test/scripts/release_contents_test.py", "test/scripts/build_linux_packages_test.py",
+              "packaging/linux/**", "LICENSE", "bin/lib/frontend.sh", "macos/Resources/bin/minga-headless",
+              "lib/minga/help/reference.ex", "lib/minga/help/reference/**",
+              "rust/minga-helpers/Cargo.toml", "rust/minga-mcp/Cargo.toml",
+              "extensions/git_porcelain/lib/minga_git_porcelain.ex",
+              "extensions/knowledge_graph/lib/minga_knowledge_graph.ex",
+              "extensions/adversarial/lib/minga_adversarial.ex",
+          ]
 
           # Every input of the macOS core static library that the app links: the minga-macos-core crate, each crate it links through path dependencies, on any target (read from the manifests, so a new dependency is covered without editing this list), and the workspace files every crate builds with.
           def macos_core_inputs():
@@ -516,6 +535,7 @@ jobs:
           recovery = required(RECOVERY)
           decisions = {
               "full_suite": changed is None,
+              "linux_packages": required(LINUX_PACKAGES),
               "swift": recovery or required_without_rust_generators(SWIFT),
               "macos_core_sources": macos_core_sources,
               "swift_release_link": (
@@ -1373,11 +1393,11 @@ jobs:
           path: _build/dev/dialyzer_incremental
           key: *dialyzer-inc-key
 
-  # Run release and packaging script tests in full CI. Release preparation and publication check the real runtime and packages.
+  # Validate the Linux package contract on relevant PRs. Full CI also checks the other release scripts.
   release-scripts:
     name: Release script checks
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.full_suite == 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.native_detection == 'success' && needs.changes.outputs.linux_packages == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -1409,15 +1429,26 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends rpm rpm2cpio cpio desktop-file-utils
 
-      - name: Run release script unit tests and syntax checks
+      - name: Verify release contents and build Linux test packages
         env:
           PYTHON_VERSION: ${{ steps.inputs.outputs.python_version }}
         shell: bash
         run: |
           set -euo pipefail
           python3 -c 'import os, platform, tarfile; assert platform.python_version() == os.environ["PYTHON_VERSION"]; assert callable(tarfile.data_filter)'
+          # Off Linux the tests can skip missing tools; this job must exercise every package build.
+          for tool in dpkg dpkg-deb rpm rpmbuild rpm2cpio cpio cc desktop-file-validate; do
+            command -v "$tool" > /dev/null || { echo "::error::Missing Linux packaging tool: $tool"; exit 1; }
+          done
+          python3 -B test/scripts/release_contents_test.py
+          python3 -B test/scripts/build_linux_packages_test.py
+
+      - name: Run remaining release script unit tests and syntax checks
+        if: needs.changes.outputs.full_suite == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
           python3 test/scripts/release_erts_producer_test.py
-          python3 test/scripts/release_contents_test.py
           python3 test/scripts/release_candidate_test.py
           python3 test/scripts/release_ci_coverage_test.py
           python3 -B test/scripts/rust_cache_mtimes_test.py
@@ -1428,12 +1459,12 @@ jobs:
           python3 -B test/scripts/render_tui_formula_test.py
           python3 -B test/scripts/render_aur_pkgbuild_test.py
           python3 -B test/scripts/upload_package_repos_test.py
-          python3 -B test/scripts/build_linux_packages_test.py
           python3 -B test/scripts/frontend_launcher_test.py
           python3 -B -m unittest discover -s test/scripts -p '*homebrew*test.py'
           bash -n scripts/qualify-homebrew-upgrade scripts/fetch-run-artifact scripts/smoke-linux-packages scripts/smoke-linux-gtk-package scripts/smoke-fedora-gtk-package scripts/smoke-installed-linux-gtk scripts/linux-packaging-toolchain scripts/build-package-repos scripts/test-package-repos test/scripts/package_repos_e2e.sh
 
       - name: Record successful release script checks
+        if: needs.changes.outputs.full_suite == 'true'
         id: record-attempt
         run: &record-ci-attempt |
           printf 'run_attempt=%s\n' "${GITHUB_RUN_ATTEMPT:?}" >> "$GITHUB_OUTPUT"
@@ -1866,8 +1897,11 @@ jobs:
 
   ci-gate:
     name: CI gate
-    # Superseded pull request runs should stop without queuing another runner.
-    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' }}
+    # Ready PRs must get a verdict even when change detection fails before writing any outputs.
+    if: >-
+      ${{ !cancelled() &&
+        (github.event_name == 'pull_request' && github.event.pull_request.draft == false ||
+         github.event_name != 'pull_request' && needs.changes.outputs.should_run == 'true') }}
     runs-on: ubuntu-latest
     permissions: {}
     outputs:
@@ -1927,7 +1961,7 @@ jobs:
               "test-gtk4": native_valid and decisions.get("gtk") == "false",
               "swift-performance": no_swift_performance,
               "keystroke-latency-baseline": (native_valid and decisions.get("keystroke") == "false") or rust_only,
-              "release-scripts": event == "pull_request",
+              "release-scripts": event == "pull_request" and native_valid and decisions.get("linux_packages") == "false",
               "tla-models": no_tla,
               "rust-proofs-aeneas": no_rust_proofs,
               "rust-proofs-anneal": no_rust_proofs,
