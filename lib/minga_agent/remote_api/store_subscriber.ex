@@ -4,7 +4,7 @@ defmodule MingaAgent.RemoteAPI.StoreSubscriber do
 
   Subscribing calls the adapter's `snapshot/2` callback and returns the initial `{epoch, rev, entries}` snapshot (or `nil` if the store has not published yet). Subsequent events pass through `extract_dirty_keys/2` and deliver compact `{epoch, rev, upserts, deleted_ids}` deltas to the subscriber PID while enforcing at most one unacknowledged message in flight at a time. Mutations arriving before the client calls `ack/3` coalesce their dirty keys into a single follow-up delta.
 
-  On a fresh `epoch`, a revision gap, a dirty-key set exceeding `:max_dirty_ids`, or a stale acknowledgement while idle, the relay automatically resyncs the subscriber with a fresh `{epoch, rev, entries}` snapshot. It monitors the subscriber PID across Erlang distribution so disconnected or crashed clients clean up their `Minga.Events` subscription automatically without any `Phoenix.PubSub` dependency.
+  On a fresh `epoch`, a revision gap, a dirty-key set exceeding `:max_dirty_ids`, or a stale acknowledgement while idle, the relay automatically resyncs the subscriber with a fresh `{epoch, rev, entries}` snapshot. It monitors the subscriber PID across Erlang distribution so disconnected or crashed clients clean up their `Minga.Events` subscription automatically using only `Minga.Events`.
   """
 
   use GenServer
