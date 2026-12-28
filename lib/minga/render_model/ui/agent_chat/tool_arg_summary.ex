@@ -58,6 +58,12 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolArgSummary do
 
   defp raw_summary("subagent", args), do: arg(args, ["task", :task, "Task", :Task])
 
+  defp raw_summary("task", %{"tasks" => [%{"task" => task}]}) when is_binary(task),
+    do: Minga.RenderModel.UI.SubagentPeek.task_summary(task)
+
+  defp raw_summary("task", %{"tasks" => [_, _ | _] = tasks}), do: "#{length(tasks)} subagents"
+  defp raw_summary("task", _args), do: "subagents"
+
   defp raw_summary("git_stage", args) do
     case arg(args, ["paths", :paths]) do
       paths when is_list(paths) -> listed(paths)

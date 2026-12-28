@@ -15,8 +15,8 @@ struct SubagentPeekViewTests {
         let pane = Wire.SubagentPeek.Pane(
             windowID: 8, parentRect: rect, peekRect: rect, token: second.token,
             parent: "Parent", title: second.title, state: 1, elapsed: "1s",
-            index: 2, siblings: [first, second], brief: "Inspect", result: "Report", prompt: "Saved draft",
-            cursorRow: 0, cursorColumn: 5, flags: 17, notice: ""
+            index: 2, siblings: [first, second], brief: "Original setup and shared context", result: "Report", prompt: "Saved draft",
+            cursorRow: 0, cursorColumn: 5, flags: 21, notice: ""
         )
         let spy = SpyEncoder()
         let view = SubagentPeekView(pane: pane, transcript: AgentChatState(), sendAction: { action in
@@ -25,7 +25,8 @@ struct SubagentPeekViewTests {
         .environment(\.themeColors, ThemeColors())
         .frame(width: CGFloat(width))
         let buttons = try view.inspect().findAll(ViewType.Button.self)
-        for label in ["Audit", "Brief", "Message this subagent", "Close subagent peek"] {
+        #expect(try view.inspect().find(text: "Original setup and shared context").string() == "Original setup and shared context")
+        for label in ["Audit, Working", "Brief", "Message this subagent", "Close subagent peek"] {
             let button = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == label })
             try button.tap()
         }
@@ -35,6 +36,20 @@ struct SubagentPeekViewTests {
             .subagentPeek(.compose, windowID: 8, displayed: "second", target: "", row: 0, column: 5),
             .subagentPeek(.close, windowID: 8, displayed: "second", target: "", row: 0, column: 0)
         ])
+    }
+
+    @Test("Tab can reach a child that attaches while the activity row stays visible")
+    @MainActor func attachmentDoesNotLoseVisibleRow() {
+        let state = SubagentPeekState()
+        let queued = Wire.SubagentPeek.Step(entryID: 7, token: "", label: "Audit", report: "Working")
+        state.publish(metadata: .init(parentWindowID: 1, steps: [queued], pane: nil))
+        state.setVisible(7, true)
+        #expect(!state.selectNextVisibleStep())
+
+        let attached = Wire.SubagentPeek.Step(entryID: 7, token: "child", label: "Audit", report: "Working")
+        state.publish(metadata: .init(parentWindowID: 1, steps: [attached], pane: nil))
+        #expect(state.selectNextVisibleStep())
+        #expect(state.visibleSelectedStep == "child")
     }
 
     @Test("Draft viewport leaves room for a complete padded line with either native scrollbar style")

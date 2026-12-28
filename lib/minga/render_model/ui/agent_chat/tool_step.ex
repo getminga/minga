@@ -44,6 +44,7 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolStep do
     "git_stage" => {"Staging", "Staged", "stage"},
     "git_commit" => {"Committing", "Committed", "commit"},
     "subagent" => {"Starting", "Started", "start"},
+    "task" => {"Delegating", "Delegated", "delegate"},
     "ask_user" => {"Asking you a question", "Asked you a question", "ask you a question"}
   }
 

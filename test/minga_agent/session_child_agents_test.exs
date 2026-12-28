@@ -205,8 +205,14 @@ defmodule MingaAgent.SessionChildAgentsTest do
   test "a reviewer that never returns a valid result after three reminders is reported failed",
        ctx do
     parent = start_parent(ctx, spawn_call([{"review the diff", "reviewer"}]))
+    assert :ok = Session.subscribe(parent, self(), role: :viewer)
     assert :ok = Session.send_prompt(parent, "delegate")
     %{"review the diff" => first} = await_children(["review the diff"])
+
+    assert_receive {:agent_event, ^parent,
+                    {:child_activity, parent_id,
+                     %{"agent-1" => %{task: "review the diff", status: :running}}}}
+
     assert_receive {:parent_request, _after_spawn}
     await_idle(parent)
     send(first, {:answer, "Looks fine to me."})
@@ -223,6 +229,12 @@ defmodule MingaAgent.SessionChildAgentsTest do
     assert notice_text(notice) =~ "did not return a valid result after 3 reminders"
     refute_received {:child_request, _turn, _prompt}
     assert {:ok, %Record{status: {:ended, :failed}}} = Session.child(parent, "agent-1")
+
+    assert_receive {:agent_event, ^parent,
+                    {:child_activity, ^parent_id,
+                     %{"agent-1" => %{status: {:ended, :failed}, result: result}}}}
+
+    assert result =~ "did not return a valid result after 3 reminders"
   end
 
   test "a reviewer's valid result reaches the parent as canonical JSON", ctx do

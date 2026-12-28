@@ -9,7 +9,7 @@
 //! - Agent Help Sheet (`GuiAgentHelp`): binding groups, monospaced keys, scrollable body, close
 //!   action (`agent_dismiss_help`), Orca labels, and `:backdrop` dimming.
 //! - Subagent Peek (`GuiSubagentPeek` + `SubagentPeekTranscript`): split positioning via
-//!   `peek_rect`, parent `Started` step progress + click (`Started`), sibling strip + counter,
+//!   `peek_rect`, parent subagent activity progress + click (`Started`), sibling strip + counter,
 //!   `StateMark` paused under Reduce Motion, `Brief`, embedded `TranscriptView`, `Result`, draft
 //!   composer + `Compose`/`Submit`/`InsertText`/`Close`/`Inspect`, Orca labels, and `:backdrop`.
 //! - All 3 bundled themes (`catppuccin_frappe`, `catppuccin_latte`, `astrodark`).
@@ -310,14 +310,14 @@ fn parent_transcript_cmd(with_started_step: bool) -> Command {
             id: 42,
             body: MessageBody::ToolCall(ToolCall {
                 header: ToolCallHeader {
-                    status: ToolStatus::Running,
+                    status: ToolStatus::Complete,
                     error: false,
                     collapsed: true,
-                    duration_ms: 0,
+                    duration_ms: 30,
                     name: b"task".to_vec(),
-                    summary: b"4 subagents".to_vec(),
-                    state: 2,
-                    step: b"Started 4 subagents".to_vec(),
+                    summary: Vec::new(),
+                    state: 6,
+                    step: b"Delegated 4 subagents".to_vec(),
                 },
                 result: Vec::new(),
                 footer: ToolCallFooter {
@@ -631,7 +631,7 @@ fn peek_cmd(spec: PeekSpec<'_>) -> Command {
             entry_id: 42,
             token: b"roaster-3".to_vec(),
             label: b"4 subagents".to_vec(),
-            report: b"1 of 4 reports in".to_vec(),
+            report: "Working · 1 of 4 reports in".as_bytes().to_vec(),
         }],
         panes: vec![SubagentPeekPane {
             window_id: 2,
@@ -675,7 +675,7 @@ fn peek_cmd(spec: PeekSpec<'_>) -> Command {
                     state: 2, // Working
                 },
             ],
-            brief: b"You are a ruthless editorial and jargon roaster. Read all five site pages as a skeptical senior engineer who writes Go or Rust.".to_vec(),
+            brief: b"Original setup and shared context: Review all five site pages.".to_vec(),
             result: if spec.has_result {
                 b"1. \"BEAM-powered\" appears six times before it is explained. Lead with what it does for the reader.\n2. \"Supervision tree\" on the home page is jargon for a Hacker News reader. Move it below the fold.\n3. The VS Code comparison calls it \"bloated\". Show startup numbers instead.".to_vec()
             } else {
@@ -698,6 +698,12 @@ fn peek_transcript_cmd() -> Command {
         messages: vec![
             TranscriptMessage {
                 id: 1,
+                body: MessageBody::User {
+                    text: b"Original setup and shared context: Review all five site pages.".to_vec(),
+                },
+            },
+            TranscriptMessage {
+                id: 2,
                 body: MessageBody::ToolCall(ToolCall {
                     header: ToolCallHeader {
                         status: ToolStatus::Complete,
@@ -718,7 +724,7 @@ fn peek_transcript_cmd() -> Command {
                 }),
             },
             TranscriptMessage {
-                id: 2,
+                id: 3,
                 body: MessageBody::AssistantMarkdown {
                     blocks: vec![MarkdownBlock {
                         block_id: 1,
@@ -1268,7 +1274,9 @@ fn child() {
                     entry_id: 42,
                     token: b"roaster-3".to_vec(),
                     label: b"4 subagents".to_vec(),
-                    report: b"1 of 4 reports in".to_vec(),
+                    report: "Working · 1 of 4 reports in · 1 failed · 1 stopped"
+                        .as_bytes()
+                        .to_vec(),
                 }],
                 panes: Vec::new(),
             }),
@@ -1283,7 +1291,25 @@ fn child() {
     let started_btn = find_descendant::<gtk::Button>(&chat_widget, |b| {
         has_css_class(b, "minga-agent-started-btn")
     })
-    .expect("parent transcript renders Started step button");
+    .expect("parent transcript renders subagent activity button");
+    assert!(
+        find_descendant::<gtk::Label>(started_btn.upcast_ref(), |label| label.text() == "Working")
+            .is_some(),
+        "the child batch is Working even though the launch tool is Done"
+    );
+    assert!(
+        find_descendant::<gtk::Label>(started_btn.upcast_ref(), |label| label.text()
+            == "1 of 4 reports in")
+        .is_some(),
+        "the batch reports progress beside its state"
+    );
+    let exceptions = find_descendant::<gtk::Label>(started_btn.upcast_ref(), |label| {
+        label.text() == "1 failed · 1 stopped"
+    })
+    .expect("mixed batch surfaces both outcomes");
+    assert_eq!(exceptions.ellipsize(), gtk::pango::EllipsizeMode::None);
+    let (min_width, _, _, _) = started_btn.measure(gtk::Orientation::Horizontal, -1);
+    assert!(min_width <= 195, "activity row needs {min_width}px");
     started_btn.emit_clicked();
     assert_eq!(
         take_non_fit_actions(&sent),
@@ -1344,12 +1370,32 @@ fn child() {
         "sibling counter 3 of 4 should render"
     );
     assert!(
-        find_descendant::<gtk::Label>(&p_widget, |l| l.text() == "Done \u{00b7} 3m").is_some(),
-        "state and elapsed time should render"
+        find_descendant::<gtk::Label>(&p_widget, |l| l.text() == "Done").is_some()
+            && find_descendant::<gtk::Label>(&p_widget, |l| l.text() == "\u{00b7} 3m").is_some(),
+        "state and elapsed time should render separately"
     );
 
     // Reused TranscriptView inside SubagentPeek renders the child transcript on the 16 px rail!
     assert_eq!(peek_impl.transcript_view().turn_count(), 1);
+    let body = peek_impl.body_box();
+    let setup = find_descendant::<gtk::Label>(&p_widget, |l| {
+        l.text().starts_with("Original setup and shared context")
+    })
+    .expect("expanded Brief carries the original setup");
+    let result =
+        find_descendant::<gtk::Label>(&p_widget, |l| l.text() == "Result").expect("result heading");
+    let activity = find_descendant::<gtk::Label>(&p_widget, |l| l.text() == "So far")
+        .expect("activity heading");
+    let y = |label: &gtk::Label| label.compute_bounds(body).expect("peek section bounds").y();
+    assert!(y(&setup) < y(&result) && y(&result) < y(&activity));
+    let transcript_widget = peek_impl.transcript_view().widget();
+    assert!(
+        find_descendant::<gtk::Label>(&transcript_widget, |l| {
+            l.text().starts_with("Original setup and shared context")
+        })
+        .is_none(),
+        "the setup lives only in Brief"
+    );
     let child_transcript_lbl =
         find_descendant::<gtk::Label>(&p_widget, |l| l.text().contains("Flagged 14 phrases"))
             .expect("child transcript markdown should render via reused TranscriptView");
@@ -1381,9 +1427,14 @@ fn child() {
     ));
     assert_eq!(
         sib_buttons[2].tooltip_text().as_deref(),
-        Some("Editorial and Jargon Roaster")
+        Some("Editorial and Jargon Roaster, Done, selected")
     );
     sib_buttons[0].emit_clicked();
+    let next = find_descendant::<gtk::Button>(&p_widget, |b| {
+        b.tooltip_text().as_deref() == Some("Next subagent (]])")
+    })
+    .expect("next sibling navigation button");
+    next.emit_clicked();
 
     let brief_btn = find_descendant::<gtk::Button>(&p_widget, |b| {
         has_css_class(b, "minga-subagent-section-btn")
@@ -1417,6 +1468,11 @@ fn child() {
                 window_id: 2,
                 displayed: b"roaster-3".to_vec(),
                 target: b"fact-1".to_vec(),
+            })),
+            Outbound::GuiAction(GuiAction::SubagentPeekAction(SubagentPeekAction::Sibling {
+                window_id: 2,
+                displayed: b"roaster-3".to_vec(),
+                target: b"skeptic-4".to_vec(),
             })),
             Outbound::GuiAction(GuiAction::SubagentPeekAction(SubagentPeekAction::Brief {
                 window_id: 2,

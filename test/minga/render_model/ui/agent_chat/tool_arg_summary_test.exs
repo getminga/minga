@@ -73,6 +73,37 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolArgSummaryTest do
       assert ToolArgSummary.summarize("subagent", args) == "Audit the tests"
     end
 
+    test "a delegated task skips setup and falls back when setup is all it has" do
+      args = fn text -> %{"context" => "Private background", "tasks" => [%{"task" => text}]} end
+
+      assert ToolArgSummary.summarize(
+               "task",
+               args.(
+                 "You are a scout.\r\n\r\n## Task\r\n\r\nReview the remote-host indicator.\r\nKeep the report short."
+               )
+             ) ==
+               "Review the remote-host indicator."
+
+      assert ToolArgSummary.summarize(
+               "task",
+               args.(
+                 "## Task: Review the remote-host indicator\nReturn findings with file references."
+               )
+             ) == "Review the remote-host indicator"
+
+      assert ToolArgSummary.summarize(
+               "task",
+               args.("You are a scout. Work only on the task below.")
+             ) ==
+               "Delegated task"
+
+      assert ToolArgSummary.summarize(
+               "task",
+               args.("You are a scout. Review the release schema. Read-only work.")
+             ) ==
+               "Review the release schema."
+    end
+
     test "a find by pattern alone names the pattern" do
       assert ToolArgSummary.summarize("find", %{"pattern" => "lib/other.ex"}) == "lib/other.ex"
       assert ToolArgSummary.summarize("find", %{name: "*.ex"}) == "*.ex"

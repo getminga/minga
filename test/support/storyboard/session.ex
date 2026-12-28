@@ -2476,8 +2476,7 @@ defmodule Minga.Test.Storyboard.Session do
           {GenServer.server(), MingaEditor.Agent.Tasks.Subagent.identity()}
   defp await_peek_fanout!(ctx, parent, child) do
     id = MingaAgent.Session.session_id(parent)
-    first = hd(Enum.sort(Enum.map(MingaAgent.Session.children(parent), & &1.id)))
-    token = MingaEditor.Agent.Tasks.Subagent.action_token({id, first})
+    token = MingaEditor.Agent.Tasks.Subagent.action_token({id, child})
     manager = EditorCase.editor_state(ctx).agent_connection.session_manager
 
     ExUnit.Callbacks.on_exit({__MODULE__, id}, fn ->
@@ -2488,15 +2487,20 @@ defmodule Minga.Test.Storyboard.Session do
       ctx,
       fn state ->
         case MingaEditor.RenderModel.UI.SubagentPeekBuilder.capture(state) do
-          {%{steps: [{_entry, ^token, "Started 4 subagents", "1 of 4 reports in"}]}, nil} ->
-            peek_children_working(state, parent) == {4, 3}
+          {%{
+             steps: [
+               {_scout, _, "Review the remote-host indicator at a narrow chat width.", "Working"},
+               {_batch, ^token, "4 subagents", "Working · 1 of 4 reports in"}
+             ]
+           }, nil} ->
+            peek_children_working(state, parent) == {5, 4}
 
           _not_ready ->
             false
         end
       end,
       message:
-        "expected the fixture's Started row, the exact committed first report, and the other three children working"
+        "expected the working scout, the batch's first report, and its other three children working"
     )
 
     {manager, {id, child}}

@@ -370,6 +370,7 @@ defmodule MingaAgent.Subagent.Runner do
             parent_session_id: safe_parent_session_id(state.parent),
             parent_pid: state.parent,
             task: state.task,
+            kickoff: state.first_prompt,
             model: Map.get(info, :model),
             call: state.call,
             child_id: state.id,
@@ -439,6 +440,7 @@ defmodule MingaAgent.Subagent.Runner do
              session_opts: session_opts,
              model: Keyword.get(session_opts, :model_name),
              deliver_prompt: false,
+             kickoff: state.first_prompt,
              call: state.call,
              child_id: state.id
            ) do
