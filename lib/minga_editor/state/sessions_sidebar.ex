@@ -191,6 +191,13 @@ defmodule MingaEditor.State.SessionsSidebar do
   def clear_origin(%__MODULE__{origin: nil, previewed?: false} = state), do: state
   def clear_origin(%__MODULE__{} = state), do: %{state | origin: nil, previewed?: false}
 
+  @doc "Stores `origin` only when no origin is currently captured."
+  @spec capture_origin_if_missing(t(), origin() | nil) :: t()
+  def capture_origin_if_missing(%__MODULE__{origin: nil} = state, origin) when is_map(origin),
+    do: %{state | origin: origin}
+
+  def capture_origin_if_missing(%__MODULE__{} = state, _origin), do: state
+
   @doc "Tracks a read-only conversation entry created solely for previewing a saved session (most recent first)."
   @spec record_ephemeral_peek(t(), String.t()) :: t()
   def record_ephemeral_peek(%__MODULE__{ephemeral_peeks: set, ephemeral_order: order} = state, id)

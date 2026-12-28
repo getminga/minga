@@ -4845,5 +4845,117 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       refute SessionsSidebarWorkflow.state(committed).focused?
       assert {:ok, _} = MingaEditor.State.Conversations.fetch(committed, "custom-dir-save")
     end
+
+    @tag :tmp_dir
+    test "refocusing an already visible sidebar after commit captures a fresh origin so q restores the committed chat",
+         %{tmp_dir: dir} do
+      live_a = spawn(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> if Process.alive?(live_a), do: Process.exit(live_a, :kill) end)
+
+      MingaAgent.SessionStore.save(
+        %{
+          id: "chat-b",
+          timestamp: "2026-12-27T11:00:00Z",
+          last_message_at: "2026-12-27T11:00:00Z",
+          title: "Chat B",
+          model_name: "claude-sonnet-4-6",
+          provider_name: "native",
+          messages: [{:user, "hello B"}],
+          continuation: MingaAgent.Session.Continuation.new(),
+          usage: MingaAgent.TurnUsage.new()
+        },
+        dir
+      )
+
+      now_ms = 1_700_000_000_000
+
+      conv_a =
+        MingaEditor.State.Conversation.new("chat-a", MingaEditor.Agent.UIState.new(nil))
+        |> MingaEditor.State.Conversation.attach(live_a)
+
+      base =
+        MingaEditor.RenderPipeline.TestHelpers.base_state(content: "code\n")
+        |> MingaEditor.State.Conversations.open(conv_a)
+        |> MingaEditor.State.Conversations.remember("chat-a")
+
+      saved_b = [
+        %{
+          id: "chat-b",
+          timestamp: "2026-12-27T11:00:00Z",
+          last_message_at: "2026-12-27T11:00:00Z",
+          title: "Chat B",
+          archived?: false,
+          project_path: nil
+        }
+      ]
+
+      opened =
+        SessionsSidebarWorkflow.open(base,
+          config_dir: dir,
+          saved_sessions: saved_b,
+          remote_sessions: [],
+          now: now_ms
+        )
+
+      idx =
+        SessionsSidebarBuilder.index(
+          opened,
+          SessionsSidebarWorkflow.state(opened),
+          now_ms,
+          saved_b,
+          []
+        )
+
+      entry_a = Map.fetch!(idx.by_key, "session:chat-a")
+      entry_b = Map.fetch!(idx.by_key, "session:chat-b")
+
+      committed_a =
+        SessionsSidebarWorkflow.commit_entry(opened, entry_a,
+          config_dir: dir,
+          saved_sessions: saved_b,
+          now: now_ms
+        )
+
+      assert SessionsSidebarWorkflow.state(committed_a).visible?
+      refute SessionsSidebarWorkflow.state(committed_a).focused?
+      assert SessionsSidebarWorkflow.state(committed_a).origin == nil
+      assert MingaEditor.State.Conversations.focused_id(committed_a) == "chat-a"
+
+      # Path 1: refocus via open/2 captures chat-a as the new origin.
+      refocused =
+        SessionsSidebarWorkflow.open(committed_a,
+          config_dir: dir,
+          saved_sessions: saved_b,
+          remote_sessions: [],
+          now: now_ms
+        )
+
+      assert SessionsSidebarWorkflow.state(refocused).origin.conversation_id == "chat-a"
+
+      peeked_b =
+        SessionsSidebarWorkflow.peek_entry(refocused, entry_b,
+          config_dir: dir,
+          saved_sessions: saved_b,
+          now: now_ms
+        )
+
+      assert MingaEditor.State.Conversations.focused_id(peeked_b) == "chat-b"
+      closed = SessionsSidebarWorkflow.close(peeked_b)
+      assert MingaEditor.State.Conversations.focused_id(closed) == "chat-a"
+      assert :error = MingaEditor.State.Conversations.fetch(closed, "chat-b")
+
+      # Path 2: previewing directly while origin is nil also captures chat-a before switching.
+      direct_peek_b =
+        SessionsSidebarWorkflow.peek_entry(committed_a, entry_b,
+          config_dir: dir,
+          saved_sessions: saved_b,
+          now: now_ms
+        )
+
+      assert SessionsSidebarWorkflow.state(direct_peek_b).origin.conversation_id == "chat-a"
+      closed_direct = SessionsSidebarWorkflow.close(direct_peek_b)
+      assert MingaEditor.State.Conversations.focused_id(closed_direct) == "chat-a"
+      assert :error = MingaEditor.State.Conversations.fetch(closed_direct, "chat-b")
+    end
   end
 end

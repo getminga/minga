@@ -186,6 +186,10 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     |> maybe_follow_peek(opts)
   end
 
+  @doc "Returns the current logical sidebar entries for the active editor state."
+  @spec entries(EditorState.t()) :: [SessionsSidebarBuilder.row_entry()]
+  def entries(%EditorState{} = editor), do: current_index(editor, []).entries
+
   @doc "Returns the current `SessionsSidebar` state."
   @spec state(EditorState.t()) :: SessionsSidebar.t()
   def state(%EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell}}),
@@ -356,7 +360,10 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
         remote_sessions_cache: remote_sessions
       ]
       |> maybe_put(:armed_until_ms, Keyword.get(opts, :armed_until_ms))
-      |> maybe_put(:origin, if(not current.visible?, do: capture_origin(editor)))
+      |> maybe_put(
+        :origin,
+        if(not current.visible? or is_nil(current.origin), do: capture_origin(editor))
+      )
 
     editor
     |> update(fn sidebar ->
@@ -1173,8 +1180,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   def peek_entry(editor, %{legacy_import?: true, session_id: id} = entry, _opts)
       when is_binary(id) do
-    install_ephemeral_peek(
-      editor,
+    editor
+    |> ensure_origin()
+    |> install_ephemeral_peek(
       entry,
       id,
       [
@@ -1190,8 +1198,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
         _opts
       )
       when is_binary(server) and is_binary(id) do
-    install_ephemeral_peek(
-      editor,
+    editor
+    |> ensure_origin()
+    |> install_ephemeral_peek(
       entry,
       "remote-peek:#{server}:#{id}",
       [
@@ -1203,6 +1212,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   def peek_entry(editor, %{session_id: nil}, _opts), do: editor
 
   def peek_entry(editor, %{session_id: id} = entry, opts) when is_binary(id) do
+    editor = ensure_origin(editor)
     sidebar = state(editor)
     config_dir = Keyword.get(opts, :config_dir) || sidebar.config_dir
 
@@ -1214,6 +1224,12 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       :error ->
         peek_saved_session(editor, entry, id, config_dir)
     end
+  end
+
+  @spec ensure_origin(EditorState.t()) :: EditorState.t()
+  defp ensure_origin(editor) do
+    origin = capture_origin(editor)
+    update(editor, &SessionsSidebar.capture_origin_if_missing(&1, origin))
   end
 
   @spec peek_saved_session(
