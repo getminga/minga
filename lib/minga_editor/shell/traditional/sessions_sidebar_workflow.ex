@@ -8,6 +8,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   alias Minga.Project
   alias Minga.Project.Root
   alias Minga.Project.WorkspaceSnapshot
+  alias MingaAgent.Session
   alias MingaAgent.SessionManager
   alias MingaAgent.SessionStore
   alias MingaAgent.ToolApproval.Offer
@@ -653,9 +654,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     cross = if cross?, do: [{"Switch to #{project}", :switch_project}], else: []
     review = if unreviewed? and not cross?, do: [{"Review changes", :review}], else: []
     archive = if archived?, do: {"Restore", :restore}, else: {"Archive", :archive}
-    delete = if Map.get(entry, :remote?, false), do: [], else: [{"Delete…", :delete}]
 
-    [lead] ++ cross ++ review ++ [{"Rename", :rename}, archive] ++ delete
+    [lead] ++ cross ++ review ++ [{"Rename", :rename}, archive]
   end
 
   @doc "Builds `{lead, choices}` for a session Act Menu from a session metadata map."
@@ -1245,18 +1245,48 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     refresh_opts = if is_binary(config_dir), do: [config_dir: config_dir], else: []
     live_pids = collect_live_session_pids(editor, id, entry_pid)
 
-    stop_live_sessions(id, live_pids)
+    case live_delete_origin(editor, id, live_pids) do
+      %{target: target} ->
+        case call_session_delete(target) do
+          :ok ->
+            editor
+            |> detach_deleted_conversation(id, live_pids)
+            |> refresh_after_session_change(refresh_opts)
+            |> NoticeWorkflow.publish("Deleted conversation.")
 
-    case SessionStore.delete(id, config_dir, []) do
-      :ok ->
-        editor
-        |> detach_deleted_conversation(id, live_pids)
-        |> refresh_after_session_change(refresh_opts)
-        |> NoticeWorkflow.publish("Deleted conversation.")
+          {:error, _reason} ->
+            NoticeWorkflow.publish(editor, "Could not delete conversation.")
+        end
 
-      {:error, _reason} ->
-        NoticeWorkflow.publish(editor, "Could not delete conversation.")
+      nil ->
+        case SessionStore.delete(id, config_dir, []) do
+          :ok ->
+            stop_live_sessions(id, live_pids)
+
+            editor
+            |> detach_deleted_conversation(id, live_pids)
+            |> refresh_after_session_change(refresh_opts)
+            |> NoticeWorkflow.publish("Deleted conversation.")
+
+          {:error, _reason} ->
+            NoticeWorkflow.publish(editor, "Could not delete conversation.")
+        end
     end
+  end
+
+  @spec live_delete_origin(EditorState.t(), String.t(), [pid()]) ::
+          SessionOrganization.origin() | nil
+  defp live_delete_origin(editor, id, live_pids) do
+    Enum.find_value(live_pids, fn pid ->
+      if node(pid) == node(), do: SessionOrganization.origin_for(editor, id, pid)
+    end)
+  end
+
+  @spec call_session_delete(MingaAgent.Session.ConnectionTarget.t()) :: :ok | {:error, term()}
+  defp call_session_delete(target) do
+    Session.delete_conversation(target)
+  catch
+    :exit, _reason -> {:error, :stale_target}
   end
 
   @spec remote_conversation?(EditorState.t(), String.t() | nil, pid() | nil) :: boolean()

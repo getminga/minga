@@ -3595,8 +3595,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
     assert SessionStore.list(dir) |> Enum.any?(&(&1.id == id))
 
-    # Shared session action entries include Delete….
-    assert {"Delete…", :delete} in SessionsSidebarWorkflow.session_action_entries(%{})
+    # Shared picker action entries keep Delete… scoped to the Sessions sidebar.
+    refute {"Delete…", :delete} in SessionsSidebarWorkflow.session_action_entries(%{})
 
     state =
       sidebar_state()
@@ -3841,6 +3841,70 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       })
 
     assert deleted.shell_runtime.state.notice.message == "Could not delete conversation."
+  end
+
+  @tag :tmp_dir
+  test "a live conversation with a persistent ConnectionTarget stays alive and visible when deletion fails",
+       %{tmp_dir: dir} do
+    alias MingaEditor.UI.Prompt.AgentSessionDeleteConfirm
+
+    now = System.os_time(:millisecond)
+
+    failing_pid =
+      spawn_link(fn ->
+        receive do
+          {:"$gen_call", from, {:delete_conversation, _target}} ->
+            GenServer.reply(from, {:error, :eacces})
+
+            receive do
+              :stop -> :ok
+            end
+        end
+      end)
+
+    failing_id = "live-fail-delete-1"
+    target = MingaAgent.Session.ConnectionTarget.new(failing_pid, failing_id, nil, make_ref())
+
+    conv =
+      failing_id
+      |> MingaEditor.State.Conversation.new(MingaEditor.Agent.UIState.new())
+      |> MingaEditor.State.Conversation.attach(failing_pid)
+
+    conv =
+      put_in(conv.ui.connection, %{
+        target: target,
+        persistent_drafts?: true
+      })
+
+    base = sidebar_state()
+
+    live_state =
+      %{base | conversations: Map.put(base.conversations, failing_id, conv)}
+      |> put_fake_entry(failing_pid, %Entry{
+        pid: failing_pid,
+        seq: 1,
+        task_id: failing_id,
+        title: "Live fail delete",
+        started_at: now - 10_000,
+        changed_at: now - 1_000,
+        status: :idle
+      })
+      |> SessionsSidebarWorkflow.open(now: now, config_dir: dir)
+
+    live_failed =
+      AgentSessionDeleteConfirm.on_submit("y", live_state, %{
+        session_id: failing_id,
+        title: "Live fail delete",
+        pid: failing_pid,
+        config_dir: dir
+      })
+
+    assert live_failed.shell_runtime.state.notice.message == "Could not delete conversation."
+    assert Process.alive?(failing_pid)
+    assert {:ok, _} = MingaEditor.State.Conversations.fetch(live_failed, failing_id)
+    assert Map.has_key?(live_failed.agent_connection.tasks.entries, failing_pid)
+
+    send(failing_pid, :stop)
   end
 
   @tag :tmp_dir

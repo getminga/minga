@@ -610,8 +610,7 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
                {"Open session", :open},
                {"Review changes", :review},
                {"Rename", :rename},
-               {"Archive", :archive},
-               {"Delete…", :delete}
+               {"Archive", :archive}
              ]
 
       # Cross-project sessions omit Review changes since reviewing requires switching projects first.
@@ -619,8 +618,7 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
                {"Peek read-only", :peek},
                {"Switch to dfiles", :switch_project},
                {"Rename", :rename},
-               {"Restore", :restore},
-               {"Delete…", :delete}
+               {"Restore", :restore}
              ]
 
       # Background live session Rename resolves the live SessionOrganization origin rather than disk-only fallback.
