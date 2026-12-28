@@ -81,6 +81,14 @@ defmodule MingaEditor.Extension.Sidebar do
   @spec default_table() :: table()
   def default_table, do: @table
 
+  @doc "Returns a compact chrome revision key for a sidebar entry without hashing row snapshots."
+  @spec chrome_key(entry()) :: tuple()
+  def chrome_key(%Entry{} = entry) do
+    {entry.id, entry.offer, entry.visible?, entry.focused?, entry.badge_count, entry.display_name,
+     entry.description, entry.placement, entry.priority, entry.preferred_width,
+     entry.snapshot.structural_fingerprint, entry.snapshot.selection_fingerprint}
+  end
+
   @doc "Returns the sidebar registry table for a state-like value."
   @spec table_for(
           MingaEditor.Frontend.Emit.Context.t()

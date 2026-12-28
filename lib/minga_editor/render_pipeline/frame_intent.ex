@@ -917,22 +917,13 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
          %EditorState{shell_runtime: %Runtime{state: %ShellState{} = shell}} = state,
          focused?
        ) do
-    cond do
-      drawer = ShellState.install_output_drawer(shell) ->
+    case ShellState.install_output_drawer(shell) do
+      nil ->
+        Minga.RenderModel.UI.StructuredList.hidden(:install_output)
+
+      drawer ->
         job = MingaEditor.State.Feedback.extension_install(state.feedback, drawer.name)
         StructuredListBuilder.build_install_output(drawer, job, focused?)
-
-      extensions = ShellState.extensions_drawer(shell) ->
-        StructuredListBuilder.build_extensions(extensions, focused?)
-
-      tools = ShellState.tools_drawer(shell) ->
-        StructuredListBuilder.build_tools(tools, focused?)
-
-      mcp_setup = ShellState.mcp_setup_drawer(shell) ->
-        StructuredListBuilder.build_mcp_setup(mcp_setup, focused?)
-
-      true ->
-        Minga.RenderModel.UI.StructuredList.hidden(:install_output)
     end
   end
 

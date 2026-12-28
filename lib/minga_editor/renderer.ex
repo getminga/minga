@@ -286,7 +286,9 @@ defmodule MingaEditor.Renderer do
   @spec prepare_submission(state(), non_neg_integer()) :: {state(), Submission.t()}
   defp prepare_submission(state, revision) do
     state = MingaEditor.refresh_gui_leader_menu(state)
-    intent = Intent.from_editor_state(state, revision, System.os_time(:millisecond))
+    now_ms = System.os_time(:millisecond)
+    state = SessionsSidebarWorkflow.rebind_if_catalog_stale(state, now: now_ms)
+    intent = Intent.from_editor_state(state, revision, now_ms)
 
     {render, submission} =
       MingaEditor.State.Render.prepare_submission(

@@ -221,6 +221,7 @@ defmodule MingaEditor.RenderModel.UI.Builder do
           {[Minga.RenderModel.UI.StructuredList.t()], SurfaceCache.t()}
   defp build_structured_lists_cached(%Context{} = ctx, cache) do
     base = ctx.intent.frame.structured_lists || []
+    {base, cache} = build_cached_install_output_drawer(ctx, base, cache)
     sessions_instance_id = SessionsSidebarBuilder.instance_id()
     {sessions_list, cache} = build_cached_sessions_sidebar(ctx, cache)
     sidebar_table = MingaEditor.Extension.Sidebar.table_for(ctx)
@@ -234,6 +235,85 @@ defmodule MingaEditor.RenderModel.UI.Builder do
 
     lists = base ++ sessions_list ++ [observatory, edit_timeline | extension_sidebars]
     {lists, cache}
+  end
+
+  @spec build_cached_install_output_drawer(
+          Context.t(),
+          [Minga.RenderModel.UI.StructuredList.t()],
+          SurfaceCache.t()
+        ) :: {[Minga.RenderModel.UI.StructuredList.t()], SurfaceCache.t()}
+  defp build_cached_install_output_drawer(ctx, base, cache) do
+    shell = ctx.intent.frame.shell_state
+    focused? = ctx.intent.frame.focus_owner.surface == :install_output
+
+    case install_output_drawer_spec(shell, focused?) do
+      :none ->
+        {base, SurfaceCache.evict(cache, :install_output_drawer)}
+
+      {kind, drawer, dep_key} ->
+        {model, cache} =
+          case SurfaceCache.fetch(cache, :install_output_drawer, dep_key) do
+            {:ok, cached} ->
+              {cached, cache}
+
+            :miss ->
+              built =
+                kind
+                |> build_drawer_for_install_slot(drawer, focused?)
+                |> Map.put(:dep_key, dep_key)
+
+              {built, SurfaceCache.put(cache, :install_output_drawer, dep_key, built)}
+          end
+
+        {replace_hidden_install_output(base, model), cache}
+    end
+  end
+
+  @spec install_output_drawer_spec(term(), boolean()) :: :none | {atom(), term(), term()}
+  defp install_output_drawer_spec(
+         %MingaEditor.Shell.Traditional.State{} = shell,
+         focused?
+       ) do
+    cond do
+      MingaEditor.Shell.Traditional.State.install_output_drawer(shell) != nil ->
+        :none
+
+      extensions = MingaEditor.Shell.Traditional.State.extensions_drawer(shell) ->
+        {:extensions, extensions, {:extensions_drawer, focused?, extensions}}
+
+      tools = MingaEditor.Shell.Traditional.State.tools_drawer(shell) ->
+        {:tools, tools, {:tools_drawer, focused?, tools}}
+
+      mcp_setup = MingaEditor.Shell.Traditional.State.mcp_setup_drawer(shell) ->
+        {:mcp_setup, mcp_setup, {:mcp_setup_drawer, focused?, mcp_setup}}
+
+      true ->
+        :none
+    end
+  end
+
+  defp install_output_drawer_spec(_shell, _focused?), do: :none
+
+  @spec build_drawer_for_install_slot(atom(), term(), boolean()) ::
+          Minga.RenderModel.UI.StructuredList.t()
+  defp build_drawer_for_install_slot(:extensions, drawer, focused?),
+    do: StructuredListBuilder.build_extensions(drawer, focused?)
+
+  defp build_drawer_for_install_slot(:tools, drawer, focused?),
+    do: StructuredListBuilder.build_tools(drawer, focused?)
+
+  defp build_drawer_for_install_slot(:mcp_setup, drawer, focused?),
+    do: StructuredListBuilder.build_mcp_setup(drawer, focused?)
+
+  @spec replace_hidden_install_output(
+          [Minga.RenderModel.UI.StructuredList.t()],
+          Minga.RenderModel.UI.StructuredList.t()
+        ) :: [Minga.RenderModel.UI.StructuredList.t()]
+  defp replace_hidden_install_output(base, model) do
+    Enum.map(base, fn
+      %Minga.RenderModel.UI.StructuredList{surface_id: :install_output, offer: 0} -> model
+      other -> other
+    end)
   end
 
   @spec build_cached_observatory(

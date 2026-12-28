@@ -347,7 +347,7 @@ defmodule MingaEditor.RenderPipeline.Input do
       status_bar_fingerprint(input),
       input.workspace.editing.mode,
       input.workspace.editing.mode_state,
-      Sidebar.all(frame.sidebar_registry),
+      Enum.map(Sidebar.all(frame.sidebar_registry), &Sidebar.chrome_key/1),
       file_tree_chrome_key(input.workspace.file_tree),
       frame.terminal_viewport.rows,
       frame.terminal_viewport.cols,

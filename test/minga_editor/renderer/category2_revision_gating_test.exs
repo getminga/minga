@@ -855,6 +855,56 @@ defmodule MingaEditor.Renderer.Category2RevisionGatingTest do
       assert rebound_sidebar.offer_minute_bucket == div(next_now, 60_000)
     end
 
+    test "SessionsSidebar advances rendered age from 15m to 45m across a 30-minute rollover with unchanged catalog" do
+      created_at = 0
+      t1 = 15 * 60_000
+      t2 = 45 * 60_000
+
+      saved = [
+        %{
+          id: "s1",
+          title: "Alpha",
+          project_path: "/p",
+          last_message_at: created_at,
+          turn_count: 1
+        }
+      ]
+
+      state = TestHelpers.base_state(port_manager: nil)
+      state = SessionsSidebarWorkflow.open(state, saved_sessions: saved, now: t1)
+      slice1 = Input.from_editor_state(state).intent.frame.sessions_sidebar_slice
+      model1 = SessionsSidebarBuilder.build_from_slice(slice1, saved_sessions: saved)
+      row1 = Enum.find(model1.rows, &(&1.title == "Alpha"))
+      assert row1.meta == "15m"
+
+      # Advancing the clock by 30 minutes refreshes offer_minute_bucket and updates the rendered age.
+      state2 =
+        SessionsSidebarWorkflow.rebind_if_catalog_stale(state, saved_sessions: saved, now: t2)
+
+      slice2 = Input.from_editor_state(state2).intent.frame.sessions_sidebar_slice
+      model2 = SessionsSidebarBuilder.build_from_slice(slice2, saved_sessions: saved)
+      row2 = Enum.find(model2.rows, &(&1.title == "Alpha"))
+      assert row2.meta == "45m"
+
+      # Renderer.render_buffer/1 also refreshes offer_minute_bucket before building the frame intent.
+      {:ok, renderer} =
+        start_supervised(
+          {MingaEditor.Renderer.Server, name: nil, editor_pid: nil, require_ack?: false}
+        )
+
+      reader = MingaEditor.Renderer.Server.text_interaction_reader(renderer)
+
+      state3 = %{
+        state
+        | render: MingaEditor.State.Render.connect_renderer(state.render, renderer, reader)
+      }
+
+      rendered = MingaEditor.Renderer.render_buffer(state3)
+      %TraditionalState{} = rendered_shell = rendered.shell_runtime.state
+      rendered_sidebar = TraditionalState.sessions_sidebar(rendered_shell)
+      assert rendered_sidebar.offer_minute_bucket > div(t1, 60_000)
+    end
+
     @tag :tmp_dir
     test "FileSource opened from a conversation still schedules async GUI disk preview", %{
       tmp_dir: dir
@@ -947,6 +997,84 @@ defmodule MingaEditor.Renderer.Category2RevisionGatingTest do
 
       assert cache2 == cache1
       assert obs1 === obs2
+    end
+
+    test "UI.Builder.build_ui_cached/3 reuses memoized Tools drawer across unchanged buffer edits and StructuredListEncoder skips row comparison" do
+      recipe = %Minga.Tool.Recipe{
+        name: :stylua,
+        label: "stylua",
+        description: "Lua formatter",
+        provides: ["stylua"],
+        method: :cargo,
+        package: "stylua",
+        category: :formatter,
+        languages: [:lua]
+      }
+
+      statuses = [
+        %{recipe: recipe, status: :not_installed, installed_version: nil, error_reason: nil}
+      ]
+
+      drawer = MingaEditor.Shell.Traditional.ToolsDrawer.new(1, statuses, :all)
+      state = TestHelpers.base_state(port_manager: nil)
+      %TraditionalState{} = shell = state.shell_runtime.state
+      shell = TraditionalState.open_tools_drawer(shell, drawer)
+      state = %{state | shell_runtime: %{state.shell_runtime | state: shell}}
+
+      input = Input.from_editor_state(state)
+      ctx1 = MingaEditor.Frontend.Emit.Context.from_input(input)
+      {ui1, cache1} = MingaEditor.RenderModel.UI.Builder.build_ui_cached(ctx1, nil, nil)
+
+      tools1 = Enum.find(ui1.structured_lists, &(&1.surface_id == :install_output))
+      assert tools1 != nil
+      assert tools1.title == "Tools"
+      assert tools1.dep_key != nil
+      assert tools1.rows != []
+
+      # Second frame with identical drawer state hits SurfaceCache and returns the exact same struct/rows.
+      ctx2 = %{ctx1 | surface_cache: cache1}
+      {ui2, cache2} = MingaEditor.RenderModel.UI.Builder.build_ui_cached(ctx2, nil, nil)
+      tools2 = Enum.find(ui2.structured_lists, &(&1.surface_id == :install_output))
+      assert cache2 == cache1
+      assert tools1 === tools2
+
+      # StructuredListEncoder emits once and returns a no-op on the second frame via dep_key.
+      {cmds1, caches1} = StructuredListEncoder.encode([tools1], Caches.new())
+      assert cmds1 != nil
+      {cmds2, caches2} = StructuredListEncoder.encode([tools2], caches1)
+      assert cmds2 == nil
+      assert caches2 == caches1
+
+      # Sidebar.chrome_key/1 excludes row snapshot payloads so chrome_fingerprint never hashes rows.
+      snap_a = %MingaEditor.Extension.Sidebar.Snapshot{
+        rows: [
+          %{id: "1", text: "A", subtitle: "", badge: "", meta: "", actions: []}
+        ],
+        structural_fingerprint: 11,
+        selection_fingerprint: 22
+      }
+
+      snap_b = %MingaEditor.Extension.Sidebar.Snapshot{
+        rows: [
+          %{id: "1", text: "B", subtitle: "", badge: "", meta: "", actions: []}
+        ],
+        structural_fingerprint: 11,
+        selection_fingerprint: 22
+      }
+
+      entry_a = %MingaEditor.Extension.Sidebar.Entry{
+        source: :builtin,
+        id: "ext_demo",
+        display_name: "Demo",
+        semantic_kind: "demo",
+        offer: 3,
+        snapshot: snap_a
+      }
+
+      entry_b = %{entry_a | snapshot: snap_b}
+
+      assert MingaEditor.Extension.Sidebar.chrome_key(entry_a) ==
+               MingaEditor.Extension.Sidebar.chrome_key(entry_b)
     end
   end
 end

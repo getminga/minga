@@ -158,6 +158,7 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoder do
   end
 
   @spec rows_key(StructuredList.t()) :: term()
+  defp rows_key(%StructuredList{dep_key: dep_key}) when dep_key != nil, do: dep_key
   defp rows_key(%StructuredList{rows: {:diagnostics, rows}}), do: rows
   defp rows_key(%StructuredList{rows: {:quickfix, rows}}), do: rows
   defp rows_key(%StructuredList{rows: rows}), do: rows

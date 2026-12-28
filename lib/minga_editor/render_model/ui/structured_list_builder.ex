@@ -1282,7 +1282,8 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   @spec extension_sidebar_dep_key(Sidebar.entry()) :: term()
   def extension_sidebar_dep_key(%Sidebar.Entry{} = entry) do
     {:extension_sidebar, entry.id, entry.offer, entry.focused?, entry.display_name,
-     entry.description, entry.badge_count, entry.snapshot}
+     entry.description, entry.badge_count, entry.snapshot.status, entry.snapshot.message,
+     entry.snapshot.structural_fingerprint, entry.snapshot.selection_fingerprint}
   end
 
   @doc "Projects a single active extension sidebar entry into a `StructuredList`."
