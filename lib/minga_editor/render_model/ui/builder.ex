@@ -29,6 +29,7 @@ defmodule MingaEditor.RenderModel.UI.Builder do
   alias MingaEditor.RenderModel.UI.ThemeBuilder
   alias MingaEditor.RenderModel.UI.WhichKeyBuilder
   alias MingaEditor.Renderer.SurfaceCache
+  alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.StatusBar.Data, as: StatusBarData
   alias MingaEditor.UI.WhichKey.Counts, as: WhichKeyCounts
   alias Minga.RenderModel
@@ -265,21 +266,24 @@ defmodule MingaEditor.RenderModel.UI.Builder do
 
   @spec install_output_drawer_spec(term(), boolean()) :: :none | {atom(), term(), term()}
   defp install_output_drawer_spec(
-         %MingaEditor.Shell.Traditional.State{} = shell,
+         %TraditionalState{} = shell,
          focused?
        ) do
     cond do
-      MingaEditor.Shell.Traditional.State.install_output_drawer(shell) != nil ->
+      TraditionalState.install_output_drawer(shell) != nil ->
         :none
 
-      extensions = MingaEditor.Shell.Traditional.State.extensions_drawer(shell) ->
+      extensions = TraditionalState.extensions_drawer(shell) ->
         {:extensions, extensions, {:extensions_drawer, focused?, extensions}}
 
-      tools = MingaEditor.Shell.Traditional.State.tools_drawer(shell) ->
+      tools = TraditionalState.tools_drawer(shell) ->
         {:tools, tools, {:tools_drawer, focused?, tools}}
 
-      mcp_setup = MingaEditor.Shell.Traditional.State.mcp_setup_drawer(shell) ->
+      mcp_setup = TraditionalState.mcp_setup_drawer(shell) ->
         {:mcp_setup, mcp_setup, {:mcp_setup_drawer, focused?, mcp_setup}}
+
+      hosts = TraditionalState.hosts_drawer(shell) ->
+        {:hosts, hosts, {:hosts_drawer, focused?, hosts}}
 
       true ->
         :none
@@ -298,6 +302,9 @@ defmodule MingaEditor.RenderModel.UI.Builder do
 
   defp build_drawer_for_install_slot(:mcp_setup, drawer, focused?),
     do: StructuredListBuilder.build_mcp_setup(drawer, focused?)
+
+  defp build_drawer_for_install_slot(:hosts, drawer, focused?),
+    do: StructuredListBuilder.build_hosts(drawer, focused?)
 
   @spec replace_hidden_install_output(
           [Minga.RenderModel.UI.StructuredList.t()],

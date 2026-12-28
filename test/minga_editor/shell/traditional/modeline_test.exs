@@ -174,7 +174,12 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
                  %Segment{id: :filename, text: "Welcome", icon: nil},
                  %Segment{id: :problem, text: "elixir-ls failed", drop: 0},
                  %Segment{id: :problem, text: "Parser failed", drop: 0},
-                 %Segment{id: :problem, text: "dev-gpu: upgrade required", drop: 0}
+                 %Segment{
+                   id: :problem,
+                   text: "dev-gpu: upgrade required",
+                   drop: 0,
+                   target: :remote_hosts
+                 }
                ] = left
 
         assert [%Segment{id: :position, text: "1 of 2", drop: 0}] = right

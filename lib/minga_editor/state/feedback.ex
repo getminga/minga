@@ -19,11 +19,22 @@ defmodule MingaEditor.State.Feedback do
 
   @type config_problem :: {LoadFailure.t(), notification_id :: String.t()} | nil
   @type remote_version_pair :: {String.t(), String.t(), String.t()}
+  @typedoc "Cached package-manager ownership metadata for a remote host."
+  @type remote_package_info :: %{
+          required(:package) => :desktop | :headless,
+          required(:command) => String.t(),
+          optional(:remove_command) => String.t() | nil,
+          optional(:os) => String.t() | nil
+        }
+
   @type remote_version_info :: %{
-          version: String.t(),
-          local_version: String.t(),
-          active_tasks: non_neg_integer(),
-          lagging?: boolean()
+          required(:version) => String.t(),
+          required(:local_version) => String.t(),
+          required(:active_tasks) => non_neg_integer(),
+          required(:lagging?) => boolean(),
+          optional(:install_kind) => :tarball | :package_manager,
+          optional(:package_kind) => :desktop | :headless | nil,
+          optional(:upgrade_command) => String.t() | nil
         }
 
   @type t :: %__MODULE__{
@@ -32,6 +43,7 @@ defmodule MingaEditor.State.Feedback do
           config_problem: config_problem(),
           lsp_notices: %{LSP.server_instance() => String.t()},
           remote_versions: %{String.t() => remote_version_info()},
+          remote_package_managed: %{String.t() => remote_package_info()},
           notified_remote_versions: MapSet.t(remote_version_pair()),
           remote_upgrade_required: %{String.t() => term()},
           remote_upgrades_in_flight: MapSet.t(String.t()),
@@ -44,6 +56,7 @@ defmodule MingaEditor.State.Feedback do
             config_problem: nil,
             lsp_notices: %{},
             remote_versions: %{},
+            remote_package_managed: %{},
             notified_remote_versions: MapSet.new(),
             remote_upgrade_required: %{},
             remote_upgrades_in_flight: MapSet.new(),
@@ -203,34 +216,128 @@ defmodule MingaEditor.State.Feedback do
     required |> Map.keys() |> Enum.sort()
   end
 
+  @doc "Records package-manager ownership details for `server_name` so the Hosts drawer and auto-upgrade guard fail closed before starting an SSH upgrade."
+  @spec report_remote_package_managed(t(), String.t(), remote_package_info()) :: t()
+  def report_remote_package_managed(%__MODULE__{} = feedback, server_name, info)
+      when is_binary(server_name) and is_map(info) do
+    normalized = %{
+      package: Map.get(info, :package, :headless),
+      command: Map.get(info, :command, ""),
+      remove_command: Map.get(info, :remove_command),
+      os: Map.get(info, :os)
+    }
+
+    %{
+      feedback
+      | remote_package_managed: Map.put(feedback.remote_package_managed, server_name, normalized)
+    }
+  end
+
+  @doc "Clears cached package-manager ownership details for `server_name`."
+  @spec clear_remote_package_managed(t(), String.t()) :: t()
+  def clear_remote_package_managed(%__MODULE__{} = feedback, server_name)
+      when is_binary(server_name) do
+    %{
+      feedback
+      | remote_package_managed: Map.delete(feedback.remote_package_managed, server_name)
+    }
+  end
+
+  @doc "Returns cached package-manager ownership details for `server_name`, or nil when tarball-managed or unknown."
+  @spec remote_package_managed(t(), String.t()) :: remote_package_info() | nil
+  def remote_package_managed(%__MODULE__{remote_package_managed: managed}, server_name)
+      when is_binary(server_name) do
+    Map.get(managed, server_name)
+  end
+
   @doc "Updates known remote Minga version state for a connected host and clears any prior incompatibility."
-  @spec report_remote_version(t(), String.t(), String.t(), String.t(), non_neg_integer()) :: t()
+  @spec report_remote_version(
+          t(),
+          String.t(),
+          String.t(),
+          String.t(),
+          non_neg_integer(),
+          keyword()
+        ) :: t()
   def report_remote_version(
         %__MODULE__{} = feedback,
         server_name,
         remote_version,
         local_version,
-        active_tasks \\ 0
+        active_tasks \\ 0,
+        opts \\ []
       )
       when is_binary(server_name) and is_binary(remote_version) and is_binary(local_version) and
              is_integer(active_tasks) and active_tasks >= 0 do
-    feedback = clear_remote_upgrade_required(feedback, server_name)
+    install_kind = Keyword.get(opts, :install_kind)
+    package_kind = Keyword.get(opts, :package_kind)
+    upgrade_command = Keyword.get(opts, :upgrade_command)
+
+    feedback =
+      feedback
+      |> clear_remote_upgrade_required(server_name)
+      |> update_package_managed_from_status(
+        server_name,
+        install_kind,
+        package_kind,
+        upgrade_command
+      )
 
     if remote_version == local_version do
       feedback
       |> dismiss_notification(remote_version_drift_notification_id(server_name))
       |> Map.put(:remote_versions, Map.delete(feedback.remote_versions, server_name))
     else
-      info = %{
-        version: remote_version,
-        local_version: local_version,
-        active_tasks: active_tasks,
-        lagging?: lagging_version?(remote_version, local_version)
-      }
+      info =
+        %{
+          version: remote_version,
+          local_version: local_version,
+          active_tasks: active_tasks,
+          lagging?: lagging_version?(remote_version, local_version)
+        }
+        |> maybe_put(:install_kind, install_kind)
+        |> maybe_put(:package_kind, package_kind)
+        |> maybe_put(:upgrade_command, upgrade_command)
 
       %{feedback | remote_versions: Map.put(feedback.remote_versions, server_name, info)}
     end
   end
+
+  @spec update_package_managed_from_status(
+          t(),
+          String.t(),
+          :tarball | :package_manager | nil,
+          :desktop | :headless | nil,
+          String.t() | nil
+        ) :: t()
+  defp update_package_managed_from_status(
+         feedback,
+         server_name,
+         :package_manager,
+         package_kind,
+         upgrade_command
+       ) do
+    pkg = if package_kind == :desktop, do: :desktop, else: :headless
+
+    cmd =
+      if is_binary(upgrade_command) and upgrade_command != "" do
+        upgrade_command
+      else
+        "Update #{if(pkg == :desktop, do: "minga", else: "minga-headless")} via your package manager and restart minga-headless.service"
+      end
+
+    report_remote_package_managed(feedback, server_name, %{package: pkg, command: cmd})
+  end
+
+  defp update_package_managed_from_status(feedback, server_name, :tarball, _pkg, _cmd),
+    do: clear_remote_package_managed(feedback, server_name)
+
+  defp update_package_managed_from_status(feedback, _server_name, _kind, _pkg, _cmd),
+    do: feedback
+
+  @spec maybe_put(map(), atom(), term()) :: map()
+  defp maybe_put(map, _key, nil), do: map
+  defp maybe_put(map, key, value), do: Map.put(map, key, value)
 
   @doc "Clears transient live version info when a host disconnects while preserving notification deduplication."
   @spec clear_remote_host_connection(t(), String.t()) :: t()

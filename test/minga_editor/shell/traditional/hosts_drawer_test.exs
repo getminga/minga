@@ -1,0 +1,258 @@
+defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
+  use Minga.Test.EditorCase, async: true
+
+  alias Minga.RenderModel.UI.StructuredList
+  alias MingaEditor.Handlers.GuiActionHandler
+  alias MingaEditor.Input.HostsDrawer, as: HostsDrawerInput
+  alias MingaEditor.RenderModel.UI.StructuredListBuilder
+  alias MingaEditor.Shell.Traditional.Drawers
+  alias MingaEditor.Shell.Traditional.HostsDrawer
+  alias MingaEditor.Shell.Traditional.HostsDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.State, as: ShellState
+  alias MingaEditor.State.Feedback
+
+  defp sample_nodes do
+    [
+      {"studio", :"minga_server@100.64.0.24", :connected},
+      {"devbox", :"minga_server@100.64.0.18", :connected},
+      {"basement", :"minga_server@100.64.0.12", :upgrade_required}
+    ]
+  end
+
+  defp sample_feedback, do: %Feedback{}
+
+  defp populated_feedback do
+    sample_feedback()
+    |> Feedback.report_remote_upgrade_required("basement", :version_mismatch)
+    |> Feedback.report_remote_version("devbox", "0.4.2", "0.5.0", 1,
+      install_kind: :package_manager,
+      package_kind: :headless,
+      upgrade_command:
+        "sudo dnf upgrade minga-headless && systemctl --user restart minga-headless.service"
+    )
+    |> Feedback.report_remote_version("studio", "0.5.0", "0.5.0", 2)
+  end
+
+  defp open_drawer(ctx, nodes \\ sample_nodes(), feedback \\ populated_feedback()) do
+    Minga.Test.Call.replace_state(ctx.editor, fn state ->
+      state = %{state | feedback: feedback}
+      HostsDrawerWorkflow.open(state, nodes: nodes, check_status?: false)
+    end)
+
+    editor_state(ctx)
+  end
+
+  test "groups hosts into Upgrade Required and Connected with semantic state marks and actions" do
+    drawer = HostsDrawer.snapshot(1, sample_nodes(), populated_feedback())
+
+    assert HostsDrawer.counts(drawer) == {3, 2, 1}
+    assert Enum.map(drawer.rows, & &1.name) == ["basement", "devbox", "studio"]
+    assert Enum.map(drawer.rows, & &1.id) == [2, 4, 6]
+
+    [basement, devbox, studio] = drawer.rows
+    assert basement.group == :upgrade_required
+    assert basement.glyph == :failed
+    assert basement.tone == :error
+    assert basement.edge_mark?
+    assert basement.actions == [{"Upgrade", "upgrade_host"}]
+
+    assert devbox.group == :upgrade_required
+    assert devbox.glyph == :warning
+    assert devbox.tone == :warning
+    assert devbox.package_managed?
+
+    assert devbox.actions == [
+             {"Copy cmd", "copy_upgrade_cmd"},
+             {"Messages", "open_messages"},
+             {"Start Agent", "start_agent"}
+           ]
+
+    assert studio.group == :connected
+    assert studio.glyph == :done
+    assert studio.tone == :success
+    refute studio.edge_mark?
+    assert studio.actions == [{"Messages", "open_messages"}, {"Start Agent", "start_agent"}]
+
+    list = StructuredListBuilder.build_hosts(drawer, true)
+    assert list.surface_id == :install_output
+    assert Bitwise.band(list.flags, StructuredList.flag_contiguous_ids()) == 0
+    assert list.title == "Hosts"
+    assert list.subtitle == "2 upgrade required · 1 connected"
+    assert list.status == :error
+    assert list.status_label == "2 upgrade required"
+
+    assert Enum.map(list.controls, & &1.action_id) == [
+             "filter_all",
+             "filter_upgrade_required",
+             "filter_connected",
+             "set_query",
+             "refresh_hosts",
+             "close"
+           ]
+
+    assert Enum.map(list.rows, & &1.title) == [
+             "Upgrade Required",
+             "basement",
+             "devbox",
+             "Connected",
+             "studio"
+           ]
+  end
+
+  test "empty drawer shows setup guidance" do
+    drawer = HostsDrawer.snapshot(1, [], sample_feedback())
+    list = StructuredListBuilder.build_hosts(drawer, true)
+
+    assert list.empty != nil
+    assert list.empty.title == "No remote hosts connected."
+    assert list.empty.why =~ "minga remote setup user@host"
+  end
+
+  test "supports filter pills, query filtering with filter_offer, and rapid query exits" do
+    ctx = start_editor("hello")
+    state = open_drawer(ctx)
+    offer = HostsDrawerWorkflow.shown(state).offer
+
+    filtered =
+      GuiActionHandler.dispatch(state, {:surface_action, 3, offer, "filter_connected", 0})
+
+    assert Enum.map(HostsDrawerWorkflow.shown(filtered).rows, & &1.name) == ["studio"]
+
+    all_offer = HostsDrawerWorkflow.shown(filtered).offer
+
+    back =
+      GuiActionHandler.dispatch(filtered, {:surface_action, 3, all_offer, "filter_all", 0})
+
+    assert Enum.map(HostsDrawerWorkflow.shown(back).rows, & &1.name) == [
+             "basement",
+             "devbox",
+             "studio"
+           ]
+
+    query_offer = HostsDrawerWorkflow.shown(back).offer
+
+    queried =
+      GuiActionHandler.dispatch(
+        back,
+        {:surface_action_payload, 3, query_offer, "set_query", 0, 0, "dev"}
+      )
+
+    assert HostsDrawerWorkflow.shown(queried).query == "dev"
+    assert HostsDrawerWorkflow.shown(queried).filter_offer == query_offer
+    assert Enum.map(HostsDrawerWorkflow.shown(queried).rows, & &1.name) == ["devbox"]
+
+    # Stale filter_offer stays accepted for rapid typing before the next frame lands.
+    narrowed =
+      GuiActionHandler.dispatch(
+        queried,
+        {:surface_action_payload, 3, query_offer, "set_query", 0, 0, "dnf"}
+      )
+
+    assert Enum.map(HostsDrawerWorkflow.shown(narrowed).rows, & &1.name) == ["devbox"]
+
+    cleared =
+      GuiActionHandler.dispatch(narrowed, {:surface_action, 3, query_offer, "clear_filter", 0})
+
+    assert HostsDrawerWorkflow.shown(cleared).query == ""
+    refute HostsDrawerWorkflow.shown(cleared).query_active?
+    assert HostsDrawerWorkflow.shown(cleared).filter_offer == nil
+  end
+
+  test "keyboard navigation, filter keys, and close work through Input.HostsDrawer" do
+    ctx = start_editor("hello")
+    state = open_drawer(ctx)
+    assert HostsDrawerWorkflow.focused?(state)
+    assert HostsDrawerWorkflow.shown(state).selected == "basement"
+
+    {:handled, moved} = HostsDrawerInput.handle_key(state, ?j, 0)
+    assert HostsDrawerWorkflow.shown(moved).selected == "devbox"
+
+    {:handled, filtered} = HostsDrawerInput.handle_key(moved, ?3, 0)
+    assert HostsDrawerWorkflow.shown(filtered).filter == :connected
+    assert Enum.map(HostsDrawerWorkflow.shown(filtered).rows, & &1.name) == ["studio"]
+
+    {:handled, cycled} = HostsDrawerInput.handle_key(filtered, 9, 0)
+    assert HostsDrawerWorkflow.shown(cycled).filter == :all
+
+    {:handled, closed} = HostsDrawerInput.handle_key(cycled, ?q, 0)
+    refute HostsDrawerWorkflow.focused?(closed)
+    assert HostsDrawerWorkflow.shown(closed) == nil
+  end
+
+  test "copy_upgrade_cmd copies the package-manager command and never runs a tarball upgrade" do
+    test_pid = self()
+    clipboard = Minga.Test.ClipboardFixture.start!()
+
+    Mox.stub(Minga.Clipboard.Mock, :write, fn text ->
+      send(test_pid, {:copied, text})
+      :ok
+    end)
+
+    ctx = start_editor("hello")
+
+    Minga.Test.Call.replace_state(ctx.editor, fn state ->
+      interaction = %{state.interaction | clipboard_server: clipboard}
+
+      %{state | interaction: interaction, feedback: populated_feedback()}
+      |> HostsDrawerWorkflow.open(nodes: sample_nodes(), check_status?: false)
+    end)
+
+    state = editor_state(ctx)
+    drawer = HostsDrawerWorkflow.shown(state)
+    devbox = Enum.find(drawer.rows, &(&1.name == "devbox"))
+
+    updated =
+      GuiActionHandler.dispatch(
+        state,
+        {:surface_action, 3, drawer.offer, "upgrade_host", devbox.id}
+      )
+
+    refute Feedback.remote_upgrade_in_flight?(updated.feedback, "devbox")
+
+    assert_receive {:copied,
+                    "sudo dnf upgrade minga-headless && systemctl --user restart minga-headless.service"}
+  end
+
+  test "upgrade_host marks a tarball host as upgrading and refreshes the drawer in place" do
+    ctx = start_editor("hello")
+    state = open_drawer(ctx)
+    drawer = HostsDrawerWorkflow.shown(state)
+    basement = Enum.find(drawer.rows, &(&1.name == "basement"))
+
+    updated =
+      HostsDrawerWorkflow.upgrade_host(state, basement.id, bootstrap: __MODULE__.NoopBootstrap)
+
+    assert Feedback.remote_upgrade_in_flight?(updated.feedback, "basement")
+
+    refreshed = HostsDrawerWorkflow.refresh_if_shown(updated, nodes: sample_nodes())
+    row = Enum.find(HostsDrawerWorkflow.shown(refreshed).rows, &(&1.name == "basement"))
+    assert row.status == :upgrading
+    assert row.meta == "upgrading..."
+  end
+
+  test "open_messages closes the Hosts drawer so the messages buffer receives focus" do
+    ctx = start_editor("hello")
+    state = open_drawer(ctx)
+    drawer = HostsDrawerWorkflow.shown(state)
+    studio = Enum.find(drawer.rows, &(&1.name == "studio"))
+
+    updated = HostsDrawerWorkflow.open_messages(state, studio.id)
+    assert HostsDrawerWorkflow.shown(updated) == nil
+    refute HostsDrawerWorkflow.focused?(updated)
+  end
+
+  test ":remote_hosts command opens the Hosts drawer on the :hosts drawer stack slot" do
+    ctx = start_editor("hello")
+    state = editor_state(ctx)
+    opened = MingaEditor.Commands.RemoteHosts.execute(state, :remote_hosts)
+
+    assert %ShellState{drawers: drawers} = opened.shell_runtime.state
+    assert Drawers.top(drawers) == :hosts
+    assert HostsDrawerWorkflow.focused?(opened)
+  end
+
+  defmodule NoopBootstrap do
+    @spec upgrade(String.t(), keyword()) :: {:ok, map()}
+    def upgrade(name, _opts), do: {:ok, %{server_name: name, version: Minga.version()}}
+  end
+end

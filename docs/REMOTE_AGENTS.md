@@ -37,6 +37,27 @@ Following ADR-0003, remote upgrades replace the BEAM VM generation via side-by-s
 
 When a local editor connects to a remote node whose `MingaAgent.RemoteAPI.remote_api_version/0` does not match, `Minga.Distribution.ConnectionManager` disconnects and marks the server `:upgrade_required` instead of failing with runtime RPC errors. Long-lived headless daemons also run periodic retention cleanup for expired sessions, artifacts, and old server release directories.
 
+### Hosts drawer
+
+Run `:remote-hosts` (or click the modeline `upgrade required` segment) to open the bottom-docked **Hosts** drawer. It groups connected hosts into **Upgrade Required** and **Connected**, showing live status, version drift, and inline actions (`Upgrade` or `Copy cmd`, `Messages`, and `Start Agent`).
+
+### Package-managed remote hosts
+
+If a remote host installed Minga through an OS package manager (`dnf`, `apt`, `pacman`, or Homebrew), Minga fails closed on `minga remote upgrade`, `:when_idle` auto-upgrades, the Hosts drawer `Upgrade` action, and `minga remote setup` instead of staging a tarball or shadowing the system package.
+
+When a package-managed host lags behind or is API-incompatible, Minga checks whether the companion desktop package (`minga` with the GTK renderer on Linux, or `Minga.app` on macOS) is installed and surfaces the exact command to run on that host:
+
+- **Desktop package installed (`minga`):** `sudo dnf upgrade minga && systemctl --user restart minga-headless.service` (or the matching `apt`, `pacman`, or Homebrew cask command). Do not swap a desktop package host to a remote tarball, because the `minga` desktop package depends on `minga-headless` at the exact same version and the remote tarball does not include the GTK renderer.
+- **Headless-only package installed (`minga-headless`):** `sudo dnf upgrade minga-headless && systemctl --user restart minga-headless.service` (or the matching `apt`, `pacman`, or Homebrew command).
+
+If you installed `minga-headless` only to run a headless server and want one-click or `:when_idle` upgrades managed by Minga from your local machine, you can swap that host to a user-space tarball install (your config in `~/.config/minga`, sessions in `~/.local/share/minga`, and cookie in `~/.local/state/minga` stay intact):
+
+1. On the remote host, remove the package first so `minga remote setup` does not refuse to shadow it (for example, `sudo dnf remove minga-headless`).
+2. From your local machine, run `minga remote setup user@host` to install under `~/.local/share/minga/server/current` and rewrite `~/.config/systemd/user/minga-headless.service`.
+3. Optionally, if you also run `minga` in an SSH shell on that host, symlink `~/.local/bin/minga` to `~/.local/share/minga/server/current/launchers/minga` so the CLI and daemon stay on the same version.
+
+Do not follow this swap recipe on a host that has the desktop `minga` GTK package installed.
+
 ## Run the headless daemon manually
 
 Start the daemon with `minga --headless`. In headless mode Minga starts the runtime, distribution, services, and agent supervisor without opening a frontend port.

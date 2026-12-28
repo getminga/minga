@@ -337,6 +337,13 @@ defmodule Minga.Remote.CLI do
   defp format_error({:sha256_mismatch, %{expected: expected, actual: actual}}),
     do: "SHA256 verification failed: expected #{expected}, got #{actual}"
 
+  defp format_error({:package_managed_host, info}),
+    do: Bootstrap.format_package_managed_error(info)
+
+  defp format_error({:custom_service_host, exec}),
+    do:
+      "refusing tarball upgrade because minga-headless.service executes custom path #{exec}; update that installation directly and restart the service"
+
   defp format_error({:drain_timeout, node}),
     do: "timed out waiting for #{node} to drain active work"
 

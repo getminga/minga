@@ -296,6 +296,7 @@ defmodule MingaEditor.FocusOwner do
         :extensions,
         :tools,
         :mcp_setup,
+        :hosts,
         :output
       ] ->
         kind = Drawers.top(drawers)
@@ -329,11 +330,12 @@ defmodule MingaEditor.FocusOwner do
       else: {:editor_view, drawer_surface(kind), 0}
   end
 
-  # Extensions, Tools, and MCP Setup share the wire surface_id `:install_output`
+  # Extensions, Tools, MCP Setup, and Hosts share the wire surface_id `:install_output`
   # (without contiguous_ids) to avoid protocol expansion.
   defp drawer_surface(:extensions), do: :install_output
   defp drawer_surface(:tools), do: :install_output
   defp drawer_surface(:mcp_setup), do: :install_output
+  defp drawer_surface(:hosts), do: :install_output
   defp drawer_surface(kind), do: kind
 
   defp surface_owner(%{workspace: %{keymap_scope: :file_tree, file_tree: ft}} = state) do

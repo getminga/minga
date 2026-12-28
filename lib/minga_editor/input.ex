@@ -47,6 +47,7 @@ defmodule MingaEditor.Input do
   alias MingaEditor.Input.DiagnosticsDrawer
   alias MingaEditor.Input.QuickfixDrawer
   alias MingaEditor.Input.ExtensionsDrawer
+  alias MingaEditor.Input.HostsDrawer
   alias MingaEditor.Input.McpSetupDrawer
   alias MingaEditor.Input.ToolsDrawer
   alias MingaEditor.Input.InstallOutputDrawer
@@ -78,6 +79,7 @@ defmodule MingaEditor.Input do
     {ExtensionsDrawer, 15},
     {ToolsDrawer, 15},
     {McpSetupDrawer, 15},
+    {HostsDrawer, 15},
     {InstallOutputDrawer, 15},
     {OutputDrawer, 15},
     {SubagentPeek, 16},

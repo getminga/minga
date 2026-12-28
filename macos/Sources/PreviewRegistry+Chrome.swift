@@ -510,6 +510,50 @@ extension PreviewRegistry {
         .environment(\.themeColors, theme)
     }
 
+    static func hostsDrawerPreview(themeSlots: [(UInt8, UInt8, UInt8, UInt8)] = catppuccinFrappeSlots()) -> some View {
+        let theme = ThemeColors()
+        theme.applySlots(themeSlots)
+        let state = StructuredListState(surface: .installOutput)
+        let controls: [Wire.StructuredListControl] = [
+            .init(kind: .filter, label: "All (3)", actionID: "filter_all", accessibilityLabel: "Show all remote hosts", flags: [.active]),
+            .init(kind: .filter, label: "Upgrade Required (2)", actionID: "filter_upgrade_required", accessibilityLabel: "Show remote hosts requiring upgrades"),
+            .init(kind: .filter, label: "Connected (1)", actionID: "filter_connected", accessibilityLabel: "Show connected remote hosts"),
+            .init(kind: .filter, key: "/", label: "Filter hosts...", actionID: "set_query", accessibilityLabel: "Filter remote hosts"),
+            .init(kind: .toolbar, key: "r", label: "Refresh", actionID: "refresh_hosts", accessibilityLabel: "Refresh remote hosts"),
+            .init(kind: .toolbar, key: "q", label: "close", actionID: "close", accessibilityLabel: "Close Hosts"),
+        ]
+        let rows: [Wire.StructuredListRow] = [
+            .init(id: 1, glyph: .none, tone: .muted, flags: [.sectionHeader], title: "Upgrade Required"),
+            .init(id: 2, glyph: .failed, tone: .error, flags: [.edgeMark], title: "basement", subtitle: "minga_server@100.64.0.12 · 0.4.0 → 0.5.0", meta: "upgrade required", actions: [
+                .init(kind: .rowAction, label: "Upgrade", actionID: "upgrade_host", accessibilityLabel: "Upgrade basement"),
+            ]),
+            .init(id: 4, glyph: .warning, tone: .warning, flags: [.edgeMark], title: "devbox", subtitle: "minga_server@100.64.0.18 · 0.4.2 → 0.5.0 · 1 task · pkg", meta: "update available", actions: [
+                .init(kind: .rowAction, label: "Copy cmd", actionID: "copy_upgrade_cmd", accessibilityLabel: "Copy cmd devbox"),
+                .init(kind: .rowAction, label: "Messages", actionID: "open_messages", accessibilityLabel: "Messages devbox"),
+                .init(kind: .rowAction, label: "Start Agent", actionID: "start_agent", accessibilityLabel: "Start Agent devbox"),
+            ]),
+            .init(id: 5, glyph: .none, tone: .muted, flags: [.sectionHeader], title: "Connected"),
+            .init(id: 6, glyph: .done, tone: .success, title: "studio", subtitle: "minga_server@100.64.0.24 · 0.5.0 · 2 tasks", meta: "connected", actions: [
+                .init(kind: .rowAction, label: "Messages", actionID: "open_messages", accessibilityLabel: "Messages studio"),
+                .init(kind: .rowAction, label: "Start Agent", actionID: "start_agent", accessibilityLabel: "Start Agent studio"),
+            ]),
+        ]
+        state.update(Wire.StructuredList(
+            surface: .installOutput, offer: 1, focused: true, flags: [.selectionOnlyWhenFocused],
+            status: .error, statusLabel: "2 upgrade required", heightPercent: 0,
+            selectedID: 2, currentID: 0,
+            title: "Hosts", subtitle: "2 upgrade required · 1 connected",
+            hints: [], controls: controls, empty: nil, rows: rows
+        ))
+        return VStack(spacing: 0) {
+            Spacer()
+            StructuredListView(state: state, sendAction: { _ in }, availableHeight: 840)
+        }
+        .frame(width: 960, height: 320)
+        .background(theme.roleColor(.surface))
+        .environment(\.themeColors, theme)
+    }
+
     // MARK: - SettingsView
 
     static func settingsPreview() -> some View {

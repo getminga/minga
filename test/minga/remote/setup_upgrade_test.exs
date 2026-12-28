@@ -384,5 +384,67 @@ defmodule Minga.Remote.SetupUpgradeTest do
       assert remote_cmd =~ "set -eu"
       assert File.read!(captured_stdin) == File.read!(archive_path)
     end
+
+    test "fails closed on setup and upgrade when a package-managed install is detected", %{
+      tmp_dir: dir
+    } do
+      config_path = Path.join(dir, "servers.exs")
+
+      desktop_probe = """
+      os=linux
+      arch=x86_64
+      libc=glibc
+      private_ip=100.64.0.12
+      home=/home/alice
+      data_dir=/home/alice/.local/share/minga
+      config_dir=/home/alice/.config/minga
+      state_dir=/home/alice/.local/state/minga
+      service_exec=/usr/bin/minga
+      service_target=package_manager
+      package_installed=1
+      gtk_installed=1
+      os_id=fedora
+      os_id_like=
+      """
+
+      headless_probe = String.replace(desktop_probe, "gtk_installed=1", "gtk_installed=0")
+
+      ssh_for = fn probe ->
+        fn _args, script, _stdin ->
+          assert script =~ "os_raw=$(uname -s)",
+                 "expected fail-closed check before staging or restarting"
+
+          {probe, 0}
+        end
+      end
+
+      assert {:error, {:package_managed_host, desktop_info}} =
+               Bootstrap.upgrade("alice@devbox",
+                 config_path: config_path,
+                 ssh_fun: ssh_for.(desktop_probe)
+               )
+
+      assert desktop_info.package == :desktop
+
+      assert desktop_info.command ==
+               "sudo dnf upgrade minga && systemctl --user restart minga-headless.service"
+
+      desktop_msg = Bootstrap.format_package_managed_error(desktop_info)
+      assert desktop_msg =~ "desktop Minga package"
+      refute desktop_msg =~ "minga remote setup"
+
+      assert {:error, {:package_managed_host, headless_info}} =
+               Bootstrap.setup("alice@devbox",
+                 config_path: config_path,
+                 ssh_fun: ssh_for.(headless_probe)
+               )
+
+      assert headless_info.package == :headless
+      assert headless_info.operation == :setup
+      assert headless_info.remove_command == "sudo dnf remove minga-headless"
+
+      assert Bootstrap.format_package_managed_error(headless_info) =~
+               "sudo dnf remove minga-headless"
+    end
   end
 end

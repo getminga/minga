@@ -429,12 +429,20 @@ defmodule MingaEditor.Handlers.Notifications do
   @doc """
   Shows one dismissible notification per `{host, remote_version, local_version}` pair when a connected remote host runs a different Minga version than local.
   """
-  @spec remote_version_drift(state(), String.t(), String.t(), String.t()) :: state()
-  def remote_version_drift(%EditorState{} = state, server_name, version, version)
+  @spec remote_version_drift(state(), String.t(), String.t(), String.t(), keyword()) :: state()
+  def remote_version_drift(state, server_name, remote_version, local_version, opts \\ [])
+
+  def remote_version_drift(%EditorState{} = state, server_name, version, version, _opts)
       when is_binary(server_name) and is_binary(version),
       do: state
 
-  def remote_version_drift(%EditorState{} = state, server_name, remote_version, local_version)
+  def remote_version_drift(
+        %EditorState{} = state,
+        server_name,
+        remote_version,
+        local_version,
+        opts
+      )
       when is_binary(server_name) and is_binary(remote_version) and is_binary(local_version) do
     title =
       if Feedback.lagging_version?(remote_version, local_version) do
@@ -443,21 +451,43 @@ defmodule MingaEditor.Handlers.Notifications do
         "#{server_name} version differs"
       end
 
+    package_info =
+      Keyword.get_lazy(opts, :package_managed, fn ->
+        Feedback.remote_package_managed(state.feedback, server_name)
+      end)
+
+    {body, actions} =
+      case package_info do
+        %{command: command} when is_binary(command) and command != "" ->
+          {"Running #{remote_version} (local is #{local_version}). Upgrade with: #{command}",
+           [
+             %{
+               id: "open_remote_hosts",
+               label: "Open Hosts",
+               dispatch: {:command, :remote_hosts}
+             }
+           ]}
+
+        _tarball ->
+          {"Running #{remote_version} (local is #{local_version}).",
+           [
+             %{
+               id: "upgrade_remote",
+               label: "Upgrade #{server_name}",
+               dispatch: {:command, {:remote_upgrade, server_name}}
+             }
+           ]}
+      end
+
     notification =
       Notification.new(
         id: Feedback.remote_version_drift_notification_id(server_name),
         level: :info,
         title: title,
-        body: "Running #{remote_version} (local is #{local_version}).",
+        body: body,
         source: "Remote",
         dismissable: true,
-        actions: [
-          %{
-            id: "upgrade_remote",
-            label: "Upgrade #{server_name}",
-            dispatch: {:command, {:remote_upgrade, server_name}}
-          }
-        ]
+        actions: actions
       )
 
     %{

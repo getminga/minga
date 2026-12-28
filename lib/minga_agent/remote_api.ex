@@ -13,6 +13,7 @@ defmodule MingaAgent.RemoteAPI do
   alias Minga.Git
   alias Minga.Log.MessagesBuffer
   alias Minga.Project
+  alias Minga.UpdateCheck
   alias Minga.UserPaths
   alias MingaAgent.Credentials
   alias MingaAgent.EventLog
@@ -41,16 +42,25 @@ defmodule MingaAgent.RemoteAPI do
   @typedoc "Remote attachment role."
   @type role :: :driver | :viewer
 
+  @typedoc "Install ownership reported by a remote daemon."
+  @type install_kind :: :tarball | :package_manager
+
+  @typedoc "Companion package variant when `install_kind` is `:package_manager`."
+  @type package_kind :: :desktop | :headless | nil
+
   @typedoc "Remote daemon status returned by the broker."
   @type status_info :: %{
-          version: String.t(),
-          remote_api_version: pos_integer(),
-          node: node(),
-          active_tasks: non_neg_integer(),
-          session_count: non_neg_integer(),
-          draining?: boolean(),
-          uptime_ms: non_neg_integer(),
-          uptime_seconds: non_neg_integer()
+          required(:version) => String.t(),
+          required(:remote_api_version) => pos_integer(),
+          required(:node) => node(),
+          required(:active_tasks) => non_neg_integer(),
+          required(:session_count) => non_neg_integer(),
+          required(:draining?) => boolean(),
+          required(:uptime_ms) => non_neg_integer(),
+          required(:uptime_seconds) => non_neg_integer(),
+          optional(:install_kind) => install_kind(),
+          optional(:package_kind) => package_kind(),
+          optional(:upgrade_command) => String.t() | nil
         }
 
   @typedoc "Public session record returned by the broker."
@@ -90,6 +100,7 @@ defmodule MingaAgent.RemoteAPI do
   def status do
     {uptime_ms, _since_last} = :erlang.statistics(:wall_clock)
     manager_status = safe_manager_status()
+    ownership = detect_install_ownership()
 
     %{
       version: Minga.version(),
@@ -99,8 +110,75 @@ defmodule MingaAgent.RemoteAPI do
       session_count: manager_status.session_count,
       draining?: manager_status.draining?,
       uptime_ms: uptime_ms,
-      uptime_seconds: div(uptime_ms, 1_000)
+      uptime_seconds: div(uptime_ms, 1_000),
+      install_kind: ownership.install_kind,
+      package_kind: ownership.package_kind,
+      upgrade_command: ownership.upgrade_command
     }
+  end
+
+  @doc false
+  @spec detect_install_ownership(keyword()) :: %{
+          install_kind: install_kind(),
+          package_kind: package_kind(),
+          upgrade_command: String.t() | nil
+        }
+  def detect_install_ownership(opts \\ []) do
+    root =
+      Keyword.get_lazy(opts, :release_root, fn ->
+        System.get_env("RELEASE_ROOT") || to_string(:code.root_dir())
+      end)
+
+    os_type = Keyword.get_lazy(opts, :os_type, &:os.type/0)
+
+    os =
+      case os_type do
+        {:unix, :darwin} -> "macos"
+        _other -> "linux"
+      end
+
+    if package_managed_root?(os, root) do
+      desktop? = Keyword.get_lazy(opts, :gtk_present?, fn -> desktop_package_root?(os, root) end)
+      package_kind = if desktop?, do: :desktop, else: :headless
+      os_release = Keyword.get_lazy(opts, :os_release, &read_os_release/0)
+      upgrade_command = UpdateCheck.remote_package_upgrade_command(os, os_release, package_kind)
+
+      %{
+        install_kind: :package_manager,
+        package_kind: package_kind,
+        upgrade_command: upgrade_command
+      }
+    else
+      %{install_kind: :tarball, package_kind: nil, upgrade_command: nil}
+    end
+  end
+
+  @spec desktop_package_root?(String.t(), String.t()) :: boolean()
+  defp desktop_package_root?("macos", root),
+    do: String.starts_with?(root, "/Applications/Minga.app")
+
+  defp desktop_package_root?(_os, root),
+    do: Path.wildcard(Path.join(root, "lib/minga-*/priv/minga-renderer-gtk")) != []
+
+  @spec package_managed_root?(String.t(), String.t()) :: boolean()
+  defp package_managed_root?("macos", root) do
+    Enum.any?(["/opt/homebrew/", "/usr/local/Cellar/", "/Applications/Minga.app"], fn prefix ->
+      String.starts_with?(root, prefix)
+    end)
+  end
+
+  defp package_managed_root?("linux", root) do
+    root == "/usr/lib/minga" or String.starts_with?(root, "/usr/lib/minga/")
+  end
+
+  defp package_managed_root?(_os, _root), do: false
+
+  @spec read_os_release() :: %{optional(String.t()) => String.t()} | nil
+  defp read_os_release do
+    case File.read("/etc/os-release") do
+      {:ok, contents} -> UpdateCheck.parse_os_release(contents)
+      {:error, _reason} -> nil
+    end
   end
 
   @doc "Returns runtime capability metadata for this node as a distributed worker."

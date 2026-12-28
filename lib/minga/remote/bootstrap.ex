@@ -108,6 +108,7 @@ defmodule Minga.Remote.Bootstrap do
 
     with {:ok, target} <- Target.resolve(target_input, config_path),
          {:ok, probe} <- probe_host(target, opts),
+         :ok <- validate_setup_ownership(probe),
          {:ok, private_ip} <- resolve_private_ip(probe, opts),
          {:ok, release} <- ReleaseResolver.resolve(probe, opts),
          {:ok, handshake} <- run_bootstrap(target, probe, release, private_ip, :setup, opts),
@@ -163,6 +164,7 @@ defmodule Minga.Remote.Bootstrap do
 
     with {:ok, target} <- Target.resolve(target_input, config_path),
          {:ok, probe} <- probe_host(target, opts),
+         :ok <- validate_upgrade_ownership(probe),
          {:ok, private_ip} <- resolve_upgrade_ip(target, probe, opts),
          {:ok, release} <- ReleaseResolver.resolve(probe, opts),
          {:ok, handshake} <- run_bootstrap(target, probe, release, private_ip, :upgrade, opts),
@@ -274,6 +276,64 @@ defmodule Minga.Remote.Bootstrap do
   end
 
   # ── Private: bootstrap & upgrade helpers ────────────────────────────────────
+
+  @doc "Formats a fail-closed error for a host whose Minga install is managed by an OS package manager."
+  @spec format_package_managed_error(map()) :: String.t()
+  def format_package_managed_error(%{package: :desktop, command: command}) do
+    "this remote host has the desktop Minga package installed; keep managing it with your package manager instead of a remote tarball. Upgrade with: #{command}"
+  end
+
+  def format_package_managed_error(%{
+        package: :headless,
+        operation: :setup,
+        remove_command: remove_command,
+        command: command
+      })
+      when is_binary(remove_command) and remove_command != "" do
+    "a package-managed minga-headless install is already present on this host. Keep managing it with your package manager (#{command}), or run `#{remove_command}` first if you want `minga remote setup` to manage the daemon"
+  end
+
+  def format_package_managed_error(%{package: :headless, operation: :setup, command: command}) do
+    "a package-managed minga-headless install is already present on this host. Keep managing it with your package manager (#{command}), or remove the package first if you want `minga remote setup` to manage the daemon"
+  end
+
+  def format_package_managed_error(%{
+        package: :headless,
+        remove_command: remove_command,
+        command: command
+      })
+      when is_binary(remove_command) and remove_command != "" do
+    "this remote host is managed by an OS package manager; upgrade it with: #{command}. To switch to managed remote upgrades later, run `#{remove_command}` on the host and then `minga remote setup <host>`"
+  end
+
+  def format_package_managed_error(%{command: command}) do
+    "this remote host is managed by an OS package manager; upgrade it with: #{command}"
+  end
+
+  @spec validate_setup_ownership(Script.probe_info()) :: :ok | {:error, term()}
+  defp validate_setup_ownership(probe) do
+    case Script.install_ownership(probe) do
+      {:package_manager, info} ->
+        {:error, {:package_managed_host, Map.put(info, :operation, :setup)}}
+
+      _other ->
+        :ok
+    end
+  end
+
+  @spec validate_upgrade_ownership(Script.probe_info()) :: :ok | {:error, term()}
+  defp validate_upgrade_ownership(probe) do
+    case Script.install_ownership(probe) do
+      :tarball ->
+        :ok
+
+      {:package_manager, info} ->
+        {:error, {:package_managed_host, Map.put(info, :operation, :upgrade)}}
+
+      {:custom_service, exec} ->
+        {:error, {:custom_service_host, exec}}
+    end
+  end
 
   @spec probe_host(Target.t(), keyword()) :: {:ok, Script.probe_info()} | {:error, term()}
   defp probe_host(target, opts) do

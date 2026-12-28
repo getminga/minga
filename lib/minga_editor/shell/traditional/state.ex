@@ -18,6 +18,7 @@ defmodule MingaEditor.Shell.Traditional.State do
   alias MingaEditor.Shell.Traditional.ActMenu
   alias MingaEditor.Shell.Traditional.InputState
   alias MingaEditor.Shell.Traditional.ExtensionsDrawer
+  alias MingaEditor.Shell.Traditional.HostsDrawer
   alias MingaEditor.Shell.Traditional.InstallOutputDrawer
   alias MingaEditor.Shell.Traditional.McpSetupDrawer
   alias MingaEditor.Shell.Traditional.Notice
@@ -58,6 +59,7 @@ defmodule MingaEditor.Shell.Traditional.State do
           extensions_drawer: ExtensionsDrawer.t() | nil,
           tools_drawer: ToolsDrawer.t() | nil,
           mcp_setup_drawer: McpSetupDrawer.t() | nil,
+          hosts_drawer: HostsDrawer.t() | nil,
           install_output_drawer: InstallOutputDrawer.t() | nil,
           sidebars: Sidebars.t(),
           tab_bar: TabBar.t() | nil,
@@ -83,6 +85,7 @@ defmodule MingaEditor.Shell.Traditional.State do
             extensions_drawer: nil,
             tools_drawer: nil,
             mcp_setup_drawer: nil,
+            hosts_drawer: nil,
             install_output_drawer: nil,
             sidebars: %Sidebars{},
             tab_bar: nil,
@@ -528,6 +531,29 @@ defmodule MingaEditor.Shell.Traditional.State do
   @spec close_mcp_setup_drawer(t(), OutputDrawer.offer() | nil) :: t()
   def close_mcp_setup_drawer(%__MODULE__{} = state, revealed_offer),
     do: %{close_drawer(state, :mcp_setup, revealed_offer) | mcp_setup_drawer: nil}
+
+  @doc "Returns the Hosts drawer's presentation state only while it is on screen."
+  @spec hosts_drawer(t()) :: HostsDrawer.t() | nil
+  def hosts_drawer(%__MODULE__{} = state) do
+    if Drawers.showing?(state.drawers, :hosts), do: state.hosts_drawer
+  end
+
+  @doc "Shows `drawer` in the Hosts drawer with the keyboard."
+  @spec open_hosts_drawer(t(), HostsDrawer.t()) :: t()
+  def open_hosts_drawer(%__MODULE__{} = state, %HostsDrawer{} = drawer),
+    do: %{open_drawer(state, :hosts) | hosts_drawer: drawer}
+
+  @doc "Installs a transition of the Hosts drawer, on screen or covered by another drawer."
+  @spec update_hosts_drawer(t(), HostsDrawer.t()) :: t()
+  def update_hosts_drawer(%__MODULE__{hosts_drawer: %HostsDrawer{}} = state, drawer),
+    do: %{state | hosts_drawer: drawer}
+
+  def update_hosts_drawer(%__MODULE__{} = state, _drawer), do: state
+
+  @doc "Closes the Hosts drawer and restores the drawer it covered."
+  @spec close_hosts_drawer(t(), OutputDrawer.offer() | nil) :: t()
+  def close_hosts_drawer(%__MODULE__{} = state, revealed_offer),
+    do: %{close_drawer(state, :hosts, revealed_offer) | hosts_drawer: nil}
 
   @doc "Returns the Show output drawer's presentation state only while it is on screen."
   @spec install_output_drawer(t()) :: InstallOutputDrawer.t() | nil

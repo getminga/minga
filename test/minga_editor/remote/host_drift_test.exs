@@ -197,4 +197,65 @@ defmodule MingaEditor.Remote.HostDriftTest do
                       lifecycle?: true
                     }}
   end
+
+  test "when_idle skips automatic tarball upgrade on package-managed hosts and surfaces command" do
+    ctx = start_editor("hello")
+    state = Call.state(ctx.editor)
+    Options.set(state.interaction.options_server, :remote_auto_upgrade, :when_idle)
+
+    cmd = "sudo dnf upgrade minga-headless && systemctl --user restart minga-headless.service"
+
+    updated =
+      HostDrift.apply_remote_status(
+        state,
+        "devbox",
+        %{
+          version: "0.1.0",
+          active_tasks: 0,
+          install_kind: :package_manager,
+          package_kind: :headless,
+          upgrade_command: cmd
+        },
+        local_version: "0.2.0"
+      )
+
+    refute MapSet.member?(updated.feedback.remote_upgrades_in_flight, "devbox")
+
+    assert %{command: ^cmd, package: :headless} =
+             Feedback.remote_package_managed(updated.feedback, "devbox")
+
+    note =
+      NotificationCenter.find(
+        updated.feedback.notifications,
+        Feedback.remote_version_drift_notification_id("devbox")
+      )
+
+    assert note != nil
+    assert note.body =~ cmd
+    assert [%{dispatch: {:command, :remote_hosts}}] = note.actions
+  end
+
+  test "RemoteUpgrade.apply records package_managed_host failures so subsequent drawer renders fail closed" do
+    ctx = start_editor("hello")
+    state = Call.state(ctx.editor)
+    {:ok, feedback} = Feedback.begin_remote_upgrade(state.feedback, "devbox")
+    state = %{state | feedback: feedback}
+
+    info = %{
+      package: :desktop,
+      operation: :upgrade,
+      command: "sudo dnf upgrade minga && systemctl --user restart minga-headless.service",
+      remove_command: "sudo dnf remove minga",
+      os: "linux"
+    }
+
+    effect = %RemoteUpgrade{server_name: "devbox", auto?: false}
+    request = Request.new(effect, {:remote_upgrade, "devbox"}, Policy.latest_wins())
+    outcome = Outcome.failed(request, {:package_managed_host, info})
+
+    {updated, ^outcome} = RemoteUpgrade.apply(state, outcome)
+
+    refute MapSet.member?(updated.feedback.remote_upgrades_in_flight, "devbox")
+    assert %{package: :desktop} = Feedback.remote_package_managed(updated.feedback, "devbox")
+  end
 end

@@ -5,10 +5,12 @@ defmodule MingaEditor.Remote.HostDrift do
 
   alias Minga.Config.Options
   alias Minga.Distribution.ConnectionManager
+  alias Minga.Remote.Bootstrap
   alias MingaEditor.Effects.RemoteStatusCheck
   alias MingaEditor.Effects.RemoteUpgrade
   alias MingaEditor.Handlers.Notifications
   alias MingaEditor.PickerUI
+  alias MingaEditor.Shell.Traditional.HostsDrawerWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Feedback
@@ -39,6 +41,7 @@ defmodule MingaEditor.Remote.HostDrift do
       | feedback: Feedback.report_remote_upgrade_required(state.feedback, server_name, reason)
     }
     |> PickerUI.refresh_source(RemoteServerSource)
+    |> HostsDrawerWorkflow.refresh_if_shown()
   end
 
   @doc "Applies a `RemoteAPI.status/0` reading from `server_name` and enforces the active `:remote_auto_upgrade` policy."
@@ -48,6 +51,12 @@ defmodule MingaEditor.Remote.HostDrift do
     local_version = Keyword.get_lazy(opts, :local_version, &Minga.version/0)
     remote_version = Map.get(status_info, :version)
     active_tasks = Map.get(status_info, :active_tasks, 0)
+
+    status_opts = [
+      install_kind: Map.get(status_info, :install_kind),
+      package_kind: Map.get(status_info, :package_kind),
+      upgrade_command: Map.get(status_info, :upgrade_command)
+    ]
 
     if is_binary(remote_version) and remote_version != "" do
       state =
@@ -59,10 +68,12 @@ defmodule MingaEditor.Remote.HostDrift do
                 server_name,
                 remote_version,
                 local_version,
-                active_tasks
+                active_tasks,
+                status_opts
               )
         }
         |> PickerUI.refresh_source(RemoteServerSource)
+        |> HostsDrawerWorkflow.refresh_if_shown()
 
       if remote_version != local_version do
         enforce_drift_policy(
@@ -116,8 +127,9 @@ defmodule MingaEditor.Remote.HostDrift do
           %{
             state
             | feedback:
-                Feedback.report_remote_version(
-                  state.feedback,
+                state.feedback
+                |> Feedback.clear_remote_package_managed(server_name)
+                |> Feedback.report_remote_version(
                   server_name,
                   new_version,
                   local_version,
@@ -125,19 +137,22 @@ defmodule MingaEditor.Remote.HostDrift do
                 )
           }
           |> PickerUI.refresh_source(RemoteServerSource)
+          |> HostsDrawerWorkflow.refresh_if_shown()
 
         if auto?,
           do: next,
           else: NoticeWorkflow.publish(next, "Upgraded #{server_name} to #{new_version}")
 
       {:failed, reason} ->
-        handle_upgrade_failure(state, server_name, auto?, reason)
+        state
+        |> handle_upgrade_failure(server_name, auto?, reason)
+        |> HostsDrawerWorkflow.refresh_if_shown()
 
       {:canceled, _reason} ->
-        state
+        HostsDrawerWorkflow.refresh_if_shown(state)
 
       {:stale, _reason} ->
-        state
+        HostsDrawerWorkflow.refresh_if_shown(state)
     end
   end
 
@@ -185,6 +200,40 @@ defmodule MingaEditor.Remote.HostDrift do
          active_tasks,
          opts
        ) do
+    case Feedback.remote_package_managed(state.feedback, server_name) do
+      %{} = pkg_info ->
+        Notifications.remote_version_drift(state, server_name, remote_version, local_version,
+          package_managed: pkg_info
+        )
+
+      nil ->
+        trigger_tarball_auto_upgrade(
+          state,
+          server_name,
+          remote_version,
+          local_version,
+          active_tasks,
+          opts
+        )
+    end
+  end
+
+  @spec trigger_tarball_auto_upgrade(
+          EditorState.t(),
+          String.t(),
+          String.t(),
+          String.t(),
+          non_neg_integer(),
+          keyword()
+        ) :: EditorState.t()
+  defp trigger_tarball_auto_upgrade(
+         state,
+         server_name,
+         remote_version,
+         local_version,
+         active_tasks,
+         opts
+       ) do
     case Feedback.try_auto_upgrade(
            state.feedback,
            server_name,
@@ -212,6 +261,26 @@ defmodule MingaEditor.Remote.HostDrift do
   end
 
   @spec handle_upgrade_failure(EditorState.t(), String.t(), boolean(), term()) :: EditorState.t()
+  defp handle_upgrade_failure(state, server_name, auto?, {:package_managed_host, info}) do
+    message = Bootstrap.format_package_managed_error(info)
+
+    Minga.Log.warning(
+      :distribution,
+      "Refused tarball upgrade for package-managed remote host #{server_name}: #{message}"
+    )
+
+    state = %{
+      state
+      | feedback: Feedback.report_remote_package_managed(state.feedback, server_name, info)
+    }
+
+    if auto? do
+      state
+    else
+      NoticeWorkflow.publish(state, message)
+    end
+  end
+
   defp handle_upgrade_failure(state, server_name, auto?, reason) do
     Minga.Log.warning(
       :distribution,

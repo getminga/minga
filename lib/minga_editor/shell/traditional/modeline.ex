@@ -1371,7 +1371,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
       hosts ->
         Enum.map(hosts, fn host ->
           %{
-            problem_segment(ctx, "#{host}: upgrade required", :agent_start_session_picker)
+            problem_segment(ctx, "#{host}: upgrade required", :remote_hosts)
             | state: :failed
           }
         end)
