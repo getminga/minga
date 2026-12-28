@@ -508,22 +508,39 @@ fn decode_home_image_section(cursor: &mut Cursor<'_>) -> Result<HomeImageSection
     if cursor.remaining() == 0 {
         return Ok((0, Vec::new()));
     }
-    let offer = cursor.read_u64()?;
-    let count = usize::from(cursor.read_u8()?);
+    let offer = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
     // Each entry needs an ID and a string length.
     if count > cursor.remaining() / 9 {
         return Err(ErrorKind::CountExceedsWindow);
     }
     let mut images = Vec::with_capacity(count);
-    for _ in 0..count {
-        images.push(read_home_image(cursor)?);
+    let mut index = 0;
+    while index < count {
+        match read_home_image(cursor) {
+            Ok(image) => images.push(image),
+            Err(e) => return Err(e),
+        }
+        index += 1;
     }
     Ok((offer, images))
 }
 
 fn read_home_image(cursor: &mut Cursor<'_>) -> Result<HomeComposerImage, ErrorKind> {
-    let id = cursor.read_u64()?;
-    let name = cursor.read_string8()?;
+    let id = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let name = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
     Ok(HomeComposerImage { id, name })
 }
 
