@@ -7,7 +7,7 @@ defmodule MingaEditor.ChangeRecorderLaws do
 
   @moduletag timeout: 120_000
 
-  laws "a recorded change replays its buffered prefixes in input order" do
+  laws "recording, canceling and replacing changes preserve repeat behavior" do
     law(
       preserves_prefix_order(first, second, edit),
       expects: record_change(first, second, edit) === [first, second, edit],
@@ -17,15 +17,29 @@ defmodule MingaEditor.ChangeRecorderLaws do
       simp [Erlang.erlang.«=:=/2»]
       """
     )
-  end
 
-  laws "a rejected operator discards its input without replacing the last change" do
     law(
       cancellation_preserves_repeat(previous, revision, prefix, keys, depth),
       expects:
         {cancelled(previous, revision, prefix, {:recording, keys}),
          cancelled(previous, revision, prefix, {:replaying, depth, {:recording, keys}})} ===
           {{previous, revision, [], :idle}, {previous, revision, [], {:replaying, depth, :idle}}},
+      proof: ~LEAN"""
+      change Erlang.erlang.«=:=/2» _ _ = _
+      simp [Erlang.erlang.«=:=/2»]
+      """
+    )
+
+    law(
+      replaces_previous_shift_payload(previous, pending, recorded, height),
+      requires: is_integer(height) and height > 0,
+      expects:
+        shift_payloads(previous, pending, recorded, height) === {
+          {{:visual_shift, :indent, height}, [], :idle},
+          {{:visual_shift, :dedent, height}, [], :idle},
+          {{:visual_shift, :indent, height}, [], :idle},
+          {{:visual_shift, :dedent, height}, [], :idle}
+        },
       proof: ~LEAN"""
       change Erlang.erlang.«=:=/2» _ _ = _
       simp [Erlang.erlang.«=:=/2»]
@@ -43,24 +57,6 @@ defmodule MingaEditor.ChangeRecorderLaws do
 
     next = ChangeRecorder.cancel_recording(rec)
     {ChangeRecorder.get_last_change(next), next.revision, next.pending_keys, next.phase}
-  end
-
-  laws "a completed visual shift supersedes every prior recording" do
-    law(
-      replaces_previous_shift_payload(previous, pending, recorded, height),
-      requires: is_integer(height) and height > 0,
-      expects:
-        shift_payloads(previous, pending, recorded, height) === {
-          {{:visual_shift, :indent, height}, [], :idle},
-          {{:visual_shift, :dedent, height}, [], :idle},
-          {{:visual_shift, :indent, height}, [], :idle},
-          {{:visual_shift, :dedent, height}, [], :idle}
-        },
-      proof: ~LEAN"""
-      change Erlang.erlang.«=:=/2» _ _ = _
-      simp [Erlang.erlang.«=:=/2»]
-      """
-    )
   end
 
   # The prior change and keys are arbitrary, including an older deletion or

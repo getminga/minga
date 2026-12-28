@@ -8,31 +8,25 @@ defmodule MingaEditor.State.RenderCorrelationLaws do
 
   @moduletag timeout: 120_000
 
-  laws "an intervening render intent fences an older receipt" do
+  laws "receipts and viewport observations require current render and document revisions" do
     law(
       intervening_intent_fences_receipt(),
       expects: receipt_classification() === {:stale, :superseded_intent},
       proof: ~LEAN"rfl"
     )
-  end
 
-  laws "an ahead-of-intent receipt is rejected as stale" do
     law(
       ahead_of_intent_fences_receipt(),
       expects: ahead_of_intent_receipt_classification() === {:stale, :ahead_of_intent},
       proof: ~LEAN"rfl"
     )
-  end
 
-  laws "an intervening buffer edit fences an older observation" do
     law(
       intervening_buffer_sequence_fences(),
       expects: SessionState.observation_sequence_classification(3, 2) === :stale,
       proof: ~LEAN"rfl"
     )
-  end
 
-  laws "a viewport observation requires the exact document sequence" do
     law(
       observation_at_current_sequence_is_fresh(),
       expects: SessionState.observation_sequence_classification(3, 3) === :fresh,

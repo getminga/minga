@@ -2,7 +2,6 @@ defmodule MingaEditor.RenderPipeline.InputTest do
   use ExUnit.Case, async: true
 
   alias Minga.Buffer
-  alias Minga.RenderModel.UI.OutputDrawer
   alias MingaEditor.Frontend.Emit.Context
   alias MingaEditor.Handlers.RenderHandler
   alias MingaEditor.Renderer.BufferChanges
@@ -185,13 +184,21 @@ defmodule MingaEditor.RenderPipeline.InputTest do
       render = RenderState.append_message(state.render, "warning", :warning, :editor, path)
       state = %{state | render: render}
 
-      assert Intent.from_editor_state(state).frame.output_drawer == nil
+      assert Intent.from_editor_state(state).frame.structured_lists
+             |> Enum.find(&(&1.surface_id == :output))
+             |> Map.fetch!(:offer) == 0
 
       state = OutputDrawerWorkflow.open(state, :messages)
       intent = Intent.from_editor_state(state)
-      assert %OutputDrawer{} = view = intent.frame.output_drawer
 
-      assert [%{id: 1, text: "warning", has_source: true}] = OutputDrawer.rows_since(view, 0)
+      output_list = Enum.find(intent.frame.structured_lists, &(&1.surface_id == :output))
+      assert output_list.offer > 0
+      assert {:output, source} = output_list.rows
+
+      assert [%Minga.RenderModel.UI.StructuredList.Row{id: 1, title: "warning", flags: flags}] =
+               Minga.RenderModel.UI.StructuredList.output_rows_since(source, 0)
+
+      assert Bitwise.band(flags, 0x04) != 0
 
       packed = :erlang.term_to_binary(intent)
       refute packed =~ path
@@ -199,7 +206,8 @@ defmodule MingaEditor.RenderPipeline.InputTest do
 
       {_renderer, input} = BufferChanges.prepare(RendererState.new([]), intent)
       ui = input |> Context.from_input() |> UIBuilder.build_ui()
-      assert ui.output_drawer == view
+      assert ui.output_drawer == nil
+      assert Enum.find(ui.structured_lists, &(&1.surface_id == :output)) == output_list
     end
 
     test "carries semantic token data through intent materialization and emit context without carrying the scheduler process",

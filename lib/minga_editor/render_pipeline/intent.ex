@@ -38,8 +38,8 @@ defmodule MingaEditor.RenderPipeline.Intent do
       left.workspace === right.workspace
   end
 
-  @spec from_editor_state(EditorState.t(), non_neg_integer()) :: t()
-  def from_editor_state(%EditorState{} = state, revision \\ 0) do
+  @spec from_editor_state(EditorState.t(), non_neg_integer(), integer() | nil) :: t()
+  def from_editor_state(%EditorState{} = state, revision \\ 0, now_ms \\ nil) do
     windows = state.workspace.windows
     active_buffer = state.workspace.buffers.active
 
@@ -52,7 +52,7 @@ defmodule MingaEditor.RenderPipeline.Intent do
       |> WorkspaceIntent.with_subagent_peek(SubagentPeekBuilder.capture(state))
 
     %__MODULE__{
-      frame: FrameIntent.from_editor_state(state, workspace.file_identities),
+      frame: FrameIntent.from_editor_state(state, workspace.file_identities, now_ms),
       workspace: workspace,
       windows:
         Map.new(windows.map, fn {id, window} ->

@@ -331,15 +331,15 @@ defmodule Minga.Test.Storyboard.Model do
       agent_queue: visible?(ui.agent_queue),
       subagent_peek: match?(%{pane: pane} when not is_nil(pane), ui.subagent_peek),
       empty_state: visible?(ui.empty_state),
-      edit_timeline: visible?(ui.edit_timeline),
+      edit_timeline: structured_list_open?(ui.structured_lists, :edit_timeline),
       tasks_drawer: visible?(ui.tasks_drawer),
       sessions_sidebar: sessions_sidebar_open?(ui.structured_lists),
       diagnostics_drawer: structured_list_open?(ui.structured_lists, :diagnostics),
       quickfix_drawer: structured_list_open?(ui.structured_lists, :quickfix),
-      install_output_drawer: match?(%{offer: offer} when offer > 0, ui.install_output_drawer),
+      install_output_drawer: install_output_drawer_from_lists(ui.structured_lists) != nil,
       extensions_drawer: extensions_drawer_from_lists(ui.structured_lists) != nil,
-      output_drawer: match?(%{offer: offer} when offer > 0, ui.output_drawer),
-      observatory: visible?(ui.observatory),
+      output_drawer: structured_list_open?(ui.structured_lists, :output),
+      observatory: structured_list_open?(ui.structured_lists, :observatory),
       extension_overlay: visible?(ui.extension_overlay)
     ]
     |> Enum.filter(fn {_surface, open?} -> open? end)
@@ -381,6 +381,46 @@ defmodule Minga.Test.Storyboard.Model do
   end
 
   defp popover_card_open?(_cards, _surface_id), do: false
+
+  @doc "Returns the Output drawer `StructuredList` model from `structured_lists`, or nil when absent."
+  @spec output_drawer(t() | UI.t()) :: Minga.RenderModel.UI.StructuredList.t() | nil
+  def output_drawer(%__MODULE__{ui: %UI{} = ui}), do: output_drawer(ui)
+  def output_drawer(%__MODULE__{ui: nil}), do: nil
+
+  def output_drawer(%UI{structured_lists: lists}) when is_list(lists) do
+    Enum.find(lists, fn
+      %Minga.RenderModel.UI.StructuredList{surface_id: :output} -> true
+      _other -> false
+    end)
+  end
+
+  def output_drawer(%UI{}), do: nil
+
+  @doc "Returns the Install Output `StructuredList` model (with `FLAG_CONTIGUOUS_IDS` set), or nil when absent."
+  @spec install_output_drawer(t() | UI.t()) :: Minga.RenderModel.UI.StructuredList.t() | nil
+  def install_output_drawer(%__MODULE__{ui: %UI{} = ui}), do: install_output_drawer(ui)
+  def install_output_drawer(%__MODULE__{ui: nil}), do: nil
+
+  def install_output_drawer(%UI{structured_lists: lists}),
+    do: install_output_drawer_from_lists(lists)
+
+  @spec install_output_drawer_from_lists(term()) :: Minga.RenderModel.UI.StructuredList.t() | nil
+  defp install_output_drawer_from_lists(lists) when is_list(lists) do
+    Enum.find(lists, fn
+      %Minga.RenderModel.UI.StructuredList{
+        surface_id: :install_output,
+        offer: offer,
+        flags: flags
+      }
+      when offer > 0 ->
+        Bitwise.band(flags, 0x20) != 0
+
+      _other ->
+        false
+    end)
+  end
+
+  defp install_output_drawer_from_lists(_lists), do: nil
 
   @doc "Returns the open Extensions structured list drawer (`:install_output` without `FLAG_CONTIGUOUS_IDS`), or `nil`."
   @spec extensions_drawer(t()) :: Minga.RenderModel.UI.StructuredList.t() | nil

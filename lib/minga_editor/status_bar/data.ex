@@ -370,12 +370,14 @@ defmodule MingaEditor.StatusBar.Data do
           WorkspaceIntent.file_identities() | nil
         ) :: t()
   defp build_buffer_data(state, buf, file_identities) do
+    buf_snapshot = safe_status_bar_snapshot(buf)
+
     {filename, compact, parts} =
       if buf,
-        do: modeline_file_names(state, buf, file_identities),
+        do: modeline_file_names(state, buf, file_identities, buf_snapshot),
         else: {no_buffer_file_name(state), nil, nil}
 
-    common = build_common_data(state, buf, filename)
+    common = build_common_data(state, buf, filename, buf_snapshot)
 
     %__MODULE__{
       common: %{
@@ -494,13 +496,20 @@ defmodule MingaEditor.StatusBar.Data do
     %{common | status: status, git_degraded: degraded?, compact_file_name: nil}
   end
 
-  @spec build_common_data(EditorState.t() | map(), pid() | nil, String.t()) :: Common.t()
-  defp build_common_data(state, buf, file_name) do
-    {{line, col}, change_position, change_target} = review_cursor(state, buf)
-    line_count = if buf, do: BufferAPI.line_count(buf), else: 1
-    dirty? = buf != nil and BufferAPI.dirty?(buf)
-    filetype = if buf, do: buffer_filetype(buf), else: :text
-    file_path = if buf, do: buffer_file_path(buf), else: nil
+  @spec snapshot_summary(map() | nil) :: {pos_integer(), boolean(), atom(), String.t() | nil}
+  defp snapshot_summary(nil), do: {1, false, :text, nil}
+
+  defp snapshot_summary(buf_snapshot),
+    do:
+      {buf_snapshot.line_count, buf_snapshot.dirty?, buf_snapshot.filetype || :text,
+       buf_snapshot.file_path}
+
+  @spec build_common_data(EditorState.t() | map(), pid() | nil, String.t(), map() | nil) ::
+          Common.t()
+  defp build_common_data(state, buf, file_name, buf_snapshot \\ nil) do
+    buf_snapshot = buf_snapshot || safe_status_bar_snapshot(buf)
+    {{line, col}, change_position, change_target} = review_cursor(state, buf, buf_snapshot)
+    {line_count, dirty?, filetype, file_path} = snapshot_summary(buf_snapshot)
 
     {git_branch, git_diff_summary} = git_modeline_data(buf)
     git_degraded? = git_degraded?(file_path)
@@ -510,7 +519,7 @@ defmodule MingaEditor.StatusBar.Data do
 
     mode = Minga.Editing.mode(state)
     mode_state = Editing.mode_state(state)
-    {indent_type, indent_size} = indent_info(state, buf, filetype)
+    {indent_type, indent_size} = indent_info(state, buf, filetype, buf_snapshot)
     selection_info = selection_info(mode, mode_state, buf, {line, col})
 
     agent = agent_state(state)
@@ -559,7 +568,7 @@ defmodule MingaEditor.StatusBar.Data do
       # workspace, not only from the live cache.
       agent_theme_colors: if(agent_status, do: Theme.agent_theme(theme(state)), else: nil),
       git_degraded: git_degraded?,
-      merge_conflict_count: merge_conflict_count(buf),
+      merge_conflict_count: if(buf_snapshot, do: buf_snapshot.conflict_count, else: 0),
       plan_limit: plan_limit(state),
       needs_you_count: needs_you_count(state, agent_status),
       unreviewed_count: unreviewed_count(state, file_path),
@@ -591,27 +600,29 @@ defmodule MingaEditor.StatusBar.Data do
     }
   end
 
-  @spec review_cursor(EditorState.t() | map(), pid() | nil) ::
+  @spec review_cursor(EditorState.t() | map(), pid() | nil, map() | nil) ::
           {Minga.Buffer.Position.t(), Minga.Buffer.ReviewPosition.rank() | nil,
            Minga.RenderModel.UI.StatusBar.Segment.review_target() | nil}
-  defp review_cursor(_state, nil), do: {{0, 0}, nil, nil}
+  defp review_cursor(_state, nil, _buf_snapshot), do: {{0, 0}, nil, nil}
 
-  defp review_cursor(state, buffer) do
+  defp review_cursor(state, buffer, %{cursor_and_rank: {cursor, rank}}) do
     case Map.get(state.workspace.windows.map, state.workspace.windows.active) do
       %{id: window, content: {:buffer, ^buffer}} ->
-        case BufferAPI.cursor_with_review_position(buffer) do
-          {cursor, nil} ->
+        case rank do
+          nil ->
             {cursor, nil, nil}
 
-          {cursor, {rank, version, sequence, revision, point}} ->
-            {cursor, rank,
+          {rank_pair, version, sequence, revision, point} ->
+            {cursor, rank_pair,
              {:next_minga_change, window, buffer, version, sequence, revision, point}}
         end
 
       _other ->
-        {BufferAPI.cursor(buffer), nil, nil}
+        {cursor, nil, nil}
     end
   end
+
+  defp review_cursor(_state, _buffer, nil), do: {{0, 0}, nil, nil}
 
   @spec conversation_facts(EditorState.t() | map()) ::
           {String.t() | nil, Entry.t() | nil, UIState.t() | nil, WorkspaceStatus.t()}
@@ -925,10 +936,11 @@ defmodule MingaEditor.StatusBar.Data do
   @spec modeline_file_names(
           EditorState.t() | map(),
           pid(),
-          WorkspaceIntent.file_identities() | nil
+          WorkspaceIntent.file_identities() | nil,
+          map() | nil
         ) :: {String.t(), String.t() | nil, Common.file_parts()}
-  defp modeline_file_names(state, buf, identities) do
-    name = buf_display_name(buf)
+  defp modeline_file_names(state, buf, identities, buf_snapshot) do
+    name = if buf_snapshot, do: buf_snapshot.display_name, else: "[no file]"
     identity = modeline_file_identity(state, buf, identities)
 
     qualifier =
@@ -971,47 +983,39 @@ defmodule MingaEditor.StatusBar.Data do
 
   defp modeline_file_identity(_state, _buf, nil), do: nil
 
-  @spec buf_display_name(pid()) :: String.t()
-  defp buf_display_name(buf) do
-    BufferAPI.display_name(buf)
-  catch
-    :exit, _ -> "[no file]"
-  end
+  @spec safe_status_bar_snapshot(pid() | nil) :: map() | nil
+  defp safe_status_bar_snapshot(nil), do: nil
 
-  @spec buffer_filetype(pid()) :: atom()
-  defp buffer_filetype(buf) do
-    BufferAPI.filetype(buf) || :text
-  catch
-    :exit, _ -> :text
-  end
-
-  @spec buffer_file_path(pid()) :: String.t() | nil
-  defp buffer_file_path(buf) do
-    BufferAPI.file_path(buf)
+  defp safe_status_bar_snapshot(buf) when is_pid(buf) do
+    BufferAPI.status_bar_snapshot(buf)
   catch
     :exit, _ -> nil
   end
 
-  @spec indent_info(EditorState.t() | map(), pid() | nil, atom()) ::
+  @spec indent_info(EditorState.t() | map(), pid() | nil, atom(), map() | nil) ::
           {indent_type(), pos_integer()}
-  defp indent_info(state, buf, filetype) do
+  defp indent_info(state, buf, filetype, buf_snapshot) do
     options_server = options_server(state)
-    indent_type = buffer_option(buf, options_server, filetype, :indent_with)
-    indent_size = buffer_option(buf, options_server, filetype, :tab_width)
+    indent_type = buffer_option(buf, buf_snapshot, options_server, filetype, :indent_with)
+    indent_size = buffer_option(buf, buf_snapshot, options_server, filetype, :tab_width)
     {normalize_indent_type(indent_type), normalize_indent_size(indent_size)}
   end
 
-  @spec buffer_option(pid() | nil, Options.server(), atom(), Options.option_name()) :: term()
-  defp buffer_option(buf, options_server, filetype, option) when is_pid(buf) do
-    case BufferAPI.get_option(buf, option) do
+  @spec buffer_option(
+          pid() | nil,
+          map() | nil,
+          Options.server(),
+          atom(),
+          Options.option_name()
+        ) :: term()
+  defp buffer_option(_buf, %{} = snapshot, options_server, filetype, option) do
+    case Map.get(snapshot, option, :error) do
       :error -> Options.get_for_filetype(options_server, option, filetype)
       value -> value
     end
-  catch
-    :exit, _ -> Options.get_for_filetype(options_server, option, filetype)
   end
 
-  defp buffer_option(nil, options_server, filetype, option) do
+  defp buffer_option(_buf, nil, options_server, filetype, option) do
     Options.get_for_filetype(options_server, option, filetype)
   end
 
@@ -1168,27 +1172,16 @@ defmodule MingaEditor.StatusBar.Data do
   @doc """
   Returns true when the tracked repo's cached status is degraded for `path`.
 
-  Reads the repo's cached degradation flag (no git shell-out). Degraded means the
-  last `git status` was trimmed (e.g. timed out on a huge full checkout), so the
-  modeline shows a visible indicator rather than implying the status is complete.
+  Reads the published `StatusSnapshot` directly from Registry ETS (no `GenServer.call` and no git shell-out). Degraded means the last `git status` was trimmed (e.g. timed out on a huge full checkout), so the modeline shows a visible indicator rather than implying the status is complete.
   """
   @spec git_degraded?(String.t() | nil) :: boolean()
   def git_degraded?(nil), do: false
 
   def git_degraded?(path) when is_binary(path) do
-    case GitRepo.cached_degraded_for_path(path) do
-      {:ok, {degraded?, _reason}} -> degraded?
-      :not_tracked -> false
+    case GitRepo.resident_status_for_path(path) do
+      {:ok, %Minga.Git.Repo.StatusSnapshot{degraded?: degraded?}} -> degraded?
+      _other -> false
     end
-  end
-
-  @spec merge_conflict_count(pid() | nil) :: non_neg_integer()
-  defp merge_conflict_count(nil), do: 0
-
-  defp merge_conflict_count(buf) when is_pid(buf) do
-    BufferAPI.conflict_count(buf)
-  catch
-    :exit, _ -> 0
   end
 
   @doc "Returns the diagnostic count 4-tuple for the active buffer, or nil."

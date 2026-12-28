@@ -21,6 +21,8 @@ package enum DriverCommand: Equatable, Sendable {
     case hover(DriverPoint, modifiers: DriverModifiers = [])
     /// Presses a button at one point, moves the pointer to another with the button held, and releases it there (#4742).
     case drag(DriverDrag)
+    /// Sends one event of a left-button drag so a script can observe frames before releasing.
+    case dragPhase(DriverDragPhase)
     /// Lists every target a pointer reaches by name (#4664); with `all`, the covered ones too, each with what covers it.
     case targets(all: Bool)
     case activate(target: String)
@@ -106,6 +108,12 @@ package struct DriverClick: Equatable, Sendable {
         self.count = count
         self.modifiers = modifiers
     }
+}
+
+package enum DriverDragPhase: Equatable, Sendable {
+    case start(DriverPoint)
+    case move(DriverPoint)
+    case end
 }
 
 /// A press, a move with the button held, and a release: a split divider dragged to resize the split, or a selection dragged out.
@@ -343,6 +351,13 @@ extension DriverCommand {
             return .hover(at, modifiers: try DriverModifiers(names: fields.optionalStrings("modifiers") ?? []))
         case "drag":
             return .drag(try fields.drag())
+        case "dragStart", "dragMove":
+            guard let point = try fields.point() else {
+                throw DriverParseError.invalid("\(action): give target, x and y (window points), or row and col (editor cells)")
+            }
+            return .dragPhase(action == "dragStart" ? .start(point) : .move(point))
+        case "dragEnd":
+            return .dragPhase(.end)
         case "targets":
             return .targets(all: try fields.optionalBool("all") ?? false)
         case "activate":

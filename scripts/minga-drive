@@ -20,7 +20,7 @@ Each instance is a checkout's debug Minga.app, started through `bin/lib/minga-ma
         Holds while the instance stays out of the way (#4795): it is neither the active nor the frontmost app, its activation policy keeps it that way, and each of its windows is tucked past a screen corner (at most a tenth of it on a screen), behind every window of the frontmost app and not key. The `placement` action returns the facts it reads.
         It proves the instance is not frontmost, not that the app frontmost at launch still is, so a person switching apps during a run does not fail it.
 
-Instance actions: key (`keys` in Vim notation), keyChord, text, wheel, scroll, click, hover, drag, resize, waitFrame, targets, capture (`name`; the runner adds the output path) and quit. A script that does not quit is quit at the end.
+Instance actions: key (`keys` in Vim notation), keyChord, text, wheel, scroll, click, hover, drag, dragStart, dragMove, dragEnd, resize, waitFrame, targets, capture (`name`; the runner adds the output path) and quit. A script that does not quit is quit at the end.
 
     {"action": "keyChord", "hold": "<Space>", "tap": "w"}
         Holds one unmodified key while tapping a different key, without Command. In CUA mode this opens the Windows leader group; tap "v" with key once the editor settles to split the editor.
@@ -31,6 +31,11 @@ An alert, sheet or popover over the editor window is part of the window: its con
 
     {"action": "drag", "from": {"target": "editor/divider:vertical"}, "by": {"dx": -200}}
         Presses at "from" (a target, x and y, or row and col), moves with the button held to "to" (the same forms) or by "by" (dx and dy in window points), and releases there. Optional: "button", "modifiers", "steps" (mouse-dragged events, default 10) and "intervalMs" between them (default 8). A split divider is the target editor/divider:vertical or editor/divider:horizontal.
+
+    {"action": "dragStart", "x": 288, "y": 240}
+    {"action": "dragMove", "x": 320, "y": 240}
+    {"action": "dragEnd"}
+        Press, move, and release the left button in separate actions. You can waitFrame and capture between moves without releasing. Use drag instead for an AppKit control that tracks the whole press in its own event loop.
 
 `run` drives the checkout this script lives in. `mcp` serves the same instances to an agent over the Model Context Protocol on stdio, with tools to launch, act, list targets, capture and quit; its launch takes a "checkout" (a path inside a worktree, a branch name or a ticket number), so one server drives any worktree of the repository. `docs/DRIVE-MCP.md` explains how to add it to Claude Code, pi, omp and Codex.
 
@@ -399,9 +404,15 @@ def resolve_checkout(spec, root=ROOT):
 def field(state, path):
     value = state
     for part in path.split("."):
-        if not isinstance(value, dict) or part not in value:
+        if isinstance(value, dict) and part in value:
+            value = value[part]
+        elif isinstance(value, list) and part.isdecimal():
+            index = int(part)
+            if index >= len(value):
+                raise KeyError(path)
+            value = value[index]
+        else:
             raise KeyError(path)
-        value = value[part]
     return value
 
 
@@ -484,18 +495,31 @@ def stays_behind(report):
 
 
 def check_accessibility_element(action, elements):
-    """Check exact fields on one element of the captured accessibility tree."""
+    """Check exact fields or paths (such as frame.0) on one captured accessibility element."""
     expected = action.get("value")
     if not isinstance(expected, dict) or not expected:
         return "accessibilityElement needs a nonempty object of element fields as its value"
     op = action.get("op", "==")
     if op not in ("==", "!="):
         return "accessibilityElement supports only == (present) or != (absent)"
-    found = any(all(key in element and element[key] == value for key, value in expected.items())
-                for element in elements)
+
+    def matches(element):
+        try:
+            return all(field(element, path) == value for path, value in expected.items())
+        except KeyError:
+            return False
+
+    found = any(matches(element) for element in elements)
     if found != (op == "=="):
         return f"accessibility element {expected!r} is {'present' if found else 'absent'}"
     return None
+
+
+def capture_layout(name, captures, out_dir):
+    snapshot = captures.get(name)
+    if snapshot is not None and "grid" not in snapshot:
+        frame = json.loads((out_dir / f"{name}.json").read_text())
+        snapshot.update(elements=frame["elements"], grid=frame["grid"])
 
 
 def check(action, captures, file_lines, out_dir):
@@ -506,9 +530,10 @@ def check(action, captures, file_lines, out_dir):
     snapshot = captures[name]
     that = action.get("that")
     if that == "accessibilityElement":
-        if "elements" not in snapshot:
-            snapshot["elements"] = json.loads((out_dir / f"{name}.json").read_text())["elements"]
+        capture_layout(name, captures, out_dir)
         return check_accessibility_element(action, snapshot["elements"])
+    if isinstance(that, str) and that.startswith("grid."):
+        capture_layout(name, captures, out_dir)
     pane = snapshot.get("active")
     if pane is None:
         return f"capture {name!r} shows no active editor pane"
@@ -530,6 +555,8 @@ def check(action, captures, file_lines, out_dir):
     value = action.get("value")
     if isinstance(value, str) and value.startswith("$"):
         other, _, path = value[1:].partition(".")
+        if path.startswith("grid."):
+            capture_layout(other, captures, out_dir)
         reference = other, path
     return compare_capture_values(action, captures, reference).get("problem")
 
@@ -537,7 +564,7 @@ def check(action, captures, file_lines, out_dir):
 def capture_field(snapshot, path):
     if path == "windows":
         return snapshot[path]
-    if path == "focus.committedResponder":
+    if path == "focus.committedResponder" or path.startswith("grid."):
         return field(snapshot, path)
     return field(snapshot.get("active"), path)
 
@@ -996,6 +1023,11 @@ class Instance:
             if kind == "capture":
                 name = request.pop("name", None) or f"capture-{number}"
                 request["path"] = str(driven.out / name)
+                expect = request.pop("expect", None)
+                if expect:
+                    if not self._capture_expected(request, name, expect, captures, file_lines, where):
+                        break
+                    continue
             reply = driven.send(request)
             if not reply.get("ok"):
                 self.fail(f"{where}: {kind} failed: {reply.get('error')}")
@@ -1003,6 +1035,39 @@ class Instance:
             if kind == "capture":
                 captures[name] = reply.get("editor", {})
             # A quit may stop at Minga's quit prompt, so the actions after it can capture and answer it.
+
+    def _capture_expected(self, request, name, expect, captures, file_lines, where):
+        driven = self.driven
+        assertions = [rule | {"capture": name} for rule in expect]
+        problems = []
+        matched_at = None
+
+        def observe():
+            nonlocal matched_at
+            reply = driven.send(request)
+            if not reply.get("ok"):
+                raise RuntimeError(f"{where}: capture failed: {reply.get('error')}")
+            captures[name] = reply.get("editor", {})
+            problems[:] = [check(rule, captures, file_lines, driven.out) for rule in assertions]
+            if any(problems):
+                matched_at = None
+                return False
+            now = time.monotonic()
+            if matched_at is None:
+                matched_at = now
+            return now - matched_at >= 0.15
+
+        matched = wait_until(observe, min(driven.timeout, 10))
+        if not matched and not any(problems):
+            self.fail(f"{where}: capture {name} did not stay matched")
+        self.assertions += len(assertions)
+        for rule, problem in zip(assertions, problems):
+            driven.note({"assert": rule, "problem": problem})
+            if problem is None:
+                self.passed += 1
+            else:
+                self.fail(f"{where}: capture {name} never matched {rule['that']}: {problem}")
+        return matched
 
 
 def run_script(path, instances, out_root, timeout):
@@ -1046,7 +1111,8 @@ def run_script(path, instances, out_root, timeout):
 # `minga-drive mcp` serves the Model Context Protocol over stdio: one JSON-RPC 2.0 message per line in each direction. It is written against the standard library rather than the Python MCP SDK, so the script keeps running on the system python3 with nothing to install, and its blocking socket client needs no async adapter. The server answers initialize, ping, tools/list and tools/call, which is all a tools-only server needs.
 
 MCP_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
-INPUT_ACTIONS = {"key", "keyChord", "text", "wheel", "scroll", "click", "hover", "drag", "resize", "activate", "select", "set_filename"}
+INPUT_ACTIONS = {"key", "keyChord", "text", "wheel", "scroll", "click", "hover", "drag",
+                 "dragStart", "dragMove", "dragEnd", "resize", "activate", "select", "set_filename"}
 
 MCP_INSTRUCTIONS = """Drives isolated debug Minga.app instances. Each instance has its own profile and project copy and takes input in its own window, so instances never share the pointer, keyboard focus or screen, and several can run at once.
 

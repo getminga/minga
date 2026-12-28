@@ -9,20 +9,19 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   alias Minga.Keymap.ShortcutDisplay
   alias Minga.LSP.SyncServer
   alias Minga.RenderModel.UI.EmptyState
-  alias Minga.RenderModel.UI.OutputDrawer
   alias Minga.Session.ReviewIndex
   alias Minga.Tool.Manager, as: ToolManager
   alias MingaAgent.ModelCatalog
+  alias MingaAgent.SessionCatalog
   alias MingaEditor.Agent.TranscriptSourceTarget
   alias MingaEditor.RenderPipeline.WorkspaceIntent
-  alias MingaEditor.RenderModel.UI.InstallOutputDrawerBuilder
-  alias MingaEditor.RenderModel.UI.SessionsSidebarBuilder
   alias MingaEditor.RenderModel.UI.StructuredListBuilder
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.ActMenu
-  alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
+  alias MingaEditor.Shell.Traditional.Drawers
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.BufferLifecycle
   alias MingaEditor.State.BufferLifecycle.FileIdentities
   alias MingaEditor.State.Conversation
   alias MingaEditor.State.Launchpad
@@ -84,15 +83,20 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     transcript_source_scope: nil,
     agent_stop_key_hint: nil,
     tasks_drawer: nil,
+    tasks_drawer_slice: nil,
     structured_lists: nil,
-    install_output_drawer: nil,
-    output_drawer: nil,
+    sessions_sidebar_slice: nil,
     quit_prompt: nil,
     git_clean_tree: nil,
     chat_enter_sends: true,
     ctrl_enter: false,
     text_inset: 0,
-    store_versions: %{}
+    store_versions: %{},
+    minute_bucket: 0,
+    second_bucket: nil,
+    active_buffer_path: nil,
+    dirty_paths: MapSet.new(),
+    dirty_paths_rev: 0
   ]
 
   @enforce_keys @fields
@@ -116,6 +120,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           optional(:extension_installs) => store_version(),
           optional(:git_tracker) => store_version(),
           optional(:model_catalog) => store_version(),
+          optional(:session_catalog) => store_version(),
           optional(:tool_manager) => store_version(),
           optional(:review_index) => %{String.t() => store_version()}
         }
@@ -171,14 +176,20 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           task_titles: %{String.t() => String.t()},
           transcript_source_scope: TranscriptSourceTarget.scope() | nil,
           tasks_drawer: Minga.RenderModel.UI.TasksDrawer.t() | nil,
+          tasks_drawer_slice: map() | nil,
           structured_lists: [Minga.RenderModel.UI.StructuredList.t()] | nil,
-          install_output_drawer: Minga.RenderModel.UI.InstallOutputDrawer.t() | nil,
-          output_drawer: OutputDrawer.t() | nil,
+          sessions_sidebar_slice: map() | nil,
           quit_prompt: MingaEditor.State.QuitPrompt.t() | nil,
-          store_versions: store_versions()
+          store_versions: store_versions(),
+          minute_bucket: non_neg_integer(),
+          second_bucket: non_neg_integer() | nil,
+          active_buffer_path: String.t() | nil,
+          dirty_paths: MapSet.t(String.t()),
+          dirty_paths_rev: non_neg_integer()
         }
 
   @type home_facts :: %{
+          optional(:minute_bucket) => integer(),
           editing_model: ShortcutDisplay.editing_model(),
           platform: ShortcutDisplay.platform(),
           keymap_server: Minga.Keymap.server(),
@@ -196,7 +207,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           git_status_available?: boolean()
         }
 
-  @doc "Derives the project home's frame facts from editor state."
+  @doc "Derives the project home's frame facts from editor state without computing work while Home is hidden."
   @spec home_facts(EditorState.t()) :: home_facts()
   def home_facts(%EditorState{} = state) do
     editing_model = if state.interaction.editing_model == :cua, do: :cua, else: :vim
@@ -207,27 +218,46 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
         _other -> :macos
       end
 
-    installing_count = home_installing_count(state)
-    {provider_status, model_label, thinking_label} = home_summary(state)
-    showing? = showing_home?(state)
+    if showing_home?(state) do
+      installing_count = home_installing_count(state)
+      {provider_status, model_label, thinking_label} = home_summary(state)
 
-    %{
-      editing_model: editing_model,
-      platform: platform,
-      keymap_server: state.interaction.keymap_server,
-      tasks: home_tasks(state),
-      installing_count: installing_count,
-      provider_status: provider_status || :none,
-      model_label: model_label,
-      thinking_label: thinking_label,
-      review_count: home_review_count(state),
-      pinned_paths: if(showing?, do: home_pinned_paths(state), else: MapSet.new()),
-      edited_paths: if(showing?, do: home_edited_paths(state), else: MapSet.new()),
-      recent_locations: if(showing?, do: home_recent_locations(state), else: %{}),
-      file_errors: if(showing?, do: home_file_errors(state), else: %{}),
-      open_files: if(showing?, do: home_open_files(state), else: %{}),
-      git_status_available?: Launchpad.git_status_available?(state)
-    }
+      %{
+        editing_model: editing_model,
+        platform: platform,
+        keymap_server: state.interaction.keymap_server,
+        tasks: home_tasks(state),
+        installing_count: installing_count,
+        provider_status: provider_status,
+        model_label: model_label,
+        thinking_label: thinking_label,
+        review_count: home_review_count(state),
+        pinned_paths: home_pinned_paths(state),
+        edited_paths: home_edited_paths(state),
+        recent_locations: home_recent_locations(state),
+        file_errors: home_file_errors(state),
+        open_files: home_open_files(state),
+        git_status_available?: Launchpad.git_status_available?(state)
+      }
+    else
+      %{
+        editing_model: editing_model,
+        platform: platform,
+        keymap_server: state.interaction.keymap_server,
+        tasks: [],
+        installing_count: 0,
+        provider_status: :none,
+        model_label: "",
+        thinking_label: "",
+        review_count: 0,
+        pinned_paths: MapSet.new(),
+        edited_paths: MapSet.new(),
+        recent_locations: %{},
+        file_errors: %{},
+        open_files: %{},
+        git_status_available?: false
+      }
+    end
   end
 
   @spec showing_home?(EditorState.t()) :: boolean()
@@ -258,13 +288,21 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
 
   @spec from_editor_state(EditorState.t()) :: t()
   @spec from_editor_state(EditorState.t(), WorkspaceIntent.file_identities() | nil) :: t()
-  def from_editor_state(%EditorState{} = state, file_identities \\ nil) do
+  @spec from_editor_state(
+          EditorState.t(),
+          WorkspaceIntent.file_identities() | nil,
+          integer() | nil
+        ) :: t()
+  def from_editor_state(%EditorState{} = state, file_identities \\ nil, now_ms \\ nil) do
     focus_owner = MingaEditor.FocusOwner.derive(state)
-    tasks_drawer = tasks_drawer(state, focus_owner.surface == :tasks)
+    resolved_now_ms = resolve_now_ms(state, now_ms)
+    minute_bucket = if is_integer(resolved_now_ms), do: div(resolved_now_ms, 60_000), else: 0
+    tasks_slice = tasks_drawer_slice(state, focus_owner.surface == :tasks, resolved_now_ms)
+    second_bucket = tasks_second_bucket(tasks_slice, resolved_now_ms)
     home = home_facts(state)
 
     home_provider_status =
-      if state.workspace.launchpad, do: home.provider_status, else: nil
+      if state.workspace.launchpad && showing_home?(state), do: home.provider_status, else: nil
 
     %__MODULE__{
       port_manager: state.frontend.port_manager,
@@ -314,32 +352,152 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       minga_tasks: minga_tasks(state),
       task_titles: task_titles(state),
       transcript_source_scope: TranscriptSourceTarget.scope(state),
-      tasks_drawer: tasks_drawer,
-      structured_lists:
-        [
-          diagnostics_list(state, focus_owner.surface == :diagnostics),
-          quickfix_list(state, focus_owner.surface == :quickfix),
-          output_list(state),
-          install_output_list(state, focus_owner.surface == :install_output)
-        ] ++
-          if SessionsSidebarWorkflow.state(state).visible? do
-            [
-              SessionsSidebarBuilder.build_for_editor(
-                state,
-                focus_owner.surface == :sessions_sidebar
-              )
-            ]
-          else
-            []
-          end,
-      install_output_drawer: install_output_drawer(state, focus_owner.surface == :install_output),
-      output_drawer: output_drawer(state),
+      tasks_drawer: nil,
+      tasks_drawer_slice: tasks_slice,
+      structured_lists: [
+        diagnostics_list(state, focus_owner.surface == :diagnostics),
+        quickfix_list(state, focus_owner.surface == :quickfix),
+        output_list(state),
+        install_output_list(state, focus_owner.surface == :install_output)
+      ],
+      sessions_sidebar_slice:
+        sessions_sidebar_slice(
+          state,
+          focus_owner.surface == :sessions_sidebar,
+          minute_bucket
+        ),
       quit_prompt: state.session.pending_quit,
       chat_enter_sends: Options.get(state.interaction.options_server, :chat_enter_sends) != false,
       ctrl_enter: ctrl_enter?(state.frontend),
-      store_versions: capture_store_versions(state)
+      store_versions: capture_store_versions(state),
+      minute_bucket: minute_bucket,
+      second_bucket: second_bucket,
+      active_buffer_path: active_buffer_path(state),
+      dirty_paths: BufferLifecycle.dirty_paths(state.buffer_lifecycle),
+      dirty_paths_rev: BufferLifecycle.dirty_paths_rev(state.buffer_lifecycle)
     }
   end
+
+  @spec active_buffer_path(EditorState.t()) :: String.t() | nil
+  defp active_buffer_path(%EditorState{
+         workspace: %{buffers: %{active: buf}},
+         buffer_lifecycle: %{file_identities: identities}
+       })
+       when is_pid(buf) do
+    case FileIdentities.local_paths(identities, buf) do
+      [path | _] -> path
+      [] -> nil
+    end
+  end
+
+  defp active_buffer_path(%EditorState{}), do: nil
+
+  @spec resolve_now_ms(EditorState.t(), integer() | nil) :: integer() | nil
+  defp resolve_now_ms(_state, now_ms) when is_integer(now_ms), do: now_ms
+
+  defp resolve_now_ms(%EditorState{agent_connection: %{task_clock: clock}}, _now_ms)
+       when is_function(clock, 1),
+       do: clock.(:current)
+
+  defp resolve_now_ms(%EditorState{}, _now_ms), do: nil
+
+  @spec tasks_second_bucket(map() | nil, integer() | nil) :: non_neg_integer() | nil
+  defp tasks_second_bucket(%{ticking?: true}, now_ms) when is_integer(now_ms),
+    do: div(now_ms, 1_000)
+
+  defp tasks_second_bucket(_slice, _now_ms), do: nil
+
+  @spec tasks_drawer_slice(EditorState.t(), boolean(), integer() | nil) :: map() | nil
+  defp tasks_drawer_slice(
+         %EditorState{shell_runtime: %{state: %ShellState{} = shell}} = state,
+         focused?,
+         now_ms
+       ) do
+    drawers = ShellState.drawers(shell)
+
+    if Drawers.showing?(drawers, :tasks) do
+      tasks = MingaEditor.Agent.WorkspaceStatus.tasks_for_drawer(state)
+
+      ticking? =
+        Enum.any?(tasks.entries, fn {_pid, e} -> e.status in [:working, :waiting] end) or
+          map_size(tasks.starting) > 0
+
+      conversation_scopes =
+        Map.new(state.conversations, fn {id, conv} ->
+          {id, {conv.id, conv.session, conv.remote_session, conv.project_root}}
+        end)
+
+      %{
+        tasks: tasks,
+        drawers: drawers,
+        now_ms: now_ms || 0,
+        focused?: focused?,
+        covered_title: ShellState.tasks_cover_title(shell),
+        conversations: state.conversations,
+        conversation_scopes: conversation_scopes,
+        width: MingaEditor.Agent.TaskOutput.width(state.frontend),
+        retryable_starts: MingaEditor.Agent.SessionFollowUp.retryable_attached_tasks(state),
+        ticking?: ticking?
+      }
+    else
+      nil
+    end
+  end
+
+  defp tasks_drawer_slice(%EditorState{}, _focused?, _now_ms), do: nil
+
+  @spec sessions_sidebar_slice(EditorState.t(), boolean(), non_neg_integer()) :: map() | nil
+  defp sessions_sidebar_slice(
+         %EditorState{shell_runtime: %Runtime{state: %ShellState{} = shell}} = state,
+         focused?,
+         minute_bucket
+       ) do
+    sidebar = ShellState.sessions_sidebar(shell)
+
+    if sidebar.visible? do
+      tasks = MingaEditor.Agent.WorkspaceStatus.tasks_for_drawer(state)
+      project_root = state.workspace.file_tree.project_root || ""
+
+      tasks_sig =
+        {map_size(tasks.entries), map_size(tasks.starting),
+         Enum.map(tasks.entries, fn {pid, e} ->
+           {pid, e.seq, e.task_id, e.title, e.status, e.changed_at, e.turns, e.model, e.host,
+            e.failure, e.worked?, e.parent, e.activity && e.activity.active_action,
+            e.approval && e.approval.offer}
+         end),
+         Enum.map(tasks.starting, fn {k, s} ->
+           {k, s.seq, s.id, s.title, s.failure, s.started_at}
+         end)}
+
+      conversations_sig =
+        Enum.map(state.conversations, fn {id, conv} ->
+          gen = edit_timeline_generation(conv)
+          {id, conv.project_root, conv.launch_folder, gen}
+        end)
+
+      %{
+        visible?: true,
+        focused?: focused?,
+        sidebar: sidebar,
+        project_root: project_root,
+        last_conversation: state.last_conversation,
+        tasks: tasks,
+        conversations: state.conversations,
+        tasks_sig: tasks_sig,
+        conversations_sig: conversations_sig,
+        minute_bucket: sidebar.offer_minute_bucket || minute_bucket,
+        catalog_version: sidebar.catalog_version
+      }
+    else
+      nil
+    end
+  end
+
+  defp sessions_sidebar_slice(%EditorState{}, _focused?, _minute_bucket), do: nil
+
+  @spec edit_timeline_generation(term()) :: non_neg_integer()
+  defp edit_timeline_generation(%{ui: %{edit_timeline: %{generation: g}}}), do: g
+  defp edit_timeline_generation(_conv), do: 0
 
   @spec capture_store_versions(EditorState.t()) :: store_versions()
   defp capture_store_versions(%EditorState{} = state) do
@@ -349,6 +507,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       extension_installs: BackgroundInstall.version(),
       git_tracker: GitTracker.version(),
       model_catalog: ModelCatalog.version(),
+      session_catalog: SessionCatalog.version(),
       tool_manager: ToolManager.version(),
       review_index: review_index_versions(state)
     }
@@ -460,9 +619,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   end
 
   @spec home_summary(EditorState.t()) ::
-          {:none | :connected | :installing | nil, String.t(), String.t()}
-  defp home_summary(%EditorState{workspace: %{launchpad: nil}}), do: {nil, "", ""}
-
+          {:none | :connected | :installing, String.t(), String.t()}
   defp home_summary(
          %EditorState{workspace: %{launchpad: %MingaEditor.State.Launchpad{} = home}} = state
        ) do
@@ -719,10 +876,6 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     path == expanded_root or String.starts_with?(path, prefix)
   end
 
-  @spec tasks_drawer(EditorState.t(), boolean()) :: Minga.RenderModel.UI.TasksDrawer.t()
-  defp tasks_drawer(state, focused?),
-    do: MingaEditor.RenderModel.UI.TasksDrawerBuilder.build_for_editor(state, focused?)
-
   @spec diagnostics_list(EditorState.t(), boolean()) :: Minga.RenderModel.UI.StructuredList.t()
   defp diagnostics_list(
          %EditorState{shell_runtime: %Runtime{state: %ShellState{} = shell}},
@@ -764,47 +917,18 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
          %EditorState{shell_runtime: %Runtime{state: %ShellState{} = shell}} = state,
          focused?
        ) do
-    cond do
-      drawer = ShellState.install_output_drawer(shell) ->
+    case ShellState.install_output_drawer(shell) do
+      nil ->
+        Minga.RenderModel.UI.StructuredList.hidden(:install_output)
+
+      drawer ->
         job = MingaEditor.State.Feedback.extension_install(state.feedback, drawer.name)
         StructuredListBuilder.build_install_output(drawer, job, focused?)
-
-      extensions = ShellState.extensions_drawer(shell) ->
-        StructuredListBuilder.build_extensions(extensions, focused?)
-
-      tools = ShellState.tools_drawer(shell) ->
-        StructuredListBuilder.build_tools(tools, focused?)
-
-      mcp_setup = ShellState.mcp_setup_drawer(shell) ->
-        StructuredListBuilder.build_mcp_setup(mcp_setup, focused?)
-
-      true ->
-        Minga.RenderModel.UI.StructuredList.hidden(:install_output)
     end
   end
 
   defp install_output_list(%EditorState{}, _focused?),
     do: Minga.RenderModel.UI.StructuredList.hidden(:install_output)
-
-  @spec install_output_drawer(EditorState.t(), boolean()) ::
-          Minga.RenderModel.UI.InstallOutputDrawer.t()
-  defp install_output_drawer(
-         %EditorState{shell_runtime: %Runtime{state: %ShellState{} = shell}} = state,
-         focused?
-       ) do
-    drawer = ShellState.install_output_drawer(shell)
-    job = drawer && MingaEditor.State.Feedback.extension_install(state.feedback, drawer.name)
-    InstallOutputDrawerBuilder.build(drawer, job, focused?)
-  end
-
-  defp install_output_drawer(%EditorState{}, _focused?),
-    do: Minga.RenderModel.UI.InstallOutputDrawer.hidden()
-
-  @spec output_drawer(EditorState.t()) :: OutputDrawer.t() | nil
-  defp output_drawer(%EditorState{shell_runtime: %Runtime{state: %ShellState{} = shell}} = state),
-    do: ShellState.output_drawer(shell, state.render.message_store)
-
-  defp output_drawer(%EditorState{}), do: nil
 
   @doc "Replaces only the bulk highlight payload while preserving frame metadata."
   @spec with_highlight_payload(t(), %{pid() => MingaEditor.UI.Highlight.t()}, map()) :: t()

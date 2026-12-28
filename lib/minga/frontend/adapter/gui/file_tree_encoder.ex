@@ -12,36 +12,34 @@ defmodule Minga.Frontend.Adapter.GUI.FileTreeEncoder do
   @op_gui_file_tree Opcodes.gui_file_tree()
   @op_gui_file_tree_selection Opcodes.gui_file_tree_selection()
 
-  @type ready_fingerprint :: {:ready, non_neg_integer(), non_neg_integer()}
-  @type fingerprint ::
-          ready_fingerprint()
-          | {:file_tree_state, non_neg_integer(), String.t(), non_neg_integer(), term(),
-             boolean(), term(), term()}
+  @type ready_key :: {:ready, term(), term()}
+  @type cache_key ::
+          ready_key()
+          | {:file_tree_state, term()}
 
   @spec encode(FileTree.t(), Caches.t()) :: {binary() | nil, Caches.t()}
   def encode(%FileTree{status: status} = model, %Caches{} = caches)
       when status in [:ready, :hidden] do
-    structural_fp = ready_structural_fingerprint(model)
-    selection_fp = selection_fingerprint(model)
-    fp = {:ready, structural_fp, selection_fp}
+    {structural_key, selection_key} = ready_keys(model)
+    key = {:ready, structural_key, selection_key}
 
-    case caches.last_file_tree_fp do
-      {:ready, ^structural_fp, ^selection_fp} ->
+    case caches.last_file_tree_dep_key do
+      {:ready, ^structural_key, ^selection_key} ->
         {nil, caches}
 
-      {:ready, ^structural_fp, _previous_selection_fp} ->
-        {encode_selection_command(model), %{caches | last_file_tree_fp: fp}}
+      {:ready, ^structural_key, _previous_selection_key} ->
+        {encode_selection_command(model), %{caches | last_file_tree_dep_key: key}}
 
-      _previous_fp ->
-        {encode_command(model), %{caches | last_file_tree_fp: fp}}
+      _previous_key ->
+        {encode_command(model), %{caches | last_file_tree_dep_key: key}}
     end
   end
 
   def encode(%FileTree{} = model, %Caches{} = caches) do
-    fp = fingerprint(model)
+    key = state_key(model)
 
-    if fp != caches.last_file_tree_fp do
-      {encode_command(model), %{caches | last_file_tree_fp: fp}}
+    if key != caches.last_file_tree_dep_key do
+      {encode_command(model), %{caches | last_file_tree_dep_key: key}}
     else
       {nil, caches}
     end
@@ -122,31 +120,31 @@ defmodule Minga.Frontend.Adapter.GUI.FileTreeEncoder do
   end
 
   # Reached only for non-row statuses (:loading, :empty, :error). Ready and
-  # hidden trees both carry rows and use the structural fingerprint path above.
-  @spec fingerprint(FileTree.t()) :: fingerprint()
-  defp fingerprint(%FileTree{} = model) do
-    {:file_tree_state, model.generation, model.root_path || "", model.tree_width, model.status,
-     model.focused?, model.empty, model.close_hint}
+  # hidden trees both carry rows and use the structural key path above.
+  @spec state_key(FileTree.t()) :: cache_key()
+  defp state_key(%FileTree{dep_key: dep_key}) when dep_key != nil,
+    do: {:file_tree_state, dep_key}
+
+  defp state_key(%FileTree{} = model) do
+    {:file_tree_state,
+     {model.generation, model.root_path || "", model.tree_width, model.status, model.focused?,
+      model.empty, model.close_hint}}
   end
 
-  @spec ready_structural_fingerprint(FileTree.t()) :: non_neg_integer()
-  defp ready_structural_fingerprint(%FileTree{} = model) do
-    rows = Enum.map(model.rows, &structural_row/1)
+  @spec ready_keys(FileTree.t()) :: {term(), term()}
+  defp ready_keys(%FileTree{dep_key: {:ready, structural, selection}}),
+    do: {structural, selection}
 
-    :erlang.phash2(
+  defp ready_keys(%FileTree{dep_key: dep_key} = model) when dep_key != nil,
+    do: {dep_key, {model.generation, model.selected_id, model.focused?}}
+
+  defp ready_keys(%FileTree{} = model) do
+    structural =
       {model.generation, model.root_path, model.tree_width, model.status, model.local_navigation?,
-       rows}
-    )
-  end
+       model.rows}
 
-  @spec selection_fingerprint(FileTree.t()) :: non_neg_integer()
-  defp selection_fingerprint(%FileTree{} = model) do
-    :erlang.phash2({model.generation, model.selected_id, model.focused?})
-  end
-
-  @spec structural_row(Row.t()) :: Row.t()
-  defp structural_row(%Row{} = row) do
-    row
+    selection = {model.generation, model.selected_id, model.focused?}
+    {structural, selection}
   end
 
   @spec encode_row(Row.t(), String.t(), FileTree.t(), Writer.t()) :: Writer.t()

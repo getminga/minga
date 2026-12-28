@@ -272,6 +272,14 @@ struct DriverHandlerTests {
         let completions: NativeCompletionQueue
     }
 
+    private final class DragReceiver: NSView {
+        var events: [NSEvent.EventType] = []
+
+        override func mouseDown(with event: NSEvent) { events.append(event.type) }
+        override func mouseDragged(with event: NSEvent) { events.append(event.type) }
+        override func mouseUp(with event: NSEvent) { events.append(event.type) }
+    }
+
     /// A 200-line resident store with the BEAM's viewport at `anchorTop`.
     private func content(anchorTop: UInt32) throws -> GUIWindowContent {
         let rows = (0..<Self.lineCount).map { index in
@@ -376,6 +384,26 @@ struct DriverHandlerTests {
             return windowID
         }
         #expect(!targets.isEmpty && targets.allSatisfy { $0 == 1 }, "the gesture targeted the editor pane")
+    }
+
+    @Test("A left click cannot interrupt a held drag")
+    func overlappingLeftClick() async throws {
+        let mounted = try mount()
+        defer { mounted.window.close() }
+        let receiver = DragReceiver(frame: mounted.editor.bounds)
+        mounted.editor.addSubview(receiver)
+
+        let start = try reply(await mounted.controller.handle(line: #"{"action":"dragStart","x":30,"y":60}"#))
+        let click = try reply(await mounted.controller.handle(line: #"{"action":"click","x":50,"y":60}"#))
+        #expect(start["ok"] as? Bool == true)
+        #expect(click["ok"] as? Bool == false)
+        #expect(receiver.events == [.leftMouseDown])
+
+        let move = try reply(await mounted.controller.handle(line: #"{"action":"dragMove","x":80,"y":60}"#))
+        let end = try reply(await mounted.controller.handle(line: #"{"action":"dragEnd"}"#))
+        #expect(move["ok"] as? Bool == true)
+        #expect(end["ok"] as? Bool == true)
+        #expect(receiver.events == [.leftMouseDown, .leftMouseDragged, .leftMouseUp])
     }
 
     @Test("a mouse wheel tick reaches the editor's discrete scroll path")

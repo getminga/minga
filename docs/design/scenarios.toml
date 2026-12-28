@@ -182,7 +182,7 @@ exits = [
   { key = "↩ ↩", click = "row", to = "start.empty.checking_models", note = "Choosing a multi-level model opens Thinking levels first; confirming a level returns to Home with that choice recorded (single-level models return on the first Return)." },
   { key = "esc", click = "click outside", to = "start.empty.checking_models", back = true },
 ]
-notes = "Opens the provider-grouped Models and connections chooser over Home, including while initial model discovery shows Checking models…, so users can pick a model and thinking level before sending the first prompt."
+notes = "Opens the provider-grouped Models and connections chooser over Home, including while initial model discovery shows Checking models…, so users can pick a model and thinking level before sending the first prompt. Healthy rows have no badge or reserved badge space. An unavailable row keeps its badge and remedy, while the current model keeps its own dot."
 
 [[scenario]]
 id = "start.empty.fresh"

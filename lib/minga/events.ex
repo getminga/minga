@@ -198,6 +198,7 @@ defmodule Minga.Events do
       :cursor_shift,
       :version,
       :sequence,
+      :dirty?,
       :old_last_text_line,
       :new_last_text_line
     ]
@@ -209,6 +210,7 @@ defmodule Minga.Events do
             cursor_shift: Minga.Buffer.CursorShift.t() | nil,
             version: non_neg_integer() | nil,
             sequence: Minga.Buffer.ChangeLog.sequence(),
+            dirty?: boolean() | nil,
             old_last_text_line: non_neg_integer() | nil,
             new_last_text_line: non_neg_integer() | nil
           }

@@ -73,6 +73,90 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   @spec instance_id() :: pos_integer()
   def instance_id, do: @instance_id
 
+  @doc "Builds the Sessions sidebar `StructuredList` from a compact `FrameIntent` slice, enforcing `SessionCatalog` version pinning on cache misses."
+  @spec build_from_slice(map(), keyword()) :: StructuredList.t()
+  def build_from_slice(%{visible?: false}, _opts), do: hidden()
+
+  def build_from_slice(
+        %{
+          visible?: true,
+          sidebar: %SessionsSidebar{} = sidebar,
+          focused?: focused?,
+          project_root: project_root,
+          last_conversation: last_conversation,
+          tasks: tasks,
+          conversations: conversations,
+          minute_bucket: minute_bucket,
+          catalog_version: expected_ver
+        } = slice,
+        opts
+      ) do
+    {ver, saved} =
+      if Keyword.has_key?(opts, :saved_sessions) do
+        {expected_ver, Keyword.fetch!(opts, :saved_sessions)}
+      else
+        SessionCatalog.snapshot(Keyword.get(opts, :config_dir), Keyword.take(opts, [:table]))
+      end
+
+    if expected_ver != nil and ver != expected_ver do
+      raise MingaEditor.Renderer.StaleIntentError,
+        surface: :sessions_sidebar,
+        intent_version: expected_ver,
+        ets_version: ver
+    end
+
+    now = minute_bucket * 60_000
+
+    synthetic_state = %EditorState{
+      workspace: %MingaEditor.Session.State{
+        file_tree: %MingaEditor.State.FileTree{project_root: project_root}
+      },
+      agent_connection: %MingaEditor.State.AgentConnection{tasks: tasks},
+      conversations: conversations,
+      last_conversation: last_conversation
+    }
+
+    synthetic_state
+    |> build(sidebar, focused?, now, saved)
+    |> Map.put(:dep_key, Map.get(slice, :dep_key))
+  end
+
+  @doc "Computes the compact dependency key for `SessionsSidebar` from a `FrameIntent` slice."
+  @spec slice_dep_key(map()) :: term()
+  def slice_dep_key(%{
+        sidebar: %SessionsSidebar{} = sidebar,
+        focused?: focused?,
+        project_root: project_root,
+        last_conversation: last_conversation,
+        tasks_sig: tasks_sig,
+        conversations_sig: conversations_sig,
+        minute_bucket: minute_bucket,
+        catalog_version: catalog_version
+      }) do
+    {
+      :sessions_sidebar,
+      sidebar.visible?,
+      focused?,
+      sidebar.offer,
+      catalog_version,
+      minute_bucket,
+      project_root,
+      last_conversation,
+      sidebar.scope,
+      sidebar.project_scope,
+      sidebar.filter_open?,
+      sidebar.query,
+      sidebar.selected_key,
+      sidebar.peeking_key,
+      sidebar.peeked_sessions,
+      sidebar.expanded_subagents,
+      sidebar.collapsed_projects,
+      sidebar.section_overrides,
+      tasks_sig,
+      conversations_sig
+    }
+  end
+
   @doc "Builds the Sessions sidebar `StructuredList` from full editor state."
   @spec build_for_editor(EditorState.t(), boolean(), keyword()) :: StructuredList.t()
   def build_for_editor(state, focused?, opts \\ [])

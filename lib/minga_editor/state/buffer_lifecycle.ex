@@ -34,7 +34,10 @@ defmodule MingaEditor.State.BufferLifecycle do
           buffer_add_context: MingaEditor.Shell.buffer_add_context(),
           virtual_buffers: VirtualBuffers.t(),
           recent_cursors: %{String.t() => non_neg_integer()},
-          recent_cursor_order: [String.t()]
+          recent_cursor_order: [String.t()],
+          dirty_by_pid: %{pid() => String.t()},
+          dirty_paths: MapSet.t(String.t()),
+          dirty_paths_rev: non_neg_integer()
         }
 
   @typedoc """
@@ -53,7 +56,10 @@ defmodule MingaEditor.State.BufferLifecycle do
             buffer_add_context: :open,
             virtual_buffers: VirtualBuffers.new(),
             recent_cursors: %{},
-            recent_cursor_order: []
+            recent_cursor_order: [],
+            dirty_by_pid: %{},
+            dirty_paths: MapSet.new(),
+            dirty_paths_rev: 0
 
   @doc "Returns whether a monitor is already recorded for a buffer."
   @spec monitored?(t(), pid()) :: boolean()
@@ -70,17 +76,68 @@ defmodule MingaEditor.State.BufferLifecycle do
   @doc "Forgets the monitor correlated with a terminal buffer exit, and any crash it announced."
   @spec retire_monitor(t(), pid()) :: t()
   def retire_monitor(%__MODULE__{} = lifecycle, pid) when is_pid(pid) do
+    cleaned = mark_clean(lifecycle, pid)
+
     %{
-      lifecycle
-      | buffer_monitors: Map.delete(lifecycle.buffer_monitors, pid),
-        file_identities: FileIdentities.remove(lifecycle.file_identities, pid),
-        buffer_crashes: Map.delete(lifecycle.buffer_crashes, pid),
-        deferred_conflicts: Enum.reject(lifecycle.deferred_conflicts, &(elem(&1, 0) == pid)),
-        crash_recovered: MapSet.delete(lifecycle.crash_recovered, pid),
-        retained_files: MapSet.delete(lifecycle.retained_files, pid),
-        result_lists: Map.delete(lifecycle.result_lists, pid),
-        virtual_buffers: VirtualBuffers.delete_pid(lifecycle.virtual_buffers, pid)
+      cleaned
+      | buffer_monitors: Map.delete(cleaned.buffer_monitors, pid),
+        file_identities: FileIdentities.remove(cleaned.file_identities, pid),
+        buffer_crashes: Map.delete(cleaned.buffer_crashes, pid),
+        deferred_conflicts: Enum.reject(cleaned.deferred_conflicts, &(elem(&1, 0) == pid)),
+        crash_recovered: MapSet.delete(cleaned.crash_recovered, pid),
+        retained_files: MapSet.delete(cleaned.retained_files, pid),
+        result_lists: Map.delete(cleaned.result_lists, pid),
+        virtual_buffers: VirtualBuffers.delete_pid(cleaned.virtual_buffers, pid)
     }
+  end
+
+  @doc "Marks a buffer's expanded file path dirty, bumping `dirty_paths_rev` only when the dirty set changes."
+  @spec mark_dirty(t(), pid(), String.t() | nil) :: t()
+  def mark_dirty(%__MODULE__{} = lifecycle, pid, path)
+      when is_pid(pid) and is_binary(path) and path != "" do
+    expanded = Path.expand(path)
+
+    case Map.get(lifecycle.dirty_by_pid, pid) do
+      ^expanded ->
+        lifecycle
+
+      _other ->
+        next_by_pid = Map.put(lifecycle.dirty_by_pid, pid, expanded)
+        rebuild_dirty_paths(lifecycle, next_by_pid)
+    end
+  end
+
+  def mark_dirty(%__MODULE__{} = lifecycle, _pid, _path), do: lifecycle
+
+  @doc "Marks a buffer clean, bumping `dirty_paths_rev` only when the dirty set changes."
+  @spec mark_clean(t(), pid()) :: t()
+  def mark_clean(%__MODULE__{} = lifecycle, pid) when is_pid(pid) do
+    if Map.has_key?(lifecycle.dirty_by_pid, pid) do
+      next_by_pid = Map.delete(lifecycle.dirty_by_pid, pid)
+      rebuild_dirty_paths(lifecycle, next_by_pid)
+    else
+      lifecycle
+    end
+  end
+
+  @doc "Returns the current set of expanded dirty file paths maintained from buffer events."
+  @spec dirty_paths(t()) :: MapSet.t(String.t())
+  def dirty_paths(%__MODULE__{dirty_paths: paths}), do: paths
+
+  @doc "Returns the monotonic revision counter for `dirty_paths`."
+  @spec dirty_paths_rev(t()) :: non_neg_integer()
+  def dirty_paths_rev(%__MODULE__{dirty_paths_rev: rev}), do: rev
+
+  @spec rebuild_dirty_paths(t(), %{pid() => String.t()}) :: t()
+  defp rebuild_dirty_paths(%__MODULE__{} = lifecycle, next_by_pid) do
+    next_paths = next_by_pid |> Map.values() |> MapSet.new()
+
+    rev =
+      if next_paths == lifecycle.dirty_paths,
+        do: lifecycle.dirty_paths_rev,
+        else: lifecycle.dirty_paths_rev + 1
+
+    %{lifecycle | dirty_by_pid: next_by_pid, dirty_paths: next_paths, dirty_paths_rev: rev}
   end
 
   @doc "Records an extension-owned virtual buffer entry."
@@ -129,10 +186,21 @@ defmodule MingaEditor.State.BufferLifecycle do
   def list_virtual_buffers(%__MODULE__{virtual_buffers: vb}, source),
     do: VirtualBuffers.list_for_source(vb, source)
 
-  @doc "Records the identity prepared by the buffer registration workflow."
+  @doc "Records the identity prepared by the buffer registration workflow, keeping dirty path tracking aligned on path rebinds."
   @spec record_file_identity(t(), pid(), FileIdentities.source() | nil) :: t()
-  def record_file_identity(%__MODULE__{} = lifecycle, pid, source),
-    do: %{lifecycle | file_identities: FileIdentities.put(lifecycle.file_identities, pid, source)}
+  def record_file_identity(%__MODULE__{} = lifecycle, pid, source) do
+    identities = FileIdentities.put(lifecycle.file_identities, pid, source)
+    updated = %{lifecycle | file_identities: identities}
+
+    if Map.has_key?(updated.dirty_by_pid, pid) do
+      case FileIdentities.local_paths(identities, pid) do
+        [path | _] -> mark_dirty(updated, pid, path)
+        [] -> mark_clean(updated, pid)
+      end
+    else
+      updated
+    end
+  end
 
   @doc "Maximum number of closed or stepped-aside cursor locations retained in memory."
   @spec max_recent_cursors() :: pos_integer()

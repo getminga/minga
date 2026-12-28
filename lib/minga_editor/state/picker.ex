@@ -66,6 +66,15 @@ defmodule MingaEditor.State.Picker do
           cursor: Minga.Buffer.Cursor.checkpoint()
         }
 
+  @typedoc "Async disk preview state for built-in file-backed picker items."
+  @type file_preview_id :: String.t() | MingaEditor.UI.Picker.ProjectFileCandidate.t()
+
+  @type file_preview ::
+          nil
+          | {:pending, reference(), file_preview_id()}
+          | {:resolved, file_preview_id(),
+             MingaEditor.Extension.Picker.Source.styled_lines() | nil}
+
   @type t :: %__MODULE__{
           picker: MingaEditor.UI.Picker.t() | nil,
           source: module() | nil,
@@ -83,6 +92,7 @@ defmodule MingaEditor.State.Picker do
           query_generation: query_generation(),
           acknowledged_query_edit_seq: query_edit_seq(),
           activation_offer: ActivationOffer.t(),
+          file_preview: file_preview(),
           parent: t() | nil
         }
 
@@ -103,6 +113,7 @@ defmodule MingaEditor.State.Picker do
             query_generation: 0,
             acknowledged_query_edit_seq: 0,
             activation_offer: %ActivationOffer{generation: 1},
+            file_preview: nil,
             parent: nil
 
   @attachment_sources [
@@ -631,6 +642,42 @@ defmodule MingaEditor.State.Picker do
   @spec put_extension_preview(t(), Extension.preview()) :: t()
   def put_extension_preview(%__MODULE__{extension: %Extension{} = extension} = ps, preview) do
     %{ps | extension: Extension.put_preview(extension, preview)}
+  end
+
+  @doc "Records the async disk file preview state for the selected picker item."
+  @spec put_file_preview(t(), file_preview()) :: t()
+  def put_file_preview(%__MODULE__{} = ps, preview), do: %{ps | file_preview: preview}
+
+  @doc "Returns a compact revision key for chrome fingerprinting without hashing candidate lists."
+  @spec chrome_key(t()) :: tuple()
+  def chrome_key(%__MODULE__{} = ps) do
+    picker_key =
+      case ps.picker do
+        %Picker{} = p ->
+          {p.title, p.query, p.match_query, p.selected, length(p.filtered), length(p.items),
+           p.empty != nil}
+
+        nil ->
+          nil
+      end
+
+    preview_key =
+      case ps.file_preview do
+        {:resolved, path, lines} -> {:resolved, path, lines != nil}
+        {:pending, ref, path} -> {:pending, ref, path}
+        nil -> nil
+      end
+
+    ext_preview_key =
+      case ps.extension do
+        %Extension{preview: {:resolved, id, _}} -> {:resolved, id}
+        %Extension{preview: {:pending, ref, id}} -> {:pending, ref, id}
+        _other -> nil
+      end
+
+    {ps.source, ps.load_status, ps.query_generation, ps.acknowledged_query_edit_seq,
+     ps.activation_offer.generation, ps.activation_offer.list_revision,
+     ps.activation_offer.content_revision, picker_key, preview_key, ext_preview_key}
   end
 
   @doc "Records a user-visible failure for the current asynchronous fetch."

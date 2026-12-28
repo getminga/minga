@@ -113,6 +113,7 @@ defmodule Minga.Extension.SdkContractTest do
       {:visible, 1} => :render_read,
       {:active_left, 0} => :render_read,
       {:active_left, 1} => :render_read,
+      {:chrome_key, 1} => :render_read,
       {:dispatch_action, 5} => :host_dispatch,
       {:select, 3} => :host_dispatch,
       {:find_by_offer, 2} => :host_dispatch,

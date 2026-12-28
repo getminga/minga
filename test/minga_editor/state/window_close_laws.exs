@@ -18,7 +18,7 @@ defmodule MingaEditor.State.WindowCloseLaws do
     {remaining.tree, survivor, remaining.map}
   end
 
-  laws "closing panes in a fixed nested layout preserves arbitrary surviving window values" do
+  laws "closing a pane preserves surviving window values and cannot remove the last pane" do
     law(
       upper_right(left, top, bottom),
       expects:
@@ -49,9 +49,7 @@ defmodule MingaEditor.State.WindowCloseLaws do
       simp [Erlang.erlang.«=:=/2»]
       """
     )
-  end
 
-  laws "a single window cannot be removed" do
     law(
       last_window(window),
       expects:

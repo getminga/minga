@@ -57,7 +57,8 @@ defmodule Minga.RenderModel.UI.EmptyState do
           thinking_label: String.t(),
           provider_status: provider_status(),
           installing_label: String.t(),
-          sections: [Section.t()]
+          sections: [Section.t()],
+          dep_key: term()
         }
 
   defstruct visible?: false,
@@ -88,7 +89,8 @@ defmodule Minga.RenderModel.UI.EmptyState do
             thinking_label: "",
             provider_status: :none,
             installing_label: "",
-            sections: []
+            sections: [],
+            dep_key: nil
 
   @doc "Returns every item across sections in display order."
   @spec items(t()) :: [Item.t()]

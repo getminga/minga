@@ -6,7 +6,7 @@ defmodule MingaAgent.TurnExecutionLaws do
 
   alias MingaAgent.Session.TurnExecution
 
-  laws "a provider can complete an admitted turn, not a failed or still-admitting turn" do
+  laws "turn completion and queue receipts require the original admission" do
     law(failed_turn(reason),
       expects:
         TurnExecution.begin_completion(%{TurnExecution.new() | phase: {:failure, reason}}) ===
@@ -23,24 +23,7 @@ defmodule MingaAgent.TurnExecutionLaws do
       expects: complete_after_reported_error() === :completion,
       proof: ~LEAN"exact ⟨0, fun _ _ => rfl⟩"
     )
-  end
 
-  defp begin_while_admitting do
-    {:ok, admitting} = TurnExecution.begin_admission(TurnExecution.new())
-    TurnExecution.begin_completion(admitting)
-  end
-
-  defp complete_after_reported_error do
-    {:ok, starting} = TurnExecution.begin_turn(TurnExecution.new())
-    {:ok, running} = TurnExecution.provider_started(starting)
-
-    {:ok, completing} =
-      running |> TurnExecution.report_error("warning") |> TurnExecution.begin_completion()
-
-    TurnExecution.phase(completing)
-  end
-
-  laws "a saved queue receipt belongs to its original prompt and queue" do
     law(replay(),
       expects:
         TurnExecution.queued_submission(saved(), 1, submission_id()) === {:queued, receipt()},
@@ -60,6 +43,21 @@ defmodule MingaAgent.TurnExecutionLaws do
           :unchanged,
       proof: ~LEAN"rfl"
     )
+  end
+
+  defp begin_while_admitting do
+    {:ok, admitting} = TurnExecution.begin_admission(TurnExecution.new())
+    TurnExecution.begin_completion(admitting)
+  end
+
+  defp complete_after_reported_error do
+    {:ok, starting} = TurnExecution.begin_turn(TurnExecution.new())
+    {:ok, running} = TurnExecution.provider_started(starting)
+
+    {:ok, completing} =
+      running |> TurnExecution.report_error("warning") |> TurnExecution.begin_completion()
+
+    TurnExecution.phase(completing)
   end
 
   defp submission_id, do: "abcdefghijklmnopqrstuvwx"

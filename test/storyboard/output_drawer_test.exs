@@ -33,7 +33,7 @@ defmodule Minga.Storyboard.OutputDrawerTest do
         model = Session.model(session)
         assert Registry.classify(model) == @id
         assert_focus(model, :output)
-        %{offer: offer} = model.ui.output_drawer
+        %{offer: offer} = Minga.Test.Storyboard.Model.output_drawer(model)
 
         session =
           Session.click(session, {:gui_action, {:surface_action, 2, offer, "close", 0}})
@@ -51,7 +51,10 @@ defmodule Minga.Storyboard.OutputDrawerTest do
       model = session |> Session.press(":") |> Session.press("warnings ↩") |> Session.model()
       assert Registry.classify(model) == entry.id
       assert_focus(model, :output)
-      assert %{level_mask: 12, selected_id: 0} = model.ui.output_drawer
+      list = Minga.Test.Storyboard.Model.output_drawer(model)
+      {:output, source} = list.rows
+      assert {12, _sub_mask, _query} = source.filter
+      assert list.selected_id == 0
     end)
   end
 

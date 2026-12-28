@@ -196,26 +196,44 @@ defmodule MingaEditor.RenderModel.UI.FileTreeFramesTest do
 
     {:full_tree, model, caches} =
       frame(
-        context(file_tree, buffers: %Buffers{active: alpha, list: [alpha, beta]}),
+        context(file_tree,
+          buffers: %Buffers{active: alpha, list: [alpha, beta]},
+          active_buffer_path: Path.join(lib, "a.ex")
+        ),
         Caches.new()
       )
 
     assert active_names(model) == ["a.ex"]
 
     {:full_tree, model, _caches} =
-      frame(context(file_tree, buffers: %Buffers{active: beta, list: [alpha, beta]}), caches)
+      frame(
+        context(file_tree,
+          buffers: %Buffers{active: beta, list: [alpha, beta]},
+          active_buffer_path: Path.join(lib, "b.py")
+        ),
+        caches
+      )
 
     assert active_names(model) == ["b.py"]
   end
 
   test "editing a buffer marks its row dirty on the next frame", %{tree: tree, lib: lib} do
-    buffer = start_supervised!({BufferProcess, file_path: Path.join(lib, "a.ex")})
+    path = Path.join(lib, "a.ex")
+    buffer = start_supervised!({BufferProcess, file_path: path})
     ctx = context(open(tree), buffers: %Buffers{active: buffer, list: [buffer]})
     {:full_tree, model, caches} = frame(ctx, Caches.new())
     refute Enum.any?(model.rows, & &1.flags.dirty?)
 
     :ok = Buffer.insert_char(buffer, "x")
-    {:full_tree, model, _caches} = frame(ctx, caches)
+
+    dirty_ctx =
+      context(open(tree),
+        buffers: %Buffers{active: buffer, list: [buffer]},
+        dirty_paths: MapSet.new([Path.expand(path)]),
+        dirty_paths_rev: 1
+      )
+
+    {:full_tree, model, _caches} = frame(dirty_ctx, caches)
 
     assert model.rows |> Enum.filter(& &1.flags.dirty?) |> Enum.map(& &1.name) == ["a.ex"]
   end
@@ -281,7 +299,15 @@ defmodule MingaEditor.RenderModel.UI.FileTreeFramesTest do
     ctx = TestHelpers.base_state(port_manager: nil) |> Context.from_editor_state()
     buffers = Keyword.get(opts, :buffers, %Buffers{})
     workspace = %{ctx.workspace | file_tree: file_tree, buffers: buffers}
-    frame = %{ctx.intent.frame | theme: Theme.get!(Keyword.get(opts, :theme, :catppuccin_frappe))}
+
+    frame = %{
+      ctx.intent.frame
+      | theme: Theme.get!(Keyword.get(opts, :theme, :catppuccin_frappe)),
+        active_buffer_path: Keyword.get(opts, :active_buffer_path),
+        dirty_paths: Keyword.get(opts, :dirty_paths, MapSet.new()),
+        dirty_paths_rev: Keyword.get(opts, :dirty_paths_rev, 0)
+    }
+
     %{ctx | workspace: workspace, intent: %{ctx.intent | frame: frame, workspace: workspace}}
   end
 
