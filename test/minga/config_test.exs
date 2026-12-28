@@ -41,10 +41,12 @@ defmodule Minga.ConfigTest do
     end
 
     PopupRegistry.init()
+    previous_popup_rules = PopupRegistry.list()
     PopupRegistry.clear()
 
     on_exit(fn ->
       PopupRegistry.clear()
+      Enum.each(previous_popup_rules, &PopupRegistry.register/1)
 
       for mod <- [Hooks] do
         try do
