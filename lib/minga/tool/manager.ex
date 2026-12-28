@@ -368,7 +368,7 @@ defmodule Minga.Tool.Manager do
       rev: 1
     }
 
-    :ets.insert(table, {:snapshot, {epoch, 1}, build_snapshot_entries(state)})
+    :ets.insert(table, {:snapshot, {epoch, 1}, build_snapshot_entries(table, MapSet.new(), %{})})
 
     broadcast(state, :tool_manager_changed, %Minga.Events.ToolManagerChangedEvent{
       version: {epoch, 1}
@@ -1225,7 +1225,7 @@ defmodule Minga.Tool.Manager do
   defp bump_version(%State{} = state) do
     rev = state.rev + 1
     version = {state.epoch, rev}
-    entries = build_snapshot_entries(state)
+    entries = build_snapshot_entries(state.table, state.installing, state.failed)
     :ets.insert(state.table, {:snapshot, version, entries})
 
     broadcast(state, :tool_manager_changed, %Minga.Events.ToolManagerChangedEvent{
@@ -1235,27 +1235,34 @@ defmodule Minga.Tool.Manager do
     %{state | rev: rev}
   end
 
-  @spec build_snapshot_entries(State.t()) :: [tool_entry()]
-  defp build_snapshot_entries(%State{} = state) do
+  @spec build_snapshot_entries(table(), MapSet.t(atom()), %{atom() => String.t()}) ::
+          [tool_entry()]
+  defp build_snapshot_entries(table, installing, failed) do
     installed_map =
-      Map.new(all_installed(state.table), fn %Installation{name: n} = i -> {n, i} end)
+      Map.new(all_installed(table), fn %Installation{name: n} = i -> {n, i} end)
 
     installed_map
     |> Map.keys()
     |> MapSet.new()
-    |> MapSet.union(state.installing)
-    |> MapSet.union(MapSet.new(Map.keys(state.failed)))
+    |> MapSet.union(installing)
+    |> MapSet.union(MapSet.new(Map.keys(failed)))
     |> Enum.sort()
-    |> Enum.map(&build_tool_entry(&1, installed_map, state))
+    |> Enum.map(&build_tool_entry(&1, installed_map, table, installing, failed))
   end
 
-  @spec build_tool_entry(atom(), %{atom() => Installation.t()}, State.t()) :: tool_entry()
-  defp build_tool_entry(name, installed_map, state) do
+  @spec build_tool_entry(
+          atom(),
+          %{atom() => Installation.t()},
+          table(),
+          MapSet.t(atom()),
+          %{atom() => String.t()}
+        ) :: tool_entry()
+  defp build_tool_entry(name, installed_map, table, installing, failed) do
     inst = Map.get(installed_map, name)
-    update = if inst, do: available_update(name, state.table), else: nil
+    update = if inst, do: available_update(name, table), else: nil
 
     cond do
-      MapSet.member?(state.installing, name) ->
+      MapSet.member?(installing, name) ->
         %{
           name: name,
           status: :installing,
@@ -1264,13 +1271,13 @@ defmodule Minga.Tool.Manager do
           error_reason: nil
         }
 
-      Map.has_key?(state.failed, name) ->
+      Map.has_key?(failed, name) ->
         %{
           name: name,
           status: :failed,
           installation: inst,
           available_update: update,
-          error_reason: Map.fetch!(state.failed, name)
+          error_reason: Map.fetch!(failed, name)
         }
 
       update != nil ->
