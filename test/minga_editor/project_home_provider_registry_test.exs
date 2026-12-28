@@ -943,7 +943,8 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     assert {:ok, _candidates, _notice, _token} = MingaAgent.ModelDiscovery.await_shared()
 
     assert_receive {:handled, ^editor_pid,
-                    {:minga_event, :agent_shared_model_discovery_changed, %{}}, _state}
+                    {:minga_event, :agent_shared_model_discovery_changed, %{}},
+                    %{workspace: %{launchpad: %{readiness_cache: %{discovery_loading?: false}}}}}
 
     HandledObserver.unobserve(editor_pid, observer)
 
@@ -4447,7 +4448,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     model_id = "stream-model"
 
-    {:ok, _observer} =
+    {:ok, script} =
       MingaAgent.Test.FixtureInferenceRoute.script(model_id, [{:error, :unexpected_stream}])
 
     original_model =
@@ -4583,8 +4584,8 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
         agent_error =~ "declaration changed"
     end)
 
-    # The Native task reported the final error only after the stream attempt returned.
-    # A fixture stream would have synchronously reported its request before that error.
+    # Read from the same Agent that reports requests, so any request it processed before Native's refusal is visible.
+    :ok = Agent.get(script, fn _ -> :ok end)
     refute_received {:fixture_route_request, ^model_id, _}
   end
 
@@ -4617,7 +4618,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     model_id = "stream-unknown-model"
 
-    {:ok, _observer} =
+    {:ok, script} =
       MingaAgent.Test.FixtureInferenceRoute.script(model_id, [{:error, :unexpected_stream}])
 
     original_model =
@@ -4738,6 +4739,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
         agent_error =~ "has not confirmed its account yet"
     end)
 
+    :ok = Agent.get(script, fn _ -> :ok end)
     refute_received {:fixture_route_request, ^model_id, _}
   end
 
