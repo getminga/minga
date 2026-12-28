@@ -729,11 +729,101 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
     end
   end
 
-  @spec show_if_task(EditorState.t(), String.t() | nil, Drawers.view()) :: EditorState.t()
-  defp show_if_task(state, row, view) do
+  @doc "Refreshes `file:line` references asynchronously when a task's output changes while its output view is open."
+  @spec task_changed(EditorState.t(), Tasks.t(), pid()) :: EditorState.t()
+  def task_changed(%EditorState{} = state, %Tasks{} = _before, session) when is_pid(session) do
+    drawer = drawers(state)
+
+    if Drawers.showing?(drawer, :tasks) do
+      maybe_refresh_open_output(state, drawer.view, session)
+    end
+
+    state
+  end
+
+  @spec maybe_refresh_open_output(EditorState.t(), Drawers.view(), pid()) :: :ok
+  defp maybe_refresh_open_output(state, {:output, row}, session) do
     case entry(state, row) do
-      %Entry{} -> show(state, view)
-      nil -> state
+      %Entry{pid: ^session} = entry ->
+        start_output_ref_refresh(entry, Map.get(state.conversations, entry.task_id))
+
+      _other ->
+        :ok
+    end
+  end
+
+  defp maybe_refresh_open_output(_state, _view, _session), do: :ok
+
+  @spec start_output_ref_refresh(Entry.t(), MingaEditor.State.Conversation.t() | nil) :: :ok
+  defp start_output_ref_refresh(entry, conversation) do
+    if needs_output_ref_refresh?(entry, conversation) do
+      editor = self()
+
+      Task.start(fn ->
+        resolved = TaskOutput.resolve_refs(entry, conversation)
+        send(editor, {:task_output_refs_resolved, entry.pid, entry.task_id, resolved})
+      end)
+    end
+
+    :ok
+  end
+
+  @doc "Stores asynchronously resolved `file:line` references only when the task output evidence key still matches."
+  @spec apply_output_refs(EditorState.t(), pid(), String.t() | nil, Entry.output_refs()) ::
+          EditorState.t()
+  def apply_output_refs(%EditorState{} = state, pid, task_id, {key, _refs} = resolved)
+      when is_pid(pid) do
+    case Tasks.fetch(state.agent_connection.tasks, pid) do
+      {:ok, %Entry{task_id: ^task_id} = entry} ->
+        conversation = Map.get(state.conversations, task_id)
+
+        if TaskOutput.evidence_key(entry, conversation) == key do
+          EditorState.put_task_output_refs(state, pid, task_id, resolved)
+        else
+          state
+        end
+
+      _stale_or_missing ->
+        state
+    end
+  end
+
+  @spec needs_output_ref_refresh?(Entry.t(), MingaEditor.State.Conversation.t() | nil) ::
+          boolean()
+  defp needs_output_ref_refresh?(%Entry{output_refs: {existing_key, _}} = entry, conversation) do
+    TaskOutput.evidence_key(entry, conversation) != existing_key
+  end
+
+  defp needs_output_ref_refresh?(%Entry{task_id: task_id}, conversation)
+       when is_binary(task_id) do
+    not is_nil(conversation)
+  end
+
+  defp needs_output_ref_refresh?(%Entry{}, _conversation), do: false
+
+  @spec show_if_task(EditorState.t(), String.t() | nil, Drawers.view()) :: EditorState.t()
+  defp show_if_task(state, row, {:output, _row} = view) do
+    case entry(state, row) do
+      %Entry{} = entry ->
+        state
+        |> resolve_output_refs(entry)
+        |> show(view)
+
+      nil ->
+        state
+    end
+  end
+
+  @spec resolve_output_refs(EditorState.t(), Entry.t()) :: EditorState.t()
+  defp resolve_output_refs(state, %Entry{} = entry) do
+    conversation = Map.get(state.conversations, entry.task_id)
+
+    case TaskOutput.resolve_refs_if_needed(entry, conversation) do
+      {:ok, resolved} ->
+        EditorState.put_task_output_refs(state, entry.pid, entry.task_id, resolved)
+
+      :unchanged ->
+        state
     end
   end
 

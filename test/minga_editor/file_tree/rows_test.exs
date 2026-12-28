@@ -50,7 +50,7 @@ defmodule MingaEditor.FileTree.RowsTest do
 
     test "does not mark directories dirty", %{tmp_dir: tmp_dir} do
       File.mkdir_p!(Path.join(tmp_dir, "lib"))
-      tree = FileTree.new(tmp_dir)
+      tree = FileTree.new(tmp_dir) |> FileTree.ensure_entries()
       dir_path = Path.join(tmp_dir, "lib")
 
       [row] = Rows.from_tree(tree, dirty_paths: MapSet.new([dir_path]))
@@ -101,7 +101,12 @@ defmodule MingaEditor.FileTree.RowsTest do
         [diagnostic(:error), diagnostic(:hint)]
       )
 
-      rows = tmp_dir |> FileTree.new() |> Rows.from_tree(diagnostics_server: diagnostics_server)
+      rows =
+        tmp_dir
+        |> FileTree.new()
+        |> FileTree.ensure_entries()
+        |> Rows.from_tree(diagnostics_server: diagnostics_server)
+
       lib = Enum.find(rows, &(&1.name == "lib"))
 
       assert lib.diagnostics.error_count == 1
@@ -114,7 +119,7 @@ defmodule MingaEditor.FileTree.RowsTest do
       file_path = Path.join([tmp_dir, "lib", "minga", "editor.ex"])
       File.write!(file_path, "")
 
-      tree = FileTree.new(tmp_dir)
+      tree = FileTree.new(tmp_dir) |> FileTree.ensure_entries()
       rows = Rows.from_tree(tree, diagnostics: %{file_path => {0, 1, 0, 0}})
       lib = Enum.find(rows, &(&1.name == "lib"))
 
@@ -130,7 +135,7 @@ defmodule MingaEditor.FileTree.RowsTest do
       File.write!(first_path, "")
       File.write!(second_path, "")
 
-      tree = FileTree.new(tmp_dir)
+      tree = FileTree.new(tmp_dir) |> FileTree.ensure_entries()
 
       rows =
         Rows.from_tree(tree,
@@ -152,6 +157,7 @@ defmodule MingaEditor.FileTree.RowsTest do
       rows =
         tmp_dir
         |> FileTree.new()
+        |> FileTree.ensure_entries()
         |> Rows.from_tree(diagnostics: %{outside_path => {1, 0, 0, 0}})
 
       lib = Enum.find(rows, &(&1.name == "lib"))
@@ -175,7 +181,7 @@ defmodule MingaEditor.FileTree.RowsTest do
       File.write!(cold_path, "")
       File.write!(warm_path, "")
 
-      tree = FileTree.new(tmp_dir)
+      tree = FileTree.new(tmp_dir) |> FileTree.ensure_entries()
       rows = Rows.from_tree(tree, heat_levels: %{cold_path => 1, warm_path => 4})
 
       lib = Enum.find(rows, &(&1.name == "lib"))
@@ -221,6 +227,7 @@ defmodule MingaEditor.FileTree.RowsTest do
         FileTree.new(tmp_dir)
         |> FileTree.expand_path(Path.join(tmp_dir, "lib"))
         |> FileTree.expand_path(Path.join([tmp_dir, "lib", "minga"]))
+        |> FileTree.ensure_entries()
 
       row =
         tree
@@ -235,6 +242,19 @@ defmodule MingaEditor.FileTree.RowsTest do
 
     test "returns no rows for an empty visible tree", %{tmp_dir: tmp_dir} do
       assert Rows.from_tree(FileTree.new(tmp_dir)) == []
+    end
+
+    test "does not lazily read the filesystem when entries have not been loaded", %{
+      tmp_dir: tmp_dir
+    } do
+      File.write!(Path.join(tmp_dir, "exists.ex"), "")
+      unloaded = FileTree.new(tmp_dir)
+
+      assert unloaded.entries == nil
+      assert Rows.from_tree(unloaded) == []
+
+      loaded = FileTree.ensure_entries(unloaded)
+      assert Enum.map(Rows.from_tree(loaded), & &1.name) == ["exists.ex"]
     end
   end
 

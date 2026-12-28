@@ -751,13 +751,121 @@ defmodule MingaEditor.State.Launchpad do
 
   @doc """
   Resolves `{provider_status, model_label, thinking_label}` in one pass for `FrameIntent`.
+
+  Reads pre-captured `readiness_cache` and overrides instead of touching disk or calling `Credentials.snapshot/1`.
   """
   @spec home_summary(map(), t()) :: {:none | :connected | :installing, String.t(), String.t()}
   def home_summary(state, %__MODULE__{} = home) do
-    status = provider_status(state, home)
-    {model_label, thinking_label} = model_summary(state, home, status)
+    status = cached_provider_status(state, home)
+    {model_label, thinking_label} = cached_model_summary(state, home, status)
     {status, model_label, thinking_label}
   end
+
+  @spec cached_provider_status(map(), t()) :: :none | :connected | :installing
+  defp cached_provider_status(_state, %__MODULE__{overrides: %{provider_status: status}})
+       when status in [:none, :connected, :installing],
+       do: status
+
+  defp cached_provider_status(state, home) do
+    installing_count = state.feedback |> Feedback.installing_extensions() |> length()
+
+    cond do
+      installing_count > 0 ->
+        :installing
+
+      cached_send_ready?(state, home) ->
+        :connected
+
+      cached_discovery_loading?(home) ->
+        :installing
+
+      cached_model_selection_needed?(state, home) ->
+        :connected
+
+      true ->
+        :none
+    end
+  end
+
+  @spec cached_send_ready?(map(), t()) :: boolean()
+  defp cached_send_ready?(
+         state,
+         %__MODULE__{
+           model_choice: choice,
+           readiness_cache: %{choice: choice, send_ready?: ready?} = cache
+         } = home
+       )
+       when is_boolean(ready?) do
+    ready? and cache_consistent?(state, home, cache)
+  end
+
+  defp cached_send_ready?(_state, _home), do: false
+
+  @spec cached_discovery_loading?(t()) :: boolean()
+  defp cached_discovery_loading?(%__MODULE__{
+         model_choice: choice,
+         readiness_cache: %{choice: choice, discovery_loading?: loading?}
+       })
+       when is_boolean(loading?),
+       do: loading?
+
+  defp cached_discovery_loading?(_home), do: false
+
+  @spec cached_model_selection_needed?(map(), t()) :: boolean()
+  defp cached_model_selection_needed?(state, home) do
+    provider_opts = state.agent_connection.agent_provider_opts
+    configured = cached_configured_model(home, state.interaction.options_server)
+
+    is_nil(home_model_choice(home)) and is_nil(configured) and
+      (not shared_discovery_path?(provider_opts) or
+         ModelDiscovery.shared_terminal_error() == :ok) and
+      cached_any_provider_ready?(state, home)
+  end
+
+  @spec cached_any_provider_ready?(map(), t()) :: boolean()
+  defp cached_any_provider_ready?(state, home) do
+    provider_module = state.agent_connection.agent_provider_module
+    test_provider = Application.get_env(:minga, :test_provider_module)
+
+    (not is_nil(provider_module) and provider_module != Native) or
+      (is_nil(provider_module) and not is_nil(test_provider) and test_provider != Native) or
+      cached_any_native_ready?(home) or
+      any_extension_provider_ready?()
+  end
+
+  @spec cached_any_native_ready?(t()) :: boolean()
+  defp cached_any_native_ready?(%__MODULE__{readiness_cache: %{any_native?: ready?}})
+       when is_boolean(ready?),
+       do: ready?
+
+  defp cached_any_native_ready?(_home), do: false
+
+  @spec cached_model_summary(map(), t(), :none | :connected | :installing) ::
+          {String.t(), String.t()}
+  defp cached_model_summary(_state, _home, status) when status != :connected, do: {"", ""}
+
+  defp cached_model_summary(state, home, :connected) do
+    if cached_send_ready?(state, home) do
+      home
+      |> cached_resolved_choice(state)
+      |> format_model_choice_summary()
+    else
+      {"", ""}
+    end
+  end
+
+  @spec cached_resolved_choice(t(), map()) :: model_choice() | nil
+  defp cached_resolved_choice(
+         %__MODULE__{
+           model_choice: choice,
+           readiness_cache: %{choice: choice, resolved_choice: resolved} = cache
+         } = home,
+         state
+       ) do
+    if cache_consistent?(state, home, cache), do: resolved, else: nil
+  end
+
+  defp cached_resolved_choice(_home, _state), do: nil
 
   @doc """
   Resolves the Home composer's provider readiness (`:none | :connected | :installing`) from

@@ -1768,6 +1768,22 @@ defmodule MingaEditor do
     {:noreply, Renderer.render_or_async(new_state)}
   end
 
+  def handle_info({:task_output_refs_resolved, pid, task_id, resolved}, state) do
+    new_state =
+      MingaEditor.Shell.Traditional.TasksDrawerWorkflow.apply_output_refs(
+        state,
+        pid,
+        task_id,
+        resolved
+      )
+
+    if new_state == state do
+      {:noreply, state}
+    else
+      {:noreply, Renderer.render_or_async(new_state)}
+    end
+  end
+
   def handle_info({:onboarding_finish_saved, ref, saved_digest, saved_snapshot}, state) do
     new_state = Commands.Onboarding.handle_finish_saved(state, ref, saved_digest, saved_snapshot)
     {:noreply, Renderer.render_or_async(new_state)}

@@ -1473,9 +1473,7 @@ defmodule MingaEditor.State.Onboarding do
       manual_models: state.gateway_manual_models
     }
 
-    case OnboardingWriter.build_gateway(draft,
-           existing_names: state.gateway_existing_names
-         ) do
+    case OnboardingWriter.build_gateway_with_existing_names(draft, state.gateway_existing_names) do
       {:ok, gw} -> gw
       {:error, _reason} -> nil
     end
@@ -1512,7 +1510,7 @@ defmodule MingaEditor.State.Onboarding do
       manual_models: state.gateway_manual_models
     }
 
-    case OnboardingWriter.build_gateway(draft, existing_names: state.gateway_existing_names) do
+    case OnboardingWriter.build_gateway_with_existing_names(draft, state.gateway_existing_names) do
       {:ok, _gw} ->
         if Secret.non_empty?(state.gateway_token),
           do: nil,

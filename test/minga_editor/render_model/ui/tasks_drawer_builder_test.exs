@@ -733,4 +733,109 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
 
     assert diff_refused.prompt == "Deny unavailable move to #{file_target}?"
   end
+
+  @tag :tmp_dir
+  test "TaskOutput.rows/3 performs zero disk I/O and surfaces pre-validated clickable file:line references",
+       %{tmp_dir: tmp_dir} do
+    alias MingaEditor.Agent.TaskOutput
+    alias MingaEditor.Agent.Tasks.Entry
+    alias MingaEditor.State.Conversation
+
+    file = Path.join([tmp_dir, "lib", "sample.ex"])
+    File.mkdir_p!(Path.dirname(file))
+    File.write!(file, "defmodule Sample do\n  def boom, do: :error\nend\n")
+
+    pid = self()
+    task_id = "task-refs-1"
+    failure = "Failure at lib/sample.ex:2"
+
+    conversation =
+      task_id
+      |> Conversation.new(%MingaEditor.Agent.UIState{})
+      |> Conversation.attach(pid)
+      |> Map.put(:project_root, tmp_dir)
+
+    tasks =
+      Tasks.new()
+      |> Tasks.follow(pid, 0, title: "Fix failure", session_id: task_id)
+      |> Tasks.observe(pid, {:error, failure}, 1)
+
+    {:ok, entry} = Tasks.fetch(tasks, pid)
+
+    # Without pre-validation, rows/3 does not touch disk or resolve file:line.
+    assert [{"Failure:", []}, {^failure, []}] = TaskOutput.rows(entry, conversation)
+
+    # Explicit resolution outside render attaches validated references.
+    resolved_entry = TaskOutput.resolve_entry(entry, conversation)
+    assert resolved_entry.output_refs != nil
+
+    assert [{"Failure:", []}, {^failure, [{"lib/sample.ex", ^file, 2, "  def boom, do: :error"}]}] =
+             TaskOutput.rows(resolved_entry, conversation)
+
+    tasks = Tasks.put_output_refs(tasks, pid, task_id, resolved_entry.output_refs)
+
+    {drawers, _hidden} = Drawers.open(%Drawers{}, :tasks)
+    [row_id] = TasksDrawerBuilder.row_ids(tasks)
+
+    output =
+      TasksDrawerBuilder.build(
+        tasks,
+        Drawers.show(drawers, {:output, row_id}),
+        2,
+        true,
+        nil,
+        conversations: %{task_id => conversation}
+      )
+
+    assert output.view_title =~ "Open lib/sample.ex:2"
+    assert {"↩", "Open file:line"} in output.hints
+
+    # New failure invalidates cached output_refs so stale locations cannot survive.
+    updated_entry = Entry.observe(resolved_entry, {:error, "Other failure"}, 3)
+    assert updated_entry.output_refs == nil
+
+    assert [{"Failure:", []}, {"Other failure", []}] =
+             TaskOutput.rows(updated_entry, conversation)
+  end
+
+  @tag :tmp_dir
+  test "TasksDrawerWorkflow.apply_output_refs/4 rejects stale resolution keys", %{
+    tmp_dir: tmp_dir
+  } do
+    alias MingaEditor.Agent.TaskOutput
+    alias MingaEditor.Shell.Traditional.TasksDrawerWorkflow
+    alias MingaEditor.State.Conversation
+
+    file = Path.join(tmp_dir, "boom.ex")
+    File.write!(file, "line1\nline2\n")
+
+    pid = self()
+    task_id = "task-stale-refs"
+
+    conversation =
+      task_id
+      |> Conversation.new(%MingaEditor.Agent.UIState{})
+      |> Conversation.attach(pid)
+      |> Map.put(:project_root, tmp_dir)
+
+    state =
+      MingaEditor.RenderPipeline.TestHelpers.base_state()
+      |> MingaEditor.State.follow_agent_task(pid, 0, title: "Check", session_id: task_id)
+      |> MingaEditor.State.observe_agent_task_event(pid, {:error, "boom.ex:2"}, 1)
+      |> then(fn st ->
+        %{st | conversations: Map.put(st.conversations, task_id, conversation)}
+      end)
+
+    {:ok, old_entry} = Tasks.fetch(state.agent_connection.tasks, pid)
+    stale_resolved = TaskOutput.resolve_refs(old_entry, conversation)
+
+    changed_state =
+      MingaEditor.State.observe_agent_task_event(state, pid, {:error, "new error"}, 2)
+
+    assert TasksDrawerWorkflow.apply_output_refs(changed_state, pid, task_id, stale_resolved) ==
+             changed_state
+
+    {:ok, after_stale} = Tasks.fetch(changed_state.agent_connection.tasks, pid)
+    assert after_stale.output_refs == nil
+  end
 end

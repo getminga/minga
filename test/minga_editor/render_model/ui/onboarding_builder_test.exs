@@ -584,5 +584,46 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilderTest do
                ]
       end
     end
+
+    test "builds verified gateway preview from existing_gateway_names without reading disk" do
+      state =
+        Onboarding.new(
+          origin: :setup,
+          config_path: "/nonexistent/minga/config.exs",
+          gui_settings_path: "/nonexistent/minga/gui_settings.exs",
+          steps: [:keys, :appearance, :ai, :integrations, :extras],
+          existing_gateway_names: MapSet.new(["existing"]),
+          rollback_snapshot: %{
+            editing_model: :vim,
+            theme: :catppuccin_frappe,
+            font_family: "JetBrains Mono",
+            font_size: 14,
+            font_ligatures: true,
+            font_size_override: nil
+          }
+        )
+        |> Onboarding.select_step(:extras)
+        |> Onboarding.set_gateway_name("company")
+        |> Onboarding.set_gateway_base_url("https://gateway.example.com/v1")
+        |> Onboarding.set_gateway_token("secret-token")
+        |> then(fn s ->
+          ref = make_ref()
+
+          s
+          |> Onboarding.start_gateway_verify(ref)
+          |> Onboarding.apply_gateway_verify_result(
+            ref,
+            Onboarding.gateway_draft_fingerprint(s),
+            {:ok, ["gpt-4.1"]}
+          )
+        end)
+
+      changes = Onboarding.draft_changes(state)
+      assert changes.new_gateway.name == "company"
+      assert Onboarding.finish_plan_info(state).has_gateway? == true
+
+      model = OnboardingBuilder.build_model(state, nil, :macos)
+      assert Enum.any?(model.extras.finish_tasks, &String.contains?(&1.label, "gateway"))
+    end
   end
 end

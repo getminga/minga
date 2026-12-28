@@ -50,6 +50,7 @@ defmodule MingaEditor.Agent.TaskWorkflow do
     |> EditorState.observe_agent_task_event(session, event, task_time(state, event))
     |> alert(before, session)
     |> MingaEditor.Shell.Traditional.TaskReviewWorkflow.task_changed(before, session)
+    |> MingaEditor.Shell.Traditional.TasksDrawerWorkflow.task_changed(before, session)
     |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.on_tasks_changed(before)
     |> MingaEditor.Control.Sessions.on_task_observed(before, session, event)
   end
@@ -100,6 +101,7 @@ defmodule MingaEditor.Agent.TaskWorkflow do
     state
     |> EditorState.follow_agent_task(session, now, opts)
     |> MingaEditor.Shell.Traditional.TaskReviewWorkflow.task_changed(before, session)
+    |> MingaEditor.Shell.Traditional.TasksDrawerWorkflow.task_changed(before, session)
     |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.on_tasks_changed(before)
   end
 
@@ -390,6 +392,7 @@ defmodule MingaEditor.Agent.TaskWorkflow do
     state
     |> EditorState.bind_agent_task(id, session, task_time(state))
     |> MingaEditor.Shell.Traditional.TaskReviewWorkflow.task_changed(before, session)
+    |> MingaEditor.Shell.Traditional.TasksDrawerWorkflow.task_changed(before, session)
     |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.on_tasks_changed(before)
   end
 
@@ -511,6 +514,7 @@ defmodule MingaEditor.Agent.TaskWorkflow do
     |> TraditionalWorkflow.resolve_agent_approval(target, session)
     |> alert(before, session)
     |> MingaEditor.Shell.Traditional.TaskReviewWorkflow.task_changed(before, session)
+    |> MingaEditor.Shell.Traditional.TasksDrawerWorkflow.task_changed(before, session)
     |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.on_tasks_changed(before)
   end
 

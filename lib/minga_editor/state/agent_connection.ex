@@ -280,6 +280,12 @@ defmodule MingaEditor.State.AgentConnection do
   def observe_task_event(%__MODULE__{} = connection, session, event, now) when is_pid(session),
     do: %{connection | tasks: Tasks.observe(connection.tasks, session, event, now)}
 
+  @doc "Stores pre-validated `file:line` output references on a task still bound to `session` and `task_id`."
+  @spec put_task_output_refs(t(), pid(), String.t() | nil, Tasks.Entry.output_refs()) :: t()
+  def put_task_output_refs(%__MODULE__{} = connection, session, task_id, refs)
+      when is_pid(session),
+      do: %{connection | tasks: Tasks.put_output_refs(connection.tasks, session, task_id, refs)}
+
   @doc "Starts following a session as a task. Options as `MingaEditor.Agent.Tasks.follow/4`."
   @spec follow_task(t(), pid(), integer(), keyword()) :: t()
   def follow_task(%__MODULE__{} = connection, session, now, opts \\ []) when is_pid(session),

@@ -343,38 +343,41 @@ defmodule MingaAgent.ToolApproval do
   defp approval_preview(name, args, _scope), do: {simple_preview(name, args), :not_file}
 
   @spec simple_preview(String.t(), map()) :: preview()
-  defp simple_preview("shell", %{"command" => command}) do
-    command = stringify_value(command)
-    Preview.new(:command, command, command_preview_lines(command))
-  end
-
   defp simple_preview("move_to_project", args) do
     MoveToProject.preview(Map.get(args, "path"))
   end
 
-  defp simple_preview(name, args)
+  defp simple_preview(name, args), do: pure_simple_preview(name, args)
+
+  @spec pure_simple_preview(String.t(), map()) :: preview()
+  defp pure_simple_preview("shell", %{"command" => command}) do
+    command = stringify_value(command)
+    Preview.new(:command, command, command_preview_lines(command))
+  end
+
+  defp pure_simple_preview(name, args)
        when name in ["read_file", "grep", "find", "list_directory"] do
     read_only_preview(name, args)
   end
 
-  defp simple_preview(name, %{"paths" => paths})
+  defp pure_simple_preview(name, %{"paths" => paths})
        when is_list(paths) and name in ["git_stage"] do
     joined = Enum.map_join(paths, ", ", &stringify_value/1)
 
     Preview.new(:target, joined, preview_lines(["paths: #{joined}"]))
   end
 
-  defp simple_preview("git_commit", %{"message" => message}) do
+  defp pure_simple_preview("git_commit", %{"message" => message}) do
     message = stringify_value(message)
 
     Preview.new(:target, message, preview_lines(["commit message: #{message}"]))
   end
 
-  defp simple_preview(_name, args) when map_size(args) == 0 do
+  defp pure_simple_preview(_name, args) when map_size(args) == 0 do
     Preview.new(:args, "", [])
   end
 
-  defp simple_preview(_name, args) do
+  defp pure_simple_preview(_name, args) do
     summary = inspect(args, limit: 20, printable_limit: 120)
     Preview.new(:args, summary, [summary])
   end
@@ -392,6 +395,16 @@ defmodule MingaAgent.ToolApproval do
     Preview.new(:target, path, [])
   end
 
+  defp do_build_transcript_preview("move_to_project", args) do
+    path =
+      case Map.get(args, "path") do
+        value when is_binary(value) -> value
+        other -> inspect(other)
+      end
+
+    Preview.new(:target, path, preview_lines(["target: #{path}"]))
+  end
+
   defp do_build_transcript_preview(name, args)
        when name in ["read_file", "grep", "find", "list_directory"] do
     read_only_preview(name, args)
@@ -402,7 +415,7 @@ defmodule MingaAgent.ToolApproval do
     case edit_path(args) do
       nil ->
         "edit_file"
-        |> simple_preview(args)
+        |> pure_simple_preview(args)
         |> transcript_safe_preview()
 
       path ->
@@ -412,7 +425,7 @@ defmodule MingaAgent.ToolApproval do
 
   defp do_build_transcript_preview(name, args) do
     name
-    |> simple_preview(args)
+    |> pure_simple_preview(args)
     |> transcript_safe_preview()
   end
 
