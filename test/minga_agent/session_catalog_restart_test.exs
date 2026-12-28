@@ -38,8 +38,7 @@ defmodule MingaAgent.SessionCatalogRestartTest do
     assert {:ok, _pid} = Supervisor.restart_child(Minga.Services.Independent, SessionCatalog)
 
     assert_receive {:minga_event, :session_catalog_changed,
-                    %ChangedEvent{dir: ^normalized, epoch: new_epoch, revision: 1}},
-                   5_000
+                    %ChangedEvent{dir: ^normalized, epoch: new_epoch, revision: 1}}
 
     assert new_epoch != old_epoch
 
@@ -90,8 +89,7 @@ defmodule MingaAgent.SessionCatalogRestartTest do
     assert {:ok, _pid} = Supervisor.restart_child(Minga.Services.Independent, SessionCatalog)
 
     assert_receive {:minga_event, :session_catalog_changed,
-                    %ChangedEvent{dir: ^normalized, revision: 1}},
-                   5_000
+                    %ChangedEvent{dir: ^normalized, revision: 1}}
 
     sessions = SessionsSidebarBuilder.load_saved_sessions()
     assert Enum.any?(sessions, &(&1.id == id and &1.title == "Healthy beside damaged"))
