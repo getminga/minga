@@ -98,6 +98,58 @@ struct AgentConversationListInvalidationTests {
         hostingView.layoutSubtreeIfNeeded()
         #expect(counter.count > baseline)
     }
+
+    @Test("Sticky prompt bar clears once a newly added active prompt is measured on screen")
+    @MainActor func stickyPromptBarClearsWhenNewActivePromptIsVisible() async throws {
+        let state = AgentChatState(visible: true, model: "test-model")
+        var initial: [ChatMessageEntry] = [.user(id: 1, text: "Earlier prompt")]
+        for id in 2...40 {
+            initial.append(.assistant(id: id, text: "Long reply paragraph \(id) filling the transcript viewport."))
+        }
+        state.seed(messages: initial)
+
+        let transcriptValues = AsyncStream.makeStream(of: Int.self, bufferingPolicy: .bufferingNewest(8))
+        var transcripts = transcriptValues.stream.makeAsyncIterator()
+        defer { transcriptValues.continuation.finish() }
+
+        let root = AgentChatView(state: state, isInsertMode: true, sendAction: { _ in })
+            .environment(\.themeColors, ThemeColors())
+            .environment(\.motionPaused, true)
+            .background(TranscriptObservationProbe(state: state, changed: transcriptValues.continuation))
+        let hostingView = NSHostingView(rootView: AnyView(root))
+        hostingView.frame = CGRect(origin: .zero, size: CGSize(width: 760, height: 420))
+        let window = NSWindow(contentRect: hostingView.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = hostingView
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+            hostingView.rootView = AnyView(EmptyView())
+        }
+        hostingView.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(50))
+        hostingView.layoutSubtreeIfNeeded()
+
+        // Append a new follow-up user prompt at the bottom of the overflowing transcript.
+        var updated = initial
+        updated.append(.user(id: 41, text: "Brand new follow up"))
+        state.seed(messages: updated)
+        _ = await transcripts.next()
+        hostingView.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(100))
+        hostingView.layoutSubtreeIfNeeded()
+
+        func collectLabels(_ element: AnyObject, into out: inout [String]) {
+            if let label = (element as? NSAccessibilityProtocol)?.accessibilityLabel(), !label.isEmpty {
+                out.append(label)
+            }
+            if let children = (element as? NSAccessibilityProtocol)?.accessibilityChildren() as? [AnyObject] {
+                for child in children { collectLabels(child, into: &out) }
+            }
+        }
+        var labels: [String] = []
+        collectLabels(hostingView, into: &labels)
+        #expect(!labels.contains("Jump to prompt: Brand new follow up"), "Sticky prompt bar must not stay stuck when the new prompt is visible on screen")
+    }
 }
 
 @Suite("Agent transcript file change with a 2,000-message history")

@@ -1,7 +1,9 @@
 defmodule Minga.Help.Docs do
   @moduledoc """
-  Formats loaded module and function documentation as markdown for the help buffer.
+  Formats the supported reference and general symbol documentation for the Help buffer.
   """
+
+  alias Minga.Help.Reference
 
   @type arity_t :: non_neg_integer()
   @type docs_result :: {:ok, docs_payload()} | :error
@@ -31,20 +33,20 @@ defmodule Minga.Help.Docs do
     end
   end
 
-  @doc "Formats the docs, signature, and specs for `module.function/arity` as markdown."
+  @doc "Formats the docs, signature, and specs for a loaded function or macro."
   @spec format_function(module(), atom(), arity_t()) :: String.t()
   def format_function(module, function, arity)
       when is_atom(module) and is_atom(function) and is_integer(arity) and arity >= 0 do
     with {:ok, %{format: "text/markdown", docs: docs}} <- fetch_docs(module),
-         {:ok, {_id, _line, signatures, doc, _metadata}} <-
-           find_function_doc(docs, function, arity),
+         {:ok, {{kind, ^function, documented_arity}, _line, signatures, doc, _metadata}} <-
+           find_callable_doc(docs, function, arity),
          {:ok, doc_text} <- doc_text(doc) do
       [
         "# #{inspect(module)}.#{function}/#{arity}",
         "",
         signature_block(module, function, signatures),
         "",
-        spec_block(module, function, arity),
+        spec_block(module, spec_name(kind, function), documented_arity),
         "",
         doc_text
       ]
@@ -54,6 +56,40 @@ defmodule Minga.Help.Docs do
       _ -> @no_docs
     end
   end
+
+  @doc "Formats one canonical entry from the supported reference as markdown."
+  @spec format_reference(Reference.entry()) :: String.t()
+  def format_reference(%{
+        "id" => id,
+        "kind" => kind,
+        "context" => context,
+        "aliases" => aliases,
+        "signature" => signatures,
+        "spec" => specs,
+        "markdown" => markdown
+      }) do
+    aliases = Enum.map_join(aliases, ", ", &"`#{&1}`")
+
+    [
+      "# #{id}",
+      reference_context(kind, context),
+      if(aliases != "", do: "Also available as #{aliases}."),
+      fenced_elixir(signatures),
+      if(specs != [], do: fenced_elixir(specs)),
+      markdown
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join("\n\n")
+    |> ensure_trailing_newline()
+  end
+
+  @spec reference_context(String.t(), String.t()) :: String.t()
+  defp reference_context(kind, "config"), do: "Supported #{kind} for `config.exs`."
+
+  defp reference_context(kind, "command"),
+    do: "Supported #{kind} for custom commands."
+
+  defp reference_context(kind, _context), do: "Supported #{kind}."
 
   @doc "Returns the first non-empty line of the moduledoc and each function doc for `module`, or empty fallbacks when unavailable."
   @spec fetch_summaries(module()) :: summaries()
@@ -78,23 +114,25 @@ defmodule Minga.Help.Docs do
     end
   end
 
-  @spec find_function_doc([doc_entry()], atom(), arity_t()) :: {:ok, doc_entry()} | :error
-  defp find_function_doc(docs, function, arity) do
-    case Enum.find(docs, &function_doc?(&1, function, arity)) do
+  @spec find_callable_doc([doc_entry()], atom(), arity_t()) :: {:ok, doc_entry()} | :error
+  defp find_callable_doc(docs, function, arity) do
+    case Enum.find(docs, &callable_doc?(&1, function, arity)) do
       nil -> :error
       doc -> {:ok, doc}
     end
   end
 
-  @spec function_doc?(doc_entry(), atom(), arity_t()) :: boolean()
-  defp function_doc?(
-         {{:function, function, arity}, _line, _signatures, _doc, _metadata},
+  @spec callable_doc?(doc_entry(), atom(), arity_t()) :: boolean()
+  defp callable_doc?(
+         {{kind, function, documented_arity}, _line, _signatures, _doc, metadata},
          function,
          arity
-       ),
-       do: true
+       )
+       when kind in [:function, :macro] do
+    arity <= documented_arity and arity >= documented_arity - Map.get(metadata, :defaults, 0)
+  end
 
-  defp function_doc?(_entry, _function, _arity), do: false
+  defp callable_doc?(_entry, _function, _arity), do: false
 
   @spec doc_text(doc_content()) :: {:ok, String.t()} | :error
   defp doc_text(%{"en" => doc}) when is_binary(doc), do: {:ok, doc}
@@ -140,7 +178,13 @@ defmodule Minga.Help.Docs do
     Enum.map(signatures, fn signature -> "#{inspect(module)}.#{signature}" end)
   end
 
-  @spec spec_block(module(), atom(), arity_t()) :: String.t()
+  @type spec_name :: atom() | {:macro, atom()}
+
+  @spec spec_name(:function | :macro, atom()) :: spec_name()
+  defp spec_name(:macro, name), do: {:macro, name}
+  defp spec_name(:function, name), do: name
+
+  @spec spec_block(module(), spec_name(), arity_t()) :: String.t()
   defp spec_block(module, function, arity) do
     case specs(module, function, arity) do
       [] -> "No @spec available"
@@ -148,7 +192,7 @@ defmodule Minga.Help.Docs do
     end
   end
 
-  @spec specs(module(), atom(), arity_t()) :: [String.t()]
+  @spec specs(module(), spec_name(), arity_t()) :: [String.t()]
   defp specs(module, function, arity) do
     case Code.Typespec.fetch_specs(module) do
       {:ok, specs} -> format_matching_specs(specs, function, arity)
@@ -156,18 +200,31 @@ defmodule Minga.Help.Docs do
     end
   end
 
-  @spec format_matching_specs([spec_entry()], atom(), arity_t()) :: [String.t()]
-  defp format_matching_specs(specs, function, arity) do
-    specs
-    |> Enum.filter(fn {{name, spec_arity}, _specs} ->
-      name == function and spec_arity == arity
-    end)
-    |> Enum.flat_map(fn {{name, _spec_arity}, spec_list} ->
-      Enum.map(spec_list, fn spec ->
-        "@spec #{Macro.to_string(Code.Typespec.spec_to_quoted(name, spec))}"
-      end)
-    end)
+  @doc "Formats all matching BEAM specs, removing the implicit caller from macro specs."
+  @spec format_matching_specs([spec_entry()], spec_name(), arity_t()) :: [String.t()]
+  def format_matching_specs(specs, {:macro, name}, arity) do
+    beam_name = "MACRO-#{name}"
+
+    for {{export, export_arity}, spec_list} <- specs,
+        Atom.to_string(export) == beam_name and export_arity == arity + 1,
+        spec <- spec_list do
+      quoted = name |> Code.Typespec.spec_to_quoted(spec) |> drop_macro_caller()
+      "@spec #{Macro.to_string(quoted)}"
+    end
   end
+
+  def format_matching_specs(specs, name, arity) do
+    for {{^name, ^arity}, spec_list} <- specs, spec <- spec_list do
+      "@spec #{Macro.to_string(Code.Typespec.spec_to_quoted(name, spec))}"
+    end
+  end
+
+  @spec drop_macro_caller(Macro.t()) :: Macro.t()
+  defp drop_macro_caller({:when, metadata, [spec, constraints]}),
+    do: {:when, metadata, [drop_macro_caller(spec), constraints]}
+
+  defp drop_macro_caller({:"::", metadata, [{name, call_metadata, [_caller | args]}, result]}),
+    do: {:"::", metadata, [{name, call_metadata, args}, result]}
 
   @spec fenced_elixir([String.t()]) :: String.t()
   defp fenced_elixir(lines) do

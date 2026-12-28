@@ -22,9 +22,10 @@ use minga_wire::generated::messages::{
     GuiPickerQuery, GuiSearchState, GuiStatusBarReview, GuiSubagentPeek, GuiSurfaceLayout,
     GuiTaskReview, GuiTasksDrawer, GuiWhichKeyPanel, GuiWindowContentAccessibility,
     GuiWindowContentFileIcon, GuiWindowContentFileIdentity, GuiWindowContentReviewSource,
-    GuiWindowRowsDeltaHeader, GutterDiagnosticMark, GutterEntry, GutterReviewMark, PaneFileIcon,
-    PaneFileIdentity, PaneReviewSource, PickerItem, Rect, SubagentPeekPane, SurfacePlacement,
-    TaskReviewField, TaskReviewFold, TaskReviewNode, WhichKeyPanelEntry,
+    GuiWindowContentScrollPresentation, GuiWindowRowsDeltaHeader, GutterDiagnosticMark,
+    GutterEntry, GutterReviewMark, PaneFileIcon, PaneFileIdentity, PaneReviewSource, PickerItem,
+    Rect, SubagentPeekPane, SurfacePlacement, TaskReviewField, TaskReviewFold, TaskReviewNode,
+    WhichKeyPanelEntry,
 };
 use minga_wire::hand::agent_conversation::{
     MessageBody, Transcript, TranscriptMessage, TranscriptUpdate,
@@ -105,6 +106,62 @@ fn keyframe(frame_seq: u32, mut commands: Vec<Command>) -> ReferenceFrame {
 
 fn delta(frame_seq: u32, commands: Vec<Command>) -> ReferenceFrame {
     ReferenceFrame::committed(1, frame_seq, frame_seq - 1, commands)
+}
+
+#[test]
+fn scroll_presentation_revision_survives_retains_and_changes_on_removal_and_reconnect() {
+    let mut model = Model::new();
+    let mut window = text_window(1, 1, StoreMode::Windowed, &["one", "two"]);
+    let reset = GuiWindowContentScrollPresentation {
+        window_id: 1,
+        content_epoch: 1,
+        flags: 1,
+        ..Default::default()
+    };
+    window.scroll_presentation = Some(reset.clone());
+    let initial = keyframe(1, vec![full_window(&window)]);
+    let chrome = stage(&mut model, &Chrome::default(), &initial)
+        .unwrap()
+        .chrome;
+    let revision = chrome.window(1).unwrap().scroll_presentation_revision;
+
+    let overlay = overlay_delta(1, 1, window.cursor, None, None);
+    let chrome = stage(&mut model, &chrome, &delta(2, vec![overlay]))
+        .unwrap()
+        .chrome;
+    assert_eq!(
+        chrome.window(1).unwrap().scroll_presentation_revision,
+        revision
+    );
+
+    model.reset_connection();
+    let chrome = stage(&mut model, &chrome, &initial).unwrap().chrome;
+    let retransmitted = chrome.window(1).unwrap().scroll_presentation_revision;
+    assert_ne!(retransmitted, revision);
+    assert_eq!(
+        model.committed().window(1).unwrap().scroll_presentation(),
+        Some(&reset)
+    );
+
+    window.scroll_presentation = None;
+    let header = viewport_delta_header(&window);
+    let entries: Vec<_> = window.rows.iter().map(Entry::to).collect();
+    let removed = viewport_delta(Some(&header), Some(&entries), &sections_of(&window));
+    let chrome = stage(&mut model, &chrome, &delta(2, vec![removed]))
+        .unwrap()
+        .chrome;
+    assert!(
+        model
+            .committed()
+            .window(1)
+            .unwrap()
+            .scroll_presentation()
+            .is_none()
+    );
+    assert_ne!(
+        chrome.window(1).unwrap().scroll_presentation_revision,
+        retransmitted
+    );
 }
 
 fn resident_window(window_id: u16) -> Command {

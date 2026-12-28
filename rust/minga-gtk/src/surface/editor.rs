@@ -770,13 +770,9 @@ impl Surface for Rc<EditorSurface> {
                 let window_chrome = chrome.window(*window_id);
                 let source = Rc::new(ModelSource::new(window, window_chrome));
                 let pane = state.panes.get_mut(window_id).expect("inserted above");
-                let prev_scroll = pane
-                    .source
-                    .as_ref()
-                    .and_then(|s| s.window().scroll_presentation().cloned());
                 let outcome = pane
                     .vertical_scroll
-                    .reconcile(&source, prev_scroll.as_ref());
+                    .reconcile(&source, pane.source.as_deref());
                 if outcome.reset_remainder {
                     pane.remainder.clear_vertical();
                 }

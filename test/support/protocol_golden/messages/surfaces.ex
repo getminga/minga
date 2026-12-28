@@ -11,6 +11,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
 
   alias Minga.Frontend.Adapter.GUI.ActMenuEncoder
   alias Minga.Frontend.Adapter.GUI.AgentQueueEncoder
+  alias Minga.Frontend.Adapter.GUI.AssetEncoder
   alias Minga.Frontend.Adapter.GUI.Caches
   alias Minga.Frontend.Adapter.GUI.CompletionEncoder
   alias Minga.Frontend.Adapter.GUI.FocusOwnerEncoder
@@ -66,7 +67,71 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
       popover_card_fixtures() ++
       new_project_modal_fixtures() ++
       onboarding_fixtures() ++
-      task_review_fixtures()
+      task_review_fixtures() ++
+      asset_channel_fixtures()
+  end
+
+  # ── asset_put / asset_release / gui_inline_object_assets / preview ────────
+
+  defp asset_channel_fixtures do
+    sha = String.duplicate("a", 64)
+    sample_bytes = <<137, 80, 78, 71, 13, 10, 26, 10>>
+
+    entry = %{
+      object_id: 1,
+      sha256: sha,
+      media_type: "image/png",
+      byte_size: 412_000,
+      filename: "shot.png"
+    }
+
+    [
+      Messages.inbound(
+        "asset_put",
+        "chunk",
+        AssetEncoder.encode_asset_put(sha, 16, 0, "image/png", sample_bytes),
+        Schema.command_fields("asset_put", %{
+          sha256: sha,
+          total_bytes: 16,
+          offset: 0,
+          media_type: "image/png",
+          data: sample_bytes
+        })
+      ),
+      Messages.inbound(
+        "asset_release",
+        "sha",
+        AssetEncoder.encode_asset_release(sha),
+        Schema.command_fields("asset_release", %{sha256: sha})
+      ),
+      Messages.inbound(
+        "gui_inline_object_assets",
+        "populated",
+        AssetEncoder.encode_inline_object_assets(65_534, [entry]),
+        Schema.command_fields("gui_inline_object_assets", %{
+          window_id: 65_534,
+          entries: [entry]
+        })
+      ),
+      Messages.inbound(
+        "gui_inline_object_preview",
+        "open",
+        AssetEncoder.encode_inline_object_preview(65_534, 1),
+        Schema.command_fields("gui_inline_object_preview", %{
+          window_id: 65_534,
+          object_id: 1
+        })
+      ),
+      Messages.inbound(
+        "gui_inline_object_preview",
+        "dismiss",
+        AssetEncoder.encode_inline_object_preview(65_534, 0),
+        Schema.command_fields("gui_inline_object_preview", %{
+          window_id: 65_534,
+          object_id: 0
+        })
+      )
+    ]
   end
 
   @spec encoded({binary() | nil, Caches.t()}) :: binary()

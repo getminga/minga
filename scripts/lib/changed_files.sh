@@ -37,3 +37,20 @@ site_only_changed() {
   non_empty=$(grep -v '^$' <<<"$1") || return 1
   ! grep -qv -E '^site/|^wrangler\.jsonc$|^scripts/build_site\.sh$|^scripts/check_site_links\.py$|^test/scripts/check_site_links_test\.py$|^\.github/workflows/site\.yml$' <<<"$non_empty"
 }
+
+rust_changed() {
+  # Drain stdin instead of `grep -q` so large diffs do not trigger SIGPIPE under `set -o pipefail`.
+  grep -v -E '^rust/.*\.(md|txt)$' <<<"$1" | grep -E '^rust/|^docs/protocol_schema\.toml$|^docs/design_tokens\.toml$|^mix/protocol_generator|^mix/design_token_generator\.ex$' >/dev/null
+}
+
+macos_visual_changed() {
+  python3 scripts/lib/visual_receipt.py match --target macos <<<"$1"
+}
+
+gtk_visual_changed() {
+  python3 scripts/lib/visual_receipt.py match --target gtk <<<"$1"
+}
+
+visual_changed() {
+  python3 scripts/lib/visual_receipt.py match --target any <<<"$1"
+}

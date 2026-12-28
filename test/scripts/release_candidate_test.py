@@ -6,6 +6,8 @@ Run: python3 -m unittest discover -s test/scripts -p release_candidate_test.py
 import hashlib
 import importlib.util
 import json
+import os
+import re
 import stat
 import subprocess
 import sys
@@ -17,6 +19,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from io import StringIO
 from pathlib import Path
+from textwrap import dedent
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts/release_candidate.py"
 SPEC = importlib.util.spec_from_file_location("release_candidate", SCRIPT)
@@ -632,6 +635,39 @@ class ReleaseCandidateTest(unittest.TestCase):
         # Only failure diagnostics are per attempt; nothing downstream reads them.
         current_attempt = [line.strip() for line in workflow.splitlines() if "${{ github.run_attempt }}" in line]
         self.assertEqual(current_attempt, ["name: diagnostic-only-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.filename }}"])
+
+    def test_workflow_checks_help_in_all_packaged_runtimes_when_selected_source_ships_it(self):
+        workflow = (SCRIPT.parents[1] / ".github/workflows/release.yml").read_text()
+        gate = re.search(
+            r'^          if \[ -f "\$GITHUB_WORKSPACE/source/lib/minga/help/reference/builder\.ex" \]; then\n.*?^          fi$',
+            workflow, re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(gate)
+
+        env_file = self.root / "github-env"
+        env = {**os.environ, "GITHUB_WORKSPACE": str(self.root), "GITHUB_ENV": str(env_file)}
+        subprocess.run(["bash", "-euo", "pipefail", "-c", dedent(gate[0])], env=env, check=True)
+        self.assertFalse(env_file.exists())
+
+        marker = self.root / "source/lib/minga/help/reference/builder.ex"
+        marker.parent.mkdir(parents=True)
+        marker.touch()
+        subprocess.run(["bash", "-euo", "pipefail", "-c", dedent(gate[0])], env=env, check=True)
+        probe = env_file.read_text()
+        self.assertIn("Minga.Help.Reference.load()", probe)
+        self.assertIn('%{"kind" => "macro", "id" => "Minga.Config.command/3"}', probe)
+        self.assertIn('{:ok, content} = Minga.Help.Reference.lookup(reference, "Minga.API.content/1")', probe)
+        self.assertIn('{:ok, ^content} = Minga.Help.Reference.lookup(reference, "Minga.API.content/0")', probe)
+
+        standalone = '"$package/bin/minga" eval '
+        bundle = '"$app/Contents/Resources/release/bin/minga_macos" eval '
+        lines = [line.strip() for line in workflow.splitlines() if line.strip().startswith((standalone, bundle))]
+        self.assertEqual([line.split(" eval ")[0] for line in lines], [standalone.split(" eval ")[0]] * 2 + [bundle.split(" eval ")[0]])
+        for line in lines:
+            self.assertIn('"${HELP_REFERENCE_PROBE:-}"', line)
+            self.assertIn(":erlang.system_info(:version)", line)
+            self.assertIn(":crypto.hash(:sha256,", line)
+            self.assertIn("Exqlite.Sqlite3.close(db)", line)
 
     def test_oversized_manifest_fails_before_materializing_metadata(self):
         data = b" " * (candidate.MAX_JSON + 1)

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Describe function</title>
+<style>
+  * { box-sizing: border-box; }
+  body { width: 1440px; height: 900px; margin: 0; padding: 32px; background: #232634; color: #c6d0f5; font: 13px -apple-system, system-ui, sans-serif; }
+  h1 { margin: 0 0 16px; font-size: 20px; }
+  h2 { margin: 0 0 8px; color: #a5adce; font-size: 13px; font-weight: 600; }
+  .surfaces { display: grid; grid-template-columns: 740px 600px; gap: 28px; }
+  .picker, .help { overflow: hidden; border: 1px solid #51576d; border-radius: 8px; background: #303446; }
+  .prompt, .hints { display: flex; align-items: center; gap: 10px; padding: 0 12px; background: #292c3c; color: #a5adce; font-size: 12px; }
+  .prompt { height: 34px; }
+  .query { padding-left: 10px; border-left: 1px solid #51576d; color: #c6d0f5; font: 13px ui-monospace, monospace; }
+  .group { height: 24px; display: flex; align-items: center; gap: 10px; padding: 0 12px; color: #a5adce; text-transform: uppercase; letter-spacing: .5px; font-size: 11px; }
+  .group::after { content: ""; flex: 1; height: 1px; background: #414559; }
+  .row { height: 25px; display: grid; align-items: center; grid-template-columns: 1fr 220px 74px; gap: 10px; padding: 0 12px; font: 13px ui-monospace, monospace; }
+  .row.selected { background: #8caaee1f; box-shadow: inset 3px 0 #8caaee; }
+  .summary { overflow: hidden; white-space: nowrap; color: #a5adce; font-size: 12px; text-overflow: ellipsis; }
+  .kind, kbd { color: #8caaee; font: 11px ui-monospace, monospace; }
+  .hints { height: 26px; }
+  .hints span:first-child { margin-right: auto; }
+  .help { padding: 12px; }
+  .help pre { margin: 0; font: 13px/1.55 ui-monospace, monospace; }
+  .help strong { color: #8caaee; }
+  .tui { width: max-content; margin: 24px 0 0; }
+  .tui pre { margin: 0; padding: 12px; border: 1px solid #51576d; font: 13px/1.45 ui-monospace, monospace; }
+  .tui mark { color: #c6d0f5; background: #414559; }
+</style>
+</head>
+<body>
+<h1>Describe function</h1>
+<div class="surfaces">
+  <section aria-label="macOS picker">
+    <h2>macOS · picker</h2>
+    <div class="picker">
+      <div class="prompt"><b>Describe function</b><span class="query">Minga.Config.command</span></div>
+      <div class="group">Supported configuration</div>
+      <div class="row selected"><span>Minga.Config.command/3</span><span class="summary">…in trusted config.exs.</span><span class="kind">macro</span></div>
+      <div class="group">General symbols</div>
+      <div class="row"><span>Minga.Config.register_command/3</span><span class="summary"></span><span class="kind">function</span></div>
+      <div class="hints"><span><kbd>↩</kbd> describe</span><span><kbd>⌃J ⌃K</kbd> move</span><span><kbd>esc</kbd> close</span></div>
+    </div>
+  </section>
+  <section aria-label="read-only Help split">
+    <h2>macOS and terminal · read-only Help split</h2>
+    <div class="help">
+      <pre><strong># Minga.Config.command/3</strong>
+
+Supported macro for `config.exs`.
+
+```elixir
+Minga.Config.command(name, description, callback)
+```
+
+```elixir
+@spec command(Macro.t(), Macro.t(), Macro.t()) :: Macro.t()
+```
+
+Defines a named command in trusted `config.exs`.
+…</pre>
+    </div>
+  </section>
+</div>
+<section class="tui" aria-label="terminal picker">
+  <h2>Terminal · picker</h2>
+  <pre>Supported configuration
+<mark> Minga.Config.command/3          Defines a named command      macro </mark>
+General symbols
+ Minga.Config.register_command/3                              function
+Describe function  Minga.Config.command</pre>
+</section>
+</body>
+</html>

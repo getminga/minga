@@ -995,6 +995,16 @@ pub fn golden_extension_overlay_entry(value: &ExtensionOverlayEntry) -> GoldenVa
     ])
 }
 
+pub fn golden_inline_object_asset(value: &InlineObjectAsset) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("ObjectID", GoldenValue::Int(u64::from(value.object_id))),
+        ("Sha256", GoldenValue::Bytes(value.sha256.clone())),
+        ("MediaType", GoldenValue::Bytes(value.media_type.clone())),
+        ("ByteSize", GoldenValue::Int(u64::from(value.byte_size))),
+        ("Filename", GoldenValue::Bytes(value.filename.clone())),
+    ])
+}
+
 pub fn golden_gui_window_content_header(value: &GuiWindowContentHeader) -> GoldenValue {
     GoldenValue::Map(vec![
         ("WindowID", GoldenValue::Int(u64::from(value.window_id))),
@@ -1832,6 +1842,36 @@ pub fn golden_gui_file_tree_prefix(value: &GuiFileTreePrefix) -> GoldenValue {
     ])
 }
 
+pub fn golden_asset_put(value: &AssetPut) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Sha256", GoldenValue::Bytes(value.sha256.clone())),
+        ("TotalBytes", GoldenValue::Int(u64::from(value.total_bytes))),
+        ("Offset", GoldenValue::Int(u64::from(value.offset))),
+        ("MediaType", GoldenValue::Bytes(value.media_type.clone())),
+        ("Data", GoldenValue::Bytes(value.data.clone())),
+    ])
+}
+
+pub fn golden_asset_release(value: &AssetRelease) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Sha256", GoldenValue::Bytes(value.sha256.clone())),
+    ])
+}
+
+pub fn golden_gui_inline_object_assets(value: &GuiInlineObjectAssets) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("WindowID", GoldenValue::Int(u64::from(value.window_id))),
+        ("Entries", GoldenValue::List(value.entries.iter().map(golden_inline_object_asset).collect())),
+    ])
+}
+
+pub fn golden_gui_inline_object_preview(value: &GuiInlineObjectPreview) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("WindowID", GoldenValue::Int(u64::from(value.window_id))),
+        ("ObjectID", GoldenValue::Int(u64::from(value.object_id))),
+    ])
+}
+
 pub fn golden_reset_probe(value: &ResetProbe) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Epoch", GoldenValue::Int(u64::from(value.epoch))),
@@ -1932,6 +1972,8 @@ pub fn golden_gui_surface_layout(value: &GuiSurfaceLayout) -> GoldenValue {
 pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, usize), ErrorKind>> {
     let mut cursor = Cursor::new(bytes);
     let value = match unit {
+        "AssetPutFields" => decode_asset_put(&mut cursor).map(|v| golden_asset_put(&v)),
+        "AssetReleaseFields" => decode_asset_release(&mut cursor).map(|v| golden_asset_release(&v)),
         "GuiActMenuFields" => decode_gui_act_menu(&mut cursor).map(|v| golden_gui_act_menu(&v)),
         "GuiAgentChatComposerHints" => decode_gui_agent_chat_composer_hints(&mut cursor).map(|v| golden_gui_agent_chat_composer_hints(&v)),
         "GuiAgentChatContextUsage" => decode_gui_agent_chat_context_usage(&mut cursor).map(|v| golden_gui_agent_chat_context_usage(&v)),
@@ -1971,6 +2013,8 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiGutterReviewMarks" => decode_gui_gutter_review_marks(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_gutter_review_mark).collect())),
         "GuiGutterSepFields" => decode_gui_gutter_sep(&mut cursor).map(|v| golden_gui_gutter_sep(&v)),
         "GuiGutterWindow" => decode_gui_gutter_window(&mut cursor).map(|v| golden_gui_gutter_window(&v)),
+        "GuiInlineObjectAssetsFields" => decode_gui_inline_object_assets(&mut cursor).map(|v| golden_gui_inline_object_assets(&v)),
+        "GuiInlineObjectPreviewFields" => decode_gui_inline_object_preview(&mut cursor).map(|v| golden_gui_inline_object_preview(&v)),
         "GuiMinibufferFields" => decode_gui_minibuffer_prefix(&mut cursor).map(|v| golden_gui_minibuffer_prefix(&v)),
         "GuiNewProjectModalFields" => decode_gui_new_project_modal(&mut cursor).map(|v| golden_gui_new_project_modal(&v)),
         "GuiNotificationsFields" => decode_gui_notifications(&mut cursor).map(|v| golden_gui_notifications(&v)),
@@ -2058,6 +2102,30 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
 /// Whether encoding the unit's decoded value and decoding it again gives the same value, or `None` for an unknown unit.
 pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
     match unit {
+        "AssetPutFields" => Some(match decode_asset_put(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_asset_put(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_asset_put(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "AssetReleaseFields" => Some(match decode_asset_release(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_asset_release(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_asset_release(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
         "GuiActMenuFields" => Some(match decode_gui_act_menu(&mut Cursor::new(bytes)) {
             Ok(v) => {
                 let mut out = Vec::new();
@@ -2522,6 +2590,30 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_gutter_window(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiInlineObjectAssetsFields" => Some(match decode_gui_inline_object_assets(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_inline_object_assets(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_inline_object_assets(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiInlineObjectPreviewFields" => Some(match decode_gui_inline_object_preview(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_inline_object_preview(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_inline_object_preview(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

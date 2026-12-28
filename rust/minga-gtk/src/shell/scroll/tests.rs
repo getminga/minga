@@ -1,32 +1,68 @@
 //! Unit tests for Rust/GTK vertical scroll local presentation, anchored intents, and BEAM reconciliation (`Scroll.tla`).
 
+use minga_frontend_core::Chrome;
 use minga_model::{FrameEnd, Model, Status};
 use minga_reference::bugs::{text_row, text_window};
-use minga_reference::build::{Entry, Splice, SpliceList, rows_delta, theme};
+use minga_reference::build::{Entry, Splice, SpliceList, overlay_delta, rows_delta, theme};
 use minga_reference::frame::Frame as ReferenceFrame;
-use minga_reference::generate::{plain_semantics, rows_delta_header, sections_of, window_commands};
-use minga_reference::state::{HiddenRange, Row, StoreMode, Window as NeutralWindow};
+use minga_reference::generate::{
+    full_window, plain_semantics, rows_delta_header, sections_of, window_commands,
+};
+use minga_reference::gutter;
+use minga_reference::state::{Cursor, HiddenRange, Row, StoreMode, Window as NeutralWindow};
 use minga_wire::Command;
 use minga_wire::generated::messages::{
     GuiWindowContentGeometry, GuiWindowContentScrollPresentation, Rect,
 };
 use minga_wire::outbound::ScrollDirection;
 
-use super::VerticalScrollState;
+use super::{SCROLL_RESET_REQUIRED, VerticalScrollState};
 use crate::shell::source::ModelSource;
-use crate::shell::testing;
 
-fn apply_frame(model: &mut Model, frame_seq: u32, base_frame_seq: u32, commands: Vec<Command>) {
+#[derive(Default)]
+struct ScrollFixture {
+    model: Model,
+    chrome: Chrome,
+}
+
+fn committed(window: &NeutralWindow) -> ScrollFixture {
+    let mut fixture = ScrollFixture::default();
+    apply_frame(&mut fixture, 1, 0, vec![theme(1), full_window(window)]);
+    fixture
+}
+
+fn apply_frame(
+    model: &mut ScrollFixture,
+    frame_seq: u32,
+    base_frame_seq: u32,
+    commands: Vec<Command>,
+) {
+    let status = settle_frame(model, frame_seq, base_frame_seq, commands);
+    assert!(matches!(status, Some(Status::Applied(_))), "{status:?}");
+}
+
+fn settle_frame(
+    model: &mut ScrollFixture,
+    frame_seq: u32,
+    base_frame_seq: u32,
+    commands: Vec<Command>,
+) -> Option<Status> {
     let frame = ReferenceFrame::committed(1, frame_seq, base_frame_seq, commands);
     let minga_reference::FrameEnd::Commit(commit) = frame.end() else {
         panic!("not committed: {:?}", frame.end());
     };
-    let status = model.apply(&minga_model::Frame {
-        begin: frame.begin(),
-        commands: frame.commands(),
-        end: FrameEnd::Commit(commit),
-    });
-    assert!(matches!(status, Some(Status::Applied(_))), "{status:?}");
+    let (status, staged) = model.model.apply_staged(
+        &minga_model::Frame {
+            begin: frame.begin(),
+            commands: frame.commands(),
+            end: FrameEnd::Commit(commit),
+        },
+        |next, frame| model.chrome.stage(next, frame),
+    );
+    if let Some(staged) = staged {
+        model.chrome = staged.chrome;
+    }
+    status
 }
 
 fn resident_window(
@@ -60,8 +96,122 @@ fn resident_window(
     neutral
 }
 
-fn source_of(model: &Model, window_id: u16) -> ModelSource {
-    ModelSource::new(model.committed().window(window_id).unwrap(), None)
+fn source_of(model: &ScrollFixture, window_id: u16) -> ModelSource {
+    ModelSource::new(
+        model.model.committed().window(window_id).unwrap(),
+        model.chrome.window(window_id),
+    )
+}
+
+#[test]
+fn retained_reset_preserves_motion_until_fresh_reset_or_removal() {
+    let lines = ["text line"; 40];
+    let mut pane = resident_window(&lines, 10, 1, 1, 0);
+    let mut model = committed(&pane);
+    let initial = source_of(&model, 1);
+    let mut scroll = VerticalScrollState::default();
+    scroll.prepare_intent(&initial, 1, 1);
+    assert_eq!(scroll.pending_line_offset(&initial), 1);
+
+    let presentation = pane.scroll_presentation.as_mut().unwrap();
+    presentation.flags = SCROLL_RESET_REQUIRED;
+    let mut other = text_window(2, 1, StoreMode::Resident, &lines);
+    other.scroll_presentation = Some(GuiWindowContentScrollPresentation {
+        window_id: 2,
+        ..presentation.clone()
+    });
+    let reset = full_window(&pane);
+    apply_frame(&mut model, 2, 1, vec![reset.clone()]);
+    let mut source = source_of(&model, 1);
+    assert!(scroll.reconcile(&source, Some(&initial)).reset_remainder);
+    assert!(scroll.pending().is_none());
+
+    scroll.prepare_intent(&source, 2, 2);
+    let cursor = overlay_delta(
+        1,
+        1,
+        Cursor {
+            visible: true,
+            row: 1,
+            col: 1,
+            ..Cursor::default()
+        },
+        None,
+        None,
+    );
+    let gutter = gutter::command(&[gutter::window_section(1, 0), gutter::config_section(11)]);
+    for (seq, update, command) in [
+        (3, "same-pane cursor overlay", cursor),
+        (4, "same-pane gutter", gutter),
+        (5, "other pane's reset", full_window(&other)),
+    ] {
+        apply_frame(&mut model, seq, seq - 1, vec![command]);
+        let next = source_of(&model, 1);
+        let outcome = scroll.reconcile(&next, Some(&source));
+        assert!(!outcome.reset_remainder, "{update}");
+        assert_eq!(scroll.pending_line_offset(&next), 2, "{update}");
+        source = next;
+    }
+
+    // Stage the reset, then reject the frame because an overlay names the wrong epoch.
+    let invalid_overlay = overlay_delta(1, 2, Cursor::default(), None, None);
+    let rejected = settle_frame(&mut model, 6, 5, vec![reset.clone(), invalid_overlay]);
+    assert!(
+        matches!(rejected, Some(Status::Rejected(_))),
+        "{rejected:?}"
+    );
+    let after_rejection = source_of(&model, 1);
+    assert!(
+        !scroll
+            .reconcile(&after_rejection, Some(&source))
+            .reset_remainder
+    );
+    assert_eq!(scroll.pending_line_offset(&after_rejection), 2);
+
+    let other_source = source_of(&model, 2);
+    let mut other_scroll = VerticalScrollState::default();
+    assert!(!other_scroll.reconcile(&other_source, None).reset_remainder);
+    other_scroll.prepare_intent(&other_source, 3, 1);
+
+    // The byte-identical reset is fresh once accepted, and resets only its own pane.
+    apply_frame(&mut model, 7, 5, vec![reset]);
+    let reset_source = source_of(&model, 1);
+    assert!(
+        scroll
+            .reconcile(&reset_source, Some(&after_rejection))
+            .reset_remainder
+    );
+    assert!(scroll.pending().is_none());
+    let next_other = source_of(&model, 2);
+    assert!(
+        !other_scroll
+            .reconcile(&next_other, Some(&other_source))
+            .reset_remainder
+    );
+    assert_eq!(other_scroll.pending_line_offset(&next_other), 1);
+
+    scroll.prepare_intent(&reset_source, 4, 1);
+    assert_eq!(scroll.pending_line_offset(&reset_source), 1);
+    pane.scroll_presentation = None;
+    let remove = rows_delta(
+        Some(&rows_delta_header(&pane)),
+        None,
+        Some(&SpliceList {
+            base_row_count: 40,
+            result_row_count: 40,
+            splices: Vec::new(),
+        }),
+        &sections_of(&pane),
+    );
+    apply_frame(&mut model, 8, 7, vec![remove]);
+    let removed = source_of(&model, 1);
+    assert!(removed.window().scroll_presentation().is_none());
+    assert!(
+        scroll
+            .reconcile(&removed, Some(&reset_source))
+            .reset_remainder
+    );
+    assert!(scroll.pending().is_none());
 }
 
 #[test]
@@ -109,7 +259,7 @@ fn should_reset_ignores_layout_generation_and_content_epoch_bumps() {
 fn immediate_subline_and_anchored_scroll_settles_on_explicit_ack() {
     let lines: Vec<&str> = (0..40).map(|_| "text line").collect();
     let w1 = resident_window(&lines, 10, 5, 2, 0);
-    let mut model = testing::committed(&w1);
+    let mut model = committed(&w1);
     let s1 = source_of(&model, 1);
 
     let mut vs = VerticalScrollState::default();
@@ -150,7 +300,7 @@ fn immediate_subline_and_anchored_scroll_settles_on_explicit_ack() {
     );
     apply_frame(&mut model, 2, 1, vec![delta2]);
     let s2 = source_of(&model, 1);
-    let out2 = vs.reconcile(&s2, s1.window().scroll_presentation());
+    let out2 = vs.reconcile(&s2, Some(&s1));
     assert!(!out2.reset_remainder);
     assert_eq!(vs.pending_line_offset(&s2), 1);
 
@@ -168,7 +318,7 @@ fn immediate_subline_and_anchored_scroll_settles_on_explicit_ack() {
     );
     apply_frame(&mut model, 3, 2, vec![delta3]);
     let s3 = source_of(&model, 1);
-    let out3 = vs.reconcile(&s3, s2.window().scroll_presentation());
+    let out3 = vs.reconcile(&s3, Some(&s2));
     assert!(!out3.reset_remainder);
     assert_eq!(out3.scroll_ack, 1);
     assert!(vs.pending().is_none());
@@ -183,7 +333,7 @@ fn consecutive_splice_edits_rebase_pending_scroll_so_text_stays() {
         "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
     ];
     let w1 = resident_window(&lines, 8, 10, 1, 0);
-    let mut model = testing::committed(&w1);
+    let mut model = committed(&w1);
     let s1 = source_of(&model, 1);
 
     let mut vs = VerticalScrollState::default();
@@ -231,7 +381,7 @@ fn consecutive_splice_edits_rebase_pending_scroll_so_text_stays() {
     apply_frame(&mut model, 2, 1, vec![cmd]);
     let s2 = source_of(&model, 1);
 
-    let outcome = vs.reconcile(&s2, s1.window().scroll_presentation());
+    let outcome = vs.reconcile(&s2, Some(&s1));
     assert!(!outcome.reset_remainder);
 
     // Frame 3 deletes a row between the committed anchor and the pending target.
@@ -257,7 +407,7 @@ fn consecutive_splice_edits_rebase_pending_scroll_so_text_stays() {
     apply_frame(&mut model, 3, 2, vec![cmd]);
     let s3 = source_of(&model, 1);
 
-    let outcome = vs.reconcile(&s3, s2.window().scroll_presentation());
+    let outcome = vs.reconcile(&s3, Some(&s2));
     assert!(!outcome.reset_remainder);
     assert_eq!(vs.pending().unwrap().anchor_line, 12);
     assert_eq!(vs.pending_line_offset(&s3), 1);
@@ -266,7 +416,7 @@ fn consecutive_splice_edits_rebase_pending_scroll_so_text_stays() {
 #[test]
 fn top_edge_clamps_without_negative_offset_debt_and_authoritative_jump_wins() {
     let w1 = resident_window(&["a", "b", "c", "d", "e"], 0, 1, 1, 0);
-    let mut model = testing::committed(&w1);
+    let mut model = committed(&w1);
     let s1 = source_of(&model, 1);
     let mut vs = VerticalScrollState::default();
     let (px, hit_edge) = vs.local_offset_px(&s1, -0.75, 20.0);
@@ -294,14 +444,14 @@ fn top_edge_clamps_without_negative_offset_debt_and_authoritative_jump_wins() {
     );
     apply_frame(&mut model, 2, 1, vec![delta2]);
     let s2 = source_of(&model, 1);
-    let outcome = vs.reconcile(&s2, s1.window().scroll_presentation());
+    let outcome = vs.reconcile(&s2, Some(&s1));
     assert!(outcome.reset_remainder);
     assert!(vs.pending().is_none());
 }
 
 #[test]
 fn wrapped_scroll_restores_pending_continuation_after_reflow() {
-    let mut model = Model::new();
+    let mut model = ScrollFixture::default();
     let mut commit = |frame_seq: u32, has_continuation, anchor_offset, ack| {
         let mut window = resident_window(&["line0", "line1", "line2", "line3"], 0, 1, 1, ack);
         window.mode = StoreMode::ResidentWrapped;
@@ -339,15 +489,15 @@ fn wrapped_scroll_restores_pending_continuation_after_reflow() {
     assert_eq!(scroll.pending_line_offset(&narrow), 1);
 
     let wide = commit(2, false, 0, 0);
-    scroll.reconcile(&wide, narrow.window().scroll_presentation());
+    scroll.reconcile(&wide, Some(&narrow));
     assert_eq!(scroll.pending_line_offset(&wide), 0);
 
     let narrow_again = commit(3, true, 0, 0);
-    scroll.reconcile(&narrow_again, wide.window().scroll_presentation());
+    scroll.reconcile(&narrow_again, Some(&wide));
     assert_eq!(scroll.pending_line_offset(&narrow_again), 1);
 
     let acknowledged = commit(4, true, 1, intent.seq);
-    scroll.reconcile(&acknowledged, narrow_again.window().scroll_presentation());
+    scroll.reconcile(&acknowledged, Some(&narrow_again));
     assert_eq!(acknowledged.committed_rank(), 1);
     assert_eq!(scroll.pending_line_offset(&acknowledged), 0);
     assert!(scroll.pending().is_none());
@@ -396,7 +546,7 @@ fn wrapped_resident_scroll_target_resolves_visual_offset_and_closed_fold_clears_
         ..GuiWindowContentScrollPresentation::default()
     });
     w.semantics = Some(plain_semantics(&w, 1, 1));
-    let mut wrapped_model = Model::new();
+    let mut wrapped_model = ScrollFixture::default();
     let mut cmds = vec![theme(1)];
     cmds.extend(window_commands(&w));
     apply_frame(&mut wrapped_model, 1, 0, cmds);
@@ -424,11 +574,13 @@ fn wrapped_resident_scroll_target_resolves_visual_offset_and_closed_fold_clears_
     }];
     let mut vs_fold = VerticalScrollState::default();
     let un_folded = resident_window(&["0", "1", "2", "3", "4", "5", "6"], 0, 1, 1, 0);
-    let s_unfolded = testing::source(&un_folded, None);
+    let mut model = committed(&un_folded);
+    let s_unfolded = source_of(&model, 1);
     let batch_fold = vs_fold.prepare_intent(&s_unfolded, 1, 3);
     assert_eq!(batch_fold.anchor_line, 3);
-    let s_folded = testing::source(&w_folded, None);
-    let out = vs_fold.reconcile(&s_folded, s_unfolded.window().scroll_presentation());
+    apply_frame(&mut model, 2, 1, vec![full_window(&w_folded)]);
+    let s_folded = source_of(&model, 1);
+    let out = vs_fold.reconcile(&s_folded, Some(&s_unfolded));
     assert!(out.reset_remainder);
     assert!(vs_fold.pending().is_none());
 }
@@ -472,7 +624,7 @@ fn resident_max_top_respects_final_newline_short_viewport_and_folded_last_text_l
     // FinalNewline = TRUE (`["last", ""]`) with `viewport_rows = 1` reaches trailing row 1.
     let mut final_nl = resident_window(&["last", ""], 0, 1, 1, 0);
     final_nl.geometry.as_mut().unwrap().viewport_rows = 1;
-    let model_nl = testing::committed(&final_nl);
+    let model_nl = committed(&final_nl);
     let src_nl = source_of(&model_nl, 1);
     assert_eq!(src_nl.resident_max_top(), Some(1));
 
@@ -484,7 +636,7 @@ fn resident_max_top_respects_final_newline_short_viewport_and_folded_last_text_l
         start_row: 1,
         row_count: 3,
     }];
-    let model_fold = testing::committed(&folded_eof);
+    let model_fold = committed(&folded_eof);
     let src_fold = source_of(&model_fold, 1);
     assert_eq!(src_fold.last_text_source_line(), 3);
     assert_eq!(src_fold.resident_max_top(), Some(0));
@@ -494,7 +646,7 @@ fn resident_max_top_respects_final_newline_short_viewport_and_folded_last_text_l
 fn same_line_edit_and_snapshot_gap_never_double_count_earlier_acked_wheel() {
     let lines: Vec<&str> = (0..40).map(|_| "line").collect();
     let w1 = resident_window(&lines, 10, 5, 1, 0);
-    let mut model = testing::committed(&w1);
+    let mut model = committed(&w1);
     let s1 = source_of(&model, 1);
 
     let mut vs = VerticalScrollState::default();
@@ -530,7 +682,7 @@ fn same_line_edit_and_snapshot_gap_never_double_count_earlier_acked_wheel() {
     );
     apply_frame(&mut model, 2, 1, vec![delta2]);
     let s2 = source_of(&model, 1);
-    let out2 = vs.reconcile(&s2, s1.window().scroll_presentation());
+    let out2 = vs.reconcile(&s2, Some(&s1));
     assert!(!out2.reset_remainder);
     assert_eq!(vs.pending().unwrap().anchor_line, 12);
     assert_eq!(vs.pending_line_offset(&s2), 1);
@@ -549,7 +701,7 @@ fn same_line_edit_and_snapshot_gap_never_double_count_earlier_acked_wheel() {
     );
     apply_frame(&mut model, 3, 2, vec![delta3]);
     let s3 = source_of(&model, 1);
-    let out3 = vs.reconcile(&s3, s2.window().scroll_presentation());
+    let out3 = vs.reconcile(&s3, Some(&s2));
     assert!(!out3.reset_remainder);
     assert_eq!(vs.pending().unwrap().anchor_line, 12);
 }
@@ -558,7 +710,7 @@ fn same_line_edit_and_snapshot_gap_never_double_count_earlier_acked_wheel() {
 fn single_line_eof_contraction_emits_shift_and_clamps_pending_anchor() {
     // Buffer `"a\nb"` -> `"a\n"` (trailing line 1 text deleted without deleting `\n`).
     let w1 = resident_window(&["a", "b"], 0, 10, 1, 0);
-    let mut model = testing::committed(&w1);
+    let mut model = committed(&w1);
     let s1 = source_of(&model, 1);
 
     let mut vs = VerticalScrollState::default();
@@ -589,7 +741,7 @@ fn single_line_eof_contraction_emits_shift_and_clamps_pending_anchor() {
     let s2 = source_of(&model, 1);
     assert!(!s2.window().source_line_shifts().is_empty());
 
-    let out = vs.reconcile(&s2, s1.window().scroll_presentation());
+    let out = vs.reconcile(&s2, Some(&s1));
     assert!(!out.reset_remainder);
     assert_eq!(vs.pending().unwrap().anchor_line, 0);
 }
@@ -640,8 +792,8 @@ fn windowed_fallback_batches_consume_by_ack_without_subtracting_anchor_top_edits
         fold_generation: 1,
         buffer_sequence: 1,
     });
-    let model1 = testing::committed(&w1);
-    let s1 = source_of(&model1, 1);
+    let mut model = committed(&w1);
+    let s1 = source_of(&model, 1);
 
     let mut vs = VerticalScrollState::default();
     // Scroll down +40 then +5 past windowed overscan -> both emit unanchored batches (`target == None`).
@@ -666,18 +818,18 @@ fn windowed_fallback_batches_consume_by_ack_without_subtracting_anchor_top_edits
     w2.scroll_presentation.as_mut().unwrap().overscan_end_line = 41;
     w2.scroll_presentation.as_mut().unwrap().scroll_ack = 1;
     w2.scroll_presentation.as_mut().unwrap().buffer_sequence = 2;
-    let model2 = testing::committed(&w2);
-    let s2 = source_of(&model2, 1);
-    let out2 = vs.reconcile(&s2, s1.window().scroll_presentation());
+    apply_frame(&mut model, 2, 1, vec![full_window(&w2)]);
+    let s2 = source_of(&model, 1);
+    let out2 = vs.reconcile(&s2, Some(&s1));
     assert!(!out2.reset_remainder);
     assert_eq!(vs.pending_line_offset(&s2), 5);
 
     // Frame 3 acks batch 2 -> pending clears cleanly to 0.
     let mut w3 = w2.clone();
     w3.scroll_presentation.as_mut().unwrap().scroll_ack = 2;
-    let model3 = testing::committed(&w3);
-    let s3 = source_of(&model3, 1);
-    let out3 = vs.reconcile(&s3, s2.window().scroll_presentation());
+    apply_frame(&mut model, 3, 2, vec![full_window(&w3)]);
+    let s3 = source_of(&model, 1);
+    let out3 = vs.reconcile(&s3, Some(&s2));
     assert!(!out3.reset_remainder);
     assert!(vs.pending().is_none());
     assert_eq!(vs.pending_line_offset(&s3), 0);
@@ -688,7 +840,7 @@ fn multi_splice_batch_threads_per_splice_bounds_across_final_newline() {
     // Store `["a", "b", ""]` with `viewport_rows = 1` (`last_text_source_line = 1`, trailing `""` at line 2).
     let mut w1 = resident_window(&["a", "b", ""], 1, 10, 1, 0);
     w1.geometry.as_mut().unwrap().viewport_rows = 1;
-    let mut model = testing::committed(&w1);
+    let mut model = committed(&w1);
     let s1 = source_of(&model, 1);
     assert_eq!(s1.resident_max_top(), Some(2));
 
@@ -737,14 +889,14 @@ fn multi_splice_batch_threads_per_splice_bounds_across_final_newline() {
     assert_eq!(shifts[1].previous_last_text_line, 2);
     assert_eq!(shifts[1].new_last_text_line, 1);
 
-    let out_trailing = vs_trailing.reconcile(&s2, s1.window().scroll_presentation());
+    let out_trailing = vs_trailing.reconcile(&s2, Some(&s1));
     assert!(!out_trailing.reset_remainder);
     // Line 2 (`old_last + 1`) shifts 2 -> 3 -> 2 without prematurely clamping to 1.
     assert_eq!(vs_trailing.pending().unwrap().anchor_line, 2);
 
     // Tracked line 1 ("b", `<= old_last=1`) in a fresh tracker starting from line 0 + 1:
     // shifts 1 -> 2 on splice 0, then clamps 2 -> 1 ("a") on splice 1 via `stepOldLast=2`.
-    let mut model_b = testing::committed(&{
+    let mut model_b = committed(&{
         let mut w0 = resident_window(&["a", "b", ""], 0, 10, 1, 0);
         w0.geometry.as_mut().unwrap().viewport_rows = 1;
         w0
@@ -780,7 +932,7 @@ fn multi_splice_batch_threads_per_splice_bounds_across_final_newline() {
     );
     apply_frame(&mut model_b, 2, 1, vec![delta_b]);
     let sb2 = source_of(&model_b, 1);
-    let _ = vs_b.reconcile(&sb2, sb1.window().scroll_presentation());
+    let _ = vs_b.reconcile(&sb2, Some(&sb1));
     assert_eq!(vs_b.pending().unwrap().anchor_line, 1);
 }
 
@@ -790,7 +942,7 @@ fn buffer_switch_advances_content_epoch_stamped_on_subsequent_scroll_batches() {
     let mut w1 = resident_window(&lines_a, 5, 3, 1, 0);
     w1.content_epoch = 11;
     w1.scroll_presentation.as_mut().unwrap().content_epoch = 11;
-    let mut model = testing::committed(&w1);
+    let mut model = committed(&w1);
     let s1 = source_of(&model, 1);
 
     let mut vs = VerticalScrollState::default();
@@ -819,15 +971,10 @@ fn buffer_switch_advances_content_epoch_stamped_on_subsequent_scroll_batches() {
         fold_generation: 3,
         buffer_sequence: 0,
     });
-    apply_frame(
-        &mut model,
-        2,
-        1,
-        vec![minga_reference::generate::full_window(&w2)],
-    );
+    apply_frame(&mut model, 2, 1, vec![full_window(&w2)]);
     let s2 = source_of(&model, 1);
 
-    let outcome = vs.reconcile(&s2, s1.window().scroll_presentation());
+    let outcome = vs.reconcile(&s2, Some(&s1));
     assert!(outcome.reset_remainder);
 
     let new_batch = vs.prepare_intent(&s2, 2, 1);
@@ -843,7 +990,7 @@ fn pending_matches_preserves_prediction_across_non_reset_content_epoch_bump() {
     let mut w1 = resident_window(&lines, 5, 3, 1, 0);
     w1.content_epoch = 11;
     w1.scroll_presentation.as_mut().unwrap().content_epoch = 11;
-    let mut model = testing::committed(&w1);
+    let mut model = committed(&w1);
     let s1 = source_of(&model, 1);
 
     let mut vs = VerticalScrollState::default();
@@ -856,19 +1003,14 @@ fn pending_matches_preserves_prediction_across_non_reset_content_epoch_bump() {
     w2.content_epoch = 29;
     w2.scroll_presentation.as_mut().unwrap().content_epoch = 29;
     w2.scroll_presentation.as_mut().unwrap().layout_generation = 2;
-    apply_frame(
-        &mut model,
-        2,
-        1,
-        vec![minga_reference::generate::full_window(&w2)],
-    );
+    apply_frame(&mut model, 2, 1, vec![full_window(&w2)]);
     let s2 = source_of(&model, 1);
     assert!(!VerticalScrollState::should_reset(
         s1.window().scroll_presentation(),
         s2.window().scroll_presentation(),
     ));
 
-    let outcome = vs.reconcile(&s2, s1.window().scroll_presentation());
+    let outcome = vs.reconcile(&s2, Some(&s1));
     assert!(!outcome.reset_remainder);
     assert_eq!(vs.pending().unwrap().anchor_line, 7);
     assert_eq!(vs.pending_line_offset(&s2), 2);
@@ -880,7 +1022,7 @@ fn pending_matches_discards_prediction_on_reset_epoch_or_authority_mismatch_with
     let mut w1 = resident_window(&lines, 5, 3, 4, 0);
     w1.content_epoch = 11;
     w1.scroll_presentation.as_mut().unwrap().content_epoch = 11;
-    let model1 = testing::committed(&w1);
+    let model1 = committed(&w1);
     let s1 = source_of(&model1, 1);
 
     // Arm 1: content_epoch differs and SCROLL_RESET_REQUIRED is set (authority unchanged), with prev_scroll = None so should_reset is false.
@@ -893,7 +1035,7 @@ fn pending_matches_discards_prediction_on_reset_epoch_or_authority_mismatch_with
         sp.content_epoch = 29;
         sp.flags = 0x01; // SCROLL_RESET_REQUIRED
     }
-    let model_epoch_reset = testing::committed(&w_epoch_reset);
+    let model_epoch_reset = committed(&w_epoch_reset);
     let s_epoch_reset = source_of(&model_epoch_reset, 1);
     assert!(!VerticalScrollState::should_reset(
         None,
@@ -914,7 +1056,7 @@ fn pending_matches_discards_prediction_on_reset_epoch_or_authority_mismatch_with
         .as_mut()
         .unwrap()
         .content_epoch = 11;
-    let model_auth_mismatch = testing::committed(&w_auth_mismatch);
+    let model_auth_mismatch = committed(&w_auth_mismatch);
     let s_auth_mismatch = source_of(&model_auth_mismatch, 1);
     assert!(!VerticalScrollState::should_reset(
         None,

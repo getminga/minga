@@ -3597,10 +3597,12 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
           else: state
 
       state = menu_command(state, ?c, ?v)
+
+      # Wait for the async request before deleting, because deletion invalidates its document revision.
+      assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, _new_ref}
       _state = Router.dispatch(state, ?d, 0)
       assert Minga.Buffer.content(other) == "ther words\n"
       assert Minga.Buffer.content(buffer) == "hello world\n"
-      assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, _new_ref}
     end
 
     test "a current response is accepted from the capable server behind a linter" do

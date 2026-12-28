@@ -138,5 +138,28 @@ struct TranscriptFollowTests {
         let after = geometry(offset: 0, content: 400, rows: 2)
 
         #expect(TranscriptFollow.decide(following: false, turnActive: false, from: before, to: after) == .following(catchUp: false))
+        #expect(TranscriptFollow.decide(following: true, turnActive: true, from: before, to: after) == .following(catchUp: false))
+    }
+
+    @Test("an overflowed transcript that overshoots past its bottom recovers while following")
+    func overshootRecoversWhileFollowing() {
+        let before = geometry(offset: 1_400, visible: 600, content: 2_000, rows: 20)
+        let overshot = geometry(offset: 1_520, visible: 600, content: 2_000, rows: 20)
+
+        #expect(TranscriptFollow.decide(following: true, turnActive: true, from: before, to: overshot) == .following(catchUp: true))
+        #expect(TranscriptFollow.decide(following: true, turnActive: false, from: before, to: overshot) == .following(catchUp: true))
+    }
+
+    @Test("resuming follow across unmaterialized lazy rows catches up instead of holding mid-transcript")
+    func resumingFollowMaterializesLazyRowsAndCatchesUp() {
+        // Turn already finished while scrolled at the top; clicking Follow output moves downward and LazyVStack expands contentHeight as skipped rows materialize.
+        let atTop = geometry(offset: 0, visible: 600, content: 2_000, rows: 40)
+        let midJump = geometry(offset: 1_400, visible: 600, content: 3_600, rows: 40)
+        let laidOutAfterJump = geometry(offset: 1_400, visible: 600, content: 4_200, rows: 40)
+
+        #expect(TranscriptFollow.decide(following: true, turnActive: false, from: atTop, to: midJump) == .following(catchUp: true))
+        #expect(TranscriptFollow.decide(following: true, turnActive: false, jumpingToBottom: true, from: midJump, to: laidOutAfterJump) == .following(catchUp: true))
+        // Without an active jump or downward scroll, idle growth (opening a tool step) still holds.
+        #expect(TranscriptFollow.decide(following: true, turnActive: false, jumpingToBottom: false, from: midJump, to: laidOutAfterJump) == .holding)
     }
 }

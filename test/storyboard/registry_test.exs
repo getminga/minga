@@ -525,52 +525,72 @@ defmodule Minga.Storyboard.RegistryTest do
 
       @tag scenario: entry.id
       test "#{entry.id} is reached by its key path and matches its design checks" do
-        entry = Registry.fetch!(@id)
-
-        for {opts, variant} <- Enum.with_index(drive_options(entry.id)) do
-          replay = fn -> Registry.drive(entry, opts) end
-
-          Explorer.with_session(replay, fn session ->
-            model = Session.model(session)
-            classified = Registry.classify(model)
-
-            assert classified == entry.id,
-                   "#{entry.id} via #{inspect(entry.reach)} classified as #{inspect(classified)}: " <>
-                     Minga.Test.Storyboard.Model.signature(model)
-
-            if entry.checks != [] do
-              failures =
-                for %Check{pending: nil} = check <- entry.checks,
-                    {:error, message} <- [Check.run(check, model)],
-                    do: "#{check.name}: #{message}"
-
-              assert failures == [],
-                     "#{entry.id} differs from its design:\n" <> Enum.join(failures, "\n")
-
-              promoted =
-                for %Check{pending: issue} = check <- entry.checks,
-                    issue != nil,
-                    Check.run(check, model) == :ok,
-                    do: "#{check.name} (##{issue})"
-
-              assert promoted == [],
-                     "#{entry.id}: pending checks now pass; make them active with Check.new/2: #{inspect(promoted)}"
-            end
-
-            if variant == 0 do
-              assert_reached_frame(entry, model)
-
-              if Registry.selection() == :all do
-                assert_actionable_frame(entry, model)
-
-                assert_way_out(entry, session, replay, model)
-              end
-            end
-          end)
-        end
+        assert_built_scenario(Registry.fetch!(@id))
       end
     end
   end
+
+  @spec assert_built_scenario(Entry.t()) :: term()
+  defp assert_built_scenario(entry) do
+    for {opts, variant} <- Enum.with_index(drive_options(entry.id)) do
+      replay = fn -> Registry.drive(entry, opts) end
+
+      Explorer.with_session(replay, fn session ->
+        model = Session.model(session)
+        classified = Registry.classify(model)
+
+        assert classified == entry.id,
+               "#{entry.id} via #{inspect(entry.reach)} classified as #{inspect(classified)}: " <>
+                 Model.signature(model)
+
+        assert_design_checks(entry, model)
+        assert_first_variant(variant, entry, session, replay, model)
+      end)
+    end
+  end
+
+  @spec assert_design_checks(Entry.t(), Model.t()) :: :ok
+  defp assert_design_checks(%Entry{checks: []}, _model), do: :ok
+
+  defp assert_design_checks(entry, model) do
+    failures =
+      for %Check{pending: nil} = check <- entry.checks,
+          {:error, message} <- [Check.run(check, model)],
+          do: "#{check.name}: #{message}"
+
+    assert failures == [],
+           "#{entry.id} differs from its design:\n" <> Enum.join(failures, "\n")
+
+    promoted =
+      for %Check{pending: issue} = check <- entry.checks,
+          issue != nil,
+          Check.run(check, model) == :ok,
+          do: "#{check.name} (##{issue})"
+
+    assert promoted == [],
+           "#{entry.id}: pending checks now pass; make them active with Check.new/2: #{inspect(promoted)}"
+
+    :ok
+  end
+
+  @spec assert_first_variant(
+          non_neg_integer(),
+          Entry.t(),
+          Session.t(),
+          (-> Session.t()),
+          Model.t()
+        ) ::
+          term()
+  defp assert_first_variant(0, entry, session, replay, model) do
+    assert_reached_frame(entry, model)
+
+    if Registry.selection() == :all do
+      assert_actionable_frame(entry, model)
+      assert_way_out(entry, session, replay, model)
+    end
+  end
+
+  defp assert_first_variant(_variant, _entry, _session, _replay, _model), do: :ok
 
   test "desktop-only onboarding scenarios are driven with explicit supported desktop capabilities" do
     assert drive_options("start.onboarding.keys") == [

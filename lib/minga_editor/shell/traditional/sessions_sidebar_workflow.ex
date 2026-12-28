@@ -201,7 +201,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
     saved =
       Keyword.get_lazy(opts, :saved_sessions, fn ->
-        SessionsSidebarBuilder.load_saved_sessions(opts)
+        SessionStore.list(Keyword.get(opts, :config_dir))
       end)
 
     idx = SessionsSidebarBuilder.index(editor, current, now, saved)

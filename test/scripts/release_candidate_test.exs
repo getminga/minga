@@ -3,7 +3,7 @@ defmodule Minga.Scripts.ReleaseCandidateTest do
   use ExUnit.Case, async: false
 
   @tag timeout: 60_000
-  test "rejects changed bytes, provenance, generations and unsafe artifact archives" do
+  test "checks release provenance, package probe wiring and unsafe artifact archives" do
     script = Path.join(__DIR__, "release_candidate_test.py")
     {output, status} = System.cmd("python3", ["-B", script], stderr_to_stdout: true)
     assert status == 0, output

@@ -101,6 +101,11 @@ impl ModelSource {
         self.chrome.presentation_id
     }
 
+    /// The local publication that last replaced this pane's scroll presentation.
+    pub fn scroll_presentation_revision(&self) -> u64 {
+        self.chrome.scroll_presentation_revision
+    }
+
     pub fn window(&self) -> &Window {
         &self.window
     }

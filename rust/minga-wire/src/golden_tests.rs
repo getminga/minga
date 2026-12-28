@@ -106,6 +106,10 @@ fn hand_golden(command: &Command) -> Option<GoldenValue> {
         Command::GuiGutter(m) => Some(golden::golden_gui_gutter(m)),
         Command::GuiSurfaceLayout(m) => Some(golden::golden_gui_surface_layout(m)),
         Command::ResetProbe(m) => Some(golden::golden_reset_probe(m)),
+        Command::AssetPut(m) => Some(golden::golden_asset_put(m)),
+        Command::AssetRelease(m) => Some(golden::golden_asset_release(m)),
+        Command::GuiInlineObjectAssets(m) => Some(golden::golden_gui_inline_object_assets(m)),
+        Command::GuiInlineObjectPreview(m) => Some(golden::golden_gui_inline_object_preview(m)),
     }
 }
 

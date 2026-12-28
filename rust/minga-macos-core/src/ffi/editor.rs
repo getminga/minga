@@ -571,6 +571,8 @@ pub struct MingaEditorWindow {
     pub last_text_line: u32,
     pub source_line_shifts_known: bool,
     pub has_semantics: bool,
+    /// The accepted publication that supplied or removed the scroll presentation. Compare only for equality.
+    pub scroll_presentation_revision: u64,
 }
 
 /// A window's pane geometry (section 0x08). Its hit regions are read by index.
@@ -708,6 +710,9 @@ pub unsafe extern "C" fn minga_editor_snapshot_window(
                 last_text_line: window.last_text_line(),
                 source_line_shifts_known: window.source_line_shifts_known(),
                 has_semantics: window.semantics().is_some(),
+                scroll_presentation_revision: s
+                    .chrome(window_id)
+                    .map_or(0, |chrome| chrome.scroll_presentation_revision),
                 ..MingaEditorWindow::default()
             };
             if let Some(selection) = window.selection() {

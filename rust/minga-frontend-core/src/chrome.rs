@@ -112,6 +112,8 @@ pub struct WindowChrome {
     pub guides: Option<Arc<GuiIndentGuides>>,
     /// The last `gui_text_presentation` identity, which pointer and input method intents name.
     pub presentation_id: Option<u64>,
+    /// The local publication that last supplied or removed the model's scroll presentation.
+    pub scroll_presentation_revision: u64,
     pub file_identity: Option<PaneFileIdentity>,
     pub file_icon: Option<PaneFileIcon>,
     pub review_source: Option<PaneReviewSource>,
@@ -187,6 +189,8 @@ pub struct CompletionSelection {
 #[derive(Clone, Debug, Default)]
 pub struct Chrome {
     windows: BTreeMap<u16, WindowChrome>,
+    /// Unlike the wire identity, this also advances across a reset probe that keeps the old panes visible.
+    publication_revision: u64,
     focus: Option<Arc<GuiFocusOwner>>,
     cursor_animation: Option<bool>,
     /// Line spacing times 100.
@@ -831,6 +835,7 @@ impl Chrome {
             chrome.last_input_seq = commit.input_seq;
         }
         chrome.presentation_target = None;
+        chrome.publication_revision = self.publication_revision.wrapping_add(1);
         let mut effects = Vec::new();
         let mut gutters_seen = HashSet::new();
         for command in frame.commands {
@@ -1086,6 +1091,7 @@ impl Chrome {
                             chrome.windows.entry(header.window_id).or_default(),
                             &content.sections,
                             true,
+                            chrome.publication_revision,
                         );
                     }
                 }
@@ -1095,6 +1101,7 @@ impl Chrome {
                             chrome.windows.entry(header.window_id).or_default(),
                             &delta.sections,
                             false,
+                            chrome.publication_revision,
                         );
                     }
                 }
@@ -1104,6 +1111,7 @@ impl Chrome {
                             chrome.windows.entry(header.window_id).or_default(),
                             &delta.sections,
                             false,
+                            chrome.publication_revision,
                         );
                     }
                 }
@@ -1751,7 +1759,10 @@ fn apply_window_sections(
     window: &mut WindowChrome,
     sections: &WindowSections,
     is_full_content: bool,
+    revision: u64,
 ) {
+    // All three content and row updates replace this section in the model, even when it is absent.
+    window.scroll_presentation_revision = revision;
     if is_full_content {
         window.file_identity = sections
             .file_identity

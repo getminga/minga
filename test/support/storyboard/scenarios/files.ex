@@ -309,14 +309,14 @@ defmodule Minga.Test.Storyboard.Scenarios.Files do
   defp output_title?(%Model{}, _title), do: false
 
   @sections ["Pinned", "Changed", "Recent"]
-  @ctrl MingaEditor.Input.mod_ctrl()
 
   @spec switcher?(Model.t()) :: boolean()
-  # The switcher is the Find file picker that binds ⌃V to open the highlighted file in a split; SPC SPC's Find file does not.
+  # The switcher presents as `:switcher`; SPC SPC's Find file is a popup with the same title.
   # It stays recognized without rows (no project and nothing open), but not under its own act menu or its no-match state.
-  defp switcher?(%Model{ui: %{picker: %{visible?: true, empty: nil, keys: keys}}} = model) do
-    model.picker_title =~ ~r/find file/i and not Model.open?(model, :act_menu) and
-      Enum.any?(keys, &match?(%{codepoint: ?v, modifiers: @ctrl}, &1))
+  defp switcher?(
+         %Model{ui: %{picker: %{visible?: true, empty: nil, presentation: :switcher}}} = model
+       ) do
+    model.picker_title =~ ~r/find file/i and not Model.open?(model, :act_menu)
   end
 
   defp switcher?(%Model{}), do: false

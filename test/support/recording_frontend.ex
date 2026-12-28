@@ -120,6 +120,11 @@ defmodule Minga.Test.RecordingFrontend do
     {:reply, :accepted, record_commands(state, commands)}
   end
 
+  def handle_call({:sync_inline_object_assets, cmd, _images, _session}, _from, state) do
+    next_state = if is_binary(cmd), do: record_commands(state, [cmd]), else: state
+    {:reply, :accepted, next_state}
+  end
+
   @impl GenServer
   def handle_cast({:hop_mark, hop, sent_at}, state) do
     Minga.Telemetry.hop_latency(hop, sent_at)
@@ -128,6 +133,9 @@ defmodule Minga.Test.RecordingFrontend do
 
   def handle_cast({:send_commands, commands}, state),
     do: {:noreply, record_commands(state, commands)}
+
+  def handle_cast({:sync_session_assets, _images, _session}, state),
+    do: {:noreply, state}
 
   @spec record_commands(state(), [binary()]) :: state()
   defp record_commands(state, commands) do

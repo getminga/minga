@@ -467,7 +467,7 @@ defmodule MingaAgent.SessionStoreTest do
     assert {:ok, 1, ^draft} = SessionStore.read_presentation(data.id, dir)
   end
 
-  test "rename only acknowledges a durable name and leaves the draft and transcript intact", %{
+  test "rename and archive commit only their own fields and leave the draft intact", %{
     tmp_dir: dir
   } do
     data = sample_data()
@@ -490,10 +490,25 @@ defmodule MingaAgent.SessionStoreTest do
 
     assert {:ok, %{title: "Review"}} = SessionStore.load(data.id, dir)
     assert {:ok, 1, ^draft} = SessionStore.read_presentation(data.id, dir)
-    after_rename = path |> File.read!() |> JSON.decode!()
+    renamed = File.read!(path)
+    decoded_renamed = JSON.decode!(renamed)
 
-    assert pop_in(after_rename, ["conversation", "custom_title"]) ==
+    assert pop_in(decoded_renamed, ["conversation", "custom_title"]) ==
              {"Review", JSON.decode!(before)}
+
+    assert {:error, :disk_full} = SessionStore.set_archived(data.id, true, dir, refused)
+    assert File.read!(path) == renamed
+    assert :ok = SessionStore.set_archived(data.id, true, dir, interrupted)
+
+    assert {true, ^decoded_renamed} =
+             path |> File.read!() |> JSON.decode!() |> pop_in(["conversation", "archived"])
+
+    assert [%{archived?: true}] = SessionStore.list(dir)
+    assert {:ok, 1, ^draft} = SessionStore.read_presentation(data.id, dir)
+
+    assert :ok = SessionStore.set_archived(data.id, false, dir, [])
+    assert [%{archived?: false}] = SessionStore.list(dir)
+    assert JSON.decode!(File.read!(path)) == decoded_renamed
   end
 
   test "rename rejects malformed, unknown, and duplicate artifact options after ID and title validation",
@@ -2069,36 +2084,6 @@ defmodule MingaAgent.SessionStoreTest do
       assert {:ok, "surviving-token"} =
                SessionStore.establish_remote_token(data.id, "replacement-token", dir)
     end
-  end
-
-  test "archive commits only organization, preserving record and draft on failure and unarchive",
-       %{
-         tmp_dir: dir
-       } do
-    data = sample_data("archive-record")
-    draft = draft_snapshot("Keep the archive draft")
-    assert :ok = SessionStore.save(data, dir)
-    assert {:ok, 1} = SessionStore.save_presentation(data.id, 0, draft, dir)
-    path = Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")
-    before = File.read!(path)
-    refused = [fault_injector: %{before_session_snapshot_rename: {:error, :disk_full}}]
-
-    assert {:error, :disk_full} = SessionStore.set_archived(data.id, true, dir, refused)
-    assert File.read!(path) == before
-
-    interrupted = [fault_injector: %{after_session_snapshot_rename: {:error, :interrupted}}]
-    assert :ok = SessionStore.set_archived(data.id, true, dir, interrupted)
-
-    assert {true, restored} =
-             path |> File.read!() |> JSON.decode!() |> pop_in(["conversation", "archived"])
-
-    assert restored == JSON.decode!(before)
-    assert [%{archived?: true}] = SessionStore.list(dir)
-    assert {:ok, 1, ^draft} = SessionStore.read_presentation(data.id, dir)
-
-    assert :ok = SessionStore.set_archived(data.id, false, dir, [])
-    assert [%{archived?: false}] = SessionStore.list(dir)
-    assert JSON.decode!(File.read!(path)) == JSON.decode!(before)
   end
 
   # ── List ────────────────────────────────────────────────────────────────────

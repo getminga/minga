@@ -23,6 +23,7 @@ defmodule Minga.Services.Independent do
       ├── Minga.Session.EventRecorder            Persistent editor event log (SQLite via exqlite)
       ├── Minga.Session.ReviewIndex.Registry     Registry(:unique) of per-project review indexes
       ├── Minga.Session.ReviewIndex.Supervisor   DynamicSupervisor for Minga.Session.ReviewIndex processes
+      ├── MingaAgent.SessionCatalog              Evented ETS catalog of saved session metadata
       ├── MingaAgent.EventLog                    Persistent agent session event log
       ├── Minga.Project.MoveCoordinator        Per-destination move claims and adoption
       └── Minga.Tool.Manager             Tool install/uninstall manager
@@ -79,6 +80,7 @@ defmodule Minga.Services.Independent do
         :ind_review_index_sup,
         {DynamicSupervisor, name: Minga.Session.ReviewIndex.Supervisor, strategy: :one_for_one}
       ),
+      StartupTimer.timed_child_spec(:ind_session_catalog, MingaAgent.SessionCatalog),
       StartupTimer.timed_child_spec(:ind_agent_event_log, MingaAgent.EventLog),
       StartupTimer.timed_child_spec(:ind_project_move_coordinator, Minga.Project.MoveCoordinator),
       StartupTimer.timed_child_spec(:ind_oauth_flow, MingaAgent.OAuth.PendingFlow),

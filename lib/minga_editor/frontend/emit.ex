@@ -189,7 +189,9 @@ defmodule MingaEditor.Frontend.Emit do
           caches = send_title(render_model, port_manager, caches)
           caches = send_window_bg(render_model, port_manager, caches)
           font_registry = FontRegistry.mark_registered(ctx.font_registry)
-          {send_link_cursor(ctx, port_manager, caches), font_registry, admission}
+          caches = send_link_cursor(ctx, port_manager, caches)
+          caches = send_inline_object_assets(ctx, port_manager, caches)
+          {caches, font_registry, admission}
         end
       end
     )
@@ -204,7 +206,13 @@ defmodule MingaEditor.Frontend.Emit do
 
         # A keyframe re-establishes the frontend from scratch, so resend
         # the side channels as well (#2219).
-        %{caches | last_title: nil, last_window_bg: nil, last_link_cursor: nil}
+        %{
+          caches
+          | last_title: nil,
+            last_window_bg: nil,
+            last_link_cursor: nil,
+            last_inline_object_assets: nil
+        }
       else
         caches
       end
@@ -329,4 +337,110 @@ defmodule MingaEditor.Frontend.Emit do
   end
 
   defp send_link_cursor(_ctx, _port_manager, caches), do: caches
+
+  @spec send_inline_object_assets(ctx(), GenServer.server() | nil, Caches.t()) :: Caches.t()
+  defp send_inline_object_assets(%{gui?: true} = ctx, port_manager, caches)
+       when port_manager != nil do
+    {entries, live_images, session} = composer_inline_object_assets(ctx)
+    asset_sync_key = {Enum.map(live_images, & &1.sha256), session}
+    had_assets? = match?({[_ | _], _}, caches.last_synced_assets)
+
+    cond do
+      entries == [] and not had_assets? and caches.last_inline_object_assets in [nil, []] ->
+        caches
+
+      entries == caches.last_inline_object_assets and asset_sync_key == caches.last_synced_assets ->
+        caches
+
+      true ->
+        cmd =
+          if entries != caches.last_inline_object_assets do
+            Minga.Frontend.Adapter.GUI.AssetEncoder.encode_inline_object_assets(
+              MingaEditor.Agent.View.PromptRenderWindow.prompt_window_id(),
+              entries
+            )
+          else
+            nil
+          end
+
+        case MingaEditor.Frontend.sync_inline_object_assets(
+               port_manager,
+               cmd,
+               live_images,
+               session
+             ) do
+          result when result in [:accepted, :retained] ->
+            %{caches | last_inline_object_assets: entries, last_synced_assets: asset_sync_key}
+
+          :unwritable ->
+            caches
+        end
+    end
+  end
+
+  defp send_inline_object_assets(_ctx, _port_manager, caches), do: caches
+
+  @spec composer_inline_object_assets(ctx()) ::
+          {[Minga.Frontend.Adapter.GUI.AssetEncoder.object_asset()], [map()], pid() | nil}
+  defp composer_inline_object_assets(%{
+         prompt: %{window: %{rows: rows}},
+         workspace: %{agent_ui: agent_ui}
+       })
+       when is_map(agent_ui) do
+    case agent_ui do
+      %{panel: %{draft_images: images}} when images != nil ->
+        {entries, live_images} = build_composer_asset_entries(rows, images)
+
+        session =
+          case Map.get(agent_ui, :draft_save) do
+            %MingaEditor.Agent.DraftSave{target: {pid, _id}} when is_pid(pid) -> pid
+            _none -> nil
+          end
+
+        {entries, live_images, session}
+
+      _no_images ->
+        {[], [], nil}
+    end
+  end
+
+  defp composer_inline_object_assets(_ctx), do: {[], [], nil}
+
+  @spec build_composer_asset_entries([term()], MingaAgent.DraftImages.t()) ::
+          {[Minga.Frontend.Adapter.GUI.AssetEncoder.object_asset()], [map()]}
+  defp build_composer_asset_entries(rows, images) do
+    live_ids =
+      rows
+      |> Enum.flat_map(& &1.inline_objects)
+      |> Enum.map(& &1.object_id)
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    {entries, live_images} =
+      Enum.reduce(live_ids, {[], []}, fn object_id, {entries_acc, images_acc} ->
+        case MingaAgent.DraftImages.fetch(images, object_id) do
+          {:ok, image} ->
+            entry = %{
+              object_id: object_id,
+              sha256: image.sha256,
+              media_type: image.media_type,
+              byte_size: image.byte_size,
+              filename: image.name
+            }
+
+            descriptor = %{
+              sha256: image.sha256,
+              media_type: image.media_type,
+              reference: image.reference
+            }
+
+            {[entry | entries_acc], [descriptor | images_acc]}
+
+          :error ->
+            {entries_acc, images_acc}
+        end
+      end)
+
+    {Enum.reverse(entries), Enum.reverse(live_images)}
+  end
 end

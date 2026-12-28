@@ -981,6 +981,16 @@ pub struct ExtensionOverlayEntry {
     pub content: Vec<u8>,
 }
 
+/// The `inline_object_asset` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InlineObjectAsset {
+    pub object_id: u32,
+    pub sha256: Vec<u8>,
+    pub media_type: Vec<u8>,
+    pub byte_size: u32,
+    pub filename: Vec<u8>,
+}
+
 /// Section 1 (`header`) of `gui_window_content`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiWindowContentHeader {
@@ -1816,6 +1826,36 @@ pub struct GuiFileTreePrefix {
     pub visible: u8,
     pub flags: u8,
     pub status: u8,
+}
+
+/// The `asset_put` command.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AssetPut {
+    pub sha256: Vec<u8>,
+    pub total_bytes: u32,
+    pub offset: u32,
+    pub media_type: Vec<u8>,
+    pub data: Vec<u8>,
+}
+
+/// The `asset_release` command.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AssetRelease {
+    pub sha256: Vec<u8>,
+}
+
+/// The `gui_inline_object_assets` command.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiInlineObjectAssets {
+    pub window_id: u16,
+    pub entries: Vec<InlineObjectAsset>,
+}
+
+/// The `gui_inline_object_preview` command.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiInlineObjectPreview {
+    pub window_id: u16,
+    pub object_id: u32,
 }
 
 /// The `reset_probe` command.

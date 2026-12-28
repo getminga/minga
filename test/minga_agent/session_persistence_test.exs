@@ -174,37 +174,36 @@ defmodule MingaAgent.SessionPersistenceTest do
     runtime
   end
 
+  defp write_legacy_session_fixture(dir) do
+    sessions_dir = SessionStore.sessions_dir(dir)
+    File.mkdir_p!(sessions_dir)
+    path = Path.join(sessions_dir, "legacy-session.json")
+
+    source =
+      JSON.encode!(%{
+        "id" => "legacy-session",
+        "timestamp" => "2026-01-01T00:00:00Z",
+        "last_message_at" => "2026-01-01T00:00:00Z",
+        "title" => "Legacy",
+        "model_name" => "test-model",
+        "provider_name" => "native",
+        "messages" => [
+          %{
+            "type" => "user",
+            "text" => "legacy prompt",
+            "timestamp" => "2026-01-01T00:05:00Z"
+          },
+          %{"type" => "assistant", "text" => "legacy reply"}
+        ],
+        "usage" => %{},
+        "memory" => nil
+      })
+
+    File.write!(path, source)
+    {path, source}
+  end
+
   describe "session persistence" do
-    test "a delayed composer write cannot follow the live session into a different record", %{
-      tmp_dir: dir
-    } do
-      session =
-        start_persistence_session(
-          provider: Minga.Test.SessionMockProvider,
-          persist?: true,
-          session_store_dir: dir
-        )
-
-      original = Session.session_id(session)
-
-      draft = %DraftSnapshot{
-        text: "unfinished",
-        cursor: {0, 10},
-        paste_blocks: [],
-        attachments: []
-      }
-
-      assert {:ok, 0, nil} = request_draft(session, original, :read)
-      assert {:ok, 1} = request_draft(session, original, {:save, 0, draft})
-      assert :ok = Session.new_session(session)
-      replacement = Session.session_id(session)
-
-      assert {:error, :stale_target} = request_draft(session, original, {:save, 1, nil})
-      assert {:error, :stale_target} = request_draft(session, original, :read)
-      assert {:ok, 1, ^draft} = SessionStore.read_presentation(original, dir)
-      assert {:ok, 0, nil} = request_draft(session, replacement, :read)
-    end
-
     test "a saved draft can reopen before it has a conversation", %{tmp_dir: dir} do
       session =
         start_persistence_session(
@@ -247,80 +246,10 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert {:error, :enoent} = SessionStore.load(record_id, dir)
     end
 
-    test "a saved Agent name survives reopening and later saves without changing its draft", %{
-      tmp_dir: dir
-    } do
-      session =
-        start_persistence_session(
-          provider: Minga.Test.SessionMockProvider,
-          persist?: true,
-          session_store_dir: dir
-        )
-
-      original = %{
-        id: "rename-record",
-        timestamp: "2026-11-01T00:00:00Z",
-        model_name: "test-model",
-        messages: [{:user, "Original task"}],
-        usage: MingaAgent.TurnUsage.new(),
-        continuation: Continuation.new()
-      }
-
-      draft = %DraftSnapshot{
-        text: "still unsent",
-        cursor: {0, 12},
-        paste_blocks: [],
-        attachments: []
-      }
-
-      assert :ok = SessionStore.save(original, dir)
-      assert {:ok, 1} = SessionStore.save_presentation(original.id, 0, draft, dir)
-      assert :ok = Session.load_session(session, original.id)
-      displayed = Session.editor_snapshot(session).connection.target
-
-      assert {:ok, "Release review"} = Session.rename_conversation(displayed, " Release review ")
-      assert Session.metadata(session).title == "Release review"
-
-      assert {:error, :invalid_session_title} =
-               Session.rename_conversation(displayed, "first\nsecond")
-
-      assert {:ok, %{title: "Release review", messages: [{:user, "Original task"}]}} =
-               SessionStore.load(original.id, dir)
-
-      assert {:ok, 1, ^draft} = SessionStore.read_presentation(original.id, dir)
-
-      assert :ok =
-               SessionStore.save(
-                 %{original | messages: original.messages ++ [{:assistant, "Later reply"}]},
-                 dir
-               )
-
-      assert :ok = Session.load_session(session, original.id)
-      assert Session.metadata(session).title == "Release review"
-
-      reopened =
-        start_persistence_session(
-          provider: Minga.Test.SessionMockProvider,
-          persist?: true,
-          session_store_dir: dir
-        )
-
-      assert :ok = Session.load_session(reopened, original.id)
-      assert Session.metadata(reopened).title == "Release review"
-
-      unnamed = %{original | id: "unnamed-record", messages: [{:user, "Other task"}]}
-      assert :ok = SessionStore.save(unnamed, dir)
-      assert :ok = Session.load_session(reopened, unnamed.id)
-      assert Session.metadata(reopened).title == "Other task"
-
-      assert {:error, :stale_target} = Session.rename_conversation(displayed, "Incorrect target")
-      assert Session.metadata(session).title == "Release review"
-      assert {:ok, 1, ^draft} = SessionStore.read_presentation(original.id, dir)
-    end
-
-    test "saving keeps the rename separate from the derived title and preserves message IDs", %{
-      tmp_dir: dir
-    } do
+    test "name, archive status, and composer draft stay with their record across replacement and restart",
+         %{
+           tmp_dir: dir
+         } do
       session =
         start_persistence_session(
           provider: Minga.Test.SessionMockProvider,
@@ -356,100 +285,112 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert :ok = SessionStore.save(original, dir)
       assert :ok = Session.load_session(session, original.id)
 
+      draft = %DraftSnapshot{
+        text: "still unsent",
+        cursor: {0, 12},
+        paste_blocks: [],
+        attachments: []
+      }
+
+      assert {:ok, 0, nil} = request_draft(session, original.id, :read)
+      assert {:ok, 1} = request_draft(session, original.id, {:save, 0, draft})
+
       assert %{title: ^prompt, first_prompt: ^prompt, message_count: 7, turn_count: 2} =
                Session.metadata(session)
 
       assert {:thinking, "Measured reasoning", true, 3_400} in Session.messages(session)
 
-      target = Session.editor_snapshot(session).connection.target
-      assert {:ok, "Release review"} = Session.rename_conversation(target, "Release review")
-      assert Session.metadata(session).title == "Release review"
+      displayed = Session.editor_snapshot(session).connection.target
+      assert {:ok, "Release review"} = Session.rename_conversation(displayed, " Release review ")
 
-      replacement = %{original | id: "replacement-record"}
-      assert :ok = SessionStore.save(replacement, dir)
-      assert :ok = Session.load_session(session, replacement.id)
+      assert {:error, :invalid_session_title} =
+               Session.rename_conversation(displayed, "first\nsecond")
+
+      assert :ok = Session.set_archived(displayed, true)
+
+      assert %{title: "Release review", archived?: true, status: :idle} =
+               Session.metadata(session)
+
+      unnamed = %{
+        original
+        | id: "unnamed-record",
+          messages: [{:user, "Other task"}],
+          message_ids: [1]
+      }
+
+      assert :ok = SessionStore.save(unnamed, dir)
+      assert :ok = Session.load_session(session, unnamed.id)
+      assert {:error, :stale_target} = Session.rename_conversation(displayed, "Incorrect target")
+      assert %{title: "Other task", archived?: false} = Session.metadata(session)
 
       assert {:ok, %{messages: ^messages, message_ids: ^ids}} =
                SessionStore.load(original.id, dir)
 
       path = Path.join(SessionStore.sessions_dir(dir), "#{original.id}.json")
 
-      assert %{"title" => ^prompt, "custom_title" => "Release review"} =
+      assert %{"conversation" => %{"title" => ^prompt, "custom_title" => "Release review"}} =
                path |> File.read!() |> JSON.decode!()
-    end
 
-    test "archive follows only its saved conversation through later saves and replacement", %{
-      tmp_dir: dir
-    } do
-      session =
-        start_persistence_session(
-          provider: Minga.Test.SessionMockProvider,
-          persist?: true,
-          session_store_dir: dir
-        )
-
-      original = %{
-        id: "archive-target",
-        timestamp: "2026-11-01T00:00:00Z",
-        model_name: "test-model",
-        messages: [{:user, "Original task"}],
-        usage: MingaAgent.TurnUsage.new(),
-        continuation: Continuation.new()
-      }
-
-      assert :ok = SessionStore.save(original, dir)
-      assert :ok = Session.load_session(session, original.id)
-      displayed = Session.editor_snapshot(session).connection.target
-      assert :ok = Session.set_archived(displayed, true)
-      assert %{archived?: true, status: :idle} = Session.metadata(session)
+      saved_messages = messages ++ [{:assistant, "Reply saved later"}]
 
       assert :ok =
                SessionStore.save(
-                 %{original | messages: original.messages ++ [{:assistant, "Later reply"}]},
+                 %{original | messages: saved_messages, message_ids: ids ++ [110]},
                  dir
                )
 
-      assert :ok = Session.new_session(session)
-      refute Session.metadata(session).archived?
-      assert {:error, :stale_target} = Session.set_archived(displayed, false)
+      assert :ok = Session.load_session(session, original.id)
+      assert %{title: "Release review", archived?: true} = Session.metadata(session)
+      assert Session.messages(session) == saved_messages
+      assert {:ok, 1, ^draft} = request_draft(session, original.id, :read)
 
-      assert {:ok,
-              %{
-                archived?: true,
-                messages: [{:user, "Original task"}, {:assistant, "Later reply"}]
-              }} =
-               SessionStore.load(original.id, dir)
+      before_reset = Session.editor_snapshot(session).connection.target
+      assert :ok = Session.new_session(session)
+      current = Session.session_id(session)
+      assert is_binary(current) and current != "" and current != original.id
+
+      assert {:error, :stale_target} = request_draft(session, original.id, {:save, 1, nil})
+      assert {:error, :stale_target} = request_draft(session, original.id, :read)
+      assert {:error, :stale_target} = Session.set_archived(before_reset, false)
+      assert {:error, :stale_session} = Session.load_session(session, original.id, original.id)
+
+      {legacy_path, legacy_source} = write_legacy_session_fixture(dir)
+      sessions_dir = SessionStore.sessions_dir(dir)
+      record_paths = sessions_dir |> File.ls!() |> Enum.sort()
+
+      assert {:error, :stale_session} =
+               Session.import_legacy_session(session, "legacy-session", original.id)
+
+      assert sessions_dir |> File.ls!() |> Enum.sort() == record_paths
+      assert File.read!(legacy_path) == legacy_source
+
+      assert Session.session_id(session) == current
+      assert [{:system, _, :info}] = Session.messages(session)
+      refute Session.metadata(session).archived?
+      assert {:ok, 0, nil} = request_draft(session, current, :read)
+      assert {:ok, 1, ^draft} = SessionStore.read_presentation(original.id, dir)
 
       assert :ok = Session.load_session(session, original.id)
       assert Session.metadata(session).archived?
-      refute Session.editor_snapshot(session).connection.target == displayed
-      assert :ok = Session.set_archived(Session.editor_snapshot(session).connection.target, false)
-      refute Session.metadata(session).archived?
-    end
+      refute Session.editor_snapshot(session).connection.target == before_reset
+      assert :ok = GenServer.stop(session)
 
-    test "targeted restore rejects the old conversation after an in-process reset", %{
-      tmp_dir: dir
-    } do
-      session =
+      reopened =
         start_persistence_session(
           provider: Minga.Test.SessionMockProvider,
           persist?: true,
           session_store_dir: dir
         )
 
-      old = Session.session_id(session)
-      assert is_binary(old) and old != ""
-      assert :ok = Session.new_session(session)
-      current = Session.session_id(session)
-      assert is_binary(current) and current != ""
-      refute current == old
+      assert :ok = Session.load_session(reopened, original.id)
+      assert %{title: "Release review", archived?: true} = Session.metadata(reopened)
+      assert Session.messages(reopened) == saved_messages
+      assert {:ok, 1, ^draft} = request_draft(reopened, original.id, :read)
 
-      assert {:error, :stale_session} = Session.load_session(session, "saved-record", old)
+      assert :ok =
+               Session.set_archived(Session.editor_snapshot(reopened).connection.target, false)
 
-      assert {:error, :stale_session} =
-               Session.import_legacy_session(session, "saved-record", old)
-
-      assert Session.session_id(session) == current
+      refute Session.metadata(reopened).archived?
     end
 
     test "load_session restores the conversation without replacing profile memory", %{
@@ -700,32 +641,7 @@ defmodule MingaAgent.SessionPersistenceTest do
         )
 
       :ok = MingaAgent.Memory.append("keep this memory", dir)
-      sessions_dir = SessionStore.sessions_dir(dir)
-      File.mkdir_p!(sessions_dir)
-
-      File.write!(
-        Path.join(sessions_dir, "legacy-session.json"),
-        JSON.encode!(%{
-          "id" => "legacy-session",
-          "timestamp" => "2026-01-01T00:00:00Z",
-          "last_message_at" => "2026-01-01T00:00:00Z",
-          "title" => "Legacy",
-          "model_name" => "test-model",
-          "provider_name" => "native",
-          "messages" => [
-            %{
-              "type" => "user",
-              "text" => "legacy prompt",
-              "timestamp" => "2026-01-01T00:05:00Z"
-            },
-            %{"type" => "assistant", "text" => "legacy reply"}
-          ],
-          "usage" => %{},
-          "memory" => nil
-        })
-      )
-
-      source = File.read!(Path.join(sessions_dir, "legacy-session.json"))
+      {path, source} = write_legacy_session_fixture(dir)
       assert {:error, :legacy_import_required} = Session.load_session(session, "legacy-session")
 
       origin = Session.session_id(session)
@@ -742,7 +658,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert {:ok, %{title: "Legacy"} = copied} = SessionStore.load(copied_id, dir)
       refute Map.has_key?(copied, :memory)
       assert Session.session_id(session) == origin
-      assert File.read!(Path.join(sessions_dir, "legacy-session.json")) == source
+      assert File.read!(path) == source
 
       assert :ok = Session.import_legacy_session(session, "legacy-session")
 
@@ -774,7 +690,7 @@ defmodule MingaAgent.SessionPersistenceTest do
                  false
              end)
 
-      assert File.read!(Path.join(sessions_dir, "legacy-session.json")) == source
+      assert File.read!(path) == source
       assert MingaAgent.Memory.read(dir) =~ "keep this memory"
     end
 

@@ -683,11 +683,10 @@ package final class CommandDispatcher {
             }
             // The resident-window backing is a read-only projection of the snapshot consumed by extension overlays (chrome-only GUI state); it is never the seed for the next transaction. Metadata-only snapshots do not rewrite an identical observable projection.
             if let facts = transaction.facts, transaction.editorSnapshot != nil, facts.windowsChanged {
-                // A keyframe projects every window; a delta only when it changed a window. Only a frame that sent a window's content or one of its deltas can move its scroll presentation; a gutter, text presentation or resident-semantics change leaves it, so it neither resets nor re-fires a retained reset.
                 projectResidentWindows(
                     from: snapshot,
                     priorSnapshot: priorSnapshot,
-                    scrollChangedWindowIds: facts.keyframe ? snapshot.windowIds : facts.stateChanged,
+                    stateChangedWindowIds: facts.keyframe ? snapshot.windowIds : facts.stateChanged,
                     effects: &effects
                 )
             }
@@ -791,24 +790,28 @@ package final class CommandDispatcher {
     /// backing so extension overlays (chrome-only GUI state) observe it. This is
     /// a one-way projection from the authority; the next transaction seeds from
     /// the snapshot, never from this backing (#2999 AC6). Stale windows absent
-    /// from the snapshot are pruned, preserving keyframe prune behavior. Scroll
-    /// presentation resets are detected against the prior committed snapshot so
-    /// frontend-local scroll ownership is preserved.
+    /// from the snapshot are pruned, preserving keyframe prune behavior. A
+    /// changed pane can retain its scroll presentation; only a replacement or
+    /// removal by the core can reset local scroll or advance its edit history.
     private func projectResidentWindows(
         from snapshot: CommittedEditorSnapshot,
         priorSnapshot: CommittedEditorSnapshot?,
-        scrollChangedWindowIds: Set<UInt16>,
+        stateChangedWindowIds: Set<UInt16>,
         effects: inout [CommitEffect]
     ) {
-        for surface in snapshot.surfaces where scrollChangedWindowIds.contains(surface.windowId) {
+        for surface in snapshot.surfaces where stateChangedWindowIds.contains(surface.windowId) {
             let previous = priorSnapshot?.content(for: surface.windowId)
-            if shouldResetScrollPresentation(previous: previous, next: surface.content) {
+            let next = surface.content
+            guard previous?.projection.window.scrollPresentationRevision != next.projection.window.scrollPresentationRevision
+            else { continue }
+
+            if shouldResetScrollPresentation(previous: previous, next: next) {
                 scrollEditHistory.reset(windowID: surface.windowId)
                 effects.append(.application(.scrollPresentationReset(windowID: surface.windowId)))
             } else if let fromSeq = previous?.scrollPresentation?.bufferSequence,
-                      let toSeq = surface.content.scrollPresentation?.bufferSequence, fromSeq != toSeq {
+                      let toSeq = next.scrollPresentation?.bufferSequence, fromSeq != toSeq {
                 scrollEditHistory.record(
-                    snapshot: surface.content.projection.snapshot, windowID: surface.windowId, fromBufferSequence: fromSeq
+                    snapshot: next.projection.snapshot, windowID: surface.windowId, fromBufferSequence: fromSeq
                 )
             }
         }
@@ -1029,8 +1032,7 @@ package final class CommandDispatcher {
 
     private func shouldResetScrollPresentation(previous: CommittedWindow?, next: CommittedWindow) -> Bool {
         if next.scrollPresentation?.resetRequired == true { return true }
-        guard let previous, previous !== next else { return false }
-        guard let prev = previous.scrollPresentation else { return false }
+        guard let prev = previous?.scrollPresentation else { return false }
         guard let nextPres = next.scrollPresentation else { return true }
         if nextPres.isWrapped != prev.isWrapped { return true }
         if prev.canPanHorizontally, !nextPres.canPanHorizontally { return true }

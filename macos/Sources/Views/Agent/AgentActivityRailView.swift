@@ -17,17 +17,7 @@ struct AgentActivityRailView: View {
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.motionPaused) private var motionPaused
 
-    static let liveAnimation = Animation.easeOut(duration: 0.12)
-
-    private struct StepMotion: Equatable {
-        let id: ChatMessageEntry.ID
-        let state: SpineState
-    }
-
     private var reduceMotion: Bool { systemReduceMotion || motionPaused }
-    private var activityAnimation: Animation? {
-        isWorking && !reduceMotion ? Self.liveAnimation : nil
-    }
 
     private var toolEntries: [ChatMessageEntry] {
         entries.filter {
@@ -133,19 +123,12 @@ struct AgentActivityRailView: View {
             hasStopped: hasStopped,
             folded: folded
         )
-        let animation = activityAnimation
-        let movingSteps = if animation != nil && !folded {
-            toolEntries.map { StepMotion(id: $0.id, state: Self.spineState(of: $0)) }
-        } else { [StepMotion]() }
-
         let railShape = RoundedRectangle(cornerRadius: Radius.md)
         VStack(alignment: .leading, spacing: 0) {
             headerBar(info: info, folded: folded)
 
             if !folded && !entries.isEmpty {
                 expandedBody(unacknowledgedAttentionID: foldState.unacknowledgedAttentionID)
-                    .animation(animation, value: movingSteps)
-                    .animation(animation, value: liveThinkingEntry?.id)
             }
         }
         .padding(.horizontal, isFocused ? Spacing.md + Spacing.hairline : 0)
@@ -323,7 +306,15 @@ struct AgentActivityRailView: View {
             }
             .onChange(of: target?.id, initial: true) { previous, id in
                 guard let id, let target else { return }
-                withAnimation(previous == id ? nil : activityAnimation) {
+                // Snap nested rail scrolling during active bursts so overlapping NSClipView animations never stack inside the outer transcript scroll view.
+                let scrollAnimation: Animation? = (!isWorking && !reduceMotion && previous != id)
+                    ? .easeOut(duration: 0.12)
+                    : nil
+                if let scrollAnimation {
+                    withAnimation(scrollAnimation) {
+                        proxy.scrollTo(id, anchor: target.anchor)
+                    }
+                } else {
                     proxy.scrollTo(id, anchor: target.anchor)
                 }
             }

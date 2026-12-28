@@ -32,13 +32,26 @@ enum TranscriptFollow {
     /// - Parameters:
     ///   - following: whether the view followed before this change.
     ///   - turnActive: whether Minga is working, so growth of the conversation is output.
-    static func decide(following: Bool, turnActive: Bool, from old: TranscriptScrollGeometry, to new: TranscriptScrollGeometry) -> Decision {
+    ///   - jumpingToBottom: whether an explicit resume-follow jump is materializing skipped lazy rows toward the bottom.
+    static func decide(
+        following: Bool,
+        turnActive: Bool,
+        jumpingToBottom: Bool = false,
+        from old: TranscriptScrollGeometry,
+        to new: TranscriptScrollGeometry
+    ) -> Decision {
+        if following && new.contentHeight > new.visibleHeight && new.distanceFromBottom < -bottomSlack {
+            return .following(catchUp: true)
+        }
         if new.distanceFromBottom <= bottomSlack { return .following(catchUp: false) }
         guard following else { return .holding }
         if old.offsetY - new.offsetY >= scrollEpsilon { return .holding }
         if new.visibleHeight < old.visibleHeight { return .following(catchUp: true) }
         guard new.contentHeight > old.contentHeight else { return .following(catchUp: false) }
-        let outputArrived = turnActive || new.rowCount > old.rowCount
+        let outputArrived = turnActive
+            || jumpingToBottom
+            || new.rowCount > old.rowCount
+            || (new.offsetY - old.offsetY >= scrollEpsilon)
         return outputArrived ? .following(catchUp: true) : .holding
     }
 }

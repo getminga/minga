@@ -107,6 +107,9 @@ defmodule MingaEditor.Input.SubagentPeek do
   defp composer_key(state, target, {cp, 0}) when cp in [8, 127],
     do: edit(state, target, :backspace)
 
+  defp composer_key(state, target, {cp, 0}) when cp in [57_376, 57_349, 0xF728],
+    do: edit(state, target, :delete)
+
   defp composer_key(state, target, {cp, 0}) when cp in [0xF702, 57_350],
     do: edit(state, target, {:move, :left})
 
@@ -118,6 +121,12 @@ defmodule MingaEditor.Input.SubagentPeek do
 
   defp composer_key(state, target, {cp, 0}) when cp in [0xF701, 57_353],
     do: edit(state, target, {:move, :down})
+
+  defp composer_key(state, target, {cp, 0}) when cp in [0xF729, 57_360],
+    do: edit(state, target, {:move, :line_start})
+
+  defp composer_key(state, target, {cp, 0}) when cp in [0xF72B, 57_361],
+    do: edit(state, target, {:move, :line_end})
 
   defp composer_key(state, target, {cp, mods})
        when cp >= 32 and cp <= 0x10FFFF and cp not in 0xD800..0xDFFF and (mods &&& 0x0E) == 0 do

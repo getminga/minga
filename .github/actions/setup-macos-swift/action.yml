@@ -2,7 +2,7 @@ name: Set up Swift checks
 description: Prepare the same generated protocol, native Rust archive and Xcode inputs for Debug tests and the Release link
 inputs:
   configuration:
-    description: Debug or Release, with separate compiler caches so neither build evicts the other
+    description: Debug prepares the shared inputs; Release reuses them on the same runner with a separate compiler cache
     required: true
   xcode-build:
     description: Verified Xcode build version
@@ -33,6 +33,7 @@ runs:
   using: composite
   steps:
     - name: Install pinned XcodeGen
+      if: inputs.configuration == 'Debug'
       shell: bash
       run: scripts/install_xcodegen "$RUNNER_TEMP/xcodegen" >> "$GITHUB_PATH"
 
@@ -41,13 +42,14 @@ runs:
       id: compiler-cache
       uses: actions/cache/restore@v6
       with:
-        path: ${{ runner.temp }}/swift-compiler-cas
+        path: ${{ runner.temp }}/swift-compiler-cas${{ inputs.configuration == 'Release' && '-Release' || '' }}
         key: xcode-cas-v2-${{ inputs.configuration }}-${{ runner.os }}-${{ runner.arch }}-${{ inputs.xcode-build }}-${{ hashFiles('macos/project.yml', 'macos/Sources/**', 'macos/TestSupport/**', 'macos/Tests/**', 'macos/Packages/*/Package.swift', 'macos/Packages/*/Sources/**', 'macos/Packages/*/Tests/**', 'macos/IPC/**', 'macos/Minga.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
         restore-keys: |
           xcode-cas-v2-${{ inputs.configuration }}-${{ runner.os }}-${{ runner.arch }}-${{ inputs.xcode-build }}-
           xcode-cas-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.xcode-build }}-
 
     - name: Restore SwiftPM packages
+      if: inputs.configuration == 'Debug'
       id: swiftpm-cache
       uses: actions/cache/restore@v6
       with:
@@ -56,21 +58,24 @@ runs:
         restore-keys: swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-
 
     - name: Configure Xcode compiler cache and prebuilt inputs
+      env:
+        CACHE_SUFFIX: ${{ inputs.configuration == 'Release' && '-Release' || '' }}
       shell: bash
       run: |
         runner_temp=$(cd "$RUNNER_TEMP" && pwd -P)
-        cat > "$runner_temp/swift-cache.xcconfig" <<EOF
+        cat > "$runner_temp/swift-cache$CACHE_SUFFIX.xcconfig" <<EOF
         MINGA_APP_PROTOCOL_PREGENERATED = 1
         MINGA_RUST_CORE_PREBUILT = 1
         COMPILATION_CACHE_ENABLE_CACHING = YES
         COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS = YES
-        COMPILATION_CACHE_CAS_PATH = $runner_temp/swift-compiler-cas
+        COMPILATION_CACHE_CAS_PATH = $runner_temp/swift-compiler-cas$CACHE_SUFFIX
         COMPILATION_CACHE_KEEP_CAS_DIRECTORY = YES
         COMPILATION_CACHE_LIMIT_SIZE = 4G
         COMPILER_INDEX_STORE_ENABLE = NO
         EOF
 
     - name: Generate Xcode project
+      if: inputs.configuration == 'Debug'
       id: project
       shell: bash
       run: |
@@ -80,6 +85,7 @@ runs:
 
     # The CI path classifier computes this key's source digest from Cargo's transitive path dependencies.
     - name: Restore built Rust macOS core
+      if: inputs.configuration == 'Debug'
       id: rust-macos-core
       uses: actions/cache/restore@v6
       with:
@@ -87,7 +93,7 @@ runs:
         key: swift-rust-macos-core-v2-${{ runner.arch }}-${{ inputs.macos-build }}-${{ inputs.xcode-build }}-${{ inputs.macos-core-sources }}
 
     - name: Build the Rust macOS core static library
-      if: steps.rust-macos-core.outputs.cache-hit != 'true'
+      if: inputs.configuration == 'Debug' && steps.rust-macos-core.outputs.cache-hit != 'true'
       shell: bash
       run: |
         if ! command -v rustup > /dev/null; then

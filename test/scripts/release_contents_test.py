@@ -3,6 +3,7 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -63,6 +64,67 @@ def fat_header(targets, endian=">", wide=False):
     return result + b"".join(slices)
 
 
+def reference_beam(name, code=b"code"):
+    atoms = b"Elixir." + name.encode()
+    functions = struct.pack(">I", 1) + bytes(20)
+    chunks = [
+        (b"Code", code), (b"AtU8", atoms), (b"StrT", b""), (b"ImpT", b"imports"),
+        (b"ExpT", b"exports"), (b"FunT", functions + b"uniq"), (b"Docs", b"unused"),
+    ]
+    body = b"BEAM" + b"".join(
+        struct.pack(">4sI", tag, len(data)) + data + bytes(-len(data) % 4)
+        for tag, data in chunks
+    )
+    beam = b"FOR1" + struct.pack(">I", len(body)) + body
+    digest = hashlib.md5(
+        atoms + code + b"importsexports" + functions + bytes(4), usedforsecurity=False
+    ).hexdigest()
+    return beam, digest
+
+
+HELP_BEAMS = {name: reference_beam(name) for name in ("Minga.API", "Minga.Config")}
+
+
+def help_reference(version="0.1.0"):
+    callables = {
+        "Minga.API.content/1": ["Minga.API.content/0"],
+        "Minga.API.cursor/1": ["Minga.API.cursor/0"],
+        "Minga.API.message/2": ["Minga.API.message/1"],
+        "Minga.API.move_to/3": ["Minga.API.move_to/2"],
+        "Minga.API.open/2": ["Minga.API.open/1"],
+        "Minga.Config.bind/4": [],
+        "Minga.Config.bind/5": [],
+        "Minga.Config.command/3": [],
+    }
+    entries = []
+    for entry_id, aliases in callables.items():
+        command = entry_id == "Minga.Config.command/3"
+        entries.append({
+            "id": entry_id, "aliases": aliases, "kind": "macro" if command else "function",
+            "origin": entry_id.rsplit(".", 1)[0], "context": "config", "signature": [entry_id],
+            "spec": [], "summary": "Fixture", "markdown": "Fixture", "search_phrases": [],
+            "examples": {"count_nonblank": "# Example A"} if command else {},
+        })
+    modules = [{"module": name, "digest": digest} for name, (_, digest) in HELP_BEAMS.items()]
+    return {"format_version": 1, "app_version": version, "modules": modules, "entries": entries}
+
+
+def write_help_reference(app, reference):
+    contents = reference if isinstance(reference, bytes) else json.dumps(reference).encode()
+    priv = app / "priv"
+    priv.mkdir(parents=True, exist_ok=True)
+    (priv / "help-reference.json").write_bytes(contents)
+    (app / "help-reference.sha256").write_bytes(hashlib.sha256(contents).hexdigest().encode() + b"\n")
+
+
+def write_help_fixture(app, version):
+    ebin = app / "ebin"
+    ebin.mkdir(parents=True, exist_ok=True)
+    for name, (beam, _) in HELP_BEAMS.items():
+        (ebin / f"Elixir.{name}.beam").write_bytes(beam)
+    write_help_reference(app, help_reference(version))
+
+
 class ReleaseContentsTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -91,6 +153,20 @@ class ReleaseContentsTest(unittest.TestCase):
             self.put(self.priv / name, header(target), True)
         for name in ("tutor.txt", "tree_sitter/api.h", "tree_sitter/parser.h", "queries/elixir/highlights.scm"):
             self.put(self.priv / name)
+        write_help_fixture(self.priv.parent, "0.1.0")
+
+    @property
+    def reference_path(self):
+        return self.priv / "help-reference.json"
+
+    @property
+    def reference_digest_path(self):
+        return self.priv.parent / "help-reference.sha256"
+
+    def current_source(self):
+        source = self.root / "current-source"
+        self.put(source / "lib/minga/help/reference/builder.ex")
+        return source
 
     def run_checker(self, *args, success=True, cli=False):
         argv = [str(SCRIPT), str(self.release), "--target", self.target, *map(str, args)]
@@ -124,6 +200,72 @@ class ReleaseContentsTest(unittest.TestCase):
         self.assertIn("Missing bundled extension source: git_porcelain", rejected.stderr)
         self.put(self.priv / "extensions/git_porcelain/lib/minga_git_porcelain.ex")
         self.run_checker("--source-tree", old_source)
+
+    def test_requires_help_reference_only_when_selected_source_ships_it(self):
+        self.reference_path.unlink()
+        self.reference_digest_path.unlink()
+        self.run_checker("--source-tree", self.root / "older-source", cli=True)
+
+        args = ("--source-tree", self.current_source())
+        rejected = self.run_checker(*args, success=False, cli=True)
+        self.assertIn("help-reference.json", rejected.stderr)
+        write_help_reference(self.priv.parent, help_reference())
+        self.run_checker(*args, cli=True)
+
+        self.reference_digest_path.unlink()
+        rejected = self.run_checker(*args, success=False)
+        self.assertIn("help-reference.sha256", rejected.stderr)
+        self.put(self.reference_digest_path, b"corrupt digest\n")
+        rejected = self.run_checker(*args, success=False)
+        self.assertIn("Invalid packaged Help reference digest", rejected.stderr)
+
+    def test_refuses_replaced_example_with_the_original_help_reference_digest(self):
+        args = ("--source-tree", self.current_source())
+        self.run_checker(*args)
+        modified = help_reference()
+        modified["entries"][-1]["examples"]["count_nonblank"] = "# Example B"
+        self.put(self.reference_path, json.dumps(modified).encode())
+        rejected = self.run_checker(*args, success=False)
+        self.assertIn("Packaged Help reference digest mismatch", rejected.stderr)
+
+    def test_refuses_a_matching_reference_and_receipt_from_a_different_code_build(self):
+        args = ("--source-tree", self.current_source())
+        self.run_checker(*args)
+        reference = help_reference()
+        beam, digest = reference_beam("Minga.Config", code=b"different code")
+        reference["modules"][1]["digest"] = digest
+        write_help_reference(self.priv.parent, reference)
+
+        rejected = self.run_checker(*args, success=False)
+        self.assertIn("Packaged Help reference code digest mismatch", rejected.stderr)
+
+        self.put(self.priv.parent / "ebin" / "Elixir.Minga.Config.beam", beam)
+        self.run_checker(*args)
+
+    def test_refuses_invalid_help_reference_even_when_its_digest_matches(self):
+        args = ("--source-tree", self.current_source())
+        missing_entry = help_reference()
+        missing_entry["entries"].pop()
+        missing_alias = help_reference()
+        missing_alias["entries"][0]["aliases"] = []
+        missing_example = help_reference()
+        missing_example["entries"][-1]["examples"] = {}
+        unsorted_entries = help_reference()
+        unsorted_entries["entries"].reverse()
+        invalid = (
+            (b"{invalid", "Malformed packaged Help reference"),
+            ({**help_reference(), "format_version": True}, "format version"),
+            (help_reference("0.9.0"), "version does not match"),
+            (missing_entry, "Minga.Config.command/3"),
+            (missing_alias, "Minga.API.content/1"),
+            (missing_example, "missing the count_nonblank command example"),
+            (unsorted_entries, "not sorted by ID"),
+        )
+        for document, diagnostic in invalid:
+            with self.subTest(diagnostic=diagnostic):
+                write_help_reference(self.priv.parent, document)
+                rejected = self.run_checker(*args, success=False)
+                self.assertIn(diagnostic, rejected.stderr)
 
     def test_requires_the_run_helper_only_when_selected_source_builds_it(self):
         (self.priv / "minga-run").unlink()
@@ -421,6 +563,8 @@ class ReleaseContentsTest(unittest.TestCase):
         app = self.app_fixture()
         version = "0.1.0-dev.123"
         self.priv.parent.rename(self.priv.parent.with_name(f"minga-{version}"))
+        self.priv = self.release / "lib" / f"minga-{version}" / "priv"
+        write_help_reference(self.priv.parent, help_reference(version))
         (self.release / "releases/0.1.0").rename(self.release / "releases" / version)
         self.put(self.release / "releases/start_erl.data", f"{ERTS} {version}".encode())
         info_path = app / "Contents/Info.plist"

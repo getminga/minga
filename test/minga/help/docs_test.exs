@@ -3,6 +3,7 @@ defmodule Minga.Help.DocsTest do
   use ExUnit.Case, async: true
 
   alias Minga.Help.Docs
+  alias Minga.Help.Reference
 
   @doc false
   @spec undocumented_helper() :: :ok
@@ -39,5 +40,54 @@ defmodule Minga.Help.DocsTest do
     test "returns no documentation message for unknown functions" do
       assert Docs.format_function(Enum, :definitely_missing, 0) == "No documentation available"
     end
+
+    test "reads general documentation for a macro and a default arity" do
+      assert Docs.format_function(Kernel, :if, 2) =~ "Kernel.if(condition, clauses)"
+      assert Docs.format_function(Enum, :join, 1) =~ "@spec join("
+    end
+  end
+
+  describe "format_reference/1" do
+    test "shows the command macro, its config context, and the copyable example" do
+      assert {:ok, reference} = Reference.load()
+      assert {:ok, command} = Reference.lookup(reference, "Minga.Config.command/3")
+
+      content = Docs.format_reference(command)
+      assert content =~ "# Minga.Config.command/3"
+      assert content =~ "Supported macro for `config.exs`."
+      assert content =~ "```elixir\nuse Minga.Config"
+      assert content =~ "command :count_nonblank"
+      assert content =~ "Minga.API.content(input)"
+      assert content =~ "Minga.API.message("
+    end
+
+    test "both content arities lead to one page with both result shapes" do
+      assert {:ok, reference} = Reference.load()
+      assert {:ok, entry} = Reference.lookup(reference, "Minga.API.content/0")
+      assert {:ok, ^entry} = Reference.lookup(reference, "Minga.API.content/1")
+
+      content = Docs.format_reference(entry)
+      assert content =~ "# Minga.API.content/1"
+      assert content =~ "Also available as `Minga.API.content/0`."
+      assert content =~ "{:ok, text}"
+      assert content =~ "{:error, :no_buffer}"
+    end
+  end
+
+  test "formats macro specs without the BEAM caller, preserving constraints" do
+    [{module, beam}] =
+      Code.compile_string("""
+      defmodule Minga.Help.DocsTest.SpecFixture do
+        @compile :debug_info
+        @spec sample(value) :: value when value: binary()
+        defmacro sample(value), do: value
+      end
+      """)
+
+    on_exit(fn -> :code.delete(module) end)
+    assert {:ok, specs} = Code.Typespec.fetch_specs(beam)
+
+    assert Docs.format_matching_specs(specs, {:macro, :sample}, 1) ==
+             ["@spec sample(value) :: value when value: binary()"]
   end
 end

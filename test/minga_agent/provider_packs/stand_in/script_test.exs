@@ -58,7 +58,7 @@ defmodule MingaAgent.ProviderPacks.StandIn.ScriptTest do
     end
 
     test "refuses unknown fields, paths outside the project, and two edits to one file" do
-      assert {:error, "turn 1: a turn takes reply, edits, done, plan, not prompt"} =
+      assert {:error, "turn 1: a turn takes reply, edits, done, plan, steps, not prompt"} =
                Script.parse(~s([{"prompt": "hi"}]))
 
       assert {:error, "turn 1: edit 1: \"../x\" is not a path inside the project"} =
@@ -244,6 +244,40 @@ defmodule MingaAgent.ProviderPacks.StandIn.ScriptTest do
                  arguments: %{"mode" => "replace", "expected_revision" => "rev-1"}
                }
              ] = script |> Script.respond(history) |> calls()
+    end
+
+    test "multi-step turns play sequential bursts of reads, shells, and streamed chunks" do
+      script =
+        parse!([
+          %{
+            "reply" => "Starting.",
+            "steps" => [
+              %{"thinking" => "Planning burst 1", "reads" => ["a.ex", "b.ex"]},
+              %{"chunks" => ["Part 1. ", "Part 2."], "shells" => ["echo ok"]}
+            ],
+            "done" => "All done."
+          }
+        ])
+
+      first = Script.respond(script, [user("go")])
+      assert {:text, "Starting."} = hd(first)
+      assert {:thinking, "Planning burst 1"} in first
+      step0_calls = calls(first)
+      assert Enum.map(step0_calls, & &1.name) == ["read_file", "read_file"]
+
+      after_step0 =
+        [user("go"), assistant(first)] ++ Enum.map(step0_calls, &result(&1.id, "content"))
+
+      second = Script.respond(script, after_step0)
+      assert {:text, "Part 1. "} in second
+      assert {:text, "Part 2."} in second
+      step1_calls = calls(second)
+      assert [%ToolCall{name: "shell", arguments: %{"command" => "echo ok"}}] = step1_calls
+
+      after_step1 =
+        after_step0 ++ [assistant(second)] ++ Enum.map(step1_calls, &result(&1.id, "ok"))
+
+      assert [{:text, "All done."}, {:finish, :stop}] = Script.respond(script, after_step1)
     end
   end
 end
