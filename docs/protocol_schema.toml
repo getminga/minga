@@ -180,7 +180,8 @@ version = "2.0.0"
 # protocol_version 136 (#6045, #6056, #6057) retires gui_git_status (0x85), gui_observatory (0x9A), gui_edit_timeline (0x9B), gui_sidebars (0x9F), observatory_inspect (0x4D), the 12 legacy git_* outbound actions (0x18..0x1E, 0x38..0x3A, 0x3C, 0x42) plus alias git_commit_amend (0x3B), and their exclusive enums and structures (git_repo_state, git_toast_level, git_toast_action, edit_timeline_entry, edit_timeline_file, git_status_entry, git_toast).
 # protocol_version 137 (#6277) adds gui_picker_row_layout, gui_picker_label_style, and optional section 0x0B (picker_presentation) on gui_picker (0x77) so picker sources declare row column layout, label font style, and filter placeholder over the wire instead of frontends branching on title strings.
 # protocol_version 138 retires the unused git_status (6) value from structured_list_surface following #6057 and #6276.
-protocol_version = 138
+# protocol_version 139 (#5298) adds asset_put (0xBF, len32), asset_release (0xC0, len16), gui_inline_object_assets (0xC1, len16), and gui_inline_object_preview (0xC2, len16) for paced image asset transfer, release, binding inline objects to their stored image metadata, and keyboard-focused image preview popovers.
+protocol_version = 139
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1333,6 +1334,48 @@ direction = "beam_to_frontend"
 consumers = ["swift", "rust"]
 skip = { go = "The Go TUI was removed in #5639; gui_onboarding is a native GUI surface" }
 framing = "len32"
+
+# Transfers one chunk (at most 256 KiB) of a content-addressed binary asset, such as an attached image (#5298).
+# Frontends reassemble chunks by sha256 until total_bytes are received, then decode off the main thread.
+[[opcodes]]
+category = "gui_semantic"
+name = "asset_put"
+value = 0xBF
+direction = "beam_to_frontend"
+consumers = ["swift", "rust"]
+skip = { go = "The Go TUI was removed in #5639; asset_put is a native GUI asset transfer opcode" }
+framing = "len32"
+
+# Releases a content-addressed binary asset when no live row references it anymore (#5298).
+[[opcodes]]
+category = "gui_semantic"
+name = "asset_release"
+value = 0xC0
+direction = "beam_to_frontend"
+consumers = ["swift", "rust"]
+skip = { go = "The Go TUI was removed in #5639; asset_release is a native GUI asset transfer opcode" }
+framing = "len16"
+
+# Binds inline objects in one window to their content-addressed asset metadata (#5298, #5299).
+# Keeps the inline_object wire struct inside gui_window_content rows unchanged.
+[[opcodes]]
+category = "gui_semantic"
+name = "gui_inline_object_assets"
+value = 0xC1
+direction = "beam_to_frontend"
+consumers = ["swift", "rust"]
+skip = { go = "The Go TUI was removed in #5639; gui_inline_object_assets is a native GUI surface metadata opcode" }
+framing = "len16"
+
+# Requests opening (object_id > 0, with keyboard focus) or dismissing (object_id == 0) an inline object preview popover (#5298).
+[[opcodes]]
+category = "gui_semantic"
+name = "gui_inline_object_preview"
+value = 0xC2
+direction = "beam_to_frontend"
+consumers = ["swift", "rust"]
+skip = { go = "The Go TUI was removed in #5639; gui_inline_object_preview is a native GUI popover trigger" }
+framing = "len16"
 
 # Sub-opcodes inside gui_action (0x07).
 [[gui_actions]]
@@ -4970,6 +5013,46 @@ fields = [
   { name = "visible", type = "u8" },
   { name = "flags", type = "u8" },
   { name = "status", type = "u8" },
+]
+
+[[structures]]
+name = "inline_object_asset"
+fields = [
+  { name = "object_id", type = "u32" },
+  { name = "sha256", type = "string16" },
+  { name = "media_type", type = "string16" },
+  { name = "byte_size", type = "u32" },
+  { name = "filename", type = "string16" },
+]
+
+[[command_fields]]
+opcode = "asset_put"
+fields = [
+  { name = "sha256", type = "string16" },
+  { name = "total_bytes", type = "u32" },
+  { name = "offset", type = "u32" },
+  { name = "media_type", type = "string16" },
+  { name = "data", type = "string32" },
+]
+
+[[command_fields]]
+opcode = "asset_release"
+fields = [
+  { name = "sha256", type = "string16" },
+]
+
+[[command_fields]]
+opcode = "gui_inline_object_assets"
+fields = [
+  { name = "window_id", type = "u16" },
+  { name = "entries", type = "counted_array", count_type = "u16", element = "inline_object_asset" },
+]
+
+[[command_fields]]
+opcode = "gui_inline_object_preview"
+fields = [
+  { name = "window_id", type = "u16" },
+  { name = "object_id", type = "u32" },
 ]
 
 [[command_fields]]

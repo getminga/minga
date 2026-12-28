@@ -103,6 +103,47 @@ defmodule MingaEditor.Frontend.Manager do
     GenServer.call(server, {:send_commands, commands}, :infinity)
   end
 
+  @doc "Reconciles live content-addressed asset references and paces chunked `asset_put` delivery one chunk per tick."
+  @spec sync_assets(
+          GenServer.server() | nil,
+          MapSet.t(String.t()),
+          (String.t() -> {:ok, MingaEditor.Frontend.AssetChannel.payload()} | :error)
+        ) :: :ok
+  def sync_assets(server \\ __MODULE__, referenced, fetch)
+  def sync_assets(nil, _referenced, _fetch), do: :ok
+
+  def sync_assets(server, %MapSet{} = referenced, fetch) when is_function(fetch, 1) do
+    GenServer.cast(server, {:sync_assets, referenced, fetch})
+  end
+
+  @doc "Reconciles live session image assets without blocking Manager or Editor on ArtifactStore reads."
+  @spec sync_session_assets(
+          GenServer.server() | nil,
+          [%{sha256: String.t(), media_type: String.t(), reference: term()}],
+          pid() | nil
+        ) :: :ok
+  def sync_session_assets(server \\ __MODULE__, images, session)
+  def sync_session_assets(nil, _images, _session), do: :ok
+
+  def sync_session_assets(server, images, session) when is_list(images) do
+    GenServer.cast(server, {:sync_session_assets, images, session})
+  end
+
+  @doc "Admits or retains inline-object asset bindings and reconciles session assets atomically."
+  @spec sync_inline_object_assets(
+          GenServer.server() | nil,
+          binary() | nil,
+          [%{sha256: String.t(), media_type: String.t(), reference: term()}],
+          pid() | nil
+        ) :: :accepted | :retained | :unwritable
+  def sync_inline_object_assets(server \\ __MODULE__, cmd, images, session)
+  def sync_inline_object_assets(nil, _cmd, _images, _session), do: :unwritable
+
+  def sync_inline_object_assets(server, cmd, images, session)
+      when (is_nil(cmd) or is_binary(cmd)) and is_list(images) do
+    GenServer.call(server, {:sync_inline_object_assets, cmd, images, session}, :infinity)
+  end
+
   @doc "Attempts one lifecycle command without retaining it after rejection."
   @spec send_lifecycle_command(GenServer.server() | nil, binary()) :: lifecycle_admission()
   def send_lifecycle_command(server \\ __MODULE__, command)
@@ -297,6 +338,16 @@ defmodule MingaEditor.Frontend.Manager do
     {:reply, admission, state}
   end
 
+  def handle_call({:sync_inline_object_assets, cmd, images, session}, _from, state) do
+    case admit_inline_object_binding(state, cmd) do
+      {:unwritable, next_state} ->
+        {:reply, :unwritable, next_state}
+
+      {admission, next_state} ->
+        {:reply, admission, reconcile_session_assets(next_state, images, session)}
+    end
+  end
+
   @op_gui_action Opcodes.gui_action()
   @gui_action_onboarding_api_key_save Opcodes.gui_action_onboarding_api_key_save()
   @gui_action_onboarding_gateway_update Opcodes.gui_action_onboarding_gateway_update()
@@ -355,6 +406,33 @@ defmodule MingaEditor.Frontend.Manager do
     {:noreply, OutputHandler.report_frame_timeout(state, generation, frame_seq)}
   end
 
+  def handle_cast({:sync_assets, referenced, fetch}, state) do
+    {channel, release_commands} =
+      MingaEditor.Frontend.AssetChannel.reconcile(state.asset_channel, referenced, fetch)
+
+    state = %{state | asset_channel: channel}
+
+    state =
+      case release_commands do
+        [] ->
+          state
+
+        commands ->
+          {_admission, next_state} = OutputHandler.admit_commands(state, commands)
+          next_state
+      end
+
+    if MingaEditor.Frontend.AssetChannel.pending_count(state.asset_channel) > 0 do
+      send(self(), :send_next_asset_chunk)
+    end
+
+    {:noreply, state}
+  end
+
+  def handle_cast({:sync_session_assets, images, session}, state) do
+    {:noreply, reconcile_session_assets(state, images, session)}
+  end
+
   @impl true
   @spec handle_info(term(), state()) :: {:noreply, state()} | {:stop, term(), state()}
   def handle_info({port, {:data, data}}, %{port: port} = state) do
@@ -399,6 +477,39 @@ defmodule MingaEditor.Frontend.Manager do
     {:noreply, OutputHandler.write_due_reset_probe(state, epoch, generation, frame_seq)}
   end
 
+  def handle_info({:asset_bytes_loaded, sha256, media_type, bytes}, state) do
+    was_empty? = MingaEditor.Frontend.AssetChannel.pending_count(state.asset_channel) == 0
+
+    {channel, enqueued?} =
+      MingaEditor.Frontend.AssetChannel.enqueue_loaded(
+        state.asset_channel,
+        sha256,
+        media_type,
+        bytes
+      )
+
+    if enqueued? and was_empty? do
+      send(self(), :send_next_asset_chunk)
+    end
+
+    {:noreply, %{state | asset_channel: channel}}
+  end
+
+  def handle_info({:asset_bytes_failed, sha256}, state) do
+    channel = MingaEditor.Frontend.AssetChannel.mark_load_failed(state.asset_channel, sha256)
+    {:noreply, %{state | asset_channel: channel}}
+  end
+
+  def handle_info(:send_next_asset_chunk, state) do
+    case MingaEditor.Frontend.AssetChannel.peek_chunk(state.asset_channel) do
+      :empty ->
+        {:noreply, state}
+
+      {:ok, command} ->
+        send_peeked_asset_chunk(state, command)
+    end
+  end
+
   def handle_info({port, {:exit_status, 0}}, %{port: port} = state) do
     Minga.Log.info(:port, "Renderer: exited normally")
     maybe_stop_system(0)
@@ -435,6 +546,112 @@ defmodule MingaEditor.Frontend.Manager do
 
   def handle_info(_msg, state) do
     {:noreply, state}
+  end
+
+  @spec admit_inline_object_binding(state(), binary() | nil) ::
+          {:accepted | :retained | :unwritable, state()}
+  defp admit_inline_object_binding(%{port: nil} = state, _cmd), do: {:unwritable, state}
+  defp admit_inline_object_binding(state, nil), do: {:accepted, state}
+
+  defp admit_inline_object_binding(state, cmd) when is_binary(cmd) do
+    case OutputHandler.admit_commands(state, [cmd]) do
+      {:accepted, next_state} -> {:accepted, next_state}
+      {:unwritable, next_state} -> {:retained, next_state}
+    end
+  end
+
+  @spec reconcile_session_assets(state(), [map()], pid() | nil) :: state()
+  defp reconcile_session_assets(state, images, session) do
+    by_sha = Map.new(images, fn img -> {img.sha256, img} end)
+    referenced = by_sha |> Map.keys() |> MapSet.new()
+
+    {channel, missing, release_commands} =
+      MingaEditor.Frontend.AssetChannel.plan_async(state.asset_channel, referenced)
+
+    state = %{state | asset_channel: channel}
+
+    state =
+      case release_commands do
+        [] ->
+          state
+
+        commands ->
+          {_admission, next_state} = OutputHandler.admit_commands(state, commands)
+          next_state
+      end
+
+    manager = self()
+
+    Enum.reduce(missing, state, fn sha256, acc ->
+      case {session, Map.get(by_sha, sha256)} do
+        {pid, %{media_type: media_type, reference: reference}} when is_pid(pid) ->
+          start_asset_reader(manager, pid, sha256, media_type, reference)
+          acc
+
+        _unavailable ->
+          %{
+            acc
+            | asset_channel:
+                MingaEditor.Frontend.AssetChannel.mark_load_failed(acc.asset_channel, sha256)
+          }
+      end
+    end)
+  end
+
+  @spec send_peeked_asset_chunk(state(), binary()) :: {:noreply, state()}
+  defp send_peeked_asset_chunk(state, command) do
+    case OutputHandler.admit_asset_chunk(state, command) do
+      {:accepted, next_state} ->
+        channel = MingaEditor.Frontend.AssetChannel.drop_chunk(next_state.asset_channel)
+
+        if MingaEditor.Frontend.AssetChannel.pending_count(channel) > 0 do
+          Process.send_after(self(), :send_next_asset_chunk, 4)
+        end
+
+        {:noreply, %{next_state | asset_channel: channel}}
+
+      {:unwritable, next_state} ->
+        if next_state.port != nil and next_state.ready do
+          Process.send_after(self(), :send_next_asset_chunk, 8)
+        end
+
+        {:noreply, next_state}
+    end
+  end
+
+  @spec start_asset_reader(pid(), pid(), String.t(), String.t(), term()) :: :ok
+  defp start_asset_reader(manager, session, sha256, media_type, reference) do
+    reader = fn -> send(manager, read_asset_bytes(session, sha256, media_type, reference)) end
+
+    case Process.whereis(Minga.Eval.TaskSupervisor) do
+      nil ->
+        {:ok, _pid} = Task.start(reader)
+
+      supervisor ->
+        case Task.Supervisor.start_child(supervisor, reader) do
+          {:ok, _pid} -> :ok
+          {:error, _reason} -> send(manager, {:asset_bytes_failed, sha256})
+        end
+    end
+
+    :ok
+  catch
+    :exit, _reason ->
+      send(manager, {:asset_bytes_failed, sha256})
+      :ok
+  end
+
+  @spec read_asset_bytes(pid(), String.t(), String.t(), term()) :: tuple()
+  defp read_asset_bytes(session, sha256, media_type, reference) do
+    # minga:allow-blocking — runs in an async asset-reader task, never on Editor or Manager
+    with {:ok, store} <- MingaAgent.Session.artifact_store(session),
+         {:ok, bytes} <- MingaAgent.DraftAttachment.read_bytes(store, reference) do
+      {:asset_bytes_loaded, sha256, media_type, bytes}
+    else
+      _error -> {:asset_bytes_failed, sha256}
+    end
+  catch
+    :exit, _reason -> {:asset_bytes_failed, sha256}
   end
 
   @impl true
@@ -750,6 +967,10 @@ defmodule MingaEditor.Frontend.Manager do
           new_state.subscribers,
           {:minga_input, {:ready, width, height, text_inset, new_state.ready_origin}}
         )
+
+        if MingaEditor.Frontend.AssetChannel.pending_count(new_state.asset_channel) > 0 do
+          send(self(), :send_next_asset_chunk)
+        end
 
         {:noreply, new_state}
     end

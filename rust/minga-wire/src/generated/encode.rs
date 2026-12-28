@@ -202,6 +202,22 @@ fn write_array_u16_inline_object(out: &mut Vec<u8>, items: &[InlineObject]) -> R
     Ok(())
 }
 
+fn write_array_u16_inline_object_asset(out: &mut Vec<u8>, items: &[InlineObjectAsset]) -> Result<(), TooLarge> {
+    match write_count_u16(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_inline_object_asset(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn write_array_u16_notification_card(out: &mut Vec<u8>, items: &[NotificationCard]) -> Result<(), TooLarge> {
     match write_count_u16(out, items.len()) {
         Ok(()) => {}
@@ -3207,6 +3223,25 @@ pub fn encode_extension_overlay_entry(value: &ExtensionOverlayEntry, out: &mut V
     Ok(())
 }
 
+/// Encodes one `InlineObjectAsset`.
+pub fn encode_inline_object_asset(value: &InlineObjectAsset, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u32(out, value.object_id);
+    match write_string16(out, &value.sha256) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.media_type) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    write_u32(out, value.byte_size);
+    match write_string16(out, &value.filename) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
 /// Encodes one `GuiWindowContentHeader`.
 pub fn encode_gui_window_content_header(value: &GuiWindowContentHeader, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     write_u16(out, value.window_id);
@@ -4595,6 +4630,51 @@ pub fn encode_gui_file_tree_prefix(value: &GuiFileTreePrefix, out: &mut Vec<u8>)
     out.push(value.visible);
     out.push(value.flags);
     out.push(value.status);
+    Ok(())
+}
+
+/// Encodes one `AssetPut`.
+pub fn encode_asset_put(value: &AssetPut, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string16(out, &value.sha256) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    write_u32(out, value.total_bytes);
+    write_u32(out, value.offset);
+    match write_string16(out, &value.media_type) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string32(out, &value.data) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `AssetRelease`.
+pub fn encode_asset_release(value: &AssetRelease, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string16(out, &value.sha256) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `GuiInlineObjectAssets`.
+pub fn encode_gui_inline_object_assets(value: &GuiInlineObjectAssets, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u16(out, value.window_id);
+    match write_array_u16_inline_object_asset(out, &value.entries) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `GuiInlineObjectPreview`.
+pub fn encode_gui_inline_object_preview(value: &GuiInlineObjectPreview, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u16(out, value.window_id);
+    write_u32(out, value.object_id);
     Ok(())
 }
 

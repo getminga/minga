@@ -1,0 +1,137 @@
+defmodule MingaEditor.Agent.InlineObjectsTest do
+  use ExUnit.Case, async: true
+
+  alias Minga.Buffer
+  alias Minga.Protocol.Opcodes
+  alias MingaAgent.DraftImages
+  alias MingaAgent.DraftImages.Image
+  alias MingaAgent.Tool.Output.Reference
+  alias MingaEditor.Agent.{InlineObjects, UIState}
+  alias MingaEditor.Agent.View.PromptRenderWindow
+  alias MingaEditor.Frontend.Capabilities
+  alias MingaEditor.Shell.Traditional.ActMenuWorkflow
+  alias MingaEditor.State
+
+  defp sample_image(number, name) do
+    ref = %Reference{
+      token: "tok-#{number}",
+      sha256: String.duplicate("a", 64),
+      media_type: "image/png",
+      bytes: 412_000
+    }
+
+    Image.new(number, ref, name)
+  end
+
+  defp state_with_marker(opts \\ []) do
+    marker = DraftImages.marker(1)
+    {:ok, buffer} = Buffer.start_link(content: marker <> " hello")
+    Buffer.move_to(buffer, {0, 0})
+
+    images = DraftImages.new() |> DraftImages.put(1, sample_image(1, "shot.png"))
+    ui = %UIState{} |> put_in([Access.key!(:panel), Access.key!(:prompt_buffer)], buffer)
+    ui = put_in(ui, [Access.key!(:panel), Access.key!(:draft_images)], images)
+    ui = put_in(ui, [Access.key!(:panel), Access.key!(:input_focused)], true)
+
+    caps =
+      case Keyword.get(opts, :frontend, :gui) do
+        :gui -> %Capabilities{frontend_type: :native_gui, semantic_ui: true}
+        :tui -> %Capabilities{frontend_type: :tui, semantic_ui: false}
+      end
+
+    state =
+      %State{
+        workspace: %MingaEditor.Session.State{
+          keymap_scope: :agent,
+          agent_ui: ui
+        },
+        frontend: %MingaEditor.State.Frontend{
+          capabilities: caps,
+          port_manager: Keyword.get(opts, :port_manager)
+        }
+      }
+
+    {state, buffer}
+  end
+
+  test "at_cursor detects a live image marker and returns :error on plain text" do
+    {state, buffer} = state_with_marker()
+    assert {:ok, 1, %Image{number: 1, name: "shot.png"}} = InlineObjects.at_cursor(state)
+
+    # Move past the 4-byte marker character onto the space.
+    marker_bytes = byte_size(DraftImages.marker(1))
+    Buffer.move_to(buffer, {0, marker_bytes})
+    assert :error = InlineObjects.at_cursor(state)
+  end
+
+  test "preview sends gui_inline_object_preview on semantic UI frontends" do
+    test_pid = self()
+
+    {:ok, fake_manager} =
+      Agent.start_link(fn -> [] end)
+
+    # Use a tiny GenServer spy that records {:send_commands, cmds} calls.
+    {:ok, spy} =
+      GenServer.start_link(
+        MingaEditor.Agent.InlineObjectsTest.ManagerSpy,
+        test_pid
+      )
+
+    on_exit(fn ->
+      if Process.alive?(fake_manager), do: Agent.stop(fake_manager)
+      if Process.alive?(spy), do: GenServer.stop(spy)
+    end)
+
+    {state, _buffer} = state_with_marker(frontend: :gui, port_manager: spy)
+    _state = InlineObjects.preview(state)
+
+    assert_receive {:sent_commands, [cmd]}
+    expected_op = Opcodes.gui_inline_object_preview()
+    expected_win = PromptRenderWindow.prompt_window_id()
+    assert <<^expected_op, 6::16, ^expected_win::16, 1::32>> = cmd
+  end
+
+  test "preview publishes spoken label notice on non-semantic UI frontends" do
+    {state, _buffer} = state_with_marker(frontend: :tui)
+    updated = InlineObjects.preview(state)
+    assert updated.shell_runtime.state.notice.message =~ "Image 1"
+    assert updated.shell_runtime.state.notice.message =~ "shot.png"
+  end
+
+  test "K in composer Normal mode dispatches through Vim hover to preview" do
+    test_pid = self()
+    {:ok, spy} = GenServer.start_link(MingaEditor.Agent.InlineObjectsTest.ManagerSpy, test_pid)
+    on_exit(fn -> if Process.alive?(spy), do: GenServer.stop(spy) end)
+
+    {state, _buffer} = state_with_marker(frontend: :gui, port_manager: spy)
+    _updated = MingaEditor.Input.AgentPanel.dispatch_composer_normal_key(state, ?K, 0)
+
+    assert_receive {:sent_commands, [cmd]}
+    expected_op = Opcodes.gui_inline_object_preview()
+    expected_win = PromptRenderWindow.prompt_window_id()
+    assert <<^expected_op, 6::16, ^expected_win::16, 1::32>> = cmd
+  end
+
+  test "g. act menu on a composer marker offers Open image and Remove image" do
+    {state, _buffer} = state_with_marker(frontend: :gui)
+    updated = ActMenuWorkflow.open(state)
+    menu = updated.shell_runtime.state.act_menu
+    assert menu != nil
+    assert menu.title == "Image 1"
+    assert Enum.any?(menu.lead, fn {row, _action} -> row.label == "Open image" end)
+    assert Enum.any?(menu.rows, fn {row, _action} -> row.label == "Remove image" end)
+  end
+
+  defmodule ManagerSpy do
+    use GenServer
+
+    @impl true
+    def init(target), do: {:ok, target}
+
+    @impl true
+    def handle_call({:send_commands, commands}, _from, target) do
+      send(target, {:sent_commands, commands})
+      {:reply, :accepted, target}
+    end
+  end
+end

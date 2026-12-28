@@ -518,6 +518,11 @@ defmodule Minga.Test.HeadlessPort do
     {:reply, :accepted, apply_commands(state, commands)}
   end
 
+  def handle_call({:sync_inline_object_assets, cmd, _images, _session}, _from, state) do
+    next_state = if is_binary(cmd), do: apply_commands(state, [cmd]), else: state
+    {:reply, :accepted, next_state}
+  end
+
   # ── send_commands — the core render capture ──
 
   @impl true
@@ -528,6 +533,9 @@ defmodule Minga.Test.HeadlessPort do
 
   def handle_cast({:send_commands, commands}, state),
     do: {:noreply, apply_commands(state, commands)}
+
+  def handle_cast({:sync_session_assets, _images, _session}, state),
+    do: {:noreply, state}
 
   @spec apply_commands(State.t(), [binary()]) :: State.t()
   defp apply_commands(%State{record_only: true} = state, commands) do

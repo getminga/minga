@@ -4,9 +4,9 @@ defmodule MingaEditor.UI.Picker.AgentDraftAttachmentSource do
   @behaviour MingaEditor.UI.Picker.Source
 
   alias Minga.Core.Unicode
-  alias MingaAgent.{DraftAttachment, DraftSnapshot, Session}
+  alias MingaAgent.{DraftAttachment, DraftImages, DraftSnapshot, Session}
   alias MingaAgent.Tool.Output.Reference
-  alias MingaEditor.Agent.{DraftSave, DraftWorkflow}
+  alias MingaEditor.Agent.{DraftSave, DraftWorkflow, InlineObjects, PromptBuffer}
   alias MingaEditor.PickerUI
   alias MingaEditor.Remote.SessionClient
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
@@ -56,15 +56,48 @@ defmodule MingaEditor.UI.Picker.AgentDraftAttachmentSource do
   def open(state) do
     case current_origin(state) do
       {origin, attachments} ->
-        PickerUI.open(state, __MODULE__, %{origin: origin, attachments: attachments})
+        images = live_composer_images(state)
+
+        PickerUI.open(state, __MODULE__, %{
+          origin: origin,
+          attachments: attachments,
+          images: images
+        })
 
       nil ->
-        NoticeWorkflow.publish(state, "Open a saved Agent composer to inspect draft attachments.")
+        case live_composer_images(state) do
+          [] ->
+            NoticeWorkflow.publish(
+              state,
+              "Open a saved Agent composer to inspect draft attachments."
+            )
+
+          images ->
+            PickerUI.open(state, __MODULE__, %{
+              origin: :composer_images,
+              attachments: [],
+              images: images
+            })
+        end
     end
   end
 
   @doc "Closes an inspector when its original draft is no longer active."
   @spec dismiss_if_stale(State.t()) :: State.t()
+  def dismiss_if_stale(
+        %State{
+          shell_runtime: %{
+            state: %{
+              modal:
+                {:picker,
+                 %{picker_ui: %{source: __MODULE__, context: %{origin: :composer_images}}}}
+            }
+          }
+        } = state
+      ) do
+    if live_composer_images(state) == [], do: PickerUI.close(state), else: state
+  end
+
   def dismiss_if_stale(
         %State{
           shell_runtime: %{
@@ -121,8 +154,20 @@ defmodule MingaEditor.UI.Picker.AgentDraftAttachmentSource do
        ], %{status: "Choose context to add or inspect."}}
   end
 
-  def async_fetch(%Context{picker_ui: %{context: %{origin: origin, attachments: attachments}}}) do
-    items =
+  def async_fetch(%Context{
+        picker_ui: %{context: %{origin: origin, attachments: attachments} = ctx}
+      }) do
+    image_items =
+      for {object_id, image} <- Map.get(ctx, :images, []) do
+        %Item{
+          id: {:image, object_id},
+          label: "Image #{image.number} · #{literal(image.name)}",
+          description:
+            "#{image_format_label(image.media_type)} · #{image_size_label(image.byte_size)}"
+        }
+      end
+
+    snapshot_items =
       for {kind, _source, label, revision, {:snapshot, %Reference{bytes: bytes, token: token}}} <-
             attachments do
         identity = {token, revision}
@@ -134,10 +179,16 @@ defmodule MingaEditor.UI.Picker.AgentDraftAttachmentSource do
         }
       end
 
-    add_file = %Item{id: {:add_file, origin}, label: "Attach project file…"}
+    items = image_items ++ snapshot_items
 
-    {:ok, List.insert_at(items, -1, add_file),
-     %{status: "Add a project file or choose a snapshot."}}
+    if origin == :composer_images do
+      {:ok, items, %{status: "Choose an attached image to open or remove."}}
+    else
+      add_file = %Item{id: {:add_file, origin}, label: "Attach project file…"}
+
+      {:ok, List.insert_at(items, -1, add_file),
+       %{status: "Add a project file or choose a snapshot or image."}}
+    end
   end
 
   def async_fetch(%Context{
@@ -269,6 +320,10 @@ defmodule MingaEditor.UI.Picker.AgentDraftAttachmentSource do
     end
   end
 
+  def on_select(%Item{id: {:image, object_id}}, state) do
+    state |> InlineObjects.run(object_id, :open) |> PickerUI.close()
+  end
+
   def on_select(%Item{id: :list}, state), do: open(state)
   def on_select(_item, state), do: state
 
@@ -276,6 +331,10 @@ defmodule MingaEditor.UI.Picker.AgentDraftAttachmentSource do
   @spec actions(Item.t()) :: [Source.action_entry()]
   def actions(%Item{id: {:page, _origin, {_identity, 0, []}}}) do
     [{"Inspect snapshot", :inspect}, {"Remove attachment", :remove}]
+  end
+
+  def actions(%Item{id: {:image, _object_id}}) do
+    [{"Open image", :open_image}, {"Remove image", :remove_image}]
   end
 
   def actions(_item), do: []
@@ -286,6 +345,19 @@ defmodule MingaEditor.UI.Picker.AgentDraftAttachmentSource do
 
   def on_action(:remove, %Item{id: {:page, origin, {identity, _, _}}}, state) do
     on_select(%Item{id: {:confirm_remove, origin, identity}, label: ""}, state)
+  end
+
+  def on_action(:open_image, %Item{id: {:image, object_id}}, state),
+    do: state |> InlineObjects.run(object_id, :open) |> PickerUI.close()
+
+  def on_action(:remove_image, %Item{id: {:image, object_id}}, state) do
+    updated = InlineObjects.run(state, object_id, :remove)
+
+    if current_origin(updated) == nil and live_composer_images(updated) == [] do
+      PickerUI.close(updated)
+    else
+      open(updated)
+    end
   end
 
   def on_action(_action, _item, state), do: state
@@ -437,4 +509,58 @@ defmodule MingaEditor.UI.Picker.AgentDraftAttachmentSource do
   @spec stale(State.t()) :: State.t()
   defp stale(state),
     do: NoticeWorkflow.publish(state, "The Agent draft changed. Reopen its attachments.")
+
+  @spec live_composer_images(State.t()) :: [{DraftImages.object_id(), DraftImages.Image.t()}]
+  defp live_composer_images(%State{workspace: %{agent_ui: %{panel: panel}}}) do
+    case panel do
+      %{prompt_buffer: buffer, draft_images: images} when is_pid(buffer) ->
+        collect_live_images(panel, images)
+
+      _none ->
+        []
+    end
+  catch
+    :exit, _reason -> []
+  end
+
+  defp live_composer_images(_state), do: []
+
+  @spec collect_live_images(map(), DraftImages.t()) ::
+          [{DraftImages.object_id(), DraftImages.Image.t()}]
+  defp collect_live_images(panel, images) do
+    if DraftImages.empty?(images) do
+      []
+    else
+      text = PromptBuffer.prompt_text(panel)
+
+      images
+      |> DraftImages.live_ids(text)
+      |> Enum.flat_map(&fetch_image_entry(images, &1))
+      |> Enum.sort_by(fn {_id, image} -> image.number end)
+    end
+  end
+
+  @spec fetch_image_entry(DraftImages.t(), DraftImages.object_id()) ::
+          [{DraftImages.object_id(), DraftImages.Image.t()}]
+  defp fetch_image_entry(images, object_id) do
+    case DraftImages.fetch(images, object_id) do
+      {:ok, image} -> [{object_id, image}]
+      :error -> []
+    end
+  end
+
+  @spec image_format_label(String.t()) :: String.t()
+  defp image_format_label("image/png"), do: "PNG"
+  defp image_format_label("image/jpeg"), do: "JPEG"
+  defp image_format_label("image/jpg"), do: "JPEG"
+  defp image_format_label("image/gif"), do: "GIF"
+  defp image_format_label("image/webp"), do: "WebP"
+  defp image_format_label(other), do: other |> String.split("/") |> List.last() |> String.upcase()
+
+  @spec image_size_label(non_neg_integer()) :: String.t()
+  defp image_size_label(bytes) when bytes < 1024, do: "#{bytes} B"
+  defp image_size_label(bytes) when bytes < 1_048_576, do: "#{round(bytes / 1024)} KB"
+
+  defp image_size_label(bytes),
+    do: :erlang.float_to_binary(bytes / 1_048_576, decimals: 1) <> " MB"
 end

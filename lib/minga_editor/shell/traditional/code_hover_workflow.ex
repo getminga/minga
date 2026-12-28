@@ -37,6 +37,11 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
     do: legacy_pointer_source(state, row, col)
 
   @spec open_cursor(State.t()) :: State.t()
+  def open_cursor(
+        %{workspace: %{keymap_scope: :agent, agent_ui: %{panel: %{input_focused: true}}}} = state
+      ),
+      do: MingaEditor.Agent.InlineObjects.preview(state)
+
   def open_cursor(%{workspace: %{buffers: %{active: nil}}} = state),
     do: NoticeWorkflow.publish(state, "No active buffer")
 

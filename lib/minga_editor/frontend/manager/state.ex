@@ -5,6 +5,7 @@ defmodule MingaEditor.Frontend.Manager.State do
   Tracks the Zig renderer port, subscribers, readiness, and terminal dimensions.
   """
 
+  alias MingaEditor.Frontend.AssetChannel
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.Frontend.Manager.OutputPressure
 
@@ -35,6 +36,7 @@ defmodule MingaEditor.Frontend.Manager.State do
             terminal_report: nil,
             tty_path: nil,
             output_pressure: nil,
+            asset_channel: %AssetChannel{},
             agent_notifications: %MingaEditor.Frontend.Manager.AgentNotifications{},
             port_commander: nil,
             command_observer: nil,
@@ -62,6 +64,7 @@ defmodule MingaEditor.Frontend.Manager.State do
           terminal_report: MingaEditor.Frontend.TerminalReport.t() | nil,
           tty_path: String.t() | nil,
           output_pressure: OutputPressure.t(),
+          asset_channel: AssetChannel.t(),
           agent_notifications: MingaEditor.Frontend.Manager.AgentNotifications.t(),
           port_commander: port_commander(),
           command_observer: ([binary()] -> term()) | nil,
