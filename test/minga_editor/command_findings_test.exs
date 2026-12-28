@@ -278,6 +278,7 @@ defmodule MingaEditor.CommandFindingsTest do
     File.write!(path, Buffer.content(ctx.buffer))
     state = BufferRegistry.open_path_in_focused_window(ctx.state, path)
     original_buffer = state.workspace.buffers.active
+    on_exit(fn -> close_fixture_buffer(original_buffer) end)
     {pending, worker} = start_scan(state)
     renamed = Path.join(ctx.tmp_dir, "renamed.txt")
     assert :ok = Buffer.save_as(original_buffer, renamed)
@@ -288,9 +289,10 @@ defmodule MingaEditor.CommandFindingsTest do
     {pending, worker} = start_scan(rejected)
     published = finish(pending, worker, "Renamed path", @rows)
     {pending, worker} = start_scan(published)
-    assert {:ok, ^renamed} = Buffer.close_if_clean(original_buffer)
+    assert {:ok, ^renamed} = close_fixture_buffer(original_buffer)
     reopened = BufferRegistry.open_path_in_focused_window(pending, renamed)
     new_buffer = reopened.workspace.buffers.active
+    on_exit(fn -> close_fixture_buffer(new_buffer) end)
     assert new_buffer != original_buffer and Buffer.content(new_buffer) == File.read!(renamed)
     ignored = finish(reopened, worker, "Closed buffer", @rows)
     assert ignored.interaction.quickfix == published.interaction.quickfix
@@ -395,6 +397,14 @@ defmodule MingaEditor.CommandFindingsTest do
   end
 
   defp notice(state), do: state.shell_runtime.state.notice.message
+
+  defp close_fixture_buffer(buffer) do
+    monitor = Process.monitor(buffer)
+    result = Buffer.close_if_clean(buffer)
+    assert match?({:ok, _path}, result) or result == :already_closed
+    assert_receive {:DOWN, ^monitor, :process, ^buffer, _reason}
+    result
+  end
 
   defp receive_result(state) do
     assert_receive {ref, {:command_findings, _id, _}} = message
