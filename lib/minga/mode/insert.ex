@@ -106,7 +106,7 @@ defmodule Minga.Mode.Insert do
   end
 
   defp handle_builtin_or_default({cp, _mods}, state) when cp in [57_361, 0xF72B] do
-    {:execute, :move_to_line_end, state}
+    {:execute, [:move_to_line_end, :move_after_character], state}
   end
 
   defp handle_builtin_or_default({cp, _mods}, state) when cp in [57_362, 0xF72C] do

@@ -98,7 +98,7 @@ defmodule Minga.Mode.InsertTest do
   test "navigation keys move or scroll without leaving Insert mode" do
     for {keys, command} <- [
           {[57_360, 0xF729], :move_to_line_start},
-          {[57_361, 0xF72B], :move_to_line_end},
+          {[57_361, 0xF72B], [:move_to_line_end, :move_after_character]},
           {[57_362, 0xF72C], :page_up},
           {[57_363, 0xF72D], :page_down}
         ],
