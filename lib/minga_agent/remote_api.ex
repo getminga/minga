@@ -19,6 +19,7 @@ defmodule MingaAgent.RemoteAPI do
   alias MingaAgent.ModelDiscovery
   alias MingaAgent.OAuth.Flow, as: OAuthFlow
   alias MingaAgent.RemoteAPI.AttachResult
+  alias MingaAgent.RemoteAPI.CatalogSubscriber
   alias MingaAgent.RemoteAPI.LogSubscriber
   alias MingaAgent.RemoteAPI.SessionInfo
   alias MingaAgent.Session
@@ -176,6 +177,40 @@ defmodule MingaAgent.RemoteAPI do
   @doc "Cancels a message subscription created by `subscribe_messages/2`."
   @spec unsubscribe_messages(LogSubscriber.subscription() | pid()) :: :ok
   def unsubscribe_messages(subscription), do: LogSubscriber.stop(subscription)
+
+  @doc """
+  Subscribes `subscriber_pid` to credit-gated `MingaAgent.SessionCatalog` updates on this node.
+
+  Returns `{:ok, subscription, snapshot}` where `snapshot` is `{epoch, rev, entries}` (or `nil` if the catalog has not published that directory yet). Subsequent updates arrive as `{:remote_catalog_delta, ref, {epoch, rev, upserts, deleted_ids}}` or `{:remote_catalog_snapshot, ref, {epoch, rev, entries}}` when resyncing after an `epoch` change, revision gap, or dirty-ID threshold overflow.
+
+  Accepts `:config_dir`, `:max_dirty_ids` (default `CatalogSubscriber.default_max_dirty_ids/0`), and optional reconnect cursor `:last_epoch` / `:last_rev`. Reconnecting with any cursor returns a fresh authoritative snapshot.
+  """
+  @spec subscribe_catalog(pid(), keyword()) ::
+          {:ok, CatalogSubscriber.subscription(), CatalogSubscriber.snapshot() | nil}
+          | {:error, term()}
+  def subscribe_catalog(subscriber_pid, opts \\ [])
+      when is_pid(subscriber_pid) and is_list(opts) do
+    CatalogSubscriber.start(subscriber_pid, opts)
+  end
+
+  @doc "Acknowledges delivery of `{epoch, rev}` on a catalog subscription, releasing credit for the next coalesced delta or resync snapshot."
+  @spec ack_catalog(CatalogSubscriber.subscription() | pid(), pos_integer(), non_neg_integer()) ::
+          :ok | {:error, :not_found | :invalid_subscription | :invalid_ack}
+  def ack_catalog(subscription, epoch, rev) do
+    CatalogSubscriber.ack(subscription, epoch, rev)
+  end
+
+  @doc "Requests an immediate full snapshot resync on an existing catalog subscription and resets any stalled in-flight wait."
+  @spec resync_catalog(CatalogSubscriber.subscription() | pid()) ::
+          {:ok, CatalogSubscriber.snapshot() | nil}
+          | {:error, :not_found | :invalid_subscription}
+  def resync_catalog(subscription) do
+    CatalogSubscriber.resync(subscription)
+  end
+
+  @doc "Cancels a catalog subscription created by `subscribe_catalog/2`."
+  @spec unsubscribe_catalog(CatalogSubscriber.subscription() | pid()) :: :ok
+  def unsubscribe_catalog(subscription), do: CatalogSubscriber.stop(subscription)
 
   @doc "Starts a new session through the broker."
   @spec start_session(keyword()) :: {:ok, session_info()} | {:error, term()}
