@@ -2681,6 +2681,92 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
       assert Conversations.focused_id(state) == nil
       assert active_buffer(ctx) == dirty_buf
     end
+
+    @tag :tmp_dir
+    test "file edits made while waiting for a pending draft save are saved before shutdown or cancel quit on save failure",
+         %{tmp_dir: root} do
+      # 1. Saved file edited while draft save is pending: late edit is written to disk before shutdown.
+      path = Path.join(root, "late-edit.txt")
+      File.write!(path, "original")
+      ctx = start_editor("original", file_path: path)
+      file_buf = active_buffer(ctx)
+
+      {id, session} =
+        attach_closed_draft(ctx, root, "late-file-draft", "draft text", :ready_dirty)
+
+      # Put the draft save into a held in-flight :saving state so the reply arrives after the late edit.
+      ref = make_ref()
+
+      Call.replace_state(ctx.editor, fn state ->
+        {:ok, conv} = Conversations.fetch(state, id)
+        marker = Buffer.inspection_marker(conv.ui.panel.prompt_buffer)
+
+        {:ok, 0, saving_draft} =
+          MingaEditor.Agent.DraftSave.begin_save(conv.ui.draft_save, ref, marker)
+
+        Conversations.put_ui(state, id, UIState.project_draft_save(conv.ui, saving_draft))
+      end)
+
+      send_ex_sync(ctx, "qa")
+      assert %QuitPrompt{unsaved_drafts: 1} = editor_state(ctx).session.pending_quit
+
+      send_keys_sync(ctx, "s")
+      assert editor_state(ctx).session.quit_draft_save == {:editor, [id]}
+      refute_received {:shutdown, 0}
+
+      # User edits the file buffer while the draft save is still pending.
+      :ok = Buffer.insert_text(file_buf, "late ")
+      assert Buffer.dirty?(file_buf)
+      assert File.read!(path) == "original"
+
+      # Releasing the draft save reply must re-check dirty files, save late-edit.txt, then shut down.
+      send(ctx.editor, {:composer_draft_result, session, id, {id, ref}, {:ok, 1}})
+      Call.state(ctx.editor)
+
+      assert File.read!(path) == "late original"
+      refute Buffer.dirty?(file_buf)
+      assert_received {:shutdown, 0}
+
+      # 2. Untitled buffer dirtied while draft save is pending: quit cancels and reveals the untitled buffer.
+      untitled_ctx = start_editor("")
+      untitled_buf = active_buffer(untitled_ctx)
+
+      {u_id, u_session} =
+        attach_closed_draft(untitled_ctx, root, "late-untitled-draft", "draft text", :ready_dirty)
+
+      u_ref = make_ref()
+
+      Call.replace_state(untitled_ctx.editor, fn state ->
+        {:ok, conv} = Conversations.fetch(state, u_id)
+        marker = Buffer.inspection_marker(conv.ui.panel.prompt_buffer)
+
+        {:ok, 0, saving_draft} =
+          MingaEditor.Agent.DraftSave.begin_save(conv.ui.draft_save, u_ref, marker)
+
+        Conversations.put_ui(state, u_id, UIState.project_draft_save(conv.ui, saving_draft))
+      end)
+
+      send_ex_sync(untitled_ctx, "qa")
+      assert %QuitPrompt{unsaved_drafts: 1} = editor_state(untitled_ctx).session.pending_quit
+
+      send_keys_sync(untitled_ctx, "s")
+      assert editor_state(untitled_ctx).session.quit_draft_save == {:editor, [u_id]}
+
+      :ok = Buffer.insert_text(untitled_buf, "unsaved untitled")
+      assert Buffer.dirty?(untitled_buf)
+
+      send(
+        untitled_ctx.editor,
+        {:composer_draft_result, u_session, u_id, {u_id, u_ref}, {:ok, 1}}
+      )
+
+      settled = editor_state(untitled_ctx)
+
+      refute_received {:shutdown, 0}
+      assert settled.session.quit_draft_save == nil
+      assert state_notice_message(settled) =~ "Quit cancelled:"
+      assert active_buffer(untitled_ctx) == untitled_buf
+    end
   end
 
   describe "quit with unreviewed live changes" do

@@ -227,7 +227,7 @@ defmodule MingaEditor.Commands.BufferManagement do
           )
 
         :ok ->
-          finish_quit_save(state, origin)
+          save_quit_buffers(state, origin, [])
       end
     else
       state
