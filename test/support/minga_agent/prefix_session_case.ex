@@ -261,6 +261,7 @@ defmodule MingaAgent.Test.PrefixSessionCase do
       provider: Native,
       model_name: model,
       persist?: true,
+      start_job_owner?: context[:start_job_owner?] != false,
       session_store_dir: context.store_dir,
       artifact_runtime: context.runtime,
       event_log_server: context.journal,

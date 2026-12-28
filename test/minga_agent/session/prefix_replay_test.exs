@@ -22,6 +22,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
   @moduletag :share_null_journal
   @moduletag :share_artifact_runtime
   @moduletag :share_builtin_tool_registry
+  @moduletag start_job_owner?: false
 
   @tag share_builtin_tool_registry: false
   test "Responses Lite restores its historical wire prefix and opaque reasoning", context do
@@ -930,10 +931,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert %{"revision" => 1, "durable" => true, "task_count" => 2} =
              tool_json(written, "checklist-first")
 
-    assert :ok = Session.send_prompt(session, "Ordinary turn")
-    await_idle(session)
-
-    # A tiny keep budget summarizes everything older, the checklist tool exchange included.
+    # Keeping only the final reply compacts the checklist tool exchange from this same turn.
     assert {:ok, 1} =
              Options.set(context.options_name, :agent_compaction_keep_recent_tokens, 1)
 
