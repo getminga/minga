@@ -11,9 +11,10 @@ defmodule MingaEditor.Commands.HelpTest do
   alias MingaEditor.KeystrokeHistory.Entry
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Buffers
+  alias MingaEditor.State.Windows
+  alias MingaEditor.Window
   alias MingaEditor.UI.Picker.CommandHelpSource
   alias MingaEditor.UI.Picker.Context
-  alias MingaEditor.UI.Picker.Item
   alias MingaEditor.UI.Picker.OptionSource
 
   defp build_state do
@@ -126,7 +127,7 @@ defmodule MingaEditor.Commands.HelpTest do
           binding_columns(row)
         end
 
-      assert length(rows) == 2
+      assert [_, _] = rows
       assert rows == expected
     end
 
@@ -202,7 +203,7 @@ defmodule MingaEditor.Commands.HelpTest do
                "SPC m t t    test_file         Run this test file *user*"
              ]
 
-      assert {"Text objects", [inner_word, around_word | _]} = List.last(sections)
+      assert {"Text objects", [inner_word, around_word | _]} = Enum.at(sections, -1)
       assert binding_columns(inner_word) == ["iw", "text_object_inner_word", "Inner word"]
       assert binding_columns(around_word) == ["aw", "text_object_around_word", "Around word"]
       assert String.ends_with?(content, "\n")
@@ -329,56 +330,39 @@ defmodule MingaEditor.Commands.HelpTest do
   end
 
   describe "command help" do
-    test "reverse keybinding map includes leader, normal, filetype, missing, and multi-bound commands" do
-      map = Help.build_reverse_keybind_map()
+    test "command detail distinguishes current keys and dispatch checks" do
+      command = %{
+        id: "command:save",
+        name: :save,
+        description: "Save the current file",
+        origin: "Built-in",
+        scope: nil,
+        keys: ["SPC f s", "C-s"],
+        eligibility: :eligible
+      }
 
-      assert "SPC f s" in Map.get(map, :save, [])
-      assert "j" in Map.get(map, :move_down, [])
-      assert "SPC m a" in Map.get(map, :alternate_file, [])
-      assert Map.get(map, :nonexistent_command_xyz, []) == []
-      assert "SPC s p" in Map.get(map, :search_project, [])
-      assert "SPC /" in Map.get(map, :search_project, [])
-    end
+      assert Help.format_describe_command(command) =~ "Origin:      Built-in"
+      assert Help.format_describe_command(command) =~ "Keybinding:  SPC f s, C-s"
+      assert Help.format_describe_command(command) =~ "Dispatch:    Eligible in this context"
+      assert Help.format_describe_command(%{command | keys: []}) =~ "Keybinding:  unbound"
 
-    test "format_describe_command handles keybindings, no binding, multiple bindings, and scopes" do
-      cases = [
-        {%Minga.Command{
-           name: :save,
-           description: "Save the current file",
-           execute: fn state -> state end
-         }, %{save: ["SPC f s"]},
-         [
-           "# Command: save",
-           "Description: Save the current file",
-           "Keybinding:  SPC f s",
-           "Scope:       any"
-         ]},
-        {%Minga.Command{
-           name: :some_command,
-           description: "A command",
-           execute: fn state -> state end
-         }, %{}, ["Keybinding:  none"]},
-        {%Minga.Command{
-           name: :search_project,
-           description: "Search project",
-           execute: fn state -> state end
-         }, %{search_project: ["SPC s p", "SPC /"]}, ["Keybinding:  SPC s p", "SPC /"]},
-        {%Minga.Command{
-           name: :agent_abort,
-           description: "Stop agent",
-           execute: fn state -> state end,
-           scope: :agent
-         }, %{}, ["Scope:       :agent"]}
-      ]
-
-      for {command, keybind_map, expected_fragments} <- cases do
-        content = Help.format_describe_command(command, keybind_map)
-        for fragment <- expected_fragments, do: assert(content =~ fragment)
-      end
+      unverified = %{command | keys: :unknown, eligibility: {:unavailable, :no_buffer}}
+      assert Help.format_describe_command(unverified) =~ "Keybinding:  could not be verified"
+      assert Help.format_describe_command(unverified) =~ "requires an active buffer"
     end
 
     test "describe_command handles registered, unknown, colon-prefixed, and picker-selected commands" do
       state = build_state()
+      window = Window.new(1, state.workspace.buffers.active, 30, 100)
+
+      state = %{
+        state
+        | workspace:
+            MingaEditor.Session.State.set_windows(
+              state.workspace,
+              Windows.new({:leaf, 1}, 1, 2, %{1 => window})
+            )
+      }
 
       described =
         Help.execute(state, {:describe_command_named, "describe_bindings"}) |> help_content()
@@ -406,9 +390,9 @@ defmodule MingaEditor.Commands.HelpTest do
       assert normalized_unknown =~ "Unknown command: not_a_real_command"
       refute normalized_unknown =~ "Unknown command: :not_a_real_command"
 
-      selected =
-        CommandHelpSource.on_select(%Item{id: :describe_bindings, label: ""}, state)
-        |> help_content()
+      ctx = Context.from_editor_state(state, %{command_help: Help.command_candidates(state)})
+      item = Enum.find(CommandHelpSource.candidates(ctx), &(&1.id == "command:describe_bindings"))
+      selected = item |> CommandHelpSource.on_select(state) |> help_content()
 
       assert selected =~ "# Command: describe_bindings"
       assert selected =~ "Keybinding:  SPC h b"

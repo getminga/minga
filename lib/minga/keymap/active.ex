@@ -61,6 +61,7 @@ defmodule Minga.Keymap.Active do
   # ETS keys
   @leader_trie_key :leader_trie
   @normal_overrides_key :normal_overrides
+  @routing_revision_key :routing_revision
   @scope_overrides_key :scope_overrides
   @filetype_tries_key :filetype_tries
   @filetype_mode_tries_key :filetype_mode_tries
@@ -113,14 +114,14 @@ defmodule Minga.Keymap.Active do
   def init({:anonymous, scopes}) do
     table = :ets.new(:keymap_active, [:set, :public, read_concurrency: true])
     seed_defaults(table)
-    :ets.insert(table, {@scope_modules_key, scopes})
+    :ets.insert(table, [{@scope_modules_key, scopes}, {@routing_revision_key, make_ref(), 0, 0}])
     {:ok, %{table: table}}
   end
 
   def init({name, scopes}) do
     table = :ets.new(table_name(name), [:set, :public, :named_table, read_concurrency: true])
     seed_defaults(table)
-    :ets.insert(table, {@scope_modules_key, scopes})
+    :ets.insert(table, [{@scope_modules_key, scopes}, {@routing_revision_key, make_ref(), 0, 0}])
     {:ok, %{table: table}}
   end
 
@@ -175,6 +176,33 @@ defmodule Minga.Keymap.Active do
       {codepoint, 0} -> codepoint in ?a..?z or codepoint in ?A..?Z
       _modified -> false
     end)
+  end
+
+  @typedoc "Changes when key routing is rebuilt, including changes that restore identical bindings."
+  @type routing_revision :: {reference(), non_neg_integer(), reference() | nil}
+
+  @doc "Observes a settled routing revision without waiting for a binding mutation to complete."
+  @spec routing_revision(GenServer.server()) :: {:ok, routing_revision()} | :unavailable
+  def routing_revision(server) do
+    table = table_name(server)
+
+    case :ets.lookup(table, @routing_revision_key) do
+      [{@routing_revision_key, epoch, revision, 0}] ->
+        scope_revision =
+          case :ets.lookup(table, @scope_modules_key) do
+            [{@scope_modules_key, :registered}] -> Minga.Keymap.Scope.Registry.snapshot().revision
+            _fixed -> nil
+          end
+
+        {:ok, {epoch, revision, scope_revision}}
+
+      _changing ->
+        :unavailable
+    end
+  rescue
+    ArgumentError -> :unavailable
+  catch
+    :exit, _ -> :unavailable
   end
 
   @doc "Returns this owner's named scope declarations from its required source selector."
@@ -434,6 +462,11 @@ defmodule Minga.Keymap.Active do
   def unregister_source(source), do: unregister_source(__MODULE__, source)
 
   def unregister_source(server, source) do
+    routing_mutation(server, fn -> remove_source_bindings(server, source) end)
+  end
+
+  @spec remove_source_bindings(GenServer.server(), contribution_source()) :: :ok
+  defp remove_source_bindings(server, source) do
     bindings = ets_get(server, @source_bindings_key, [])
 
     Enum.each(bindings, fn
@@ -456,9 +489,22 @@ defmodule Minga.Keymap.Active do
   def reset, do: reset(__MODULE__)
 
   def reset(server) do
+    routing_mutation(server, fn ->
+      seed_defaults(table_name(server))
+      :ok
+    end)
+  end
+
+  @spec routing_mutation(GenServer.server(), (-> result)) :: result when result: term()
+  defp routing_mutation(server, fun) do
     table = table_name(server)
-    seed_defaults(table)
-    :ok
+    :ets.update_counter(table, @routing_revision_key, [{3, 1}, {4, 1}])
+
+    try do
+      fun.()
+    after
+      :ets.update_counter(table, @routing_revision_key, [{3, 1}, {4, -1}])
+    end
   end
 
   # ── Private: ETS helpers ────────────────────────────────────────────────────
@@ -588,9 +634,11 @@ defmodule Minga.Keymap.Active do
   defp bind_and_track(server, mode, key_str, command, description, opts, source) do
     with {:ok, keys} <- KeyParser.parse(key_str),
          {:ok, identity} <- binding_identity_from_keys(mode, keys, opts),
-         :ok <- validate_binding_source(server, source, identity, mode, key_str, keys, opts),
-         :ok <- do_bind_with_opts(server, mode, keys, command, description, opts) do
-      remember_source_binding(server, source, identity)
+         :ok <- validate_binding_source(server, source, identity, mode, key_str, keys, opts) do
+      routing_mutation(server, fn ->
+        do_bind_with_opts(server, mode, keys, command, description, opts)
+        |> track_mutation(server, {:bind, source, identity})
+      end)
     end
   end
 
@@ -734,11 +782,25 @@ defmodule Minga.Keymap.Active do
           :ok | {:error, String.t()}
   defp unbind_binding(server, mode, key_str, opts) do
     with {:ok, keys} <- KeyParser.parse(key_str),
-         {:ok, identity} <- binding_identity_from_keys(mode, keys, opts),
-         :ok <- do_unbind_identity(server, identity) do
-      forget_source_binding(server, identity)
+         {:ok, identity} <- binding_identity_from_keys(mode, keys, opts) do
+      routing_mutation(server, fn ->
+        do_unbind_identity(server, identity) |> track_mutation(server, {:unbind, identity})
+      end)
     end
   end
+
+  @spec track_mutation(
+          :ok | {:error, String.t()},
+          GenServer.server(),
+          {:bind, contribution_source(), binding_identity()} | {:unbind, binding_identity()}
+        ) :: :ok | {:error, String.t()}
+  defp track_mutation(:ok, server, {:bind, source, identity}),
+    do: remember_source_binding(server, source, identity)
+
+  defp track_mutation(:ok, server, {:unbind, identity}),
+    do: forget_source_binding(server, identity)
+
+  defp track_mutation({:error, _} = error, _server, _mutation), do: error
 
   @spec do_unbind_identity(GenServer.server(), binding_identity()) :: :ok | {:error, String.t()}
   defp do_unbind_identity(server, {:normal_leader, keys}) do

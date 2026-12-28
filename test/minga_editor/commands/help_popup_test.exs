@@ -128,8 +128,9 @@ defmodule MingaEditor.Commands.HelpPopupTest do
     send_keys_sync(ctx, "e")
 
     picker = picker_state(ctx)
-    assert Picker.selected_id(picker) == {:command, :save}
-    assert [%{id: {:command, :save}} | other] = Picker.all_matches(picker)
+    command = {:command, "command:save"}
+    assert Picker.selected_id(picker) == command
+    assert [%{id: ^command} | other] = Picker.all_matches(picker)
     assert Enum.any?(other, &(&1.id == {:reference, "Minga.API.save/1"}))
 
     send_keys_sync(ctx, "<CR>")
@@ -151,11 +152,13 @@ defmodule MingaEditor.Commands.HelpPopupTest do
     assert current.acknowledged_query_edit_seq == 2
 
     config = "Minga.Config.command/3"
+    config_options = "Minga.Config.command/4"
     extension = "Minga.Extension.Editor.command/3"
 
     assert [
              {_first_id, 0, %{id: {:reference, ^config}, status: %{text: "Config"}}},
-             {activation_id, 1, %{id: {:reference, ^extension}, status: %{text: "Extension"}}}
+             {_second_id, 1, %{id: {:reference, ^config_options}, status: %{text: "Config"}}},
+             {activation_id, 2, %{id: {:reference, ^extension}, status: %{text: "Extension"}}}
              | _legacy_or_other_operations
            ] = current.activation_offer.items
 

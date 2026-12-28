@@ -122,7 +122,7 @@ defmodule Minga.Help.SearchTest do
   } do
     fixture = Path.expand("../../fixtures/help/intent_queries.json", __DIR__)
     questions = fixture |> File.read!() |> JSON.decode!()
-    assert Enum.count_until(questions, 15) == 14
+    assert Enum.count_until(questions, 16) == 15
     limit = reference |> Reference.entries() |> length()
 
     for %{"query" => query, "target" => target, "rival" => rival} <- questions do

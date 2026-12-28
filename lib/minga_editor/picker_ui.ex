@@ -42,6 +42,7 @@ defmodule MingaEditor.PickerUI do
   alias MingaEditor.UI.Picker.Candidate
   alias MingaEditor.UI.Picker.AgentRetainedOutputSource
   alias MingaEditor.UI.Picker.AproposSource
+  alias MingaEditor.UI.Picker.CommandHelpSource
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.AgentModelSource
   alias MingaEditor.UI.Picker.DirectorySource
@@ -118,9 +119,9 @@ defmodule MingaEditor.PickerUI do
   An optional context map can be passed; it is threaded into the
   `Context` struct passed to `candidates/1` so sources can use it to
   build items. Sources that need the context inside `on_select/2` must
-  embed it in each `Item.id` at candidate-build time, because the picker
-  is closed (modal reset to `:none`) before `on_select/2` runs. See
-  `OptionScopeSource` for the canonical pattern.
+  carry it in the item at candidate-build time, because the picker is
+  closed (modal reset to `:none`) before `on_select/2` runs. `Item.meta`
+  carries private data alongside a stable item ID.
   """
   @spec open(state(), module(), map() | nil) :: state()
   def open(state, source_module, context \\ nil) do
@@ -206,9 +207,10 @@ defmodule MingaEditor.PickerUI do
   defp open_sync(state, source_module, context, callback_source, return_prompt) do
     ctx = Context.from_editor_state(state, context)
     {items, search_mode} = sync_candidates(source_module, ctx, callback_source)
+    notice = opening_notice(source_module, ctx)
 
     # A source with next steps opens even when empty, so the picker can say what to do; others stay closed.
-    if items == [] and not Source.offers_next_steps?(source_module) do
+    if items == [] and is_nil(notice) and not Source.offers_next_steps?(source_module) do
       :empty
     else
       opened =
@@ -216,7 +218,7 @@ defmodule MingaEditor.PickerUI do
         |> MingaEditor.KeyDispatch.cancel_pending()
         |> open_with_items(
           source_module,
-          {items, search_mode},
+          {items, search_mode, notice},
           context,
           ctx,
           callback_source,
@@ -233,6 +235,12 @@ defmodule MingaEditor.PickerUI do
 
   defp sync_candidates(source_module, ctx, callback_source),
     do: {Source.candidates(source_module, ctx, callback_source), :fuzzy}
+
+  @spec opening_notice(module(), Context.t()) :: String.t() | nil
+  defp opening_notice(source, ctx) when source in [CommandHelpSource, AproposSource],
+    do: CommandHelpSource.notice(ctx)
+
+  defp opening_notice(_source, _ctx), do: nil
 
   @spec schedule_current_fetch(state(), module(), reference()) :: state()
   defp schedule_current_fetch(state, source_module, revision) do
@@ -533,7 +541,7 @@ defmodule MingaEditor.PickerUI do
   @spec open_with_items(
           state(),
           module(),
-          {[Picker.item()], Picker.search_mode()},
+          {[Picker.item()], Picker.search_mode(), String.t() | nil},
           map() | nil,
           Context.t(),
           PickerState.callback_source(),
@@ -542,7 +550,7 @@ defmodule MingaEditor.PickerUI do
   defp open_with_items(
          state,
          source_module,
-         {items, search_mode},
+         {items, search_mode, notice},
          context,
          ctx,
          callback_source,
@@ -555,7 +563,8 @@ defmodule MingaEditor.PickerUI do
         title: Source.title(source_module, callback_source, fn -> ctx end),
         max_visible: max_vis,
         results: picker_results(source_module),
-        search_mode: search_mode
+        search_mode: search_mode,
+        source_notice: notice
       )
 
     layout = Source.layout(source_module, callback_source)

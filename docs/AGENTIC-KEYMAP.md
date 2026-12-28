@@ -215,6 +215,8 @@ Each `task` call draws an activity row in the parent conversation. The row names
 
 In **Apropos**, try `read unsaved text` to find the buffer reader or `make a new command` to find a copyable config example. Each **Supported operations** row shows the public name and where to use it. The context label says **Config**, **Custom command**, or **Extension**. Extension rows tell you when you need to restart Minga. Press Enter or click a row to read its Help page. Both `Minga.API.content/0` and `Minga.API.content/1` open the same page.
 
+Press `SPC h c` to browse registered commands directly. In either picker, a command page shows the origin, effective keys in the pane that opened Help, and whether the command passes the scope and buffer checks. Choosing a command here opens its Help page without running it.
+
 Search for `Quickfix findings` to open `Minga.API.findings/3` and its copyable config command. The command checks the text in the open buffer, including unsaved edits, and names the revision in Quickfix. Return or a row click visits that revision, and `]q` and `[q` step through the same results.
 
 In **Describe function**, browse **Supported configuration** for the functions and macros available to your config and custom commands, and **Supported extensions** for extension APIs. Use **General symbols** to browse the other loaded Elixir modules and functions.

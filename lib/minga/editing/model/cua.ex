@@ -137,6 +137,26 @@ defmodule Minga.Editing.Model.CUA do
   @page_up 0xF72C
   @page_down 0xF72D
 
+  # Current terminal and native frontends send these named keys in Kitty encoding.
+  @document_keys [
+    57_350,
+    57_351,
+    57_352,
+    57_353,
+    57_360,
+    57_361,
+    57_362,
+    57_363,
+    57_349,
+    @backspace_del,
+    @tab
+  ]
+  @command_chords for codepoint <- ?a..?z, mods <- [@cmd, @cmd + @shift], do: {codepoint, mods}
+
+  @doc "Candidate direct keys for discovering commands through CUA's actual key interpreter."
+  @spec document_keys() :: [Minga.Editing.Model.key()]
+  def document_keys, do: Enum.map(@document_keys, &{&1, 0}) ++ @command_chords
+
   @spec dispatch_key(t(), non_neg_integer(), non_neg_integer()) ::
           {[Minga.Editing.Model.command()], t()}
 

@@ -81,14 +81,13 @@ defmodule MingaEditor.Input.Scoped do
   @spec agent_shortcut(EditorState.t(), {non_neg_integer(), non_neg_integer()}) ::
           {:command, atom()} | {:prefix, Keymap.Bindings.node_t()} | :not_found
   defp agent_shortcut(state, key) do
-    composer? = state.workspace.agent_ui.panel.input_focused
-
-    cond do
-      not composer? and Minga.Editing.owns_next_key?(state) -> :not_found
-      cua_active?(state) -> agent_scope_binding(state, :cua, key)
-      not composer? -> agent_scope_binding(state, :normal, key)
-      Minga.Editing.inserting?(state) -> agent_scope_binding(state, :insert, key)
-      true -> AgentPanel.composer_normal_binding(state, key)
+    if agent_passthrough?(state, key) do
+      :not_found
+    else
+      case agent_binding_state(state) do
+        :input_normal -> AgentPanel.composer_normal_binding(state, key)
+        binding_state -> agent_scope_binding(state, binding_state, key)
+      end
     end
   end
 
@@ -132,18 +131,9 @@ defmodule MingaEditor.Input.Scoped do
   # editor scope's macOS platform aliases (⌘. stops Minga); every other key
   # passes through to the Mode FSM, which gives ⌘ no meaning.
   def handle_key(%{workspace: %{keymap_scope: :editor}} = state, cp, mods) do
-    cond do
-      Minga.Editing.active_model(state) == Minga.Editing.Model.CUA ->
-        resolve_editor_key(state, :cua, {cp, mods})
-
-      Minga.Editing.owns_next_key?(state) ->
-        {:passthrough, state}
-
-      Bitwise.band(mods, @cmd) != 0 or (Bitwise.band(mods, @ctrl) != 0 and cp in [13, 127]) ->
-        resolve_editor_key(state, :normal, {cp, mods})
-
-      true ->
-        {:passthrough, state}
+    case editor_binding_state(state, {cp, mods}) do
+      nil -> {:passthrough, state}
+      binding_state -> resolve_editor_key(state, binding_state, {cp, mods})
     end
   end
 
@@ -160,6 +150,85 @@ defmodule MingaEditor.Input.Scoped do
 
   # Unknown scope: passthrough
   def handle_key(state, _cp, _mods), do: {:passthrough, state}
+
+  @spec editor_binding_state(EditorState.t(), Keymap.Bindings.key()) :: :cua | :normal | nil
+  defp editor_binding_state(state, {cp, mods}) do
+    cond do
+      cua_active?(state) -> :cua
+      Minga.Editing.owns_next_key?(state) -> nil
+      band(mods, @cmd) != 0 or (band(mods, @ctrl) != 0 and cp in [13, 127]) -> :normal
+      true -> nil
+    end
+  end
+
+  @doc "Returns candidate scope chords for the current editor, using the same scope layers as input."
+  @spec command_chords(EditorState.t()) :: [[Keymap.Bindings.key()]]
+  def command_chords(%{workspace: %{keymap_scope: :editor}} = state) do
+    mode = if cua_active?(state), do: :cua, else: :normal
+    context = [keymap_server: state.interaction.keymap_server]
+    chord_paths(Scope.keymap_node(:editor, mode, context))
+  end
+
+  def command_chords(%{workspace: %{keymap_scope: :agent}} = state) do
+    chord_paths(
+      Scope.keymap_node(:agent, agent_binding_state(state), AgentPanel.keymap_context(state))
+    )
+  end
+
+  def command_chords(_state), do: []
+
+  @doc "Resolves a potential first key through the same pure scope lookup as dispatch."
+  @spec command_route(EditorState.t(), Keymap.Bindings.key()) :: Scope.resolve_result() | :blocked
+  def command_route(%{workspace: %{keymap_scope: :editor}} = state, key) do
+    case editor_binding_state(state, key) do
+      nil ->
+        :not_found
+
+      mode ->
+        binding =
+          Keymap.resolve_scoped_key(:editor, mode, key,
+            keymap_server: state.interaction.keymap_server
+          )
+
+        expose_editor_route(state, binding)
+    end
+  end
+
+  def command_route(%{workspace: %{keymap_scope: :agent}} = state, key) do
+    if agent_passthrough?(state, key), do: :not_found, else: agent_shortcut(state, key)
+  end
+
+  def command_route(_state, _key), do: :not_found
+
+  @spec expose_editor_route(EditorState.t(), Scope.resolve_result()) ::
+          Scope.resolve_result() | :blocked
+  defp expose_editor_route(state, {:command, command} = route) do
+    if MingaEditor.FocusOwner.admits_buffer_edit_command?(state, command),
+      do: route,
+      else: :blocked
+  end
+
+  defp expose_editor_route(_state, {:prefix, _node}), do: :blocked
+  defp expose_editor_route(_state, :not_found), do: :not_found
+
+  @spec chord_paths(Keymap.Bindings.node_t()) :: [[Keymap.Bindings.key()]]
+  defp chord_paths(node), do: Enum.map(Keymap.Bindings.commands(node), &elem(&1, 0))
+
+  @spec agent_binding_state(EditorState.t()) :: Scope.vim_state()
+  defp agent_binding_state(state) do
+    cond do
+      cua_active?(state) -> :cua
+      not state.workspace.agent_ui.panel.input_focused -> :normal
+      Minga.Editing.inserting?(state) -> :insert
+      true -> :input_normal
+    end
+  end
+
+  @spec agent_passthrough?(EditorState.t(), Keymap.Bindings.key()) :: boolean()
+  defp agent_passthrough?(state, {cp, mods}) do
+    not state.workspace.agent_ui.panel.input_focused and
+      ((cp == @space and band(mods, @ctrl) == 0) or Minga.Editing.owns_next_key?(state))
+  end
 
   # ══════════════════════════════════════════════════════════════════════════
   # Agent scope dispatch
@@ -184,20 +253,9 @@ defmodule MingaEditor.Input.Scoped do
   end
 
   defp do_handle_agent_key(state, cp, mods) do
-    panel = state.workspace.agent_ui.panel
-
-    # SPC when not in insert mode: passthrough to leader/which-key
-    if cp == @space and not panel.input_focused and band(mods, @ctrl) == 0 do
-      {:passthrough, state}
-      # Pending sequence (leader, describe-key) or open command line: the mode FSM
-      # owns every key until it finishes, so the chat trie must not claim `q`, `a`, Escape, etc.
-    else
-      if Minga.Editing.owns_next_key?(state) and not panel.input_focused do
-        {:passthrough, state}
-      else
-        dispatch_agent_key_inner(state, cp, mods)
-      end
-    end
+    if agent_passthrough?(state, {cp, mods}),
+      do: {:passthrough, state},
+      else: dispatch_agent_key_inner(state, cp, mods)
   end
 
   defp dispatch_agent_key_inner(state, cp, mods) do

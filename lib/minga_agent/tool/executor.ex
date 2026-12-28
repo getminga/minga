@@ -2,6 +2,7 @@ defmodule MingaAgent.Tool.Executor do
   @moduledoc "Executes current declarations only after hooks, advice, and final live admission."
 
   alias Minga.Help.Lookup
+  alias MingaAgent.CommandHelp
   alias MingaAgent.Config, as: AgentConfig
 
   @help_name Lookup.name()
@@ -18,6 +19,7 @@ defmodule MingaAgent.Tool.Executor do
   alias MingaAgent.Tool.PlanMode
   alias MingaAgent.Tool.Registry
   alias MingaAgent.Tool.Spec
+  alias MingaAgent.Tools.MingaHelp
 
   @type result ::
           {:ok, term()}
@@ -63,25 +65,13 @@ defmodule MingaAgent.Tool.Executor do
 
     start = fn ->
       case GenServer.call(session, {:start_tool_invocation, invocation}, 30_000) do
+        {:ok, spec, store, task_id, %CommandHelp{} = grant} ->
+          :atomics.put(admitted, 1, 1)
+          execute_admitted(session, invocation, spec, store, task_id, opts, receipt_key, grant)
+
         {:ok, spec, store, task_id} ->
           :atomics.put(admitted, 1, 1)
-
-          context =
-            Context.for_tool_call(
-              Keyword.fetch!(opts, :tool_context),
-              store,
-              invocation.checkpoint_id,
-              invocation.call_id
-            )
-            |> Context.bind_session_invocation(session, invocation, task_id)
-
-          spec
-          |> execute_current(
-            invocation.arguments,
-            context,
-            Keyword.get(opts, :on_execution_start)
-          )
-          |> retain_invocation_result(context, session, invocation, receipt_key)
+          execute_admitted(session, invocation, spec, store, task_id, opts, receipt_key, nil)
 
         {:refused, reason} ->
           {:error, {:tool_refused, reason}}
@@ -105,6 +95,60 @@ defmodule MingaAgent.Tool.Executor do
       Process.delete(receipt_key)
     end
   end
+
+  @spec execute_admitted(
+          GenServer.server(),
+          Invocation.t(),
+          Spec.t(),
+          term(),
+          String.t(),
+          keyword(),
+          reference(),
+          CommandHelp.t() | nil
+        ) :: result()
+  defp execute_admitted(session, invocation, spec, store, task_id, opts, receipt_key, grant) do
+    context =
+      Context.for_tool_call(
+        Keyword.fetch!(opts, :tool_context),
+        store,
+        invocation.checkpoint_id,
+        invocation.call_id
+      )
+      |> Context.bind_session_invocation(session, invocation, task_id)
+
+    result =
+      execute_worker(
+        spec,
+        invocation,
+        context,
+        Keyword.get(opts, :on_execution_start),
+        session,
+        grant
+      )
+
+    retain_invocation_result(result, context, session, invocation, receipt_key)
+  end
+
+  @spec execute_worker(
+          Spec.t(),
+          Invocation.t(),
+          Context.t(),
+          (-> term()) | nil,
+          GenServer.server(),
+          CommandHelp.t() | nil
+        ) :: result()
+  defp execute_worker(spec, invocation, context, on_start, session, %CommandHelp{} = grant) do
+    with :ok <- MingaHelp.check_canonical(spec),
+         :ok <- ensure_context_available(spec, context),
+         {:ok, args} <- Spec.validate_arguments(spec, invocation.arguments) do
+      if on_start, do: on_start.()
+      role = Map.get(context.metadata, :help_host_role, :host)
+      MingaHelp.read_admitted(args, role, session, invocation, grant)
+    end
+  end
+
+  defp execute_worker(spec, invocation, context, on_start, _session, nil),
+    do: execute_current(spec, invocation.arguments, context, on_start)
 
   @spec direct_start(
           atom(),

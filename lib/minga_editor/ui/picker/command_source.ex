@@ -77,8 +77,9 @@ defmodule MingaEditor.UI.Picker.CommandSource do
 
   When no command has recorded frecency, assigns `default_group` to every command.
   """
-  @spec grouped_commands([Command.t()], String.t(), String.t() | nil) ::
-          [{Command.t(), String.t() | nil}]
+  @spec grouped_commands([command], String.t(), String.t() | nil) ::
+          [{command, String.t() | nil}]
+        when command: %{name: atom()}
   def grouped_commands(commands, all_group, default_group) do
     scores = fetch_command_frecency()
     has_recent? = Enum.any?(commands, &(Map.get(scores, &1.name, 0) > 0))
@@ -181,27 +182,29 @@ defmodule MingaEditor.UI.Picker.CommandSource do
 
   @recent_group_limit 5
 
-  @spec sort_commands([Command.t()], %{atom() => non_neg_integer()}) :: [Command.t()]
+  @spec sort_commands([command], %{atom() => non_neg_integer()}) :: [command]
+        when command: %{name: atom()}
   defp sort_commands(commands, scores) do
-    Enum.sort_by(commands, fn %Command{name: name} ->
+    Enum.sort_by(commands, fn %{name: name} ->
       {-Map.get(scores, name, 0), Atom.to_string(name)}
     end)
   end
 
   @spec assign_groups(
-          [Command.t()],
+          [command],
           %{atom() => non_neg_integer()},
           boolean(),
           String.t(),
           String.t() | nil
         ) ::
-          [{Command.t(), String.t() | nil}]
+          [{command, String.t() | nil}]
+        when command: %{name: atom()}
   defp assign_groups(commands, _scores, false, _all_group, default_group),
     do: Enum.map(commands, &{&1, default_group})
 
   defp assign_groups(commands, scores, true, all_group, _default_group) do
     {recent, rest} =
-      Enum.split_with(commands, fn %Command{name: name} -> Map.get(scores, name, 0) > 0 end)
+      Enum.split_with(commands, fn %{name: name} -> Map.get(scores, name, 0) > 0 end)
 
     {top_recent, extra_recent} = Enum.split(recent, @recent_group_limit)
     all_commands = Enum.sort_by(extra_recent ++ rest, &Atom.to_string(&1.name))

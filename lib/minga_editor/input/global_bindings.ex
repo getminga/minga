@@ -22,25 +22,11 @@ defmodule MingaEditor.Input.GlobalBindings do
   @spec handle_key(state(), non_neg_integer(), non_neg_integer()) ::
           MingaEditor.Input.Handler.result()
 
-  # Ctrl+S or Cmd+S: save current buffer through the command system.
-  def handle_key(state, ?s, mods) when band(mods, @ctrl) != 0 or mods == @cmd do
-    new_state = MingaEditor.dispatch_command(state, :save)
-    {:handled, new_state}
-  end
-
-  # Ctrl+Q: quit behavior depends on editing model.
-  # CUA mode: quit the entire editor (users expect Ctrl+Q = exit app).
-  # Vim mode: close the focused window, or quit on the last one (:q behavior; use SPC q q for full quit).
-  def handle_key(state, ?q, mods) when band(mods, @ctrl) != 0 do
-    command =
-      if Minga.Editing.active_model(state) == Minga.Editing.Model.CUA do
-        :quit_all
-      else
-        :quit
-      end
-
-    new_state = MingaEditor.dispatch_command(state, command)
-    {:handled, new_state}
+  def handle_key(state, cp, mods) when cp in [?s, ?q] do
+    case command_for_chord(state, {cp, mods}) do
+      nil -> {:passthrough, state}
+      command -> {:handled, MingaEditor.dispatch_command(state, command)}
+    end
   end
 
   @escape 27
@@ -62,4 +48,14 @@ defmodule MingaEditor.Input.GlobalBindings do
   def handle_key(state, _cp, _mods) do
     {:passthrough, state}
   end
+
+  @doc "Resolves the global save and quit chords without dispatching them."
+  @spec command_for_chord(state(), Minga.Keymap.Bindings.key()) :: atom() | nil
+  def command_for_chord(_state, {?s, mods}) when band(mods, @ctrl) != 0 or mods == @cmd, do: :save
+
+  def command_for_chord(state, {?q, mods}) when band(mods, @ctrl) != 0 do
+    if Minga.Editing.active_model(state) == Minga.Editing.Model.CUA, do: :quit_all, else: :quit
+  end
+
+  def command_for_chord(_state, _key), do: nil
 end

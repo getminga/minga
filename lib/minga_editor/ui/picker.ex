@@ -52,6 +52,7 @@ defmodule MingaEditor.UI.Picker do
             results: :bounded,
             search_mode: :fuzzy,
             query_notice: nil,
+            source_notice: nil,
             title: "",
             empty: nil
 
@@ -87,6 +88,7 @@ defmodule MingaEditor.UI.Picker do
           results: :bounded | :all,
           search_mode: search_mode(),
           query_notice: String.t() | nil,
+          source_notice: String.t() | nil,
           title: String.t(),
           empty: Empty.t() | nil
         }
@@ -96,6 +98,7 @@ defmodule MingaEditor.UI.Picker do
           | {:max_visible, pos_integer()}
           | {:results, :bounded | :all}
           | {:search_mode, search_mode()}
+          | {:source_notice, String.t() | nil}
 
   # ── Constructor ──────────────────────────────────────────────────────────────
 
@@ -112,6 +115,7 @@ defmodule MingaEditor.UI.Picker do
       max_visible: max_visible,
       results: Keyword.get(opts, :results, :bounded),
       search_mode: Keyword.get(opts, :search_mode, :fuzzy),
+      source_notice: Keyword.get(opts, :source_notice),
       filtered: items,
       query: "",
       match_query: "",
@@ -506,8 +510,8 @@ defmodule MingaEditor.UI.Picker do
   defp explicit_apropos_matches(_legacy, _query), do: nil
 
   @spec explicit_apropos_command?(Item.t(), String.t()) :: boolean()
-  defp explicit_apropos_command?(%Item{id: {:command, name}}, ":" <> query) when is_atom(name),
-    do: Atom.to_string(name) == query
+  defp explicit_apropos_command?(%Item{id: {:command, "command:" <> name}}, ":" <> query),
+    do: name == query
 
   defp explicit_apropos_command?(_item, _query), do: false
 

@@ -991,6 +991,26 @@ Commands run inside a supervised Task. If your command raises an exception, the 
 
 The `Minga.API` module provides a user-friendly interface for common operations inside commands: `content/0`, `insert/1`, `cursor/0`, `move_to/2`, `save/0`, `message/1`, and more.
 
+### Explain a registered command in Help
+
+Press `SPC h c` to describe a command, or `SPC h a` to search for it by name, description or key in Apropos. Open the command's Help page to see where it came from, which keys reach it in the pane that opened Help, and whether it passes the editor's dispatch checks. The page is read-only. A command stays discoverable after you unbind its last shortcut.
+
+To let an agent look up a custom command from its attached editor, use `command/4` with `agent_help: true`. For example, this command counts the lines in the current buffer and is eligible only in the editor scope with an active buffer.
+
+```elixir
+command :review_line_count, "Count lines for a review", [agent_help: true, requires_buffer: true, scope: :editor], fn input ->
+  with {:ok, text} <- Minga.API.content(input) do
+    Minga.API.message("Lines: #{length(String.split(text, "\n"))}")
+  end
+end
+
+bind :normal, "SPC h z", :review_line_count, "Count lines for a review"
+```
+
+Use a literal atom made of lowercase letters, digits and underscores and a literal public description of up to 160 bytes of plain text. The model provider can receive that name and description, a generic origin label, the effective shortcuts and the result of the dispatch checks. Keep secrets and private text out of these labels. Reading Help does not run the callback or grant permission to execute the command. Without `agent_help: true`, the labels stay in local Help.
+
+`requires_buffer` defaults to `false` and `scope` defaults to `nil`, which allows any scope. Both options work with callback and block declarations. Reload configuration to update these facts for both Help and an attached agent. If a reload is running or failed after rebuilding began, current command facts may be unavailable until a clean reload. Exact references such as `Minga.Config.command/4` remain available from installed Help.
+
 ### Return locations in Quickfix
 
 A command can read `Minga.API.content(input)`, scan that captured text and return `Minga.API.findings(input, title, rows)`. In installed Help, open **Minga.API.findings/3** for a copyable command that finds unfinished comments. You can also search for `Quickfix findings` in Apropos (`SPC h a`). Add the example to `config.exs`, reload your configuration, and run `:unfinished_comments` on the file you want to check.

@@ -5,7 +5,10 @@ defmodule MingaEditor.UI.Picker.CommandHelpSourceTest do
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Keymap.Active, as: ActiveKeymap
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.Commands.Help
   alias MingaEditor.State.Buffers
+  alias MingaEditor.State.Windows
+  alias MingaEditor.Window
   alias MingaEditor.UI.Picker.CommandHelpSource
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
@@ -23,12 +26,16 @@ defmodule MingaEditor.UI.Picker.CommandHelpSourceTest do
     %EditorState{
       frontend: %MingaEditor.State.Frontend{port_manager: nil},
       interaction: %MingaEditor.State.Interaction{keymap_server: keymap, options_server: options},
-      workspace: %MingaEditor.Session.State{buffers: %Buffers{active: buf, list: [buf]}}
+      workspace: %MingaEditor.Session.State{
+        windows: Windows.new({:leaf, 1}, 1, 2, %{1 => Window.new(1, buf, 30, 100)}),
+        buffers: %Buffers{active: buf, list: [buf]}
+      }
     }
   end
 
   defp build_context do
-    Context.from_editor_state(build_state())
+    state = build_state()
+    Context.from_editor_state(state, %{command_help: Help.command_candidates(state)})
   end
 
   describe "title/0 and presentation callbacks" do
@@ -49,7 +56,7 @@ defmodule MingaEditor.UI.Picker.CommandHelpSourceTest do
       assert candidates != []
       assert Enum.all?(candidates, &match?(%Item{}, &1))
 
-      save_item = Enum.find(candidates, &(&1.id == :save))
+      save_item = Enum.find(candidates, &(&1.id == "command:save"))
       assert save_item != nil
       assert save_item.description == ":save"
       refute save_item.label =~ "save:"

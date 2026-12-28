@@ -46,8 +46,39 @@ defmodule MingaEditor.State.Conversations do
           EditorState.t()
   def update(%EditorState{conversations: conversations} = state, id, transition) do
     case Map.fetch(conversations, id) do
-      {:ok, entry} -> %{state | conversations: Map.put(conversations, id, transition.(entry))}
-      :error -> state
+      {:ok, entry} ->
+        updated = update_help_grant(entry, transition.(entry))
+        %{state | conversations: Map.put(conversations, id, updated)}
+
+      :error ->
+        state
+    end
+  end
+
+  @spec update_help_grant(Conversation.t(), Conversation.t()) :: Conversation.t()
+  defp update_help_grant(previous, updated) do
+    cond do
+      previous.project_root != updated.project_root or
+        previous.remote_session != updated.remote_session or
+          previous.read_only_peek != updated.read_only_peek ->
+        origin =
+          case {previous.command_help_grant, previous.command_help_origin} do
+            {nil, {%{project: same}, _} = origin}
+            when same == updated.project_root and is_nil(updated.remote_session) and
+                   is_nil(updated.read_only_peek) ->
+              origin
+
+            _ ->
+              nil
+          end
+
+        Conversation.attach_command_help(updated, origin, nil)
+
+      previous.session != updated.session ->
+        Conversation.attach_command_help(updated, previous.command_help_origin, nil)
+
+      true ->
+        updated
     end
   end
 

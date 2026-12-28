@@ -3,10 +3,15 @@ defmodule MingaEditor.UI.Picker.AproposSourceTest do
   use ExUnit.Case, async: true
 
   alias Minga.Buffer.Process, as: BufferProcess
+  alias Minga.Command
+  alias Minga.Command.Registry
   alias Minga.Help.Reference
   alias Minga.Keymap.Active, as: ActiveKeymap
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.Commands.Help
   alias MingaEditor.State.Buffers
+  alias MingaEditor.State.Windows
+  alias MingaEditor.Window
   alias MingaEditor.State.Picker.ActivationOffer
   alias MingaEditor.UI.Picker
   alias MingaEditor.UI.Picker.AproposSource
@@ -19,16 +24,25 @@ defmodule MingaEditor.UI.Picker.AproposSourceTest do
   @extension_command {:reference, "Minga.Extension.Editor.command/3"}
   @reader {:reference, "Minga.API.content/1"}
 
-  defp build_context do
+  defp build_context(registry \\ Registry) do
     buf = start_supervised!({BufferProcess, content: "", buffer_name: "test.txt"})
     {:ok, keymap} = ActiveKeymap.start_link(name: nil)
     {:ok, options} = Minga.Config.Options.start_link(name: nil)
 
-    Context.from_editor_state(%EditorState{
+    state = %EditorState{
       frontend: %MingaEditor.State.Frontend{port_manager: nil},
-      interaction: %MingaEditor.State.Interaction{keymap_server: keymap, options_server: options},
-      workspace: %MingaEditor.Session.State{buffers: %Buffers{active: buf, list: [buf]}}
-    })
+      interaction: %MingaEditor.State.Interaction{
+        keymap_server: keymap,
+        options_server: options,
+        command_registry: registry
+      },
+      workspace: %MingaEditor.Session.State{
+        windows: Windows.new({:leaf, 1}, 1, 2, %{1 => Window.new(1, buf, 30, 100)}),
+        buffers: %Buffers{active: buf, list: [buf]}
+      }
+    }
+
+    Context.from_editor_state(state, %{command_help: Help.command_candidates(state)})
   end
 
   test "SPC h a groups commands, options, and supported operations" do
@@ -39,7 +53,7 @@ defmodule MingaEditor.UI.Picker.AproposSourceTest do
 
     candidates = AproposSource.candidates(build_context())
 
-    save = Enum.find(candidates, &match?(%{id: {:command, :save}}, &1))
+    save = Enum.find(candidates, &match?(%{id: {:command, "command:save"}}, &1))
     assert save.group == "Commands"
     assert save.subgroup == nil
     assert save.description == ":save"
@@ -117,6 +131,7 @@ defmodule MingaEditor.UI.Picker.AproposSourceTest do
 
     supported_ids = [
       @config_command,
+      {:reference, "Minga.Config.command/4"},
       @extension_command,
       {:reference, "Minga.API.findings/3"},
       {:reference, "Minga.Config.bind/4"},
@@ -159,14 +174,18 @@ defmodule MingaEditor.UI.Picker.AproposSourceTest do
 
   test "an unavailable reference keeps command and option matching" do
     options = [%Item{id: {:option, :tab_width}, label: "tab width", group: "Options"}]
-    commands = [%Item{id: {:command, :save}, label: "Save", group: "Commands"}]
+    commands = [%Item{id: {:command, "command:save"}, label: "Save", group: "Commands"}]
 
     picker =
       Picker.new(commands ++ options, search_mode: {:apropos, {:error, :reference_unavailable}})
 
     assert_projection(Picker.filter(picker, "tab width"), [{:option, :tab_width}])
-    assert_projection(Picker.filter(picker, "save"), [{:command, :save}])
-    assert_projection(Picker.filter(picker, ""), [{:command, :save}, {:option, :tab_width}])
+    assert_projection(Picker.filter(picker, "save"), [{:command, "command:save"}])
+
+    assert_projection(Picker.filter(picker, ""), [
+      {:command, "command:save"},
+      {:option, :tab_width}
+    ])
   end
 
   test "a config request for publishing results explains the gap and preserves legacy matches" do
@@ -201,26 +220,42 @@ defmodule MingaEditor.UI.Picker.AproposSourceTest do
 
   test "an exact editor command takes precedence over a publication warning" do
     {:ok, reference} = Reference.load()
-    query = ":publish_navigable_results_across_files_from_config"
+    name = :publish_navigable_results_across_files_from_config
+    query = ":" <> Atom.to_string(name)
     assert {:unsupported, _} = Minga.Help.Search.query(reference, query, 1)
 
-    command = %Item{
-      id: {:command, :publish_navigable_results_across_files_from_config},
-      label: "Publish config findings",
-      description: query,
-      group: "Commands"
-    }
+    registry = :apropos_explicit_command_registry
+    start_supervised!({Registry, name: registry})
 
-    competing = %Item{id: {:command, :competing}, label: query, group: "Commands"}
+    :ok =
+      Registry.register_command(
+        registry,
+        :config,
+        %Command{
+          name: name,
+          description: "Publish config findings",
+          execute: &Function.identity/1
+        },
+        :user
+      )
+
+    {candidates, search_mode} = AproposSource.prepare(build_context(registry))
+    command_id = {:command, "command:" <> Atom.to_string(name)}
+    assert Enum.any?(candidates, &(&1.id == command_id))
+
+    competing = %Item{id: {:command, "command:competing"}, label: query, group: "Commands"}
 
     picker =
-      [competing, command]
-      |> Picker.new(search_mode: {:apropos, reference})
+      [competing | candidates]
+      |> Picker.new(search_mode: search_mode)
       |> Picker.filter(query)
 
-    assert_projection(picker, [command.id, competing.id])
-    assert Picker.selected_id(picker) == command.id
+    assert_projection(picker, [command_id, competing.id])
+    assert Picker.selected_id(picker) == command_id
     assert picker.query_notice == nil
+
+    assert [%Item{id: @reader}] =
+             picker |> Picker.filter("Minga.API.content/1") |> Picker.all_matches()
   end
 
   defp assert_projection(picker, expected_ids) do

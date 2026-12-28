@@ -47,7 +47,15 @@ defmodule Minga.Command do
   """
 
   @enforce_keys [:name, :description, :execute]
-  defstruct [:name, :description, :execute, :option_toggle, :scope, requires_buffer: false]
+  defstruct [
+    :name,
+    :description,
+    :execute,
+    :option_toggle,
+    :scope,
+    requires_buffer: false,
+    agent_help: false
+  ]
 
   @typedoc """
   Descriptor for commands that toggle buffer-local options.
@@ -72,7 +80,8 @@ defmodule Minga.Command do
           execute: function(),
           requires_buffer: boolean(),
           option_toggle: option_toggle() | nil,
-          scope: atom() | nil
+          scope: atom() | nil,
+          agent_help: boolean()
         }
 
   # ── Registry lookup ──────────────────────────────────────────────────
@@ -94,6 +103,13 @@ defmodule Minga.Command do
           :ok | {:error, Minga.Command.Registry.register_error()}
   def register(name, description, execute) do
     Minga.Command.Registry.register(Minga.Command.Registry, name, description, execute)
+  end
+
+  @doc "Registers a config command with its loader-proven Help attribution."
+  @spec register(t(), Minga.Command.Registry.visibility()) ::
+          :ok | {:error, Minga.Command.Registry.register_error()}
+  def register(%__MODULE__{} = command, visibility) do
+    Minga.Command.Registry.register_command(Minga.Command.Registry, :config, command, visibility)
   end
 
   @doc "Resets the registry to built-in commands (discards user/extension commands)."

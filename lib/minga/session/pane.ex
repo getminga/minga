@@ -16,6 +16,7 @@ defmodule Minga.Session.Pane do
           server_name: String.t() | nil,
           last_seen_event_id: non_neg_integer() | nil,
           launcher_pane: non_neg_integer() | nil,
+          help_launcher: boolean(),
           fills_editor: boolean(),
           cursor_line: non_neg_integer(),
           cursor_col: non_neg_integer(),
@@ -27,6 +28,7 @@ defmodule Minga.Session.Pane do
             server_name: nil,
             last_seen_event_id: nil,
             launcher_pane: nil,
+            help_launcher: false,
             fills_editor: false,
             cursor_line: 0,
             cursor_col: 0,
@@ -38,6 +40,7 @@ defmodule Minga.Session.Pane do
     reference =
       %{"session_id" => id}
       |> put_optional("launcher_pane", pane.launcher_pane)
+      |> put_flag("help_launcher", pane.help_launcher)
       |> put_flag("fills_editor", pane.fills_editor)
 
     if is_binary(server) do
@@ -67,7 +70,13 @@ defmodule Minga.Session.Pane do
 
     case map["server_name"] do
       nil ->
-        {:ok, %__MODULE__{session_id: id, launcher_pane: launcher, fills_editor: fills_editor}}
+        {:ok,
+         %__MODULE__{
+           session_id: id,
+           launcher_pane: launcher,
+           help_launcher: map["help_launcher"] == true,
+           fills_editor: fills_editor
+         }}
 
       server when is_binary(server) and server != "" ->
         {:ok,
