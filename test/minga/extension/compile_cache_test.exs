@@ -481,33 +481,6 @@ defmodule Minga.Extension.CompileCacheTest do
     refute function_exported?(Minga.Buffer, :hostile, 0)
   end
 
-  test "load failure preserves a previous good cache key and removes the failed candidate",
-       context do
-    first = unique_module("PreviousKey")
-    second = unique_module("FailedCandidate")
-    file = write_module(context.root, first, ":previous_key")
-
-    assert {:ok, %{source: :compiled}} =
-             load(context, [file], :previous_key, compiler: fixture_compiler(file))
-
-    previous_beams = Path.wildcard(Path.join(context.cache, "**/*.beam"))
-    assert [_beam] = previous_beams
-
-    write_module(context.root, second, ":failed_candidate")
-    loader = fn _module, _path, _binary -> {:error, :injected_candidate_failure} end
-
-    assert {:error, message} =
-             load(context, [file], :failed_candidate,
-               compiler: fixture_compiler(file),
-               artifact_loader: loader
-             )
-
-    assert message =~ "artifact_load_failed"
-    assert Path.wildcard(Path.join(context.cache, "**/*.beam")) == previous_beams
-    assert first.marker() == :previous_key
-    refute Code.ensure_loaded?(second)
-  end
-
   test "cached promotion rolls back when admission stops before commit", context do
     assert_commit_failure_rollback(context, :cached, :unavailable)
   end
@@ -857,7 +830,7 @@ defmodule Minga.Extension.CompileCacheTest do
              )
   end
 
-  test "partial-load rollback releases only its claims and preserves unrelated loaded code",
+  test "load rollback releases only its claims and preserves previous cache keys and loaded code",
        context do
     unrelated = unique_module("Unrelated")
     unrelated_source = {:extension, source_name(:unrelated)}
@@ -920,10 +893,34 @@ defmodule Minga.Extension.CompileCacheTest do
 
     assert :ok = ArtifactAdmission.abort_attempt(replacement_claim, server: context.admission)
 
-    assert {:ok, %{modules: modules}} =
+    assert {:ok, %{modules: modules, source: :compiled}} =
              load(context, [file], :rollback_isolation, compiler: compiler)
 
     assert Enum.sort(modules) == Enum.sort([first, second])
+
+    # Reuse the retry's published cache when a later load fails on its first artifact.
+    previous_entries = Path.wildcard(Path.join(context.cache, "**/*"))
+    assert [_, _] = Enum.filter(previous_entries, &String.ends_with?(&1, ".beam"))
+
+    previous_files =
+      for path <- previous_entries, File.regular?(path), do: {path, File.read!(path)}
+
+    candidate = unique_module("FailedCandidate")
+    File.write!(file, "defmodule #{inspect(candidate)}, do: def(marker, do: :failed_candidate)\n")
+    loader = fn _module, _path, _binary -> {:error, :injected_candidate_failure} end
+
+    assert {:error, message} =
+             load(context, [file], :failed_candidate,
+               compiler: fixture_compiler(file),
+               artifact_loader: loader
+             )
+
+    assert message =~ "artifact_load_failed"
+    assert Path.wildcard(Path.join(context.cache, "**/*")) == previous_entries
+    assert Enum.all?(previous_files, fn {path, bytes} -> File.read!(path) == bytes end)
+    assert first.marker() == :first
+    assert second.marker() == :second
+    refute Code.ensure_loaded?(candidate)
   end
 
   defp assert_commit_failure_rollback(context, cache_mode, failure_mode) do
