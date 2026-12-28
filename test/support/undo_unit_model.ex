@@ -117,35 +117,6 @@ defmodule Minga.Test.UndoUnitModel do
   end
 
   @doc """
-  Returns whether every dependency between groups points from an older group to a newer one: a later deleter of a group's text, a group that marked its replacement, and a Minga rewriter of your group.
-  """
-  @spec acyclic?(UndoHistory.t()) :: boolean()
-  def acyclic?(history) do
-    %{groups: all} = provenance = UndoHistory.provenance(history)
-    runs = Provenance.runs(provenance)
-
-    deleter_edges =
-      for run <- runs,
-          group <- Enum.reject([run.group | run.deletions], &is_nil/1),
-          Map.has_key?(all, group),
-          d <- later(run, group),
-          d != group,
-          Map.fetch!(all, d).author != :you,
-          do: {group, d}
-
-    mark_edges =
-      for run <- runs, {owner, overlap} <- run.overlaps, is_integer(overlap), do: {owner, overlap}
-
-    # Steps compaction merged revert as one node: an edge counts between their classes. Cycles through Minga steps of
-    # other tasks are allowed (the walk takes the whole component); the components must form no cycle.
-    history
-    |> class_edges(deleter_edges ++ mark_edges)
-    |> components()
-    |> condensed()
-    |> acyclic_graph?()
-  end
-
-  @doc """
   Returns whether some strongly connected component of the merged dependency graph with more than one node holds a group of yours with visible text. That is the round-4 deadlock in the merged view: the component would be held by your edit while a step in it blocks your undo.
   """
   @spec held_component?(UndoHistory.t()) :: boolean()
@@ -172,7 +143,6 @@ defmodule Minga.Test.UndoUnitModel do
     history
     |> class_edges(edges ++ marks)
     |> components()
-    |> elem(0)
     |> Enum.filter(fn component ->
       MapSet.size(component) > 1 and
         Enum.any?(component, fn group ->
@@ -208,7 +178,7 @@ defmodule Minga.Test.UndoUnitModel do
         end
       end)
 
-    {components, edges}
+    components
   end
 
   defp visit(node, graph, order, seen) do
@@ -236,31 +206,6 @@ defmodule Minga.Test.UndoUnitModel do
         collect(next, graph, c, s)
       end)
     end
-  end
-
-  # The edges between components.
-  defp condensed({components, edges}) do
-    index =
-      components
-      |> Enum.with_index()
-      |> Enum.flat_map(fn {component, i} -> Enum.map(component, &{&1, i}) end)
-      |> Map.new()
-
-    for {a, b} <- edges, x = index[a], y = index[b], x != y, uniq: true, do: {x, y}
-  end
-
-  # Kahn's algorithm: the graph is acyclic when repeatedly removing nodes with no incoming edge removes every node.
-  defp acyclic_graph?([]), do: true
-
-  defp acyclic_graph?(edges) do
-    targets = MapSet.new(edges, &elem(&1, 1))
-
-    sources =
-      edges |> Enum.map(&elem(&1, 0)) |> Enum.reject(&MapSet.member?(targets, &1)) |> MapSet.new()
-
-    if MapSet.size(sources) == 0,
-      do: false,
-      else: edges |> Enum.reject(&MapSet.member?(sources, elem(&1, 0))) |> acyclic_graph?()
   end
 
   @doc "Returns the expected result of reverting each requested task on the same history."
