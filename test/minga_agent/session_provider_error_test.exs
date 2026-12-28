@@ -240,33 +240,36 @@ defmodule MingaAgent.SessionProviderErrorTest do
       File.write!(Path.join(dir, "test.txt"), "file contents")
       {listener, port} = loopback_listener()
 
-      # The prompt alone is one item over the fixture model's 200k-token context, so compaction
-      # could not make the request fit and the gate refuses it up front.
-      oversized = String.duplicate("word ", 200_000)
+      [model] = ModelSelectionFixture.resolver_opts(model_id: "gpt-6.1-sol")[:models]
+      model = %{model | limits: %{"context" => 8_192, "input" => nil, "output" => 512}}
 
-      session =
-        start_failing_native_session(dir, fn
-          0, _model, _messages, opts ->
-            # Admit round 0 with a compact body so round 1 hits the gate on the oversized prompt.
-            with :ok <-
-                   Minga.Test.SessionCase.admit_mock_request!(
-                     [%{role: :user, content: "round-0"}],
-                     opts
-                   ) do
-              build_stream_response([
-                ReqLLM.StreamChunk.tool_call("read_file", %{"path" => "test.txt"}, %{
-                  id: "tc_read",
-                  index: 0
-                }),
-                ReqLLM.StreamChunk.meta(%{finish_reason: :tool_use})
-              ])
-            end
+      # The prompt alone exceeds the fixture model's context, so compaction cannot make it fit.
+      oversized = String.duplicate("word ", 10_000)
 
-          _next_round, model, messages, opts ->
-            # The real ReqLLM build and Minga's on_finch_request gate; transport would reach the listener.
-            opts = Keyword.merge(opts, base_url: "http://127.0.0.1:#{port}", api_key: "sk-test")
-            ReqLLM.stream_text(model, messages, opts)
-        end)
+      respond = fn
+        0, _model, _messages, opts ->
+          # Admit round 0 with a compact body so round 1 hits the gate on the oversized prompt.
+          with :ok <-
+                 Minga.Test.SessionCase.admit_mock_request!(
+                   [%{role: :user, content: "round-0"}],
+                   opts
+                 ) do
+            build_stream_response([
+              ReqLLM.StreamChunk.tool_call("read_file", %{"path" => "test.txt"}, %{
+                id: "tc_read",
+                index: 0
+              }),
+              ReqLLM.StreamChunk.meta(%{finish_reason: :tool_use})
+            ])
+          end
+
+        _next_round, model, messages, opts ->
+          # The real ReqLLM build and Minga's on_finch_request gate; transport would reach the listener.
+          opts = Keyword.merge(opts, base_url: "http://127.0.0.1:#{port}", api_key: "sk-test")
+          ReqLLM.stream_text(model, messages, opts)
+      end
+
+      session = start_failing_native_session(dir, respond, [], models: [model])
 
       assert :ok = Session.set_tool_trust(session, "read_file", :turn)
       assert :ok = Session.send_prompt(session, oversized, :infinity)
