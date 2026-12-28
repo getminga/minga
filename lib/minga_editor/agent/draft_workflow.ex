@@ -385,12 +385,11 @@ defmodule MingaEditor.Agent.DraftWorkflow do
           :confirmed | {:pending, State.t()} | {:failed, State.t(), String.t()}
   defp flush_unconfirmed_owner_for_quit(state, ui, %DraftSave{} = save, owner) do
     cond do
+      local_session_dead?(save.target) ->
+        {:failed, state, "agent session is unavailable"}
+
       DraftSave.busy?(save) or save.retirement != nil ->
-        if local_session_dead?(save.target) do
-          {:failed, state, "agent session is unavailable"}
-        else
-          {:pending, state}
-        end
+        {:pending, state}
 
       match?({:ready, _, _}, save.request) ->
         start_quit_draft_save(state, ui, save, owner)

@@ -2146,16 +2146,13 @@ defmodule MingaEditor.Commands.BufferManagement do
       else: Ordered.enqueue_action(state, &after_review_inventory(&1, key, operation))
   end
 
-  # What a quit puts at stake: your unsaved files (unless `confirm_quit` is off for editor quits) and the
-  # tasks Minga is working on.
+  # What a quit puts at stake: your unsaved files (unless `confirm_quit` is off for editor quits),
+  # unconfirmed agent drafts, and the tasks Minga is working on.
   @spec quit_prompt(state(), QuitPrompt.origin(), boolean()) :: QuitPrompt.t() | nil
   defp quit_prompt(state, origin, count_unsaved?) do
     unsaved = if count_unsaved?, do: length(dirty_quit_buffers(state, origin)), else: 0
 
-    unsaved_drafts =
-      if count_unsaved?,
-        do: length(DraftWorkflow.unconfirmed_owners(state, draft_scope_for(origin))),
-        else: 0
+    unsaved_drafts = length(DraftWorkflow.unconfirmed_owners(state, draft_scope_for(origin)))
 
     working = MingaEditor.Agent.WorkspaceStatus.working(state)
 

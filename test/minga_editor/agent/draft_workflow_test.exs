@@ -597,6 +597,13 @@ defmodule MingaEditor.Agent.DraftWorkflowTest do
       assert {:failed, ^dead_state, ^dead_id, "agent session is unavailable"} =
                DraftWorkflow.flush_for_quit(dead_state, :all)
 
+      # Ready dirty draft on dead local session -> failed
+      {ready_dead_id, ready_dead_state} =
+        start_draft_conversation(dir, "ready-dead-quit", "stuck ready", :ready_dead)
+
+      assert {:failed, ^ready_dead_state, ^ready_dead_id, "agent session is unavailable"} =
+               DraftWorkflow.flush_for_quit(ready_dead_state, :all)
+
       # Blocked -> failed
       {blocked_id, blocked_state} =
         start_draft_conversation(dir, "blocked-quit", "conflicted", :blocked)
@@ -678,6 +685,14 @@ defmodule MingaEditor.Agent.DraftWorkflowTest do
             |> DraftSave.begin_save(make_ref(), marker)
 
           saving
+
+        :ready_dead ->
+          dead = spawn(fn -> :ok end)
+          ref = Process.monitor(dead)
+          assert_receive {:DOWN, ^ref, :process, ^dead, _}
+
+          DraftSave.loading({dead, id}, buffer, make_ref(), marker)
+          |> DraftSave.loaded(0, marker, nil)
       end
 
     ui =

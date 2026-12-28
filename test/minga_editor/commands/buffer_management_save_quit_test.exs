@@ -2767,6 +2767,57 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
       assert state_notice_message(settled) =~ "Quit cancelled:"
       assert active_buffer(untitled_ctx) == untitled_buf
     end
+
+    @tag :tmp_dir
+    test ":qa still prompts for an unconfirmed draft when confirm_quit is false", %{tmp_dir: dir} do
+      options = start_supervised!({Options, name: nil})
+      assert {:ok, false} = Options.set(options, :confirm_quit, false)
+
+      ctx = start_editor("")
+
+      Call.replace_state(ctx.editor, fn state ->
+        %{state | interaction: MingaEditor.State.Interaction.new(options_server: options)}
+      end)
+
+      {id, _session} = attach_closed_draft(ctx, dir, "confirm-false-draft", "keep me", :blocked)
+
+      send_ex_sync(ctx, "qa")
+
+      state = editor_state(ctx)
+
+      assert %QuitPrompt{origin: :editor, unsaved: 0, unsaved_drafts: 1} =
+               state.session.pending_quit
+
+      assert Conversations.focused_id(state) == id
+      refute_received {:shutdown, 0}
+    end
+
+    @tag :tmp_dir
+    test ":qa Save fails cleanly when a ready draft belongs to a stopped local session", %{
+      tmp_dir: dir
+    } do
+      ctx = start_editor("")
+
+      {id, session} =
+        attach_closed_draft(ctx, dir, "stopped-ready-draft", "draft text", :ready_dirty)
+
+      ref = Process.monitor(session)
+      :ok = GenServer.stop(session)
+      assert_receive {:DOWN, ^ref, :process, ^session, _}
+
+      send_ex_sync(ctx, "qa")
+      assert %QuitPrompt{unsaved_drafts: 1} = editor_state(ctx).session.pending_quit
+
+      send_keys_sync(ctx, "s")
+      state = editor_state(ctx)
+      assert state.session.quit_draft_save == nil
+
+      assert state_notice_message(state) =~
+               "Quit cancelled: Agent draft: agent session is unavailable"
+
+      assert Conversations.focused_id(state) == id
+      refute_received {:shutdown, 0}
+    end
   end
 
   describe "quit with unreviewed live changes" do
