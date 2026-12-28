@@ -432,10 +432,7 @@ defmodule MingaEditor.MCP.Commands do
   @spec accept_sidebar_choice(EditorState.t(), map()) ::
           {:ok, EditorState.t()} | {:error, refusal()}
   defp accept_sidebar_choice(state, args) do
-    candidates =
-      state
-      |> SessionsSidebarWorkflow.entries()
-      |> Enum.filter(&(&1.kind == :session and is_binary(&1.session_id)))
+    candidates = SessionsSidebarWorkflow.selectable_sessions(state)
 
     with {:ok, entry} <- find_sidebar_choice(candidates, args),
          :ok <- allowed_sidebar_choice(entry) do

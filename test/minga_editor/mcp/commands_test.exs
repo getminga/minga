@@ -284,6 +284,23 @@ defmodule MingaEditor.MCP.CommandsTest do
       assert {:ok, accepted_saved} = Commands.run(refocused, cmd_saved)
       refute MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.focused?(accepted_saved)
 
+      screen = MingaEditor.Control.Screen.read(refocused)
+
+      sessions_popup =
+        Enum.find(screen["popups"], &(&1["kind"] == "sessions_sidebar"))
+
+      assert sessions_popup != nil
+      assert sessions_popup["title"] == "Sessions"
+
+      saved_entry =
+        Enum.find(sessions_popup["entries"], &(&1["label"] == "Saved MCP chat"))
+
+      assert %{"index" => saved_index} = saved_entry
+
+      {:ok, cmd_saved_idx} = Commands.validate("picker_accept", %{"index" => saved_index})
+      assert {:ok, by_saved_index} = Commands.run(refocused, cmd_saved_idx)
+      refute MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.focused?(by_saved_index)
+
       {:ok, cmd_idx} = Commands.validate("picker_accept", %{"index" => 0})
       assert {:ok, by_index} = Commands.run(refocused, cmd_idx)
       refute MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.focused?(by_index)

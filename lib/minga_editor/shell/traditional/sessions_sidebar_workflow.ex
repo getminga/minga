@@ -190,6 +190,14 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   @spec entries(EditorState.t()) :: [SessionsSidebarBuilder.row_entry()]
   def entries(%EditorState{} = editor), do: current_index(editor, []).entries
 
+  @doc "Returns the sidebar's selectable session rows in activation order."
+  @spec selectable_sessions(EditorState.t()) :: [SessionsSidebarBuilder.row_entry()]
+  def selectable_sessions(%EditorState{} = editor) do
+    editor
+    |> entries()
+    |> Enum.filter(&(&1.kind == :session and is_binary(&1.session_id)))
+  end
+
   @doc "Returns the current `SessionsSidebar` state."
   @spec state(EditorState.t()) :: SessionsSidebar.t()
   def state(%EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell}}),
