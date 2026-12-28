@@ -256,8 +256,8 @@ defmodule MingaAgent.RemoteAPI.CatalogSubscriber do
 
   @spec capture_baseline(state()) :: {snapshot() | nil, state()}
   defp capture_baseline(state) do
-    case SessionCatalog.snapshot(state.config_dir, state.catalog_opts) do
-      {nil, _entries} ->
+    case snapshot_or_reconcile(state) do
+      nil ->
         next_state = %{
           state
           | baseline: nil,
@@ -270,7 +270,7 @@ defmodule MingaAgent.RemoteAPI.CatalogSubscriber do
 
         {nil, next_state}
 
-      {{epoch, rev}, entries} ->
+      {epoch, rev, entries} ->
         next_state = %{
           state
           | baseline: build_baseline(epoch, rev, entries),
@@ -409,13 +409,35 @@ defmodule MingaAgent.RemoteAPI.CatalogSubscriber do
 
   @spec send_snapshot(state()) :: state()
   defp send_snapshot(state) do
-    case SessionCatalog.snapshot(state.config_dir, state.catalog_opts) do
-      {nil, _entries} ->
+    case snapshot_or_reconcile(state) do
+      nil ->
         %{state | in_flight: nil, dirty_ids: MapSet.new(), pending_resync: :unavailable}
 
-      {{epoch, rev}, entries} ->
+      {epoch, rev, entries} ->
         deliver_snapshot(state, epoch, rev, entries)
     end
+  end
+
+  @spec snapshot_or_reconcile(state()) :: snapshot() | nil
+  defp snapshot_or_reconcile(state) do
+    case SessionCatalog.snapshot(state.config_dir, state.catalog_opts) do
+      {{epoch, rev}, entries} -> {epoch, rev, entries}
+      {nil, _entries} -> reconcile_if_running(state)
+    end
+  end
+
+  @spec reconcile_if_running(state()) :: snapshot() | nil
+  defp reconcile_if_running(state) do
+    if SessionCatalog.running?(state.catalog_opts) do
+      {{epoch, rev}, %{sessions: entries}} =
+        SessionCatalog.reconcile(state.config_dir, state.catalog_opts)
+
+      {epoch, rev, entries}
+    else
+      nil
+    end
+  catch
+    :exit, _reason -> nil
   end
 
   @spec send_delta_or_snapshot(state()) :: state()

@@ -649,4 +649,53 @@ defmodule MingaAgent.RemoteAPITest do
     assert :ok = SessionStore.delete(session_id, dir)
     assert_receive {:remote_catalog_delta, ^ref, {^epoch, _rev4, [], [^session_id]}}
   end
+
+  test "subscribe_catalog and resync_catalog reconcile a persisted custom config_dir after catalog restart",
+       %{tmp_dir: dir} do
+    session_id = "catalog-reconnect-#{System.unique_integer([:positive])}"
+
+    data = %{
+      id: session_id,
+      timestamp: "2026-12-27T12:00:00Z",
+      last_message_at: "2026-12-27T12:00:00Z",
+      title: "Persisted across restart",
+      model_name: "claude-sonnet-4",
+      provider_name: "native",
+      messages: [{:user, "Persisted across restart"}, {:assistant, "Hi"}],
+      usage: TurnUsage.new(),
+      continuation: Continuation.new()
+    }
+
+    on_exit(fn -> SessionStore.delete(session_id, dir) end)
+    assert :ok = SessionStore.save(data, dir)
+    assert {old_epoch, old_rev} = MingaAgent.SessionCatalog.version(dir)
+
+    assert :ok = Supervisor.terminate_child(Minga.Services.Independent, MingaAgent.SessionCatalog)
+
+    assert {:ok, _pid} =
+             Supervisor.restart_child(Minga.Services.Independent, MingaAgent.SessionCatalog)
+
+    assert MingaAgent.SessionCatalog.version(dir) == nil
+
+    assert {:ok, sub, {epoch1, 1, entries1}} =
+             RemoteAPI.subscribe_catalog(self(),
+               config_dir: dir,
+               last_epoch: old_epoch,
+               last_rev: old_rev
+             )
+
+    on_exit(fn -> RemoteAPI.unsubscribe_catalog(sub) end)
+    assert epoch1 != old_epoch
+    assert Enum.any?(entries1, &(&1.id == session_id and &1.title == "Persisted across restart"))
+
+    assert :ok = Supervisor.terminate_child(Minga.Services.Independent, MingaAgent.SessionCatalog)
+
+    assert {:ok, _pid} =
+             Supervisor.restart_child(Minga.Services.Independent, MingaAgent.SessionCatalog)
+
+    assert MingaAgent.SessionCatalog.version(dir) == nil
+    assert {:ok, {epoch2, 1, entries2}} = RemoteAPI.resync_catalog(sub)
+    assert epoch2 != epoch1
+    assert Enum.any?(entries2, &(&1.id == session_id and &1.title == "Persisted across restart"))
+  end
 end

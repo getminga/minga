@@ -109,20 +109,43 @@ defmodule MingaAgent.RemoteAPI.CatalogSubscriberTest do
       refute_receive {:remote_catalog_delta, _, _}, 50
     end
 
-    test "returns nil before first publish and pushes snapshot once catalog publishes", %{
+    test "returns nil while catalog is unavailable and pushes snapshot once catalog publishes", %{
       dir: dir,
       sessions_dir: sessions_dir
     } do
-      cat = start_isolated_catalog()
+      id = System.unique_integer([:positive])
+      name = :"catalog_delayed_#{id}"
+      events = :"catalog_delayed_events_#{id}"
+      start_supervised!({Events, name: events}, id: {:delayed_events, id})
+      cat = %{name: name, events: events, opts: [server: name, table: name]}
 
       assert {:ok, %{ref: ref} = sub, nil} = subscribe(dir, cat)
       on_exit(fn -> RemoteAPI.unsubscribe_catalog(sub) end)
+
+      start_supervised!(
+        {SessionCatalog, [name: name, events_registry: events, default_dirs: []]},
+        id: {:delayed_catalog, id}
+      )
 
       s1 = meta("s1")
       notify_upsert(sessions_dir, cat, s1)
 
       assert_receive {:remote_catalog_snapshot, ^ref, {epoch, 1, [^s1]}}
       assert is_integer(epoch) and epoch > 0
+      assert :ok = RemoteAPI.ack_catalog(sub, epoch, 1)
+    end
+
+    test "reconciles an unpublished empty directory to {epoch, 0, []} and streams the first save",
+         %{dir: dir, sessions_dir: sessions_dir} do
+      cat = start_isolated_catalog()
+
+      assert {:ok, %{ref: ref} = sub, {epoch, 0, []}} = subscribe(dir, cat)
+      on_exit(fn -> RemoteAPI.unsubscribe_catalog(sub) end)
+
+      s1 = meta("s1")
+      notify_upsert(sessions_dir, cat, s1)
+
+      assert_receive {:remote_catalog_delta, ^ref, {^epoch, 1, [^s1], []}}
       assert :ok = RemoteAPI.ack_catalog(sub, epoch, 1)
     end
 
@@ -140,7 +163,7 @@ defmodule MingaAgent.RemoteAPI.CatalogSubscriberTest do
 
     test "rejects ack and resync calls with a mismatched subscription ref", %{dir: dir} do
       cat = start_isolated_catalog()
-      assert {:ok, sub, nil} = subscribe(dir, cat)
+      assert {:ok, sub, {_epoch, 0, []}} = subscribe(dir, cat)
       on_exit(fn -> RemoteAPI.unsubscribe_catalog(sub) end)
 
       wrong = %{pid: sub.pid, ref: make_ref()}
@@ -527,7 +550,7 @@ defmodule MingaAgent.RemoteAPI.CatalogSubscriberTest do
           end
         end)
 
-      assert {:ok, sub, nil} =
+      assert {:ok, sub, {_epoch, 0, []}} =
                RemoteAPI.subscribe_catalog(client_pid,
                  config_dir: dir,
                  events_registry: cat.events,
@@ -542,11 +565,56 @@ defmodule MingaAgent.RemoteAPI.CatalogSubscriberTest do
       assert Registry.lookup(cat.events, :session_catalog_changed) == []
       assert {:error, :not_found} = RemoteAPI.ack_catalog(sub, 1, 0)
 
-      assert {:ok, sub2, nil} = subscribe(dir, cat)
+      assert {:ok, sub2, {_epoch2, 0, []}} = subscribe(dir, cat)
       relay_mon2 = Process.monitor(sub2.pid)
       assert :ok = RemoteAPI.unsubscribe_catalog(sub2)
       assert_receive {:DOWN, ^relay_mon2, :process, _pid, :normal}
       assert Registry.lookup(cat.events, :session_catalog_changed) == []
+    end
+
+    test "reconciles a persisted cold config_dir on reconnect and resync without a subsequent mutation",
+         %{dir: dir, sessions_dir: sessions_dir} do
+      s1 = meta("s1", title: "Persisted")
+      touch_file(sessions_dir, "s1")
+
+      read_entry = fn path, _mtime ->
+        if Path.basename(path) == "s1.json", do: {s1, {:conversation, s1}}, else: {nil, nil}
+      end
+
+      cat = start_isolated_catalog(read_entry: read_entry)
+
+      assert {:ok, sub, {epoch, 1, [^s1]}} =
+               subscribe(dir, cat, last_epoch: 123, last_rev: 9)
+
+      on_exit(fn -> RemoteAPI.unsubscribe_catalog(sub) end)
+      assert is_integer(epoch) and epoch > 0
+
+      refute_receive {:remote_catalog_snapshot, _, _}, 50
+      refute_receive {:remote_catalog_delta, _, _}, 50
+
+      cat_name = :"catalog_resync_cold_#{System.unique_integer([:positive])}"
+      events = :"catalog_resync_cold_events_#{System.unique_integer([:positive])}"
+      start_supervised!({Events, name: events}, id: :resync_cold_events)
+
+      child_spec =
+        {SessionCatalog,
+         [name: cat_name, events_registry: events, default_dirs: [], read_entry: read_entry]}
+
+      sup =
+        start_supervised!(%{
+          id: :resync_cold_sup,
+          start: {Supervisor, :start_link, [[child_spec], [strategy: :one_for_one]]}
+        })
+
+      cold_cat = %{name: cat_name, events: events, opts: [server: cat_name, table: cat_name]}
+      assert {:ok, sub2, {epoch1, 1, [^s1]}} = subscribe(dir, cold_cat)
+      on_exit(fn -> RemoteAPI.unsubscribe_catalog(sub2) end)
+
+      assert :ok = Supervisor.terminate_child(sup, SessionCatalog)
+      assert {:ok, _pid} = Supervisor.restart_child(sup, SessionCatalog)
+
+      assert {:ok, {epoch2, 1, [^s1]}} = RemoteAPI.resync_catalog(sub2)
+      assert epoch2 != epoch1
     end
   end
 end
