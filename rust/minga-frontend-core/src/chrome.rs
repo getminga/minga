@@ -21,8 +21,9 @@ use minga_wire::generated::enums::{
     StructuredListSurface,
 };
 use minga_wire::generated::messages::{
-    GuiActMenu, GuiAgentChatPaneTarget, GuiAgentQueue, GuiCompletion, GuiExtensionOverlay,
-    GuiFocusOwner, GuiGutter, GuiGutterSep, GuiGutterWindow, GuiNewProjectModal, GuiOnboarding,
+    AssetPut, AssetRelease, GuiActMenu, GuiAgentChatPaneTarget, GuiAgentQueue, GuiCompletion,
+    GuiExtensionOverlay, GuiFocusOwner, GuiGutter, GuiGutterSep, GuiGutterWindow,
+    GuiInlineObjectAssets, GuiInlineObjectPreview, GuiNewProjectModal, GuiOnboarding,
     GuiPickerEmpty, GuiPickerHeader, GuiPickerLoadStatus, GuiPickerQuery, GuiSearchState,
     GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer, GuiWhichKeyPanel,
     GuiWindowContentAccessibility, GutterDiagnosticMark, GutterEntry, GutterReviewMark, KeyHint,
@@ -283,6 +284,14 @@ pub enum Effect {
     FileLocation(GuiFileLocationAction),
     /// `gui_drop_result`: the BEAM's answer to a `drop_files` action. The announcement is display text, held as sent.
     DropResult(GuiDropResult),
+    /// `asset_put`: one chunk of a content-addressed binary asset (#5298).
+    AssetPut(AssetPut),
+    /// `asset_release`: release a content-addressed binary asset from frontend caches (#5298).
+    AssetRelease(AssetRelease),
+    /// `gui_inline_object_assets`: binds inline objects in one window to their asset hashes and metadata (#5298, #5299).
+    InlineObjectAssets(GuiInlineObjectAssets),
+    /// `gui_inline_object_preview`: opens (object_id > 0, with focus) or dismisses (object_id == 0) an inline object preview popover (#5298).
+    InlineObjectPreview(GuiInlineObjectPreview),
 }
 
 /// What a frame leaves: its chrome, and the effects to run once it is published.
@@ -1575,6 +1584,10 @@ pub fn effect_of(command: &Command) -> Option<Effect> {
         Command::GuiRequest(request) => Effect::FileDialog(request.clone()),
         Command::GuiFileLocationAction(action) => Effect::FileLocation(action.clone()),
         Command::GuiDropResult(result) => Effect::DropResult(result.clone()),
+        Command::AssetPut(chunk) => Effect::AssetPut(chunk.clone()),
+        Command::AssetRelease(release) => Effect::AssetRelease(release.clone()),
+        Command::GuiInlineObjectAssets(assets) => Effect::InlineObjectAssets(assets.clone()),
+        Command::GuiInlineObjectPreview(preview) => Effect::InlineObjectPreview(preview.clone()),
         _ => return None,
     };
     Some(effect)

@@ -238,7 +238,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     labels = image_labels(model)
 
     # The notice after an attach ("Attached …") is part of these states; a refusal is not.
-    Model.open?(model, :agent_chat) and labels != [] and
+    Model.open?(model, :agent_chat) and not Model.open?(model, :picker) and labels != [] and
       not String.starts_with?(model.echo || "", "Not ") and
       (mode == :any or model.mode == mode) and
       case draft do
@@ -652,7 +652,27 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       Entry.frontend("minga.composer.image.drag.transcript", "minga.composer.image.draft"),
       Entry.frontend("minga.composer.image.drag.composer", "minga.composer.image.draft"),
       Entry.frontend("minga.composer.image.drag.refused", "minga.composer.image.draft"),
-      Entry.frontend("minga.composer.image.drag.mixed", "minga.composer.image.draft")
+      Entry.frontend("minga.composer.image.drag.mixed", "minga.composer.image.draft"),
+      Entry.frontend("minga.composer.image.thumbnail", "minga.composer.image.draft"),
+      Entry.frontend("minga.composer.image.preview.hover", "minga.composer.image.draft"),
+      Entry.frontend("minga.composer.image.preview.keyboard", "minga.composer.image.cursor"),
+      Entry.built("minga.composer.image.attachments_list",
+        start: [conversation: image_conversation(@image_draft)],
+        reach: "esc SPC a x l",
+        recognize: &image_attachments_list?/1,
+        checks: [
+          Check.new(
+            "draft attachments picker lists each attached image with its number",
+            fn model ->
+              assert model.picker_title == "Draft attachments"
+              assert_focus(model, :picker)
+              labels = Enum.map(model.ui.picker.items, & &1.label)
+              assert Enum.any?(labels, &(&1 =~ "Image 1" and &1 =~ "before.png"))
+              assert Enum.any?(labels, &(&1 =~ "Image 2" and &1 =~ "after.png"))
+            end
+          )
+        ]
+      )
     ]
   end
 
@@ -1956,12 +1976,25 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     model
   end
 
+  @spec image_attachments_list?(Model.t()) :: boolean()
+  defp image_attachments_list?(
+         %Model{
+           picker_title: "Draft attachments",
+           focus: %{surface: :picker}
+         } = model
+       ),
+       do: Model.open?(model, :agent_chat)
+
+  defp image_attachments_list?(%Model{}), do: false
+
   @spec new_task_context?(Model.t()) :: boolean()
-  defp new_task_context?(%Model{
-         picker_title: "Draft attachments",
-         focus: %{surface: :picker}
-       }),
-       do: true
+  defp new_task_context?(
+         %Model{
+           picker_title: "Draft attachments",
+           focus: %{surface: :picker}
+         } = model
+       ),
+       do: not Model.open?(model, :agent_chat)
 
   defp new_task_context?(%Model{}), do: false
 

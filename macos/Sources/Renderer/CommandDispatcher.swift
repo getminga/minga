@@ -72,6 +72,8 @@ package enum ApplicationCommitEffect: Equatable {
     case nativeFileLocationAction(NativeFileLocationAction)
     /// The BEAM's answer to a drop: the editor announces it and flashes a refusal it did not foresee.
     case dropResult(DropResult)
+    /// Opens (objectID > 0, focused) or dismisses (objectID == 0) an inline object preview popover.
+    case inlineObjectPreview(windowID: UInt16, objectID: UInt32)
     /// How many tasks need you changed; the app shows it on the Dock badge while it is in the background.
     case needsYouCountChanged(Int)
 }
@@ -948,6 +950,31 @@ package final class CommandDispatcher {
         case .dropResult(let dropID, let outcome, let announcement):
             guard let outcome = DropResult.Outcome(rawValue: outcome) else { return }
             applicationEffectSink(.dropResult(DropResult(dropID: dropID, outcome: outcome, announcement: announcement)))
+        case .assetPut(let sha256, let totalBytes, let offset, let mediaType, let data):
+            guiState.assetThumbnailCache.putChunk(
+                sha256: sha256,
+                totalBytes: totalBytes,
+                offset: offset,
+                mediaType: mediaType,
+                data: data
+            )
+        case .assetRelease(let sha256):
+            guiState.assetThumbnailCache.release(sha256: sha256)
+        case .inlineObjectAssets(let windowID, let entries):
+            guiState.assetThumbnailCache.setBindings(
+                windowID: windowID,
+                entries: entries.map {
+                    InlineObjectAssetMetadata(
+                        objectID: $0.objectID,
+                        sha256: $0.sha256,
+                        mediaType: $0.mediaType,
+                        byteSize: $0.byteSize,
+                        filename: $0.filename
+                    )
+                }
+            )
+        case .inlineObjectPreview(let windowID, let objectID):
+            applicationEffectSink(.inlineObjectPreview(windowID: windowID, objectID: objectID))
         }
     }
 

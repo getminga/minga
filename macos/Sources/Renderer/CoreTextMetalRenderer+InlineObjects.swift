@@ -134,7 +134,17 @@ extension CoreTextMetalRenderer {
                 onCursor ? .photoOnCursor : .photo
             }
             let iconInk = onCursor ? defaultBgRGB : hovered ? labelRGB : mutedRGB
-            if let entry = wcr.renderInlineObjectIcon(
+            let thumbnailEntry: AtlasEntry? = if !hovered,
+                                                 let meta = assetThumbnailCache?.metadata(windowID: pass.windowID, objectID: object.objectId),
+                                                 let decoded = assetThumbnailCache?.image(forSHA256: meta.sha256) {
+                wcr.renderInlineObjectThumbnail(
+                    decoded.thumbnail, sha256: meta.sha256, objectId: object.objectId,
+                    width: iconWidth, windowId: pass.windowID, atlas: atlas, metrics: &frameMetrics
+                )
+            } else {
+                nil
+            }
+            if let entry = thumbnailEntry ?? wcr.renderInlineObjectIcon(
                 icon, ink: iconInk, backdrop: defaultBgRGB, width: iconWidth, windowId: pass.windowID,
                 atlas: atlas, metrics: &frameMetrics
             ), let line = Self.clippedLineInstance(

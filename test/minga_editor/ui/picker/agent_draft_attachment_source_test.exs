@@ -27,8 +27,8 @@ defmodule MingaEditor.UI.Picker.AgentDraftAttachmentSourceTest do
 
     images =
       DraftImages.new()
-      |> DraftImages.put(1, make_image(1, "first.png", 421_888))
-      |> DraftImages.put(2, make_image(2, "second.png", 292_864))
+      |> DraftImages.put(1, make_image(1, "/some/dir/first.png", 421_888))
+      |> DraftImages.put(2, make_image(2, "/some/dir/second.png", 292_864))
 
     ui = %UIState{} |> put_in([Access.key!(:panel), Access.key!(:prompt_buffer)], buffer)
     ui = put_in(ui, [Access.key!(:panel), Access.key!(:draft_images)], images)

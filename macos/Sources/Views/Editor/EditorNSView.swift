@@ -466,6 +466,10 @@ package final class EditorNSView: MTKView {
     required init(coder: NSCoder) { fatalError("Not implemented") }
 
     isolated deinit {
+        inlineObjectState.previewTimer?.cancel()
+        if let monitor = inlineObjectState.previewKeyMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
         redrawDisplayLink?.invalidate()
         if case .retry(let task) = redrawWakeup { task.cancel() }
         presentationObservationTask?.cancel()
@@ -491,6 +495,7 @@ package final class EditorNSView: MTKView {
         foldTransition = nil
         // A pushed pointing hand must not outlive the window it was pushed for.
         setFoldCapsuleHover(nil)
+        dismissInlineObjectPreview()
         scrollerStyleTask?.cancel()
         scrollerStyleTask = nil
         scrollIndicatorDragOffset = nil

@@ -1915,6 +1915,50 @@ fn ffi_effect(effect: Effect) -> MingaCoreEffect {
             ),
             ..MingaCoreEffect::default()
         },
+        Effect::AssetPut(chunk) => MingaCoreEffect {
+            kind: 18,
+            u32_arg: chunk.total_bytes,
+            u32_aux: chunk.offset,
+            text_buf: into_byte_buffer(chunk.sha256.clone()),
+            detail_buf: into_byte_buffer(chunk.media_type.clone()),
+            payload_buf: into_byte_buffer(chunk.data.clone()),
+            ..MingaCoreEffect::default()
+        },
+        Effect::AssetRelease(release) => MingaCoreEffect {
+            kind: 19,
+            text_buf: into_byte_buffer(release.sha256.clone()),
+            ..MingaCoreEffect::default()
+        },
+        Effect::InlineObjectAssets(assets) => {
+            let mut out = Vec::new();
+            let count = u16::try_from(assets.entries.len()).unwrap_or(u16::MAX);
+            out.extend_from_slice(&count.to_be_bytes());
+            for entry in assets.entries.iter().take(usize::from(count)) {
+                out.extend_from_slice(&entry.object_id.to_be_bytes());
+                out.extend_from_slice(&entry.byte_size.to_be_bytes());
+                let sha_len = u16::try_from(entry.sha256.len()).unwrap_or(0);
+                out.extend_from_slice(&sha_len.to_be_bytes());
+                out.extend_from_slice(&entry.sha256[..usize::from(sha_len)]);
+                let media_len = u16::try_from(entry.media_type.len()).unwrap_or(0);
+                out.extend_from_slice(&media_len.to_be_bytes());
+                out.extend_from_slice(&entry.media_type[..usize::from(media_len)]);
+                let name_len = u16::try_from(entry.filename.len()).unwrap_or(0);
+                out.extend_from_slice(&name_len.to_be_bytes());
+                out.extend_from_slice(&entry.filename[..usize::from(name_len)]);
+            }
+            MingaCoreEffect {
+                kind: 20,
+                u32_arg: u32::from(assets.window_id),
+                payload_buf: into_byte_buffer(out),
+                ..MingaCoreEffect::default()
+            }
+        }
+        Effect::InlineObjectPreview(preview) => MingaCoreEffect {
+            kind: 21,
+            u32_arg: u32::from(preview.window_id),
+            u32_aux: preview.object_id,
+            ..MingaCoreEffect::default()
+        },
     }
 }
 

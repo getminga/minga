@@ -80,6 +80,7 @@ extension EditorNSView {
     }
 
     package override func keyDown(with event: NSEvent) {
+        dismissInlineObjectPreview()
         // A key acts on the layout the BEAM committed, so a fold in motion shows its final state first, as in the terminal.
         endFoldTransition()
         resetCursorBlink()

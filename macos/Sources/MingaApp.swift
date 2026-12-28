@@ -884,6 +884,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         )
         disp.fontManager = fm
+        ctRenderer.assetThumbnailCache = appState.gui.assetThumbnailCache
+        appState.gui.assetThumbnailCache.onThumbnailReady = { [weak self] in
+            self?.editorNSView?.invalidateLocalPresentation()
+        }
         disp.onOperationNativeResult = { [weak self] result in
             self?.encoder?.send(.operationNativeResult(result))
         }
@@ -1150,6 +1154,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             editorNSView?.setAgentChatVisible(visible)
         case .dropResult(let result):
             editorNSView?.dropDidFinish(result)
+        case .inlineObjectPreview(let windowID, let objectID):
+            if objectID == 0 {
+                editorNSView?.dismissInlineObjectPreview()
+            } else {
+                editorNSView?.showInlineObjectPreview(windowID: windowID, objectID: objectID, focused: true)
+            }
         }
     }
 

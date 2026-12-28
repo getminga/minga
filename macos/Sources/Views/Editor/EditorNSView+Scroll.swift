@@ -389,6 +389,7 @@ extension EditorNSView {
     }
 
     package override func scrollWheel(with event: NSEvent) {
+        dismissInlineObjectPreview()
         // Dropped during a live resize like the left-mouse family (see mouseDown): a wheel
         // event mid-resize would hit-test in-flux geometry and re-establish the scroll
         // offset the resize discard just cleared.
