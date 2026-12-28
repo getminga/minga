@@ -43,7 +43,7 @@ defmodule MingaEditor.RenderModel.UI.Builder do
   @doc "Builds the UI render model using `ctx.surface_cache` to skip unchanged Category 2 builds and returns `{ui, updated_cache}`."
   @spec build_ui_cached(Context.t(), StatusBarData.t() | nil, term()) ::
           {RenderModel.UI.t(), SurfaceCache.t()}
-  def build_ui_cached(%Context{} = ctx, status_bar_data \\ nil, minibuffer_data \\ nil) do
+  def build_ui_cached(%Context{} = ctx, status_bar_data, minibuffer_data) do
     sb_data = status_bar_data || ctx.intent.frame.status_bar_data
     cache = ctx.surface_cache
 

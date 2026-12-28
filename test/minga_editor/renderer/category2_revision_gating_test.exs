@@ -94,12 +94,12 @@ defmodule MingaEditor.Renderer.Category2RevisionGatingTest do
       slice = ctx.intent.frame.sessions_sidebar_slice
       assert %{visible?: true} = slice
 
-      {ui1, cache1} = MingaEditor.RenderModel.UI.Builder.build_ui_cached(ctx)
+      {ui1, cache1} = MingaEditor.RenderModel.UI.Builder.build_ui_cached(ctx, nil, nil)
       assert map_size(cache1.entries) > 0
 
       # Second frame with identical slice (simulating typing into an active buffer or chat) hits SurfaceCache.
       ctx2 = %{ctx | surface_cache: cache1}
-      {ui2, cache2} = MingaEditor.RenderModel.UI.Builder.build_ui_cached(ctx2)
+      {ui2, cache2} = MingaEditor.RenderModel.UI.Builder.build_ui_cached(ctx2, nil, nil)
 
       assert cache2 == cache1
       sid = SessionsSidebarBuilder.instance_id()

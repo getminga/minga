@@ -19,7 +19,7 @@ defmodule MingaEditor.RenderModel.Builder do
   @doc "Builds the top-level `Minga.RenderModel`, returning the updated `SurfaceCache`."
   @spec build_cached(ComposedFrame.t(), Context.t(), Chrome.t() | nil) ::
           {RenderModel.t(), MingaEditor.Renderer.SurfaceCache.t()}
-  def build_cached(%ComposedFrame{} = frame, %Context{} = ctx, chrome \\ nil) do
+  def build_cached(%ComposedFrame{} = frame, %Context{} = ctx, chrome) do
     status_bar_data = chrome && chrome.status_bar_data
     minibuffer_data = chrome && chrome.minibuffer_data
 
