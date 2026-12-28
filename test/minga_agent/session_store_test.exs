@@ -1185,17 +1185,20 @@ defmodule MingaAgent.SessionStoreTest do
 
   # ── Save/Load round-trip ───────────────────────────────────────────────────
 
-  test "v6 persists every terminal outcome and known reason without losing output or identity",
+  test "v6 preserves terminal statuses, reasons, retained output, and message identity",
        %{tmp_dir: dir} do
     {:ok, range} = Range.new(:full, :bytes, 0, 5, 5)
     {:ok, output} = Output.new("bytes", :complete, range)
+    {:ok, prefix} = Range.new(:captured_prefix, :bytes, 0, 7, :unknown)
+    {:ok, incomplete} = Output.new("partial", {:incomplete, :interrupted}, prefix)
 
     operations = [
       &ToolCall.complete(&1, "bytes", output),
-      &ToolCall.error(&1, "bytes", output),
+      &ToolCall.error(&1, "partial [truncated]", incomplete),
       &ToolCall.deny(&1, "bytes", output),
       &ToolCall.cancel(&1, "bytes", output),
-      &ToolCall.expire_approval(&1, "bytes", output)
+      &ToolCall.expire_approval(&1, "bytes", output),
+      &ToolCall.refuse_without_folder(&1, "No working folder", nil, "inspect")
     ]
 
     calls =
@@ -1212,7 +1215,7 @@ defmodule MingaAgent.SessionStoreTest do
     data = %{
       sample_data("outcomes-v6")
       | messages: messages,
-        message_ids: [1, 2, 3, 4, 5],
+        message_ids: [1, 2, 3, 4, 5, 6],
         pinned_ids: MapSet.new([3])
     }
 
@@ -1221,15 +1224,11 @@ defmodule MingaAgent.SessionStoreTest do
     assert loaded.message_ids == data.message_ids
     assert loaded.pinned_ids == data.pinned_ids
 
-    for {{:tool_call, actual}, expected} <- Enum.zip(loaded.messages, calls) do
-      assert actual.status == expected.status
-      assert actual.terminal_reason == expected.terminal_reason
-      assert actual.result == expected.result
-      assert actual.output == expected.output
-      assert actual.duration_ms == expected.duration_ms
-      refute actual.collapsed
-      assert actual.started_at == nil
-    end
+    assert loaded.messages ==
+             Enum.map(calls, &{:tool_call, %{&1 | started_at: nil, started_at_unix_ms: nil}})
+
+    digest = Reference.digest("")
+    assert %{"version" => 6, "artifact_generation" => ^digest} = read_saved_record(dir, data.id)
   end
 
   test "v5 keeps legacy error truth and retained-output and generation validation",
@@ -1568,63 +1567,32 @@ defmodule MingaAgent.SessionStoreTest do
       end
     end
 
-    test "old notebook tool results remain readable as conversation history", %{tmp_dir: dir} do
+    test "v2 retains readable notebook history and rejects unknown message types or statuses", %{
+      tmp_dir: dir
+    } do
       id = "old-notebook"
+      path = fixture_path(dir, id)
 
       tool =
         legacy_tool_message(id, "complete", "Historical notes")
         |> Map.put("name", "notebook_read")
 
       record = %{version_two_record(id) | "messages" => [tool], "message_ids" => [41]}
-      File.write!(fixture_path(dir, id), JSON.encode!(record))
+      File.write!(path, JSON.encode!(record))
 
       assert {:ok,
               %{
                 messages: [{:tool_call, %{name: "notebook_read", result: "Historical notes"}}],
                 message_ids: [41]
               }} = SessionStore.load(id, dir)
-    end
 
-    test "round-trips complete and incomplete typed output without reclassifying legacy text", %{
-      tmp_dir: dir
-    } do
-      {:ok, complete_range} = Range.new(:full, :bytes, 0, 4, 4)
-      {:ok, complete_output} = Output.new("done", :complete, complete_range)
-      {:ok, incomplete_range} = Range.new(:captured_prefix, :bytes, 0, 7, :unknown)
+      for {key, value} <- [{"type", "other"}, {"status", "other"}] do
+        invalid = put_in(record, ["messages", Access.at(0), key], value)
+        File.write!(path, JSON.encode!(invalid))
 
-      {:ok, incomplete_output} =
-        Output.new("partial", {:incomplete, :interrupted}, incomplete_range)
-
-      complete_call =
-        ToolCall.new("complete-output", "read_file")
-        |> ToolCall.complete("done", complete_output)
-
-      incomplete_call =
-        ToolCall.new("incomplete-output", "shell")
-        |> ToolCall.error("partial [truncated]", incomplete_output)
-
-      data = %{
-        sample_data("typed-output-roundtrip")
-        | messages: [{:tool_call, complete_call}, {:tool_call, incomplete_call}],
-          message_ids: [1, 2],
-          pinned_ids: MapSet.new()
-      }
-
-      assert :ok = SessionStore.save(data, dir)
-      assert {:ok, loaded} = SessionStore.load(data.id, dir)
-
-      assert [
-               {:tool_call, %ToolCall{result: "done", output: ^complete_output}},
-               {:tool_call, %ToolCall{result: "partial [truncated]", output: ^incomplete_output}}
-             ] = loaded.messages
-
-      encoded =
-        Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")
-        |> File.read!()
-        |> JSON.decode!()
-
-      assert encoded["version"] == 6
-      assert encoded["artifact_generation"] == Reference.digest("")
+        assert SessionStore.load(id, dir) == {:error, :invalid_session_record},
+               "accepted a notebook row with #{key} set to #{value}"
+      end
     end
 
     test "rejects unknown legacy tool status instead of inventing a completion", %{tmp_dir: dir} do
@@ -1894,20 +1862,13 @@ defmodule MingaAgent.SessionStoreTest do
       id = "future-version"
       path = fixture_path(dir, id)
       record = version_six_record(id)
-      File.write!(path, JSON.encode!(record))
-      assert {:ok, _} = SessionStore.load(id, dir)
 
       File.write!(path, JSON.encode!(Map.put(record, "version", 99)))
       assert {:error, {:unknown_session_version, 99}} = SessionStore.load(id, dir)
 
       continuation = Map.put(record["continuation"], "version", 99)
-      record = %{record | "continuation" => continuation}
-      File.write!(path, JSON.encode!(record))
-
+      File.write!(path, JSON.encode!(%{record | "continuation" => continuation}))
       assert {:error, {:unknown_continuation_version, 99}} = SessionStore.load(id, dir)
-
-      File.write!(path, JSON.encode!(Map.delete(record, "message_ids")))
-      assert {:error, :invalid_session_record} = SessionStore.load(id, dir)
     end
 
     test "requires the saved record envelope but preserves absent and null memory", %{
@@ -1941,24 +1902,6 @@ defmodule MingaAgent.SessionStoreTest do
       File.write!(path, JSON.encode!(Map.put(record, "memory", nil)))
       assert {:ok, with_null_memory} = SessionStore.load(id, dir)
       assert Map.fetch(with_null_memory, :memory) == {:ok, nil}
-    end
-
-    test "rejects unknown version-two message types and tool statuses", %{tmp_dir: dir} do
-      id = "unknown-type-or-status"
-      path = fixture_path(dir, id)
-
-      record =
-        version_two_record(id)
-        |> Map.put("messages", [legacy_tool_message("call", "complete", "ok")])
-
-      File.write!(path, JSON.encode!(record))
-      assert {:ok, _} = SessionStore.load(id, dir)
-
-      for {key, value} <- [{"type", "other"}, {"status", "other"}] do
-        invalid = put_in(record, ["messages", Access.at(0), key], value)
-        File.write!(path, JSON.encode!(invalid))
-        assert {:error, :invalid_session_record} = SessionStore.load(id, dir)
-      end
     end
 
     test "malformed transcript projections return errors from both load paths", %{tmp_dir: dir} do
