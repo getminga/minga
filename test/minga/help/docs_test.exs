@@ -77,6 +77,19 @@ defmodule Minga.Help.DocsTest do
       refute content =~ "MingaEditor.UI.Picker.Source"
     end
 
+    test "starts extension command Help with the restart requirement and copyable example" do
+      assert {:ok, reference} = Reference.load()
+      assert {:ok, entry} = Reference.lookup(reference, "Minga.Extension.Editor.command/3")
+
+      content = Docs.format_reference(entry)
+
+      assert content =~
+               "Restart Minga to install or change extension code\n\nDeclares an editor command this extension provides.\n\n## Declare an extension command\n\n```elixir\ncommand :org_cycle_todo"
+
+      assert content =~ "```elixir\nMinga.Extension.Editor.command(name, description, opts)\n```"
+      assert content =~ "@spec command("
+    end
+
     test "both content arities lead to one page with both result shapes" do
       assert {:ok, reference} = Reference.load()
       assert {:ok, entry} = Reference.lookup(reference, "Minga.API.content/0")
