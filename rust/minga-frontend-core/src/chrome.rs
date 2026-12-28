@@ -691,6 +691,10 @@ impl Chrome {
         self.task_review.as_deref()
     }
 
+    pub fn task_review_arc(&self) -> Option<&Arc<GuiTaskReview>> {
+        self.task_review.as_ref()
+    }
+
     pub fn agent_queue(&self) -> Option<&GuiAgentQueue> {
         self.agent_queue.as_deref()
     }

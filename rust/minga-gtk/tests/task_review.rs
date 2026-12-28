@@ -1701,6 +1701,21 @@ fn child() {
         seq + 1,
     );
 
+    verify_task_review_skips_unchanged_rebuilds(
+        &window,
+        &editor,
+        &review_surface,
+        &sent,
+        &frappe.roles,
+        &latte.roles,
+        grid.cols,
+        grid.rows,
+        left_cols,
+        right_col,
+        right_cols,
+        &source_texts,
+    );
+
     window.destroy();
 }
 
@@ -2010,4 +2025,360 @@ fn verify_task_review_wheel_scroll(
     sent.borrow_mut().clear();
     assert!(!scroll_ctrl.emit_by_name::<bool>("scroll", &[&0.0_f64, &1.0_f64]));
     assert!(sent.borrow().is_empty());
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_task_review_skips_unchanged_rebuilds(
+    window: &gtk::Window,
+    editor: &Rc<EditorSurface>,
+    review_surface: &Rc<TaskReviewSurface>,
+    sent: &Rc<RefCell<Vec<Outbound>>>,
+    roles: &minga_gtk::style::RoleColors,
+    alt_roles: &minga_gtk::style::RoleColors,
+    _grid_cols: u16,
+    grid_rows: u16,
+    left_cols: u16,
+    right_col: u16,
+    right_cols: u16,
+    source_texts: &[String],
+) {
+    let review = build_decided_review(303, 3);
+    let review_texts: Vec<String> = review
+        .nodes
+        .iter()
+        .filter(|n| n.line < CHROME_FIRST)
+        .map(|n| {
+            n.fields
+                .iter()
+                .map(|f| String::from_utf8_lossy(&f.text).into_owned())
+                .collect::<Vec<_>>()
+                .concat()
+        })
+        .collect();
+    let review_rect = Rect {
+        row: 0,
+        col: 0,
+        width: left_cols,
+        height: grid_rows,
+    };
+    let source_rect = Rect {
+        row: 0,
+        col: right_col,
+        width: right_cols,
+        height: grid_rows,
+    };
+    let initial_scroll = GuiWindowContentScrollPresentation {
+        window_id: 7,
+        flags: 0,
+        anchor_top: 0,
+        anchor_left: 0,
+        anchor_visual_row_offset: 0,
+        visible_start_line: 0,
+        visible_end_line: review_texts.len() as u32,
+        overscan_start_line: 0,
+        overscan_end_line: review_texts.len() as u32,
+        content_epoch: 31,
+        layout_generation: 1,
+        scroll_seq: 0,
+        horizontal_pan_ack: 0,
+        horizontal_pan_limit: 0,
+        scroll_ack: 0,
+        authoritative_scroll_seq: 1,
+        fold_generation: 1,
+        buffer_sequence: 1,
+    };
+
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let mut seq = 1u32;
+    let present_both = |model: &Model, chrome: &Chrome| {
+        let p = Presented {
+            committed: model.committed(),
+            chrome,
+        };
+        editor.present(p);
+        review_surface.present(p);
+    };
+
+    apply_frame(
+        &mut model,
+        &mut chrome,
+        seq,
+        0,
+        vec![
+            theme_cmd_for(roles),
+            resident_window_command(1, source_rect.clone(), source_texts, None),
+            resident_window_command_with_scroll(
+                7,
+                review_rect.clone(),
+                &review_texts,
+                None,
+                Some(initial_scroll.clone()),
+            ),
+            Command::GuiFocusOwner(GuiFocusOwner {
+                responder: 0,
+                surface: 0,
+                window_id: 7,
+                generation: 1,
+            }),
+            Command::GuiTaskReview(review.clone()),
+        ],
+    );
+    present_both(&model, &chrome);
+    settle(window);
+
+    let header_initial = review_surface
+        .header_widget()
+        .first_child()
+        .expect("header child exists");
+    let body_initial = review_surface
+        .body_widget()
+        .first_child()
+        .expect("body child exists");
+    assert!(
+        review_surface
+            .pane_widget()
+            .has_css_class("minga-review-focused")
+    );
+
+    // 1. Delta frame touching only editor window 1 (omitting GuiTaskReview and window 7) must skip rebuilding both header and body.
+    let mut edited_source = source_texts.to_vec();
+    if let Some(first) = edited_source.first_mut() {
+        first.push_str(" // typed");
+    }
+    let prev = seq;
+    seq += 1;
+    apply_frame(
+        &mut model,
+        &mut chrome,
+        seq,
+        prev,
+        vec![resident_window_command(
+            1,
+            source_rect.clone(),
+            &edited_source,
+            None,
+        )],
+    );
+    present_both(&model, &chrome);
+    assert_eq!(
+        review_surface.header_widget().first_child().as_ref(),
+        Some(&header_initial),
+        "unchanged delta frame must skip rebuilding header_box"
+    );
+    assert_eq!(
+        review_surface.body_widget().first_child().as_ref(),
+        Some(&body_initial),
+        "unchanged delta frame must skip rebuilding body_box"
+    );
+
+    // 2. Delta frame advancing only scroll_ack must acknowledge the scroll without rebuilding header/body.
+    let ack_value = 500u32;
+    let mut ack_scroll = initial_scroll.clone();
+    ack_scroll.scroll_ack = ack_value;
+    let prev = seq;
+    seq += 1;
+    apply_frame(
+        &mut model,
+        &mut chrome,
+        seq,
+        prev,
+        vec![minga_reference::build::rows_delta(
+            Some(&minga_wire::generated::messages::GuiWindowRowsDeltaHeader {
+                window_id: 7,
+                content_epoch: 31,
+                flags: 0,
+                cursor_row: 0,
+                cursor_col: 0,
+                cursor_shape: 0,
+                scroll_left: 0,
+            }),
+            None,
+            Some(&minga_reference::build::SpliceList {
+                base_row_count: review_texts.len() as u32,
+                result_row_count: review_texts.len() as u32,
+                splices: Vec::new(),
+            }),
+            &Sections {
+                scroll_presentation: Some(ack_scroll),
+                ..Sections::default()
+            },
+        )],
+    );
+    present_both(&model, &chrome);
+    assert_eq!(
+        review_surface.header_widget().first_child().as_ref(),
+        Some(&header_initial),
+        "scroll_ack-only delta must skip rebuilding header_box"
+    );
+    assert_eq!(
+        review_surface.body_widget().first_child().as_ref(),
+        Some(&body_initial),
+        "scroll_ack-only delta must skip rebuilding body_box"
+    );
+    let scroll_ctrl = {
+        let controllers = review_surface.body_widget().observe_controllers();
+        (0..controllers.n_items())
+            .filter_map(|idx| {
+                controllers
+                    .item(idx)
+                    .and_then(|obj| obj.downcast::<gtk::EventControllerScroll>().ok())
+            })
+            .next()
+            .expect("EventControllerScroll attached")
+    };
+    sent.borrow_mut().clear();
+    assert!(scroll_ctrl.emit_by_name::<bool>("scroll", &[&0.0_f64, &1.0_f64]));
+    let acked_seq = sent
+        .borrow()
+        .iter()
+        .find_map(|m| match m {
+            Outbound::ScrollBatch(b) => Some(b.seq),
+            _ => None,
+        })
+        .expect("wheel emits scroll batch");
+    assert_eq!(acked_seq, ack_value + 1);
+
+    // 3. Focus change must update focus CSS classes and rebuild.
+    let prev = seq;
+    seq += 1;
+    apply_frame(
+        &mut model,
+        &mut chrome,
+        seq,
+        prev,
+        vec![Command::GuiFocusOwner(GuiFocusOwner {
+            responder: 0,
+            surface: 0,
+            window_id: 1,
+            generation: 2,
+        })],
+    );
+    present_both(&model, &chrome);
+    assert!(
+        review_surface
+            .pane_widget()
+            .has_css_class("minga-review-unfocused")
+    );
+    let header_unfocused = review_surface
+        .header_widget()
+        .first_child()
+        .expect("header rebuilt on focus change");
+    assert_ne!(header_unfocused, header_initial);
+
+    // 4. Metadata-only GuiTaskReview fold change (replace_nodes = 0) must rebuild.
+    let prev = seq;
+    seq += 1;
+    apply_frame(
+        &mut model,
+        &mut chrome,
+        seq,
+        prev,
+        vec![Command::GuiTaskReview(GuiTaskReview {
+            window_id: review.window_id,
+            generation: review.generation,
+            offer: review.offer,
+            selected_line: review.selected_line,
+            closed_groups: vec![TaskReviewFold { line: 0 }],
+            replace_nodes: 0,
+            nodes: Vec::new(),
+        })],
+    );
+    present_both(&model, &chrome);
+    let body_folded = review_surface
+        .body_widget()
+        .first_child()
+        .expect("body rebuilt on fold change");
+    assert_ne!(body_folded, body_initial);
+
+    // 5. Theme role change must rebuild.
+    let prev = seq;
+    seq += 1;
+    apply_frame(
+        &mut model,
+        &mut chrome,
+        seq,
+        prev,
+        vec![theme_cmd_for(alt_roles)],
+    );
+    present_both(&model, &chrome);
+    let header_themed = review_surface
+        .header_widget()
+        .first_child()
+        .expect("header rebuilt on theme change");
+    assert_ne!(header_themed, header_unfocused);
+
+    // 6. Backing window row content change must rebuild body.
+    let mut edited_review_texts = review_texts.clone();
+    if let Some(first) = edited_review_texts.first_mut() {
+        first.push_str(" (updated)");
+    }
+    let prev = seq;
+    seq += 1;
+    apply_frame(
+        &mut model,
+        &mut chrome,
+        seq,
+        prev,
+        vec![resident_window_command_with_scroll(
+            7,
+            review_rect.clone(),
+            &edited_review_texts,
+            None,
+            Some(initial_scroll.clone()),
+        )],
+    );
+    present_both(&model, &chrome);
+    let body_updated = review_surface
+        .body_widget()
+        .first_child()
+        .expect("body rebuilt on window content change");
+    assert_ne!(body_updated, body_folded);
+
+    // 7. Closing clears header/body and resets cached presentation so reopening rebuilds cleanly.
+    let prev = seq;
+    seq += 1;
+    apply_frame(
+        &mut model,
+        &mut chrome,
+        seq,
+        prev,
+        vec![Command::GuiTaskReview(GuiTaskReview {
+            window_id: 0,
+            generation: 0,
+            offer: 0,
+            selected_line: NO_SELECTION,
+            closed_groups: Vec::new(),
+            replace_nodes: 1,
+            nodes: Vec::new(),
+        })],
+    );
+    present_both(&model, &chrome);
+    assert!(!review_surface.is_open());
+    assert!(review_surface.header_widget().first_child().is_none());
+    assert!(review_surface.body_widget().first_child().is_none());
+
+    let prev = seq;
+    seq += 1;
+    apply_frame(
+        &mut model,
+        &mut chrome,
+        seq,
+        prev,
+        vec![
+            theme_cmd_for(roles),
+            resident_window_command_with_scroll(
+                7,
+                review_rect,
+                &review_texts,
+                None,
+                Some(initial_scroll),
+            ),
+            Command::GuiTaskReview(review),
+        ],
+    );
+    present_both(&model, &chrome);
+    assert!(review_surface.is_open());
+    assert!(review_surface.header_widget().first_child().is_some());
+    assert!(review_surface.body_widget().first_child().is_some());
 }
