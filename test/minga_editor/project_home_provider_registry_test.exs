@@ -1881,10 +1881,11 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
     )
 
+    # A start would send directly from the editor to this test before the state reply.
     waiting = editor_state(editor)
     assert waiting.workspace.launchpad.pending_submit?
     assert waiting.workspace.launchpad.composer_text == "Held first build draft"
-    refute_receive {:"$gen_call", _from, {:start_session, _}}, 50
+    refute_received {:"$gen_call", _from, {:start_session, _}}
 
     # Complete the held first :build: Home resolves the default selection and starts the session with it.
     expected_candidate = Launchpad.default_candidate(real_candidates)
@@ -2652,7 +2653,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       assert waiting.workspace.launchpad.pending_submit?
       assert Launchpad.discovery_loading?(waiting)
       assert waiting.conversations == %{}
-      refute_receive {:"$gen_call", _from, {:start_session, _}}, 50
+      refute_received {:"$gen_call", _from, {:start_session, _}}
 
       # Settle :codex with an inventory that does NOT offer gpt-5.4.
       inventory =
@@ -2677,7 +2678,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       refute settled.workspace.launchpad.pending_submit?
       assert settled.workspace.launchpad.composer_text == "Codex configured draft"
       assert settled.conversations == %{}
-      refute_receive {:"$gen_call", _from, {:start_session, _}}, 50
+      refute_received {:"$gen_call", _from, {:start_session, _}}
 
       assert {:ok, {:error, _reason}} =
                MingaAgent.ModelDiscovery.cached_shared_configured(configured_spec)
@@ -3214,8 +3215,8 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     Call.replace_state(editor.editor, &MingaEditor.Commands.Agent.new_agent_session/1)
 
-    refute_receive {:"$gen_call", _from, {:start_session, _}}, 50
     offline_state = editor_state(editor)
+    refute_received {:"$gen_call", _from, {:start_session, _}}
     assert offline_state.conversations == %{}
     assert offline_state.workspace.launchpad.model_choice == chosen_choice
     assert offline_state.shell_runtime.state.notice.message =~ "Sign in to Chosen NewChat Ext."
@@ -3556,8 +3557,8 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
     )
 
-    refute_receive {:"$gen_call", _from, {:start_session, _}}, 50
     settled = editor_state(editor)
+    refute_received {:"$gen_call", _from, {:start_session, _}}
     assert settled.workspace.launchpad.composer_text == "Keep explicit ext draft"
     assert settled.shell_runtime.state.notice.message =~ "Old Model was removed"
     assert {:picker, %{picker_ui: next_pui}} = settled.shell_runtime.state.modal
@@ -3724,8 +3725,8 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
     )
 
-    refute_receive {:"$gen_call", _from, {:start_session, _}}, 50
     settled = editor_state(editor)
+    refute_received {:"$gen_call", _from, {:start_session, _}}
     assert settled.workspace.launchpad.composer_text == "Keep contributed draft"
     assert settled.shell_runtime.state.notice.message =~ "Model A was removed"
     assert {:picker, %{picker_ui: next_pui}} = settled.shell_runtime.state.modal
