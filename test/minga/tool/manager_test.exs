@@ -240,5 +240,32 @@ defmodule Minga.Tool.ManagerTest do
     end
   end
 
+  describe "version/1 and single-writer protection" do
+    test "table is protected and exposes a fresh epoch on restart" do
+      id = System.unique_integer([:positive])
+      name = :"tool_mgr_ver_#{id}"
+      table = :"tool_mgr_tbl_#{id}"
+      dir = Path.join(System.tmp_dir!(), "minga_tool_ver_#{id}")
+      on_exit(fn -> File.rm_rf(dir) end)
+
+      {:ok, first} = Manager.start_link(name: name, table: table, tools_dir: dir)
+      assert :ets.info(table, :protection) == :protected
+      assert_raise ArgumentError, fn -> :ets.insert(table, {:rogue, :write}) end
+      assert {epoch1, 1} = Manager.version(table)
+      assert is_integer(epoch1) and epoch1 > 0
+
+      ref = Process.monitor(first)
+      GenServer.stop(first)
+      assert_receive {:DOWN, ^ref, :process, ^first, _reason}
+
+      {:ok, second} = Manager.start_link(name: name, table: table, tools_dir: dir)
+      on_exit(fn -> if Process.alive?(second), do: GenServer.stop(second) end)
+
+      assert {epoch2, 1} = Manager.version(table)
+      assert is_integer(epoch2) and epoch2 > 0
+      assert epoch2 != epoch1
+    end
+  end
+
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

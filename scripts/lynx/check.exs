@@ -32,7 +32,7 @@ root = Path.expand("../..", __DIR__)
 toolchain = root |> Path.join("lean-toolchain") |> File.read!() |> String.trim()
 
 Mix.install(
-  [{:lynx, github: "josevalim/lynx", ref: "97be49143f975f9c5b1373e5d5f8713972d9ab16"}],
+  [{:lynx, github: "josevalim/lynx", ref: "14ef2fe3769457aca44343ac759dc3e1776b8952"}],
   system_env: [{"ELAN_TOOLCHAIN", toolchain}]
 )
 

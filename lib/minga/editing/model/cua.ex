@@ -134,6 +134,8 @@ defmodule Minga.Editing.Model.CUA do
   @tab 0x09
   @home 0xF729
   @end_key 0xF72B
+  @page_up 0xF72C
+  @page_down 0xF72D
 
   @spec dispatch_key(t(), non_neg_integer(), non_neg_integer()) ::
           {[Minga.Editing.Model.command()], t()}
@@ -243,6 +245,12 @@ defmodule Minga.Editing.Model.CUA do
   defp dispatch_key(state, cp, _mods) when cp in [@end_key, 57_361],
     do: move(state, :line_end)
 
+  defp dispatch_key(state, cp, _mods) when cp in [@page_up, 57_362],
+    do: move(state, :page_up)
+
+  defp dispatch_key(state, cp, _mods) when cp in [@page_down, 57_363],
+    do: move(state, :page_down)
+
   # ── Editing keys ─────────────────────────────────────────────────────────
 
   # Backspace
@@ -258,11 +266,11 @@ defmodule Minga.Editing.Model.CUA do
 
   # Forward delete
   defp dispatch_key(%{selection: sel} = state, cp, _mods)
-       when cp in [@forward_delete, 57_349] and sel != nil do
+       when cp in [@forward_delete, 57_349, 57_376] and sel != nil do
     {[{:replace_selection, ""}], clear_selection(state)}
   end
 
-  defp dispatch_key(state, cp, _mods) when cp in [@forward_delete, 57_349],
+  defp dispatch_key(state, cp, _mods) when cp in [@forward_delete, 57_349, 57_376],
     do: {[:delete_at], state}
 
   # Enter

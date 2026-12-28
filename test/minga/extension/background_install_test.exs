@@ -504,6 +504,48 @@ defmodule Minga.Extension.BackgroundInstallTest do
     assert BackgroundInstall.reason_line(job) == "no matching version"
   end
 
+  test "exposes a protected ETS snapshot version that advances before broadcast and rotates epoch on restart",
+       %{registry: registry, bus: bus, tasks: tasks} do
+    name = :"bg_install_ver_#{System.unique_integer([:positive])}"
+
+    {:ok, first} =
+      BackgroundInstall.start_link(
+        name: name,
+        pending: [:minga_org],
+        registry: registry,
+        tasks: tasks,
+        events_registry: bus,
+        runner: scripted_runner(self())
+      )
+
+    assert :ets.info(name, :protection) == :protected
+    assert_raise ArgumentError, fn -> :ets.insert(name, {:rogue, :write}) end
+    assert_receive {:minga_event, :extension_install_changed, _event}
+    assert {epoch1, rev1} = BackgroundInstall.version(name)
+    assert is_integer(epoch1) and epoch1 > 0
+    assert rev1 > 1
+
+    ref = Process.monitor(first)
+    GenServer.stop(first)
+    assert_receive {:DOWN, ^ref, :process, ^first, _reason}
+
+    {:ok, second} =
+      BackgroundInstall.start_link(
+        name: name,
+        pending: [],
+        registry: registry,
+        tasks: tasks,
+        events_registry: bus,
+        runner: scripted_runner(self())
+      )
+
+    on_exit(fn -> if Process.alive?(second), do: GenServer.stop(second) end)
+
+    assert {epoch2, _rev2} = BackgroundInstall.version(name)
+    assert is_integer(epoch2) and epoch2 > 0
+    assert epoch2 != epoch1
+  end
+
   defp flush_events do
     receive do
       {:minga_event, :extension_install_changed, _event} -> flush_events()

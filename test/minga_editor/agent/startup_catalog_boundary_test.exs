@@ -5,6 +5,7 @@ defmodule MingaEditor.Agent.StartupCatalogBoundaryTest do
   alias LLMDB.Store
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Test.Call
+  alias Minga.Test.HandledObserver
   alias MingaAgent.ModelCatalog
   alias Minga.Test.TempDir
   alias MingaEditor.Agent.CatalogStartup
@@ -152,14 +153,23 @@ defmodule MingaEditor.Agent.StartupCatalogBoundaryTest do
 
   test "deferred conversations share a cold load but start only with their original source folder" do
     tasks = start_supervised!(Task.Supervisor)
-    hold_catalog_load(tasks)
+
+    # Only the preload test needs the packaged catalog. Here the deferred start consumes readiness.
+    hold_catalog_load(tasks, fn -> {:ok, :ready} end)
 
     pending = Enum.map([:unchanged, :symlink, :replaced], &defer_from_folder(&1, tasks))
 
     assert_receive {:catalog_loading, loader}
+
+    HandledObserver.await(ModelCatalog, fn
+      %{load: {_, waiters}} -> length(waiters) == length(pending)
+      _state -> false
+    end)
+
     send(loader, :finish_load)
 
     Enum.each(pending, &assert_folder_outcome/1)
+    refute_received {:catalog_loading, _other_loader}
   end
 
   @spec defer_from_folder(folder_change(), pid()) :: deferred_folder()
@@ -252,9 +262,10 @@ defmodule MingaEditor.Agent.StartupCatalogBoundaryTest do
     end
   end
 
-  @spec hold_catalog_load(pid()) :: :ok
-  defp hold_catalog_load(tasks) do
+  @spec hold_catalog_load(pid(), :packaged | (-> ModelCatalog.result())) :: :ok
+  defp hold_catalog_load(tasks, load \\ :packaged) do
     original = Call.state(ModelCatalog)
+    load = if load == :packaged, do: original.loader, else: load
     test = self()
     saved = Store.get()
     Store.clear!()
@@ -272,7 +283,7 @@ defmodule MingaEditor.Agent.StartupCatalogBoundaryTest do
       loader = fn ->
         send(test, {:catalog_loading, self()})
         receive do: (:finish_load -> :ok)
-        original.loader.()
+        load.()
       end
 
       %{state | loader: loader, task_supervisor: tasks}

@@ -7,7 +7,8 @@ defmodule MingaEditor.Input.CUA.SelectionEditTest do
         {"typing", ?猫, "猫"},
         {"Return", 13, "\r\n"},
         {"Backspace", 127, ""},
-        {"Delete", 0xF728, ""}
+        {"Delete", 0xF728, ""},
+        {"Forward Delete (57376)", 57_376, ""}
       ] do
     test "CUA #{label} replaces Select All as one undoable change" do
       original = "first\r\nβeta"

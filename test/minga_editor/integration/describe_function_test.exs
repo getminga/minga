@@ -41,8 +41,10 @@ defmodule MingaEditor.Integration.DescribeFunctionTest do
         assert [first, second] = Enum.map(@content_ids, &Map.fetch!(ids, &1))
         assert first != second
 
-        Call.replace_state(ctx.editor, &PickerUI.refresh_items/1)
-        assert content_offers(ctx) == {generation, ids}
+        for _ <- 1..2 do
+          Call.replace_state(ctx.editor, &PickerUI.refresh_items/1)
+          assert content_offers(ctx) == {generation, ids}
+        end
 
         send_gui_action_sync(ctx, {:picker_item_activate, generation, Map.fetch!(ids, id)})
         refute picker_open?(ctx)

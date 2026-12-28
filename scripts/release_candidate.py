@@ -311,9 +311,15 @@ def read_toolchains(path):
     return pins
 
 
-def read_source_pins(toolchains, runtime=None):
+def requires_source_runtime(context, otp_version):
+    # Earlier stable candidates used fixed runtime pins. Keep that contract for their immutable manifests.
+    return "coverage" in context or ("channel" not in context and tuple(map(int, otp_version.split("."))) >= (29, 2, 1))
+
+
+def read_source_pins(context, toolchains, runtime=None):
     pins = read_toolchains(toolchains)
-    if runtime is not None:
+    if requires_source_runtime(context, pins["otp"]):
+        require(runtime is not None, "missing exact source runtime pins")
         inputs = read_json(runtime)
         otp = inputs["otp"]
         require(otp["version"] == pins["otp"], "source runtime does not match the OTP pin")
@@ -342,17 +348,17 @@ def validate_build(build, context, filename, target, schema, pins):
         require(all(tools.get(key) == pins[key] for key in ("elixir", "otp", "native_zig")), "wrong pinned toolchain")
     else:
         require(all(tools.get(key) == pins[key] for key in TOOLCHAIN_KEYS.values()), "wrong pinned toolchain")
+    exact_runtime = "erts" in pins and schema in (MANIFEST_VERSION, QUALIFIED_ROLLING_MANIFEST_VERSION)
     if filename == "Minga.dmg":
         require(isinstance(tools.get("xcode"), str) and bool(tools["xcode"].strip()), "missing actual xcode version")
-        if schema == QUALIFIED_ROLLING_MANIFEST_VERSION:
+        if exact_runtime:
             require(tools["xcode"] == pins["xcode"], "wrong source Xcode pin")
     elif schema == 1:
         require(isinstance(tools.get("wrapper_zig"), str) and bool(tools["wrapper_zig"].strip()),
                 "missing actual wrapper_zig version")
     else:
         require("wrapper_zig" not in tools, "unexpected wrapper toolchain for native tarball")
-        python_pin, erts_pin = ((pins["python"], pins["erts"]) if schema == QUALIFIED_ROLLING_MANIFEST_VERSION
-                                else ("3.14.10", "17.1.2"))
+        python_pin, erts_pin = (pins["python"], pins["erts"]) if exact_runtime else ("3.14.10", "17.1.2")
         require(tools.get("python") == python_pin and tools.get("erts") == erts_pin, "wrong Python or ERTS pin")
         host = tools.get("host_erts_arch")
         require(isinstance(host, str) and host.startswith(target["arch"] + "-"), "wrong native host ERTS architecture")
@@ -468,8 +474,7 @@ def main(argv=None):
             args.receipt.unlink(missing_ok=True)
         context = validate_context(read_json(args.context))
         metadata = read_json(args.artifacts)
-        require("coverage" not in context or args.source_runtime_pins is not None, "missing exact source runtime pins")
-        pins = read_source_pins(args.source_tool_versions, args.source_runtime_pins if "coverage" in context else None)
+        pins = read_source_pins(context, args.source_tool_versions, args.source_runtime_pins)
         if args.command == "verify":
             receipt = verify(context, metadata, args.downloads, args.manifest_artifact_id, args.manifest_sha256, pins)
             write_json(args.receipt, receipt)
