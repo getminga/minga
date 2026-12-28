@@ -8,6 +8,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
   alias Minga.Project
   alias Minga.Project.MoveCoordinator
   alias Minga.Test.Call
+  alias Minga.UserPaths
   alias MingaAgent.Session
   alias MingaAgent.SessionManager
   alias MingaAgent.SessionManager.SessionRestartedEvent
@@ -2730,7 +2731,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert ProjectMove.pending_scratch_confirmations(superseded) == %{}
       assert ProjectMove.pending_tool_moves(superseded) == %{id_a => target_2}
       assert superseded.shell_runtime.state.notice.message =~ "Superseded"
-      assert superseded.shell_runtime.state.notice.message =~ Project.collapse_home(target_1)
+      assert superseded.shell_runtime.state.notice.message =~ UserPaths.collapse_home(target_1)
 
       # Returning to A does not show target_1; once A settles, target_2 prompts cleanly.
       returned_and_settled =
@@ -2820,12 +2821,12 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       stopped_a = ProjectMove.session_stopped(after_later_a, id_a)
 
       assert stopped_a.agent_connection.early_exit_scratch_checks == %{}
-      assert stopped_a.shell_runtime.state.notice.message =~ Project.collapse_home(target_a2)
+      assert stopped_a.shell_runtime.state.notice.message =~ UserPaths.collapse_home(target_a2)
       assert stopped_a.shell_runtime.state.notice.message =~ "the chat session ended"
 
       assert [card_a] = stopped_a.feedback.notifications.items
       assert card_a.repeat_count == 1
-      assert card_a.title =~ Project.collapse_home(target_a1)
+      assert card_a.title =~ UserPaths.collapse_home(target_a1)
       assert card_a.title =~ "were not moved"
 
       # 2. :unconfirmed early check (crash-reconcile across restart) superseded by a later approval.
@@ -2895,12 +2896,12 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       stopped_b = ProjectMove.session_stopped(after_later_b, id_b)
 
       assert stopped_b.agent_connection.early_exit_scratch_checks == %{}
-      assert stopped_b.shell_runtime.state.notice.message =~ Project.collapse_home(target_b2)
+      assert stopped_b.shell_runtime.state.notice.message =~ UserPaths.collapse_home(target_b2)
       assert stopped_b.shell_runtime.state.notice.message =~ "the chat session ended"
 
       assert [card_b] = stopped_b.feedback.notifications.items
       assert card_b.repeat_count == 1
-      assert card_b.title =~ Project.collapse_home(target_b1)
+      assert card_b.title =~ UserPaths.collapse_home(target_b1)
       assert card_b.title =~ "could not be confirmed"
     end
 
@@ -2957,7 +2958,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
 
       assert ProjectMove.pending_scratch_confirmations(submitted) == %{}
       assert submitted.shell_runtime.state.notice.message =~ "Superseded pending move to"
-      assert submitted.shell_runtime.state.notice.message =~ Project.collapse_home(target_1)
+      assert submitted.shell_runtime.state.notice.message =~ UserPaths.collapse_home(target_1)
       assert submitted.shell_runtime.state.notice.message =~ "scratch confirmation cleared"
 
       confirm_prompted = await_editor_move_event(submitted)
@@ -3083,7 +3084,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert [card_e] = exhausted.feedback.notifications.items
       assert card_e.repeat_count == 1
       assert card_e.title =~ "Could not confirm chat turn status"
-      assert card_e.title =~ Project.collapse_home(target_e)
+      assert card_e.title =~ UserPaths.collapse_home(target_e)
     end
 
     test "closing a chat pane retires its open MoveToProjectConfirm, rejects confirmation while closed, and restores it on reopen",
@@ -3273,7 +3274,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert [card] = stopped.feedback.notifications.items
       assert card.repeat_count == 1
       assert card.title =~ "Could not confirm scratch move to"
-      assert card.title =~ Project.collapse_home(target_a)
+      assert card.title =~ UserPaths.collapse_home(target_a)
       assert card.body =~ "the chat session ended"
 
       ui = MingaEditor.RenderModel.UI.NotificationsBuilder.build(stopped.feedback.notifications)
@@ -3431,14 +3432,14 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         )
 
       assert stopped_a.shell_runtime.state.notice.message ==
-               "Could not confirm move to #{Project.collapse_home(target_a)}: the chat session ended."
+               "Could not confirm move to #{UserPaths.collapse_home(target_a)}: the chat session ended."
 
       assert [%{title: stop_card_title, body: stop_card_body}] =
                MingaEditor.RenderModel.UI.NotificationsBuilder.build(
                  stopped_a.feedback.notifications
                ).items
 
-      assert stop_card_title == "Could not confirm move to #{Project.collapse_home(target_a)}"
+      assert stop_card_title == "Could not confirm move to #{UserPaths.collapse_home(target_a)}"
       assert stop_card_body == "the chat session ended."
       refute String.downcase(stop_card_title) =~ "scratch"
       refute String.downcase(stop_card_body) =~ "scratch"
@@ -3497,7 +3498,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       exhausted_b = dispatch_editor_event(after_worker_b, exhaust_event_b)
 
       assert exhausted_b.shell_runtime.state.notice.message =~
-               "Move to #{Project.collapse_home(target_b)} did not complete:"
+               "Move to #{UserPaths.collapse_home(target_b)} did not complete:"
 
       refute String.downcase(exhausted_b.shell_runtime.state.notice.message) =~ "scratch"
 
@@ -3506,7 +3507,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
                  exhausted_b.feedback.notifications
                ).items
 
-      assert exhaust_card_title == "Move to #{Project.collapse_home(target_b)} did not complete"
+      assert exhaust_card_title == "Move to #{UserPaths.collapse_home(target_b)} did not complete"
 
       assert exhaust_card_body ==
                "Could not confirm whether the chat finished moving (:killed). Check the current folder before retrying."
@@ -3571,7 +3572,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
                  stopped_1.feedback.notifications
                ).items
 
-      assert stop_card =~ Project.collapse_home(canon_1)
+      assert stop_card =~ UserPaths.collapse_home(canon_1)
 
       # Move 1's old worker finally succeeds: stop card retires and outcome is reported,
       # but recorded project stays at canon_2 rather than rolling back to canon_1.
@@ -3587,7 +3588,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
              ).items == []
 
       assert after_late_1.shell_runtime.state.notice.message ==
-               "Moved scratch files to #{Project.collapse_home(canon_1)}; chat remains in #{Project.collapse_home(canon_2)}."
+               "Moved scratch files to #{UserPaths.collapse_home(canon_1)}; chat remains in #{UserPaths.collapse_home(canon_2)}."
 
       refute after_late_1.shell_runtime.state.notice.message =~ "Moved chat"
     end
@@ -3618,7 +3619,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert {:ok, %{project_root: ^canon_a}} = Conversations.fetch(reconciled, id)
 
       assert reconciled.shell_runtime.state.notice.message ==
-               "Moved chat to #{Project.collapse_home(canon_a)}."
+               "Moved chat to #{UserPaths.collapse_home(canon_a)}."
 
       assert reconciled.agent_connection.scratch_transfer_watches == %{}
       refute Map.has_key?(reconciled.agent_connection.project_move_attempt_seqs, ref_a)
@@ -3737,15 +3738,15 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         case delivery do
           :success_before_read ->
             assert notice ==
-                     "Moved scratch files to #{Project.collapse_home(destination)}; chat remains in #{Project.collapse_home(replacement_root)}."
+                     "Moved scratch files to #{UserPaths.collapse_home(destination)}; chat remains in #{UserPaths.collapse_home(replacement_root)}."
 
             assert done.feedback.notifications.items == []
 
           _collision ->
             earlier_move =
-              "Earlier move to #{Project.collapse_home(destination)} could not move scratch files"
+              "Earlier move to #{UserPaths.collapse_home(destination)} could not move scratch files"
 
-            later_folder = "chat remains in #{Project.collapse_home(replacement_root)}"
+            later_folder = "chat remains in #{UserPaths.collapse_home(replacement_root)}"
             assert notice =~ earlier_move
             assert notice =~ later_folder
             assert [%{repeat_count: 1} = card] = done.feedback.notifications.items
@@ -3848,7 +3849,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert File.exists?(Path.join(dir_s, "proto.ex"))
 
       expected_msg =
-        "Earlier move attempt to #{Project.collapse_home(canon_a)} completed before restart, but scratch files were not moved and remain in Scratch; chat remains in #{Project.collapse_home(canon_b)}."
+        "Earlier move attempt to #{UserPaths.collapse_home(canon_a)} completed before restart, but scratch files were not moved and remain in Scratch; chat remains in #{UserPaths.collapse_home(canon_b)}."
 
       assert done.shell_runtime.state.notice.message == expected_msg
       refute done.shell_runtime.state.notice.message =~ "Moved chat"
@@ -3942,7 +3943,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert {:ok, %{project_root: ^canon_b1}} = Conversations.fetch(reconciled_1, id_1)
 
       assert reconciled_1.shell_runtime.state.notice.message ==
-               "Moved chat to #{Project.collapse_home(canon_b1)}."
+               "Moved chat to #{UserPaths.collapse_home(canon_b1)}."
 
       provisional_id_1 = "project_move:unresolved:#{id_1}:#{:erlang.ref_to_list(ref_1)}"
       refute Enum.any?(reconciled_1.feedback.notifications.items, &(&1.id == provisional_id_1))
@@ -3953,9 +3954,9 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
                ).items
 
       assert card_1.title =~
-               "Earlier move to #{Project.collapse_home(canon_a1)} could not move scratch files"
+               "Earlier move to #{UserPaths.collapse_home(canon_a1)} could not move scratch files"
 
-      assert card_1.title =~ "chat remains in #{Project.collapse_home(canon_b1)}"
+      assert card_1.title =~ "chat remains in #{UserPaths.collapse_home(canon_b1)}"
       refute card_1.title =~ "waiting to confirm chat folder"
 
       # 2. Stale folder reply with {:interrupted_prepare, ...} never claims "chat remains in ...".
@@ -3998,13 +3999,13 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
                ).items
 
       assert stale_card.title =~
-               "Could not move scratch files for #{Project.collapse_home(canon_a1)}"
+               "Could not move scratch files for #{UserPaths.collapse_home(canon_a1)}"
 
       assert stale_card.title =~ "chat folder could not be confirmed"
       refute stale_card.title =~ "chat remains in"
 
       assert interrupted_state.shell_runtime.state.notice.message ==
-               "Move to #{Project.collapse_home(canon_b1)} was interrupted when the chat session restarted."
+               "Move to #{UserPaths.collapse_home(canon_b1)} was interrupted when the chat session restarted."
 
       # 3. Exhaustion path with Move 2 {:retired_executing, ...} and Move 1 {:committed_with_error, _}.
       id_2 = "session-await-displace-exhaust-#{System.unique_integer([:positive])}"
@@ -4099,14 +4100,14 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
 
       assert Enum.any?(
                titles,
-               &(&1 =~ "Could not move scratch files for #{Project.collapse_home(canon_a2)}" and
+               &(&1 =~ "Could not move scratch files for #{UserPaths.collapse_home(canon_a2)}" and
                    &1 =~ "chat folder could not be confirmed")
              )
 
       assert Enum.any?(
                titles,
                &(&1 =~
-                   "Could not confirm whether chat moved to #{Project.collapse_home(canon_b2)}")
+                   "Could not confirm whether chat moved to #{UserPaths.collapse_home(canon_b2)}")
              )
 
       # 4. Exhaustion path with {:interrupted_prepare, ...} displacing {:awaiting_folder, ..., {:ok, _, true}}.
@@ -4179,10 +4180,10 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
                ).items
 
       assert ok_unconfirmed_card.title =~
-               "Moved scratch files to #{Project.collapse_home(canon_a3)}, but chat folder could not be confirmed."
+               "Moved scratch files to #{UserPaths.collapse_home(canon_a3)}, but chat folder could not be confirmed."
 
       assert exhausted_prep.shell_runtime.state.notice.message ==
-               "Move to #{Project.collapse_home(canon_b3)} was interrupted when the chat session restarted."
+               "Move to #{UserPaths.collapse_home(canon_b3)} was interrupted when the chat session restarted."
 
       # 5. Direct Move 2 completion to canon_b3 displacing awaiting_folder {:ok, false, true} for canon_a3
       #    retires Move 1's provisional card, prunes ref_5, and emits honest scratch-moved notice.
@@ -4200,7 +4201,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert {:ok, %{project_root: ^canon_b3}} = Conversations.fetch(direct_done, id_3)
 
       assert direct_done.shell_runtime.state.notice.message ==
-               "Moved scratch files to #{Project.collapse_home(canon_a3)}; chat remains in #{Project.collapse_home(canon_b3)}."
+               "Moved scratch files to #{UserPaths.collapse_home(canon_a3)}; chat remains in #{UserPaths.collapse_home(canon_b3)}."
     end
 
     test "requires replacement folder report after old session announces A before restart and resolves accurately when replacement reports B",
@@ -4277,7 +4278,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert resolved_1.feedback.notifications.items == []
 
       assert resolved_1.shell_runtime.state.notice.message ==
-               "Moved scratch files to #{Project.collapse_home(canon_a1)}; chat remains in #{Project.collapse_home(canon_b1)}."
+               "Moved scratch files to #{UserPaths.collapse_home(canon_a1)}; chat remains in #{UserPaths.collapse_home(canon_b1)}."
 
       # Ordering B: worker finishes BEFORE replacement returns {:unavailable, :none};
       # {:unavailable, :none} clears stale cached A without confirming, then replacement reports B.
@@ -4361,7 +4362,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert resolved_2.feedback.notifications.items == []
 
       assert resolved_2.shell_runtime.state.notice.message ==
-               "Moved scratch files to #{Project.collapse_home(canon_a2)}; chat remains in #{Project.collapse_home(canon_b2)}."
+               "Moved scratch files to #{UserPaths.collapse_home(canon_a2)}; chat remains in #{UserPaths.collapse_home(canon_b2)}."
 
       # Ordering C: {:committed_with_error, A, reason} arrives after old session announced A and
       # restarted to new_3 holding B. Early publish must emit a provisional card (published? = false),
@@ -4448,9 +4449,9 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert final_err_card_3.repeat_count == 1
 
       assert final_err_card_3.title =~
-               "Earlier move to #{Project.collapse_home(canon_a3)} could not move scratch files"
+               "Earlier move to #{UserPaths.collapse_home(canon_a3)} could not move scratch files"
 
-      assert final_err_card_3.title =~ "chat remains in #{Project.collapse_home(canon_b3)}"
+      assert final_err_card_3.title =~ "chat remains in #{UserPaths.collapse_home(canon_b3)}"
       refute final_err_card_3.title =~ "Moved chat"
       refute final_err_card_3.title =~ "waiting to confirm chat folder"
     end
@@ -4503,7 +4504,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       refute File.exists?(Path.join(canon_1, "proto.ex"))
 
       expected_msg_1 =
-        "Moved chat to #{Project.collapse_home(canon_1)}, but scratch files were not moved and remain in Scratch."
+        "Moved chat to #{UserPaths.collapse_home(canon_1)}, but scratch files were not moved and remain in Scratch."
 
       assert confirmed_1.shell_runtime.state.notice.message == expected_msg_1
 
@@ -4548,7 +4549,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert timed_out_2.agent_connection.early_exit_scratch_checks == %{}
 
       expected_msg_2 =
-        "Moved chat to #{Project.collapse_home(canon_2)}, but scratch files were not moved and remain in Scratch."
+        "Moved chat to #{UserPaths.collapse_home(canon_2)}, but scratch files were not moved and remain in Scratch."
 
       assert timed_out_2.shell_runtime.state.notice.message == expected_msg_2
       assert File.exists?(Path.join(scratch_2, "proto2.ex"))
@@ -4623,7 +4624,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert File.exists?(Path.join(scratch_1, "proto.ex"))
 
       assert settled.shell_runtime.state.notice.message ==
-               "Move to #{Project.collapse_home(canon_1)} timed out; chat stayed in Scratch and scratch files remain in Scratch."
+               "Move to #{UserPaths.collapse_home(canon_1)} timed out; chat stayed in Scratch and scratch files remain in Scratch."
     end
 
     test "timeout delivered after Session restart retains unmoved scratch outcome across both late commit and rollback",
@@ -4677,7 +4678,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       committed_after_restart = ProjectMove.receive_event(after_timeout_1, reconcile_msg_1)
 
       expected_1 =
-        "Moved chat to #{Project.collapse_home(canon_1)}, but scratch files were not moved and remain in Scratch."
+        "Moved chat to #{UserPaths.collapse_home(canon_1)}, but scratch files were not moved and remain in Scratch."
 
       assert committed_after_restart.shell_runtime.state.notice.message == expected_1
       assert {:ok, %{project_root: ^canon_1}} = Conversations.fetch(committed_after_restart, id_1)
@@ -4739,7 +4740,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert {:ok, %{project_root: nil}} = Conversations.fetch(rolled_back_2, id_2)
 
       assert rolled_back_2.shell_runtime.state.notice.message ==
-               "Move to #{Project.collapse_home(canon_2)} timed out; chat stayed in Scratch and scratch files remain in Scratch."
+               "Move to #{UserPaths.collapse_home(canon_2)} timed out; chat stayed in Scratch and scratch files remain in Scratch."
 
       # 3. Timeout on an earlier watched move while another move owns pending_folder_resyncs and
       # early_exit_scratch_checks leaves both intact and emits a non-provisional timeout card.
@@ -4872,7 +4873,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert {:ok, %{project_root: ^canon_1}} = Conversations.fetch(confirmed_1, id)
 
       expected_1 =
-        "Moved chat to #{Project.collapse_home(canon_1)}, but scratch files were not moved and remain in Scratch."
+        "Moved chat to #{UserPaths.collapse_home(canon_1)}, but scratch files were not moved and remain in Scratch."
 
       assert confirmed_1.shell_runtime.state.notice.message == expected_1
       assert [card] = confirmed_1.feedback.notifications.items
@@ -5022,7 +5023,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         )
 
       expected =
-        "Move to #{Project.collapse_home(canon_a)} timed out; chat remains in #{Project.collapse_home(canon_b)} and scratch files remain in Scratch."
+        "Move to #{UserPaths.collapse_home(canon_a)} timed out; chat remains in #{UserPaths.collapse_home(canon_b)} and scratch files remain in Scratch."
 
       assert after_late_timeout.shell_runtime.state.notice.message == expected
       refute after_late_timeout.shell_runtime.state.notice.message =~ "chat stayed in Scratch"
@@ -5075,7 +5076,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         |> ProjectMove.receive_event(reconcile_c)
 
       assert after_unconfirmed_to.shell_runtime.state.notice.message ==
-               "Move to #{Project.collapse_home(canon_a)} timed out; scratch files were not moved and remain in Scratch while confirming the chat folder."
+               "Move to #{UserPaths.collapse_home(canon_a)} timed out; scratch files were not moved and remain in Scratch while confirming the chat folder."
 
       refute after_unconfirmed_to.shell_runtime.state.notice.message =~ "chat stayed in Scratch"
     end
@@ -5142,7 +5143,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         )
 
       expected =
-        "Move to #{Project.collapse_home(canon_a)} timed out before transferring scratch files; chat remains in #{Project.collapse_home(canon_b)}."
+        "Move to #{UserPaths.collapse_home(canon_a)} timed out before transferring scratch files; chat remains in #{UserPaths.collapse_home(canon_b)}."
 
       assert after_late_timeout.shell_runtime.state.notice.message == expected
       refute after_late_timeout.shell_runtime.state.notice.message =~ "remain in Scratch"
@@ -5179,7 +5180,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         )
 
       assert waiting_state.shell_runtime.state.notice.message ==
-               "Move to #{Project.collapse_home(canon_a)} timed out before transferring scratch files while confirming the chat folder."
+               "Move to #{UserPaths.collapse_home(canon_a)} timed out before transferring scratch files while confirming the chat folder."
 
       refute waiting_state.shell_runtime.state.notice.message =~ "remain in Scratch"
 
@@ -5190,7 +5191,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         |> await_editor_move_event()
 
       assert exhausted_state.shell_runtime.state.notice.message ==
-               "Move to #{Project.collapse_home(canon_a)} timed out before transferring scratch files and chat folder could not be confirmed. Reopen this chat to check its folder."
+               "Move to #{UserPaths.collapse_home(canon_a)} timed out before transferring scratch files and chat folder could not be confirmed. Reopen this chat to check its folder."
 
       refute exhausted_state.shell_runtime.state.notice.message =~ "remain in Scratch"
       assert [card] = exhausted_state.feedback.notifications.items
@@ -5228,7 +5229,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       after_stop_after_transfer = ProjectMove.session_stopped(waiting_state, id)
 
       assert after_stop_after_transfer.shell_runtime.state.notice.message ==
-               "Move to #{Project.collapse_home(canon_a)} did not transfer scratch files before the chat session ended."
+               "Move to #{UserPaths.collapse_home(canon_a)} did not transfer scratch files before the chat session ended."
 
       refute after_stop_after_transfer.shell_runtime.state.notice.message =~ "remain in Scratch"
       assert [stop_card] = after_stop_after_transfer.feedback.notifications.items
@@ -5368,7 +5369,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       refute after_chat_only.shell_runtime.state.notice.message =~ "remain in Scratch"
 
       assert after_chat_only.shell_runtime.state.notice.message ==
-               "Moved chat to #{Project.collapse_home(canon_a)}."
+               "Moved chat to #{UserPaths.collapse_home(canon_a)}."
 
       # Sub-case: if working_folder_changed(canon_a) confirms the chat-only retry and the worker call
       # subsequently delivers :session_timeout, settle deferred checks and report success (not timeout).
@@ -5386,7 +5387,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert after_chat_only_timeout.feedback.notifications.items == []
 
       assert after_chat_only_timeout.shell_runtime.state.notice.message ==
-               "Moved chat to #{Project.collapse_home(canon_a)}."
+               "Moved chat to #{UserPaths.collapse_home(canon_a)}."
 
       refute after_chat_only_timeout.shell_runtime.state.notice.message =~ "Could not move chat"
       refute after_chat_only_timeout.shell_runtime.state.notice.message =~ "timed out"
@@ -5460,7 +5461,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         )
 
       assert after_late_timeout.shell_runtime.state.notice.message ==
-               "Move to #{Project.collapse_home(canon_a)} did not transfer scratch files before the chat session ended."
+               "Move to #{UserPaths.collapse_home(canon_a)} did not transfer scratch files before the chat session ended."
 
       refute after_late_timeout.shell_runtime.state.notice.message =~ "remain in Scratch"
 
@@ -5628,7 +5629,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert timed_out_1.agent_connection.early_exit_scratch_checks == %{}
 
       assert timed_out_1.shell_runtime.state.notice.message ==
-               "Move to #{Project.collapse_home(canon_y)} timed out while confirming the chat folder."
+               "Move to #{UserPaths.collapse_home(canon_y)} timed out while confirming the chat folder."
 
       refute timed_out_1.shell_runtime.state.notice.message =~ "Scratch"
       assert [_waiting_card] = timed_out_1.feedback.notifications.items
@@ -5643,7 +5644,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert {:ok, %{project_root: ^canon_y}} = Conversations.fetch(confirmed_1, id_1)
 
       assert confirmed_1.shell_runtime.state.notice.message ==
-               "Moved chat to #{Project.collapse_home(canon_y)}."
+               "Moved chat to #{UserPaths.collapse_home(canon_y)}."
 
       refute confirmed_1.shell_runtime.state.notice.message =~ "timed out"
       refute confirmed_1.shell_runtime.state.notice.message =~ "Scratch"
@@ -5669,7 +5670,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         |> await_editor_move_event()
 
       assert exhausted_2.shell_runtime.state.notice.message ==
-               "Move to #{Project.collapse_home(canon_z)} timed out and chat folder could not be confirmed. Reopen this chat to check its folder."
+               "Move to #{UserPaths.collapse_home(canon_z)} timed out and chat folder could not be confirmed. Reopen this chat to check its folder."
 
       refute exhausted_2.shell_runtime.state.notice.message =~ "Scratch"
       assert [exhausted_card] = exhausted_2.feedback.notifications.items
@@ -5687,7 +5688,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert {:ok, %{project_root: ^canon_x}} = Conversations.fetch(rolled_back_2, id_2)
 
       assert rolled_back_2.shell_runtime.state.notice.message ==
-               "Move to #{Project.collapse_home(canon_z)} timed out; chat remains in #{Project.collapse_home(canon_x)}."
+               "Move to #{UserPaths.collapse_home(canon_z)} timed out; chat remains in #{UserPaths.collapse_home(canon_x)}."
 
       refute rolled_back_2.shell_runtime.state.notice.message =~ "Scratch"
 
@@ -5715,7 +5716,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert {:ok, %{project_root: ^canon_z}} = Conversations.fetch(timed_out_after_folder, id_3)
 
       assert timed_out_after_folder.shell_runtime.state.notice.message ==
-               "Moved chat to #{Project.collapse_home(canon_z)}."
+               "Moved chat to #{UserPaths.collapse_home(canon_z)}."
 
       refute timed_out_after_folder.shell_runtime.state.notice.message =~ "timed out"
       refute timed_out_after_folder.shell_runtime.state.notice.message =~ "Scratch"
@@ -5770,13 +5771,13 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert [_, _] = cards
 
       assert Enum.any?(cards, fn c ->
-               c.title =~ Project.collapse_home(canon_y) and
+               c.title =~ UserPaths.collapse_home(canon_y) and
                  c.title =~
                    "timed out and chat folder could not be confirmed before the chat session ended."
              end)
 
       assert Enum.any?(cards, fn c ->
-               c.title =~ Project.collapse_home(canon_z) and
+               c.title =~ UserPaths.collapse_home(canon_z) and
                  c.title =~
                    "timed out and chat folder could not be confirmed before the chat session ended."
              end)
@@ -5854,7 +5855,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       refute after_back_to_a.shell_runtime.state.notice.message =~ "scratch files were not moved"
 
       assert after_back_to_a.shell_runtime.state.notice.message ==
-               "Moved chat to #{Project.collapse_home(canon_a)}."
+               "Moved chat to #{UserPaths.collapse_home(canon_a)}."
     end
 
     test "same-target timeout after an earlier move already transferred files out of Scratch does not claim files remain in Scratch",
@@ -5913,7 +5914,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         )
 
       expected =
-        "Move to #{Project.collapse_home(canon_a)} timed out before transferring scratch files; chat remains in #{Project.collapse_home(canon_a)}."
+        "Move to #{UserPaths.collapse_home(canon_a)} timed out before transferring scratch files; chat remains in #{UserPaths.collapse_home(canon_a)}."
 
       assert after_live_timeout.shell_runtime.state.notice.message == expected
       refute after_live_timeout.shell_runtime.state.notice.message =~ "remain in Scratch"
@@ -6241,7 +6242,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert confirmed_1.agent_connection.retained_timeout_resyncs == %{}
 
       assert confirmed_1.shell_runtime.state.notice.message ==
-               "Moved chat to #{Project.collapse_home(canon_1)}, but scratch files were not moved and remain in Scratch."
+               "Moved chat to #{UserPaths.collapse_home(canon_1)}, but scratch files were not moved and remain in Scratch."
     end
 
     test "unmatched retained :unconfirmed check reports unconfirmed transfer and current chat location without claiming timeout or Scratch",
@@ -6275,7 +6276,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert settled.agent_connection.retained_early_exit_scratch_checks == %{}
 
       assert settled.shell_runtime.state.notice.message ==
-               "Could not confirm whether scratch files moved to #{Project.collapse_home(canon_1)}; chat remains in #{Project.collapse_home(canon_2)}."
+               "Could not confirm whether scratch files moved to #{UserPaths.collapse_home(canon_1)}; chat remains in #{UserPaths.collapse_home(canon_2)}."
 
       refute settled.shell_runtime.state.notice.message =~ "timed out"
       refute settled.shell_runtime.state.notice.message =~ "remain in Scratch"
@@ -6377,7 +6378,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         if outcome == {:error, :session_timeout} do
           assert [timeout_card] = cards
           assert timeout_card.repeat_count == 1
-          assert timeout_card.title =~ Project.collapse_home(canon_1)
+          assert timeout_card.title =~ UserPaths.collapse_home(canon_1)
           assert timeout_card.title =~ "scratch files were not moved and remain in Scratch"
         end
       end
@@ -6484,7 +6485,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
           assert resolved.feedback.notifications.items == []
 
           assert resolved.shell_runtime.state.notice.message ==
-                   "Moved scratch files to #{Project.collapse_home(canon_a)}; chat remains in #{Project.collapse_home(canon_c)}."
+                   "Moved scratch files to #{UserPaths.collapse_home(canon_a)}; chat remains in #{UserPaths.collapse_home(canon_c)}."
         else
           assert [err_card] =
                    MingaEditor.RenderModel.UI.NotificationsBuilder.build(
@@ -6492,10 +6493,10 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
                    ).items
 
           assert err_card.title =~
-                   "Earlier move to #{Project.collapse_home(canon_a)} could not move scratch files"
+                   "Earlier move to #{UserPaths.collapse_home(canon_a)} could not move scratch files"
 
-          assert err_card.title =~ "chat remains in #{Project.collapse_home(canon_c)}"
-          refute err_card.title =~ Project.collapse_home(canon_b)
+          assert err_card.title =~ "chat remains in #{UserPaths.collapse_home(canon_c)}"
+          refute err_card.title =~ UserPaths.collapse_home(canon_b)
         end
       end
     end

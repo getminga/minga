@@ -11,6 +11,7 @@ defmodule MingaEditor.UI.Prompt.ProjectAdd do
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
   alias Minga.Project
+  alias Minga.UserPaths
 
   @impl true
   @spec label() :: String.t()
@@ -47,7 +48,7 @@ defmodule MingaEditor.UI.Prompt.ProjectAdd do
     else
       complete_in_dir(dir, prefix)
     end
-    |> Project.collapse_home()
+    |> UserPaths.collapse_home()
   end
 
   # ── Private ──────────────────────────────────────────────────────────────────

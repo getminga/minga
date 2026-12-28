@@ -6,6 +6,7 @@ defmodule MingaEditor.Agent.ProjectCreationTest do
 
   alias Minga.Project
   alias Minga.Test.Call
+  alias Minga.UserPaths
   alias MingaEditor.Agent.ProjectMove
   alias MingaEditor.Commands.Launchpad
   alias MingaEditor.Commands.Project, as: ProjectCommands
@@ -175,7 +176,7 @@ defmodule MingaEditor.Agent.ProjectCreationTest do
       assert [%{level: :error, title: "Project activation failed", body: body}] =
                failed.feedback.notifications.items
 
-      assert body =~ Project.collapse_home(canonical)
+      assert body =~ UserPaths.collapse_home(canonical)
     end
 
     test "async filesystem failure renders inline in the dialog and leaves the path editable", %{
@@ -312,7 +313,7 @@ defmodule MingaEditor.Agent.ProjectCreationTest do
       assert canon_first in Project.known_projects(state.interaction.project_server)
 
       assert after_old_complete.shell_runtime.state.notice.message ==
-               "Created project: #{Project.collapse_home(canon_first)}"
+               "Created project: #{UserPaths.collapse_home(canon_first)}"
     end
 
     test "stale failure from a cancelled attempt does not alter a newly submitted dialog", %{
@@ -401,7 +402,7 @@ defmodule MingaEditor.Agent.ProjectCreationTest do
       assert %{place: :project, root: ^canonical} = done.workspace.launchpad
 
       assert done.shell_runtime.state.notice.message ==
-               "Created project: #{Project.collapse_home(canonical)}"
+               "Created project: #{UserPaths.collapse_home(canonical)}"
 
       # Same protection for inline async failures after a late edit while submitting.
       ro_dir = Path.join(dir, "late-edit-ro")

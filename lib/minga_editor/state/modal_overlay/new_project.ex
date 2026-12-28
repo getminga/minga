@@ -5,7 +5,7 @@ defmodule MingaEditor.State.ModalOverlay.NewProject do
   Delegates path validation (`Trust.broad?/1`, empty, `~`, `/`, volume roots, relative paths, non-directory paths) and error formatting directly to `MingaAgent.WorkingFolder.validate_move_target/1` and `MingaEditor.Agent.ProjectMove.format_error/1`.
   """
 
-  alias Minga.Project
+  alias Minga.UserPaths
   alias MingaAgent.WorkingFolder
   alias MingaEditor.Agent.ProjectMove
 
@@ -133,7 +133,7 @@ defmodule MingaEditor.State.ModalOverlay.NewProject do
   defp validate_non_empty(payload, trimmed) do
     case WorkingFolder.validate_move_target(trimmed) do
       {:ok, {:create, canonical}} ->
-        display = Project.collapse_home(canonical)
+        display = UserPaths.collapse_home(canonical)
 
         %{
           payload
@@ -146,7 +146,7 @@ defmodule MingaEditor.State.ModalOverlay.NewProject do
         }
 
       {:ok, {:existing, canonical}} ->
-        display = Project.collapse_home(canonical)
+        display = UserPaths.collapse_home(canonical)
         git? = existing_git_repo?(canonical)
 
         {status, hint} =

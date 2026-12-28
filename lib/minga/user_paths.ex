@@ -1,5 +1,5 @@
 defmodule Minga.UserPaths do
-  @moduledoc "Runtime roots for Minga's per-user config, data and cache."
+  @moduledoc "Runtime roots for Minga's per-user files and helpers for displaying user paths."
 
   @doc "Returns the config directory, or `nil` when no user home is available."
   @spec config_dir() :: String.t() | nil
@@ -33,6 +33,17 @@ defmodule Minga.UserPaths do
   def state_dir do
     root = absolute_env("XDG_STATE_HOME") || Path.expand("~/.local/state")
     Path.join(root, "minga")
+  end
+
+  @doc """
+  Replaces the home directory prefix with `~` for display.
+
+  Handles both `$HOME/...` paths and `$HOME` exactly.
+  """
+  @spec collapse_home(String.t()) :: String.t()
+  def collapse_home(path) when is_binary(path) do
+    home = Path.expand("~")
+    String.replace_prefix(path, home, "~")
   end
 
   @spec absolute_env(String.t()) :: String.t() | nil

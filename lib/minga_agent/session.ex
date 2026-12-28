@@ -6125,7 +6125,7 @@ defmodule MingaAgent.Session do
           {:ok, _saved} ->
             append_system_message(
               state,
-              "Saved for this project: #{ShellRules.describe(rules)} runs without asking (#{Minga.Project.collapse_home(ProjectRules.path(root))}).",
+              "Saved for this project: #{ShellRules.describe(rules)} runs without asking (#{Minga.UserPaths.collapse_home(ProjectRules.path(root))}).",
               :info
             )
 
@@ -20097,7 +20097,7 @@ defmodule MingaAgent.Session do
        ) do
     with :ok <- validate_move_binding_for_change(new_folder, binding_opts),
          {:ok, transitioned, status, preview_commit} <- prepare_working_folder_prefix(restarted) do
-      notice = "Working folder changed to #{Minga.Project.collapse_home(new_root)}."
+      notice = "Working folder changed to #{Minga.UserPaths.collapse_home(new_root)}."
 
       moved_state =
         transitioned

@@ -880,7 +880,7 @@ defmodule Minga.Config.LoaderTest do
                [".minga.exs", ".minga/mcp.json", ".minga/plugins"]
 
       assert Loader.project_config_message(Loader.project_config(pid)) ==
-               "Project config loaded from #{Minga.Project.collapse_home(canonical)}: " <>
+               "Project config loaded from #{Minga.UserPaths.collapse_home(canonical)}: " <>
                  ".minga.exs, .minga/mcp.json, .minga/plugins."
     end
 
@@ -956,7 +956,7 @@ defmodule Minga.Config.LoaderTest do
 
         # The message names the folder that was opened, and judges the folder it really is.
         assert Loader.project_config_message(Loader.project_config(pid)) ==
-                 "Project config in #{Minga.Project.collapse_home(root)} not loaded: " <>
+                 "Project config in #{Minga.UserPaths.collapse_home(root)} not loaded: " <>
                    "/ is too broad and not under version control. " <>
                    "Config loads from a project folder inside it, or once / is a Git repository."
       end
@@ -975,7 +975,7 @@ defmodule Minga.Config.LoaderTest do
       assert Loader.project_config(pid) == {:refused, missing, :unresolvable}
 
       assert Loader.project_config_message(Loader.project_config(pid)) ==
-               "Project config in #{Minga.Project.collapse_home(missing)} not loaded: the folder cannot be found."
+               "Project config in #{Minga.UserPaths.collapse_home(missing)} not loaded: the folder cannot be found."
     end
 
     test "a reload reads the project the editor passes, and no project unloads it" do
