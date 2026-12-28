@@ -13,7 +13,7 @@ import tempfile
 import time
 import unittest
 
-from release_contents_test import NATIVE_HELPERS, header
+from release_contents_test import NATIVE_HELPERS, header, write_help_fixture
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -49,11 +49,13 @@ class BuildLinuxPackagesTest(unittest.TestCase):
         self.put("bin/minga", b"#!/bin/sh\nprintf 'fixture release received %s\\n' \"$1\"\n", mode=0o755)
         self.put("releases/start_erl.data", f"17.1.1 {version}\n".encode())
         self.put(f"releases/{version}/start.boot")
-        priv = f"lib/minga-{version}/priv/"
+        app = f"lib/minga-{version}"
+        priv = f"{app}/priv/"
         for name in NATIVE_HELPERS:
             self.put(priv + name, native, mode=0o755)
         for name in ("tutor.txt", "tree_sitter/api.h", "tree_sitter/parser.h", "queries/elixir/highlights.scm"):
             self.put(priv + name)
+        write_help_fixture(self.release / app, version)
 
     def pack(self, *extra):
         with tarfile.open(self.archive, "w:gz") as archive:
