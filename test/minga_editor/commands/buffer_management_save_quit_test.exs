@@ -14,6 +14,8 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
   alias Minga.Session.ControllableSwapBackend
   alias Minga.Session.Swap
   alias Minga.Test.Call
+  alias Minga.Test.FifoGate
+  alias Minga.Test.ProcessTreeSignal
   alias MingaAgent.ProjectView
   alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Agent.UIState
@@ -32,7 +34,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
   alias MingaEditor.State.TabBar
 
   @moduletag :tmp_dir
-  @external_format_fixture Path.expand("../../fixtures/formatter_stream_fixture", __DIR__)
+  @external_format_fixture Path.expand("../../fixtures/formatter_stream_fixture.sh", __DIR__)
 
   setup_all do
     case Process.whereis(WaitRequests) do
@@ -1461,10 +1463,9 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     path_b = Path.join(root, "native-ext-b.ex")
     File.write!(path_a, "a = 1\n")
     File.write!(path_b, "b = 1\n")
-    {:ok, listener} = :gen_tcp.listen(0, [:binary, packet: :line, active: false, reuseaddr: true])
-    {:ok, tcp_port} = :inet.port(listener)
-    on_exit(fn -> :gen_tcp.close(listener) end)
-    use_private_formatter(barrier_formatter_command(tcp_port))
+    signal = ProcessTreeSignal.open!(root)
+    gate = FifoGate.open!(root)
+    use_private_formatter(barrier_formatter_command(signal, gate))
 
     tasks = start_supervised!(Task.Supervisor)
 
@@ -1506,9 +1507,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
                         } = request
                     }}
 
-    assert {:ok, socket} = :gen_tcp.accept(listener, wait_timeout())
-    on_exit(fn -> :gen_tcp.close(socket) end)
-    assert {:ok, "ready\n"} = :gen_tcp.recv(socket, 0, wait_timeout())
+    ProcessTreeSignal.await_line(signal, "ready")
     assert MingaEditor.EffectScheduler.active?(scheduler, MingaEditor.Effects.ExternalFormat)
 
     canceled =
@@ -1528,7 +1527,6 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
       MingaEditor.Effects.ExternalFormat.apply(canceled, canceled_outcome)
 
     :ok = MingaEditor.EffectScheduler.finalize(scheduler, final_canceled)
-    _ = :gen_tcp.send(socket, "release\n")
 
     refute MingaEditor.EffectScheduler.active?(scheduler, MingaEditor.Effects.ExternalFormat)
     assert canceled.session.application_quit == :idle
@@ -3208,21 +3206,9 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 
-  defp barrier_formatter_command(port) when is_integer(port) do
-    elixir = System.find_executable("elixir") || raise "elixir executable not found"
-
-    quoted_args =
-      [
-        "ERL_FLAGS=+S 1:1 +SDio 1 +SDcpu 1",
-        elixir,
-        @external_format_fixture,
-        "stdout-first",
-        "barrier-success",
-        Integer.to_string(port)
-      ]
-      |> Enum.map_join(" ", &shell_quote/1)
-
-    "/usr/bin/env " <> quoted_args
+  defp barrier_formatter_command(signal, gate) do
+    args = [@external_format_fixture, "stdout-first", "barrier-success", signal.path, gate.path]
+    "/bin/sh " <> Enum.map_join(args, " ", &shell_quote/1)
   end
 
   defp shell_quote(arg), do: "'" <> String.replace(arg, "'", "'\\''") <> "'"

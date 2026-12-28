@@ -8,9 +8,15 @@ input_path="$(mktemp)"
 trap 'rm -f "$input_path"' EXIT HUP INT TERM
 cat > "$input_path"
 
+if [ "$outcome" = barrier-success ]; then
+  exec 9>"$3"
+  printf 'ready\n' >&9
+  cat "$4" >/dev/null
+fi
+
 write_stdout() {
   case "$outcome" in
-    success)
+    success|barrier-success)
       printf 'formatted:'
       cat "$input_path"
       ;;
