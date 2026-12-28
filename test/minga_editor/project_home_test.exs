@@ -347,9 +347,11 @@ defmodule MingaEditor.ProjectHomeTest do
 
       state = decoded_keys(state, [32, ?w, unquote(key)])
 
-      if pid = state.workspace.buffers.active do
-        on_exit(fn -> DynamicSupervisor.terminate_child(Minga.Buffer.Supervisor, pid) end)
-      end
+      on_exit(fn ->
+        Enum.each(state.workspace.buffers.list, fn pid ->
+          DynamicSupervisor.terminate_child(Minga.Buffer.Supervisor, pid)
+        end)
+      end)
 
       refute HomeInput.showing_home?(state)
       assert state.workspace.launchpad == nil

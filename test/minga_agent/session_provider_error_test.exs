@@ -277,7 +277,7 @@ defmodule MingaAgent.SessionProviderErrorTest do
 
       assert message =~ "Compaction cannot shrink a single item"
       assert message =~ "The saved history was retained"
-      refute_received {:loopback_connection, ^listener}
+      assert {:error, :timeout} = :gen_tcp.accept(listener, 0)
 
       # The completed tool result was durably accepted before the refused call and is still in the conversation.
       assert [result] =
@@ -290,20 +290,10 @@ defmodule MingaAgent.SessionProviderErrorTest do
     end
   end
 
-  # Reports any connection, so a test can prove a refused request was never sent.
   @spec loopback_listener() :: {port(), :inet.port_number()}
   defp loopback_listener do
     {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
     {:ok, port} = :inet.port(listener)
-    test = self()
-
-    spawn_link(fn ->
-      case :gen_tcp.accept(listener) do
-        {:ok, _socket} -> send(test, {:loopback_connection, listener})
-        {:error, _closed} -> :ok
-      end
-    end)
-
     on_exit(fn -> :gen_tcp.close(listener) end)
     {listener, port}
   end
