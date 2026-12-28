@@ -265,4 +265,79 @@ defmodule MingaAgent.SessionStoreImageAttachmentsTest do
     GenServer.stop(timeout_store)
     assert {:error, _reason} = DraftAttachment.availability(timeout_store, ref)
   end
+
+  test "empty artifact store does not block first composer read or queued image restore", %{
+    artifact_runtime: runtime,
+    tmp_dir: tmp_dir
+  } do
+    id = "img-empty-store-#{System.unique_integer([:positive])}"
+    {_store, sent_ref} = store_image(runtime, id, "sent-backup-bytes", "sent")
+    {_store, queued_ref} = store_image(runtime, id, "queued-backup-bytes", "queued")
+
+    sent_att = %{
+      filename: "sent.png",
+      size_kb: 1,
+      label: "[Image 1]",
+      sha256: sent_ref.sha256,
+      media_type: "image/png",
+      byte_size: sent_ref.bytes,
+      reference: sent_ref,
+      start_byte: 0,
+      end_byte: 9,
+      available?: true
+    }
+
+    queued_parts = [
+      ContentPart.text("queued [Image 1]"),
+      ContentPart.image("queued-inline-bytes", "image/png", %{
+        label: "[Image 1]",
+        filename: "queued.png",
+        media_type: "image/png",
+        byte_size: queued_ref.bytes,
+        sha256: queued_ref.sha256,
+        reference: queued_ref
+      })
+    ]
+
+    data =
+      base_session(id, [{:user, "[Image 1]", [sent_att]}], [1])
+      |> Map.put(:pending_inputs, {2, [], [{1, 1, queued_parts, [], "queued [Image 1]"}], []})
+
+    assert :ok = SessionStore.save(data, tmp_dir, artifact_runtime: runtime)
+
+    draft = %MingaAgent.DraftSnapshot{
+      text: "unsent draft",
+      cursor: {0, 12},
+      paste_blocks: [],
+      attachments: []
+    }
+
+    assert {:ok, 1} =
+             SessionStore.save_presentation(id, 0, draft, tmp_dir, artifact_runtime: runtime)
+
+    # Restore against a brand-new empty artifact store (simulating backup without image blobs).
+    empty_runtime = start_artifact_runtime(Minga.Test.TempDir.create!())
+
+    assert {:ok, 1, ^draft} =
+             SessionStore.read_presentation(id, tmp_dir, artifact_runtime: empty_runtime)
+
+    assert {:ok, loaded} = SessionStore.load(id, tmp_dir, artifact_runtime: empty_runtime)
+    assert [{:user, "[Image 1]", [loaded_sent]}] = loaded.messages
+    assert loaded_sent.available? == false
+    assert loaded_sent.reference == nil
+
+    assert {2, [], [{1, 1, [text_part, image_part], [], "queued [Image 1]"} = queued_entry], []} =
+             loaded.pending_inputs
+
+    assert text_part.text == "queued [Image 1]"
+    assert image_part.data == "queued-inline-bytes"
+    assert image_part.metadata.label == "[Image 1]"
+    assert image_part.metadata.available? == false
+    assert image_part.metadata.reference == nil
+
+    summary = MingaAgent.Session.QueuedInputSummary.new(queued_entry, :follow_up)
+    assert [queued_img] = summary.images
+    assert queued_img.available? == false
+    assert queued_img.label == "[Image 1]"
+  end
 end

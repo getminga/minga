@@ -89,7 +89,8 @@ defmodule MingaAgent.Session.ContinuationCodec do
                     :reference,
                     :sha256,
                     :media_type,
-                    :byte_size
+                    :byte_size,
+                    :available?
                   ],
                   &{Atom.to_string(&1), &1}
                 )

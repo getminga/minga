@@ -345,8 +345,8 @@ defmodule MingaAgent.SessionStore do
         ) ::
           {:admitted, draft_revision()} | {:not_admitted, draft_revision()} | {:error, term()}
   defp reconcile_composer_admission(path, id, expected, submission_id, opts) do
-    with {:ok, record, %{artifacts: artifacts} = facts} <- read_record_for_write(path, id, opts),
-         :ok <- reconcile_presentation_record(id, artifacts, opts) do
+    with {:ok, record, facts} <- read_record_for_write(path, id, opts),
+         :ok <- reconcile_presentation_record(id, facts, opts) do
       settle_composer_admission(path, id, record, facts, expected, submission_id, opts)
     end
   end
@@ -561,9 +561,9 @@ defmodule MingaAgent.SessionStore do
   @spec read_committed_presentation(String.t(), String.t(), keyword()) ::
           {:ok, draft_revision(), DraftSnapshot.t() | nil} | {:error, term()}
   defp read_committed_presentation(path, id, opts) do
-    with {:ok, _record, %{presentation: {revision, draft}, artifacts: artifacts}} <-
+    with {:ok, _record, %{presentation: {revision, draft}} = facts} <-
            read_record_for_write(path, id, opts),
-         :ok <- reconcile_presentation_record(id, artifacts, opts) do
+         :ok <- reconcile_presentation_record(id, facts, opts) do
       {:ok, revision, draft}
     end
   end
@@ -1090,14 +1090,14 @@ defmodule MingaAgent.SessionStore do
          _path,
          id,
          {%{"presentation" => %{"draft" => encoded_draft}},
-          %{presentation: {revision, _old_draft}, artifacts: artifacts}},
+          %{presentation: {revision, _old_draft}} = facts},
          expected,
          {encoded_draft, _draft},
          opts,
          _mode
        )
        when revision == expected + 1 do
-    with :ok <- reconcile_presentation_record(id, artifacts, opts), do: {:ok, revision}
+    with :ok <- reconcile_presentation_record(id, facts, opts), do: {:ok, revision}
   end
 
   defp save_presentation_revision(
@@ -1160,13 +1160,14 @@ defmodule MingaAgent.SessionStore do
 
   defp decode_presentation(_record), do: {:ok, {0, nil}}
 
-  @spec reconcile_presentation_record(String.t(), artifact_facts(), keyword()) ::
+  @spec reconcile_presentation_record(String.t(), writable_record_facts(), keyword()) ::
           :ok | {:error, term()}
-  defp reconcile_presentation_record(_id, {nil, _references}, _opts), do: :ok
+  defp reconcile_presentation_record(_id, %{artifacts: {nil, _references}}, _opts), do: :ok
 
-  defp reconcile_presentation_record(id, {generation, references}, opts) do
-    with {:ok, store} <- artifact_store_for_reconciliation(id, references, opts) do
-      repair_snapshot_ownership(store, generation, references)
+  defp reconcile_presentation_record(id, %{artifacts: {generation, references}} = facts, opts) do
+    with {:ok, store} <- artifact_store_for_reconciliation(id, references, opts),
+         {:ok, {pin_refs, _facts}} <- reconcile_user_image_availability(store, references, facts) do
+      repair_snapshot_ownership(store, generation, pin_refs)
     end
   catch
     :exit, reason -> {:error, {:artifact_store_unavailable, reason}}
@@ -1899,6 +1900,10 @@ defmodule MingaAgent.SessionStore do
        ),
        do: {:ok, {references, facts}}
 
+  defp reconcile_user_image_availability(_store, references, facts)
+       when not is_map_key(facts, :conversation),
+       do: {:ok, {references, facts}}
+
   defp reconcile_user_image_availability(store, references, %{conversation: session} = facts) do
     image_refs = session_user_image_references(session)
 
@@ -1970,12 +1975,31 @@ defmodule MingaAgent.SessionStore do
         {_name, msgs, _ids, _at} -> msgs
       end)
 
-    Enum.flat_map(main ++ branch_msgs, fn
-      %MingaAgent.TranscriptEntry{message: message} -> message_image_references(message)
-      {message, _facts} -> message_image_references(message)
-      message -> message_image_references(message)
-    end)
+    transcript_refs =
+      Enum.flat_map(main ++ branch_msgs, fn
+        %MingaAgent.TranscriptEntry{message: message} -> message_image_references(message)
+        {message, _facts} -> message_image_references(message)
+        message -> message_image_references(message)
+      end)
+
+    transcript_refs ++ pending_input_image_references(Map.get(session, :pending_inputs))
   end
+
+  @spec pending_input_image_references(term()) :: [Reference.t()]
+  defp pending_input_image_references({_next, steering, follow_up, _receipts})
+       when is_list(steering) and is_list(follow_up) do
+    for queue <- [steering, follow_up],
+        {_id, _revision, parts, _attachments, _source} <- queue,
+        is_list(parts),
+        %ReqLLM.Message.ContentPart{type: type, metadata: metadata} <- parts,
+        type in [:image, :image_url],
+        is_map(metadata),
+        %Reference{} = ref <- [metadata[:reference]],
+        Map.get(metadata, :available?, true) == true,
+        do: ref
+  end
+
+  defp pending_input_image_references(_pending), do: []
 
   @spec message_image_references(MingaAgent.Message.t()) :: [Reference.t()]
   defp message_image_references({:user, _text, attachments}) when is_list(attachments),
@@ -2017,7 +2041,51 @@ defmodule MingaAgent.SessionStore do
     session
     |> Map.put(:messages, messages)
     |> Map.put(:branches, branches)
+    |> maybe_mark_pending_inputs_missing(missing_tokens)
   end
+
+  @spec maybe_mark_pending_inputs_missing(session_data(), MapSet.t(String.t())) :: session_data()
+  defp maybe_mark_pending_inputs_missing(
+         %{pending_inputs: {next, steering, follow_up, receipts}} = session,
+         missing_tokens
+       ) do
+    updated_steering = Enum.map(steering, &mark_queued_input_missing(&1, missing_tokens))
+    updated_follow_up = Enum.map(follow_up, &mark_queued_input_missing(&1, missing_tokens))
+    Map.put(session, :pending_inputs, {next, updated_steering, updated_follow_up, receipts})
+  end
+
+  defp maybe_mark_pending_inputs_missing(session, _missing_tokens), do: session
+
+  @spec mark_queued_input_missing(TurnExecution.queued_input(), MapSet.t(String.t())) ::
+          TurnExecution.queued_input()
+  defp mark_queued_input_missing({id, revision, parts, attachments, source}, missing_tokens)
+       when is_list(parts) do
+    updated_parts =
+      Enum.map(parts, &mark_content_part_missing(&1, missing_tokens))
+
+    {id, revision, updated_parts, attachments, source}
+  end
+
+  defp mark_queued_input_missing(input, _missing_tokens), do: input
+
+  @spec mark_content_part_missing(term(), MapSet.t(String.t())) :: term()
+  defp mark_content_part_missing(
+         %ReqLLM.Message.ContentPart{
+           type: type,
+           metadata: %{reference: %Reference{token: token}} = metadata
+         } = part,
+         missing_tokens
+       )
+       when type in [:image, :image_url] do
+    if MapSet.member?(missing_tokens, token) do
+      updated_metadata = metadata |> Map.put(:available?, false) |> Map.put(:reference, nil)
+      %{part | metadata: updated_metadata}
+    else
+      part
+    end
+  end
+
+  defp mark_content_part_missing(part, _missing_tokens), do: part
 
   @spec mark_entry_missing_images(term(), MapSet.t(String.t())) :: term()
   defp mark_entry_missing_images(%MingaAgent.TranscriptEntry{message: message} = entry, missing),

@@ -118,7 +118,7 @@ defmodule MingaAgent.Session.QueuedInputSummary do
           media_type: metadata[:media_type],
           byte_size: metadata[:byte_size],
           sha256: metadata[:sha256],
-          available?: true,
+          available?: Map.get(metadata, :available?, true) == true,
           reference: match_reference(metadata[:reference])
         }
       end
