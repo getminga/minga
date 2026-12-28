@@ -425,6 +425,22 @@ defmodule MingaAgent.Test.PrefixSessionCase do
     assert HandledObserver.await(provider, &(not ExecutionState.active?(&1.execution)))
   end
 
+  @doc "Returns the correlated tool messages the Native provider sends to the model after a tool batch."
+  @spec transport_tool_results() :: [ReqLLM.Message.t()]
+  def transport_tool_results do
+    assert_receive {:transport_request, 2, messages, _options}
+    Enum.filter(messages, &(&1.role == :tool))
+  end
+
+  @doc "Waits for a live tool and its replacement model request without requiring a saved boundary."
+  @spec await_live_tool_results(pid(), String.t()) :: [ReqLLM.Message.t()]
+  def await_live_tool_results(session, tool_name) do
+    assert_receive {:agent_event, ^session, {:tool_ended, %Event.ToolEnd{name: ^tool_name}}}
+    results = transport_tool_results()
+    await_live_turn(session)
+    results
+  end
+
   @spec saved_tool_result(map(), pid(), String.t()) :: ReqLLM.Message.t() | nil
   def saved_tool_result(context, session, tool_call_id \\ "prefix-call") do
     assert {:ok, saved} =

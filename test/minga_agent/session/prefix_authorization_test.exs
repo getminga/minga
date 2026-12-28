@@ -145,7 +145,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert {:ok, _} =
              Options.set(context.options_name, :agent_tool_permissions, %{"prefix_write" => :ask})
 
-    session = start_session(context)
+    session = start_live_session(context, [])
     assert :ok = Session.send_prompt(session, "write once")
 
     assert_receive {:agent_event, ^session,
@@ -153,8 +153,11 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     install_write_tool(context, "replacement\n")
     assert :ok = Session.respond_to_approval(session, approval_target, :approve)
-    await_done(session)
-    assert_refused(context, session)
+
+    assert [%{tool_call_id: "prefix-call", metadata: %{is_error: true}}] =
+             await_live_tool_results(session, "prefix_write")
+
+    assert Session.editor_snapshot(session).error == nil
     refute_received :callback_built
     refute File.exists?(target(context))
   end
@@ -215,7 +218,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       receive do: (:settle -> :ok)
     end)
 
-    session = start_session(context)
+    session = start_live_session(context, [])
     assert :ok = Session.send_prompt(session, "write once")
     assert_receive {:callback_started, worker}
     assert :ok = ToolRegistry.unregister_source(context.registry, @source)
@@ -224,9 +227,11 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
              Options.set(context.options_name, :agent_tool_permissions, %{"prefix_write" => :deny})
 
     send(worker, :settle)
-    await_done(session)
+
+    assert [%{tool_call_id: "prefix-call", metadata: %{is_error: false}}] =
+             await_live_tool_results(session, "prefix_write")
+
     assert File.read!(target(context)) == "admitted\n"
-    assert saved_tool_result(context, session).metadata.is_error == false
     assert Session.editor_snapshot(session).error == nil
   end
 
@@ -472,57 +477,75 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert ToolCall.recovery_text(tool) == nil
   end
 
-  # Every folder under the checkout has a project above it, so the plain folder lives outside it.
-  # The process working directory is the checkout, which differs from the folder: nothing may resolve there.
-  for {tool, args, expected} <- [
-        {"read_file", %{"path" => "lib/other.ex"}, "outside the checkout"},
-        {"find", %{"pattern" => "*.ex", "path" => "."}, "other.ex"},
-        {"grep", %{"pattern" => "outside"}, "other.ex"},
-        {"list_directory", %{"path" => "lib"}, "other.ex"},
-        {"shell", %{"command" => "cat lib/other.ex"}, "outside the checkout"},
-        {"write_file",
-         %{
-           "path" => "lib/new.ex",
-           "mode" => "create",
-           "content" => "new\n",
-           "expected_revision" => "absent"
-         }, "lib/new.ex"}
-      ] do
-    @tag tool: tool, args: args, expected: expected
-    test "in a plain folder outside any project, #{tool} resolves against that folder", context do
-      assert :ok = Minga.Project.close()
-      outside = Path.join(System.tmp_dir!(), "minga-plain-folder-#{context.suffix}")
-      File.mkdir_p!(Path.join(outside, "lib"))
-      on_exit(fn -> File.rm_rf!(outside) end)
-      File.write!(Path.join(outside, "lib/other.ex"), "outside the checkout\n")
-      working_folder = MingaAgent.WorkingFolder.folder(outside)
-      assert {:folder, folder} = working_folder
+  test "all filesystem tools in one turn resolve against the plain folder, not the checkout",
+       context do
+    outside = Path.join(context.dir, "plain-folder")
 
-      # The search tools ship in a bundle this test's private registry does not load.
-      for spec <- MingaAgent.Tools.specs_for_source({:bundle, :read_only_tools}),
-          spec.name == context.tool do
-        assert :ok = ToolRegistry.register(context.registry, spec)
-      end
-
-      refute File.cwd!() == folder
-      refute File.exists?(Path.join(File.cwd!(), "lib/other.ex"))
-
-      session =
-        start_session(context,
-          tool_calls: [{context.tool, context.args, "prefix-call"}],
-          provider_opts: [project_root: folder, working_folder: working_folder]
-        )
-
-      assert Call.state(Session.get_provider(session)).project_root == folder
-      assert :ok = Session.send_prompt(session, "work on lib/other.ex")
-      await_done(session, context.tool)
-
-      result = saved_tool_result(context, session)
-      text = Enum.map_join(result.content, "", & &1.text)
-      assert result.metadata.is_error == false, text
-      assert text =~ context.expected
-      refute File.exists?(Path.join(File.cwd!(), "lib/new.ex"))
+    for {relative, bytes} <- [
+          {"lib/read-source.ex", "plain-folder read fixture\n"},
+          {"lib/find-target.ex", ""},
+          {"search/grep-target.ex", "plain-folder grep needle\n"},
+          {"listed/only-listed.txt", ""},
+          {"lib/shell-source.ex", "plain-folder shell fixture\n"}
+        ] do
+      path = Path.join(outside, relative)
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, bytes)
     end
+
+    assert {:folder, folder} = working_folder = MingaAgent.WorkingFolder.folder(outside)
+    refute File.cwd!() == folder
+
+    cases = [
+      {"read_file", %{"path" => "lib/read-source.ex"}, "plain-folder read fixture"},
+      {"find", %{"pattern" => "find-target.ex", "path" => "."}, "find-target.ex"},
+      {"grep", %{"pattern" => "plain-folder grep needle", "path" => "search"}, "grep-target.ex"},
+      {"list_directory", %{"path" => "listed"}, "only-listed.txt"},
+      {"shell", %{"command" => "cat lib/shell-source.ex"}, "plain-folder shell fixture"},
+      {"write_file",
+       %{
+         "path" => "lib/new.ex",
+         "mode" => "create",
+         "content" => "new\n",
+         "expected_revision" => "absent"
+       }, "lib/new.ex"}
+    ]
+
+    tools = for {tool, args, _expected} <- cases, do: {tool, args, "plain-#{tool}"}
+
+    # The search tools ship in a bundle this private registry does not load.
+    for spec <- MingaAgent.Tools.specs_for_source({:bundle, :read_only_tools}),
+        spec.name in ["find", "grep", "list_directory", "read_file"] do
+      assert :ok = ToolRegistry.register(context.registry, spec)
+    end
+
+    session =
+      start_session(context,
+        tool_calls: tools,
+        provider_opts: [project_root: folder, working_folder: working_folder]
+      )
+
+    assert MingaAgent.Providers.Native.working_folder(Session.get_provider(session)) ==
+             working_folder
+
+    assert :ok = Session.send_prompt(session, "work in the plain folder")
+    results = transport_tool_results()
+    await_idle(session)
+
+    assert Enum.sort(Enum.map(results, & &1.tool_call_id)) ==
+             Enum.sort(Enum.map(tools, &elem(&1, 2)))
+
+    by_id = Map.new(results, &{&1.tool_call_id, &1})
+
+    for {tool, _args, expected} <- cases do
+      result = Map.fetch!(by_id, "plain-#{tool}")
+      text = Enum.map_join(result.content, "", & &1.text)
+      assert result.metadata.is_error == false, "#{tool}: #{text}"
+      assert text =~ expected
+    end
+
+    assert File.read!(Path.join(folder, "lib/new.ex")) == "new\n"
+    refute File.exists?(Path.join(File.cwd!(), "lib/new.ex"))
   end
 
   test "the agent shell sees the real project on disk without saving human edits", context do
