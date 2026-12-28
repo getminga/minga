@@ -545,6 +545,7 @@ public enum MingaCoreEffect: Sendable, Equatable {
     case assetRelease(sha256: String)
     case inlineObjectAssets(windowID: UInt16, entries: [MingaInlineObjectAsset])
     case inlineObjectPreview(windowID: UInt16, objectID: UInt32)
+    case messageImages(surface: UInt8, entries: [MingaMessageImageEntry])
 }
 
 /// Content-addressed image metadata bound to one inline object inside a window (#5298, #5299).
@@ -561,6 +562,49 @@ public struct MingaInlineObjectAsset: Equatable, Sendable {
         self.mediaType = mediaType
         self.byteSize = byteSize
         self.filename = filename
+    }
+}
+
+/// One inline image span inside a sent transcript message or queued message (#5299).
+public struct MingaMessageImage: Equatable, Sendable {
+    public let startByte: UInt32
+    public let endByte: UInt32
+    public let label: String
+    public let filename: String
+    public let mediaType: String
+    public let byteSize: UInt32
+    public let sha256: String
+    public let available: Bool
+
+    public init(
+        startByte: UInt32,
+        endByte: UInt32,
+        label: String,
+        filename: String,
+        mediaType: String,
+        byteSize: UInt32,
+        sha256: String,
+        available: Bool
+    ) {
+        self.startByte = startByte
+        self.endByte = endByte
+        self.label = label
+        self.filename = filename
+        self.mediaType = mediaType
+        self.byteSize = byteSize
+        self.sha256 = sha256
+        self.available = available
+    }
+}
+
+/// Inline image metadata for one sent transcript message or queued row (#5299).
+public struct MingaMessageImageEntry: Equatable, Sendable {
+    public let messageID: UInt64
+    public let images: [MingaMessageImage]
+
+    public init(messageID: UInt64, images: [MingaMessageImage]) {
+        self.messageID = messageID
+        self.images = images
     }
 }
 

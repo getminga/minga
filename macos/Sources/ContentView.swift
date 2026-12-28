@@ -1119,6 +1119,7 @@ public struct ContentView<EditorSurface: View>: View {
                     queueState: input.agentQueueState,
                     peekState: peek,
                     dropState: input.conversationDropState,
+                    assetThumbnailCache: input.assetThumbnailCache,
                     isInsertMode: input.agentChatState.isPromptInsertMode,
                     sendAction: translatedAction(FrontendActionComposition.outbound)
                 )

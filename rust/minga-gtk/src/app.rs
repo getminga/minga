@@ -788,7 +788,8 @@ impl Shell {
                 | Effect::AssetPut(_)
                 | Effect::AssetRelease(_)
                 | Effect::InlineObjectAssets(_)
-                | Effect::InlineObjectPreview(_) => {}
+                | Effect::InlineObjectPreview(_)
+                | Effect::MessageImages(_) => {}
             }
         }
     }

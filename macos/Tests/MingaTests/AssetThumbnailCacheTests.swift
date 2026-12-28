@@ -102,4 +102,83 @@ struct AssetThumbnailCacheTests {
         #expect(decoded?.pixelWidth == 48)
         #expect(decoded?.pixelHeight == 32)
     }
+
+    @Test("strips terminal brackets from inline image captions")
+    func stripsBracketsFromCaption() {
+        #expect(ImageCapsuleStyle.caption(for: "[Image 1]") == "Image 1")
+        #expect(ImageCapsuleStyle.caption(for: "󰋩 [Image 2]") == "Image 2")
+        #expect(ImageCapsuleStyle.caption(for: "Image 3") == "Image 3")
+    }
+
+    @Test("splits sent and queued message text by UTF-8 byte spans including multibyte characters")
+    func splitsMessageTextByByteSpans() {
+        // "Café " is 6 UTF-8 bytes (é is 2 bytes). "[Image 1]" is 9 bytes (6..<15).
+        // " and " is 5 bytes (15..<20). "[Image 2]" is 9 bytes (20..<29).
+        let text = "Café [Image 1] and [Image 2] done"
+        let img1 = MessageImageAttachment(
+            startByte: 6, endByte: 15, label: "[Image 1]", filename: "before.png",
+            mediaType: "image/png", byteSize: 1024, sha256: String(repeating: "a", count: 64), available: true
+        )
+        let img2 = MessageImageAttachment(
+            startByte: 20, endByte: 29, label: "[Image 2]", filename: "after.png",
+            mediaType: "image/png", byteSize: 2048, sha256: "", available: false
+        )
+
+        let segments = MessageImageSegments.split(text: text, images: [img2, img1])
+        #expect(segments == [
+            .text("Café "),
+            .image(img1),
+            .text(" and "),
+            .image(img2),
+            .text(" done"),
+        ])
+    }
+
+    @Test("ignores out-of-range or non-boundary byte spans without crashing")
+    func ignoresMalformedSpans() {
+        let text = "é [Image 1]"
+        let badMidUTF8 = MessageImageAttachment(
+            startByte: 1, endByte: 3, label: "[Image 0]", filename: "bad.png",
+            mediaType: "image/png", byteSize: 10, sha256: "abc", available: true
+        )
+        let good = MessageImageAttachment(
+            startByte: 3, endByte: 12, label: "[Image 1]", filename: "ok.png",
+            mediaType: "image/png", byteSize: 10, sha256: "def", available: true
+        )
+        let pastEnd = MessageImageAttachment(
+            startByte: 12, endByte: 99, label: "[Image 2]", filename: "oob.png",
+            mediaType: "image/png", byteSize: 10, sha256: "ghi", available: true
+        )
+        let absentOffPreview = MessageImageAttachment(
+            startByte: 0, endByte: 0, label: "[Image 3]", filename: "line5.png",
+            mediaType: "image/png", byteSize: 10, sha256: "jkl", available: true
+        )
+
+        let segments = MessageImageSegments.split(text: text, images: [absentOffPreview, badMidUTF8, good, pastEnd])
+        #expect(segments == [.text("é "), .image(good)])
+    }
+
+    @Test("stores, replaces, and clears per-surface message image spans")
+    @MainActor
+    func storesMessageImagesPerSurface() {
+        let cache = AssetThumbnailCache()
+        let img = MessageImageAttachment(
+            startByte: 0, endByte: 9, label: "[Image 1]", filename: "shot.png",
+            mediaType: "image/png", byteSize: 512, sha256: String(repeating: "c", count: 64), available: true
+        )
+
+        cache.setMessageImages(surface: .transcript, entries: [(messageID: 42, images: [img])])
+        cache.setMessageImages(surface: .queue, entries: [(messageID: 7, images: [img])])
+
+        #expect(cache.messageImages(surface: .transcript, messageID: 42) == [img])
+        #expect(cache.messageImages(surface: .queue, messageID: 7) == [img])
+        #expect(cache.messageImages(surface: .transcript, messageID: 7).isEmpty)
+
+        cache.setMessageImages(surface: .transcript, entries: [])
+        #expect(cache.messageImages(surface: .transcript, messageID: 42).isEmpty)
+        #expect(cache.messageImages(surface: .queue, messageID: 7) == [img])
+
+        cache.reset()
+        #expect(cache.messageImages(surface: .queue, messageID: 7).isEmpty)
+    }
 }
