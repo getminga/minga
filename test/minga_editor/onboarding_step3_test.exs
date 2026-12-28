@@ -6,6 +6,7 @@ defmodule MingaEditor.OnboardingStep3Test do
   alias Minga.Config.Options
   alias Minga.Config.Writer
   alias Minga.Protocol.Opcodes
+  alias Minga.RenderModel.UI.Onboarding.FinishResult
   alias MingaAgent.Credentials
   alias MingaAgent.Credentials.Secret
   alias MingaAgent.InferenceRouteRegistry
@@ -1677,20 +1678,20 @@ defmodule MingaEditor.OnboardingStep3Test do
     test "open_home/1 transitions to *home* even when a file tab was open behind Setup" do
       initial = base_state(content: "hello world", rendering: :disabled)
       assert initial.workspace.buffers.active != nil
-      dir = tmp_dir()
-      config_path = Path.join(dir, "config.exs")
-      gui_path = Path.join(dir, "gui_settings.exs")
-      writer = start_supervised!({Writer, name: nil, path: gui_path})
+      st = open_step3(initial)
 
-      st =
-        open_step3(initial, config_path: config_path, gui_settings_path: gui_path)
-        |> OnboardingCommands.set_theme(:astrodark)
-        |> OnboardingCommands.finish(writer_server: writer, loader_server: nil, async?: false)
+      finished =
+        Onboarding.set_finish_result(current_onboarding(st), %FinishResult{
+          phase: :completed,
+          apply_outcome: :applied,
+          can_open_home?: true
+        })
 
-      assert current_onboarding(st).finish.can_open_home?
-      home_state = OnboardingCommands.open_home(st)
+      home_state = st |> put_onboarding(finished) |> OnboardingCommands.open_home()
+
       assert current_onboarding(home_state) == nil
       assert home_state.workspace.buffers.active == nil
+      assert MingaEditor.Input.EmptyState.showing_home?(home_state)
     end
 
     test "Ctrl-G dismissal cancels active OAuth and Editor death stops owned OAuthOwner" do
