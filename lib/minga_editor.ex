@@ -395,6 +395,8 @@ defmodule MingaEditor do
 
     # The modeline's unreviewed count and which-key's "Review · N" read the project's review index.
     EventBus.subscribe(:review_index_changed, events_registry)
+    # The Sessions sidebar reads saved session metadata from SessionCatalog's ETS snapshot.
+    EventBus.subscribe(:session_catalog_changed, events_registry)
     EventBus.subscribe(:file_written, events_registry)
     EventBus.subscribe(:project_rebuilt, events_registry)
     EventBus.subscribe(:project_rebuild_failed, events_registry)
@@ -2079,6 +2081,12 @@ defmodule MingaEditor do
 
   def handle_info(
         {:minga_event, :review_index_changed, %Minga.Session.ReviewIndex.ChangedEvent{}},
+        state
+      ),
+      do: {:noreply, schedule_render(state, 16)}
+
+  def handle_info(
+        {:minga_event, :session_catalog_changed, %MingaAgent.SessionCatalog.ChangedEvent{}},
         state
       ),
       do: {:noreply, schedule_render(state, 16)}
