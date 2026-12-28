@@ -1217,7 +1217,7 @@ defmodule MingaEditor.Renderer.ServerTest do
       assert_receive {:render_done, %RenderReceipt{frame_seq: 5, intent_revision: 602}}
     end
 
-    for change <- [:clear, :same_counts] do
+    for change <- [:clear, :same_counts, :unchanged] do
       @tag :tmp_dir
       @tag badge_change: change
       test "terminal gating handles a shown unopened file's diagnostic update: #{change}", %{
@@ -1240,7 +1240,7 @@ defmodule MingaEditor.Renderer.ServerTest do
 
         file_tree = MingaEditor.State.FileTree.open(editor.workspace.file_tree, tree, nil)
         workspace = MingaEditor.Session.State.set_file_tree(editor.workspace, file_tree)
-        intent = Intent.from_editor_state(%{editor | workspace: workspace}, 611)
+        state = %{editor | workspace: workspace}
 
         diagnostic = %Diagnostic{
           range: %{start_line: 0, start_col: 0, end_line: 0, end_col: 1},
@@ -1252,26 +1252,34 @@ defmodule MingaEditor.Renderer.ServerTest do
         on_exit(fn -> Diagnostics.clear(source, uri) end)
         :ok = Diagnostics.publish(source, uri, [diagnostic])
 
+        intent = Intent.from_editor_state(state, 611)
         first = HeadlessPort.prepare_await(port)
         RendererServer.cast_snapshot(renderer, Submission.full(intent), 1)
         assert {:ok, _screen} = HeadlessPort.collect_frame(first)
         assert %{visible?: true, rows: [%{name: ^name}]} = HeadlessPort.file_tree(port)
 
-        if change == :clear do
-          :ok = Diagnostics.clear(source, uri)
-        else
-          :ok = Diagnostics.publish(source, uri, [%{diagnostic | message: "updated detail"}])
+        case change do
+          :clear ->
+            :ok = Diagnostics.clear(source, uri)
+
+          :same_counts ->
+            :ok = Diagnostics.publish(source, uri, [%{diagnostic | message: "updated detail"}])
+
+          :unchanged ->
+            :ok
         end
 
-        next = if change == :clear, do: HeadlessPort.prepare_await(port)
-        RendererServer.cast_snapshot(renderer, Submission.full(%{intent | revision: 612}), 2)
+        unblocks? = change in [:clear, :same_counts]
+        next = if unblocks?, do: HeadlessPort.prepare_await(port)
+        next_intent = Intent.from_editor_state(state, 612)
+        RendererServer.cast_snapshot(renderer, Submission.full(next_intent), 2)
 
         RendererServer.frame_status(
           renderer,
           {:frame_rejected, 1, 1, 0, :resource_policy, :terminal_frontend_failure}
         )
 
-        if change == :clear do
+        if unblocks? do
           assert {:ok, _screen} = HeadlessPort.collect_frame(next)
           RendererServer.frame_status(renderer, {:frame_applied, 1, 2})
           assert_receive {:render_done, %RenderReceipt{frame_seq: 2, intent_revision: 612}}

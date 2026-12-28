@@ -129,6 +129,63 @@ defmodule Minga.Session.ReviewIndexTest do
     assert ReviewIndex.files(ctx.project, ctx.opts) == [new]
   end
 
+  test "exposes an atomic {epoch, rev} version and allocates a fresh epoch on restart", ctx do
+    assert ReviewIndex.version(ctx.project, ctx.opts) == nil
+
+    file = Path.join(ctx.project, "versioned.ex")
+    {:ok, index} = ReviewIndex.ensure_started(ctx.project, ctx.opts)
+    _ = Call.state(index)
+
+    assert {epoch1, rev1} = ReviewIndex.version(ctx.project, ctx.opts)
+    assert is_integer(epoch1) and epoch1 > 0
+    assert is_integer(rev1) and rev1 >= 1
+
+    :ok = Events.subscribe(:review_index_changed, ctx.events)
+    record(ctx.swap_dir, file, true)
+    :ok = Events.broadcast(:buffer_saved, buffer_event(file), ctx.events)
+    assert_receive {:minga_event, :review_index_changed, %ChangedEvent{count: 1}}
+
+    assert {^epoch1, rev2} = ReviewIndex.version(ctx.project, ctx.opts)
+    assert rev2 > rev1
+    assert ReviewIndex.files(ctx.project, ctx.opts) == [file]
+    assert ReviewIndex.count(ctx.project, ctx.opts) == 1
+
+    # Restarting produces a fresh non-zero 64-bit random epoch.
+    ref = Process.monitor(index)
+    supervisor = Keyword.fetch!(ctx.opts, :supervisor)
+    registry = Keyword.fetch!(ctx.opts, :registry)
+    :ok = DynamicSupervisor.terminate_child(supervisor, index)
+    assert_receive {:DOWN, ^ref, :process, ^index, _reason}
+    wait_until_unregistered(registry, Path.expand(ctx.project))
+
+    {:ok, restarted} = ReviewIndex.ensure_started(ctx.project, ctx.opts)
+    _ = Call.state(restarted)
+
+    assert {epoch2, _rev} = ReviewIndex.version(ctx.project, ctx.opts)
+    assert is_integer(epoch2) and epoch2 > 0
+    assert epoch2 != epoch1
+  end
+
+  defp wait_until_unregistered(registry, key) do
+    timeout_ms = Application.fetch_env!(:ex_unit, :assert_receive_timeout)
+    wait_until_unregistered(registry, key, System.monotonic_time(:millisecond) + timeout_ms)
+  end
+
+  defp wait_until_unregistered(registry, key, deadline_ms) do
+    case Registry.lookup(registry, key) do
+      [] ->
+        :ok
+
+      _entries ->
+        if System.monotonic_time(:millisecond) >= deadline_ms do
+          flunk("expected #{inspect(key)} to be unregistered from #{inspect(registry)}")
+        else
+          :erlang.yield()
+          wait_until_unregistered(registry, key, deadline_ms)
+        end
+    end
+  end
+
   defp buffer_event(path), do: %Events.BufferEvent{buffer: self(), path: path}
 
   defp record(swap_dir, file, unreviewed?) do

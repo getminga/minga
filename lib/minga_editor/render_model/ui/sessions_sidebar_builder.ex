@@ -10,7 +10,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   alias Minga.RenderModel.UI.EmptyList
   alias Minga.RenderModel.UI.StructuredList
   alias Minga.RenderModel.UI.StructuredList.{Banner, Control, Row}
-  alias MingaAgent.SessionStore
+  alias MingaAgent.SessionCatalog
   alias MingaAgent.ToolApproval.Preview
   alias MingaAgent.WorkingFolder
   alias MingaEditor.Agent.EditTimeline
@@ -1330,8 +1330,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   @spec load_saved_sessions(keyword()) :: [map()]
   def load_saved_sessions(opts \\ []) do
     dir = Keyword.get(opts, :config_dir)
-    SessionStore.list(dir)
-  rescue
-    _ -> []
+    {_version, sessions} = SessionCatalog.snapshot(dir)
+    sessions
   end
 end

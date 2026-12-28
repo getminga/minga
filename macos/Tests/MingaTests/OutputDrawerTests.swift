@@ -154,6 +154,99 @@ struct OutputDrawerTests {
         #expect(scroll.readingAnchor == 8)
     }
 
+    @Test("Output drawer viewport decisions match the shared native replay")
+    func sharedViewportReplay() throws {
+        let fixture = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("test/fixtures/output_drawer_viewport.tsv")
+        let steps = try String(contentsOf: fixture, encoding: .utf8).split(whereSeparator: \.isNewline)
+        try #require(steps.contains { $0.hasPrefix("frame\t") })
+        try #require(steps.contains { $0.hasPrefix("hold\t") })
+
+        let feed = OutputDrawerFeed()
+        let state = feed.state
+        var scroll = OutputDrawerScroll()
+        var firstVisible: UInt64?
+        var priorScrollSequence: UInt32?
+        var latestScrollSequence: UInt32?
+        var acknowledgedSequence: UInt32 = 0
+
+        for step in steps where !step.hasPrefix("#") {
+            let fields = step.split(separator: "\t", omittingEmptySubsequences: false)
+            let context: Comment = "\(step)"
+            switch (fields[0], fields.count) {
+            case ("hold", 3):
+                let expectedID = try #require(UInt64(fields[2]), context)
+                let oldest = try #require(state.rows.firstID, context)
+                firstVisible = oldest
+                priorScrollSequence = latestScrollSequence
+                let localSequence = scroll.hold(at: oldest)
+                latestScrollSequence = try #require(localSequence, context)
+                try #require(scroll.readingAnchor == expectedID, context)
+
+            case ("frame", 11):
+                let replaceRows = try #require(UInt8(fields[2]), context)
+                try #require(replaceRows <= 2, context)
+                let firstRetained = try #require(UInt64(fields[3]), context)
+                let firstNew = try #require(UInt64(fields[4]), context)
+                let lastNew = try #require(UInt64(fields[5]), context)
+                try #require(firstNew == 0 ? lastNew == 0 : firstNew <= lastNew, context)
+                try #require(fields[6] == "0" || fields[6] == "1", context)
+                let follow = fields[6] == "1"
+                let resume = try #require(UInt32(fields[7]), context)
+                let sequence: UInt32
+                switch fields[8] {
+                case "zero": sequence = 0
+                case "prior": sequence = try #require(priorScrollSequence, context)
+                case "latest": sequence = try #require(latestScrollSequence, context)
+                default:
+                    Issue.record("Invalid acknowledgment in viewport fixture: \(step)")
+                    return
+                }
+                try #require(sequence >= acknowledgedSequence, context)
+                acknowledgedSequence = sequence
+                let expectedID = try #require(UInt64(fields[10]), context)
+                let expected: OutputDrawerScroll.Destination
+                switch fields[9] {
+                case "top", "held": expected = .top(expectedID)
+                case "bottom": expected = .bottom(expectedID)
+                default:
+                    Issue.record("Invalid viewport expectation in fixture: \(step)")
+                    return
+                }
+
+                let previousList = state.list
+                let previousNewest = state.rows.lastID
+                let rows = firstNew == 0 ? [] : (firstNew...lastNew).map { OutputDrawerFixture.row($0) }
+                feed.send(OutputDrawerFixture.update(
+                    follow: follow, firstRetained: firstRetained, rows: rows, resume: resume, sequence: sequence
+                ), replaceRows: replaceRows)
+
+                let sameOffer = previousList.offer == state.list.offer
+                let destination = scroll.update(
+                    state: state, previous: sameOffer ? previousList : nil,
+                    newestChanged: sameOffer && previousNewest != state.rows.lastID,
+                    firstVisible: firstVisible, selectionVisible: false, isUserScrolling: false
+                )
+                // A nil request only preserves the top if the reading anchor is still at that row.
+                let actual: OutputDrawerScroll.Destination? = destination ?? firstVisible.flatMap { id in
+                    scroll.readingAnchor == id ? .top(id) : nil
+                }
+                try #require(actual == expected, context)
+                switch destination {
+                case .top(let id): firstVisible = id
+                case .bottom: firstVisible = nil
+                case nil: break
+                }
+
+            default:
+                Issue.record("Invalid viewport fixture step: \(step)")
+                return
+            }
+        }
+    }
+
     @Test("An unchanged follow flag preserves a pending local hold until an explicit resume commits")
     func coalescedResumeReleasesLocalHold() {
         let feed = OutputDrawerFeed()

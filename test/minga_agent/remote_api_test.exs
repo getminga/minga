@@ -9,11 +9,13 @@ defmodule MingaAgent.RemoteAPITest do
   alias MingaAgent.RemoteAPI
   alias MingaAgent.RemoteAPI.SessionInfo
   alias MingaAgent.Session
+  alias MingaAgent.Session.Continuation
   alias MingaAgent.Session.Transcript.Entry
   alias MingaAgent.SessionListing
   alias MingaAgent.SessionManager
   alias MingaAgent.SessionMetadata
   alias MingaAgent.SessionStore
+  alias MingaAgent.TurnUsage
 
   @moduletag :tmp_dir
 
@@ -560,5 +562,131 @@ defmodule MingaAgent.RemoteAPITest do
     assert during_turn.session_count >= 1
 
     :ok = Minga.Test.SessionSlowMockProvider.proceed(Session.get_provider(pid))
+  end
+
+  test "subscribe_catalog streams real SessionStore mutations and stays silent during typing and draft autosaves",
+       %{tmp_dir: dir} do
+    session_id = "catalog-e2e-#{System.unique_integer([:positive])}"
+
+    data = %{
+      id: session_id,
+      timestamp: "2026-12-27T12:00:00Z",
+      last_message_at: "2026-12-27T12:00:00Z",
+      title: "Initial title",
+      model_name: "claude-sonnet-4",
+      provider_name: "native",
+      messages: [{:user, "Hello"}, {:assistant, "Hi"}],
+      usage: TurnUsage.new(),
+      continuation: Continuation.new()
+    }
+
+    on_exit(fn -> SessionStore.delete(session_id, dir) end)
+
+    assert {:ok, %{ref: ref} = sub, {epoch, _initial_rev, []}} =
+             RemoteAPI.subscribe_catalog(self(), config_dir: dir)
+
+    on_exit(fn -> RemoteAPI.unsubscribe_catalog(sub) end)
+
+    assert :ok = SessionStore.save(data, dir)
+    assert_receive {:remote_catalog_delta, ^ref, {^epoch, rev1, [saved], []}}
+    assert saved.id == session_id
+    assert saved.title == "Hello"
+
+    assert :ok = RemoteAPI.ack_catalog(sub, epoch, rev1)
+
+    # Rename emits a compact upsert delta.
+    assert {:ok, "Renamed title"} =
+             SessionStore.rename_conversation(session_id, "Renamed title", dir, [])
+
+    assert_receive {:remote_catalog_delta, ^ref, {^epoch, rev2, [renamed], []}}
+    assert renamed.id == session_id
+    assert renamed.custom_title == "Renamed title"
+    assert :ok = RemoteAPI.ack_catalog(sub, epoch, rev2)
+
+    # Archive emits a compact upsert delta.
+    assert :ok = SessionStore.set_archived(session_id, true, dir, [])
+    assert_receive {:remote_catalog_delta, ^ref, {^epoch, rev3, [archived], []}}
+    assert archived.id == session_id
+    assert archived.archived? == true
+    assert :ok = RemoteAPI.ack_catalog(sub, epoch, rev3)
+
+    # Typing / draft autosaves on an active conversation send zero catalog messages.
+    draft1 = %DraftSnapshot{text: "h", cursor: {0, 1}, attachments: [], paste_blocks: []}
+    draft2 = %DraftSnapshot{text: "he", cursor: {0, 2}, attachments: [], paste_blocks: []}
+    assert {:ok, 1} = SessionStore.save_presentation(session_id, 0, draft1, dir)
+    assert {:ok, 2} = SessionStore.save_presentation(session_id, 1, draft2, dir)
+    Call.state(sub.pid)
+    refute_receive {:remote_catalog_delta, _, _}, 50
+    refute_receive {:remote_catalog_snapshot, _, _}, 50
+
+    # Active session typing through RemoteAPI sends zero catalog messages.
+    assert {:ok, %SessionInfo{session_id: live_id, pid: live_pid, token: token}} =
+             RemoteAPI.start_session(provider: Minga.Test.StubProvider, session_store_dir: dir)
+
+    on_exit(fn -> SessionManager.stop_session(live_id) end)
+
+    assert {:ok, %{role: :driver}} =
+             RemoteAPI.attach(live_id, token, self(), role: :driver, questions?: true)
+
+    assert_receive {:agent_question_attachment, ^live_pid, receipt}
+    authority = {self(), receipt}
+    assert {:ok, 1} = RemoteAPI.composer(live_id, token, live_pid, authority, {:save, 0, draft1})
+    assert {:ok, 2} = RemoteAPI.composer(live_id, token, live_pid, authority, {:save, 1, draft2})
+    Call.state(sub.pid)
+    refute_receive {:remote_catalog_delta, _, _}, 50
+    refute_receive {:remote_catalog_snapshot, _, _}, 50
+
+    # Delete emits a compact deleted_ids delta.
+    assert :ok = SessionStore.delete(session_id, dir)
+    assert_receive {:remote_catalog_delta, ^ref, {^epoch, _rev4, [], [^session_id]}}
+  end
+
+  test "subscribe_catalog and resync_catalog reconcile a persisted custom config_dir after catalog restart",
+       %{tmp_dir: dir} do
+    session_id = "catalog-reconnect-#{System.unique_integer([:positive])}"
+
+    data = %{
+      id: session_id,
+      timestamp: "2026-12-27T12:00:00Z",
+      last_message_at: "2026-12-27T12:00:00Z",
+      title: "Persisted across restart",
+      model_name: "claude-sonnet-4",
+      provider_name: "native",
+      messages: [{:user, "Persisted across restart"}, {:assistant, "Hi"}],
+      usage: TurnUsage.new(),
+      continuation: Continuation.new()
+    }
+
+    on_exit(fn -> SessionStore.delete(session_id, dir) end)
+    assert :ok = SessionStore.save(data, dir)
+    assert {old_epoch, old_rev} = MingaAgent.SessionCatalog.version(dir)
+
+    assert :ok = Supervisor.terminate_child(Minga.Services.Independent, MingaAgent.SessionCatalog)
+
+    assert {:ok, _pid} =
+             Supervisor.restart_child(Minga.Services.Independent, MingaAgent.SessionCatalog)
+
+    assert MingaAgent.SessionCatalog.version(dir) == nil
+
+    assert {:ok, sub, {epoch1, 1, entries1}} =
+             RemoteAPI.subscribe_catalog(self(),
+               config_dir: dir,
+               last_epoch: old_epoch,
+               last_rev: old_rev
+             )
+
+    on_exit(fn -> RemoteAPI.unsubscribe_catalog(sub) end)
+    assert epoch1 != old_epoch
+    assert Enum.any?(entries1, &(&1.id == session_id and &1.title == "Persisted across restart"))
+
+    assert :ok = Supervisor.terminate_child(Minga.Services.Independent, MingaAgent.SessionCatalog)
+
+    assert {:ok, _pid} =
+             Supervisor.restart_child(Minga.Services.Independent, MingaAgent.SessionCatalog)
+
+    assert MingaAgent.SessionCatalog.version(dir) == nil
+    assert {:ok, {epoch2, 1, entries2}} = RemoteAPI.resync_catalog(sub)
+    assert epoch2 != epoch1
+    assert Enum.any?(entries2, &(&1.id == session_id and &1.title == "Persisted across restart"))
   end
 end

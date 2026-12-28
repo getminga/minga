@@ -273,8 +273,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
         )
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_1}}} =
-               prompted_1.shell_runtime.state.modal
+      ctx_1 = move_confirmation_context(prompted_1)
 
       in_flight_1 =
         MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_1), ctx_1)
@@ -328,8 +327,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
         )
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_2}}} =
-               prompted_2.shell_runtime.state.modal
+      ctx_2 = move_confirmation_context(prompted_2)
 
       in_flight_2 =
         MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_2), ctx_2)
@@ -646,8 +644,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
         )
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: retry_ctx}}} =
-               retry_prompted.shell_runtime.state.modal
+      retry_ctx = move_confirmation_context(retry_prompted)
 
       retry_in_flight =
         MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(retry_prompted), retry_ctx)
@@ -706,8 +703,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
         )
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_c}}} =
-               prompted.shell_runtime.state.modal
+      ctx_c = move_confirmation_context(prompted)
 
       in_flight =
         MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted), ctx_c)
@@ -729,12 +725,8 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
 
       assert_receive {:working_folder_blocked, _rec_pid}
 
-      # Session restarts to new_c (which persisted canon_c) before crash-reconcile completes.
-      new_c =
-        start_move_session(
-          session_id: id_c,
-          provider_opts: [working_folder: {:project, canon_c}, project_root: canon_c]
-        )
+      # The replacement reports the committed folder before crash-reconcile completes.
+      new_c = start_recovery_peer({:project, canon_c})
 
       reconciled =
         crash_reconciling
@@ -977,8 +969,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
         )
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_1}}} =
-               prompted_1.shell_runtime.state.modal
+      ctx_1 = move_confirmation_context(prompted_1)
 
       in_flight_1 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_1), ctx_1)
       {ref_1, _epoch_1} = Map.fetch!(in_flight_1.agent_connection.project_move_requests, id_w)
@@ -1085,8 +1076,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
         )
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_a}}} =
-               prompted_a.shell_runtime.state.modal
+      ctx_a = move_confirmation_context(prompted_a)
 
       in_flight_a = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_a), ctx_a)
       assert_receive {:change_working_folder_blocked, _worker_a, {:project, ^canon_a}}
@@ -1121,11 +1111,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
       after_exit_b = await_editor_move_event(in_flight_b)
 
       # 3. new_m restarts in canon_a (Move A committed canon_a, Move B interrupted before canon_b).
-      new_m =
-        start_move_session(
-          session_id: id_m,
-          provider_opts: [working_folder: {:project, canon_a}, project_root: canon_a]
-        )
+      new_m = start_recovery_peer({:project, canon_a})
 
       reconciled =
         after_exit_b
@@ -1187,8 +1173,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
         )
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_1}}} =
-               prompted_1.shell_runtime.state.modal
+      ctx_1 = move_confirmation_context(prompted_1)
 
       in_flight_1 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_1), ctx_1)
       assert_receive {:change_working_folder_blocked, _worker_1, {:project, ^canon_1}}
@@ -1214,8 +1199,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
         )
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_2}}} =
-               prompted_2.shell_runtime.state.modal
+      ctx_2 = move_confirmation_context(prompted_2)
 
       in_flight_2 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_2), ctx_2)
       assert_receive {:change_working_folder_blocked, _worker_2, {:project, ^canon_2}}
@@ -1239,11 +1223,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
                after_stale.agent_connection.early_exit_scratch_checks[id]
 
       # 4. new_2 restarts in canon_2 and consumes Move 2's recovery records cleanly.
-      new_2 =
-        start_move_session(
-          session_id: id,
-          provider_opts: [working_folder: {:project, canon_2}, project_root: canon_2]
-        )
+      new_2 = start_recovery_peer({:project, canon_2})
 
       done =
         after_stale
@@ -1295,8 +1275,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
         )
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx}}} =
-               prompted.shell_runtime.state.modal
+      ctx = move_confirmation_context(prompted)
 
       in_flight = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted), ctx)
       assert_receive {:change_working_folder_blocked, _worker, {:project, ^canon_1}}
@@ -1560,8 +1539,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
         )
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx}}} =
-               prompted.shell_runtime.state.modal
+      ctx = move_confirmation_context(prompted)
 
       in_flight = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted), ctx)
       assert_receive {:change_working_folder_blocked, _worker, {:project, ^canon_1}}
@@ -1819,8 +1797,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
         )
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_a}}} =
-               prompted_a.shell_runtime.state.modal
+      ctx_a = move_confirmation_context(prompted_a)
 
       in_flight_a = MoveToProjectConfirm.on_submit("n", ModalWorkflow.close(prompted_a), ctx_a)
       assert_receive {:change_working_folder_blocked, _worker_a, {:project, ^canon_a}}
@@ -2024,8 +2001,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
         )
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_b5}}} =
-               prompted_b5.shell_runtime.state.modal
+      ctx_b5 = move_confirmation_context(prompted_b5)
 
       in_flight_b5 = MoveToProjectConfirm.on_submit("n", ModalWorkflow.close(prompted_b5), ctx_b5)
       assert_receive {:change_working_folder_blocked, _worker_b5, {:project, ^canon_b5}}
@@ -2168,8 +2144,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
         )
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_c}}} =
-               prompted_c.shell_runtime.state.modal
+      ctx_c = move_confirmation_context(prompted_c)
 
       in_flight_c = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_c), ctx_c)
       assert_receive {:change_working_folder_blocked, _worker_c, {:project, ^canon_c}}
@@ -2661,8 +2636,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
         )
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx}}} =
-               prompted.shell_runtime.state.modal
+      ctx = move_confirmation_context(prompted)
 
       in_flight = MoveToProjectConfirm.on_submit("n", ModalWorkflow.close(prompted), ctx)
       {ref_a, _epoch} = Map.fetch!(in_flight.agent_connection.project_move_requests, id)

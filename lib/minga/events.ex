@@ -49,6 +49,7 @@ defmodule Minga.Events do
   | `:lsp_document_synced` | `Minga.LSP.DocumentSyncedEvent` | `context: DocumentContext.t(), semantic_token_legend`; a server's copy of a buffer's document advanced |
   | `:project_rebuilt` | `ProjectRebuiltEvent` | `root: String.t()` |
   | `:review_index_changed` | `Minga.Session.ReviewIndex.ChangedEvent` | `root: String.t(), count: non_neg_integer()`; a project's list of files with unreviewed Minga changes changed |
+  | `:session_catalog_changed` | `MingaAgent.SessionCatalog.ChangedEvent` | `dir: String.t(), epoch: pos_integer(), revision: non_neg_integer()`; saved session metadata in `dir` changed |
   | `:project_rebuild_failed` | `ProjectRebuildFailedEvent` | `root: String.t() \| nil, reason: String.t()` |
   | `:command_done`    | `CommandDoneEvent`    | `name: String.t(), exit_code: non_neg_integer()` |
   | `:log_message`     | `LogMessageEvent`     | `text: String.t(), level: :debug \| :info \| :warning \| :error` |
@@ -67,8 +68,11 @@ defmodule Minga.Events do
   | `:node_upgrade_required` | `Minga.Distribution.Events.NodeUpgradeRequiredEvent` | `server_name, node, reason` |
   | `:power_thermal_state_changed` | `PowerThermalStateEvent` | `low_power?, thermal_state` |
   | `:extension_deferred_batch_complete` | `Minga.Extension.DeferredBatchCompleteEvent` | `count, failures` |
+  | `:extension_badges_changed` | `ExtensionBadgesChangedEvent` | `version: {pos_integer(), pos_integer()}, scope: :file \| :tab \| :all`; extension file or tab badge decorations changed |
   | `:extension_install_changed` | `Minga.Extension.InstallChangedEvent` | `job, jobs`; a background extension install moved to another stage, or (`job: nil`) the installer started and says where every install stands |
   | `:extension_install_output` | `Minga.Extension.InstallOutputEvent` | `name, attempt, seq, text`; a background extension install printed more output |
+  | `:git_tracker_changed` | `GitTrackerChangedEvent` | `version: {pos_integer(), pos_integer()}`; buffer-to-git-buffer tracking changed |
+  | `:model_catalog_changed` | `ModelCatalogChangedEvent` | `version: {pos_integer(), pos_integer()}, ready?: boolean()`; model catalog load state changed |
 
   ## Why Registry?
 
@@ -539,6 +543,31 @@ defmodule Minga.Events do
     @type t :: %__MODULE__{low_power?: boolean(), thermal_state: thermal_state()}
   end
 
+  defmodule ExtensionBadgesChangedEvent do
+    @moduledoc "Payload for `:extension_badges_changed` events."
+    @enforce_keys [:version, :scope]
+    defstruct [:version, :scope]
+
+    @type scope :: :file | :tab | :all
+    @type t :: %__MODULE__{version: {pos_integer(), pos_integer()}, scope: scope()}
+  end
+
+  defmodule GitTrackerChangedEvent do
+    @moduledoc "Payload for `:git_tracker_changed` events."
+    @enforce_keys [:version]
+    defstruct [:version]
+
+    @type t :: %__MODULE__{version: {pos_integer(), pos_integer()}}
+  end
+
+  defmodule ModelCatalogChangedEvent do
+    @moduledoc "Payload for `:model_catalog_changed` events."
+    @enforce_keys [:version, :ready?]
+    defstruct [:version, :ready?]
+
+    @type t :: %__MODULE__{version: {pos_integer(), pos_integer()}, ready?: boolean()}
+  end
+
   # ── Types ───────────────────────────────────────────────────────────────────
 
   @typedoc "Known event topics."
@@ -572,6 +601,7 @@ defmodule Minga.Events do
           | :tool_missing
           | :project_rebuilt
           | :review_index_changed
+          | :session_catalog_changed
           | :command_done
           | :supervisor_restarted
           | :log_message
@@ -598,8 +628,11 @@ defmodule Minga.Events do
           | :extension_updates_available
           | :extension_restart_required
           | :extension_deferred_batch_complete
+          | :extension_badges_changed
           | :extension_install_changed
           | :extension_install_output
+          | :git_tracker_changed
+          | :model_catalog_changed
           | :project_rebuild_failed
           | :home_git_watched
 
@@ -616,6 +649,7 @@ defmodule Minga.Events do
           | ToolMissingEvent.t()
           | ProjectRebuiltEvent.t()
           | Minga.Session.ReviewIndex.ChangedEvent.t()
+          | MingaAgent.SessionCatalog.ChangedEvent.t()
           | ProjectRebuildFailedEvent.t()
           | CommandDoneEvent.t()
           | GitStatusEvent.t()
@@ -641,6 +675,9 @@ defmodule Minga.Events do
           | Minga.Distribution.Events.NodeUpgradeRequiredEvent.t()
           | Minga.Extension.UpdatesAvailableEvent.t()
           | Minga.Extension.DeferredBatchCompleteEvent.t()
+          | ExtensionBadgesChangedEvent.t()
+          | GitTrackerChangedEvent.t()
+          | ModelCatalogChangedEvent.t()
           | Minga.Extension.InstallChangedEvent.t()
           | Minga.Extension.InstallOutputEvent.t()
           | Minga.FileWatcher.ReadyEvent.t()
@@ -760,6 +797,7 @@ defmodule Minga.Events do
   @spec broadcast(:tool_missing, ToolMissingEvent.t()) :: :ok
   @spec broadcast(:project_rebuilt, ProjectRebuiltEvent.t()) :: :ok
   @spec broadcast(:review_index_changed, Minga.Session.ReviewIndex.ChangedEvent.t()) :: :ok
+  @spec broadcast(:session_catalog_changed, MingaAgent.SessionCatalog.ChangedEvent.t()) :: :ok
   @spec broadcast(:project_rebuild_failed, ProjectRebuildFailedEvent.t()) :: :ok
   @spec broadcast(:command_done, CommandDoneEvent.t()) :: :ok
   @spec broadcast(:git_status_changed, GitStatusEvent.t()) :: :ok
@@ -802,6 +840,9 @@ defmodule Minga.Events do
           :extension_deferred_batch_complete,
           Minga.Extension.DeferredBatchCompleteEvent.t()
         ) :: :ok
+  @spec broadcast(:extension_badges_changed, ExtensionBadgesChangedEvent.t()) :: :ok
+  @spec broadcast(:git_tracker_changed, GitTrackerChangedEvent.t()) :: :ok
+  @spec broadcast(:model_catalog_changed, ModelCatalogChangedEvent.t()) :: :ok
   @spec broadcast(:extension_install_changed, Minga.Extension.InstallChangedEvent.t()) :: :ok
   @spec broadcast(:extension_install_output, Minga.Extension.InstallOutputEvent.t()) :: :ok
   @spec broadcast(:agent_mcp_servers_changed, map()) :: :ok

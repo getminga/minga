@@ -69,8 +69,14 @@ defmodule Minga.Extension.BackgroundInstall do
            partial: String.t()
          }
 
+  @typedoc "Monotonic store version carrying a fresh non-zero 64-bit random epoch and revision."
+  @type version :: {pos_integer(), pos_integer()}
+
   @typep state :: %{
            installer: InstallJob.installer(),
+           table: :ets.table(),
+           epoch: pos_integer(),
+           rev: pos_integer(),
            jobs: %{atom() => InstallJob.t()},
            order: [atom()],
            queue: :queue.queue(batch()),
@@ -93,12 +99,21 @@ defmodule Minga.Extension.BackgroundInstall do
   @doc """
   Starts the background installer.
 
-  Options: `:name`; `:pending`, the extensions to install (default: the config loader's `pending_installs/1`); `:registry` and `:supervisor`, the extension registry and lifecycle supervisor; `:tasks`, the `Task.Supervisor` the work runs under; `:runner`, which replaces the install itself in tests; `:events_registry`; `:clock`, a monotonic millisecond clock; and `:max_output_bytes` and `:flush_ms`, the output limit and how often new output is published.
+  Options: `:name`; `:table`, the ETS table name (defaults to `:name`); `:pending`, the extensions to install (default: the config loader's `pending_installs/1`); `:registry` and `:supervisor`, the extension registry and lifecycle supervisor; `:tasks`, the `Task.Supervisor` the work runs under; `:runner`, which replaces the install itself in tests; `:events_registry`; `:clock`, a monotonic millisecond clock; and `:max_output_bytes` and `:flush_ms`, the output limit and how often new output is published.
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
     {name, opts} = Keyword.pop(opts, :name, __MODULE__)
+    opts = Keyword.put_new(opts, :table, name)
     GenServer.start_link(__MODULE__, opts, name: name)
+  end
+
+  @doc "Returns the current `{epoch, rev}` version in `O(1)` via `:ets.lookup_element/4`, or `nil` when unavailable."
+  @spec version(:ets.table()) :: version() | nil
+  def version(table \\ __MODULE__) do
+    :ets.lookup_element(table, :snapshot, 2, nil)
+  rescue
+    ArgumentError -> nil
   end
 
   @doc "Every install this process knows, in config order."
@@ -154,8 +169,24 @@ defmodule Minga.Extension.BackgroundInstall do
   @impl true
   @spec init(keyword()) :: {:ok, state(), {:continue, {:install, [atom()] | :from_loader}}}
   def init(opts) do
+    epoch = new_epoch()
+
+    table =
+      case Keyword.get(opts, :table, __MODULE__) do
+        name when is_atom(name) and not is_nil(name) ->
+          :ets.new(name, [:named_table, :set, :protected, read_concurrency: true])
+
+        _unnamed ->
+          :ets.new(__MODULE__, [:set, :protected, read_concurrency: true])
+      end
+
+    :ets.insert(table, {:snapshot, {epoch, 1}, []})
+
     state = %{
       installer: make_ref(),
+      table: table,
+      epoch: epoch,
+      rev: 1,
       jobs: %{},
       order: [],
       queue: :queue.new(),
@@ -334,7 +365,9 @@ defmodule Minga.Extension.BackgroundInstall do
 
   @spec publish(state(), InstallJob.t()) :: state()
   defp publish(state, %InstallJob{} = job) do
-    event = InstallChangedEvent.new(job, ordered_jobs(state))
+    jobs = ordered_jobs(state)
+    state = write_snapshot(state, jobs)
+    event = InstallChangedEvent.new(job, jobs)
     Minga.Events.broadcast(:extension_install_changed, event, state.events_registry)
     state
   end
@@ -343,9 +376,26 @@ defmodule Minga.Extension.BackgroundInstall do
   # one that crashed, whose last word the editor still shows.
   @spec publish_all(state()) :: state()
   defp publish_all(state) do
-    event = InstallChangedEvent.snapshot(ordered_jobs(state))
+    jobs = ordered_jobs(state)
+    state = write_snapshot(state, jobs)
+    event = InstallChangedEvent.snapshot(jobs)
     Minga.Events.broadcast(:extension_install_changed, event, state.events_registry)
     state
+  end
+
+  @spec write_snapshot(state(), [InstallJob.t()]) :: state()
+  defp write_snapshot(state, jobs) do
+    rev = state.rev + 1
+    :ets.insert(state.table, {:snapshot, {state.epoch, rev}, jobs})
+    %{state | rev: rev}
+  end
+
+  @spec new_epoch() :: pos_integer()
+  defp new_epoch do
+    case :crypto.strong_rand_bytes(8) do
+      <<0::64>> -> new_epoch()
+      <<epoch::64>> -> epoch
+    end
   end
 
   @spec update_job(state(), atom(), (InstallJob.t() -> InstallJob.t())) :: state()

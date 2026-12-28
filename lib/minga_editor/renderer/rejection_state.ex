@@ -5,7 +5,6 @@ defmodule MingaEditor.Renderer.RejectionState do
   alias Minga.Buffer.RenderRevision
   alias Minga.Buffer.RenderSnapshot
   alias MingaEditor.Frontend.ResourcePolicy
-  alias MingaEditor.RenderModel.UI.FileTreeBuilder
   alias MingaEditor.RenderPipeline.Intent
   alias MingaEditor.Renderer.AckLease
   alias MingaEditor.Renderer.RenderWindow
@@ -29,13 +28,12 @@ defmodule MingaEditor.Renderer.RejectionState do
           required(:intent) => Intent.t()
         }
 
-  defstruct terminal: nil, adaptation: nil, display_sources: [], file_tree_diagnostic_badges: nil
+  defstruct terminal: nil, adaptation: nil, display_sources: []
 
   @type t :: %__MODULE__{
           terminal: terminal() | nil,
           adaptation: adaptation() | nil,
-          display_sources: [WindowObservation.display_source()],
-          file_tree_diagnostic_badges: FileTreeBuilder.diagnostic_badges()
+          display_sources: [WindowObservation.display_source()]
         }
 
   @doc "Returns empty rejection state."
@@ -57,8 +55,7 @@ defmodule MingaEditor.Renderer.RejectionState do
             lease.attempt.origin_intent && Intent.semantic_identity(lease.attempt.origin_intent)
         },
         adaptation: nil,
-        display_sources: display_sources(lease.output.windows.map),
-        file_tree_diagnostic_badges: lease.output.caches.file_tree_diagnostic_badges
+        display_sources: display_sources(lease.output.windows.map)
     }
   end
 
@@ -115,7 +112,6 @@ defmodule MingaEditor.Renderer.RejectionState do
     # Editor's version hints can predate an edit. Non-text buffer inputs can
     # change without advancing the text sequence at all.
     matches_terminal?(terminal, intent) and
-      FileTreeBuilder.diagnostic_badges_unchanged?(state.file_tree_diagnostic_badges) and
       Enum.all?(state.display_sources, &unchanged_buffer?/1)
   end
 

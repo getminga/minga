@@ -73,4 +73,53 @@ defmodule MingaAgent.ModelCatalogTest do
     send(task, :prepared)
     assert :gen_server.wait_response(request, 1_000) == {:reply, {:ok, :ready}}
   end
+
+  test "exposes a protected ETS snapshot version that advances on load and rotates epoch on restart" do
+    id = System.unique_integer([:positive])
+    name = :"model_catalog_ver_#{id}"
+    bus = :"model_catalog_bus_#{id}"
+    start_supervised!({Minga.Events, name: bus})
+    :ok = Minga.Events.subscribe(:model_catalog_changed, bus)
+    supervisor = start_supervised!(Task.Supervisor)
+
+    {:ok, first} =
+      ModelCatalog.start_link(
+        name: name,
+        events_registry: bus,
+        task_supervisor: supervisor,
+        loader: fn -> {:ok, :ready} end,
+        loaded?: fn -> false end
+      )
+
+    assert :ets.info(name, :protection) == :protected
+    assert_raise ArgumentError, fn -> :ets.insert(name, {:rogue, :write}) end
+    assert {epoch1, 1} = ModelCatalog.version(name)
+    assert is_integer(epoch1) and epoch1 > 0
+
+    assert ModelCatalog.load(name) == {:ok, :ready}
+
+    assert_receive {:minga_event, :model_catalog_changed,
+                    %Minga.Events.ModelCatalogChangedEvent{version: {^epoch1, 2}, ready?: true}}
+
+    assert ModelCatalog.version(name) == {epoch1, 2}
+
+    ref = Process.monitor(first)
+    GenServer.stop(first)
+    assert_receive {:DOWN, ^ref, :process, ^first, _reason}
+
+    {:ok, second} =
+      ModelCatalog.start_link(
+        name: name,
+        events_registry: bus,
+        task_supervisor: supervisor,
+        loader: fn -> {:ok, :ready} end,
+        loaded?: fn -> false end
+      )
+
+    on_exit(fn -> if Process.alive?(second), do: GenServer.stop(second) end)
+
+    assert {epoch2, 1} = ModelCatalog.version(name)
+    assert is_integer(epoch2) and epoch2 > 0
+    assert epoch2 != epoch1
+  end
 end

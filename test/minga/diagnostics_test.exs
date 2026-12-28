@@ -735,4 +735,47 @@ defmodule Minga.DiagnosticsTest do
       assert Diagnostics.for_buffer(s, buffer) == []
     end
   end
+
+  describe "version/1" do
+    test "exposes a table-level {epoch, rev} that advances on mutations and skips no-op clears",
+         %{
+           server: s
+         } do
+      assert Diagnostics.version(:"missing_diag_#{System.unique_integer([:positive])}") == nil
+
+      assert {epoch, rev1} = Diagnostics.version(s)
+      assert is_integer(epoch) and epoch > 0
+      assert rev1 == 1
+
+      # Clearing a URI with no publication does not bump rev.
+      :ok = Diagnostics.clear(s, :server_a, @uri)
+      assert Diagnostics.version(s) == {epoch, rev1}
+
+      :ok = Diagnostics.publish(s, :server_a, @uri, [make_diag()])
+      assert {^epoch, rev2} = Diagnostics.version(s)
+      assert rev2 == rev1 + 1
+
+      :ok = Diagnostics.clear(s, :server_a, @uri)
+      assert {^epoch, rev3} = Diagnostics.version(s)
+      assert rev3 == rev2 + 1
+    end
+
+    test "allocates a fresh epoch on restart" do
+      name = :"diag_restart_#{System.unique_integer([:positive])}"
+      {:ok, first} = Diagnostics.start_link(name: name)
+      {epoch1, _rev1} = Diagnostics.version(name)
+
+      ref = Process.monitor(first)
+      GenServer.stop(first)
+      assert_receive {:DOWN, ^ref, :process, ^first, _reason}
+
+      {:ok, second} = Diagnostics.start_link(name: name)
+      on_exit(fn -> if Process.alive?(second), do: GenServer.stop(second) end)
+
+      {epoch2, rev2} = Diagnostics.version(name)
+      assert is_integer(epoch2) and epoch2 > 0
+      assert epoch2 != epoch1
+      assert rev2 == 1
+    end
+  end
 end

@@ -4,6 +4,7 @@ defmodule MingaEditor.Integration.DescribeFunctionTest do
 
   alias Minga.Buffer
   alias Minga.Command.Registry
+  alias Minga.Test.Call
   alias MingaEditor.PickerUI
   alias MingaEditor.State.Picker.ActivationOffer
 
@@ -15,7 +16,9 @@ defmodule MingaEditor.Integration.DescribeFunctionTest do
     ctx = start_editor("source", command_registry: name)
     commands = Registry.all(name)
 
-    send_keys_sync(ctx, "<SPC>hfMinga.Config.command/3<CR>")
+    send_keys_sync(ctx, "<SPC>hf")
+    enter_query(ctx, "Minga.Config.command/3")
+    send_keys_sync(ctx, "<CR>")
 
     assert active_content(ctx) =~ "# Minga.Config.command/3"
     assert active_content(ctx) =~ "Supported macro for `config.exs`."
@@ -32,14 +35,14 @@ defmodule MingaEditor.Integration.DescribeFunctionTest do
         send_gui_action_sync(ctx, {:execute_command, "which_key_open"})
         send_gui_action_sync(ctx, {:which_key_press, "SPC", ?h, 0})
         send_gui_action_sync(ctx, {:which_key_press, "SPC h", ?f, 0})
-        send_keys_sync(ctx, "Minga.API.content/")
+        enter_query(ctx, "Minga.API.content/")
 
         {generation, ids} = content_offers(ctx)
         assert [first, second] = Enum.map(@content_ids, &Map.fetch!(ids, &1))
         assert first != second
 
         for _ <- 1..2 do
-          :sys.replace_state(ctx.editor, &PickerUI.refresh_items/1)
+          Call.replace_state(ctx.editor, &PickerUI.refresh_items/1)
           assert content_offers(ctx) == {generation, ids}
         end
 
@@ -52,6 +55,12 @@ defmodule MingaEditor.Integration.DescribeFunctionTest do
     assert page =~ "# Minga.API.content/1"
     assert page =~ "{:ok, text}"
     assert page =~ "{:error, :no_buffer}"
+  end
+
+  defp enter_query(ctx, query) do
+    generation = modal_picker!(ctx).picker_ui.query_generation
+    send_gui_action_sync(ctx, {:picker_query_changed, generation, 1, query})
+    assert modal_picker!(ctx).picker_ui.picker.query == query
   end
 
   defp content_offers(ctx) do

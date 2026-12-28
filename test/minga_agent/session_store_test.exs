@@ -2016,10 +2016,8 @@ defmodule MingaAgent.SessionStoreTest do
 
     test "migrates identity from a legacy transcript", %{tmp_dir: dir} do
       data = sample_data("legacy-identity")
-      assert :ok = SessionStore.save(data, dir)
-
-      path = Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")
-      payload = path |> File.read!() |> JSON.decode!() |> Map.put("remote_token", "legacy-token")
+      path = fixture_path(dir, data.id)
+      payload = data.id |> version_six_record() |> Map.put("remote_token", "legacy-token")
       File.write!(path, JSON.encode!(payload))
 
       assert {:ok, "legacy-token"} =
@@ -2180,15 +2178,12 @@ defmodule MingaAgent.SessionStoreTest do
                ArtifactStore.fetch(reopened, output.reference, output.selection)
 
       path = Path.join(SessionStore.sessions_dir(config_dir), "#{id}.json")
-      original = File.read!(path)
-      current = JSON.decode!(original)
+      current = path |> File.read!() |> JSON.decode!()
       legacy = current |> Map.put("version", 3) |> Map.delete("artifact_generation")
       File.write!(path, JSON.encode!(legacy))
 
       assert {:error, :invalid_session_record} =
                SessionStore.load(id, config_dir, artifact_runtime: runtime)
-
-      File.write!(path, original)
     end
 
     test "version three rejects hybrid model and retained schemas without replacing durable authority",
@@ -2366,12 +2361,10 @@ defmodule MingaAgent.SessionStoreTest do
       opts = [artifact_runtime: runtime]
       config_dir = Path.join(dir, "config")
       {:ok, store} = ArtifactStores.ensure_record(id, runtime)
-      {old, old_delivery} = store_output(store, "old", "old bytes", "text/plain")
+      {old, _delivery} = store_output(store, "old", "old bytes", "text/plain")
 
       assert :ok =
                SessionStore.save(data_with_output(id, old, Continuation.new()), config_dir, opts)
-
-      assert :ok = ArtifactStore.release(store, old_delivery)
 
       path = Path.join(SessionStore.sessions_dir(config_dir), "#{id}.json")
       old_json = File.read!(path)
@@ -2399,8 +2392,7 @@ defmodule MingaAgent.SessionStoreTest do
       assert {:ok, %{messages: [{:tool_call, %ToolCall{output: ^old}}]}} =
                SessionStore.load(id, config_dir, opts)
 
-      {committed, committed_delivery} =
-        store_output(store, "committed", "committed bytes", "text/plain")
+      {committed, _delivery} = store_output(store, "committed", "committed bytes", "text/plain")
 
       assert :ok =
                SessionStore.save(
@@ -2409,7 +2401,6 @@ defmodule MingaAgent.SessionStoreTest do
                  opts
                )
 
-      assert :ok = ArtifactStore.release(store, committed_delivery)
       assert {:ok, 1} = ArtifactStore.cleanup_unreferenced(store)
       assert {:error, :expired} = ArtifactStore.fetch(store, old.reference, old.selection)
 
@@ -2601,15 +2592,15 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "zero-reference records report configured runtime failures without replacing JSON", %{
-      tmp_dir: dir
+      tmp_dir: dir,
+      artifact_runtime: runtime
     } do
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
       config_dir = Path.join(dir, "config")
       id = "empty-output-authority"
       data = sample_data(id)
-      assert :ok = SessionStore.save(data, config_dir, artifact_runtime: runtime)
-      path = Path.join(SessionStore.sessions_dir(config_dir), "#{id}.json")
-      original = File.read!(path)
+      path = fixture_path(config_dir, id)
+      original = JSON.encode!(version_six_record(id))
+      File.write!(path, original)
 
       options = [
         root: runtime.root,
@@ -2757,13 +2748,13 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "a load waits for the same JSON authority while another root remains independent", %{
-      tmp_dir: dir
+      tmp_dir: dir,
+      artifact_runtime: runtime
     } do
-      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
       independent_runtime = start_artifact_runtime(Path.join(dir, "independent-artifacts"))
       id = "serialized-authority"
       {:ok, store} = ArtifactStores.ensure_record(id, runtime)
-      {old, old_delivery} = store_output(store, "old", "old authority", "text/plain")
+      {old, _old_delivery} = store_output(store, "old", "old authority", "text/plain")
       {new, _delivery} = store_output(store, "new", "new authority", "text/plain")
       config_dir = Path.join(dir, "config")
 
@@ -2772,7 +2763,6 @@ defmodule MingaAgent.SessionStoreTest do
                  artifact_runtime: runtime
                )
 
-      assert :ok = ArtifactStore.release(store, old_delivery)
       owner = self()
 
       fault = fn
@@ -2841,10 +2831,9 @@ defmodule MingaAgent.SessionStoreTest do
     end
 
     test "a failed old-pin release after commit does not turn a durable save into failure", %{
-      tmp_dir: dir
+      tmp_dir: dir,
+      artifact_runtime: runtime
     } do
-      root = Path.join(dir, "artifacts")
-      runtime = start_artifact_runtime(root)
       faults = :atomics.new(2, signed: false)
       session_id = "release-leak"
       store = start_faulted_store(runtime, session_id, release_fault(faults))
