@@ -3,6 +3,7 @@ defmodule MingaAgent.ProjectView.SymlinkBufferOwnerTest do
   use ExUnit.Case, async: true
 
   alias Minga.Buffer
+  alias Minga.Buffer.FileMutation
   alias MingaAgent.ProjectView
   alias MingaAgent.Test.RetainedContextFixture
   alias MingaAgent.Tool.Context
@@ -13,7 +14,7 @@ defmodule MingaAgent.ProjectView.SymlinkBufferOwnerTest do
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: dir} do
+  setup %{tmp_dir: dir} = tags do
     root = Path.join(dir, "project")
     File.mkdir_p!(Path.join(root, "lib"))
     real_path = Path.join(root, "lib/real.ex")
@@ -21,15 +22,24 @@ defmodule MingaAgent.ProjectView.SymlinkBufferOwnerTest do
     File.ln_s!("real.ex", Path.join(root, "lib/link.ex"))
     File.ln_s!("lib", Path.join(root, "linked"))
 
-    {:ok, view} = ProjectView.direct(root)
-    retained = RetainedContextFixture.new(root, "symlink-owner")
+    view =
+      unless tags[:without_project_view] do
+        {:ok, direct} = ProjectView.direct(root)
+        direct
+      end
+
+    artifact_store =
+      if tags[:retained_revision] do
+        RetainedContextFixture.new(root, "symlink-owner").artifact_store
+      end
+
     owner = self()
 
     context =
       Context.new(
         project_root: root,
         project_view: view,
-        artifact_store: retained.artifact_store,
+        artifact_store: artifact_store,
         metadata: %{
           save_wait_callback: fn path, buffer -> send(owner, {:waiting, path, buffer}) end
         }
@@ -41,6 +51,7 @@ defmodule MingaAgent.ProjectView.SymlinkBufferOwnerTest do
   for {kind, opened} <- [final: "lib/link.ex", directory: "linked/real.ex"] do
     @opened opened
 
+    @tag retained_revision: kind == :directory
     test "write_file through a #{kind} symlink waits for the open backing buffer to be saved",
          ctx do
       buffer = open_with_unsaved_edit(ctx.root, @opened)
@@ -129,22 +140,11 @@ defmodule MingaAgent.ProjectView.SymlinkBufferOwnerTest do
     assert Buffer.content(by_link) == "saved\nunsaved\n"
   end
 
+  @tag :without_project_view
+  @tag :retained_revision
   test "without a project view, edit_file reaches a buffer opened through a symlink", ctx do
     buffer = open_with_unsaved_edit(ctx.root, "lib/link.ex")
-    artifact_store = RetainedContextFixture.new(ctx.root, "symlink-owner-direct").artifact_store
-
-    test_pid = self()
-
-    buffer_context =
-      Context.new(
-        project_root: ctx.root,
-        artifact_store: artifact_store,
-        metadata: %{
-          save_wait_callback: fn path, owner -> send(test_pid, {:waiting, path, owner}) end
-        }
-      )
-
-    edit = Task.async(fn -> edit_unsaved(buffer_context, "via buffer") end)
+    edit = Task.async(fn -> edit_unsaved(ctx.context, "via buffer") end)
     assert_receive {:waiting, "lib/real.ex", ^buffer}
     assert Buffer.content(buffer) == "saved\nunsaved\n"
     assert File.read!(ctx.real_path) == "saved\n"
@@ -179,6 +179,12 @@ defmodule MingaAgent.ProjectView.SymlinkBufferOwnerTest do
   end
 
   @spec full_revision(Context.t(), String.t()) :: String.t()
+  defp full_revision(%Context{artifact_store: nil, router_context: %{project_view: view}}, path) do
+    assert {:ok, source} = ProjectView.resolve_source(view, path)
+    assert {:ok, bytes} = ProjectView.read_file(view, path)
+    FileMutation.revision(bytes, nil, {:project_view, source.source_id})
+  end
+
   defp full_revision(context, path) do
     assert {:ok, %Output{} = output} = call(context, "read_file", %{"path" => path})
     assert Revision.full_source?(output.revision)
@@ -188,9 +194,16 @@ defmodule MingaAgent.ProjectView.SymlinkBufferOwnerTest do
   @spec call(Context.t(), String.t(), map()) :: term()
   defp call(context, name, args) do
     spec = Enum.find(Tools.all(), &(&1.name == name))
-    call_id = "call-#{System.unique_integer([:positive])}"
-    scoped = Context.for_tool_call(context, context.artifact_store, "symlink-owner", call_id)
-    Spec.build_callback(spec, scoped).(args)
+
+    context =
+      if context.artifact_store do
+        call_id = "call-#{System.unique_integer([:positive])}"
+        Context.for_tool_call(context, context.artifact_store, "symlink-owner", call_id)
+      else
+        context
+      end
+
+    Spec.build_callback(spec, context).(args)
   end
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)

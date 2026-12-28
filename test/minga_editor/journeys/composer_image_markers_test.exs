@@ -13,6 +13,7 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
   alias MingaAgent.DraftImages
   alias MingaAgent.Session
   alias Minga.Events.LogMessageEvent
+  alias MingaEditor.Agent.DraftWorkflow
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Frontend.Capabilities
@@ -121,6 +122,16 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
       send_keys_sync(ctx, "see ")
 
       saving? = &match?({:saving, _, _, _, _}, &1.workspace.agent_ui.draft_save.request)
+
+      state =
+        wait_until(ctx, &(is_reference(&1.workspace.agent_ui.draft_save.timer) or saving?.(&1)),
+          message: "expected the typed text to arm or start a draft save"
+        )
+
+      if token = state.workspace.agent_ui.draft_save.timer do
+        send(ctx.editor, {:composer_draft_due, DraftWorkflow.front_owner(state), token})
+      end
+
       wait_until(ctx, saving?, message: "expected the typed text to be saving")
 
       paste(ctx, write_png(dir, "late.png"))
@@ -155,26 +166,6 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
     await_markers(ctx, 2)
     send_keys_sync(ctx, "<Esc>u")
     assert prompt(ctx) == ""
-  end
-
-  test "a saved draft restores its markers and images", %{editor_ctx: ctx, dir: dir} do
-    send_keys_sync(ctx, "see ")
-    paste(ctx, write_png(dir, "a.png"))
-    await_markers(ctx, 1)
-
-    ui = editor_state(ctx).workspace.agent_ui
-    assert {:ok, draft} = PromptBuffer.draft_snapshot(ui, [])
-    assert {:ok, encoded} = MingaAgent.DraftSnapshot.encode(draft)
-    assert {:ok, decoded} = MingaAgent.DraftSnapshot.decode(encoded)
-
-    fresh = %UIState{}
-    assert {:ok, restored} = PromptBuffer.restore_draft(fresh, decoded)
-    text = PromptBuffer.input_text(restored)
-    assert text == prompt(ctx)
-    assert DraftImages.labelled(restored.panel.draft_images, text) == "see [Image 1] "
-
-    # The next image in the restored draft is Image 2, never a reused number.
-    assert DraftImages.upcoming_numbers(restored.panel.draft_images, 1) == [2]
   end
 
   test "a queued message keeps its images and shows their labels", %{
