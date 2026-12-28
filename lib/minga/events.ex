@@ -554,8 +554,24 @@ defmodule Minga.Events do
     @type t :: %__MODULE__{version: {pos_integer(), pos_integer()}, scope: scope()}
   end
 
+  defmodule DiagnosticsStartedEvent do
+    @moduledoc "Payload for `:diagnostics_started` events. Published when `Minga.Diagnostics` initializes its snapshot version."
+    @enforce_keys [:version]
+    defstruct [:version]
+
+    @type t :: %__MODULE__{version: {pos_integer(), pos_integer()}}
+  end
+
   defmodule GitTrackerChangedEvent do
     @moduledoc "Payload for `:git_tracker_changed` events."
+    @enforce_keys [:version]
+    defstruct [:version]
+
+    @type t :: %__MODULE__{version: {pos_integer(), pos_integer()}}
+  end
+
+  defmodule ToolManagerChangedEvent do
+    @moduledoc "Payload for `:tool_manager_changed` events. Published when `Minga.Tool.Manager` initializes or commits a new atomic snapshot version."
     @enforce_keys [:version]
     defstruct [:version]
 
@@ -589,6 +605,7 @@ defmodule Minga.Events do
           | :git_status_changed
           | :git_head_changed
           | :diagnostics_updated
+          | :diagnostics_started
           | :lsp_status_changed
           | :lsp_visibility_requested
           | :lsp_document_synced
@@ -634,6 +651,7 @@ defmodule Minga.Events do
           | :extension_install_changed
           | :extension_install_output
           | :git_tracker_changed
+          | :tool_manager_changed
           | :model_catalog_changed
           | :project_rebuild_failed
           | :home_git_watched
@@ -658,6 +676,7 @@ defmodule Minga.Events do
           | GitHeadEvent.t()
           | HomeGitWatchedEvent.t()
           | DiagnosticsUpdatedEvent.t()
+          | DiagnosticsStartedEvent.t()
           | LspStatusEvent.t()
           | Minga.LSP.DocumentSyncedEvent.t()
           | SupervisorRestartedEvent.t()
@@ -679,6 +698,7 @@ defmodule Minga.Events do
           | Minga.Extension.DeferredBatchCompleteEvent.t()
           | ExtensionBadgesChangedEvent.t()
           | GitTrackerChangedEvent.t()
+          | ToolManagerChangedEvent.t()
           | ModelCatalogChangedEvent.t()
           | Minga.Extension.InstallChangedEvent.t()
           | Minga.Extension.InstallOutputEvent.t()
@@ -806,6 +826,7 @@ defmodule Minga.Events do
   @spec broadcast(:git_head_changed, GitHeadEvent.t()) :: :ok
   @spec broadcast(:home_git_watched, HomeGitWatchedEvent.t()) :: :ok
   @spec broadcast(:diagnostics_updated, DiagnosticsUpdatedEvent.t()) :: :ok
+  @spec broadcast(:diagnostics_started, DiagnosticsStartedEvent.t()) :: :ok
   @spec broadcast(:lsp_status_changed, LspStatusEvent.t()) :: :ok
   @spec broadcast(:lsp_visibility_requested, %{coordinator: pid()}) :: :ok
   @spec broadcast(:lsp_document_synced, Minga.LSP.DocumentSyncedEvent.t()) :: :ok
@@ -844,6 +865,7 @@ defmodule Minga.Events do
         ) :: :ok
   @spec broadcast(:extension_badges_changed, ExtensionBadgesChangedEvent.t()) :: :ok
   @spec broadcast(:git_tracker_changed, GitTrackerChangedEvent.t()) :: :ok
+  @spec broadcast(:tool_manager_changed, ToolManagerChangedEvent.t()) :: :ok
   @spec broadcast(:model_catalog_changed, ModelCatalogChangedEvent.t()) :: :ok
   @spec broadcast(:extension_install_changed, Minga.Extension.InstallChangedEvent.t()) :: :ok
   @spec broadcast(:extension_install_output, Minga.Extension.InstallOutputEvent.t()) :: :ok

@@ -104,6 +104,15 @@ defmodule Minga.Tool.Manager do
   @typedoc "Monotonic store version carrying a fresh non-zero 64-bit random epoch and revision."
   @type version :: {pos_integer(), pos_integer()}
 
+  @typedoc "Lock-free snapshot entry for an installed, installing, or failed tool."
+  @type tool_entry :: %{
+          name: atom(),
+          status: tool_status(),
+          installation: Installation.t() | nil,
+          available_update: {String.t(), String.t()} | nil,
+          error_reason: String.t() | nil
+        }
+
   defmodule State do
     @moduledoc false
 
@@ -168,7 +177,20 @@ defmodule Minga.Tool.Manager do
   @doc "Returns the current `{epoch, rev}` version in `O(1)` via `:ets.lookup_element/4`, or `nil` if unavailable."
   @spec version(table()) :: version() | nil
   def version(table \\ @table) do
-    :ets.lookup_element(table, :version, 2, nil)
+    :ets.lookup_element(table, :snapshot, 2, nil)
+  rescue
+    ArgumentError -> nil
+  end
+
+  @doc """
+  Returns the atomic `{{epoch, rev}, entries}` snapshot of installed tools and valid cached updates sorted by tool name, or `nil` if unavailable.
+  """
+  @spec snapshot(table()) :: {version(), [tool_entry()]} | nil
+  def snapshot(table \\ @table) do
+    case :ets.lookup(table, :snapshot) do
+      [{:snapshot, version, entries}] -> {version, entries}
+      [] -> nil
+    end
   rescue
     ArgumentError -> nil
   end
@@ -327,25 +349,32 @@ defmodule Minga.Tool.Manager do
     dir = Keyword.get(opts, :tools_dir, tools_dir())
     File.mkdir_p!(Path.join(dir, "bin"))
 
-    # Scan existing installations on startup before publishing initial version
+    # Scan existing installations on startup before publishing initial atomic snapshot.
     scan_installed(table, dir)
     epoch = new_epoch()
-    :ets.insert(table, {:version, {epoch, 1}})
+    events = Keyword.get(opts, :events_registry, Minga.Events.default_registry())
 
     # Linked, so update lookups stop when the Manager stops.
     {:ok, update_supervisor} = Task.Supervisor.start_link()
 
-    {:ok,
-     %State{
-       table: table,
-       tools_dir: dir,
-       events: Keyword.get(opts, :events_registry, Minga.Events.default_registry()),
-       update_supervisor: update_supervisor,
-       update_timeout: Keyword.get(opts, :update_check_timeout, @default_update_check_timeout),
-       output_owner: make_ref(),
-       epoch: epoch,
-       rev: 1
-     }}
+    state = %State{
+      table: table,
+      tools_dir: dir,
+      events: events,
+      update_supervisor: update_supervisor,
+      update_timeout: Keyword.get(opts, :update_check_timeout, @default_update_check_timeout),
+      output_owner: make_ref(),
+      epoch: epoch,
+      rev: 1
+    }
+
+    :ets.insert(table, {:snapshot, {epoch, 1}, build_snapshot_entries(table, MapSet.new(), %{})})
+
+    broadcast(state, :tool_manager_changed, %Minga.Events.ToolManagerChangedEvent{
+      version: {epoch, 1}
+    })
+
+    {:ok, state}
   end
 
   @impl true
@@ -930,10 +959,6 @@ defmodule Minga.Tool.Manager do
   @spec start_install_task(Recipe.t(), State.t()) :: State.t()
   defp start_install_task(recipe, state) do
     name = recipe.name
-    state = bump_version(state)
-    broadcast(state, :tool_install_started, %{name: name})
-    log_message(state, "Installing #{recipe.label}...")
-
     dest_dir = Path.join(state.tools_dir, Atom.to_string(name))
     bin = Path.join(state.tools_dir, "bin")
     installer = Installer.for_method(recipe.method)
@@ -977,15 +1002,20 @@ defmodule Minga.Tool.Manager do
         end
       end)
 
-    state = forget_update(state, name)
+    state =
+      %{
+        state
+        | installing: MapSet.put(state.installing, name),
+          failed: Map.delete(state.failed, name),
+          task_refs: Map.put(state.task_refs, task.ref, name),
+          outputs: Map.put(state.outputs, name, output_entry)
+      }
+      |> forget_update(name)
+      |> bump_version()
 
-    %{
-      state
-      | installing: MapSet.put(state.installing, name),
-        failed: Map.delete(state.failed, name),
-        task_refs: Map.put(state.task_refs, task.ref, name),
-        outputs: Map.put(state.outputs, name, output_entry)
-    }
+    broadcast(state, :tool_install_started, %{name: name})
+    log_message(state, "Installing #{recipe.label}...")
+    state
   end
 
   @spec next_output_attempt(State.t(), atom()) :: pos_integer()
@@ -1194,8 +1224,80 @@ defmodule Minga.Tool.Manager do
   @spec bump_version(State.t()) :: State.t()
   defp bump_version(%State{} = state) do
     rev = state.rev + 1
-    :ets.insert(state.table, {:version, {state.epoch, rev}})
+    version = {state.epoch, rev}
+    entries = build_snapshot_entries(state.table, state.installing, state.failed)
+    :ets.insert(state.table, {:snapshot, version, entries})
+
+    broadcast(state, :tool_manager_changed, %Minga.Events.ToolManagerChangedEvent{
+      version: version
+    })
+
     %{state | rev: rev}
+  end
+
+  @spec build_snapshot_entries(table(), MapSet.t(atom()), %{atom() => String.t()}) ::
+          [tool_entry()]
+  defp build_snapshot_entries(table, installing, failed) do
+    installed_map =
+      Map.new(all_installed(table), fn %Installation{name: n} = i -> {n, i} end)
+
+    installed_map
+    |> Map.keys()
+    |> MapSet.new()
+    |> MapSet.union(installing)
+    |> MapSet.union(MapSet.new(Map.keys(failed)))
+    |> Enum.sort()
+    |> Enum.map(&build_tool_entry(&1, installed_map, table, installing, failed))
+  end
+
+  @spec build_tool_entry(
+          atom(),
+          %{atom() => Installation.t()},
+          table(),
+          MapSet.t(atom()),
+          %{atom() => String.t()}
+        ) :: tool_entry()
+  defp build_tool_entry(name, installed_map, table, installing, failed) do
+    inst = Map.get(installed_map, name)
+    update = if inst, do: available_update(name, table), else: nil
+
+    cond do
+      MapSet.member?(installing, name) ->
+        %{
+          name: name,
+          status: :installing,
+          installation: inst,
+          available_update: update,
+          error_reason: nil
+        }
+
+      Map.has_key?(failed, name) ->
+        %{
+          name: name,
+          status: :failed,
+          installation: inst,
+          available_update: update,
+          error_reason: Map.fetch!(failed, name)
+        }
+
+      update != nil ->
+        %{
+          name: name,
+          status: :update_available,
+          installation: inst,
+          available_update: update,
+          error_reason: nil
+        }
+
+      true ->
+        %{
+          name: name,
+          status: :installed,
+          installation: inst,
+          available_update: nil,
+          error_reason: nil
+        }
+    end
   end
 
   @spec new_epoch() :: pos_integer()
