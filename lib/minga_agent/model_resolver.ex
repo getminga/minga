@@ -777,8 +777,6 @@ defmodule MingaAgent.ModelResolver do
     end
   end
 
-  defp stored_source(_stored, _opts), do: {:error, :invalid_source}
-
   # Apple selections saved before its route behavior was declared carry the catalog defaults.
   # Behavior is not part of the selection identity, so the current declaration applies.
   @spec stored_policy(Stored.t(), Route.t()) :: Policy.t()
