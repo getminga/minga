@@ -29,6 +29,7 @@ defmodule MingaEditor.Renderer.Category2RevisionGatingTest do
   alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
+  alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.{BufferLifecycle, SessionsSidebar}
   alias MingaEditor.StatusBar.Data, as: StatusBarData
 
@@ -107,6 +108,57 @@ defmodule MingaEditor.Renderer.Category2RevisionGatingTest do
       s2 = Enum.find(ui2.structured_lists, &(&1.instance_id == sid))
       assert s1 != nil
       assert s1 === s2
+    end
+
+    test "the cached Sessions sidebar updates a live session's age without reordering rows" do
+      now = 100 * 60_000
+      session = self()
+      opts = [saved_sessions: [], now: now]
+
+      state =
+        TestHelpers.base_state(port_manager: nil)
+        |> EditorState.follow_agent_task(session, now, session_id: "existing", title: "Existing")
+        |> EditorState.observe_agent_task_event(
+          session,
+          {:transcript_activity, "existing", now - 15 * 60_000},
+          now
+        )
+        |> SessionsSidebarWorkflow.open(opts)
+
+      context =
+        state |> Input.from_editor_state() |> MingaEditor.Frontend.Emit.Context.from_input()
+
+      {before, cache} = MingaEditor.RenderModel.UI.Builder.build_ui_cached(context, nil, nil)
+      on_sidebar = &(&1.instance_id == SessionsSidebarBuilder.instance_id())
+      before_sidebar = Enum.find(before.structured_lists, on_sidebar)
+
+      assert %{meta: "15m", id: row_id} =
+               Enum.find(before_sidebar.rows, &(&1.title == "Existing"))
+
+      updated =
+        state
+        |> EditorState.observe_agent_task_event(
+          session,
+          {:transcript_activity, "existing", now},
+          now
+        )
+        |> SessionsSidebarWorkflow.on_tasks_changed(state.agent_connection.tasks, opts)
+
+      context =
+        updated |> Input.from_editor_state() |> MingaEditor.Frontend.Emit.Context.from_input()
+
+      {after_update, _cache} =
+        MingaEditor.RenderModel.UI.Builder.build_ui_cached(
+          %{context | surface_cache: cache},
+          nil,
+          nil
+        )
+
+      after_sidebar = Enum.find(after_update.structured_lists, on_sidebar)
+      assert after_sidebar.offer == before_sidebar.offer
+
+      assert %{meta: "now", id: ^row_id} =
+               Enum.find(after_sidebar.rows, &(&1.title == "Existing"))
     end
 
     test "Adapter.GUI.Caches uses dep_key baselines and drops legacy last_*_fp fields" do

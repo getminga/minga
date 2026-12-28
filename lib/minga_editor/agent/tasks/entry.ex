@@ -11,6 +11,8 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   `save_waits` are the task's file edits that wait for you to save the file (ADR-0012, decision 4), by tool call, the latest first. While one waits, the task needs you, the way an approval does.
 
   `alert` is the last "needs you" alert the editor posted for the task (`MingaEditor.Agent.TaskWorkflow`): posted while it may still be on screen, withdrawn once the task stopped needing you. A withdrawn alert keeps its identity while the task is followed, so a click that arrives late still finds its task; once the task is forgotten, the click opens the drawer on the first task that needs you.
+
+  `last_message_at` is the conversation's own transcript timestamp, not when the editor started following it or last saw a task status change.
   """
 
   alias MingaAgent.ToolApproval.Public, as: PublicApproval
@@ -80,6 +82,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
           alert: alert() | nil,
           started_at: integer(),
           changed_at: integer(),
+          last_message_at: integer() | nil,
           spawn: spawn() | nil,
           task_calls: %{MingaAgent.Tool.Invocation.key() => pos_integer()}
         }
@@ -91,6 +94,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     :seq,
     :started_at,
     :changed_at,
+    :last_message_at,
     task_id: nil,
     title: nil,
     parent: nil,
@@ -234,6 +238,10 @@ defmodule MingaEditor.Agent.Tasks.Entry do
       when is_nil(target) or tuple_size(target) == 2,
       do: %{entry | continue_target: target}
 
+  def observe(%__MODULE__{task_id: id} = entry, {:transcript_activity, id, at}, _now)
+      when is_binary(id) and is_integer(at),
+      do: %{entry | last_message_at: at}
+
   def observe(
         %__MODULE__{pid: pid, task_id: previous} = entry,
         {:connection_changed,
@@ -244,6 +252,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
       do: %{
         entry
         | task_id: task_id,
+          last_message_at: nil,
           continue_target: nil,
           task_calls: %{},
           output_commands: %{},

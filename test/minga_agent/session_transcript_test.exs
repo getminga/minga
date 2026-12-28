@@ -43,6 +43,52 @@ defmodule MingaAgent.SessionTranscriptTest do
       refute_receive {:agent_event, ^session, :messages_changed}, 20
     end
 
+    @tag :tmp_dir
+    test "expanding or collapsing a restored tool result does not renew transcript age",
+         %{tmp_dir: dir} do
+      id = "old-tool-result"
+      saved_at = ~U[2025-01-01 12:00:00Z]
+
+      tool =
+        MingaAgent.ToolCall.new("old-call", "read_file")
+        |> MingaAgent.ToolCall.complete("saved tool output")
+
+      assert :ok =
+               SessionStore.save(
+                 %{
+                   id: id,
+                   timestamp: DateTime.to_iso8601(saved_at),
+                   model_name: "test:test-model",
+                   messages: [{:user, "Read a file"}, {:tool_call, tool}],
+                   usage: MingaAgent.TurnUsage.new(),
+                   continuation: MingaAgent.Session.Continuation.new()
+                 },
+                 dir
+               )
+
+      session =
+        start_test_session(provider: Minga.Test.SessionMockProvider, session_store_dir: dir)
+
+      assert :ok = Session.load_session(session, id)
+
+      assert [{_, {:user, _}}, {tool_id, {:tool_call, %{collapsed: true}}}] =
+               Session.messages_with_ids(session)
+
+      assert :ok = Session.toggle_tool_collapse(session, tool_id)
+
+      assert {^tool_id, {:tool_call, %{collapsed: false}}} =
+               List.last(Session.messages_with_ids(session))
+
+      assert Session.metadata(session).last_message_at == saved_at
+
+      assert :ok = Session.toggle_all_tool_collapses(session)
+
+      assert {^tool_id, {:tool_call, %{collapsed: true}}} =
+               List.last(Session.messages_with_ids(session))
+
+      assert Session.metadata(session).last_message_at == saved_at
+    end
+
     test "stable ID targets later tool without toggling earlier full-transcript entry" do
       session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
       assert :ok = Session.send_prompt(session, "run tools")

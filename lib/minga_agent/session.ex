@@ -14,6 +14,10 @@ defmodule MingaAgent.Session do
 
   Call `subscribe/2` with a pid to receive `{:agent_event, session_pid, event}`
   messages. The editor uses this to update the modeline and chat panel.
+
+  `{:transcript_activity, session_id, last_message_at}` reports the transcript's
+  stored wall-clock timestamp in milliseconds on subscription and before
+  `:messages_changed`. Reading or restoring history does not renew that timestamp.
   """
 
   use GenServer
@@ -12468,6 +12472,7 @@ defmodule MingaAgent.Session do
   defp notify_subscriber_connected(pid, state) do
     send(pid, {:agent_event, self(), {:credentials_status, state.credential_readiness}})
     send(pid, {:agent_event, self(), {:connection_changed, connection_snapshot(state)}})
+    send(pid, {:agent_event, self(), transcript_activity(state)})
 
     # A subscriber that arrives during a turn learns which turn it can stop; later changes
     # are broadcast to every subscriber.
@@ -13443,10 +13448,8 @@ defmodule MingaAgent.Session do
           |> finish_provider_attachment()
           |> append_system_message("Switched agent provider to #{spec.display_name}.", :info)
           |> broadcast_credential_readiness()
-          |> publish_connection()
-          |> schedule_save()
+          |> notify_messages_changed()
 
-        broadcast(committed, :messages_changed)
         {:reply, :ok, committed}
 
       {:error, reason} ->
@@ -13797,9 +13800,8 @@ defmodule MingaAgent.Session do
           |> Map.put(:route_rollback_failure, nil)
           |> finish_provider_attachment()
           |> append_system_message("Switched agent provider to native.", :info)
-          |> publish_connection()
+          |> notify_messages_changed()
 
-        broadcast(committed, :messages_changed)
         {:reply, :ok, committed}
 
       {:error, reason} ->
@@ -13914,7 +13916,7 @@ defmodule MingaAgent.Session do
       |> publish_connection()
 
     ModelDiscovery.selection_changed(self(), nil)
-    broadcast(state, :messages_changed)
+    notify_messages_changed(state)
   end
 
   @spec maybe_fail_unloaded_turn(state(), boolean(), String.t()) :: state()
@@ -14417,12 +14419,20 @@ defmodule MingaAgent.Session do
     state = publish_connection(state)
     record_broadcast_event(state, event)
     session_pid = self()
+    activity = if event == :messages_changed, do: transcript_activity(state)
 
     Enum.each(SubscriberLifecycle.subscribers(state.subscriber_lifecycle), fn pid ->
+      if activity, do: send(pid, {:agent_event, session_pid, activity})
       send(pid, {:agent_event, session_pid, event})
     end)
 
     state
+  end
+
+  @spec transcript_activity(state()) :: {:transcript_activity, String.t(), integer()}
+  defp transcript_activity(state) do
+    at = state.transcript |> Transcript.last_changed_at() |> DateTime.to_unix(:millisecond)
+    {:transcript_activity, state.session_id, at}
   end
 
   @spec relay_resident_models([pid()]) :: :ok
@@ -14779,6 +14789,14 @@ defmodule MingaAgent.Session do
   defp notify_messages_changed(state) do
     state
     |> Map.update!(:transcript, &Transcript.touch(&1, DateTime.utc_now()))
+    |> publish_transcript_update()
+  end
+
+  # Presentation changes still need to refresh the transcript and be saved,
+  # but only new conversation activity should call notify_messages_changed/1.
+  @spec publish_transcript_update(state()) :: state()
+  defp publish_transcript_update(state) do
+    state
     |> broadcast(:messages_changed)
     |> schedule_save()
   end
@@ -20496,10 +20514,9 @@ defmodule MingaAgent.Session do
 
   @spec do_toggle_pin(state(), pos_integer()) :: state()
   defp do_toggle_pin(state, message_id) do
-    transcript = Transcript.toggle_pin(state.transcript, message_id)
-    state = %{state | transcript: transcript}
-    broadcast(state, :messages_changed)
-    schedule_save(state)
+    state
+    |> Map.update!(:transcript, &Transcript.toggle_pin(&1, message_id))
+    |> publish_transcript_update()
   end
 
   @spec do_toggle_tool_collapse(state(), non_neg_integer()) :: state()
@@ -20509,9 +20526,7 @@ defmodule MingaAgent.Session do
     if transcript == state.transcript do
       state
     else
-      state
-      |> Map.put(:transcript, transcript)
-      |> notify_messages_changed()
+      publish_transcript_update(%{state | transcript: transcript})
     end
   end
 
@@ -20538,9 +20553,7 @@ defmodule MingaAgent.Session do
           other
       end)
 
-    state
-    |> Map.put(:transcript, transcript)
-    |> notify_messages_changed()
+    publish_transcript_update(%{state | transcript: transcript})
   end
 
   @spec reconcile_uncertain_move_save(
