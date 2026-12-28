@@ -21,6 +21,7 @@ defmodule Minga.Application do
       │   ├── Minga.Config.ThemeRegistry      (sole writer of theme registrations)
       │   ├── Minga.Extensions.ThemePacks     (sync, no process)
       │   ├── Minga.Events (Registry, :duplicate)
+      │   ├── Minga.EtsTableRegistry (Registry, :unique)
       │   ├── Minga.Config.Options
       │   ├── Minga.Keymap.Scope.Registry
       │   ├── Minga.Keymap.Active

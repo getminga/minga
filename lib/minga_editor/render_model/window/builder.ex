@@ -4381,11 +4381,8 @@ defmodule MingaEditor.RenderModel.Window.Builder do
 
   @spec status_bar_hit_regions(state(), non_neg_integer()) :: [HitRegion.t()]
   defp status_bar_hit_regions(state, window_id) do
-    case Layout.get(state).status_bar do
-      nil ->
-        []
-
-      rect ->
+    case cached_layout(state) do
+      %Layout{status_bar: rect} when rect != nil ->
         [
           %HitRegion{
             kind: :status_bar,
@@ -4394,34 +4391,46 @@ defmodule MingaEditor.RenderModel.Window.Builder do
             target: %{window_id: window_id}
           }
         ]
+
+      _other ->
+        []
     end
   end
 
   @spec divider_hit_regions(state(), non_neg_integer()) :: [HitRegion.t()]
   defp divider_hit_regions(state, window_id) do
-    layout = Layout.get(state)
-    windows = state.windows
+    case cached_layout(state) do
+      %Layout{} = layout ->
+        windows = state.windows
 
-    verticals =
-      case MingaEditor.State.Windows.visible_tree(windows) do
-        nil -> []
-        tree -> collect_vertical_dividers(tree, layout.editor_area)
-      end
+        verticals =
+          case MingaEditor.State.Windows.visible_tree(windows) do
+            nil -> []
+            tree -> collect_vertical_dividers(tree, layout.editor_area)
+          end
 
-    horizontals =
-      Enum.map(layout.horizontal_separators, fn {row, col, width} ->
-        {row, col, width, 1}
-      end)
+        horizontals =
+          Enum.map(layout.horizontal_separators, fn {row, col, width} ->
+            {row, col, width, 1}
+          end)
 
-    Enum.map(verticals ++ horizontals, fn rect ->
-      %HitRegion{
-        kind: :divider,
-        rect: rect,
-        window_id: window_id,
-        target: %{window_id: window_id}
-      }
-    end)
+        Enum.map(verticals ++ horizontals, fn rect ->
+          %HitRegion{
+            kind: :divider,
+            rect: rect,
+            window_id: window_id,
+            target: %{window_id: window_id}
+          }
+        end)
+
+      nil ->
+        []
+    end
   end
+
+  @spec cached_layout(state()) :: Layout.t() | nil
+  defp cached_layout(%{layout: %Layout{} = layout}), do: layout
+  defp cached_layout(_state), do: nil
 
   @spec collect_vertical_dividers(WindowTree.t(), Layout.rect()) :: [PaneGeometry.rect()]
   defp collect_vertical_dividers({:leaf, _id}, _rect), do: []

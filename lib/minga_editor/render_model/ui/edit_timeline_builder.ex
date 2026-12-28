@@ -1,7 +1,6 @@
 defmodule MingaEditor.RenderModel.UI.EditTimelineBuilder do
   @moduledoc false
 
-  alias Minga.Buffer
   alias Minga.RenderModel.UI.EditTimeline
   alias MingaEditor.Agent.EditTimeline, as: EditTimelineState
   alias MingaEditor.Frontend.Emit.Context
@@ -88,12 +87,7 @@ defmodule MingaEditor.RenderModel.UI.EditTimelineBuilder do
   defp get_timeline(_ctx), do: nil
 
   @spec active_buffer_path(Context.t()) :: String.t() | nil
-  defp active_buffer_path(%Context{workspace: %{buffers: %{active: buf}}}) when is_pid(buf) do
-    Buffer.file_path(buf)
-  catch
-    :exit, _ -> nil
-  end
-
+  defp active_buffer_path(%Context{intent: %{frame: %{active_buffer_path: path}}}), do: path
   defp active_buffer_path(_ctx), do: nil
 
   @spec mounted?(Context.t()) :: boolean()

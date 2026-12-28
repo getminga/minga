@@ -114,6 +114,7 @@ defmodule Minga.Keymap.Active do
     table = :ets.new(:keymap_active, [:set, :public, read_concurrency: true])
     seed_defaults(table)
     :ets.insert(table, {@scope_modules_key, scopes})
+    :ok = Minga.EtsTableRegistry.register(__MODULE__, table)
     {:ok, %{table: table}}
   end
 
@@ -121,6 +122,7 @@ defmodule Minga.Keymap.Active do
     table = :ets.new(table_name(name), [:set, :public, :named_table, read_concurrency: true])
     seed_defaults(table)
     :ets.insert(table, {@scope_modules_key, scopes})
+    :ok = Minga.EtsTableRegistry.register(__MODULE__, table)
     {:ok, %{table: table}}
   end
 
@@ -464,8 +466,7 @@ defmodule Minga.Keymap.Active do
   # ── Private: ETS helpers ────────────────────────────────────────────────────
 
   @spec table_name(GenServer.server()) :: :ets.table()
-  defp table_name(name) when is_atom(name), do: :"#{name}_ets"
-  defp table_name(pid) when is_pid(pid), do: GenServer.call(pid, :table_name)
+  defp table_name(server), do: Minga.EtsTableRegistry.table_name(__MODULE__, server)
 
   @spec ets_get(GenServer.server(), atom() | {atom(), term()}, term()) :: term()
   defp ets_get(server, key, default) do

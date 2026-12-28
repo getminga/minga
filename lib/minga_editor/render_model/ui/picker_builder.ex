@@ -497,7 +497,7 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilder do
   defp preview_from_buffer(ctx, buf_pid) do
     case Map.get(ctx.intent.frame.highlighting.highlights, buf_pid) do
       nil ->
-        path = safe_file_path(buf_pid)
+        path = Map.get(picker_buffer_paths(ctx), buf_pid)
         if path, do: resolved_file_preview(ctx, path), else: nil
 
       highlight ->
@@ -508,21 +508,22 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilder do
   @spec find_buffer_for_path(Context.t(), String.t()) ::
           {pid(), MingaEditor.UI.Highlight.t() | nil} | nil
   defp find_buffer_for_path(ctx, abs_path) do
-    Enum.find_value(ctx.workspace.buffers.list, fn buf_pid ->
-      try do
-        case Buffer.file_path(buf_pid) do
-          ^abs_path ->
-            highlight = Map.get(ctx.intent.frame.highlighting.highlights, buf_pid)
-            {buf_pid, highlight}
+    paths = picker_buffer_paths(ctx)
 
-          _ ->
-            nil
-        end
-      catch
-        :exit, _ -> nil
+    Enum.find_value(ctx.workspace.buffers.list, fn buf_pid ->
+      if Map.get(paths, buf_pid) == abs_path do
+        highlight = Map.get(ctx.intent.frame.highlighting.highlights, buf_pid)
+        {buf_pid, highlight}
       end
     end)
   end
+
+  @spec picker_buffer_paths(Context.t()) :: %{optional(pid()) => String.t()}
+  defp picker_buffer_paths(%Context{intent: %{frame: %{picker_buffer_paths: paths}}})
+       when is_map(paths),
+       do: paths
+
+  defp picker_buffer_paths(_ctx), do: %{}
 
   @spec build_highlighted_preview(pid(), MingaEditor.UI.Highlight.t() | nil, Context.t()) ::
           [[PickerModel.preview_segment()]] | nil
@@ -557,11 +558,4 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilder do
   defp face_to_rgb(%{fg: nil}, default), do: default
   defp face_to_rgb(%{fg: fg}, _default) when is_integer(fg), do: fg
   defp face_to_rgb(_, default), do: default
-
-  @spec safe_file_path(pid()) :: String.t() | nil
-  defp safe_file_path(pid) do
-    Buffer.file_path(pid)
-  catch
-    :exit, _ -> nil
-  end
 end

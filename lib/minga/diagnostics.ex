@@ -90,8 +90,11 @@ defmodule Minga.Diagnostics do
   @doc "Starts the diagnostics server and creates the backing ETS table."
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
-    name = Keyword.get(opts, :name, __MODULE__)
-    GenServer.start_link(__MODULE__, name, name: name)
+    case Keyword.fetch(opts, :name) do
+      {:ok, nil} -> GenServer.start_link(__MODULE__, :anonymous, [])
+      {:ok, name} -> GenServer.start_link(__MODULE__, name, name: name)
+      :error -> GenServer.start_link(__MODULE__, __MODULE__, name: __MODULE__)
+    end
   end
 
   # ── Client API: Producers (writes go through GenServer for event broadcasts) ──
@@ -139,7 +142,7 @@ defmodule Minga.Diagnostics do
   @spec for_uri(GenServer.server(), uri()) :: [Diagnostic.t()]
   def for_uri(server \\ __MODULE__, uri) when is_binary(uri) do
     server
-    |> table_name()
+    |> resolve_secondary_tables()
     |> merged_for_uri(uri)
   end
 
@@ -178,7 +181,7 @@ defmodule Minga.Diagnostics do
   @doc "Returns one committed publication with its contributing sources, including explicit empty reports."
   @spec report(GenServer.server(), uri()) :: {revision(), [Diagnostic.t()], [source()]}
   def report(server \\ __MODULE__, uri) when is_binary(uri) do
-    case server |> table_name() |> published_row(uri) do
+    case server |> resolve_secondary_tables() |> published_row(uri) do
       nil -> {0, [], []}
       {^uri, revision, diagnostics, _counts, _signs, sources} -> {revision, diagnostics, sources}
     end
@@ -191,7 +194,19 @@ defmodule Minga.Diagnostics do
   @doc "Returns the table-level `{epoch, rev}` version for `server` in `O(1)` without copying diagnostic payloads, or `nil` if unavailable."
   @spec version(GenServer.server()) :: version() | nil
   def version(__MODULE__), do: lookup_version(@default_version_key)
-  def version(server), do: lookup_version({__MODULE__, table_name(server)})
+  def version(name) when is_atom(name), do: lookup_version({__MODULE__, table_name(name)})
+
+  def version(pid) when is_pid(pid) do
+    case Minga.EtsTableRegistry.lookup(__MODULE__, pid) do
+      {_table, {_uri_index, _published, _lines, version_table}} ->
+        :ets.lookup_element(version_table, :global_version, 2, nil)
+
+      nil ->
+        nil
+    end
+  rescue
+    ArgumentError -> nil
+  end
 
   @spec lookup_version({module(), atom()}) :: version() | nil
   defp lookup_version(key) do
@@ -209,7 +224,7 @@ defmodule Minga.Diagnostics do
   @doc "Returns the committed revision for a URI without copying its diagnostics. `0` means no publication."
   @spec revision(GenServer.server(), uri()) :: revision()
   def revision(server \\ __MODULE__, uri) when is_binary(uri) do
-    {_uri_index, published, _lines, _version_table} = server |> table_name() |> secondary_tables()
+    {_uri_index, published, _lines, _version_table} = resolve_secondary_tables(server)
     :ets.lookup_element(published, uri, 2, 0)
   end
 
@@ -222,13 +237,12 @@ defmodule Minga.Diagnostics do
           :unchanged | {:changed, revision(), [Diagnostic.t()], gutter_signs()}
   def changed_since(server \\ __MODULE__, uri, known_revision)
       when is_binary(uri) and is_integer(known_revision) and known_revision >= 0 do
-    table = table_name(server)
-    {_uri_index, published, _lines, _version_table} = secondary_tables(table)
+    {_uri_index, published, _lines, _version_table} = secondary = resolve_secondary_tables(server)
 
     if :ets.lookup_element(published, uri, 2, 0) == known_revision do
       :unchanged
     else
-      changed_publication(published_row(table, uri), uri, known_revision)
+      changed_publication(published_row(secondary, uri), uri, known_revision)
     end
   end
 
@@ -265,7 +279,7 @@ defmodule Minga.Diagnostics do
         }
   def severity_by_line(server \\ __MODULE__, uri) when is_binary(uri) do
     server
-    |> table_name()
+    |> resolve_secondary_tables()
     |> merged_for_uri(uri)
     |> Enum.reduce(%{}, fn diag, acc ->
       line = diag.range.start_line
@@ -289,7 +303,7 @@ defmodule Minga.Diagnostics do
           non_neg_integer() => Diagnostic.severity() | :diag_advisory
         }
   def gutter_signs_by_line(server \\ __MODULE__, uri) when is_binary(uri) do
-    {_uri_index, published, _lines, _version_table} = server |> table_name() |> secondary_tables()
+    {_uri_index, published, _lines, _version_table} = resolve_secondary_tables(server)
     :ets.lookup_element(published, uri, 5, %{})
   end
 
@@ -313,7 +327,7 @@ defmodule Minga.Diagnostics do
   def next(server \\ __MODULE__, uri, current_line)
       when is_binary(uri) and is_integer(current_line) do
     server
-    |> table_name()
+    |> resolve_secondary_tables()
     |> merged_for_uri(uri)
     |> find_next(current_line)
   end
@@ -327,7 +341,7 @@ defmodule Minga.Diagnostics do
   def prev(server \\ __MODULE__, uri, current_line)
       when is_binary(uri) and is_integer(current_line) do
     server
-    |> table_name()
+    |> resolve_secondary_tables()
     |> merged_for_uri(uri)
     |> find_prev(current_line)
   end
@@ -360,8 +374,8 @@ defmodule Minga.Diagnostics do
   @spec count_tuple(GenServer.server(), uri()) :: count_tuple() | nil
   def count_tuple(server \\ __MODULE__, uri) when is_binary(uri) do
     server
-    |> table_name()
-    |> count_tuple_from_table(uri)
+    |> resolve_secondary_tables()
+    |> count_tuple_from_tables(uri)
   end
 
   @doc """
@@ -374,7 +388,7 @@ defmodule Minga.Diagnostics do
         }
   def count_tuples_by_uri_prefix(server \\ __MODULE__, uri_prefix) when is_binary(uri_prefix) do
     server
-    |> table_name()
+    |> resolve_secondary_tables()
     |> do_count_tuples_by_uri_prefix(uri_prefix)
   end
 
@@ -384,9 +398,7 @@ defmodule Minga.Diagnostics do
   @spec all_for_uri_prefix(GenServer.server(), uri() | nil) :: [{uri(), [Diagnostic.t()]}]
   def all_for_uri_prefix(server \\ __MODULE__, uri_prefix)
       when is_binary(uri_prefix) or is_nil(uri_prefix) do
-    table = table_name(server)
-
-    case :persistent_term.get({__MODULE__, table}, nil) do
+    case resolve_secondary_tables_safe(server) do
       {_uri_index, published, _lines, _version_table} ->
         published
         |> collect_matching_prefix(uri_prefix)
@@ -427,7 +439,7 @@ defmodule Minga.Diagnostics do
   @spec on_line(GenServer.server(), uri(), non_neg_integer()) :: [Diagnostic.t()]
   def on_line(server \\ __MODULE__, uri, line)
       when is_binary(uri) and is_integer(line) do
-    {_uri_index, _published, lines, _version_table} = server |> table_name() |> secondary_tables()
+    {_uri_index, _published, lines, _version_table} = resolve_secondary_tables(server)
     :ets.lookup_element(lines, {uri, line}, 2, [])
   end
 
@@ -456,7 +468,33 @@ defmodule Minga.Diagnostics do
   # ── Server Callbacks ───────────────────────────────────────────────────────
 
   @impl GenServer
-  @spec init(atom() | pid()) :: {:ok, state()}
+  @spec init(atom()) :: {:ok, state()}
+  def init(:anonymous) do
+    # All tables are protected: this process is their only writer.
+    table = :ets.new(:diagnostics, [:set, :protected, read_concurrency: true])
+    uri_index = :ets.new(:diagnostics_uri_idx, [:set, :protected, read_concurrency: true])
+    published = :ets.new(:diagnostics_published, [:set, :protected, read_concurrency: true])
+    lines = :ets.new(:diagnostics_lines, [:set, :protected, read_concurrency: true])
+    version_table = :ets.new(:diagnostics_version, [:set, :protected, read_concurrency: true])
+    epoch = new_epoch()
+    :ets.insert(version_table, {:global_version, {epoch, 1}})
+
+    secondary = {uri_index, published, lines, version_table}
+    :ok = Minga.EtsTableRegistry.register(__MODULE__, {table, secondary})
+
+    {:ok,
+     %{
+       table: table,
+       uri_index: uri_index,
+       published: published,
+       lines: lines,
+       version_table: version_table,
+       epoch: epoch,
+       rev: 1,
+       monitors: %{}
+     }}
+  end
+
   def init(name) do
     tname = table_name(name)
     # All tables are protected: this process is their only writer.
@@ -480,8 +518,10 @@ defmodule Minga.Diagnostics do
     epoch = new_epoch()
     :ets.insert(version_table, {:global_version, {epoch, 1}})
 
-    # Store refs so readers can find the secondary tables from the main table name.
-    :persistent_term.put({__MODULE__, tname}, {uri_index, published, lines, version_table})
+    secondary = {uri_index, published, lines, version_table}
+    # Store refs so named readers can find the secondary tables without a registry lookup.
+    :persistent_term.put({__MODULE__, tname}, secondary)
+    :ok = Minga.EtsTableRegistry.register(__MODULE__, {table, secondary})
 
     {:ok,
      %{
@@ -660,14 +700,32 @@ defmodule Minga.Diagnostics do
     update_uri_index(state.uri_index, uri, source, :add)
   end
 
-  @spec secondary_tables(:ets.table()) ::
-          {:ets.table(), :ets.table(), :ets.table(), :ets.table()}
-  defp secondary_tables(table), do: :persistent_term.get({__MODULE__, table})
+  @typep secondary_tables :: {:ets.table(), :ets.table(), :ets.table(), :ets.table()}
 
-  @spec published_row(:ets.table(), uri()) :: tuple() | nil
-  defp published_row(table, uri) do
-    {_uri_index, published, _lines, _version_table} = secondary_tables(table)
+  @spec resolve_secondary_tables(GenServer.server()) :: secondary_tables()
+  defp resolve_secondary_tables(name) when is_atom(name),
+    do: :persistent_term.get({__MODULE__, table_name(name)})
 
+  defp resolve_secondary_tables(pid) when is_pid(pid) do
+    case Minga.EtsTableRegistry.lookup(__MODULE__, pid) do
+      {_table, secondary} -> secondary
+      nil -> exit({:noproc, {__MODULE__, :table_name, [pid]}})
+    end
+  end
+
+  @spec resolve_secondary_tables_safe(GenServer.server()) :: secondary_tables() | nil
+  defp resolve_secondary_tables_safe(name) when is_atom(name),
+    do: :persistent_term.get({__MODULE__, table_name(name)}, nil)
+
+  defp resolve_secondary_tables_safe(pid) when is_pid(pid) do
+    case Minga.EtsTableRegistry.lookup(__MODULE__, pid) do
+      {_table, secondary} -> secondary
+      nil -> nil
+    end
+  end
+
+  @spec published_row(secondary_tables(), uri()) :: tuple() | nil
+  defp published_row({_uri_index, published, _lines, _version_table}, uri) do
     case :ets.lookup(published, uri) do
       [row] -> row
       [] -> nil
@@ -675,9 +733,8 @@ defmodule Minga.Diagnostics do
   end
 
   # Committed merged diagnostics for a URI. Readers never write.
-  @spec merged_for_uri(:ets.table(), uri()) :: [Diagnostic.t()]
-  defp merged_for_uri(table, uri) do
-    {_uri_index, published, _lines, _version_table} = secondary_tables(table)
+  @spec merged_for_uri(secondary_tables(), uri()) :: [Diagnostic.t()]
+  defp merged_for_uri({_uri_index, published, _lines, _version_table}, uri) do
     :ets.lookup_element(published, uri, 3, [])
   end
 
@@ -693,25 +750,26 @@ defmodule Minga.Diagnostics do
     |> Diagnostic.sort()
   end
 
-  @spec do_count_tuples_by_uri_prefix(:ets.table(), uri()) :: %{
+  @spec do_count_tuples_by_uri_prefix(secondary_tables(), uri()) :: %{
           uri() => {non_neg_integer(), non_neg_integer(), non_neg_integer(), non_neg_integer()}
         }
-  defp do_count_tuples_by_uri_prefix(table, uri_prefix) do
-    {uri_index, _published, _lines, _version_table} = secondary_tables(table)
-
+  defp do_count_tuples_by_uri_prefix(
+         {uri_index, _published, _lines, _version_table} = secondary,
+         uri_prefix
+       ) do
     :ets.foldl(
       fn {uri, _sources}, acc ->
-        maybe_put_count_tuple(acc, table, uri, uri_prefix)
+        maybe_put_count_tuple(acc, secondary, uri, uri_prefix)
       end,
       %{},
       uri_index
     )
   end
 
-  @spec maybe_put_count_tuple(map(), :ets.table(), uri(), uri()) :: map()
-  defp maybe_put_count_tuple(acc, table, uri, uri_prefix) do
+  @spec maybe_put_count_tuple(map(), secondary_tables(), uri(), uri()) :: map()
+  defp maybe_put_count_tuple(acc, secondary, uri, uri_prefix) do
     if uri_under_prefix?(uri, uri_prefix) do
-      case count_tuple_from_table(table, uri) do
+      case count_tuple_from_tables(secondary, uri) do
         nil -> acc
         counts -> Map.put(acc, uri, counts)
       end
@@ -730,10 +788,8 @@ defmodule Minga.Diagnostics do
   end
 
   # Empty publications are check evidence, not a modeline or file tree diagnostic count.
-  @spec count_tuple_from_table(:ets.table(), uri()) :: count_tuple() | nil
-  defp count_tuple_from_table(table, uri) do
-    {_uri_index, published, _lines, _version_table} = secondary_tables(table)
-
+  @spec count_tuple_from_tables(secondary_tables(), uri()) :: count_tuple() | nil
+  defp count_tuple_from_tables({_uri_index, published, _lines, _version_table}, uri) do
     case :ets.lookup_element(published, uri, 4, nil) do
       {0, 0, 0, 0} -> nil
       counts -> counts
@@ -811,8 +867,7 @@ defmodule Minga.Diagnostics do
     )
   end
 
-  @spec table_name(GenServer.server()) :: atom()
+  @spec table_name(atom()) :: atom()
   defp table_name(__MODULE__), do: @default_table
   defp table_name(name) when is_atom(name), do: :"#{name}_ets"
-  defp table_name(pid) when is_pid(pid), do: GenServer.call(pid, :table_name)
 end

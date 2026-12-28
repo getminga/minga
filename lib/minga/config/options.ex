@@ -566,6 +566,7 @@ defmodule Minga.Config.Options do
     table = :ets.new(:config_options, [:set, :public, read_concurrency: true])
     seed_defaults(table)
     seed_runtime_metadata(table, self(), events_registry)
+    :ok = Minga.EtsTableRegistry.register(__MODULE__, table)
     {:ok, %{table: table, source: self(), events_registry: events_registry}}
   end
 
@@ -573,6 +574,7 @@ defmodule Minga.Config.Options do
     table = :ets.new(table_name(name), [:set, :public, :named_table, read_concurrency: true])
     seed_defaults(table)
     seed_runtime_metadata(table, name, events_registry)
+    :ok = Minga.EtsTableRegistry.register(__MODULE__, table)
     {:ok, %{table: table, source: name, events_registry: events_registry}}
   end
 
@@ -1438,8 +1440,7 @@ defmodule Minga.Config.Options do
   end
 
   @spec table_name(GenServer.server()) :: :ets.table()
-  defp table_name(name) when is_atom(name), do: :"#{name}_ets"
-  defp table_name(pid) when is_pid(pid), do: GenServer.call(pid, :table_name)
+  defp table_name(server), do: Minga.EtsTableRegistry.table_name(__MODULE__, server)
 
   @spec seed_defaults(:ets.table()) :: true
   defp seed_defaults(table) do
