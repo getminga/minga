@@ -73,7 +73,7 @@ defmodule MingaEditor.Agent.ProviderChoicesTest do
       assert item.label == "Antigravity (ACP)"
       assert item.group == "Antigravity (ACP)"
       assert item.description == "user@example.com"
-      assert item.status == ItemStatus.new(:ready, "Ready")
+      assert item.status == nil
       assert item.active
       assert item.meta.intent == {:provider, id}
 
@@ -90,6 +90,11 @@ defmodule MingaEditor.Agent.ProviderChoicesTest do
       assert updated.description == "Run: agy"
       assert updated.status == ItemStatus.new(:error, "Unavailable")
       refute updated.active
+
+      :ok = ProviderRegistry.report_status(reporter, {:ready, "user@example.com"})
+      recovered = Enum.find(AgentModelSource.candidates(context(conn)), &(&1.id == item.id))
+      assert recovered.active
+      assert recovered.status == nil
     end
 
     test "lists one row per reported model and switches to the selected one" do
@@ -115,6 +120,7 @@ defmodule MingaEditor.Agent.ProviderChoicesTest do
       assert sonnet.label == "Claude Sonnet 4"
       assert sonnet.group == "Antigravity (ACP)"
       assert sonnet.description == "user@example.com · Fast coding"
+      assert sonnet.status == nil
       assert sonnet.search_text == "Antigravity (ACP) #{id} Claude Sonnet 4 claude-sonnet-4"
       refute sonnet.active
       assert sonnet.meta.intent == {:provider_model, id, "claude-sonnet-4"}
@@ -122,6 +128,7 @@ defmodule MingaEditor.Agent.ProviderChoicesTest do
       assert opus.label == "Claude Opus 4"
       assert opus.description == "user@example.com"
       assert opus.active
+      assert opus.status == nil
 
       {state, scheduler} = composer(conn)
       AgentModelSource.on_select(sonnet, state)

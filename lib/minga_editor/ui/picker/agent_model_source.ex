@@ -646,7 +646,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
     if Enum.any?(models, &usable_model?/1) do
       connect_another_item(origin, connected_credentials(models))
     else
-      AgentConnectionSource.standalone_items(origin)
+      origin |> AgentConnectionSource.standalone_items() |> connection_problems_only()
     end
   end
 
@@ -655,9 +655,21 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
       connected = connected_credentials(models)
       AgentConnectionSource.pending_items(origin) ++ connect_another_item(origin, connected)
     else
-      AgentConnectionSource.setup_items(origin, connected_credentials(models)) ++
-        AgentConnectionSource.pending_items(origin)
+      setup = AgentConnectionSource.setup_items(origin, connected_credentials(models))
+      connection_problems_only(setup) ++ AgentConnectionSource.pending_items(origin)
     end
+  end
+
+  # The same connection rows can show account status in the separate setup picker.
+  @spec connection_problems_only([Item.t()]) :: [Item.t()]
+  defp connection_problems_only(items) do
+    Enum.map(items, fn
+      %Item{status: %Status{tone: tone}} = item when tone in [:ready, :checking, :neutral] ->
+        %{item | status: nil}
+
+      item ->
+        item
+    end)
   end
 
   # A contributed route's model is usable once its route is ready; a catalog route is listed only
@@ -725,7 +737,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
     %Item{
       id: {:provider, choice.provider_id},
       label: choice.label,
-      description: ProviderChoices.status_detail(choice.status),
+      description: provider_detail(choice.status),
       status: provider_item_status(choice.status),
       group: choice.provider_name,
       search_text: "#{choice.provider_name} #{choice.provider_id} provider agent",
@@ -734,7 +746,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   end
 
   defp format_provider_choice(%ProviderChoices.Choice{} = choice, active?) do
-    status_desc = ProviderChoices.status_detail(choice.status)
+    status_desc = provider_detail(choice.status)
 
     description =
       case choice.model_description do
@@ -754,15 +766,17 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
     }
   end
 
-  @spec provider_item_status(ProviderStatus.t()) :: Status.t()
-  defp provider_item_status(%ProviderStatus{availability: {:ready, _label}}),
-    do: Status.new(:ready, "Ready")
-
+  @spec provider_item_status(ProviderStatus.t()) :: Status.t() | nil
   defp provider_item_status(%ProviderStatus{availability: {:unavailable, _reason, _remedy}}),
     do: Status.new(:error, "Unavailable")
 
-  defp provider_item_status(%ProviderStatus{availability: :unknown}),
-    do: Status.new(:checking, "Checking…")
+  defp provider_item_status(%ProviderStatus{}), do: nil
+
+  @spec provider_detail(ProviderStatus.t()) :: String.t()
+  defp provider_detail(%ProviderStatus{availability: :unknown} = status),
+    do: "Checking… · #{ProviderChoices.status_detail(status)}"
+
+  defp provider_detail(status), do: ProviderChoices.status_detail(status)
 
   @spec connect_another_item(map(), CredentialSnapshot.t()) :: [Item.t()]
   defp connect_another_item(%{mode: :home} = origin, connected) do
@@ -1032,9 +1046,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
 
   defp status_label(_status), do: "Connection needs attention. Connect a provider or retry."
 
-  # A contributed route's readiness and plan usage live in the status chip, and its name is the row's
-  # group. The description names the account, remedy or plan reset, then the model's details. `now`
-  # decides which plan windows still apply and how their reset times read.
+  # The description carries the account, remedy or plan reset, then the model details. Only problems get a badge.
   @spec format_candidate(ModelCandidate.t(), ModelChoices.choice(), DateTime.t()) :: Item.t()
   defp format_candidate(
          %ModelCandidate{
@@ -1046,10 +1058,11 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
        ) do
     route = selection.route
     policy = selection.policy
+    {badge, detail} = route_presentation(status, policy, now)
 
     description =
       [
-        route_detail(status, policy, now),
+        detail,
         metered_cost(policy),
         format_context(policy.limits.context),
         thinking_detail(choice),
@@ -1064,17 +1077,14 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
       label: route.display_name,
       description: contributed_detail(route.model_provider, description),
       annotation: if(candidate.favorite, do: "★ favorite", else: nil),
-      status: route_status(status, policy, now),
+      status: badge,
       group: choice.provider,
       search_text: "#{choice.provider} #{route.model_provider} #{route.model_id}",
       active: candidate.current
     }
   end
 
-  # A catalog route is listed only when its credential is configured, so its chip says it is
-  # ready, or that its plan's usage limit was reached, with the reset first in the description. The
-  # route is the row's group. The description shows the price and context; only a capability the
-  # model lacks is named.
+  # A catalog route has a configured credential, so only a reached usage limit gets a badge. The reset comes first in its description.
   defp format_candidate(%ModelCandidate{selection: selection} = candidate, choice, now) do
     route = selection.route
     policy = selection.policy
@@ -1112,10 +1122,9 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
 
   defp contributed_detail(_route_id, description), do: description
 
-  # An observed usage limit uses the same chip and reset label as a contributed route's refusing
-  # plan window; the row stays selectable.
-  @spec catalog_status(UsageLimit.t() | nil) :: Status.t()
-  defp catalog_status(nil), do: Status.new(:ready, "Ready")
+  # An observed usage limit uses the same badge as a contributed route's refusing plan window; the row stays selectable.
+  @spec catalog_status(UsageLimit.t() | nil) :: Status.t() | nil
+  defp catalog_status(nil), do: nil
   defp catalog_status(%UsageLimit{}), do: limit_reached_status()
 
   @spec usage_limit_detail(UsageLimit.t() | nil, DateTime.t()) :: String.t()
@@ -1172,43 +1181,48 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
            | {:near_limit, PlanWindow.t()}
            | {:within_limit, PlanWindow.t()}
 
-  # The chip for a contributed model route: readiness and the busiest plan window's usage. A ready
-  # subscription route measures its plan beside the availability check, so until its first usage
-  # report the chip says the check is under way. Metered routes have no plan to report. A reached
-  # limit is an error, but the row stays selectable.
-  @spec route_status(InferenceRouteStatus.t(), ModelSelection.Policy.t(), DateTime.t()) ::
-          Status.t()
-  defp route_status(%InferenceRouteStatus{availability: {:ready, _account}} = status, policy, now) do
-    case plan_state(status, policy, now) do
-      :checking -> Status.new(:checking, "Checking…")
-      :unreported -> Status.new(:ready, "Ready")
-      {:limit_reached, _window} -> limit_reached_status()
-      {:near_limit, window} -> Status.new(:warn, "Ready · #{PlanWindow.percent(window)}%")
-      {:within_limit, window} -> Status.new(:ready, "Ready · #{PlanWindow.percent(window)}%")
-    end
+  @spec route_presentation(InferenceRouteStatus.t(), ModelSelection.Policy.t(), DateTime.t()) ::
+          {Status.t() | nil, [String.t()]}
+  defp route_presentation(%{availability: {:ready, account}} = status, policy, now) do
+    plan = plan_state(status, policy, now)
+    {plan_badge(plan), [account, plan_detail(plan, now)]}
   end
 
-  defp route_status(status, _policy, _now),
-    do: AgentConnectionSource.availability_status(status)
+  defp route_presentation(
+         %{availability: {:unavailable, _reason, remedy}} = status,
+         _policy,
+         _now
+       ),
+       do: {AgentConnectionSource.availability_status(status), [remedy]}
+
+  defp route_presentation(%{availability: :unknown} = status, policy, now) do
+    detail =
+      case plan_state(status, policy, now) do
+        {_state, window} -> window_reset_label(window, now)
+        _unreported -> ""
+      end
+
+    {nil, ["Not checked", detail]}
+  end
+
+  @spec plan_badge(plan_state()) :: Status.t() | nil
+  defp plan_badge({:limit_reached, _window}), do: limit_reached_status()
+
+  defp plan_badge({:near_limit, window}),
+    do: Status.new(:warn, "Near limit · #{PlanWindow.percent(window)}%")
+
+  defp plan_badge(_plan), do: nil
 
   @spec limit_reached_status() :: Status.t()
   defp limit_reached_status, do: Status.new(:error, "Limit reached")
 
-  # The account with the plan detail the chip leaves out, the remedy, or only the plan detail when
-  # unchecked.
-  @spec route_detail(InferenceRouteStatus.t(), ModelSelection.Policy.t(), DateTime.t()) ::
-          [String.t()]
-  defp route_detail(%InferenceRouteStatus{availability: {:ready, account}} = status, policy, now),
-    do: [account, plan_detail(plan_state(status, policy, now), now)]
-
-  defp route_detail(%{availability: {:unavailable, _reason, remedy}}, _policy, _now), do: [remedy]
-
-  defp route_detail(%InferenceRouteStatus{availability: :unknown} = status, policy, now),
-    do: [plan_detail(plan_state(status, policy, now), now)]
-
   @spec plan_detail(plan_state(), DateTime.t()) :: String.t()
   defp plan_detail(:checking, _now), do: "checking plan usage"
   defp plan_detail(:unreported, _now), do: ""
+
+  defp plan_detail({:within_limit, window}, now),
+    do: "#{window_reset_label(window, now)} · #{PlanWindow.percent(window)}% used"
+
   defp plan_detail({_state, window}, now), do: window_reset_label(window, now)
 
   # Only windows still in force at `now` count: a window whose reset passed limits nothing.
