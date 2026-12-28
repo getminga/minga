@@ -692,7 +692,7 @@ defmodule Minga.Project.Trust do
     do: "#{named(name, path)} could not be read (#{inspect(reason)})."
 
   @spec named(String.t() | nil, String.t()) :: String.t()
-  defp named(nil, path), do: Minga.Project.collapse_home(path)
+  defp named(nil, path), do: Minga.UserPaths.collapse_home(path)
   defp named(name, _path) when is_binary(name), do: name
 
   @doc """

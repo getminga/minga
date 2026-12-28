@@ -8,10 +8,13 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   alias Minga.Project
   alias Minga.Project.Root
   alias Minga.Project.WorkspaceSnapshot
+  alias MingaAgent.Session
   alias MingaAgent.SessionCatalog
+  alias MingaAgent.SessionManager
   alias MingaAgent.SessionStore
   alias MingaAgent.ToolApproval.Offer
   alias MingaEditor.Agent.ConversationRestore
+  alias MingaEditor.Agent.ConversationWorkflow
   alias MingaEditor.Agent.SessionOrganization
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Agent.Tasks.Entry
@@ -39,7 +42,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   alias MingaEditor.Sidebar.BuiltinSurfaces
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.{Conversation, Conversations, SessionsSidebar}
-  alias MingaEditor.UI.Prompt.AgentSessionRename
+  alias MingaEditor.UI.Prompt.{AgentSessionDeleteConfirm, AgentSessionRename}
 
   @arming_ms 300
 
@@ -662,7 +665,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
         editor
 
       %{kind: kind} = entry when kind in [:session, :subagent] ->
-        {lead, choices} = act_menu_choices(entry)
+        {lead, choices} = act_menu_choices(entry, :sessions_sidebar, editor)
 
         menu =
           ActMenu.new(
@@ -715,7 +718,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   def session_act_menu_choices(meta, action_tag \\ :sessions_sidebar)
       when is_map(meta) and is_atom(action_tag) do
     key = Map.get(meta, :key) || "session:#{Map.get(meta, :session_id, "")}"
-    act_menu_choices(meta_to_entry(meta, key), action_tag)
+    act_menu_choices(meta_to_entry(meta, key), action_tag, nil)
   end
 
   @doc "Executes a shared Session Act Menu action for a session metadata map."
@@ -741,6 +744,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       :rename -> start_rename(editor, entry, opts)
       :archive -> set_archived(editor, entry, true, opts)
       :restore -> set_archived(editor, entry, false, opts)
+      :delete -> start_delete(editor, entry, opts)
       :switch_project -> switch_project_for_entry(editor, entry, opts)
       _other -> editor
     end
@@ -1251,6 +1255,169 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   defp set_archived(editor, _entry, _archived?, _opts), do: editor
 
+  @spec start_delete(EditorState.t(), SessionsSidebarBuilder.row_entry(), keyword()) ::
+          EditorState.t()
+  defp start_delete(editor, %{session_id: id} = entry, opts) when is_binary(id) do
+    if remote_conversation?(editor, id, entry.pid) do
+      NoticeWorkflow.publish(editor, "Remote conversations cannot be deleted from this editor.")
+    else
+      context = %{
+        session_id: id,
+        title: entry.title,
+        pid: entry.pid,
+        config_dir: Keyword.get(opts, :config_dir)
+      }
+
+      PromptUI.open(editor, AgentSessionDeleteConfirm,
+        label: AgentSessionDeleteConfirm.label(entry.title),
+        context: context
+      )
+    end
+  end
+
+  defp start_delete(editor, _entry, _opts),
+    do: NoticeWorkflow.publish(editor, "Open a saved session to delete it.")
+
+  @doc """
+  Deletes a saved conversation after confirmation.
+
+  Rejects remote conversations before any local stop or disk deletion so a missing local record cannot falsely report success. For local conversations, stops any matching live local session first so it cannot write its transcript back to disk after removal, then deletes the transcript from `SessionStore`. Only removes the conversation and sidebar row on `:ok` so disk failures leave the row visible with an error notice.
+  """
+  @spec delete_session(EditorState.t(), AgentSessionDeleteConfirm.context()) :: EditorState.t()
+  def delete_session(%EditorState{} = editor, %{session_id: id} = context) when is_binary(id) do
+    entry_pid = Map.get(context, :pid)
+
+    if remote_conversation?(editor, id, entry_pid) do
+      NoticeWorkflow.publish(editor, "Remote conversations cannot be deleted from this editor.")
+    else
+      delete_local_session(editor, id, entry_pid, context)
+    end
+  end
+
+  @spec delete_local_session(EditorState.t(), String.t(), pid() | nil, map()) :: EditorState.t()
+  defp delete_local_session(editor, id, entry_pid, context) do
+    config_dir = Map.get(context, :config_dir)
+    refresh_opts = if is_binary(config_dir), do: [config_dir: config_dir], else: []
+    live_pids = collect_live_session_pids(editor, id, entry_pid)
+
+    case live_delete_origin(editor, id, live_pids) do
+      %{target: target} ->
+        case call_session_delete(target) do
+          :ok ->
+            editor
+            |> detach_deleted_conversation(id, live_pids)
+            |> refresh_after_session_change(refresh_opts)
+            |> NoticeWorkflow.publish("Deleted conversation.")
+
+          {:error, _reason} ->
+            NoticeWorkflow.publish(editor, "Could not delete conversation.")
+        end
+
+      nil ->
+        case SessionStore.delete(id, config_dir, []) do
+          :ok ->
+            stop_live_sessions(id, live_pids)
+
+            editor
+            |> detach_deleted_conversation(id, live_pids)
+            |> refresh_after_session_change(refresh_opts)
+            |> NoticeWorkflow.publish("Deleted conversation.")
+
+          {:error, _reason} ->
+            NoticeWorkflow.publish(editor, "Could not delete conversation.")
+        end
+    end
+  end
+
+  @spec live_delete_origin(EditorState.t(), String.t(), [pid()]) ::
+          SessionOrganization.origin() | nil
+  defp live_delete_origin(editor, id, live_pids) do
+    Enum.find_value(live_pids, fn pid ->
+      if node(pid) == node(), do: SessionOrganization.origin_for(editor, id, pid)
+    end)
+  end
+
+  @spec call_session_delete(MingaAgent.Session.ConnectionTarget.t()) :: :ok | {:error, term()}
+  defp call_session_delete(target) do
+    Session.delete_conversation(target)
+  catch
+    :exit, _reason -> {:error, :stale_target}
+  end
+
+  @spec remote_conversation?(EditorState.t(), String.t() | nil, pid() | nil) :: boolean()
+  defp remote_conversation?(editor, id, entry_pid) do
+    remote_pid? = is_pid(entry_pid) and node(entry_pid) != node()
+
+    remote_conv? =
+      is_binary(id) and
+        case Conversations.fetch(editor, id) do
+          {:ok, %Conversation{remote_session: nil}} -> false
+          {:ok, %Conversation{}} -> true
+          :error -> false
+        end
+
+    remote_task? =
+      is_binary(id) and
+        (Tasks.remote_task?(editor.agent_connection.tasks, id) or
+           Enum.any?(editor.agent_connection.tasks.entries, fn
+             {_pid, %Entry{task_id: ^id, host: host}} -> is_binary(host) and host != ""
+             _other -> false
+           end))
+
+    remote_pid? or remote_conv? or remote_task?
+  end
+
+  @spec collect_live_session_pids(EditorState.t(), String.t(), pid() | nil) :: [pid()]
+  defp collect_live_session_pids(editor, id, entry_pid) do
+    conv_pid =
+      case Conversations.fetch(editor, id) do
+        {:ok, %Conversation{session: pid}} when is_pid(pid) -> pid
+        _other -> nil
+      end
+
+    [entry_pid, conv_pid]
+    |> Enum.filter(&is_pid/1)
+    |> Enum.uniq()
+  end
+
+  @spec stop_live_sessions(String.t(), [pid()]) :: :ok
+  defp stop_live_sessions(id, live_pids) do
+    Enum.each(live_pids, fn pid ->
+      if node(pid) == node() do
+        try do
+          _ = SessionManager.stop_session_by_pid(pid)
+        catch
+          :exit, _reason -> :ok
+        end
+      end
+    end)
+
+    try do
+      _ = SessionManager.stop_session(id)
+    catch
+      :exit, _reason -> :ok
+    end
+
+    :ok
+  end
+
+  @spec detach_deleted_conversation(EditorState.t(), String.t(), [pid()]) :: EditorState.t()
+  defp detach_deleted_conversation(editor, id, live_pids) do
+    editor =
+      editor
+      |> ConversationWorkflow.close_conversation(id)
+      |> Conversations.close(id)
+      |> update(fn sidebar ->
+        sidebar = SessionsSidebar.clear_peeked(sidebar, id)
+
+        if sidebar.peeking_session_id == id,
+          do: SessionsSidebar.set_peeking(sidebar, nil),
+          else: sidebar
+      end)
+
+    Enum.reduce(live_pids, editor, &EditorState.forget_agent_task(&2, &1))
+  end
+
   @doc "Refreshes the visible Sessions sidebar row snapshot and offer after a rename or archive mutation."
   @spec refresh_after_session_change(EditorState.t(), keyword()) :: EditorState.t()
   def refresh_after_session_change(%EditorState{} = editor, opts \\ []) do
@@ -1299,9 +1466,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   defp live_organization_origin(_editor, _entry), do: nil
 
-  @spec act_menu_choices(SessionsSidebarBuilder.row_entry(), atom()) ::
+  @spec act_menu_choices(SessionsSidebarBuilder.row_entry(), atom(), EditorState.t() | nil) ::
           {[ActMenu.choice()], [ActMenu.choice()]}
-  defp act_menu_choices(entry, action_tag \\ :sessions_sidebar) do
+  defp act_menu_choices(entry, action_tag, editor) do
     lead_action = if entry.cross_project?, do: :peek, else: :open
     lead_label = if entry.cross_project?, do: "Peek read-only", else: "Open session"
     lead = [{"This session", "↩", lead_label, "↩", "", false, {action_tag, lead_action}}]
@@ -1326,6 +1493,18 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
         do: {"This session", "A", "Restore", "A", "", false, {action_tag, :restore}},
         else: {"This session", "A", "Archive", "A", "", false, {action_tag, :archive}}
 
+    remote? =
+      Map.get(entry, :remote?, false) or
+        (not is_nil(editor) and remote_conversation?(editor, entry.session_id, entry.pid))
+
+    delete_choice =
+      if remote?,
+        do: [],
+        else: [
+          {"This session", "D", "Delete…", "D", "Removes saved transcript", true,
+           {action_tag, :delete}}
+        ]
+
     choices =
       cross ++
         [{"This session", "v", "Open in split", "v", "", false, {action_tag, :open_split}}] ++
@@ -1333,7 +1512,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
         [
           {"This session", "r", "Rename", "r", "", false, {action_tag, :rename}},
           archive_choice
-        ]
+        ] ++ delete_choice
 
     {lead, choices}
   end

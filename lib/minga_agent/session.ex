@@ -811,6 +811,15 @@ defmodule MingaAgent.Session do
 
   def toggle_archived(%ConnectionTarget{}), do: {:error, :unsupported_session}
 
+  @doc "Deletes the saved transcript inside the session for the exact local saved conversation, stopping only after deletion succeeds."
+  @spec delete_conversation(ConnectionTarget.t()) :: :ok | {:error, term()}
+  def delete_conversation(%ConnectionTarget{session: session} = target)
+      when node(session) == node() do
+    GenServer.call(session, {:delete_conversation, target})
+  end
+
+  def delete_conversation(%ConnectionTarget{}), do: {:error, :unsupported_session}
+
   @type composer_draft_operation ::
           :read
           | {:save, SessionStore.draft_revision(), DraftSnapshot.t() | nil}
@@ -3673,6 +3682,23 @@ defmodule MingaAgent.Session do
   defp session_call({:toggle_archived, _target}, _from, state),
     do: {:reply, {:error, :unsupported_session}, state}
 
+  defp session_call({:delete_conversation, target}, {caller, _tag}, state)
+       when node(caller) == node() do
+    case delete_saved_conversation(state, target) do
+      :ok ->
+        {:stop, :normal, :ok, cancel_save_timer(state)}
+
+      {:unlinked, _artifact_error} ->
+        {:stop, {:shutdown, :conversation_deleted}, :ok, cancel_save_timer(state)}
+
+      {:error, _reason} = error ->
+        {:reply, error, state}
+    end
+  end
+
+  defp session_call({:delete_conversation, _target}, _from, state),
+    do: {:reply, {:error, :unsupported_session}, state}
+
   defp session_call(:metadata, _from, state) do
     messages = Transcript.messages(state.transcript)
     first_prompt = first_user_prompt(messages)
@@ -6125,7 +6151,7 @@ defmodule MingaAgent.Session do
           {:ok, _saved} ->
             append_system_message(
               state,
-              "Saved for this project: #{ShellRules.describe(rules)} runs without asking (#{Minga.Project.collapse_home(ProjectRules.path(root))}).",
+              "Saved for this project: #{ShellRules.describe(rules)} runs without asking (#{Minga.UserPaths.collapse_home(ProjectRules.path(root))}).",
               :info
             )
 
@@ -17844,6 +17870,26 @@ defmodule MingaAgent.Session do
     end
   end
 
+  @spec delete_saved_conversation(state(), ConnectionTarget.t()) ::
+          :ok | {:unlinked, term()} | {:error, term()}
+  defp delete_saved_conversation(state, target) do
+    artifact_opts = artifact_store_opts(state)
+
+    with :ok <- validate_connection_target(state, target),
+         :ok <- validate_composer_record(state, state.session_id),
+         :ok <-
+           SessionStore.remove_transcript(
+             state.session_id,
+             state.session_store_dir,
+             artifact_opts
+           ) do
+      case SessionStore.delete_artifacts(state.session_id, artifact_opts) do
+        :ok -> :ok
+        {:error, reason} -> {:unlinked, reason}
+      end
+    end
+  end
+
   @spec validate_composer_record(state(), String.t()) ::
           :ok | {:error, :not_persistent | :stale_target}
   defp validate_composer_record(%{session_id: record_id} = state, record_id) do
@@ -19548,6 +19594,10 @@ defmodule MingaAgent.Session do
       :shutdown ->
         :ok
 
+      {:shutdown, :conversation_deleted} ->
+        _ = SessionStore.delete_artifacts(state.session_id, artifact_store_opts(state))
+        :ok
+
       {:shutdown, _} ->
         :ok
 
@@ -20097,7 +20147,7 @@ defmodule MingaAgent.Session do
        ) do
     with :ok <- validate_move_binding_for_change(new_folder, binding_opts),
          {:ok, transitioned, status, preview_commit} <- prepare_working_folder_prefix(restarted) do
-      notice = "Working folder changed to #{Minga.Project.collapse_home(new_root)}."
+      notice = "Working folder changed to #{Minga.UserPaths.collapse_home(new_root)}."
 
       moved_state =
         transitioned

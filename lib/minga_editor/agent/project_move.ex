@@ -17,6 +17,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   alias Minga.Project.WorkspaceSnapshot
   alias Minga.Session.ReviewIndex
   alias Minga.Session.Swap.Recovery
+  alias Minga.UserPaths
   alias MingaAgent.Session
   alias MingaAgent.ToolApproval.MoveBinding
   alias MingaAgent.Tools.MoveToProject, as: MoveTool
@@ -452,7 +453,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           EditorState.t()
   defp maybe_publish_superseded_confirm(state, %{target: {_kind, old_target}})
        when is_binary(old_target) do
-    display = Project.collapse_home(old_target)
+    display = UserPaths.collapse_home(old_target)
 
     NoticeWorkflow.publish(
       state,
@@ -793,7 +794,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           :retired_executing | :default
         ) :: String.t()
   defp early_exit_stop_message(state, session_id, early_target, :retired_executing) do
-    display = Project.collapse_home(early_target)
+    display = UserPaths.collapse_home(early_target)
 
     if EditorState.scratch_transferred?(state, session_id) do
       "Could not confirm whether chat moved to #{display} before the chat session ended; scratch files were not transferred."
@@ -803,7 +804,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   defp early_exit_stop_message(state, session_id, early_target, :default) do
-    display = Project.collapse_home(early_target)
+    display = UserPaths.collapse_home(early_target)
 
     if EditorState.scratch_transferred?(state, session_id) do
       "Move to #{display} did not transfer scratch files before the chat session ended."
@@ -824,7 +825,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          {:retired_executing, early_ref, _target_path, _mf?},
          early_target
        ) do
-    display = Project.collapse_home(early_target)
+    display = UserPaths.collapse_home(early_target)
 
     message =
       "Could not confirm whether chat or scratch files moved to #{display} before the chat session ended."
@@ -836,7 +837,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   defp publish_early_exit_unconfirmed_stop(state, _early_ref, _resync_entry, early_target) do
-    display = Project.collapse_home(early_target)
+    display = UserPaths.collapse_home(early_target)
 
     message =
       "Scratch file transfer for #{display} could not be confirmed before the chat session ended."
@@ -868,7 +869,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          _early_entry,
          {:retired_executing, retired_ref, target_path, true}
        ) do
-    display = Project.collapse_home(target_path)
+    display = UserPaths.collapse_home(target_path)
 
     message =
       "Could not confirm whether chat or scratch files moved to #{display} before the chat session ended."
@@ -887,7 +888,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          _early_entry,
          {:retired_executing, retired_ref, target_path, false}
        ) do
-    display = Project.collapse_home(target_path)
+    display = UserPaths.collapse_home(target_path)
 
     message =
       "Could not confirm whether chat moved to #{display} before the chat session ended."
@@ -906,7 +907,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          _early_entry,
          {:awaiting_folder, ref, canonical, {:ok, _created?, true}}
        ) do
-    display = Project.collapse_home(canonical)
+    display = UserPaths.collapse_home(canonical)
 
     message =
       "Moved scratch files to #{display}, but chat folder could not be confirmed before the chat session ended."
@@ -923,7 +924,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          _early_entry,
          {:awaiting_folder, ref, canonical, {:ok, _created?, false}}
        ) do
-    display = Project.collapse_home(canonical)
+    display = UserPaths.collapse_home(canonical)
 
     message =
       "Could not confirm whether chat moved to #{display} before the chat session ended."
@@ -940,7 +941,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          _early_entry,
          {:awaiting_folder, ref, canonical, {:committed_with_error, reason}}
        ) do
-    display = Project.collapse_home(canonical)
+    display = UserPaths.collapse_home(canonical)
 
     message =
       "Could not move scratch files for #{display} (chat folder could not be confirmed before the chat session ended): #{format_error(reason)}"
@@ -963,7 +964,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec publish_chat_only_timeout_stop_notice(EditorState.t(), String.t()) :: EditorState.t()
   defp publish_chat_only_timeout_stop_notice(state, target_path) do
-    display = Project.collapse_home(target_path)
+    display = UserPaths.collapse_home(target_path)
 
     message =
       "Move to #{display} timed out and chat folder could not be confirmed before the chat session ended."
@@ -1059,7 +1060,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          _watches
        )
        when is_binary(pending_move) or is_struct(pending_move, MoveBinding) do
-    display = Project.collapse_home(move_input_path(pending_move))
+    display = UserPaths.collapse_home(move_input_path(pending_move))
     NoticeWorkflow.publish(state, "Could not move chat to #{display}: the chat session ended.")
   end
 
@@ -1072,7 +1073,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          _stop_in_flight,
          _watches
        ) do
-    display = Project.collapse_home(move_input_path(target_path))
+    display = UserPaths.collapse_home(move_input_path(target_path))
     NoticeWorkflow.publish(state, "Could not move chat to #{display}: the chat session ended.")
   end
 
@@ -1085,7 +1086,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          {_phase, target_path, true},
          _watches
        ) do
-    display = Project.collapse_home(target_path)
+    display = UserPaths.collapse_home(target_path)
 
     NoticeWorkflow.publish(
       state,
@@ -1102,7 +1103,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          {_phase, target_path, false},
          _watches
        ) do
-    display = Project.collapse_home(target_path)
+    display = UserPaths.collapse_home(target_path)
     NoticeWorkflow.publish(state, "Could not move chat to #{display}: the chat session ended.")
   end
 
@@ -1119,7 +1120,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       Enum.reduce(pending_watches, state, fn {watch_ref, _mon, watch_source, target_path,
                                               :pending},
                                              acc ->
-        display = Project.collapse_home(target_path)
+        display = UserPaths.collapse_home(target_path)
 
         message =
           if match?({:scratch, _}, watch_source) do
@@ -2496,25 +2497,26 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @spec created_notice(String.t(), boolean()) :: String.t()
-  defp created_notice(canonical, true), do: "Created project: #{Project.collapse_home(canonical)}"
+  defp created_notice(canonical, true),
+    do: "Created project: #{UserPaths.collapse_home(canonical)}"
 
   defp created_notice(canonical, false),
-    do: "Activated project: #{Project.collapse_home(canonical)}"
+    do: "Activated project: #{UserPaths.collapse_home(canonical)}"
 
   @spec stale_created_notice(String.t(), boolean()) :: String.t()
   defp stale_created_notice(canonical, true),
-    do: "Created project: #{Project.collapse_home(canonical)}"
+    do: "Created project: #{UserPaths.collapse_home(canonical)}"
 
   defp stale_created_notice(canonical, false),
-    do: "Registered project: #{Project.collapse_home(canonical)}"
+    do: "Registered project: #{UserPaths.collapse_home(canonical)}"
 
   @spec activation_failure_message(String.t(), boolean(), term()) :: String.t()
   defp activation_failure_message(canonical, true, reason) do
-    "Project activation failed: created #{Project.collapse_home(canonical)}, but could not activate it (#{inspect(reason)})"
+    "Project activation failed: created #{UserPaths.collapse_home(canonical)}, but could not activate it (#{inspect(reason)})"
   end
 
   defp activation_failure_message(canonical, false, reason) do
-    "Project activation failed: #{Project.collapse_home(canonical)} (#{inspect(reason)})"
+    "Project activation failed: #{UserPaths.collapse_home(canonical)} (#{inspect(reason)})"
   end
 
   @spec new_project_modal(EditorState.t()) :: NewProjectPayload.t() | nil
@@ -3018,69 +3020,69 @@ defmodule MingaEditor.Agent.ProjectMove do
       "Could not check pending changes in #{label} because persisted review state is unreadable."
 
   def format_error({:coordinator_unavailable, path}),
-    do: "Could not coordinate project at #{Project.collapse_home(path)}. Try again."
+    do: "Could not coordinate project at #{UserPaths.collapse_home(path)}. Try again."
 
   def format_error({:missing_directory, path}),
-    do: "#{Project.collapse_home(path)} no longer exists. Submit again to create it."
+    do: "#{UserPaths.collapse_home(path)} no longer exists. Submit again to create it."
 
   def format_error({:destination_changed, path}),
     do:
-      "Destination #{Project.collapse_home(path)} changed or disappeared before the move completed."
+      "Destination #{UserPaths.collapse_home(path)} changed or disappeared before the move completed."
 
   def format_error({:superseded_scratch_transfer, {:scratch, scratch_dir}, observed}) do
     current_label =
       case WorkingFolder.root(observed) do
-        root when is_binary(root) -> Project.collapse_home(root)
+        root when is_binary(root) -> UserPaths.collapse_home(root)
         nil -> "another folder"
       end
 
-    "chat moved on to #{current_label}, so scratch files remain in #{Project.collapse_home(scratch_dir)}."
+    "chat moved on to #{current_label}, so scratch files remain in #{UserPaths.collapse_home(scratch_dir)}."
   end
 
   def format_error({:before_commit_failed, reason}),
     do: "Could not validate pending changes before moving chat (#{inspect(reason)})."
 
   def format_error({:collision, path}),
-    do: "Cannot move scratch files: #{Project.collapse_home(path)} already exists."
+    do: "Cannot move scratch files: #{UserPaths.collapse_home(path)} already exists."
 
   def format_error({:cannot_move_into_self, path}),
-    do: "Cannot move scratch workspace into itself (#{Project.collapse_home(path)})."
+    do: "Cannot move scratch workspace into itself (#{UserPaths.collapse_home(path)})."
 
   def format_error({:incomplete_transfer, canonical, preserved}) do
     count = length(preserved)
     noun = if count == 1, do: "entry", else: "entries"
-    shown = preserved |> Enum.take(3) |> Enum.map_join(", ", &Project.collapse_home/1)
+    shown = preserved |> Enum.take(3) |> Enum.map_join(", ", &UserPaths.collapse_home/1)
     suffix = if count > 3, do: ", and #{count - 3} more", else: ""
 
-    "Moved chat to #{Project.collapse_home(canonical)}, but kept #{count} scratch #{noun} (#{shown}#{suffix}) because the transfer could not finish cleaning up scratch."
+    "Moved chat to #{UserPaths.collapse_home(canonical)}, but kept #{count} scratch #{noun} (#{shown}#{suffix}) because the transfer could not finish cleaning up scratch."
   end
 
   def format_error({:mkdir_failed, path, reason}),
-    do: "Could not create #{Project.collapse_home(path)}: #{inspect(reason)}"
+    do: "Could not create #{UserPaths.collapse_home(path)}: #{inspect(reason)}"
 
   def format_error({:git_init_failed, path, output}),
-    do: "Created #{Project.collapse_home(path)}, but git init failed: #{String.trim(output)}"
+    do: "Created #{UserPaths.collapse_home(path)}, but git init failed: #{String.trim(output)}"
 
   def format_error({:file_move_failed, path, :source_changed}),
     do:
-      "Scratch files changed in #{Project.collapse_home(path)} during the move; retry to transfer the updated files."
+      "Scratch files changed in #{UserPaths.collapse_home(path)} during the move; retry to transfer the updated files."
 
   def format_error(
         {:file_move_failed, _path, {:mode_not_preserved, entry_path, target_mode, actual_mode}}
       ) do
-    "Could not preserve permissions on #{Project.collapse_home(entry_path)} (expected #{Integer.to_string(target_mode, 8)}, got #{Integer.to_string(actual_mode, 8)})."
+    "Could not preserve permissions on #{UserPaths.collapse_home(entry_path)} (expected #{Integer.to_string(target_mode, 8)}, got #{Integer.to_string(actual_mode, 8)})."
   end
 
   def format_error({:file_move_failed, path, reason}),
-    do: "Could not move files from #{Project.collapse_home(path)}: #{inspect(reason)}"
+    do: "Could not move files from #{UserPaths.collapse_home(path)}: #{inspect(reason)}"
 
   def format_error({:retain_target_failure, reason, target_dir}),
     do:
-      "#{format_error(reason)} Moved files could not be safely restored to scratch; last known destination path is #{Project.collapse_home(target_dir)}."
+      "#{format_error(reason)} Moved files could not be safely restored to scratch; last known destination path is #{UserPaths.collapse_home(target_dir)}."
 
   def format_error({:staged_cleanup_failed, stage, reason}),
     do:
-      "#{format_error(reason)} Staged transfer data could not be cleaned up at #{Project.collapse_home(stage)}."
+      "#{format_error(reason)} Staged transfer data could not be cleaned up at #{UserPaths.collapse_home(stage)}."
 
   def format_error({:worker_crashed, reason}),
     do: "Could not move chat to project: move worker failed (#{inspect(reason)})."
@@ -3403,7 +3405,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         )
 
       {{:retired_executing, older_ref, older_target, true}, next_state} ->
-        display = Project.collapse_home(older_target)
+        display = UserPaths.collapse_home(older_target)
 
         message =
           "Could not confirm whether chat or scratch files moved to #{display} before a newer move superseded it."
@@ -3415,7 +3417,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         |> NoticeWorkflow.publish_failure(message)
 
       {{:retired_executing, older_ref, older_target, false}, next_state} ->
-        display = Project.collapse_home(older_target)
+        display = UserPaths.collapse_home(older_target)
 
         next_state
         |> retire_unresolved_failure(session_id, older_ref)
@@ -3438,16 +3440,16 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec chat_only_timeout_waiting_message(String.t()) :: String.t()
   defp chat_only_timeout_waiting_message(target_path),
     do:
-      "Move to #{Project.collapse_home(target_path)} timed out while confirming the chat folder."
+      "Move to #{UserPaths.collapse_home(target_path)} timed out while confirming the chat folder."
 
   @spec chat_only_timeout_exhausted_message(String.t()) :: String.t()
   defp chat_only_timeout_exhausted_message(target_path) do
-    "Move to #{Project.collapse_home(target_path)} timed out and chat folder could not be confirmed. Reopen this chat to check its folder."
+    "Move to #{UserPaths.collapse_home(target_path)} timed out and chat folder could not be confirmed. Reopen this chat to check its folder."
   end
 
   @spec chat_only_timeout_rollback_message(String.t(), WorkingFolder.t() | nil) :: String.t()
   defp chat_only_timeout_rollback_message(target_path, folder) do
-    display = Project.collapse_home(target_path)
+    display = UserPaths.collapse_home(target_path)
 
     if concrete_working_folder?(folder),
       do: "Move to #{display} timed out; chat remains in #{folder_location_display(folder)}.",
@@ -3456,7 +3458,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec timeout_waiting_message(EditorState.t(), String.t(), String.t()) :: String.t()
   defp timeout_waiting_message(state, session_id, target_path) do
-    display = Project.collapse_home(target_path)
+    display = UserPaths.collapse_home(target_path)
 
     if EditorState.scratch_transferred?(state, session_id) do
       "Move to #{display} timed out before transferring scratch files while confirming the chat folder."
@@ -3467,7 +3469,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec timeout_exhausted_message(EditorState.t(), String.t(), String.t()) :: String.t()
   defp timeout_exhausted_message(state, session_id, target_path) do
-    display = Project.collapse_home(target_path)
+    display = UserPaths.collapse_home(target_path)
 
     if EditorState.scratch_transferred?(state, session_id) do
       "Move to #{display} timed out before transferring scratch files and chat folder could not be confirmed. Reopen this chat to check its folder."
@@ -3479,7 +3481,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec timeout_rollback_message(EditorState.t(), String.t(), String.t(), WorkingFolder.t() | nil) ::
           String.t()
   defp timeout_rollback_message(state, session_id, target_path, folder) do
-    display = Project.collapse_home(target_path)
+    display = UserPaths.collapse_home(target_path)
 
     if EditorState.scratch_transferred?(state, session_id) do
       if concrete_working_folder?(folder) do
@@ -3496,7 +3498,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp timeout_unmoved_folder_message(display, {kind, path})
        when kind in [:project, :folder] and is_binary(path),
        do:
-         "Move to #{display} timed out; chat remains in #{Project.collapse_home(path)} and scratch files remain in Scratch."
+         "Move to #{display} timed out; chat remains in #{UserPaths.collapse_home(path)} and scratch files remain in Scratch."
 
   defp timeout_unmoved_folder_message(display, _folder),
     do:
@@ -3694,7 +3696,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec timeout_unmoved_rollback_message(EditorState.t(), String.t(), String.t()) :: String.t()
   defp timeout_unmoved_rollback_message(state, session_id, target_path) do
-    display = Project.collapse_home(target_path)
+    display = UserPaths.collapse_home(target_path)
 
     cond do
       EditorState.folder_unconfirmed?(state, session_id) ->
@@ -3703,7 +3705,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       EditorState.scratch_transferred?(state, session_id) ->
         case conversation_project_root(state, session_id) do
           path when is_binary(path) ->
-            "Move to #{display} timed out before transferring scratch files; chat remains in #{Project.collapse_home(path)}."
+            "Move to #{display} timed out before transferring scratch files; chat remains in #{UserPaths.collapse_home(path)}."
 
           nil ->
             "Move to #{display} timed out before transferring scratch files; chat stayed in Scratch."
@@ -3946,9 +3948,9 @@ defmodule MingaEditor.Agent.ProjectMove do
     if resolve_local_session(state, session_id) == nil do
       message =
         if EditorState.scratch_transferred?(state, session_id) do
-          "Move to #{Project.collapse_home(timeout_target)} timed out before transferring scratch files before the chat session ended."
+          "Move to #{UserPaths.collapse_home(timeout_target)} timed out before transferring scratch files before the chat session ended."
         else
-          "Scratch files for #{Project.collapse_home(timeout_target)} were not moved before the chat session ended and remain in Scratch."
+          "Scratch files for #{UserPaths.collapse_home(timeout_target)} were not moved before the chat session ended and remain in Scratch."
         end
 
       state
@@ -4032,28 +4034,28 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec stale_post_commit_error(String.t(), String.t() | nil, move_error()) :: String.t()
   defp stale_post_commit_error(canonical, recorded, {:collision, path}) do
-    display = Project.collapse_home(canonical)
+    display = UserPaths.collapse_home(canonical)
     recorded_display = recorded_location_display(recorded)
 
-    "Earlier move to #{display} could not move scratch files (chat remains in #{recorded_display}): #{Project.collapse_home(path)} already exists."
+    "Earlier move to #{display} could not move scratch files (chat remains in #{recorded_display}): #{UserPaths.collapse_home(path)} already exists."
   end
 
   defp stale_post_commit_error(canonical, recorded, {:file_move_failed, path, reason}) do
-    display = Project.collapse_home(canonical)
+    display = UserPaths.collapse_home(canonical)
     recorded_display = recorded_location_display(recorded)
 
-    "Earlier move to #{display} could not move scratch files from #{Project.collapse_home(path)} (chat remains in #{recorded_display}): #{inspect(reason)}."
+    "Earlier move to #{display} could not move scratch files from #{UserPaths.collapse_home(path)} (chat remains in #{recorded_display}): #{inspect(reason)}."
   end
 
   defp stale_post_commit_error(canonical, recorded, {:worker_crashed, reason}) do
-    display = Project.collapse_home(canonical)
+    display = UserPaths.collapse_home(canonical)
     recorded_display = recorded_location_display(recorded)
 
     "Earlier move to #{display} failed after commit (chat remains in #{recorded_display}): move worker failed (#{inspect(reason)})."
   end
 
   defp stale_post_commit_error(canonical, recorded, reason) do
-    display = Project.collapse_home(canonical)
+    display = UserPaths.collapse_home(canonical)
     recorded_display = recorded_location_display(recorded)
 
     "Earlier move to #{display} failed after commit (chat remains in #{recorded_display}): #{format_error(reason)}"
@@ -4069,44 +4071,44 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec tagged_post_commit_error(String.t(), move_error(), String.t()) :: String.t()
   defp tagged_post_commit_error(canonical, {:collision, path}, tag) do
-    display = Project.collapse_home(canonical)
+    display = UserPaths.collapse_home(canonical)
 
-    "Could not move scratch files for #{display} (#{tag}): #{Project.collapse_home(path)} already exists."
+    "Could not move scratch files for #{display} (#{tag}): #{UserPaths.collapse_home(path)} already exists."
   end
 
   defp tagged_post_commit_error(canonical, {:file_move_failed, path, reason}, tag) do
-    display = Project.collapse_home(canonical)
+    display = UserPaths.collapse_home(canonical)
 
-    "Could not move scratch files from #{Project.collapse_home(path)} for #{display} (#{tag}): #{inspect(reason)}."
+    "Could not move scratch files from #{UserPaths.collapse_home(path)} for #{display} (#{tag}): #{inspect(reason)}."
   end
 
   defp tagged_post_commit_error(canonical, {:worker_crashed, reason}, tag) do
-    display = Project.collapse_home(canonical)
+    display = UserPaths.collapse_home(canonical)
     "Move worker failed for #{display} (#{tag}): #{inspect(reason)}."
   end
 
   defp tagged_post_commit_error(canonical, reason, tag) do
-    display = Project.collapse_home(canonical)
+    display = UserPaths.collapse_home(canonical)
 
     "Post-move cleanup failed for #{display} (#{tag}): #{format_error(reason)}"
   end
 
   @spec stale_watch_success_message(String.t(), String.t() | nil, boolean()) :: String.t()
   defp stale_watch_success_message(canonical, recorded, true) do
-    display = Project.collapse_home(canonical)
+    display = UserPaths.collapse_home(canonical)
     recorded_display = recorded_location_display(recorded)
     "Moved scratch files to #{display}; chat remains in #{recorded_display}."
   end
 
   defp stale_watch_success_message(canonical, recorded, false) do
-    display = Project.collapse_home(canonical)
+    display = UserPaths.collapse_home(canonical)
     recorded_display = recorded_location_display(recorded)
 
     "Earlier move to #{display} finished after a newer move; chat remains in #{recorded_display}."
   end
 
   @spec recorded_location_display(String.t() | nil) :: String.t()
-  defp recorded_location_display(path) when is_binary(path), do: Project.collapse_home(path)
+  defp recorded_location_display(path) when is_binary(path), do: UserPaths.collapse_home(path)
   defp recorded_location_display(_other), do: "Scratch"
 
   @spec watched_failure_message(
@@ -4152,12 +4154,12 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec format_scratch_watch_error(String.t(), WorkingFolder.t() | nil, move_error()) ::
           String.t()
   defp format_scratch_watch_error(target_path, {:scratch, _dir}, reason) do
-    display = Project.collapse_home(target_path)
+    display = UserPaths.collapse_home(target_path)
     "Scratch file transfer for #{display} did not complete: #{format_error(reason)}"
   end
 
   defp format_scratch_watch_error(target_path, _source, reason) do
-    display = Project.collapse_home(target_path)
+    display = UserPaths.collapse_home(target_path)
     "Move to #{display} did not complete: #{format_error(reason)}"
   end
 
@@ -4812,7 +4814,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          session_id,
          {:interrupted_prepare, _retired_ref, target_path}
        ) do
-    display = Project.collapse_home(move_input_path(target_path))
+    display = UserPaths.collapse_home(move_input_path(target_path))
 
     state
     |> clear_displaced_resync_for_exhausted_restart(session_id)
@@ -4894,7 +4896,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           boolean()
         ) :: EditorState.t()
   defp publish_unresolved_retired_notice(state, session_id, ref, target_path, true) do
-    display = Project.collapse_home(target_path)
+    display = UserPaths.collapse_home(target_path)
 
     message =
       "Could not confirm whether chat or scratch files moved to #{display} after the chat session restarted."
@@ -4905,7 +4907,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   defp publish_unresolved_retired_notice(state, session_id, ref, target_path, false) do
-    display = Project.collapse_home(target_path)
+    display = UserPaths.collapse_home(target_path)
 
     message =
       "Could not confirm whether chat moved to #{display} after the chat session restarted."
@@ -5004,7 +5006,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     if is_nil(queued_target) do
       state
     else
-      display = Project.collapse_home(move_input_path(queued_target))
+      display = UserPaths.collapse_home(move_input_path(queued_target))
 
       message =
         "Could not confirm chat turn status for #{display} after the chat session restarted; queued move was not run."
@@ -5029,12 +5031,14 @@ defmodule MingaEditor.Agent.ProjectMove do
         case committed_target_if_moved(folder, target_path) do
           committed_target when is_binary(committed_target) ->
             next_state
-            |> NoticeWorkflow.publish("Moved chat to #{Project.collapse_home(committed_target)}.")
+            |> NoticeWorkflow.publish(
+              "Moved chat to #{UserPaths.collapse_home(committed_target)}."
+            )
 
           nil ->
             NoticeWorkflow.publish(
               next_state,
-              "Move to #{Project.collapse_home(target_path)} was interrupted when the chat session restarted."
+              "Move to #{UserPaths.collapse_home(target_path)} was interrupted when the chat session restarted."
             )
         end
 
@@ -5048,7 +5052,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           |> retire_unresolved_early_failure(session_id, early_entry)
           |> EditorState.prune_attempt_seq_if_unused(retired_ref)
           |> NoticeWorkflow.publish(
-            "Move to #{Project.collapse_home(target_path)} was interrupted when the chat session restarted."
+            "Move to #{UserPaths.collapse_home(target_path)} was interrupted when the chat session restarted."
           )
         else
           EditorState.prune_attempt_seq_if_unused(next_state, retired_ref)
@@ -5094,10 +5098,10 @@ defmodule MingaEditor.Agent.ProjectMove do
       message =
         case committed_target_if_moved(folder, target_path) do
           committed_target when is_binary(committed_target) ->
-            "Moved chat to #{Project.collapse_home(committed_target)}; waiting for scratch file transfer to finish."
+            "Moved chat to #{UserPaths.collapse_home(committed_target)}; waiting for scratch file transfer to finish."
 
           nil ->
-            "Waiting for earlier move to #{Project.collapse_home(target_path)} to finish settling."
+            "Waiting for earlier move to #{UserPaths.collapse_home(target_path)} to finish settling."
         end
 
       state
@@ -5115,7 +5119,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         {committed_target, false} when is_binary(committed_target) ->
           NoticeWorkflow.publish(
             state,
-            "Moved chat to #{Project.collapse_home(committed_target)}."
+            "Moved chat to #{UserPaths.collapse_home(committed_target)}."
           )
 
         {committed_target, true} when is_binary(committed_target) ->
@@ -5432,7 +5436,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       |> NoticeWorkflow.publish_failure(message, [], id: unresolved_failure_id(session_id, ref))
       |> MingaEditor.schedule_render(16)
     else
-      display = Project.collapse_home(target_path)
+      display = UserPaths.collapse_home(target_path)
 
       message =
         if EditorState.scratch_transferred?(state, session_id) do
@@ -5470,7 +5474,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     existing = Map.get(state.agent_connection.pending_folder_resyncs, session_id)
 
     if can_claim_pending_resync?(existing, ref) do
-      display = Project.collapse_home(canonical)
+      display = UserPaths.collapse_home(canonical)
 
       message =
         if move_files?,
@@ -5573,7 +5577,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec publish_unconfirmed_awaiting_outcome(EditorState.t(), String.t(), term()) ::
           EditorState.t()
   defp publish_unconfirmed_awaiting_outcome(state, canonical, {:ok, _created?, true}) do
-    display = Project.collapse_home(canonical)
+    display = UserPaths.collapse_home(canonical)
     message = "Moved scratch files to #{display}, but chat folder could not be confirmed."
 
     state
@@ -5582,7 +5586,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   defp publish_unconfirmed_awaiting_outcome(state, canonical, {:ok, _created?, false}) do
-    display = Project.collapse_home(canonical)
+    display = UserPaths.collapse_home(canonical)
     message = "Could not confirm whether chat moved to #{display}."
 
     state
@@ -5882,12 +5886,12 @@ defmodule MingaEditor.Agent.ProjectMove do
     if is_binary(committed_target) do
       NoticeWorkflow.publish(
         state,
-        "Moved chat to #{Project.collapse_home(committed_target)}; scratch file transfer is still pending confirmation."
+        "Moved chat to #{UserPaths.collapse_home(committed_target)}; scratch file transfer is still pending confirmation."
       )
     else
       NoticeWorkflow.publish(
         state,
-        "Move to #{Project.collapse_home(target_path)} was interrupted when the chat session restarted; scratch file transfer is still pending confirmation."
+        "Move to #{UserPaths.collapse_home(target_path)} was interrupted when the chat session restarted; scratch file transfer is still pending confirmation."
       )
     end
   end
@@ -5916,7 +5920,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     else
       NoticeWorkflow.publish(
         state,
-        "Move to #{Project.collapse_home(target_path)} was interrupted when the chat session restarted."
+        "Move to #{UserPaths.collapse_home(target_path)} was interrupted when the chat session restarted."
       )
     end
   end
@@ -5930,11 +5934,11 @@ defmodule MingaEditor.Agent.ProjectMove do
          _watch_status
        ) do
     if is_binary(committed_target) do
-      NoticeWorkflow.publish(state, "Moved chat to #{Project.collapse_home(committed_target)}.")
+      NoticeWorkflow.publish(state, "Moved chat to #{UserPaths.collapse_home(committed_target)}.")
     else
       NoticeWorkflow.publish(
         state,
-        "Move to #{Project.collapse_home(target_path)} was interrupted when the chat session restarted."
+        "Move to #{UserPaths.collapse_home(target_path)} was interrupted when the chat session restarted."
       )
     end
   end
@@ -5968,7 +5972,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         {_popped, state} = EditorState.pop_early_exit_scratch_check(state, session_id)
 
         message =
-          "Moved chat to #{Project.collapse_home(committed_target)}; waiting for scratch file transfer to finish."
+          "Moved chat to #{UserPaths.collapse_home(committed_target)}; waiting for scratch file transfer to finish."
 
         state
         |> NoticeWorkflow.publish(message)
@@ -6216,7 +6220,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          folder,
          {:early, :unconfirmed}
        ) do
-    display = Project.collapse_home(target)
+    display = UserPaths.collapse_home(target)
     location = folder_location_display(folder)
 
     NoticeWorkflow.publish(
@@ -6226,7 +6230,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   defp publish_unmatched_retained_notice(state, session_id, target, folder, {:early, :unmoved}) do
-    display = Project.collapse_home(target)
+    display = UserPaths.collapse_home(target)
     location = folder_location_display(folder)
 
     message =
@@ -6240,7 +6244,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   defp publish_unmatched_retained_notice(state, _session_id, target, folder, {:timeout, false}) do
-    display = Project.collapse_home(target)
+    display = UserPaths.collapse_home(target)
     location = folder_location_display(folder)
     NoticeWorkflow.publish(state, "Move to #{display} timed out; chat remains in #{location}.")
   end
@@ -6252,7 +6256,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec folder_location_display(WorkingFolder.t()) :: String.t()
   defp folder_location_display({kind, path})
        when kind in [:project, :folder] and is_binary(path),
-       do: Project.collapse_home(path)
+       do: UserPaths.collapse_home(path)
 
   defp folder_location_display(_other), do: "Scratch"
 
@@ -6276,7 +6280,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           publish_matched_early_or_transferred_notice(acc, session_id, target, :unmoved)
 
         {:timeout, false} ->
-          NoticeWorkflow.publish(acc, "Moved chat to #{Project.collapse_home(target)}.")
+          NoticeWorkflow.publish(acc, "Moved chat to #{UserPaths.collapse_home(target)}.")
       end
     end)
   end
@@ -6396,7 +6400,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          recorded,
          :unmoved
        ) do
-    display = Project.collapse_home(earlier_target)
+    display = UserPaths.collapse_home(earlier_target)
     recorded_display = recorded_location_display(recorded)
 
     message =
@@ -6418,7 +6422,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          recorded,
          :unconfirmed
        ) do
-    display = Project.collapse_home(earlier_target)
+    display = UserPaths.collapse_home(earlier_target)
     recorded_display = recorded_location_display(recorded)
 
     message =
@@ -6431,7 +6435,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec unconfirmed_folder_timeout_message(EditorState.t(), String.t(), String.t()) :: String.t()
   defp unconfirmed_folder_timeout_message(state, session_id, committed_target) do
-    display = Project.collapse_home(committed_target)
+    display = UserPaths.collapse_home(committed_target)
 
     if EditorState.scratch_transferred?(state, session_id) do
       "Earlier move attempt to #{display} completed before restart without transferring scratch files; chat folder is still unconfirmed."
@@ -6446,7 +6450,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           :unmoved | :unconfirmed
         ) :: EditorState.t()
   defp publish_early_exit_scratch_notice(state, committed_target, :unmoved) do
-    display = Project.collapse_home(committed_target)
+    display = UserPaths.collapse_home(committed_target)
 
     message =
       "Moved chat to #{display}, but scratch files were not moved and remain in Scratch."
@@ -6457,7 +6461,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   defp publish_early_exit_scratch_notice(state, committed_target, :unconfirmed) do
-    display = Project.collapse_home(committed_target)
+    display = UserPaths.collapse_home(committed_target)
 
     message =
       "Moved chat to #{display}, but scratch file transfer could not be confirmed after the chat session restarted."
@@ -6606,11 +6610,11 @@ defmodule MingaEditor.Agent.ProjectMove do
          _other
        ) do
     if is_binary(committed_target) do
-      NoticeWorkflow.publish(state, "Moved chat to #{Project.collapse_home(committed_target)}.")
+      NoticeWorkflow.publish(state, "Moved chat to #{UserPaths.collapse_home(committed_target)}.")
     else
       NoticeWorkflow.publish(
         state,
-        "Move to #{Project.collapse_home(target_path)} was interrupted when the chat session restarted."
+        "Move to #{UserPaths.collapse_home(target_path)} was interrupted when the chat session restarted."
       )
     end
   end
@@ -6635,7 +6639,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       if is_binary(committed_target) do
         watched_post_commit_message(state, session_id, committed_target, stale_folder?, reason)
       else
-        "Move to #{Project.collapse_home(target_path)} was interrupted when the chat session restarted: #{format_error(reason)}"
+        "Move to #{UserPaths.collapse_home(target_path)} was interrupted when the chat session restarted: #{format_error(reason)}"
       end
 
     state
@@ -6738,7 +6742,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     else
       state
       |> NoticeWorkflow.publish(
-        "Move to #{Project.collapse_home(move_input_path(target_path))} was interrupted when the chat session restarted."
+        "Move to #{UserPaths.collapse_home(move_input_path(target_path))} was interrupted when the chat session restarted."
       )
       |> MingaEditor.schedule_render(16)
     end
@@ -7344,19 +7348,19 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec format_post_commit_error(String.t(), move_error()) :: String.t()
   defp format_post_commit_error(canonical, {:collision, path}) do
-    "Moved chat to #{Project.collapse_home(canonical)}, but could not move scratch files: #{Project.collapse_home(path)} already exists."
+    "Moved chat to #{UserPaths.collapse_home(canonical)}, but could not move scratch files: #{UserPaths.collapse_home(path)} already exists."
   end
 
   defp format_post_commit_error(canonical, {:file_move_failed, path, reason}) do
-    "Moved chat to #{Project.collapse_home(canonical)}, but could not move scratch files from #{Project.collapse_home(path)}: #{inspect(reason)}."
+    "Moved chat to #{UserPaths.collapse_home(canonical)}, but could not move scratch files from #{UserPaths.collapse_home(path)}: #{inspect(reason)}."
   end
 
   defp format_post_commit_error(canonical, {:retain_target_failure, reason, target_dir}) do
-    "Moved chat to #{Project.collapse_home(canonical)}, but #{format_error({:retain_target_failure, reason, target_dir})}"
+    "Moved chat to #{UserPaths.collapse_home(canonical)}, but #{format_error({:retain_target_failure, reason, target_dir})}"
   end
 
   defp format_post_commit_error(canonical, :move_target_changed) do
-    "Moved chat to #{Project.collapse_home(canonical)}, but destination state changed while transferring scratch files."
+    "Moved chat to #{UserPaths.collapse_home(canonical)}, but destination state changed while transferring scratch files."
   end
 
   defp format_post_commit_error(_canonical, {:incomplete_transfer, _target, _preserved} = reason) do
@@ -7364,15 +7368,15 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   defp format_post_commit_error(canonical, {:cannot_move_into_self, path}) do
-    "Moved chat to #{Project.collapse_home(canonical)}, but could not move scratch files: cannot move scratch workspace into itself (#{Project.collapse_home(path)})."
+    "Moved chat to #{UserPaths.collapse_home(canonical)}, but could not move scratch files: cannot move scratch workspace into itself (#{UserPaths.collapse_home(path)})."
   end
 
   defp format_post_commit_error(canonical, {:worker_crashed, reason}) do
-    "Moved chat to #{Project.collapse_home(canonical)}, but move worker failed (#{inspect(reason)})."
+    "Moved chat to #{UserPaths.collapse_home(canonical)}, but move worker failed (#{inspect(reason)})."
   end
 
   defp format_post_commit_error(canonical, reason) do
-    "Moved chat to #{Project.collapse_home(canonical)}, but post-move cleanup failed: #{inspect(reason)}."
+    "Moved chat to #{UserPaths.collapse_home(canonical)}, but post-move cleanup failed: #{inspect(reason)}."
   end
 
   @spec safe_working_folder(pid()) :: WorkingFolder.t() | nil
@@ -9904,7 +9908,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec success_message(String.t(), boolean(), boolean()) :: String.t()
   defp success_message(canonical, created?, moved_files?) do
-    display = Project.collapse_home(canonical)
+    display = UserPaths.collapse_home(canonical)
 
     cond do
       created? and moved_files? -> "Created project #{display} and moved chat and scratch files."
@@ -10303,7 +10307,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec defer_message(pending_target(), atom()) :: String.t()
   defp defer_message(pending, reason) do
-    display = Project.collapse_home(elem(pending.target, 1))
+    display = UserPaths.collapse_home(elem(pending.target, 1))
 
     case reason do
       :different_conversation ->
@@ -10325,7 +10329,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec cannot_show_message(pending_target(), atom()) :: String.t()
   defp cannot_show_message(pending, reason) do
-    display = Project.collapse_home(elem(pending.target, 1))
+    display = UserPaths.collapse_home(elem(pending.target, 1))
 
     case reason do
       :session_ended ->
@@ -10607,7 +10611,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec notify_stale_move(pid(), String.t() | nil, String.t()) :: :ok
   defp notify_stale_move(session, session_id, canonical) when is_binary(session_id) do
     message =
-      "Not moved: #{Project.collapse_home(canonical)} or its creation status changed after approval. Request a new move to approve it."
+      "Not moved: #{UserPaths.collapse_home(canonical)} or its creation status changed after approval. Request a new move to approve it."
 
     Session.add_system_message_for_id(session, session_id, message, :info)
   catch
@@ -10616,7 +10620,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   defp notify_stale_move(session, nil, canonical) do
     message =
-      "Not moved: #{Project.collapse_home(canonical)} or its creation status changed after approval. Request a new move to approve it."
+      "Not moved: #{UserPaths.collapse_home(canonical)} or its creation status changed after approval. Request a new move to approve it."
 
     Session.add_system_message(session, message, :info)
   catch
@@ -11024,7 +11028,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           {:transfer_failed, move_error()}
         ) :: EditorState.t()
   defp publish_committed_outcome(state, canonical, {:transfer_failed, reason}) do
-    display = Project.collapse_home(canonical)
+    display = UserPaths.collapse_home(canonical)
     message = "Moved chat to #{display}, but scratch transfer failed: #{format_error(reason)}"
 
     state
@@ -11040,7 +11044,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp publish_superseded_outcome(state, _canonical, {:ok, _canon, _created?, _mf?}), do: state
 
   defp publish_superseded_outcome(state, canonical, {:transfer_failed, reason}) do
-    display = Project.collapse_home(canonical)
+    display = UserPaths.collapse_home(canonical)
 
     state
     |> NoticeWorkflow.publish_failure(

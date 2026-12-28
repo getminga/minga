@@ -5,7 +5,7 @@ defmodule MingaAgent.Tools.MoveToProject do
   The tool always requires explicit user approval before running. Its preview resolves the canonical destination path (including symlinks along the deepest existing ancestor) and states whether the directory already exists or will be created with `git init`. Once approved, it validates the destination through `MingaAgent.WorkingFolder.validate_move_target/1` and asks the Session to broadcast a move request to the editor, which runs the same `MingaEditor.Agent.ProjectMove` confirmation and move workflow as `SPC m p`.
   """
 
-  alias Minga.Project
+  alias Minga.UserPaths
   alias MingaAgent.Tool.Context
   alias MingaAgent.Tool.Spec
   alias MingaAgent.ToolApproval.Offer
@@ -102,7 +102,7 @@ defmodule MingaAgent.Tools.MoveToProject do
       path,
       [
         "target: #{canonical}",
-        "refused: #{Project.collapse_home(canonical)} is too broad"
+        "refused: #{UserPaths.collapse_home(canonical)} is too broad"
       ],
       move_status: :refused
     )
@@ -173,10 +173,10 @@ defmodule MingaAgent.Tools.MoveToProject do
     do: "Enter an absolute path or a path starting with ~/…"
 
   def format_error({:too_broad, canonical}),
-    do: "#{Project.collapse_home(canonical)} is too broad. Choose a project folder inside it."
+    do: "#{UserPaths.collapse_home(canonical)} is too broad. Choose a project folder inside it."
 
   def format_error({:not_a_directory, canonical}),
-    do: "#{Project.collapse_home(canonical)} exists and is not a directory."
+    do: "#{UserPaths.collapse_home(canonical)} exists and is not a directory."
 
   def format_error(:read_only),
     do: "This conversation is read-only and cannot be moved."

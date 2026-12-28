@@ -9,7 +9,10 @@ defmodule MingaEditor.State.QuitPrompt do
 
   @typedoc "Who asked to quit."
   @type origin ::
-          :editor | :restart | {:force_quit, pid() | nil} | {:application, non_neg_integer()}
+          :editor
+          | :restart
+          | {:force_quit, pid() | {:conversation, String.t()} | nil}
+          | {:application, non_neg_integer()}
 
   @typedoc "An answer to the prompt."
   @type choice :: :save | :discard | :cancel
@@ -18,11 +21,12 @@ defmodule MingaEditor.State.QuitPrompt do
           origin: origin(),
           unsaved: non_neg_integer(),
           working: [String.t()],
-          generation: pos_integer()
+          generation: pos_integer(),
+          unsaved_drafts: non_neg_integer()
         }
 
   @enforce_keys [:origin, :unsaved, :working, :generation]
-  defstruct [:origin, :unsaved, :working, :generation]
+  defstruct [:origin, :unsaved, :working, :generation, unsaved_drafts: 0]
 
   @choices [
     {:save, "Save all and quit", "s"},
@@ -39,17 +43,21 @@ defmodule MingaEditor.State.QuitPrompt do
   @doc """
   Builds the prompt when something is at stake, or returns nil when nothing is.
 
-  `unsaved` counts your unsaved files and `working` names the tasks Minga is working on.
+  `unsaved` counts your unsaved files, `working` names the tasks Minga is working on, and `unsaved_drafts` counts your unsaved agent composer drafts.
   """
-  @spec at_stake(origin(), non_neg_integer(), [String.t()]) :: t() | nil
-  def at_stake(_origin, 0, []), do: nil
+  @spec at_stake(origin(), non_neg_integer(), [String.t()], non_neg_integer()) :: t() | nil
+  def at_stake(origin, unsaved, working, unsaved_drafts \\ 0)
 
-  def at_stake(origin, unsaved, working)
-      when is_integer(unsaved) and unsaved >= 0 and is_list(working) do
+  def at_stake(_origin, 0, [], 0), do: nil
+
+  def at_stake(origin, unsaved, working, unsaved_drafts)
+      when is_integer(unsaved) and unsaved >= 0 and is_list(working) and
+             is_integer(unsaved_drafts) and unsaved_drafts >= 0 do
     %__MODULE__{
       origin: origin,
       unsaved: unsaved,
       working: working,
+      unsaved_drafts: unsaved_drafts,
       generation: Integer.mod(System.unique_integer([:positive, :monotonic]), 0xFFFFFFFE) + 1
     }
   end
@@ -58,8 +66,18 @@ defmodule MingaEditor.State.QuitPrompt do
   The question with what is at stake, for example "Quit Minga? 2 unsaved files · Minga is working on Fix the parser."
   """
   @spec question(t()) :: String.t()
-  def question(%__MODULE__{origin: origin, unsaved: unsaved, working: working}) do
-    stakes = Enum.reject([unsaved_text(unsaved), working_text(working)], &is_nil/1)
+  def question(%__MODULE__{
+        origin: origin,
+        unsaved: unsaved,
+        working: working,
+        unsaved_drafts: unsaved_drafts
+      }) do
+    stakes =
+      Enum.reject(
+        [unsaved_text(unsaved), unsaved_drafts_text(unsaved_drafts), working_text(working)],
+        &is_nil/1
+      )
+
     verb = if origin == :restart, do: "Restart Minga? ", else: "Quit Minga? "
     base = verb <> Enum.join(stakes, " · ")
 
@@ -109,6 +127,11 @@ defmodule MingaEditor.State.QuitPrompt do
   defp unsaved_text(0), do: nil
   defp unsaved_text(1), do: "1 unsaved file"
   defp unsaved_text(count), do: "#{count} unsaved files"
+
+  @spec unsaved_drafts_text(non_neg_integer()) :: String.t() | nil
+  defp unsaved_drafts_text(0), do: nil
+  defp unsaved_drafts_text(1), do: "1 unsaved draft"
+  defp unsaved_drafts_text(count), do: "#{count} unsaved drafts"
 
   @spec working_text([String.t()]) :: String.t() | nil
   defp working_text([]), do: nil

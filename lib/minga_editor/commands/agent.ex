@@ -580,6 +580,7 @@ defmodule MingaEditor.Commands.Agent do
     |> maybe_clear_restored_home_draft_error(request.conversation, request.session, outcome)
     |> DraftWorkflow.send_answered(request.conversation, request.token, raw, outcome)
     |> publish_send_notice(notice)
+    |> MingaEditor.Commands.BufferManagement.continue_quit_draft_save(request.conversation)
   end
 
   @spec maybe_remote_credentials_recovery_notice(

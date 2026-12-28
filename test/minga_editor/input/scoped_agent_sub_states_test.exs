@@ -345,14 +345,15 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
 
       if key == ?q do
         assert %MingaEditor.State.QuitPrompt{unsaved: 1} = updated.session.pending_quit
+        assert updated.workspace.buffers.active == real_buffer
+      else
+        refute updated.workspace.buffers.active
       end
 
       assert Minga.Buffer.dirty?(real_buffer)
 
       assert MingaEditor.Agent.PromptBuffer.input_text(updated.workspace.agent_ui.panel) ==
                "Retained draft"
-
-      refute updated.workspace.buffers.active
     end
   end
 

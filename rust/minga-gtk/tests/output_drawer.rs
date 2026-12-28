@@ -31,8 +31,11 @@ use minga_wire::outbound::{GuiAction, Outbound};
 const CHILD: &str = "MINGA_OUTPUT_DRAWER_TEST_CHILD";
 const CAPTURE_DIR: &str = "MINGA_CAPTURE_DIR";
 const OFFER: u64 = 71;
+const VIEWPORT_REPLAY: &str = include_str!("../../../test/fixtures/output_drawer_viewport.tsv");
+const REPLAY_ROW_PREFIX: &str = "Viewport replay row #";
 
 const FLAG_SELECTION_ONLY_WHEN_FOCUSED: u8 = 0x02;
+const FLAG_FOLLOW: u8 = 0x08;
 const FLAG_RESIZABLE: u8 = 0x10;
 const FLAG_CONTIGUOUS_IDS: u8 = 0x20;
 const FLAG_SELECTABLE_TEXT: u8 = 0x40;
@@ -43,18 +46,19 @@ const ROW_ACTIONABLE: u8 = 0x10;
 const CONTROL_ACTIVE: u8 = 0x01;
 
 fn main() {
-    if std::env::var_os(CHILD).is_some() {
+    if let Ok(private_display) = std::env::var(CHILD) {
         gtk::init().expect("private GTK display");
         gtk::Settings::default()
             .expect("GTK settings")
             .set_gtk_enable_animations(false);
         exercise_drawer();
         exercise_install_output();
+        exercise_viewport_replay(&private_display);
         return;
     }
     let server = xserver::XServer::start();
     let output = ProcessCommand::new(std::env::current_exe().expect("test binary"))
-        .env(CHILD, "1")
+        .env(CHILD, &server.display)
         .env("DISPLAY", &server.display)
         .env("GDK_BACKEND", "x11")
         .env("GSK_RENDERER", "cairo")
@@ -533,6 +537,286 @@ fn exercise_install_output() {
     control(&drawer_widget, "close").emit_clicked();
     assert_eq!(sent.take(), [(sid, 5, b"close".to_vec(), 0)]);
     window.close();
+}
+
+#[derive(Debug, Default)]
+struct ViewportReports {
+    scroll_away: Option<(u64, u32)>,
+    observed: Option<(u64, u32)>,
+}
+
+fn exercise_viewport_replay(private_display: &str) {
+    let reports = Rc::new(RefCell::new(ViewportReports::default()));
+    let target = Rc::clone(&reports);
+    let sink = IntentSink::new(move |message| {
+        if let Outbound::GuiAction(GuiAction::SurfaceActionPayload {
+            surface_id,
+            offer,
+            action_id,
+            row_id,
+            aux_id,
+            payload,
+        }) = message
+            && matches!(action_id.as_slice(), b"scroll_away" | b"observe_viewport")
+        {
+            assert_eq!(
+                (*surface_id, *offer),
+                (StructuredListSurface::Output.to_wire(), OFFER)
+            );
+            assert!(payload.is_empty());
+            let counter = u32::try_from(*aux_id).expect("viewport payload carries a u32 counter");
+            let mut reports = target.borrow_mut();
+            if action_id == b"scroll_away" {
+                let previous = reports.scroll_away.map_or(0, |(_, sequence)| sequence);
+                assert!(counter > previous, "native scroll sequence did not advance");
+                reports.scroll_away = Some((*row_id, counter));
+            } else {
+                reports.observed = Some((*row_id, counter));
+            }
+        }
+        true
+    });
+    let drawer = Rc::new(StructuredListDrawer::new(SurfaceKind::OutputDrawer, sink));
+    let drawer_widget = drawer.widget();
+    let mut session = Session {
+        model: Model::default(),
+        chrome: Chrome::default(),
+        drawer,
+        frame_seq: 0,
+    };
+    let window = gtk::Window::builder()
+        .child(&drawer_widget)
+        .decorated(false)
+        .default_width(800)
+        .default_height(360)
+        .build();
+    let themes = bundled_themes().expect("bundled colors");
+    let _stylesheet = Stylesheet::install(&WidgetExt::display(&window), &themes[0].roles);
+    session.drawer.set_available_height(360);
+    window.present();
+
+    let list_view = || {
+        find_widget(&drawer_widget, &|widget| widget.is::<gtk::ListView>())
+            .and_downcast::<gtk::ListView>()
+            .expect("replay output list")
+    };
+    let mut generation = 0;
+    let mut acknowledged = 0;
+    let mut prior_scroll_sequence = None;
+    for line in VIEWPORT_REPLAY.lines() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let columns: Vec<_> = line.split('\t').collect();
+        let previous_motion = reports.borrow().scroll_away;
+        let (label, edge, row_id) = match columns.as_slice() {
+            [
+                "frame",
+                label,
+                replace,
+                retained,
+                first,
+                last,
+                follow,
+                resume,
+                ack,
+                edge,
+                row,
+            ] => {
+                let follow = match *follow {
+                    "0" => false,
+                    "1" => true,
+                    _ => panic!("{label}: invalid follow flag {follow:?}"),
+                };
+                let first: u64 = first.parse().expect("first new row ID");
+                let last = last.parse().expect("last new row ID");
+                let scroll_sequence = match *ack {
+                    "zero" => 0,
+                    "prior" => prior_scroll_sequence.expect("previous native scroll-away sequence"),
+                    "latest" => {
+                        previous_motion
+                            .expect("native scroll-away before acknowledgment")
+                            .1
+                    }
+                    _ => panic!("{label}: invalid acknowledgment {ack:?}"),
+                };
+                assert!(
+                    scroll_sequence >= acknowledged,
+                    "{label}: acknowledgment regressed"
+                );
+                acknowledged = scroll_sequence;
+                generation = resume.parse().expect("resume generation");
+                session.show(GuiStructuredList {
+                    surface_id: StructuredListSurface::Output,
+                    placement: StructuredListPlacement::Drawer,
+                    offer: OFFER,
+                    focused: 1,
+                    flags: FLAG_RESIZABLE
+                        | FLAG_SELECTABLE_TEXT
+                        | if follow { FLAG_FOLLOW } else { 0 },
+                    height_percent: 40,
+                    title: b"Messages".to_vec(),
+                    controls: output_controls(
+                        b"Info and up",
+                        b"All sources",
+                        b"",
+                        false,
+                        follow,
+                        b"Messages",
+                    ),
+                    replace_rows: replace.parse().expect("row update kind"),
+                    first_retained_id: retained.parse().expect("first retained row ID"),
+                    resume_generation: generation,
+                    scroll_sequence,
+                    rows: (first..=last)
+                        .filter(|&id| id != 0)
+                        .map(|id| StructuredListRow {
+                            id,
+                            glyph: StructuredListGlyph::Info,
+                            title: format!("{REPLAY_ROW_PREFIX}{id}").into_bytes(),
+                            ..StructuredListRow::default()
+                        })
+                        .collect(),
+                    ..GuiStructuredList::default()
+                });
+                (
+                    *label,
+                    *edge,
+                    row.parse().expect("expected viewport row ID"),
+                )
+            }
+            ["hold", label, row] => {
+                prior_scroll_sequence = previous_motion.map(|(_, sequence)| sequence);
+                wheel_to_oldest(&window, &list_view(), private_display);
+                (*label, "top", row.parse().expect("expected held row ID"))
+            }
+            _ => panic!("invalid viewport replay step: {line:?}"),
+        };
+        assert_replay_viewport(
+            &window,
+            &list_view(),
+            &reports,
+            label,
+            (edge, row_id),
+            generation,
+        );
+        let motion = reports.borrow().scroll_away;
+        if columns[0] == "hold" {
+            assert_ne!(
+                motion, previous_motion,
+                "{label}: native wheel motion emitted no new scroll_away"
+            );
+            assert_eq!(
+                motion.map(|(held, _)| held),
+                Some(row_id),
+                "{label}: wrong native held row"
+            );
+        } else {
+            assert_eq!(
+                motion, previous_motion,
+                "{label}: a committed frame emitted scroll_away without wheel input"
+            );
+        }
+    }
+    window.close();
+}
+
+fn wheel_to_oldest(window: &gtk::Window, list: &gtk::ListView, private_display: &str) {
+    let surface = window
+        .surface()
+        .and_downcast::<gdk_x11::X11Surface>()
+        .expect("replay window on private X11 display");
+    let bounds = list.compute_bounds(window).expect("allocated output list");
+    let scale = surface.scale_factor() as f32;
+    let x = ((bounds.x() + bounds.width() / 2.0) * scale) as i32;
+    let y = ((bounds.y() + bounds.height() / 2.0) * scale) as i32;
+    let output = ProcessCommand::new("xdotool")
+        .env("DISPLAY", private_display)
+        .args([
+            "mousemove",
+            "--window",
+            &surface.xid().to_string(),
+            &x.to_string(),
+            &y.to_string(),
+        ])
+        .args(["click", "--repeat", "30", "--delay", "0", "4"])
+        .output()
+        .expect("xdotool must be installed for native viewport replay");
+    assert!(
+        output.status.success(),
+        "xdotool wheel input: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn assert_replay_viewport(
+    window: &gtk::Window,
+    list: &gtk::ListView,
+    reports: &RefCell<ViewportReports>,
+    label: &str,
+    (edge, row_id): (&str, u64),
+    generation: u32,
+) {
+    let adjustment = list.vadjustment().expect("native list adjustment");
+    for attempt in 1..=4 {
+        paint(window);
+        let visible = laid_out_replay_rows(list);
+        let at_end = adjustment.value() + adjustment.page_size() >= adjustment.upper() - 1.0;
+        let reports = reports.borrow();
+        if let Some((first, last)) = visible
+            && match edge {
+                "top" => {
+                    !at_end && first == row_id && reports.observed == Some((row_id, generation))
+                }
+                "held" => {
+                    !at_end
+                        && (first..=last).contains(&row_id)
+                        && reports.observed == Some((row_id, generation))
+                }
+                "bottom" => {
+                    at_end && last == row_id && reports.observed == Some((first, generation))
+                }
+                _ => panic!("{label}: invalid viewport edge {edge:?}"),
+            }
+        {
+            return;
+        }
+        assert!(
+            attempt < 4,
+            "{label}: expected {edge} row {row_id} at generation {generation}; visible={visible:?}, at_end={at_end}, {reports:?}",
+        );
+    }
+}
+
+fn laid_out_replay_rows(list: &gtk::ListView) -> Option<(u64, u64)> {
+    let mut ids =
+        std::iter::successors(list.first_child(), gtk::Widget::next_sibling).filter_map(|row| {
+            let bounds = row
+                .is_mapped()
+                .then(|| row.compute_bounds(list))
+                .flatten()?;
+            if bounds.height() <= 0.0
+                || bounds.y() >= list.height() as f32
+                || bounds.y() + bounds.height() <= 0.0
+            {
+                return None;
+            }
+            let label = find_widget(&row, &|widget| {
+                widget
+                    .downcast_ref::<gtk::Label>()
+                    .is_some_and(|label| label.label().starts_with(REPLAY_ROW_PREFIX))
+            })
+            .and_downcast::<gtk::Label>()?;
+            Some(
+                label
+                    .label()
+                    .strip_prefix(REPLAY_ROW_PREFIX)?
+                    .parse::<u64>()
+                    .expect("replay row ID"),
+            )
+        });
+    let first = ids.next()?;
+    Some(ids.fold((first, first), |(min, max), id| (min.min(id), max.max(id))))
 }
 
 fn embedded_nul_preserves_message_and_trace_suffix(

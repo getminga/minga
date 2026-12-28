@@ -157,7 +157,7 @@ defmodule MingaAgent.WorkingFolderTest do
       {:folder, root} = folder = WorkingFolder.folder(dir)
 
       assert WorkingFolder.notice(folder) ==
-               "Minga is working in #{Minga.Project.collapse_home(root)}. No project was detected there."
+               "Minga is working in #{Minga.UserPaths.collapse_home(root)}. No project was detected there."
 
       assert WorkingFolder.refusal(folder) == nil
     end

@@ -21,7 +21,9 @@ defmodule MingaAgent.Session.PrefixReplayTest do
 
   @moduletag :share_null_journal
   @moduletag :share_artifact_runtime
+  @moduletag :share_builtin_tool_registry
 
+  @tag share_builtin_tool_registry: false
   test "Responses Lite restores its historical wire prefix and opaque reasoning", context do
     model_id = "gpt-5.6-luna"
     install_write_tool(context)
@@ -142,6 +144,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     {instructions, tools}
   end
 
+  @tag share_builtin_tool_registry: false
   test "reopening at Native's tool handoff restores steering once and leaves Queue Next pending",
        context do
     install_write_tool(context)
@@ -291,6 +294,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     refute_receive {:transport_request, _count, _messages, _options}, 0
   end
 
+  @tag share_builtin_tool_registry: false
   test "an unqualified route keeps active tool signatures but projects retained history on the next turn",
        context do
     install_write_tool(context)
@@ -687,6 +691,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert Session.editor_snapshot(session).model_selection.route.model_id == "other-model"
   end
 
+  @tag share_builtin_tool_registry: false
   test "switching from Codex to Anthropic sends completed tools but no foreign replay state",
        context do
     install_write_tool(context)
@@ -783,6 +788,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert File.read!(target(context)) == "written\n"
   end
 
+  @tag share_builtin_tool_registry: false
   test "model switching preserves completed tools and resumes the same conversation after restart",
        context do
     write_skill(context, "selected")
@@ -846,6 +852,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert {:ok, _skill} = Session.activate_skill(session, "selected")
   end
 
+  @tag share_builtin_tool_registry: false
   test "outgoing requests freeze schema order and selected instructions without optional default tools",
        context do
     File.write!(
@@ -1025,6 +1032,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     Enum.map_join(message.content, "", & &1.text)
   end
 
+  @tag share_builtin_tool_registry: false
   test "equal source reloads and OAuth provider restart preserve opaque history and selected skills",
        context do
     write_skill(context, "selected")

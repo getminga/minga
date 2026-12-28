@@ -13,10 +13,6 @@ defmodule MingaAgent.ArtifactStoreTest do
   alias MingaAgent.Tool.Output.Range
   alias MingaAgent.Tool.Output.Reference
 
-  # DraftAttachment uses the bound both for capture and for cleanup. Allow
-  # unstalled calls there room for a loaded runner.
-  @draft_stall_bound 500
-
   setup do: %{tmp_dir: Minga.Test.TempDir.create!()}
 
   test "a composer selection reads its exact retained text only with the captured revision and owner",
@@ -932,45 +928,77 @@ defmodule MingaAgent.ArtifactStoreTest do
     end
   end
 
-  test "a draft attachment whose finish commits after its bound leaves no pinned artifact", %{
+  test "a draft attachment releases its delivery pin when finish commits after a timeout", %{
     tmp_dir: root
   } do
-    test_pid = self()
-    stall = :atomics.new(1, [])
-    :atomics.put(stall, 1, 1)
-    injector = %{before_blob_rename: fn -> hold_while_armed(stall, test_pid) end}
+    caller = self()
+    gate = make_ref()
+    bytes = "late 日本語\n"
+
+    injector = %{
+      before_blob_rename: fn ->
+        monitor = Process.monitor(caller)
+        send(caller, {gate, :finishing})
+
+        receive do
+          ^gate -> Process.demonitor(monitor, [:flush])
+          {:DOWN, ^monitor, :process, ^caller, _reason} -> :ok
+        end
+
+        :ok
+      end
+    }
 
     {quota, store} =
-      start_pair_with_store_opts(root, "stalled-draft",
-        fault_injector: injector,
-        call_timeout: @draft_stall_bound,
-        synchronous: :off
-      )
+      start_pair_with_store_opts(root, "late-draft-finish", fault_injector: injector)
 
     baseline = ArtifactQuota.usage(quota)
 
-    task =
+    attachment =
       Task.async(fn ->
-        receive do
-          :capture ->
-            DraftAttachment.capture_text(store, {:selection, "test.ex", "selection", "late"})
-        end
+        DraftAttachment.capture_text(caller, {:selection, "test.ex", "selection", bytes})
       end)
 
-    caller = task.pid
-    :erlang.trace(caller, true, [:send])
-    send(caller, :capture)
+    # Forward the attachment's requests to the real store. Only the live finish reply is replaced.
+    assert_receive {:"$gen_call", begin_from, {:begin, %CaptureSpec{}} = begin_request}
+    assert {:ok, capture} = begun = Call.call(store, begin_request)
+    GenServer.reply(begin_from, begun)
 
-    assert_receive {:stalled, ^store}
+    assert_receive {:"$gen_call", append_from, {:append, ^capture, ^bytes, _opts} = append}
+    GenServer.reply(append_from, Call.call(store, append))
 
-    # Cancel is sent after finish has timed out. Let cleanup finish without spending its own bounds.
-    assert_receive {:trace, ^caller, :send, {:"$gen_call", _from, {:cancel, _capture}}, ^store}
+    assert_receive {:"$gen_call", finish_from, {:finish, ^capture, :complete} = finish}
+    finish_id = :gen_server.send_request(store, finish)
+    assert_receive {^gate, :finishing}
+    GenServer.reply(finish_from, {:error, :storage_timeout})
 
-    :atomics.put(stall, 1, 0)
-    send(store, :release)
-    assert {:error, :storage_timeout} = Task.await(task, wait_timeout())
+    assert_receive {:"$gen_call", cancel_from, {:cancel, ^capture} = cancel}
+    cancel_id = :gen_server.send_request(store, cancel)
+    send(store, gate)
+
+    assert {:reply, {:ok, %{capture: :complete, reference: reference}}} =
+             :gen_server.receive_response(finish_id, wait_timeout())
+
+    assert {:reply, {:error, :capture_not_open} = canceled} =
+             :gen_server.receive_response(cancel_id, wait_timeout())
+
+    GenServer.reply(cancel_from, canceled)
+
+    assert_receive {:"$gen_call", release_from, {:release, _delivery_key} = release}
+    assert {:ok, ^bytes} = DraftAttachment.read_bytes(store, reference)
+    assert {:ok, 0} = ArtifactStore.cleanup_unreferenced(store)
+
+    usage = ArtifactQuota.usage(quota)
+    assert usage.artifacts == baseline.artifacts + 1
+    assert usage.bytes == baseline.bytes + Limits.capture_header_bytes() + byte_size(bytes)
+    assert usage.items == baseline.items
+    assert usage.open_captures == baseline.open_captures
+
+    GenServer.reply(release_from, Call.call(store, release))
+    assert {:error, :storage_timeout} = Task.await(attachment, wait_timeout())
 
     assert {:ok, 1} = ArtifactStore.cleanup_unreferenced(store)
+    assert {:error, :expired} = DraftAttachment.read_bytes(store, reference)
     assert ArtifactQuota.usage(quota) == baseline
   end
 

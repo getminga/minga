@@ -120,4 +120,62 @@ defmodule MingaAgent.Session.RetainedOutputTest do
     assert {:error, :expired} =
              Session.read_retained_output(target, 17, reference, range)
   end
+
+  @tag :tmp_dir
+  test "delete_conversation stops Session after unlink even when an open capture returns :record_in_use",
+       %{tmp_dir: dir} do
+    runtime = MingaAgent.ArtifactRuntimeCase.start_temporary_artifact_runtime()
+    record = "delete-open-capture"
+
+    :ok =
+      SessionStore.save(
+        %{
+          id: record,
+          timestamp: DateTime.to_iso8601(DateTime.utc_now()),
+          model_name: "test-model",
+          messages: [{:user, "hello"}],
+          continuation: Continuation.new(),
+          usage: TurnUsage.new()
+        },
+        dir,
+        artifact_runtime: runtime
+      )
+
+    session =
+      start_test_session(
+        provider: Minga.Test.SessionMockProvider,
+        provider_opts: [],
+        session_store_dir: dir,
+        artifact_runtime: runtime,
+        persist?: true
+      )
+
+    assert :ok = Session.load_session(session, record)
+    %{connection: %{target: target}} = Session.editor_snapshot(session)
+
+    {:ok, store} = ArtifactStores.ensure_record(record, runtime)
+
+    {:ok, spec} =
+      CaptureSpec.new(
+        media_type: "text/plain",
+        mode: :bytes,
+        owner_pid: self(),
+        delivery_key: {:delivery, "delete-open-capture", "tool-1"}
+      )
+
+    {:ok, capture} = ArtifactStore.begin(store, spec)
+    {:ok, _progress} = ArtifactStore.append(store, capture, "streaming tool bytes")
+
+    ref = Process.monitor(session)
+    assert :ok = Session.delete_conversation(target)
+    assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :conversation_deleted}}
+
+    path = Path.join(SessionStore.sessions_dir(dir), "#{record}.json")
+    refute File.exists?(path)
+
+    # Once the open capture finishes, artifact cleanup drops the retained record cleanly.
+    {:ok, _stored} = ArtifactStore.finish(store, capture, :complete)
+    assert :ok = SessionStore.delete_artifacts(record, artifact_runtime: runtime)
+    assert %{namespaces: 0, artifacts: 0} = MingaAgent.ArtifactQuota.usage(runtime.quota)
+  end
 end

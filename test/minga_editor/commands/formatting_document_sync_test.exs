@@ -15,11 +15,29 @@ defmodule MingaEditor.Commands.FormattingDocumentSyncTest do
   alias MingaEditor.State.{Buffers, LSP, Windows}
   alias MingaEditor.{VimState, Window, WindowTree}
 
-  setup context do
-    events = :formatting_document_sync_events
+  setup_all do
+    workspace = Minga.Test.TempDir.create!()
+    events = :formatting_document_sync_client_events
     start_supervised!(Events.child_spec(name: events))
     Events.subscribe(:lsp_status_changed, events)
-    dir = Minga.Test.TempDir.create!()
+
+    client =
+      start_supervised!(
+        {Client,
+         server_config: MockLSPServer.server_config(formatting: true),
+         root_path: workspace,
+         events_registry: events}
+      )
+
+    assert_receive {:minga_event, :lsp_status_changed, %Events.LspStatusEvent{status: :ready}}
+    %{client: client, workspace: workspace}
+  end
+
+  setup %{client: client, workspace: workspace} = context do
+    events = :formatting_document_sync_events
+    start_supervised!(Events.child_spec(name: events))
+    dir = Path.join(workspace, Integer.to_string(System.unique_integer([:positive])))
+    File.mkdir!(dir)
 
     path =
       if context[:noncanonical_path] do
@@ -32,31 +50,21 @@ defmodule MingaEditor.Commands.FormattingDocumentSyncTest do
     original = "a😀  b\r\n"
     File.write!(path, original)
 
-    client =
-      start_supervised!(
-        {Client,
-         server_config: MockLSPServer.server_config(formatting: true),
-         root_path: dir,
-         events_registry: events}
-      )
-
-    assert_receive {:minga_event, :lsp_status_changed, %Events.LspStatusEvent{status: :ready}}
-
     # Deliver the open snapshot, but hold the normal debounced edit notifications.
     # The document request must synchronize even before those notifications reach SyncServer.
     buffer =
       start_supervised!({Buffer, file_path: path, events_registry: events}, id: :source)
 
     SyncServer.put_clients(buffer, [client])
-    on_exit(fn -> SyncServer.remove_buffer(buffer) end)
+    uri = SyncServer.path_to_uri(path)
 
-    Client.did_open(
-      client,
-      SyncServer.path_to_uri(path),
-      "plaintext",
-      buffer,
-      Buffer.text_snapshot(buffer)
-    )
+    on_exit(fn ->
+      SyncServer.remove_buffer(buffer)
+      Client.did_close(client, uri)
+      Call.state(client)
+    end)
+
+    Client.did_open(client, uri, "plaintext", buffer, Buffer.text_snapshot(buffer))
 
     Call.state(client)
     %{events: events, buffer: buffer, client: client, path: path, original: original}
@@ -136,6 +144,12 @@ defmodule MingaEditor.Commands.FormattingDocumentSyncTest do
     # The client has already opened the retargeted document. The former URI
     # still exists at the language server until its close notification arrives.
     new_uri = SyncServer.path_to_uri(new_path)
+
+    on_exit(fn ->
+      Client.did_close(client, new_uri)
+      Call.state(client)
+    end)
+
     Client.did_open(client, new_uri, "plaintext", buffer, Buffer.text_snapshot(buffer))
     Call.state(client)
 
