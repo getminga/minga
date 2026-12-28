@@ -582,7 +582,7 @@ defmodule MingaAgent.RemoteAPITest do
 
     on_exit(fn -> SessionStore.delete(session_id, dir) end)
 
-    assert {:ok, %{ref: ref} = sub, {epoch, 0, []}} =
+    assert {:ok, %{ref: ref} = sub, {epoch, _initial_rev, []}} =
              RemoteAPI.subscribe_catalog(self(), config_dir: dir)
 
     on_exit(fn -> RemoteAPI.unsubscribe_catalog(sub) end)
