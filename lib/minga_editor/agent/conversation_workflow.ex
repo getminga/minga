@@ -25,7 +25,11 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
     with {:ok, _conversation} <- Conversations.fetch(state, id),
          {mounted, {window, _}, placement} <- find_or_split(state, id),
          {:ok, focused} <- WindowFocus.focus_result(mounted, window, arrival) do
-      focused |> fill_window(window, placement) |> activate(id, arrival)
+      focused = fill_window(focused, window, placement)
+
+      if mounted.workspace.windows.active == window,
+        do: activate(focused, id, arrival),
+        else: focused
     else
       _unavailable -> unavailable(state)
     end
@@ -84,8 +88,9 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
   def activate(state, id, arrival \\ :fetch)
 
   def activate(%EditorState{last_conversation: id} = state, id, arrival) do
-    case {arrival, state.workspace.agent_ui.chat_lifecycle, Conversations.fetch(state, id)} do
-      {:fetch, :unavailable,
+    case {arrival, state.workspace.agent_ui.chat_lifecycle, state.agent_connection.arrival,
+          Conversations.fetch(state, id)} do
+      {:fetch, :unavailable, nil,
        {:ok, %Conversation{session: session, ui: ui, remote_session: remote}}}
       when is_pid(session) or not is_nil(remote) ->
         install_and_arrive(state, id, session, ui, remote, arrival)
