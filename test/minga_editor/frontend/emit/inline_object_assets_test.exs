@@ -255,6 +255,125 @@ defmodule MingaEditor.Frontend.Emit.InlineObjectAssetsTest do
     assert release_cmd =~ reference.sha256
   end
 
+  test "syncs the union of transcript and queue assets and releases only when all drop them",
+       ctx_data do
+    %{
+      manager: manager,
+      session: session,
+      reference: reference
+    } = ctx_data
+
+    frame = build_frame(manager, [buffer_window(1)])
+
+    att = %{
+      filename: "sent.png",
+      size_kb: 1,
+      label: "[Image 1]",
+      sha256: reference.sha256,
+      media_type: reference.media_type,
+      byte_size: reference.bytes,
+      reference: reference,
+      start_byte: 0,
+      end_byte: 9,
+      available?: true
+    }
+
+    ctx_base =
+      emit_context(manager, %{
+        prompt: nil,
+        agent_ui: %MingaEditor.Agent.UIState{
+          connection: %{target: %{session: session}}
+        },
+        frame_seq: 1
+      })
+
+    projection =
+      Minga.Test.TranscriptFixture.projection([{:user, "[Image 1]", [att]}],
+        message_ids: [{10, nil}]
+      )
+
+    {:ok, root} =
+      MingaEditor.RenderModel.UI.AgentChatBuilder.admit(
+        nil,
+        MingaEditor.Renderer.TranscriptUpdate.seed(projection, 0),
+        ctx_base.intent
+      )
+
+    chat_windows =
+      Map.update!(ctx_base.windows.map, 1, fn win -> %{win | content: {:agent_chat, "conv-1"}} end)
+
+    ctx_transcript = %{
+      ctx_base
+      | workspace: Map.put(ctx_base.workspace, :agent_transcript, root),
+        windows: %{ctx_base.windows | map: chat_windows}
+    }
+
+    {caches1, _font, _admission} =
+      Emit.emit(frame, ctx_transcript, nil, %Caches{})
+
+    op_message_images = Opcodes.gui_message_images()
+    assert_receive {:port_written, frame_bytes}
+    assert :binary.match(frame_bytes, <<op_message_images>>) != :nomatch
+    assert frame_bytes =~ reference.sha256
+
+    assert_receive {:port_written, <<@op_asset_put, _::binary>> = put_cmd}
+    assert put_cmd =~ reference.sha256
+    assert caches1.last_synced_assets == {[reference.sha256], session}
+
+    # Moving the reference from transcript to queue keeps the asset alive with no release.
+    queue_summary = %MingaAgent.Session.QueuedInputSummary{
+      identity: {5, 1},
+      kind: :follow_up,
+      preview: "[Image 1]",
+      attachment_count: 1,
+      attachments: ["Image"],
+      images: [
+        %{
+          start_byte: 0,
+          end_byte: 9,
+          label: "[Image 1]",
+          filename: "sent.png",
+          media_type: reference.media_type,
+          byte_size: reference.bytes,
+          sha256: reference.sha256,
+          available?: true,
+          reference: reference
+        }
+      ]
+    }
+
+    origin = {"conv-1", session, "conv-1"}
+
+    visible_queue =
+      %MingaEditor.Agent.QueueSurface{}
+      |> MingaEditor.Agent.QueueSurface.bind(origin)
+      |> MingaEditor.Agent.QueueSurface.open(:composer)
+      |> MingaEditor.Agent.QueueSurface.refresh(origin, %{pending: [queue_summary], removed: []})
+
+    ctx_queue = %{
+      emit_context(manager, %{
+        prompt: nil,
+        agent_ui: %MingaEditor.Agent.UIState{
+          connection: %{target: %{session: session}},
+          queue: visible_queue
+        },
+        frame_seq: 2
+      })
+      | windows: %{ctx_base.windows | map: chat_windows}
+    }
+
+    {caches2, _font, _admission} = Emit.emit(frame, ctx_queue, nil, caches1)
+    assert caches2.last_synced_assets == {[reference.sha256], session}
+    refute_receive {:port_written, <<@op_asset_release, _::binary>>}, 50
+
+    # Once neither transcript nor queue references it, Emit releases the asset.
+    ctx_empty = emit_context(manager, %{prompt: nil, agent_ui: nil, frame_seq: 3})
+    {caches3, _font, _admission} = Emit.emit(frame, ctx_empty, nil, caches2)
+    assert caches3.last_synced_assets == {[], nil}
+    assert_receive {:port_written, <<@op_asset_release, _::binary>> = release_cmd}
+    assert release_cmd =~ reference.sha256
+  end
+
   defp start_ready_manager do
     test_pid = self()
     writable = start_supervised!({Agent, fn -> true end}, id: make_ref())

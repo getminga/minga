@@ -46,6 +46,12 @@ defmodule Minga.Help.Search do
     end
   end
 
+  @doc "Recognizes a qualified operation name with or without its arity."
+  @spec qualified_name?(String.t()) :: boolean()
+  def qualified_name?(text) do
+    Regex.match?(~r/\A(?:[\p{L}_][\p{L}\p{N}_]*\.)+[\p{L}_][\p{L}\p{N}_!?]*(?:\/\d+)?\z/u, text)
+  end
+
   @spec search_intent(Reference.t(), String.t(), pos_integer()) :: result()
   defp search_intent(reference, text, limit) do
     words = Index.words(text)
@@ -103,11 +109,6 @@ defmodule Minga.Help.Search do
 
   @spec numbered_line?(String.t()) :: boolean()
   defp numbered_line?(text), do: Regex.match?(~r/\bline\s+\d+\b/i, text)
-
-  @spec qualified_name?(String.t()) :: boolean()
-  defp qualified_name?(text) do
-    Regex.match?(~r/\A(?:[\p{L}_][\p{L}\p{N}_]*\.)+[\p{L}_][\p{L}\p{N}_!?]*(?:\/\d+)?\z/u, text)
-  end
 
   @spec authoring_context([String.t()]) :: context()
   defp authoring_context(words) do

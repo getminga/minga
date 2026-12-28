@@ -642,15 +642,23 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     end
   end
 
+  defp dispatch_action(
+         state,
+         {:surface_action_payload, 195, 1, "open_image", row_id, aux_id, sha256}
+       )
+       when aux_id in [0, 1] and byte_size(sha256) == 64 do
+    MingaEditor.Agent.InlineObjects.open_message_image(state, aux_id, row_id, sha256)
+  end
+
   defp dispatch_action(state, {:surface_action, surface_id, _offer, _action_id, _row_id})
-       when surface_id in [192, 193, 194],
+       when surface_id in [192, 193, 194, 195],
        do: state
 
   defp dispatch_action(
          state,
          {:surface_action_payload, surface_id, _offer, _action, _row, _aux, _payload}
        )
-       when surface_id in [192, 193, 194],
+       when surface_id in [192, 193, 194, 195],
        do: state
 
   defp dispatch_action(

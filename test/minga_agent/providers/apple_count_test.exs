@@ -1,13 +1,17 @@
 defmodule MingaAgent.Providers.AppleCountTest do
   # Spawns the real Apple Intelligence helper as an OS process.
-  use ExUnit.Case, async: false
+  use MingaAgent.Test.PrefixSessionCase, async: false
 
   alias MingaAgent.Providers.Apple
   alias MingaAgent.Providers.Native.ReqLLMAdapter
+  alias MingaAgent.Test.AppleHelpFixture
   alias MingaAgent.Tools
   alias ReqLLM.Context
 
   @moduletag :apple_inference
+  @moduletag :share_null_journal
+  @moduletag :share_artifact_runtime
+  @moduletag :share_builtin_tool_registry
 
   setup_all do
     case Apple.availability() do
@@ -18,7 +22,7 @@ defmodule MingaAgent.Providers.AppleCountTest do
 
   defp apple_tools do
     Tools.all()
-    |> Enum.filter(&(&1.name in ~w(read_file find grep edit_file write_file)))
+    |> Enum.filter(&(&1.name in ~w(read_file find grep edit_file write_file minga_help)))
     |> Enum.map(&ReqLLMAdapter.tool(&1, :registry))
   end
 
@@ -49,7 +53,7 @@ defmodule MingaAgent.Providers.AppleCountTest do
     parts = [
       "You are an AI coding assistant inside Minga.",
       "Use a tool only when needed.",
-      File.read!(Path.expand("AGENTS.md"))
+      String.duplicate(AppleHelpFixture.project_rules() <> "\n", 100)
     ]
 
     tools = apple_tools()
@@ -73,6 +77,33 @@ defmodule MingaAgent.Providers.AppleCountTest do
                tools,
                512
              )
+  end
+
+  @tag share_builtin_tool_registry: false
+  test "the installed tokenizer counts and admits the actual first and follow-up Help requests",
+       context do
+    counter = &Apple.count_prefixes/4
+    measure = &Apple.count/3
+    {five, nil} = AppleHelpFixture.capture(context, counter, measure, false)
+    {six, follow_up} = AppleHelpFixture.capture(context, counter, measure, true)
+
+    assert five.instructions == six.instructions
+    assert six.instructions =~ AppleHelpFixture.project_rules()
+    assert follow_up.instructions == six.instructions
+    assert six.counts.instructions > five.counts.instructions
+    assert six.counts.context - six.counts.instructions - 512 >= 1_536
+    assert follow_up.counts.context - follow_up.counts.transcript - 512 >= 0
+
+    oversized =
+      AppleHelpFixture.project_rules() <>
+        "\n" <> String.duplicate("Check current warehouse links. ", 1_800)
+
+    {large, nil} = AppleHelpFixture.capture(context, counter, measure, false, oversized)
+    refute large.instructions =~ AppleHelpFixture.project_rules()
+
+    IO.puts(
+      "Apple count: five-tool prefix #{five.counts.instructions}, six-tool prefix #{six.counts.instructions}, added #{six.counts.instructions - five.counts.instructions}, first-request headroom #{six.counts.context - six.counts.transcript - 512}, follow-up headroom #{follow_up.counts.context - follow_up.counts.transcript - 512}; omitted fixture #{byte_size(oversized)} bytes"
+    )
   end
 
   test "count measures a prefix far beyond the context instead of refusing it" do

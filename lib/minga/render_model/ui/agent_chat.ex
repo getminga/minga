@@ -79,6 +79,18 @@ defmodule Minga.RenderModel.UI.AgentChat do
   @typedoc "A line of styled runs."
   @type styled_line :: [styled_run()]
 
+  @typedoc "One image attachment span carried by a sent transcript message or queued row."
+  @type message_image :: %{
+          start_byte: non_neg_integer(),
+          end_byte: non_neg_integer(),
+          label: String.t(),
+          filename: String.t(),
+          media_type: String.t(),
+          byte_size: non_neg_integer(),
+          sha256: String.t(),
+          available?: boolean()
+        }
+
   @typedoc "A conversation message body."
   @type message_body ::
           {:user, String.t()}
@@ -203,6 +215,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
           input_focused: boolean(),
           composer_hints: [composer_hint()],
           resident_messages: [message()],
+          message_images: [{pos_integer(), [message_image()]}],
           resident_truncated?: boolean(),
           resident_version: term(),
           transcript_epoch: non_neg_integer()
@@ -243,6 +256,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
             input_focused: false,
             composer_hints: [],
             resident_messages: [],
+            message_images: [],
             resident_truncated?: false,
             resident_version: nil,
             transcript_epoch: 0

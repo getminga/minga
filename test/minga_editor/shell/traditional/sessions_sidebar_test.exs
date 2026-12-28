@@ -12,6 +12,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
   alias Minga.RenderModel.UI.StructuredList
   alias Minga.Test.Storyboard.Session, as: StoryboardSession
   alias Minga.Test.StubServer
+  alias MingaAgent.{Session, SessionManager, SessionStore}
   alias MingaAgent.ToolApproval.{Offer, Preview, Public, Target}
   alias MingaEditor.Agent.Tasks.Entry
   alias MingaEditor.Extension.Sidebar
@@ -20,19 +21,24 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
-  alias MingaEditor.State.SessionsSidebar
+  alias MingaEditor.State.{Conversations, SessionsSidebar}
 
   setup :start_sidebar_editor
 
   defp start_sidebar_editor(%{state_only: true}), do: :ok
 
-  defp start_sidebar_editor(_tags) do
+  defp start_sidebar_editor(tags) do
     project_server =
       start_supervised!(
         {Minga.Project, name: nil, subscribe: false, file_find_module: Minga.Project.SlowFileFind}
       )
 
-    ctx = start_editor("hello world", project_server: project_server)
+    ctx =
+      start_editor("hello world",
+        project_server: project_server,
+        agent_provider_module: Map.get(tags, :agent_provider_module)
+      )
+
     {:ok, editor: ctx.editor, port: ctx.port, ctx: ctx, project_server: project_server}
   end
 
@@ -49,6 +55,16 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     Enum.find(model.ui.structured_lists || [], fn list ->
       list.surface_id == :extension_sidebar and
         list.instance_id == SessionsSidebarBuilder.instance_id()
+    end)
+  end
+
+  defp sidebar_row(%StructuredList{rows: rows}, title) do
+    Enum.reduce_while(rows, nil, fn row, section ->
+      cond do
+        band(row.flags, StructuredList.row_section_header()) != 0 -> {:cont, row.title}
+        row.title == title -> {:halt, {section, row}}
+        true -> {:cont, section}
+      end
     end)
   end
 
@@ -133,6 +149,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
         title: "Refactor picker query reconciliation",
         started_at: now - 5_000,
         changed_at: now - 1_000,
+        last_message_at: now - 3 * 86_400_000,
         status: :tool_executing,
         approval: fake_approval(p_needs, "mix test --only integration")
       })
@@ -145,6 +162,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
         title: "Audit Storyboard spacing",
         started_at: now - 60_000,
         changed_at: now - 30_000,
+        last_message_at: now - 3 * 86_400_000,
         status: :thinking
       })
 
@@ -156,6 +174,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
         title: "Open remote staging GPU",
         started_at: now - 120_000,
         changed_at: now - 90_000,
+        last_message_at: now - 3 * 86_400_000,
         status: :error
       })
 
@@ -650,6 +669,93 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
     opened = SessionsSidebarWorkflow.run(next, :sessions_open, now: now, config_dir: dir)
     refute SessionsSidebarWorkflow.focused?(opened)
+  end
+
+  @tag agent_provider_module: Minga.Test.SessionMockProvider
+  test "visiting Yesterday and Earlier preserves age until their restored transcripts change",
+       ctx do
+    now = DateTime.utc_now()
+    old = fn hours -> now |> DateTime.add(-hours, :hour) |> DateTime.to_iso8601() end
+
+    fixtures = [
+      {"Earlier", "3d", "Read the earlier transcript",
+       %{timestamp: old.(168), last_message_at: old.(84)}},
+      {"Yesterday", "1d", "Read yesterday's transcript", %{timestamp: old.(36)}}
+    ]
+
+    sessions =
+      Enum.map(fixtures, fn {section, age, title, timestamps} ->
+        id = "sidebar-recency-#{System.unique_integer([:positive])}"
+
+        on_exit(fn ->
+          _ = SessionManager.stop_session(SessionManager, id)
+          SessionManager.await_stopped(SessionManager, id)
+          _ = SessionStore.delete(id)
+        end)
+
+        assert :ok =
+                 SessionStore.save(
+                   Map.merge(timestamps, %{
+                     id: id,
+                     model_name: "test:test-model",
+                     messages: [{:user, title}],
+                     usage: MingaAgent.TurnUsage.new(),
+                     continuation: MingaAgent.Session.Continuation.new()
+                   })
+                 )
+
+        {id, section, age, title}
+      end)
+
+    StoryboardSession.press(session(ctx), "SPC a l")
+
+    [{earlier, earlier_title}, {yesterday, yesterday_title}] =
+      Enum.map(sessions, fn {id, section, age, title} ->
+        list = sessions_model(ctx)
+        assert {^section, %{id: row_id, meta: ^age}} = sidebar_row(list, title)
+
+        send_gui_action_sync(ctx, {:surface_action, 7, list.offer, "visit", row_id})
+
+        restored =
+          wait_until(ctx, fn state ->
+            case Conversations.fetch(state, id) do
+              {:ok, %{session: session}} when is_pid(session) ->
+                not MingaEditor.Agent.Arrival.pending?(state, session)
+
+              _unattached ->
+                false
+            end
+          end)
+
+        assert {:ok, %{session: session}} = Conversations.fetch(restored, id)
+        assert Session.messages(session) == [{:user, title}]
+
+        list = sessions_model(ctx)
+        assert {^section, %{id: current_id, meta: ^age}} = sidebar_row(list, title)
+        assert list.current_id == current_id
+
+        {session, title}
+      end)
+
+    # A background transcript can change while the task remains idle. Its new
+    # section changes the offered row IDs even though no attention state changed.
+    prior_offer = sessions_model(ctx).offer
+    :ok = Session.add_system_message(earlier, "New note in the earlier conversation")
+
+    wait_until(ctx, fn state -> SessionsSidebarWorkflow.state(state).offer > prior_offer end)
+    list = sessions_model(ctx)
+    assert {"Today", %{meta: "now"}} = sidebar_row(list, earlier_title)
+    assert {"Yesterday", %{meta: "1d"}} = sidebar_row(list, yesterday_title)
+
+    prompt = "A new user message for yesterday's conversation"
+    assert :ok = Session.send_prompt(yesterday, prompt)
+
+    wait_until(ctx, fn state ->
+      list = SessionsSidebarBuilder.build_for_editor(state, true)
+      match?({"Today", %{meta: "now"}}, sidebar_row(list, yesterday_title))
+    end)
+
+    assert {:user, prompt} in Session.messages(yesterday)
   end
 
   @tag :tmp_dir

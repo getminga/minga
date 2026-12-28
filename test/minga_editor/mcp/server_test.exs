@@ -7,6 +7,7 @@ defmodule MingaEditor.MCP.ServerTest do
   alias Minga.Config.Options
   alias Minga.Diagnostics
   alias Minga.Diagnostics.Diagnostic
+  alias Minga.Help.Lookup
   alias Minga.Runtime.Supervisor, as: RuntimeSupervisor
   alias Minga.Test.Call
   alias MingaEditor.Commands.MCP, as: MCPCommands
@@ -403,6 +404,7 @@ defmodule MingaEditor.MCP.ServerTest do
         connect_and_hello(info.socket_path, id, token)
 
       assert Enum.map(tools, & &1["name"]) == [
+               "minga_help",
                "get_context",
                "read_buffer",
                "list_diagnostics",
@@ -419,6 +421,26 @@ defmodule MingaEditor.MCP.ServerTest do
 
       assert %{"type" => "tools_list", "id" => 2, "ok" => true, "tools" => ^tools} =
                recv_frame(sock)
+
+      assert [Lookup.descriptor()] == Enum.filter(tools, &(&1["name"] == "minga_help"))
+
+      for query <- [
+            "Minga.Config.command/3",
+            "How can I read the current unsaved buffer?",
+            "Minga.Buffer.content/1"
+          ] do
+        args = %{"query" => query}
+        assert {:ok, expected} = Lookup.call(args, :host)
+
+        assert %{"ok" => true, "result" => ^expected} =
+                 call_tool(sock, "help", "minga_help", args)
+      end
+
+      assert %{"ok" => false, "code" => "invalid_arguments"} =
+               call_tool(sock, "bad-help", "minga_help", %{
+                 "query" => "content",
+                 "path" => "hello.ex"
+               })
 
       # Unknown tool -> closed-set atom code
       assert %{"ok" => false, "code" => "unknown_tool", "message" => "unknown tool"} =

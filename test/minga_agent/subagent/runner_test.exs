@@ -83,6 +83,76 @@ defmodule MingaAgent.Subagent.RunnerTest do
     assert_received {:child_agent_event, "agent-1", _runner, {:steer_missed, "also check x"}}
   end
 
+  @tag :tmp_dir
+  test "default local task, scout and reviewer pass installed Help to the first child request", %{
+    tmp_dir: root
+  } do
+    owner = self()
+    session_opts = MingaAgent.Test.HelpTransportFixture.session_options(owner, root)
+
+    parent =
+      fake_parent(owner, %{
+        MingaAgent.SubagentContext.default()
+        | project_root: root,
+          model: MingaAgent.Test.ModelSelectionFixture.model_intent()
+      })
+
+    manager = spawn_link(fn -> help_child_manager(session_opts) end)
+    local_node = node()
+
+    for agent <- [:task, :scout, :reviewer] do
+      runner =
+        start_supervised!(
+          {Runner,
+           parent: parent,
+           id: "help-#{agent}",
+           agent: agent,
+           task: "Learn a supported command",
+           prompt: "Learn a supported command",
+           host: :local,
+           session_manager: manager},
+          id: agent
+        )
+
+      assert_receive {:child_help_schema, ^local_node, names}
+      assert Enum.count(names, &(&1 == "minga_help")) == 1
+      assert "write_file" in names == (agent == :task)
+      assert_receive {:child_help_answer, ^local_node, answer}
+      assert answer =~ "Minga host, build "
+      assert answer =~ "```elixir\nuse Minga.Config"
+      assert_receive {:child_agent_event, _, ^runner, {:settled, _outcome, _answer, 1}}
+      assert :ok = stop_supervised(agent)
+    end
+  end
+
+  defp help_child_manager(fixture_opts) do
+    receive do
+      {:"$gen_call", from, {:start_background_subagent, parent, task, opts}} ->
+        child_opts = Keyword.fetch!(opts, :session_opts)
+        provider_opts = Keyword.merge(fixture_opts[:provider_opts], child_opts[:provider_opts])
+
+        opts =
+          child_opts |> Keyword.merge(fixture_opts) |> Keyword.put(:provider_opts, provider_opts)
+
+        {:ok, child} = MingaAgent.Session.start_link(opts)
+
+        handle =
+          MingaAgent.Subagent.Handle.new(
+            session_id: MingaAgent.Session.session_id(child),
+            pid: child,
+            parent_pid: parent,
+            task: task
+          )
+
+        GenServer.reply(from, {:ok, handle})
+
+      {:"$gen_call", from, _other} ->
+        GenServer.reply(from, :ok)
+    end
+
+    help_child_manager(fixture_opts)
+  end
+
   describe "remote subagent lifecycle" do
     test "starts a remote worktree session, sends prompts via RemoteAPI, and settles with answer" do
       test_pid = self()

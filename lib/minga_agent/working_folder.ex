@@ -75,6 +75,7 @@ defmodule MingaAgent.WorkingFolder do
     "ask_user",
     "todo_read",
     "todo_write",
+    Minga.Help.Lookup.name(),
     "describe_runtime",
     "describe_tools",
     "memory_read",

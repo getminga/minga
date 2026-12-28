@@ -40,6 +40,7 @@ defmodule Minga.RenderModel.UI.Queue do
           hints: [hint()],
           pending: [row()],
           removed: [row()],
+          message_images: [{pos_integer(), [Minga.RenderModel.UI.AgentChat.message_image()]}],
           empty: EmptyList.t() | nil
         }
 
@@ -54,5 +55,6 @@ defmodule Minga.RenderModel.UI.Queue do
             hints: [],
             pending: [],
             removed: [],
+            message_images: [],
             empty: nil
 end

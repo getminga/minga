@@ -11,7 +11,6 @@ defmodule MingaEditor.Agent.ImageOpen do
 
   alias MingaAgent.DraftAttachment
   alias MingaAgent.DraftImages
-  alias MingaAgent.DraftImages.Image
 
   @extensions %{
     "image/png" => ".png",
@@ -27,9 +26,17 @@ defmodule MingaEditor.Agent.ImageOpen do
       Path.join(Minga.UserPaths.cache_dir(), "draft-images")
   end
 
+  @typedoc "A stored image descriptor openable in the default image app."
+  @type openable :: %{
+          required(:sha256) => String.t(),
+          required(:media_type) => String.t(),
+          required(:reference) => MingaAgent.Tool.Output.Reference.t(),
+          optional(atom()) => term()
+        }
+
   @doc "Returns the file an image's stored copy is written to."
-  @spec path(Image.t()) :: String.t()
-  def path(%Image{sha256: sha256, media_type: media_type}),
+  @spec path(openable()) :: String.t()
+  def path(%{sha256: sha256, media_type: media_type}),
     do: Path.join(dir(), sha256 <> Map.get(@extensions, media_type, ""))
 
   @doc """
@@ -37,15 +44,15 @@ defmodule MingaEditor.Agent.ImageOpen do
 
   Answers why when it cannot, in words that finish the sentence "Can't open Image 2: …".
   """
-  @spec open(GenServer.server(), Image.t()) :: :ok | {:error, String.t()}
-  def open(session, %Image{} = image) do
+  @spec open(GenServer.server(), openable()) :: :ok | {:error, String.t()}
+  def open(session, %{sha256: _, media_type: _, reference: _} = image) do
     with {:ok, bytes} <- stored_bytes(session, image),
          {:ok, path} <- write(image, bytes) do
       Minga.Platform.open_file(path)
     end
   end
 
-  @spec stored_bytes(GenServer.server(), Image.t()) :: {:ok, binary()} | {:error, String.t()}
+  @spec stored_bytes(GenServer.server(), openable()) :: {:ok, binary()} | {:error, String.t()}
   defp stored_bytes(session, image) do
     # minga:allow-blocking — `open/2` runs in a worker the Editor starts, never on the Editor itself.
     with {:ok, store} <- MingaAgent.Session.artifact_store(session),
@@ -59,7 +66,7 @@ defmodule MingaEditor.Agent.ImageOpen do
   end
 
   # The name is the content's hash, so a file already there with the right size is the same image.
-  @spec write(Image.t(), binary()) :: {:ok, String.t()} | {:error, String.t()}
+  @spec write(openable(), binary()) :: {:ok, String.t()} | {:error, String.t()}
   defp write(image, bytes) do
     path = path(image)
 

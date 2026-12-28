@@ -22,6 +22,8 @@ defmodule Minga.Frontend.Adapter.GUI.Caches do
           last_completion_fp: fingerprint() | nil,
           last_agent_chat_fp: integer() | nil,
           last_agent_queue: Minga.RenderModel.UI.Queue.t() | nil,
+          last_transcript_images: [map()] | nil,
+          last_queue_images: [map()] | nil,
           last_agent_help_fp: integer() | nil,
           last_tasks_drawer_dep_key: term(),
           last_structured_lists: %{
@@ -81,6 +83,8 @@ defmodule Minga.Frontend.Adapter.GUI.Caches do
             last_completion_fp: nil,
             last_agent_chat_fp: nil,
             last_agent_queue: nil,
+            last_transcript_images: nil,
+            last_queue_images: nil,
             last_agent_help_fp: nil,
             last_tasks_drawer_dep_key: nil,
             last_structured_lists: %{},

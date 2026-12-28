@@ -105,9 +105,15 @@ defmodule MingaEditor.MCP.GoBridgeTest do
       tool_names = Enum.map(tools_resp["result"]["tools"], & &1["name"])
       assert "list_instances" in tool_names
       assert "select_instance" in tool_names
+      assert Enum.count(tool_names, &(&1 == "minga_help")) == 1
       assert "get_context" in tool_names
       assert "start_session" in tool_names
       assert "send_prompt" in tool_names
+
+      args = %{"query" => "Minga.Config.command/3"}
+      assert {:ok, expected} = Minga.Help.Lookup.call(args, :host)
+      help = rpc_call(port, 30, "tools/call", %{"name" => "minga_help", "arguments" => args})
+      assert help["result"]["structuredContent"] == expected
 
       ctx_resp = rpc_call(port, 3, "tools/call", %{"name" => "get_context", "arguments" => %{}})
       refute ctx_resp["result"]["isError"] == true

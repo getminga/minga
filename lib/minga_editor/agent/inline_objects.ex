@@ -203,29 +203,145 @@ defmodule MingaEditor.Agent.InlineObjects do
 
   # ── Open ─────────────────────────────────────────────────────────────
 
-  @spec open(State.t(), Image.t()) :: State.t()
-  defp open(state, image) do
-    cond do
-      not MingaEditor.State.Frontend.local_to_core?(state.frontend) ->
-        cannot_open(state, image.number, "the editor core runs on another machine")
+  @doc "Opens a sent transcript (`surface == 0`) or queued (`surface == 1`) image copy identified by `row_id` and `sha256`."
+  @spec open_message_image(State.t(), 0 | 1, non_neg_integer(), String.t()) :: State.t()
+  def open_message_image(%State{} = state, surface, row_id, sha256)
+      when surface in [0, 1] and is_integer(row_id) and is_binary(sha256) do
+    case find_message_image(state, surface, row_id, sha256) do
+      {:ok, %{label: label, available?: false}} ->
+        cannot_open(state, display_name(label), "its stored copy is no longer available")
 
-      match?(%UIState{draft_save: %DraftSave{}}, state.workspace.agent_ui) ->
-        %DraftSave{target: {session, _id}} = state.workspace.agent_ui.draft_save
-        open_off_editor(state, session, image)
+      {:ok, %{label: label, reference: reference} = image} when reference != nil ->
+        open_stored(state, display_name(label), image)
+
+      {:ok, %{label: label}} ->
+        cannot_open(state, display_name(label), "its stored copy is no longer available")
+
+      :error ->
         state
-
-      true ->
-        cannot_open(state, image.number, "its conversation is not running")
     end
   end
 
-  @spec open_off_editor(State.t(), pid(), Image.t()) :: :ok
-  defp open_off_editor(%State{effect_scheduler: scheduler}, session, image)
+  @spec find_message_image(State.t(), 0 | 1, non_neg_integer(), String.t()) ::
+          {:ok, map()} | :error
+  defp find_message_image(state, 0, row_id, sha256) when row_id > 0,
+    do: find_transcript_image(state, row_id, sha256)
+
+  defp find_message_image(state, 1, row_id, sha256) when row_id > 0,
+    do: find_queue_image(state, row_id, sha256)
+
+  defp find_message_image(_state, _surface, _row_id, _sha256), do: :error
+
+  @spec find_transcript_image(State.t(), non_neg_integer(), String.t()) :: {:ok, map()} | :error
+  defp find_transcript_image(
+         %State{workspace: %{agent_ui: %UIState{panel: %{transcript: projection}}}},
+         row_id,
+         sha256
+       ) do
+    projection
+    |> MingaEditor.Agent.UIState.TranscriptProjection.presentation()
+    |> Enum.find_value(:error, &match_transcript_entry(&1, row_id, sha256))
+  end
+
+  defp find_transcript_image(_state, _row_id, _sha256), do: :error
+
+  @spec match_transcript_entry(term(), non_neg_integer(), String.t()) :: {:ok, map()} | nil
+  defp match_transcript_entry(entry, row_id, sha256) do
+    {id, msg} = unwrap_transcript_entry(entry)
+
+    if id == row_id do
+      found_or_nil(match_user_image(msg, sha256))
+    end
+  end
+
+  @spec unwrap_transcript_entry(term()) :: {non_neg_integer(), term()}
+  defp unwrap_transcript_entry({:annotated, item, _annotations}),
+    do: unwrap_transcript_entry(item)
+
+  defp unwrap_transcript_entry({id, msg, _facts}) when is_integer(id), do: {id, msg}
+  defp unwrap_transcript_entry({id, msg}) when is_integer(id), do: {id, msg}
+  defp unwrap_transcript_entry(msg), do: {0, msg}
+
+  @spec match_user_image(term(), String.t()) :: {:ok, map()} | :error
+  defp match_user_image({:user, _text, atts}, sha256) when is_list(atts),
+    do: find_by_sha256(atts, sha256)
+
+  defp match_user_image({:user, _text, atts, :sent_now}, sha256) when is_list(atts),
+    do: find_by_sha256(atts, sha256)
+
+  defp match_user_image(_msg, _sha256), do: :error
+
+  @spec find_queue_image(State.t(), non_neg_integer(), String.t()) :: {:ok, map()} | :error
+  defp find_queue_image(
+         %State{workspace: %{agent_ui: %UIState{queue: %{contents: contents}}}},
+         row_id,
+         sha256
+       )
+       when is_map(contents) do
+    rows = Map.get(contents, :pending, []) ++ Map.get(contents, :removed, [])
+    Enum.find_value(rows, :error, &match_queue_row(&1, row_id, sha256))
+  end
+
+  defp find_queue_image(_state, _row_id, _sha256), do: :error
+
+  @spec match_queue_row(term(), non_neg_integer(), String.t()) :: {:ok, map()} | nil
+  defp match_queue_row(%{identity: {id, _rev}, images: images}, row_id, sha256)
+       when is_list(images) do
+    if id == row_id do
+      found_or_nil(find_by_sha256(images, sha256))
+    end
+  end
+
+  defp match_queue_row(_row, _row_id, _sha256), do: nil
+
+  @spec found_or_nil({:ok, map()} | :error) :: {:ok, map()} | nil
+  defp found_or_nil({:ok, image}), do: {:ok, image}
+  defp found_or_nil(:error), do: nil
+
+  @spec find_by_sha256([map()], String.t()) :: {:ok, map()} | :error
+  defp find_by_sha256(images, sha256) do
+    case Enum.find(images, fn img -> is_map(img) and Map.get(img, :sha256) == sha256 end) do
+      nil -> :error
+      image -> {:ok, image}
+    end
+  end
+
+  @spec open(State.t(), Image.t()) :: State.t()
+  defp open(state, image), do: open_stored(state, image.number, image)
+
+  @spec open_stored(State.t(), pos_integer() | String.t(), ImageOpen.openable()) :: State.t()
+  defp open_stored(state, identifier, image) do
+    cond do
+      not MingaEditor.State.Frontend.local_to_core?(state.frontend) ->
+        cannot_open(state, identifier, "the editor core runs on another machine")
+
+      session = active_session(state) ->
+        open_off_editor(state, session, identifier, image)
+        state
+
+      true ->
+        cannot_open(state, identifier, "its conversation is not running")
+    end
+  end
+
+  @spec active_session(State.t()) :: pid() | nil
+  defp active_session(%State{workspace: %{agent_ui: %UIState{} = agent_ui}}) do
+    case {agent_ui.draft_save, agent_ui.connection} do
+      {%DraftSave{target: {pid, _id}}, _} when is_pid(pid) -> pid
+      {_, %{target: %{session: pid}}} when is_pid(pid) -> pid
+      _none -> nil
+    end
+  end
+
+  defp active_session(_state), do: nil
+
+  @spec open_off_editor(State.t(), pid(), pos_integer() | String.t(), ImageOpen.openable()) :: :ok
+  defp open_off_editor(%State{effect_scheduler: scheduler}, session, identifier, image)
        when scheduler != nil do
     editor = self()
 
     open = fn ->
-      send(editor, {:composer_image_opened, image.number, open_image(session, image)})
+      send(editor, {:composer_image_opened, identifier, open_image(session, image)})
     end
 
     case Task.Supervisor.start_child(EffectScheduler.task_supervisor(scheduler), open) do
@@ -233,18 +349,18 @@ defmodule MingaEditor.Agent.InlineObjects do
         :ok
 
       {:error, _reason} ->
-        send(editor, {:composer_image_opened, image.number, {:error, "it could not be started"}})
+        send(editor, {:composer_image_opened, identifier, {:error, "it could not be started"}})
         :ok
     end
   end
 
   # Bare test editors have no scheduler; the open happens here.
-  defp open_off_editor(%State{}, session, image) do
-    send(self(), {:composer_image_opened, image.number, open_image(session, image)})
+  defp open_off_editor(%State{}, session, identifier, image) do
+    send(self(), {:composer_image_opened, identifier, open_image(session, image)})
     :ok
   end
 
-  @spec open_image(pid(), Image.t()) :: :ok | {:error, String.t()}
+  @spec open_image(pid(), ImageOpen.openable()) :: :ok | {:error, String.t()}
   defp open_image(session, image) do
     ImageOpen.open(session, image)
   rescue
@@ -252,14 +368,23 @@ defmodule MingaEditor.Agent.InlineObjects do
   end
 
   @doc "Takes the answer of an Open image worker. An open that failed says why in a notice and a Warning line."
-  @spec opened(State.t(), pos_integer(), :ok | {:error, String.t()}) :: State.t()
-  def opened(state, _number, :ok), do: state
-  def opened(state, number, {:error, reason}), do: cannot_open(state, number, reason)
+  @spec opened(State.t(), pos_integer() | String.t(), :ok | {:error, String.t()}) :: State.t()
+  def opened(state, _identifier, :ok), do: state
+  def opened(state, identifier, {:error, reason}), do: cannot_open(state, identifier, reason)
 
-  @spec cannot_open(State.t(), pos_integer(), String.t()) :: State.t()
-  defp cannot_open(state, number, reason) do
-    message = "Can't open Image #{number}: #{reason}"
+  @spec cannot_open(State.t(), pos_integer() | String.t(), String.t()) :: State.t()
+  defp cannot_open(state, number, reason) when is_integer(number),
+    do: cannot_open(state, "Image #{number}", reason)
+
+  defp cannot_open(state, name, reason) when is_binary(name) do
+    message = "Can't open #{name}: #{reason}"
     Minga.Log.message(:warning, :agent, message)
     NoticeWorkflow.publish(state, message)
   end
+
+  @spec display_name(String.t() | nil) :: String.t()
+  defp display_name(label) when is_binary(label),
+    do: label |> String.trim_leading("[") |> String.trim_trailing("]")
+
+  defp display_name(_other), do: "image"
 end

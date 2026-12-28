@@ -1215,6 +1215,26 @@ fn read_array_u32_hidden_row_range(cursor: &mut Cursor<'_>) -> Result<Vec<Hidden
     Ok(items)
 }
 
+fn read_array_u32_message_image_entry(cursor: &mut Cursor<'_>) -> Result<Vec<MessageImageEntry>, ErrorKind> {
+    let count = match cursor.read_u32() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 9 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_message_image_entry(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
 fn read_array_u32_picker_key(cursor: &mut Cursor<'_>) -> Result<Vec<PickerKey>, ErrorKind> {
     let count = match cursor.read_u32() {
         Ok(v) => v as usize,
@@ -1527,6 +1547,26 @@ fn read_array_u8_key_hint(cursor: &mut Cursor<'_>) -> Result<Vec<KeyHint>, Error
     let mut index = 0;
     while index < count {
         match decode_key_hint(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u8_message_image(cursor: &mut Cursor<'_>) -> Result<Vec<MessageImage>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 21 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_message_image(cursor) {
             Ok(v) => items.push(v),
             Err(e) => return Err(e),
         }
@@ -5292,6 +5332,68 @@ pub fn decode_inline_object_asset(cursor: &mut Cursor<'_>) -> Result<InlineObjec
     })
 }
 
+/// Decodes one `MessageImage`.
+pub fn decode_message_image(cursor: &mut Cursor<'_>) -> Result<MessageImage, ErrorKind> {
+    let f_start_byte = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_end_byte = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_filename = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_media_type = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_byte_size = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_sha256 = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_available = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(MessageImage {
+        start_byte: f_start_byte,
+        end_byte: f_end_byte,
+        label: f_label,
+        filename: f_filename,
+        media_type: f_media_type,
+        byte_size: f_byte_size,
+        sha256: f_sha256,
+        available: f_available,
+    })
+}
+
+/// Decodes one `MessageImageEntry`.
+pub fn decode_message_image_entry(cursor: &mut Cursor<'_>) -> Result<MessageImageEntry, ErrorKind> {
+    let f_message_id = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_images = match read_array_u8_message_image(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(MessageImageEntry {
+        message_id: f_message_id,
+        images: f_images,
+    })
+}
+
 /// Decodes one `GuiWindowContentHeader`.
 pub fn decode_gui_window_content_header(cursor: &mut Cursor<'_>) -> Result<GuiWindowContentHeader, ErrorKind> {
     let f_window_id = match cursor.read_u16() {
@@ -8008,6 +8110,22 @@ pub fn decode_gui_inline_object_preview(cursor: &mut Cursor<'_>) -> Result<GuiIn
     Ok(GuiInlineObjectPreview {
         window_id: f_window_id,
         object_id: f_object_id,
+    })
+}
+
+/// Decodes one `GuiMessageImages`.
+pub fn decode_gui_message_images(cursor: &mut Cursor<'_>) -> Result<GuiMessageImages, ErrorKind> {
+    let f_surface = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_entries = match read_array_u32_message_image_entry(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiMessageImages {
+        surface: f_surface,
+        entries: f_entries,
     })
 }
 

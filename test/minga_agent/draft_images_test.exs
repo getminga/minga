@@ -75,11 +75,34 @@ defmodule MingaAgent.DraftImagesTest do
 
     assert [
              %ContentPart{type: :text, text: "Compare [Image 1]"},
-             %ContentPart{type: :image, data: "one-bytes", media_type: "image/png"},
+             %ContentPart{
+               type: :image,
+               data: "one-bytes",
+               media_type: "image/png",
+               metadata: meta1
+             },
              %ContentPart{type: :text, text: " with [Image 2]"},
-             %ContentPart{type: :image, data: "two-bytes"},
+             %ContentPart{type: :image, data: "two-bytes", metadata: meta2},
              %ContentPart{type: :text, text: " please"}
            ] = parts
+
+    ref1 = reference(1)
+    assert meta1.label == "[Image 1]"
+    assert meta1.filename == "1.png"
+    assert meta1.number == 1
+    assert meta1.reference == ref1
+    assert meta1.sha256 == ref1.sha256
+    assert meta1.media_type == "image/png"
+    assert meta1.byte_size == ref1.bytes
+
+    ref2 = reference(2)
+    assert meta2.label == "[Image 2]"
+    assert meta2.filename == "2.png"
+    assert meta2.number == 2
+    assert meta2.reference == ref2
+    assert meta2.sha256 == ref2.sha256
+    assert meta2.media_type == "image/png"
+    assert meta2.byte_size == ref2.bytes
   end
 
   test "strip removes every marker character" do

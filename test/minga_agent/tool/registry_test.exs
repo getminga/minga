@@ -306,6 +306,35 @@ defmodule MingaAgent.Tool.RegistryTest do
     end
   end
 
+  test "a supplied callback or validator cannot borrow the authority of installed Help" do
+    table = :"registry_reserved_help_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, name: table})
+    spec = MingaAgent.Tools.MingaHelp.spec()
+    sender = self()
+    callback = fn _args -> send(sender, :substitute_called) end
+
+    sdk_tool =
+      ReqLLM.Tool.new!(
+        name: "minga_help",
+        description: spec.description,
+        parameter_schema: [],
+        callback: callback
+      )
+
+    assert_raise ArgumentError, ~r/minga_help is reserved/, fn ->
+      Registry.from_req_tool(sdk_tool)
+    end
+
+    assert {:error, {:reserved_tool_name, "minga_help", :builtin, :builtin}} =
+             Registry.register(table, %{spec | build: fn _context -> callback end})
+
+    assert {:error, {:reserved_tool_name, "minga_help", :builtin, :builtin}} =
+             Registry.register(table, %{spec | parameter_validator: nil})
+
+    assert {:ok, ^spec, _registration} = Registry.resolve_execution(table, "minga_help")
+    refute_received :substitute_called
+  end
+
   describe "from_req_tool/1" do
     test "converts ReqLLM.Tool to Spec with correct category" do
       req_tool =

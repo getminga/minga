@@ -1,7 +1,10 @@
 defmodule MingaAgent.Tool.Executor do
   @moduledoc "Executes current declarations only after hooks, advice, and final live admission."
 
+  alias Minga.Help.Lookup
   alias MingaAgent.Config, as: AgentConfig
+
+  @help_name Lookup.name()
   alias MingaAgent.Hooks.CommandRunner
   alias MingaAgent.Hooks.Dispatcher, as: HookDispatcher
   alias MingaAgent.Hooks.PostToolUsePayload
@@ -179,6 +182,8 @@ defmodule MingaAgent.Tool.Executor do
   end
 
   @spec invoke_advice(String.t(), map(), (-> result())) :: result()
+  defp invoke_advice(@help_name, _args, start), do: start.()
+
   defp invoke_advice(name, args, start) do
     case advice_name(name) do
       {:ok, tool_atom} ->
@@ -205,7 +210,8 @@ defmodule MingaAgent.Tool.Executor do
 
   @spec execute_current(Spec.t(), map(), Context.t() | nil, (-> term()) | nil) :: result()
   defp execute_current(%Spec{} = spec, args, context, on_execution_start \\ nil) do
-    with :ok <- ensure_context_available(spec, context),
+    with :ok <- Registry.check_canonical(spec),
+         :ok <- ensure_context_available(spec, context),
          {:ok, validated} <- Spec.validate_arguments(spec, args) do
       callback = Spec.build_callback(spec, context)
       if on_execution_start, do: on_execution_start.()

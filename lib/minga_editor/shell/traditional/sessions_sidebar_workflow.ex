@@ -18,7 +18,6 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   alias MingaEditor.Agent.SessionOrganization
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Agent.Tasks.Entry
-  alias MingaEditor.Agent.Tasks.Starting
   alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Commands.Agent, as: AgentCommands
   alias MingaEditor.Extension.Sidebar
@@ -226,12 +225,12 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     end
   end
 
-  @doc "Refreshes the active offer and sidebar badge whenever tracked agent tasks change structurally or in approval state."
+  @doc "Refreshes the offer and sidebar badge when tracked tasks can change the sidebar's rows."
   @spec on_tasks_changed(EditorState.t(), Tasks.t(), keyword()) :: EditorState.t()
   def on_tasks_changed(%EditorState{} = editor, %Tasks{} = before, opts \\ []) do
     after_tasks = editor.agent_connection.tasks
 
-    if live_order_signature(before) == live_order_signature(after_tasks) do
+    if before == after_tasks or live_row_signature(before) == live_row_signature(after_tasks) do
       editor
     else
       sidebar = state(editor)
@@ -1666,44 +1665,25 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     end
   end
 
-  @spec live_order_signature(Tasks.t()) :: {[tuple()], [tuple()]}
-  defp live_order_signature(%Tasks{entries: entries, starting: starting}) do
-    entry_sig =
-      entries
-      |> Enum.map(fn {pid, %Entry{} = entry} ->
-        state_kind = Entry.state(entry)
-
+  # Check the inputs to grouping, not just the relative order of live tasks:
+  # even one live row can cross a section or move past a saved row.
+  @spec live_row_signature(Tasks.t()) :: {%{pid() => tuple()}, map()}
+  defp live_row_signature(%Tasks{entries: entries, starting: starting}) do
+    rows =
+      Map.new(entries, fn {pid, %Entry{} = entry} ->
         approval_offer =
           case entry.approval do
             %{offer: offer} when is_integer(offer) -> offer
             _other -> 0
           end
 
-        sort_at = entry.changed_at
-        attention_rank = if state_kind in [:needs_you, :working, :failed], do: 0, else: 1
-        sort_key = {attention_rank, live_urgency_rank(state_kind), -sort_at, entry.seq}
-        {sort_key, {pid, entry.task_id, state_kind, approval_offer, entry.parent}}
+        {pid,
+         {entry.task_id, entry.seq, entry.parent, Entry.goal?(entry), Entry.state(entry),
+          approval_offer, entry.changed_at, entry.last_message_at}}
       end)
-      |> Enum.sort_by(&elem(&1, 0))
-      |> Enum.map(&elem(&1, 1))
 
-    starting_sig =
-      starting
-      |> Map.values()
-      |> Enum.map(fn %Starting{} = start ->
-        {start.seq, start.id, start.title, start.failure}
-      end)
-      |> Enum.sort_by(&elem(&1, 0))
-
-    {entry_sig, starting_sig}
+    {rows, starting}
   end
-
-  @spec live_urgency_rank(atom()) :: non_neg_integer()
-  defp live_urgency_rank(:needs_you), do: 0
-  defp live_urgency_rank(:working), do: 1
-  defp live_urgency_rank(:failed), do: 2
-  defp live_urgency_rank(:waiting), do: 3
-  defp live_urgency_rank(_state), do: 4
 
   @spec record_offer_from_index(
           SessionsSidebar.t(),

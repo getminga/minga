@@ -354,6 +354,7 @@ defmodule MingaAgent.Providers.Native do
 
     tool_metadata = %{
       parent_session: subscriber,
+      help_host_role: Keyword.get(opts, :help_host_role, :host),
       session_checklist?: Keyword.get(opts, :session_checklist?, false),
       shell_output_callback: Keyword.get(opts, :shell_output_callback),
       process_backend: Keyword.get(opts, :process_backend, SystemProcessBackend),
@@ -367,7 +368,7 @@ defmodule MingaAgent.Providers.Native do
 
     custom_tool_declarations =
       if custom_tools?,
-        do: Enum.map(custom_tools, &normalize_tool_declaration/1),
+        do: Enum.flat_map(custom_tools, &normalize_tool_declaration/1),
         else: []
 
     base_tools =
@@ -505,9 +506,18 @@ defmodule MingaAgent.Providers.Native do
     )
   end
 
-  @spec normalize_tool_declaration(Tool.t() | ToolSpec.t()) :: ToolSpec.t()
-  defp normalize_tool_declaration(%ToolSpec{} = spec), do: spec
-  defp normalize_tool_declaration(%Tool{} = tool), do: ToolRegistry.from_req_tool(tool)
+  @help_name Minga.Help.Lookup.name()
+
+  @spec normalize_tool_declaration(Tool.t() | ToolSpec.t()) :: [ToolSpec.t()]
+  defp normalize_tool_declaration(%ToolSpec{} = spec) do
+    case ToolRegistry.check_canonical(spec) do
+      :ok -> [spec]
+      {:error, _reason} -> []
+    end
+  end
+
+  defp normalize_tool_declaration(%Tool{name: @help_name}), do: []
+  defp normalize_tool_declaration(%Tool{} = tool), do: [ToolRegistry.from_req_tool(tool)]
 
   @spec registry_tools(String.t(), map()) :: [Tool.t()]
   defp registry_tools(project_root, %{tool_registry: table} = metadata) do
@@ -1023,7 +1033,9 @@ defmodule MingaAgent.Providers.Native do
                   do: state.local_registration.mcp,
                   else: state.local_registration.base
 
-              {:ok, spec, {registration, name}, declaration}
+              with :ok <- ToolRegistry.check_canonical(spec) do
+                {:ok, spec, {registration, name}, declaration}
+              end
 
             _registry_tool ->
               {:error, {:tool_not_local, name}}
@@ -3825,7 +3837,7 @@ defmodule MingaAgent.Providers.Native do
   @spec model_schemas([map()], ModelSelection.t()) :: [map()]
   defp model_schemas(schemas, %ModelSelection{route: %{request_provider: :apple}}) do
     Enum.filter(schemas, fn schema ->
-      schema.name in ~w(read_file find grep edit_file write_file)
+      schema.name in [@help_name | ~w(read_file find grep edit_file write_file)]
     end)
   end
 

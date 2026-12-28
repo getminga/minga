@@ -130,6 +130,76 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
           window_id: 65_534,
           object_id: 0
         })
+      ),
+      Messages.inbound(
+        "gui_message_images",
+        "transcript_populated",
+        AssetEncoder.encode_message_images(0, [
+          %{
+            message_id: 42,
+            images: [
+              %{
+                start_byte: 12,
+                end_byte: 21,
+                label: "[Image 1]",
+                filename: "before.png",
+                media_type: "image/png",
+                byte_size: 4096,
+                sha256: String.duplicate("a", 64),
+                available: 1
+              },
+              %{
+                start_byte: 26,
+                end_byte: 35,
+                label: "[Image 2]",
+                filename: "after.png",
+                media_type: "image/png",
+                byte_size: 2048,
+                sha256: "",
+                available: 0
+              }
+            ]
+          }
+        ]),
+        Schema.command_fields("gui_message_images", %{
+          surface: 0,
+          entries: [
+            %{
+              message_id: 42,
+              images: [
+                %{
+                  start_byte: 12,
+                  end_byte: 21,
+                  label: "[Image 1]",
+                  filename: "before.png",
+                  media_type: "image/png",
+                  byte_size: 4096,
+                  sha256: String.duplicate("a", 64),
+                  available: 1
+                },
+                %{
+                  start_byte: 26,
+                  end_byte: 35,
+                  label: "[Image 2]",
+                  filename: "after.png",
+                  media_type: "image/png",
+                  byte_size: 2048,
+                  sha256: "",
+                  available: 0
+                }
+              ]
+            }
+          ]
+        })
+      ),
+      Messages.inbound(
+        "gui_message_images",
+        "queue_empty",
+        AssetEncoder.encode_message_images(1, []),
+        Schema.command_fields("gui_message_images", %{
+          surface: 1,
+          entries: []
+        })
       )
     ]
   end

@@ -461,9 +461,9 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       tasks_sig =
         {map_size(tasks.entries), map_size(tasks.starting),
          Enum.map(tasks.entries, fn {pid, e} ->
-           {pid, e.seq, e.task_id, e.title, e.status, e.changed_at, e.turns, e.model, e.host,
-            e.failure, e.worked?, e.parent, e.activity && e.activity.active_action,
-            e.approval && e.approval.offer}
+           {pid, e.seq, e.task_id, e.title, e.status, e.changed_at, e.last_message_at, e.turns,
+            e.model, e.host, e.failure, e.worked?, e.parent,
+            e.activity && e.activity.active_action, e.approval && e.approval.offer}
          end),
          Enum.map(tasks.starting, fn {k, s} ->
            {k, s.seq, s.id, s.title, s.failure, s.started_at}

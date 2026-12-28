@@ -13,7 +13,18 @@ defmodule MingaAgent.Message do
   @type system_level :: :info | :error
 
   @typedoc "Image attachment metadata for display in chat."
-  @type image_attachment :: %{filename: String.t(), size_kb: non_neg_integer()}
+  @type image_attachment :: %{
+          required(:filename) => String.t(),
+          required(:size_kb) => non_neg_integer(),
+          optional(:label) => String.t(),
+          optional(:sha256) => String.t(),
+          optional(:media_type) => String.t(),
+          optional(:byte_size) => non_neg_integer(),
+          optional(:reference) => MingaAgent.Tool.Output.Reference.t() | nil,
+          optional(:start_byte) => non_neg_integer(),
+          optional(:end_byte) => non_neg_integer(),
+          optional(:available?) => boolean()
+        }
 
   @typedoc "A single conversation message."
   @type t ::

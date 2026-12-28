@@ -14,6 +14,10 @@ defmodule MingaAgent.Session do
 
   Call `subscribe/2` with a pid to receive `{:agent_event, session_pid, event}`
   messages. The editor uses this to update the modeline and chat panel.
+
+  `{:transcript_activity, session_id, last_message_at}` reports the transcript's
+  stored wall-clock timestamp in milliseconds on subscription and before
+  `:messages_changed`. Reading or restoring history does not renew that timestamp.
   """
 
   use GenServer
@@ -93,6 +97,10 @@ defmodule MingaAgent.Session do
   alias MingaAgent.Session.QueuedInputSummary
   alias MingaAgent.Session.TurnExecution
   require ProviderLifecycle
+
+  alias Minga.Help.Lookup, as: HelpLookup
+
+  @provider_help_name HelpLookup.name()
 
   defguardp is_registered_external_provider(provider)
             when is_struct(provider, ProviderLifecycle) and
@@ -281,6 +289,12 @@ defmodule MingaAgent.Session do
           # The last shell command the sandbox blocked and what it was denied, so the card for its rerun says so.
           sandbox_denial: {String.t(), SandboxDenial.kind()} | nil,
           tool_authority: map(),
+          provider_help: %{
+            binding: {reference(), String.t(), reference()} | nil,
+            calls: %{reference() => map()},
+            host_role: HelpLookup.host_role(),
+            permitted?: boolean()
+          },
           idle_gc_timeout_ms: non_neg_integer(),
           persistence: Persistence.t(),
           model_selection: ModelSelection.t() | nil,
@@ -2641,6 +2655,13 @@ defmodule MingaAgent.Session do
       tool_approval_policy: Keyword.get(opts, :tool_approval_policy, :interactive),
       sandbox_fallback_announced?: false,
       sandbox_denial: nil,
+      provider_help: %{
+        binding: nil,
+        calls: %{},
+        host_role: Keyword.get(provider_opts, :help_host_role, :host),
+        # This caller policy survives provider-specific startup option changes.
+        permitted?: provider_help_in_tool_set?(provider_opts)
+      },
       tool_authority: %{
         options: Keyword.get(opts, :options_server, Options),
         registry: Keyword.get(provider_opts, :tool_registry, ToolRegistry),
@@ -4305,6 +4326,18 @@ defmodule MingaAgent.Session do
     checkpoint_tool_group_call(state, request_id, messages, calls)
   end
 
+  defp session_call({:list_provider_help, binding}, _from, state) do
+    list_provider_help(state, binding)
+  end
+
+  defp session_call({:call_provider_help, binding, request_id, name, args}, from, state) do
+    begin_provider_help(state, binding, request_id, name, args, from)
+  end
+
+  defp session_call({:start_provider_help, ticket}, {worker, _}, state) do
+    start_provider_help(state, ticket, worker)
+  end
+
   defp session_call({:prepare_tool_invocation, %Invocation{} = invocation}, {worker, _}, state) do
     prepare_tool_invocation(state, invocation, worker)
   end
@@ -4583,7 +4616,9 @@ defmodule MingaAgent.Session do
   end
 
   @spec revoke_execution_authority(state()) :: state()
-  defp revoke_execution_authority(state), do: %{state | live_request_id: nil}
+  defp revoke_execution_authority(state) do
+    %{revoke_provider_help_calls(state) | live_request_id: nil}
+  end
 
   @spec authorize_live_request(state(), String.t()) ::
           :ok | {:error, :effect_reconciliation_required | :stale_request}
@@ -4935,10 +4970,21 @@ defmodule MingaAgent.Session do
          result_message,
          durability
        ) do
+    retire_ending_approval(
+      state,
+      tool_call_id,
+      approval_retirement_reason(result_message.metadata, durability)
+    )
+  end
+
+  defp retire_completed_approval(state, _request_id, _tool_call_id, _message, _durability),
+    do: state
+
+  @spec retire_ending_approval(state(), String.t(), :approval_timeout | :interrupted | :reject) ::
+          state()
+  defp retire_ending_approval(state, tool_call_id, resolution) do
     case TurnExecution.resolve_approval(state.turn_execution, tool_call_id, :reject) do
       {:ok, approval, execution} ->
-        resolution = approval_retirement_reason(result_message.metadata, durability)
-
         state =
           {state, approval, resolution}
           |> record_approval_resolution()
@@ -4952,9 +4998,6 @@ defmodule MingaAgent.Session do
         state
     end
   end
-
-  defp retire_completed_approval(state, _request_id, _tool_call_id, _message, _durability),
-    do: state
 
   defp approval_retirement_reason(%{tool_outcome_reason: :approval_timeout}, _durability),
     do: :approval_timeout
@@ -5186,6 +5229,376 @@ defmodule MingaAgent.Session do
     :agent_allow_unsandboxed_commands
   ]
 
+  @provider_help_options [:agent_approval_timeout | @authorization_options]
+
+  @spec list_provider_help(state(), reference()) :: {:reply, term(), state()}
+  defp list_provider_help(state, binding) do
+    result =
+      with :ok <- validate_help_binding(state, binding),
+           {:ok, _registration, requirement, _stamp, _timeout} <-
+             authorize_provider_help(state, %{}),
+           :ok <- provider_help_approval_path(state, requirement) do
+        {:ok, [HelpLookup.descriptor()]}
+      else
+        {:error, :stale_provider} = error -> error
+        {:error, _reason} -> {:ok, []}
+      end
+
+    {:reply, result, state}
+  end
+
+  @spec begin_provider_help(
+          state(),
+          reference(),
+          String.t(),
+          String.t(),
+          term(),
+          GenServer.from()
+        ) ::
+          {:reply, term(), state()} | {:noreply, state()}
+  defp begin_provider_help(
+         state,
+         binding,
+         request_id,
+         @provider_help_name,
+         args,
+         {caller, _} = from
+       ) do
+    with :ok <- validate_help_binding(state, binding),
+         :ok <- authorize_live_request(state, request_id),
+         :ok <- provider_help_caller(state, caller),
+         {:ok, args} <- HelpLookup.validate(args),
+         {:ok, registration, requirement, stamp, timeout} <- authorize_provider_help(state, args),
+         :ok <- provider_help_approval_path(state, requirement),
+         turn_gate =
+           CancellationGate.ensure_turn_gate(
+             self(),
+             state.session_id,
+             {state.session_id, request_id}
+           ),
+         :ok <- check_provider_help_turn(turn_gate) do
+      session = self()
+      ticket = make_ref()
+      call_id = "installed-help-#{System.unique_integer([:positive, :monotonic])}"
+
+      {worker, worker_monitor} =
+        spawn_monitor(fn -> run_provider_help(session, ticket, call_id, requirement, timeout) end)
+
+      entry = %{
+        binding: binding,
+        request_id: request_id,
+        call_id: call_id,
+        turn_gate: turn_gate,
+        arguments: args,
+        caller: from,
+        caller_monitor: Process.monitor(caller),
+        worker: worker,
+        worker_monitor: worker_monitor,
+        registration: registration,
+        requirement: requirement,
+        stamp: stamp,
+        revision: state.tool_authority.revision,
+        approved: false,
+        started: false
+      }
+
+      state = put_provider_help_call(state, ticket, entry)
+
+      state =
+        case requirement do
+          :ready ->
+            state
+
+          :approval_required ->
+            handle_provider_event(
+              %Event.ToolApproval{
+                tool_call_id: call_id,
+                name: @provider_help_name,
+                reply_to: worker,
+                args: args
+              },
+              state
+            )
+        end
+
+      {:noreply, state}
+    else
+      {:error, _reason} = error -> {:reply, error, state}
+    end
+  end
+
+  defp begin_provider_help(state, _binding, _request_id, _name, _args, _from),
+    do: {:reply, {:error, :unknown_tool}, state}
+
+  @spec provider_help_caller(state(), pid()) :: :ok | {:error, :provider_worker_required}
+  defp provider_help_caller(state, caller) do
+    if caller == ProviderLifecycle.pid(state.provider),
+      do: {:error, :provider_worker_required},
+      else: :ok
+  end
+
+  @spec provider_help_approval_path(state(), :ready | :approval_required) ::
+          :ok | {:error, :approval_unavailable}
+  defp provider_help_approval_path(
+         %{tool_approval_policy: :interactive} = state,
+         :approval_required
+       ) do
+    if SubscriberLifecycle.driver(state.subscriber_lifecycle),
+      do: :ok,
+      else: {:error, :approval_unavailable}
+  end
+
+  defp provider_help_approval_path(
+         %{tool_approval_policy: {:reject, _message}},
+         :approval_required
+       ),
+       do: {:error, :approval_unavailable}
+
+  defp provider_help_approval_path(_state, _requirement), do: :ok
+
+  @spec validate_help_binding(state(), reference()) :: :ok | {:error, :stale_provider}
+  defp validate_help_binding(
+         %{
+           provider: provider,
+           provider_help: %{binding: {binding, session_id, registration}},
+           session_id: session_id
+         } = state,
+         binding
+       )
+       when is_registered_external_provider(provider) do
+    with pid when is_pid(pid) and node(pid) == node() <- ProviderLifecycle.pid(provider),
+         :ok <- provider_help_process_available(pid),
+         {:ok, ^registration} <- provider_help_registration(state) do
+      :ok
+    else
+      _stale -> {:error, :stale_provider}
+    end
+  end
+
+  defp validate_help_binding(_state, _binding), do: {:error, :stale_provider}
+
+  @spec provider_help_registration(state()) :: {:ok, reference()} | {:error, term()}
+  defp provider_help_registration(state) do
+    provider = state.provider
+
+    with {:ok, entry} <- ProviderRegistry.cached_lookup(state.provider_registry, provider.id),
+         :ok <- validate_provider_registry_entry(entry.spec, provider.source, provider.module),
+         :ok <- validate_provider_registry_availability(entry) do
+      {:ok, entry.registration}
+    end
+  end
+
+  @spec provider_help_process_available(pid()) :: :ok | {:error, :stale_provider}
+  defp provider_help_process_available(pid) do
+    if Process.alive?(pid), do: :ok, else: {:error, :stale_provider}
+  end
+
+  @spec resolve_provider_help(state()) :: {:ok, ToolSpec.t(), reference()} | {:error, term()}
+  defp resolve_provider_help(%{provider_help: %{permitted?: true}} = state) do
+    ToolRegistry.resolve_execution(state.tool_authority.registry, @provider_help_name)
+  end
+
+  defp resolve_provider_help(_state), do: {:error, :tool_not_permitted}
+
+  @spec provider_help_in_tool_set?(keyword()) :: boolean()
+  defp provider_help_in_tool_set?(opts) do
+    retained? =
+      case Keyword.get(opts, :tool_allowlist, :all) do
+        :all -> true
+        {:except, names} -> @provider_help_name not in names
+        names when is_list(names) -> @provider_help_name in names
+        _invalid -> false
+      end
+
+    base? =
+      case Keyword.get(opts, :tools) do
+        tools when is_list(tools) ->
+          Enum.any?(tools, fn
+            %ToolSpec{name: @provider_help_name} = spec ->
+              ToolRegistry.check_canonical(spec) == :ok
+
+            _other ->
+              false
+          end)
+
+        _default ->
+          true
+      end
+
+    retained? and base?
+  end
+
+  @spec authorize_provider_help(state(), map()) ::
+          {:ok, reference(), :ready | :approval_required, Options.version_stamp(), pos_integer()}
+          | {:error, term()}
+  defp authorize_provider_help(state, args) do
+    with {:ok, spec, registration} <- resolve_provider_help(state),
+         {:ok, %{agent_approval_timeout: timeout} = values, stamp} <-
+           Options.read_versioned(state.tool_authority.options, @provider_help_options),
+         {:ok, requirement} <- authorize_invocation(state, spec, args, values),
+         :ok <- Options.validate_version(state.tool_authority.options, stamp) do
+      {:ok, registration, requirement, stamp, timeout}
+    end
+  end
+
+  @spec authorize_provider_help_phase(state(), map()) :: :ok | {:error, term()}
+  defp authorize_provider_help_phase(state, entry) do
+    resolve = fn ->
+      case resolve_provider_help(state) do
+        {:ok, spec, registration} when registration == entry.registration -> {:ok, spec}
+        {:ok, _spec, _registration} -> {:error, :tool_declaration_changed}
+        {:error, _reason} = error -> error
+      end
+    end
+
+    with :ok <- authorize_live_request(state, entry.request_id),
+         {:ok, _spec} <-
+           authorize_final_tool(state, entry, entry.arguments, resolve, @provider_help_options),
+         :ok <- Options.validate_version(state.tool_authority.options, entry.stamp),
+         :ok <- validate_help_binding(state, entry.binding) do
+      check_provider_help_turn(entry.turn_gate)
+    end
+  end
+
+  @spec check_provider_help_turn(:atomics.atomics_ref()) :: :ok | {:error, :stale_request}
+  defp check_provider_help_turn(gate) do
+    if CancellationGate.cancelled_ref?(gate), do: {:error, :stale_request}, else: :ok
+  end
+
+  @spec start_provider_help(state(), reference(), pid()) :: {:reply, term(), state()}
+  defp start_provider_help(state, ticket, worker) do
+    case state.provider_help.calls[ticket] do
+      %{worker: ^worker, started: false} = entry ->
+        case authorize_provider_help_phase(state, entry) do
+          :ok ->
+            reply = {:ok, entry.arguments, state.provider_help.host_role, entry.turn_gate}
+            {:reply, reply, put_provider_help_call(state, ticket, %{entry | started: true})}
+
+          {:error, _reason} = error ->
+            {:reply, error, state}
+        end
+
+      _stale ->
+        {:reply, {:error, :stale_invocation}, state}
+    end
+  end
+
+  @spec run_provider_help(
+          pid(),
+          reference(),
+          String.t(),
+          :ready | :approval_required,
+          pos_integer()
+        ) :: term()
+  defp run_provider_help(session, ticket, call_id, requirement, timeout) do
+    result =
+      with :ok <- await_provider_help_approval(session, call_id, requirement, timeout),
+           {:ok, args, role, turn_gate} <- GenServer.call(session, {:start_provider_help, ticket}),
+           :ok <- check_provider_help_turn(turn_gate) do
+        HelpLookup.call(args, role)
+      end
+
+    send(session, {:provider_help_result, ticket, self(), result})
+  end
+
+  @spec await_provider_help_approval(
+          pid(),
+          String.t(),
+          :ready | :approval_required,
+          pos_integer()
+        ) ::
+          :ok | {:error, :approval_rejected | :approval_timeout | :session_unavailable}
+  defp await_provider_help_approval(_session, _id, :ready, _timeout), do: :ok
+
+  defp await_provider_help_approval(session, id, :approval_required, timeout) do
+    monitor = Process.monitor(session)
+
+    result =
+      receive do
+        {:tool_approval_response, ^id, :approve} -> :ok
+        {:tool_approval_response, ^id, _rejected} -> {:error, :approval_rejected}
+        {:DOWN, ^monitor, :process, ^session, _reason} -> {:error, :session_unavailable}
+      after
+        timeout -> {:error, :approval_timeout}
+      end
+
+    Process.demonitor(monitor, [:flush])
+    result
+  end
+
+  @spec deliver_provider_help(state(), reference(), pid(), term()) :: state()
+  defp deliver_provider_help(state, ticket, worker, result) do
+    case {state.provider_help.calls[ticket], result} do
+      {%{worker: ^worker, started: true} = entry, {:ok, _answer}} ->
+        delivery = with :ok <- authorize_provider_help_phase(state, entry), do: result
+        finish_provider_help(state, ticket, entry, delivery)
+
+      {%{worker: ^worker} = entry, {:error, :approval_timeout}} ->
+        state
+        |> retire_ending_approval(entry.call_id, :approval_timeout)
+        |> finish_provider_help(ticket, entry, result)
+
+      {%{worker: ^worker} = entry, {:error, _reason}} ->
+        finish_provider_help(state, ticket, entry, result)
+
+      _stale ->
+        state
+    end
+  end
+
+  @spec put_provider_help_call(state(), reference(), map()) :: state()
+  defp put_provider_help_call(state, ticket, entry) do
+    put_in(state.provider_help.calls[ticket], entry)
+  end
+
+  @spec finish_provider_help(state(), reference(), map(), term()) :: state()
+  defp finish_provider_help(state, ticket, entry, outcome) do
+    Process.demonitor(entry.worker_monitor, [:flush])
+    Process.demonitor(entry.caller_monitor, [:flush])
+    GenServer.reply(entry.caller, outcome)
+
+    %{
+      state
+      | provider_help: %{
+          state.provider_help
+          | calls: Map.delete(state.provider_help.calls, ticket)
+        }
+    }
+  end
+
+  @spec retire_provider_help_call(state(), reference(), map(), term()) :: state()
+  defp retire_provider_help_call(state, ticket, entry, reason) do
+    state =
+      case TurnExecution.pending_approval(state.turn_execution) do
+        %ToolApproval{tool_call_id: id, reply_to: worker}
+        when id == entry.call_id and worker == entry.worker ->
+          interrupt_pending_approval(state)
+
+        _other ->
+          state
+      end
+
+    Process.exit(entry.worker, :shutdown)
+    finish_provider_help(state, ticket, entry, {:error, reason})
+  end
+
+  @spec revoke_provider_help_calls(state()) :: state()
+  defp revoke_provider_help_calls(state) do
+    Enum.reduce(state.provider_help.calls, state, fn {ticket, entry}, state ->
+      retire_provider_help_call(state, ticket, entry, :stale_invocation)
+    end)
+  end
+
+  @spec provider_help_worker_down(state(), reference(), pid(), term()) :: state()
+  defp provider_help_worker_down(state, monitor, pid, reason) do
+    case Enum.find(state.provider_help.calls, fn {_ticket, entry} ->
+           monitor in [entry.worker_monitor, entry.caller_monitor]
+         end) do
+      {ticket, entry} -> retire_provider_help_call(state, ticket, entry, :lookup_interrupted)
+      nil -> handle_question_worker_down(state, pid, monitor, reason)
+    end
+  end
+
   @spec prepare_tool_invocation(state(), Invocation.t(), pid()) :: {:reply, term(), state()}
   defp prepare_tool_invocation(state, invocation, worker) do
     case authorize_live_request(state, invocation.request_id) do
@@ -5301,25 +5714,41 @@ defmodule MingaAgent.Session do
   @spec authorize_final_start_invocation(state(), map(), Invocation.t(), map()) ::
           {:ok, ToolSpec.t()} | {:refused, term()}
   defp authorize_final_start_invocation(state, entry, invocation, declaration) do
-    policy_revision = state.tool_authority.revision
     registration = entry.registration
 
+    resolve = fn ->
+      case resolve_invocation(state, declaration, invocation.name) do
+        {:ok, spec, ^registration, ^declaration} -> {:ok, spec}
+        {:ok, _spec, _registration, _declaration} -> {:error, :tool_declaration_changed}
+        {:error, _reason} = error -> error
+      end
+    end
+
+    case authorize_final_tool(state, entry, invocation.arguments, resolve, @authorization_options) do
+      {:ok, _spec} = approved -> approved
+      {:error, reason} -> {:refused, reason}
+    end
+  end
+
+  @spec authorize_final_tool(state(), map(), map(), (-> {:ok, ToolSpec.t()} | {:error, term()}), [
+          atom()
+        ]) ::
+          {:ok, ToolSpec.t()} | {:error, term()}
+  defp authorize_final_tool(state, entry, args, resolve, keys) do
+    policy_revision = state.tool_authority.revision
+
     with {:ok, values, stamp} <-
-           Options.read_versioned(state.tool_authority.options, @authorization_options),
+           Options.read_versioned(state.tool_authority.options, keys),
          true <- entry.revision == policy_revision,
-         {:ok, provisional, ^registration, ^declaration} <-
-           resolve_invocation(state, declaration, invocation.name),
-         {:ok, requirement} <-
-           authorize_invocation(state, provisional, invocation.arguments, values),
+         {:ok, provisional} <- resolve.(),
+         {:ok, requirement} <- authorize_invocation(state, provisional, args, values),
          :ok <- validate_invocation_approval(entry, requirement, stamp),
-         {:ok, selected, ^registration, ^declaration} <-
-           resolve_invocation(state, declaration, invocation.name),
+         {:ok, selected} <- resolve.(),
          :ok <- Options.validate_version(state.tool_authority.options, stamp) do
       {:ok, selected}
     else
-      false -> {:refused, :tool_declaration_changed}
-      {:ok, _spec, _registration, _declaration} -> {:refused, :tool_declaration_changed}
-      {:error, reason} -> {:refused, reason}
+      false -> {:error, :tool_declaration_changed}
+      {:error, _reason} = error -> error
     end
   end
 
@@ -6259,8 +6688,22 @@ defmodule MingaAgent.Session do
         end
       end)
 
-    {%{state | tool_authority: %{state.tool_authority | invocations: entries}}, approval,
-     decision}
+    state = %{state | tool_authority: %{state.tool_authority | invocations: entries}}
+
+    state =
+      case Enum.find(state.provider_help.calls, fn {_ticket, entry} ->
+             approval.name == @provider_help_name and entry.worker == approval.reply_to and
+               entry.call_id == approval.tool_call_id and entry.arguments == approval.args and
+               not entry.started
+           end) do
+        {ticket, entry} ->
+          put_provider_help_call(state, ticket, %{entry | approved: decision != :reject})
+
+        nil ->
+          state
+      end
+
+    {state, approval, decision}
   end
 
   @spec begin_approved_tool_execution(approval_resolution()) :: approval_resolution()
@@ -7641,7 +8084,11 @@ defmodule MingaAgent.Session do
   end
 
   def handle_info({:DOWN, ref, :process, pid, reason}, state) do
-    {:noreply, handle_question_worker_down(state, pid, ref, reason)}
+    {:noreply, provider_help_worker_down(state, ref, pid, reason)}
+  end
+
+  def handle_info({:provider_help_result, ticket, worker, result}, state) do
+    {:noreply, deliver_provider_help(state, ticket, worker, result)}
   end
 
   def handle_info({:timeout, timer_ref, :idle_gc}, state) do
@@ -12468,6 +12915,7 @@ defmodule MingaAgent.Session do
   defp notify_subscriber_connected(pid, state) do
     send(pid, {:agent_event, self(), {:credentials_status, state.credential_readiness}})
     send(pid, {:agent_event, self(), {:connection_changed, connection_snapshot(state)}})
+    send(pid, {:agent_event, self(), transcript_activity(state)})
 
     # A subscriber that arrives during a turn learns which turn it can stop; later changes
     # are broadcast to every subscriber.
@@ -13443,10 +13891,8 @@ defmodule MingaAgent.Session do
           |> finish_provider_attachment()
           |> append_system_message("Switched agent provider to #{spec.display_name}.", :info)
           |> broadcast_credential_readiness()
-          |> publish_connection()
-          |> schedule_save()
+          |> notify_messages_changed()
 
-        broadcast(committed, :messages_changed)
         {:reply, :ok, committed}
 
       {:error, reason} ->
@@ -13797,9 +14243,8 @@ defmodule MingaAgent.Session do
           |> Map.put(:route_rollback_failure, nil)
           |> finish_provider_attachment()
           |> append_system_message("Switched agent provider to native.", :info)
-          |> publish_connection()
+          |> notify_messages_changed()
 
-        broadcast(committed, :messages_changed)
         {:reply, :ok, committed}
 
       {:error, reason} ->
@@ -13914,7 +14359,7 @@ defmodule MingaAgent.Session do
       |> publish_connection()
 
     ModelDiscovery.selection_changed(self(), nil)
-    broadcast(state, :messages_changed)
+    notify_messages_changed(state)
   end
 
   @spec maybe_fail_unloaded_turn(state(), boolean(), String.t()) :: state()
@@ -14417,12 +14862,20 @@ defmodule MingaAgent.Session do
     state = publish_connection(state)
     record_broadcast_event(state, event)
     session_pid = self()
+    activity = if event == :messages_changed, do: transcript_activity(state)
 
     Enum.each(SubscriberLifecycle.subscribers(state.subscriber_lifecycle), fn pid ->
+      if activity, do: send(pid, {:agent_event, session_pid, activity})
       send(pid, {:agent_event, session_pid, event})
     end)
 
     state
+  end
+
+  @spec transcript_activity(state()) :: {:transcript_activity, String.t(), integer()}
+  defp transcript_activity(state) do
+    at = state.transcript |> Transcript.last_changed_at() |> DateTime.to_unix(:millisecond)
+    {:transcript_activity, state.session_id, at}
   end
 
   @spec relay_resident_models([pid()]) :: :ok
@@ -14735,22 +15188,73 @@ defmodule MingaAgent.Session do
   end
 
   defp build_user_message(parts) when is_list(parts) do
-    text =
-      parts
-      |> Enum.filter(&(&1.type == :text))
-      |> Enum.map_join("", & &1.text)
+    {text_chunks, _offset, attachments} =
+      Enum.reduce(parts, {[], 0, []}, fn
+        %ReqLLM.Message.ContentPart{type: :text, text: piece}, {chunks, offset, atts}
+        when is_binary(piece) ->
+          {[piece | chunks], offset + byte_size(piece), atts}
 
-    attachments =
-      parts
-      |> Enum.filter(&(&1.type in [:image, :image_url]))
-      |> Enum.map(fn part ->
-        filename = get_in(part.metadata || %{}, [:filename]) || "image"
-        size_display = get_in(part.metadata || %{}, [:size_display]) || "?"
-        %{filename: filename, size_kb: parse_size_kb(size_display)}
+        %ReqLLM.Message.ContentPart{type: type} = part, {chunks, offset, atts}
+        when type in [:image, :image_url] ->
+          att = build_image_attachment(part, chunks, offset)
+          {chunks, offset, [att | atts]}
+
+        _other, acc ->
+          acc
       end)
 
-    {Message.user(text, attachments), parts}
+    text = text_chunks |> Enum.reverse() |> IO.iodata_to_binary()
+    {Message.user(text, Enum.reverse(attachments)), parts}
   end
+
+  @spec build_image_attachment(ReqLLM.Message.ContentPart.t(), [String.t()], non_neg_integer()) ::
+          Message.image_attachment()
+  defp build_image_attachment(part, text_chunks, current_offset) do
+    metadata = part.metadata || %{}
+    filename = Path.basename(metadata[:filename] || "image")
+    size_display = metadata[:size_display] || "?"
+
+    case metadata do
+      %{
+        label: label,
+        sha256: sha256,
+        media_type: media_type,
+        byte_size: byte_size
+      }
+      when is_binary(label) and is_binary(sha256) and is_binary(media_type) and
+             is_integer(byte_size) and byte_size >= 0 ->
+        {start_byte, end_byte} = trailing_label_span(text_chunks, current_offset, label)
+
+        %{
+          filename: filename,
+          size_kb: div(byte_size + 1023, 1024),
+          label: label,
+          sha256: sha256,
+          media_type: media_type,
+          byte_size: byte_size,
+          reference: metadata[:reference],
+          start_byte: start_byte,
+          end_byte: end_byte,
+          available?: Map.get(metadata, :available?, true) == true
+        }
+
+      _legacy ->
+        %{filename: filename, size_kb: parse_size_kb(size_display)}
+    end
+  end
+
+  @spec trailing_label_span([String.t()], non_neg_integer(), String.t()) ::
+          {non_neg_integer(), non_neg_integer()}
+  defp trailing_label_span([last | _rest], current_offset, label)
+       when is_binary(last) and is_binary(label) and label != "" do
+    if String.ends_with?(last, label) do
+      {current_offset - byte_size(label), current_offset}
+    else
+      {0, 0}
+    end
+  end
+
+  defp trailing_label_span(_chunks, _current_offset, _label), do: {0, 0}
 
   @spec record_user_message_event(state(), Message.t()) :: state()
   defp record_user_message_event(state, {:user, text}) do
@@ -14779,6 +15283,14 @@ defmodule MingaAgent.Session do
   defp notify_messages_changed(state) do
     state
     |> Map.update!(:transcript, &Transcript.touch(&1, DateTime.utc_now()))
+    |> publish_transcript_update()
+  end
+
+  # Presentation changes still need to refresh the transcript and be saved,
+  # but only new conversation activity should call notify_messages_changed/1.
+  @spec publish_transcript_update(state()) :: state()
+  defp publish_transcript_update(state) do
+    state
     |> broadcast(:messages_changed)
     |> schedule_save()
   end
@@ -15289,17 +15801,20 @@ defmodule MingaAgent.Session do
 
   @spec start_provider_process(state()) :: {:ok, pid(), state()} | {:error, term(), state()}
   defp start_provider_process(state) do
+    starting = bind_provider_help_generation(state)
+
     provider_opts =
       case {state.provider.module, state.session_manager} do
         {MingaAgent.Providers.Native, manager} ->
           state.provider.opts
+          |> Keyword.put(:help_host_role, state.provider_help.host_role)
           |> Keyword.put(:session_checklist?, true)
           |> Keyword.put(:session_jobs?, true)
           |> Keyword.put(:session_worktree?, true)
           |> maybe_put_session_manager(manager)
 
         _provider ->
-          external_start_opts(state)
+          external_start_opts(starting)
       end
 
     {selection, provider_opts} = Keyword.pop(provider_opts, :launch_folder)
@@ -15315,15 +15830,42 @@ defmodule MingaAgent.Session do
 
     with :ok <- admission,
          {:ok, pid} <- state.provider.module.start_link(provider_opts) do
-      {:ok, pid, state}
+      {:ok, pid, starting}
     else
       {:stop, :launch_folder_changed} -> {:error, :launch_folder_changed, state}
       {:error, reason} -> {:error, reason, state}
     end
   end
 
+  @spec bind_provider_help_generation(state()) :: state()
+  defp bind_provider_help_generation(%{provider: provider} = state)
+       when is_registered_external_provider(provider) do
+    state = revoke_provider_help_calls(state)
+
+    binding =
+      case provider_help_registration(state) do
+        {:ok, registration} -> {make_ref(), state.session_id, registration}
+        {:error, _unavailable} -> nil
+      end
+
+    put_in(state.provider_help.binding, binding)
+  end
+
+  defp bind_provider_help_generation(state), do: state
+
   # Read at every start, because `/new` and session loads change the id.
   @spec external_start_opts(state()) :: keyword()
+  defp external_start_opts(%{
+         provider: provider,
+         session_id: id,
+         provider_help: %{binding: {binding, id, _registration}}
+       })
+       when is_registered_external_provider(provider) do
+    provider.opts
+    |> Keyword.put(:session_id, id)
+    |> Keyword.put(:help_binding, binding)
+  end
+
   defp external_start_opts(%{provider: provider} = state)
        when is_registered_external_provider(provider),
        do: Keyword.put(provider.opts, :session_id, state.session_id)
@@ -16495,8 +17037,10 @@ defmodule MingaAgent.Session do
   end
 
   @spec stop_provider_lifecycle(state()) :: state()
-  defp stop_provider_lifecycle(state),
-    do: %{state | provider: stop_provider_process(state.provider)}
+  defp stop_provider_lifecycle(state) do
+    state = revoke_provider_help_calls(state)
+    %{state | provider: stop_provider_process(state.provider)}
+  end
 
   @spec stop_provider_process(ProviderLifecycle.t()) :: ProviderLifecycle.t()
   defp stop_provider_process(provider) do
@@ -18473,6 +19017,7 @@ defmodule MingaAgent.Session do
         job_ledger:
           JobLedger.restore(Map.get(data, :job_ledger, JobLedger.new()), DateTime.utc_now()),
         provider: lifecycle,
+        provider_help: %{state.provider_help | binding: nil, calls: %{}},
         place: place,
         recorded_folder: recorded,
         working_folder: working,
@@ -19043,6 +19588,7 @@ defmodule MingaAgent.Session do
       state
       |> cancel_save_timer()
       |> retire_conversation_children()
+      |> revoke_provider_help_calls()
       |> restore_turn_execution(execution)
 
     :ok = CancellationGate.register_task_session(staged.session_id, current.session_id)
@@ -19061,6 +19607,7 @@ defmodule MingaAgent.Session do
         file_changes: staged.file_changes,
         persistence: persistence,
         provider: staged.provider,
+        provider_help: staged.provider_help,
         place: staged.place,
         recorded_folder: staged.recorded_folder,
         working_folder: staged.working_folder,
@@ -20496,10 +21043,9 @@ defmodule MingaAgent.Session do
 
   @spec do_toggle_pin(state(), pos_integer()) :: state()
   defp do_toggle_pin(state, message_id) do
-    transcript = Transcript.toggle_pin(state.transcript, message_id)
-    state = %{state | transcript: transcript}
-    broadcast(state, :messages_changed)
-    schedule_save(state)
+    state
+    |> Map.update!(:transcript, &Transcript.toggle_pin(&1, message_id))
+    |> publish_transcript_update()
   end
 
   @spec do_toggle_tool_collapse(state(), non_neg_integer()) :: state()
@@ -20509,9 +21055,7 @@ defmodule MingaAgent.Session do
     if transcript == state.transcript do
       state
     else
-      state
-      |> Map.put(:transcript, transcript)
-      |> notify_messages_changed()
+      publish_transcript_update(%{state | transcript: transcript})
     end
   end
 
@@ -20538,9 +21082,7 @@ defmodule MingaAgent.Session do
           other
       end)
 
-    state
-    |> Map.put(:transcript, transcript)
-    |> notify_messages_changed()
+    publish_transcript_update(%{state | transcript: transcript})
   end
 
   @spec reconcile_uncertain_move_save(
