@@ -185,6 +185,30 @@ defmodule MingaEditor.UI.Picker.AproposSourceTest do
     assert Picker.filter(picker, "").query_notice == nil
   end
 
+  test "an exact editor command takes precedence over a publication warning" do
+    {:ok, reference} = Reference.load()
+    query = ":publish_navigable_results_from_config"
+    assert {:unsupported, _} = Minga.Help.Search.query(reference, query, 1)
+
+    command = %Item{
+      id: {:command, :publish_navigable_results_from_config},
+      label: "Publish config findings",
+      description: query,
+      group: "Commands"
+    }
+
+    competing = %Item{id: {:command, :competing}, label: query, group: "Commands"}
+
+    picker =
+      [competing, command]
+      |> Picker.new(search_mode: {:apropos, reference})
+      |> Picker.filter(query)
+
+    assert_projection(picker, [command.id, competing.id])
+    assert Picker.selected_id(picker) == command.id
+    assert picker.query_notice == nil
+  end
+
   defp assert_projection(picker, expected_ids) do
     assert Enum.map(Picker.all_matches(picker), & &1.id) == expected_ids
     assert Picker.count(picker) == length(expected_ids)

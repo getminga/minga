@@ -120,6 +120,24 @@ defmodule MingaEditor.Commands.HelpPopupTest do
            ) == false
   end
 
+  test "an explicit editor command opens command Help above inferred API matches" do
+    ctx = start_editor("unsaved")
+    send_keys_sync(ctx, "<SPC>ha:sav")
+    send_keys_sync(ctx, "<C-j>")
+    assert picker_state(ctx).selected > 0
+    send_keys_sync(ctx, "e")
+
+    picker = picker_state(ctx)
+    assert Picker.selected_id(picker) == {:command, :save}
+    assert [%{id: {:command, :save}} | other] = Picker.all_matches(picker)
+    assert Enum.any?(other, &(&1.id == {:reference, "Minga.API.save/1"}))
+
+    send_keys_sync(ctx, "<CR>")
+
+    assert String.starts_with?(active_content(ctx), "# Command: save\n")
+    assert buffer_content(ctx) == "unsaved"
+  end
+
   test "native query edits offer the ambiguous operations in order and a click opens the unselected extension" do
     ctx = start_editor("unchanged")
     send_keys_sync(ctx, "<SPC>ha")

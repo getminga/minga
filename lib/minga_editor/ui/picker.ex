@@ -22,7 +22,7 @@ defmodule MingaEditor.UI.Picker do
 
   Items may carry a `group` (see `MingaEditor.UI.Picker.Item`), which frontends draw as a section header. The filtered list always keeps the items of one group next to each other, so each group has exactly one header. With an empty query the source order is kept, so a source lists its groups in the order it wants. With a query, the group that holds the best match comes first and items within a group stay in score order; the first row is still the best match. A group without a matching item drops out with its header. A group's subgroups (`Item.subgroup`) are kept together inside it the same way. Items without a group count as one more group. Pickers without groups are unaffected.
 
-  Apropos puts the installed reference's ranked operations before the fuzzy command and option results. It keeps the complete list so the same order is available for navigation, counts and activation offers.
+  Apropos puts the installed reference's ranked operations before fuzzy command and option results. Typing an explicit command such as `:save` gives that editor command priority over inferred results. The complete order is available for navigation, counts and activation offers.
 
   ## Usage
 
@@ -472,31 +472,44 @@ defmodule MingaEditor.UI.Picker do
     do: apropos_results(picker, keep_groups_together(picker.items))
 
   defp filter_apropos(picker, reference, segments) do
-    query = picker.match_query
+    query = String.trim(picker.match_query)
+    legacy = apropos_legacy_matches(picker, segments)
+    explicit = explicit_apropos_matches(legacy, query)
 
     case Search.query(reference, query, max(length(picker.items), 1)) do
       {:entry, entry} ->
-        filtered =
-          AproposSource.reference_items([entry]) ++ apropos_legacy_matches(picker, segments)
-
-        apropos_results(picker, filtered)
+        apropos_results(picker, AproposSource.reference_items([entry]) ++ legacy)
 
       {:matches, entries} ->
-        filtered =
-          AproposSource.reference_items(entries) ++
-            apropos_legacy_matches(picker, segments)
-
+        supported = AproposSource.reference_items(entries)
+        filtered = if explicit, do: explicit ++ supported, else: supported ++ legacy
         apropos_results(picker, filtered)
 
-      {:unsupported, reason} ->
+      {:unsupported, reason} when is_nil(explicit) ->
         %{picker | query_notice: reason}
-        |> apropos_results(apropos_legacy_matches(picker, segments))
+        |> apropos_results(legacy)
         |> offer_empty(%Empty{title: "No supported operation", why: reason, rows: []})
 
       _miss ->
-        apropos_results(picker, apropos_legacy_matches(picker, segments))
+        apropos_results(picker, explicit || legacy)
     end
   end
+
+  @spec explicit_apropos_matches([Item.t()], String.t()) :: [Item.t()] | nil
+  defp explicit_apropos_matches(legacy, ":" <> _name = query) do
+    case Enum.split_while(legacy, &(not explicit_apropos_command?(&1, query))) do
+      {before, [command | rest]} -> keep_groups_together([command | before ++ rest])
+      {_, []} -> nil
+    end
+  end
+
+  defp explicit_apropos_matches(_legacy, _query), do: nil
+
+  @spec explicit_apropos_command?(Item.t(), String.t()) :: boolean()
+  defp explicit_apropos_command?(%Item{id: {:command, name}}, ":" <> query) when is_atom(name),
+    do: Atom.to_string(name) == query
+
+  defp explicit_apropos_command?(_item, _query), do: false
 
   @spec apropos_legacy_matches(t(), [String.t()]) :: [Item.t()]
   defp apropos_legacy_matches(picker, segments) do
@@ -524,18 +537,18 @@ defmodule MingaEditor.UI.Picker do
     }
   end
 
-  # The native offer follows the selection, so a new query starts at the first ranked operation.
+  # The native offer follows the selection, so start a new query at its first operation or explicit command.
   @spec select_new_apropos_result(t(), String.t()) :: t()
   defp select_new_apropos_result(
-         %__MODULE__{search_mode: {:apropos, _}, filtered: [%Item{id: {:reference, _}} | _]} =
-           picker,
+         %__MODULE__{search_mode: {:apropos, _}, filtered: [first | _]} = picker,
          previous_query
        ) do
     query = String.trim(picker.match_query)
+    preferred? = match?({:reference, _}, first.id) or explicit_apropos_command?(first, query)
 
-    if query == "" or query == String.trim(previous_query),
-      do: picker,
-      else: %{picker | selected: 0}
+    if preferred? and query != "" and query != String.trim(previous_query),
+      do: %{picker | selected: 0},
+      else: picker
   end
 
   defp select_new_apropos_result(picker, _previous_query), do: picker
