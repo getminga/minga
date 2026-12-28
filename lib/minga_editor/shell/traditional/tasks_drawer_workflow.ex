@@ -817,14 +817,8 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   @spec resolve_output_refs(EditorState.t(), Entry.t()) :: EditorState.t()
   defp resolve_output_refs(state, %Entry{} = entry) do
     conversation = Map.get(state.conversations, entry.task_id)
-
-    case TaskOutput.resolve_refs_if_needed(entry, conversation) do
-      {:ok, resolved} ->
-        EditorState.put_task_output_refs(state, entry.pid, entry.task_id, resolved)
-
-      :unchanged ->
-        state
-    end
+    resolved = TaskOutput.resolve_refs(entry, conversation)
+    EditorState.put_task_output_refs(state, entry.pid, entry.task_id, resolved)
   end
 
   @spec show(EditorState.t(), Drawers.view()) :: EditorState.t()

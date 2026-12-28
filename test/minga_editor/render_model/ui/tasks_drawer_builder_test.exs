@@ -838,4 +838,100 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
     {:ok, after_stale} = Tasks.fetch(changed_state.agent_connection.tasks, pid)
     assert after_stale.output_refs == nil
   end
+
+  @tag :tmp_dir
+  test "reopening a task output re-resolves edited source lines so file:line links stay usable",
+       %{tmp_dir: tmp_dir} do
+    alias MingaEditor.Agent.TaskOutput
+    alias MingaEditor.Shell.Traditional.TasksDrawerWorkflow
+    alias MingaEditor.State.Conversation
+
+    file = Path.join(tmp_dir, "edited.ex")
+    File.write!(file, "line1\noriginal line\nline3\n")
+
+    pid_a =
+      spawn(fn ->
+        receive do
+          :stop -> :ok
+        end
+      end)
+
+    pid_b =
+      spawn(fn ->
+        receive do
+          :stop -> :ok
+        end
+      end)
+
+    on_exit(fn -> Enum.each([pid_a, pid_b], &send(&1, :stop)) end)
+
+    conv_a =
+      "task-a"
+      |> Conversation.new(%MingaEditor.Agent.UIState{})
+      |> Conversation.attach(pid_a)
+      |> Map.put(:project_root, tmp_dir)
+
+    conv_b =
+      "task-b"
+      |> Conversation.new(%MingaEditor.Agent.UIState{})
+      |> Conversation.attach(pid_b)
+      |> Map.put(:project_root, tmp_dir)
+
+    state =
+      MingaEditor.RenderPipeline.TestHelpers.base_state()
+      |> MingaEditor.State.follow_agent_task(pid_a, 0, title: "Task A", session_id: "task-a")
+      |> MingaEditor.State.observe_agent_task_event(pid_a, {:error, "edited.ex:2"}, 1)
+      |> MingaEditor.State.follow_agent_task(pid_b, 2, title: "Task B", session_id: "task-b")
+      |> MingaEditor.State.observe_agent_task_event(pid_b, {:error, "no links here"}, 3)
+      |> then(fn st ->
+        %{
+          st
+          | conversations: Map.merge(st.conversations, %{"task-a" => conv_a, "task-b" => conv_b})
+        }
+      end)
+
+    row_ids = TasksDrawerBuilder.row_ids(state.agent_connection.tasks)
+
+    row_a =
+      Enum.find(
+        row_ids,
+        &(TasksDrawerBuilder.entry_for(state.agent_connection.tasks, &1).pid == pid_a)
+      )
+
+    row_b =
+      Enum.find(
+        row_ids,
+        &(TasksDrawerBuilder.entry_for(state.agent_connection.tasks, &1).pid == pid_b)
+      )
+
+    # Open A -> edit file on disk -> back -> open B -> back -> reopen A.
+    opened_a1 =
+      state
+      |> TasksDrawerWorkflow.open()
+      |> TasksDrawerWorkflow.select(row_a)
+      |> TasksDrawerWorkflow.run(:tasks_output)
+
+    {:ok, entry_a1} = Tasks.fetch(opened_a1.agent_connection.tasks, pid_a)
+
+    assert [{"Failure:", []}, {"edited.ex:2", [{"edited.ex", ^file, 2, "original line"}]}] =
+             TaskOutput.rows(entry_a1, conv_a)
+
+    File.write!(file, "line1\nupdated line\nline3\n")
+
+    reopened_a =
+      opened_a1
+      |> TasksDrawerWorkflow.run(:tasks_back)
+      |> TasksDrawerWorkflow.select(row_b)
+      |> TasksDrawerWorkflow.run(:tasks_output)
+      |> TasksDrawerWorkflow.run(:tasks_back)
+      |> TasksDrawerWorkflow.select(row_a)
+      |> TasksDrawerWorkflow.run(:tasks_output)
+
+    {:ok, entry_a2} = Tasks.fetch(reopened_a.agent_connection.tasks, pid_a)
+
+    assert [{"Failure:", []}, {"edited.ex:2", [{"edited.ex", ^file, 2, "updated line"}]}] =
+             TaskOutput.rows(entry_a2, conv_a)
+
+    assert TaskOutput.valid_location?(entry_a2, conv_a, {"edited.ex", file, 2, "updated line"})
+  end
 end
