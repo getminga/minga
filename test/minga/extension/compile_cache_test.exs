@@ -12,6 +12,7 @@ defmodule Minga.Extension.CompileCacheTest do
   alias Minga.Extension.ArtifactGenerationState
   alias Minga.Extension.ArtifactInventory
   alias Minga.Extension.CompileCache
+  alias Minga.Extension.DisposableBeam
   alias Minga.Test.Call
   alias Minga.Test.ProcessTreeSignal
 
@@ -543,6 +544,25 @@ defmodule Minga.Extension.CompileCacheTest do
              )
 
     refute Code.ensure_loaded?(module)
+  end
+
+  test "a quiet disposable worker timeout closes the process tree", %{root: root} do
+    signal = ProcessTreeSignal.open!(root)
+    worker = Path.join(root, "blocked-worker")
+
+    File.write!(worker, """
+    #!/bin/sh
+    #{ProcessTreeSignal.shell_open(signal)}
+    (echo ready >&9; exec sleep 300) &
+    wait
+    """)
+
+    File.chmod!(worker, 0o700)
+
+    assert {:error, :timeout} = DisposableBeam.run(:compiler, %{}, root, 300, executable: worker)
+
+    signal = ProcessTreeSignal.await_line(signal, "ready")
+    assert ProcessTreeSignal.await_closed(signal) == ""
   end
 
   test "compiler output limit kills the standalone BEAM and its descendants and removes temporary artifacts",
