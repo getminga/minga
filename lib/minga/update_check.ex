@@ -322,6 +322,70 @@ defmodule Minga.UpdateCheck do
 
   def package_remove_command(_os, _os_release, _package_kind), do: nil
 
+  @typedoc "Allowlisted OS package managers supported for remote host upgrade templates."
+  @type package_manager :: :dnf | :apt | :pacman | :brew
+
+  @doc """
+  Detects the allowlisted package manager for `os` (`"linux"` or `"macos"`) and parsed `os_release` map/text, or `nil` when unknown.
+  """
+  @spec detect_package_manager(String.t() | :linux | :macos, String.t() | map() | nil) ::
+          package_manager() | nil
+  def detect_package_manager(os, _os_release) when os in ["macos", :macos], do: :brew
+
+  def detect_package_manager(os, os_release) when os in ["linux", :linux] do
+    ids = os_release |> normalize_os_release() |> linux_distro_ids()
+
+    cond do
+      Enum.any?(ids, &(&1 in ["arch", "omarchy", "manjaro", "endeavouros", "cachyos", "garuda"])) ->
+        :pacman
+
+      Enum.any?(ids, &(&1 in ["ubuntu", "debian", "pop", "linuxmint", "neon", "elementary"])) ->
+        :apt
+
+      Enum.any?(ids, &(&1 in ["fedora", "rhel", "centos", "rocky", "almalinux", "nobara"])) ->
+        :dnf
+
+      true ->
+        nil
+    end
+  end
+
+  def detect_package_manager(_os, _os_release), do: nil
+
+  @doc """
+  Returns the client-owned upgrade-and-restart command template for an allowlisted `{package_manager, package_kind}` pair, or `nil`.
+  """
+  @spec remote_package_upgrade_command_for(package_manager() | nil, :desktop | :headless | nil) ::
+          String.t() | nil
+  def remote_package_upgrade_command_for(:dnf, :desktop),
+    do: "sudo dnf upgrade minga && systemctl --user restart minga-headless.service"
+
+  def remote_package_upgrade_command_for(:dnf, :headless),
+    do: "sudo dnf upgrade minga-headless && systemctl --user restart minga-headless.service"
+
+  def remote_package_upgrade_command_for(:apt, :desktop),
+    do:
+      "sudo apt update && sudo apt install minga && systemctl --user restart minga-headless.service"
+
+  def remote_package_upgrade_command_for(:apt, :headless),
+    do:
+      "sudo apt update && sudo apt install minga-headless && systemctl --user restart minga-headless.service"
+
+  def remote_package_upgrade_command_for(:pacman, :desktop),
+    do: "sudo pacman -Syu minga && systemctl --user restart minga-headless.service"
+
+  def remote_package_upgrade_command_for(:pacman, :headless),
+    do: "sudo pacman -Syu minga-headless && systemctl --user restart minga-headless.service"
+
+  def remote_package_upgrade_command_for(:brew, :desktop),
+    do:
+      "brew upgrade --cask minga-mac && launchctl kickstart -k \"gui/$(id -u)/com.minga.headless\""
+
+  def remote_package_upgrade_command_for(:brew, :headless),
+    do: "brew upgrade minga && launchctl kickstart -k \"gui/$(id -u)/com.minga.headless\""
+
+  def remote_package_upgrade_command_for(_pm, _pkg), do: nil
+
   @doc """
   Returns the package-manager upgrade command followed by the remote headless service restart command when a package manager matches.
   """
@@ -331,16 +395,9 @@ defmodule Minga.UpdateCheck do
           :desktop | :headless
         ) :: String.t() | nil
   def remote_package_upgrade_command(os, os_release, package_kind) do
-    case package_upgrade_command(os, os_release, package_kind) do
-      nil ->
-        nil
-
-      cmd when os in ["linux", :linux] ->
-        "#{cmd} && systemctl --user restart minga-headless.service"
-
-      cmd when os in ["macos", :macos] ->
-        "#{cmd} && launchctl kickstart -k \"gui/$(id -u)/com.minga.headless\""
-    end
+    os
+    |> detect_package_manager(os_release)
+    |> remote_package_upgrade_command_for(package_kind)
   end
 
   @doc """

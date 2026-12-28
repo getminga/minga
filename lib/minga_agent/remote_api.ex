@@ -60,7 +60,7 @@ defmodule MingaAgent.RemoteAPI do
           required(:uptime_seconds) => non_neg_integer(),
           optional(:install_kind) => install_kind(),
           optional(:package_kind) => package_kind(),
-          optional(:upgrade_command) => String.t() | nil
+          optional(:package_manager) => UpdateCheck.package_manager() | nil
         }
 
   @typedoc "Public session record returned by the broker."
@@ -113,7 +113,7 @@ defmodule MingaAgent.RemoteAPI do
       uptime_seconds: div(uptime_ms, 1_000),
       install_kind: ownership.install_kind,
       package_kind: ownership.package_kind,
-      upgrade_command: ownership.upgrade_command
+      package_manager: ownership.package_manager
     }
   end
 
@@ -121,7 +121,7 @@ defmodule MingaAgent.RemoteAPI do
   @spec detect_install_ownership(keyword()) :: %{
           install_kind: install_kind(),
           package_kind: package_kind(),
-          upgrade_command: String.t() | nil
+          package_manager: UpdateCheck.package_manager() | nil
         }
   def detect_install_ownership(opts \\ []) do
     root =
@@ -141,15 +141,15 @@ defmodule MingaAgent.RemoteAPI do
       desktop? = Keyword.get_lazy(opts, :gtk_present?, fn -> desktop_package_root?(os, root) end)
       package_kind = if desktop?, do: :desktop, else: :headless
       os_release = Keyword.get_lazy(opts, :os_release, &read_os_release/0)
-      upgrade_command = UpdateCheck.remote_package_upgrade_command(os, os_release, package_kind)
+      package_manager = UpdateCheck.detect_package_manager(os, os_release)
 
       %{
         install_kind: :package_manager,
         package_kind: package_kind,
-        upgrade_command: upgrade_command
+        package_manager: package_manager
       }
     else
-      %{install_kind: :tarball, package_kind: nil, upgrade_command: nil}
+      %{install_kind: :tarball, package_kind: nil, package_manager: nil}
     end
   end
 

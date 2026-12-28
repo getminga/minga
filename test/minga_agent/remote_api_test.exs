@@ -703,7 +703,7 @@ defmodule MingaAgent.RemoteAPITest do
   end
 
   test "detect_install_ownership/1 distinguishes tarball, headless package, and desktop package installs" do
-    assert %{install_kind: :tarball, package_kind: nil, upgrade_command: nil} =
+    assert %{install_kind: :tarball, package_kind: nil, package_manager: nil} =
              RemoteAPI.detect_install_ownership(
                release_root: "/home/alice/.local/share/minga/server/0.5.0",
                os_type: {:unix, :linux}
@@ -712,8 +712,7 @@ defmodule MingaAgent.RemoteAPITest do
     assert %{
              install_kind: :package_manager,
              package_kind: :headless,
-             upgrade_command:
-               "sudo dnf upgrade minga-headless && systemctl --user restart minga-headless.service"
+             package_manager: :dnf
            } =
              RemoteAPI.detect_install_ownership(
                release_root: "/usr/lib/minga",
@@ -725,8 +724,7 @@ defmodule MingaAgent.RemoteAPITest do
     assert %{
              install_kind: :package_manager,
              package_kind: :desktop,
-             upgrade_command:
-               "sudo dnf upgrade minga && systemctl --user restart minga-headless.service"
+             package_manager: :dnf
            } =
              RemoteAPI.detect_install_ownership(
                release_root: "/usr/lib/minga",
@@ -738,8 +736,7 @@ defmodule MingaAgent.RemoteAPITest do
     assert %{
              install_kind: :package_manager,
              package_kind: :headless,
-             upgrade_command:
-               "brew upgrade minga && launchctl kickstart -k \"gui/$(id -u)/com.minga.headless\""
+             package_manager: :brew
            } =
              RemoteAPI.detect_install_ownership(
                release_root: "/opt/homebrew/Cellar/minga/0.5.0/libexec",

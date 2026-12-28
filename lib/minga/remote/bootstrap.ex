@@ -312,12 +312,12 @@ defmodule Minga.Remote.Bootstrap do
 
   @spec validate_setup_ownership(Script.probe_info()) :: :ok | {:error, term()}
   defp validate_setup_ownership(probe) do
-    case Script.install_ownership(probe) do
-      {:package_manager, info} ->
-        {:error, {:package_managed_host, Map.put(info, :operation, :setup)}}
-
-      _other ->
-        :ok
+    if Map.get(probe, :package_installed?, false) or
+         Map.get(probe, :service_target, :none) == :package_manager do
+      info = probe |> Script.package_manager_info() |> Map.put(:operation, :setup)
+      {:error, {:package_managed_host, info}}
+    else
+      :ok
     end
   end
 

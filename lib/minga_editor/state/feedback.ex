@@ -34,7 +34,7 @@ defmodule MingaEditor.State.Feedback do
           required(:lagging?) => boolean(),
           optional(:install_kind) => :tarball | :package_manager,
           optional(:package_kind) => :desktop | :headless | nil,
-          optional(:upgrade_command) => String.t() | nil
+          optional(:package_manager) => UpdateCheck.package_manager() | nil
         }
 
   @type t :: %__MODULE__{
@@ -270,8 +270,8 @@ defmodule MingaEditor.State.Feedback do
       when is_binary(server_name) and is_binary(remote_version) and is_binary(local_version) and
              is_integer(active_tasks) and active_tasks >= 0 do
     install_kind = Keyword.get(opts, :install_kind)
-    package_kind = Keyword.get(opts, :package_kind)
-    upgrade_command = Keyword.get(opts, :upgrade_command)
+    package_kind = allowlisted_package_kind(Keyword.get(opts, :package_kind))
+    package_manager = allowlisted_package_manager(Keyword.get(opts, :package_manager))
 
     feedback =
       feedback
@@ -280,7 +280,7 @@ defmodule MingaEditor.State.Feedback do
         server_name,
         install_kind,
         package_kind,
-        upgrade_command
+        package_manager
       )
 
     if remote_version == local_version do
@@ -297,7 +297,7 @@ defmodule MingaEditor.State.Feedback do
         }
         |> maybe_put(:install_kind, install_kind)
         |> maybe_put(:package_kind, package_kind)
-        |> maybe_put(:upgrade_command, upgrade_command)
+        |> maybe_put(:package_manager, package_manager)
 
       %{feedback | remote_versions: Map.put(feedback.remote_versions, server_name, info)}
     end
@@ -308,32 +308,36 @@ defmodule MingaEditor.State.Feedback do
           String.t(),
           :tarball | :package_manager | nil,
           :desktop | :headless | nil,
-          String.t() | nil
+          UpdateCheck.package_manager() | nil
         ) :: t()
   defp update_package_managed_from_status(
          feedback,
          server_name,
          :package_manager,
          package_kind,
-         upgrade_command
+         package_manager
        ) do
-    pkg = if package_kind == :desktop, do: :desktop, else: :headless
+    pkg = package_kind || :headless
 
-    cmd =
-      if is_binary(upgrade_command) and upgrade_command != "" do
-        upgrade_command
-      else
-        "Update #{if(pkg == :desktop, do: "minga", else: "minga-headless")} via your package manager and restart minga-headless.service"
-      end
+    # Always synthesize the command locally from allowlisted metadata; never trust command strings from a remote daemon.
+    cmd = UpdateCheck.remote_package_upgrade_command_for(package_manager, pkg) || ""
 
     report_remote_package_managed(feedback, server_name, %{package: pkg, command: cmd})
   end
 
-  defp update_package_managed_from_status(feedback, server_name, :tarball, _pkg, _cmd),
+  defp update_package_managed_from_status(feedback, server_name, :tarball, _pkg, _pm),
     do: clear_remote_package_managed(feedback, server_name)
 
-  defp update_package_managed_from_status(feedback, _server_name, _kind, _pkg, _cmd),
+  defp update_package_managed_from_status(feedback, _server_name, _kind, _pkg, _pm),
     do: feedback
+
+  @spec allowlisted_package_kind(term()) :: :desktop | :headless | nil
+  defp allowlisted_package_kind(kind) when kind in [:desktop, :headless], do: kind
+  defp allowlisted_package_kind(_other), do: nil
+
+  @spec allowlisted_package_manager(term()) :: UpdateCheck.package_manager() | nil
+  defp allowlisted_package_manager(pm) when pm in [:dnf, :apt, :pacman, :brew], do: pm
+  defp allowlisted_package_manager(_other), do: nil
 
   @spec maybe_put(map(), atom(), term()) :: map()
   defp maybe_put(map, _key, nil), do: map

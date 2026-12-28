@@ -181,6 +181,45 @@ defmodule Minga.Remote.ScriptTest do
       assert macos_probe.service_exec == "/opt/homebrew/Cellar/minga/0.5.0/bin/minga"
       assert macos_probe.service_target == :package_manager
       assert macos_probe.package_installed?
+      refute macos_probe.gtk_installed?
+
+      assert {:package_manager,
+              %{
+                package: :headless,
+                command:
+                  "brew upgrade minga && launchctl kickstart -k \"gui/$(id -u)/com.minga.headless\""
+              }} = Script.install_ownership(macos_probe)
+
+      # Verify Linux probe prefers systemd effective ExecStart over the base unit file (drop-in override).
+      bin_dir = Path.join(dir, "bin")
+      File.mkdir_p!(bin_dir)
+      fake_systemctl = Path.join(bin_dir, "systemctl")
+
+      File.write!(fake_systemctl, """
+      #!/bin/sh
+      printf '{ path=/usr/bin/minga ; argv[]=/usr/bin/minga --headless ; }\\n'
+      """)
+
+      File.chmod!(fake_systemctl, 0o755)
+
+      File.write!(unit_path, """
+      [Service]
+      ExecStart=#{dir}/.local/share/minga/server/current/launchers/minga --headless
+      """)
+
+      {dropin_out, 0} =
+        System.cmd("sh", ["-c", linux_script],
+          env: [
+            {"HOME", dir},
+            {"XDG_CONFIG_HOME", Path.join(dir, ".config")},
+            {"PATH", "#{bin_dir}:#{System.get_env("PATH")}"}
+          ],
+          stderr_to_stdout: true
+        )
+
+      assert {:ok, dropin_probe} = Script.parse_probe_output(dropin_out)
+      assert dropin_probe.service_exec == "/usr/bin/minga"
+      assert dropin_probe.service_target == :package_manager
     end
   end
 

@@ -27,8 +27,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawerTest do
     |> Feedback.report_remote_version("devbox", "0.4.2", "0.5.0", 1,
       install_kind: :package_manager,
       package_kind: :headless,
-      upgrade_command:
-        "sudo dnf upgrade minga-headless && systemctl --user restart minga-headless.service"
+      package_manager: :dnf
     )
     |> Feedback.report_remote_version("studio", "0.5.0", "0.5.0", 2)
   end

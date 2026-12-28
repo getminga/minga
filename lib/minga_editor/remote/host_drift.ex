@@ -55,7 +55,7 @@ defmodule MingaEditor.Remote.HostDrift do
     status_opts = [
       install_kind: Map.get(status_info, :install_kind),
       package_kind: Map.get(status_info, :package_kind),
-      upgrade_command: Map.get(status_info, :upgrade_command)
+      package_manager: Map.get(status_info, :package_manager)
     ]
 
     if is_binary(remote_version) and remote_version != "" do

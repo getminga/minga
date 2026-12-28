@@ -249,7 +249,7 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
           package_kind
         ),
       meta: meta,
-      actions: row_actions(status, connected?, package_managed?)
+      actions: row_actions(status, connected?, package_managed?, upgrade_command)
     }
   end
 
@@ -310,20 +310,26 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
     |> Enum.join(" · ")
   end
 
-  @spec row_actions(host_status(), boolean(), boolean()) :: [{String.t(), String.t()}]
-  defp row_actions(:upgrading, connected?, _pkg?) do
+  @spec row_actions(host_status(), boolean(), boolean(), String.t() | nil) ::
+          [{String.t(), String.t()}]
+  defp row_actions(:upgrading, connected?, _pkg?, _cmd) do
     if connected?, do: [{"Messages", "open_messages"}], else: []
   end
 
-  defp row_actions(status, connected?, true) when status in [:upgrade_required, :lagging] do
-    base = [{"Copy cmd", "copy_upgrade_cmd"}]
+  defp row_actions(status, connected?, true, upgrade_command)
+       when status in [:upgrade_required, :lagging] do
+    base =
+      if is_binary(upgrade_command) and upgrade_command != "",
+        do: [{"Copy cmd", "copy_upgrade_cmd"}],
+        else: []
 
     if connected?,
       do: base ++ [{"Messages", "open_messages"}, {"Start Agent", "start_agent"}],
       else: base
   end
 
-  defp row_actions(status, connected?, false) when status in [:upgrade_required, :lagging] do
+  defp row_actions(status, connected?, false, _cmd)
+       when status in [:upgrade_required, :lagging] do
     base = [{"Upgrade", "upgrade_host"}]
 
     if connected?,
@@ -331,11 +337,11 @@ defmodule MingaEditor.Shell.Traditional.HostsDrawer do
       else: base
   end
 
-  defp row_actions(:connected, true, _pkg?) do
+  defp row_actions(:connected, true, _pkg?, _cmd) do
     [{"Messages", "open_messages"}, {"Start Agent", "start_agent"}]
   end
 
-  defp row_actions(_status, _connected?, _pkg?), do: []
+  defp row_actions(_status, _connected?, _pkg?, _cmd), do: []
 
   @spec apply_filters([row_entry()], filter(), String.t()) :: [row_entry()]
   defp apply_filters(rows, filter, query) do

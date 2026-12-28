@@ -445,6 +445,21 @@ defmodule Minga.Remote.SetupUpgradeTest do
 
       assert Bootstrap.format_package_managed_error(headless_info) =~
                "sudo dnf remove minga-headless"
+
+      # Even when service_exec is a wrapper like /usr/bin/env (classified as :custom),
+      # setup must still fail closed whenever package_installed=1.
+      wrapper_probe =
+        String.replace(desktop_probe, "service_exec=/usr/bin/minga", "service_exec=/usr/bin/env")
+        |> String.replace("service_target=package_manager", "service_target=custom")
+
+      assert {:error, {:package_managed_host, wrapper_info}} =
+               Bootstrap.setup("alice@devbox",
+                 config_path: config_path,
+                 ssh_fun: ssh_for.(wrapper_probe)
+               )
+
+      assert wrapper_info.package == :desktop
+      assert wrapper_info.operation == :setup
     end
   end
 end

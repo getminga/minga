@@ -120,14 +120,22 @@ defmodule Minga.Remote.Script do
     os_id=""
     os_id_like=""
     if [ "$os" = "linux" ]; then
-      unit_path="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/minga-headless.service"
-      if [ -f "$unit_path" ]; then
-        raw_exec=$(awk -F= '/^ExecStart=/ {sub(/^ExecStart=/, ""); print; exit}' "$unit_path" 2>/dev/null || true)
-        raw_exec=$(printf '%s' "$raw_exec" | sed 's/^[-@+!:[:space:]]*//')
-        case "$raw_exec" in
-          '"'*) service_exec=$(printf '%s' "$raw_exec" | sed 's/^"//; s/".*//') ;;
-          *) service_exec=$(printf '%s' "$raw_exec" | awk '{print $1}') ;;
-        esac
+      if command -v systemctl >/dev/null 2>&1; then
+        effective_exec=$(systemctl --user show -p ExecStart --value minga-headless.service 2>/dev/null || true)
+        if [ -n "$effective_exec" ]; then
+          service_exec=$(printf '%s' "$effective_exec" | awk '{for (i=1; i<=NF; i++) {if ($i ~ /^path=/) {s=substr($i, 6); sub(/;$/, "", s); print s; exit}}}')
+        fi
+      fi
+      if [ -z "$service_exec" ]; then
+        unit_path="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/minga-headless.service"
+        if [ -f "$unit_path" ]; then
+          raw_exec=$(awk -F= '/^ExecStart=/ {sub(/^ExecStart=/, ""); print; exit}' "$unit_path" 2>/dev/null || true)
+          raw_exec=$(printf '%s' "$raw_exec" | sed 's/^[-@+!:[:space:]]*//')
+          case "$raw_exec" in
+            '"'*) service_exec=$(printf '%s' "$raw_exec" | sed 's/^"//; s/".*//') ;;
+            *) service_exec=$(printf '%s' "$raw_exec" | awk '{print $1}') ;;
+          esac
+        fi
       fi
       if [ -d /usr/lib/minga ]; then
         package_installed="1"
@@ -162,12 +170,6 @@ defmodule Minga.Remote.Script do
       if [ -f "$plist_path" ]; then
         service_exec=$(awk 'index($0, "<key>ProgramArguments</key>"){f=1; next} f && index($0, "<string>"){s=$0; sub(/^.*<string>/, "", s); p=index(s, "</string>"); if (p > 0) s=substr(s, 1, p-1); print s; exit}' "$plist_path" 2>/dev/null || true)
       fi
-      if [ -d /Applications/Minga.app ]; then
-        package_installed="1"
-        gtk_installed="1"
-      elif [ -d /opt/homebrew/Cellar/minga ] || [ -d /usr/local/Cellar/minga ]; then
-        package_installed="1"
-      fi
     fi
     if [ -n "$service_exec" ]; then
       case "$service_exec" in
@@ -178,10 +180,25 @@ defmodule Minga.Remote.Script do
         *) service_target="custom" ;;
       esac
     fi
-    if [ "$os" = "macos" ] && [ "$service_target" = "package_manager" ]; then
-      package_installed="1"
+    if [ "$os" = "macos" ]; then
       case "$service_exec" in
-        /Applications/Minga.app/*) gtk_installed="1" ;;
+        /Applications/Minga.app/*)
+          package_installed="1"
+          gtk_installed="1"
+          ;;
+        /opt/homebrew/*|/usr/local/Cellar/*|/usr/local/bin/minga)
+          package_installed="1"
+          gtk_installed="0"
+          ;;
+        *)
+          if [ -d /Applications/Minga.app ]; then
+            package_installed="1"
+            gtk_installed="1"
+          elif [ -d /opt/homebrew/Cellar/minga ] || [ -d /usr/local/Cellar/minga ]; then
+            package_installed="1"
+            gtk_installed="0"
+          fi
+          ;;
       esac
     fi
     printf 'os=%s\\narch=%s\\nlibc=%s\\nprivate_ip=%s\\nhome=%s\\ndata_dir=%s\\nconfig_dir=%s\\nstate_dir=%s\\nservice_exec=%s\\nservice_target=%s\\npackage_installed=%s\\ngtk_installed=%s\\nos_id=%s\\nos_id_like=%s\\n' \\
@@ -255,8 +272,9 @@ defmodule Minga.Remote.Script do
     end
   end
 
+  @doc false
   @spec package_manager_info(probe_info()) :: package_manager_info()
-  defp package_manager_info(probe) do
+  def package_manager_info(probe) do
     os = Map.get(probe, :os, "linux")
     package_kind = if Map.get(probe, :gtk_installed?, false), do: :desktop, else: :headless
 

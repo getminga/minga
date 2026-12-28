@@ -468,7 +468,17 @@ defmodule MingaEditor.Handlers.Notifications do
              }
            ]}
 
-        _tarball ->
+        %{} ->
+          {"Running #{remote_version} (local is #{local_version}). Upgrade via your OS package manager and restart the headless service.",
+           [
+             %{
+               id: "open_remote_hosts",
+               label: "Open Hosts",
+               dispatch: {:command, :remote_hosts}
+             }
+           ]}
+
+        nil ->
           {"Running #{remote_version} (local is #{local_version}).",
            [
              %{
