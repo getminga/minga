@@ -450,8 +450,12 @@ defmodule MingaEditor.Agent.PromptInputTest do
 
   describe "editing an attached image marker" do
     setup tags do
-      {state, regular} = prompt_state("")
+      {state, regular} = prompt_state("", rendering: :disabled)
       ui = state.workspace.agent_ui
+
+      assert {:ok, :none} =
+               Minga.Buffer.Process.set_option(ui.panel.prompt_buffer, :clipboard, :none)
+
       {[id], ui} = UIState.reserve_draft_images(ui, 1)
       {:ok, token} = Reference.token("fixture-agent", String.duplicate("a", 32))
 
@@ -590,10 +594,49 @@ defmodule MingaEditor.Agent.PromptInputTest do
       assert composer_text(moved) == "ab cd" <> marker <> " "
     end
 
+    @tag marker_prefix: "ab cd"
+    test "Shift-click inside a capsule selects to its edge without splitting the marker", %{
+      state: state,
+      marker: marker
+    } do
+      {state, _output, model, _lease, _registry} = present(state, 60, 71)
+      [row | _] = model.rows
+      [object] = row.inline_objects
+
+      # The text before and inside the capsule label is ASCII, so columns equal UTF-16 offsets.
+      first = event(model, 0, row.row_id, 0)
+      inside = event(model, 0, row.row_id, object.start_col + 4)
+      shifted = %{inside | mods: Protocol.mod_shift()}
+
+      selected = state |> click_presented_text(first) |> click_presented_text(shifted)
+
+      assert Minga.Editing.mode(selected) == :visual
+      assert composer_cursor(selected) in [{0, 5}, {0, 5 + byte_size(marker)}]
+
+      assert {:noreply, deleted} =
+               MingaEditor.handle_info({:minga_input, {:key_press, ?d, 0}}, selected)
+
+      remaining = composer_text(deleted)
+      assert String.valid?(remaining)
+      assert remaining in [" ", marker <> " "]
+    end
+
     test "prompt history stores the label instead of the marker", %{state: state} do
       ui = PromptBuffer.save_to_history(state.workspace.agent_ui)
       assert ui.panel.prompt_history == ["ab[Image 1] "]
     end
+  end
+
+  defp click_presented_text(state, press) do
+    assert {:noreply, pressed} =
+             MingaEditor.handle_info({:minga_input, {:editor_text_event, press}}, state)
+
+    release = %{press | event_type: :release}
+
+    assert {:noreply, released} =
+             MingaEditor.handle_info({:minga_input, {:editor_text_event, release}}, pressed)
+
+    released
   end
 
   defp panel_keys(state, keys) do
