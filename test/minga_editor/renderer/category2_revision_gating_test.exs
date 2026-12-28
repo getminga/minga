@@ -1076,5 +1076,75 @@ defmodule MingaEditor.Renderer.Category2RevisionGatingTest do
       assert MingaEditor.Extension.Sidebar.chrome_key(entry_a) ==
                MingaEditor.Extension.Sidebar.chrome_key(entry_b)
     end
+
+    @tag :tmp_dir
+    test "Find File previews unsaved buffer edits for ordinary results and disk text for conversation-origin results",
+         %{tmp_dir: dir} do
+      file = Path.join(dir, "dirty.txt")
+      File.write!(file, "saved disk text")
+      buf = start_supervised!({Minga.Buffer, file_path: file})
+      :ok = Minga.Buffer.replace_content(buf, "unsaved buffer text")
+
+      {:ok, root} = Minga.Project.Root.directory(dir)
+      {:ok, candidate} = MingaEditor.UI.Picker.ProjectFileCandidate.new(root, "dirty.txt")
+      {:ok, disk_lines} = MingaEditor.UI.Picker.FilePreview.read(file)
+
+      build_ctx = fn item, buf_ver ->
+        picker = %MingaEditor.UI.Picker{
+          title: "Files",
+          items: [item],
+          filtered: [item],
+          selected: 0
+        }
+
+        ps = %MingaEditor.State.Picker{
+          picker: picker,
+          source: MingaEditor.UI.Picker.FileSource,
+          load_status: :ready,
+          file_preview: {:resolved, candidate, disk_lines}
+        }
+
+        state = TestHelpers.base_state(port_manager: nil)
+        ws = %{state.workspace | buffers: %{state.workspace.buffers | list: [buf]}}
+        %TraditionalState{} = shell = state.shell_runtime.state
+
+        shell =
+          TraditionalState.open_modal(
+            shell,
+            {:picker, %MingaEditor.State.ModalOverlay.Picker{picker_ui: ps}},
+            nil
+          )
+
+        state = %{
+          state
+          | workspace: ws,
+            shell_runtime: %{state.shell_runtime | state: shell}
+        }
+
+        input = Input.from_editor_state(state)
+        input = %{input | intent: %{input.intent | buffer_versions: %{buf => buf_ver}}}
+        MingaEditor.Frontend.Emit.Context.from_input(input)
+      end
+
+      ordinary_item = %MingaEditor.UI.Picker.Item{id: candidate, label: "dirty.txt", meta: %{}}
+      ctx1 = build_ctx.(ordinary_item, 1)
+      ctx2 = build_ctx.(ordinary_item, 2)
+      fg = ctx1.intent.frame.theme.editor.fg
+      model = MingaEditor.RenderModel.UI.PickerBuilder.build(ctx1)
+      assert model.preview_lines == [[{"unsaved buffer text", fg, false}]]
+
+      assert MingaEditor.RenderModel.UI.PickerBuilder.dep_key(ctx2) !=
+               MingaEditor.RenderModel.UI.PickerBuilder.dep_key(ctx1)
+
+      conv_item = %MingaEditor.UI.Picker.Item{
+        id: candidate,
+        label: "dirty.txt",
+        meta: %{conversation_origin: :active_chat}
+      }
+
+      conv_ctx = build_ctx.(conv_item, 1)
+      conv_model = MingaEditor.RenderModel.UI.PickerBuilder.build(conv_ctx)
+      assert conv_model.preview_lines == [[{"saved disk text", fg, false}]]
+    end
   end
 end
