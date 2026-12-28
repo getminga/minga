@@ -108,12 +108,6 @@ defmodule Minga.Extension.Editor do
   @doc """
   Declares an editor command this extension provides.
 
-  In your extension module, add `use Minga.Extension.Editor` to import the macro. The framework registers declared commands when the extension loads. Minga can start an already admitted lazy extension in the current session using the code admitted at startup.
-
-  The required `:execute` option takes a `{module, function}` pair. The function receives editor state and returns the updated state. Set `requires_buffer: true` to skip the command if no buffer is active. The default is `false`.
-
-  Set literal `agent_help: true` to share the literal command name and a short public description with a model provider through the attached editor's Help. The answer can include the generic extension origin, keys and dispatch eligibility. The lookup reads the admitted declaration, including for lazy extensions, without running its callback or activating it. Names must use lowercase letters, digits and underscores, and descriptions must fit in 160 bytes of plain text.
-
   ## Declare an extension command
 
   ```elixir
@@ -121,6 +115,12 @@ defmodule Minga.Extension.Editor do
     execute: {MingaOrg.Todo, :cycle},
     requires_buffer: true
   ```
+
+  In your extension module, add `use Minga.Extension.Editor` to import the macro. The framework registers declared commands when the extension loads. Minga can start an already admitted lazy extension in the current session using the code admitted at startup.
+
+  The required `:execute` option takes a `{module, function}` pair. The function receives editor state and returns the updated state. Set `requires_buffer: true` to skip the command if no buffer is active. The default is `false`.
+
+  Set literal `agent_help: true` to share the literal command name and a short public description with a model provider through the attached editor's Help. The answer can include the generic extension origin, keys and dispatch eligibility. The lookup reads the admitted declaration, including for lazy extensions, without running its callback or activating it. Names must use lowercase letters, digits and underscores, and descriptions must fit in 160 bytes of plain text.
   """
   @doc minga_help: :extension,
        minga_search: ["add an editor action in an extension", "register an extension command"],
