@@ -2492,41 +2492,25 @@ defmodule MingaAgent.SessionStoreTest do
         store_output(store, "candidate", "committed despite actor exit", "text/plain")
 
       config_dir = Path.join(dir, "config")
-      parent = self()
+      witness = make_ref()
 
       fault = fn
         :before_session_snapshot_rename ->
-          send(parent, {:candidate_pinned, self()})
-
-          receive do
-            :resume_snapshot -> :ok
-          end
+          assert :ok = DynamicSupervisor.terminate_child(runtime.store_supervisor, store)
+          send(self(), {witness, :actor_stopped})
+          :ok
 
         _point ->
           :ok
       end
 
-      writer =
-        Task.async(fn ->
-          SessionStore.save(data_with_output(id, output, Continuation.new()), config_dir,
-            artifact_runtime: runtime,
-            fault_injector: fault
-          )
-        end)
+      assert :ok =
+               SessionStore.save(data_with_output(id, output, Continuation.new()), config_dir,
+                 artifact_runtime: runtime,
+                 fault_injector: fault
+               )
 
-      # The test timeout bounds this handshake; pinning has no one-second latency contract.
-      writer_pid =
-        receive do
-          {:candidate_pinned, writer_pid} ->
-            writer_pid
-
-          {ref, result} when ref == writer.ref ->
-            flunk("snapshot writer returned before candidate pinning: #{inspect(result)}")
-        end
-
-      assert :ok = DynamicSupervisor.terminate_child(runtime.store_supervisor, store)
-      send(writer_pid, :resume_snapshot)
-      assert :ok = Task.await(writer, wait_timeout())
+      assert_received {^witness, :actor_stopped}
       assert {:ok, loaded} = SessionStore.load(id, config_dir, artifact_runtime: runtime)
       assert [{:tool_call, %ToolCall{output: ^output}}] = loaded.messages
       {:ok, reopened} = ArtifactStores.ensure_record(id, runtime)
@@ -2739,28 +2723,25 @@ defmodule MingaAgent.SessionStoreTest do
             flunk("snapshot writer returned before candidate pinning: #{inspect(result)}")
         end
 
-      reader =
-        Task.async(fn ->
-          send(owner, :reader_started)
-          SessionStore.load(id, Path.join(config_dir, "."), artifact_runtime: runtime)
-        end)
-
-      # The reader is linked, so its crash ends the test; a start has no one-second latency contract either.
-      receive do
-        :reader_started ->
-          :ok
-
-        {ref, result} when ref == reader.ref ->
-          flunk("snapshot reader returned before the writer resumed: #{inspect(result)}")
-      end
-
       assert :ok =
                SessionStore.save(sample_data(id), Path.join(dir, "independent-config"),
                  artifact_runtime: independent_runtime
                )
 
-      assert Task.yield(reader, 0) == nil
       assert {:ok, 0} = ArtifactStore.cleanup_unreferenced(store)
+
+      reader =
+        Task.async(fn ->
+          receive do
+            :read -> SessionStore.load(id, Path.join(config_dir, "."), artifact_runtime: runtime)
+          end
+        end)
+
+      assert_record_lock_denied(
+        reader,
+        Path.join(SessionStore.sessions_dir(config_dir), "#{id}.json")
+      )
+
       send(writer_pid, :resume_snapshot)
 
       # Both tasks finish with durable disk work.
@@ -2851,6 +2832,33 @@ defmodule MingaAgent.SessionStoreTest do
                SessionStore.load(session_id, config_dir, artifact_runtime: runtime)
 
       assert %{namespaces: 0, artifacts: 0} = ArtifactQuota.usage(runtime.quota)
+    end
+  end
+
+  defp assert_record_lock_denied(%Task{pid: pid, ref: ref}, path) do
+    trace = :trace.session_create(__MODULE__, self(), [])
+    mfa = {:global, :set_lock_on_nodes, 2}
+    lock_args = [{{SessionStore, path}, pid}, [node()]]
+
+    try do
+      # A started task may not have reached the lock yet. Observe its exact failed acquisition instead.
+      1 = :trace.function(trace, mfa, [{lock_args, [], [{:return_trace}]}], [:local])
+      1 = :trace.process(trace, pid, true, [:call])
+      send(pid, :read)
+
+      receive do
+        {:trace, ^pid, :return_from, ^mfa, false} ->
+          :ok
+
+        {^ref, result} ->
+          flunk(
+            "snapshot reader finished before the writer released its lock: #{inspect(result)}"
+          )
+      after
+        wait_timeout() -> flunk("snapshot reader never contended for #{path}")
+      end
+    after
+      :trace.session_destroy(trace)
     end
   end
 
