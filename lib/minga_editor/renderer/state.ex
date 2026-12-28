@@ -24,6 +24,7 @@ defmodule MingaEditor.Renderer.State do
   alias MingaEditor.Renderer.RejectionState
   alias MingaEditor.Renderer.ObservedBuffers
   alias MingaEditor.Renderer.ResidentWindowState
+  alias MingaEditor.Renderer.SurfaceCache
   alias MingaEditor.Renderer.TextPresentations
   alias MingaEditor.Renderer.WindowCache
   alias MingaEditor.Renderer.TextInteractionIndex.Reader
@@ -55,6 +56,7 @@ defmodule MingaEditor.Renderer.State do
           ack_timeout_ms: pos_integer(),
           font_registry: FontRegistry.t(),
           caches: Caches.t(),
+          surface_cache: SurfaceCache.t(),
           resident_windows: %{optional(Window.id()) => ResidentWindowState.t()},
           text_presentations: TextPresentations.t(),
           observed_buffers: ObservedBuffers.t(),
@@ -77,6 +79,7 @@ defmodule MingaEditor.Renderer.State do
             ack_timeout_ms: 2_000,
             font_registry: FontRegistry.new(),
             caches: Caches.new(),
+            surface_cache: SurfaceCache.new(),
             resident_windows: %{},
             text_presentations: nil,
             observed_buffers: ObservedBuffers.new(),

@@ -69,6 +69,60 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   @max_view_lines 5_000
   @max_line_bytes 16_384
 
+  @doc "Builds the Tasks drawer from a compact `FrameIntent` slice."
+  @spec build_from_slice(map() | nil, non_neg_integer() | nil) :: TasksDrawer.t()
+  def build_from_slice(nil, _second_bucket), do: TasksDrawer.hidden()
+
+  def build_from_slice(
+        %{
+          tasks: tasks,
+          drawers: drawers,
+          now_ms: now_ms,
+          focused?: focused?,
+          covered_title: covered_title,
+          conversations: conversations,
+          width: width,
+          retryable_starts: retryable_starts
+        },
+        second_bucket
+      ) do
+    effective_now = if is_integer(second_bucket), do: second_bucket * 1_000, else: now_ms
+
+    build(tasks, drawers, effective_now, focused?, covered_title,
+      conversations: conversations,
+      width: width,
+      retryable_starts: retryable_starts
+    )
+  end
+
+  @doc "Computes a compact dependency key for `TasksDrawer` from a `FrameIntent` slice."
+  @spec slice_dep_key(map() | nil, non_neg_integer() | nil) :: term()
+  def slice_dep_key(nil, _second_bucket), do: :hidden
+
+  def slice_dep_key(
+        %{
+          tasks: tasks,
+          drawers: drawers,
+          focused?: focused?,
+          covered_title: covered_title,
+          width: width,
+          retryable_starts: retryable_starts,
+          ticking?: ticking?
+        },
+        second_bucket
+      ) do
+    {
+      :tasks_drawer,
+      focused?,
+      covered_title,
+      width,
+      retryable_starts,
+      if(ticking?, do: second_bucket, else: nil),
+      drawers,
+      tasks
+    }
+  end
+
   @doc "Builds the drawer using the editor's current tasks, conversations and refused starts."
   @spec build_for_editor(EditorState.t(), boolean()) :: TasksDrawer.t()
   def build_for_editor(

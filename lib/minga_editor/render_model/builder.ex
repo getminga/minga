@@ -12,18 +12,29 @@ defmodule MingaEditor.RenderModel.Builder do
 
   @spec build(ComposedFrame.t(), Context.t(), Chrome.t() | nil) :: RenderModel.t()
   def build(%ComposedFrame{} = frame, %Context{} = ctx, chrome \\ nil) do
+    {model, _cache} = build_cached(frame, ctx, chrome)
+    model
+  end
+
+  @doc "Builds the top-level `Minga.RenderModel`, returning the updated `SurfaceCache`."
+  @spec build_cached(ComposedFrame.t(), Context.t(), Chrome.t() | nil) ::
+          {RenderModel.t(), MingaEditor.Renderer.SurfaceCache.t()}
+  def build_cached(%ComposedFrame{} = frame, %Context{} = ctx, chrome \\ nil) do
     status_bar_data = chrome && chrome.status_bar_data
     minibuffer_data = chrome && chrome.minibuffer_data
 
-    ui = UIBuilder.build_ui(ctx, status_bar_data, minibuffer_data)
+    {ui, surface_cache} = UIBuilder.build_ui_cached(ctx, status_bar_data, minibuffer_data)
 
-    RenderModel.new(
-      frame.windows,
-      ui,
-      frame.cursor,
-      ctx.title,
-      ctx.intent.frame.theme.editor.bg
-    )
+    model =
+      RenderModel.new(
+        frame.windows,
+        ui,
+        frame.cursor,
+        ctx.title,
+        ctx.intent.frame.theme.editor.bg
+      )
+
+    {model, surface_cache}
   end
 
   @doc "Builds a render model with window content and frame side-channel fields only."

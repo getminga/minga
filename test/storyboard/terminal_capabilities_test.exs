@@ -31,8 +31,8 @@ defmodule Minga.Storyboard.TerminalCapabilitiesTest do
         generation = state.workspace.windows.map[window].accessibility_generation
         session = Session.click(session, {:gui_action, {:focus_window, window, generation}})
 
-        assert %{focused: false, title: "Messages", offer: offer} =
-                 Session.model(session).ui.output_drawer
+        assert %{focused?: false, title: "Messages", offer: offer} =
+                 Model.output_drawer(Session.model(session))
 
         assert offer > 0
         drawer = drawer_state(session)
@@ -86,8 +86,16 @@ defmodule Minga.Storyboard.TerminalCapabilitiesTest do
 
   @spec drawer_state(Session.t()) :: map()
   defp drawer_state(session) do
-    Session.model(session).ui.output_drawer
-    |> Map.take([:title, :stream_instance, :selected_id, :query, :follow, :focused])
+    list = Model.output_drawer(Session.model(session))
+    {:output, source} = list.rows
+
+    %{
+      title: list.title,
+      filter_key: source.filter_key,
+      selected_id: list.selected_id,
+      flags: list.flags,
+      focused?: list.focused?
+    }
   end
 
   @spec assert_report(Session.t(), Entry.t(), pid(), non_neg_integer()) :: pid()

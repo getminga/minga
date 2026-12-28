@@ -1625,6 +1625,7 @@ defmodule Minga.Buffer do
   @doc "Human-readable display name (file basename or buffer name)."
   @spec display_name(t()) :: String.t()
   defdelegate display_name(server), to: BufferProcess
+  defdelegate status_bar_snapshot(server), to: BufferProcess
 
   @doc "Whether the buffer has unsaved changes."
   @spec dirty?(t()) :: boolean()

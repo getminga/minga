@@ -1116,6 +1116,39 @@ defmodule MingaEditor.State.FileTree do
 
   defp git_watch_ref_for_root(%__MODULE__{}, _root), do: make_ref()
 
+  @doc "Returns a compact revision key for `FileTree` chrome and dedup comparisons without hashing row lists."
+  @spec chrome_key(t()) :: tuple()
+  def chrome_key(%__MODULE__{} = ft) do
+    tree_key =
+      case tree(ft) do
+        %FileTree{
+          root: root,
+          width: width,
+          cursor: cursor,
+          entries: entries,
+          expanded: expanded,
+          git_status: git_status
+        } ->
+          {root, width, cursor, is_list(entries) && length(entries), MapSet.size(expanded),
+           map_size(git_status)}
+
+        nil ->
+          nil
+      end
+
+    interaction_key =
+      case ft.interaction do
+        {:editing, %{token: token, text: text, type: type, index: index}} ->
+          {:editing, token, type, index, text}
+
+        other ->
+          other
+      end
+
+    {status(ft), ft.project_root, ft.visibility, interaction_key, ft.presentation_generation,
+     ft.git_status_version, ft.admitted_git_status_version, ft.empty_selected, tree_key}
+  end
+
   @spec format_error_reason(term()) :: String.t()
   defp format_error_reason(reason) when is_atom(reason),
     do: :file.format_error(reason) |> to_string()

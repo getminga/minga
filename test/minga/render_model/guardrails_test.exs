@@ -67,7 +67,23 @@ defmodule Minga.RenderModel.GuardrailsTest do
   }
 
   # Add each Category 2 surface atom here as it moves to revision-gated dedup to forbid keeping last_*_fp.
-  @revision_gated_category2_surfaces MapSet.new([])
+  @revision_gated_category2_surfaces MapSet.new([
+                                       :file_tree,
+                                       :picker,
+                                       :empty_state,
+                                       :tasks_drawer,
+                                       :sessions_sidebar,
+                                       :structured_lists,
+                                       :diagnostics,
+                                       :quickfix,
+                                       :output,
+                                       :install_output,
+                                       :extensions,
+                                       :tools,
+                                       :observatory,
+                                       :edit_timeline,
+                                       :extension_sidebars
+                                     ])
 
   @skip_local_forms MapSet.new([
                       :|>,

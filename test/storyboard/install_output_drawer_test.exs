@@ -3,9 +3,7 @@ defmodule Minga.Storyboard.InstallOutputDrawerTest do
 
   import Minga.Test.Storyboard.Assertions
 
-  alias Minga.Test.Storyboard.Explorer
-  alias Minga.Test.Storyboard.Registry
-  alias Minga.Test.Storyboard.Session
+  alias Minga.Test.Storyboard.{Explorer, Model, Registry, Session}
 
   @moduletag :storyboard
   @id "settings.extensions.install_output"
@@ -15,17 +13,23 @@ defmodule Minga.Storyboard.InstallOutputDrawerTest do
     entry = Registry.fetch!(@id)
 
     Explorer.with_session(fn -> Registry.drive(entry) end, fn session ->
-      failed = Session.model(session).ui.install_output_drawer
+      failed = Model.install_output_drawer(Session.model(session))
 
       retried = session |> Session.press("r") |> Session.model()
-      drawer = retried.ui.install_output_drawer
+      drawer = Model.install_output_drawer(retried)
 
       assert drawer.offer > failed.offer
-      assert drawer.name == "minga_knowledge_graph"
-      assert drawer.stage in [:waiting, :resolving]
-      assert drawer.hints == [{:close, "q", "close"}]
-      assert {drawer.count, drawer.first_id} == {0, 1}
-      assert {drawer.marked, drawer.selected, drawer.follow?} == {nil, nil, true}
+      assert drawer.title == "minga_knowledge_graph"
+      assert drawer.status in [:waiting, :working]
+
+      assert Enum.map(drawer.controls, &{&1.action_id, &1.key, &1.label}) == [
+               {"close", "q", "close"}
+             ]
+
+      {:install_output, source} = drawer.rows
+      assert {source.count, source.first_id} == {0, 1}
+      assert {drawer.marked_id, drawer.selected_id} == {0, 0}
+      assert Bitwise.band(drawer.flags, 0x08) != 0
       assert_focus(retried, :install_output)
     end)
   end
@@ -35,14 +39,14 @@ defmodule Minga.Storyboard.InstallOutputDrawerTest do
     entry = Registry.fetch!(@id)
 
     Explorer.with_session(fn -> Registry.drive(entry) end, fn session ->
-      %{offer: offer} = Session.model(session).ui.install_output_drawer
+      %{offer: offer} = Model.install_output_drawer(Session.model(session))
 
       selected =
         session
         |> Session.click({:gui_action, {:surface_action, 3, offer, "select", 1}})
         |> Session.model()
 
-      assert selected.ui.install_output_drawer.selected == 1
+      assert Model.install_output_drawer(selected).selected_id == 1
 
       # A retry or a select aimed at another run is ignored.
       stale =
@@ -51,15 +55,15 @@ defmodule Minga.Storyboard.InstallOutputDrawerTest do
         |> Session.click({:gui_action, {:surface_action, 3, offer + 1_000, "select", 2}})
         |> Session.model()
 
-      assert stale.ui.install_output_drawer.offer == offer
-      assert stale.ui.install_output_drawer.selected == 1
+      assert Model.install_output_drawer(stale).offer == offer
+      assert Model.install_output_drawer(stale).selected_id == 1
 
       retried =
         session
         |> Session.click({:gui_action, {:surface_action, 3, offer, "retry", 0}})
         |> Session.model()
 
-      %{offer: run} = retried.ui.install_output_drawer
+      %{offer: run} = Model.install_output_drawer(retried)
       assert run > offer
 
       # A close is honoured even for a run the frontend no longer shows.
@@ -68,7 +72,7 @@ defmodule Minga.Storyboard.InstallOutputDrawerTest do
         |> Session.click({:gui_action, {:surface_action, 3, offer, "close", 0}})
         |> Session.model()
 
-      assert closed.ui.install_output_drawer.offer == 0
+      assert Model.install_output_drawer(closed) == nil
       assert_focus(closed, :editor)
     end)
   end
@@ -79,7 +83,7 @@ defmodule Minga.Storyboard.InstallOutputDrawerTest do
 
     Explorer.with_session(fn -> Registry.drive(entry) end, fn session ->
       model = session |> Session.press("q") |> Session.model()
-      assert model.ui.install_output_drawer.offer == 0
+      assert Model.install_output_drawer(model) == nil
       assert_focus(model, :editor)
     end)
   end
@@ -94,11 +98,11 @@ defmodule Minga.Storyboard.InstallOutputDrawerTest do
         ExUnit.CaptureLog.with_log(fn -> session |> Session.press("y") |> Session.model() end)
 
       assert copied.echo == "Copied the line"
-      assert copied.ui.install_output_drawer.offer > 0
+      assert Model.install_output_drawer(copied).offer > 0
 
       # `/` is not bound in the drawer: it neither searches nor reaches the file.
       searched = session |> Session.press("/") |> Session.model()
-      assert searched.ui.install_output_drawer.offer > 0
+      assert Model.install_output_drawer(searched).offer > 0
       assert_focus(searched, :install_output)
     end)
   end

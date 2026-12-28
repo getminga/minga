@@ -455,7 +455,17 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
       item = %Item{id: candidate, label: "relative.txt"}
 
       picker = %PickerState{items: [item], filtered: [item], title: "Files", selected: 0}
-      modal = picker_modal(picker, MingaEditor.UI.Picker.FileSource, "", :ready)
+      {:picker, payload} = picker_modal(picker, MingaEditor.UI.Picker.FileSource, "", :ready)
+      {:ok, resolved_path} = ProjectFileCandidate.resolve(candidate)
+      {:ok, lines} = MingaEditor.UI.Picker.FilePreview.read(resolved_path)
+
+      modal =
+        {:picker,
+         %{
+           payload
+           | picker_ui:
+               PickerUIState.put_file_preview(payload.picker_ui, {:resolved, candidate, lines})
+         }}
 
       model = PickerBuilder.build(build_context(modal))
 
@@ -633,7 +643,16 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
   @spec file_picker_modal(String.t()) :: term()
   defp file_picker_modal(path) do
     picker = PickerState.new([%Item{id: path, label: Path.basename(path)}], title: "Files")
-    picker_modal(picker, RecentFileSource, "", :ready)
+    {:picker, payload} = picker_modal(picker, RecentFileSource, "", :ready)
+
+    file_preview =
+      case MingaEditor.UI.Picker.FilePreview.read(path) do
+        {:ok, lines} -> {:resolved, path, lines}
+        {:error, _reason} -> nil
+      end
+
+    {:picker,
+     %{payload | picker_ui: PickerUIState.put_file_preview(payload.picker_ui, file_preview)}}
   end
 
   @spec build_context(term(), EditorState.t()) :: Context.t()

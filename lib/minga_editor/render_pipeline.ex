@@ -174,10 +174,12 @@ defmodule MingaEditor.RenderPipeline do
     Telemetry.span([:minga, :render, :stage], %{stage: :emit}, fn ->
       ctx = EmitContext.from_input(input)
 
-      {updated_caches, updated_font_registry, admission} =
-        Emit.emit(frame, ctx, chrome, input.caches, base_frame_seq)
+      {updated_caches, updated_font_registry, admission, updated_surface_cache} =
+        Emit.emit_cached(frame, ctx, chrome, input.caches, base_frame_seq)
 
-      Input.accept_emit_results(input, updated_caches, updated_font_registry, admission)
+      input
+      |> Input.with_surface_cache(updated_surface_cache)
+      |> Input.accept_emit_results(updated_caches, updated_font_registry, admission)
     end)
   end
 

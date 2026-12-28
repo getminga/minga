@@ -332,7 +332,11 @@ defmodule MingaEditor.Handlers.FileEventHandler do
     saved_path = Minga.Buffer.file_path(saved_buf)
 
     new_state =
-      state
+      %{
+        state
+        | buffer_lifecycle:
+            MingaEditor.State.BufferLifecycle.mark_clean(state.buffer_lifecycle, saved_buf)
+      }
       |> FileTreeFreshness.refresh_git_status_from_cache()
       |> BufferFileIdentity.rebind(saved_buf, saved_path)
       |> dispatch_extension_buffer_saved(saved_buf, author)
@@ -354,6 +358,24 @@ defmodule MingaEditor.Handlers.FileEventHandler do
   end
 
   # Extension save callbacks are for your saves, like `:after_save` hooks; a write Minga made skips them.
+  @spec mark_buffer_dirty_from_identity(EditorState.t(), pid()) :: EditorState.t()
+  defp mark_buffer_dirty_from_identity(state, buffer) when is_pid(buffer) do
+    case MingaEditor.State.BufferLifecycle.FileIdentities.local_paths(
+           state.buffer_lifecycle.file_identities,
+           buffer
+         ) do
+      [path | _] ->
+        %{
+          state
+          | buffer_lifecycle:
+              MingaEditor.State.BufferLifecycle.mark_dirty(state.buffer_lifecycle, buffer, path)
+        }
+
+      [] ->
+        state
+    end
+  end
+
   @spec dispatch_extension_buffer_saved(EditorState.t(), pid(), Minga.Events.BufferEvent.author()) ::
           EditorState.t()
   defp dispatch_extension_buffer_saved(state, saved_buf, :you),
@@ -364,6 +386,7 @@ defmodule MingaEditor.Handlers.FileEventHandler do
   @spec handle_buffer_changed(EditorState.t(), Minga.Events.BufferChangedEvent.t()) ::
           {EditorState.t(), [file_effect()]}
   defp handle_buffer_changed(state, %Minga.Events.BufferChangedEvent{buffer: buffer} = event) do
+    state = mark_buffer_dirty_from_identity(state, buffer)
     state = GuiSearchWorkflow.buffer_changed(state, event)
     state = MingaEditor.Agent.DraftWorkflow.edited(state, buffer)
 

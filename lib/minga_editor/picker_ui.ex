@@ -2183,6 +2183,27 @@ defmodule MingaEditor.PickerUI do
     state
   end
 
+  defp cancel_current_preview(
+         %{
+           effect_scheduler: scheduler,
+           shell_runtime: %{
+             state: %{
+               modal:
+                 {:picker,
+                  %{
+                    picker_ui: %{
+                      source: source,
+                      file_preview: {:pending, _, _}
+                    }
+                  }}
+             }
+           }
+         } = state
+       ) do
+    _result = EffectScheduler.cancel_resource(scheduler, {:picker_preview, source})
+    state
+  end
+
   defp cancel_current_preview(state), do: state
 
   @doc "Cancels the open picker, restoring its origin rather than accepting a preview."
@@ -2724,6 +2745,41 @@ defmodule MingaEditor.PickerUI do
 
   def apply_preview_result(_state, _source, _owner, _revision, _id, _result), do: :stale
 
+  @doc "Installs an async disk file preview only while its source, revision, and selection still match."
+  @spec apply_file_preview_result(
+          state(),
+          module(),
+          reference(),
+          term(),
+          MingaEditor.Extension.Picker.Source.styled_lines() | nil
+        ) :: {:ok, state()} | :stale
+  def apply_file_preview_result(
+        %{shell_runtime: %{state: %{modal: {:picker, %PickerPayload{picker_ui: ps}}}}} = state,
+        source,
+        revision,
+        item_id,
+        lines
+      ) do
+    case ps do
+      %PickerState{
+        source: ^source,
+        file_preview: {:pending, ^revision, ^item_id},
+        picker: picker
+      } ->
+        if Picker.selected_id(picker) == item_id do
+          {:ok,
+           install_picker(state, PickerState.put_file_preview(ps, {:resolved, item_id, lines}))}
+        else
+          :stale
+        end
+
+      _picker ->
+        :stale
+    end
+  end
+
+  def apply_file_preview_result(_state, _source, _revision, _item_id, _lines), do: :stale
+
   @spec preview_file_live(state(), PickerState.origin() | nil, PublicSource.preview_result()) ::
           state()
   defp preview_file_live(state, %{} = origin, {:file, path, _lines}) do
@@ -2764,37 +2820,90 @@ defmodule MingaEditor.PickerUI do
                modal:
                  {:picker,
                   %{
-                    picker_ui: %{
-                      picker: picker,
-                      source: source,
-                      callback_source: callback_source
-                    }
+                    picker_ui:
+                      %{
+                        picker: picker,
+                        source: source,
+                        callback_source: callback_source
+                      } = ps
                   }}
              }
            }
          } = state
        ) do
     # Next-step rows are actions, so moving onto one never runs it.
-    if Picker.Source.live_preview?(source, callback_source) and
-         not Picker.offering_next_steps?(picker) do
-      case Picker.selected_item(picker) do
-        nil ->
-          state
-
-        item ->
-          state = %{
+    cond do
+      Picker.Source.live_preview?(source, callback_source) and
+          not Picker.offering_next_steps?(picker) ->
+        case Picker.selected_item(picker) do
+          nil ->
             state
-            | buffer_lifecycle: BufferLifecycle.expect_buffer(state.buffer_lifecycle, :preview)
-          }
 
-          Source.on_select(source, item, state, callback_source)
-      end
-    else
-      state
+          item ->
+            state = %{
+              state
+              | buffer_lifecycle: BufferLifecycle.expect_buffer(state.buffer_lifecycle, :preview)
+            }
+
+            Source.on_select(source, item, state, callback_source)
+        end
+
+      source != nil and Picker.Source.gui_preview?(source, callback_source) and
+          not Picker.offering_next_steps?(picker) ->
+        maybe_request_file_preview(state, ps, Picker.selected_item(picker))
+
+      true ->
+        state
     end
   end
 
   defp maybe_preview_selection(state), do: state
+
+  @spec maybe_request_file_preview(state(), PickerState.t(), Item.t() | nil) :: state()
+  defp maybe_request_file_preview(state, %PickerState{file_preview: nil}, nil), do: state
+
+  defp maybe_request_file_preview(state, ps, nil) do
+    state
+    |> cancel_current_preview()
+    |> install_picker(PickerState.put_file_preview(ps, nil))
+  end
+
+  defp maybe_request_file_preview(
+         %{effect_scheduler: scheduler} = state,
+         ps,
+         %Item{id: id}
+       )
+       when is_pid(scheduler) and
+              (is_binary(id) or is_struct(id, MingaEditor.UI.Picker.ProjectFileCandidate)) do
+    case ps.file_preview do
+      {:pending, _rev, ^id} ->
+        state
+
+      {:resolved, ^id, _lines} ->
+        state
+
+      _other ->
+        revision = make_ref()
+        root = MingaEditor.Session.State.project_root(state.workspace)
+
+        request =
+          FetchEffect.request(
+            ps.source,
+            ps.callback_source,
+            {:file_preview, id, id, root},
+            revision
+          )
+
+        state = install_picker(state, PickerState.put_file_preview(ps, {:pending, revision, id}))
+
+        case submit_preview(scheduler, request) do
+          :ok -> state
+          {:error, _reason} -> install_picker(state, PickerState.put_file_preview(ps, nil))
+        end
+    end
+  end
+
+  defp maybe_request_file_preview(state, _ps, _item), do: state
 
   @spec initial_query(module(), term()) :: String.t()
   defp initial_query(DirectorySource, %FilesystemContext{query: query}), do: query.text

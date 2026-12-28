@@ -20,10 +20,12 @@ defmodule MingaEditor.Renderer do
   alias MingaEditor.Agent.Arrival
   alias MingaEditor.RenderPipeline.Intent
   alias MingaEditor.Renderer.RenderReceipt
+  alias MingaEditor.Renderer.StaleIntentError
   alias MingaEditor.Renderer.Submission
   alias MingaEditor.Renderer.Server, as: RendererServer
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Traditional.InFileReview
+  alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.LSP, as: LSPState
   alias MingaEditor.State.Render, as: RenderState
@@ -225,17 +227,33 @@ defmodule MingaEditor.Renderer do
     state
   end
 
+  @max_stale_intent_retries 3
+
   def render_buffer(state) do
     {state, renderer} = ensure_synchronous_renderer(state)
-    {state, revision} = EditorState.submit_render_intent(state)
     {keyframe?, state} = EditorState.take_keyframe_request(state)
+    run_render_buffer(state, renderer, keyframe?, 0)
+  end
+
+  @spec run_render_buffer(state(), pid(), boolean(), non_neg_integer()) :: state()
+  defp run_render_buffer(state, renderer, keyframe?, retry_count) do
+    {state, revision} = EditorState.submit_render_intent(state)
     seq = System.unique_integer([:positive, :monotonic])
     {state, submission} = prepare_submission(state, revision)
 
     case dispatch_render_buffer(renderer, submission, seq, keyframe?, state.frontend.backend) do
-      :async -> state
-      {:ok, receipt} -> integrate_synchronous_receipt(state, receipt)
-      {:error, error} -> log_synchronous_error(state, seq, error)
+      :async ->
+        state
+
+      {:ok, receipt} ->
+        integrate_synchronous_receipt(state, receipt)
+
+      {:error, %StaleIntentError{}} when retry_count < @max_stale_intent_retries ->
+        state = SessionsSidebarWorkflow.rebind_if_catalog_stale(state)
+        run_render_buffer(state, renderer, keyframe?, retry_count + 1)
+
+      {:error, error} ->
+        log_synchronous_error(state, seq, error)
     end
   end
 
@@ -268,7 +286,7 @@ defmodule MingaEditor.Renderer do
   @spec prepare_submission(state(), non_neg_integer()) :: {state(), Submission.t()}
   defp prepare_submission(state, revision) do
     state = MingaEditor.refresh_gui_leader_menu(state)
-    intent = Intent.from_editor_state(state, revision)
+    intent = Intent.from_editor_state(state, revision, System.os_time(:millisecond))
 
     {render, submission} =
       MingaEditor.State.Render.prepare_submission(

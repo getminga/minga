@@ -19,7 +19,8 @@ defmodule Minga.RenderModel.UI.FileTree do
           selected_id: String.t(),
           rows: [Row.t()],
           empty: Minga.RenderModel.UI.EmptyList.t() | nil,
-          close_hint: Minga.RenderModel.UI.EmptyList.Action.t() | nil
+          close_hint: Minga.RenderModel.UI.EmptyList.Action.t() | nil,
+          dep_key: term()
         }
 
   defstruct root_path: nil,
@@ -31,5 +32,6 @@ defmodule Minga.RenderModel.UI.FileTree do
             selected_id: "",
             rows: [],
             empty: nil,
-            close_hint: nil
+            close_hint: nil,
+            dep_key: nil
 end

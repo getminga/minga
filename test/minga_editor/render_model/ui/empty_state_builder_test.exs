@@ -97,7 +97,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
   end
 
   test "recent metadata comes from actual visit times, not invented for unknown visits" do
-    now = System.os_time(:second)
+    now = div(System.os_time(:second), 60) * 60
 
     model =
       EmptyStateBuilder.build(
@@ -186,7 +186,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
   end
 
   test "outside a project the home drops 'No project here.' and leads with New project" do
-    now = System.os_time(:second)
+    now = div(System.os_time(:second), 60) * 60
 
     lp =
       home(
@@ -261,7 +261,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
     assert Launchpad.numbered_activation(lp, 1) == {:conversation, "c2"}
     assert Launchpad.numbered_activation(lp, 2) == {:conversation, "c1"}
     assert Launchpad.ordered_chat_ids(lp, []) == ["task-c2", "task-c1"]
-    assert List.last(chats.items).icon_kind == :sessions
+    assert Enum.at(chats.items, -1).icon_kind == :sessions
   end
 
   @tag :tmp_dir
@@ -271,7 +271,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
     File.mkdir_p!(project)
     File.ln_s!(project, alias_root)
     {:ok, canonical_root} = Minga.Project.Root.canonical_path(project)
-    now = System.os_time(:second)
+    now = div(System.os_time(:second), 60) * 60
 
     lp =
       home(
@@ -799,8 +799,8 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
     [first_chat, second_chat | _rest] = chats_section.items
     assert first_chat.id == "task-chat-280"
     assert second_chat.id == "task-chat-299"
-    assert List.last(chats_section.items).id == "action-agent_session_history"
-    assert List.last(chats_section.items).label == "All sessions"
+    assert Enum.at(chats_section.items, -1).id == "action-agent_session_history"
+    assert Enum.at(chats_section.items, -1).label == "All sessions"
 
     {cmd, _caches} = EmptyStateEncoder.encode(model, Caches.new())
     <<_op::8, len::16, _payload::binary-size(len)>> = cmd
@@ -860,7 +860,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
       |> Enum.filter(&(&1.kind == :recent_chat))
       |> Enum.map(& &1.id)
 
-    assert length(probe_retained) == 50
+    assert Enum.count(probe_retained) == 50
 
     {probe_cmd, _} = EmptyStateEncoder.encode(probe_model, Caches.new())
     <<_op::8, probe_len::16, _::binary-size(probe_len)>> = probe_cmd
@@ -895,7 +895,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
     assert chat_ids.(on_action) == chat_ids.(on_last)
     assert chat_ids.(on_action) == chat_ids.(on_composer)
     assert on_last.focused_id == last_item_id
-    assert length(chat_ids.(on_last)) == 50
+    assert Enum.count(chat_ids.(on_last)) == 50
 
     {exact_cmd, _} = EmptyStateEncoder.encode(on_last, Caches.new())
     <<_op::8, exact_len::16, _::binary-size(exact_len)>> = exact_cmd
@@ -918,7 +918,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
     over_on_last = build_with.(chats_over_reserved, last_item_id, false)
     over_on_49 = build_with.(chats_over_reserved, Launchpad.task_id(max_raw_id.(49)), false)
 
-    assert length(chat_ids.(over_on_action)) == 49
+    assert Enum.count(chat_ids.(over_on_action)) == 49
     assert chat_ids.(over_on_action) == chat_ids.(over_on_last)
     assert chat_ids.(over_on_action) == chat_ids.(over_on_49)
     assert over_on_49.focused_id == Launchpad.task_id(max_raw_id.(49))

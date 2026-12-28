@@ -25,14 +25,19 @@ defmodule Minga.Frontend.Adapter.GUI.TasksDrawerEncoder do
   @doc "The command for a changed drawer, or nil when it is unchanged since the last frame."
   @spec encode(TasksDrawer.t(), Caches.t()) :: {binary() | nil, Caches.t()}
   def encode(%TasksDrawer{} = model, %Caches{} = caches) do
-    fingerprint = :erlang.phash2(model)
+    key = cache_key(model)
 
-    if fingerprint == caches.last_tasks_drawer_fp do
+    if key == caches.last_tasks_drawer_dep_key do
       {nil, caches}
     else
-      {encode_command(model), %{caches | last_tasks_drawer_fp: fingerprint}}
+      {encode_command(model), %{caches | last_tasks_drawer_dep_key: key}}
     end
   end
+
+  @spec cache_key(TasksDrawer.t()) :: term()
+  defp cache_key(%TasksDrawer{visible?: false}), do: :hidden
+  defp cache_key(%TasksDrawer{dep_key: dep_key}) when dep_key != nil, do: dep_key
+  defp cache_key(%TasksDrawer{} = model), do: model
 
   @doc "The `gui_tasks_drawer` command for a drawer model."
   @spec encode_command(TasksDrawer.t()) :: binary()

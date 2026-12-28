@@ -13,13 +13,53 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilder do
   alias MingaEditor.UI.Picker
   alias MingaEditor.UI.Picker.{AgentConnectionSource, AgentModelSource}
   alias MingaEditor.UI.Picker.Empty
-  alias MingaEditor.UI.Picker.FilePreview
   alias MingaEditor.UI.Picker.FileSource
   alias MingaEditor.UI.Picker.ProjectFileCandidate
   alias MingaEditor.UI.Picker.SwitcherSource
 
   @preview_max_lines 50
   @max_count 65_535
+
+  @doc "Returns a compact dependency key for `SurfaceCache` and `PickerEncoder`."
+  @spec dep_key(Context.t()) :: term()
+  def dep_key(ctx) do
+    case get_in_modal(ctx) do
+      {:picker, %{picker_ui: %PickerState{picker: %Picker{} = picker} = ps}} ->
+        offered_items = ActivationOffer.offered_items(ps.activation_offer)
+        {_selected_index, selected_item_id} = offered_selection(offered_items, picker.selected)
+
+        preview_key =
+          case {ps.extension, ps.file_preview} do
+            {%ExtensionPicker{preview: ext_prev}, _} -> {:ext, ext_prev}
+            {nil, {:resolved, id, lines}} -> {:file, id, lines}
+            {nil, {:pending, ref, id}} -> {:pending, ref, id}
+            {nil, nil} -> {:buf, selected_item_id, Map.get(ctx.intent.frame.theme, :fg, 0xCCCCCC)}
+          end
+
+        structural = {
+          ps.source,
+          ps.callback_source,
+          picker.title,
+          picker.query,
+          ps.query_generation,
+          ps.acknowledged_query_edit_seq,
+          ps.load_status,
+          ps.activation_offer.generation,
+          ps.activation_offer.list_revision,
+          length(picker.filtered),
+          length(picker.items),
+          picker.empty != nil,
+          PickerState.mode_prefix(ps),
+          ctx.intent.frame.theme.name,
+          ctx.intent.frame.keymap_server
+        }
+
+        {:open, structural, selected_item_id, preview_key}
+
+      _other ->
+        :closed
+    end
+  end
 
   @spec build(Context.t()) :: PickerModel.t()
   def build(ctx) do
@@ -340,23 +380,21 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilder do
   defp build_preview_for_item(
          ctx,
          _source,
-         %Picker.Item{id: %ProjectFileCandidate{} = candidate, meta: meta}
+         %Picker.Item{id: %ProjectFileCandidate{} = candidate}
        ) do
-    case ProjectFileCandidate.resolve(candidate) do
-      {:ok, path} ->
-        if Map.has_key?(meta, :conversation_origin),
-          do: read_file_preview(path, ctx),
-          else: build_file_preview(ctx, path)
-
-      {:error, _reason} ->
-        nil
-    end
+    resolved_file_preview(ctx, candidate)
   end
 
   defp build_preview_for_item(_ctx, FileSource, %Picker.Item{}), do: nil
 
   defp build_preview_for_item(ctx, _source, %Picker.Item{id: id}) when is_binary(id) do
-    build_file_preview(ctx, resolve_preview_path(id, Minga.Project.resolve_root()))
+    case find_buffer_for_path(ctx, id) do
+      {buf_pid, highlight} when highlight != nil ->
+        build_highlighted_preview(buf_pid, highlight, ctx)
+
+      _ ->
+        resolved_file_preview(ctx, id)
+    end
   end
 
   defp build_preview_for_item(ctx, _source, %Picker.Item{id: idx}) when is_integer(idx) do
@@ -368,17 +406,15 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilder do
 
   defp build_preview_for_item(_ctx, _source, _item), do: nil
 
-  @spec build_file_preview(Context.t(), String.t() | nil) ::
-          [[PickerModel.preview_segment()]] | nil
-  defp build_file_preview(_ctx, nil), do: nil
+  @spec resolved_file_preview(Context.t(), term()) :: [[PickerModel.preview_segment()]] | nil
+  defp resolved_file_preview(ctx, item_id) do
+    case get_in_modal(ctx) do
+      {:picker, %{picker_ui: %PickerState{file_preview: {:resolved, ^item_id, lines}}}}
+      when is_list(lines) ->
+        resolve_preview_colors(ctx, lines)
 
-  defp build_file_preview(ctx, abs_path) do
-    case find_buffer_for_path(ctx, abs_path) do
-      {buf_pid, highlight} when highlight != nil ->
-        build_highlighted_preview(buf_pid, highlight, ctx)
-
-      _ ->
-        read_file_preview(abs_path, ctx)
+      _other ->
+        nil
     end
   end
 
@@ -387,7 +423,7 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilder do
     case Map.get(ctx.intent.frame.highlighting.highlights, buf_pid) do
       nil ->
         path = safe_file_path(buf_pid)
-        if path, do: read_file_preview(path, ctx), else: nil
+        if path, do: resolved_file_preview(ctx, path), else: nil
 
       highlight ->
         build_highlighted_preview(buf_pid, highlight, ctx)
@@ -436,29 +472,6 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilder do
   defp face_to_rgb(%{fg: nil}, default), do: default
   defp face_to_rgb(%{fg: fg}, _default) when is_integer(fg), do: fg
   defp face_to_rgb(_, default), do: default
-
-  @spec resolve_preview_path(String.t(), String.t() | nil) :: String.t() | nil
-  defp resolve_preview_path(path, root) do
-    resolve_preview_path(Path.type(path), path, root)
-  end
-
-  @spec resolve_preview_path(
-          :absolute | :relative | :volumerelative,
-          String.t(),
-          String.t() | nil
-        ) ::
-          String.t() | nil
-  defp resolve_preview_path(:absolute, path, _root), do: path
-  defp resolve_preview_path(_path_type, _path, nil), do: nil
-  defp resolve_preview_path(_path_type, path, root), do: Path.join(root, path)
-
-  @spec read_file_preview(String.t(), Context.t()) :: [[PickerModel.preview_segment()]] | nil
-  defp read_file_preview(abs_path, ctx) do
-    case FilePreview.read(abs_path) do
-      {:ok, lines} -> resolve_preview_colors(ctx, lines)
-      {:error, _reason} -> nil
-    end
-  end
 
   @spec safe_file_path(pid()) :: String.t() | nil
   defp safe_file_path(pid) do

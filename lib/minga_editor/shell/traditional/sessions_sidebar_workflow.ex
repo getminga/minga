@@ -8,6 +8,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   alias Minga.Project
   alias Minga.Project.Root
   alias Minga.Project.WorkspaceSnapshot
+  alias MingaAgent.SessionCatalog
   alias MingaAgent.SessionStore
   alias MingaAgent.ToolApproval.Offer
   alias MingaEditor.Agent.ConversationRestore
@@ -171,6 +172,52 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     if focused?(editor), do: close(editor), else: open(editor)
   end
 
+  @doc "Rebinds the visible Sessions sidebar's pinned `offered_rows` and `catalog_version` when `:session_catalog_changed` arrives."
+  @spec on_session_catalog_changed(EditorState.t(), SessionCatalog.ChangedEvent.t(), keyword()) ::
+          EditorState.t()
+  def on_session_catalog_changed(
+        %EditorState{} = editor,
+        %SessionCatalog.ChangedEvent{dir: _dir, epoch: epoch, revision: rev},
+        opts \\ []
+      ) do
+    sidebar = state(editor)
+
+    if sidebar.visible? and sidebar.catalog_version != {epoch, rev} do
+      {ver, idx} = current_snapshot_index(editor, opts)
+      {offered_rows, offered_approvals} = offer_snapshot_from_index(idx)
+
+      editor
+      |> update(&SessionsSidebar.publish_offer(&1, offered_rows, offered_approvals, ver))
+      |> sync_registry_only()
+    else
+      editor
+    end
+  end
+
+  @doc "Rebinds the visible Sessions sidebar if ETS `SessionCatalog.version/1` moved past its pinned `catalog_version`."
+  @spec rebind_if_catalog_stale(EditorState.t(), keyword()) :: EditorState.t()
+  def rebind_if_catalog_stale(%EditorState{} = editor, opts \\ []) do
+    sidebar = state(editor)
+
+    if sidebar.visible? do
+      dir = Keyword.get(opts, :config_dir)
+      current_ver = SessionCatalog.version(dir)
+
+      if current_ver != nil and current_ver != sidebar.catalog_version do
+        {ver, idx} = current_snapshot_index(editor, opts)
+        {offered_rows, offered_approvals} = offer_snapshot_from_index(idx)
+
+        editor
+        |> update(&SessionsSidebar.publish_offer(&1, offered_rows, offered_approvals, ver))
+        |> sync_registry_only()
+      else
+        editor
+      end
+    else
+      editor
+    end
+  end
+
   @doc "Refreshes the active offer and sidebar badge whenever tracked agent tasks change structurally or in approval state."
   @spec on_tasks_changed(EditorState.t(), Tasks.t(), keyword()) :: EditorState.t()
   def on_tasks_changed(%EditorState{} = editor, %Tasks{} = before, opts \\ []) do
@@ -182,9 +229,12 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       sidebar = state(editor)
 
       if sidebar.visible? do
-        idx = current_index(editor, opts)
+        {ver, idx} = current_snapshot_index(editor, opts)
         {offered_rows, offered_approvals} = offer_snapshot_from_index(idx)
-        next = update(editor, &SessionsSidebar.publish_offer(&1, offered_rows, offered_approvals))
+
+        next =
+          update(editor, &SessionsSidebar.publish_offer(&1, offered_rows, offered_approvals, ver))
+
         sync_registry_only(next)
       else
         sync_registry_only(editor)
@@ -199,10 +249,15 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     current = state(editor)
     now = Keyword.get_lazy(opts, :now, fn -> TaskWorkflow.task_time(editor) end)
 
-    saved =
-      Keyword.get_lazy(opts, :saved_sessions, fn ->
-        SessionStore.list(Keyword.get(opts, :config_dir))
-      end)
+    {catalog_version, saved} =
+      if Keyword.has_key?(opts, :saved_sessions) do
+        {current.catalog_version, Keyword.fetch!(opts, :saved_sessions)}
+      else
+        config_dir = Keyword.get(opts, :config_dir)
+        # Ensure catalog is reconciled from disk on explicit open if not populated yet.
+        _ = SessionStore.list(config_dir)
+        SessionCatalog.snapshot(config_dir)
+      end
 
     idx = SessionsSidebarBuilder.index(editor, current, now, saved)
 
@@ -228,7 +283,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
       sidebar
       |> SessionsSidebar.open(open_opts)
-      |> record_offer_from_index(idx)
+      |> record_offer_from_index(idx, catalog_version)
     end)
     |> sync_registry_only()
     |> Layout.invalidate()
@@ -1209,11 +1264,11 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   @spec refresh_after_conversation_change(EditorState.t(), keyword()) :: EditorState.t()
   def refresh_after_conversation_change(%EditorState{} = editor, opts \\ []) do
     if state(editor).visible? do
-      idx = current_index(editor, opts)
+      {ver, idx} = current_snapshot_index(editor, opts)
       {offered_rows, offered_approvals} = offer_snapshot_from_index(idx)
 
       editor
-      |> update(&SessionsSidebar.publish_offer(&1, offered_rows, offered_approvals))
+      |> update(&SessionsSidebar.publish_offer(&1, offered_rows, offered_approvals, ver))
       |> sync_registry_only()
     else
       sync_registry_only(editor)
@@ -1336,14 +1391,23 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   @spec current_index(EditorState.t(), keyword()) :: SessionsSidebarBuilder.index()
   defp current_index(editor, opts) do
+    {_ver, idx} = current_snapshot_index(editor, opts)
+    idx
+  end
+
+  @spec current_snapshot_index(EditorState.t(), keyword()) ::
+          {SessionCatalog.version() | nil | :unchanged, SessionsSidebarBuilder.index()}
+  defp current_snapshot_index(editor, opts) do
     now = Keyword.get_lazy(opts, :now, fn -> TaskWorkflow.task_time(editor) end)
 
-    saved =
-      Keyword.get_lazy(opts, :saved_sessions, fn ->
-        SessionsSidebarBuilder.load_saved_sessions(opts)
-      end)
+    {ver, saved} =
+      if Keyword.has_key?(opts, :saved_sessions) do
+        {:unchanged, Keyword.fetch!(opts, :saved_sessions)}
+      else
+        SessionCatalog.snapshot(Keyword.get(opts, :config_dir))
+      end
 
-    SessionsSidebarBuilder.index(editor, state(editor), now, saved)
+    {ver, SessionsSidebarBuilder.index(editor, state(editor), now, saved)}
   end
 
   @spec resolved_selected_key(SessionsSidebar.t(), SessionsSidebarBuilder.index()) ::
@@ -1380,8 +1444,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp sync_registry(%EditorState{} = editor, opts) do
     editor =
       if state(editor).visible? do
-        idx = current_index(editor, opts)
-        update(editor, &record_offer_from_index(&1, idx))
+        {ver, idx} = current_snapshot_index(editor, opts)
+        update(editor, &record_offer_from_index(&1, idx, ver))
       else
         editor
       end
@@ -1445,11 +1509,14 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp live_urgency_rank(:waiting), do: 3
   defp live_urgency_rank(_state), do: 4
 
-  @spec record_offer_from_index(SessionsSidebar.t(), SessionsSidebarBuilder.index()) ::
-          SessionsSidebar.t()
-  defp record_offer_from_index(%SessionsSidebar{} = sidebar, idx) do
+  @spec record_offer_from_index(
+          SessionsSidebar.t(),
+          SessionsSidebarBuilder.index(),
+          SessionCatalog.version() | nil | :unchanged
+        ) :: SessionsSidebar.t()
+  defp record_offer_from_index(%SessionsSidebar{} = sidebar, idx, catalog_version) do
     {offered_rows, offered_approvals} = offer_snapshot_from_index(idx)
-    SessionsSidebar.record_offer(sidebar, offered_rows, offered_approvals)
+    SessionsSidebar.record_offer(sidebar, offered_rows, offered_approvals, catalog_version)
   end
 
   @spec offer_snapshot_from_index(SessionsSidebarBuilder.index()) ::

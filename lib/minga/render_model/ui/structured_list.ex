@@ -297,7 +297,8 @@ defmodule Minga.RenderModel.UI.StructuredList do
             banner: nil,
             empty: nil,
             first_retained_id: 0,
-            rows: []
+            rows: [],
+            dep_key: nil
 
   @type t :: %__MODULE__{
           surface_id: surface_id(),
@@ -323,7 +324,8 @@ defmodule Minga.RenderModel.UI.StructuredList do
           banner: Banner.t() | nil,
           empty: EmptyList.t() | nil,
           first_retained_id: non_neg_integer(),
-          rows: rows_source()
+          rows: rows_source(),
+          dep_key: term()
         }
 
   @doc "Returns the hidden model for `surface_id`."

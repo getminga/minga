@@ -25,7 +25,10 @@ defmodule MingaEditor.RenderModel.UI.BuilderTest do
       assert ui.notifications.items == []
       assert %Minga.RenderModel.UI.SearchState{} = ui.search_state
       assert ui.search_state.active == false
-      assert ui.output_drawer == RenderModel.UI.OutputDrawer.hidden()
+      assert ui.output_drawer == nil
+      assert ui.install_output_drawer == nil
+      assert ui.observatory == nil
+      assert ui.edit_timeline == nil
     end
 
     # The builder fills UI fields from the emit context; values are stubs here.

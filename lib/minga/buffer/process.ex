@@ -1958,6 +1958,14 @@ defmodule Minga.Buffer.Process do
     GenServer.call(server, :display_name)
   end
 
+  @doc """
+  Returns the fields `MingaEditor.StatusBar.Data` reads from a buffer in one GenServer round-trip.
+  """
+  @spec status_bar_snapshot(GenServer.server()) :: map()
+  def status_bar_snapshot(server) do
+    GenServer.call(server, :status_bar_snapshot)
+  end
+
   @doc "Returns whether the buffer is read-only."
   @spec read_only?(GenServer.server()) :: boolean()
   def read_only?(server) do
@@ -4290,36 +4298,27 @@ defmodule Minga.Buffer.Process do
     {:reply, {Document.cursor(state.document), ChangeLog.sequence(state.change_log)}, state}
   end
 
+  def handle_call(:status_bar_snapshot, _from, state) do
+    {cursor_and_rank, state} = cursor_with_review_position_reply(state)
+
+    snapshot = %{
+      display_name: display_name_from_state(state),
+      line_count: Document.line_count(state.document),
+      dirty?: BufState.dirty?(state),
+      filetype: state.filetype,
+      file_path: state.file_path,
+      conflict_count: ConflictIndex.count(state.conflict_index),
+      cursor_and_rank: cursor_and_rank,
+      indent_with: Map.get(state.options, :indent_with, :error),
+      tab_width: Map.get(state.options, :tab_width, :error)
+    }
+
+    {:reply, snapshot, state}
+  end
+
   def handle_call(:cursor_with_review_position, _from, state) do
-    document = state.document
-    version = BufState.version(state)
-    sequence = ChangeLog.sequence(state.change_log)
-    revision = UndoHistory.review_revision(state.undo_history)
-    point = Document.cursor_offset(document)
-    pending? = UndoHistory.pending_at?(state.undo_history, point)
-
-    {index, state} =
-      case state.review_position_index do
-        {^version, ^revision, index} ->
-          {index, state}
-
-        _other ->
-          if pending? do
-            index = ReviewPosition.build(state.undo_history, document)
-            {index, %{state | review_position_index: {version, revision, index}}}
-          else
-            {nil, state}
-          end
-      end
-
-    rank =
-      with index when index != nil <- index,
-           :ok <- if(pending?, do: :ok),
-           {_index, _total} = rank <- ReviewPosition.at(index, point) do
-        {rank, version, sequence, revision, point}
-      end
-
-    {:reply, {Document.cursor(document), rank}, state}
+    {reply, state} = cursor_with_review_position_reply(state)
+    {:reply, reply, state}
   end
 
   def handle_call(:cursor_context, _from, state) do
@@ -7213,6 +7212,39 @@ defmodule Minga.Buffer.Process do
         hold_advice(kind, line, "them"),
       :warning
     )
+  end
+
+  @spec cursor_with_review_position_reply(BufState.t()) :: {term(), BufState.t()}
+  defp cursor_with_review_position_reply(state) do
+    document = state.document
+    version = BufState.version(state)
+    sequence = ChangeLog.sequence(state.change_log)
+    revision = UndoHistory.review_revision(state.undo_history)
+    point = Document.cursor_offset(document)
+    pending? = UndoHistory.pending_at?(state.undo_history, point)
+
+    {index, state} =
+      case state.review_position_index do
+        {^version, ^revision, index} ->
+          {index, state}
+
+        _other ->
+          if pending? do
+            index = ReviewPosition.build(state.undo_history, document)
+            {index, %{state | review_position_index: {version, revision, index}}}
+          else
+            {nil, state}
+          end
+      end
+
+    rank =
+      with index when index != nil <- index,
+           :ok <- if(pending?, do: :ok),
+           {_index, _total} = rank <- ReviewPosition.at(index, point) do
+        {rank, version, sequence, revision, point}
+      end
+
+    {{Document.cursor(document), rank}, state}
   end
 
   # ── Deferred broadcasts (avoid deadlock in handle_call) ──
@@ -12089,7 +12121,29 @@ defmodule Minga.Buffer.Process do
          {:since, base, semantic},
          {:ok, deltas}
        )
-       when from <= sequence and sequence - from == length(deltas) do
+       when from <= sequence do
+    if sequence - from == length(deltas) do
+      review_repair_for_deltas(state, key, base_git, current_git, semantic, deltas)
+    else
+      {:snapshot,
+       render_review_region_ranges(state, [{0, Document.line_count(state.document) - 1}])}
+    end
+  end
+
+  defp renderer_review_observation(state, _base, _lease, _sequence, _damage, _changes) do
+    {:snapshot,
+     render_review_region_ranges(state, [{0, Document.line_count(state.document) - 1}])}
+  end
+
+  @spec review_repair_for_deltas(
+          state(),
+          tuple(),
+          term(),
+          term(),
+          [RendererConsume.line_range()],
+          list()
+        ) :: {:repair, tuple(), [RendererConsume.line_range()], [RendererConsume.review_region()]}
+  defp review_repair_for_deltas(state, key, base_git, current_git, semantic, deltas) do
     # A Git range can shrink or split a projected strand without any text edit.
     # Include the neighboring surviving fragments before replacing the old interval.
     semantic =
@@ -12100,11 +12154,6 @@ defmodule Minga.Buffer.Process do
     damage = ReviewDamage.merge_ranges(semantic, ReviewDamage.topology_ranges(deltas))
     {covered, regions} = review_repairs(state, damage)
     {:repair, key, covered, regions}
-  end
-
-  defp renderer_review_observation(state, _base, _lease, _sequence, _damage, _changes) do
-    {:snapshot,
-     render_review_region_ranges(state, [{0, Document.line_count(state.document) - 1}])}
   end
 
   @spec review_repairs(state(), [RendererConsume.line_range()]) ::

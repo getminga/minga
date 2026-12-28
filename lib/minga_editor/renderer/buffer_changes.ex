@@ -204,6 +204,7 @@ defmodule MingaEditor.Renderer.BufferChanges do
 
     intent
     |> Input.from_intent(windows, state.caches, state.font_registry, highlights)
+    |> Input.with_surface_cache(state.surface_cache)
     |> Input.with_edit_histories(state.edit_histories)
   end
 end

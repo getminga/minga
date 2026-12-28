@@ -96,13 +96,19 @@ defmodule MingaEditor.Shell.Traditional do
       shell_state.signature_help,
       shell_state.whichkey,
       act_menu,
-      ShellState.modal(shell_state),
+      modal_chrome_key(ShellState.modal(shell_state)),
       ShellState.agent(shell_state)
     }
   end
 
   def chrome_fingerprint(editor_state),
     do: MingaEditor.Shell.Traditional.Chrome.chrome_fingerprint(editor_state)
+
+  @spec modal_chrome_key(term()) :: term()
+  defp modal_chrome_key({:picker, %{picker_ui: %MingaEditor.State.Picker{} = picker_state}}),
+    do: {:picker, MingaEditor.State.Picker.chrome_key(picker_state)}
+
+  defp modal_chrome_key(other), do: other
 
   @impl true
   @spec async_render?(term()) :: boolean()

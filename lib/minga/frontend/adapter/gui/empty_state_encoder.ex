@@ -73,14 +73,19 @@ defmodule Minga.Frontend.Adapter.GUI.EmptyStateEncoder do
   def encode(nil, %Caches{} = caches), do: encode(%EmptyState{}, caches)
 
   def encode(%EmptyState{} = model, %Caches{} = caches) do
-    fp = :erlang.phash2(model)
+    key = cache_key(model)
 
-    if fp != caches.last_empty_state_fp do
-      {encode_v3_command(model), %{caches | last_empty_state_fp: fp}}
+    if key != caches.last_empty_state_dep_key do
+      {encode_v3_command(model), %{caches | last_empty_state_dep_key: key}}
     else
       {nil, caches}
     end
   end
+
+  @spec cache_key(EmptyState.t()) :: term()
+  defp cache_key(%EmptyState{visible?: false}), do: :hidden
+  defp cache_key(%EmptyState{dep_key: dep_key}) when dep_key != nil, do: dep_key
+  defp cache_key(%EmptyState{} = model), do: model
 
   @doc """
   Encodes the deprecated v2 `gui_empty_state` frame.

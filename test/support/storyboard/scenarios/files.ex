@@ -5,7 +5,6 @@ defmodule Minga.Test.Storyboard.Scenarios.Files do
   import Minga.Test.Storyboard.Assertions
 
   alias Minga.Events.LogMessageEvent
-  alias Minga.RenderModel.UI.OutputDrawer
   alias Minga.Test.Storyboard.Check
   alias Minga.Test.Storyboard.Entry
   alias Minga.Buffer.EditSource
@@ -189,27 +188,40 @@ defmodule Minga.Test.Storyboard.Scenarios.Files do
             "opens one focused list, excludes debug, and follows its newest row",
             fn model ->
               assert_focus(model, :output)
-              drawer = model.ui.output_drawer
-              assert %{focused: true, level_mask: 14, query: "", follow: true} = drawer
+              list = Model.output_drawer(model)
+              {:output, source} = list.rows
+              {level_mask, _sub_mask, query} = source.filter
+              assert %{focused?: true} = list
+              assert level_mask == 14
+              assert query == ""
+              assert Bitwise.band(list.flags, 0x08) != 0
+
+              rows = Minga.RenderModel.UI.StructuredList.output_rows_since(source, 0)
+              [lsp_title, lsp_subtitle] = :binary.split(@lsp_failure, "\n")
 
               assert [
-                       %{text: @index_ready, level: 1, ts_secs: 34_862},
-                       %{text: @snippets_reloaded, level: 1, ts_secs: 34_864},
-                       %{text: @git_warning, level: 2, ts_secs: 34_869},
-                       %{text: @lsp_failure, level: 3, subsystem: 1, ts_secs: 34_872, id: latest}
-                     ] = OutputDrawer.rows_since(drawer, 0)
+                       %{title: @index_ready, meta: "09:41:02"},
+                       %{title: @snippets_reloaded, meta: "09:41:04"},
+                       %{title: @git_warning, meta: "09:41:09"},
+                       %{
+                         title: ^lsp_title,
+                         subtitle: ^lsp_subtitle,
+                         meta: "09:41:12",
+                         badge: "LSP",
+                         id: latest
+                       }
+                     ] = rows
 
-              assert drawer.selected_id == latest
+              assert list.selected_id == latest
             end
           ),
           Check.new(
             "names its filters in words and offers no reset at the defaults",
             fn model ->
-              assert %{
-                       level_label: "Info and up",
-                       subsystem_label: "All sources",
-                       filters_changed: false
-                     } = model.ui.output_drawer
+              list = Model.output_drawer(model)
+              assert Bitwise.band(list.flags, 0x80) == 0
+              assert Enum.any?(list.controls, &(&1.value == "Info and up"))
+              assert Enum.any?(list.controls, &(&1.value == "All sources"))
             end
           )
         ]
@@ -224,10 +236,16 @@ defmodule Minga.Test.Storyboard.Scenarios.Files do
             "keeps focus in the empty warnings list and hides informational output",
             fn model ->
               assert_focus(model, :output)
-              drawer = model.ui.output_drawer
-              assert %{focused: true, level_mask: 12, query: "", selected_id: 0} = drawer
-              assert %{level_label: "Warnings and errors", filters_changed: false} = drawer
-              assert OutputDrawer.rows_since(drawer, 0) == []
+              list = Model.output_drawer(model)
+              {:output, source} = list.rows
+              {level_mask, _sub_mask, query} = source.filter
+              assert list.focused?
+              assert level_mask == 12
+              assert query == ""
+              assert list.selected_id == 0
+              assert Bitwise.band(list.flags, 0x80) == 0
+              assert Enum.any?(list.controls, &(&1.value == "Warnings and errors"))
+              assert Minga.RenderModel.UI.StructuredList.output_rows_since(source, 0) == []
             end
           )
         ]
@@ -303,10 +321,9 @@ defmodule Minga.Test.Storyboard.Scenarios.Files do
   end
 
   @spec output_title?(Model.t(), String.t()) :: boolean()
-  defp output_title?(%Model{ui: %{output_drawer: %{offer: offer, title: title}}}, title),
-    do: offer > 0
-
-  defp output_title?(%Model{}, _title), do: false
+  defp output_title?(%Model{} = model, title) do
+    match?(%{offer: offer, title: ^title} when offer > 0, Model.output_drawer(model))
+  end
 
   @sections ["Pinned", "Changed", "Recent"]
 

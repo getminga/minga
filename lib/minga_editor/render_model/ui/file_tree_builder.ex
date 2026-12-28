@@ -1,7 +1,6 @@
 defmodule MingaEditor.RenderModel.UI.FileTreeBuilder do
   @moduledoc false
 
-  alias Minga.Buffer
   alias Minga.Diagnostics, as: DiagnosticStore
   alias Minga.Keymap.Scope
   alias Minga.Language
@@ -56,11 +55,73 @@ defmodule MingaEditor.RenderModel.UI.FileTreeBuilder do
     build_hidden(nil)
   end
 
+  @doc "Returns a compact dependency key for `SurfaceCache` and `FileTreeEncoder`."
+  @spec dep_key(Context.t()) :: term()
+  def dep_key(%Context{workspace: %{file_tree: %FileTreeState{} = file_tree}} = ctx) do
+    status = FileTreeState.status(file_tree)
+
+    case {status, FileTreeState.tree(file_tree)} do
+      {row_status, %FileTree{} = tree}
+      when (row_status == :hidden and tree.entries != [] and is_list(tree.entries)) or
+             (row_status == :ready and is_list(tree.entries)) ->
+        active_path = active_buffer_path(ctx)
+        dirty_rev = Map.get(ctx.intent.frame, :dirty_paths_rev, 0)
+        diag_ver = Map.get(ctx.intent.frame.store_versions, :diagnostics)
+        badge_ver = Map.get(ctx.intent.frame.store_versions, :extension_badges)
+        git_ver = Map.get(ctx.intent.frame.store_versions, :git_tracker)
+        gen = FileTreeState.presentation_generation(file_tree)
+        focused? = FileTreeState.focused?(file_tree)
+        local_nav? = local_navigation?(file_tree)
+        selected_id = selected_row_id(tree)
+
+        editing_key =
+          case FileTreeState.editing(file_tree) do
+            nil -> nil
+            %{type: type, text: text, token: token, index: idx} -> {type, text, token, idx}
+          end
+
+        structural = {
+          gen,
+          tree.root,
+          tree.width,
+          row_status,
+          local_nav?,
+          active_path,
+          dirty_rev,
+          diag_ver,
+          badge_ver,
+          git_ver,
+          file_tree.git_status_version,
+          file_tree.admitted_git_status_version,
+          editing_key,
+          ctx.intent.frame.theme.name,
+          length(tree.entries),
+          MapSet.size(tree.expanded)
+        }
+
+        selection = {gen, selected_id, focused?}
+        {:ready, structural, selection}
+
+      {:hidden, _tree} ->
+        {:ready, {:hidden, file_tree.project_root}, {0, "", false}}
+
+      {other_status, _tree} ->
+        {:state, FileTreeState.presentation_generation(file_tree), file_tree.project_root,
+         FileTreeState.width(file_tree), other_status, FileTreeState.focused?(file_tree),
+         FileTreeState.empty_selected(file_tree)}
+    end
+  end
+
+  def dep_key(%Context{workspace: %{file_tree: %{project_root: root_path}}}),
+    do: {:ready, {:hidden, root_path}, {0, "", false}}
+
+  def dep_key(%Context{}), do: {:ready, {:hidden, nil}, {0, "", false}}
+
   @spec build_full(FileTree.t(), FileTreeState.t(), Context.t(), FileTreeModel.status()) ::
           FileTreeModel.t()
   defp build_full(tree, file_tree, ctx, status) do
     active_path = active_buffer_path(ctx)
-    dirty_path_set = dirty_paths(ctx.workspace.buffers)
+    dirty_path_set = dirty_paths(ctx)
     diagnostics = file_tree_diagnostics(tree.root)
 
     rows =
@@ -186,15 +247,9 @@ defmodule MingaEditor.RenderModel.UI.FileTreeBuilder do
     do: {Devicon.icon(filetype), Theme.icon_color(theme, filetype)}
 
   @spec active_buffer_path(Context.t()) :: String.t() | nil
-  defp active_buffer_path(%Context{workspace: %{buffers: %{active: buf}}}) when is_pid(buf) do
-    Buffer.file_path(buf)
-  rescue
-    _ -> nil
-  catch
-    :exit, _ -> nil
+  defp active_buffer_path(%Context{intent: %{frame: frame}}) do
+    Map.get(frame, :active_buffer_path)
   end
-
-  defp active_buffer_path(_ctx), do: nil
 
   @spec file_tree_diagnostics(String.t()) :: %{String.t() => FileTreeDiagnostics.t()}
   defp file_tree_diagnostics(root) when is_binary(root) do
@@ -234,22 +289,8 @@ defmodule MingaEditor.RenderModel.UI.FileTreeBuilder do
     FileTreeState.focused?(file_tree) and file_tree.interaction == :browse
   end
 
-  @spec dirty_paths(MingaEditor.State.Buffers.t()) :: MapSet.t(String.t())
-  defp dirty_paths(%{list: buffer_list}) do
-    buffer_list
-    |> Enum.flat_map(&dirty_buffer_path/1)
-    |> Enum.map(&Path.expand/1)
-    |> MapSet.new()
+  @spec dirty_paths(Context.t()) :: MapSet.t(String.t())
+  defp dirty_paths(%Context{intent: %{frame: frame}}) do
+    Map.get(frame, :dirty_paths, MapSet.new())
   end
-
-  @spec dirty_buffer_path(pid()) :: [String.t()]
-  defp dirty_buffer_path(pid) when is_pid(pid) do
-    if Buffer.dirty?(pid), do: present_path(Buffer.file_path(pid)), else: []
-  catch
-    :exit, _ -> []
-  end
-
-  @spec present_path(String.t() | nil) :: [String.t()]
-  defp present_path(nil), do: []
-  defp present_path(path), do: [path]
 end
