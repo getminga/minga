@@ -806,7 +806,8 @@ jobs:
     name: Build Linux Elixir test artifacts
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' && needs.changes.outputs.elixir == 'true' }}
-    runs-on: ubuntu-latest
+    # The artifact includes native dependencies, so its consumers use this Ubuntu release too.
+    runs-on: &linux-elixir-build-image ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
         with:
@@ -850,7 +851,7 @@ jobs:
       - name: Archive the test build
         run: |
           tar -cf "$RUNNER_TEMP/elixir-test-build.tar" \
-            _build/test/lib/minga \
+            deps _build/test/lib \
             priv/minga-{mcp,parser,hook-runner,shell-output-reader,lsp-guard,run,atomic-save}
       - uses: actions/upload-artifact@v4
         with:
@@ -1050,7 +1051,7 @@ jobs:
     name: Neovim Conformance
     needs: [changes, elixir-native-support]
     if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' && needs.elixir-native-support.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: *linux-elixir-build-image
     steps:
       - uses: actions/checkout@v7
 
@@ -1067,12 +1068,6 @@ jobs:
           tar xzf nvim-linux-x86_64.tar.gz
           echo "$PWD/nvim-linux-x86_64/bin" >> "$GITHUB_PATH"
 
-      - *linux-deps-platform
-      - *restore-linux-test-deps
-
-      - run: mix deps.get
-      - name: Load or compile test dependencies
-        run: mix deps.loadpaths
       - uses: actions/download-artifact@v4
         with:
           name: elixir-test-build
