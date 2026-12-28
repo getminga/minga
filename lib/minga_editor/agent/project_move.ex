@@ -128,6 +128,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   @type review_context :: %{
           required(:displayed_pending?) => boolean(),
           optional(:displayed_pending_paths) => [String.t()],
+          optional(:live_buffer_registry) => atom(),
           required(:buffers) => [pid()],
           required(:events_registry) => Minga.Events.registry(),
           required(:acquire_opts) => keyword()
@@ -2641,7 +2642,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         {target, opts}
       end
 
-    opts = Keyword.put(opts, :commit_token, commit_token)
+    opts = opts |> Keyword.put(:commit_token, commit_token) |> bind_review_registry()
 
     with :ok <- preflight_bound_execute(session, source, target, binding, opts),
          {:ok, fence} <- fetch_move_fence(session, source),
@@ -8071,7 +8072,24 @@ defmodule MingaEditor.Agent.ProjectMove do
       events_registry: state.extension_surfaces.events_registry,
       acquire_opts: MingaEditor.State.Session.swap_opts(state.session)
     }
+    |> with_live_buffer_registry(state.agent_connection.project_move_io[:live_buffer_registry])
   end
+
+  @spec bind_review_registry(keyword()) :: keyword()
+  defp bind_review_registry(opts) do
+    with {:ok, registry} <- Keyword.fetch(opts, :live_buffer_registry),
+         %{} = context <- Keyword.get(opts, :review_context) do
+      Keyword.put(opts, :review_context, with_live_buffer_registry(context, registry))
+    else
+      _absent -> opts
+    end
+  end
+
+  @spec with_live_buffer_registry(review_context(), atom() | nil) :: review_context()
+  defp with_live_buffer_registry(context, nil), do: context
+
+  defp with_live_buffer_registry(context, registry),
+    do: Map.put(context, :live_buffer_registry, registry)
 
   @spec default_review_context() :: review_context()
   defp default_review_context do
@@ -8147,8 +8165,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp reverify_open_buffers(session_id, source, review_context, opts) do
     current_buffers =
       if Map.get(review_context, :merge_live_buffers?, false) do
-        known = MapSet.new(review_context.buffers)
-        review_context.buffers ++ live_registered_buffers_in(source, known)
+        review_context.buffers ++ live_registered_buffers_in(source, review_context)
       else
         review_context.buffers
       end
@@ -9240,8 +9257,8 @@ defmodule MingaEditor.Agent.ProjectMove do
     case Keyword.get(opts, :refresh_review_context) do
       fun when is_function(fun, 0) ->
         case fun.() do
-          {:ok, %{} = context} -> {:ok, Keyword.put(opts, :review_context, context)}
-          %{} = context -> {:ok, Keyword.put(opts, :review_context, context)}
+          {:ok, %{} = context} -> {:ok, put_refreshed_review_context(opts, context)}
+          %{} = context -> {:ok, put_refreshed_review_context(opts, context)}
           {:error, :no_session} -> {:error, :no_session}
           {:error, :refresh_failed} -> {:error, {:review_unavailable, project_label(source)}}
         end
@@ -9251,15 +9268,22 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
+  @spec put_refreshed_review_context(keyword(), review_context()) :: keyword()
+  defp put_refreshed_review_context(opts, context) do
+    registry =
+      Keyword.get(opts, :live_buffer_registry) ||
+        get_in(opts, [:review_context, :live_buffer_registry])
+
+    Keyword.put(opts, :review_context, with_live_buffer_registry(context, registry))
+  end
+
   @spec merge_live_registered_buffers(keyword(), WorkingFolder.t()) :: keyword()
   defp merge_live_registered_buffers(opts, source) do
     case Keyword.get(opts, :review_context) do
       %{} = context ->
-        known = MapSet.new(context.buffers)
-
         updated =
           context
-          |> Map.put(:buffers, context.buffers ++ live_registered_buffers_in(source, known))
+          |> Map.put(:buffers, context.buffers ++ live_registered_buffers_in(source, context))
           |> Map.put(:merge_live_buffers?, true)
 
         Keyword.put(opts, :review_context, updated)
@@ -9269,14 +9293,14 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec live_registered_buffers_in(WorkingFolder.t(), MapSet.t(pid())) :: [pid()]
-  defp live_registered_buffers_in(source, known_pids) do
-    with [_ | _] = canon_prefixes <- source_canon_prefixes(source),
-         pid when is_pid(pid) <- Process.whereis(Minga.Buffer.Registry) do
-      entries =
-        Registry.select(Minga.Buffer.Registry, [{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}])
+  @spec live_registered_buffers_in(WorkingFolder.t(), review_context()) :: [pid()]
+  defp live_registered_buffers_in(source, context) do
+    registry = Map.get(context, :live_buffer_registry, Minga.Buffer.Registry)
 
-      for {path, buf_pid} <- entries,
+    with [_ | _] = canon_prefixes <- source_canon_prefixes(source) do
+      known_pids = MapSet.new(context.buffers)
+
+      for {path, buf_pid} <- live_buffer_entries(registry),
           is_binary(path),
           is_pid(buf_pid),
           not MapSet.member?(known_pids, buf_pid),
@@ -9285,6 +9309,15 @@ defmodule MingaEditor.Agent.ProjectMove do
           do: buf_pid
     else
       _none -> []
+    end
+  end
+
+  @spec live_buffer_entries(atom()) :: [{String.t(), pid()}]
+  defp live_buffer_entries(registry) do
+    if registry == Minga.Buffer.Registry and is_nil(Process.whereis(registry)) do
+      []
+    else
+      Registry.select(registry, [{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}])
     end
   end
 

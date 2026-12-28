@@ -39,14 +39,17 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
   @move_coordinator __MODULE__.Claims
   @journal __MODULE__.Journal
+  @live_buffers __MODULE__.LiveBuffers
 
   setup_all do
     start_supervised!({MoveCoordinator, name: @move_coordinator})
     start_move_journal!(@journal)
+    start_supervised!({Registry, keys: :unique, name: @live_buffers})
     :ok
   end
 
-  defp move_state(dir), do: portable_state(dir, @move_coordinator)
+  defp move_state(dir, buffer \\ nil),
+    do: portable_state(dir, @move_coordinator, @live_buffers, buffer)
 
   defp execute_move(session, source, target, move_files?, opts \\ []) do
     ProjectMove.execute_move_io(
@@ -54,7 +57,10 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       source,
       target,
       move_files?,
-      Keyword.merge(portable_io(@move_coordinator), opts)
+      Keyword.merge(
+        [{:live_buffer_registry, @live_buffers} | portable_io(@move_coordinator)],
+        opts
+      )
     )
   end
 
@@ -3748,7 +3754,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         )
 
       buffer = start_supervised!({BufferProcess, content: "review fixture"})
-      state = attach_session(portable_state(dir, @move_coordinator, buffer), session_id, session)
+      state = attach_session(move_state(dir, buffer), session_id, session)
 
       # With no mounted pending entries, unreviewed_edits?/3 short-circuits without inspecting source.
       refute ProjectMove.unreviewed_edits?(
@@ -4430,6 +4436,15 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
     test "keeps source in place with no broadcast or persistence when a pending edit arrives during provider restart",
          %{tmp_dir: dir} do
+      assert_restart_edit_refused(dir, Minga.Buffer.Registry)
+    end
+
+    test "the selected live registry still stops a move on a pending edit during provider restart",
+         %{tmp_dir: dir} do
+      assert_restart_edit_refused(dir, @live_buffers)
+    end
+
+    defp assert_restart_edit_refused(dir, registry) do
       session_id = "session-restart-edit-#{System.unique_integer([:positive])}"
       source_proj = Path.join(dir, "restart-source")
       File.mkdir_p!(Path.join(source_proj, ".git"))
@@ -4438,6 +4453,14 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       late_file = Path.join(canon_source, "during_restart.ex")
       File.write!(late_file, "initial\n")
       late_buf = start_supervised!({BufferProcess, file_path: late_file}, id: :restart_edit_buf)
+
+      if registry == @live_buffers do
+        Call.replace_state(late_buf, fn state ->
+          Registry.unregister(Minga.Buffer.Registry, late_file)
+          {:ok, _} = Registry.register(registry, late_file, nil)
+          state
+        end)
+      end
 
       starts = :atomics.new(1, [])
 
@@ -4471,23 +4494,20 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert :ok = Session.subscribe(session)
 
-      clean_context = %{
-        displayed_pending?: false,
-        buffers: [],
-        events_registry: Minga.Events.default_registry(),
-        acquire_opts: [swap_dir: nil]
-      }
-
+      state = if registry == @live_buffers, do: move_state(dir), else: make_state(dir)
+      review_context = ProjectMove.review_context(state, session_id)
       new_target = Path.join(dir, "restart-aborted-target")
 
+      opts =
+        [session_id: session_id, review_context: review_context] ++ portable_io(@move_coordinator)
+
       assert {:error, {:unreviewed_edits, "restart-source"}} =
-               execute_move(
+               ProjectMove.execute_move_io(
                  session,
                  {:project, canon_source},
                  {:create, new_target},
                  false,
-                 session_id: session_id,
-                 review_context: clean_context
+                 opts
                )
 
       refute_received {:agent_event, ^session, {:working_folder_changed, _, _}}
@@ -5435,13 +5455,15 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       move_a_task =
         Task.async(fn ->
-          execute_move(
+          opts =
+            [session_id: id_a, review_context: clean_context] ++ portable_io(@move_coordinator)
+
+          ProjectMove.execute_move_io(
             session_a,
             {:project, canon_source_a},
             {:create, target},
             false,
-            session_id: id_a,
-            review_context: clean_context
+            opts
           )
         end)
 
