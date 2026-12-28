@@ -83,40 +83,60 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
   @spec activate(EditorState.t(), Conversation.id(), arrival()) :: EditorState.t()
   def activate(state, id, arrival \\ :fetch)
 
-  def activate(%EditorState{last_conversation: id} = state, id, _arrival) do
-    state
-    |> ProjectMove.retire_confirm_prompt()
-    |> ProjectMove.resync_pending_folder(id)
-    |> ProjectMove.resume_pending_confirm(notify_if_blocked?: true)
+  def activate(%EditorState{last_conversation: id} = state, id, arrival) do
+    case {arrival, state.workspace.agent_ui.chat_lifecycle, Conversations.fetch(state, id)} do
+      {:fetch, :unavailable,
+       {:ok, %Conversation{session: session, ui: ui, remote_session: remote}}}
+      when is_pid(session) or not is_nil(remote) ->
+        install_and_arrive(state, id, session, ui, remote, arrival)
+
+      _already_active ->
+        state
+        |> ProjectMove.retire_confirm_prompt()
+        |> ProjectMove.resync_pending_folder(id)
+        |> ProjectMove.resume_pending_confirm(notify_if_blocked?: true)
+    end
   end
 
   def activate(%EditorState{} = state, id, arrival) do
     case Conversations.fetch(state, id) do
       {:ok, %Conversation{session: session, ui: ui, remote_session: remote}} ->
-        state =
-          state
-          |> Arrival.cancel()
-          |> Workflow.install_agent_spinner_stop()
-          |> Workflow.install_agent_cache_reset()
-          |> Conversations.remember(id)
-          |> ProjectMove.retire_confirm_prompt()
-          |> Workflow.install_agent_ui(PromptBuffer.ensure(ui))
-
-        state =
-          cond do
-            arrival == :remote_snapshot -> state
-            remote != nil -> ConversationRestore.refresh(state, remote)
-            is_pid(session) -> Arrival.start(state, id, session)
-            true -> state
-          end
-
-        state
-        |> ProjectMove.resync_pending_folder(id)
-        |> ProjectMove.resume_pending_confirm(notify_if_blocked?: true)
+        install_and_arrive(state, id, session, ui, remote, arrival)
 
       :error ->
         state
     end
+  end
+
+  @spec install_and_arrive(
+          EditorState.t(),
+          Conversation.id(),
+          pid() | nil,
+          MingaEditor.Agent.UIState.t(),
+          term(),
+          arrival()
+        ) :: EditorState.t()
+  defp install_and_arrive(state, id, session, ui, remote, arrival) do
+    state =
+      state
+      |> Arrival.cancel()
+      |> Workflow.install_agent_spinner_stop()
+      |> Workflow.install_agent_cache_reset()
+      |> Conversations.remember(id)
+      |> ProjectMove.retire_confirm_prompt()
+      |> Workflow.install_agent_ui(PromptBuffer.ensure(ui))
+
+    state =
+      cond do
+        arrival == :remote_snapshot -> state
+        remote != nil -> ConversationRestore.refresh(state, remote)
+        is_pid(session) -> Arrival.start(state, id, session)
+        true -> state
+      end
+
+    state
+    |> ProjectMove.resync_pending_folder(id)
+    |> ProjectMove.resume_pending_confirm(notify_if_blocked?: true)
   end
 
   @doc "Rejoins the conversation named by a restored window, if it has focus."
