@@ -24,11 +24,11 @@ defmodule Minga.Frontend.Adapter.GUI.PickerEncoder do
 
   @spec encode(Picker.t(), Caches.t()) :: {binary() | nil, Caches.t()}
   def encode(%Picker{} = model, %Caches{} = caches) do
-    fp = fingerprint(model)
+    key = cache_key(model)
 
     command =
-      case {caches.last_picker_fp, fp} do
-        {^fp, ^fp} ->
+      case {caches.last_picker_dep_key, key} do
+        {^key, ^key} ->
           nil
 
         {{:open, structural, old_selection, old_preview}, {:open, structural, selection, preview}} ->
@@ -43,7 +43,7 @@ defmodule Minga.Frontend.Adapter.GUI.PickerEncoder do
           encode_command(model)
       end
 
-    {command, %{caches | last_picker_fp: fp}}
+    {command, %{caches | last_picker_dep_key: key}}
   end
 
   @spec encode_command(Picker.t()) :: binary()
@@ -55,36 +55,41 @@ defmodule Minga.Frontend.Adapter.GUI.PickerEncoder do
     IO.iodata_to_binary([encode_picker(model), encode_preview(model.preview_lines)])
   end
 
-  @spec fingerprint(Picker.t()) :: term()
-  defp fingerprint(%Picker{visible?: false}), do: :closed
+  @spec cache_key(Picker.t()) :: term()
+  defp cache_key(%Picker{visible?: false}), do: :closed
 
-  defp fingerprint(%Picker{} = model) do
-    structural =
-      :erlang.phash2({
-        model.title,
-        model.presentation,
-        model.query,
-        model.query_generation,
-        model.acknowledged_query_edit_seq,
-        model.mode_prefix,
-        model.filtered_count,
-        model.total_count,
-        model.activation_generation,
-        model.has_preview?,
-        model.items,
-        model.load_status,
-        model.empty,
-        model.list_keys?,
-        model.keys,
-        model.enter_selects?,
-        model.hints,
-        model.row_layout,
-        model.label_style,
-        model.placeholder
-      })
+  defp cache_key(%Picker{dep_key: {:open, structural, selection, preview}}),
+    do: {:open, structural, selection, preview}
 
-    preview = :erlang.phash2(model.preview_lines)
-    {:open, {model.list_revision, structural}, model.selected_item_id, preview}
+  defp cache_key(%Picker{dep_key: dep_key} = model) when dep_key != nil,
+    do: {:open, dep_key, model.selected_item_id, model.preview_lines}
+
+  defp cache_key(%Picker{} = model) do
+    structural = {
+      model.list_revision,
+      model.title,
+      model.presentation,
+      model.query,
+      model.query_generation,
+      model.acknowledged_query_edit_seq,
+      model.mode_prefix,
+      model.filtered_count,
+      model.total_count,
+      model.activation_generation,
+      model.has_preview?,
+      model.items,
+      model.load_status,
+      model.empty,
+      model.list_keys?,
+      model.keys,
+      model.enter_selects?,
+      model.hints,
+      model.row_layout,
+      model.label_style,
+      model.placeholder
+    }
+
+    {:open, structural, model.selected_item_id, model.preview_lines}
   end
 
   @spec encode_selection_command(Picker.t()) :: binary()

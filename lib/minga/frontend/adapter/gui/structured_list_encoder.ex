@@ -141,19 +141,27 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoder do
 
   defp plan(%StructuredList{} = model, prior) do
     meta = metadata(model)
-    next_cursor = {:snapshot, meta}
+    rows_changed_key = rows_key(model)
+    next_cursor = {:snapshot, meta, rows_changed_key}
 
     case prior do
-      ^next_cursor ->
+      {:snapshot, ^meta, ^rows_changed_key} ->
         :noop
 
-      {:snapshot, prev_meta} when elem(prev_meta, 0) == model.offer ->
+      {:snapshot, prev_meta, prev_rows_key}
+      when elem(prev_meta, 0) == model.offer and prev_rows_key === rows_changed_key ->
         {0, [], next_cursor}
 
       _ ->
         {1, StructuredList.rows(model), next_cursor}
     end
   end
+
+  @spec rows_key(StructuredList.t()) :: term()
+  defp rows_key(%StructuredList{dep_key: dep_key}) when dep_key != nil, do: dep_key
+  defp rows_key(%StructuredList{rows: {:diagnostics, rows}}), do: rows
+  defp rows_key(%StructuredList{rows: {:quickfix, rows}}), do: rows
+  defp rows_key(%StructuredList{rows: rows}), do: rows
 
   @spec metadata(StructuredList.t()) :: tuple()
   defp metadata(%StructuredList{} = model) do

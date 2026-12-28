@@ -213,11 +213,16 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
           Check.new(
             "the header names the extension and its failed stage, and the footer offers r retry and q close",
             fn model ->
-              drawer = model.ui.install_output_drawer
-              assert drawer.name == "minga_knowledge_graph"
-              assert {drawer.stage, drawer.stage_label} == {:failed, "Failed"}
-              assert drawer.caption == "install output"
-              assert drawer.hints == [{:retry, "r", "retry"}, {:close, "q", "close"}]
+              drawer = Model.install_output_drawer(model)
+              assert drawer.title == "minga_knowledge_graph"
+              assert {drawer.status, drawer.status_label} == {:error, "Failed"}
+              assert drawer.footer_caption == "install output"
+
+              assert Enum.map(drawer.controls, &{&1.action_id, &1.key, &1.label}) == [
+                       {"retry", "r", "retry"},
+                       {"close", "q", "close"}
+                     ]
+
               assert match?(%{surface: :install_output}, model.focus)
               model
             end
@@ -225,14 +230,15 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
           Check.new(
             "the installer's own lines from id 1, with the failing line marked and selected",
             fn model ->
-              drawer = model.ui.install_output_drawer
-              lines = :queue.to_list(drawer.lines)
-              assert drawer.first_id == 1
+              drawer = Model.install_output_drawer(model)
+              {:install_output, source} = drawer.rows
+              lines = :queue.to_list(source.lines)
+              assert source.first_id == 1
               assert hd(lines) == "Resolving Hex dependencies..."
-              assert drawer.marked != nil
-              assert Enum.at(lines, drawer.marked - 1) =~ "** (Mix) httpc request failed"
-              assert drawer.selected == drawer.marked
-              refute drawer.follow?
+              assert drawer.marked_id > 0
+              assert Enum.at(lines, drawer.marked_id - 1) =~ "** (Mix) httpc request failed"
+              assert drawer.selected_id == drawer.marked_id
+              assert Bitwise.band(drawer.flags, 0x08) == 0
               model
             end
           )
@@ -253,9 +259,13 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
           Check.new(
             "the drawer shows minga_org's output while minga_knowledge_graph's card stays open with its own Retry and Show output",
             fn model ->
-              drawer = model.ui.install_output_drawer
-              assert drawer.name == "minga_org"
-              assert drawer.hints == [{:retry, "r", "retry"}, {:close, "q", "close"}]
+              drawer = Model.install_output_drawer(model)
+              assert drawer.title == "minga_org"
+
+              assert Enum.map(drawer.controls, &{&1.action_id, &1.key, &1.label}) == [
+                       {"retry", "r", "retry"},
+                       {"close", "q", "close"}
+                     ]
 
               assert [card] = failure_cards(model)
               assert card.title == "minga_knowledge_graph failed to install"
@@ -323,21 +333,14 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
   end
 
   @spec install_output?(Model.t()) :: boolean()
-  defp install_output?(%Model{ui: %{install_output_drawer: %{offer: offer, name: title}}})
-       when offer > 0,
-       do: title == "minga_knowledge_graph"
-
-  defp install_output?(%Model{}), do: false
+  defp install_output?(%Model{} = model) do
+    install_output_of?(model, "minga_knowledge_graph")
+  end
 
   @spec install_output_of?(Model.t(), String.t()) :: boolean()
-  defp install_output_of?(
-         %Model{ui: %{install_output_drawer: %{offer: offer, name: title}}},
-         name
-       )
-       when offer > 0,
-       do: title == name
-
-  defp install_output_of?(%Model{}, _name), do: false
+  defp install_output_of?(%Model{} = model, name) do
+    match?(%{offer: offer, title: ^name} when offer > 0, Model.install_output_drawer(model))
+  end
 
   @spec failure_cards(Model.t()) :: [map()]
   defp failure_cards(%Model{ui: %{notifications: %{items: items}}}),

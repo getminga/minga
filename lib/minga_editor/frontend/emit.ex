@@ -63,9 +63,19 @@ defmodule MingaEditor.Frontend.Emit do
   @spec emit(ComposedFrame.t(), ctx(), Chrome.t() | nil, Caches.t(), non_neg_integer()) ::
           {Caches.t(), FontRegistry.t(), frame_admission()}
   def emit(frame, ctx, chrome, caches, base_frame_seq) do
-    render_model =
+    {next_caches, font_registry, admission, _surface_cache} =
+      emit_cached(frame, ctx, chrome, caches, base_frame_seq)
+
+    {next_caches, font_registry, admission}
+  end
+
+  @doc "Emits a frame and returns the updated shared `SurfaceCache` alongside per-frontend caches."
+  @spec emit_cached(ComposedFrame.t(), ctx(), Chrome.t() | nil, Caches.t(), non_neg_integer()) ::
+          {Caches.t(), FontRegistry.t(), frame_admission(), MingaEditor.Renderer.SurfaceCache.t()}
+  def emit_cached(frame, ctx, chrome, caches, base_frame_seq) do
+    {render_model, surface_cache} =
       Telemetry.span([:minga, :render, :ui_model_build], %{}, fn ->
-        RenderModelBuilder.build(frame, ctx, chrome)
+        RenderModelBuilder.build_cached(frame, ctx, chrome)
       end)
 
     frame_seq = frame_seq(ctx)
@@ -83,18 +93,21 @@ defmodule MingaEditor.Frontend.Emit do
              base_frame_seq,
              caches.recovery_generation
            ) do
-      emit_encoded_frame(
-        commands,
-        encoded_frame.caches,
-        render_model,
-        ctx,
-        caches,
-        frame_seq,
-        keyframe?
-      )
+      {next_caches, font_registry, admission} =
+        emit_encoded_frame(
+          commands,
+          encoded_frame.caches,
+          render_model,
+          ctx,
+          caches,
+          frame_seq,
+          keyframe?
+        )
+
+      {next_caches, font_registry, admission, surface_cache}
     else
       {:error, error} ->
-        {caches, ctx.font_registry, {:refused, {:encoding_error, error}}}
+        {caches, ctx.font_registry, {:refused, {:encoding_error, error}}, surface_cache}
     end
   end
 

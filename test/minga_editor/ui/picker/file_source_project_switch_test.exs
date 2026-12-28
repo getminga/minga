@@ -88,13 +88,34 @@ defmodule MingaEditor.UI.Picker.FileSourceProjectSwitchTest do
 
     assert File.read!(Path.join(project_b, "single.txt")) == "B:single.txt"
 
-    preview_model =
-      items_by_path["preview.txt"]
-      |> picker_modal()
-      |> build_preview_context(rerooted_state)
-      |> PickerBuilder.build()
+    preview_item = items_by_path["preview.txt"]
 
-    assert %PickerModel{preview_lines: [[{"A:preview.txt", 0xCCCCCC, false}]]} = preview_model
+    {:ok, {:file_preview, preview_lines}} =
+      MingaEditor.UI.Picker.FetchEffect.run(%MingaEditor.UI.Picker.FetchEffect{
+        source: FileSource,
+        callback_source: nil,
+        context: {:file_preview, preview_item.id, preview_item.id, nil},
+        revision: make_ref(),
+        fetch_identity: preview_item.id
+      })
+
+    {:picker, preview_payload} = picker_modal(preview_item)
+
+    preview_ctx =
+      {:picker,
+       %{
+         preview_payload
+         | picker_ui:
+             PickerState.put_file_preview(
+               preview_payload.picker_ui,
+               {:resolved, preview_item.id, preview_lines}
+             )
+       }}
+      |> build_preview_context(rerooted_state)
+
+    preview_model = PickerBuilder.build(preview_ctx)
+    fg = preview_ctx.intent.frame.theme.editor.fg
+    assert %PickerModel{preview_lines: [[{"A:preview.txt", ^fg, false}]]} = preview_model
 
     for legacy_id <- ["preview.txt", Path.join(project_b, "preview.txt")] do
       legacy_preview_model =

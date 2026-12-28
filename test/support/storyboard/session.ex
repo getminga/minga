@@ -3704,12 +3704,21 @@ defmodule Minga.Test.Storyboard.Session do
     end
   end
 
-  @spec semantic_ui(map()) :: Minga.RenderModel.UI.t()
-  defp semantic_ui(state) do
+  @spec semantic_ui(map(), non_neg_integer()) :: Minga.RenderModel.UI.t()
+  defp semantic_ui(state, retries \\ 3) do
     status_bar = StatusBarData.from_state(state)
     minibuffer = MinibufferData.from_state(state)
 
     state |> Context.from_editor_state() |> UIBuilder.build_ui(status_bar, minibuffer)
+  rescue
+    error in [MingaEditor.Renderer.StaleIntentError] ->
+      if retries > 0 do
+        state
+        |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.rebind_if_catalog_stale()
+        |> semantic_ui(retries - 1)
+      else
+        reraise error, __STACKTRACE__
+      end
   end
 
   # The conversation's resident transcript belongs to the renderer, so a model

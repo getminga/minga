@@ -17,6 +17,9 @@ defmodule MingaEditor.State.SessionsSidebar do
           visible?: boolean(),
           focused?: boolean(),
           offer: non_neg_integer(),
+          offer_seq: non_neg_integer(),
+          catalog_version: MingaAgent.SessionCatalog.version() | nil,
+          offer_minute_bucket: non_neg_integer() | nil,
           scope: scope(),
           project_scope: project_scope(),
           filter_open?: boolean(),
@@ -45,6 +48,9 @@ defmodule MingaEditor.State.SessionsSidebar do
   defstruct visible?: false,
             focused?: false,
             offer: 0,
+            offer_seq: 0,
+            catalog_version: nil,
+            offer_minute_bucket: nil,
             scope: :all,
             project_scope: :current,
             filter_open?: false,
@@ -74,12 +80,14 @@ defmodule MingaEditor.State.SessionsSidebar do
   def open(%__MODULE__{} = state, opts \\ []) do
     selected_key = Keyword.get(opts, :selected_key, state.selected_key)
     armed_until_ms = Keyword.get(opts, :armed_until_ms, state.armed_until_ms)
+    offer = next_offer(state)
 
     %{
       state
       | visible?: true,
         focused?: true,
-        offer: next_offer(state.offer),
+        offer: offer,
+        offer_seq: offer,
         filter_offer: nil,
         selected_key: selected_key,
         pending_review_session_id: nil,
@@ -95,20 +103,24 @@ defmodule MingaEditor.State.SessionsSidebar do
 
   @doc "Releases keyboard focus from the sidebar while leaving it visible."
   @spec release_focus(t()) :: t()
-  def release_focus(%__MODULE__{filter_open?: true} = state),
-    do: %{
+  def release_focus(%__MODULE__{filter_open?: true} = state) do
+    {offer, offer_seq} = bump_if_visible(state)
+
+    %{
       state
       | focused?: false,
         filter_open?: false,
         filter_offer: nil,
         awaited_key: nil,
-        offer: bump_if_visible(state)
+        offer: offer,
+        offer_seq: offer_seq
     }
+  end
 
   def release_focus(%__MODULE__{} = state),
     do: %{state | focused?: false, filter_offer: nil, awaited_key: nil}
 
-  @doc "Hides and unfocuses the sidebar and resets its active offer to 0."
+  @doc "Hides and unfocuses the sidebar and resets its active wire offer to 0 without resetting the monotonic `offer_seq` counter."
   @spec close(t()) :: t()
   def close(%__MODULE__{} = state) do
     %{
@@ -116,6 +128,7 @@ defmodule MingaEditor.State.SessionsSidebar do
       | visible?: false,
         focused?: false,
         offer: 0,
+        catalog_version: nil,
         filter_open?: false,
         filter_offer: nil,
         renaming_key: nil,
@@ -132,7 +145,8 @@ defmodule MingaEditor.State.SessionsSidebar do
   def set_scope(%__MODULE__{scope: scope} = state, scope), do: state
 
   def set_scope(%__MODULE__{} = state, scope) when scope in @scopes do
-    %{state | scope: scope, filter_offer: nil, offer: bump_if_visible(state)}
+    {offer, offer_seq} = bump_if_visible(state)
+    %{state | scope: scope, filter_offer: nil, offer: offer, offer_seq: offer_seq}
   end
 
   @doc "Cycles the scope tab forward (`1`) or backward (`-1`)."
@@ -145,23 +159,35 @@ defmodule MingaEditor.State.SessionsSidebar do
 
   @doc "Toggles between current-project and all-projects scope."
   @spec toggle_project_scope(t()) :: t()
-  def toggle_project_scope(%__MODULE__{project_scope: :current} = state),
-    do: %{state | project_scope: :all, filter_offer: nil, offer: bump_if_visible(state)}
+  def toggle_project_scope(%__MODULE__{project_scope: :current} = state) do
+    {offer, offer_seq} = bump_if_visible(state)
+    %{state | project_scope: :all, filter_offer: nil, offer: offer, offer_seq: offer_seq}
+  end
 
-  def toggle_project_scope(%__MODULE__{project_scope: :all} = state),
-    do: %{state | project_scope: :current, filter_offer: nil, offer: bump_if_visible(state)}
+  def toggle_project_scope(%__MODULE__{project_scope: :all} = state) do
+    {offer, offer_seq} = bump_if_visible(state)
+    %{state | project_scope: :current, filter_offer: nil, offer: offer, offer_seq: offer_seq}
+  end
 
   @doc "Sets whether the inline filter query field is shown."
   @spec set_filter_open(t(), boolean()) :: t()
   def set_filter_open(%__MODULE__{filter_open?: open?} = state, open?), do: state
 
   def set_filter_open(%__MODULE__{} = state, true) do
-    next = bump_if_visible(state)
-    %{state | filter_open?: true, filter_offer: if(next > 0, do: next, else: nil), offer: next}
+    {next, offer_seq} = bump_if_visible(state)
+
+    %{
+      state
+      | filter_open?: true,
+        filter_offer: if(next > 0, do: next, else: nil),
+        offer: next,
+        offer_seq: offer_seq
+    }
   end
 
   def set_filter_open(%__MODULE__{} = state, false) do
-    %{state | filter_open?: false, filter_offer: nil, offer: bump_if_visible(state)}
+    {offer, offer_seq} = bump_if_visible(state)
+    %{state | filter_open?: false, filter_offer: nil, offer: offer, offer_seq: offer_seq}
   end
 
   @doc "Updates the live filter query string, retaining the accepted edit's offer for rapid exits."
@@ -184,13 +210,23 @@ defmodule MingaEditor.State.SessionsSidebar do
         state.filter_offer || if(state.visible? and state.offer > 0, do: state.offer, else: nil)
       end
 
-    %{state | query: query, filter_offer: filter_offer, offer: bump_if_visible(state)}
+    {offer, offer_seq} = bump_if_visible(state)
+    %{state | query: query, filter_offer: filter_offer, offer: offer, offer_seq: offer_seq}
   end
 
   @doc "Clears the filter query and closes the filter bar."
   @spec clear_filter(t()) :: t()
   def clear_filter(%__MODULE__{} = state) do
-    %{state | filter_open?: false, filter_offer: nil, query: "", offer: bump_if_visible(state)}
+    {offer, offer_seq} = bump_if_visible(state)
+
+    %{
+      state
+      | filter_open?: false,
+        filter_offer: nil,
+        query: "",
+        offer: offer,
+        offer_seq: offer_seq
+    }
   end
 
   @doc "Moves cursor selection to a logical row key."
@@ -243,8 +279,10 @@ defmodule MingaEditor.State.SessionsSidebar do
   @spec set_project_scope(t(), project_scope()) :: t()
   def set_project_scope(%__MODULE__{project_scope: scope} = state, scope), do: state
 
-  def set_project_scope(%__MODULE__{} = state, scope) when scope in [:current, :all],
-    do: %{state | project_scope: scope, filter_offer: nil, offer: bump_if_visible(state)}
+  def set_project_scope(%__MODULE__{} = state, scope) when scope in [:current, :all] do
+    {offer, offer_seq} = bump_if_visible(state)
+    %{state | project_scope: scope, filter_offer: nil, offer: offer, offer_seq: offer_seq}
+  end
 
   @doc "Ensures a parent session's subagents are expanded."
   @spec expand_subagents(t(), String.t()) :: t()
@@ -253,7 +291,14 @@ defmodule MingaEditor.State.SessionsSidebar do
     if MapSet.member?(set, parent_key) do
       state
     else
-      %{state | expanded_subagents: MapSet.put(set, parent_key), offer: bump_if_visible(state)}
+      {offer, offer_seq} = bump_if_visible(state)
+
+      %{
+        state
+        | expanded_subagents: MapSet.put(set, parent_key),
+          offer: offer,
+          offer_seq: offer_seq
+      }
     end
   end
 
@@ -262,10 +307,13 @@ defmodule MingaEditor.State.SessionsSidebar do
   def expand_project(%__MODULE__{collapsed_projects: set} = state, project_key)
       when is_binary(project_key) do
     if MapSet.member?(set, project_key) do
+      {offer, offer_seq} = bump_if_visible(state)
+
       %{
         state
         | collapsed_projects: MapSet.delete(set, project_key),
-          offer: bump_if_visible(state)
+          offer: offer,
+          offer_seq: offer_seq
       }
     else
       state
@@ -286,7 +334,8 @@ defmodule MingaEditor.State.SessionsSidebar do
         do: MapSet.delete(set, parent_key),
         else: MapSet.put(set, parent_key)
 
-    %{state | expanded_subagents: next, offer: bump_if_visible(state)}
+    {offer, offer_seq} = bump_if_visible(state)
+    %{state | expanded_subagents: next, offer: offer, offer_seq: offer_seq}
   end
 
   @doc "Toggles collapsed state for a project group header."
@@ -298,7 +347,8 @@ defmodule MingaEditor.State.SessionsSidebar do
         do: MapSet.delete(set, project_key),
         else: MapSet.put(set, project_key)
 
-    %{state | collapsed_projects: next, offer: bump_if_visible(state)}
+    {offer, offer_seq} = bump_if_visible(state)
+    %{state | collapsed_projects: next, offer: offer, offer_seq: offer_seq}
   end
 
   @doc "Sets the user's explicit expand/collapse override for a time-bucket section header."
@@ -306,11 +356,13 @@ defmodule MingaEditor.State.SessionsSidebar do
   def toggle_section(%__MODULE__{section_overrides: overrides} = state, section_key, collapsed?)
       when is_binary(section_key) and is_boolean(collapsed?) do
     override = if collapsed?, do: :expanded, else: :collapsed
+    {offer, offer_seq} = bump_if_visible(state)
 
     %{
       state
       | section_overrides: Map.put(overrides, section_key, override),
-        offer: bump_if_visible(state)
+        offer: offer,
+        offer_seq: offer_seq
     }
   end
 
@@ -350,42 +402,107 @@ defmodule MingaEditor.State.SessionsSidebar do
     {%{state | row_ids: row_ids, next_row_id: next_id}, row_ids}
   end
 
-  @doc "Records the exact row-key and approval-target snapshot bound to the current offer."
+  @doc "Records the exact row-key, approval-target, optional `catalog_version`, and optional `offer_minute_bucket` snapshot bound to the current offer."
   @spec record_offer(
           t(),
           %{pos_integer() => String.t()},
-          %{pos_integer() => {pid(), MingaAgent.ToolApproval.Target.t(), non_neg_integer()}}
+          %{pos_integer() => {pid(), MingaAgent.ToolApproval.Target.t(), non_neg_integer()}},
+          MingaAgent.SessionCatalog.version() | nil | :unchanged,
+          non_neg_integer() | nil | :unchanged
         ) :: t()
-  def record_offer(%__MODULE__{} = state, offered_rows, offered_approvals)
+  def record_offer(
+        state,
+        offered_rows,
+        offered_approvals,
+        catalog_version \\ :unchanged,
+        offer_minute_bucket \\ :unchanged
+      )
+
+  def record_offer(
+        %__MODULE__{} = state,
+        offered_rows,
+        offered_approvals,
+        catalog_version,
+        offer_minute_bucket
+      )
       when is_map(offered_rows) and is_map(offered_approvals) do
-    %{state | offered_rows: offered_rows, offered_approvals: offered_approvals}
+    next_version =
+      if catalog_version == :unchanged, do: state.catalog_version, else: catalog_version
+
+    next_bucket =
+      if offer_minute_bucket == :unchanged,
+        do: state.offer_minute_bucket,
+        else: offer_minute_bucket
+
+    %{
+      state
+      | offered_rows: offered_rows,
+        offered_approvals: offered_approvals,
+        catalog_version: next_version,
+        offer_minute_bucket: next_bucket
+    }
   end
 
-  @doc "Updates the offered row/approval snapshot and bumps the offer when either changes."
+  @doc "Updates the offered row/approval snapshot (and optional `catalog_version` and `offer_minute_bucket`) and bumps the monotonic offer when rows or approvals change."
   @spec publish_offer(
           t(),
           %{pos_integer() => String.t()},
-          %{pos_integer() => {pid(), MingaAgent.ToolApproval.Target.t(), non_neg_integer()}}
+          %{pos_integer() => {pid(), MingaAgent.ToolApproval.Target.t(), non_neg_integer()}},
+          MingaAgent.SessionCatalog.version() | nil | :unchanged,
+          non_neg_integer() | nil | :unchanged
         ) :: t()
-  def publish_offer(%__MODULE__{} = state, offered_rows, offered_approvals)
+  def publish_offer(
+        state,
+        offered_rows,
+        offered_approvals,
+        catalog_version \\ :unchanged,
+        offer_minute_bucket \\ :unchanged
+      )
+
+  def publish_offer(
+        %__MODULE__{} = state,
+        offered_rows,
+        offered_approvals,
+        catalog_version,
+        offer_minute_bucket
+      )
       when is_map(offered_rows) and is_map(offered_approvals) do
+    next_version =
+      if catalog_version == :unchanged, do: state.catalog_version, else: catalog_version
+
+    next_bucket =
+      if offer_minute_bucket == :unchanged,
+        do: state.offer_minute_bucket,
+        else: offer_minute_bucket
+
     if state.offered_rows == offered_rows and state.offered_approvals == offered_approvals do
-      state
+      %{state | catalog_version: next_version, offer_minute_bucket: next_bucket}
     else
+      {offer, offer_seq} = bump_if_visible(state)
+
       %{
         state
-        | offer: bump_if_visible(state),
+        | offer: offer,
+          offer_seq: offer_seq,
           offered_rows: offered_rows,
-          offered_approvals: offered_approvals
+          offered_approvals: offered_approvals,
+          catalog_version: next_version,
+          offer_minute_bucket: next_bucket
       }
     end
   end
 
-  @spec next_offer(non_neg_integer()) :: pos_integer()
-  defp next_offer(current) when is_integer(current) and current >= 0,
-    do: max(current + 1, System.unique_integer([:positive, :monotonic]))
+  @spec next_offer(t()) :: pos_integer()
+  defp next_offer(%__MODULE__{offer: current, offer_seq: seq}) do
+    floor = max(current, seq) + 1
+    max(floor, System.unique_integer([:positive, :monotonic]))
+  end
 
-  @spec bump_if_visible(t()) :: non_neg_integer()
-  defp bump_if_visible(%__MODULE__{visible?: true, offer: offer}), do: next_offer(offer)
-  defp bump_if_visible(%__MODULE__{offer: offer}), do: offer
+  @spec bump_if_visible(t()) :: {non_neg_integer(), non_neg_integer()}
+  defp bump_if_visible(%__MODULE__{visible?: true} = state) do
+    next = next_offer(state)
+    {next, next}
+  end
+
+  defp bump_if_visible(%__MODULE__{offer: offer, offer_seq: seq}), do: {offer, seq}
 end

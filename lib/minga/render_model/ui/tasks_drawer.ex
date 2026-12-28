@@ -31,7 +31,8 @@ defmodule Minga.RenderModel.UI.TasksDrawer do
           view_offset: non_neg_integer(),
           key_offer: non_neg_integer(),
           prompt: String.t(),
-          empty: Minga.RenderModel.UI.EmptyList.t() | nil
+          empty: Minga.RenderModel.UI.EmptyList.t() | nil,
+          dep_key: term()
         }
 
   @buffer_name "*minga-tasks*"
@@ -53,7 +54,8 @@ defmodule Minga.RenderModel.UI.TasksDrawer do
             view_offset: 0,
             key_offer: 0,
             prompt: "",
-            empty: nil
+            empty: nil,
+            dep_key: nil
 
   @doc "The fixed name of the semantic Tasks surface."
   @spec buffer_name() :: String.t()

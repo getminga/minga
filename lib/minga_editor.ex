@@ -2087,10 +2087,23 @@ defmodule MingaEditor do
       do: {:noreply, schedule_render(state, 16)}
 
   def handle_info(
-        {:minga_event, :session_catalog_changed, %MingaAgent.SessionCatalog.ChangedEvent{}},
+        {:minga_event, :session_catalog_changed,
+         %MingaAgent.SessionCatalog.ChangedEvent{} = event},
         state
-      ),
-      do: {:noreply, schedule_render(state, 16)}
+      ) do
+    state =
+      MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.on_session_catalog_changed(
+        state,
+        event
+      )
+
+    {:noreply, schedule_render(state, 16)}
+  end
+
+  def handle_info({:renderer_refresh_intent, _renderer_pid}, state) do
+    state = MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.rebind_if_catalog_stale(state)
+    {:noreply, schedule_render(state, 0)}
+  end
 
   def handle_info(
         {:minga_event, :extension_badges_changed, %Minga.Events.ExtensionBadgesChangedEvent{}},

@@ -20,8 +20,10 @@ defmodule MingaEditor.UI.Picker.FetchEffect do
   alias MingaEditor.UI.Picker.Candidate
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.DirectorySource
+  alias MingaEditor.UI.Picker.FilePreview
   alias MingaEditor.UI.Picker.FileSource
   alias MingaEditor.UI.Picker.FilesystemContext
+  alias MingaEditor.UI.Picker.ProjectFileCandidate
   alias MingaEditor.UI.Picker.PublicSource
   alias MingaEditor.UI.Picker.Source
   alias MingaEditor.UI.Picker.WorkspaceSymbolSource
@@ -33,6 +35,7 @@ defmodule MingaEditor.UI.Picker.FetchEffect do
            Context.t()
            | {:page, term(), PublicContract.page_request()}
            | {:preview, PublicItem.t(), term()}
+           | {:file_preview, term(), String.t() | ProjectFileCandidate.t(), String.t() | nil}
 
   @type t :: %__MODULE__{
           source: module(),
@@ -51,6 +54,7 @@ defmodule MingaEditor.UI.Picker.FetchEffect do
   @type result ::
           {:ok, [MingaEditor.UI.Picker.item()], [Candidate.t()], Source.fetch_meta()}
           | PublicSource.preview_result()
+          | {:file_preview, PublicContract.styled_lines() | nil}
 
   @doc "Builds a latest-wins picker fetch request."
   @spec request(
@@ -96,6 +100,18 @@ defmodule MingaEditor.UI.Picker.FetchEffect do
     Request.new(effect, {:picker_preview, source}, Policy.latest_wins(), source: callback_source)
   end
 
+  def request(source, callback_source, {:file_preview, item_id, _target, _root} = input, revision) do
+    effect = %__MODULE__{
+      source: source,
+      callback_source: callback_source,
+      context: input,
+      revision: revision,
+      fetch_identity: item_id
+    }
+
+    Request.new(effect, {:picker_preview, source}, Policy.latest_wins())
+  end
+
   @spec build_request(t(), module(), ContributionCleanup.contribution_source() | nil) ::
           Request.t()
   defp build_request(effect, source, nil) do
@@ -120,6 +136,35 @@ defmodule MingaEditor.UI.Picker.FetchEffect do
 
   def run(%__MODULE__{context: {:preview, item, args}} = effect) do
     {:ok, PublicSource.preview(effect.callback_source, effect.source, item, args)}
+  end
+
+  def run(%__MODULE__{context: {:file_preview, _item_id, target, root}}) do
+    path =
+      case target do
+        %ProjectFileCandidate{} = candidate ->
+          case ProjectFileCandidate.resolve(candidate) do
+            {:ok, resolved} -> resolved
+            {:error, _reason} -> nil
+          end
+
+        abs_or_rel when is_binary(abs_or_rel) ->
+          case {Path.type(abs_or_rel), root} do
+            {:absolute, _} -> abs_or_rel
+            {_, root_dir} when is_binary(root_dir) -> Path.join(root_dir, abs_or_rel)
+            _ -> nil
+          end
+
+        _other ->
+          nil
+      end
+
+    lines =
+      case path && FilePreview.read(path) do
+        {:ok, read_lines} -> read_lines
+        _ -> nil
+      end
+
+    {:ok, {:file_preview, lines}}
   end
 
   def run(%__MODULE__{} = effect) do
@@ -157,6 +202,30 @@ defmodule MingaEditor.UI.Picker.FetchEffect do
 
   @spec apply_result(EditorState.t(), t(), result() | {:error, String.t()}, Outcome.t()) ::
           {EditorState.t(), Outcome.t()}
+  defp apply_result(
+         state,
+         %__MODULE__{context: {:file_preview, item_id, _target, _root}} = effect,
+         result,
+         outcome
+       ) do
+    lines =
+      case result do
+        {:file_preview, read_lines} -> read_lines
+        _other -> nil
+      end
+
+    case PickerUI.apply_file_preview_result(
+           state,
+           effect.source,
+           effect.revision,
+           item_id,
+           lines
+         ) do
+      {:ok, state} -> {state, outcome}
+      :stale -> {state, Outcome.stale(outcome, :picker_preview_superseded)}
+    end
+  end
+
   defp apply_result(
          state,
          %__MODULE__{context: {:preview, _item, _args}} = effect,

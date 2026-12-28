@@ -75,7 +75,8 @@ defmodule Minga.RenderModel.UI.Picker do
           hints: [{String.t(), String.t()}],
           row_layout: row_layout(),
           label_style: label_style(),
-          placeholder: String.t()
+          placeholder: String.t(),
+          dep_key: term()
         }
 
   defstruct visible?: false,
@@ -102,5 +103,6 @@ defmodule Minga.RenderModel.UI.Picker do
             hints: [],
             row_layout: :inline,
             label_style: :proportional,
-            placeholder: "Filter…"
+            placeholder: "Filter…",
+            dep_key: nil
 end

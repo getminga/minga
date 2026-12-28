@@ -836,11 +836,18 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert {:diff, _row, offer} = drawers.view
     assert offer == approval_first.offer
 
-    # Production FrameIntent carries the visible approval diff preview instead of forcing hidden.
+    # Production FrameIntent carries the visible approval diff preview slice for lazy Renderer projection.
     frame = MingaEditor.RenderPipeline.FrameIntent.from_editor_state(diff_state)
-    assert frame.tasks_drawer.visible?
-    assert frame.tasks_drawer.view == :diff
-    assert frame.tasks_drawer.key_offer == approval_first.offer
+
+    drawer =
+      MingaEditor.RenderModel.UI.TasksDrawerBuilder.build_from_slice(
+        frame.tasks_drawer_slice,
+        frame.second_bucket
+      )
+
+    assert drawer.visible?
+    assert drawer.view == :diff
+    assert drawer.key_offer == approval_first.offer
 
     # Reorder a newer Needs you row ahead of First approval without refreshing the offered snapshot.
     state =

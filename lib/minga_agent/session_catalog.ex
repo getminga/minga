@@ -165,7 +165,16 @@ defmodule MingaAgent.SessionCatalog do
 
   @doc "Returns the normalized sessions directory key used for ETS rows and events."
   @spec normalize_dir(String.t() | nil) :: String.t()
-  def normalize_dir(config_dir), do: config_dir |> SessionStore.sessions_dir() |> Path.expand()
+  def normalize_dir(config_dir) do
+    base =
+      config_dir ||
+        System.get_env("XDG_CONFIG_HOME") ||
+        Path.join(System.user_home!(), ".config")
+
+    [base, "minga", "agent", "sessions"]
+    |> Path.join()
+    |> Path.expand()
+  end
 
   # ── Server ─────────────────────────────────────────────────────────────────
 

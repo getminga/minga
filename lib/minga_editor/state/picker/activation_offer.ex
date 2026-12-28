@@ -21,13 +21,19 @@ defmodule MingaEditor.State.Picker.ActivationOffer do
   @type t :: %__MODULE__{
           generation: generation(),
           list_revision: non_neg_integer(),
+          content_revision: non_neg_integer(),
           covers_all?: boolean(),
           items: [item_entry()],
           next_activation_id: activation_id()
         }
 
   @enforce_keys [:generation]
-  defstruct generation: 1, list_revision: 0, covers_all?: true, items: [], next_activation_id: 1
+  defstruct generation: 1,
+            list_revision: 0,
+            content_revision: 0,
+            covers_all?: true,
+            items: [],
+            next_activation_id: 1
 
   @doc "Reconciles a picker offer while preserving opaque ids for retained semantic items."
   @spec refresh(t(), Picker.t() | nil, generation()) :: t()
@@ -35,16 +41,24 @@ defmodule MingaEditor.State.Picker.ActivationOffer do
     {items, next_id, covers_all?} =
       build_item_entries(picker, offer.items, offer.next_activation_id)
 
+    same_rows? = offer.covers_all? == covers_all? and same_rows?(offer.items, items)
+
     revision =
-      if offer.covers_all? == covers_all? and same_rows?(offer.items, items),
+      if same_rows?,
         do: offer.list_revision,
         else: rem(offer.list_revision + 1, @max_u32 + 1)
+
+    content_revision =
+      if same_rows? and offer.items === items,
+        do: offer.content_revision,
+        else: rem(offer.content_revision + 1, @max_u32 + 1)
 
     %{
       offer
       | items: items,
         next_activation_id: next_id,
         list_revision: revision,
+        content_revision: content_revision,
         covers_all?: covers_all?
     }
   end

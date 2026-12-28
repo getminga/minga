@@ -15,6 +15,7 @@ defmodule MingaEditor.RenderPipeline.Input do
   alias MingaEditor.RenderPipeline.WorkspaceIntent
   alias MingaEditor.Renderer.Caches
   alias MingaEditor.Renderer.RenderWindow
+  alias MingaEditor.Renderer.SurfaceCache
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.FileTree, as: FileTreeState
   alias MingaEditor.State.Windows
@@ -39,6 +40,7 @@ defmodule MingaEditor.RenderPipeline.Input do
     :frame_seq,
     :base_frame_seq,
     :composed_highlights,
+    surface_cache: %SurfaceCache{},
     edit_histories: %{},
     prompt: nil,
     frame_admission: nil,
@@ -56,6 +58,7 @@ defmodule MingaEditor.RenderPipeline.Input do
           frame_seq: non_neg_integer() | nil,
           base_frame_seq: non_neg_integer() | nil,
           composed_highlights: Intent.displayed_highlights(),
+          surface_cache: SurfaceCache.t(),
           edit_histories: %{optional(pid()) => MingaEditor.Renderer.EditHistory.t()},
           prompt: MingaEditor.Agent.View.PromptFrame.t() | nil,
           frame_admission: MingaEditor.Frontend.Emit.frame_admission() | nil,
@@ -103,6 +106,11 @@ defmodule MingaEditor.RenderPipeline.Input do
     |> sync_active_window_cursor()
   end
 
+  @doc "Attaches the renderer's shared Category 2 built-model cache."
+  @spec with_surface_cache(t(), SurfaceCache.t()) :: t()
+  def with_surface_cache(%__MODULE__{} = input, %SurfaceCache{} = surface_cache),
+    do: %{input | surface_cache: surface_cache}
+
   @doc "Attaches the renderer's recent edits per buffer, which painting uses to follow edits the highlight has not."
   @spec with_edit_histories(t(), %{optional(pid()) => MingaEditor.Renderer.EditHistory.t()}) ::
           t()
@@ -111,7 +119,8 @@ defmodule MingaEditor.RenderPipeline.Input do
 
   @spec from_editor_state(MingaEditor.State.t()) :: t()
   def from_editor_state(%MingaEditor.State{} = state) do
-    intent = admit_transcript_seed(Intent.from_editor_state(state))
+    intent =
+      admit_transcript_seed(Intent.from_editor_state(state, 0, System.os_time(:millisecond)))
 
     windows =
       Map.new(intent.windows, fn {id, %WindowIntent{} = carrier} ->
@@ -338,8 +347,8 @@ defmodule MingaEditor.RenderPipeline.Input do
       status_bar_fingerprint(input),
       input.workspace.editing.mode,
       input.workspace.editing.mode_state,
-      Sidebar.all(frame.sidebar_registry),
-      input.workspace.file_tree,
+      Enum.map(Sidebar.all(frame.sidebar_registry), &Sidebar.chrome_key/1),
+      file_tree_chrome_key(input.workspace.file_tree),
       frame.terminal_viewport.rows,
       frame.terminal_viewport.cols,
       Windows.visible_tree(input.windows),
@@ -348,6 +357,10 @@ defmodule MingaEditor.RenderPipeline.Input do
       frame.shell.chrome_fingerprint(input)
     })
   end
+
+  @spec file_tree_chrome_key(term()) :: term()
+  defp file_tree_chrome_key(%FileTreeState{} = file_tree), do: FileTreeState.chrome_key(file_tree)
+  defp file_tree_chrome_key(other), do: other
 
   @spec status_bar_fingerprint(t()) :: integer()
   defp status_bar_fingerprint(%__MODULE__{} = input) do

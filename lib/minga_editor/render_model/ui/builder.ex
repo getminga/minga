@@ -9,7 +9,6 @@ defmodule MingaEditor.RenderModel.UI.Builder do
   alias MingaEditor.RenderModel.UI.CompletionBuilder
   alias MingaEditor.RenderModel.UI.CursorAnimationBuilder
   alias MingaEditor.RenderModel.UI.LineSpacingBuilder
-  alias MingaEditor.RenderModel.UI.EditTimelineBuilder
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias MingaEditor.RenderModel.UI.NewProjectModalBuilder
   alias MingaEditor.RenderModel.UI.OnboardingBuilder
@@ -18,38 +17,55 @@ defmodule MingaEditor.RenderModel.UI.Builder do
   alias MingaEditor.RenderModel.UI.GutterSeparatorBuilder
   alias MingaEditor.RenderModel.UI.MinibufferBuilder
   alias MingaEditor.RenderModel.UI.NotificationsBuilder
-  alias MingaEditor.RenderModel.UI.ObservatoryBuilder
   alias MingaEditor.RenderModel.UI.PickerBuilder
   alias MingaEditor.RenderModel.UI.PopoverCardBuilder
   alias MingaEditor.RenderModel.UI.SearchStateBuilder
+  alias MingaEditor.RenderModel.UI.SessionsSidebarBuilder
   alias MingaEditor.RenderModel.UI.SidebarsBuilder
   alias MingaEditor.RenderModel.UI.SplitSeparatorsBuilder
   alias MingaEditor.RenderModel.UI.StructuredListBuilder
   alias MingaEditor.RenderModel.UI.StatusBarBuilder
   alias MingaEditor.RenderModel.UI.SubagentPeekBuilder
+  alias MingaEditor.RenderModel.UI.TasksDrawerBuilder
   alias MingaEditor.RenderModel.UI.ThemeBuilder
   alias MingaEditor.RenderModel.UI.WhichKeyBuilder
+  alias MingaEditor.Renderer.SurfaceCache
   alias MingaEditor.StatusBar.Data, as: StatusBarData
   alias MingaEditor.UI.WhichKey.Counts, as: WhichKeyCounts
   alias Minga.RenderModel
 
   @spec build_ui(Context.t(), StatusBarData.t() | nil, term()) :: RenderModel.UI.t()
   def build_ui(%Context{} = ctx, status_bar_data \\ nil, minibuffer_data \\ nil) do
+    {ui, _cache} = build_ui_cached(ctx, status_bar_data, minibuffer_data)
+    ui
+  end
+
+  @doc "Builds the UI render model using `ctx.surface_cache` to skip unchanged Category 2 builds and returns `{ui, updated_cache}`."
+  @spec build_ui_cached(Context.t(), StatusBarData.t() | nil, term()) ::
+          {RenderModel.UI.t(), SurfaceCache.t()}
+  def build_ui_cached(%Context{} = ctx, status_bar_data, minibuffer_data) do
     sb_data = status_bar_data || ctx.intent.frame.status_bar_data
+    cache = ctx.surface_cache
 
     agent_chat = AgentChatBuilder.build(ctx)
 
-    %RenderModel.UI{
+    {file_tree, cache} = build_cached_file_tree(ctx, cache)
+    {picker, cache} = build_cached_picker(ctx, cache)
+    {empty_state, cache} = build_cached_empty_state(ctx, cache)
+    {tasks_drawer, cache} = build_cached_tasks_drawer(ctx, cache)
+    {structured_lists, cache} = build_structured_lists_cached(ctx, cache)
+
+    ui = %RenderModel.UI{
       theme: ThemeBuilder.build(ctx.intent.frame.theme),
       which_key: build_which_key(ctx, sb_data),
       focus_owner: build_focus_owner(ctx),
       notifications: NotificationsBuilder.build(ctx.intent.frame.notifications),
       search_state: SearchStateBuilder.build(ctx.workspace.search),
       status_bar: build_status_bar(sb_data, ctx),
-      observatory: ObservatoryBuilder.build(ctx.intent.frame.shell_state),
+      observatory: nil,
       sidebars: SidebarsBuilder.build(ctx),
-      file_tree: FileTreeBuilder.build(ctx),
-      picker: PickerBuilder.build(ctx),
+      file_tree: file_tree,
+      picker: picker,
       minibuffer: MinibufferBuilder.build(minibuffer_data),
       act_menu: ctx.intent.frame.act_menu,
       completion: CompletionBuilder.build(ctx),
@@ -57,16 +73,15 @@ defmodule MingaEditor.RenderModel.UI.Builder do
       agent_queue: QueueBuilder.build(ctx, agent_chat.visible?),
       subagent_peek: SubagentPeekBuilder.build(ctx),
       agent_help: AgentHelpBuilder.build(ctx),
-      empty_state: EmptyStateBuilder.build(ctx),
+      empty_state: empty_state,
       new_project_modal: NewProjectModalBuilder.build(ctx),
       onboarding: OnboardingBuilder.build(ctx),
-      edit_timeline: EditTimelineBuilder.build(ctx),
-      tasks_drawer: ctx.intent.frame.tasks_drawer || Minga.RenderModel.UI.TasksDrawer.hidden(),
-      structured_lists: build_structured_lists(ctx),
-      install_output_drawer:
-        ctx.intent.frame.install_output_drawer || RenderModel.UI.InstallOutputDrawer.hidden(),
+      edit_timeline: nil,
+      tasks_drawer: tasks_drawer,
+      structured_lists: structured_lists,
+      install_output_drawer: nil,
       task_review: ctx.workspace.task_review,
-      output_drawer: ctx.intent.frame.output_drawer || RenderModel.UI.OutputDrawer.hidden(),
+      output_drawer: nil,
       extension_overlay: ExtensionOverlayBuilder.build(ctx),
       popover_cards: PopoverCardBuilder.build(ctx),
       gutter_separator: GutterSeparatorBuilder.build(ctx),
@@ -79,6 +94,90 @@ defmodule MingaEditor.RenderModel.UI.Builder do
         CursorAnimationBuilder.build(gui_only(ctx, ctx.intent.frame.cursor_animate), ctx.gui?),
       config_state: gui_only(ctx, ctx.intent.frame.gui_config_state)
     }
+
+    {ui, cache}
+  end
+
+  @spec build_cached_file_tree(Context.t(), SurfaceCache.t()) ::
+          {RenderModel.UI.FileTree.t(), SurfaceCache.t()}
+  defp build_cached_file_tree(ctx, cache) do
+    dep_key = FileTreeBuilder.dep_key(ctx)
+
+    case SurfaceCache.fetch(cache, :file_tree, dep_key) do
+      {:ok, model} ->
+        {model, cache}
+
+      :miss ->
+        model = %{FileTreeBuilder.build(ctx) | dep_key: dep_key}
+        {model, SurfaceCache.put(cache, :file_tree, dep_key, model)}
+    end
+  end
+
+  @spec build_cached_picker(Context.t(), SurfaceCache.t()) ::
+          {RenderModel.UI.Picker.t(), SurfaceCache.t()}
+  defp build_cached_picker(ctx, cache) do
+    case PickerBuilder.dep_key(ctx) do
+      :closed ->
+        {%RenderModel.UI.Picker{visible?: false, dep_key: :closed},
+         SurfaceCache.evict(cache, :picker)}
+
+      dep_key ->
+        case SurfaceCache.fetch(cache, :picker, dep_key) do
+          {:ok, model} ->
+            {model, cache}
+
+          :miss ->
+            model = %{PickerBuilder.build(ctx) | dep_key: dep_key}
+            {model, SurfaceCache.put(cache, :picker, dep_key, model)}
+        end
+    end
+  end
+
+  @spec build_cached_empty_state(Context.t(), SurfaceCache.t()) ::
+          {RenderModel.UI.EmptyState.t(), SurfaceCache.t()}
+  defp build_cached_empty_state(ctx, cache) do
+    case EmptyStateBuilder.dep_key(ctx) do
+      :hidden ->
+        {%RenderModel.UI.EmptyState{visible?: false, dep_key: :hidden},
+         SurfaceCache.evict(cache, :empty_state)}
+
+      dep_key ->
+        case SurfaceCache.fetch(cache, :empty_state, dep_key) do
+          {:ok, model} ->
+            {model, cache}
+
+          :miss ->
+            model = %{EmptyStateBuilder.build(ctx) | dep_key: dep_key}
+            {model, SurfaceCache.put(cache, :empty_state, dep_key, model)}
+        end
+    end
+  end
+
+  @spec build_cached_tasks_drawer(Context.t(), SurfaceCache.t()) ::
+          {RenderModel.UI.TasksDrawer.t(), SurfaceCache.t()}
+  defp build_cached_tasks_drawer(
+         %Context{intent: %{frame: %{tasks_drawer: %RenderModel.UI.TasksDrawer{} = explicit}}},
+         cache
+       ) do
+    {explicit, cache}
+  end
+
+  defp build_cached_tasks_drawer(%Context{intent: %{frame: frame}}, cache) do
+    slice = Map.get(frame, :tasks_drawer_slice)
+    second_bucket = Map.get(frame, :second_bucket)
+    dep_key = TasksDrawerBuilder.slice_dep_key(slice, second_bucket)
+
+    with key when key != :hidden <- dep_key,
+         {:ok, model} <- SurfaceCache.fetch(cache, :tasks_drawer, key) do
+      {model, cache}
+    else
+      :hidden ->
+        {RenderModel.UI.TasksDrawer.hidden(), SurfaceCache.evict(cache, :tasks_drawer)}
+
+      :miss ->
+        model = %{TasksDrawerBuilder.build_from_slice(slice, second_bucket) | dep_key: dep_key}
+        {model, SurfaceCache.put(cache, :tasks_drawer, dep_key, model)}
+    end
   end
 
   @spec build_which_key(Context.t(), StatusBarData.t() | nil) ::
@@ -118,29 +217,218 @@ defmodule MingaEditor.RenderModel.UI.Builder do
     StatusBarBuilder.build(status_bar_data, ctx.intent.frame.theme)
   end
 
-  @spec build_structured_lists(Context.t()) :: [Minga.RenderModel.UI.StructuredList.t()]
-  defp build_structured_lists(%Context{} = ctx) do
+  @spec build_structured_lists_cached(Context.t(), SurfaceCache.t()) ::
+          {[Minga.RenderModel.UI.StructuredList.t()], SurfaceCache.t()}
+  defp build_structured_lists_cached(%Context{} = ctx, cache) do
     base = ctx.intent.frame.structured_lists || []
+    {base, cache} = build_cached_install_output_drawer(ctx, base, cache)
+    sessions_instance_id = SessionsSidebarBuilder.instance_id()
+    {sessions_list, cache} = build_cached_sessions_sidebar(ctx, cache)
     sidebar_table = MingaEditor.Extension.Sidebar.table_for(ctx)
     active_left = MingaEditor.Extension.Sidebar.active_left(sidebar_table)
 
-    observatory =
-      if StructuredListBuilder.observatory_displayed?(sidebar_table) do
-        focused? = match?(%MingaEditor.Extension.Sidebar.Entry{focused?: true}, active_left)
+    {observatory, cache} = build_cached_observatory(ctx, cache, sidebar_table, active_left)
+    {edit_timeline, cache} = build_cached_edit_timeline(ctx, cache)
 
-        StructuredListBuilder.build_observatory(
-          ctx.intent.frame.shell_state,
-          focused?,
-          sidebar_table
-        )
+    {extension_sidebars, cache} =
+      build_cached_extension_sidebars(cache, active_left, sessions_instance_id)
+
+    lists = base ++ sessions_list ++ [observatory, edit_timeline | extension_sidebars]
+    {lists, cache}
+  end
+
+  @spec build_cached_install_output_drawer(
+          Context.t(),
+          [Minga.RenderModel.UI.StructuredList.t()],
+          SurfaceCache.t()
+        ) :: {[Minga.RenderModel.UI.StructuredList.t()], SurfaceCache.t()}
+  defp build_cached_install_output_drawer(ctx, base, cache) do
+    shell = ctx.intent.frame.shell_state
+    focused? = ctx.intent.frame.focus_owner.surface == :install_output
+
+    case install_output_drawer_spec(shell, focused?) do
+      :none ->
+        {base, SurfaceCache.evict(cache, :install_output_drawer)}
+
+      {kind, drawer, dep_key} ->
+        {model, cache} =
+          case SurfaceCache.fetch(cache, :install_output_drawer, dep_key) do
+            {:ok, cached} ->
+              {cached, cache}
+
+            :miss ->
+              built =
+                kind
+                |> build_drawer_for_install_slot(drawer, focused?)
+                |> Map.put(:dep_key, dep_key)
+
+              {built, SurfaceCache.put(cache, :install_output_drawer, dep_key, built)}
+          end
+
+        {replace_hidden_install_output(base, model), cache}
+    end
+  end
+
+  @spec install_output_drawer_spec(term(), boolean()) :: :none | {atom(), term(), term()}
+  defp install_output_drawer_spec(
+         %MingaEditor.Shell.Traditional.State{} = shell,
+         focused?
+       ) do
+    cond do
+      MingaEditor.Shell.Traditional.State.install_output_drawer(shell) != nil ->
+        :none
+
+      extensions = MingaEditor.Shell.Traditional.State.extensions_drawer(shell) ->
+        {:extensions, extensions, {:extensions_drawer, focused?, extensions}}
+
+      tools = MingaEditor.Shell.Traditional.State.tools_drawer(shell) ->
+        {:tools, tools, {:tools_drawer, focused?, tools}}
+
+      mcp_setup = MingaEditor.Shell.Traditional.State.mcp_setup_drawer(shell) ->
+        {:mcp_setup, mcp_setup, {:mcp_setup_drawer, focused?, mcp_setup}}
+
+      true ->
+        :none
+    end
+  end
+
+  defp install_output_drawer_spec(_shell, _focused?), do: :none
+
+  @spec build_drawer_for_install_slot(atom(), term(), boolean()) ::
+          Minga.RenderModel.UI.StructuredList.t()
+  defp build_drawer_for_install_slot(:extensions, drawer, focused?),
+    do: StructuredListBuilder.build_extensions(drawer, focused?)
+
+  defp build_drawer_for_install_slot(:tools, drawer, focused?),
+    do: StructuredListBuilder.build_tools(drawer, focused?)
+
+  defp build_drawer_for_install_slot(:mcp_setup, drawer, focused?),
+    do: StructuredListBuilder.build_mcp_setup(drawer, focused?)
+
+  @spec replace_hidden_install_output(
+          [Minga.RenderModel.UI.StructuredList.t()],
+          Minga.RenderModel.UI.StructuredList.t()
+        ) :: [Minga.RenderModel.UI.StructuredList.t()]
+  defp replace_hidden_install_output(base, model) do
+    Enum.map(base, fn
+      %Minga.RenderModel.UI.StructuredList{surface_id: :install_output, offer: 0} -> model
+      other -> other
+    end)
+  end
+
+  @spec build_cached_observatory(
+          Context.t(),
+          SurfaceCache.t(),
+          MingaEditor.Extension.Sidebar.table() | nil,
+          MingaEditor.Extension.Sidebar.entry() | nil
+        ) :: {Minga.RenderModel.UI.StructuredList.t(), SurfaceCache.t()}
+  defp build_cached_observatory(ctx, cache, sidebar_table, active_left) do
+    if StructuredListBuilder.observatory_displayed?(sidebar_table) do
+      focused? = match?(%MingaEditor.Extension.Sidebar.Entry{focused?: true}, active_left)
+      shell_state = ctx.intent.frame.shell_state
+      dep_key = StructuredListBuilder.observatory_dep_key(shell_state, focused?, sidebar_table)
+
+      with key when key != :hidden <- dep_key,
+           {:ok, model} <- SurfaceCache.fetch(cache, :observatory, key) do
+        {model, cache}
       else
-        Minga.RenderModel.UI.StructuredList.hidden(:observatory, :sidebar)
+        :hidden ->
+          {Minga.RenderModel.UI.StructuredList.hidden(:observatory, :sidebar),
+           SurfaceCache.evict(cache, :observatory)}
+
+        :miss ->
+          model =
+            StructuredListBuilder.build_observatory(shell_state, focused?, sidebar_table)
+            |> Map.put(:dep_key, dep_key)
+
+          {model, SurfaceCache.put(cache, :observatory, dep_key, model)}
       end
+    else
+      {Minga.RenderModel.UI.StructuredList.hidden(:observatory, :sidebar),
+       SurfaceCache.evict(cache, :observatory)}
+    end
+  end
 
-    edit_timeline = StructuredListBuilder.build_edit_timeline(ctx)
-    extension_sidebars = StructuredListBuilder.build_extension_sidebars(ctx)
+  @spec build_cached_edit_timeline(Context.t(), SurfaceCache.t()) ::
+          {Minga.RenderModel.UI.StructuredList.t(), SurfaceCache.t()}
+  defp build_cached_edit_timeline(ctx, cache) do
+    dep_key = StructuredListBuilder.edit_timeline_dep_key(ctx)
 
-    base ++ [observatory, edit_timeline | extension_sidebars]
+    with key when key != :hidden <- dep_key,
+         {:ok, model} <- SurfaceCache.fetch(cache, :edit_timeline, key) do
+      {model, cache}
+    else
+      :hidden ->
+        {Minga.RenderModel.UI.StructuredList.hidden(:edit_timeline, :strip),
+         SurfaceCache.evict(cache, :edit_timeline)}
+
+      :miss ->
+        model = ctx |> StructuredListBuilder.build_edit_timeline() |> Map.put(:dep_key, dep_key)
+        {model, SurfaceCache.put(cache, :edit_timeline, dep_key, model)}
+    end
+  end
+
+  @spec build_cached_extension_sidebars(
+          SurfaceCache.t(),
+          MingaEditor.Extension.Sidebar.entry() | nil,
+          non_neg_integer()
+        ) :: {[Minga.RenderModel.UI.StructuredList.t()], SurfaceCache.t()}
+  defp build_cached_extension_sidebars(cache, active_left, sessions_instance_id) do
+    case active_left do
+      %MingaEditor.Extension.Sidebar.Entry{id: id} = active
+      when id not in ["file_tree", "git_status", "observatory", "sessions"] ->
+        instance_id = Minga.RenderModel.UI.StructuredList.extension_sidebar_instance_id(id)
+        cache_key = {:extension_sidebar, instance_id}
+        dep_key = StructuredListBuilder.extension_sidebar_dep_key(active)
+        cache = evict_inactive_extension_sidebars(cache, [sessions_instance_id, instance_id])
+
+        case SurfaceCache.fetch(cache, cache_key, dep_key) do
+          {:ok, model} ->
+            {[model], cache}
+
+          :miss ->
+            model =
+              active
+              |> StructuredListBuilder.build_extension_sidebar()
+              |> Map.put(:dep_key, dep_key)
+
+            {[model], SurfaceCache.put(cache, cache_key, dep_key, model)}
+        end
+
+      _other ->
+        {[], evict_inactive_extension_sidebars(cache, [sessions_instance_id])}
+    end
+  end
+
+  @spec evict_inactive_extension_sidebars(SurfaceCache.t(), [non_neg_integer()]) ::
+          SurfaceCache.t()
+  defp evict_inactive_extension_sidebars(cache, keep_instance_ids) do
+    SurfaceCache.evict_absent_tagged(cache, :extension_sidebar, MapSet.new(keep_instance_ids))
+  end
+
+  @spec build_cached_sessions_sidebar(Context.t(), SurfaceCache.t()) ::
+          {[Minga.RenderModel.UI.StructuredList.t()], SurfaceCache.t()}
+  defp build_cached_sessions_sidebar(%Context{intent: %{frame: frame}}, cache) do
+    cache_key = {:extension_sidebar, SessionsSidebarBuilder.instance_id()}
+
+    case Map.get(frame, :sessions_sidebar_slice) do
+      %{visible?: true} = slice ->
+        dep_key = SessionsSidebarBuilder.slice_dep_key(slice)
+
+        case SurfaceCache.fetch(cache, cache_key, dep_key) do
+          {:ok, model} ->
+            {[model], cache}
+
+          :miss ->
+            model =
+              slice |> Map.put(:dep_key, dep_key) |> SessionsSidebarBuilder.build_from_slice([])
+
+            {[model], SurfaceCache.put(cache, cache_key, dep_key, model)}
+        end
+
+      _hidden ->
+        {[], SurfaceCache.evict(cache, cache_key)}
+    end
   end
 
   defp gui_only(%Context{gui?: true}, value), do: value

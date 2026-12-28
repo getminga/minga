@@ -11,6 +11,7 @@ defmodule MingaEditor.Frontend.Emit.Context do
   alias MingaEditor.RenderPipeline.Input
   alias MingaEditor.RenderPipeline.Intent
   alias MingaEditor.RenderPipeline.WorkspaceIntent
+  alias MingaEditor.Renderer.SurfaceCache
   alias MingaEditor.State
   alias MingaEditor.State.Windows
   alias MingaEditor.UI.FontRegistry
@@ -28,7 +29,8 @@ defmodule MingaEditor.Frontend.Emit.Context do
           surface_placements: [MingaEditor.Layout.SurfaceRegistry.wire_placement()],
           gui?: boolean(),
           acknowledgement_required?: boolean(),
-          link_cursor: boolean()
+          link_cursor: boolean(),
+          surface_cache: SurfaceCache.t()
         }
 
   @enforce_keys [:intent, :workspace, :windows, :layout, :font_registry, :title]
@@ -45,7 +47,8 @@ defmodule MingaEditor.Frontend.Emit.Context do
     surface_placements: [],
     gui?: false,
     acknowledgement_required?: false,
-    link_cursor: false
+    link_cursor: false,
+    surface_cache: %SurfaceCache{}
   ]
 
   @doc "Builds an emit context from materialized render input."
@@ -67,7 +70,8 @@ defmodule MingaEditor.Frontend.Emit.Context do
       acknowledgement_required?: acknowledgement_required?(frame),
       surface_placements: MingaEditor.Layout.SurfaceRegistry.wire_placements(input),
       gui?: gui?,
-      link_cursor: gui? and input.workspace.cmd_hover_link != nil
+      link_cursor: gui? and input.workspace.cmd_hover_link != nil,
+      surface_cache: input.surface_cache
     }
   end
 

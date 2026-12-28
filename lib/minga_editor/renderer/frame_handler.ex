@@ -9,6 +9,7 @@ defmodule MingaEditor.Renderer.FrameHandler do
   alias MingaEditor.Renderer.FrameAttempt
   alias MingaEditor.Renderer.RenderReceipt
   alias MingaEditor.Renderer.StaleBufferError
+  alias MingaEditor.Renderer.StaleIntentError
   alias MingaEditor.Renderer.StaleSearchError
   alias MingaEditor.Renderer.State
   alias MingaEditor.Renderer.Submission
@@ -93,7 +94,7 @@ defmodule MingaEditor.Renderer.FrameHandler do
       {:stale, _error} when retry_count < @max_stale_retries ->
         do_render_sync(prepared, attempt, retry_count + 1)
 
-      {failure, error} when failure in [:stale, :stale_search, :error] ->
+      {failure, error} when failure in [:stale, :stale_intent, :stale_search, :error] ->
         {:reply, {:error, error}, prepared}
     end
   end
@@ -122,6 +123,7 @@ defmodule MingaEditor.Renderer.FrameHandler do
     case execute_pipeline(prepared.pipeline, input, attempt.seq, attempt.pushed_at) do
       {:ok, output} -> await_or_commit(prepared, output, attempt)
       {:stale, error} -> retry_stale(prepared, attempt, retry_count, error)
+      {:stale_intent, error} -> defer_stale_intent(prepared, error)
       {:stale_search, _error} -> advance(prepared)
       {:error, error} -> drop_failed(prepared, error, attempt.seq)
     end
@@ -156,7 +158,8 @@ defmodule MingaEditor.Renderer.FrameHandler do
     %{
       state
       | font_registry: output.font_registry,
-        caches: output.caches
+        caches: output.caches,
+        surface_cache: output.surface_cache
     }
   end
 
@@ -191,6 +194,7 @@ defmodule MingaEditor.Renderer.FrameHandler do
   @spec execute_pipeline(State.pipeline(), Input.t(), non_neg_integer(), integer()) ::
           {:ok, Input.t()}
           | {:stale, StaleBufferError.t()}
+          | {:stale_intent, StaleIntentError.t()}
           | {:stale_search, StaleSearchError.t()}
           | {:error, Exception.t()}
   defp execute_pipeline(pipeline, input, seq, pushed_at) do
@@ -209,6 +213,7 @@ defmodule MingaEditor.Renderer.FrameHandler do
     end
   rescue
     error in [StaleBufferError] -> {:stale, error}
+    error in [StaleIntentError] -> {:stale_intent, error}
     error in [StaleSearchError] -> {:stale_search, error}
     error -> {:error, error}
   end
@@ -243,7 +248,8 @@ defmodule MingaEditor.Renderer.FrameHandler do
 
     # The lease owns speculative window caches. Keep the acknowledged bases
     # and consumed edits in state so a rejection can recompose from them.
-    state = %{state | font_registry: output.font_registry}
+    # The shared built-model cache contains only verified dep_key -> model entries.
+    state = %{state | font_registry: output.font_registry, surface_cache: output.surface_cache}
     {:noreply, State.await_ack(state, lease)}
   end
 
@@ -268,6 +274,28 @@ defmodule MingaEditor.Renderer.FrameHandler do
     )
 
     advance(state)
+  end
+
+  @spec defer_stale_intent(State.t(), StaleIntentError.t()) :: result()
+  defp defer_stale_intent(state, %StaleIntentError{} = error) do
+    Minga.Log.debug(:render, Exception.message(error))
+    request_intent_refresh(state.editor_pid)
+    advance(state)
+  end
+
+  @spec request_intent_refresh(State.editor_ref()) :: :ok
+  defp request_intent_refresh(nil), do: :ok
+
+  defp request_intent_refresh(editor_name) when is_atom(editor_name) do
+    case Process.whereis(editor_name) do
+      nil -> :ok
+      pid -> request_intent_refresh(pid)
+    end
+  end
+
+  defp request_intent_refresh(editor_pid) when is_pid(editor_pid) do
+    send(editor_pid, {:renderer_refresh_intent, self()})
+    :ok
   end
 
   @spec drop_failed(State.t(), Exception.t(), non_neg_integer()) :: result()
