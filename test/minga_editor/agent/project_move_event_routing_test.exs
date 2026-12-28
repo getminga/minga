@@ -185,11 +185,8 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
   end
 
   defp assert_confirmation(state, pending) do
-    assert {:prompt,
-            %{
-              prompt_ui: %{handler: MoveToProjectConfirm, context: %{pending: ^pending} = context}
-            }} =
-             state.shell_runtime.state.modal
+    context = move_confirmation_context(state)
+    assert %{pending: ^pending} = context
 
     assert ProjectMove.pending_scratch_confirmations(state) == %{pending.session_id => pending}
     context
@@ -544,8 +541,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         |> dispatch_editor_event({:agent_event, session_a, {:display_status_changed, :idle}})
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: context}}} =
-               prompted.shell_runtime.state.modal
+      context = move_confirmation_context(prompted)
 
       # Stopping the session while MoveToProjectConfirm is open dismisses it and notifies the user.
       stopped =
@@ -603,8 +599,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         |> dispatch_editor_event({:agent_event, session_a, {:display_status_changed, :idle}})
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: context_2}}} =
-               moved_to_target_2.shell_runtime.state.modal
+      context_2 = move_confirmation_context(moved_to_target_2)
 
       assert elem(context_2.pending.target, 1) == target_2
 
@@ -662,8 +657,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         )
         |> ProjectMove.session_restarted(id_a, old_session_a, new_session_a)
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: open_ctx}}} =
-               restarted_open.shell_runtime.state.modal
+      open_ctx = move_confirmation_context(restarted_open)
 
       assert open_ctx.pending.session == new_session_a
 
@@ -695,8 +689,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         end)
         |> ConversationWorkflow.open(id_a)
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: final_ctx}}} =
-               retained_and_restarted.shell_runtime.state.modal
+      final_ctx = move_confirmation_context(retained_and_restarted)
 
       assert final_ctx.pending.session == third_session_a
 
@@ -863,8 +856,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       # Switching back to the chat tab opens the retained confirmation even though last_conversation did not change.
       back_on_chat_tab = TabWorkflow.switch(on_file_tab, 1)
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: context}}} =
-               back_on_chat_tab.shell_runtime.state.modal
+      context = move_confirmation_context(back_on_chat_tab)
 
       # Switching back to the file tab retires the open prompt into retained state again.
       away_again = TabWorkflow.switch(back_on_chat_tab, file_tab.id)
@@ -879,8 +871,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       # must still complete the move in the background without switching the file tab's project or file tree.
       resumed_on_chat = TabWorkflow.switch(away_again, 1)
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: resumed_ctx}}} =
-               resumed_on_chat.shell_runtime.state.modal
+      resumed_ctx = move_confirmation_context(resumed_on_chat)
 
       moved_on_file_tab =
         "y"
@@ -1562,8 +1553,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         )
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: confirm_ctx}}} =
-               prompted.shell_runtime.state.modal
+      confirm_ctx = move_confirmation_context(prompted)
 
       after_collision =
         MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted), confirm_ctx)
@@ -2141,8 +2131,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         )
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_a1}}} =
-               prompted_a1.shell_runtime.state.modal
+      ctx_a1 = move_confirmation_context(prompted_a1)
 
       in_flight_a1 =
         MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_a1), ctx_a1)
@@ -2211,8 +2200,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         )
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_a2}}} =
-               prompted_a2.shell_runtime.state.modal
+      ctx_a2 = move_confirmation_context(prompted_a2)
 
       in_flight_a2 =
         MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_a2), ctx_a2)
@@ -2503,8 +2491,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         )
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_1}}} =
-               prompted.shell_runtime.state.modal
+      ctx_1 = move_confirmation_context(prompted)
 
       in_flight_1 =
         MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted), ctx_1)
@@ -2756,8 +2743,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         |> dispatch_editor_event({:agent_event, session_a, {:display_status_changed, :idle}})
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_2}}} =
-               returned_and_settled.shell_runtime.state.modal
+      ctx_2 = move_confirmation_context(returned_and_settled)
 
       assert elem(ctx_2.pending.target, 1) == target_2
     end
@@ -2801,8 +2787,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         )
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_a}}} =
-               prompted_a.shell_runtime.state.modal
+      ctx_a = move_confirmation_context(prompted_a)
 
       in_flight_a = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_a), ctx_a)
       assert_receive {:change_working_folder_blocked, _worker_a, {:project, ^canon_a1}}
@@ -2872,8 +2857,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         )
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_b}}} =
-               prompted_b.shell_runtime.state.modal
+      ctx_b = move_confirmation_context(prompted_b)
 
       in_flight_b = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_b), ctx_b)
 
@@ -2956,9 +2940,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       # 2. Pressing Escape closes MovePrompt and opens the retained MoveToProjectConfirm for target_1.
       escaped = Router.route_key(retained_state, 27, 0)
 
-      assert {:prompt,
-              %{prompt_ui: %{handler: MoveToProjectConfirm, context: %{pending: pending_1}}}} =
-               escaped.shell_runtime.state.modal
+      assert %{pending: pending_1} = move_confirmation_context(escaped)
 
       assert {:create, ^target_1} = pending_1.target
       assert Map.has_key?(ProjectMove.pending_scratch_confirmations(escaped), id_a)
@@ -2980,14 +2962,8 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
 
       confirm_prompted = await_editor_move_event(submitted)
 
-      assert {:prompt,
-              %{
-                prompt_ui: %{
-                  handler: MoveToProjectConfirm,
-                  context: %{pending: pending_2} = ctx_2
-                }
-              }} =
-               confirm_prompted.shell_runtime.state.modal
+      ctx_2 = move_confirmation_context(confirm_prompted)
+      assert %{pending: pending_2} = ctx_2
 
       assert {:existing, ^canon_2} = pending_2.target
 
@@ -3146,8 +3122,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         |> dispatch_editor_event({:agent_event, session_a, {:display_status_changed, :idle}})
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx}}} =
-               prompted.shell_runtime.state.modal
+      ctx = move_confirmation_context(prompted)
 
       # Closing the chat pane retires the global prompt while retaining the confirmation and request.
       closed = ConversationWorkflow.close_conversation(prompted, id_a)
@@ -3165,8 +3140,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       # Reopening the chat pane restores the MoveToProjectConfirm prompt and allows answering it.
       reopened = ConversationWorkflow.open(rejected, id_a)
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: reopened_ctx}}} =
-               reopened.shell_runtime.state.modal
+      reopened_ctx = move_confirmation_context(reopened)
 
       moved =
         "y"
@@ -3431,8 +3405,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         )
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_a}}} =
-               prompted_a.shell_runtime.state.modal
+      ctx_a = move_confirmation_context(prompted_a)
 
       in_flight_a = MoveToProjectConfirm.on_submit("n", ModalWorkflow.close(prompted_a), ctx_a)
       assert_receive {:change_working_folder_blocked, _worker_a, {:project, ^canon_a}}
@@ -3501,8 +3474,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         )
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_b}}} =
-               prompted_b.shell_runtime.state.modal
+      ctx_b = move_confirmation_context(prompted_b)
 
       in_flight_b = MoveToProjectConfirm.on_submit("n", ModalWorkflow.close(prompted_b), ctx_b)
       assert_receive {:change_working_folder_blocked, _worker_b, {:project, ^canon_b}}
@@ -3832,8 +3804,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         )
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_1}}} =
-               prompted.shell_runtime.state.modal
+      ctx_1 = move_confirmation_context(prompted)
 
       in_flight = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted), ctx_1)
       assert_receive {:change_working_folder_blocked, _worker_1, {:project, ^canon_a}}
@@ -3923,8 +3894,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         |> ProjectMove.handle_tool_request(id_1, canon_a1, old_1)
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_1}}} =
-               prompted_1.shell_runtime.state.modal
+      ctx_1 = move_confirmation_context(prompted_1)
 
       in_flight_1 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_1), ctx_1)
       {ref_1, _epoch_1} = Map.fetch!(in_flight_1.agent_connection.project_move_requests, id_1)
@@ -4066,8 +4036,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         |> ProjectMove.handle_tool_request(id_2, canon_a2, old_2)
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_3}}} =
-               prompted_3.shell_runtime.state.modal
+      ctx_3 = move_confirmation_context(prompted_3)
 
       in_flight_3 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_3), ctx_3)
       {ref_3, _epoch_3} = Map.fetch!(in_flight_3.agent_connection.project_move_requests, id_2)
@@ -4168,8 +4137,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         |> ProjectMove.handle_tool_request(id_3, canon_a3, old_3)
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_5}}} =
-               prompted_5.shell_runtime.state.modal
+      ctx_5 = move_confirmation_context(prompted_5)
 
       in_flight_5 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_5), ctx_5)
       {ref_5, _epoch_5} = Map.fetch!(in_flight_5.agent_connection.project_move_requests, id_3)
@@ -4264,8 +4232,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         |> ProjectMove.handle_tool_request(id_1, canon_a1, old_1)
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_1}}} =
-               prompted_1.shell_runtime.state.modal
+      ctx_1 = move_confirmation_context(prompted_1)
 
       in_flight_1 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_1), ctx_1)
       {ref_1, _epoch_1} = Map.fetch!(in_flight_1.agent_connection.project_move_requests, id_1)
@@ -4338,8 +4305,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         |> ProjectMove.handle_tool_request(id_2, canon_a2, old_2)
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_2}}} =
-               prompted_2.shell_runtime.state.modal
+      ctx_2 = move_confirmation_context(prompted_2)
 
       in_flight_2 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_2), ctx_2)
       {ref_2, _epoch_2} = Map.fetch!(in_flight_2.agent_connection.project_move_requests, id_2)
@@ -4426,8 +4392,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         |> ProjectMove.handle_tool_request(id_3, canon_a3, old_3)
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_3}}} =
-               prompted_3.shell_runtime.state.modal
+      ctx_3 = move_confirmation_context(prompted_3)
 
       in_flight_3 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_3), ctx_3)
       {ref_3, _epoch_3} = Map.fetch!(in_flight_3.agent_connection.project_move_requests, id_3)
@@ -5040,8 +5005,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         |> ProjectMove.handle_tool_request(id, canon_b, new_session)
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_b}}} =
-               prompted_b.shell_runtime.state.modal
+      ctx_b = move_confirmation_context(prompted_b)
 
       after_b =
         MoveToProjectConfirm.on_submit("n", ModalWorkflow.close(prompted_b), ctx_b)
@@ -5160,8 +5124,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         |> ProjectMove.handle_tool_request(id, canon_b, new_session)
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_b}}} =
-               prompted_b.shell_runtime.state.modal
+      ctx_b = move_confirmation_context(prompted_b)
 
       after_b =
         MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_b), ctx_b)
@@ -5316,8 +5279,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         |> ProjectMove.handle_tool_request(id, canon_b, session_b)
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_b}}} =
-               prompted_b.shell_runtime.state.modal
+      ctx_b = move_confirmation_context(prompted_b)
 
       after_b =
         MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_b), ctx_b)
@@ -5473,8 +5435,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         |> ProjectMove.handle_tool_request(id, canon_b, session_b)
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_b}}} =
-               prompted_b.shell_runtime.state.modal
+      ctx_b = move_confirmation_context(prompted_b)
 
       after_b =
         MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_b), ctx_b)
@@ -5553,8 +5514,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         |> ProjectMove.handle_tool_request(id, canon_a, new_session)
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_2}}} =
-               prompted_2.shell_runtime.state.modal
+      ctx_2 = move_confirmation_context(prompted_2)
 
       after_retry =
         MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_2), ctx_2)
@@ -5868,8 +5828,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         |> ProjectMove.handle_tool_request(id, canon_b, session)
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_b}}} =
-               prompted_b.shell_runtime.state.modal
+      ctx_b = move_confirmation_context(prompted_b)
 
       after_b =
         MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_b), ctx_b)
@@ -5924,8 +5883,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         |> ProjectMove.handle_tool_request(id, canon_a, session_live)
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_0}}} =
-               prompted_0.shell_runtime.state.modal
+      ctx_0 = move_confirmation_context(prompted_0)
 
       after_move_0 =
         MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_0), ctx_0)
@@ -6085,8 +6043,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         |> ProjectMove.handle_tool_request(id, canon_1, session)
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_3}}} =
-               prompted_3.shell_runtime.state.modal
+      ctx_3 = move_confirmation_context(prompted_3)
 
       send(session, :arm_block_cwf_success)
       in_flight_3 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_3), ctx_3)
@@ -6175,8 +6132,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         |> ProjectMove.handle_tool_request(id, canon_1, old_session)
         |> await_editor_move_event()
 
-      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_3}}} =
-               prompted_3.shell_runtime.state.modal
+      ctx_3 = move_confirmation_context(prompted_3)
 
       send(old_session, :arm_block_cwf_success)
       in_flight_3 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_3), ctx_3)

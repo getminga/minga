@@ -13,6 +13,7 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
   alias MingaAgent.DraftImages
   alias MingaAgent.Session
   alias Minga.Events.LogMessageEvent
+  alias MingaEditor.Agent.DraftWorkflow
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Frontend.Capabilities
@@ -128,6 +129,16 @@ defmodule MingaEditor.Journeys.ComposerImageMarkersTest do
       send_keys_sync(ctx, "see ")
 
       saving? = &match?({:saving, _, _, _, _}, &1.workspace.agent_ui.draft_save.request)
+
+      state =
+        wait_until(ctx, &(is_reference(&1.workspace.agent_ui.draft_save.timer) or saving?.(&1)),
+          message: "expected the typed text to arm or start a draft save"
+        )
+
+      if token = state.workspace.agent_ui.draft_save.timer do
+        send(ctx.editor, {:composer_draft_due, DraftWorkflow.front_owner(state), token})
+      end
+
       wait_until(ctx, saving?, message: "expected the typed text to be saving")
 
       paste(ctx, write_png(dir, "late.png"))
