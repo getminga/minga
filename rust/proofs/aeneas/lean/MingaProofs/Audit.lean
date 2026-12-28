@@ -39,25 +39,9 @@ audit_total minga_wire.framing
 audit_total minga_wire.generated.enums
 audit_total minga_wire.generated.opcodes
 audit_total minga_wire.generated.decode
--- Every hand-written decoder.
+-- Every translated hand-written decoder, whether or not command dispatch still calls it.
 audit_total minga_wire.hand
--- The command layer: where a command ends, and the decoder that dispatches on the opcode to every other decoder. `encode_command` is not here: an encoder is proved only for the runs that return (`WireRoundTrip.lean`, which audits its own theorems).
+-- The command layer: where a command ends, and the decoder that dispatches on the opcode to every other decoder.
 audit_theorems minga_wire.generated.command.command_end.spec minga_wire.generated.command.decode_command.spec
--- Encode then decode, for each of the 17 messages `encode_command` writes that have a generated encoder.
-audit_theorems minga_wire.generated.encode.encode_gui_gutter.wrote
-  minga_wire.generated.encode.encode_gui_picker.wrote
-  minga_wire.generated.encode.encode_gui_surface_layout.wrote
-  minga_wire.generated.encode.encode_gui_act_menu.wrote
-  minga_wire.generated.encode.encode_gui_agent_queue.wrote
-  minga_wire.generated.encode.encode_gui_completion.wrote
-  minga_wire.generated.encode.encode_gui_cursorline.wrote
-  minga_wire.generated.encode.encode_gui_extension_overlay.wrote
-  minga_wire.generated.encode.encode_gui_focus_owner.wrote
-  minga_wire.generated.encode.encode_gui_gutter_sep.wrote
-  minga_wire.generated.encode.encode_gui_notifications.wrote
-  minga_wire.generated.encode.encode_gui_popover_card.wrote
-  minga_wire.generated.encode.encode_gui_search_state.wrote
-  minga_wire.generated.encode.encode_gui_structured_list.wrote
-  minga_wire.generated.encode.encode_gui_subagent_peek.wrote
-  minga_wire.generated.encode.encode_gui_task_review.wrote
-  minga_wire.generated.encode.encode_gui_tasks_drawer.wrote
+-- The imported `WireRoundTrip` discovers the generated encoders to audit from the translation.
+-- A live command encoder cannot escape by losing its `wrote` theorem or its decoder.

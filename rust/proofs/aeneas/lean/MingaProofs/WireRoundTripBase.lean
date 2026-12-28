@@ -1787,7 +1787,7 @@ elab "prove_round_trips_shared" : command => do
 elab "prove_round_trips_shard " part:num total:num " except " known:ident* : command => do
   proveRoundTrips none (some (part.getNat, total.getNat)) known (checkStale := false)
 
-/-- `audit_round_trips except known...` verifies that every encoder and array writer under `minga_wire.generated.encode` with a matching decoder has a proved `f.wrote` theorem resting only on the standard axioms (unless listed in `known`), and that no entry in `known` is stale. -/
+/-- `audit_round_trips except known...` requires a `f.wrote` theorem on the standard axioms for every translated generated encoder. Internal section writers and counted-array writers are audited individually when they have a matching reader. An entry in `known` must name a live target without a proof. -/
 elab "audit_round_trips" " except " known:ident* : command => do
   let allFns ← liftTermElabM (MingaProofs.translatedFunctions `minga_wire.generated.encode)
   let env ← getEnv
@@ -1803,8 +1803,9 @@ elab "audit_round_trips" " except " known:ident* : command => do
         let rd := `minga_wire.generated.decode ++ Name.mkSimple ("read" ++ (last.drop 5).toString)
         env.contains rd
       else if last.startsWith "encode_" then
-        let dec := `minga_wire.generated.decode ++ Name.mkSimple ("decode_" ++ (last.drop 7).toString)
-        env.contains dec
+        -- A section emitter without a matching body reader is covered by the enclosing message theorem.
+        !last.endsWith "_section" ||
+          env.contains (`minga_wire.generated.decode ++ Name.mkSimple ("decode_" ++ (last.drop 7).toString))
       else false
     unless needsProof do continue
     applicable := applicable.push fn
