@@ -884,14 +884,14 @@ defmodule MingaAgent.SessionManagerTest do
       assert updated_child_handle.parent_pid == new_pid
       assert [] = SessionManager.list_background_subagents(manager, pid)
 
-      refute_receive {:minga_event, :agent_session_stopped,
-                      %SessionStoppedEvent{session_id: ^session_id, pid: ^pid, reason: :killed}},
-                     50
+      refute_received {:minga_event, :agent_session_stopped,
+                       %SessionStoppedEvent{session_id: ^session_id, pid: ^pid}}
     end
 
     test "delivers the startup prompt and refreshes the background subagent pid on restart",
          %{manager: manager} do
       Minga.Events.subscribe(:agent_session_restarted)
+      Minga.Events.subscribe(:agent_session_stopped)
 
       assert {:ok, %Handle{} = handle} =
                SessionManager.start_background_subagent(manager, nil, "child work",
@@ -934,12 +934,15 @@ defmodule MingaAgent.SessionManagerTest do
       assert updated_handle.session_id == handle.session_id
       assert updated_handle.pid == new_pid
       assert updated_handle.parent_pid == nil
-      refute_receive {:minga_event, :agent_session_stopped, _}, 50
+
+      refute_received {:minga_event, :agent_session_stopped,
+                       %SessionStoppedEvent{session_id: ^session_id, pid: ^old_pid}}
     end
   end
 
   test "idle GC shutdown stops a managed session without restart", %{manager: manager} do
     Minga.Events.subscribe(:agent_session_stopped)
+    Minga.Events.subscribe(:agent_session_restarted)
 
     {:ok, session_id, pid} =
       SessionManager.start_session(manager,
@@ -959,10 +962,10 @@ defmodule MingaAgent.SessionManagerTest do
     }
 
     assert {:error, :not_found} = SessionManager.get_session(manager, session_id)
+    assert HandledObserver.await(manager, &(not Map.has_key?(&1.sessions, session_id)))
 
-    refute_receive {:minga_event, :agent_session_restarted,
-                    %SessionRestartedEvent{session_id: ^session_id}},
-                   50
+    refute_received {:minga_event, :agent_session_restarted,
+                     %SessionRestartedEvent{session_id: ^session_id}}
   end
 
   test "repeated crash restarts eventually exhaust and stop terminally", %{manager: manager} do

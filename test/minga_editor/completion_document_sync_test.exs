@@ -11,8 +11,14 @@ defmodule MingaEditor.CompletionDocumentSyncTest do
   alias Minga.Test.MockLSPServer
   alias MingaEditor.Shell.Traditional.ModalWorkflow
 
-  setup do
-    dir = Minga.Test.TempDir.create!()
+  setup_all do
+    workspace = Minga.Test.TempDir.create!()
+    %{workspace: workspace, shared_client: start_client_process(workspace, [])}
+  end
+
+  setup %{workspace: workspace} do
+    dir = Path.join(workspace, Integer.to_string(System.unique_integer([:positive])))
+    File.mkdir!(dir)
     path = Path.join(dir, "completion.txt")
     File.write!(path, "😀")
 
@@ -25,18 +31,18 @@ defmodule MingaEditor.CompletionDocumentSyncTest do
   end
 
   test "initial completion and only the incomplete provider see the new text before their requests",
-       %{ctx: ctx, dir: dir, uri: uri} do
+       %{ctx: ctx, dir: dir, uri: uri, shared_client: complete} do
     incomplete = start_client(ctx, dir, uri)
-    complete = start_client(ctx, dir, uri)
+    open_shared_document(ctx, complete, uri)
     SyncServer.put_clients(ctx.buffer, [incomplete, complete])
 
     send_keys_sync(ctx, "A.")
     assert buffer_content(ctx) == "😀."
 
-    await_completion(incomplete)
-    await_completion(complete)
+    await_completion(incomplete, uri)
+    await_completion(complete, uri)
     first_incomplete = assert_initial_wire(incomplete, "😀.", 3)
-    first_complete = assert_initial_wire(complete, "😀.", 3)
+    first_complete = assert_initial_wire(complete, "😀.", 3, uri)
     reply_completion(ctx, incomplete, first_incomplete, true, ["alphaRemote"])
     reply_completion(ctx, complete, first_complete, false, ["alphaLocal", "zeroItem"])
     assert Enum.sort(labels(ctx)) == ["alphaLocal", "alphaRemote", "zeroItem"]
@@ -45,7 +51,7 @@ defmodule MingaEditor.CompletionDocumentSyncTest do
     assert buffer_content(ctx) == "😀.a"
     assert Enum.sort(labels(ctx)) == ["alphaLocal", "alphaRemote"]
 
-    await_completion(incomplete)
+    await_completion(incomplete, uri)
 
     assert [
              _,
@@ -63,14 +69,14 @@ defmodule MingaEditor.CompletionDocumentSyncTest do
            ] = transcript(incomplete)
 
     # The complete provider's original results were filtered without another request.
-    assert ^first_complete = assert_initial_wire(complete, "😀.", 3)
+    assert ^first_complete = assert_initial_wire(complete, "😀.", 3, uri)
     reply_completion(ctx, incomplete, refreshed, false, ["alphaRefreshed"])
     assert Enum.sort(labels(ctx)) == ["alphaLocal", "alphaRefreshed"]
   end
 
   test "a provider joins completion only after negotiating its position encoding",
-       %{ctx: ctx, dir: dir, uri: uri} do
-    ready = start_client(ctx, dir, uri)
+       %{ctx: ctx, dir: dir, uri: uri, shared_client: ready} do
+    open_shared_document(ctx, ready, uri)
     gate = Path.join(dir, "initialize")
     starting = start_client(ctx, dir, uri, initialize: {:gate, gate}, position_encoding: "utf-8")
     SyncServer.put_clients(ctx.buffer, [starting, ready])
@@ -85,8 +91,8 @@ defmodule MingaEditor.CompletionDocumentSyncTest do
       session = ModalWorkflow.completion_trigger(state).session
       assert Map.keys(session.provider_requests) == [{:lsp_client, ready}]
 
-      await_completion(ready)
-      first = assert_initial_wire(ready, "😀.", 3)
+      await_completion(ready, uri)
+      first = assert_initial_wire(ready, "😀.", 3, uri)
       reply_completion(ctx, ready, first, false, ["readyProvider"])
       assert labels(ctx) == ["readyProvider"]
       File.touch!(gate)
@@ -98,8 +104,8 @@ defmodule MingaEditor.CompletionDocumentSyncTest do
     assert [%{"method" => "textDocument/didOpen"}] = transcript(starting)
 
     send_keys_sync(ctx, ".")
-    await_completion(starting)
-    await_completion(ready)
+    await_completion(starting, uri)
+    await_completion(ready, uri)
     assert_initial_wire(starting, "😀..", 6)
 
     assert [
@@ -109,11 +115,14 @@ defmodule MingaEditor.CompletionDocumentSyncTest do
              %{"method" => "textDocument/didChange", "version" => version},
              %{
                "method" => "textDocument/completion",
+               "id" => second,
                "documentText" => "😀..",
                "documentVersion" => version,
                "position" => %{"line" => 0, "character" => 4}
              }
-           ] = transcript(ready)
+           ] = transcript(ready, uri)
+
+    reply_completion(ctx, ready, second, false, ["readyAgain"])
   end
 
   test "typing overtakes blocked admission and an unanswered request without losing the newest menu",
@@ -132,7 +141,7 @@ defmodule MingaEditor.CompletionDocumentSyncTest do
     end
 
     assert_receive {:trace, ^editor, :receive, {:lsp_response, _ref, {:error, :stale_document}}}
-    await_completion(client)
+    await_completion(client, uri)
     superseded = assert_initial_wire(client, "😀..", 4)
     refute labels(ctx)
 
@@ -140,7 +149,7 @@ defmodule MingaEditor.CompletionDocumentSyncTest do
     send_keys_sync(ctx, ".")
     assert buffer_content(ctx) == "😀..."
 
-    await_completion(client)
+    await_completion(client, uri)
     assert_receive {:trace, ^client, :receive, {:"$gen_cast", {:cancel_request, _ref}}}
     events = transcript(client)
 
@@ -190,7 +199,7 @@ defmodule MingaEditor.CompletionDocumentSyncTest do
       assert_receive {:trace, ^editor, :receive,
                       {:lsp_response, ^ref, {:error, {:client_exited, :killed}}}}
 
-      refute completion_visible?(ctx)
+      assert editor_state(ctx).shell_runtime.state.modal == :none
     after
       :ok = :sys.resume(SyncServer, Call.timeout())
       Process.demonitor(monitor, [:flush])
@@ -198,8 +207,8 @@ defmodule MingaEditor.CompletionDocumentSyncTest do
   end
 
   test "a current refusal retires its pending menu without writing a completion request",
-       %{ctx: ctx, dir: dir, uri: uri} do
-    client = start_client(ctx, dir, uri)
+       %{ctx: ctx, uri: uri, shared_client: client} do
+    open_shared_document(ctx, client, uri)
     SyncServer.put_clients(ctx.buffer, [client])
     Client.did_close(client, uri)
     Call.state(client)
@@ -207,13 +216,19 @@ defmodule MingaEditor.CompletionDocumentSyncTest do
     send_keys_sync(ctx, "A.")
     editor = ctx.editor
     assert_receive {:trace, ^editor, :receive, {:lsp_response, _ref, {:error, :unknown_document}}}
-    refute completion_visible?(ctx)
+    assert editor_state(ctx).shell_runtime.state.modal == :none
 
     assert [%{"method" => "textDocument/didOpen"}, %{"method" => "textDocument/didClose"}] =
-             transcript(client)
+             transcript(client, uri)
   end
 
   defp start_client(ctx, dir, uri, opts \\ []) do
+    client = start_client_process(dir, opts)
+    open_document(ctx, client, uri)
+    client
+  end
+
+  defp start_client_process(dir, opts) do
     events = :"completion_sync_lsp_#{System.unique_integer([:positive])}"
     start_supervised!(Events.child_spec(name: events), id: events)
     Events.subscribe(:lsp_status_changed, events)
@@ -239,17 +254,30 @@ defmodule MingaEditor.CompletionDocumentSyncTest do
       )
 
     unless Keyword.has_key?(opts, :initialize), do: await_ready()
+    client
+  end
+
+  defp open_shared_document(ctx, client, uri) do
+    on_exit(fn ->
+      :erlang.trace(client, false, [:receive])
+      Client.did_close(client, uri)
+      Call.state(client)
+    end)
+
+    open_document(ctx, client, uri)
+  end
+
+  defp open_document(ctx, client, uri) do
     :erlang.trace(client, true, [:receive])
     Client.did_open(client, uri, "plaintext", ctx.buffer, Buffer.text_snapshot(ctx.buffer))
     Call.state(client)
-    client
   end
 
   defp await_ready do
     assert_receive {:minga_event, :lsp_status_changed, %Events.LspStatusEvent{status: :ready}}
   end
 
-  defp assert_initial_wire(client, text, column) do
+  defp assert_initial_wire(client, text, column, uri \\ nil) do
     assert [
              %{"method" => "textDocument/didOpen"},
              %{"method" => "textDocument/didChange", "version" => version},
@@ -261,19 +289,19 @@ defmodule MingaEditor.CompletionDocumentSyncTest do
                "documentVersion" => version,
                "position" => %{"line" => 0, "character" => ^column}
              }
-           ] = transcript(client)
+           ] = transcript(client, uri)
 
     id
   end
 
-  defp await_completion(client) do
+  defp await_completion(client, uri) do
     assert_receive {:trace, ^client, :receive,
                     {:"$gen_cast",
-                     {:request_document_async, _, _, _, "textDocument/completion", _, _, _}}}
+                     {:request_document_async, ^uri, _, _, "textDocument/completion", _, _, _}}}
   end
 
-  defp transcript(client) do
-    ref = Client.request(client, "mock/transcript", %{})
+  defp transcript(client, uri \\ nil) do
+    ref = Client.request(client, "mock/transcript", %{"uri" => uri})
     assert_receive {:lsp_response, ^ref, {:ok, %{"events" => events}}}
     events
   end
