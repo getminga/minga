@@ -67,7 +67,9 @@ defmodule Minga.API do
 
   See `Minga.Config.command/3` for the complete "Count nonblank lines" command.
   """
-  @doc minga_help: :command, minga_search: ["read unsaved buffer text", "get buffer contents"]
+  @doc minga_help: :command,
+       minga_search: ["read unsaved buffer text", "get buffer contents"],
+       minga_search_shorthand: ["buffer content"]
   @spec content(CommandInput.t()) :: {:ok, String.t()} | {:error, :no_buffer}
   @spec content(editor()) :: {:ok, String.t()} | {:error, :no_buffer}
   def content(source \\ @default_editor)
@@ -87,7 +89,7 @@ defmodule Minga.API do
 
       {:ok, {line, col}} = Minga.API.cursor()
   """
-  @doc minga_help: :command
+  @doc minga_help: :command, minga_search: ["get cursor position", "read current line and column"]
   @spec cursor(editor()) :: {:ok, {non_neg_integer(), non_neg_integer()}} | {:error, :no_buffer}
   def cursor(editor \\ @default_editor) do
     with_buffer(editor, fn buf ->
@@ -106,7 +108,7 @@ defmodule Minga.API do
       Minga.API.move_to(0, 0)   # go to start of file
       Minga.API.move_to(10, 5)  # line 11, byte offset 5
   """
-  @doc minga_help: :command
+  @doc minga_help: :command, minga_search: ["jump to a numbered line", "go to a line and column"]
   @spec move_to(non_neg_integer(), non_neg_integer(), editor()) ::
           :ok | {:error, :no_buffer}
   def move_to(line, col, editor \\ @default_editor)
@@ -155,7 +157,7 @@ defmodule Minga.API do
 
       :ok = Minga.API.open("lib/minga.ex")
   """
-  @doc minga_help: :command
+  @doc minga_help: :command, minga_search: ["open a file", "switch to a file by path"]
   @spec open(String.t(), editor()) :: :ok | {:error, term()}
   def open(file_path, editor \\ @default_editor) when is_binary(file_path) do
     GenServer.call(editor, {:open_file, file_path})

@@ -404,7 +404,7 @@ defmodule Minga.Config do
       bind :visual, "SPC x", :custom_delete, "Custom delete"
       bind {:agent, :normal}, "y", :my_agent_copy, "Custom copy"
   """
-  @doc minga_help: :config
+  @doc minga_help: :config, minga_search: ["assign a key to a command", "set a keyboard shortcut"]
   @spec bind(atom() | {atom(), atom()}, String.t(), atom(), String.t()) :: :ok
   def bind(mode, key_str, command_name, description)
       when is_binary(key_str) and is_atom(command_name) and is_binary(description) do
@@ -438,7 +438,7 @@ defmodule Minga.Config do
       bind :normal, "SPC m t", :mix_test, "Run tests", filetype: :elixir
       bind :normal, "SPC m p", :markdown_preview, "Preview", filetype: :markdown
   """
-  @doc minga_help: :config
+  @doc minga_help: :config, minga_search: ["bind a key for a file type"]
   @spec bind(atom(), String.t(), atom(), String.t(), keyword()) :: :ok
   def bind(mode, key_str, command_name, description, opts)
       when is_atom(mode) and is_binary(key_str) and is_atom(command_name) and
@@ -528,7 +528,9 @@ defmodule Minga.Config do
   end
   ```
   """
-  @doc minga_help: :config, minga_examples: [count_nonblank: "Count nonblank lines"]
+  @doc minga_help: :config,
+       minga_examples: [count_nonblank: "Count nonblank lines"],
+       minga_search: ["create a custom command", "define a command in config"]
   @spec command(Macro.t(), Macro.t(), Macro.t()) :: Macro.t()
   defmacro command(name, description, do: block) do
     quote do

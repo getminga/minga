@@ -2,6 +2,11 @@ defmodule MingaEditor.Commands.HelpPopupTest do
   @moduledoc false
   use Minga.Test.EditorCase, async: true, rendering: :disabled
 
+  alias Minga.Command.Registry
+  alias Minga.Config.Options
+  alias MingaEditor.Target
+  alias MingaEditor.UI.Picker
+
   test "another Help page reuses the split and close returns to the exact originating pane" do
     ctx = start_editor("first pane")
     send_ex_sync(ctx, "vsplit")
@@ -65,6 +70,91 @@ defmodule MingaEditor.Commands.HelpPopupTest do
 
     send_keys_sync(ctx, "q")
     assert active_window_buffer(ctx) == ctx.buffer
+  end
+
+  test "typing the final character of an exact alias selects its Help above a competing option" do
+    options_server = start_supervised!({Options, name: nil})
+    ctx = start_editor("unsaved buffer contents", options_server: options_server)
+
+    assert :ok =
+             Options.register_extension_schema(
+               options_server,
+               :apropos_fixture,
+               [
+                 {:direct_match, :boolean, false, "Minga.API.content/0"},
+                 {:other_match, :boolean, false, "Minga.API.content/0 used by a custom command"}
+               ],
+               []
+             )
+
+    send_keys_sync(ctx, "<SPC>haMinga.API.content/")
+    partial = picker_state(ctx)
+    assert partial.selected == 0
+    assert partial.query == "Minga.API.content/"
+
+    competing_id = {:option, {:extension, :apropos_fixture, :other_match}}
+    competing_index = Enum.find_index(partial.filtered, &(&1.id == competing_id))
+    assert is_integer(competing_index) and competing_index > 0
+
+    send_keys_sync(ctx, String.duplicate("<C-j>", competing_index))
+    assert Picker.selected_id(picker_state(ctx)) == competing_id
+
+    send_keys_sync(ctx, "0")
+    picker = picker_state(ctx)
+    expected = {:reference, "Minga.API.content/1"}
+    assert picker.selected == 0
+
+    assert [^expected, {:option, {:extension, :apropos_fixture, :direct_match}} | _] =
+             Enum.map(Picker.all_matches(picker), & &1.id)
+
+    send_keys_sync(ctx, "<CR>")
+
+    assert String.starts_with?(active_content(ctx), "# Minga.API.content/1\n")
+    assert buffer_content(ctx) == "unsaved buffer contents"
+
+    assert Options.get_extension_option_for_filetype(
+             options_server,
+             :apropos_fixture,
+             :other_match,
+             nil
+           ) == false
+  end
+
+  test "native query edits offer the ambiguous operations in order and a click opens the unselected extension" do
+    ctx = start_editor("unchanged")
+    send_keys_sync(ctx, "<SPC>ha")
+    %{picker_ui: opening} = modal_picker!(ctx)
+    generation = opening.query_generation
+
+    send_gui_action_sync(ctx, {:picker_query_changed, generation, 1, "comman"})
+    assert picker_state(ctx).query == "comman"
+    send_gui_action_sync(ctx, {:picker_query_changed, generation, 2, "command"})
+    %{picker_ui: current} = modal_picker!(ctx)
+    assert current.acknowledged_query_edit_seq == 2
+
+    config = "Minga.Config.command/3"
+    extension = "Minga.Extension.Editor.command/3"
+
+    assert [
+             {_first_id, 0, %{id: {:reference, ^config}, status: %{text: "Config"}}},
+             {activation_id, 1, %{id: {:reference, ^extension}, status: %{text: "Extension"}}}
+             | _legacy_or_other_operations
+           ] = current.activation_offer.items
+
+    assert current.picker.selected == 0
+    assert Registry.lookup(Registry, :org_cycle_todo) == :error
+
+    send_gui_action_sync(ctx, %Target{
+      surface: :picker,
+      intent: :activate_item,
+      generation: current.activation_offer.generation,
+      item_id: <<activation_id::32>>
+    })
+
+    assert String.starts_with?(active_content(ctx), "# #{extension}\n")
+    assert active_content(ctx) =~ "Restart Minga to install or change extension code"
+    assert buffer_content(ctx) == "unchanged"
+    assert Registry.lookup(Registry, :org_cycle_todo) == :error
   end
 
   defp pane_area(ctx) do

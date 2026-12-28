@@ -3,11 +3,21 @@ defmodule MingaEditor.UI.Picker.AproposSourceTest do
   use ExUnit.Case, async: true
 
   alias Minga.Buffer.Process, as: BufferProcess
+  alias Minga.Help.Reference
   alias Minga.Keymap.Active, as: ActiveKeymap
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Buffers
+  alias MingaEditor.State.Picker.ActivationOffer
+  alias MingaEditor.UI.Picker
   alias MingaEditor.UI.Picker.AproposSource
+  alias MingaEditor.UI.Picker.Candidate
   alias MingaEditor.UI.Picker.Context
+  alias MingaEditor.UI.Picker.Item
+  alias MingaEditor.UI.Picker.Scorer
+
+  @config_command {:reference, "Minga.Config.command/3"}
+  @extension_command {:reference, "Minga.Extension.Editor.command/3"}
+  @reader {:reference, "Minga.API.content/1"}
 
   defp build_context do
     buf = start_supervised!({BufferProcess, content: "", buffer_name: "test.txt"})
@@ -21,33 +31,168 @@ defmodule MingaEditor.UI.Picker.AproposSourceTest do
     })
   end
 
-  test "SPC h a searches commands and options in one aligned list, grouped by kind" do
-    assert AproposSource.row_layout() == :aligned_rail
+  test "SPC h a groups commands, options, and supported operations" do
+    assert AproposSource.row_layout() == :inline
     assert AproposSource.label_style() == :proportional
-    assert AproposSource.placeholder() == "Filter by description, command, or key…"
+    assert AproposSource.placeholder() == "Search by task, name, or key…"
     assert AproposSource.confirm_word() == "describe"
 
     candidates = AproposSource.candidates(build_context())
 
     save = Enum.find(candidates, &match?(%{id: {:command, :save}}, &1))
     assert save.group == "Commands"
-    assert save.subgroup in ["Recent", "All Commands"]
+    assert save.subgroup == nil
     assert save.description == ":save"
-
-    command_subgroups =
-      candidates
-      |> Enum.filter(&(&1.group == "Commands"))
-      |> Enum.map(& &1.subgroup)
-      |> Enum.dedup()
-
-    assert command_subgroups in [["All Commands"], ["Recent", "All Commands"]]
 
     tab_width = Enum.find(candidates, &match?(%{id: {:option, :tab_width}}, &1))
     assert tab_width.group == "Options"
     assert tab_width.description == "tab_width"
     assert tab_width.annotation == "2"
 
+    config_command = Enum.find(candidates, &(&1.id == @config_command))
+    assert config_command.group == "Supported operations"
+    assert config_command.status.text == "Config"
+
+    extension_command = Enum.find(candidates, &(&1.id == @extension_command))
+    assert extension_command.group == "Supported operations"
+    assert extension_command.status.text == "Extension"
+    assert extension_command.description =~ "Restart Minga to install or change extension code"
+
+    assert Enum.find(candidates, &(&1.id == @reader)).status.text == "Custom command"
+
     groups = candidates |> Enum.map(& &1.group) |> Enum.dedup()
-    assert groups == ["Commands", "Options"]
+    assert groups == ["Commands", "Options", "Supported operations"]
+  end
+
+  test "browse and search display compact rows without losing legacy option searches or lifecycle guidance" do
+    {candidates, search_mode} = AproposSource.prepare(build_context())
+    picker = Picker.new(candidates, search_mode: search_mode)
+
+    assert [%Item{group: "Commands", description: ""} | _] = Picker.all_matches(picker)
+
+    option =
+      picker
+      |> Picker.filter("spaces per tab stop")
+      |> Picker.all_matches()
+      |> Enum.find(&(&1.id == {:option, :tab_width}))
+
+    assert %{label: "tab_width", description: "", annotation: "2"} = option
+
+    extensions =
+      picker
+      |> Picker.all_matches()
+      |> Enum.filter(&match?(%{id: {:reference, _}, status: %{text: "Extension"}}, &1))
+
+    assert [%{description: "Restart Minga to install or change extension code"}, next | rest] =
+             extensions
+
+    assert Enum.all?([next | rest], &(&1.description == ""))
+
+    exact = Picker.filter(picker, "MingaEditor.Extension.Picker.open/3")
+
+    assert %{description: "Restart Minga to install or change extension code"} =
+             Picker.selected_item(exact)
+  end
+
+  test "ranked operations precede more than 200 legacy matches in the full list and native offer" do
+    {candidates, {:apropos, _reference} = search_mode} = AproposSource.prepare(build_context())
+    supported = Enum.filter(candidates, &match?({:reference, _}, &1.id))
+
+    commands =
+      for index <- 1..220 do
+        %Item{id: {:command, index}, label: "command list", group: "Commands"}
+      end
+
+    options =
+      for index <- 1..3 do
+        %Item{id: {:option, index}, label: "command", group: "Options"}
+      end
+
+    items = supported ++ commands ++ options
+    picker = Picker.new(items, search_mode: search_mode)
+    assert_projection(picker, Enum.map(items, & &1.id))
+
+    queried = picker |> Picker.select_index(150) |> Picker.filter("command")
+    legacy_ids = Enum.map(options ++ commands, & &1.id)
+
+    supported_ids = [
+      @config_command,
+      @extension_command,
+      {:reference, "Minga.Config.bind/4"},
+      {:reference, "Minga.API.execute/2"},
+      {:reference, "Minga.Config.advise/3"},
+      {:reference, "Minga.Config.bind/5"}
+    ]
+
+    expected_ids = supported_ids ++ legacy_ids
+    assert_projection(queried, expected_ids)
+    assert queried.selected == 0
+
+    offer = ActivationOffer.refresh(%ActivationOffer{generation: 1}, queried, 1)
+
+    assert Enum.map(offer.items, fn {_id, _index, item} -> item.id end) ==
+             Enum.take(expected_ids, 100)
+
+    refute offer.covers_all?
+
+    moved = Picker.select_index(queried, 110)
+    assert Picker.filter(moved, "command").selected == moved.selected
+    assert_projection(Picker.filter(queried, ""), Enum.map(items, & &1.id))
+  end
+
+  test "a winning task can retrieve an operation missed by the label and summary scorer" do
+    {:ok, reference} = Reference.load()
+    {:reference, id} = @reader
+    {:ok, entry} = Reference.lookup(reference, id)
+    query = "read unsaved document"
+    label_and_summary = %Item{id: @reader, label: id, description: entry["summary"]}
+
+    assert Scorer.score_candidate(Candidate.from_item(label_and_summary, 0), String.split(query)) ==
+             0
+
+    {candidates, search_mode} = AproposSource.prepare(build_context())
+    picker = candidates |> Picker.new(search_mode: search_mode) |> Picker.filter(query)
+
+    assert [%Item{id: @reader} | _rest] = Picker.all_matches(picker)
+  end
+
+  test "an unavailable reference keeps command and option matching" do
+    options = [%Item{id: {:option, :tab_width}, label: "tab width", group: "Options"}]
+    commands = [%Item{id: {:command, :save}, label: "Save", group: "Commands"}]
+
+    picker =
+      Picker.new(commands ++ options, search_mode: {:apropos, {:error, :reference_unavailable}})
+
+    assert_projection(Picker.filter(picker, "tab width"), [{:option, :tab_width}])
+    assert_projection(Picker.filter(picker, "save"), [{:command, :save}])
+    assert_projection(Picker.filter(picker, ""), [{:command, :save}, {:option, :tab_width}])
+  end
+
+  test "a config request for publishing results explains the gap and preserves legacy matches" do
+    {candidates, search_mode} = AproposSource.prepare(build_context())
+    supported = Enum.filter(candidates, &match?({:reference, _}, &1.id))
+    query = "publish a navigable list from config"
+    picker = supported |> Picker.new(search_mode: search_mode) |> Picker.filter(query)
+
+    assert_projection(picker, [])
+    assert %{why: reason, rows: [], typing?: true} = picker.empty
+    assert reason == "Config commands cannot publish navigable results yet."
+
+    command = %Item{id: {:command, :publish}, label: query, group: "Commands"}
+    picker = [command | supported] |> Picker.new(search_mode: search_mode) |> Picker.filter(query)
+    assert_projection(picker, [command.id])
+    assert picker.query_notice == reason
+    assert Picker.filter(picker, "").query_notice == nil
+  end
+
+  defp assert_projection(picker, expected_ids) do
+    assert Enum.map(Picker.all_matches(picker), & &1.id) == expected_ids
+    assert Picker.count(picker) == length(expected_ids)
+    assert Picker.match_count(picker) == length(expected_ids)
+
+    for tag <- [:reference, :command, :option] do
+      assert Picker.count_matching(picker, &(elem(&1.id, 0) == tag)) ==
+               Enum.count(expected_ids, &(elem(&1, 0) == tag))
+    end
   end
 end

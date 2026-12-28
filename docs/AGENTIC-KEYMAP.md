@@ -196,9 +196,9 @@ Each `task` call in the parent conversation draws one **Started** row ("Started 
 | `SPC h k` | Describe the next key you press |
 | `SPC h b` | List every binding |
 | `SPC h c` | Describe a command |
-| `SPC h f` | Find supported configuration functions, macros and general Elixir symbols |
+| `SPC h f` | Browse supported APIs and general Elixir symbols |
 | `SPC h v` | Describe an option |
-| `SPC h a` | Search commands and options by word |
+| `SPC h a` | Search commands, options, and supported operations by task, name, or key |
 | `SPC h l` | Show your recent keystrokes |
 | `SPC h m` | Inspect the complete modeline, including facts that do not fit and their keys; also works in Visual mode. `Tab` / `Shift-Tab` select an actionable fact; `↩` activates it. Scroll with `j` / `k`, return with `q` or `esc` |
 | `SPC h r` | Reload your config |
@@ -213,7 +213,9 @@ Each `task` call in the parent conversation draws one **Started** row ("Started 
 | `SPC q n` | Start fresh: close the files the last session restored and go to the project home |
 | `SPC q u` | List unsaved text kept after a crash, to recover or discard it |
 
-In **Describe function**, look under **Supported configuration** for the functions and macros available to your config and custom commands. Search for `Minga.Config.command/3` to find a complete example that counts nonblank lines, including unsaved edits. Enter or click a row to open its read-only Help page. Both `Minga.API.content/0` and `Minga.API.content/1` open the same page, which explains live reads and how to read the text captured when you ran a command. Use **General symbols** to browse the other loaded Elixir modules and functions.
+In **Apropos**, try `read unsaved text` to find the buffer reader or `make a new command` to find a copyable config example. Each **Supported operations** row shows the public name and where to use it. The context label says **Config**, **Custom command**, or **Extension**. Extension rows tell you when you need to restart Minga. Press Enter or click a row to read its Help page. Both `Minga.API.content/0` and `Minga.API.content/1` open the same page.
+
+In **Describe function**, browse **Supported configuration** for the functions and macros available to your config and custom commands, and **Supported extensions** for extension APIs. Use **General symbols** to browse the other loaded Elixir modules and functions.
 
 **Mode leader (`SPC m`)**
 

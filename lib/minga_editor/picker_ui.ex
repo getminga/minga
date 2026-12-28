@@ -41,6 +41,7 @@ defmodule MingaEditor.PickerUI do
   alias MingaEditor.UI.Picker.BufferSource
   alias MingaEditor.UI.Picker.Candidate
   alias MingaEditor.UI.Picker.AgentRetainedOutputSource
+  alias MingaEditor.UI.Picker.AproposSource
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.AgentModelSource
   alias MingaEditor.UI.Picker.DirectorySource
@@ -204,7 +205,7 @@ defmodule MingaEditor.PickerUI do
         ) :: {:ok, state()} | :empty
   defp open_sync(state, source_module, context, callback_source, return_prompt) do
     ctx = Context.from_editor_state(state, context)
-    items = Source.candidates(source_module, ctx, callback_source)
+    {items, search_mode} = sync_candidates(source_module, ctx, callback_source)
 
     # A source with next steps opens even when empty, so the picker can say what to do; others stay closed.
     if items == [] and not Source.offers_next_steps?(source_module) do
@@ -213,11 +214,25 @@ defmodule MingaEditor.PickerUI do
       opened =
         state
         |> MingaEditor.KeyDispatch.cancel_pending()
-        |> open_with_items(source_module, items, context, ctx, callback_source, return_prompt)
+        |> open_with_items(
+          source_module,
+          {items, search_mode},
+          context,
+          ctx,
+          callback_source,
+          return_prompt
+        )
 
       {:ok, opened}
     end
   end
+
+  @spec sync_candidates(module(), Context.t(), PickerState.callback_source()) ::
+          {[Picker.item()], Picker.search_mode()}
+  defp sync_candidates(AproposSource, ctx, _callback_source), do: AproposSource.prepare(ctx)
+
+  defp sync_candidates(source_module, ctx, callback_source),
+    do: {Source.candidates(source_module, ctx, callback_source), :fuzzy}
 
   @spec schedule_current_fetch(state(), module(), reference()) :: state()
   defp schedule_current_fetch(state, source_module, revision) do
@@ -518,20 +533,29 @@ defmodule MingaEditor.PickerUI do
   @spec open_with_items(
           state(),
           module(),
-          [Picker.item()],
+          {[Picker.item()], Picker.search_mode()},
           map() | nil,
           Context.t(),
           PickerState.callback_source(),
           PromptPayload.t() | nil
         ) :: state()
-  defp open_with_items(state, source_module, items, context, ctx, callback_source, return_prompt) do
+  defp open_with_items(
+         state,
+         source_module,
+         {items, search_mode},
+         context,
+         ctx,
+         callback_source,
+         return_prompt
+       ) do
     max_vis = max(state.frontend.terminal_viewport.rows - 3, 5)
 
     picker =
       Picker.new(items,
         title: Source.title(source_module, callback_source, fn -> ctx end),
         max_visible: max_vis,
-        results: picker_results(source_module)
+        results: picker_results(source_module),
+        search_mode: search_mode
       )
 
     layout = Source.layout(source_module, callback_source)

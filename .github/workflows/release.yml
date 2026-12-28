@@ -228,6 +228,12 @@ jobs:
           {:ok, content} = Minga.Help.Reference.lookup(reference, "Minga.API.content/1")
           {:ok, ^content} = Minga.Help.Reference.lookup(reference, "Minga.API.content/0")
           IO.puts("packaged Help reference resolved the command macro and both content arities")
+          if Minga.Help.Reference.format_version() >= 2 do
+            for id <- ["Minga.Extension.Editor.command/3", "MingaEditor.Extension.Picker.open/3"] do
+              {:ok, %{"context" => "extension", "prerequisite" => "Restart Minga to install or change extension code"}} = Minga.Help.Reference.lookup(reference, id)
+            end
+            IO.puts("packaged Help reference resolved both extension topics")
+          end
           HELP_PROBE
           HELP_PROBE_ENV
           fi

@@ -18,6 +18,14 @@ import tomllib
 
 TARGETS = ("linux_x86_64", "linux_aarch64", "macos_x86_64", "macos_aarch64")
 
+HELP_REFERENCE_ORIGINS = {
+    "Minga.API": "command",
+    "Minga.Config": "config",
+    "Minga.Extension.Editor": "extension",
+    "MingaEditor.Extension.Picker": "extension",
+}
+HELP_REFERENCE_MODULES_V1 = ("Minga.API", "Minga.Config")
+HELP_REFERENCE_PREREQUISITE = "Restart Minga to install or change extension code"
 HELP_REFERENCE_REQUIRED = {
     "Minga.API.content/1": ("function", "Minga.API.content/0"),
     "Minga.API.cursor/1": ("function", "Minga.API.cursor/0"),
@@ -27,6 +35,16 @@ HELP_REFERENCE_REQUIRED = {
     "Minga.Config.bind/4": ("function",),
     "Minga.Config.bind/5": ("function",),
     "Minga.Config.command/3": ("macro",),
+}
+
+
+HELP_REFERENCE_EXTENSION_REQUIRED = {
+    "Minga.Extension.Editor.command/3": ("macro",),
+    "MingaEditor.Extension.Picker.open/3": ("function",),
+}
+HELP_REFERENCE_EXTENSION_EXAMPLES = {
+    "Minga.Extension.Editor.command/3": "declare_command",
+    "MingaEditor.Extension.Picker.open/3": "pick_note_file",
 }
 
 
@@ -202,7 +220,16 @@ def beam_code_digest(path):
     return digest.hexdigest()
 
 
-def check_help_reference(priv, app_version):
+def help_reference_format(source):
+    # The selected source determines the expected format, never the packaged payload.
+    contents = source.read_bytes("lib/minga/help/reference.ex")
+    match = re.search(rb"^  @format_version ([12])$", contents, re.MULTILINE)
+    if match is None:
+        raise ValueError("Unsupported Help reference format in selected source")
+    return int(match[1])
+
+
+def check_help_reference(priv, app_version, format_version):
     reference = priv / "help-reference.json"
     receipt = priv.parent / "help-reference.sha256"
     require_file(reference)
@@ -219,16 +246,17 @@ def check_help_reference(priv, app_version):
     except (ValueError, RecursionError) as error:
         raise ValueError(f"Malformed packaged Help reference: {reference}") from error
     if (not isinstance(document, dict) or type(document.get("format_version")) is not int
-            or document["format_version"] != 1):
+            or document["format_version"] != format_version):
         raise ValueError("Invalid packaged Help reference format version")
     if document.get("app_version") != app_version:
         raise ValueError("Packaged Help reference version does not match the application")
 
+    expected_modules = HELP_REFERENCE_MODULES_V1 if format_version == 1 else tuple(HELP_REFERENCE_ORIGINS)
     modules = document.get("modules")
     if (not isinstance(modules, list)
             or any(not isinstance(row, dict) or not isinstance(row.get("digest"), str)
                    or not re.fullmatch(r"[0-9a-f]{32}", row["digest"]) for row in modules)
-            or [row.get("module") for row in modules] != ["Minga.API", "Minga.Config"]):
+            or tuple(row.get("module") for row in modules) != expected_modules):
         raise ValueError("Invalid packaged Help reference module digests")
 
     for row in modules:
@@ -242,7 +270,7 @@ def check_help_reference(priv, app_version):
     by_id = {}
     callable_ids = set()
     for entry in entries:
-        if not valid_help_entry(entry):
+        if not valid_help_entry(entry, format_version):
             raise ValueError("Invalid packaged Help reference entry")
         ids = [entry["id"], *entry["aliases"]]
         if len(set(ids)) != len(ids) or callable_ids.intersection(ids):
@@ -252,30 +280,46 @@ def check_help_reference(priv, app_version):
     if list(by_id) != sorted(by_id):
         raise ValueError("Packaged Help reference entries are not sorted by ID")
 
-    for entry_id, (kind, *aliases) in HELP_REFERENCE_REQUIRED.items():
+    required = HELP_REFERENCE_REQUIRED
+    if format_version == 2:
+        required = required | HELP_REFERENCE_EXTENSION_REQUIRED
+    for entry_id, (kind, *aliases) in required.items():
         entry = by_id.get(entry_id)
         if entry is None or entry["kind"] != kind or not set(aliases).issubset(entry["aliases"]):
             raise ValueError(f"Packaged Help reference is missing the required callable: {entry_id}")
     example = by_id["Minga.Config.command/3"]["examples"].get("count_nonblank")
     if not nonempty_string(example):
         raise ValueError("Packaged Help reference is missing the count_nonblank command example")
+    if format_version == 2:
+        for entry_id, name in HELP_REFERENCE_EXTENSION_EXAMPLES.items():
+            if not nonempty_string(by_id[entry_id]["examples"].get(name)):
+                raise ValueError(f"Packaged Help reference is missing the {name} example for {entry_id}")
 
 
 def nonempty_string(value):
     return isinstance(value, str) and bool(value.strip())
 
 
-def valid_help_entry(entry):
+def valid_help_entry(entry, format_version):
     if not isinstance(entry, dict) or entry.get("kind") not in ("function", "macro"):
-        return False
-    if entry.get("context") not in ("command", "config"):
         return False
     if any(not nonempty_string(entry.get(key)) for key in ("id", "summary", "markdown")):
         return False
     origin = entry.get("origin")
-    if origin not in ("Minga.API", "Minga.Config"):
-        return False
-    for key in ("aliases", "signature", "spec", "search_phrases"):
+    context = entry.get("context")
+    if format_version == 1:
+        if origin not in HELP_REFERENCE_MODULES_V1 or context not in ("command", "config"):
+            return False
+    else:
+        if not isinstance(origin, str) or not isinstance(context, str) or HELP_REFERENCE_ORIGINS.get(origin) != context:
+            return False
+        prerequisite = HELP_REFERENCE_PREREQUISITE if context == "extension" else None
+        if entry.get("prerequisite") != prerequisite:
+            return False
+    fields = ("aliases", "signature", "spec", "search_phrases")
+    if format_version == 2 and "search_shorthand" in entry:
+        fields += ("search_shorthand",)
+    for key in fields:
         values = entry.get(key)
         if not isinstance(values, list) or any(not nonempty_string(value) for value in values):
             return False
@@ -334,7 +378,7 @@ def check(release, target, app=None, *, rolling_version=None, source=None):
     source = source or ReleaseSource()
     # The trusted workflow also checks packages built from past source commits.
     if source.is_file("lib/minga/help/reference/builder.ex"):
-        check_help_reference(priv, app_version)
+        check_help_reference(priv, app_version, help_reference_format(source))
     expected = {name for name in ("git_porcelain", "knowledge_graph", "adversarial")
                 if source.is_file(f"extensions/{name}/lib/minga_{name}.ex")}
     if extensions.is_symlink() or (extensions.exists() and not extensions.is_dir()):

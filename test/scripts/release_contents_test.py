@@ -82,10 +82,17 @@ def reference_beam(name, code=b"code"):
     return beam, digest
 
 
-HELP_BEAMS = {name: reference_beam(name) for name in ("Minga.API", "Minga.Config")}
+HELP_BEAMS = {
+    name: reference_beam(name)
+    for name in ("Minga.API", "Minga.Config", "Minga.Extension.Editor", "MingaEditor.Extension.Picker")
+}
+EXTENSION_EXAMPLES = {
+    "Minga.Extension.Editor.command/3": {"declare_command": "# Declare an extension command"},
+    "MingaEditor.Extension.Picker.open/3": {"pick_note_file": "# Pick a note file"},
+}
 
 
-def help_reference(version="0.1.0"):
+def help_reference(version="0.1.0", *, format_version=2):
     callables = {
         "Minga.API.content/1": ["Minga.API.content/0"],
         "Minga.API.cursor/1": ["Minga.API.cursor/0"],
@@ -96,17 +103,32 @@ def help_reference(version="0.1.0"):
         "Minga.Config.bind/5": [],
         "Minga.Config.command/3": [],
     }
+    if format_version == 2:
+        callables.update({entry_id: [] for entry_id in EXTENSION_EXAMPLES})
     entries = []
+    origins = set()
     for entry_id, aliases in callables.items():
-        command = entry_id == "Minga.Config.command/3"
-        entries.append({
+        origin = entry_id.rsplit(".", 1)[0]
+        origins.add(origin)
+        command = entry_id.endswith(".command/3")
+        extension = entry_id in EXTENSION_EXAMPLES
+        entry = {
             "id": entry_id, "aliases": aliases, "kind": "macro" if command else "function",
-            "origin": entry_id.rsplit(".", 1)[0], "context": "config", "signature": [entry_id],
-            "spec": [], "summary": "Fixture", "markdown": "Fixture", "search_phrases": [],
-            "examples": {"count_nonblank": "# Example A"} if command else {},
-        })
-    modules = [{"module": name, "digest": digest} for name, (_, digest) in HELP_BEAMS.items()]
-    return {"format_version": 1, "app_version": version, "modules": modules, "entries": entries}
+            "origin": origin, "context": "command" if origin == "Minga.API" else "config",
+            "signature": [entry_id], "spec": [], "summary": "Fixture", "markdown": "Fixture",
+            "search_phrases": [], "examples": {"count_nonblank": "# Example A"} if command else {},
+        }
+        if extension:
+            entry.update(context="extension", examples=EXTENSION_EXAMPLES[entry_id].copy(),
+                         prerequisite="Restart Minga to install or change extension code")
+        entries.append(entry)
+    modules = [{"module": name, "digest": digest}
+               for name, (_, digest) in HELP_BEAMS.items() if name in origins]
+    return {"format_version": format_version, "app_version": version, "modules": modules, "entries": entries}
+
+
+def help_entry(reference, entry_id):
+    return next(entry for entry in reference["entries"] if entry["id"] == entry_id)
 
 
 def write_help_reference(app, reference):
@@ -163,9 +185,10 @@ class ReleaseContentsTest(unittest.TestCase):
     def reference_digest_path(self):
         return self.priv.parent / "help-reference.sha256"
 
-    def current_source(self):
-        source = self.root / "current-source"
+    def help_source(self, format_version=2):
+        source = self.root / f"reference-v{format_version}-source"
         self.put(source / "lib/minga/help/reference/builder.ex")
+        self.put(source / "lib/minga/help/reference.ex", f"  @format_version {format_version}\n".encode())
         return source
 
     def run_checker(self, *args, success=True, cli=False):
@@ -206,7 +229,7 @@ class ReleaseContentsTest(unittest.TestCase):
         self.reference_digest_path.unlink()
         self.run_checker("--source-tree", self.root / "older-source", cli=True)
 
-        args = ("--source-tree", self.current_source())
+        args = ("--source-tree", self.help_source())
         rejected = self.run_checker(*args, success=False, cli=True)
         self.assertIn("help-reference.json", rejected.stderr)
         write_help_reference(self.priv.parent, help_reference())
@@ -220,16 +243,16 @@ class ReleaseContentsTest(unittest.TestCase):
         self.assertIn("Invalid packaged Help reference digest", rejected.stderr)
 
     def test_refuses_replaced_example_with_the_original_help_reference_digest(self):
-        args = ("--source-tree", self.current_source())
+        args = ("--source-tree", self.help_source())
         self.run_checker(*args)
         modified = help_reference()
-        modified["entries"][-1]["examples"]["count_nonblank"] = "# Example B"
+        help_entry(modified, "Minga.Config.command/3")["examples"]["count_nonblank"] = "# Example B"
         self.put(self.reference_path, json.dumps(modified).encode())
         rejected = self.run_checker(*args, success=False)
         self.assertIn("Packaged Help reference digest mismatch", rejected.stderr)
 
     def test_refuses_a_matching_reference_and_receipt_from_a_different_code_build(self):
-        args = ("--source-tree", self.current_source())
+        args = ("--source-tree", self.help_source())
         self.run_checker(*args)
         reference = help_reference()
         beam, digest = reference_beam("Minga.Config", code=b"different code")
@@ -243,13 +266,13 @@ class ReleaseContentsTest(unittest.TestCase):
         self.run_checker(*args)
 
     def test_refuses_invalid_help_reference_even_when_its_digest_matches(self):
-        args = ("--source-tree", self.current_source())
+        args = ("--source-tree", self.help_source())
         missing_entry = help_reference()
-        missing_entry["entries"].pop()
+        missing_entry["entries"].remove(help_entry(missing_entry, "Minga.Config.command/3"))
         missing_alias = help_reference()
         missing_alias["entries"][0]["aliases"] = []
         missing_example = help_reference()
-        missing_example["entries"][-1]["examples"] = {}
+        help_entry(missing_example, "Minga.Config.command/3")["examples"] = {}
         unsorted_entries = help_reference()
         unsorted_entries["entries"].reverse()
         invalid = (
@@ -266,6 +289,45 @@ class ReleaseContentsTest(unittest.TestCase):
                 write_help_reference(self.priv.parent, document)
                 rejected = self.run_checker(*args, success=False)
                 self.assertIn(diagnostic, rejected.stderr)
+
+    def test_requires_the_help_reference_format_of_the_selected_source(self):
+        v1_args = ("--source-tree", self.help_source(format_version=1))
+        v2_args = ("--source-tree", self.help_source())
+        incompatible = self.run_checker(*v1_args, success=False)
+        self.assertIn("format version", incompatible.stderr)
+
+        write_help_reference(self.priv.parent, help_reference(format_version=1))
+        self.run_checker(*v1_args)
+        incompatible = self.run_checker(*v2_args, success=False)
+        self.assertIn("format version", incompatible.stderr)
+
+    def test_requires_extension_entries_lifecycle_metadata_and_code_in_format_two(self):
+        args = ("--source-tree", self.help_source())
+        picker = "MingaEditor.Extension.Picker.open/3"
+        missing_picker = help_reference()
+        missing_picker["entries"].remove(help_entry(missing_picker, picker))
+        missing_prerequisite = help_reference()
+        help_entry(missing_prerequisite, picker).pop("prerequisite")
+        missing_picker_example = help_reference()
+        help_entry(missing_picker_example, picker)["examples"] = {}
+        missing_beam_digest = help_reference()
+        missing_beam_digest["modules"].pop()
+        for document, diagnostic in (
+            (missing_picker, picker),
+            (missing_prerequisite, "Invalid packaged Help reference entry"),
+            (missing_picker_example, "missing the pick_note_file example"),
+            (missing_beam_digest, "Invalid packaged Help reference module digests"),
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                write_help_reference(self.priv.parent, document)
+                rejected = self.run_checker(*args, success=False)
+                self.assertIn(diagnostic, rejected.stderr)
+
+        write_help_reference(self.priv.parent, help_reference())
+        beam = self.priv.parent / "ebin" / "Elixir.MingaEditor.Extension.Picker.beam"
+        beam.unlink()
+        rejected = self.run_checker(*args, success=False)
+        self.assertIn(beam.name, rejected.stderr)
 
     def test_requires_the_run_helper_only_when_selected_source_builds_it(self):
         (self.priv / "minga-run").unlink()

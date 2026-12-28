@@ -72,7 +72,7 @@ On macOS, those seven menu items work in both Vim and CUA modes. On Linux, the s
 | `SPC s j` | Jump list (Doom) | shipped; was document symbols (46) |
 | `SPC c j` | (retired; duplicate of document symbols) | shipped, retired (107) |
 | `SPC s q` | Quickfix group: open the list (`:copen`), with `:cdo` / `:cfdo` listed as hints in which-key | new |
-| `SPC h a` | Apropos (Doom): commands and options in one search | shipped; was a duplicate of `SPC h c` (86) |
+| `SPC h a` | Apropos (Doom): search commands, options, and supported operations | shipped |
 | `SPC !` then a letter | Run an action on the newest error card: the card shows each action as a button with its key (`SPC ! r` Retry, `SPC ! o` Show output). The card's own action list decides what each letter does, as the approval card's does, so one prefix serves every card and a letter the card does not show does nothing. A click on a button acts on its own card. `esc` still dismisses | new (#5792); `SPC !` is free in `defaults.ex` |
 | `SPC h m` | Inspect modeline: read complete facts and their keys, select with Tab and activate with Enter in the focused hover, even in Visual mode | shipped |
 | `SPC o s` | Find a registered sidebar; selecting the active one closes it | shipped |

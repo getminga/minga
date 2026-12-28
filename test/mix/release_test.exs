@@ -4,6 +4,8 @@ Code.require_file(Path.expand("../../mix/tasks/release.headless.ex", __DIR__))
 defmodule Minga.ReleaseTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Help.Reference
+
   @moduletag :tmp_dir
   @native_artifacts ~w(minga-mcp minga-parser minga-hook-runner minga-shell-output-reader minga-lsp-guard minga-run minga-atomic-save)
   @resources ~w(queries/elixir/highlights.scm tree_sitter/parser.h tutor.txt)
@@ -75,12 +77,26 @@ defmodule Minga.ReleaseTest do
       {reference_path, receipt_path} = reference_paths(release)
       bytes = File.read!(reference_path)
       receipt = File.read!(receipt_path)
-      assert %{"format_version" => 1, "app_version" => "1.0.0"} = JSON.decode!(bytes)
+      assert %{"format_version" => 2, "app_version" => "1.0.0"} = payload = JSON.decode!(bytes)
+      ebin = Path.join(priv, "../ebin")
+      assert {:ok, digests} = Reference.module_digests(ebin)
+      assert {:ok, reference} = Reference.validate(payload, "1.0.0", digests)
+
+      for id <- ["Minga.Extension.Editor.command/3", "MingaEditor.Extension.Picker.open/3"] do
+        assert {:ok, %{"context" => "extension", "prerequisite" => prerequisite}} =
+                 Reference.lookup(reference, id)
+
+        assert prerequisite == "Restart Minga to install or change extension code"
+      end
+
       assert receipt == Base.encode16(:crypto.hash(:sha256, bytes), case: :lower) <> "\n"
 
       refute File.exists?(Path.join(dir, "development-priv/help-reference.json"))
       refute File.exists?(Path.join(dir, "source/help-reference.sha256"))
-      assert {:error, :chunk_not_found} = Code.fetch_docs(config_beam(release, :packaged))
+
+      for module <- Reference.modules() do
+        assert {:error, :chunk_not_found} = Code.fetch_docs(Path.join(ebin, "#{module}.beam"))
+      end
 
       rebuilt = assembled_release(@release_name, dir)
       assert after_assemble(@release_name).(rebuilt) == rebuilt
@@ -98,7 +114,7 @@ defmodule Minga.ReleaseTest do
       old_bytes = File.read!(reference_path)
       old_receipt = File.read!(receipt_path)
 
-      update_command_docs!(config_beam(release, :source))
+      update_command_docs!(config_beam(release))
       assert after_assemble(@release_name).(release) == release
       assert verify_reference(@release_name).(release) == release
 
@@ -152,7 +168,7 @@ defmodule Minga.ReleaseTest do
 
     File.mkdir_p!(ebin)
 
-    for module <- [Minga.API, Minga.Config] do
+    for module <- Reference.modules() do
       beam = module |> :code.which() |> List.to_string()
       File.cp!(beam, Path.join(ebin, Path.basename(beam)))
     end
@@ -168,12 +184,8 @@ defmodule Minga.ReleaseTest do
     release
   end
 
-  defp config_beam(release, :source) do
+  defp config_beam(release) do
     Path.join(release.applications.minga[:path], "ebin/Elixir.Minga.Config.beam")
-  end
-
-  defp config_beam(release, :packaged) do
-    Path.join(release.path, "lib/minga-1.0.0/ebin/Elixir.Minga.Config.beam")
   end
 
   defp reference_paths(release) do
