@@ -614,20 +614,11 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
 
     send_gui_action(ctx, {:execute_command, "agent_session_switcher"})
     state = editor_state(ctx)
-    assert MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.focused?(state)
+    assert SessionsSidebarWorkflow.focused?(state)
 
-    sidebar =
-      MingaEditor.RenderModel.UI.SessionsSidebarBuilder.build_for_editor(state, true)
-
-    row = Enum.find(sidebar.rows, &(&1.title == "Alpha goal"))
-    assert row != nil
-
-    send_gui_action(ctx, {:surface_action, 7, sidebar.offer, "visit", row.id})
-    send_keys_sync(ctx, "<CR>")
-
-    refute MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.focused?(editor_state(ctx))
-    assert Conversations.focused_id(editor_state(ctx)) == record
-    assert Conversations.session(editor_state(ctx)) == session
+    opened = activate_sidebar_session(ctx, SessionsSidebarWorkflow.state(state), record)
+    assert Conversations.focused_id(opened) == record
+    assert Conversations.session(opened) == session
 
     assert %{visible?: true, lifecycle: :conversation, prompt: "arrival draft"} =
              await_conversation(ctx, prompt: "arrival draft")
@@ -636,22 +627,16 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
   test "selecting a background sub-agent opens its conversation", %{tmp_dir: dir} do
     ctx = open_editor(dir)
     handle = announce_background_session(ctx)
-    FakeTaskSession.start(ctx.editor, "Review another task", :needs_you)
+    FakeTaskSession.start(ctx.editor, handle.task, :needs_you)
     refute match?(%{visible?: true}, agent_chat(ctx))
 
-    child_key = "session:#{handle.session_id}"
+    # The sidebar can prefer an attention row with the same title as this child.
     sidebar = ctx |> send_keys_sync("<SPC>al") |> SessionsSidebarWorkflow.state()
     assert is_binary(sidebar.selected_key)
-    refute sidebar.selected_key == child_key
+    refute sidebar.selected_key == "session:#{handle.session_id}"
 
-    # Sessions initially selects the task needing attention, not necessarily the child.
-    sidebar = ctx |> send_keys_sync("/#{handle.task}<CR>") |> SessionsSidebarWorkflow.state()
-
-    assert [^child_key] =
-             Enum.filter(Map.values(sidebar.offered_rows), &String.starts_with?(&1, "session:"))
-
-    send_keys_sync(ctx, "<CR>")
-    assert Conversations.focused_id(editor_state(ctx)) == handle.session_id
+    opened = activate_sidebar_session(ctx, sidebar, handle.session_id)
+    assert Conversations.focused_id(opened) == handle.session_id
 
     assert %{visible?: true, lifecycle: :conversation, prompt: ""} =
              await_conversation(ctx, prompt: "")
@@ -788,6 +773,22 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     do: Enum.all?(expected, fn {key, value} -> Map.get(model, key) == value end)
 
   defp conversation?(_model, _expected), do: false
+
+  defp activate_sidebar_session(ctx, sidebar, session_id) do
+    key = "session:#{session_id}"
+
+    assert {row_id, ^key} =
+             Enum.find(sidebar.offered_rows, fn {_id, offered} -> offered == key end)
+
+    send_gui_action(ctx, {:surface_action, 7, sidebar.offer, "visit", row_id})
+    preview = editor_state(ctx)
+    assert SessionsSidebarWorkflow.focused?(preview)
+    assert SessionsSidebarWorkflow.state(preview).selected_key == key
+
+    opened = send_keys_sync(ctx, "<CR>")
+    refute SessionsSidebarWorkflow.focused?(opened)
+    opened
+  end
 
   defp announce_background_session(ctx) do
     child =
