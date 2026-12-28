@@ -266,11 +266,7 @@ defmodule MingaEditor.LspActions.NavigationTest do
       refute_received {:"$gen_cast",
                        {:request_document_async, _, ^buffer, _, unquote(method), _, _, _}}
 
-      assert {:handled, state} =
-               Ordered.complete(state, {:navigation, ref}, fn state ->
-                 LspEventHandler.complete_navigation(state, ref, result)
-               end)
-
+      state = complete_navigation(state, ref, result)
       refute Ordered.waiting?(state)
       assert {_, ^version, current_sequence} = Buffer.file_sync_revision(buffer)
       assert current_sequence > sequence
@@ -988,7 +984,13 @@ defmodule MingaEditor.LspActions.NavigationTest do
     :ok = Buffer.move_to(buffer, {0, 6})
     attach_client(%{buffer: buffer}, {:ok, encoding})
 
-    state = Commands.execute(navigation_state(buffer), command)
+    state =
+      Ordered.admit(
+        navigation_state(buffer),
+        {:gui_action, {:execute_command, Atom.to_string(command)}},
+        fn _, state -> Commands.execute(state, command) end
+      )
+
     uri = SyncServer.path_to_uri(origin)
 
     assert_receive {:navigation_request, ^method,
@@ -996,6 +998,8 @@ defmodule MingaEditor.LspActions.NavigationTest do
                       "textDocument" => %{"uri" => ^uri},
                       "position" => %{"line" => 0, "character" => ^source_col}
                     }, worker, ref}
+
+    assert {:navigation, ^ref} = Ordered.waiting_for(state)
 
     assert_receive {:lsp_document_admitted, ^ref, %DocumentContext{encoding: ^encoding}} =
                      admission
@@ -1020,8 +1024,16 @@ defmodule MingaEditor.LspActions.NavigationTest do
 
   defp handle_navigation_reply(state, worker, ref, response) do
     send(worker, {:lsp_response, ref, {:ok, response}})
-    assert_receive {:lsp_response, ^ref, {:ok, ^response}} = reply
-    {state, _effects} = LspEventHandler.handle(state, reply)
+    assert_receive {:lsp_response, ^ref, {:ok, ^response} = result}
+    complete_navigation(state, ref, result)
+  end
+
+  defp complete_navigation(state, ref, result) do
+    assert {:handled, state} =
+             Ordered.complete(state, {:navigation, ref}, fn state ->
+               LspEventHandler.complete_navigation(state, ref, result)
+             end)
+
     state
   end
 
