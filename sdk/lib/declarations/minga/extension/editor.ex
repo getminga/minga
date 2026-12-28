@@ -112,6 +112,8 @@ defmodule Minga.Extension.Editor do
 
   The required `:execute` option takes a `{module, function}` pair. The function receives editor state and returns the updated state. Set `requires_buffer: true` to skip the command if no buffer is active. The default is `false`.
 
+  Set literal `agent_help: true` to share the literal command name and a short public description with a model provider through the attached editor's Help. The answer can include the generic extension origin, keys and dispatch eligibility. The lookup reads the admitted declaration, including for lazy extensions, without running its callback or activating it. Names must use lowercase letters, digits and underscores, and descriptions must fit in 160 bytes of plain text.
+
   ## Declare an extension command
 
   ```elixir
@@ -127,8 +129,14 @@ defmodule Minga.Extension.Editor do
   # This compatibility DSL mirrors Minga.Extension while keeping editor-only imports explicit.
   # ex_dna:disable-for-next-line
   defmacro command(name, description, opts) do
+    approved? = Minga.CommandHelpMetadata.declaration!(name, description, opts)
+
     quote do
-      @__extension_commands__ {unquote(name), unquote(description), unquote(opts)}
+      @__extension_commands__ {unquote(name), unquote(description),
+                               Minga.CommandHelpMetadata.check_options!(
+                                 unquote(opts),
+                                 unquote(approved?)
+                               )}
     end
   end
 

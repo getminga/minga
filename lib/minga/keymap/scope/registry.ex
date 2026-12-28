@@ -16,7 +16,8 @@ defmodule Minga.Keymap.Scope.Registry do
   @typedoc "One coherent publication of scope declarations and their sources."
   @type snapshot :: %{
           modules: %{Scope.scope_name() => module()},
-          sources: %{Scope.scope_name() => Scope.contribution_source()}
+          sources: %{Scope.scope_name() => Scope.contribution_source()},
+          revision: reference() | nil
         }
 
   @snapshot_key {__MODULE__, :snapshot}
@@ -95,8 +96,9 @@ defmodule Minga.Keymap.Scope.Registry do
 
       _owned_or_absent ->
         updated = %{
-          modules: Map.put(snapshot.modules, name, module),
-          sources: Map.put(snapshot.sources, name, source)
+          snapshot
+          | modules: Map.put(snapshot.modules, name, module),
+            sources: Map.put(snapshot.sources, name, source)
         }
 
         {:reply, :ok, publish_changed(snapshot, updated)}
@@ -118,22 +120,37 @@ defmodule Minga.Keymap.Scope.Registry do
 
   @spec drop_names(snapshot(), [Scope.scope_name()]) :: snapshot()
   defp drop_names(snapshot, names) do
-    %{modules: Map.drop(snapshot.modules, names), sources: Map.drop(snapshot.sources, names)}
+    %{
+      snapshot
+      | modules: Map.drop(snapshot.modules, names),
+        sources: Map.drop(snapshot.sources, names)
+    }
   end
 
   @spec builtin_snapshot() :: snapshot()
   defp builtin_snapshot do
     modules = Map.new(@builtin_scopes, fn module -> {module.name(), module} end)
-    %{modules: modules, sources: Map.new(modules, fn {name, _module} -> {name, :builtin} end)}
+
+    %{
+      modules: modules,
+      sources: Map.new(modules, fn {name, _module} -> {name, :builtin} end),
+      revision: nil
+    }
   end
 
   # Every :persistent_term write triggers a global literal-area scan, so an unchanged registry is not republished.
   @spec publish_changed(snapshot(), snapshot()) :: snapshot()
-  defp publish_changed(snapshot, snapshot), do: snapshot
+  defp publish_changed(%{modules: modules, sources: sources} = snapshot, %{
+         modules: modules,
+         sources: sources
+       }),
+       do: snapshot
+
   defp publish_changed(_previous, updated), do: publish(updated)
 
   @spec publish(snapshot()) :: snapshot()
   defp publish(snapshot) do
+    snapshot = %{snapshot | revision: make_ref()}
     :persistent_term.put(@snapshot_key, snapshot)
     snapshot
   end

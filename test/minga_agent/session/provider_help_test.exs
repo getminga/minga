@@ -4,6 +4,13 @@ defmodule MingaAgent.Session.ProviderHelpTest do
   alias Minga.Buffer.CancellationGate
   alias Minga.Config.Options
   alias Minga.Test.Call
+  alias Minga.Test.EditorCase
+  alias Minga.Command
+  alias Minga.Command.Registry, as: CommandRegistry
+  alias Minga.Keymap.Active
+  alias MingaAgent.CommandHelp, as: Grant
+  alias MingaEditor.Agent.{CommandHelp, UIState}
+  alias MingaEditor.State.{Conversation, Conversations}
   alias Minga.Help.Lookup
   alias MingaAgent.Event
   alias MingaAgent.Provider.Help
@@ -225,6 +232,150 @@ defmodule MingaAgent.Session.ProviderHelpTest do
     assert_received :help_completed_before_stop
     assert {:error, :stale_request} = call(session, binding, request, "Minga.API.content/0")
     assert :ok = Session.stop_turn(session, target)
+  end
+
+  test "the provider receives only permitted facts and a delayed result is withheld after revocation",
+       context do
+    root = context.project
+    folder = {:project, root}
+    {session, binding} = start_provider(context, project_root: root, working_folder: folder)
+    request = start_request(session)
+    registry = :provider_help_editor_command_registry
+    start_supervised!({CommandRegistry, name: registry}, id: registry)
+    keymap = start_supervised!({Active, name: nil})
+
+    %{editor: editor} =
+      EditorCase.start_editor("Disposable buffer sentinel",
+        backend: :tui,
+        rendering: :disabled,
+        project_root: context.project,
+        file_path: Path.join(context.project, "review.ex"),
+        command_registry: registry,
+        keymap_server: keymap
+      )
+
+    owner = self()
+
+    callback = fn next ->
+      send(owner, :unexpected_command_execution)
+      next
+    end
+
+    command = %Command{
+      name: :review_provider,
+      description: "Summarize the approved review",
+      execute: callback,
+      agent_help: true
+    }
+
+    hidden = %Command{
+      name: :review_private,
+      description: "/private/disposable sentinel buffer",
+      execute: callback
+    }
+
+    foreign = %Command{
+      name: :review_foreign,
+      description: "Summarize a separate review",
+      execute: callback,
+      agent_help: true
+    }
+
+    assert :ok = CommandRegistry.register_command(registry, :config, command, {:project, root})
+    assert :ok = CommandRegistry.register_command(registry, :config, hidden, :user)
+
+    assert :ok =
+             CommandRegistry.register_command(
+               registry,
+               :config,
+               foreign,
+               {:project, root <> "/other"}
+             )
+
+    assert :ok = Active.bind(keymap, :normal, "SPC h z", :review_provider, command.description)
+
+    id = Session.session_id(session)
+
+    state =
+      :sys.replace_state(editor, fn state ->
+        entry = Conversation.new(id, UIState.new(), root) |> Conversation.attach(session)
+        state = Conversations.open(state, entry)
+
+        state =
+          CommandHelp.record_start_origin(state, id, MingaEditor.Help.CommandFacts.capture(state))
+
+        origin = CommandHelp.capture(state, id, provider_opts: [working_folder: folder])
+        CommandHelp.bind(state, id, origin)
+      end)
+
+    grant = state.conversations[id].command_help_grant
+    assert Grant.active?(grant)
+    assert {:ok, [descriptor]} = Help.list_for_session(session, binding)
+    assert descriptor == Lookup.descriptor()
+
+    assert {:ok, %{"text" => answer}} =
+             call(session, binding, request, "Summarize the approved review")
+
+    assert answer =~ "command:review_provider"
+    assert answer =~ "Project config"
+    assert answer =~ "SPC h z"
+    refute answer =~ "review_foreign"
+    refute answer =~ root
+    assert byte_size(answer) <= 2_048
+
+    assert {:ok, %{"status" => "not_found"}} =
+             call(session, binding, request, "command:review_foreign")
+
+    queries = ["command:review_private", "disposable sentinel buffer"]
+    present = Enum.map(queries, &call(session, binding, request, &1))
+    :ok = CommandRegistry.unregister(registry, :review_private)
+    assert present == Enum.map(queries, &call(session, binding, request, &1))
+    refute inspect(present) =~ "/private/disposable"
+
+    replace_before_retention = fn
+      state,
+      {:in, {:provider_help_result, _ticket, _worker, {:ok, %{generation: generation}}}},
+      _extra
+      when is_reference(generation) ->
+        :ok = CommandRegistry.register_command(registry, :config, command, {:project, root})
+        send(owner, :registration_replaced_before_retention)
+        state
+
+      state, _event, _extra ->
+        state
+    end
+
+    assert :ok = :sys.install(session, {:replace_command, replace_before_retention, nil})
+
+    assert {:ok, %{"status" => "unavailable", "text" => changed}} =
+             call(session, binding, request, "command:review_provider")
+
+    assert_received :registration_replaced_before_retention
+    refute changed =~ "Summarize the approved review"
+    :ok = :sys.remove(session, :replace_command)
+
+    revoke_before_retention = fn
+      state,
+      {:in, {:provider_help_result, _ticket, _worker, {:ok, %{generation: generation}}}},
+      _extra
+      when is_reference(generation) ->
+        Grant.revoke(grant)
+        send(owner, :help_revoked_before_retention)
+        state
+
+      state, _event, _extra ->
+        state
+    end
+
+    assert :ok = :sys.install(session, {:revoke_help, revoke_before_retention, nil})
+
+    assert {:ok, %{"status" => "unavailable", "text" => stale}} =
+             call(session, binding, request, "command:review_provider")
+
+    assert_received :help_revoked_before_retention
+    assert stale =~ "could not be verified"
+    refute stale =~ "Summarize the approved review"
+    refute_received :unexpected_command_execution
   end
 
   test "re-registering the same provider withdraws the old registration's Help authority",

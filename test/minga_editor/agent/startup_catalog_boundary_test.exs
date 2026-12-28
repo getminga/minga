@@ -172,6 +172,75 @@ defmodule MingaEditor.Agent.StartupCatalogBoundaryTest do
     refute_received {:catalog_loading, _other_loader}
   end
 
+  test "a cold catalog start retains its original Help pane after focus moves to a sibling" do
+    tasks = start_supervised!(Task.Supervisor)
+    hold_catalog_load(tasks, fn -> {:ok, :ready} end)
+    scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
+    :ok = EffectScheduler.attach(scheduler, self())
+
+    assert {:ok, root} = Minga.Project.Root.canonical_path(TempDir.create!())
+    File.mkdir!(Path.join(root, ".git"))
+    options = start_supervised!({Minga.Config.Options, name: nil})
+    manager = silent_manager()
+    state = agent_open_state(options, manager)
+    original = state.workspace.windows.active
+    refute original == 2
+
+    [source, sibling] =
+      for name <- ["source.ex", "sibling.txt"] do
+        file = Path.join(root, name)
+        File.write!(file, "Source\n")
+        start_supervised!({BufferProcess, file_path: file}, id: name)
+      end
+
+    source_window = Window.show_buffer(state.workspace.windows.map[original], source)
+    sibling_window = Window.new(2, sibling, 24, 80)
+    assert {:ok, tree} = WindowTree.split(state.workspace.windows.tree, original, :vertical, 2)
+    windows = Windows.new(tree, original, 3, %{original => source_window, 2 => sibling_window})
+    buffers = %Buffers{active: source, list: [source, sibling], active_index: 0}
+
+    file_tree = %{state.workspace.file_tree | project_root: root}
+
+    workspace =
+      state.workspace
+      |> SessionState.set_file_tree(file_tree)
+      |> SessionState.set_buffers(buffers)
+      |> SessionState.set_windows(windows)
+
+    state = %{state | workspace: workspace, effect_scheduler: scheduler}
+
+    opened = AgentCommands.new_agent_session(state)
+    id = Conversations.focused_id(opened)
+    assert is_binary(id)
+
+    assert {:ok, %{command_help_origin: {%{window: ^original, content: {:buffer, ^source}}, _}}} =
+             Conversations.fetch(opened, id)
+
+    assert_receive {:catalog_loading, loader}
+    refute_received {:start_requested, ^manager, _opts}
+
+    departed = WindowFocus.focus(opened, 2)
+    assert departed.workspace.windows.active == 2
+    send(loader, :finish_load)
+
+    assert_receive {:effect_result, ^scheduler,
+                    %Outcome{request: %{handler: CatalogStartup}, value: {:completed, :ready}}} =
+                     result
+
+    assert {:noreply, started} = MingaEditor.handle_info(result, departed)
+    assert_receive {:start_requested, ^manager, _opts}
+    assert started.workspace.windows.active == 2
+
+    assert [
+             {_,
+              %{
+                workspace: ^id,
+                command_help_origin: {%{window: ^original, content: {:buffer, ^source}}, _}
+              }}
+           ] =
+             Map.to_list(started.agent_connection.session_starts)
+  end
+
   @spec defer_from_folder(folder_change(), pid()) :: deferred_folder()
   defp defer_from_folder(change, tasks) do
     scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks}, id: make_ref())

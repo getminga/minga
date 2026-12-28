@@ -46,6 +46,45 @@ defmodule Minga.Help.Search do
     end
   end
 
+  @doc "Ranks already permitted command facts by their declared name and description."
+  @spec command_matches([fact], String.t(), pos_integer()) :: [fact]
+        when fact: %{
+               required(:name) => String.t(),
+               required(:description) => String.t(),
+               optional(atom()) => term()
+             }
+  def command_matches(facts, text, limit) do
+    words = Index.words(text)
+    ordered = task_terms(words, text)
+
+    query = %{
+      ordered: ordered,
+      terms: MapSet.new(ordered),
+      fragments: fragments(words),
+      context: :either
+    }
+
+    if ordered == [], do: [], else: rank_commands(facts, query, limit)
+  end
+
+  @spec rank_commands([fact], query_terms(), pos_integer()) :: [fact]
+        when fact: %{
+               required(:name) => String.t(),
+               required(:description) => String.t(),
+               optional(atom()) => term()
+             }
+  defp rank_commands(facts, query, limit) do
+    facts
+    |> Enum.reduce(:gb_sets.empty(), fn fact, kept ->
+      case rank(Index.command(fact.name, fact.description), query) do
+        :miss -> kept
+        rank -> keep_best(kept, {rank, fact}, limit)
+      end
+    end)
+    |> :gb_sets.to_list()
+    |> Enum.map(&elem(&1, 1))
+  end
+
   @doc "Recognizes a qualified operation name with or without its arity."
   @spec qualified_name?(String.t()) :: boolean()
   def qualified_name?(text) do
@@ -198,7 +237,7 @@ defmodule Minga.Help.Search do
     end
   end
 
-  @spec keep_best(:gb_sets.set(), {rank(), Reference.entry()}, pos_integer()) :: :gb_sets.set()
+  @spec keep_best(:gb_sets.set(), {rank(), term()}, pos_integer()) :: :gb_sets.set()
   defp keep_best(kept, match, limit) do
     kept = :gb_sets.add(match, kept)
 

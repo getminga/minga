@@ -10,6 +10,7 @@ defmodule MingaEditor.Agent.SessionStart do
   """
 
   alias MingaAgent.SessionManager
+  alias MingaEditor.Agent.CommandHelp
   alias MingaEditor.Agent.SessionFollowUp
   alias MingaEditor.Agent.StartFailure
   alias MingaEditor.Agent.StartRequest
@@ -38,7 +39,8 @@ defmodule MingaEditor.Agent.SessionStart do
           workspace: String.t(),
           start_request: StartRequest.t(),
           phase: phase(),
-          folder_notice: String.t() | nil
+          folder_notice: String.t() | nil,
+          command_help_origin: CommandHelp.origin() | nil
         }
 
   @enforce_keys [
@@ -48,7 +50,8 @@ defmodule MingaEditor.Agent.SessionStart do
     :start_request,
     :phase
   ]
-  defstruct [:folder_notice | @enforce_keys]
+  @derive {Inspect, except: [:command_help_origin]}
+  defstruct [:folder_notice, :command_help_origin | @enforce_keys]
 
   @doc "Enables persistent model preferences for sessions using the application's global config."
   @spec model_defaults(EditorState.t()) ::
@@ -91,7 +94,8 @@ defmodule MingaEditor.Agent.SessionStart do
       workspace: workspace_id,
       start_request: start_request,
       phase: {:awaiting, timer},
-      folder_notice: folder_notice(session_opts, start_request)
+      folder_notice: folder_notice(session_opts, start_request),
+      command_help_origin: CommandHelp.capture(state, workspace_id, session_opts)
     })
   end
 
@@ -236,6 +240,7 @@ defmodule MingaEditor.Agent.SessionStart do
 
         state
         |> Conversations.update(id, &Conversation.attach(&1, session))
+        |> CommandHelp.bind(id, start.command_help_origin)
         |> MingaEditor.Agent.TaskWorkflow.follow(session, follow_opts(id, start))
         |> install_conversation_cache(id, session)
         |> run_follow_up(start, session)

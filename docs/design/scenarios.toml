@@ -3540,9 +3540,24 @@ empty_state = "files.switcher.no_match"
 exits = [
   { key = "↩", click = "Minga.Config.command/3 row", to = "settings.command_reference" },
   { key = "⌃j ↩", click = "Minga.Extension.Editor.command/3 row", to = "settings.extension_command_reference" },
+  { key = "describe_bindings ↩", click = "Describe bindings row", to = "settings.live_command_help" },
   { key = "esc", click = "click outside", to = "edit.plain", back = true },
 ]
-notes = "The blank query lists commands, options, then supported operations. Once you type, supported operations come first. Config, Custom command, and Extension identify the authoring contexts, and the first extension hit shows the shared restart prerequisite. Command rows show their action and shortcut. Option rows show the option name and value. An exact callable name or alias selects its canonical Help entry."
+notes = "The blank query lists commands, options, then supported operations. Once you type, supported operations come first. Config, Custom command, and Extension identify the authoring contexts, and the first extension hit shows the shared restart prerequisite. Command rows show their action and effective shortcut in the pane that opened Help. Option rows show the option name and value. An exact callable name or alias selects its canonical Help entry."
+
+[[scenario]]
+id = "settings.live_command_help"
+journey = "settings"
+title = "Inspect a registered command's current keys and dispatch checks"
+surfaces = ["buffer:help"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Apropos.dc.html", tui = "Apropos.dc.html" }
+exits = [
+  { key = "q", click = "close", to = "edit.plain" },
+]
+notes = "The read-only command page identifies the registration's origin, shows the effective shortcut for the pane that opened Help and states whether the current scope and buffer pass dispatch checks. Both keyboard and mouse selection open the page without executing the described command."
 
 [[scenario]]
 id = "settings.extension_command_reference"

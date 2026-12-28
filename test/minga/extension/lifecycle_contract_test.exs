@@ -319,7 +319,8 @@ defmodule Minga.Extension.LifecycleContractTest do
     use Minga.Extension
 
     command(:crash_contribution_command, "Crash contribution command",
-      execute: {__MODULE__, :run}
+      execute: {__MODULE__, :run},
+      agent_help: true
     )
 
     editor_event_handler(__MODULE__, [:buffer_saved])
@@ -1033,6 +1034,60 @@ defmodule Minga.Extension.LifecycleContractTest do
     assert {:error, {:cleanup_retry_required, _reason}} = start_extension(ctx, name, entry, opts)
     assert :ok = stop_extension(ctx, name, opts)
     assert {:ok, _replacement} = start_extension(ctx, name, entry, opts)
+  end
+
+  test "Help reads a dormant admitted command and follows activation and removal", ctx do
+    name = unique_name(:command_help_lazy)
+    command = :crash_contribution_command
+    project = "/project/extension"
+
+    register_module(
+      ctx,
+      name,
+      [load_policy: {:on_command, [command]}, runtime_test_pid: self()],
+      CrashContributionRuntime
+    )
+
+    assert :ok =
+             ExtRegistry.update_entry(
+               ctx.registry,
+               name,
+               &Minga.Extension.Entry.with_command_visibility(&1, {:project, project})
+             )
+
+    assert :ok = ExtSupervisor.start_all(ctx.roots, ctx.registry, ctx.opts)
+    authority = instance(ctx, name)
+
+    assert {:ok,
+            %{
+              origin: "Admitted extension",
+              description: "Crash contribution command",
+              registration: lazy_registration
+            }} =
+             CommandRegistry.detail(ctx.commands, {:agent, project}, Atom.to_string(command))
+
+    assert :error =
+             CommandRegistry.detail(
+               ctx.commands,
+               {:agent, "/other/project"},
+               Atom.to_string(command)
+             )
+
+    assert RuntimeSupervisor.local_child(runtime_supervisor(ctx, name)) == :empty
+    refute_received {:runtime_child_started, _}
+
+    assert {:ok, runtime} = Instance.start(authority)
+    assert_receive {:runtime_child_started, ^runtime}
+
+    assert {:ok, %{registration: live_registration}} =
+             CommandRegistry.detail(ctx.commands, {:agent, project}, Atom.to_string(command))
+
+    refute live_registration == lazy_registration
+
+    assert :ok = stop_extension(ctx, name, ctx.opts)
+
+    assert :error =
+             CommandRegistry.detail(ctx.commands, {:agent, project}, Atom.to_string(command))
   end
 
   test "racing lazy triggers activate one captured artifact", ctx do

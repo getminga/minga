@@ -1,5 +1,10 @@
 [
   {
+    "query": "declare a command with agent help",
+    "target": "Minga.Config.command/4",
+    "rival": "Minga.Config.command/3"
+  },
+  {
     "query": "How can a command in my Minga config read what’s in the active buffer, including edits I haven’t saved yet?",
     "target": "Minga.API.content/1",
     "rival": "Minga.API.open/2"

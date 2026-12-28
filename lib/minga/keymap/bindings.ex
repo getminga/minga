@@ -610,6 +610,9 @@ defmodule Minga.Keymap.Bindings do
   def format_key({code, 0}) when code in [57_353, 0xF701], do: "↓"
   def format_key({code, 0}) when code in [57_350, 0xF702], do: "←"
   def format_key({code, 0}) when code in [57_351, 0xF703], do: "→"
+  def format_key({code, 0}) when code in [57_349, 57_376, 0xF728], do: "Delete"
+  def format_key({code, 0}) when code in [57_360, 0xF729], do: "Home"
+  def format_key({code, 0}) when code in [57_361, 0xF72B], do: "End"
   def format_key({57_362, 0}), do: "PgUp"
   def format_key({57_363, 0}), do: "PgDn"
 

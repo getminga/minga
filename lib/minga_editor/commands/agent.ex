@@ -2181,7 +2181,7 @@ defmodule MingaEditor.Commands.Agent do
         ui |> PromptBuffer.set_input_focused(false) |> UIState.blur_transcript()
       end)
 
-    %{state | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :normal)}
+    %{state | workspace: MingaEditor.Session.State.leave_conversation_mode(state.workspace)}
   end
 
   @doc "Leaves the composer into transcript navigation, focusing the latest item when pinned or the item currently in view when scrolled up."

@@ -56,6 +56,7 @@ defmodule Minga.Config.Loader do
 
   # Reloads and background activations take this lock, so neither runs in the middle of a reload.
   @reload_lock {__MODULE__, :reload}
+  @generation_table_key {__MODULE__, :command_generations}
 
   @extracted_extensions [
     {:minga_adversarial, "minga-adversarial",
@@ -69,6 +70,8 @@ defmodule Minga.Config.Loader do
   @typep user_module_mode :: :compile | {:reuse, [module()], [String.t()]}
 
   @type reload_result :: :ok | {:error, String.t()}
+  @type command_generation :: {reference(), :verified | :reloading | :partial} | :unavailable
+  @typep generation_status :: :verified | :partial | {:reloading | :rebuilding, pid()}
   @type reload_outcome ::
           {:evaluated, reload_result(), LoadFailure.t() | nil,
            project_message :: String.t() | nil}
@@ -182,6 +185,9 @@ defmodule Minga.Config.Loader do
 
     Agent.start_link(
       fn ->
+        table = :ets.new(:config_command_generations, [:protected, read_concurrency: true])
+        Process.put(@generation_table_key, table)
+        :ets.insert(table, {:commands, make_ref(), {:reloading, self()}})
         project = trusted_project(inputs.project_root)
 
         report =
@@ -199,6 +205,8 @@ defmodule Minga.Config.Loader do
             Application.get_env(:minga, :seal_extension_artifact_generation, true),
             report.pending_installs
           )
+
+        :ets.insert(table, {:commands, make_ref(), settled_status(reload_result(report))})
 
         %{
           inputs: inputs,
@@ -293,7 +301,7 @@ defmodule Minga.Config.Loader do
     end
   end
 
-  @doc false
+  @doc "Records a command referenced by a binding during config evaluation."
   @spec record_config_binding(atom()) :: :ok
   def record_config_binding(command) do
     if bindings = Process.get(:minga_config_bound_commands) do
@@ -433,14 +441,81 @@ defmodule Minga.Config.Loader do
           reload_outcome()
   def reload_outcome(server, target, expected_config_digest \\ nil) do
     between_reloads(fn ->
-      Writer.set_reloading(true)
+      previous = command_generation(server)
+      generation = make_ref()
+      publish_generation(server, generation, {:reloading, self()})
 
       try do
-        do_reload(server, target, expected_config_digest)
+        Writer.set_reloading(true)
+        outcome = do_reload(server, target, expected_config_digest)
+        publish_generation(server, generation, finish_generation(server, outcome, previous))
+        outcome
+      catch
+        kind, reason ->
+          publish_generation(server, generation, :partial)
+          :erlang.raise(kind, reason, __STACKTRACE__)
       after
         Writer.set_reloading(false)
       end
     end)
+  end
+
+  @doc "Identifies the current config evaluation for Help, without waiting on the loader or its reload lock."
+  @spec command_generation(GenServer.server()) :: command_generation()
+  def command_generation(server \\ __MODULE__) do
+    case :ets.lookup(generation_table(server), :commands) do
+      [{:commands, generation, {status, owner}}] when status in [:reloading, :rebuilding] ->
+        {generation, if(Process.alive?(owner), do: :reloading, else: :partial)}
+
+      [{:commands, generation, status}] ->
+        {generation, status}
+
+      [] ->
+        :unavailable
+    end
+  rescue
+    ArgumentError -> :unavailable
+  end
+
+  @doc "Returns Help attribution for declarations made during this config evaluation."
+  @spec command_visibility() :: Command.Registry.visibility()
+  def command_visibility, do: Process.get(:minga_command_visibility, :unknown)
+
+  @spec generation_table(GenServer.server()) :: :ets.table()
+  defp generation_table(server) do
+    with pid when is_pid(pid) <- GenServer.whereis(server),
+         {{:dictionary, @generation_table_key}, table} <-
+           Process.info(pid, {:dictionary, @generation_table_key}) do
+      table
+    else
+      _ -> raise ArgumentError, "Config loader has no current command generation"
+    end
+  end
+
+  @spec publish_generation(GenServer.server(), reference(), generation_status()) :: :ok
+  defp publish_generation(server, generation, status) do
+    table = generation_table(server)
+
+    Agent.update(server, fn state ->
+      :ets.insert(table, {:commands, generation, status})
+      state
+    end)
+  end
+
+  @spec settled_status(reload_result()) :: :verified | :partial
+  defp settled_status(:ok), do: :verified
+  defp settled_status({:error, _reason}), do: :partial
+
+  @spec finish_generation(GenServer.server(), reload_outcome(), command_generation()) ::
+          :verified | :partial
+  defp finish_generation(_server, {:evaluated, result, _failure, _project_message}, _previous),
+    do: settled_status(result)
+
+  defp finish_generation(server, {:rejected, _message}, previous) do
+    case :ets.lookup(generation_table(server), :commands) do
+      [{:commands, _, {:reloading, _owner}}] when elem(previous, 1) == :verified -> :verified
+      _ -> :partial
+    end
   end
 
   @doc """
@@ -886,6 +961,9 @@ defmodule Minga.Config.Loader do
           {String.t(), binary()} | nil
         ) :: reload_outcome()
   defp reload_with_verified_config(server, inputs, report, project, verified_config) do
+    {generation, :reloading} = command_generation(server)
+    publish_generation(server, generation, {:rebuilding, self()})
+
     # Stop the running extensions first, except busy ones, which keep running and keep their code in use.
     # If one fails to stop, do not tear down registries or start a new load, because the old extension tree is still
     # partially live and a reset would orphan it. Start again the extensions that did stop, so none is left stopped.
@@ -1195,7 +1273,11 @@ defmodule Minga.Config.Loader do
   @spec discover_and_register_plugins(String.t() | nil, trusted_project()) ::
           {project_part(), String.t() | nil}
   defp discover_and_register_plugins(config_home, project) do
-    user_errors = register_plugins_from_dir(user_plugins_dir(config_home))
+    user_errors =
+      with_command_visibility(:user, fn ->
+        register_plugins_from_dir(user_plugins_dir(config_home))
+      end)
+
     project_plugins = register_project_plugins(project)
 
     {project_plugins,
@@ -1206,9 +1288,13 @@ defmodule Minga.Config.Loader do
   # Each is resolved to its canonical path first, and that path is what gets registered.
   @spec register_project_plugins(trusted_project()) :: project_part()
   defp register_project_plugins(
-         {:ok, %Sources{plugins: {:ok, %{folder: folder, plugins: plugins}}}}
+         {:ok, %Sources{root: root, plugins: {:ok, %{folder: folder, plugins: plugins}}}}
        ) do
-    errors = Enum.reduce(plugins, [], &register_project_plugin/2)
+    errors =
+      with_command_visibility({:project, root}, fn ->
+        Enum.reduce(plugins, [], &register_project_plugin/2)
+      end)
+
     {:loaded, folder, merge_error_messages(errors)}
   end
 
@@ -1314,9 +1400,22 @@ defmodule Minga.Config.Loader do
     previous = Process.put(:minga_config_source, source)
 
     try do
-      fun.()
+      visibility = if source == :project, do: :unknown, else: :user
+      with_command_visibility(visibility, fun)
     after
       restore_pdict(:minga_config_source, previous)
+    end
+  end
+
+  @spec with_command_visibility(Command.Registry.visibility(), (-> result)) :: result
+        when result: term()
+  defp with_command_visibility(visibility, fun) do
+    previous = Process.put(:minga_command_visibility, visibility)
+
+    try do
+      fun.()
+    after
+      restore_pdict(:minga_command_visibility, previous)
     end
   end
 
@@ -1752,12 +1851,17 @@ defmodule Minga.Config.Loader do
   @spec eval_project_source(binary(), String.t(), Sources.t()) :: String.t() | nil
   defp eval_project_source(source, path, %Sources{} = sources) do
     previous = Process.put(:minga_config_owner, {:owner, sources.user_id})
-    options = Process.get(:minga_config_options, Options.default_server())
-    servers_before = Options.get(options, :agent_mcp_servers)
-    hooks_before = Options.get(options, :agent_hooks)
 
     try do
-      error = eval_config_source(source, path)
+      options = Process.get(:minga_config_options, Options.default_server())
+      servers_before = Options.get(options, :agent_mcp_servers)
+      hooks_before = Options.get(options, :agent_hooks)
+
+      error =
+        with_command_visibility({:project, sources.root}, fn ->
+          eval_config_source(source, path)
+        end)
+
       declared = declared_by_project(options, {servers_before, hooks_before}, sources)
       merge_error_messages([error | declared])
     after

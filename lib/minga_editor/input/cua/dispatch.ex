@@ -48,12 +48,7 @@ defmodule MingaEditor.Input.CUA.Dispatch do
   @spec dispatch_document_key(EditorState.t(), non_neg_integer(), non_neg_integer()) ::
           MingaEditor.Input.Handler.result()
   defp dispatch_document_key(state, codepoint, modifiers) do
-    key = {codepoint, modifiers}
-    editing = state.workspace.editing
-    cua_state = Minga.Editing.Model.CUA.from_editor(editing.mode, editing.mode_state)
-
-    {_mode, commands, _new_cua_state} =
-      Minga.Editing.Model.CUA.process_key(cua_state, key)
+    commands = document_commands(state, {codepoint, modifiers})
 
     # Break undo coalescing on Enter so each line is a separate undo step
     if codepoint == 0x0D and state.workspace.buffers.active do
@@ -61,6 +56,27 @@ defmodule MingaEditor.Input.CUA.Dispatch do
     end
 
     {:handled, Enum.reduce(commands, state, &execute_command/2)}
+  end
+
+  @doc "Returns the command this direct document key can dispatch without applying it."
+  @spec command_for_key(EditorState.t(), Minga.Editing.Model.key()) :: atom() | nil
+  def command_for_key(state, key) do
+    Enum.find(document_commands(state, key), fn
+      command when is_atom(command) and command != :dismiss_selection ->
+        MingaEditor.FocusOwner.admits_buffer_edit_command?(state, command)
+
+      _selection_or_text ->
+        false
+    end)
+  end
+
+  @spec document_commands(EditorState.t(), Minga.Editing.Model.key()) ::
+          [Minga.Editing.Model.command()]
+  defp document_commands(state, key) do
+    editing = state.workspace.editing
+    cua_state = Minga.Editing.Model.CUA.from_editor(editing.mode, editing.mode_state)
+    {_mode, commands, _new_cua_state} = Minga.Editing.Model.CUA.process_key(cua_state, key)
+    commands
   end
 
   @spec execute_command(Minga.Editing.Model.command(), EditorState.t()) :: EditorState.t()

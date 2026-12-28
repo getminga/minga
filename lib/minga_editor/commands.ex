@@ -858,37 +858,46 @@ defmodule MingaEditor.Commands do
 
   def execute(state, cmd, _leaving_mode_state), do: execute(state, cmd)
 
-  # Checks scope and buffer requirements before executing a registry command.
-  # Scope is checked first: a command with `scope: :agent` is a silent
-  # no-op when the current keymap scope is not `:agent`. Buffer requirement is
-  # checked second.
+  @typedoc "Whether the current editor context passes the registry dispatch checks."
+  @type eligibility :: :eligible | {:unavailable, :wrong_scope | :no_buffer}
+
+  @doc "Checks scope first, then buffer presence, without invoking the command."
+  @spec eligibility(atom() | nil, boolean(), atom(), boolean()) :: eligibility()
+  def eligibility(required, _needed?, scope, _buffer?) when required != nil and required != scope,
+    do: {:unavailable, :wrong_scope}
+
+  def eligibility(_required, true, _scope, false), do: {:unavailable, :no_buffer}
+  def eligibility(_required, _needed?, _scope, _buffer?), do: :eligible
+
   @spec execute_checked(state(), atom(), registered_command(), Mode.state() | nil) ::
           state() | {state(), action()}
-  defp execute_checked(state, cmd, command, leaving_mode_state \\ nil)
-
-  defp execute_checked(state, _cmd, {%Command{scope: scope}, _registration}, _leaving_mode_state)
-       when is_atom(scope) and scope != nil and scope != state.workspace.keymap_scope do
-    state
-  end
-
   defp execute_checked(
          state,
-         _cmd,
-         {%Command{requires_buffer: true}, _registration},
-         _leaving_mode_state
-       )
-       when is_nil(state.workspace.buffers.active) do
-    state
+         cmd,
+         {command, _registration} = registered,
+         leaving_mode_state \\ nil
+       ) do
+    case eligibility(
+           command.scope,
+           command.requires_buffer,
+           state.workspace.keymap_scope,
+           not is_nil(state.workspace.buffers.active)
+         ) do
+      :eligible -> execute_eligible(state, cmd, registered, leaving_mode_state)
+      {:unavailable, _reason} -> state
+    end
   end
 
-  defp execute_checked(state, cmd, command, leaving_mode_state)
+  @spec execute_eligible(state(), atom(), registered_command(), Mode.state() | nil) ::
+          state() | {state(), action()}
+  defp execute_eligible(state, cmd, command, leaving_mode_state)
        when cmd in [:undo, :redo, :undo_agent_session] do
     InFileReview.sequence(state, cmd, fn next, cmd ->
       run_checked(next, cmd, command, leaving_mode_state)
     end)
   end
 
-  defp execute_checked(state, cmd, command, leaving_mode_state),
+  defp execute_eligible(state, cmd, command, leaving_mode_state),
     do: run_checked(state, cmd, command, leaving_mode_state)
 
   @spec run_checked(state(), atom(), registered_command(), Mode.state() | nil) ::
@@ -1227,14 +1236,18 @@ defmodule MingaEditor.Commands do
   Checks the active keymap scope's `c:Minga.Keymap.Scope.localleader_keymap/1` first, then falls back to the active buffer's filetype trie. When a scope provides bindings, the label is that scope's `c:Minga.Keymap.Scope.display_name/0`; otherwise `label` is `nil` so the default `"Filetype"` label applies.
   """
   @spec mode_leader_for(EditorState.t()) :: {Bindings.node_t(), String.t() | nil}
-  def mode_leader_for(state) do
+  def mode_leader_for(state), do: mode_leader_for(state, current_filetype(state))
+
+  @doc "Resolves the mode leader for a known filetype."
+  @spec mode_leader_for(EditorState.t(), atom()) :: {Bindings.node_t(), String.t() | nil}
+  def mode_leader_for(state, filetype) do
     scope = state.workspace.keymap_scope
     scope_trie = Scope.mode_leader_trie(scope, keymap_server: state.interaction.keymap_server)
 
     if map_size(scope_trie.children) > 0 do
       {scope_trie, Scope.mode_leader_label(scope)}
     else
-      {filetype_trie_for(state, current_filetype(state)), nil}
+      {filetype_trie_for(state, filetype), nil}
     end
   end
 
@@ -1268,9 +1281,14 @@ defmodule MingaEditor.Commands do
     :exit, _ -> nil
   end
 
+  @doc "Assembles the dispatch leader trie for the current scope and filetype."
   @spec leader_with_mode_leader(EditorState.t(), Bindings.node_t()) :: Bindings.node_t()
-  defp leader_with_mode_leader(state, root) do
-    {trie, label} = mode_leader_for(state)
+  @spec leader_with_mode_leader(EditorState.t(), Bindings.node_t(), atom()) :: Bindings.node_t()
+  def leader_with_mode_leader(state, root),
+    do: leader_with_mode_leader(state, root, current_filetype(state))
+
+  def leader_with_mode_leader(state, root, filetype) do
+    {trie, label} = mode_leader_for(state, filetype)
     Bindings.with_filetype_group(root, trie, label)
   end
 

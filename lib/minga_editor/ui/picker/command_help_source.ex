@@ -9,8 +9,8 @@ defmodule MingaEditor.UI.Picker.CommandHelpSource do
 
   @behaviour MingaEditor.UI.Picker.Source
 
-  alias Minga.Command
   alias MingaEditor.Commands.Help
+  alias MingaEditor.Help.CommandFacts
   alias MingaEditor.UI.Picker.CommandSource
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
@@ -37,36 +37,41 @@ defmodule MingaEditor.UI.Picker.CommandHelpSource do
 
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]
-  def candidates(_ctx) do
-    keybind_map = Help.build_reverse_keybind_map()
+  def candidates(%Context{command_help: {origin, {:ok, %{commands: commands}}}}) do
+    commands
+    |> CommandSource.grouped_commands("All Commands", "All Commands")
+    |> Enum.map(fn {command, group} ->
+      name = Atom.to_string(command.name)
+      annotation = if is_list(command.keys), do: Enum.join(command.keys, ", "), else: ""
 
-    try do
-      Command.all_commands()
-      |> CommandSource.grouped_commands("All Commands", "All Commands")
-      |> Enum.map(fn {cmd, group} ->
-        name_str = Atom.to_string(cmd.name)
-        bindings = Map.get(keybind_map, cmd.name, [])
-        annotation = Enum.join(bindings, ", ")
-
-        %Item{
-          id: cmd.name,
-          label: cmd.description,
-          description: ":" <> name_str,
-          search_text: String.trim("#{name_str} #{annotation}"),
-          annotation: annotation,
-          group: group
-        }
-      end)
-    catch
-      :exit, _ ->
-        Minga.Log.warning(:editor, "Command registry not available")
-        []
-    end
+      %Item{
+        id: command.id,
+        label: command.description,
+        description: ":" <> name,
+        search_text: String.trim("#{name} #{annotation}"),
+        annotation: annotation,
+        group: group,
+        meta: %{origin: origin, registration: command.registration}
+      }
+    end)
   end
+
+  def candidates(%Context{}), do: []
+
+  @doc "Explains an unverified command catalog independently of the current search terms."
+  @spec notice(Context.t()) :: String.t() | nil
+  def notice(%Context{command_help: {_origin, {:error, reason}}}),
+    do: CommandFacts.explain(reason)
+
+  def notice(%Context{}), do: nil
 
   @impl true
   @spec on_select(Item.t(), term()) :: term()
-  def on_select(%Item{id: command_name}, state) do
-    Help.execute(state, {:describe_command_named, command_name})
-  end
+  def on_select(
+        %Item{id: "command:" <> _ = id, meta: %{origin: origin, registration: registration}},
+        state
+      ),
+      do: Help.describe_command_at(state, origin, id, registration)
+
+  def on_select(_item, state), do: state
 end
