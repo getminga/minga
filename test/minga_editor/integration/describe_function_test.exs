@@ -41,8 +41,6 @@ defmodule MingaEditor.Integration.DescribeFunctionTest do
         assert [first, second] = Enum.map(@content_ids, &Map.fetch!(ids, &1))
         assert first != second
 
-        timeout = Application.fetch_env!(:ex_unit, :assert_receive_timeout)
-
         for _ <- 1..2 do
           Call.replace_state(ctx.editor, &PickerUI.refresh_items/1)
           assert content_offers(ctx) == {generation, ids}
