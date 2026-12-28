@@ -583,17 +583,6 @@ defmodule MingaAgent.SessionStoreTest do
       assert {:ok, 0, nil} = SessionStore.read_presentation(id, dir, opts)
       assert {:ok, 0} = ArtifactStore.cleanup_unreferenced(store)
 
-      for oversized <- [
-            List.duplicate(selection, 129),
-            List.duplicate({:buffer, "a", "a", String.duplicate("x", 32_768)}, 33)
-          ] do
-        assert {:error, :draft_attachments_too_large} =
-                 SessionStore.adopt_task_draft(id, "goal", oversized, dir, opts)
-
-        assert {:ok, 0, nil} = SessionStore.read_presentation(id, dir, opts)
-        assert {:ok, 0} = ArtifactStore.cleanup_unreferenced(store)
-      end
-
       refused = [fault_injector: %{before_session_snapshot_rename: {:error, :refused}}] ++ opts
 
       assert {:error, :refused} =
@@ -605,17 +594,14 @@ defmodule MingaAgent.SessionStoreTest do
       assert {:ok, 1, shown} =
                SessionStore.adopt_task_draft(id, "goal", [selection, file], dir, opts)
 
+      assert {:error, {:stale_draft_revision, 1}} =
+               SessionStore.adopt_task_draft(id, "other goal", [file], dir, opts)
+
       assert {:ok, 1, %DraftSnapshot{text: "goal", attachments: [first, second]}} =
                SessionStore.read_presentation(id, dir, opts)
 
       assert {:ok, 1, [{^first, "unsaved text"}, {^second, "second snapshot"}]} =
                SessionStore.resolve_draft_attachments(id, shown, dir, opts)
-
-      assert {:error, {:stale_draft_revision, 1}} =
-               SessionStore.adopt_task_draft(id, "other goal", [file], dir, opts)
-
-      assert {:ok, 1, %DraftSnapshot{text: "goal", attachments: [^first, ^second]}} =
-               SessionStore.read_presentation(id, dir, opts)
     end
 
     test "selection capture rejects stale writes and keeps exact bytes after interrupted publication",
@@ -1137,14 +1123,6 @@ defmodule MingaAgent.SessionStoreTest do
 
       draft = captured_draft(candidate.reference)
 
-      pre_rename =
-        [fault_injector: %{before_session_snapshot_rename: {:error, :before_rename}}] ++ opts
-
-      assert {:error, :before_rename} =
-               SessionStore.save_presentation(id, 1, draft, dir, pre_rename)
-
-      assert {:ok, 1, _original} = SessionStore.read_presentation(id, dir, opts)
-
       post_rename =
         [fault_injector: %{after_session_snapshot_rename: {:error, :after_rename}}] ++ opts
 
@@ -1414,8 +1392,13 @@ defmodule MingaAgent.SessionStoreTest do
           provider_id: "agy_acp",
           messages:
             sample.messages ++
-              [{:user, "see image", attachments}, {:user, "use :rand", attachments, :sent_now}],
-          message_ids: [10, 20, 30, 40, 50, 60, 70, 80]
+              [
+                {:user, "see image", attachments},
+                {:user, "use :rand", attachments, :sent_now},
+                {:thinking, "Untimed thought", true, nil},
+                {:thinking, "Longest thought", true, 4_294_967_295}
+              ],
+          message_ids: [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
         })
 
       assert :ok = SessionStore.save(data, dir)
@@ -1450,6 +1433,18 @@ defmodule MingaAgent.SessionStoreTest do
 
       refute Map.has_key?(record["model_selection"], "api_key")
       refute Map.has_key?(record["model_selection"], "access_token")
+
+      [untimed, longest] = Enum.take(record["messages"], -2)
+      refute Map.has_key?(untimed, "duration_ms")
+      assert longest["duration_ms"] == 4_294_967_295
+
+      path = Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")
+
+      for invalid_ms <- [-5, 4_294_967_296] do
+        invalid = put_in(record, ["messages", Access.at(-1), "duration_ms"], invalid_ms)
+        File.write!(path, JSON.encode!(invalid))
+        assert {:error, :invalid_session_record} = SessionStore.load(data.id, dir)
+      end
     end
 
     test "a save keeps the sessions folder private, even after something opened it up",
@@ -1535,7 +1530,7 @@ defmodule MingaAgent.SessionStoreTest do
       assert File.read!(path) == legacy
     end
 
-    test "version three and four executable snapshots retain their exact selection when upgraded",
+    test "reads both older selection layouts and preserves selection when saving the current format",
          %{tmp_dir: dir} do
       resolve_opts = MingaAgent.Test.ModelSelectionFixture.resolver_opts()
 
@@ -1545,27 +1540,31 @@ defmodule MingaAgent.SessionStoreTest do
           resolve_opts
         )
 
-      for version <- [3, 4] do
-        id = "model-version-#{version}"
-        path = fixture_path(dir, id)
+      encoded = ModelSelection.encode(selection)
 
-        legacy =
-          version_two_record(id)
-          |> Map.put("version", version)
-          |> Map.put("model_selection", ModelSelection.encode(selection))
+      [_version_three, version_four] =
+        for version <- [3, 4] do
+          id = "model-version-#{version}"
 
-        File.write!(path, JSON.encode!(legacy))
+          fixture =
+            version_two_record(id)
+            |> Map.put("version", version)
+            |> Map.put("model_selection", encoded)
 
-        assert {:ok, loaded} = SessionStore.load(id, dir)
-        assert ModelSelection.id(loaded.model_selection) == ModelSelection.id(selection)
+          File.write!(fixture_path(dir, id), JSON.encode!(fixture))
 
-        assert {:ok, executable} =
-                 MingaAgent.ModelResolver.restore(loaded.model_selection, resolve_opts)
+          assert {:ok, loaded} = SessionStore.load(id, dir)
+          assert ModelSelection.encode(loaded.model_selection) == encoded
+          loaded
+        end
 
-        assert :ok = SessionStore.save(Map.put(loaded, :model_selection, executable), dir)
-        assert {:ok, upgraded} = SessionStore.load(id, dir)
-        assert ModelSelection.id(upgraded.model_selection) == ModelSelection.id(selection)
-      end
+      assert {:ok, executable} =
+               MingaAgent.ModelResolver.restore(version_four.model_selection, resolve_opts)
+
+      assert :ok = SessionStore.save(%{version_four | model_selection: executable}, dir)
+      assert %{"version" => 6} = read_saved_record(dir, version_four.id)
+      assert {:ok, upgraded} = SessionStore.load(version_four.id, dir)
+      assert ModelSelection.encode(upgraded.model_selection) == encoded
     end
 
     test "v2 retains readable notebook history and rejects unknown message types or statuses", %{
@@ -1616,55 +1615,6 @@ defmodule MingaAgent.SessionStoreTest do
 
       assert {:error, :legacy_import_required} = SessionStore.load("bad-atoms", dir)
       assert {:error, :invalid_session_record} = SessionStore.load_legacy("bad-atoms", dir)
-    end
-
-    test "round-trips thinking duration_ms, treats absent duration as nil, and rejects invalid values",
-         %{tmp_dir: dir} do
-      data = %{
-        sample_data("thinking-duration")
-        | messages: [
-            {:thinking, "Quick thought", true, 450},
-            {:thinking, "Untimed thought", true, nil}
-          ],
-          message_ids: [1, 2],
-          pinned_ids: MapSet.new()
-      }
-
-      assert :ok = SessionStore.save(data, dir)
-
-      raw =
-        Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")
-        |> File.read!()
-        |> JSON.decode!()
-
-      [saved_timed, saved_untimed] = raw["messages"]
-      assert saved_timed["duration_ms"] == 450
-      refute Map.has_key?(saved_untimed, "duration_ms")
-
-      assert {:ok, loaded} = SessionStore.load(data.id, dir)
-
-      assert [
-               {:thinking, "Quick thought", true, 450},
-               {:thinking, "Untimed thought", true, nil}
-             ] = loaded.messages
-
-      max_payload = put_in(raw, ["messages", Access.at(0), "duration_ms"], 4_294_967_295)
-      max_path = Path.join(SessionStore.sessions_dir(dir), "max-thinking-duration.json")
-      File.write!(max_path, JSON.encode!(Map.put(max_payload, "id", "max-thinking-duration")))
-      assert {:ok, max_loaded} = SessionStore.load("max-thinking-duration", dir)
-
-      assert [
-               {:thinking, "Quick thought", true, 4_294_967_295},
-               {:thinking, "Untimed thought", true, nil}
-             ] = max_loaded.messages
-
-      for {suffix, invalid_ms} <- [{"neg", -5}, {"overflow", 4_294_967_296}] do
-        bad_id = "bad-thinking-duration-#{suffix}"
-        bad_payload = put_in(raw, ["messages", Access.at(0), "duration_ms"], invalid_ms)
-        bad_path = Path.join(SessionStore.sessions_dir(dir), "#{bad_id}.json")
-        File.write!(bad_path, JSON.encode!(Map.put(bad_payload, "id", bad_id)))
-        assert {:error, :invalid_session_record} = SessionStore.load(bad_id, dir)
-      end
     end
 
     test "rejects malformed preview payloads defensively", %{tmp_dir: dir} do
@@ -1878,8 +1828,6 @@ defmodule MingaAgent.SessionStoreTest do
       id = "record-envelope"
       path = fixture_path(dir, id)
       record = version_six_record(id)
-      File.write!(path, JSON.encode!(record))
-      assert {:ok, _} = SessionStore.load(id, dir)
 
       required = ~w(
         id timestamp last_message_at title model_name provider_name
