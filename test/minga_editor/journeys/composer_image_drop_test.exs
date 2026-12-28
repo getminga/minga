@@ -212,11 +212,12 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       %{id: id, shot: shot}
     end
 
-    test "Open refuses a remote core but opens a read-only stored copy locally", %{
-      editor_ctx: ctx,
-      id: id,
-      shot: shot
-    } do
+    test "Open uses the local read-only copy, refuses a remote core, and reports platform failure",
+         %{
+           editor_ctx: ctx,
+           id: id,
+           shot: shot
+         } do
       bytes = File.read!(shot)
       File.rm!(shot)
       test = self()

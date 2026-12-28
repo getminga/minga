@@ -567,6 +567,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     assert [%{tool_call_id: "read-disk", metadata: %{is_error: false}} = result] =
              await_live_tool_results(session, "shell")
+
     text = Enum.map_join(result.content, "", & &1.text)
     assert text =~ "saved project text"
     refute text =~ "human draft"
