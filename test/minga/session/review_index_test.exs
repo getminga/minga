@@ -167,7 +167,8 @@ defmodule Minga.Session.ReviewIndexTest do
   end
 
   defp wait_until_unregistered(registry, key) do
-    wait_until_unregistered(registry, key, System.monotonic_time(:millisecond) + 1_000)
+    timeout_ms = Application.fetch_env!(:ex_unit, :assert_receive_timeout)
+    wait_until_unregistered(registry, key, System.monotonic_time(:millisecond) + timeout_ms)
   end
 
   defp wait_until_unregistered(registry, key, deadline_ms) do

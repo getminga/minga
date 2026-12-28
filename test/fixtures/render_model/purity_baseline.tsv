@@ -151,7 +151,6 @@ MingaEditor.RenderModel.UI.FileTreeBuilder.build_full/4	MingaEditor.FileTree.Row
 MingaEditor.RenderModel.UI.FileTreeBuilder.build_full/4	MingaEditor.FileTree.Rows.from_tree/2	GenServer.call/2
 MingaEditor.RenderModel.UI.FileTreeBuilder.build_full/4	MingaEditor.RenderModel.UI.FileTreeBuilder.active_buffer_path/1	GenServer.call/2
 MingaEditor.RenderModel.UI.FileTreeBuilder.build_full/4	MingaEditor.RenderModel.UI.FileTreeBuilder.file_tree_diagnostics/1	GenServer.call/2
-MingaEditor.RenderModel.UI.FileTreeBuilder.diagnostic_badges_unchanged?/1	MingaEditor.RenderModel.UI.FileTreeBuilder.file_tree_diagnostics/1	GenServer.call/2
 MingaEditor.RenderModel.UI.FileTreeBuilder.dirty_buffer_path/1	Minga.Buffer.dirty?/1	GenServer.call/2
 MingaEditor.RenderModel.UI.FileTreeBuilder.dirty_buffer_path/1	Minga.Buffer.file_path/1	GenServer.call/2
 MingaEditor.RenderModel.UI.FileTreeBuilder.file_tree_diagnostics/1	Minga.Diagnostics.count_tuples_by_uri_prefix/1	GenServer.call/2

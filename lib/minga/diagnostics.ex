@@ -184,12 +184,17 @@ defmodule Minga.Diagnostics do
     end
   end
 
-  @doc "Returns the table-level `{epoch, rev}` version in `O(1)` without copying diagnostic payloads, or `nil` if unavailable."
-  @spec version(GenServer.server()) :: version() | nil
-  def version(server \\ __MODULE__) do
-    key =
-      if server == __MODULE__, do: @default_version_key, else: {__MODULE__, table_name(server)}
+  @doc "Returns the default store's table-level `{epoch, rev}` version in `O(1)` without copying diagnostic payloads, or `nil` if unavailable."
+  @spec version() :: version() | nil
+  def version, do: lookup_version(@default_version_key)
 
+  @doc "Returns the table-level `{epoch, rev}` version for `server` in `O(1)` without copying diagnostic payloads, or `nil` if unavailable."
+  @spec version(GenServer.server()) :: version() | nil
+  def version(__MODULE__), do: lookup_version(@default_version_key)
+  def version(server), do: lookup_version({__MODULE__, table_name(server)})
+
+  @spec lookup_version({module(), atom()}) :: version() | nil
+  defp lookup_version(key) do
     case :persistent_term.get(key, nil) do
       {_uri_index, _published, _lines, version_table} ->
         :ets.lookup_element(version_table, :global_version, 2, nil)
