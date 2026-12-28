@@ -1,6 +1,6 @@
 defmodule MingaEditor.UI.Picker.HelpSource do
   @moduledoc """
-  Picker source for the supported configuration reference and loaded Elixir symbols.
+  Picker source for the supported API reference and loaded Elixir symbols.
   """
 
   @behaviour MingaEditor.UI.Picker.Source
@@ -107,20 +107,27 @@ defmodule MingaEditor.UI.Picker.HelpSource do
   def on_select(_item, state), do: state
 
   @spec reference_items(Reference.entry()) :: [Item.t()]
-  defp reference_items(%{
-         "id" => id,
-         "aliases" => aliases,
-         "kind" => kind,
-         "summary" => summary,
-         "search_phrases" => phrases
-       }) do
+  defp reference_items(
+         %{
+           "id" => id,
+           "aliases" => aliases,
+           "kind" => kind,
+           "summary" => summary,
+           "search_phrases" => phrases
+         } = entry
+       ) do
+    group =
+      if entry["context"] == "extension",
+        do: "Supported extensions",
+        else: "Supported configuration"
+
     Enum.map([id | aliases], fn callable ->
       %Item{
         id: {:reference, callable},
         label: callable,
         description: summary,
         annotation: kind,
-        group: "Supported configuration",
+        group: group,
         search_text: Enum.join(phrases, " ")
       }
     end)

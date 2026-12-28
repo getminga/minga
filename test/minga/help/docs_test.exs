@@ -61,6 +61,22 @@ defmodule Minga.Help.DocsTest do
       assert content =~ "Minga.API.message("
     end
 
+    test "shows extension context, restart requirement, and public source guidance" do
+      assert {:ok, reference} = Reference.load()
+      assert {:ok, entry} = Reference.lookup(reference, "MingaEditor.Extension.Picker.open/3")
+
+      content = Docs.format_reference(entry)
+      assert content =~ "# MingaEditor.Extension.Picker.open/3"
+      assert content =~ "Supported function for extensions."
+      assert content =~ "Restart Minga to install or change extension code"
+      assert content =~ "admitted extension editor callback"
+      assert content =~ "MingaEditor.Extension.Picker.Source"
+      assert content =~ "`candidates/2`"
+      assert content =~ "`on_select/3`"
+      refute content =~ "MingaEditor.PickerUI"
+      refute content =~ "MingaEditor.UI.Picker.Source"
+    end
+
     test "both content arities lead to one page with both result shapes" do
       assert {:ok, reference} = Reference.load()
       assert {:ok, entry} = Reference.lookup(reference, "Minga.API.content/0")

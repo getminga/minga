@@ -21,6 +21,7 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
   alias MingaEditor.UI.Picker.AgentDraftAttachmentSource
   alias MingaEditor.UI.Picker.AgentHistorySource
   alias MingaEditor.UI.Picker.AgentModelSource
+  alias MingaEditor.UI.Picker.AproposSource
   alias MingaEditor.UI.Picker.BufferSource
   alias MingaEditor.UI.Picker.Context, as: PickerContext
   alias MingaEditor.UI.Picker, as: PickerState
@@ -95,6 +96,28 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
 
     assert {:ok, _, %Item{id: ^path}} =
              offer.resolve_item(ui.activation_offer, model.activation_generation, id)
+  end
+
+  test "Apropos explains unsupported publication beside legacy rows" do
+    {:ok, reference} = Minga.Help.Reference.load()
+    query = "publish a navigable list from config"
+    item = %Item{id: {:command, :publish}, label: query, group: "Commands"}
+
+    picker =
+      [item]
+      |> PickerState.new(title: AproposSource.title(), search_mode: {:apropos, reference})
+      |> PickerState.filter(query)
+
+    model =
+      picker
+      |> picker_modal(AproposSource, "", :ready)
+      |> build_context()
+      |> PickerBuilder.build()
+
+    assert model.title == "Config commands cannot publish navigable results yet."
+    assert model.empty == nil
+    assert model.filtered_count == 1
+    assert [%{label: ^query}] = model.items
   end
 
   test "a large combined model picker searches every catalog and encodes a full highlight window" do

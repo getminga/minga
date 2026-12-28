@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Apropos</title>
+<style>
+  * { box-sizing: border-box; }
+  body { width: 1440px; height: 900px; margin: 0; padding: 32px; background: #232634; color: #c6d0f5; font: 13px -apple-system, system-ui, sans-serif; }
+  h1 { margin: 0 0 16px; font-size: 20px; }
+  h2 { margin: 0 0 8px; color: #a5adce; font-size: 13px; font-weight: 600; }
+  .surfaces { display: grid; grid-template-columns: 740px 600px; align-items: start; gap: 28px; }
+  .picker, .help { overflow: hidden; border: 1px solid #51576d; border-radius: 8px; background: #303446; }
+  .prompt, .hints { display: flex; align-items: center; gap: 10px; padding: 0 12px; background: #292c3c; color: #a5adce; font-size: 12px; }
+  .prompt { height: 34px; }
+  .query { padding-left: 10px; border-left: 1px solid #51576d; color: #c6d0f5; }
+  .chip { margin-left: auto; }
+  .group { height: 24px; display: flex; align-items: center; gap: 10px; padding: 0 12px; color: #a5adce; text-transform: uppercase; letter-spacing: .5px; font-size: 11px; }
+  .group::after { content: ""; flex: 1; height: 1px; background: #414559; }
+  .row { min-height: 25px; display: flex; align-items: center; gap: 8px; padding: 0 12px; }
+  .with-detail { min-height: 48px; padding: 6px 12px; }
+  .with-detail .row { padding: 0; min-height: 18px; }
+  .selected { background: #8caaee1f; box-shadow: inset 3px 0 #8caaee; }
+  .detail { overflow: hidden; white-space: nowrap; color: #a5adce; font-size: 12px; text-overflow: ellipsis; }
+  .chip { padding: 1px 6px; border-radius: 8px; background: #414559; color: #a5adce; font-size: 12px; }
+  kbd { color: #8caaee; font: 11px ui-monospace, monospace; }
+  .hints { height: 26px; }
+  .hints span:first-child { margin-right: auto; }
+  .help { padding: 12px; }
+  .help pre { margin: 0; font: 13px/1.55 ui-monospace, monospace; white-space: pre-wrap; }
+  .help strong { color: #8caaee; }
+  .tui { width: max-content; margin: 24px 0 0; }
+  .tui pre { margin: 0; padding: 12px; border: 1px solid #51576d; font: 13px/1.45 ui-monospace, monospace; }
+</style>
+</head>
+<body>
+<h1>Apropos</h1>
+<div class="surfaces">
+  <section aria-label="Apropos picker">
+    <h2>macOS and GTK · picker</h2>
+    <div class="picker">
+      <div class="prompt"><b>Apropos</b><span class="query">command</span></div>
+      <div class="group">Supported operations</div>
+      <div class="row selected"><span>Minga.Config.command/3</span><span class="chip">Config</span></div>
+      <div class="with-detail"><div class="row"><span>Minga.Extension.Editor.command/3</span><span class="chip">Extension</span></div><div class="detail">Restart Minga to install or change extension code</div></div>
+      <div class="row"><span>Minga.API.execute/2</span><span class="chip">Custom command</span></div>
+      <div class="group">Options</div>
+      <div class="row">formatter <kbd>nil</kbd></div>
+      <div class="group">Commands</div>
+      <div class="row">Describe command <kbd>SPC h c</kbd></div>
+      <div class="hints"><span><kbd>↩</kbd> describe</span><span><kbd>⌃J ⌃K</kbd> move</span><span><kbd>esc</kbd> close</span></div>
+    </div>
+    <h2 style="margin-top: 16px">Apropos · before typing</h2>
+    <div class="picker">
+      <div class="prompt"><b>Apropos</b><span class="query">Search by task, name, or key…</span></div>
+      <div class="group">Commands</div>
+      <div class="row selected">Find file <kbd>SPC f f</kbd></div>
+      <div class="row">Switch buffer <kbd>SPC b b</kbd></div>
+      <div class="row">Describe command <kbd>SPC h c</kbd></div>
+      <div class="hints"><span><kbd>↩</kbd> describe</span><span><kbd>⌃J ⌃K</kbd> move</span><span><kbd>esc</kbd> close</span></div>
+    </div>
+  </section>
+  <section aria-label="Read-only Help split">
+    <h2>Read-only Help split</h2>
+    <div class="help">
+      <pre><strong># Minga.Extension.Editor.command/3</strong>
+
+Supported macro for extensions.
+
+Restart Minga to install or change extension code
+
+Declares an editor command this extension provides.
+
+```elixir
+command :org_cycle_todo, "Cycle TODO keyword",
+  execute: {MingaOrg.Todo, :cycle},
+  requires_buffer: true
+```</pre>
+    </div>
+  </section>
+</div>
+<section class="tui" aria-label="Terminal picker">
+  <h2>Terminal · picker</h2>
+  <pre>Apropos  command
+Supported operations
+ Minga.Config.command/3                  Config
+ Minga.Extension.Editor.command/3       Extension  Restart Minga to install or change extension code.
+ Minga.API.execute/2                    Custom command
+Options
+ formatter                               nil
+Commands
+ Describe command                       SPC h c</pre>
+</section>
+</body>
+</html>

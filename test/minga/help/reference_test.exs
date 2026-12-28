@@ -21,21 +21,63 @@ defmodule Minga.Help.ReferenceTest do
     assert {:ok, ^content} = Reference.lookup(ref, "Minga.API.content/1")
     assert Enum.any?(content["spec"], &String.contains?(&1, "CommandInput.t()"))
     assert Enum.any?(content["spec"], &String.contains?(&1, "editor()"))
+    assert "buffer content" in content["search_shorthand"]
+    assert :not_found = Reference.lookup(ref, "buffer content")
 
     ids = Enum.map(Reference.entries(ref), & &1["id"])
     assert ids == Enum.sort(ids)
 
-    for entry <- Reference.entries(ref), id <- entry["aliases"] do
-      assert {:ok, ^entry} = Reference.lookup(ref, id)
+    origins = Enum.map(Reference.modules(), &inspect/1)
+
+    for entry <- Reference.entries(ref) do
+      assert entry["origin"] in origins
+      assert entry["context"] in ["config", "command", "extension"]
+      assert String.trim(entry["summary"]) != ""
+
+      for id <- [entry["id"] | entry["aliases"]] do
+        assert {:ok, ^entry} = Reference.lookup(ref, id)
+      end
     end
 
     assert {:ok, %{"id" => "Minga.Config.bind/4"}} = Reference.lookup(ref, "Minga.Config.bind/4")
     assert {:ok, %{"id" => "Minga.Config.bind/5"}} = Reference.lookup(ref, "Minga.Config.bind/5")
     assert :not_found = Reference.lookup(ref, "Minga.Config.register_command/3")
     assert :not_found = Reference.lookup(ref, "Minga.Config.__keymap_scope__/2")
+    assert :not_found = Reference.lookup(ref, "Minga.Extension.Editor.__before_compile__/1")
+    assert :not_found = Reference.lookup(ref, "Minga.Extension.Editor.keybind/5")
     assert :not_found = Reference.lookup(ref, "MingaEditor.PickerUI.open/2")
+    assert :not_found = Reference.lookup(ref, "MingaEditor.UI.Picker.Source.candidates/2")
     assert :not_found = Reference.lookup(ref, "ModuleWithNoSuchAtom.some_function/0")
     assert_raise ArgumentError, fn -> String.to_existing_atom("ModuleWithNoSuchAtom") end
+  end
+
+  test "publishes the shared extension declaration and the runtime picker with restart metadata" do
+    assert {:ok, reference} = Reference.load()
+
+    assert {:ok, %{"kind" => "macro", "context" => "extension"} = command} =
+             Reference.lookup(reference, "Minga.Extension.Editor.command/3")
+
+    assert command["origin"] == "Minga.Extension.Editor"
+    assert command["examples"]["declare_command"] =~ "execute: {MingaOrg.Todo, :cycle}"
+    assert command["markdown"] =~ "already admitted lazy extension"
+
+    assert {:ok, %{"kind" => "function", "context" => "extension"} = picker} =
+             Reference.lookup(reference, "MingaEditor.Extension.Picker.open/3")
+
+    assert picker["origin"] == "MingaEditor.Extension.Picker"
+    assert picker["markdown"] =~ "admitted extension editor callback"
+
+    assert picker["examples"]["pick_note_file"] =~
+             "@behaviour MingaEditor.Extension.Picker.Source"
+
+    assert picker["examples"]["pick_note_file"] =~ "EditorAPI.open_file(state, path)"
+
+    assert {:ok, config_command} = Reference.lookup(reference, "Minga.Config.command/3")
+    refute Map.has_key?(config_command, "prerequisite")
+
+    for entry <- [command, picker] do
+      assert entry["prerequisite"] == "Restart Minga to install or change extension code"
+    end
   end
 
   test "builds identical bytes and rejects ambiguous IDs, missing operations and a missing example" do
@@ -52,6 +94,11 @@ defmodule Minga.Help.ReferenceTest do
       [first | entries],
       List.update_at(entries, 0, &Map.update!(&1, "aliases", fn _ -> [first["id"]] end)),
       Enum.reject(entries, &(&1["id"] == "Minga.API.content/1")),
+      Enum.reject(entries, &(&1["id"] == "MingaEditor.Extension.Picker.open/3")),
+      Enum.map(entries, fn
+        %{"context" => "extension"} = entry -> Map.delete(entry, "prerequisite")
+        entry -> entry
+      end),
       Enum.map(entries, fn
         %{"id" => "Minga.Config.command/3"} = command -> %{command | "examples" => %{}}
         entry -> entry

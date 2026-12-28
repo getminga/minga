@@ -1,0 +1,62 @@
+[
+  {
+    "query": "How can a command in my Minga config read what’s in the active buffer, including edits I haven’t saved yet?",
+    "target": "Minga.API.content/1",
+    "rival": "Minga.API.open/2"
+  },
+  {
+    "query": "I’m writing a config command that checks the whole document. How do I get the text I’m currently editing before it’s written to disk?",
+    "target": "Minga.API.content/1",
+    "rival": "Minga.API.save/1"
+  },
+  {
+    "query": "How do I set up a shortcut in my Minga config that runs one of my custom commands?",
+    "target": "Minga.Config.bind/4",
+    "rival": "Minga.Config.command/3"
+  },
+  {
+    "query": "I have a command that already works. Where do I tell Minga to run it when I press a particular key combination?",
+    "target": "Minga.Config.bind/4",
+    "rival": "Minga.API.execute/2"
+  },
+  {
+    "query": "How can my code tell which line and column the cursor is on in the active editor?",
+    "target": "Minga.API.cursor/1",
+    "rival": "Minga.API.move_to/3"
+  },
+  {
+    "query": "I’m writing a command that depends on where I’m editing. How do I read the cursor’s location when the command runs?",
+    "target": "Minga.API.cursor/1",
+    "rival": "Minga.API.content/1"
+  },
+  {
+    "query": "How can I make a Minga command move the cursor straight to line 42?",
+    "target": "Minga.API.move_to/3",
+    "rival": "Minga.Config.command/3"
+  },
+  {
+    "query": "My extension has a line number from a search result. How do I send the editor to that line?",
+    "target": "Minga.API.move_to/3",
+    "rival": "Minga.API.line_count/1"
+  },
+  {
+    "query": "How do I register a command from my extension so that Minga users can run it?",
+    "target": "Minga.Extension.Editor.command/3",
+    "rival": "Minga.Config.command/3"
+  },
+  {
+    "query": "I’ve written a function in my extension. What do I add to expose it as an editor action?",
+    "target": "Minga.Extension.Editor.command/3",
+    "rival": "Minga.Config.command/3"
+  },
+  {
+    "query": "How can my extension show a menu of options and find out which one the user picked?",
+    "target": "MingaEditor.Extension.Picker.open/3",
+    "rival": "Minga.Extension.Editor.command/3"
+  },
+  {
+    "query": "I want my extension to offer a few templates, then use whichever template the user selects. How do I open that chooser?",
+    "target": "MingaEditor.Extension.Picker.open/3",
+    "rival": "Minga.Extension.Editor.command/3"
+  }
+]

@@ -1,0 +1,207 @@
+defmodule Minga.Help.SearchTest do
+  use ExUnit.Case, async: true
+
+  alias Minga.Help.Reference
+  alias Minga.Help.Reference.Builder
+  alias Minga.Help.Search
+
+  @content "Minga.API.content/1"
+  @config_command "Minga.Config.command/3"
+  @extension_command "Minga.Extension.Editor.command/3"
+  @extension_picker "MingaEditor.Extension.Picker.open/3"
+  @restart "Restart Minga to install or change extension code"
+
+  setup do
+    {:ok, reference} = Reference.load()
+    %{reference: reference}
+  end
+
+  test "an exact ID or default alias resolves to the same canonical entry", %{
+    reference: reference
+  } do
+    assert {:ok, entry} = Reference.lookup(reference, @content)
+    assert Search.query(reference, @content, 1) == {:entry, entry}
+    assert Search.query(reference, " Minga.API.content/0 ", 1) == {:entry, entry}
+
+    for operation <- Reference.entries(reference) do
+      for id <- [operation["id"] | operation["aliases"]] do
+        assert {:entry, ^operation} = Search.query(reference, id, 1)
+      end
+    end
+  end
+
+  test "misses stay within the supported reference", %{reference: reference} do
+    for query <- [
+          "",
+          "   ",
+          "what can I do",
+          "rotate an image ninety degrees",
+          "publish a list of election results",
+          "unsav",
+          "buf zzz",
+          "Minga.API.content/9",
+          "Minga.Config.register_command/3",
+          "MingaEditor.PickerUI.open/2",
+          "MingaEditor.UI.Picker.Source",
+          "Minga.Config.__keymap_scope__/2"
+        ] do
+      assert Search.query(reference, query, 3) == :not_found, query
+    end
+
+    assert Search.query({:error, :reference_unavailable}, "buffer content", 3) ==
+             {:error, :reference_unavailable}
+  end
+
+  test "retrieves documented operations by task and ordered symbol fragments", %{
+    reference: reference
+  } do
+    for {query, target} <- [
+          {"buf cont", @content},
+          {"buffer content", @content},
+          {"read unsaved text", @content},
+          {"make a new command", @config_command},
+          {"select results in an extension", @extension_picker},
+          {"jump to a line", "Minga.API.move_to/3"},
+          {"where is the cursor", "Minga.API.cursor/1"},
+          {"bind a key", "Minga.Config.bind/4"},
+          {"open a file", "Minga.API.open/2"}
+        ] do
+      assert {:matches, [%{"id" => ^target}]} = Search.query(reference, query, 1)
+    end
+
+    assert Reference.lookup(reference, "buffer content") == :not_found
+  end
+
+  test "an ambiguous name preserves both authoring contexts and the extension prerequisite", %{
+    reference: reference
+  } do
+    assert {:matches, hits} = Search.query(reference, "command", 3)
+    assert %{"context" => "config"} = Enum.find(hits, &(&1["id"] == @config_command))
+
+    assert %{"context" => "extension", "prerequisite" => @restart} =
+             Enum.find(hits, &(&1["id"] == @extension_command))
+
+    assert {:entry, %{"prerequisite" => @restart}} =
+             Search.query(reference, @extension_picker, 1)
+  end
+
+  test "explicit config and same-session requests exclude extension-only choices", %{
+    reference: reference
+  } do
+    for query <- [
+          "create a config command",
+          "add a command without restarting Minga",
+          "register an extension command without restart"
+        ] do
+      assert {:matches, [%{"id" => @config_command} | _] = hits} =
+               Search.query(reference, query, 10)
+
+      refute Enum.any?(hits, &(&1["context"] == "extension"))
+    end
+  end
+
+  test "a request to publish a navigable config list reports the unsupported step", %{
+    reference: reference
+  } do
+    for query <- [
+          "publish a navigable list of results from an ordinary config command",
+          "show findings from a config command and jump to each result"
+        ] do
+      assert {:unsupported, message} = Search.query(reference, query, 3)
+      assert message == "Config commands cannot publish navigable results yet."
+    end
+  end
+
+  test "independent questions rank their targets in the first three and ahead of their rivals", %{
+    reference: reference
+  } do
+    fixture = Path.expand("../../fixtures/help/intent_queries.json", __DIR__)
+    questions = fixture |> File.read!() |> JSON.decode!()
+    assert Enum.count_until(questions, 13) == 12
+    limit = reference |> Reference.entries() |> length()
+
+    for %{"query" => query, "target" => target, "rival" => rival} <- questions do
+      assert {:ok, _} = Reference.lookup(reference, rival)
+      assert {:matches, hits} = Search.query(reference, query, limit), query
+      ids = Enum.map(hits, & &1["id"])
+
+      assert target in Enum.take(ids, 3), "#{query} returned #{inspect(ids)}"
+
+      assert Enum.find_index(ids, &(&1 == target)) <
+               (Enum.find_index(ids, &(&1 == rival)) || limit),
+             "#{query} returned #{inspect(ids)}"
+
+      assert Enum.uniq(ids) == ids
+      assert {:matches, Enum.take(hits, 3)} == Search.query(reference, query, 3)
+
+      for entry <- hits do
+        assert {:ok, ^entry} = Reference.lookup(reference, entry["id"])
+        assert entry["context"] != ""
+        assert entry["summary"] != ""
+        assert entry["origin"] != ""
+      end
+    end
+  end
+
+  test "fresh wording still finds shortcuts, line destinations and extension choices", %{
+    reference: reference
+  } do
+    for {query, target} <- [
+          {"I can run `toggle-sidebar` by name. How do I make Ctrl+B run it too?",
+           "Minga.Config.bind/4"},
+          {"I know the problem is on line 187 of this file. What’s the quickest way to get there?",
+           "Minga.API.move_to/3"},
+          {"My extension found several matching notes. How do I let the user pick which one to open?",
+           @extension_picker}
+        ] do
+      assert {:matches, [%{"id" => ^target} | _]} = Search.query(reference, query, 5)
+    end
+
+    assert {:matches, [%{"id" => @config_command} | _] = hits} =
+             Search.query(
+               reference,
+               "Can I define a new command while Minga is open and start using it right away?",
+               5
+             )
+
+    refute Enum.any?(hits, &(&1["context"] == "extension"))
+  end
+
+  test "stable IDs break ties and prose fragments cannot cross fields" do
+    version = to_string(Application.spec(:minga, :vsn))
+    payload = Application.app_dir(:minga, "ebin") |> Builder.build!(version) |> JSON.decode!()
+
+    add = fn name, description ->
+      %{
+        "id" => "Minga.API.#{name}/0",
+        "aliases" => [],
+        "kind" => "function",
+        "context" => "command",
+        "signature" => ["Minga.API.#{name}()"],
+        "spec" => [],
+        "summary" => description,
+        "markdown" => description <> "\n\n## Properties\n\nShows a cyan capsule.",
+        "origin" => "Minga.API",
+        "examples" => %{},
+        "search_phrases" => ["inspect bookmark"],
+        "search_shorthand" => []
+      }
+    end
+
+    entries =
+      [
+        add.("pin_zeta", "Inspect a stored bookmark."),
+        add.("pin_alpha", "Inspect a stored bookmark.") | payload["entries"]
+      ]
+      |> Enum.sort_by(& &1["id"])
+
+    assert {:ok, reference} =
+             Reference.validate(%{payload | "entries" => entries}, version, payload["modules"])
+
+    assert {:matches, [first, second]} = Search.query(reference, "inspect a bookmark", 2)
+    assert first["id"] == "Minga.API.pin_alpha/0"
+    assert second["id"] == "Minga.API.pin_zeta/0"
+    assert Search.query(reference, "sto cap", 3) == :not_found
+    assert Search.query(reference, "cyan capsule", 3) == :not_found
+  end
+end

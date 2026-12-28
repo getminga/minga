@@ -39,36 +39,58 @@ defmodule Minga.Help.Reference.Builder do
     {:function, :wrap_with_advice, 2} => "Composes the editor's command dispatch chain"
   }
 
+  @editor_exclusions %{
+    {:macro, :__before_compile__, 1} => "Emits the extension manifest's schema exports",
+    {:macro, :__using__, 1} => "Imports the editor extension DSL and declares the behaviour",
+    {:macro, :capability, 2} => "Declares an extension capability without adding a command",
+    {:macro, :editor_event_handler, 3} => "Declares an extension event handler",
+    {:macro, :keybind, 4} => "Declares an extension binding",
+    {:macro, :keybind, 5} => "Declares a filetype-scoped extension binding",
+    {:macro, :load_policy, 1} => "Sets when an admitted extension starts",
+    {:macro, :modeline_segment, 3} => "Declares an extension modeline segment"
+  }
+
   @doc "Builds the versioned Help reference from the original application BEAM files."
   @spec build!(Path.t(), String.t()) :: binary()
   def build!(ebin, version) when is_binary(version) do
-    entries =
-      Reference.modules()
-      |> Enum.flat_map(fn module ->
-        path = Path.join(ebin, "#{module}.beam")
-        exclusions = if module == Minga.Config, do: @config_exclusions, else: %{}
-        entries!(path, exclusions)
-      end)
-      |> Enum.sort_by(& &1["id"])
-
     case Reference.module_digests(ebin) do
       {:ok, digests} ->
-        payload = %{
-          "format_version" => Reference.format_version(),
-          "app_version" => version,
-          "entries" => entries,
-          "modules" => digests
-        }
+        payload = payload!(ebin, version, digests)
 
-        case Reference.validate(payload, version, digests) do
-          {:ok, _reference} -> JSON.encode!(payload)
-          {:error, _reason} -> raise ArgumentError, "invalid or incomplete Help reference"
+        if Reference.valid_payload?(payload, version, digests) do
+          JSON.encode!(payload)
+        else
+          raise ArgumentError, "invalid or incomplete Help reference"
         end
 
       {:error, _reason} ->
         raise ArgumentError, "missing contributing Help BEAM files in #{ebin}"
     end
   end
+
+  @doc false
+  @spec payload!(Path.t(), String.t(), [map()]) :: map()
+  def payload!(ebin, version, digests) do
+    entries =
+      Reference.modules()
+      |> Enum.flat_map(fn module ->
+        path = Path.join(ebin, "#{module}.beam")
+        entries!(path, exclusions(module))
+      end)
+      |> Enum.sort_by(& &1["id"])
+
+    %{
+      "format_version" => Reference.format_version(),
+      "app_version" => version,
+      "entries" => entries,
+      "modules" => digests
+    }
+  end
+
+  @spec exclusions(module()) :: exclusions()
+  defp exclusions(Minga.Config), do: @config_exclusions
+  defp exclusions(Minga.Extension.Editor), do: @editor_exclusions
+  defp exclusions(_module), do: %{}
 
   @doc "Inventories one original BEAM and builds its declared supported entries."
   @spec entries!(Path.t(), exclusions()) :: [Reference.entry()]
@@ -153,7 +175,7 @@ defmodule Minga.Help.Reference.Builder do
       {:error, true} ->
         []
 
-      {{:ok, context}, false} when context in [:config, :command] ->
+      {{:ok, context}, false} when context in [:config, :command, :extension] ->
         [supported_entry(module, doc, specs, context)]
 
       {:error, false} ->
@@ -164,8 +186,12 @@ defmodule Minga.Help.Reference.Builder do
     end
   end
 
-  @spec supported_entry(module(), Docs.doc_entry(), [Docs.spec_entry()], :config | :command) ::
-          Reference.entry()
+  @spec supported_entry(
+          module(),
+          Docs.doc_entry(),
+          [Docs.spec_entry()],
+          :config | :command | :extension
+        ) :: Reference.entry()
   defp supported_entry(
          module,
          {{kind, name, _arity} = key, _, signatures, docs, metadata} = doc,
@@ -193,12 +219,20 @@ defmodule Minga.Help.Reference.Builder do
         "markdown" => markdown,
         "origin" => origin,
         "examples" => examples!(markdown, Map.get(metadata, :minga_examples, [])),
-        "search_phrases" => Map.get(metadata, :minga_search, [])
+        "search_phrases" => Map.get(metadata, :minga_search, []),
+        "search_shorthand" => Map.get(metadata, :minga_search_shorthand, [])
       }
+      |> add_prerequisite(context)
     else
       _unavailable -> raise ArgumentError, "supported Help export #{id(module, key)} needs docs"
     end
   end
+
+  @spec add_prerequisite(Reference.entry(), :config | :command | :extension) :: Reference.entry()
+  defp add_prerequisite(entry, :extension),
+    do: Map.put(entry, "prerequisite", Reference.extension_prerequisite())
+
+  defp add_prerequisite(entry, _context), do: entry
 
   @spec examples!(String.t(), [{atom(), String.t()}]) :: %{String.t() => String.t()}
   defp examples!(markdown, examples) do

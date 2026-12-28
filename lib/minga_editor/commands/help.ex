@@ -46,7 +46,7 @@ defmodule MingaEditor.Commands.Help do
   command(:indent_picker, "Open indent settings picker", requires_buffer: false)
   command(:describe_lossage, "Show keystroke history", requires_buffer: false)
   command(:describe_function, "Describe function", requires_buffer: false)
-  command(:apropos, "Search commands and options", requires_buffer: false)
+  command(:apropos, "Search commands, options, and supported operations", requires_buffer: false)
 
   @spec execute(state(), Mode.command()) :: state()
   def execute(state, {:describe_key_result, key_str, command, description}) do

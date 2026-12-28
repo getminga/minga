@@ -59,20 +59,23 @@ defmodule Minga.Help.Docs do
 
   @doc "Formats one canonical entry from the supported reference as markdown."
   @spec format_reference(Reference.entry()) :: String.t()
-  def format_reference(%{
-        "id" => id,
-        "kind" => kind,
-        "context" => context,
-        "aliases" => aliases,
-        "signature" => signatures,
-        "spec" => specs,
-        "markdown" => markdown
-      }) do
+  def format_reference(
+        %{
+          "id" => id,
+          "kind" => kind,
+          "context" => context,
+          "aliases" => aliases,
+          "signature" => signatures,
+          "spec" => specs,
+          "markdown" => markdown
+        } = entry
+      ) do
     aliases = Enum.map_join(aliases, ", ", &"`#{&1}`")
 
     [
       "# #{id}",
       reference_context(kind, context),
+      entry["prerequisite"],
       if(aliases != "", do: "Also available as #{aliases}."),
       fenced_elixir(signatures),
       if(specs != [], do: fenced_elixir(specs)),
@@ -88,6 +91,8 @@ defmodule Minga.Help.Docs do
 
   defp reference_context(kind, "command"),
     do: "Supported #{kind} for custom commands."
+
+  defp reference_context(kind, "extension"), do: "Supported #{kind} for extensions."
 
   defp reference_context(kind, _context), do: "Supported #{kind}."
 

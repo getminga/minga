@@ -10,6 +10,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
   alias Minga.Test.Storyboard.Model
 
   @command_id "Minga.Config.command/3"
+  @extension_command_id "Minga.Extension.Editor.command/3"
+  @restart_prerequisite "Restart Minga to install or change extension code"
 
   @doc "Every `settings` entry."
   @spec entries() :: [Entry.t()]
@@ -20,6 +22,13 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
       {:gui_action, {:which_key_press, "SPC", ?h, 0}},
       {:gui_action, {:which_key_press, "SPC h", ?f, 0}}
     ]
+
+    apropos_clicks =
+      List.replace_at(
+        describe_function_clicks,
+        -1,
+        {:gui_action, {:which_key_press, "SPC h", ?a, 0}}
+      )
 
     [
       Entry.built("settings.describe_function",
@@ -62,6 +71,59 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
             assert model.help_text =~ "Minga.API.message(\"No active buffer\")"
             model
           end)
+        ]
+      ),
+      Entry.built("settings.command_help",
+        reach: "1 SPC h a command",
+        click_reach: apropos_clicks,
+        recognize: &(Model.open?(&1, :picker) and &1.picker_title == "Apropos"),
+        checks: [
+          Check.new(
+            "operation rows identify the different authoring contexts and restart prerequisite",
+            fn model ->
+              assert %{items: [config, extension | _], row_layout: :inline} = model.ui.picker
+
+              assert %{
+                       label: @command_id,
+                       group: "Supported operations",
+                       status: "Config",
+                       description: ""
+                     } =
+                       config
+
+              assert %{
+                       label: @extension_command_id,
+                       group: "Supported operations",
+                       status: "Extension"
+                     } = extension
+
+              assert extension.description =~ @restart_prerequisite
+              model
+            end
+          )
+        ]
+      ),
+      Entry.built("settings.extension_command_reference",
+        reach: "1 SPC h a #{@extension_command_id} ↩",
+        click_reach: describe_function_clicks ++ [{:picker_item, @extension_command_id}],
+        recognize: fn
+          %Model{help_text: "# " <> @extension_command_id <> "\n" <> _rest} -> true
+          _model -> false
+        end,
+        checks: [
+          Check.new(
+            "Help describes the extension command and gives the restart prerequisite",
+            fn model ->
+              assert Enum.any?(
+                       Model.modeline_segments(model),
+                       &(&1.id == :filename and &1.text == "*Help* [RO]")
+                     )
+
+              assert model.help_text =~ @restart_prerequisite
+              assert model.help_text =~ "execute:"
+              model
+            end
+          )
         ]
       ),
       Entry.built("settings.extensions",

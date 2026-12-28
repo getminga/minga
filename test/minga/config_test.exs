@@ -41,10 +41,12 @@ defmodule Minga.ConfigTest do
     end
 
     PopupRegistry.init()
+    previous_popup_rules = PopupRegistry.list()
     PopupRegistry.clear()
 
     on_exit(fn ->
       PopupRegistry.clear()
+      Enum.each(previous_popup_rules, &PopupRegistry.register/1)
 
       for mod <- [Hooks] do
         try do
@@ -255,6 +257,7 @@ defmodule Minga.ConfigTest do
     tmp_dir: dir
   } do
     alias Minga.Help.Reference
+    alias Minga.Help.Search
 
     version = to_string(Application.spec(:minga, :vsn))
     original_ebin = Application.app_dir(:minga, "ebin")
@@ -263,7 +266,7 @@ defmodule Minga.ConfigTest do
     File.mkdir_p!(ebin)
     File.mkdir_p!(Path.join(app_dir, "priv"))
 
-    for module <- [Reference | Reference.modules()] do
+    for module <- [Reference, Search, Search.Index | Reference.modules()] do
       filename = "#{module}.beam"
       original = File.read!(Path.join(original_ebin, filename))
       {:ok, {^module, stripped}} = :beam_lib.strip(original)
@@ -279,6 +282,7 @@ defmodule Minga.ConfigTest do
 
     probe = ~S"""
     alias Minga.Help.Reference
+    alias Minga.Help.Search
     :ok = Application.load(:minga)
     {:error, :chunk_not_found} = Code.fetch_docs(Minga.Config)
 
@@ -287,6 +291,7 @@ defmodule Minga.ConfigTest do
         {:ok, %{"kind" => "macro"}} = Reference.lookup(reference, "Minga.Config.command/3")
         {:ok, content} = Reference.lookup(reference, "Minga.API.content/0")
         {:ok, ^content} = Reference.lookup(reference, "Minga.API.content/1")
+        {:matches, [^content]} = Search.query(reference, "read unsaved text", 1)
         IO.puts("reference loaded")
 
       {:error, :reference_unavailable} ->

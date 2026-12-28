@@ -22,6 +22,8 @@ defmodule MingaEditor.UI.Picker do
 
   Items may carry a `group` (see `MingaEditor.UI.Picker.Item`), which frontends draw as a section header. The filtered list always keeps the items of one group next to each other, so each group has exactly one header. With an empty query the source order is kept, so a source lists its groups in the order it wants. With a query, the group that holds the best match comes first and items within a group stay in score order; the first row is still the best match. A group without a matching item drops out with its header. A group's subgroups (`Item.subgroup`) are kept together inside it the same way. Items without a group count as one more group. Pickers without groups are unaffected.
 
+  Apropos puts the installed reference's ranked operations before fuzzy command and option results. Typing an explicit command such as `:save` gives that editor command priority over inferred results. The complete order is available for navigation, counts and activation offers.
+
   ## Usage
 
       alias MingaEditor.UI.Picker.Item
@@ -48,10 +50,15 @@ defmodule MingaEditor.UI.Picker do
             match_count: 0,
             max_visible: 10,
             results: :bounded,
+            search_mode: :fuzzy,
+            query_notice: nil,
             title: "",
             empty: nil
 
   alias Minga.Core.SelectionWindow
+  alias Minga.Help.Reference
+  alias Minga.Help.Search
+  alias MingaEditor.UI.Picker.AproposSource
   alias MingaEditor.UI.Picker.Candidate
   alias MingaEditor.UI.Picker.Empty
   alias MingaEditor.UI.Picker.Item
@@ -64,6 +71,9 @@ defmodule MingaEditor.UI.Picker do
   @typedoc "A picker item struct."
   @type item :: Item.t()
 
+  @typedoc "How the picker obtains its query results."
+  @type search_mode :: :fuzzy | {:apropos, Reference.t() | {:error, :reference_unavailable}}
+
   @typedoc "Picker state and its bounded navigation results."
   @type t :: %__MODULE__{
           items: [Item.t()],
@@ -75,12 +85,17 @@ defmodule MingaEditor.UI.Picker do
           match_count: non_neg_integer(),
           max_visible: pos_integer(),
           results: :bounded | :all,
+          search_mode: search_mode(),
+          query_notice: String.t() | nil,
           title: String.t(),
           empty: Empty.t() | nil
         }
 
   @type option ::
-          {:title, String.t()} | {:max_visible, pos_integer()} | {:results, :bounded | :all}
+          {:title, String.t()}
+          | {:max_visible, pos_integer()}
+          | {:results, :bounded | :all}
+          | {:search_mode, search_mode()}
 
   # ── Constructor ──────────────────────────────────────────────────────────────
 
@@ -96,6 +111,7 @@ defmodule MingaEditor.UI.Picker do
       title: title,
       max_visible: max_visible,
       results: Keyword.get(opts, :results, :bounded),
+      search_mode: Keyword.get(opts, :search_mode, :fuzzy),
       filtered: items,
       query: "",
       match_query: "",
@@ -170,7 +186,9 @@ defmodule MingaEditor.UI.Picker do
   @spec filter_with_match_query(t(), String.t(), String.t()) :: t()
   def filter_with_match_query(%__MODULE__{} = picker, query, match_query)
       when is_binary(query) and is_binary(match_query) do
-    refilter(%{picker | query: query, match_query: match_query})
+    %{picker | query: query, match_query: match_query}
+    |> refilter()
+    |> select_new_apropos_result(picker.match_query)
   end
 
   @doc "Completes the query with the selected suggestion, without activating it."
@@ -415,9 +433,13 @@ defmodule MingaEditor.UI.Picker do
   # Empty query: no scoring, just present the leading slice of the (already
   # source-ordered) items, bounded so huge sources don't materialize every item.
   @spec refilter(t()) :: t()
-  defp refilter(%__MODULE__{} = picker), do: filter_results(%{picker | empty: nil})
+  defp refilter(%__MODULE__{} = picker),
+    do: filter_results(%{picker | empty: nil, query_notice: nil})
 
   @spec filter_results(t()) :: t()
+  defp filter_results(%__MODULE__{search_mode: {:apropos, reference}} = picker) do
+    filter_apropos(picker, reference, split_query(picker.match_query))
+  end
 
   defp filter_results(%__MODULE__{items: items, match_query: ""} = picker) do
     unscored_results(picker, items)
@@ -444,6 +466,92 @@ defmodule MingaEditor.UI.Picker do
         }
     end
   end
+
+  @spec filter_apropos(t(), Reference.t() | {:error, :reference_unavailable}, [String.t()]) :: t()
+  defp filter_apropos(picker, _reference, []),
+    do: apropos_results(picker, keep_groups_together(picker.items))
+
+  defp filter_apropos(picker, reference, segments) do
+    query = String.trim(picker.match_query)
+    legacy = apropos_legacy_matches(picker, segments)
+    explicit = explicit_apropos_matches(legacy, query)
+
+    case Search.query(reference, query, max(length(picker.items), 1)) do
+      {:entry, entry} ->
+        apropos_results(picker, AproposSource.reference_items([entry]) ++ legacy)
+
+      {:matches, entries} ->
+        supported = AproposSource.reference_items(entries)
+        filtered = if explicit, do: explicit ++ supported, else: supported ++ legacy
+        apropos_results(picker, filtered)
+
+      {:unsupported, reason} when is_nil(explicit) ->
+        %{picker | query_notice: reason}
+        |> apropos_results(legacy)
+        |> offer_empty(%Empty{title: "No supported operation", why: reason, rows: []})
+
+      _miss ->
+        apropos_results(picker, explicit || legacy)
+    end
+  end
+
+  @spec explicit_apropos_matches([Item.t()], String.t()) :: [Item.t()] | nil
+  defp explicit_apropos_matches(legacy, ":" <> _name = query) do
+    case Enum.split_while(legacy, &(not explicit_apropos_command?(&1, query))) do
+      {before, [command | rest]} -> keep_groups_together([command | before ++ rest])
+      {_, []} -> nil
+    end
+  end
+
+  defp explicit_apropos_matches(_legacy, _query), do: nil
+
+  @spec explicit_apropos_command?(Item.t(), String.t()) :: boolean()
+  defp explicit_apropos_command?(%Item{id: {:command, name}}, ":" <> query) when is_atom(name),
+    do: Atom.to_string(name) == query
+
+  defp explicit_apropos_command?(_item, _query), do: false
+
+  @spec apropos_legacy_matches(t(), [String.t()]) :: [Item.t()]
+  defp apropos_legacy_matches(picker, segments) do
+    picker.candidates
+    |> Enum.reject(&match?({:reference, _id}, &1.item.id))
+    |> Scorer.all_matches(segments)
+    |> Enum.map(& &1.item)
+    |> keep_groups_together()
+  end
+
+  @spec apropos_results(t(), [Item.t()]) :: t()
+  defp apropos_results(picker, items) do
+    filtered =
+      items
+      |> Enum.uniq_by(& &1.id)
+      |> Enum.map(&AproposSource.display_row(&1, picker.match_query))
+
+    count = length(filtered)
+
+    %{
+      picker
+      | filtered: filtered,
+        match_count: count,
+        selected: clamp_selection(picker.selected, count)
+    }
+  end
+
+  # The native offer follows the selection, so start a new query at its first operation or explicit command.
+  @spec select_new_apropos_result(t(), String.t()) :: t()
+  defp select_new_apropos_result(
+         %__MODULE__{search_mode: {:apropos, _}, filtered: [first | _]} = picker,
+         previous_query
+       ) do
+    query = String.trim(picker.match_query)
+    preferred? = match?({:reference, _}, first.id) or explicit_apropos_command?(first, query)
+
+    if preferred? and query != "" and query != String.trim(previous_query),
+      do: %{picker | selected: 0},
+      else: picker
+  end
+
+  defp select_new_apropos_result(picker, _previous_query), do: picker
 
   # Moves every item next to the first item of its group, keeping the groups in order of first
   # appearance and the items of a group in their current (source or score) order. Lists without any

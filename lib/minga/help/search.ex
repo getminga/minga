@@ -1,0 +1,265 @@
+defmodule Minga.Help.Search do
+  @moduledoc """
+  Exact and task-based retrieval over the installed supported Help reference.
+
+  Search uses only the index built when the reference loads. IDs and callable aliases are resolved verbatim before task matching.
+  """
+
+  alias Minga.Help.Reference
+  alias Minga.Help.Search.Index
+
+  @type result ::
+          {:entry, Reference.entry()}
+          | {:matches, [Reference.entry()]}
+          | {:unsupported, String.t()}
+          | {:error, :reference_unavailable}
+          | :not_found
+
+  @typep context :: :either | :config | :extension
+  @typep query_terms :: %{
+           ordered: [String.t()],
+           terms: MapSet.t(String.t()),
+           fragments: [String.t()],
+           context: context()
+         }
+  @typep rank ::
+           {integer(), integer(), integer(), integer(), integer(), integer(), integer(),
+            integer(), String.t()}
+
+  @unsupported "Config commands cannot publish navigable results yet."
+
+  @doc """
+  Finds an exact supported operation or the best supported matches up to the requested limit.
+
+  A qualified name that misses exact lookup stays a miss. Task queries cannot fall through to the general Elixir symbol browser.
+  """
+  @spec query(Reference.t() | {:error, :reference_unavailable}, String.t(), pos_integer()) ::
+          result()
+  def query({:error, :reference_unavailable} = error, _text, _limit), do: error
+
+  def query(reference, text, limit) when is_binary(text) and is_integer(limit) and limit > 0 do
+    text = String.trim(text)
+
+    case Reference.lookup(reference, text) do
+      {:ok, entry} -> {:entry, entry}
+      :not_found -> search_intent(reference, text, limit)
+    end
+  end
+
+  @spec search_intent(Reference.t(), String.t(), pos_integer()) :: result()
+  defp search_intent(reference, text, limit) do
+    words = Index.words(text)
+    context = authoring_context(words)
+    terms = task_terms(words, text)
+
+    cond do
+      terms == [] or qualified_name?(text) ->
+        :not_found
+
+      context != :extension and requests_publication?(words) ->
+        publication_result(context, words)
+
+      true ->
+        query = %{
+          ordered: terms,
+          terms: MapSet.new(terms),
+          fragments: fragments(words),
+          context: context
+        }
+
+        reference |> Reference.search_entries() |> best_entries(query, limit)
+    end
+  end
+
+  @spec task_terms([String.t()], String.t()) :: [String.t()]
+  defp task_terms(words, text) do
+    terms = Index.terms(words)
+
+    cond do
+      Enum.any?(terms, &(&1 in ["command", "run"])) and shortcut?(words, text) ->
+        Enum.uniq(["bind", "key" | terms])
+
+      "line" in terms and "send" in terms and "message" not in terms ->
+        Enum.map(terms, &if(&1 == "send", do: "move", else: &1))
+
+      destination?(words) and numbered_line?(text) ->
+        Enum.uniq(["move" | terms])
+
+      true ->
+        terms
+    end
+  end
+
+  @spec shortcut?([String.t()], String.t()) :: boolean()
+  defp shortcut?(words, text) do
+    "shortcut" in words or "shortcuts" in words or ("press" in words and "key" in words) or
+      Regex.match?(~r/\b(?:ctrl|control|cmd|alt|option|shift|super|meta)[+-][[:alnum:]]/i, text)
+  end
+
+  @spec destination?([String.t()]) :: boolean()
+  defp destination?(words) do
+    "there" in words and Enum.any?(words, &(&1 in ["get", "go", "jump", "move", "navigate"]))
+  end
+
+  @spec numbered_line?(String.t()) :: boolean()
+  defp numbered_line?(text), do: Regex.match?(~r/\bline\s+\d+\b/i, text)
+
+  @spec qualified_name?(String.t()) :: boolean()
+  defp qualified_name?(text) do
+    Regex.match?(~r/\A(?:[\p{L}_][\p{L}\p{N}_]*\.)+[\p{L}_][\p{L}\p{N}_!?]*(?:\/\d+)?\z/u, text)
+  end
+
+  @spec authoring_context([String.t()]) :: context()
+  defp authoring_context(words) do
+    cond do
+      Enum.any?(words, &(&1 in ["config", "configuration"])) or same_session?(words) ->
+        :config
+
+      Enum.any?(words, &(&1 in ["extension", "extensions"])) ->
+        :extension
+
+      true ->
+        :either
+    end
+  end
+
+  @spec same_session?([String.t()]) :: boolean()
+  defp same_session?(words) do
+    phrases = [
+      ["same", "session"],
+      ["without", "restart"],
+      ["without", "restarting"],
+      ["without", "a", "restart"],
+      ["no", "restart"],
+      ["without", "a", "relaunch"]
+    ]
+
+    open_editor? =
+      "while" in words and Enum.any?(words, &(&1 in ["minga", "editor"])) and
+        Enum.any?(
+          [["is", "open"], ["is", "running"], ["stays", "open"]],
+          &mentions_phrase?(words, &1)
+        )
+
+    open_editor? or Enum.any?(phrases, &mentions_phrase?(words, &1))
+  end
+
+  @spec mentions_phrase?([String.t()], [String.t()]) :: boolean()
+  defp mentions_phrase?(words, phrase) do
+    words |> Enum.chunk_every(length(phrase), 1, :discard) |> Enum.member?(phrase)
+  end
+
+  @spec requests_publication?([String.t()]) :: boolean()
+  defp requests_publication?(words) do
+    result_words? = Enum.any?(words, &(&1 in ~w(finding findings list locations result results)))
+    publication? = Enum.any?(words, &(&1 in ~w(publish publishes publishing navigable jumpable)))
+    visit_each? = "each" in words and Enum.any?(words, &(&1 in ~w(jump go navigate visit)))
+
+    quickfix? =
+      "quickfix" in words and
+        Enum.any?(words, &(&1 in ~w(add fill populate publish put send write)))
+
+    quickfix? or (result_words? and (publication? or visit_each?))
+  end
+
+  @spec publication_result(context(), [String.t()]) :: {:unsupported, String.t()} | :not_found
+  defp publication_result(context, words) do
+    if context == :config or Enum.any?(words, &(&1 in ~w(minga editor command quickfix))) do
+      {:unsupported, @unsupported}
+    else
+      :not_found
+    end
+  end
+
+  @spec fragments([String.t()]) :: [String.t()]
+  defp fragments(words) do
+    if Enum.count_until(words, 4) <= 3 and Enum.all?(words, &(String.length(&1) in 2..12)),
+      do: words,
+      else: []
+  end
+
+  @spec best_entries([Index.document()], query_terms(), pos_integer()) :: result()
+  defp best_entries(documents, query, limit) do
+    documents
+    |> Enum.reduce(:gb_sets.empty(), fn document, kept ->
+      case rank(document, query) do
+        :miss -> kept
+        rank -> keep_best(kept, {rank, document.entry}, limit)
+      end
+    end)
+    |> :gb_sets.to_list()
+    |> case do
+      [] -> :not_found
+      matches -> {:matches, Enum.map(matches, &elem(&1, 1))}
+    end
+  end
+
+  @spec keep_best(:gb_sets.set(), {rank(), Reference.entry()}, pos_integer()) :: :gb_sets.set()
+  defp keep_best(kept, match, limit) do
+    kept = :gb_sets.add(match, kept)
+
+    if :gb_sets.size(kept) > limit do
+      {_worst, kept} = :gb_sets.take_largest(kept)
+      kept
+    else
+      kept
+    end
+  end
+
+  @spec rank(Index.document(), query_terms()) :: rank() | :miss
+  defp rank(%{entry: %{"context" => "extension"}}, %{context: :config}), do: :miss
+
+  defp rank(document, query) do
+    name = overlap(document.name, query.terms)
+    intent = overlap(document.intent, query.terms)
+    heading = overlap(document.heading, query.terms)
+    summary = overlap(document.summary, query.terms)
+    body = overlap(document.body, query.terms)
+
+    strong_fields = [document.name, document.intent, document.summary]
+    coverage = covered_terms(query.terms, strong_fields)
+    outside_body = covered_terms(query.terms, [document.heading | strong_fields])
+    phrase = if query.ordered in document.phrases, do: 1, else: 0
+    affinity = context_affinity(query.context, document.entry["context"], name)
+    fragment = if matches_fragment?(document.symbols, query.fragments), do: 1, else: 0
+
+    if outside_body >= min(2, MapSet.size(query.terms)) or fragment == 1 do
+      {-phrase, -max(coverage, fragment), -affinity, -name, -intent, -heading, -summary, -body,
+       document.entry["id"]}
+    else
+      :miss
+    end
+  end
+
+  @spec covered_terms(MapSet.t(String.t()), [MapSet.t(String.t())]) :: non_neg_integer()
+  defp covered_terms(terms, fields) do
+    Enum.count(terms, fn word -> Enum.any?(fields, &MapSet.member?(&1, word)) end)
+  end
+
+  @spec context_affinity(context(), String.t(), non_neg_integer()) :: 0 | 1
+  defp context_affinity(:extension, "extension", _name), do: 1
+  defp context_affinity(:config, "config", _name), do: 1
+  defp context_affinity(:either, "config", name) when name > 0, do: 1
+  defp context_affinity(_, _, _), do: 0
+
+  @spec overlap(MapSet.t(String.t()), MapSet.t(String.t())) :: non_neg_integer()
+  defp overlap(field, terms), do: Enum.count(terms, &MapSet.member?(field, &1))
+
+  @spec matches_fragment?([[String.t()]], [String.t()]) :: boolean()
+  defp matches_fragment?(_symbols, []), do: false
+
+  defp matches_fragment?(symbols, fragments) do
+    Enum.any?(symbols, &contains_fragment?(&1, fragments))
+  end
+
+  @spec contains_fragment?([String.t()], [String.t()]) :: boolean()
+  defp contains_fragment?(symbol, fragments) do
+    symbol
+    |> Enum.chunk_every(length(fragments), 1, :discard)
+    |> Enum.any?(fn tokens ->
+      Enum.zip_reduce(tokens, fragments, true, fn token, fragment, matches? ->
+        matches? and String.starts_with?(token, fragment)
+      end)
+    end)
+  end
+end

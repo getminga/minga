@@ -108,24 +108,22 @@ defmodule Minga.Extension.Editor do
   @doc """
   Declares an editor command this extension provides.
 
-  Accumulated at compile time and exposed via `__command_schema__/0`.
-  The framework auto-registers these commands when the extension loads.
+  In your extension module, add `use Minga.Extension.Editor` to import the macro. The framework registers declared commands when the extension loads. Minga can start an already admitted lazy extension in the current session using the code admitted at startup.
 
-  ## Options
+  The required `:execute` option takes a `{module, function}` pair. The function receives editor state and returns the updated state. Set `requires_buffer: true` to skip the command if no buffer is active. The default is `false`.
 
-  - `:execute` (required) -- `{Module, :function}` MFA tuple. The function receives editor state and returns new state.
-  - `:requires_buffer` -- when `true`, command is skipped if no buffer is active (default: `false`)
+  ## Declare an extension command
 
-  ## Examples
-
-      command :org_cycle_todo, "Cycle TODO keyword",
-        execute: {MingaOrg.Todo, :cycle},
-        requires_buffer: true
-
-      command :org_toggle_checkbox, "Toggle checkbox",
-        execute: {MingaOrg.Checkbox, :toggle},
-        requires_buffer: true
+  ```elixir
+  command :org_cycle_todo, "Cycle TODO keyword",
+    execute: {MingaOrg.Todo, :cycle},
+    requires_buffer: true
+  ```
   """
+  @doc minga_help: :extension,
+       minga_search: ["add an editor action in an extension", "register an extension command"],
+       minga_examples: [declare_command: "Declare an extension command"]
+  @spec command(Macro.t(), Macro.t(), Macro.t()) :: Macro.t()
   # This compatibility DSL mirrors Minga.Extension while keeping editor-only imports explicit.
   # ex_dna:disable-for-next-line
   defmacro command(name, description, opts) do

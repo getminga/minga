@@ -6,8 +6,19 @@ defmodule Minga.Help.Reference do
   Default arities resolve to the same entry as their full definition.
   """
 
-  @modules [Minga.API, Minga.Config]
-  @format_version 1
+  alias Minga.Help.Search.Index
+
+  # These names identify contributing BEAMs. Loading the reference never calls those modules.
+  @sources [
+    {"Minga.API", "command"},
+    {"Minga.Config", "config"},
+    {"Minga.Extension.Editor", "extension"},
+    {"MingaEditor.Extension.Picker", "extension"}
+  ]
+  @modules Enum.map(@sources, fn {name, _context} -> Module.concat([name]) end)
+  @contexts Map.new(@sources)
+  @format_version 2
+  @extension_prerequisite "Restart Minga to install or change extension code"
   @required [
     {"Minga.Config.command/3", "Minga.Config.command/3", "macro"},
     {"Minga.Config.bind/4", "Minga.Config.bind/4", "function"},
@@ -21,29 +32,41 @@ defmodule Minga.Help.Reference do
     {"Minga.API.move_to/2", "Minga.API.move_to/3", "function"},
     {"Minga.API.move_to/3", "Minga.API.move_to/3", "function"},
     {"Minga.API.open/1", "Minga.API.open/2", "function"},
-    {"Minga.API.open/2", "Minga.API.open/2", "function"}
+    {"Minga.API.open/2", "Minga.API.open/2", "function"},
+    {"Minga.Extension.Editor.command/3", "Minga.Extension.Editor.command/3", "macro"},
+    {"MingaEditor.Extension.Picker.open/3", "MingaEditor.Extension.Picker.open/3", "function"}
   ]
 
-  @enforce_keys [:entries, :by_id]
-  defstruct [:entries, :by_id]
+  @required_examples [
+    {"Minga.Config.command/3", "count_nonblank"},
+    {"Minga.Extension.Editor.command/3", "declare_command"},
+    {"MingaEditor.Extension.Picker.open/3", "pick_note_file"}
+  ]
+
+  @enforce_keys [:entries, :by_id, :searchable]
+  defstruct [:entries, :by_id, :searchable]
 
   @type entry :: %{
           required(String.t()) => term()
         }
 
-  @opaque t :: %__MODULE__{entries: [entry()], by_id: %{String.t() => entry()}}
+  @opaque t :: %__MODULE__{
+            entries: [entry()],
+            by_id: %{String.t() => entry()},
+            searchable: [Index.document()]
+          }
 
   @doc "Loads the reference for the running version."
   @spec load() :: {:ok, t()} | {:error, :reference_unavailable}
   def load do
     app = Application.app_dir(:minga)
-    ebin = Application.app_dir(:minga, "ebin")
+    ebin = Path.join(app, "ebin")
     version = :minga |> Application.spec(:vsn) |> to_string()
     json = File.read(Application.app_dir(:minga, "priv/help-reference.json"))
     receipt = File.read(Application.app_dir(:minga, "help-reference.sha256"))
 
     with {:ok, digests} <- module_digests(ebin),
-         {:ok, payload} <- read_payload(json, receipt, app, ebin, version) do
+         {:ok, payload} <- read_payload(json, receipt, app, version, digests) do
       validate(payload, version, digests)
     else
       _ -> {:error, :reference_unavailable}
@@ -53,6 +76,10 @@ defmodule Minga.Help.Reference do
   @doc "Lists supported definitions in stable ID order."
   @spec entries(t()) :: [entry()]
   def entries(%__MODULE__{entries: entries}), do: entries
+
+  @doc "Returns the normalized documents for local search."
+  @spec search_entries(t()) :: [Index.document()]
+  def search_entries(%__MODULE__{searchable: searchable}), do: searchable
 
   @doc "Resolves a supported callable ID to its definition."
   @spec lookup(t(), String.t()) :: {:ok, entry()} | :not_found
@@ -70,6 +97,10 @@ defmodule Minga.Help.Reference do
   @doc "Returns the serialized reference format version."
   @spec format_version() :: pos_integer()
   def format_version, do: @format_version
+
+  @doc "Returns the restart requirement shared by extension entries."
+  @spec extension_prerequisite() :: String.t()
+  def extension_prerequisite, do: @extension_prerequisite
 
   @doc "Reads the code identities of the contributing BEAM files."
   @spec module_digests(Path.t()) :: {:ok, [map()]} | {:error, :reference_unavailable}
@@ -90,24 +121,37 @@ defmodule Minga.Help.Reference do
 
   @doc "Validates the payload against the application version and contributing code identities."
   @spec validate(term(), String.t(), [map()]) :: {:ok, t()} | {:error, :reference_unavailable}
-  def validate(
-        %{
-          "format_version" => @format_version,
-          "app_version" => version,
-          "modules" => digests,
-          "entries" => entries
-        },
-        version,
-        digests
-      )
-      when is_list(entries) do
+  def validate(payload, version, digests) do
+    with {:ok, entries, by_id} <- validated_entries(payload, version, digests) do
+      {:ok, %__MODULE__{entries: entries, by_id: by_id, searchable: Index.build(entries)}}
+    end
+  end
+
+  @doc "Checks the release payload without building the runtime search index."
+  @spec valid_payload?(term(), String.t(), [map()]) :: boolean()
+  def valid_payload?(payload, version, digests),
+    do: match?({:ok, _, _}, validated_entries(payload, version, digests))
+
+  @spec validated_entries(term(), String.t(), [map()]) ::
+          {:ok, [entry()], %{String.t() => entry()}} | {:error, :reference_unavailable}
+  defp validated_entries(
+         %{
+           "format_version" => @format_version,
+           "app_version" => version,
+           "modules" => digests,
+           "entries" => entries
+         },
+         version,
+         digests
+       )
+       when is_list(entries) do
     if Enum.all?(entries, &valid_entry?/1) do
       index = for entry <- entries, id <- [entry["id"] | entry["aliases"]], do: {id, entry}
       by_id = Map.new(index)
       ids = Enum.map(entries, & &1["id"])
 
       if length(index) == map_size(by_id) and ids == Enum.sort(ids) and required_entries?(by_id) do
-        {:ok, %__MODULE__{entries: entries, by_id: by_id}}
+        {:ok, entries, by_id}
       else
         {:error, :reference_unavailable}
       end
@@ -116,32 +160,31 @@ defmodule Minga.Help.Reference do
     end
   end
 
-  def validate(_payload, _version, _digests), do: {:error, :reference_unavailable}
+  defp validated_entries(_payload, _version, _digests), do: {:error, :reference_unavailable}
 
-  @spec read_payload(term(), term(), Path.t(), Path.t(), String.t()) ::
+  @spec read_payload(term(), term(), Path.t(), String.t(), [map()]) ::
           {:ok, term()} | {:error, term()} | :error
-  defp read_payload({:ok, bytes}, {:ok, receipt}, _app, _ebin, _version) do
+  defp read_payload({:ok, bytes}, {:ok, receipt}, _app, _version, _digests) do
     digest = :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
 
     if receipt == digest or receipt == digest <> "\n", do: JSON.decode(bytes), else: :error
   end
 
-  defp read_payload({:error, :enoent}, {:error, :enoent}, app, ebin, version),
-    do: derive_payload(app, ebin, version)
+  defp read_payload({:error, :enoent}, {:error, :enoent}, app, version, digests),
+    do: derive_payload(app, version, digests)
 
-  defp read_payload(_json, _receipt, _app, _ebin, _version), do: :error
+  defp read_payload(_json, _receipt, _app, _version, _digests), do: :error
 
-  @spec derive_payload(Path.t(), Path.t(), String.t()) ::
-          {:ok, term()} | {:error, term()} | :error
+  @spec derive_payload(Path.t(), String.t(), [map()]) :: {:ok, map()} | :error
   if Mix.env() in [:dev, :test] do
     alias Minga.Help.Reference.Builder
 
-    defp derive_payload(app, ebin, version) do
+    defp derive_payload(app, version, digests) do
       # A packaged test/dev build must also use its receipt.
       # Mix's release launcher exports RELEASE_ROOT and a release tree has releases/ at its root.
       if is_nil(System.get_env("RELEASE_ROOT")) and
            not File.dir?(Path.expand("../../releases", app)) do
-        ebin |> Builder.build!(version) |> JSON.decode()
+        {:ok, Builder.payload!(Path.join(app, "ebin"), version, digests)}
       else
         :error
       end
@@ -149,34 +192,42 @@ defmodule Minga.Help.Reference do
       _error in [ArgumentError, File.Error] -> :error
     end
   else
-    defp derive_payload(_app, _ebin, _version), do: :error
+    defp derive_payload(_app, _version, _digests), do: :error
   end
 
   @spec valid_entry?(term()) :: boolean()
-  defp valid_entry?(%{
-         "id" => id,
-         "kind" => kind,
-         "aliases" => aliases,
-         "context" => context,
-         "signature" => [_ | _] = signature,
-         "spec" => specs,
-         "summary" => summary,
-         "markdown" => markdown,
-         "origin" => origin,
-         "examples" => examples,
-         "search_phrases" => search
-       })
-       when origin in ["Minga.API", "Minga.Config"] and kind in ["function", "macro"] and
-              context in ["command", "config"] and is_list(aliases) and is_map(examples) do
+  defp valid_entry?(
+         %{
+           "id" => id,
+           "kind" => kind,
+           "aliases" => aliases,
+           "context" => context,
+           "signature" => [_ | _] = signature,
+           "spec" => specs,
+           "summary" => summary,
+           "markdown" => markdown,
+           "origin" => origin,
+           "examples" => examples,
+           "search_phrases" => search
+         } = entry
+       )
+       when kind in ["function", "macro"] and is_binary(context) and is_list(aliases) and
+              is_map(examples) do
     callable = &valid_callable?(&1, origin)
+    shorthand = Map.get(entry, "search_shorthand", [])
 
-    callable.(id) and Enum.all?(aliases, callable) and aliases == Enum.sort(aliases) and
+    @contexts[origin] == context and valid_prerequisite?(context, entry["prerequisite"]) and
+      callable.(id) and Enum.all?(aliases, callable) and aliases == Enum.sort(aliases) and
       Enum.all?([summary, markdown], &nonblank?/1) and
-      Enum.all?([signature, specs, search], &string_list?/1) and
+      Enum.all?([signature, specs, search, shorthand], &string_list?/1) and
       Enum.all?(examples, fn {name, source} -> nonblank?(name) and nonblank?(source) end)
   end
 
   defp valid_entry?(_entry), do: false
+
+  @spec valid_prerequisite?(String.t(), term()) :: boolean()
+  defp valid_prerequisite?("extension", prerequisite), do: prerequisite == @extension_prerequisite
+  defp valid_prerequisite?(_context, prerequisite), do: is_nil(prerequisite)
 
   @spec valid_callable?(term(), String.t()) :: boolean()
   defp valid_callable?(id, origin) when is_binary(id) do
@@ -196,6 +247,8 @@ defmodule Minga.Help.Reference do
     Enum.all?(@required, fn {callable, id, kind} ->
       match?(%{"id" => ^id, "kind" => ^kind}, index[callable])
     end) and
-      nonblank?(get_in(index, ["Minga.Config.command/3", "examples", "count_nonblank"]))
+      Enum.all?(@required_examples, fn {id, name} ->
+        nonblank?(get_in(index, [id, "examples", name]))
+      end)
   end
 end
