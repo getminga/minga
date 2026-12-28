@@ -14,6 +14,7 @@ defmodule Minga.Frontend.Adapter.GUI.AssetEncoder do
   @op_asset_release Opcodes.asset_release()
   @op_gui_inline_object_assets Opcodes.gui_inline_object_assets()
   @op_gui_inline_object_preview Opcodes.gui_inline_object_preview()
+  @op_gui_message_images Opcodes.gui_message_images()
 
   @typedoc "Binding from an inline object id to its content-addressed asset metadata."
   @type object_asset :: %{
@@ -22,6 +23,24 @@ defmodule Minga.Frontend.Adapter.GUI.AssetEncoder do
           required(:media_type) => String.t(),
           required(:byte_size) => non_neg_integer(),
           required(:filename) => String.t()
+        }
+
+  @typedoc "One image attachment rendered inside a sent transcript message or queued row."
+  @type message_image :: %{
+          required(:start_byte) => non_neg_integer(),
+          required(:end_byte) => non_neg_integer(),
+          required(:label) => String.t(),
+          required(:filename) => String.t(),
+          required(:media_type) => String.t(),
+          required(:byte_size) => non_neg_integer(),
+          required(:sha256) => String.t(),
+          required(:available) => 0 | 1
+        }
+
+  @typedoc "All image attachments belonging to one transcript message or queue row."
+  @type message_image_entry :: %{
+          required(:message_id) => non_neg_integer(),
+          required(:images) => [message_image()]
         }
 
   @doc "Encodes one `asset_put` chunk command."
@@ -98,6 +117,25 @@ defmodule Minga.Frontend.Adapter.GUI.AssetEncoder do
     |> Writer.new()
     |> Writer.uint8(:opcode, @op_gui_inline_object_preview)
     |> Writer.payload16(:payload, payload)
+    |> Writer.finish()
+  end
+
+  @doc "Encodes a `gui_message_images` replace-per-surface snapshot (`surface`: `0` transcript, `1` queue)."
+  @spec encode_message_images(0 | 1, [message_image_entry()]) :: binary()
+  def encode_message_images(surface, entries)
+      when surface in [0, 1] and is_list(entries) do
+    payload =
+      %{
+        surface: surface,
+        entries: entries
+      }
+      |> Encode.encode_gui_message_images()
+      |> IO.iodata_to_binary()
+
+    :gui_message_images
+    |> Writer.new()
+    |> Writer.uint8(:opcode, @op_gui_message_images)
+    |> Writer.payload32(:payload, payload)
     |> Writer.finish()
   end
 end

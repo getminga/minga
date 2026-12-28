@@ -200,7 +200,7 @@ defmodule MingaEditor.Frontend.Emit do
           caches = send_window_bg(render_model, port_manager, caches)
           font_registry = FontRegistry.mark_registered(ctx.font_registry)
           caches = send_link_cursor(ctx, port_manager, caches)
-          caches = send_inline_object_assets(ctx, port_manager, caches)
+          caches = send_inline_object_assets(ctx, render_model, port_manager, caches)
           {caches, font_registry, admission}
         end
       end
@@ -348,30 +348,36 @@ defmodule MingaEditor.Frontend.Emit do
 
   defp send_link_cursor(_ctx, _port_manager, caches), do: caches
 
-  @spec send_inline_object_assets(ctx(), GenServer.server() | nil, Caches.t()) :: Caches.t()
-  defp send_inline_object_assets(%{gui?: true} = ctx, port_manager, caches)
+  @spec send_inline_object_assets(
+          ctx(),
+          Minga.RenderModel.t(),
+          GenServer.server() | nil,
+          Caches.t()
+        ) :: Caches.t()
+  defp send_inline_object_assets(%{gui?: true} = ctx, render_model, port_manager, caches)
        when port_manager != nil do
-    {entries, live_images, session} = composer_inline_object_assets(ctx)
+    {entries, composer_images, draft_session} = composer_inline_object_assets(ctx)
+    transcript_images = transcript_asset_descriptors(render_model)
+    queue_images = queue_asset_descriptors(render_model, ctx)
+
+    live_images =
+      (composer_images ++ transcript_images ++ queue_images)
+      |> Enum.uniq_by(& &1.sha256)
+
+    session = draft_session || active_agent_session(ctx)
     asset_sync_key = {Enum.map(live_images, & &1.sha256), session}
     had_assets? = match?({[_ | _], _}, caches.last_synced_assets)
 
     cond do
-      entries == [] and not had_assets? and caches.last_inline_object_assets in [nil, []] ->
+      entries == [] and live_images == [] and not had_assets? and
+          caches.last_inline_object_assets in [nil, []] ->
         caches
 
       entries == caches.last_inline_object_assets and asset_sync_key == caches.last_synced_assets ->
         caches
 
       true ->
-        cmd =
-          if entries != caches.last_inline_object_assets do
-            Minga.Frontend.Adapter.GUI.AssetEncoder.encode_inline_object_assets(
-              MingaEditor.Agent.View.PromptRenderWindow.prompt_window_id(),
-              entries
-            )
-          else
-            nil
-          end
+        cmd = inline_object_binding_cmd(entries, caches.last_inline_object_assets)
 
         case MingaEditor.Frontend.sync_inline_object_assets(
                port_manager,
@@ -388,7 +394,78 @@ defmodule MingaEditor.Frontend.Emit do
     end
   end
 
-  defp send_inline_object_assets(_ctx, _port_manager, caches), do: caches
+  defp send_inline_object_assets(_ctx, _render_model, _port_manager, caches), do: caches
+
+  @spec inline_object_binding_cmd(
+          [Minga.Frontend.Adapter.GUI.AssetEncoder.object_asset()],
+          term()
+        ) :: binary() | nil
+  defp inline_object_binding_cmd(entries, last_entries) do
+    if entries != last_entries do
+      Minga.Frontend.Adapter.GUI.AssetEncoder.encode_inline_object_assets(
+        MingaEditor.Agent.View.PromptRenderWindow.prompt_window_id(),
+        entries
+      )
+    end
+  end
+
+  @spec active_agent_session(ctx()) :: pid() | nil
+  defp active_agent_session(%{workspace: %{agent_ui: %{connection: %{target: %{session: pid}}}}})
+       when is_pid(pid),
+       do: pid
+
+  defp active_agent_session(_ctx), do: nil
+
+  @spec transcript_asset_descriptors(Minga.RenderModel.t()) :: [map()]
+  defp transcript_asset_descriptors(%{
+         ui: %{agent_chat: %{visible?: true, resident_messages: msgs}}
+       })
+       when is_list(msgs) do
+    for msg <- msgs,
+        attachments <- [user_attachments_from_message(msg)],
+        %{sha256: sha256, media_type: media_type, reference: ref} = att <- attachments,
+        is_binary(sha256) and sha256 != "",
+        is_binary(media_type),
+        ref != nil,
+        Map.get(att, :available?, true) == true do
+      %{sha256: sha256, media_type: media_type, reference: ref}
+    end
+  end
+
+  defp transcript_asset_descriptors(_render_model), do: []
+
+  @spec user_attachments_from_message(term()) :: [map()]
+  defp user_attachments_from_message({id, body, _presentation}) when is_integer(id),
+    do: user_attachments_from_message(body)
+
+  defp user_attachments_from_message({id, body}) when is_integer(id),
+    do: user_attachments_from_message(body)
+
+  defp user_attachments_from_message({:user, _text, atts}) when is_list(atts), do: atts
+  defp user_attachments_from_message({:user, _text, atts, :sent_now}) when is_list(atts), do: atts
+  defp user_attachments_from_message(_other), do: []
+
+  @spec queue_asset_descriptors(Minga.RenderModel.t(), ctx()) :: [map()]
+  defp queue_asset_descriptors(
+         %{ui: %{agent_queue: %{visible?: true}}},
+         %{workspace: %{agent_ui: %{queue: %{contents: contents}}}}
+       )
+       when is_map(contents) do
+    pending = Map.get(contents, :pending, [])
+    removed = Map.get(contents, :removed, [])
+
+    for entry <- pending ++ removed,
+        %{sha256: sha256, media_type: media_type, reference: ref} = img <-
+          Map.get(entry, :images, []),
+        is_binary(sha256) and sha256 != "",
+        is_binary(media_type),
+        ref != nil,
+        Map.get(img, :available?, true) == true do
+      %{sha256: sha256, media_type: media_type, reference: ref}
+    end
+  end
+
+  defp queue_asset_descriptors(_render_model, _ctx), do: []
 
   @spec composer_inline_object_assets(ctx()) ::
           {[Minga.Frontend.Adapter.GUI.AssetEncoder.object_asset()], [map()], pid() | nil}

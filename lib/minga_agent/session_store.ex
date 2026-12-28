@@ -345,8 +345,8 @@ defmodule MingaAgent.SessionStore do
         ) ::
           {:admitted, draft_revision()} | {:not_admitted, draft_revision()} | {:error, term()}
   defp reconcile_composer_admission(path, id, expected, submission_id, opts) do
-    with {:ok, record, %{artifacts: artifacts} = facts} <- read_record_for_write(path, id, opts),
-         :ok <- reconcile_presentation_record(id, artifacts, opts) do
+    with {:ok, record, facts} <- read_record_for_write(path, id, opts),
+         :ok <- reconcile_presentation_record(id, facts, opts) do
       settle_composer_admission(path, id, record, facts, expected, submission_id, opts)
     end
   end
@@ -365,7 +365,7 @@ defmodule MingaAgent.SessionStore do
          path,
          session_id,
          record,
-         %{presentation: {revision, draft}, artifacts: {generation, _refs}},
+         %{presentation: {revision, draft}, artifacts: {generation, _refs}} = facts,
          expected,
          submission_id,
          opts
@@ -391,6 +391,8 @@ defmodule MingaAgent.SessionStore do
         }
 
         with {:ok, editable} <- editable_presentation_record(record, session_id),
+             {:ok, editable} <-
+               normalize_missing_conversation_images(session_id, editable, facts, opts),
              candidate = Map.put(editable, "presentation", data),
              refs = conversation_references(record_conversation(candidate)),
              {:ok, encoded} <- encode_record(candidate, session_id, {next, draft}, refs),
@@ -561,9 +563,9 @@ defmodule MingaAgent.SessionStore do
   @spec read_committed_presentation(String.t(), String.t(), keyword()) ::
           {:ok, draft_revision(), DraftSnapshot.t() | nil} | {:error, term()}
   defp read_committed_presentation(path, id, opts) do
-    with {:ok, _record, %{presentation: {revision, draft}, artifacts: artifacts}} <-
+    with {:ok, _record, %{presentation: {revision, draft}} = facts} <-
            read_record_for_write(path, id, opts),
-         :ok <- reconcile_presentation_record(id, artifacts, opts) do
+         :ok <- reconcile_presentation_record(id, facts, opts) do
       {:ok, revision, draft}
     end
   end
@@ -1067,7 +1069,7 @@ defmodule MingaAgent.SessionStore do
   defp save_presentation_revision(
          path,
          id,
-         {record, %{presentation: {expected, old_draft}, artifacts: {generation, _refs}}},
+         {record, %{presentation: {expected, old_draft}, artifacts: {generation, _refs}} = facts},
          expected,
          {encoded_draft, draft},
          opts,
@@ -1076,6 +1078,7 @@ defmodule MingaAgent.SessionStore do
     revision = expected + 1
 
     with {:ok, record} <- editable_presentation_record(record, id),
+         {:ok, record} <- normalize_missing_conversation_images(id, record, facts, opts),
          encoded_presentation = presentation_revision(record, revision, encoded_draft),
          record = Map.put(record, "presentation", encoded_presentation),
          refs = conversation_references(record_conversation(record)),
@@ -1090,14 +1093,14 @@ defmodule MingaAgent.SessionStore do
          _path,
          id,
          {%{"presentation" => %{"draft" => encoded_draft}},
-          %{presentation: {revision, _old_draft}, artifacts: artifacts}},
+          %{presentation: {revision, _old_draft}} = facts},
          expected,
          {encoded_draft, _draft},
          opts,
          _mode
        )
        when revision == expected + 1 do
-    with :ok <- reconcile_presentation_record(id, artifacts, opts), do: {:ok, revision}
+    with :ok <- reconcile_presentation_record(id, facts, opts), do: {:ok, revision}
   end
 
   defp save_presentation_revision(
@@ -1160,13 +1163,127 @@ defmodule MingaAgent.SessionStore do
 
   defp decode_presentation(_record), do: {:ok, {0, nil}}
 
-  @spec reconcile_presentation_record(String.t(), artifact_facts(), keyword()) ::
-          :ok | {:error, term()}
-  defp reconcile_presentation_record(_id, {nil, _references}, _opts), do: :ok
+  @spec normalize_missing_conversation_images(
+          String.t(),
+          map(),
+          writable_record_facts(),
+          keyword()
+        ) :: {:ok, map()} | {:error, term()}
+  defp normalize_missing_conversation_images(
+         id,
+         %{"conversation" => conv} = record,
+         %{conversation: session},
+         opts
+       )
+       when is_map(conv) and is_map(session) do
+    image_refs = session_user_image_references(session)
 
-  defp reconcile_presentation_record(id, {generation, references}, opts) do
-    with {:ok, store} <- artifact_store_for_reconciliation(id, references, opts) do
-      repair_snapshot_ownership(store, generation, references)
+    if image_refs == [] do
+      {:ok, record}
+    else
+      with {:ok, store} <- artifact_store_for_reconciliation(id, image_refs, opts),
+           {:ok, missing_tokens} <-
+             collect_missing_image_tokens(store, Enum.uniq_by(image_refs, & &1.token)) do
+        {:ok, put_normalized_conversation(record, conv, session, missing_tokens)}
+      end
+    end
+  catch
+    :exit, reason -> {:error, {:artifact_store_unavailable, reason}}
+  end
+
+  defp normalize_missing_conversation_images(_id, record, _facts, _opts), do: {:ok, record}
+
+  @spec put_normalized_conversation(map(), map(), session_data(), MapSet.t(String.t())) :: map()
+  defp put_normalized_conversation(record, conv, session, missing_tokens) do
+    if MapSet.size(missing_tokens) == 0 do
+      record
+    else
+      updated_conv =
+        conv
+        |> normalize_conv_messages(missing_tokens)
+        |> normalize_conv_pending_inputs(session, missing_tokens)
+        |> refresh_conv_artifact_generation()
+
+      Map.put(record, "conversation", updated_conv)
+    end
+  end
+
+  @spec normalize_conv_messages(map(), MapSet.t(String.t())) :: map()
+  defp normalize_conv_messages(conv, missing_tokens) do
+    messages = Enum.map(Map.get(conv, "messages", []), &normalize_raw_message(&1, missing_tokens))
+
+    branches =
+      Enum.map(Map.get(conv, "branches", []), fn
+        %{"messages" => branch_msgs} = branch when is_list(branch_msgs) ->
+          Map.put(
+            branch,
+            "messages",
+            Enum.map(branch_msgs, &normalize_raw_message(&1, missing_tokens))
+          )
+
+        branch ->
+          branch
+      end)
+
+    conv
+    |> Map.put("messages", messages)
+    |> Map.put("branches", branches)
+  end
+
+  @spec normalize_raw_message(term(), MapSet.t(String.t())) :: term()
+  defp normalize_raw_message(
+         %{"type" => "user", "attachments" => atts} = message,
+         missing_tokens
+       )
+       when is_list(atts) do
+    Map.put(message, "attachments", Enum.map(atts, &normalize_raw_attachment(&1, missing_tokens)))
+  end
+
+  defp normalize_raw_message(message, _missing_tokens), do: message
+
+  @spec normalize_raw_attachment(term(), MapSet.t(String.t())) :: term()
+  defp normalize_raw_attachment(
+         %{"reference" => %{"token" => token}} = attachment,
+         missing_tokens
+       ) do
+    if MapSet.member?(missing_tokens, token) do
+      attachment |> Map.delete("reference") |> Map.put("available", false)
+    else
+      attachment
+    end
+  end
+
+  defp normalize_raw_attachment(attachment, _missing_tokens), do: attachment
+
+  @spec normalize_conv_pending_inputs(map(), session_data(), MapSet.t(String.t())) :: map()
+  defp normalize_conv_pending_inputs(conv, %{pending_inputs: _} = session, missing_tokens) do
+    if Map.has_key?(conv, "pending_inputs") do
+      %{pending_inputs: updated} = maybe_mark_pending_inputs_missing(session, missing_tokens)
+      Map.put(conv, "pending_inputs", ContinuationCodec.encode_pending_inputs(updated))
+    else
+      conv
+    end
+  end
+
+  defp normalize_conv_pending_inputs(conv, _session, _missing_tokens), do: conv
+
+  @spec refresh_conv_artifact_generation(map()) :: map()
+  defp refresh_conv_artifact_generation(conv) do
+    if Map.has_key?(conv, "artifact_generation") do
+      Map.put(conv, "artifact_generation", snapshot_generation(conversation_references(conv)))
+    else
+      conv
+    end
+  end
+
+  @spec reconcile_presentation_record(String.t(), writable_record_facts(), keyword()) ::
+          :ok | {:error, term()}
+  defp reconcile_presentation_record(_id, %{artifacts: {nil, _references}}, _opts), do: :ok
+
+  defp reconcile_presentation_record(id, %{artifacts: {generation, references}} = facts, opts) do
+    with {:ok, store} <- artifact_store_for_reconciliation(id, references, opts),
+         {:ok, {pin_refs, _facts}} <- reconcile_user_image_availability(store, references, facts) do
+      repair_snapshot_ownership(store, generation, pin_refs)
     end
   catch
     :exit, reason -> {:error, {:artifact_store_unavailable, reason}}
@@ -1434,6 +1551,9 @@ defmodule MingaAgent.SessionStore do
             {:ok, output} -> Output.references(output)
             {:error, _reason} -> []
           end
+
+        %{"type" => "user", "attachments" => attachments} when is_list(attachments) ->
+          user_attachment_references(attachments)
 
         _message ->
           []
@@ -1868,11 +1988,257 @@ defmodule MingaAgent.SessionStore do
     with {:ok, data} <- read_durable_record(path, opts),
          {:ok, %{artifacts: {generation, references}} = facts} <- decode_record_facts(data, id),
          {:ok, store} <- artifact_store_for_reconciliation(id, references, opts),
-         :ok <- repair_snapshot_ownership(store, generation, references) do
+         {:ok, {pin_refs, facts}} <- reconcile_user_image_availability(store, references, facts),
+         :ok <- repair_snapshot_ownership(store, generation, pin_refs) do
       recoverable_record(facts)
     end
   catch
     :exit, reason -> {:error, {:artifact_store_unavailable, reason}}
+  end
+
+  # User-message image copies are optional on restore: a definitively missing stored copy
+  # marks the attachment unavailable instead of failing session load via `ArtifactStore.pin/4`.
+  # Transient store errors abort the load so healthy images are never unpinned.
+  @spec reconcile_user_image_availability(
+          GenServer.server() | nil,
+          [Reference.t()],
+          record_facts()
+        ) ::
+          {:ok, {[Reference.t()], record_facts()}}
+          | {:error, {:artifact_store_unavailable, term()}}
+  defp reconcile_user_image_availability(nil, references, facts),
+    do: {:ok, {references, facts}}
+
+  defp reconcile_user_image_availability(
+         _store,
+         references,
+         %{conversation: :no_conversation} = facts
+       ),
+       do: {:ok, {references, facts}}
+
+  defp reconcile_user_image_availability(_store, references, facts)
+       when not is_map_key(facts, :conversation),
+       do: {:ok, {references, facts}}
+
+  defp reconcile_user_image_availability(store, references, %{conversation: session} = facts) do
+    image_refs = session_user_image_references(session)
+
+    if image_refs == [] do
+      {:ok, {references, facts}}
+    else
+      case collect_missing_image_tokens(store, Enum.uniq_by(image_refs, & &1.token)) do
+        {:ok, missing_tokens} ->
+          {:ok, apply_missing_image_tokens(session, references, facts, missing_tokens)}
+
+        {:error, reason} ->
+          {:error, {:artifact_store_unavailable, reason}}
+      end
+    end
+  end
+
+  @spec apply_missing_image_tokens(
+          session_data(),
+          [Reference.t()],
+          record_facts(),
+          MapSet.t(String.t())
+        ) :: {[Reference.t()], record_facts()}
+  defp apply_missing_image_tokens(session, references, facts, missing_tokens) do
+    if MapSet.size(missing_tokens) == 0 do
+      {references, facts}
+    else
+      pin_refs = Enum.reject(references, &MapSet.member?(missing_tokens, &1.token))
+      updated_session = mark_missing_user_images(session, missing_tokens)
+      {pin_refs, %{facts | conversation: updated_session}}
+    end
+  end
+
+  @spec collect_missing_image_tokens(GenServer.server(), [Reference.t()]) ::
+          {:ok, MapSet.t(String.t())} | {:error, term()}
+  defp collect_missing_image_tokens(store, refs) do
+    Enum.reduce_while(refs, {:ok, MapSet.new()}, fn ref, {:ok, missing} ->
+      case DraftAttachment.availability(store, ref) do
+        :available -> {:cont, {:ok, missing}}
+        :missing -> {:cont, {:ok, MapSet.put(missing, ref.token)}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  @spec user_attachment_references([term()]) :: [Reference.t()]
+  defp user_attachment_references(attachments) do
+    Enum.flat_map(attachments, fn
+      %{"available" => false} ->
+        []
+
+      %{"reference" => encoded} when is_map(encoded) ->
+        case decode_attachment_reference(encoded) do
+          {:ok, %Reference{} = ref} -> [ref]
+          _invalid -> []
+        end
+
+      _other ->
+        []
+    end)
+  end
+
+  @spec session_user_image_references(session_data()) :: [Reference.t()]
+  defp session_user_image_references(session) do
+    main = Map.get(session, :messages, [])
+
+    branch_msgs =
+      Enum.flat_map(Map.get(session, :branches, []), fn
+        %MingaAgent.Branch{entries: entries} -> Enum.map(entries, & &1.message)
+        {_name, msgs, _ids, _at} -> msgs
+      end)
+
+    transcript_refs =
+      Enum.flat_map(main ++ branch_msgs, fn
+        %MingaAgent.TranscriptEntry{message: message} -> message_image_references(message)
+        {message, _facts} -> message_image_references(message)
+        message -> message_image_references(message)
+      end)
+
+    transcript_refs ++ pending_input_image_references(Map.get(session, :pending_inputs))
+  end
+
+  @spec pending_input_image_references(term()) :: [Reference.t()]
+  defp pending_input_image_references({_next, steering, follow_up, _receipts})
+       when is_list(steering) and is_list(follow_up) do
+    for queue <- [steering, follow_up],
+        {_id, _revision, parts, _attachments, _source} <- queue,
+        is_list(parts),
+        %ReqLLM.Message.ContentPart{type: type, metadata: metadata} <- parts,
+        type in [:image, :image_url],
+        is_map(metadata),
+        %Reference{} = ref <- [metadata[:reference]],
+        Map.get(metadata, :available?, true) == true,
+        do: ref
+  end
+
+  defp pending_input_image_references(_pending), do: []
+
+  @spec message_image_references(MingaAgent.Message.t()) :: [Reference.t()]
+  defp message_image_references({:user, _text, attachments}) when is_list(attachments),
+    do: attachment_struct_references(attachments)
+
+  defp message_image_references({:user, _text, attachments, :sent_now})
+       when is_list(attachments),
+       do: attachment_struct_references(attachments)
+
+  defp message_image_references(_message), do: []
+
+  @spec attachment_struct_references([MingaAgent.Message.image_attachment()]) :: [Reference.t()]
+  defp attachment_struct_references(attachments) do
+    for %{reference: %Reference{} = ref} = att <- attachments,
+        Map.get(att, :available?, true) == true,
+        do: ref
+  end
+
+  @spec mark_missing_user_images(session_data(), MapSet.t(String.t())) :: session_data()
+  defp mark_missing_user_images(session, missing_tokens) do
+    messages =
+      Enum.map(Map.get(session, :messages, []), &mark_entry_missing_images(&1, missing_tokens))
+
+    branches =
+      Enum.map(Map.get(session, :branches, []), fn
+        %MingaAgent.Branch{entries: entries} = branch ->
+          updated_entries =
+            Enum.map(entries, fn %MingaAgent.TranscriptEntry{message: msg} = entry ->
+              %{entry | message: mark_message_missing_images(msg, missing_tokens)}
+            end)
+
+          %{branch | entries: updated_entries}
+
+        {name, branch_msgs, ids, created_at} ->
+          {name, Enum.map(branch_msgs, &mark_entry_missing_images(&1, missing_tokens)), ids,
+           created_at}
+      end)
+
+    session
+    |> Map.put(:messages, messages)
+    |> Map.put(:branches, branches)
+    |> maybe_mark_pending_inputs_missing(missing_tokens)
+  end
+
+  @spec maybe_mark_pending_inputs_missing(session_data(), MapSet.t(String.t())) :: session_data()
+  defp maybe_mark_pending_inputs_missing(
+         %{pending_inputs: {next, steering, follow_up, receipts}} = session,
+         missing_tokens
+       ) do
+    updated_steering = Enum.map(steering, &mark_queued_input_missing(&1, missing_tokens))
+    updated_follow_up = Enum.map(follow_up, &mark_queued_input_missing(&1, missing_tokens))
+    Map.put(session, :pending_inputs, {next, updated_steering, updated_follow_up, receipts})
+  end
+
+  defp maybe_mark_pending_inputs_missing(session, _missing_tokens), do: session
+
+  @spec mark_queued_input_missing(TurnExecution.queued_input(), MapSet.t(String.t())) ::
+          TurnExecution.queued_input()
+  defp mark_queued_input_missing({id, revision, parts, attachments, source}, missing_tokens)
+       when is_list(parts) do
+    updated_parts =
+      Enum.map(parts, &mark_content_part_missing(&1, missing_tokens))
+
+    {id, revision, updated_parts, attachments, source}
+  end
+
+  defp mark_queued_input_missing(input, _missing_tokens), do: input
+
+  @spec mark_content_part_missing(term(), MapSet.t(String.t())) :: term()
+  defp mark_content_part_missing(
+         %ReqLLM.Message.ContentPart{
+           type: type,
+           metadata: %{reference: %Reference{token: token}} = metadata
+         } = part,
+         missing_tokens
+       )
+       when type in [:image, :image_url] do
+    if MapSet.member?(missing_tokens, token) do
+      updated_metadata = metadata |> Map.put(:available?, false) |> Map.put(:reference, nil)
+      %{part | metadata: updated_metadata}
+    else
+      part
+    end
+  end
+
+  defp mark_content_part_missing(part, _missing_tokens), do: part
+
+  @spec mark_entry_missing_images(term(), MapSet.t(String.t())) :: term()
+  defp mark_entry_missing_images(%MingaAgent.TranscriptEntry{message: message} = entry, missing),
+    do: %{entry | message: mark_message_missing_images(message, missing)}
+
+  defp mark_entry_missing_images({message, facts}, missing_tokens),
+    do: {mark_message_missing_images(message, missing_tokens), facts}
+
+  defp mark_entry_missing_images(message, missing_tokens),
+    do: mark_message_missing_images(message, missing_tokens)
+
+  @spec mark_message_missing_images(MingaAgent.Message.t(), MapSet.t(String.t())) ::
+          MingaAgent.Message.t()
+  defp mark_message_missing_images({:user, text, attachments}, missing_tokens)
+       when is_list(attachments),
+       do: {:user, text, mark_attachments_missing(attachments, missing_tokens)}
+
+  defp mark_message_missing_images({:user, text, attachments, :sent_now}, missing_tokens)
+       when is_list(attachments),
+       do: {:user, text, mark_attachments_missing(attachments, missing_tokens), :sent_now}
+
+  defp mark_message_missing_images(message, _missing_tokens), do: message
+
+  @spec mark_attachments_missing([MingaAgent.Message.image_attachment()], MapSet.t(String.t())) ::
+          [MingaAgent.Message.image_attachment()]
+  defp mark_attachments_missing(attachments, missing_tokens) do
+    Enum.map(attachments, fn
+      %{reference: %Reference{token: token}} = att ->
+        if MapSet.member?(missing_tokens, token) do
+          att |> Map.put(:available?, false) |> Map.put(:reference, nil)
+        else
+          att
+        end
+
+      att ->
+        att
+    end)
   end
 
   @spec recoverable_record(record_facts()) ::
@@ -2152,10 +2518,62 @@ defmodule MingaAgent.SessionStore do
   defp valid_persisted_output?(_message, _version), do: false
 
   @spec valid_attachment?(term()) :: boolean()
-  defp valid_attachment?(%{"filename" => filename, "size_kb" => size_kb}),
-    do: is_binary(filename) and is_integer(size_kb) and size_kb >= 0
+  defp valid_attachment?(%{"filename" => filename, "size_kb" => size_kb} = attachment) do
+    is_binary(filename) and is_integer(size_kb) and size_kb >= 0 and
+      valid_optional_string?(attachment, "label") and
+      valid_optional_string?(attachment, "sha256") and
+      valid_optional_string?(attachment, "media_type") and
+      valid_optional_non_neg_int?(attachment, "byte_size") and
+      valid_optional_non_neg_int?(attachment, "start_byte") and
+      valid_optional_non_neg_int?(attachment, "end_byte") and
+      valid_optional_boolean?(attachment, "available") and
+      valid_optional_reference?(attachment)
+  end
 
   defp valid_attachment?(_attachment), do: false
+
+  @spec valid_optional_string?(map(), String.t()) :: boolean()
+  defp valid_optional_string?(map, key) do
+    case Map.fetch(map, key) do
+      :error -> true
+      {:ok, nil} -> true
+      {:ok, value} -> is_binary(value)
+    end
+  end
+
+  @spec valid_optional_non_neg_int?(map(), String.t()) :: boolean()
+  defp valid_optional_non_neg_int?(map, key) do
+    case Map.fetch(map, key) do
+      :error -> true
+      {:ok, nil} -> true
+      {:ok, value} -> is_integer(value) and value >= 0
+    end
+  end
+
+  @spec valid_optional_boolean?(map(), String.t()) :: boolean()
+  defp valid_optional_boolean?(map, key) do
+    case Map.fetch(map, key) do
+      :error -> true
+      {:ok, value} -> is_boolean(value)
+    end
+  end
+
+  @spec valid_optional_reference?(map()) :: boolean()
+  defp valid_optional_reference?(map) do
+    case Map.fetch(map, "reference") do
+      :error ->
+        true
+
+      {:ok, nil} ->
+        true
+
+      {:ok, encoded} when is_map(encoded) ->
+        match?({:ok, %Reference{}}, decode_attachment_reference(encoded))
+
+      _invalid ->
+        false
+    end
+  end
 
   @spec valid_v2_message_ids?(term(), [term()]) :: boolean()
   defp valid_v2_message_ids?(ids, messages) when is_list(ids) do
@@ -2804,11 +3222,20 @@ defmodule MingaAgent.SessionStore do
 
   @spec serialize_message(MingaAgent.Message.t()) :: map()
   defp serialize_message({:user, text, attachments}) do
-    %{"type" => "user", "text" => text, "attachments" => attachments}
+    %{
+      "type" => "user",
+      "text" => text,
+      "attachments" => Enum.map(attachments, &serialize_attachment/1)
+    }
   end
 
   defp serialize_message({:user, text, attachments, :sent_now}) do
-    %{"type" => "user", "text" => text, "attachments" => attachments, "sent_now" => true}
+    %{
+      "type" => "user",
+      "text" => text,
+      "attachments" => Enum.map(attachments, &serialize_attachment/1),
+      "sent_now" => true
+    }
   end
 
   defp serialize_message({:user, text}), do: %{"type" => "user", "text" => text}
@@ -2856,6 +3283,68 @@ defmodule MingaAgent.SessionStore do
 
   defp serialize_message({:usage, %MingaAgent.TurnUsage{} = usage}),
     do: %{"type" => "usage", "data" => serialize_usage(usage)}
+
+  @spec serialize_attachment(MingaAgent.Message.image_attachment()) :: map()
+  defp serialize_attachment(attachment) do
+    base = %{
+      "filename" => Map.get(attachment, :filename, "image"),
+      "size_kb" => Map.get(attachment, :size_kb, 0)
+    }
+
+    base =
+      Enum.reduce(
+        [:label, :sha256, :media_type, :byte_size, :start_byte, :end_byte],
+        base,
+        fn key, acc ->
+          case Map.get(attachment, key) do
+            nil -> acc
+            value -> Map.put(acc, Atom.to_string(key), value)
+          end
+        end
+      )
+
+    base =
+      case Map.fetch(attachment, :available?) do
+        {:ok, value} when is_boolean(value) -> Map.put(base, "available", value)
+        _missing -> base
+      end
+
+    case {Map.get(attachment, :reference), Map.get(attachment, :available?, true)} do
+      {%Reference{} = ref, true} -> Map.put(base, "reference", encode_attachment_reference(ref))
+      _none_or_unavailable -> base
+    end
+  end
+
+  @spec encode_attachment_reference(Reference.t()) :: map()
+  defp encode_attachment_reference(%Reference{} = reference) do
+    %{
+      "token" => reference.token,
+      "media_type" => reference.media_type,
+      "bytes" => reference.bytes,
+      "items" => reference.items,
+      "sha256" => reference.sha256
+    }
+  end
+
+  @spec decode_attachment_reference(map()) :: {:ok, Reference.t()} | {:error, term()}
+  defp decode_attachment_reference(
+         %{
+           "token" => token,
+           "media_type" => media_type,
+           "bytes" => bytes,
+           "sha256" => sha256
+         } = encoded
+       ) do
+    Reference.new(
+      token: token,
+      media_type: media_type,
+      bytes: bytes,
+      items: encoded["items"],
+      sha256: sha256
+    )
+  end
+
+  defp decode_attachment_reference(_encoded), do: {:error, :invalid_reference}
 
   defp put_recovery_text(message, nil), do: message
   defp put_recovery_text(message, text), do: Map.put(message, "recovery_text", text)
@@ -3235,10 +3724,46 @@ defmodule MingaAgent.SessionStore do
   defp deserialize_attachment(attachment) do
     attachment = Map.new(attachment, fn {key, value} -> {to_string(key), value} end)
 
-    %{
+    base = %{
       filename: Map.get(attachment, "filename", "image"),
       size_kb: Map.get(attachment, "size_kb", 0)
     }
+
+    base =
+      Enum.reduce(
+        [
+          {"label", :label},
+          {"sha256", :sha256},
+          {"media_type", :media_type},
+          {"byte_size", :byte_size},
+          {"start_byte", :start_byte},
+          {"end_byte", :end_byte}
+        ],
+        base,
+        fn {str_key, atom_key}, acc ->
+          case Map.get(attachment, str_key) do
+            nil -> acc
+            value -> Map.put(acc, atom_key, value)
+          end
+        end
+      )
+
+    base =
+      case Map.fetch(attachment, "available") do
+        {:ok, value} when is_boolean(value) -> Map.put(base, :available?, value)
+        _missing -> base
+      end
+
+    case Map.get(attachment, "reference") do
+      encoded when is_map(encoded) ->
+        case decode_attachment_reference(encoded) do
+          {:ok, %Reference{} = ref} -> Map.put(base, :reference, ref)
+          _invalid -> base
+        end
+
+      _none ->
+        base
+    end
   end
 
   @spec serialize_diff_counts(MingaAgent.ToolCall.diff_counts() | nil) ::

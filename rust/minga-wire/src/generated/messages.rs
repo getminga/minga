@@ -991,6 +991,26 @@ pub struct InlineObjectAsset {
     pub filename: Vec<u8>,
 }
 
+/// The `message_image` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MessageImage {
+    pub start_byte: u32,
+    pub end_byte: u32,
+    pub label: Vec<u8>,
+    pub filename: Vec<u8>,
+    pub media_type: Vec<u8>,
+    pub byte_size: u32,
+    pub sha256: Vec<u8>,
+    pub available: u8,
+}
+
+/// The `message_image_entry` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MessageImageEntry {
+    pub message_id: u64,
+    pub images: Vec<MessageImage>,
+}
+
 /// Section 1 (`header`) of `gui_window_content`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiWindowContentHeader {
@@ -1856,6 +1876,13 @@ pub struct GuiInlineObjectAssets {
 pub struct GuiInlineObjectPreview {
     pub window_id: u16,
     pub object_id: u32,
+}
+
+/// The `gui_message_images` command.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuiMessageImages {
+    pub surface: u8,
+    pub entries: Vec<MessageImageEntry>,
 }
 
 /// The `reset_probe` command.

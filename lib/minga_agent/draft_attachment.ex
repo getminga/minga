@@ -219,6 +219,51 @@ defmodule MingaAgent.DraftAttachment do
 
   def read_bytes(_store, _reference), do: {:error, :invalid_attachment_snapshot}
 
+  @definitive_missing_reasons [
+    :artifact_corrupt,
+    :unknown_reference,
+    :unauthorized,
+    :invalid_reference,
+    :reference_mismatch
+  ]
+
+  @doc """
+  Checks whether the artifact metadata and stored bytes referenced by `reference` are still readable.
+
+  Distinguishes definitive loss (`:missing`) from transient store failures (`{:error, reason}`) so callers never permanently unpin healthy artifacts during a timeout or crash.
+  """
+  @spec availability(GenServer.server(), Reference.t()) ::
+          :available | :missing | {:error, term()}
+  def availability(store, %Reference{bytes: 0, token: token}) when is_binary(token) do
+    classify_availability(ArtifactStore.reference(store, token))
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  def availability(store, %Reference{bytes: bytes} = reference) when bytes > 0 do
+    case Range.new(:requested, :bytes, 0, 1, bytes) do
+      {:ok, range} -> classify_availability(ArtifactStore.fetch(store, reference, range))
+      {:error, _reason} -> :missing
+    end
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  def availability(_store, _reference), do: :missing
+
+  @spec classify_availability({:ok, term()} | {:error, term()}) ::
+          :available | :missing | {:error, term()}
+  defp classify_availability({:ok, _result}), do: :available
+
+  defp classify_availability({:error, reason}) when reason in @definitive_missing_reasons,
+    do: :missing
+
+  defp classify_availability({:error, reason}), do: {:error, reason}
+
+  @doc "Returns true when the artifact metadata and stored bytes referenced by `reference` are still readable."
+  @spec available?(GenServer.server(), Reference.t()) :: boolean()
+  def available?(store, reference), do: availability(store, reference) == :available
+
   @spec write_capture(GenServer.server(), Capture.t(), binary(), tuple()) ::
           {:ok, Reference.t()} | {:error, term()}
   defp write_capture(store, capture, bytes, key) do

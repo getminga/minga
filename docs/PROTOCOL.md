@@ -1178,6 +1178,8 @@ Version 131 (#6139) appends `font_selection_seq` (`u32`) to `gui_onboarding` (`0
 
 Version 139 (#5298) adds `asset_put` (`0xBF`, `len32`), `asset_release` (`0xC0`, `len16`), `gui_inline_object_assets` (`0xC1`, `len16`), and `gui_inline_object_preview` (`0xC2`, `len16`) for paced in-memory transfer of content-addressed image assets, releasing unreferenced assets, binding inline objects in a window to their image metadata, and opening or dismissing a keyboard-focused image preview popover.
 
+Version 140 (#5299) adds `gui_message_images` (`0xC3`, `len32`) carrying inline image attachment spans, metadata, and stored-copy availability for sent transcript messages (`surface = 0`) and queued messages (`surface = 1`), and reserves singleton `surface_id = 195` on `surface_action_payload` (`0x8A`) for `open_image`.
+
 Version 138 retires the unused `git_status` (`6`) value from `structured_list_surface` following #6057 and #6276.
 
 Version 137 (#6277) adds `gui_picker_row_layout`, `gui_picker_label_style`, and optional section `0x0B` (`picker_presentation`) on `gui_picker` (`0x77`), carrying `row_layout(u8)`, `label_style(u8)`, and `placeholder(string16)`. Omitted when all three fields are at their defaults (`inline`, `proportional`, `"Filter…"`).

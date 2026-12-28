@@ -39,4 +39,87 @@ defmodule MingaAgent.Session.QueuedInputSummaryTest do
     assert String.ends_with?(summary.preview, "…")
     assert String.valid?(summary.preview)
   end
+
+  test "composer image parts keep metadata and sequential byte spans inside preview" do
+    sha1 = String.duplicate("a", 64)
+    sha2 = String.duplicate("b", 64)
+
+    ref1 = %MingaAgent.Tool.Output.Reference{
+      token: "artifact:1:#{String.duplicate("1", 64)}:#{String.duplicate("2", 32)}",
+      media_type: "image/png",
+      bytes: 1200,
+      sha256: sha1
+    }
+
+    content = [
+      ContentPart.text("Compare [Image 1] and later"),
+      ContentPart.image(<<0, 1>>, "image/png", %{
+        label: "[Image 1]",
+        filename: "/tmp/before.png",
+        media_type: "image/png",
+        byte_size: 1200,
+        sha256: sha1,
+        reference: ref1
+      }),
+      ContentPart.text("\nline 2\nline 3\nline 4\nline 5 [Image 2]"),
+      ContentPart.image(<<2, 3>>, "image/png", %{
+        label: "[Image 2]",
+        filename: "/tmp/after.png",
+        media_type: "image/png",
+        byte_size: 800,
+        sha256: sha2,
+        reference: nil
+      })
+    ]
+
+    authored = "Compare [Image 1] and later\nline 2\nline 3\nline 4\nline 5 [Image 2]"
+    summary = QueuedInputSummary.new({7, 1, content, [], authored}, :follow_up)
+
+    assert [first, second] = summary.images
+    assert first.filename == "before.png"
+    assert first.sha256 == sha1
+    assert first.reference == ref1
+
+    assert binary_part(summary.preview, first.start_byte, first.end_byte - first.start_byte) ==
+             "[Image 1]"
+
+    # Second image falls on line 5, past the 4-line preview cutoff.
+    assert second.filename == "after.png"
+    assert {second.start_byte, second.end_byte} == {0, 0}
+    assert summary.more_lines == 1
+  end
+
+  test "interleaved text parts are all joined when source is nil so later image spans match" do
+    sha1 = String.duplicate("a", 64)
+    sha2 = String.duplicate("b", 64)
+
+    content = [
+      ContentPart.text("First [Image 1]"),
+      ContentPart.image(<<0, 1>>, "image/png", %{
+        label: "[Image 1]",
+        filename: "first.png",
+        media_type: "image/png",
+        byte_size: 100,
+        sha256: sha1
+      }),
+      ContentPart.text(" then [Image 2]"),
+      ContentPart.image(<<2, 3>>, "image/png", %{
+        label: "[Image 2]",
+        filename: "second.png",
+        media_type: "image/png",
+        byte_size: 200,
+        sha256: sha2
+      })
+    ]
+
+    summary = QueuedInputSummary.new({8, 1, content, [], nil}, :follow_up)
+    assert summary.preview == "First [Image 1] then [Image 2]"
+    assert [first, second] = summary.images
+
+    assert binary_part(summary.preview, first.start_byte, first.end_byte - first.start_byte) ==
+             "[Image 1]"
+
+    assert binary_part(summary.preview, second.start_byte, second.end_byte - second.start_byte) ==
+             "[Image 2]"
+  end
 end

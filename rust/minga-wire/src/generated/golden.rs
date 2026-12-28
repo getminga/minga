@@ -1005,6 +1005,26 @@ pub fn golden_inline_object_asset(value: &InlineObjectAsset) -> GoldenValue {
     ])
 }
 
+pub fn golden_message_image(value: &MessageImage) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("StartByte", GoldenValue::Int(u64::from(value.start_byte))),
+        ("EndByte", GoldenValue::Int(u64::from(value.end_byte))),
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+        ("Filename", GoldenValue::Bytes(value.filename.clone())),
+        ("MediaType", GoldenValue::Bytes(value.media_type.clone())),
+        ("ByteSize", GoldenValue::Int(u64::from(value.byte_size))),
+        ("Sha256", GoldenValue::Bytes(value.sha256.clone())),
+        ("Available", GoldenValue::Int(u64::from(value.available))),
+    ])
+}
+
+pub fn golden_message_image_entry(value: &MessageImageEntry) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("MessageID", GoldenValue::Int(value.message_id)),
+        ("Images", GoldenValue::List(value.images.iter().map(golden_message_image).collect())),
+    ])
+}
+
 pub fn golden_gui_window_content_header(value: &GuiWindowContentHeader) -> GoldenValue {
     GoldenValue::Map(vec![
         ("WindowID", GoldenValue::Int(u64::from(value.window_id))),
@@ -1872,6 +1892,13 @@ pub fn golden_gui_inline_object_preview(value: &GuiInlineObjectPreview) -> Golde
     ])
 }
 
+pub fn golden_gui_message_images(value: &GuiMessageImages) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Surface", GoldenValue::Int(u64::from(value.surface))),
+        ("Entries", GoldenValue::List(value.entries.iter().map(golden_message_image_entry).collect())),
+    ])
+}
+
 pub fn golden_reset_probe(value: &ResetProbe) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Epoch", GoldenValue::Int(u64::from(value.epoch))),
@@ -2015,6 +2042,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiGutterWindow" => decode_gui_gutter_window(&mut cursor).map(|v| golden_gui_gutter_window(&v)),
         "GuiInlineObjectAssetsFields" => decode_gui_inline_object_assets(&mut cursor).map(|v| golden_gui_inline_object_assets(&v)),
         "GuiInlineObjectPreviewFields" => decode_gui_inline_object_preview(&mut cursor).map(|v| golden_gui_inline_object_preview(&v)),
+        "GuiMessageImagesFields" => decode_gui_message_images(&mut cursor).map(|v| golden_gui_message_images(&v)),
         "GuiMinibufferFields" => decode_gui_minibuffer_prefix(&mut cursor).map(|v| golden_gui_minibuffer_prefix(&v)),
         "GuiNewProjectModalFields" => decode_gui_new_project_modal(&mut cursor).map(|v| golden_gui_new_project_modal(&v)),
         "GuiNotificationsFields" => decode_gui_notifications(&mut cursor).map(|v| golden_gui_notifications(&v)),
@@ -2614,6 +2642,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_inline_object_preview(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiMessageImagesFields" => Some(match decode_gui_message_images(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_message_images(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_message_images(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

@@ -14735,22 +14735,73 @@ defmodule MingaAgent.Session do
   end
 
   defp build_user_message(parts) when is_list(parts) do
-    text =
-      parts
-      |> Enum.filter(&(&1.type == :text))
-      |> Enum.map_join("", & &1.text)
+    {text_chunks, _offset, attachments} =
+      Enum.reduce(parts, {[], 0, []}, fn
+        %ReqLLM.Message.ContentPart{type: :text, text: piece}, {chunks, offset, atts}
+        when is_binary(piece) ->
+          {[piece | chunks], offset + byte_size(piece), atts}
 
-    attachments =
-      parts
-      |> Enum.filter(&(&1.type in [:image, :image_url]))
-      |> Enum.map(fn part ->
-        filename = get_in(part.metadata || %{}, [:filename]) || "image"
-        size_display = get_in(part.metadata || %{}, [:size_display]) || "?"
-        %{filename: filename, size_kb: parse_size_kb(size_display)}
+        %ReqLLM.Message.ContentPart{type: type} = part, {chunks, offset, atts}
+        when type in [:image, :image_url] ->
+          att = build_image_attachment(part, chunks, offset)
+          {chunks, offset, [att | atts]}
+
+        _other, acc ->
+          acc
       end)
 
-    {Message.user(text, attachments), parts}
+    text = text_chunks |> Enum.reverse() |> IO.iodata_to_binary()
+    {Message.user(text, Enum.reverse(attachments)), parts}
   end
+
+  @spec build_image_attachment(ReqLLM.Message.ContentPart.t(), [String.t()], non_neg_integer()) ::
+          Message.image_attachment()
+  defp build_image_attachment(part, text_chunks, current_offset) do
+    metadata = part.metadata || %{}
+    filename = Path.basename(metadata[:filename] || "image")
+    size_display = metadata[:size_display] || "?"
+
+    case metadata do
+      %{
+        label: label,
+        sha256: sha256,
+        media_type: media_type,
+        byte_size: byte_size
+      }
+      when is_binary(label) and is_binary(sha256) and is_binary(media_type) and
+             is_integer(byte_size) and byte_size >= 0 ->
+        {start_byte, end_byte} = trailing_label_span(text_chunks, current_offset, label)
+
+        %{
+          filename: filename,
+          size_kb: div(byte_size + 1023, 1024),
+          label: label,
+          sha256: sha256,
+          media_type: media_type,
+          byte_size: byte_size,
+          reference: metadata[:reference],
+          start_byte: start_byte,
+          end_byte: end_byte,
+          available?: Map.get(metadata, :available?, true) == true
+        }
+
+      _legacy ->
+        %{filename: filename, size_kb: parse_size_kb(size_display)}
+    end
+  end
+
+  @spec trailing_label_span([String.t()], non_neg_integer(), String.t()) ::
+          {non_neg_integer(), non_neg_integer()}
+  defp trailing_label_span([last | _rest], current_offset, label)
+       when is_binary(last) and is_binary(label) and label != "" do
+    if String.ends_with?(last, label) do
+      {current_offset - byte_size(label), current_offset}
+    else
+      {0, 0}
+    end
+  end
+
+  defp trailing_label_span(_chunks, _current_offset, _label), do: {0, 0}
 
   @spec record_user_message_event(state(), Message.t()) :: state()
   defp record_user_message_event(state, {:user, text}) do
