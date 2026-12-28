@@ -41,7 +41,20 @@ defmodule Minga.Git.Tracker do
   @doc "Returns the current `{epoch, rev}` version in `O(1)` via `:ets.lookup_element/4`, or `nil` if unavailable."
   @spec version(atom()) :: version() | nil
   def version(registry_table \\ @registry_table) do
-    :ets.lookup_element(registry_table, :version, 2, nil)
+    :ets.lookup_element(registry_table, :snapshot, 2, nil)
+  rescue
+    ArgumentError -> nil
+  end
+
+  @doc """
+  Returns the atomic `{{epoch, rev}, entries}` snapshot of tracked `{buffer_pid, git_pid}` mappings sorted by buffer PID, or `nil` if unavailable.
+  """
+  @spec snapshot(atom()) :: {version(), [{pid(), pid()}]} | nil
+  def snapshot(registry_table \\ @registry_table) do
+    case :ets.lookup(registry_table, :snapshot) do
+      [{:snapshot, version, entries}] -> {version, entries}
+      [] -> nil
+    end
   rescue
     ArgumentError -> nil
   end
@@ -146,7 +159,7 @@ defmodule Minga.Git.Tracker do
       read_concurrency: true
     ])
 
-    :ets.insert(registry_table, {:version, {epoch, 1}})
+    :ets.insert(registry_table, {:snapshot, {epoch, 1}, []})
 
     Events.subscribe(:buffer_opened, events_registry)
     Events.subscribe(:buffer_saved, events_registry)
@@ -155,6 +168,12 @@ defmodule Minga.Git.Tracker do
     Events.subscribe(:content_replaced, events_registry)
     Events.subscribe(:git_head_changed, events_registry)
     Events.subscribe(:home_git_watched, events_registry)
+
+    Events.broadcast(
+      :git_tracker_changed,
+      %Events.GitTrackerChangedEvent{version: {epoch, 1}},
+      events_registry
+    )
 
     {:ok,
      %{
@@ -382,7 +401,8 @@ defmodule Minga.Git.Tracker do
   defp bump_version(state) do
     rev = state.rev + 1
     version = {state.epoch, rev}
-    :ets.insert(state.registry_table, {:version, version})
+    entries = sorted_mappings(state.registry_table)
+    :ets.insert(state.registry_table, {:snapshot, version, entries})
 
     Events.broadcast(
       :git_tracker_changed,
@@ -391,6 +411,12 @@ defmodule Minga.Git.Tracker do
     )
 
     %{state | rev: rev}
+  end
+
+  @spec sorted_mappings(atom()) :: [{pid(), pid()}]
+  defp sorted_mappings(registry_table) do
+    for({k, v} <- :ets.tab2list(registry_table), is_pid(k) and is_pid(v), do: {k, v})
+    |> Enum.sort_by(&elem(&1, 0))
   end
 
   @spec new_epoch() :: pos_integer()

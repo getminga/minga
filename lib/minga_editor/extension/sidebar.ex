@@ -23,6 +23,8 @@ defmodule MingaEditor.Extension.Sidebar do
   @typedoc "Registry table name."
   @type table :: atom()
 
+  @typep state :: %{table: table(), notify: atom() | pid()}
+
   @typedoc "Contribution source that owns a sidebar."
   @type source :: ContributionCleanup.contribution_source()
 
@@ -356,12 +358,11 @@ defmodule MingaEditor.Extension.Sidebar do
   end
 
   @impl true
-  @spec init(keyword()) :: {:ok, table()}
+  @spec init(keyword()) :: {:ok, state()}
   def init(opts) do
     table = Keyword.get(opts, :name, @table)
     notify = Keyword.get(opts, :notify, if(table == @table, do: @default_notify, else: false))
     create_owned_table(table)
-    :persistent_term.put({__MODULE__, table, :notify}, notify)
 
     if table == @table do
       ContributionCleanup.register(:editor_sidebars, fn source ->
@@ -369,88 +370,88 @@ defmodule MingaEditor.Extension.Sidebar do
       end)
     end
 
-    {:ok, table}
+    {:ok, %{table: table, notify: notify}}
   end
 
   @impl true
-  @spec handle_call(term(), GenServer.from(), table()) :: {:reply, term(), table()}
-  def handle_call({:register, source, attrs}, _from, table) do
-    {:reply, do_register(table, source, attrs), table}
+  @spec handle_call(term(), GenServer.from(), state()) :: {:reply, term(), state()}
+  def handle_call({:register, source, attrs}, _from, state) do
+    {:reply, do_register(state, source, attrs), state}
   end
 
-  def handle_call({:unregister, source, id}, _from, table) do
-    {:reply, do_unregister(table, source, id), table}
+  def handle_call({:unregister, source, id}, _from, state) do
+    {:reply, do_unregister(state, source, id), state}
   end
 
-  def handle_call({:unregister_source, source}, _from, table) do
-    {:reply, do_unregister_source(table, source), table}
+  def handle_call({:unregister_source, source}, _from, state) do
+    {:reply, do_unregister_source(state, source), state}
   end
 
-  def handle_call({:publish_snapshot, source, id, snapshot}, _from, table) do
+  def handle_call({:publish_snapshot, source, id, snapshot}, _from, state) do
     result =
-      update_owned(table, source, id, fn entry ->
+      update_owned(state, source, id, fn entry ->
         Entry.publish_snapshot(entry, normalize_snapshot(snapshot))
       end)
 
-    {:reply, result, table}
+    {:reply, result, state}
   end
 
-  def handle_call({:set_visible, source, id, visible?}, _from, table) do
-    {:reply, update_owned(table, source, id, &Entry.set_visible(&1, visible?)), table}
+  def handle_call({:set_visible, source, id, visible?}, _from, state) do
+    {:reply, update_owned(state, source, id, &Entry.set_visible(&1, visible?)), state}
   end
 
-  def handle_call({:set_focused, source, id, focused?}, _from, table) do
-    {:reply, update_owned(table, source, id, &Entry.set_focused(&1, focused?)), table}
+  def handle_call({:set_focused, source, id, focused?}, _from, state) do
+    {:reply, update_owned(state, source, id, &Entry.set_focused(&1, focused?)), state}
   end
 
-  def handle_call({:focus, source, id}, _from, table) do
-    {:reply, do_focus(table, source, id), table}
+  def handle_call({:focus, source, id}, _from, state) do
+    {:reply, do_focus(state, source, id), state}
   end
 
-  def handle_call({:set_badge_count, source, id, badge_count}, _from, table) do
-    {:reply, update_owned(table, source, id, &Entry.set_badge_count(&1, badge_count)), table}
+  def handle_call({:set_badge_count, source, id, badge_count}, _from, state) do
+    {:reply, update_owned(state, source, id, &Entry.set_badge_count(&1, badge_count)), state}
   end
 
-  def handle_call({:focus_left, id}, _from, table) do
-    focus_left_entries(table, id)
-    {:reply, :ok, table}
+  def handle_call({:focus_left, id}, _from, state) do
+    focus_left_entries(state, id)
+    {:reply, :ok, state}
   end
 
-  def handle_call({:close_by_offer, offer}, _from, table) do
+  def handle_call({:close_by_offer, offer}, _from, %{table: table} = state) do
     case active_left(table) do
       %Entry{offer: ^offer, id: id} = entry
       when id not in ["file_tree", "observatory"] ->
         closed = entry |> Entry.set_visible(false) |> Entry.set_focused(false)
         :ets.insert(table, {id, closed})
         maybe_rotate_activated_offer(table, id)
-        notify_changed(table)
-        {:reply, :ok, table}
+        notify_changed(state)
+        {:reply, :ok, state}
 
       _ ->
-        {:reply, :stale, table}
+        {:reply, :stale, state}
     end
   end
 
-  @spec do_register(table(), source(), register_attrs() | keyword()) :: :ok | {:error, term()}
-  defp do_register(table, source, attrs) do
+  @spec do_register(state(), source(), register_attrs() | keyword()) :: :ok | {:error, term()}
+  defp do_register(%{table: table} = state, source, attrs) do
     with {:ok, entry} <- build_entry(source, attrs),
          :ok <- reject_reserved_entry(entry),
          :ok <- reject_foreign_duplicate(table, source, entry.id) do
-      put_entry(table, entry)
+      put_entry(state, entry)
     end
   end
 
-  @spec put_entry(table(), entry()) :: :ok
-  defp put_entry(table, %Entry{id: id} = entry) do
+  @spec put_entry(state(), entry()) :: :ok
+  defp put_entry(%{table: table} = state, %Entry{id: id} = entry) do
     prev_active_id = active_left_id(table)
     :ets.insert(table, {id, entry})
     if entry.focused?, do: clear_other_left_focus(table, id)
     maybe_rotate_activated_offer(table, prev_active_id)
-    notify_changed(table)
+    notify_changed(state)
   end
 
-  @spec do_unregister(table(), source(), String.t()) :: :ok | {:error, term()}
-  defp do_unregister(table, source, id) do
+  @spec do_unregister(state(), source(), String.t()) :: :ok | {:error, term()}
+  defp do_unregister(%{table: table} = state, source, id) do
     case lookup(table, id) do
       nil ->
         :ok
@@ -459,7 +460,7 @@ defmodule MingaEditor.Extension.Sidebar do
         prev_active_id = active_left_id(table)
         :ets.delete(table, id)
         maybe_rotate_activated_offer(table, prev_active_id)
-        notify_changed(table)
+        notify_changed(state)
         :ok
 
       %{source: other} ->
@@ -467,13 +468,13 @@ defmodule MingaEditor.Extension.Sidebar do
     end
   end
 
-  @spec do_unregister_source(table(), source()) :: :ok
-  defp do_unregister_source(table, source) do
+  @spec do_unregister_source(state(), source()) :: :ok
+  defp do_unregister_source(%{table: table} = state, source) do
     prev_active_id = active_left_id(table)
 
     if remove_source_entries(table, source) do
       maybe_rotate_activated_offer(table, prev_active_id)
-      notify_changed(table)
+      notify_changed(state)
     end
 
     :ok
@@ -589,8 +590,8 @@ defmodule MingaEditor.Extension.Sidebar do
 
   defp normalize_snapshot(snapshot), do: Snapshot.new(snapshot)
 
-  @spec do_focus(table(), source(), String.t()) :: :ok | {:error, term()}
-  defp do_focus(table, source, id) do
+  @spec do_focus(state(), source(), String.t()) :: :ok | {:error, term()}
+  defp do_focus(%{table: table} = state, source, id) do
     case lookup(table, id) do
       nil ->
         {:error, :not_found}
@@ -601,7 +602,7 @@ defmodule MingaEditor.Extension.Sidebar do
         :ets.insert(table, {id, updated})
         clear_other_left_focus(table, id)
         maybe_rotate_activated_offer(table, prev_active_id)
-        notify_changed(table)
+        notify_changed(state)
         :ok
 
       %Entry{source: other} ->
@@ -622,8 +623,8 @@ defmodule MingaEditor.Extension.Sidebar do
     end)
   end
 
-  @spec focus_left_entries(table(), String.t() | nil) :: :ok
-  defp focus_left_entries(table, id) do
+  @spec focus_left_entries(state(), String.t() | nil) :: :ok
+  defp focus_left_entries(%{table: table} = state, id) do
     prev_active_id = active_left_id(table)
 
     table
@@ -634,7 +635,7 @@ defmodule MingaEditor.Extension.Sidebar do
     end)
 
     maybe_rotate_activated_offer(table, prev_active_id)
-    notify_changed(table)
+    notify_changed(state)
   end
 
   @spec active_left_id(table()) :: String.t() | nil
@@ -699,9 +700,9 @@ defmodule MingaEditor.Extension.Sidebar do
     end
   end
 
-  @spec update_owned(table(), source(), String.t(), (entry() -> entry())) ::
+  @spec update_owned(state(), source(), String.t(), (entry() -> entry())) ::
           :ok | {:error, term()}
-  defp update_owned(table, source, id, fun) do
+  defp update_owned(%{table: table} = state, source, id, fun) do
     case lookup(table, id) do
       nil ->
         {:error, :not_found}
@@ -715,7 +716,7 @@ defmodule MingaEditor.Extension.Sidebar do
           do: clear_other_left_focus(table, id)
 
         maybe_rotate_activated_offer(table, prev_active_id)
-        notify_changed(table)
+        notify_changed(state)
         :ok
 
       %{source: other} ->
@@ -736,9 +737,9 @@ defmodule MingaEditor.Extension.Sidebar do
   @spec sort_entries([entry()]) :: [entry()]
   defp sort_entries(entries), do: Enum.sort_by(entries, &{&1.priority, &1.id})
 
-  @spec notify_changed(table()) :: :ok
-  defp notify_changed(table) do
-    case table_notify_target(table) do
+  @spec notify_changed(state()) :: :ok
+  defp notify_changed(%{table: table, notify: notify}) do
+    case notify do
       false ->
         :ok
 
@@ -753,14 +754,6 @@ defmodule MingaEditor.Extension.Sidebar do
       name when is_atom(name) ->
         if Process.whereis(name), do: GenServer.cast(name, :render)
         :ok
-    end
-  end
-
-  @spec table_notify_target(table()) :: false | pid() | atom()
-  defp table_notify_target(table) do
-    case :persistent_term.get({__MODULE__, table, :notify}, :missing) do
-      :missing -> @default_notify
-      notify -> notify
     end
   end
 

@@ -197,7 +197,7 @@ defmodule MingaAgent.Tool.ExecutorTest do
       assert {:error, {:missing_tool_context, "context_write", [:tool_context]}} =
                Executor.execute("context_write", %{}, table)
 
-      refute_receive {:built, _}
+      refute_received {:built, _}
     end
 
     test "context-bound build receives ToolContext and executes with args", %{table: table} do

@@ -52,14 +52,17 @@ defmodule MingaEditor.UI.Picker.HelpSource do
     general = module_exports() |> cached_candidates()
 
     case Reference.load() do
-      {:ok, reference} ->
-        supported = reference |> Reference.entries() |> Enum.flat_map(&reference_items/1)
-        supported_labels = MapSet.new(supported, & &1.label)
-        supported ++ Enum.reject(general, &MapSet.member?(supported_labels, &1.label))
-
-      {:error, :reference_unavailable} ->
-        Enum.reject(general, &reference_module_function?/1)
+      {:ok, reference} -> include_reference(general, reference)
+      {:error, :reference_unavailable} -> Enum.reject(general, &reference_module_function?/1)
     end
+  end
+
+  @doc "Adds supported reference items before general symbols, replacing general items with the same callable label."
+  @spec include_reference([Item.t()], Reference.t()) :: [Item.t()]
+  def include_reference(general, reference) do
+    supported = reference |> Reference.entries() |> Enum.flat_map(&reference_items/1)
+    supported_labels = MapSet.new(supported, & &1.label)
+    supported ++ Enum.reject(general, &MapSet.member?(supported_labels, &1.label))
   end
 
   @impl true

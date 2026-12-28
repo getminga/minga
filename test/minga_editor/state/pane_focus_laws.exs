@@ -18,9 +18,9 @@ defmodule MingaEditor.State.PaneFocusLaws do
   @right %Window{id: 2, content: {:empty, :semantic}, viewport: @viewport, cursor: {4, 8}}
   @tree {:split, :vertical, {:leaf, 1}, {:leaf, 2}, 0}
 
-  laws "leaving a searching buffer for an empty pane saves its origin rather than the preview" do
+  laws "switching panes preserves the source cursor and leaves search or visual mode" do
     cutoff_impls(Enumerable, except: [List])
-    # Invalid mode fallback constructs an inspected exception; neither mode here uses it.
+    # Invalid mode fallback constructs an inspected exception; these transitions do not reach it.
     cutoff(&Kernel.inspect/1)
     cutoff(&ArgumentError.exception/1)
     cutoff(&KeyError.exception/1)
@@ -43,14 +43,6 @@ defmodule MingaEditor.State.PaneFocusLaws do
         simp [Erlang.erlang.«=:=/2»]
       """
     )
-  end
-
-  laws "a committed pane change discards the selection, not the source cursor" do
-    cutoff_impls(Enumerable, except: [List])
-    cutoff(&Kernel.inspect/1)
-    cutoff(&ArgumentError.exception/1)
-    cutoff(&KeyError.exception/1)
-    cutoff(&MingaEditor.Agent.UIState.blur_queue/1)
 
     law(switch_visual(pid, type, anchor, line, col),
       requires: is_pid(pid),

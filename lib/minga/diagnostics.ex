@@ -48,6 +48,7 @@ defmodule Minga.Diagnostics do
 
   @default_table :"#{__MODULE__}_ets"
   @default_version_key {__MODULE__, @default_table}
+  @max_recent_changes 64
 
   @typedoc "A named producer, or a language server instance whose publications expire when its process exits."
   @type source :: atom() | {atom(), pid()}
@@ -75,8 +76,11 @@ defmodule Minga.Diagnostics do
           published: :ets.table(),
           lines: :ets.table(),
           version_table: :ets.table(),
+          events_registry: Minga.Events.registry(),
           epoch: pos_integer(),
           rev: pos_integer(),
+          recent_changes: :queue.queue({pos_integer(), uri()}),
+          recent_count: non_neg_integer(),
           monitors: %{pid() => {reference(), source()}}
         }
 
@@ -90,10 +94,12 @@ defmodule Minga.Diagnostics do
   @doc "Starts the diagnostics server and creates the backing ETS table."
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
+    events_registry = Keyword.get(opts, :events_registry, Minga.Events.default_registry())
+
     case Keyword.fetch(opts, :name) do
-      {:ok, nil} -> GenServer.start_link(__MODULE__, :anonymous, [])
-      {:ok, name} -> GenServer.start_link(__MODULE__, name, name: name)
-      :error -> GenServer.start_link(__MODULE__, __MODULE__, name: __MODULE__)
+      {:ok, nil} -> GenServer.start_link(__MODULE__, {:anonymous, events_registry}, [])
+      {:ok, name} -> GenServer.start_link(__MODULE__, {name, events_registry}, name: name)
+      :error -> GenServer.start_link(__MODULE__, {__MODULE__, events_registry}, name: __MODULE__)
     end
   end
 
@@ -393,6 +399,35 @@ defmodule Minga.Diagnostics do
   end
 
   @doc """
+  Returns an atomic `{version(), [{uri(), [Diagnostic.t()]}]}` snapshot for all URIs under `uri_prefix` (or all URIs when `nil`), serialized through the owner GenServer so the version and payload can never tear.
+
+  Returns `nil` when the store is unavailable. Local render paths continue to use lock-free `version/1`, `revision/2`, `on_line/3`, and `changed_since/3`.
+  """
+  @spec snapshot_prefix(GenServer.server(), uri() | nil) ::
+          {version(), [{uri(), [Diagnostic.t()]}]} | nil
+  def snapshot_prefix(server \\ __MODULE__, uri_prefix \\ nil)
+      when is_binary(uri_prefix) or is_nil(uri_prefix) do
+    GenServer.call(server, {:snapshot_prefix, uri_prefix})
+  catch
+    :exit, _reason -> nil
+  end
+
+  @doc """
+  Returns an atomic `{version(), [{uri(), :deleted | [Diagnostic.t()]}]}` snapshot for only the requested `uris`, serialized through the owner GenServer so the version and URI rows can never tear or stamp a newer row with an older revision.
+
+  When `since_rev` is supplied, the server verifies that every mutation in `(since_rev, current_rev]` (optionally scoped to `uri_prefix`) is covered by `uris`; if not, it returns `:resync` so callers never emit a partial delta stamped with a newer revision. Returns `nil` when the store is unavailable.
+  """
+  @spec dirty_snapshot(GenServer.server(), [uri()], non_neg_integer() | nil, uri() | nil) ::
+          {version(), [{uri(), :deleted | [Diagnostic.t()]}]} | :resync | nil
+  def dirty_snapshot(server \\ __MODULE__, uris, since_rev \\ nil, uri_prefix \\ nil)
+      when is_list(uris) and (is_nil(since_rev) or (is_integer(since_rev) and since_rev >= 0)) and
+             (is_nil(uri_prefix) or is_binary(uri_prefix)) do
+    GenServer.call(server, {:dirty_snapshot, uris, since_rev, uri_prefix})
+  catch
+    :exit, _reason -> nil
+  end
+
+  @doc """
   Returns all committed `{uri, diagnostics}` pairs whose URI falls under `uri_prefix` (or all URIs when `uri_prefix` is `nil`), read lock-free from ETS.
   """
   @spec all_for_uri_prefix(GenServer.server(), uri() | nil) :: [{uri(), [Diagnostic.t()]}]
@@ -468,34 +503,19 @@ defmodule Minga.Diagnostics do
   # ── Server Callbacks ───────────────────────────────────────────────────────
 
   @impl GenServer
-  @spec init(atom()) :: {:ok, state()}
-  def init(:anonymous) do
+  @spec init({atom(), Minga.Events.registry()}) :: {:ok, state()}
+  def init({:anonymous, events_registry}) do
     # All tables are protected: this process is their only writer.
     table = :ets.new(:diagnostics, [:set, :protected, read_concurrency: true])
     uri_index = :ets.new(:diagnostics_uri_idx, [:set, :protected, read_concurrency: true])
     published = :ets.new(:diagnostics_published, [:set, :protected, read_concurrency: true])
     lines = :ets.new(:diagnostics_lines, [:set, :protected, read_concurrency: true])
     version_table = :ets.new(:diagnostics_version, [:set, :protected, read_concurrency: true])
-    epoch = new_epoch()
-    :ets.insert(version_table, {:global_version, {epoch, 1}})
 
-    secondary = {uri_index, published, lines, version_table}
-    :ok = Minga.EtsTableRegistry.register(__MODULE__, {table, secondary})
-
-    {:ok,
-     %{
-       table: table,
-       uri_index: uri_index,
-       published: published,
-       lines: lines,
-       version_table: version_table,
-       epoch: epoch,
-       rev: 1,
-       monitors: %{}
-     }}
+    finish_init(table, {uri_index, published, lines, version_table}, events_registry)
   end
 
-  def init(name) do
+  def init({name, events_registry}) do
     tname = table_name(name)
     # All tables are protected: this process is their only writer.
     table = :ets.new(tname, [:set, :protected, :named_table, read_concurrency: true])
@@ -515,13 +535,29 @@ defmodule Minga.Diagnostics do
     # Single atomic row holding `{:global_version, {epoch, rev}}` so the other tables
     # hold zero tombstones when cleared.
     version_table = :ets.new(:"#{tname}_version", [:set, :protected, read_concurrency: true])
-    epoch = new_epoch()
-    :ets.insert(version_table, {:global_version, {epoch, 1}})
 
     secondary = {uri_index, published, lines, version_table}
     # Store refs so named readers can find the secondary tables without a registry lookup.
     :persistent_term.put({__MODULE__, tname}, secondary)
+
+    finish_init(table, secondary, events_registry)
+  end
+
+  @spec finish_init(:ets.table(), secondary_tables(), Minga.Events.registry()) :: {:ok, state()}
+  defp finish_init(
+         table,
+         {uri_index, published, lines, version_table} = secondary,
+         events_registry
+       ) do
+    epoch = new_epoch()
+    :ets.insert(version_table, {:global_version, {epoch, 1}})
     :ok = Minga.EtsTableRegistry.register(__MODULE__, {table, secondary})
+
+    Minga.Events.broadcast(
+      :diagnostics_started,
+      %Minga.Events.DiagnosticsStartedEvent{version: {epoch, 1}},
+      events_registry
+    )
 
     {:ok,
      %{
@@ -530,8 +566,11 @@ defmodule Minga.Diagnostics do
        published: published,
        lines: lines,
        version_table: version_table,
+       events_registry: events_registry,
        epoch: epoch,
        rev: 1,
+       recent_changes: :queue.new(),
+       recent_count: 0,
        monitors: %{}
      }}
   end
@@ -541,7 +580,7 @@ defmodule Minga.Diagnostics do
     state = monitor_source(state, source)
     store_published_diagnostics(state, source, uri, diagnostics)
     state = commit_uri(state, uri)
-    broadcast_diagnostics_updated(uri, source)
+    broadcast_diagnostics_updated(state.events_registry, uri, source)
     {:reply, :ok, state}
   end
 
@@ -549,12 +588,25 @@ defmodule Minga.Diagnostics do
     :ets.delete(state.table, {source, uri})
     update_uri_index(state.uri_index, uri, source, :remove)
     state = commit_uri(state, uri)
-    broadcast_diagnostics_updated(uri, source)
+    broadcast_diagnostics_updated(state.events_registry, uri, source)
     {:reply, :ok, state}
   end
 
   def handle_call(:table_name, _from, state) do
     {:reply, state.table, state}
+  end
+
+  def handle_call({:snapshot_prefix, uri_prefix}, _from, state) do
+    rows =
+      state.published
+      |> collect_matching_prefix(uri_prefix)
+      |> Enum.sort_by(&elem(&1, 0))
+
+    {:reply, {{state.epoch, state.rev}, rows}, state}
+  end
+
+  def handle_call({:dirty_snapshot, uris, since_rev, uri_prefix}, _from, state) do
+    {:reply, build_dirty_snapshot_reply(state, uris, since_rev, uri_prefix), state}
   end
 
   def handle_call({:clear_source, source}, _from, state) do
@@ -605,7 +657,7 @@ defmodule Minga.Diagnostics do
         commit_uri(acc, uri)
       end)
 
-    Enum.each(affected_uris, &broadcast_diagnostics_updated(&1, source))
+    Enum.each(affected_uris, &broadcast_diagnostics_updated(state.events_registry, &1, source))
     state
   end
 
@@ -625,7 +677,7 @@ defmodule Minga.Diagnostics do
       [] ->
         :ets.delete(state.published, uri)
         delete_lines(state.lines, uri, previous_lines, %{})
-        if had_publication?, do: bump_version(state), else: state
+        if had_publication?, do: bump_version(state, uri), else: state
 
       sources ->
         merged = merge_from_index(state.table, uri, sources)
@@ -639,15 +691,83 @@ defmodule Minga.Diagnostics do
         )
 
         delete_lines(state.lines, uri, previous_lines, by_line)
-        bump_version(state)
+        bump_version(state, uri)
     end
   end
 
-  @spec bump_version(state()) :: state()
-  defp bump_version(state) do
+  @spec bump_version(state(), uri()) :: state()
+  defp bump_version(state, uri) do
     rev = state.rev + 1
     :ets.insert(state.version_table, {:global_version, {state.epoch, rev}})
-    %{state | rev: rev}
+    {recent_changes, recent_count} = record_recent_change(state, rev, uri)
+    %{state | rev: rev, recent_changes: recent_changes, recent_count: recent_count}
+  end
+
+  @spec record_recent_change(state(), pos_integer(), uri()) ::
+          {:queue.queue({pos_integer(), uri()}), non_neg_integer()}
+  defp record_recent_change(state, rev, uri) do
+    queue = :queue.in({rev, uri}, state.recent_changes)
+    count = state.recent_count + 1
+
+    if count > @max_recent_changes do
+      {{:value, _dropped}, trimmed} = :queue.out(queue)
+      {trimmed, count - 1}
+    else
+      {queue, count}
+    end
+  end
+
+  @spec build_dirty_snapshot_reply(state(), [uri()], non_neg_integer() | nil, uri() | nil) ::
+          {version(), [{uri(), :deleted | [Diagnostic.t()]}]} | :resync
+  defp build_dirty_snapshot_reply(state, uris, nil, _uri_prefix) do
+    {{state.epoch, state.rev}, lookup_dirty_rows(state.published, uris)}
+  end
+
+  defp build_dirty_snapshot_reply(state, _uris, since_rev, _uri_prefix)
+       when since_rev == state.rev do
+    {{state.epoch, state.rev}, []}
+  end
+
+  defp build_dirty_snapshot_reply(state, uris, since_rev, uri_prefix)
+       when since_rev < state.rev and state.rev - since_rev <= state.recent_count do
+    requested = MapSet.new(uris)
+
+    if dirty_uris_cover_recent?(state.recent_changes, since_rev, uri_prefix, requested) do
+      {{state.epoch, state.rev}, lookup_dirty_rows(state.published, uris)}
+    else
+      :resync
+    end
+  end
+
+  defp build_dirty_snapshot_reply(_state, _uris, _since_rev, _uri_prefix), do: :resync
+
+  @spec dirty_uris_cover_recent?(
+          :queue.queue({pos_integer(), uri()}),
+          non_neg_integer(),
+          uri() | nil,
+          MapSet.t(uri())
+        ) :: boolean()
+  defp dirty_uris_cover_recent?(recent_changes, since_rev, uri_prefix, requested) do
+    recent_changes
+    |> :queue.to_list()
+    |> Enum.all?(fn {rev, uri} ->
+      rev <= since_rev or not matches_recent_prefix?(uri, uri_prefix) or
+        MapSet.member?(requested, uri)
+    end)
+  end
+
+  @spec matches_recent_prefix?(uri(), uri() | nil) :: boolean()
+  defp matches_recent_prefix?(_uri, nil), do: true
+  defp matches_recent_prefix?(uri, uri_prefix), do: uri_under_prefix?(uri, uri_prefix)
+
+  @spec lookup_dirty_rows(:ets.table(), [uri()]) :: [{uri(), :deleted | [Diagnostic.t()]}]
+  defp lookup_dirty_rows(published, uris) do
+    Enum.map(uris, fn uri ->
+      case :ets.lookup(published, uri) do
+        [{^uri, _rev, diags, _counts, _signs, _sources}] -> {uri, diags}
+        [] -> {uri, :deleted}
+      end
+    end)
   end
 
   @spec new_epoch() :: pos_integer()
@@ -855,15 +975,15 @@ defmodule Minga.Diagnostics do
     :ok
   end
 
-  @spec broadcast_diagnostics_updated(uri(), source()) :: :ok
-  defp broadcast_diagnostics_updated(uri, {name, _pid}),
-    do: broadcast_diagnostics_updated(uri, name)
+  @spec broadcast_diagnostics_updated(Minga.Events.registry(), uri(), source()) :: :ok
+  defp broadcast_diagnostics_updated(events_registry, uri, {name, _pid}),
+    do: broadcast_diagnostics_updated(events_registry, uri, name)
 
-  defp broadcast_diagnostics_updated(uri, source) do
+  defp broadcast_diagnostics_updated(events_registry, uri, source) do
     Minga.Events.broadcast(
       :diagnostics_updated,
       %Minga.Events.DiagnosticsUpdatedEvent{uri: uri, source: source},
-      Minga.Events.default_registry()
+      events_registry
     )
   end
 

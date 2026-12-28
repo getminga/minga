@@ -4,6 +4,7 @@ defmodule MingaAgent.SessionCompactionTest do
   use Minga.Test.SessionCase, async: true
 
   alias Minga.Test.Call
+  alias Minga.Test.HandledObserver
   alias MingaAgent.Compaction
   alias MingaAgent.Session.Outcome
   alias ReqLLM.Context
@@ -11,12 +12,21 @@ defmodule MingaAgent.SessionCompactionTest do
   # About 100 estimated tokens per message, so a 150-token keep budget keeps the newest turn.
   @padding String.duplicate("context ", 45)
 
-  setup do
+  setup context do
     options = start_supervised!({Minga.Config.Options, name: nil})
     {:ok, 150} = Minga.Config.Options.set(options, :agent_compaction_keep_recent_tokens, 150)
-    %{tmp_dir: Minga.Test.TempDir.create!(), options: options}
+
+    persistence =
+      if context[:durable] do
+        [persist?: true, session_store_dir: Minga.Test.TempDir.create!()]
+      else
+        []
+      end
+
+    %{options: options, persistence: persistence}
   end
 
+  @tag :durable
   test "compacts twice, survives a restart, and sends the same rebuilt context", ctx do
     session = start_session(ctx)
 
@@ -58,9 +68,7 @@ defmodule MingaAgent.SessionCompactionTest do
     assert length(Enum.filter(compacted, &Compaction.entry/1)) == 1
 
     # A restarted session rebuilds the same context and sends it.
-    record = Session.session_id(session)
-    reopened = start_session(ctx)
-    assert :ok = Session.load_session(reopened, record)
+    reopened = reopen_after_crash(ctx, session)
     assert continuation_messages(reopened) == compacted
 
     assert :ok = Session.send_prompt(reopened, "after restart")
@@ -136,6 +144,7 @@ defmodule MingaAgent.SessionCompactionTest do
     assert_overflow_exhausted(session)
   end
 
+  @tag :durable
   test "Send Now starts a queued prompt with its own recovery attempt", ctx do
     {session, _retry} = start_overflow_retry(ctx)
     prompt = "send this now #{@padding}#{@padding}"
@@ -180,7 +189,7 @@ defmodule MingaAgent.SessionCompactionTest do
     overflow(session)
 
     assert_receive {:summary_request, _messages}
-    Call.state(session)
+    assert HandledObserver.await(session, &match?(%{compaction: nil}, &1))
     refute_received {:continuation_request, _request}
 
     assert continuation_messages(session) == before ++ [Context.user("overflowing #{@padding}")]
@@ -278,6 +287,7 @@ defmodule MingaAgent.SessionCompactionTest do
     refute Enum.any?(continuation_messages(session), &Compaction.entry/1)
   end
 
+  @tag :durable
   test "a route with server compaction keeps the provider's compaction after the raw history",
        ctx do
     selection = MingaAgent.Test.ModelSelectionFixture.selection(request_provider: :openai_codex)
@@ -311,9 +321,7 @@ defmodule MingaAgent.SessionCompactionTest do
            end)
 
     # A restarted session restores the stored history, payload included.
-    record = Session.session_id(session)
-    reopened = start_session(ctx)
-    assert :ok = Session.load_session(reopened, record)
+    reopened = reopen_after_crash(ctx, session)
     assert continuation_messages(reopened) == after_compaction
   end
 
@@ -352,15 +360,24 @@ defmodule MingaAgent.SessionCompactionTest do
   defp start_session(ctx, provider_opts \\ []) do
     session =
       start_test_session(
-        provider: Minga.Test.SessionContinuationProvider,
-        provider_opts: [test_pid: self()] ++ provider_opts,
-        persist?: true,
-        session_store_dir: ctx.tmp_dir,
-        options_server: ctx.options
+        [
+          provider: Minga.Test.SessionContinuationProvider,
+          provider_opts: [test_pid: self()] ++ provider_opts,
+          options_server: ctx.options
+        ] ++ ctx.persistence
       )
 
     :ok = Session.subscribe(session)
     session
+  end
+
+  defp reopen_after_crash(ctx, session) do
+    record = Session.session_id(session)
+    :ok = HandledObserver.kill_and_await_restart(session)
+
+    reopened = start_session(ctx)
+    assert :ok = Session.load_session(reopened, record)
+    reopened
   end
 
   defp run_turn(session, prompt, answer) do

@@ -42,6 +42,7 @@ defmodule MingaEditor.State.AgentConnection do
           {:git_backend, module()}
           | {:preserve_darwin_metadata?, boolean()}
           | {:move_coordinator, GenServer.server()}
+          | {:live_buffer_registry, atom()}
           | {:sync_dir_fn, (Path.t() -> :ok | {:error, term()})}
         ]
 

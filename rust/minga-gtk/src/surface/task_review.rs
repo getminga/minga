@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -704,9 +705,134 @@ impl TaskReviewFrame {
     }
 }
 
+struct LastPresented {
+    review: Arc<GuiTaskReview>,
+    window: Option<Window>,
+    focused: bool,
+    roles: RoleColors,
+    pane_w: i32,
+    alloc: (i32, i32),
+    column_width_bits: u64,
+}
+
+impl LastPresented {
+    #[allow(clippy::too_many_arguments)]
+    fn matches(
+        &self,
+        review: &Arc<GuiTaskReview>,
+        window: Option<&Window>,
+        focused: bool,
+        roles: &RoleColors,
+        pane_w: i32,
+        alloc: (i32, i32),
+        column_width_bits: u64,
+    ) -> bool {
+        Arc::ptr_eq(&self.review, review)
+            && self.focused == focused
+            && self.pane_w == pane_w
+            && self.alloc == alloc
+            && self.column_width_bits == column_width_bits
+            && &self.roles == roles
+            && same_window_snapshot(self.window.as_ref(), window)
+    }
+}
+
+fn slice_ptr_eq<T>(a: &[T], b: &[T]) -> bool {
+    (a.is_empty() && b.is_empty()) || (a.len() == b.len() && std::ptr::eq(a.as_ptr(), b.as_ptr()))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct GeometryKey {
+    viewport_top: u32,
+    viewport_rows: u16,
+    viewport_total_lines: u32,
+}
+
+fn geometry_key(window: &Window) -> Option<GeometryKey> {
+    window.geometry().map(|g| GeometryKey {
+        viewport_top: g.viewport_top,
+        viewport_rows: g.viewport_rows,
+        viewport_total_lines: g.viewport_total_lines,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ScrollKey {
+    flags: u8,
+    anchor_top: u32,
+    anchor_left: u16,
+    anchor_visual_row_offset: u16,
+    content_epoch: u32,
+    layout_generation: u32,
+    fold_generation: u32,
+    buffer_sequence: u64,
+    authoritative_scroll_seq: u64,
+}
+
+fn scroll_key(window: &Window) -> Option<ScrollKey> {
+    window.scroll_presentation().map(|s| ScrollKey {
+        flags: s.flags,
+        anchor_top: s.anchor_top,
+        anchor_left: s.anchor_left,
+        anchor_visual_row_offset: s.anchor_visual_row_offset,
+        content_epoch: s.content_epoch,
+        layout_generation: s.layout_generation,
+        fold_generation: s.fold_generation,
+        buffer_sequence: s.buffer_sequence,
+        authoritative_scroll_seq: s.authoritative_scroll_seq,
+    })
+}
+
+fn same_semantics_key(
+    prev: Option<&minga_model::semantics::ResidentSemantics>,
+    next: Option<&minga_model::semantics::ResidentSemantics>,
+) -> bool {
+    match (prev, next) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            a.content_epoch() == b.content_epoch()
+                && a.revision() == b.revision()
+                && a.row_revision() == b.row_revision()
+                && a.row_count() == b.row_count()
+                && a.first_row_id() == b.first_row_id()
+                && a.last_row_id() == b.last_row_id()
+                && a.cursor_eligible() == b.cursor_eligible()
+                && a.cursor_row() == b.cursor_row()
+                && a.cursor_col() == b.cursor_col()
+                && a.selection() == b.selection()
+        }
+        _ => false,
+    }
+}
+
+fn same_window_snapshot(prev: Option<&Window>, next: Option<&Window>) -> bool {
+    match (prev, next) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            a.window_id() == b.window_id()
+                && a.content_epoch() == b.content_epoch()
+                && a.mode() == b.mode()
+                && a.cursor() == b.cursor()
+                && a.scroll_left() == b.scroll_left()
+                && a.anchor() == b.anchor()
+                && a.selection() == b.selection()
+                && geometry_key(a) == geometry_key(b)
+                && scroll_key(a) == scroll_key(b)
+                && ((a.store().is_empty() && b.store().is_empty())
+                    || (a.store().len() == b.store().len()
+                        && a.store().rows().ptr_eq(b.store().rows())))
+                && slice_ptr_eq(a.hidden_rows(), b.hidden_rows())
+                && slice_ptr_eq(a.search_matches(), b.search_matches())
+                && same_semantics_key(a.semantics(), b.semantics())
+        }
+        _ => false,
+    }
+}
+
 #[derive(Default)]
 struct ViewState {
-    review: Option<GuiTaskReview>,
+    review: Option<Arc<GuiTaskReview>>,
+    last_presented: Option<LastPresented>,
     focused: bool,
     selection_visible: bool,
     has_bulk_decision: bool,
@@ -928,6 +1054,19 @@ impl TaskReviewSurface {
             .is_some_and(|r| r.generation != 0 && u32::from(r.window_id) == window_id)
             && !st.has_empty_action
     }
+
+    fn grab_focus_if_needed(&self, focused: bool) {
+        // Grab GTK focus onto the Review pane when BEAM focus is on its window so Orca reads it (`editor.rs:436-443`).
+        if focused
+            && let Some(root) = self.pane_box.root()
+            && root
+                .focus()
+                .is_none_or(|f| f.is::<crate::editor::EditorView>())
+            && !self.pane_box.has_focus()
+        {
+            self.pane_box.grab_focus();
+        }
+    }
 }
 
 fn handle_decision_key(st: &ViewState, sink: &IntentSink, codepoint: char, modifiers: u8) -> bool {
@@ -1012,7 +1151,7 @@ impl Surface for TaskReviewSurface {
     }
 
     fn present(&self, model: Presented<'_>) {
-        let Some(review) = model.chrome.task_review().filter(|r| r.generation != 0) else {
+        let Some(review) = model.chrome.task_review_arc().filter(|r| r.generation != 0) else {
             if self.frame.is_visible() {
                 self.frame.set_visible(false);
                 self.frame.set_can_target(false);
@@ -1020,6 +1159,7 @@ impl Surface for TaskReviewSurface {
                 clear_box(&self.body_box);
                 let mut st = self.state.borrow_mut();
                 st.review = None;
+                st.last_presented = None;
                 st.scroll_fences = CommittedScrollFences::default();
                 st.scroll_remainder = 0.0;
                 st.selection_visible = false;
@@ -1032,7 +1172,7 @@ impl Surface for TaskReviewSurface {
 
         // Update theme roles if committed theme has colors.
         let theme = model.committed.theme();
-        if !theme.colors().is_empty() {
+        let roles = if !theme.colors().is_empty() {
             let fallback = RoleColors::default();
             let roles = RoleColors::from_fn(|role| {
                 theme
@@ -1040,8 +1180,11 @@ impl Surface for TaskReviewSurface {
                     .map(crate::editor::theme::rgb24)
                     .unwrap_or_else(|| fallback.get(role))
             });
-            self.state.borrow_mut().roles = roles;
-        }
+            self.state.borrow_mut().roles = roles.clone();
+            roles
+        } else {
+            self.state.borrow().roles.clone()
+        };
 
         let window = model.committed.window(review.window_id);
         let next_fences = window.map(CommittedScrollFences::of).unwrap_or_default();
@@ -1063,6 +1206,45 @@ impl Surface for TaskReviewSurface {
         } else {
             self.pane_box.remove_css_class("minga-review-focused");
             self.pane_box.add_css_class("minga-review-unfocused");
+        }
+
+        let (alloc_w, alloc_h) = self.frame.allocated_size();
+        let pane_w = if alloc_w > 0 {
+            alloc_w
+        } else {
+            self.frame.width().max(480)
+        };
+        let (col_w, prior_pinned, unchanged) = {
+            let mut st = self.state.borrow_mut();
+            let window_changed = st.review.as_ref().map(|r| r.window_id) != Some(review.window_id);
+            let auth_jumped =
+                next_fences.authoritative_scroll_seq > st.scroll_fences.authoritative_scroll_seq;
+            if window_changed || auth_jumped {
+                st.scroll_remainder = 0.0;
+            }
+            st.scroll_fences = next_fences;
+            let col_w = st.column_width;
+            let prior_pinned = st.pinned_height;
+            let unchanged = self.frame.is_visible()
+                && st.last_presented.as_ref().is_some_and(|last| {
+                    last.matches(
+                        review,
+                        window,
+                        focused,
+                        &roles,
+                        pane_w,
+                        (alloc_w, alloc_h),
+                        col_w.to_bits(),
+                    )
+                });
+            (col_w, prior_pinned, unchanged)
+        };
+        if unchanged {
+            if alloc_w > 0 && alloc_h > 0 {
+                emit_fit_if_needed(&self.state, &self.sink, alloc_w, alloc_h);
+            }
+            self.grab_focus_if_needed(focused);
+            return;
         }
 
         let mut titles: Vec<&TaskReviewNode> = review
@@ -1109,20 +1291,12 @@ impl Surface for TaskReviewSurface {
         let show_summary_card = summary_data.is_some() && !is_empty_review;
         let show_pill_bar = show_summary_card || !decision_actions.is_empty();
 
-        let (alloc_w, alloc_h) = self.frame.allocated_size();
-        let pane_w = if alloc_w > 0 {
-            alloc_w
-        } else {
-            self.frame.width().max(480)
-        };
-        let col_w = self.state.borrow().column_width;
         let fallback_pinned = (metrics::pane_header::HEIGHT_PX
             + if show_pill_bar {
                 metrics::task_review::ESTIMATED_PINNED_HEIGHT_PX
             } else {
                 0
             }) as i32;
-        let prior_pinned = self.state.borrow().pinned_height;
         let est_pinned = if prior_pinned > 0 {
             prior_pinned
         } else {
@@ -1155,7 +1329,6 @@ impl Surface for TaskReviewSurface {
         let mut selection_visible =
             selected_line.is_some_and(|line| body_rows.iter().any(|row| row.node.line == line));
 
-        let roles = self.state.borrow().roles.clone();
         self.rebuild_header(
             review,
             header_node,
@@ -1221,14 +1394,16 @@ impl Surface for TaskReviewSurface {
 
         {
             let mut st = self.state.borrow_mut();
-            let window_changed = st.review.as_ref().map(|r| r.window_id) != Some(review.window_id);
-            let auth_jumped =
-                next_fences.authoritative_scroll_seq > st.scroll_fences.authoritative_scroll_seq;
-            if window_changed || auth_jumped {
-                st.scroll_remainder = 0.0;
-            }
-            st.review = Some(review.clone());
-            st.scroll_fences = next_fences;
+            st.review = Some(Arc::clone(review));
+            st.last_presented = Some(LastPresented {
+                review: Arc::clone(review),
+                window: window.cloned(),
+                focused,
+                roles: roles.clone(),
+                pane_w,
+                alloc: (alloc_w, alloc_h),
+                column_width_bits: col_w.to_bits(),
+            });
             st.focused = focused;
             st.selection_visible = selection_visible;
             st.has_bulk_decision = has_bulk_decision;
@@ -1258,16 +1433,7 @@ impl Surface for TaskReviewSurface {
             emit_fit_if_needed(&self.state, &self.sink, alloc_w, alloc_h);
         }
 
-        // Grab GTK focus onto the Review pane when BEAM focus is on its window so Orca reads it (`editor.rs:436-443`).
-        if focused
-            && let Some(root) = self.pane_box.root()
-            && root
-                .focus()
-                .is_none_or(|f| f.is::<crate::editor::EditorView>())
-            && !self.pane_box.has_focus()
-        {
-            self.pane_box.grab_focus();
-        }
+        self.grab_focus_if_needed(focused);
     }
 }
 
@@ -3253,11 +3419,11 @@ mod tests {
         let window = model.committed().window(4).unwrap();
 
         let mut st = ViewState {
-            review: Some(GuiTaskReview {
+            review: Some(Arc::new(GuiTaskReview {
                 window_id: 4,
                 generation: 1,
                 ..GuiTaskReview::default()
-            }),
+            })),
             scroll_fences: CommittedScrollFences::of(window),
             ..ViewState::default()
         };
@@ -3695,5 +3861,291 @@ mod tests {
             }
         }
         assert_eq!(ranges, vec![(0, 4)]);
+    }
+
+    fn window_from_neutral(neutral: &minga_reference::state::Window) -> Window {
+        let model = crate::shell::testing::committed(neutral);
+        model.committed().window(neutral.window_id).unwrap().clone()
+    }
+
+    #[test]
+    fn last_presented_matches_unchanged_inputs_and_ignores_scroll_ack_only() {
+        let mut neutral = minga_reference::bugs::text_window(
+            7,
+            1,
+            minga_reference::state::StoreMode::Resident,
+            &["alpha", "beta"],
+        );
+        neutral.scroll_presentation = Some(GuiWindowContentScrollPresentation {
+            window_id: 7,
+            visible_end_line: 2,
+            overscan_end_line: 2,
+            content_epoch: 1,
+            layout_generation: 1,
+            scroll_ack: 10,
+            authoritative_scroll_seq: 2,
+            fold_generation: 1,
+            buffer_sequence: 5,
+            ..GuiWindowContentScrollPresentation::default()
+        });
+        let mut model = crate::shell::testing::committed(&neutral);
+        let win = model.committed().window(7).unwrap().clone();
+        let review = Arc::new(GuiTaskReview {
+            window_id: 7,
+            generation: 1,
+            offer: 42,
+            selected_line: 0,
+            closed_groups: vec![],
+            replace_nodes: 1,
+            nodes: vec![],
+        });
+        let roles = RoleColors::default();
+        let last = LastPresented {
+            review: Arc::clone(&review),
+            window: Some(win.clone()),
+            focused: true,
+            roles: roles.clone(),
+            pane_w: 480,
+            alloc: (480, 640),
+            column_width_bits: 8.0_f64.to_bits(),
+        };
+
+        assert!(last.matches(
+            &review,
+            Some(&win),
+            true,
+            &roles,
+            480,
+            (480, 640),
+            8.0_f64.to_bits()
+        ));
+
+        // Same Arc with scroll_ack-only advance via rows_delta keeps cached presentation valid.
+        let mut ack_only_scroll = neutral.scroll_presentation.clone().unwrap();
+        ack_only_scroll.scroll_ack = 99;
+        let delta_header = minga_wire::generated::messages::GuiWindowRowsDeltaHeader {
+            window_id: 7,
+            content_epoch: 1,
+            flags: 0,
+            cursor_row: 0,
+            cursor_col: 0,
+            cursor_shape: 0,
+            scroll_left: 0,
+        };
+        let empty_splices = minga_reference::build::SpliceList {
+            base_row_count: 2,
+            result_row_count: 2,
+            splices: vec![],
+        };
+        let sections = minga_reference::build::Sections {
+            scroll_presentation: Some(ack_only_scroll),
+            ..minga_reference::build::Sections::default()
+        };
+        let frame_ack = minga_reference::frame::Frame::committed(
+            1,
+            2,
+            1,
+            vec![minga_reference::build::rows_delta(
+                Some(&delta_header),
+                None,
+                Some(&empty_splices),
+                &sections,
+            )],
+        );
+        let minga_reference::FrameEnd::Commit(c2) = frame_ack.end() else {
+            panic!("not committed");
+        };
+        let status = model.apply(&minga_model::Frame {
+            begin: frame_ack.begin(),
+            commands: frame_ack.commands(),
+            end: minga_model::FrameEnd::Commit(c2),
+        });
+        assert!(
+            matches!(status, Some(minga_model::Status::Applied(_))),
+            "{status:?}"
+        );
+        let ack_win = model.committed().window(7).unwrap();
+        assert!(last.matches(
+            &review,
+            Some(ack_win),
+            true,
+            &roles,
+            480,
+            (480, 640),
+            8.0_f64.to_bits()
+        ));
+    }
+
+    #[test]
+    fn last_presented_invalidates_on_each_tracked_input_change() {
+        let mut neutral = minga_reference::bugs::text_window(
+            7,
+            1,
+            minga_reference::state::StoreMode::Resident,
+            &["alpha", "beta"],
+        );
+        neutral.scroll_presentation = Some(GuiWindowContentScrollPresentation {
+            window_id: 7,
+            visible_end_line: 2,
+            overscan_end_line: 2,
+            content_epoch: 1,
+            layout_generation: 1,
+            authoritative_scroll_seq: 2,
+            fold_generation: 1,
+            buffer_sequence: 5,
+            ..GuiWindowContentScrollPresentation::default()
+        });
+        let win = window_from_neutral(&neutral);
+        let review = Arc::new(GuiTaskReview {
+            window_id: 7,
+            generation: 1,
+            offer: 42,
+            selected_line: 0,
+            closed_groups: vec![],
+            replace_nodes: 1,
+            nodes: vec![],
+        });
+        let roles = RoleColors::default();
+        let last = LastPresented {
+            review: Arc::clone(&review),
+            window: Some(win.clone()),
+            focused: true,
+            roles: roles.clone(),
+            pane_w: 480,
+            alloc: (480, 640),
+            column_width_bits: 8.0_f64.to_bits(),
+        };
+
+        // Different Arc pointer (even identical contents, or new selection/closed_groups/nodes).
+        let cloned_review = Arc::new((*review).clone());
+        assert!(!last.matches(
+            &cloned_review,
+            Some(&win),
+            true,
+            &roles,
+            480,
+            (480, 640),
+            8.0_f64.to_bits()
+        ));
+        let folded_review = Arc::new(GuiTaskReview {
+            closed_groups: vec![TaskReviewFold { line: 0 }],
+            ..(*review).clone()
+        });
+        assert!(!last.matches(
+            &folded_review,
+            Some(&win),
+            true,
+            &roles,
+            480,
+            (480, 640),
+            8.0_f64.to_bits()
+        ));
+
+        // Focus, roles, pane_w, alloc, column_width.
+        assert!(!last.matches(
+            &review,
+            Some(&win),
+            false,
+            &roles,
+            480,
+            (480, 640),
+            8.0_f64.to_bits()
+        ));
+        let other_roles = RoleColors::from_fn(|role| {
+            let c = roles.get(role);
+            if role == ColorRole::Surface {
+                Rgb(c.0.wrapping_add(1), c.1, c.2)
+            } else {
+                c
+            }
+        });
+        assert!(!last.matches(
+            &review,
+            Some(&win),
+            true,
+            &other_roles,
+            480,
+            (480, 640),
+            8.0_f64.to_bits()
+        ));
+        assert!(!last.matches(
+            &review,
+            Some(&win),
+            true,
+            &roles,
+            520,
+            (480, 640),
+            8.0_f64.to_bits()
+        ));
+        assert!(!last.matches(
+            &review,
+            Some(&win),
+            true,
+            &roles,
+            480,
+            (480, 700),
+            8.0_f64.to_bits()
+        ));
+        assert!(!last.matches(
+            &review,
+            Some(&win),
+            true,
+            &roles,
+            480,
+            (480, 640),
+            9.0_f64.to_bits()
+        ));
+
+        // Missing window.
+        assert!(!last.matches(
+            &review,
+            None,
+            true,
+            &roles,
+            480,
+            (480, 640),
+            8.0_f64.to_bits()
+        ));
+
+        // Changed window content/rows (new store).
+        let mut changed_rows = neutral.clone();
+        changed_rows.rows[0].text = b"alpha-edited".to_vec();
+        let changed_win = window_from_neutral(&changed_rows);
+        assert!(!last.matches(
+            &review,
+            Some(&changed_win),
+            true,
+            &roles,
+            480,
+            (480, 640),
+            8.0_f64.to_bits()
+        ));
+
+        // Changed caret / scroll / content epoch.
+        let mut moved_cursor = neutral.clone();
+        moved_cursor.cursor.row = 1;
+        assert!(!same_window_snapshot(
+            Some(&win),
+            Some(&window_from_neutral(&moved_cursor))
+        ));
+
+        let mut scrolled = neutral.clone();
+        scrolled.scroll_presentation.as_mut().unwrap().anchor_top = 1;
+        assert!(!same_window_snapshot(
+            Some(&win),
+            Some(&window_from_neutral(&scrolled))
+        ));
+
+        let mut next_epoch = neutral.clone();
+        next_epoch.content_epoch = 2;
+        next_epoch
+            .scroll_presentation
+            .as_mut()
+            .unwrap()
+            .content_epoch = 2;
+        assert!(!same_window_snapshot(
+            Some(&win),
+            Some(&window_from_neutral(&next_epoch))
+        ));
     }
 }

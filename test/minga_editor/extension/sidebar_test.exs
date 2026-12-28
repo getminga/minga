@@ -66,6 +66,21 @@ defmodule MingaEditor.Extension.SidebarTest do
     end
   end
 
+  test "a restarted registry does not notify its previous recipient", %{table: table} do
+    source = {:extension, :alpha}
+    attrs = %{id: "outline", display_name: "Outline"}
+
+    assert :ok = stop_supervised(table)
+    start_supervised!({Sidebar, name: table, notify: self()})
+    assert :ok = Sidebar.register(table, source, attrs)
+    assert_received {:sidebar_changed, ^table}
+
+    assert :ok = stop_supervised(table)
+    start_supervised!({Sidebar, name: table})
+    assert :ok = Sidebar.register(table, source, attrs)
+    refute_received {:sidebar_changed, ^table}
+  end
+
   test "registers visible sidebars ordered by priority", %{table: table} do
     assert :ok =
              Sidebar.register(table, {:extension, :alpha}, %{

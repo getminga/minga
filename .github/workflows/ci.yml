@@ -904,6 +904,9 @@ jobs:
     name: Isolated Elixir checks
     needs: elixir-native-support
     if: ${{ !cancelled() && needs.elixir-native-support.result == 'success' }}
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/elixir-suite.yml
     with:
       lane: isolated

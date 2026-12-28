@@ -5046,9 +5046,8 @@ defmodule MingaAgent.SessionPersistenceTest do
        %{tmp_dir: dir} do
     runtime = start_artifact_runtime(dir)
 
-    for mode <- [:zero_checkpoint, :existing_checkpoint] do
-      assert_all_writes_frozen_under_recovery(dir, runtime, mode)
-    end
+    assert_all_writes_frozen_under_recovery(dir, runtime)
+    assert_idle_reclaim_frozen_under_recovery(dir, runtime)
   end
 
   test "MCP Clear preserves a healthy conversation when its write fails", %{tmp_dir: dir} do
@@ -6287,13 +6286,14 @@ defmodule MingaAgent.SessionPersistenceTest do
     {armed, injector}
   end
 
-  defp setup_recovery_write_freeze_session(dir, runtime, mode) do
+  defp setup_recovery_write_freeze_session(dir, runtime) do
     options = start_supervised!({Minga.Config.Options, name: nil}, id: make_ref())
     assert {:ok, "low"} = Minga.Config.Options.set(options, :agent_thinking_level, "low")
 
     writer =
       start_supervised!(
-        {Minga.Config.Writer, name: nil, path: Path.join(dir, "gui_settings_#{mode}.exs")},
+        {Minga.Config.Writer,
+         name: nil, path: Path.join(dir, "gui_settings_existing_checkpoint.exs")},
         id: make_ref()
       )
 
@@ -6314,7 +6314,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert_receive {:agent_question_attachment, ^session, driver_receipt}
     authority = {self(), driver_receipt}
 
-    trigger_failure_fn = trigger_mode_prep(session, mode)
+    trigger_failure_fn = trigger_mode_prep(session, :existing_checkpoint)
 
     draft = %DraftSnapshot{
       text: "saved draft",
@@ -6331,7 +6331,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     record_path = Path.join(SessionStore.sessions_dir(dir), "#{session_id}.json")
     raw_before = File.read!(record_path)
-    with_blocked_sessions_dir(dir, "freeze-#{mode}", trigger_failure_fn)
+    with_blocked_sessions_dir(dir, "freeze-existing-checkpoint", trigger_failure_fn)
 
     %{
       session: session,
@@ -6380,8 +6380,8 @@ defmodule MingaAgent.SessionPersistenceTest do
     end
   end
 
-  defp assert_all_writes_frozen_under_recovery(dir, runtime, mode) do
-    ctx = setup_recovery_write_freeze_session(dir, runtime, mode)
+  defp assert_all_writes_frozen_under_recovery(dir, runtime) do
+    ctx = setup_recovery_write_freeze_session(dir, runtime)
     session = ctx.session
     session_id = ctx.session_id
     authority = ctx.authority
@@ -6403,7 +6403,21 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert_mcp_clear_blocked_under_recovery(session, session_id)
 
       trigger_persistence_failure_interruption(session, :stop_turn)
-      assert_frozen_composer_and_queue_writes(session, session_id, authority, draft, target)
+
+      assert {:error, :effect_reconciliation_required} =
+               request_draft(session, session_id, {:save, 1, %{draft | text: "after Stop"}})
+
+      assert {:error, :effect_reconciliation_required} =
+               Session.send_idle_composer(session, session_id, "blocked after Stop")
+
+      assert Session.get_queued_messages(session) == {[], ["queued-one", "queued-two"]}
+      assert {:ok, 1, ^draft} = request_draft(session, session_id, :read)
+
+      # A clean Session would have nothing to flush even without the recovery guard.
+      Call.replace_state(session, fn state ->
+        {dirty, nil} = Persistence.changed(state.persistence)
+        %{state | persistence: dirty}
+      end)
 
       send(session, {:session_drain, :settle, self()})
       assert_receive {:session_drain_state, ^session_id, false}
@@ -6413,9 +6427,6 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     GenServer.stop(session, :normal)
     assert File.read!(ctx.record_path) == ctx.raw_before
-
-    # A Session with the queue above cannot be reclaimed. Exercise the same fault with an empty queue.
-    assert_idle_reclaim_frozen_under_recovery(dir, runtime, mode)
   end
 
   defp assert_frozen_composer_and_queue_writes(session, session_id, authority, draft, target) do
@@ -6497,12 +6508,12 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert {:error, :effect_reconciliation_required} =
              Session.remote_composer(session, session_id, authority, {:save, 1, updated})
 
-    :ok = Session.confirm_queue_receipt(session, session_id, {1, token, :follow_up, 1})
     assert Session.get_queued_messages(session) == {[], ["queued-one", "queued-two"]}
     assert {:ok, 1, ^draft} = request_draft(session, session_id, :read)
   end
 
-  defp assert_idle_reclaim_frozen_under_recovery(dir, runtime, mode) do
+  # With an empty queue and no checkpoint, only the recorded failure can prevent reclaim from saving.
+  defp assert_idle_reclaim_frozen_under_recovery(dir, runtime) do
     session =
       start_persistence_session(
         provider: Minga.Test.SessionContinuationProvider,
@@ -6514,16 +6525,19 @@ defmodule MingaAgent.SessionPersistenceTest do
       )
 
     session_id = Session.session_id(session)
-    trigger_failure = trigger_mode_prep(session, mode)
+    trigger_failure = trigger_mode_prep(session, :zero_checkpoint)
     publish_live_baseline!(session)
     record_path = Path.join(SessionStore.sessions_dir(dir), "#{session_id}.json")
     raw_before = File.read!(record_path)
-    with_blocked_sessions_dir(dir, "idle-reclaim-#{mode}", trigger_failure)
+    with_blocked_sessions_dir(dir, "idle-reclaim-zero-checkpoint", trigger_failure)
 
     assert :ok = Session.subscribe(session)
     trigger_persistence_failure_interruption(session, :stop_turn)
 
     with_save_trace(session, fn ->
+      assert {:error, :effect_reconciliation_required} =
+               Session.send_idle_composer(session, session_id, "blocked with no checkpoint")
+
       mon = Process.monitor(session)
       assert :ok = Session.unsubscribe(session, self())
 

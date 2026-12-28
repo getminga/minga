@@ -11,7 +11,9 @@ defmodule Minga.Config.LoaderTest do
   alias Minga.Config.ModelineSegments
   alias Minga.Config.OnboardingWriter
   alias Minga.Config.Options
+  alias Minga.Extension.ArtifactAdmission
   alias Minga.Extension.CodeLease
+  alias Minga.Extension.CompileCache
   alias Minga.Extension.ContributionCleanup
   alias Minga.Extension.InstanceRegistry
   alias Minga.Extension.Registry, as: ExtRegistry
@@ -2210,6 +2212,7 @@ defmodule Minga.Config.LoaderTest do
 
     @tag :heavy
     test "a busy git extension keeps running and stays listed as running" do
+      ensure_extension_runtime()
       suffix = System.unique_integer([:positive])
       busy_name = :"loader_busy_git_#{suffix}"
       busy_module = Module.concat(["LoaderBusyGit#{suffix}"])
@@ -2240,35 +2243,37 @@ defmodule Minga.Config.LoaderTest do
         ~w(-c user.email=test@example.com -c user.name=Test -c commit.gpgsign=false commit -q --no-verify -m init)
       )
 
-      on_exit(fn ->
-        File.rm_rf!(Minga.Extension.Git.extension_path(busy_name))
-        :code.purge(busy_module)
-        :code.delete(busy_module)
-      end)
+      on_exit(fn -> File.rm_rf!(Minga.Extension.Git.extension_path(busy_name)) end)
 
-      # Already cloned, so it starts before the first frame instead of installing in the background.
-      assert {:ok, _path} =
+      # Keep the real checkout, but this test starts with a version whose code was already admitted.
+      assert {:ok, checkout} =
                Minga.Extension.Git.ensure_cloned(busy_name, %{url: repo, branch: nil, ref: nil})
+
+      assert ^busy_module = admit_reload_source!(busy_name, checkout)
 
       config_dir = start_extensions_for_reload(["#{inspect(busy_name)}, git: #{inspect(repo)}"])
       loader = start_supervised_loader(name: nil, config_home: config_dir.config_home)
       assert Loader.load_error(loader) == nil
       assert {:ok, %{status: :running, pid: busy_pid}} = ExtRegistry.get(busy_name)
 
-      owner = spawn(fn -> receive do: (:done -> :ok) end)
-      on_exit(fn -> if Process.alive?(owner), do: Process.exit(owner, :kill) end)
-
       assert {:ok, lease} =
-               CodeLease.lease({:extension, busy_name}, busy_module, :inference_route,
-                 owner: owner
-               )
+               CodeLease.lease({:extension, busy_name}, busy_module, :inference_route)
 
       File.write!(config_dir.config_path, config_dir.config.(4))
 
       assert {:evaluated, {:error, message}, nil, _project} = Loader.reload_outcome(loader, :same)
-      refute message =~ "start_all failed"
+      assert message =~ "Extension #{inspect(busy_name)} was not reloaded because it is in use"
+      assert message =~ "The rest of the config was reloaded."
+      refute message =~ "did not start:"
       assert Options.get(test_options_server(), :tab_width) == 4
-      assert {:ok, %{status: :running, pid: ^busy_pid}} = ExtRegistry.get(busy_name)
+
+      assert {:ok, %{status: :running, pid: ^busy_pid, module: ^busy_module} = entry} =
+               ExtRegistry.get(busy_name)
+
+      assert Minga.Extension.Entry.source_type(entry) == :git
+      assert Minga.Extension.Entry.source_path(entry) == checkout
+      runtime = InstanceRegistry.via(InstanceRegistry, :runtime, busy_name)
+      assert RuntimeSupervisor.local_child(runtime) == {:ok, busy_pid}
 
       :ok = CodeLease.release(lease)
     end
@@ -2476,48 +2481,39 @@ defmodule Minga.Config.LoaderTest do
       suffix = System.unique_integer([:positive])
       extension_name = String.to_atom("loader_generation_pinned_#{suffix}")
       extension_module = Module.concat(["LoaderGenerationPinned#{suffix}"])
-      extension_dir = Path.join(System.tmp_dir!(), "minga-loader-generation-#{suffix}")
+      extension_dir = Minga.Test.TempDir.create!()
       source_path = Path.join(extension_dir, "extension.ex")
       compile_log = Path.join(extension_dir, "compiled.log")
-      File.mkdir_p!(extension_dir)
 
-      source = fn version ->
-        """
-        File.write!(#{inspect(compile_log)}, #{inspect(version <> "\n")}, [:append])
-
-        defmodule #{inspect(extension_module)} do
-          use Minga.Extension
-          @impl true
-          def name, do: #{inspect(extension_name)}
-          @impl true
-          def description, do: "Config reload generation fixture"
-          @impl true
-          def version, do: #{inspect(version)}
-          @impl true
-          def init(_config), do: {:ok, %{}}
-        end
-        """
+      source = """
+      defmodule #{inspect(extension_module)} do
+        use Minga.Extension
+        @impl true
+        def name, do: #{inspect(extension_name)}
+        @impl true
+        def description, do: "Config reload generation fixture"
+        @impl true
+        def version, do: "1.0.0"
+        @impl true
+        def init(_config), do: {:ok, %{}}
       end
+      """
 
-      File.write!(source_path, source.("1.0.0"))
+      File.write!(source_path, source)
+      assert ^extension_module = admit_reload_source!(extension_name, extension_dir)
 
-      {_minga_dir, config_home, cleanup_config} =
-        make_config_dir("""
-        use Minga.Config
-        extension #{inspect(extension_name)}, path: #{inspect(extension_dir)}
-        """)
+      declaration = "extension #{inspect(extension_name)}, path: #{inspect(extension_dir)}"
+
+      {minga_dir, config_home, cleanup_config} =
+        make_config_dir("use Minga.Config\nset :tab_width, 2\n#{declaration}\n")
 
       on_exit(fn ->
         ExtSupervisor.stop_all()
         ExtRegistry.reset()
         cleanup_config.()
-        File.rm_rf!(extension_dir)
-        :code.purge(extension_module)
-        :code.delete(extension_module)
       end)
 
-      loader_name = String.to_atom("loader_generation_reload_#{suffix}")
-      {:ok, loader} = Loader.start_link(name: loader_name, config_home: config_home)
+      loader = start_supervised_loader(name: nil, config_home: config_home)
       assert Loader.load_error(loader) == nil
       assert {:ok, declared} = ExtRegistry.get(extension_name)
 
@@ -2533,12 +2529,23 @@ defmodule Minga.Config.LoaderTest do
       assert admitted.pid == runtime_pid
       assert admitted.module == extension_module
       assert admitted.manifest.version == "1.0.0"
-      assert File.read!(compile_log) == "1.0.0\n"
+      assert ExtSupervisor.pending_artifact_restarts(ExtRegistry) == []
+      assert Options.get(test_options_server(), :tab_width) == 2
 
-      File.write!(source_path, source.("2.0.0"))
       Minga.Events.subscribe(:extension_restart_required)
 
-      assert {:error, message} = Loader.reload(loader)
+      staged =
+        "File.write!(#{inspect(compile_log)}, \"staged\")\n" <>
+          String.replace(source, "\"1.0.0\"", "\"2.0.0\"")
+
+      File.write!(source_path, staged)
+
+      File.write!(
+        Path.join(minga_dir, "config.exs"),
+        "use Minga.Config\nset :tab_width, 4\n#{declaration}\n"
+      )
+
+      assert {:rejected, message} = Loader.reload_outcome(loader, :same)
       assert message =~ "Extension restart required before config reload"
       assert message =~ Atom.to_string(extension_name)
 
@@ -2552,7 +2559,8 @@ defmodule Minga.Config.LoaderTest do
       assert unchanged.pid == runtime_pid
       assert unchanged.module == extension_module
       assert unchanged.manifest.version == "1.0.0"
-      assert File.read!(compile_log) == "1.0.0\n"
+      assert Options.get(test_options_server(), :tab_width) == 2
+      refute File.exists?(compile_log)
 
       runtime_supervisor =
         InstanceRegistry.via(InstanceRegistry, :runtime, extension_name)
@@ -3571,6 +3579,22 @@ defmodule Minga.Config.LoaderTest do
       def run(state), do: state
     end
     """)
+  end
+
+  defp admit_reload_source!(name, path) do
+    file = Path.join(path, "extension.ex")
+    module = file |> File.read!() |> ExtensionFixture.resident!()
+    assert application = Application.get_application(module)
+    assert {:ok, fingerprint} = CompileCache.source_fingerprint(path, [file])
+
+    assert {:ok, claim} =
+             ArtifactAdmission.claim_source_modules({:extension, name}, [module], fingerprint,
+               trusted_application: application,
+               exclusive_adoption: true
+             )
+
+    assert :ok = ArtifactAdmission.commit_attempt(claim)
+    module
   end
 
   # Declares the extensions in a config that sets `tab_width` to 2, with extension loading on. A module is declared

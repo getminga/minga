@@ -14,6 +14,8 @@ defmodule MingaAgent.SessionProviderErrorTest do
   alias MingaAgent.ToolApproval.Target
   alias MingaAgent.UsageLimit
 
+  @moduletag share_session_artifacts: true
+
   describe "MCP crash handling" do
     test "adds a system message and can still run a builtin tool" do
       dir = Minga.Test.TempDir.create!()
@@ -269,7 +271,11 @@ defmodule MingaAgent.SessionProviderErrorTest do
           ReqLLM.stream_text(model, messages, opts)
       end
 
-      session = start_failing_native_session(dir, respond, [], models: [model])
+      session =
+        start_failing_native_session(dir, respond,
+          persist?: true,
+          resolver_opts: [models: [model]]
+        )
 
       assert :ok = Session.set_tool_trust(session, "read_file", :turn)
       assert :ok = Session.send_prompt(session, oversized, :infinity)
@@ -348,8 +354,8 @@ defmodule MingaAgent.SessionProviderErrorTest do
               send(test_pid, {:usage_limit_request, count, self()})
               build_stream_response([ReqLLM.StreamChunk.text("unexpected")])
           end,
-          [plug: inventory],
-          inference_routes: registry
+          credential_opts: [plug: inventory],
+          resolver_opts: [inference_routes: registry]
         )
 
       # Another session signed in to the same ChatGPT account.
@@ -364,8 +370,8 @@ defmodule MingaAgent.SessionProviderErrorTest do
               ReqLLM.StreamChunk.meta(%{finish_reason: :stop})
             ])
           end,
-          [plug: inventory],
-          inference_routes: registry
+          credential_opts: [plug: inventory],
+          resolver_opts: [inference_routes: registry]
         )
 
       assert :ok = Session.send_prompt(session, "hello", :infinity)
@@ -432,8 +438,8 @@ defmodule MingaAgent.SessionProviderErrorTest do
               :respond -> {:error, usage_limit_error(resets_at)}
             end
           end,
-          [plug: inventory],
-          inference_routes: registry
+          credential_opts: [plug: inventory],
+          resolver_opts: [inference_routes: registry]
         )
 
       recovered =
@@ -450,8 +456,8 @@ defmodule MingaAgent.SessionProviderErrorTest do
                 ])
             end
           end,
-          [plug: inventory],
-          inference_routes: registry
+          credential_opts: [plug: inventory],
+          resolver_opts: [inference_routes: registry]
         )
 
       # Same provider, different account: neither of these turn outcomes may change its limit.
@@ -531,8 +537,7 @@ defmodule MingaAgent.SessionProviderErrorTest do
                     end
                 end
               end,
-              [],
-              inference_routes: registry
+              resolver_opts: [inference_routes: registry]
             )
 
           assert :ok = Session.send_prompt(session, "hello", :infinity)
@@ -768,67 +773,40 @@ defmodule MingaAgent.SessionProviderErrorTest do
     end
   end
 
-  @spec start_failing_native_session(
-          Path.t(),
-          (non_neg_integer() -> term()),
-          keyword(),
-          keyword()
-        ) :: pid()
-  defp start_failing_native_session(
-         dir,
-         respond,
-         extra_credential_opts \\ [],
-         extra_resolver_opts \\ []
-       ) do
+  @spec start_failing_native_session(Path.t(), function(), keyword()) :: pid()
+  defp start_failing_native_session(dir, respond, opts \\ []) do
     call_count = :counters.new(1, [:atomics])
-    oauth_path = Path.join(dir, "credentials/oauth.json")
-
-    assert :ok =
-             MingaAgent.OAuth.write_oauth_file(
-               %{
-                 access: "fixture-access",
-                 refresh: "fixture-refresh",
-                 account_id: "fixture-account",
-                 expires: System.system_time(:millisecond) + 3_600_000
-               },
-               oauth_path
-             )
 
     credential_opts =
-      [
-        config_dir: Path.join(dir, "credentials"),
-        env: %{},
-        oauth_path: oauth_path
-      ] ++ extra_credential_opts
+      dir
+      |> ModelSelectionFixture.oauth_fixture_opts()
+      |> Keyword.merge(Keyword.get(opts, :credential_opts, []))
 
     resolver_opts =
-      MingaAgent.Test.ModelSelectionFixture.resolver_opts(model_id: "gpt-6.1-sol")
+      ModelSelectionFixture.resolver_opts(model_id: "gpt-6.1-sol")
       |> Keyword.delete(:credential_snapshot)
-      |> Keyword.merge(extra_resolver_opts)
+      |> Keyword.merge(Keyword.get(opts, :resolver_opts, []))
 
-    suffix = System.unique_integer([:positive])
+    persistence_opts =
+      if Keyword.get(opts, :persist?, false) do
+        event_log =
+          start_supervised!(
+            {MingaAgent.EventLog,
+             name: nil,
+             db_dir: Path.join(dir, "events"),
+             retention_sweep?: false,
+             health_check: :none},
+            id: {:failed_turn_event_log, dir}
+          )
 
-    # Keep tool-effect admission on this case's own durability queue.
-    event_log =
-      start_supervised!(
-        {MingaAgent.EventLog,
-         name: nil, db_dir: Path.join(dir, "events"), retention_sweep?: false, health_check: :none},
-        id: {:failed_turn_event_log, suffix}
-      )
-
-    artifact_opts = [
-      name: nil,
-      root: Path.join(dir, "artifacts"),
-      quota: Module.concat(__MODULE__, "FailedTurnArtifactQuota#{suffix}"),
-      registry: Module.concat(__MODULE__, "FailedTurnArtifactRegistry#{suffix}"),
-      store_supervisor: Module.concat(__MODULE__, "FailedTurnArtifactStores#{suffix}")
-    ]
-
-    start_supervised!({MingaAgent.ArtifactSupervisor, artifact_opts},
-      id: {:failed_turn_artifacts, suffix}
-    )
-
-    {:ok, artifact_runtime} = MingaAgent.ArtifactSupervisor.runtime(artifact_opts)
+        [
+          persist?: true,
+          session_store_dir: Path.join(dir, "sessions"),
+          event_log_server: event_log
+        ]
+      else
+        [start_job_owner?: false]
+      end
 
     llm_client = fn model, messages, opts ->
       count = :counters.get(call_count, 1)
@@ -840,21 +818,20 @@ defmodule MingaAgent.SessionProviderErrorTest do
 
     session =
       start_test_session(
-        provider: Native,
-        persist?: true,
-        session_store_dir: Path.join(dir, "sessions"),
-        event_log_server: event_log,
-        artifact_runtime: artifact_runtime,
-        credentials_snapshot_fn: fn -> MingaAgent.Credentials.snapshot(credential_opts) end,
-        provider_opts: [
-          model: "openai:gpt-6.1-sol",
-          model_resolver_opts: resolver_opts,
-          credential_opts: credential_opts,
-          project_root: dir,
-          llm_client: llm_client,
-          tools: MingaAgent.Tools.all(project_root: dir),
-          config: agent_config([])
-        ]
+        persistence_opts ++
+          [
+            provider: Native,
+            credentials_snapshot_fn: fn -> MingaAgent.Credentials.snapshot(credential_opts) end,
+            provider_opts: [
+              model: "openai:gpt-6.1-sol",
+              model_resolver_opts: resolver_opts,
+              credential_opts: credential_opts,
+              project_root: dir,
+              llm_client: llm_client,
+              tools: MingaAgent.Tools.all(project_root: dir),
+              config: agent_config([])
+            ]
+          ]
       )
 
     assert :ok = Session.subscribe(session)
