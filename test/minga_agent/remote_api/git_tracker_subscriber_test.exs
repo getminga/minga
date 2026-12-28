@@ -180,8 +180,8 @@ defmodule MingaAgent.RemoteAPI.GitTrackerSubscriberTest do
     assert :ok = RemoteAPI.ack_git_tracker(sub, epoch2, 1)
 
     # Unsubscribe and crash cleanup empty the Events registry.
-    RemoteAPI.unsubscribe_git_tracker(sub)
     mon1 = Process.monitor(sub.pid)
+    RemoteAPI.unsubscribe_git_tracker(sub)
     assert_receive {:DOWN, ^mon1, :process, _, :normal}
     assert Registry.lookup(ctx.events, :git_tracker_changed) == []
 

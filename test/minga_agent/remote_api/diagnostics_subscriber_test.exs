@@ -181,8 +181,8 @@ defmodule MingaAgent.RemoteAPI.DiagnosticsSubscriberTest do
     assert :ok = RemoteAPI.ack_diagnostics(sub, epoch2, 1)
 
     # Unsubscribe and crash cleanup leave zero subscriptions in Events registry.
-    RemoteAPI.unsubscribe_diagnostics(sub)
     mon1 = Process.monitor(sub.pid)
+    RemoteAPI.unsubscribe_diagnostics(sub)
     assert_receive {:DOWN, ^mon1, :process, _, :normal}
     assert Registry.lookup(events, :diagnostics_updated) == []
 
