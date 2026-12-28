@@ -122,4 +122,49 @@ defmodule MingaAgent.Session.QueuedInputSummaryTest do
     assert binary_part(summary.preview, second.start_byte, second.end_byte - second.start_byte) ==
              "[Image 2]"
   end
+
+  test "literal typed [Image 1] before the real attachment does not steal the image span" do
+    sha = String.duplicate("e", 64)
+
+    content = [
+      ContentPart.text("Please compare [Image 1] with this: [Image 1]"),
+      ContentPart.image(<<0, 1>>, "image/png", %{
+        label: "[Image 1]",
+        filename: "real.png",
+        media_type: "image/png",
+        byte_size: 300,
+        sha256: sha
+      })
+    ]
+
+    authored = "Please compare [Image 1] with this: [Image 1]"
+    summary = QueuedInputSummary.new({9, 1, content, [], authored}, :follow_up)
+
+    assert [image] = summary.images
+    assert image.start_byte == byte_size("Please compare [Image 1] with this: ")
+    assert image.end_byte == byte_size(authored)
+
+    assert binary_part(summary.preview, image.start_byte, image.end_byte - image.start_byte) ==
+             "[Image 1]"
+  end
+
+  test "real attachment clipped below the 4-line cutoff stays {0, 0} even when literal label appears in preview" do
+    sha = String.duplicate("f", 64)
+    full = "Literal [Image 1] on line 1\nline 2\nline 3\nline 4\nreal [Image 1]"
+
+    content = [
+      ContentPart.text(full),
+      ContentPart.image(<<0, 1>>, "image/png", %{
+        label: "[Image 1]",
+        filename: "below_fold.png",
+        media_type: "image/png",
+        byte_size: 400,
+        sha256: sha
+      })
+    ]
+
+    summary = QueuedInputSummary.new({10, 1, content, [], full}, :follow_up)
+    assert [image] = summary.images
+    assert {image.start_byte, image.end_byte} == {0, 0}
+  end
 end

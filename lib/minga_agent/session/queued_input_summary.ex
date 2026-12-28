@@ -53,7 +53,8 @@ defmodule MingaAgent.Session.QueuedInputSummary do
 
   @spec new(TurnExecution.queued_input(), TurnExecution.prompt_kind()) :: t()
   def new({id, revision, content, attachments, source}, kind) do
-    {preview, more_lines} = source |> text_preview(content) |> bounded_lines()
+    {raw_text, raw_images} = extract_text_and_images(source, content)
+    {preview, more_lines, images} = bounded_lines_with_images(raw_text, raw_images)
     labels = Enum.map(attachments, &attachment_label/1) ++ image_labels(content)
 
     %__MODULE__{
@@ -63,7 +64,7 @@ defmodule MingaAgent.Session.QueuedInputSummary do
       more_lines: more_lines,
       attachments: labels,
       attachment_count: length(labels),
-      images: extract_images(content, preview)
+      images: images
     }
   end
 
@@ -100,56 +101,168 @@ defmodule MingaAgent.Session.QueuedInputSummary do
     end
   end
 
-  @spec extract_images(TurnExecution.content(), String.t()) :: [image()]
-  defp extract_images(parts, preview) when is_list(parts) do
-    images =
-      for %ReqLLM.Message.ContentPart{type: type, metadata: metadata} <- parts,
-          type in [:image, :image_url],
-          is_map(metadata),
-          is_binary(metadata[:label]),
-          is_binary(metadata[:sha256]),
-          is_binary(metadata[:media_type]),
-          is_integer(metadata[:byte_size]) do
-        %{
-          start_byte: 0,
-          end_byte: 0,
-          label: metadata[:label],
-          filename: Path.basename(metadata[:filename] || "image"),
-          media_type: metadata[:media_type],
-          byte_size: metadata[:byte_size],
-          sha256: metadata[:sha256],
-          available?: Map.get(metadata, :available?, true) == true,
-          reference: match_reference(metadata[:reference])
-        }
-      end
+  @spec extract_text_and_images(TurnExecution.queued_source(), TurnExecution.content()) ::
+          {String.t(), [image()]}
+  defp extract_text_and_images(source, parts) when is_list(parts) do
+    {parts_text, part_images} = collect_parts_text_and_images(parts)
 
-    locate_image_spans(images, preview)
+    cond do
+      is_binary(source) and source != parts_text ->
+        {source, locate_image_spans(part_images, source)}
+
+      is_binary(source) ->
+        {source, part_images}
+
+      true ->
+        {parts_text, part_images}
+    end
   end
 
-  defp extract_images(_text, _preview), do: []
+  defp extract_text_and_images(source, content) do
+    {text_preview(source, content), []}
+  end
+
+  @spec collect_parts_text_and_images([ReqLLM.Message.ContentPart.t()]) :: {String.t(), [image()]}
+  defp collect_parts_text_and_images(parts) do
+    {chunks, images, _offset} = Enum.reduce(parts, {[], [], 0}, &accumulate_part/2)
+    {chunks |> Enum.reverse() |> IO.iodata_to_binary(), Enum.reverse(images)}
+  end
+
+  @spec accumulate_part(
+          ReqLLM.Message.ContentPart.t(),
+          {[String.t()], [image()], non_neg_integer()}
+        ) :: {[String.t()], [image()], non_neg_integer()}
+  defp accumulate_part(
+         %ReqLLM.Message.ContentPart{type: :text, text: text},
+         {chunks, images, offset}
+       )
+       when is_binary(text) do
+    {[text | chunks], images, offset + byte_size(text)}
+  end
+
+  defp accumulate_part(
+         %ReqLLM.Message.ContentPart{type: type, metadata: metadata},
+         {chunks, images, offset}
+       )
+       when type in [:image, :image_url] and is_map(metadata) do
+    case build_image(metadata, chunks, offset) do
+      {:ok, image} -> {chunks, [image | images], offset}
+      :skip -> {chunks, images, offset}
+    end
+  end
+
+  defp accumulate_part(_other, acc), do: acc
+
+  @spec build_image(map(), [String.t()], non_neg_integer()) :: {:ok, image()} | :skip
+  defp build_image(metadata, chunks, offset) do
+    with label when is_binary(label) <- metadata[:label],
+         sha256 when is_binary(sha256) <- metadata[:sha256],
+         media_type when is_binary(media_type) <- metadata[:media_type],
+         byte_size when is_integer(byte_size) <- metadata[:byte_size] do
+      {start_byte, end_byte} = trailing_label_span(chunks, offset, label)
+
+      {:ok,
+       %{
+         start_byte: start_byte,
+         end_byte: end_byte,
+         label: label,
+         filename: Path.basename(metadata[:filename] || "image"),
+         media_type: media_type,
+         byte_size: byte_size,
+         sha256: sha256,
+         available?: Map.get(metadata, :available?, true) == true,
+         reference: match_reference(metadata[:reference])
+       }}
+    else
+      _incomplete -> :skip
+    end
+  end
+
+  @spec trailing_label_span([String.t()], non_neg_integer(), String.t()) ::
+          {non_neg_integer(), non_neg_integer()}
+  defp trailing_label_span([last | _rest], current_offset, label)
+       when is_binary(last) and is_binary(label) and label != "" do
+    if String.ends_with?(last, label) do
+      {current_offset - byte_size(label), current_offset}
+    else
+      last_match_span(last, current_offset - byte_size(last), label)
+    end
+  end
+
+  defp trailing_label_span(_chunks, _current_offset, _label), do: {0, 0}
+
+  @spec last_match_span(String.t(), non_neg_integer(), String.t()) ::
+          {non_neg_integer(), non_neg_integer()}
+  defp last_match_span(chunk, chunk_start, label) do
+    case :binary.matches(chunk, label) |> Enum.reverse() do
+      [{pos, len} | _rest] -> {chunk_start + pos, chunk_start + pos + len}
+      [] -> {0, 0}
+    end
+  end
 
   @spec match_reference(term()) :: Reference.t() | nil
   defp match_reference(%Reference{} = reference), do: reference
   defp match_reference(_other), do: nil
 
   # The first lines as typed, without trailing blank lines, cut at a character boundary when a line is very long.
-  @spec bounded_lines(String.t()) :: {String.t(), non_neg_integer()}
-  defp bounded_lines(text) do
+  # Preserves exact image spans that remain inside the bounded prefix and clears clipped ones to `{0, 0}`.
+  @spec bounded_lines_with_images(String.t(), [image()]) ::
+          {String.t(), non_neg_integer(), [image()]}
+  defp bounded_lines_with_images(text, images) do
+    {normalized, shifted_images} = normalize_crlf_with_images(text, images)
+
     lines =
-      text
-      |> String.split(["\r\n", "\n"])
+      normalized
+      |> String.split("\n")
       |> Enum.reverse()
       |> Enum.drop_while(&(String.trim(&1) == ""))
       |> Enum.reverse()
 
     {shown, rest} = Enum.split(lines, @preview_lines)
-    {shown |> Enum.join("\n") |> truncate(@max_preview_bytes), length(rest)}
+    joined = Enum.join(shown, "\n")
+    {preview, kept_bytes} = truncate_with_kept_bytes(joined, @max_preview_bytes)
+
+    bounded_images =
+      Enum.map(shifted_images, fn image ->
+        if image.end_byte > image.start_byte and image.end_byte <= kept_bytes do
+          image
+        else
+          %{image | start_byte: 0, end_byte: 0}
+        end
+      end)
+
+    {preview, length(rest), bounded_images}
   end
 
-  @spec truncate(String.t(), pos_integer()) :: String.t()
-  defp truncate(text, max_bytes) when byte_size(text) <= max_bytes, do: text
+  @spec normalize_crlf_with_images(String.t(), [image()]) :: {String.t(), [image()]}
+  defp normalize_crlf_with_images(text, []) do
+    {String.replace(text, "\r\n", "\n"), []}
+  end
 
-  defp truncate(text, max_bytes) do
+  defp normalize_crlf_with_images(text, images) do
+    case for {pos, _len} <- :binary.matches(text, "\r\n"), do: pos do
+      [] ->
+        {text, images}
+
+      positions ->
+        {String.replace(text, "\r\n", "\n"), Enum.map(images, &shift_crlf_image(&1, positions))}
+    end
+  end
+
+  @spec shift_crlf_image(image(), [non_neg_integer()]) :: image()
+  defp shift_crlf_image(%{start_byte: s, end_byte: e} = image, positions) when e > s do
+    start_shift = Enum.count(positions, &(&1 < s))
+    end_shift = Enum.count(positions, &(&1 < e))
+    %{image | start_byte: s - start_shift, end_byte: e - end_shift}
+  end
+
+  defp shift_crlf_image(image, _positions), do: image
+
+  @spec truncate_with_kept_bytes(String.t(), pos_integer()) :: {String.t(), non_neg_integer()}
+  defp truncate_with_kept_bytes(text, max_bytes) when byte_size(text) <= max_bytes,
+    do: {text, byte_size(text)}
+
+  defp truncate_with_kept_bytes(text, max_bytes) do
     kept =
       text
       |> String.byte_slice(0, max_bytes - 3)
@@ -157,7 +270,13 @@ defmodule MingaAgent.Session.QueuedInputSummary do
       |> Enum.drop(-1)
       |> Enum.join()
 
-    kept <> "…"
+    {kept <> "…", byte_size(kept)}
+  end
+
+  @spec truncate(String.t(), pos_integer()) :: String.t()
+  defp truncate(text, max_bytes) do
+    {truncated, _kept} = truncate_with_kept_bytes(text, max_bytes)
+    truncated
   end
 
   @spec attachment_label(DraftSnapshot.attachment()) :: String.t()

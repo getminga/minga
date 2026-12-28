@@ -72,8 +72,8 @@ defmodule MingaEditor.RenderModel.UI.MessageImagesTest do
       attachments: ["Image"],
       images: [
         %{
-          start_byte: 0,
-          end_byte: 0,
+          start_byte: 6,
+          end_byte: 15,
           label: "[Image 1]",
           filename: "/Users/me/before.png",
           media_type: "image/png",
@@ -121,5 +121,78 @@ defmodule MingaEditor.RenderModel.UI.MessageImagesTest do
     assert {nil, _caches} = AgentQueueImagesEncoder.encode(model, caches)
     assert {clear_cmd, _caches} = AgentQueueImagesEncoder.encode(%Queue{}, caches)
     assert <<@op_message_images, 5::32, 1::8, 0::32>> = clear_cmd
+  end
+
+  test "QueueBuilder preserves real attachment spans after literal [Image 1] and keeps clipped spans at {0, 0}" do
+    sha1 = String.duplicate("c", 64)
+    sha2 = String.duplicate("d", 64)
+
+    literal_entry =
+      QueuedInputSummary.new(
+        {6, 1,
+         [
+           ReqLLM.Message.ContentPart.text("\tPlease compare [Image 1] with this: [Image 1]"),
+           ReqLLM.Message.ContentPart.image(<<0, 1>>, "image/png", %{
+             label: "[Image 1]",
+             filename: "real.png",
+             media_type: "image/png",
+             byte_size: 512,
+             sha256: sha1
+           })
+         ], [], "\tPlease compare [Image 1] with this: [Image 1]"},
+        :follow_up
+      )
+
+    clipped_text = "Literal [Image 1] on line 1\nline 2\nline 3\nline 4\nreal [Image 1]"
+
+    clipped_entry =
+      QueuedInputSummary.new(
+        {7, 1,
+         [
+           ReqLLM.Message.ContentPart.text(clipped_text),
+           ReqLLM.Message.ContentPart.image(<<0, 1>>, "image/png", %{
+             label: "[Image 1]",
+             filename: "below.png",
+             media_type: "image/png",
+             byte_size: 600,
+             sha256: sha2
+           })
+         ], [], clipped_text},
+        :follow_up
+      )
+
+    queue =
+      %QueueSurface{}
+      |> QueueSurface.bind({"saved", :c.pid(0, 0, 0), "saved"})
+      |> QueueSurface.open(:composer)
+      |> QueueSurface.refresh({"saved", :c.pid(0, 0, 0), "saved"}, %{
+        pending: [literal_entry, clipped_entry],
+        removed: []
+      })
+
+    state = TestHelpers.base_state()
+    intent = Intent.from_editor_state(state)
+    workspace = %{intent.workspace | agent_ui: %{intent.workspace.agent_ui | queue: queue}}
+
+    ctx = %Context{
+      intent: %{intent | frame: %{intent.frame | shell_state: :not_traditional}},
+      workspace: workspace,
+      windows: state.workspace.windows,
+      layout: MingaEditor.Layout.compute(state),
+      font_registry: FontRegistry.new(),
+      title: "Minga"
+    }
+
+    model = QueueBuilder.build(ctx, true)
+    assert [row1, _row2] = model.pending
+    assert row1.preview == "    Please compare [Image 1] with this: [Image 1]"
+    assert [{6, [img1]}, {7, [img2]}] = model.message_images
+    assert img1.start_byte == byte_size("    Please compare [Image 1] with this: ")
+    assert img1.end_byte == byte_size(row1.preview)
+
+    assert binary_part(row1.preview, img1.start_byte, img1.end_byte - img1.start_byte) ==
+             "[Image 1]"
+
+    assert {img2.start_byte, img2.end_byte} == {0, 0}
   end
 end
