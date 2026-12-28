@@ -93,15 +93,7 @@ defmodule Minga.Diagnostics do
 
   @doc "Starts the diagnostics server and creates the backing ETS table."
   @spec start_link(keyword()) :: GenServer.on_start()
-  def start_link(opts \\ []) do
-    events_registry = Keyword.get(opts, :events_registry, Minga.Events.default_registry())
-
-    case Keyword.fetch(opts, :name) do
-      {:ok, nil} -> GenServer.start_link(__MODULE__, {:anonymous, events_registry}, [])
-      {:ok, name} -> GenServer.start_link(__MODULE__, {name, events_registry}, name: name)
-      :error -> GenServer.start_link(__MODULE__, {__MODULE__, events_registry}, name: __MODULE__)
-    end
-  end
+  def start_link(opts \\ []), do: Minga.EtsTableRegistry.start_server(__MODULE__, opts)
 
   # ── Client API: Producers (writes go through GenServer for event broadcasts) ──
 

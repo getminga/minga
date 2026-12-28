@@ -547,15 +547,7 @@ defmodule Minga.Config.Options do
   server-aware functions instead of generating per-test atoms.
   """
   @spec start_link(keyword()) :: GenServer.on_start()
-  def start_link(opts \\ []) do
-    events_registry = Keyword.get(opts, :events_registry, Minga.Events.default_registry())
-
-    case Keyword.fetch(opts, :name) do
-      {:ok, nil} -> GenServer.start_link(__MODULE__, {:anonymous, events_registry}, [])
-      {:ok, name} -> GenServer.start_link(__MODULE__, {name, events_registry}, name: name)
-      :error -> GenServer.start_link(__MODULE__, {__MODULE__, events_registry}, name: __MODULE__)
-    end
-  end
+  def start_link(opts \\ []), do: Minga.EtsTableRegistry.start_server(__MODULE__, opts)
 
   @impl GenServer
   def init({:anonymous, events_registry}) do

@@ -27,6 +27,18 @@ defmodule Minga.EtsTableRegistry do
     end
   end
 
+  @doc "Starts an ETS-backed GenServer with optional `:name` (`nil` for anonymous) and `:events_registry`."
+  @spec start_server(module(), keyword()) :: GenServer.on_start()
+  def start_server(module, opts) when is_atom(module) and is_list(opts) do
+    events_registry = Keyword.get(opts, :events_registry, Minga.Events.default_registry())
+
+    case Keyword.fetch(opts, :name) do
+      {:ok, nil} -> GenServer.start_link(module, {:anonymous, events_registry}, [])
+      {:ok, name} -> GenServer.start_link(module, {name, events_registry}, name: name)
+      :error -> GenServer.start_link(module, {module, events_registry}, name: module)
+    end
+  end
+
   @doc "Resolves a named server atom or PID to its ETS table reference, exiting with `:noproc` if missing."
   @spec table_name(module(), GenServer.server()) :: :ets.table()
   def table_name(_owner, name) when is_atom(name), do: :"#{name}_ets"
