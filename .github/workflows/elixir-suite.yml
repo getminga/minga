@@ -106,31 +106,42 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # A PR can write to its own Actions cache scope. Use only immutable artifacts from successful protected-main CI.
-          if ! runs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/artifacts" \
-            -f name=lynx-verified-modules-v1 -f per_page=30 \
-            --jq '.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main" and .workflow_run.head_repository_id == .workflow_run.repository_id) | .workflow_run.id'); then
-            echo "::warning::Could not list verified Lynx modules; verifying without a restored cache."
+          cutoff=$(date -u -d '8 days ago' +%FT%TZ)
+          if ! runs=$(gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f branch=main -f status=success -f "created=>=$cutoff" -f per_page=100 \
+            --jq '.workflow_runs[] | select(.head_branch == "main" and .path == ".github/workflows/ci.yml" and .status == "completed" and .conclusion == "success" and (.event == "schedule" or .event == "workflow_dispatch") and .repository.id != null and .head_repository.id == .repository.id) | [.id, .run_attempt] | @tsv'); then
+            echo "::warning::Could not list protected-main CI runs; verifying without a restored cache."
             exit 0
           fi
-          while IFS= read -r run; do
-            [[ -n "$run" ]] || continue
-            if eligible=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" \
-              --jq 'select(.head_branch == "main" and .path == ".github/workflows/ci.yml" and .conclusion == "success" and (.event == "schedule" or .event == "workflow_dispatch") and .repository.id != null and .head_repository.id == .repository.id) | .id') \
-              && [[ "$eligible" == "$run" ]]; then
-              printf 'run=%s\n' "$run" >> "$GITHUB_OUTPUT"
-              break
+          # Look up retained artifacts by attempt name, so scheduled no-op runs do not hide a usable result.
+          while IFS= read -r attempt; do
+            [[ "$attempt" =~ ^[1-9][0-9]*$ ]] || continue
+            name="lynx-verified-modules-v1-$attempt"
+            if ! artifacts=$(gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts" \
+              -f name="$name" -f per_page=100 \
+              --jq ".artifacts[] | select(.name == \"$name\" and .expired == false and ((.digest // \"\") | test(\"^sha256:[0-9a-f]{64}$\"))) | [.workflow_run.id, .id] | @tsv"); then
+              continue
             fi
-          done <<< "$runs"
+            while IFS=$'\t' read -r run artifact; do
+              if [[ "$run" =~ ^[1-9][0-9]*$ && "$artifact" =~ ^[1-9][0-9]*$ ]] \
+                && grep -Fqx "$run"$'\t'"$attempt" <<< "$runs"; then
+                printf 'run=%s\nartifact=%s\n' "$run" "$artifact" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            done <<< "$artifacts"
+          done <<< "$(cut -f2 <<< "$runs" | sort -u)"
       - name: Download verified Lynx modules
         id: lynx-verified-download
-        if: steps.lynx-verified-source.outputs.run != ''
-        uses: actions/download-artifact@v4
+        if: steps.lynx-verified-source.outputs.artifact != ''
+        uses: actions/download-artifact@v8
         continue-on-error: true
         with:
           github-token: ${{ github.token }}
           run-id: ${{ steps.lynx-verified-source.outputs.run }}
-          name: lynx-verified-modules-v1
-          path: ${{ runner.temp }}/lynx-verified-modules
+          artifact-ids: ${{ steps.lynx-verified-source.outputs.artifact }}
+          merge-multiple: true
+          digest-mismatch: error
+          path: _build/test/.lynx-restored
       - name: Verify Lynx laws against the test build
         if: inputs.lane == 'isolated'
         env:
@@ -138,8 +149,8 @@ jobs:
         run: |
           set -euo pipefail
           # Lynx keys each entry by the current translated module, imported entries, options, and Lean runtime. Every group still translates and verifies against this checkout.
-          if [[ "$LYNX_RESTORED" == true ]]; then
-            mv "$RUNNER_TEMP/lynx-verified-modules" _build/test/lynx
+          if [[ "$LYNX_RESTORED" == true ]] && ! mv _build/test/.lynx-restored _build/test/lynx; then
+            echo "::warning::Could not install verified Lynx modules; running the same verification without them."
           fi
           unset MIX_INSTALL_DIR
           XDG_CACHE_HOME="$HOME/.cache" elixir scripts/lynx/check.exs --prepare-only
@@ -174,15 +185,14 @@ jobs:
           rm -rf "$lynx_work"
           test "$failed" -eq 0
       - name: Publish verified Lynx modules from protected main
-        if: inputs.lane == 'isolated' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        if: inputs.lane == 'isolated' && github.ref == 'refs/heads/main' && github.ref_protected && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
         uses: actions/upload-artifact@v4
         continue-on-error: true
         with:
-          name: lynx-verified-modules-v1
+          name: lynx-verified-modules-v1-${{ github.run_attempt }}
           path: _build/test/lynx/
           retention-days: 7
           if-no-files-found: error
-          overwrite: true
       - name: Save Elan and Lynx cache
         if: inputs.lane == 'isolated' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.lynx-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
