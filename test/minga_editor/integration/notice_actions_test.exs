@@ -23,7 +23,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
   alias MingaEditor.Window
 
   test "blocked Review teaches and executes the captured Reject shortcut" do
-    editor = blocked_review_editor(:disabled)
+    editor = blocked_review_editor()
 
     assert [
              %{label: "Reject", key: "SPC a d"},
@@ -36,7 +36,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
   end
 
   test "pointer inspection and picker activation apply the original blocker" do
-    editor = blocked_review_editor(:enabled)
+    editor = blocked_review_editor()
     [reject, keep] = Data.notice_actions(editor_state(editor))
     assert [reject.key, keep.key] == ["SPC a d", "SPC a y"]
 
@@ -1111,8 +1111,6 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
       real = Path.join(dir, "real.txt")
       File.write!(real, "")
       File.ln_s!(real, path)
-    else
-      File.write!(path, "")
     end
 
     keymap = start_supervised!({Active, name: nil})
@@ -1199,7 +1197,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
     popup
   end
 
-  defp blocked_review_editor(rendering) do
+  defp blocked_review_editor do
     keymap = start_supervised!({Active, name: nil})
     options = start_supervised!({Minga.Config.Options, name: nil})
 
@@ -1207,7 +1205,7 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
       start_editor("",
         options_server: options,
         keymap_server: keymap,
-        rendering: rendering,
+        rendering: :disabled,
         width: 80,
         height: 24
       )

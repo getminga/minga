@@ -222,20 +222,18 @@ defmodule Minga.Parser.PoolTest do
       [first, second] = buffers_on_each_worker(ctx, pool)
       owner = Manager.worker_for(first, pool) |> Process.whereis()
       other = Manager.worker_for(second, pool) |> Process.whereis()
-      trace_port_writes([owner, other])
-
-      register_and_await_parse(pool, first)
-      register_and_await_parse(pool, second)
-      register_and_await_parse(pool, first)
+      workers = [owner, other]
+      trace_port_writes(workers)
 
       prepare = Protocol.encode_prepare_language("elixir")
+      register_and_await_parse(pool, first)
+      await_port_writes(workers)
+      assert_received {:trace, ^other, :call, {PortLifecycle, :write, [_port, [^prepare]]}}
 
-      # Each worker's port writes are traced in order; the barrier makes every write of the casts above happen first.
-      _ = Call.state(owner)
-      _ = Call.state(other)
-
-      assert_receive {:trace, ^other, :call, {PortLifecycle, :write, [_port, [^prepare]]}}
-      refute_receive {:trace, _worker, :call, {PortLifecycle, :write, [_port, [^prepare]]}}, 200
+      register_and_await_parse(pool, second)
+      register_and_await_parse(pool, first)
+      await_port_writes(workers)
+      refute_received {:trace, _worker, :call, {PortLifecycle, :write, [_port, [^prepare]]}}
     end
 
     test "a language a buffer's parse injects is compiled ahead on the other workers, once",
@@ -263,13 +261,7 @@ defmodule Minga.Parser.PoolTest do
       register.()
 
       # The owner shares a language before it routes the result that names it, so its casts precede the parse event.
-      _ = Call.state(owner)
-      _ = Call.state(other)
-
-      for worker <- [owner, other] do
-        ref = :erlang.trace_delivered(worker)
-        assert_receive {:trace_delivered, ^worker, ^ref}
-      end
+      await_port_writes([owner, other])
 
       for language <- ["elixir", "markdown_inline"] do
         prepare = Protocol.encode_prepare_language(language)
@@ -323,6 +315,15 @@ defmodule Minga.Parser.PoolTest do
     on_exit(fn ->
       :erlang.trace_pattern({PortLifecycle, :write, 2}, false, [:local])
     end)
+  end
+
+  # Process the preparation casts, then wait until their trace messages reach the test.
+  defp await_port_writes(workers) do
+    for worker <- workers do
+      _ = Call.state(worker)
+      ref = :erlang.trace_delivered(worker)
+      assert_receive {:trace_delivered, ^worker, ^ref}
+    end
   end
 
   defp worker(pool, index), do: elem(Pool.workers(pool), index)
