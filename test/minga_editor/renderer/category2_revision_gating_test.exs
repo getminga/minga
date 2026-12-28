@@ -1167,11 +1167,23 @@ defmodule MingaEditor.Renderer.Category2RevisionGatingTest do
             nil
           )
 
-        state = %{
-          state
-          | workspace: ws,
-            shell_runtime: %{state.shell_runtime | state: shell}
-        }
+        state =
+          %{
+            state
+            | workspace: ws,
+              shell_runtime: %{state.shell_runtime | state: shell}
+          }
+          |> MingaEditor.State.record_buffer_identity(
+            buf,
+            {:local,
+             %{
+               key: file,
+               path: file,
+               visit: file,
+               basename: Path.basename(file),
+               root_paths: nil
+             }}
+          )
 
         input = Input.from_editor_state(state)
         input = %{input | intent: %{input.intent | buffer_versions: %{buf => buf_ver}}}

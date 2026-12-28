@@ -149,7 +149,12 @@ defmodule Minga.EtsTableRegistryTest do
   end
 
   defp await_registry_cleanup do
-    _ = :sys.get_state(Minga.EtsTableRegistry)
+    # Registry handles :DOWN asynchronously inside its partition worker(s), not the supervisor.
+    for {_id, pid, :worker, _mods} <- Supervisor.which_children(Minga.EtsTableRegistry),
+        is_pid(pid) do
+      _ = :sys.get_state(pid)
+    end
+
     :ok
   end
 end

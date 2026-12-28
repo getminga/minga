@@ -17,9 +17,13 @@ defmodule Minga.EtsTableRegistry do
   @doc "Looks up the registered ETS table metadata for `owner` and `pid`, or returns `nil`."
   @spec lookup(module(), pid()) :: term() | nil
   def lookup(owner, pid) when is_atom(owner) and is_pid(pid) do
-    case Registry.lookup(@registry, {owner, pid}) do
-      [{^pid, value}] -> value
-      [] -> nil
+    if Process.alive?(pid) do
+      case Registry.lookup(@registry, {owner, pid}) do
+        [{^pid, value}] -> value
+        [] -> nil
+      end
+    else
+      nil
     end
   end
 

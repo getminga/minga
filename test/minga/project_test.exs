@@ -613,6 +613,7 @@ defmodule Minga.ProjectTest do
       code = """
       [home, xdg_project, added] = System.argv()
       ^home = System.user_home!()
+      {:ok, _} = Registry.start_link(keys: :unique, name: Minga.EtsTableRegistry)
       {:ok, _} = Minga.Config.Options.start_link()
       {:ok, root} = Minga.Project.Root.directory(added)
       opts = [subscribe: false, command_frecency: %{}]
