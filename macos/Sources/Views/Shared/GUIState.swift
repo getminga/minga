@@ -110,6 +110,7 @@ public final class GUIState {
         agentHelpState: agentHelpState,
         subagentPeekState: subagentPeekState,
         conversationDropState: conversationDropState,
+        assetThumbnailCache: assetThumbnailCache,
         emptyStateState: emptyStateState, extensionPanelsState: extensionPanelsState
     )
 
@@ -444,6 +445,7 @@ public final class EditorHostInput {
     public let agentHelpState: AgentHelpState
     public let subagentPeekState: SubagentPeekState
     public let conversationDropState: ConversationDropState
+    public let assetThumbnailCache: AssetThumbnailCache
     public let emptyStateState: EmptyStateState
     public let extensionPanelsState: PopoverCardCollectionState
 
@@ -458,6 +460,7 @@ public final class EditorHostInput {
         statusBarState: StatusBarState, agentChatState: AgentChatState,
         agentQueueState: AgentQueueState, agentHelpState: AgentHelpState,
         subagentPeekState: SubagentPeekState, conversationDropState: ConversationDropState,
+        assetThumbnailCache: AssetThumbnailCache,
         emptyStateState: EmptyStateState, extensionPanelsState: PopoverCardCollectionState
     ) {
         self.theme = theme
@@ -470,6 +473,7 @@ public final class EditorHostInput {
         self.agentHelpState = agentHelpState
         self.subagentPeekState = subagentPeekState
         self.conversationDropState = conversationDropState
+        self.assetThumbnailCache = assetThumbnailCache
         self.emptyStateState = emptyStateState
         self.extensionPanelsState = extensionPanelsState
     }

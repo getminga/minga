@@ -5,6 +5,8 @@ import SwiftUI
 struct AgentQueueView: View {
     let queue: Wire.AgentQueue
     let maximumHeight: CGFloat
+    var assetThumbnailCache: AssetThumbnailCache? = nil
+    var onOpenImage: ((UInt64, String) -> Void)? = nil
     let sendAction: ViewActionHandler<AgentQueueRequest>?
 
     @Environment(\.themeColors) private var theme
@@ -83,6 +85,8 @@ struct AgentQueueView: View {
         let expand = { _ = sendAction?(queue.select(first)) }
         let extraCount = max(queue.pending.count - 1, 0)
         let preview = singleLinePreview(first.preview)
+        let firstImages = (assetThumbnailCache?.messageImages(surface: .queue, messageID: first.id) ?? [])
+            .filter { $0.endByte > $0.startByte }
 
         return VStack(spacing: 0) {
             HStack(spacing: Spacing.sm) {
@@ -91,14 +95,35 @@ struct AgentQueueView: View {
                         Image(systemName: "clock")
                             .font(Typography.font(.body))
                             .foregroundStyle(theme.agentMutedFg)
-                        AgentInlineCode.text(preview, step: .emphasis, color: theme.agentSecondaryFg, theme: theme)
-                            .textRenderer(InlineCodePillTextRenderer(fillColor: theme.agentCodeBg, borderColor: theme.agentTextFg.opacity(0.08)))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if !firstImages.isEmpty, let cache = assetThumbnailCache {
+                            InlineMessageTextView(
+                                text: first.preview,
+                                images: firstImages,
+                                font: Typography.font(.emphasis),
+                                textColor: theme.agentSecondaryFg,
+                                rowLead: Spacing.xs,
+                                singleLine: true,
+                                themeColors: theme,
+                                cache: cache,
+                                anatomyPartName: "queue.imageCapsule",
+                                onOpen: { image in
+                                    onOpenImage?(first.id, image.sha256)
+                                }
+                            )
                             .anatomyPart("queue.rowPreview", text: first.preview, font: .emphasis)
-                        if first.attachmentCount > 0 {
-                            Label("\(first.attachmentCount)", systemImage: "paperclip")
+                        } else {
+                            AgentInlineCode.text(preview, step: .emphasis, color: theme.agentSecondaryFg, theme: theme)
+                                .textRenderer(InlineCodePillTextRenderer(fillColor: theme.agentCodeBg, borderColor: theme.agentTextFg.opacity(0.08)))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .anatomyPart("queue.rowPreview", text: first.preview, font: .emphasis)
+                        }
+                        let nonImageAttachmentCount = firstImages.isEmpty
+                            ? Int(first.attachmentCount)
+                            : max(0, Int(first.attachmentCount) - firstImages.count)
+                        if nonImageAttachmentCount > 0 {
+                            Label("\(nonImageAttachmentCount)", systemImage: "paperclip")
                                 .font(Typography.font(.small))
                                 .foregroundStyle(theme.agentMutedFg)
                                 .lineLimit(1)
@@ -371,6 +396,9 @@ struct AgentQueueView: View {
     private func pendingCardBody(_ row: Wire.AgentQueue.Row, selected: Bool) -> some View {
         let isCodeLike = row.preview.contains("\n") || row.preview.hasPrefix("  ")
         let previewColor = selected ? theme.agentTextFg : theme.agentSecondaryFg
+        let rowImages = (assetThumbnailCache?.messageImages(surface: .queue, messageID: row.id) ?? [])
+            .filter { $0.endByte > $0.startByte }
+        let nonImageAttachments = Self.remainingAttachments(row.attachments, placedImageCount: rowImages.count)
         return HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
             Image(systemName: "clock")
                 .font(Typography.font(.body))
@@ -380,7 +408,23 @@ struct AgentQueueView: View {
                 .foregroundStyle(theme.agentMutedFg)
                 .anatomyPart("queue.rowLabel", text: row.label, font: .small, monospaced: true)
             VStack(alignment: .leading, spacing: Spacing.xs) {
-                if isCodeLike {
+                if !rowImages.isEmpty, let cache = assetThumbnailCache {
+                    InlineMessageTextView(
+                        text: row.preview,
+                        images: rowImages,
+                        font: Typography.font(.emphasis),
+                        textColor: previewColor,
+                        rowLead: Spacing.xs,
+                        themeColors: theme,
+                        cache: cache,
+                        anatomyPartName: "queue.imageCapsule",
+                        onOpen: { image in
+                            onOpenImage?(row.id, image.sha256)
+                        }
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .anatomyPart("queue.rowPreview", text: row.preview, font: .emphasis)
+                } else if isCodeLike {
                     Text(row.preview)
                         .font(Typography.font(.emphasis, design: .monospaced))
                         .lineSpacing(Spacing.xs)
@@ -407,8 +451,8 @@ struct AgentQueueView: View {
                     }
                     .foregroundStyle(accent)
                 }
-                if !row.attachments.isEmpty {
-                    attachmentChips(row.attachments)
+                if !nonImageAttachments.isEmpty {
+                    attachmentChips(nonImageAttachments)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -482,6 +526,19 @@ struct AgentQueueView: View {
                 .padding(.horizontal, Spacing.md)
                 .padding(.vertical, Spacing.hairline)
                 .background(theme.agentTextFg.opacity(0.08), in: .capsule)
+        }
+    }
+
+    /// Deducts only the `placedImageCount` inline-rendered `"Image"` chips so off-preview images keep their chip.
+    private static func remainingAttachments(_ labels: [String], placedImageCount: Int) -> [String] {
+        guard placedImageCount > 0 else { return labels }
+        var toSkip = placedImageCount
+        return labels.filter { label in
+            if toSkip > 0, label == "Image" {
+                toSkip -= 1
+                return false
+            }
+            return true
         }
     }
 }

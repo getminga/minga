@@ -975,6 +975,28 @@ package final class CommandDispatcher {
             )
         case .inlineObjectPreview(let windowID, let objectID):
             applicationEffectSink(.inlineObjectPreview(windowID: windowID, objectID: objectID))
+        case .messageImages(let surface, let entries):
+            guard let target = MessageImageSurface(rawValue: surface) else { return }
+            guiState.assetThumbnailCache.setMessageImages(
+                surface: target,
+                entries: entries.map { entry in
+                    (
+                        messageID: entry.messageID,
+                        images: entry.images.map {
+                            MessageImageAttachment(
+                                startByte: $0.startByte,
+                                endByte: $0.endByte,
+                                label: $0.label,
+                                filename: $0.filename,
+                                mediaType: $0.mediaType,
+                                byteSize: $0.byteSize,
+                                sha256: $0.sha256,
+                                available: $0.available
+                            )
+                        }
+                    )
+                }
+            )
         }
     }
 

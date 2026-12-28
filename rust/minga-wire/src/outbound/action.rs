@@ -13,7 +13,9 @@ pub const SURFACE_EMPTY_STATE: u8 = 192;
 pub const SURFACE_NEW_PROJECT_MODAL: u8 = 193;
 /// Surface id for the `Servus.` onboarding wizard (`surface_action` / `surface_action_payload`).
 pub const SURFACE_ONBOARDING: u8 = 194;
-/// Singleton offer id carried by singleton surfaces (`192`, `193`, `194`).
+/// Surface id for opening stored image copies from sent transcript or queued messages (`surface_action_payload`).
+pub const SURFACE_MESSAGE_IMAGES: u8 = 195;
+/// Singleton offer id carried by singleton surfaces (`192`, `193`, `194`, `195`).
 pub const SINGLETON_OFFER: u64 = 1;
 
 /// The `onboarding_gateway_update` (`0xAB`) discriminator and payload (#6181).

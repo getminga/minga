@@ -515,6 +515,11 @@ extension MingaCoreEffect {
                 windowID: UInt16(truncatingIfNeeded: raw.u32_arg),
                 objectID: raw.u32_aux
             )
+        case 22:
+            return .messageImages(
+                surface: UInt8(truncatingIfNeeded: raw.u32_arg),
+                entries: Self.decodeMessageImages(MingaCoreSession.copyBuffer(raw.payload_buf))
+            )
         default:
             return nil
         }
@@ -565,6 +570,85 @@ extension MingaCoreEffect {
                 byteSize: byteSize,
                 filename: filename
             ))
+        }
+        return entries
+    }
+
+    private static func decodeMessageImages(_ data: Data) -> [MingaMessageImageEntry] {
+        var offset = data.startIndex
+        func readU8() -> UInt8? {
+            guard data.distance(from: offset, to: data.endIndex) >= 1 else { return nil }
+            let value = data[offset]
+            offset = data.index(after: offset)
+            return value
+        }
+        func readU16() -> UInt16? {
+            guard data.distance(from: offset, to: data.endIndex) >= 2 else { return nil }
+            let hi = UInt16(data[offset])
+            let lo = UInt16(data[data.index(offset, offsetBy: 1)])
+            offset = data.index(offset, offsetBy: 2)
+            return (hi << 8) | lo
+        }
+        func readU32() -> UInt32? {
+            guard data.distance(from: offset, to: data.endIndex) >= 4 else { return nil }
+            var value: UInt32 = 0
+            for i in 0..<4 {
+                value = (value << 8) | UInt32(data[data.index(offset, offsetBy: i)])
+            }
+            offset = data.index(offset, offsetBy: 4)
+            return value
+        }
+        func readU64() -> UInt64? {
+            guard data.distance(from: offset, to: data.endIndex) >= 8 else { return nil }
+            var value: UInt64 = 0
+            for i in 0..<8 {
+                value = (value << 8) | UInt64(data[data.index(offset, offsetBy: i)])
+            }
+            offset = data.index(offset, offsetBy: 8)
+            return value
+        }
+        func readString16() -> String? {
+            guard let len = readU16() else { return nil }
+            let count = Int(len)
+            guard data.distance(from: offset, to: data.endIndex) >= count else { return nil }
+            let end = data.index(offset, offsetBy: count)
+            let string = String(data: data[offset..<end], encoding: .utf8) ?? ""
+            offset = end
+            return string
+        }
+        guard let entryCount = readU16() else { return [] }
+        var entries: [MingaMessageImageEntry] = []
+        entries.reserveCapacity(Int(entryCount))
+        for _ in 0..<entryCount {
+            guard let messageID = readU64(),
+                  let imageCount = readU16() else {
+                break
+            }
+            var images: [MingaMessageImage] = []
+            images.reserveCapacity(Int(imageCount))
+            for _ in 0..<imageCount {
+                guard let startByte = readU32(),
+                      let endByte = readU32(),
+                      let byteSize = readU32(),
+                      let available = readU8(),
+                      let label = readString16(),
+                      let filename = readString16(),
+                      let mediaType = readString16(),
+                      let sha256 = readString16() else {
+                    break
+                }
+                images.append(MingaMessageImage(
+                    startByte: startByte,
+                    endByte: endByte,
+                    label: label,
+                    filename: filename,
+                    mediaType: mediaType,
+                    byteSize: byteSize,
+                    sha256: sha256,
+                    available: available != 0
+                ))
+            }
+            entries.append(MingaMessageImageEntry(messageID: messageID, images: images))
         }
         return entries
     }

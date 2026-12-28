@@ -2278,6 +2278,7 @@ platform_only_reason = "Inline image thumbnails are decoded natively with ImageI
 status = "designed"
 boards = { macos = "Composer_Image_Preview.dc.html" }
 exits = [
+  { key = "↩", click = "Send", to = "minga.conversation.image.sent" },
   { key = "K", click = "rest pointer 400 ms on marker", to = "minga.composer.image.preview.hover" },
   { key = "K", click = "marker, then K", to = "minga.composer.image.preview.keyboard", note = "Pressing K in Normal mode opens the focused preview popover." },
   { key = "esc SPC a x l", click = "Draft attachments", to = "minga.composer.image.attachments_list", note = "Opens the draft attachments picker." },
@@ -2333,6 +2334,38 @@ exits = [
   { key = "esc", click = "click outside picker", to = "minga.composer.image.thumbnail" },
 ]
 notes = "SPC a x l lists live composer images sorted by number (Image N · filename, format · size) alongside saved text snapshots, with Open image and Remove image actions."
+
+[[scenario]]
+id = "minga.conversation.image.sent"
+journey = "minga"
+title = "Sent agent message shows inline image capsules in the macOS transcript"
+surfaces = ["split:conversation", "composer", "modeline"]
+states = ["working"]
+frontends = ["macos"]
+platform_only_reason = "Inline image capsules in the SwiftUI transcript are macOS native chrome (#5299); GTK parity is #5300."
+status = "designed"
+boards = { macos = "Composer_Image_Sent.dc.html" }
+exits = [
+  { key = "esc esc SPC m q", click = "queue strip", to = "minga.queue.image", note = "Opens *minga-queue* when a follow-up message carrying images is queued during a turn." },
+  { key = "esc esc SPC a v", click = "close split", to = "edit.working" },
+  { key = "esc then q (Normal mode, outside the composer)", click = "", to = "edit.working" },
+]
+notes = "Sent messages carry their image spans over gui_message_images (0xC3, surface = 0) and thumbnails over asset_put. Each image renders as the same capsule as the composer at its position in the text, with hover/click preview popover and Open image via surface_action_payload (surface_id = 195)."
+
+[[scenario]]
+id = "minga.queue.image"
+journey = "minga"
+title = "Queued agent message shows inline image capsules in *minga-queue*"
+surfaces = ["split:conversation", "buffer:queue", "composer"]
+states = ["working"]
+frontends = ["macos"]
+platform_only_reason = "Inline image capsules in the SwiftUI queue view are macOS native chrome (#5299); GTK parity is #5300."
+status = "designed"
+boards = { macos = "Composer_Image_Sent.dc.html" }
+exits = [
+  { key = "q", click = "close", to = "minga.conversation" },
+]
+notes = "Queued messages carry their image spans over gui_message_images (0xC3, surface = 1) and render inline image capsules at their positions in the preview text while keeping the queue row number and removal note unchanged."
 
 [[scenario]]
 id = "minga.conversation.mention"

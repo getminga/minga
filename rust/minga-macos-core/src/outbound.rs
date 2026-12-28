@@ -17,10 +17,10 @@ use minga_wire::outbound::{
     OperationNativeResult, Outbound, PasteEvent, PresentationLifetime, PromptProportionalMetrics,
     QuestionActionId, QuestionIndex, QuestionStep, QueueKind, QueueRow, QuitDecision, Ready,
     ReadyBody, RequestKeyframe, Resize, RibbonUnitKind, SINGLETON_OFFER, SURFACE_EMPTY_STATE,
-    SURFACE_NEW_PROJECT_MODAL, SURFACE_ONBOARDING, ScrollBatch, ScrollDirection,
-    SemanticActivation, SpaceLeaderGesture, StartRemedy, SubagentPeekAction, TaskReviewCommand,
-    TaskReviewDecision, TasksDrawerInput, TextCommit, TextPosition, TextPresentationState,
-    WindowRefMiss,
+    SURFACE_MESSAGE_IMAGES, SURFACE_NEW_PROJECT_MODAL, SURFACE_ONBOARDING, ScrollBatch,
+    ScrollDirection, SemanticActivation, SpaceLeaderGesture, StartRemedy, SubagentPeekAction,
+    TaskReviewCommand, TaskReviewDecision, TasksDrawerInput, TextCommit, TextPosition,
+    TextPresentationState, WindowRefMiss,
 };
 
 use crate::encode::default_macos_capabilities;
@@ -869,7 +869,7 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
                 row_id,
             }
         }
-        // surface_action_payload: u8s[0] surface_id (0..=5, 7, 128..=131, or 192..=194), u64s[0] offer, bytes[0] action_id, u64s[1] row_id, u64s[2] aux_id, bytes[1] payload.
+        // surface_action_payload: u8s[0] surface_id (0..=5, 7, 128..=131, or 192..=195), u64s[0] offer, bytes[0] action_id, u64s[1] row_id, u64s[2] aux_id, bytes[1] payload.
         op::GUI_ACTION_SURFACE_ACTION_PAYLOAD => {
             let surface_id = s.u8s[0];
             let offer = s.u64s[0];
@@ -881,7 +881,10 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
                 || PopoverCardSurface::from_wire(surface_id).is_some()
                 || matches!(
                     surface_id,
-                    SURFACE_EMPTY_STATE | SURFACE_NEW_PROJECT_MODAL | SURFACE_ONBOARDING
+                    SURFACE_EMPTY_STATE
+                        | SURFACE_NEW_PROJECT_MODAL
+                        | SURFACE_ONBOARDING
+                        | SURFACE_MESSAGE_IMAGES
                 );
             if !valid_surface
                 || offer == 0
@@ -945,6 +948,16 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
                             return None;
                         }
                         _ => {}
+                    }
+                }
+                SURFACE_MESSAGE_IMAGES => {
+                    if offer != SINGLETON_OFFER {
+                        return None;
+                    }
+                    if action_id == b"open_image"
+                        && (row_id == 0 || aux_id > 1 || payload.is_empty())
+                    {
+                        return None;
                     }
                 }
                 _ => {}

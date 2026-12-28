@@ -1959,6 +1959,33 @@ fn ffi_effect(effect: Effect) -> MingaCoreEffect {
             u32_aux: preview.object_id,
             ..MingaCoreEffect::default()
         },
+        Effect::MessageImages(images) => {
+            let mut out = Vec::new();
+            let entry_count = u16::try_from(images.entries.len()).unwrap_or(u16::MAX);
+            out.extend_from_slice(&entry_count.to_be_bytes());
+            for entry in images.entries.iter().take(usize::from(entry_count)) {
+                out.extend_from_slice(&entry.message_id.to_be_bytes());
+                let img_count = u16::try_from(entry.images.len()).unwrap_or(u16::MAX);
+                out.extend_from_slice(&img_count.to_be_bytes());
+                for img in entry.images.iter().take(usize::from(img_count)) {
+                    out.extend_from_slice(&img.start_byte.to_be_bytes());
+                    out.extend_from_slice(&img.end_byte.to_be_bytes());
+                    out.extend_from_slice(&img.byte_size.to_be_bytes());
+                    out.push(img.available);
+                    for field in [&img.label, &img.filename, &img.media_type, &img.sha256] {
+                        let len = u16::try_from(field.len()).unwrap_or(0);
+                        out.extend_from_slice(&len.to_be_bytes());
+                        out.extend_from_slice(&field[..usize::from(len)]);
+                    }
+                }
+            }
+            MingaCoreEffect {
+                kind: 22,
+                u32_arg: u32::from(images.surface),
+                payload_buf: into_byte_buffer(out),
+                ..MingaCoreEffect::default()
+            }
+        }
     }
 }
 
