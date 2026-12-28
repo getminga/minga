@@ -206,13 +206,13 @@ defmodule MingaEditor.MCP.GoBridgeTest do
       [%{"text" => err_json}] = rejected["result"]["content"]
       err_payload = JSON.decode!(err_json)
       assert err_payload["code"] == "instance_not_selected"
-      assert length(err_payload["candidates"]) == 2
+      assert [_, _] = err_payload["candidates"]
       refute err_json =~ info_a.identity.token
       refute err_json =~ info_b.identity.token
 
       listed = rpc_call(port, 3, "tools/call", %{"name" => "list_instances", "arguments" => %{}})
       instances = listed["result"]["structuredContent"]["instances"]
-      assert length(instances) == 2
+      assert [_, _] = instances
 
       selected =
         rpc_call(port, 4, "tools/call", %{
