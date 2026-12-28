@@ -1,5 +1,5 @@
 defmodule Minga.Keymap.Scope.AgentInsertEnterLaws do
-  # Lynx launches Lake for each law and therefore cannot run in an async ExUnit case.
+  # Lynx launches Lake to check each group of laws.
   use ExUnit.Case, async: false
   @moduletag timeout: 120_000
   use Lynx.Case
@@ -11,7 +11,7 @@ defmodule Minga.Keymap.Scope.AgentInsertEnterLaws do
   @alt_enter {13, 0x04}
   @ctrl_enter {13, 0x02}
 
-  laws "with :chat_enter_sends on, the composer's Enter keys follow Claude Code" do
+  laws "the composer Enter keys honor chat_enter_sends in Insert and Normal mode" do
     law(enter_sends_or_queues(),
       expects: Agent.insert_enter_command(true, @enter) === :agent_send_or_queue,
       proof: ~LEAN"rfl"
@@ -31,9 +31,7 @@ defmodule Minga.Keymap.Scope.AgentInsertEnterLaws do
       expects: Agent.send_command(true) === Agent.insert_enter_command(true, @enter),
       proof: ~LEAN"rfl"
     )
-  end
 
-  laws "with :chat_enter_sends off, the composer keeps the keys #4055 gave it" do
     law(enter_adds_a_new_line(),
       expects: Agent.insert_enter_command(false, @enter) === :agent_insert_newline,
       proof: ~LEAN"rfl"
