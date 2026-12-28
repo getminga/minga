@@ -7,10 +7,12 @@ defmodule Minga.Config.OptionsVersionTest do
   @policy [:agent_tool_permissions, :agent_tool_approval, :agent_destructive_tools]
 
   setup do
-    events = :"option_versions_events_#{System.unique_integer([:positive])}"
+    suffix = System.unique_integer([:positive])
+    events = :"option_versions_events_#{suffix}"
+    name = :"option_versions_#{suffix}"
     start_supervised!({Registry, keys: :duplicate, name: events})
-    server = start_supervised!({Options, name: nil, events_registry: events})
-    %{server: server, events: events}
+    server = start_supervised!({Options, name: name, events_registry: events})
+    %{server: server, name: name, events: events}
   end
 
   test "ordinary readers project values while authority readers retain every publication", %{
@@ -56,13 +58,16 @@ defmodule Minga.Config.OptionsVersionTest do
     assert {:error, :options_unavailable} = Options.validate_version(server, stamp)
   end
 
-  test "a replacement owner cannot validate the former table incarnation", %{
-    server: server,
+  test "a replacement under the same name cannot validate the former table incarnation", %{
+    name: name,
     events: events
   } do
-    assert {:ok, _values, stamp} = Options.read_versioned(server, @policy)
+    assert {:ok, values, stamp} = Options.read_versioned(name, @policy)
     assert :ok = stop_supervised(Options)
-    replacement = start_supervised!({Options, name: nil, events_registry: events})
-    assert {:error, :options_changed} = Options.validate_version(replacement, stamp)
+    start_supervised!({Options, name: name, events_registry: events})
+
+    assert {:ok, ^values, new_stamp} = Options.read_versioned(name, @policy)
+    assert :ok = Options.validate_version(name, new_stamp)
+    assert {:error, :options_changed} = Options.validate_version(name, stamp)
   end
 end

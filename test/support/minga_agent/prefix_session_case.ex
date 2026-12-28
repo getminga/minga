@@ -104,8 +104,6 @@ defmodule MingaAgent.Test.PrefixSessionCase do
       journal: journal,
       options: options,
       options_name: options_name,
-      options_opts: options_opts,
-      options_child: options_child,
       resolver_opts: resolver_opts,
       credential_opts: credential_opts,
       store_dir: Path.join(dir, "records"),

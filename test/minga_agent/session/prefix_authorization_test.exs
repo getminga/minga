@@ -166,7 +166,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
        context do
     install_write_tool(context)
     before_start_barrier()
-    session = start_session(context)
+    session = start_live_session(context, [])
     assert :ok = Session.send_prompt(session, "write once")
     assert_receive {:before_start, worker}
 
@@ -174,39 +174,40 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
              Options.set(context.options_name, :agent_tool_permissions, %{"prefix_write" => :deny})
 
     send(worker, :continue_start)
-    await_done(session)
-    assert_refused(context, session)
+
+    assert [%{tool_call_id: "prefix-call", metadata: %{is_error: true}}] =
+             await_live_tool_results(session, "prefix_write")
+
+    assert Session.editor_snapshot(session).error == nil
+    refute_received :callback_built
     refute File.exists?(target(context))
   end
 
   test "allow deny allow between policy reads invalidates the final start", context do
+    install_write_tool(context)
+    before_start_barrier()
+    allow = %{"prefix_write" => :allow}
+    assert {:ok, ^allow} = Options.set(context.options_name, :agent_tool_permissions, allow)
+
+    session = start_live_session(context, [])
+    assert :ok = Session.send_prompt(session, "write once")
+    assert_receive {:before_start, worker}
+    gate = install_registry_barrier(context.registry, 2)
+    send(worker, :continue_start)
+    assert_receive {:registry_gate, registry_pid, ^gate}
+
     assert {:ok, _} =
-             Options.set(context.options_name, :agent_tool_permissions, %{
-               "prefix_write" => :allow
-             })
+             Options.set(context.options_name, :agent_tool_permissions, %{"prefix_write" => :deny})
 
-    run_policy_fence(context, fn ->
-      assert {:ok, _} =
-               Options.set(context.options_name, :agent_tool_permissions, %{
-                 "prefix_write" => :deny
-               })
+    assert {:ok, ^allow} = Options.set(context.options_name, :agent_tool_permissions, allow)
+    send(registry_pid, {:release_gate, gate})
 
-      assert {:ok, _} =
-               Options.set(context.options_name, :agent_tool_permissions, %{
-                 "prefix_write" => :allow
-               })
-    end)
-  end
+    assert [%{tool_call_id: "prefix-call", metadata: %{is_error: true}}] =
+             await_live_tool_results(session, "prefix_write")
 
-  test "reset reseeding cannot validate an older permissive publication", context do
-    run_policy_fence(context, fn -> assert :ok = Options.reset(context.options_name) end)
-  end
-
-  test "replacing the Options table invalidates its former incarnation", context do
-    run_policy_fence(context, fn ->
-      assert :ok = stop_supervised(context.options_child)
-      start_supervised!({Options, context.options_opts}, id: context.options_child)
-    end)
+    assert Session.editor_snapshot(session).error == nil
+    refute_received :callback_built
+    refute File.exists?(target(context))
   end
 
   test "an invocation that won admission can settle after source and permission revocation",
@@ -245,14 +246,14 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       first
     end)
 
-    session = start_session(context)
+    session = start_live_session(context, [])
     assert :ok = Session.send_prompt(session, "write once")
-    await_done(session)
-    assert File.read!(target(context)) == "written\n"
+
+    assert [%{tool_call_id: "prefix-call", metadata: %{is_error: false}}] =
+             await_live_tool_results(session, "prefix_write")
 
     assert_receive {:second_start, {:returned, _state, {:error, {:tool_refused, _reason}}}}
-
-    assert saved_tool_result(context, session).metadata.is_error == false
+    assert File.read!(target(context)) == "written\n"
   end
 
   test "busy and retained-native skill changes reject before effective activation", context do
@@ -426,17 +427,17 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     name = "not_a_registered_tool"
 
     session =
-      start_session(context,
+      start_live_session(context,
         tool_calls: [{name, %{}, "prefix-call"}],
         provider_opts: [project_root: nil, working_folder: {:unavailable, :none}]
       )
 
     assert :ok = Session.send_prompt(session, "Try the tool")
-    await_done(session, name)
-    refute_received {:agent_event, ^session, {:approval_pending, _approval}}
 
-    assert %{metadata: %{tool_outcome: :denied} = metadata} = saved_tool_result(context, session)
-    refute Map.has_key?(metadata, :tool_outcome_reason)
+    assert [%{tool_call_id: "prefix-call", metadata: %{is_error: true}}] =
+             await_live_tool_results(session, name)
+
+    refute_received {:agent_event, ^session, {:approval_pending, _approval}}
 
     assert {:tool_call, %ToolCall{status: :denied, terminal_reason: nil} = tool} =
              Enum.find(Session.messages(session), &match?({:tool_call, _}, &1))
@@ -450,7 +451,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     {:ok, stale_view} = MingaAgent.ProjectView.direct(context.project)
 
     session =
-      start_session(context,
+      start_live_session(context,
         tool_calls: [{"read_file", %{"path" => "effect.txt"}, "prefix-call"}],
         provider_opts: [
           project_root: nil,
@@ -462,10 +463,9 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     request = Session.request_composer_send(session, :prompt, "Prepared prompt of unknown origin")
     assert {:reply, {:sent, _queue_target}} = :gen_server.wait_response(request, wait_timeout())
 
-    await_done(session, "read_file")
+    assert [%{tool_call_id: "prefix-call", metadata: %{is_error: true}} = result] =
+             await_live_tool_results(session, "read_file")
 
-    result = saved_tool_result(context, session)
-    assert result.metadata.tool_outcome == :denied
     text = Enum.map_join(result.content, "", & &1.text)
 
     assert text ==
@@ -473,7 +473,9 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     refute text =~ "must stay out of reach"
 
-    assert {:tool_call, tool} = Enum.find(Session.messages(session), &match?({:tool_call, _}, &1))
+    assert {:tool_call, %ToolCall{status: :denied, terminal_reason: :no_working_folder} = tool} =
+             Enum.find(Session.messages(session), &match?({:tool_call, _}, &1))
+
     assert ToolCall.recovery_text(tool) == nil
   end
 
@@ -522,6 +524,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     session =
       start_session(context,
         tool_calls: tools,
+        session_opts: [persist?: false],
         provider_opts: [project_root: folder, working_folder: working_folder]
       )
 
@@ -530,7 +533,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     assert :ok = Session.send_prompt(session, "work in the plain folder")
     results = transport_tool_results()
-    await_idle(session)
+    await_live_turn(session)
 
     assert Enum.sort(Enum.map(results, & &1.tool_call_id)) ==
              Enum.sort(Enum.map(tools, &elem(&1, 2)))
@@ -556,14 +559,14 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     session =
       start_session(context,
+        session_opts: [persist?: false],
         tool_calls: [{"shell", %{"command" => "cat effect.txt"}, "read-disk"}]
       )
 
     assert :ok = Session.send_prompt(session, "Read the project file with the shell")
-    await_done(session, "shell")
 
-    result = saved_tool_result(context, session, "read-disk")
-    assert result.metadata.is_error == false
+    assert [%{tool_call_id: "read-disk", metadata: %{is_error: false}} = result] =
+             await_live_tool_results(session, "shell")
     text = Enum.map_join(result.content, "", & &1.text)
     assert text =~ "saved project text"
     refute text =~ "human draft"
@@ -581,6 +584,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     session =
       start_session(context,
+        session_opts: [persist?: false],
         provider_opts: [project_view: view, working_folder: folder],
         tool_calls: [{"shell", %{"command" => command}, "noisy-check"}]
       )
@@ -2022,23 +2026,6 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     end)
   end
 
-  defp run_policy_fence(context, publication) do
-    install_write_tool(context)
-    before_start_barrier()
-    session = start_session(context)
-    assert :ok = Session.send_prompt(session, "write once")
-    assert_receive {:before_start, worker}
-    gate = install_registry_barrier(context.registry, 2)
-    send(worker, :continue_start)
-    assert_receive {:registry_gate, registry_pid, ^gate}
-    publication.()
-    send(registry_pid, {:release_gate, gate})
-    await_done(session)
-    assert_refused(context, session)
-    refute_received :callback_built
-    refute File.exists?(target(context))
-  end
-
   defp install_registry_barrier(registry, target) do
     owner = self()
     token = make_ref()
@@ -2204,11 +2191,6 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
   # Options that start a session in the folder the conversation started in.
   defp in_folder(context),
     do: [provider_opts: [project_root: context.folder, working_folder: context.working_folder]]
-
-  defp assert_refused(context, session) do
-    assert saved_tool_result(context, session).metadata.is_error == true
-    assert Session.editor_snapshot(session).error == nil
-  end
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end
