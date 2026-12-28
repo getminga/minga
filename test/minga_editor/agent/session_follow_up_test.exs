@@ -20,15 +20,9 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
   alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.State.Windows
   alias MingaEditor.Commands.AgentSession
-  alias MingaEditor.Handlers.GuiActionHandler
-  alias MingaEditor.Shell.Traditional.ModalWorkflow
+  alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
+  alias MingaEditor.RenderModel.UI.SessionsSidebarBuilder
   alias MingaEditor.Shell.Traditional.TasksDrawerWorkflow
-  alias MingaEditor.State.ModalOverlay.Picker, as: PickerPayload
-  alias MingaEditor.State.Picker, as: PickerState
-  alias MingaEditor.UI.Picker
-  alias MingaEditor.UI.Picker.AgentSessionSource
-  alias MingaEditor.UI.Picker.Item
-  alias MingaEditor.UI.Picker.Context
 
   # The Editor's reply handling for a held session must finish well inside a
   # GenServer call timeout; a blocking call would take the full 5 s.
@@ -153,8 +147,8 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
 
       {legacy, path, bytes, prompt} = legacy_record()
       choice = saved_choice(state, legacy)
-      assert %Item{id: {^legacy, {:legacy_import, {^id, ^session}}}} = choice
-      pending = AgentSessionSource.on_select(choice, state)
+      assert %{session_id: ^legacy, legacy_import?: true} = choice
+      pending = SessionsSidebarWorkflow.commit_entry(state, choice)
 
       waiting =
         if completion == :after_close, do: AgentCommands.return_to_editor(pending), else: pending
@@ -2153,22 +2147,8 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
 
   defp pick_saved(state, saved) do
     choice = saved_choice(state, saved)
-    assert %Item{} = choice
-
-    picker_state =
-      %PickerState{
-        picker: Picker.new([choice], title: "Sessions"),
-        source: AgentSessionSource,
-        restore: MingaEditor.UI.Picker.Source.capture_origin(state)
-      }
-      |> PickerState.begin_query_session()
-
-    opened = ModalWorkflow.open(state, {:picker, PickerPayload.new(picker_state)})
-
-    GuiActionHandler.dispatch(
-      opened,
-      {:picker_item_activate, picker_state.activation_offer.generation, 1}
-    )
+    assert is_map(choice)
+    SessionsSidebarWorkflow.commit_entry(state, choice)
   end
 
   defp persisted_state do
@@ -2192,10 +2172,13 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
   end
 
   defp saved_choice(state, id) do
+    saved = SessionsSidebarWorkflow.reconcile_saved_sessions()
+    now = MingaEditor.Agent.TaskWorkflow.task_time(state)
+
     state
-    |> Context.from_editor_state()
-    |> AgentSessionSource.candidates()
-    |> Enum.find(&match?(%Item{id: {^id, {_, _}}}, &1))
+    |> SessionsSidebarBuilder.index(SessionsSidebarWorkflow.state(state), now, saved)
+    |> Map.fetch!(:entries)
+    |> Enum.find(&(&1.session_id == id))
   end
 
   defp await_restore(%{effect_scheduler: scheduler} = state) do

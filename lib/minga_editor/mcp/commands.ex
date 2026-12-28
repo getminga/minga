@@ -10,7 +10,7 @@ defmodule MingaEditor.MCP.Commands do
 
     * Sending, steering and queueing need the composer focused, as their keys do.
     * Sending, steering or queueing composer text that is a slash command runs it, so the slash command must be on `allowed_slash_commands/0`. `/trust`, `/exec`, `/auth`, `/login`, `/memory`, `/export`, `/budget`, `/skill:` and every extension command are refused, and the composer keeps its text. The composer has no `!` shell form; such text is an ordinary prompt.
-    * `picker_accept` activates a choice only in the pickers these commands open (model, thinking level and the agent switcher), and only a choice that selects (`allowed_choice/2`): the model picker's connection, sign-out, key, authorization, setup, retry and route-check rows are refused, as are archiving and importing in the agent switcher. A command palette or any other picker the user left open is refused.
+    * `picker_accept` activates a choice only in the pickers these commands open (model and thinking level), and only a choice that selects (`allowed_choice/2`): the model picker's connection, sign-out, key, authorization, setup, retry and route-check rows are refused. A command palette or any other picker the user left open is refused.
     * A prompt the agent receives follows the user's own tool approval settings, exactly as a prompt typed by hand does. Nothing here answers an approval card.
   """
 
@@ -36,8 +36,7 @@ defmodule MingaEditor.MCP.Commands do
 
   @accept_pickers [
     MingaEditor.UI.Picker.AgentModelSource,
-    MingaEditor.UI.Picker.ThinkingLevelSource,
-    MingaEditor.UI.Picker.AgentSessionSource
+    MingaEditor.UI.Picker.ThinkingLevelSource
   ]
 
   @thinking_levels %{
@@ -64,7 +63,8 @@ defmodule MingaEditor.MCP.Commands do
     "agent_new" => {:agent_new_session, "Start a new agent conversation (SPC a n)."},
     "agent_next" => {:agent_next_conversation, "Show the next agent conversation."},
     "agent_previous" => {:agent_prev_conversation, "Show the previous agent conversation."},
-    "agent_switcher" => {:agent_session_switcher, "Open the agent switcher picker (agent view)."},
+    "agent_switcher" =>
+      {:agent_session_switcher, "Open the Sessions sidebar in quick-switch mode (agent view)."},
     "agent_focus_composer" => {:agent_focus_input, "Focus the composer (agent view)."},
     "agent_pick_model" => {:agent_pick_model, "Open the model picker."},
     "agent_pick_thinking" => {:agent_pick_thinking, "Open the thinking level picker."},
@@ -448,7 +448,7 @@ defmodule MingaEditor.MCP.Commands do
   @doc """
   Returns `:ok` when a picker choice selects something rather than acting on an account or a list.
 
-  The model picker also offers connection rows (connect a provider, sign out, remove a key, open an authorization link, resume or cancel a setup, retry, check a route); only rows that pick a model or a provider's model are allowed. The agent switcher allows switching to a conversation and paging its archive, not archiving or importing. Every thinking level is a plain choice.
+  The model picker also offers connection rows (connect a provider, sign out, remove a key, open an authorization link, resume or cancel a setup, retry, check a route); only rows that pick a model or a provider's model are allowed. Every thinking level is a plain choice.
   """
   @spec allowed_choice(module(), Item.t()) :: :ok | {:error, :choice_not_allowed}
   def allowed_choice(source, item) do
@@ -462,9 +462,6 @@ defmodule MingaEditor.MCP.Commands do
   defp choice_allowed?(MingaEditor.UI.Picker.ThinkingLevelSource, %Item{id: level}),
     do: is_binary(level)
 
-  defp choice_allowed?(MingaEditor.UI.Picker.AgentSessionSource, %Item{id: id}),
-    do: session_switch?(id)
-
   defp choice_allowed?(_source, _item), do: false
 
   @spec model_intent?(term()) :: boolean()
@@ -476,10 +473,4 @@ defmodule MingaEditor.MCP.Commands do
        do: true
 
   defp model_intent?(_intent), do: false
-
-  @spec session_switch?(term()) :: boolean()
-  defp session_switch?({:archive_navigation, _context}), do: true
-  defp session_switch?({_id, {:live, session}}) when is_pid(session), do: true
-  defp session_switch?({_id, {kind, _origin}}) when kind in [:disk, :draft_only], do: true
-  defp session_switch?(_id), do: false
 end

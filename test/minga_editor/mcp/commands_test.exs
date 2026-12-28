@@ -10,7 +10,6 @@ defmodule MingaEditor.MCP.CommandsTest do
   alias MingaEditor.State.Search
   alias MingaEditor.UI.Picker.AgentConnectionSource
   alias MingaEditor.UI.Picker.AgentModelSource
-  alias MingaEditor.UI.Picker.AgentSessionSource
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
   alias MingaEditor.UI.Picker.ThinkingLevelSource
@@ -55,12 +54,11 @@ defmodule MingaEditor.MCP.CommandsTest do
       assert "thinking" in allowed
     end
 
-    test "picker_accept is limited to the model, thinking level and agent switcher pickers" do
+    test "picker_accept is limited to the model and thinking level pickers" do
       assert Enum.sort(Commands.accept_pickers()) ==
                Enum.sort([
                  MingaEditor.UI.Picker.AgentModelSource,
-                 MingaEditor.UI.Picker.ThinkingLevelSource,
-                 MingaEditor.UI.Picker.AgentSessionSource
+                 MingaEditor.UI.Picker.ThinkingLevelSource
                ])
     end
   end
@@ -176,21 +174,7 @@ defmodule MingaEditor.MCP.CommandsTest do
       end
     end
 
-    test "the agent switcher allows switching and paging, not archiving or importing" do
-      live = %Item{id: {"c1", {:live, self()}}, label: "Live"}
-      saved = %Item{id: {"c2", {:disk, :origin}}, label: "Saved"}
-      page = %Item{id: {:archive_navigation, :context}, label: "Archived"}
-      archive = %Item{id: {:archive_session, :displayed, true}, label: "Archive"}
-      import = %Item{id: {:source, {:legacy_import, {"c1", self()}}}, label: "Import"}
-      remote = %Item{id: {"r1", {:remote, "host", "s", self(), "token"}}, label: "Remote"}
-
-      for item <- [live, saved, page],
-          do: assert(:ok = Commands.allowed_choice(AgentSessionSource, item))
-
-      for item <- [archive, import, remote] do
-        assert {:error, :choice_not_allowed} = Commands.allowed_choice(AgentSessionSource, item)
-      end
-
+    test "thinking level choices are allowed" do
       assert :ok = Commands.allowed_choice(ThinkingLevelSource, %Item{id: "high", label: "High"})
     end
   end

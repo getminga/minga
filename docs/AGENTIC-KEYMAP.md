@@ -141,7 +141,7 @@ Press `SPC o s` or click the mode pill and choose **Open → Sidebars**. Type a 
 
 | Keys | Action |
 |------|--------|
-| `SPC a a` / `SPC '` | Switch between live, saved, and archived agents |
+| `SPC a a` / `SPC '` | Open and focus the left [Sessions sidebar](#in-the-sessions-sidebar) |
 | `SPC a l` | Open the left [Sessions sidebar](#in-the-sessions-sidebar), or close it when it has the keyboard |
 | `SPC a v` | Open the [agent split](#in-the-agent-split) beside your file, or close the focused agent view. With no file in front, such as on the project home, the agent view fills the window, and closing it returns to the home. From a source jump, reopen the same agent and its unsent draft |
 | `SPC a i` | Inspect the subagents of the agent's latest `task` call beside it |

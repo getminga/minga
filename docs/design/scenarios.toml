@@ -2744,17 +2744,18 @@ exits = [
 id = "minga.session_resume"
 journey = "minga"
 title = "SPC a a / SPC ': switch sessions"
-surfaces = ["picker"]
+surfaces = ["sessions_sidebar"]
 states = []
-frontends = ["macos", "tui"]
+frontends = ["macos"]
 status = "designed"
-boards = { macos = "Chrome_Sessions_Sidebar.dc.html", tui = "Chrome_Sessions_Sidebar.dc.html" }
+boards = { macos = "Chrome_Sessions_Sidebar.dc.html" }
 transient = true
 list = true
 empty_state = "minga.sessions_sidebar"
 exits = [
-  { key = "↩", click = "row", to = "edit.plain" },
-  { key = "esc", click = "click outside", to = "edit.plain" },
+  { key = "j/k", click = "", to = "minga.session_resume", keyboard_only = "clicking a row opens that session" },
+  { key = "↩", click = "row", to = "minga.conversation" },
+  { key = "esc", click = "header close", to = "edit.plain" },
 ]
 
 [[scenario]]

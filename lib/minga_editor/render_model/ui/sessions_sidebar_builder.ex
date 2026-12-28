@@ -42,6 +42,12 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
           required(:cross_project?) => boolean(),
           required(:read_only?) => boolean(),
           required(:archived?) => boolean(),
+          optional(:legacy_import?) => boolean(),
+          optional(:draft_only?) => boolean(),
+          optional(:remote_unattached?) => boolean(),
+          optional(:remote_server) => String.t() | nil,
+          optional(:remote_token) => String.t() | nil,
+          optional(:search_text) => String.t(),
           required(:state) => state_kind(),
           required(:session_id) => String.t() | nil,
           required(:pid) => pid() | nil,
@@ -66,6 +72,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
           selectable_keys: [String.t()],
           active_count: non_neg_integer(),
           needs_you_count: non_neg_integer(),
+          failed_count: non_neg_integer(),
           working_count: non_neg_integer()
         }
 
@@ -95,7 +102,13 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       if Keyword.has_key?(opts, :saved_sessions) do
         {expected_ver, Keyword.fetch!(opts, :saved_sessions)}
       else
-        SessionCatalog.snapshot(Keyword.get(opts, :config_dir), Keyword.take(opts, [:table]))
+        {v, recoverable} =
+          SessionCatalog.recoverable_snapshot(
+            sidebar.config_dir || Keyword.get(opts, :config_dir),
+            Keyword.take(opts, [:table])
+          )
+
+        {v, Enum.map(recoverable, &recoverable_to_meta/1)}
       end
 
     if expected_ver != nil and ver != expected_ver do
@@ -104,6 +117,11 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
         intent_version: expected_ver,
         ets_version: ver
     end
+
+    remote_sessions =
+      Keyword.get_lazy(opts, :remote_sessions, fn ->
+        sidebar.remote_sessions_cache || []
+      end)
 
     now = minute_bucket * 60_000
 
@@ -117,7 +135,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     }
 
     synthetic_state
-    |> build(sidebar, focused?, now, saved)
+    |> build(sidebar, focused?, now, saved, remote_sessions)
     |> Map.put(:dep_key, Map.get(slice, :dep_key))
   end
 
@@ -152,6 +170,8 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       sidebar.expanded_subagents,
       sidebar.collapsed_projects,
       sidebar.section_overrides,
+      sidebar.config_dir,
+      sidebar.remote_sessions_cache,
       tasks_sig,
       conversations_sig
     }
@@ -169,15 +189,33 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     sidebar = TraditionalState.sessions_sidebar(shell)
 
     if sidebar.visible? do
-      saved = Keyword.get_lazy(opts, :saved_sessions, fn -> load_saved_sessions(opts) end)
+      saved =
+        Keyword.get_lazy(opts, :saved_sessions, fn -> resolve_saved_sessions(sidebar, opts) end)
+
+      remote_sessions =
+        Keyword.get_lazy(opts, :remote_sessions, fn ->
+          sidebar.remote_sessions_cache || []
+        end)
+
       now = Keyword.get_lazy(opts, :now, fn -> TaskWorkflow.task_time(state) end)
-      build(state, sidebar, focused?, now, saved)
+      build(state, sidebar, focused?, now, saved, remote_sessions)
     else
       hidden()
     end
   end
 
   def build_for_editor(%EditorState{}, _focused?, _opts), do: hidden()
+
+  @spec resolve_saved_sessions(SessionsSidebar.t(), keyword()) :: [map()]
+  defp resolve_saved_sessions(sidebar, opts) do
+    saved_opts = maybe_put_config_dir(opts, sidebar.config_dir)
+
+    if SessionCatalog.running?() do
+      load_saved_sessions(saved_opts)
+    else
+      sidebar.saved_sessions_cache || []
+    end
+  end
 
   @doc "Returns the hidden `StructuredList` model for the Sessions sidebar."
   @spec hidden() :: StructuredList.t()
@@ -192,8 +230,14 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   end
 
   @doc "Builds the logical row index and wire ID map for workflow actions and rendering."
-  @spec index(EditorState.t(), SessionsSidebar.t(), integer(), [map()]) :: index()
-  def index(%EditorState{} = state, %SessionsSidebar{} = sidebar, now, saved_sessions)
+  @spec index(EditorState.t(), SessionsSidebar.t(), integer(), [map()], [map()]) :: index()
+  def index(
+        %EditorState{} = state,
+        %SessionsSidebar{} = sidebar,
+        now,
+        saved_sessions,
+        remote_sessions \\ []
+      )
       when is_integer(now) do
     project_root = current_project_root(state)
     project_name = project_basename(project_root)
@@ -206,13 +250,19 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     live_session_ids =
       live_entries |> Enum.map(& &1.session_id) |> Enum.reject(&is_nil/1) |> MapSet.new()
 
+    remote_entries =
+      remote_sessions
+      |> Enum.reject(&MapSet.member?(live_session_ids, Map.get(&1, :session_id)))
+      |> Enum.map(&remote_to_entry(&1, now))
+
     saved_entries =
       saved_sessions
       |> Enum.reject(&MapSet.member?(live_session_ids, Map.get(&1, :id)))
       |> Enum.map(&saved_to_entry(&1, project_root, project_name, now))
 
-    all_sessions = live_entries ++ saved_entries
+    all_sessions = live_entries ++ remote_entries ++ saved_entries
     needs_you_count = Enum.count(all_sessions, &(&1.state == :needs_you and not &1.archived?))
+    failed_count = Enum.count(all_sessions, &(&1.state == :failed and not &1.archived?))
     working_count = Enum.count(all_sessions, &(&1.state == :working and not &1.archived?))
     active_count = Enum.count(all_sessions, &(active_state?(&1.state) and not &1.archived?))
 
@@ -235,9 +285,15 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
         Map.put(entry, :row_id, row_id)
       end)
 
+    filtering? = String.trim(sidebar.query) != ""
+
     selectable_keys =
       entries
-      |> Enum.reject(&(&1.kind == :section_header))
+      |> Enum.reject(fn entry ->
+        (entry.kind == :project_header and filtering?) or
+          (entry.kind == :section_header and
+             (filtering? or entry.detail not in ["collapsed", "expanded"]))
+      end)
       |> Enum.map(& &1.key)
 
     %{
@@ -247,6 +303,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       selectable_keys: selectable_keys,
       active_count: active_count,
       needs_you_count: needs_you_count,
+      failed_count: failed_count,
       working_count: working_count
     }
   end
@@ -255,12 +312,12 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   @spec needs_you_count(EditorState.t()) :: non_neg_integer()
   def needs_you_count(%EditorState{} = state), do: WorkspaceStatus.needs_you_count(state)
 
-  @spec build(EditorState.t(), SessionsSidebar.t(), boolean(), integer(), [map()]) ::
+  @spec build(EditorState.t(), SessionsSidebar.t(), boolean(), integer(), [map()], [map()]) ::
           StructuredList.t()
-  defp build(state, sidebar, focused?, now, saved_sessions) do
+  defp build(state, sidebar, focused?, now, saved_sessions, remote_sessions) do
     project_root = current_project_root(state)
     project_name = project_basename(project_root)
-    idx = index(state, sidebar, now, saved_sessions)
+    idx = index(state, sidebar, now, saved_sessions, remote_sessions)
     selected_key = resolve_selected_key(sidebar.selected_key, idx.selectable_keys)
     selected_id = row_id_for(idx, selected_key)
     current_id = current_row_id(state, idx)
@@ -305,7 +362,13 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     filter_flag =
       if sidebar.filter_open? or sidebar.query != "", do: StructuredList.control_active(), else: 0
 
-    active_tone = if idx.needs_you_count > 0, do: :warning, else: :accent
+    active_tone =
+      cond do
+        idx.needs_you_count > 0 -> :warning
+        idx.failed_count > 0 -> :error
+        true -> :accent
+      end
+
     active_value = if idx.active_count > 0, do: Integer.to_string(idx.active_count), else: ""
 
     toolbar = [
@@ -515,6 +578,12 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   @spec hover_controls(row_entry()) :: [Control.t()]
   defp hover_controls(%{session_id: nil}), do: []
 
+  defp hover_controls(%{remote_unattached?: true}) do
+    [
+      %Control{kind: :toolbar, key: "⌃.", label: "Actions", action_id: "act_menu"}
+    ]
+  end
+
   defp hover_controls(entry) do
     archive_action = if entry.archived?, do: "restore", else: "archive"
     archive_label = if entry.archived?, do: "Restore session", else: "Archive session"
@@ -601,108 +670,194 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     shown = Tasks.tree(tasks)
     children_by_parent = Enum.group_by(shown, & &1.parent)
 
-    shown
-    |> Enum.filter(&(&1.depth == 0))
-    |> Enum.flat_map(fn
-      %{item: %Entry{} = entry} ->
-        subagents =
-          children_by_parent
-          |> Map.get(entry.pid, [])
-          |> Enum.filter(&match?(%{item: %Entry{}}, &1))
+    task_rows =
+      shown
+      |> Enum.filter(&(&1.depth == 0))
+      |> Enum.flat_map(fn
+        %{item: %Entry{} = entry} ->
+          subagents =
+            children_by_parent
+            |> Map.get(entry.pid, [])
+            |> Enum.filter(&match?(%{item: %Entry{}}, &1))
 
-        session_id = entry.task_id
-        conv = session_id && Map.get(state.conversations, session_id)
-        saved_meta = session_id && Map.get(saved_by_id, session_id)
+          session_id = entry.task_id
+          conv = session_id && Map.get(state.conversations, session_id)
+          saved_meta = session_id && Map.get(saved_by_id, session_id)
 
-        {entry_project_path, entry_project_name, cross?, ro?} =
-          entry_project(conv, saved_meta, project_root, project_name)
+          {entry_project_path, entry_project_name, cross?, ro?} =
+            entry_project(conv, saved_meta, project_root, project_name)
 
-        state_kind = normalize_entry_state(Entry.state(entry))
-        sort_at = live_sort_at(entry, state_kind, saved_meta)
-        remote_host = remote_host(entry)
-        diff_part = conversation_diff_part(conv)
+          state_kind = normalize_entry_state(Entry.state(entry))
+          sort_at = live_sort_at(entry, state_kind, saved_meta)
+          remote_host = remote_host(entry)
+          diff_part = conversation_diff_part(conv)
 
-        key =
-          if is_binary(session_id),
-            do: "session:#{session_id}",
-            else: "live:#{inspect(entry.pid)}"
+          key =
+            if is_binary(session_id),
+              do: "session:#{session_id}",
+              else: "live:#{inspect(entry.pid)}"
 
-        icon =
-          cond do
-            ro? -> "lock"
-            remote_host != nil -> "server.rack"
-            true -> ""
-          end
+          icon =
+            cond do
+              ro? -> "lock"
+              remote_host != nil -> "server.rack"
+              true -> ""
+            end
 
-        parent_row = %{
-          key: key,
-          kind: :session,
-          row_id: 1,
-          title: entry_title(entry, conv, saved_meta),
-          project: entry_project_name,
-          project_path: entry_project_path,
-          cross_project?: cross?,
-          read_only?: ro?,
-          archived?: live_archived?(entry, saved_by_id),
-          state: state_kind,
-          session_id: session_id,
-          pid: entry.pid,
-          approval: entry.approval,
-          approval_offer: approval_offer(entry.approval),
-          unreviewed?: entry.worked? and state_kind == :done,
-          child_count: length(subagents),
-          parent_key: nil,
-          depth: 0,
-          subtitle:
-            entry_subtitle(entry, state_kind, cross?, entry_project_name, saved_meta, diff_part),
-          detail: approval_detail(entry.approval),
-          meta: relative_time(sort_at, now),
-          icon: icon,
-          bucket: time_bucket(state_kind, sort_at, now),
-          sort_at: sort_at
-        }
+          parent_row = %{
+            key: key,
+            kind: :session,
+            row_id: 1,
+            title: entry_title(entry, conv, saved_meta),
+            project: entry_project_name,
+            project_path: entry_project_path,
+            cross_project?: cross?,
+            read_only?: ro?,
+            archived?: live_archived?(entry, saved_by_id),
+            state: state_kind,
+            session_id: session_id,
+            pid: entry.pid,
+            approval: entry.approval,
+            approval_offer: approval_offer(entry.approval),
+            unreviewed?: entry.worked? and state_kind == :done,
+            child_count: length(subagents),
+            parent_key: nil,
+            depth: 0,
+            subtitle:
+              entry_subtitle(entry, state_kind, cross?, entry_project_name, saved_meta, diff_part),
+            detail: approval_detail(entry.approval),
+            meta: relative_time(sort_at, now),
+            icon: icon,
+            bucket: time_bucket(state_kind, sort_at, now),
+            sort_at: sort_at
+          }
 
-        child_rows =
-          Enum.map(subagents, fn %{item: %Entry{} = child} ->
-            child_state = normalize_entry_state(Entry.state(child))
-            child_sort = child.changed_at
+          child_rows =
+            Enum.map(subagents, fn %{item: %Entry{} = child} ->
+              child_state = normalize_entry_state(Entry.state(child))
+              child_sort = child.changed_at
 
-            %{
-              key: "subagent:#{key}:#{child.task_id || inspect(child.pid)}",
-              kind: :subagent,
-              row_id: 1,
-              title: child.title || "Subagent",
-              project: entry_project_name,
-              project_path: entry_project_path,
-              cross_project?: cross?,
-              read_only?: ro?,
-              archived?: false,
-              state: child_state,
-              session_id: child.task_id,
-              pid: child.pid,
-              approval: child.approval,
-              approval_offer: approval_offer(child.approval),
-              unreviewed?: false,
-              child_count: 0,
-              parent_key: key,
-              depth: 1,
-              subtitle: state_label(child_state),
-              detail: approval_detail(child.approval),
-              meta: relative_time(child_sort, now),
-              icon: "",
-              bucket: :attention,
-              sort_at: child_sort
-            }
-          end)
+              %{
+                key: "subagent:#{key}:#{child.task_id || inspect(child.pid)}",
+                kind: :subagent,
+                row_id: 1,
+                title: child.title || "Subagent",
+                project: entry_project_name,
+                project_path: entry_project_path,
+                cross_project?: cross?,
+                read_only?: ro?,
+                archived?: false,
+                state: child_state,
+                session_id: child.task_id,
+                pid: child.pid,
+                approval: child.approval,
+                approval_offer: approval_offer(child.approval),
+                unreviewed?: false,
+                child_count: 0,
+                parent_key: key,
+                depth: 1,
+                subtitle: state_label(child_state),
+                detail: approval_detail(child.approval),
+                meta: relative_time(child_sort, now),
+                icon: "",
+                bucket: :attention,
+                sort_at: child_sort
+              }
+            end)
 
-        [parent_row | child_rows]
+          [parent_row | child_rows]
 
-      %{item: %Starting{} = start} ->
-        [starting_row_entry(state, start, saved_by_id, project_root, project_name, now)]
+        %{item: %Starting{} = start} ->
+          [starting_row_entry(state, start, saved_by_id, project_root, project_name, now)]
 
-      _other ->
-        []
-    end)
+        _other ->
+          []
+      end)
+
+    task_session_ids =
+      task_rows
+      |> Enum.map(& &1.session_id)
+      |> Enum.reject(&is_nil/1)
+      |> MapSet.new()
+
+    extra_rows =
+      collect_untracked_live_conversations(
+        state,
+        task_session_ids,
+        saved_by_id,
+        project_root,
+        project_name,
+        now
+      )
+
+    task_rows ++ extra_rows
+  end
+
+  @spec collect_untracked_live_conversations(
+          EditorState.t(),
+          MapSet.t(String.t()),
+          %{optional(String.t() | nil) => map()},
+          String.t(),
+          String.t(),
+          integer()
+        ) :: [row_entry()]
+  defp collect_untracked_live_conversations(
+         state,
+         task_session_ids,
+         saved_by_id,
+         project_root,
+         project_name,
+         now
+       ) do
+    for {id, %Conversation{session: session} = conv} <- state.conversations,
+        is_pid(session),
+        not MapSet.member?(task_session_ids, id) do
+      saved_meta = Map.get(saved_by_id, id)
+
+      {entry_project_path, entry_project_name, cross?, ro?} =
+        entry_project(conv, saved_meta, project_root, project_name)
+
+      diff_part = conversation_diff_part(conv)
+
+      title =
+        (is_map(saved_meta) && (Map.get(saved_meta, :custom_title) || Map.get(saved_meta, :title))) ||
+          "Session"
+
+      subtitle =
+        [diff_part, if(cross?, do: entry_project_name)]
+        |> Enum.reject(&(&1 in [nil, ""]))
+        |> case do
+          [] -> state_label(:idle)
+          parts -> Enum.join(parts, " · ")
+        end
+
+      %{
+        key: "session:#{id}",
+        kind: :session,
+        row_id: 1,
+        title: title,
+        project: entry_project_name,
+        project_path: entry_project_path,
+        cross_project?: cross?,
+        read_only?: ro?,
+        archived?: is_map(saved_meta) and Map.get(saved_meta, :archived?, false) == true,
+        state: :idle,
+        session_id: id,
+        pid: session,
+        approval: nil,
+        approval_offer: 0,
+        unreviewed?: false,
+        child_count: 0,
+        parent_key: nil,
+        depth: 0,
+        subtitle: subtitle,
+        detail: "",
+        meta: "now",
+        icon: if(ro?, do: "lock", else: ""),
+        bucket: :today,
+        sort_at: now
+      }
+    end
   end
 
   @spec starting_row_entry(
@@ -804,6 +959,21 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
         _ -> 0
       end
 
+    legacy_import? = Map.get(meta, :continuation_kind) == :legacy_import_required
+    draft_only? = Map.get(meta, :draft_only?, false)
+
+    subtitle =
+      cond do
+        legacy_import? -> saved_subtitle(cross?, entry_project, "Legacy import", turns)
+        draft_only? -> saved_subtitle(cross?, entry_project, "Unsent draft", turns)
+        true -> saved_subtitle(cross?, entry_project, model, turns)
+      end
+
+    search_text =
+      [Map.get(meta, :preview), Map.get(meta, :recent_messages)]
+      |> Enum.filter(&is_binary/1)
+      |> Enum.join(" ")
+
     %{
       key: "session:#{id}",
       kind: :session,
@@ -814,6 +984,9 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       cross_project?: cross?,
       read_only?: ro?,
       archived?: Map.get(meta, :archived?, false),
+      legacy_import?: legacy_import?,
+      draft_only?: draft_only?,
+      search_text: search_text,
       state: :idle,
       session_id: id,
       pid: nil,
@@ -823,7 +996,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       child_count: 0,
       parent_key: nil,
       depth: 0,
-      subtitle: saved_subtitle(cross?, entry_project, model, turns),
+      subtitle: subtitle,
       detail: "",
       meta: relative_time(sort_at, now),
       icon: if(ro?, do: "lock", else: ""),
@@ -946,7 +1119,8 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
         ) :: [row_entry()]
   defp project_group_rows({proj, items}, children_by_parent, sidebar) do
     proj_key = "project:#{proj}"
-    collapsed? = MapSet.member?(sidebar.collapsed_projects, proj_key)
+    filtering? = String.trim(sidebar.query) != ""
+    collapsed? = not filtering? and MapSet.member?(sidebar.collapsed_projects, proj_key)
     has_cross? = Enum.any?(items, & &1.cross_project?)
 
     header = %{
@@ -1003,13 +1177,15 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
         collapsible? = bucket == :earlier
         default_collapsed? = collapsible? and count > @earlier_collapse_threshold
 
+        filtering? = String.trim(sidebar.query) != ""
+
         collapsed? =
-          case {collapsible?, Map.get(sidebar.section_overrides, section_key)} do
-            {false, _} -> false
-            {true, :expanded} -> false
-            {true, :collapsed} -> true
-            {true, nil} -> default_collapsed?
-          end
+          section_collapsed?(
+            collapsible?,
+            filtering?,
+            Map.get(sidebar.section_overrides, section_key),
+            default_collapsed?
+          )
 
         detail =
           cond do
@@ -1054,6 +1230,14 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     end
   end
 
+  @spec section_collapsed?(boolean(), boolean(), :expanded | :collapsed | nil, boolean()) ::
+          boolean()
+  defp section_collapsed?(false, _filtering?, _override, _default), do: false
+  defp section_collapsed?(true, true, _override, _default), do: false
+  defp section_collapsed?(true, false, :expanded, _default), do: false
+  defp section_collapsed?(true, false, :collapsed, _default), do: true
+  defp section_collapsed?(true, false, nil, default), do: default
+
   @spec expand_subagents([row_entry()], %{String.t() => [row_entry()]}, SessionsSidebar.t()) ::
           [row_entry()]
   defp expand_subagents(rows, children_by_parent, sidebar) do
@@ -1093,17 +1277,34 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   defp filter_query(entries, ""), do: entries
 
   defp filter_query(entries, query) do
-    needle = String.downcase(String.trim(query))
+    terms =
+      query
+      |> String.downcase()
+      |> String.split(~r/\s+/, trim: true)
 
-    if needle == "" do
-      entries
-    else
-      Enum.filter(entries, fn entry ->
-        haystack = String.downcase("#{entry.title} #{entry.subtitle} #{entry.project}")
-        String.contains?(haystack, needle)
-      end)
-    end
+    if terms == [], do: entries, else: Enum.filter(entries, &entry_matches_terms?(&1, terms))
   end
+
+  @spec entry_matches_terms?(row_entry(), [String.t()]) :: boolean()
+  defp entry_matches_terms?(entry, terms) do
+    search_text = Map.get(entry, :search_text, "")
+    haystack = String.downcase("#{entry.title} #{entry.subtitle} #{entry.project} #{search_text}")
+    hay_chars = String.graphemes(haystack)
+
+    Enum.all?(terms, fn term ->
+      String.contains?(haystack, term) or fuzzy_subsequence?(hay_chars, String.graphemes(term))
+    end)
+  end
+
+  @spec fuzzy_subsequence?([String.t()], [String.t()]) :: boolean()
+  defp fuzzy_subsequence?(_hay, []), do: true
+  defp fuzzy_subsequence?([], _needle), do: false
+
+  defp fuzzy_subsequence?([char | hay_rest], [char | needle_rest]),
+    do: fuzzy_subsequence?(hay_rest, needle_rest)
+
+  defp fuzzy_subsequence?([_other | hay_rest], needle),
+    do: fuzzy_subsequence?(hay_rest, needle)
 
   @spec active_state?(state_kind()) :: boolean()
   defp active_state?(state), do: state in [:needs_you, :working, :failed, :waiting]
@@ -1424,11 +1625,136 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
   defp parse_unix_ms(_value, now), do: now
 
-  @doc false
+  @spec remote_to_entry(map(), integer()) :: row_entry()
+  defp remote_to_entry(
+         %{
+           server_name: server_name,
+           session_id: session_id,
+           pid: remote_pid,
+           token: token,
+           details: details
+         },
+         now
+       ) do
+    {title, subtitle, state_kind, sort_at} =
+      remote_entry_facts(server_name, session_id, details, now)
+
+    %{
+      key: "remote:#{server_name}:#{session_id}",
+      kind: :session,
+      row_id: 1,
+      title: title,
+      project: server_name,
+      project_path: nil,
+      cross_project?: false,
+      read_only?: false,
+      archived?: false,
+      remote_unattached?: true,
+      remote_server: server_name,
+      remote_token: token,
+      search_text: "#{server_name} #{session_id}",
+      state: state_kind,
+      session_id: session_id,
+      pid: remote_pid,
+      approval: nil,
+      approval_offer: 0,
+      unreviewed?: false,
+      child_count: 0,
+      parent_key: nil,
+      depth: 0,
+      subtitle: subtitle,
+      detail: "",
+      meta: relative_time(sort_at, now),
+      icon: "server.rack",
+      bucket: time_bucket(state_kind, sort_at, now),
+      sort_at: sort_at
+    }
+  end
+
+  @spec remote_entry_facts(String.t(), String.t(), term(), integer()) ::
+          {String.t(), String.t(), state_kind(), integer()}
+  defp remote_entry_facts(server_name, session_id, {:available, meta}, now) when is_map(meta) do
+    raw_title = Map.get(meta, :title) || Map.get(meta, :first_prompt) || session_id
+    title = first_non_empty_line(raw_title, session_id)
+    model = short_model_name(Map.get(meta, :model_name))
+
+    subtitle =
+      [model, "on #{server_name}"]
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.join(" · ")
+
+    state_kind = normalize_remote_status(Map.get(meta, :status))
+    sort_at = remote_sort_at(meta, now)
+    {title, subtitle, state_kind, sort_at}
+  end
+
+  defp remote_entry_facts(server_name, session_id, _unavailable, now) do
+    {session_id, "Metadata unavailable · on #{server_name}", :idle, now}
+  end
+
+  @spec first_non_empty_line(term(), String.t()) :: String.t()
+  defp first_non_empty_line(text, fallback) when is_binary(text) do
+    text
+    |> String.split(~r/\r?\n/)
+    |> Enum.map(&String.trim/1)
+    |> Enum.find(fallback, &(&1 != ""))
+  end
+
+  defp first_non_empty_line(_text, fallback), do: fallback
+
+  @spec normalize_remote_status(term()) :: state_kind()
+  defp normalize_remote_status(status) when status in [:thinking, :tool_executing, :working],
+    do: :working
+
+  defp normalize_remote_status(status) when status in [:error, :failed], do: :failed
+  defp normalize_remote_status(status) when status in [:waiting, :approval], do: :waiting
+  defp normalize_remote_status(_status), do: :idle
+
+  @spec remote_sort_at(map(), integer()) :: integer()
+  defp remote_sort_at(meta, now) do
+    case Map.get(meta, :last_message_at) || Map.get(meta, :created_at) do
+      %DateTime{} = dt -> DateTime.to_unix(dt, :millisecond)
+      value -> parse_unix_ms(value, now)
+    end
+  end
+
+  @doc "Reads recoverable saved sessions from the `SessionCatalog` ETS store with zero disk I/O."
   @spec load_saved_sessions(keyword()) :: [map()]
   def load_saved_sessions(opts \\ []) do
     dir = Keyword.get(opts, :config_dir)
-    {_version, sessions} = SessionCatalog.snapshot(dir)
-    sessions
+    {_version, recoverable} = SessionCatalog.recoverable_snapshot(dir)
+    Enum.map(recoverable, &recoverable_to_meta/1)
+  end
+
+  @spec maybe_put_config_dir(keyword(), String.t() | nil) :: keyword()
+  defp maybe_put_config_dir(opts, dir) when is_binary(dir) do
+    if Keyword.has_key?(opts, :config_dir), do: opts, else: Keyword.put(opts, :config_dir, dir)
+  end
+
+  defp maybe_put_config_dir(opts, _dir), do: opts
+
+  @doc "Converts a `SessionCatalog` recovery entry tuple into a sidebar metadata map."
+  @spec recoverable_to_meta(term()) :: map()
+  def recoverable_to_meta({:conversation, meta}), do: meta
+
+  def recoverable_to_meta({:draft_only, id, timestamp}) do
+    %{
+      id: id,
+      timestamp: timestamp,
+      last_message_at: timestamp,
+      title: "Unsent draft",
+      custom_title: nil,
+      archived?: false,
+      project_path: nil,
+      model_name: "unknown",
+      provider_name: "unknown",
+      preview: "Unsent draft",
+      recent_messages: "",
+      message_count: 0,
+      turn_count: 0,
+      cost: 0.0,
+      continuation_kind: :lossless,
+      draft_only?: true
+    }
   end
 end

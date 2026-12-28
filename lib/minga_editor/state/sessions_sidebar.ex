@@ -13,6 +13,16 @@ defmodule MingaEditor.State.SessionsSidebar do
   @typedoc "Whether the sidebar lists only the active project or all projects."
   @type project_scope :: :current | :all
 
+  @typedoc "Window and buffer/conversation location captured when opening the sidebar."
+  @type origin :: %{
+          window: MingaEditor.Window.id(),
+          content: MingaEditor.Window.Content.t(),
+          buffer: pid() | nil,
+          cursor: Minga.Buffer.Cursor.checkpoint() | nil,
+          conversation_id: String.t() | nil,
+          had_chat_window?: boolean()
+        }
+
   @type t :: %__MODULE__{
           visible?: boolean(),
           focused?: boolean(),
@@ -26,6 +36,13 @@ defmodule MingaEditor.State.SessionsSidebar do
           filter_offer: non_neg_integer() | nil,
           query: String.t(),
           selected_key: String.t() | nil,
+          previewed?: boolean(),
+          origin: origin() | nil,
+          ephemeral_peeks: MapSet.t(String.t()),
+          ephemeral_order: [String.t()],
+          saved_sessions_cache: [map()] | nil,
+          remote_sessions_cache: [map()] | nil,
+          config_dir: String.t() | nil,
           peeking_key: String.t() | nil,
           peeking_project: String.t() | nil,
           peeking_session_id: String.t() | nil,
@@ -57,6 +74,13 @@ defmodule MingaEditor.State.SessionsSidebar do
             filter_offer: nil,
             query: "",
             selected_key: nil,
+            previewed?: false,
+            origin: nil,
+            ephemeral_peeks: MapSet.new(),
+            ephemeral_order: [],
+            saved_sessions_cache: nil,
+            remote_sessions_cache: nil,
+            config_dir: nil,
             peeking_key: nil,
             peeking_project: nil,
             peeking_session_id: nil,
@@ -82,6 +106,26 @@ defmodule MingaEditor.State.SessionsSidebar do
     armed_until_ms = Keyword.get(opts, :armed_until_ms, state.armed_until_ms)
     offer = next_offer(state)
 
+    origin =
+      if Keyword.has_key?(opts, :origin), do: Keyword.get(opts, :origin), else: state.origin
+
+    config_dir =
+      if Keyword.has_key?(opts, :config_dir),
+        do: Keyword.get(opts, :config_dir),
+        else: state.config_dir
+
+    saved_sessions_cache =
+      if Keyword.has_key?(opts, :saved_sessions_cache),
+        do: Keyword.get(opts, :saved_sessions_cache),
+        else: state.saved_sessions_cache
+
+    remote_sessions_cache =
+      if Keyword.has_key?(opts, :remote_sessions_cache),
+        do: Keyword.get(opts, :remote_sessions_cache),
+        else: state.remote_sessions_cache
+
+    previewed? = if state.visible?, do: state.previewed?, else: false
+
     %{
       state
       | visible?: true,
@@ -90,6 +134,11 @@ defmodule MingaEditor.State.SessionsSidebar do
         offer_seq: offer,
         filter_offer: nil,
         selected_key: selected_key,
+        origin: origin,
+        config_dir: config_dir,
+        saved_sessions_cache: saved_sessions_cache,
+        remote_sessions_cache: remote_sessions_cache,
+        previewed?: previewed?,
         pending_review_session_id: nil,
         awaited_key: nil,
         armed_until_ms: armed_until_ms
@@ -120,6 +169,48 @@ defmodule MingaEditor.State.SessionsSidebar do
   def release_focus(%__MODULE__{} = state),
     do: %{state | focused?: false, filter_offer: nil, awaited_key: nil}
 
+  @doc "Updates the cached saved-session metadata list while the sidebar is open."
+  @spec set_saved_sessions_cache(t(), [map()] | nil) :: t()
+  def set_saved_sessions_cache(%__MODULE__{} = state, cache)
+      when is_list(cache) or is_nil(cache),
+      do: %{state | saved_sessions_cache: cache}
+
+  @doc "Updates the cached unattached remote-session listing while the sidebar is open."
+  @spec set_remote_sessions_cache(t(), [map()] | nil) :: t()
+  def set_remote_sessions_cache(%__MODULE__{} = state, cache)
+      when is_list(cache) or is_nil(cache),
+      do: %{state | remote_sessions_cache: cache}
+
+  @doc "Marks that live preview changed the main pane since opening."
+  @spec mark_previewed(t()) :: t()
+  def mark_previewed(%__MODULE__{previewed?: true} = state), do: state
+  def mark_previewed(%__MODULE__{} = state), do: %{state | previewed?: true}
+
+  @doc "Clears the captured origin and previewed flag once a session is committed."
+  @spec clear_origin(t()) :: t()
+  def clear_origin(%__MODULE__{origin: nil, previewed?: false} = state), do: state
+  def clear_origin(%__MODULE__{} = state), do: %{state | origin: nil, previewed?: false}
+
+  @doc "Tracks a read-only conversation entry created solely for previewing a saved session (most recent first)."
+  @spec record_ephemeral_peek(t(), String.t()) :: t()
+  def record_ephemeral_peek(%__MODULE__{ephemeral_peeks: set, ephemeral_order: order} = state, id)
+      when is_binary(id) do
+    next_order = [id | List.delete(order, id)]
+    %{state | ephemeral_peeks: MapSet.put(set, id), ephemeral_order: next_order}
+  end
+
+  @doc "Removes an ephemeral peek ID once promoted or closed."
+  @spec drop_ephemeral_peek(t(), String.t()) :: t()
+  def drop_ephemeral_peek(%__MODULE__{ephemeral_peeks: set, ephemeral_order: order} = state, id)
+      when is_binary(id) do
+    %{state | ephemeral_peeks: MapSet.delete(set, id), ephemeral_order: List.delete(order, id)}
+  end
+
+  @doc "Clears all tracked ephemeral peek conversation IDs."
+  @spec clear_ephemeral_peeks(t()) :: t()
+  def clear_ephemeral_peeks(%__MODULE__{} = state),
+    do: %{state | ephemeral_peeks: MapSet.new(), ephemeral_order: []}
+
   @doc "Hides and unfocuses the sidebar and resets its active wire offer to 0 without resetting the monotonic `offer_seq` counter."
   @spec close(t()) :: t()
   def close(%__MODULE__{} = state) do
@@ -131,6 +222,13 @@ defmodule MingaEditor.State.SessionsSidebar do
         catalog_version: nil,
         filter_open?: false,
         filter_offer: nil,
+        previewed?: false,
+        origin: nil,
+        ephemeral_peeks: MapSet.new(),
+        ephemeral_order: [],
+        saved_sessions_cache: nil,
+        remote_sessions_cache: nil,
+        config_dir: nil,
         renaming_key: nil,
         pending_review_session_id: nil,
         awaited_key: nil,
