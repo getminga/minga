@@ -38,6 +38,20 @@ struct SubagentPeekViewTests {
         ])
     }
 
+    @Test("Tab can reach a child that attaches while the activity row stays visible")
+    @MainActor func attachmentDoesNotLoseVisibleRow() {
+        let state = SubagentPeekState()
+        let queued = Wire.SubagentPeek.Step(entryID: 7, token: "", label: "Audit", report: "Working")
+        state.publish(metadata: .init(parentWindowID: 1, steps: [queued], pane: nil))
+        state.setVisible(7, true)
+        #expect(!state.selectNextVisibleStep())
+
+        let attached = Wire.SubagentPeek.Step(entryID: 7, token: "child", label: "Audit", report: "Working")
+        state.publish(metadata: .init(parentWindowID: 1, steps: [attached], pane: nil))
+        #expect(state.selectNextVisibleStep())
+        #expect(state.visibleSelectedStep == "child")
+    }
+
     @Test("Draft viewport leaves room for a complete padded line with either native scrollbar style")
     @MainActor func draftViewportFitsLine() {
         let font = SubagentPeekView.draftFont

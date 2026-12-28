@@ -373,7 +373,6 @@ impl SubagentPeekSurface {
 
         let transcript = TranscriptView::new(sink.clone());
         transcript.set_compact(true);
-        transcript.fold_kickoff_prompt();
         body_box.append(&transcript.widget());
 
         let composer_box = gtk::Box::builder()
@@ -572,6 +571,7 @@ impl SubagentPeekSurface {
         if token_changed {
             *self.last_token.borrow_mut() = pane.token.clone();
             self.transcript.clear();
+            self.transcript.set_kickoff_prompt(&pane.brief);
         }
 
         let pane_changed = self.last_pane.borrow().as_ref() != Some(pane);

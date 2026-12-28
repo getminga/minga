@@ -33,13 +33,24 @@ struct AgentTranscriptFocusTests {
             .assistant(id: 6, text: "No problems found."),
         ])
 
-        let folded = AgentTranscriptSegmentation.build(messages, peekState: nil, showWorkingTail: false, foldKickoffPrompt: true)
+        let folded = AgentTranscriptSegmentation.build(messages, peekState: nil, showWorkingTail: false, kickoffPrompt: "Check files")
         let expanded = AgentTranscriptSegmentation.build(messages, peekState: nil, showWorkingTail: false)
 
         #expect(!folded.segments.contains { $0.id == .message(1) })
         #expect(expanded.segments.contains { $0.id == .message(1) })
         #expect(folded.segments.contains { $0.id == .message(5) })
         #expect(folded.segments.contains { $0.id == .message(6) })
+    }
+
+    @Test("A follow-up sent after a rejected kickoff remains visible")
+    @MainActor func absentKickoffKeepsFirstUserMessage() {
+        let messages = AgentTranscriptMessages(entries: [
+            .user(id: 1, text: "Check one more file"),
+            .assistant(id: 2, text: "No problems found."),
+        ])
+
+        let result = AgentTranscriptSegmentation.build(messages, peekState: nil, showWorkingTail: false, kickoffPrompt: "Check files")
+        #expect(result.segments.contains { $0.id == .message(1) })
     }
 
     @Test("First observed railToggleGen establishes baseline without toggling, and increments toggle once")

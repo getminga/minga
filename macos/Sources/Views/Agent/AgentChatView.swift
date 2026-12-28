@@ -426,7 +426,7 @@ struct AgentConversationList: View {
     let sendAction: ViewActionHandler<AgentChatView.Action>?
     var peekState: SubagentPeekState? = nil
     var followStreamingRevisions = false
-    var foldKickoffPrompt = false
+    var kickoffPrompt: String? = nil
 
     private struct RailChoiceUpdate: Equatable {
         let transcriptRevision: UInt64
@@ -497,7 +497,7 @@ struct AgentConversationList: View {
             messages,
             peekState: peekState,
             showWorkingTail: showWorkingTail,
-            foldKickoffPrompt: foldKickoffPrompt && !state.transcriptTruncated
+            kickoffPrompt: state.transcriptTruncated ? nil : kickoffPrompt
         )
         let focusedTarget = AgentTranscriptSegmentation.FocusedTranscriptTarget(
             entryID: state.focusedEntryID,
@@ -1123,10 +1123,8 @@ struct AgentConversationList: View {
                 { send(.subagentPeek(.started, windowID: window, displayed: "", target: step.token, row: 0, column: 0)) }
             }
         )
-        .onScrollVisibilityChange(threshold: 0.75) { visible in
-            if !step.token.isEmpty { state.setVisible(step.token, visible) }
-        }
-        .onDisappear { state.setVisible(step.token, false) }
+        .onScrollVisibilityChange(threshold: 0.75) { state.setVisible(step.entryID, $0) }
+        .onDisappear { state.setVisible(step.entryID, false) }
     }
 
     @ViewBuilder
@@ -2357,7 +2355,7 @@ enum AgentTranscriptSegmentation {
         _ messages: AgentTranscriptMessages,
         peekState: SubagentPeekState?,
         showWorkingTail: Bool,
-        foldKickoffPrompt: Bool = false,
+        kickoffPrompt: String? = nil,
         calendar: Calendar = .current
     ) -> Result {
         var raw: [RawSegment] = []
@@ -2416,14 +2414,15 @@ enum AgentTranscriptSegmentation {
         }
 
         var offset = 0
-        var hideFirstPrompt = foldKickoffPrompt
+        var unmatchedKickoff = kickoffPrompt
         var rows = messages.makeIterator()
         while let (msg, presentation) = rows.nextWithPresentation() {
-            if hideFirstPrompt, case .user = msg {
-                // The first child prompt is setup already represented by Brief. Follow-ups stay in the activity list.
-                hideFirstPrompt = false
-                offset += 1
-                continue
+            if let kickoff = unmatchedKickoff, case .user(_, let text) = msg {
+                unmatchedKickoff = nil
+                if text == kickoff {
+                    offset += 1
+                    continue
+                }
             }
             lastMessage = msg
             if case .user(let id, let text) = msg {

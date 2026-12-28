@@ -209,6 +209,9 @@ defmodule MingaEditor.Agent.Events do
       ),
       do: StatusEventWorkflow.context_usage(state, estimated_tokens, context_limit)
 
+  def dispatch(%EditorState{} = state, _session_pid, {:child_activity, _task_id, _activity}),
+    do: MingaEditor.schedule_render(state, 16)
+
   def dispatch(%EditorState{} = state, session_pid, {:prompt_queued, content, queue_type}),
     do: SessionEventWorkflow.prompt_queued(state, session_pid, content, queue_type)
 

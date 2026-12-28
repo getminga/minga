@@ -595,7 +595,7 @@ pub fn segment_transcript_with_details<'a>(
     peek_entry_ids: &HashSet<u32>,
     show_working_tail: bool,
 ) -> SegmentationResult {
-    segment_transcript_layout(messages, details, peek_entry_ids, show_working_tail, false)
+    segment_transcript_layout(messages, details, peek_entry_ids, show_working_tail, None)
 }
 
 fn segment_transcript_layout<'a>(
@@ -603,7 +603,7 @@ fn segment_transcript_layout<'a>(
     details: &[Option<Details>],
     peek_entry_ids: &HashSet<u32>,
     show_working_tail: bool,
-    mut fold_kickoff: bool,
+    mut kickoff_prompt: Option<&[u8]>,
 ) -> SegmentationResult {
     let entries: Vec<&Arc<TranscriptMessage>> = messages.into_iter().collect();
     let total = entries.len();
@@ -679,8 +679,9 @@ fn segment_transcript_layout<'a>(
     };
 
     for (idx, msg) in entries.into_iter().enumerate() {
-        if fold_kickoff && matches!(msg.body, MessageBody::User { .. }) {
-            fold_kickoff = false;
+        if let MessageBody::User { text } = &msg.body
+            && kickoff_prompt.take().is_some_and(|prompt| text == prompt)
+        {
             continue;
         }
         last_message = Some(msg);
@@ -1296,7 +1297,7 @@ pub struct TranscriptView {
     last_show_working_tail: Cell<bool>,
     last_actions_enabled: Cell<bool>,
     is_compact: Cell<bool>,
-    fold_kickoff: Cell<bool>,
+    kickoff_prompt: RefCell<Vec<u8>>,
     rendered_turns: RefCell<Vec<RenderedTurn>>,
     rail_states: Rc<RefCell<HashMap<u32, RailState>>>,
     rail_scroll_states: Rc<RefCell<HashMap<u32, RailScrollState>>>,
@@ -1466,7 +1467,7 @@ impl TranscriptView {
             last_show_working_tail: Cell::new(false),
             last_actions_enabled: Cell::new(true),
             is_compact: Cell::new(false),
-            fold_kickoff: Cell::new(false),
+            kickoff_prompt: RefCell::new(Vec::new()),
             rendered_turns: RefCell::new(Vec::new()),
             rail_states: Rc::new(RefCell::new(HashMap::new())),
             rail_scroll_states: Rc::new(RefCell::new(HashMap::new())),
@@ -1537,9 +1538,13 @@ impl TranscriptView {
         }
     }
 
-    /// The peek shows its first child prompt separately in Brief. Later messages still belong here.
-    pub(super) fn fold_kickoff_prompt(&self) {
-        self.fold_kickoff.set(true);
+    /// A child reader also shows this exact prompt in Brief. Other messages stay in activity.
+    pub(super) fn set_kickoff_prompt(&self, prompt: &[u8]) {
+        let mut current = self.kickoff_prompt.borrow_mut();
+        if current.as_slice() != prompt {
+            current.clear();
+            current.extend_from_slice(prompt);
+        }
     }
 
     /// Configures this transcript for embedding inside a compact pane such as Subagent Peek.
@@ -2224,12 +2229,13 @@ impl TranscriptView {
             .map(|state| state.by_entry_id.keys().copied().collect())
             .unwrap_or_default();
         let details_slice: Vec<Option<Details>> = transcript.details().iter().cloned().collect();
+        let kickoff = self.kickoff_prompt.borrow();
         let seg = segment_transcript_layout(
             transcript.messages(),
             &details_slice,
             &peek_ids,
             show_working_tail,
-            self.fold_kickoff.get() && !transcript.truncated(),
+            (!transcript.truncated() && !kickoff.is_empty()).then_some(kickoff.as_slice()),
         );
         let turns = seg.turns;
         let next_active_user = seg.active_user_id.zip(seg.active_user_text);
@@ -3824,6 +3830,25 @@ mod tests {
             seg.turns[4].items.as_slice(),
             [DisplayItem::WorkingPlaceholder]
         ));
+    }
+
+    #[test]
+    fn absent_kickoff_does_not_hide_the_first_follow_up() {
+        let messages = [Arc::new(TranscriptMessage {
+            id: 1,
+            body: MessageBody::User {
+                text: b"Inspect one more file".to_vec(),
+            },
+        })];
+        let shown = segment_transcript_layout(
+            &messages,
+            &[],
+            &HashSet::new(),
+            false,
+            Some(b"Review the original task"),
+        );
+        assert_eq!(shown.active_user_id, Some(1));
+        assert_eq!(shown.turns[0].speaker, Speaker::You);
     }
 
     #[test]

@@ -147,7 +147,7 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
                {token, SubagentPeek.task_summary(sibling.brief), sibling.state}
              end),
            index: index + 1,
-           brief: if(brief_open?, do: selected.kickoff || selected.brief, else: ""),
+           brief: selected.kickoff || selected.brief,
            brief_open?: brief_open?,
            result: selected.result,
            prompt: prompt,

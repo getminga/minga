@@ -12,13 +12,14 @@ public final class SubagentPeekState {
     // A weak attachment to the mounted result reader, never child/session state.
     let resultScrollAttachment = AgentHelpScrollAttachment()
     public private(set) var selectedStep: String?
-    @ObservationIgnored private var visibleSteps: Set<String> = []
+    @ObservationIgnored private var visibleEntries: Set<UInt32> = []
 
     public init() {}
 
     /// Publishes the peek a frame sent; the frame publishes the child's transcript on `transcript`.
     public func publish(metadata next: Wire.SubagentPeek) {
         guard next != metadata else { return }
+        if metadata.parentWindowID != next.parentWindowID { visibleEntries.removeAll() }
         if metadata.steps != next.steps || metadata.parentWindowID != next.parentWindowID {
             stepsByEntryID.removeAll(keepingCapacity: true)
             for step in next.steps { stepsByEntryID[Int(step.entryID)] = step }
@@ -41,23 +42,24 @@ public final class SubagentPeekState {
         resultScrollAttachment.previewNavigation(event, in: window)
     }
 
-    func setVisible(_ token: String, _ visible: Bool) {
+    func setVisible(_ entryID: UInt32, _ visible: Bool) {
         if visible {
-            visibleSteps.insert(token)
+            visibleEntries.insert(entryID)
         } else {
-            visibleSteps.remove(token)
+            visibleEntries.remove(entryID)
         }
     }
 
     public var visibleSelectedStep: String? {
-        guard let selectedStep, visibleSteps.contains(selectedStep) else { return nil }
+        guard let selectedStep,
+              metadata.steps.contains(where: { $0.token == selectedStep && visibleEntries.contains($0.entryID) }) else { return nil }
         return selectedStep
     }
 
     public func selectNextVisibleStep() -> Bool {
         var first: String?
         var passedSelection = visibleSelectedStep == nil
-        for step in metadata.steps where !step.token.isEmpty && visibleSteps.contains(step.token) {
+        for step in metadata.steps where !step.token.isEmpty && visibleEntries.contains(step.entryID) {
             if first == nil { first = step.token }
             if passedSelection {
                 selectedStep = step.token
@@ -225,7 +227,7 @@ struct SubagentPeekView: View {
                     .padding(.top, Spacing.sm)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
-                AgentConversationList(state: transcript, sendAction: nil, followStreamingRevisions: true, foldKickoffPrompt: true)
+                AgentConversationList(state: transcript, sendAction: nil, followStreamingRevisions: true, kickoffPrompt: pane.brief)
                     .id(pane.token)
                     .layoutPriority(1)
             }
