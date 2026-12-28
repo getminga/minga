@@ -21,10 +21,12 @@ defmodule Minga.RenderModel.GuardrailsTest do
     :"Elixir.Minga.Diagnostics_ets_uri_idx" => Minga.Diagnostics,
     :"Elixir.Minga.Diagnostics_ets_published" => Minga.Diagnostics,
     :"Elixir.Minga.Diagnostics_ets_lines" => Minga.Diagnostics,
+    :"Elixir.Minga.Diagnostics_ets_version" => Minga.Diagnostics,
     Minga.Git.Tracker => Minga.Git.Tracker,
     Minga.Git.Tracker.Registry => Minga.Git.Tracker,
     Minga.Extension.Badge => Minga.Extension.Badge,
     Minga.Extension.Badge.Tabs => Minga.Extension.Badge,
+    Minga.Extension.BackgroundInstall => Minga.Extension.BackgroundInstall,
     Minga.Tool.Manager => Minga.Tool.Manager,
     MingaAgent.ModelCatalog => MingaAgent.ModelCatalog
   }

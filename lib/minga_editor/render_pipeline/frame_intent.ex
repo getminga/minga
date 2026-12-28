@@ -3,11 +3,16 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
 
   alias Minga.Config.Options
   alias Minga.Diagnostics
+  alias Minga.Extension.BackgroundInstall
+  alias Minga.Extension.Badge, as: ExtensionBadge
+  alias Minga.Git.Tracker, as: GitTracker
   alias Minga.Keymap.ShortcutDisplay
   alias Minga.LSP.SyncServer
   alias Minga.RenderModel.UI.EmptyState
   alias Minga.RenderModel.UI.OutputDrawer
   alias Minga.Session.ReviewIndex
+  alias Minga.Tool.Manager, as: ToolManager
+  alias MingaAgent.ModelCatalog
   alias MingaEditor.Agent.TranscriptSourceTarget
   alias MingaEditor.RenderPipeline.WorkspaceIntent
   alias MingaEditor.RenderModel.UI.InstallOutputDrawerBuilder
@@ -86,7 +91,8 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     git_clean_tree: nil,
     chat_enter_sends: true,
     ctrl_enter: false,
-    text_inset: 0
+    text_inset: 0,
+    store_versions: %{}
   ]
 
   @enforce_keys @fields
@@ -99,6 +105,20 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
                         :semantic_token_revisions,
                         :semantic_tokens
                       ]) ++ Keyword.keys(@defaults)
+
+  @typedoc "O(1) `{epoch, rev}` snapshot versions for active Category 1 external data stores."
+  @type store_version :: {pos_integer(), pos_integer()} | nil
+
+  @typedoc "Map of Category 1 store versions captured into `@material_fields`."
+  @type store_versions :: %{
+          optional(:diagnostics) => store_version(),
+          optional(:extension_badges) => store_version(),
+          optional(:extension_installs) => store_version(),
+          optional(:git_tracker) => store_version(),
+          optional(:model_catalog) => store_version(),
+          optional(:tool_manager) => store_version(),
+          optional(:review_index) => %{String.t() => store_version()}
+        }
 
   @type t :: %__MODULE__{
           port_manager: GenServer.server() | nil,
@@ -154,7 +174,8 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           structured_lists: [Minga.RenderModel.UI.StructuredList.t()] | nil,
           install_output_drawer: Minga.RenderModel.UI.InstallOutputDrawer.t() | nil,
           output_drawer: OutputDrawer.t() | nil,
-          quit_prompt: MingaEditor.State.QuitPrompt.t() | nil
+          quit_prompt: MingaEditor.State.QuitPrompt.t() | nil,
+          store_versions: store_versions()
         }
 
   @type home_facts :: %{
@@ -315,9 +336,60 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       output_drawer: output_drawer(state),
       quit_prompt: state.session.pending_quit,
       chat_enter_sends: Options.get(state.interaction.options_server, :chat_enter_sends) != false,
-      ctrl_enter: ctrl_enter?(state.frontend)
+      ctrl_enter: ctrl_enter?(state.frontend),
+      store_versions: capture_store_versions(state)
     }
   end
+
+  @spec capture_store_versions(EditorState.t()) :: store_versions()
+  defp capture_store_versions(%EditorState{} = state) do
+    %{
+      diagnostics: Diagnostics.version(),
+      extension_badges: ExtensionBadge.version(),
+      extension_installs: BackgroundInstall.version(),
+      git_tracker: GitTracker.version(),
+      model_catalog: ModelCatalog.version(),
+      tool_manager: ToolManager.version(),
+      review_index: review_index_versions(state)
+    }
+  end
+
+  @spec review_index_versions(EditorState.t()) :: %{String.t() => store_version()}
+  defp review_index_versions(%EditorState{} = state) do
+    if ReviewIndex.any_running?() do
+      project_root = MingaEditor.Session.State.project_root(state.workspace)
+
+      case state.workspace.launchpad do
+        %Launchpad{root: root, canonical_root: canonical_root} ->
+          %{}
+          |> put_review_index_version(project_root)
+          |> put_review_index_version(root)
+          |> put_review_index_version(canonical_root)
+
+        _other ->
+          put_review_index_version(%{}, project_root)
+      end
+    else
+      %{}
+    end
+  end
+
+  @spec put_review_index_version(%{String.t() => store_version()}, String.t() | nil) ::
+          %{String.t() => store_version()}
+  defp put_review_index_version(acc, root) when is_binary(root) do
+    expanded = Path.expand(root)
+
+    if Map.has_key?(acc, expanded) do
+      acc
+    else
+      case ReviewIndex.version(expanded) do
+        nil -> acc
+        version -> Map.put(acc, expanded, version)
+      end
+    end
+  end
+
+  defp put_review_index_version(acc, _root), do: acc
 
   # The macOS app always tells ⌃↩ from ↩; a terminal does only with the Kitty keyboard protocol.
   @spec ctrl_enter?(MingaEditor.State.Frontend.t()) :: boolean()
