@@ -17,6 +17,7 @@ defmodule MingaEditor.Commands.Project do
   alias MingaEditor.UI.Picker.FileSource
   alias Minga.Mode
   alias Minga.Project
+  alias Minga.UserPaths
 
   @type state :: EditorState.t()
 
@@ -102,7 +103,7 @@ defmodule MingaEditor.Commands.Project do
   @spec project_add_default() :: String.t()
   defp project_add_default do
     case Project.resolve_root() do
-      root when is_binary(root) -> Project.collapse_home(root)
+      root when is_binary(root) -> UserPaths.collapse_home(root)
       nil -> ""
     end
   end

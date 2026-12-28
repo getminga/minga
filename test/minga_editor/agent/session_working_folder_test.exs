@@ -154,7 +154,7 @@ defmodule MingaEditor.Agent.SessionWorkingFolderTest do
     bound = AgentSessionStart.settle(opened)
 
     line =
-      "Minga is working in #{Minga.Project.collapse_home(Path.join(outside, "lib"))}. No project was detected there."
+      "Minga is working in #{Minga.UserPaths.collapse_home(Path.join(outside, "lib"))}. No project was detected there."
 
     assert_receive {:trace, ^session, :receive,
                     {:"$gen_cast", {:add_system_message, ^line, :info}}}

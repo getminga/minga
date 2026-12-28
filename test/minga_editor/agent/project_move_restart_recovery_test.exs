@@ -7,6 +7,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
   alias Minga.Project
   alias Minga.Project.MoveCoordinator
   alias Minga.Test.Call
+  alias Minga.UserPaths
   alias MingaAgent.SessionManager
   alias MingaAgent.SessionManager.SessionStoppedEvent
   alias MingaAgent.WorkingFolder
@@ -290,7 +291,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
         EventDispatcher.dispatch(in_flight_1, :agent_session_stopped, stopped_event_1, nil)
 
       assert {:ok, %{session: nil, status: :error}} = Conversations.fetch(after_stop_1, id_1)
-      assert after_stop_1.shell_runtime.state.notice.message =~ Project.collapse_home(target_1)
+      assert after_stop_1.shell_runtime.state.notice.message =~ UserPaths.collapse_home(target_1)
       assert after_stop_1.shell_runtime.state.notice.message =~ "the chat session ended"
       assert map_size(after_stop_1.agent_connection.scratch_transfer_watches) == 1
 
@@ -303,7 +304,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
       assert canon_1 in Project.known_projects(confirmed.interaction.project_server)
       assert File.exists?(Path.join(canon_1, "proto.ex"))
       assert confirmed.shell_runtime.state.notice.message =~ "Moved chat and scratch files to"
-      assert confirmed.shell_runtime.state.notice.message =~ Project.collapse_home(canon_1)
+      assert confirmed.shell_runtime.state.notice.message =~ UserPaths.collapse_home(canon_1)
 
       # 2. Terminal stop followed by worker :kill surfaces a persistent scratch failure card.
       id_2 = "session-stop-exec-kill-#{System.unique_integer([:positive])}"
@@ -588,8 +589,8 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
 
         case interleaving do
           :different_commit ->
-            assert card.title =~ Project.collapse_home(first)
-            assert card.title =~ "chat remains in #{Project.collapse_home(second)}"
+            assert card.title =~ UserPaths.collapse_home(first)
+            assert card.title =~ "chat remains in #{UserPaths.collapse_home(second)}"
             refute card.title =~ "Moved chat"
 
           :approval ->
@@ -845,7 +846,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
       assert File.exists?(Path.join(dir_1, "proto.ex"))
       assert [err_card] = done.feedback.notifications.items
       assert err_card.repeat_count == 1
-      assert err_card.title =~ Project.collapse_home(canon_1)
+      assert err_card.title =~ UserPaths.collapse_home(canon_1)
       assert err_card.title =~ "scratch files were not moved"
     end
 
@@ -894,7 +895,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
               retried = await_restart_reconcile(first_read, id, replacement)
               assert [card] = retried.feedback.notifications.items
               assert card.repeat_count == 1
-              assert card.title =~ Project.collapse_home(target)
+              assert card.title =~ UserPaths.collapse_home(target)
               assert card.title =~ "scratch files were not moved"
               retried
 
@@ -906,7 +907,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
               assert first_read.agent_connection.restart_reconcile_retries == %{}
               assert [card] = first_read.feedback.notifications.items
               assert card.repeat_count == 1
-              assert card.title =~ Project.collapse_home(target)
+              assert card.title =~ UserPaths.collapse_home(target)
               assert card.title =~ "Could not confirm whether chat or scratch files moved"
               refute card.title =~ "was interrupted"
 
@@ -1034,7 +1035,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
 
       assert [card_1] = after_early_watch_down.feedback.notifications.items
       assert card_1.repeat_count == 1
-      assert card_1.title =~ Project.collapse_home(target_1)
+      assert card_1.title =~ UserPaths.collapse_home(target_1)
       assert card_1.title =~ "did not complete"
 
       # Reconcile for Move 2 still completes independently without dropping card_1.
@@ -1138,10 +1139,10 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
       # Both Move A's unmoved scratch outcome AND Move B's interrupted move outcome are reported!
       assert [card_a] = reconciled.feedback.notifications.items
       assert card_a.repeat_count == 1
-      assert card_a.title =~ Project.collapse_home(canon_a)
+      assert card_a.title =~ UserPaths.collapse_home(canon_a)
       assert card_a.title =~ "scratch files were not moved"
 
-      assert reconciled.shell_runtime.state.notice.message =~ Project.collapse_home(target_b)
+      assert reconciled.shell_runtime.state.notice.message =~ UserPaths.collapse_home(target_b)
 
       assert reconciled.shell_runtime.state.notice.message =~
                "was interrupted when the chat session restarted"
@@ -1255,7 +1256,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
       assert {:ok, %{project_root: ^canon_2}} = Conversations.fetch(done, id)
       assert [card_2] = done.feedback.notifications.items
       assert card_2.repeat_count == 1
-      assert card_2.title =~ Project.collapse_home(canon_2)
+      assert card_2.title =~ UserPaths.collapse_home(canon_2)
       assert card_2.title =~ "scratch files were not moved"
     end
 
@@ -1861,7 +1862,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
                ).items
 
       assert title_a =~
-               "Could not confirm whether chat moved to #{Project.collapse_home(target_a)}"
+               "Could not confirm whether chat moved to #{UserPaths.collapse_home(target_a)}"
 
       assert title_a =~ "before the chat session ended"
 
@@ -1930,13 +1931,13 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
 
           :exhausted ->
             assert title =~
-                     "Could not confirm whether chat or scratch files moved to #{Project.collapse_home(target)}"
+                     "Could not confirm whether chat or scratch files moved to #{UserPaths.collapse_home(target)}"
 
             assert title =~ "before the chat session ended"
 
           :pending ->
             warning =
-              "Could not confirm whether chat or scratch files moved to #{Project.collapse_home(target)}"
+              "Could not confirm whether chat or scratch files moved to #{UserPaths.collapse_home(target)}"
 
             assert title =~ warning
             assert stopped.shell_runtime.state.notice.message =~ warning
@@ -2052,7 +2053,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
                ).items
 
       assert chat_only_stop_title =~
-               "Could not confirm whether chat moved to #{Project.collapse_home(target_b5)}"
+               "Could not confirm whether chat moved to #{UserPaths.collapse_home(target_b5)}"
 
       # Old worker confirms chat-only move success -> warning retires and folder updates cleanly!
       send(old_b5, :unblock_cwf)
@@ -2136,7 +2137,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
       refute chat_only_failed_title =~ "Could not confirm"
 
       assert chat_only_failed_title =~
-               "Move to #{Project.collapse_home(target_b6)} did not complete"
+               "Move to #{UserPaths.collapse_home(target_b6)} did not complete"
 
       assert chat_only_failed_body =~ "worker failed"
 
@@ -2197,7 +2198,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
                ).items
 
       assert title_c =~
-               "Could not confirm whether chat moved to #{Project.collapse_home(target_c)}"
+               "Could not confirm whether chat moved to #{UserPaths.collapse_home(target_c)}"
 
       assert title_c =~ "before the chat session ended"
       assert title_c =~ "scratch files were not moved"
@@ -2269,7 +2270,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
                  exhausted_1.feedback.notifications
                ).items
 
-      assert first_card =~ Project.collapse_home(target_1)
+      assert first_card =~ UserPaths.collapse_home(target_1)
 
       # Case A: Move 2 starts, blocks, then restarts (reconcile_in_flight_on_restart must preserve ref_1 correlation!).
       send(new_1, :rearm_block)
@@ -2312,8 +2313,8 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
                  exhausted_2.feedback.notifications
                ).items
 
-      refute replaced_card =~ Project.collapse_home(target_1)
-      assert replaced_card =~ Project.collapse_home(target_2)
+      refute replaced_card =~ UserPaths.collapse_home(target_1)
+      assert replaced_card =~ UserPaths.collapse_home(target_2)
 
       # Case A2 (branched): Move 2's restart reconcile succeeds -> ref_1 card is retired with zero cards left!
       send(new_2, :recover_folder)
@@ -2374,7 +2375,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
                  exhausted_3.feedback.notifications
                ).items
 
-      assert card_3 =~ Project.collapse_home(target_1)
+      assert card_3 =~ UserPaths.collapse_home(target_1)
 
       send(new_3, :recover_folder)
 
@@ -2484,20 +2485,20 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
         run_two_watches_case.("order1", true, false, :a_then_b)
 
       assert first_1.shell_runtime.state.notice.message =~ "Moved chat and scratch files to"
-      assert first_1.shell_runtime.state.notice.message =~ Project.collapse_home(canon_1a)
+      assert first_1.shell_runtime.state.notice.message =~ UserPaths.collapse_home(canon_1a)
 
       assert second_1.shell_runtime.state.notice.message ==
-               "Moved chat to #{Project.collapse_home(canon_1b)}."
+               "Moved chat to #{UserPaths.collapse_home(canon_1b)}."
 
       # Order 2a: B arrives first (commits B), then A (move_files?: true) arrives stale.
       {canon_2a, canon_2b, first_2a, second_2a} =
         run_two_watches_case.("order2-scratch", true, false, :b_then_a)
 
       assert first_2a.shell_runtime.state.notice.message ==
-               "Moved chat to #{Project.collapse_home(canon_2b)}."
+               "Moved chat to #{UserPaths.collapse_home(canon_2b)}."
 
       assert second_2a.shell_runtime.state.notice.message ==
-               "Moved scratch files to #{Project.collapse_home(canon_2a)}; chat remains in #{Project.collapse_home(canon_2b)}."
+               "Moved scratch files to #{UserPaths.collapse_home(canon_2a)}; chat remains in #{UserPaths.collapse_home(canon_2b)}."
 
       refute second_2a.shell_runtime.state.notice.message =~ "Moved chat"
 
@@ -2506,10 +2507,10 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
         run_two_watches_case.("order2-chatonly", false, true, :b_then_a)
 
       assert first_2b.shell_runtime.state.notice.message =~ "Moved chat and scratch files to"
-      assert first_2b.shell_runtime.state.notice.message =~ Project.collapse_home(canon_3b)
+      assert first_2b.shell_runtime.state.notice.message =~ UserPaths.collapse_home(canon_3b)
 
       assert second_2b.shell_runtime.state.notice.message ==
-               "Earlier move to #{Project.collapse_home(canon_3a)} finished after a newer move; chat remains in #{Project.collapse_home(canon_3b)}."
+               "Earlier move to #{UserPaths.collapse_home(canon_3a)} finished after a newer move; chat remains in #{UserPaths.collapse_home(canon_3b)}."
 
       refute second_2b.shell_runtime.state.notice.message =~ "Moved chat"
       refute String.downcase(second_2b.shell_runtime.state.notice.message) =~ "scratch"
@@ -2606,7 +2607,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
       assert {:ok, %{project_root: ^canon_a}} = Conversations.fetch(after_old_1, id)
 
       assert after_old_1.shell_runtime.state.notice.message ==
-               "Earlier move to #{Project.collapse_home(canon_b)} finished after a newer move; chat remains in #{Project.collapse_home(canon_a)}."
+               "Earlier move to #{UserPaths.collapse_home(canon_b)} finished after a newer move; chat remains in #{UserPaths.collapse_home(canon_a)}."
 
       # Newer watch_2 (seq_2 > reconcile_1_seq) finishes second: NOT outranked by reconcile_1, moves chat to canon_c!
       send(new_a, :unblock_cwf)
@@ -2614,7 +2615,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
       assert {:ok, %{project_root: ^canon_c}} = Conversations.fetch(after_new_2, id)
 
       assert after_new_2.shell_runtime.state.notice.message ==
-               "Moved chat to #{Project.collapse_home(canon_c)}."
+               "Moved chat to #{UserPaths.collapse_home(canon_c)}."
     end
 
     test "retires confirmed chat-only watch even after a newer rejected request displaced restart_pending_project_moves",
@@ -2777,7 +2778,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
         assert {:awaiting_folder, ^ref, ^target, ^resync_outcome} =
                  unconfirmed.agent_connection.pending_folder_resyncs[id]
 
-        target_label = Project.collapse_home(target)
+        target_label = UserPaths.collapse_home(target)
 
         if order == :collision_after_read do
           assert [%{title: title}] = unconfirmed.feedback.notifications.items
@@ -2798,7 +2799,7 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
 
         assert done.agent_connection.pending_folder_resyncs == %{}
         assert {:ok, %{project_root: ^replacement_root}} = Conversations.fetch(done, id)
-        folder_label = Project.collapse_home(replacement_root)
+        folder_label = UserPaths.collapse_home(replacement_root)
 
         if order == :collision_after_read do
           assert [card] = done.feedback.notifications.items

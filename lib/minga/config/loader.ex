@@ -512,7 +512,7 @@ defmodule Minga.Config.Loader do
   def project_config_message({:loaded, _root, [], []}), do: nil
 
   def project_config_message({:loaded, root, files, left_out}) do
-    folder = Minga.Project.collapse_home(root)
+    folder = Minga.UserPaths.collapse_home(root)
 
     [loaded_line(folder, root, files), left_out_line(folder, root, left_out)]
     |> Enum.reject(&is_nil/1)
@@ -520,7 +520,7 @@ defmodule Minga.Config.Loader do
   end
 
   def project_config_message({:refused, root, reason}) do
-    folder = Minga.Project.collapse_home(root)
+    folder = Minga.UserPaths.collapse_home(root)
 
     "Project config in #{folder} not loaded: #{refusal_text(reason, refused_name(reason, folder))}"
   end
@@ -529,7 +529,7 @@ defmodule Minga.Config.Loader do
   @spec refused_name(project_refusal(), String.t()) :: String.t()
   defp refused_name({kind, path}, _folder)
        when kind in [:too_broad, :not_yours, :writable_by_others, :writable_by_group],
-       do: Minga.Project.collapse_home(path)
+       do: Minga.UserPaths.collapse_home(path)
 
   defp refused_name(_reason, folder), do: folder
 

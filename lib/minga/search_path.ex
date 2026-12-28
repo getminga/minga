@@ -28,7 +28,7 @@ defmodule Minga.SearchPath do
   def looked_in([]), do: "Minga had no folders to look in, because PATH names none."
 
   def looked_in(folders) when is_list(folders) do
-    "Minga looked in #{folders |> Enum.map(&Minga.Project.collapse_home/1) |> join()}."
+    "Minga looked in #{folders |> Enum.map(&Minga.UserPaths.collapse_home/1) |> join()}."
   end
 
   @doc "The sentence for this process's `PATH`."

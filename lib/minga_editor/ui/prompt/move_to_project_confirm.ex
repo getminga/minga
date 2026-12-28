@@ -5,7 +5,7 @@ defmodule MingaEditor.UI.Prompt.MoveToProjectConfirm do
 
   @behaviour MingaEditor.UI.Prompt.Handler
 
-  alias Minga.Project
+  alias Minga.UserPaths
   alias MingaEditor.Agent.ProjectMove
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
@@ -51,7 +51,7 @@ defmodule MingaEditor.UI.Prompt.MoveToProjectConfirm do
         ProjectMove.confirm_scratch_move(state, pending, false)
 
       true ->
-        target = Project.collapse_home(elem(pending.target, 1))
+        target = UserPaths.collapse_home(elem(pending.target, 1))
         ProjectMove.cancel_scratch_confirm(state, pending, "Move to #{target} cancelled.")
     end
   end

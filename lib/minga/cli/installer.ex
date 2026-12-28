@@ -502,5 +502,5 @@ defmodule Minga.CLI.Installer do
   defp classify_posix_error(path, reason), do: {:io_error, path, reason}
 
   @spec display_path(String.t()) :: String.t()
-  defp display_path(path), do: Minga.Project.collapse_home(path)
+  defp display_path(path), do: Minga.UserPaths.collapse_home(path)
 end

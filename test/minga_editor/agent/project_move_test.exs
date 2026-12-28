@@ -8,12 +8,12 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
   alias Minga.Buffer.EditSource
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Events
-  alias Minga.Project
   alias Minga.Project.MoveCoordinator
   alias Minga.Session.ReviewIndex
   alias Minga.Session.Swap.Recovery
   alias Minga.Test.Call
   alias Minga.Test.SessionMockProvider
+  alias Minga.UserPaths
   alias MingaAgent.Session
   alias MingaAgent.SessionStore
   alias MingaAgent.ToolApproval
@@ -2340,7 +2340,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert after_second.workspace.file_tree.project_root == second
 
       assert after_second.shell_runtime.state.notice.message ==
-               "Moved chat to #{Project.collapse_home(second)}."
+               "Moved chat to #{UserPaths.collapse_home(second)}."
 
       after_first =
         ProjectMove.receive_event(
@@ -2389,7 +2389,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert {:ok, %{project_root: ^first}} = Conversations.fetch(after_first, id)
 
       assert after_first.shell_runtime.state.notice.message ==
-               "Moved chat and scratch files to #{Project.collapse_home(first)}."
+               "Moved chat and scratch files to #{UserPaths.collapse_home(first)}."
     end
 
     test "activates Y and announces Move 1 when Move 1 (X -> Y) is held staging while Move 2 (stay in X) returns, then Move 1 commits Y",
@@ -2474,7 +2474,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert after_commit_1.workspace.file_tree.project_root == canon_y
 
       assert after_commit_1.shell_runtime.state.notice.message ==
-               "Moved chat to #{Project.collapse_home(canon_y)}."
+               "Moved chat to #{UserPaths.collapse_home(canon_y)}."
 
       assert Session.working_folder(session) == {:project, canon_y}
       refute ProjectMove.moving_session?(after_commit_1, session)
@@ -2508,7 +2508,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert {:ok, %{project_root: ^third}} = Conversations.fetch(after_replacement, id)
 
       assert after_replacement.shell_runtime.state.notice.message ==
-               "Moved chat to #{Project.collapse_home(third)}."
+               "Moved chat to #{UserPaths.collapse_home(third)}."
     end
 
     test "uses atomic working_folder_snapshot on timeout recovery and rejects unsequenced or stale recovered moves",
@@ -2584,7 +2584,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert state_2.workspace.file_tree.project_root == canon_c
 
       assert state_2.shell_runtime.state.notice.message ==
-               "Moved chat to #{Project.collapse_home(canon_c)}."
+               "Moved chat to #{UserPaths.collapse_home(canon_c)}."
     end
 
     test "keeps chat and files in Scratch when a collision appears during provider startup and retries after clearing it",
@@ -2977,7 +2977,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       final_state = ProjectMove.receive_event(reconciled_state, settled_evt)
 
       assert final_state.shell_runtime.state.notice.message ==
-               "Moved chat and scratch files to #{Project.collapse_home(canon_target)}."
+               "Moved chat and scratch files to #{UserPaths.collapse_home(canon_target)}."
 
       assert final_state.workspace.file_tree.project_root == canon_target
 
@@ -3088,7 +3088,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                Conversations.fetch(final_state, session_id)
 
       assert final_state.shell_runtime.state.notice.message ==
-               "Moved scratch files to #{Project.collapse_home(canon_a)}; chat remains in #{Project.collapse_home(canon_b)}."
+               "Moved scratch files to #{UserPaths.collapse_home(canon_a)}; chat remains in #{UserPaths.collapse_home(canon_b)}."
 
       assert EditorState.scratch_transferred?(final_state, session_id)
       assert final_state.agent_connection.scratch_transfer_watches == %{}
@@ -3183,7 +3183,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       final_state = ProjectMove.receive_event(reconciled_state, settled_evt)
 
       assert final_state.shell_runtime.state.notice.message ==
-               "Moved chat to #{Project.collapse_home(canon_target)}, but scratch files were not moved and remain in Scratch."
+               "Moved chat to #{UserPaths.collapse_home(canon_target)}, but scratch files were not moved and remain in Scratch."
 
       refute EditorState.scratch_transferred?(final_state, session_id)
       assert final_state.agent_connection.scratch_transfer_watches == %{}
@@ -3419,7 +3419,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert state_2.workspace.file_tree.project_root == canon_b
 
       assert state_2.shell_runtime.state.notice.message ==
-               "Moved chat to #{Project.collapse_home(canon_b)}."
+               "Moved chat to #{UserPaths.collapse_home(canon_b)}."
     end
 
     test "does not transfer scratch files using a concurrent same-destination move's commit receipt",
@@ -3635,8 +3635,8 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                final_state.feedback.notifications.items
 
       assert title =~ "Could not finish scratch transfer"
-      assert body =~ Project.collapse_home(canon_2)
-      assert body =~ Project.collapse_home(scratch_dir)
+      assert body =~ UserPaths.collapse_home(canon_2)
+      assert body =~ UserPaths.collapse_home(scratch_dir)
     end
 
     test "refuses scratch transfer with :destination_changed while preserving committed move when destination directory is replaced before settlement",
