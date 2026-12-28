@@ -34,6 +34,13 @@ defmodule MingaEditor.Frontend.DropProtocolTest do
                GUI.decode_gui_action(Opcodes.gui_action_drop_files(), payload)
     end
 
+    test "decodes a Home drop with the displayed draft's offer" do
+      payload = <<4::32, 2, 91::64, 1::16, 9::16, "/shot.png">>
+
+      assert {:ok, {:drop_files, 4, {:home, 91}, ["/shot.png"]}} =
+               GUI.decode_gui_action(Opcodes.gui_action_drop_files(), payload)
+    end
+
     test "decodes through the gui_action envelope" do
       action = Opcodes.gui_action_drop_files()
       payload = <<3::32, 1, 1::16, 9::16, "/shot.png">>
@@ -57,7 +64,9 @@ defmodule MingaEditor.Frontend.DropProtocolTest do
             # a path that is not UTF-8
             <<1::32, 1, 1::16, 2::16, "/", 0xFF>>,
             # an unknown target
-            <<1::32, 2, 1::16, 2::16, "/a">>,
+            <<1::32, 3, 1::16, 2::16, "/a">>,
+            # a Home drop without a valid offer
+            <<1::32, 2, 0::64, 1::16, 2::16, "/a">>,
             # a text target cut short
             <<1::32, 0, 65_534::16, 41::64>>,
             # a string longer than the payload

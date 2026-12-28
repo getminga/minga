@@ -3,7 +3,7 @@
 /// The editor view is the window's one drag destination: AppKit hands it every file drag over the editor surface, including the parts
 /// the SwiftUI conversation covers, because no chrome view above it registers for files. So it decides where a drag is: over the
 /// conversation it publishes the outline, caption and caret to `ConversationDropState`; over an ordinary pane it outlines that pane.
-/// On release it reports the drop's text position, or the transcript, to the BEAM with `drop_files`, and the BEAM decides what the
+/// On release it reports the drop's position, transcript, or Home draft to the BEAM with `drop_files`, and the BEAM decides what the
 /// drop means. The frontend judges file types from their names only and never reads a dropped file.
 ///
 /// The composer's image markers draw as capsules (`CoreTextMetalRenderer.appendInlineObjects`). The pointer acts on them by the
@@ -76,6 +76,7 @@ struct EditorInlineObjectState {
     /// Temporary folders holding promised files, deleted once the BEAM answers their drop.
     var promiseFolders: [UInt32: URL] = [:]
     var pendingPromises: [UInt32: PendingPromises] = [:]
+    var homePromiseDeadlines: [UInt32: Task<Void, Never>] = [:]
     var paneHighlight: CAShapeLayer?
     var accessibilityElements: [UInt32: EditorInlineObjectAccessibilityElement] = [:]
     var accessibilityObjectIDs: [UInt32] = []
@@ -109,13 +110,15 @@ enum EditorDropZone: Equatable {
     case composer(EditorTextTarget, caret: CGRect?)
     /// The transcript: the files land at the composer's cursor.
     case transcript(caret: CGRect?)
-    /// An ordinary pane, which opens the files. The position is nil where no pane is drawn, such as the project home.
+    /// The Home composer identified by its image drop offer.
+    case homeComposer(offer: UInt64)
+    /// An ordinary pane, which opens the files. The position is nil where no pane is drawn, such as outside the Home composer.
     case pane(EditorTextTarget?, outline: CGRect)
 
     var onConversation: Bool {
         switch self {
         case .composer, .transcript: true
-        case .pane: false
+        case .homeComposer, .pane: false
         }
     }
 }
@@ -151,6 +154,11 @@ extension EditorNSView {
         let zone = dropZone(at: convert(sender.draggingLocation, from: nil))
         endDragFeedback()
         guard let files, let zone else { return false }
+
+        if case .homeComposer(let offer) = zone {
+            guard files.candidates.allSatisfy(\.isImage) else { return false }
+            return sendDrop(files, target: .homeComposer(offer: offer), acceptable: false)
+        }
 
         if zone.onConversation {
             let candidates = files.candidates
@@ -191,6 +199,10 @@ extension EditorNSView {
             let preview = ConversationDropPreview(files: candidates, caret: caret.flatMap(conversationLocal))
             dropState.show(preview)
             return preview.attachesAnything ? .copy : []
+        case .homeComposer:
+            dropState.clear()
+            hidePaneHighlight()
+            return candidates.allSatisfy(\.isImage) ? .copy : []
         case .pane(_, let outline):
             dropState.clear()
             showPaneHighlight(outline)
@@ -229,6 +241,9 @@ extension EditorNSView {
 
     /// Where a drop at `point` lands, judged from the frame on screen.
     func dropZone(at point: CGPoint) -> EditorDropZone? {
+        if let region = dispatcher.guiState.emptyStateState.composerDropRegion(in: self), region.rect.contains(point) {
+            return .homeComposer(offer: region.offer)
+        }
         let presentation = dispatcher.visibleEditorPresentation
         let layout = presentation?.textLayout
         if let conversation = conversationFrame(), conversation.contains(point) {
@@ -303,33 +318,83 @@ extension EditorNSView {
     }
 
     /// Sends one drop. Promised files are received into a temporary folder first, then sent as paths.
-    private func sendDrop(_ files: DraggedFiles, target: DropFilesTarget, acceptable: Bool) {
+    @discardableResult
+    private func sendDrop(_ files: DraggedFiles, target: DropFilesTarget, acceptable: Bool) -> Bool {
         inlineObjectState.nextDropID &+= 1
         if inlineObjectState.nextDropID == 0 { inlineObjectState.nextDropID = 1 }
         let dropID = inlineObjectState.nextDropID
         guard !files.promises.isEmpty else {
             if acceptable { inlineObjectState.acceptableDrops.insert(dropID) }
-            encoder.send(.dropFiles(dropID: dropID, target: target, paths: files.urls.map(\.path)))
-            return
+            let paths = files.urls.map { url in
+                if case .homeComposer = target {
+                    return url.deletingLastPathComponent().resolvingSymlinksInPath()
+                        .appendingPathComponent(url.lastPathComponent).path
+                }
+                return url.path
+            }
+            return encoder.send(.dropFiles(dropID: dropID, target: target, paths: paths)).wasAccepted
         }
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("minga-drops", isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(
+                at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         } catch {
             promisedFilesMissing()
-            return
+            return false
+        }
+        let isHome: Bool
+        if case .homeComposer(let offer) = target {
+            guard sendHomePromise("composer_image_promise", offer: offer, dropID: dropID) else {
+                try? FileManager.default.removeItem(at: folder)
+                return false
+            }
+            isHome = true
+            inlineObjectState.homePromiseDeadlines[dropID] = Task { @MainActor [weak self] in
+                do {
+                    try await Task.sleep(for: .seconds(30))
+                } catch {
+                    return
+                }
+                if let self {
+                    if self.inlineObjectState.pendingPromises[dropID] != nil {
+                        self.promisedFilesMissing()
+                    }
+                    self.retireHomePromise(dropID: dropID)
+                } else {
+                    try? FileManager.default.removeItem(at: folder)
+                }
+            }
+        } else {
+            isHome = false
         }
         let expected = files.promises.reduce(0) { $0 + max($1.fileTypes.count, 1) }
         inlineObjectState.pendingPromises[dropID] = EditorInlineObjectState.PendingPromises(
             target: target, folder: folder, remaining: expected, paths: [], acceptable: acceptable)
+        let homeFolder = isHome ? folder.resolvingSymlinksInPath() : nil
         for receiver in files.promises {
-            receiver.receivePromisedFiles(atDestination: folder, options: [:], operationQueue: Self.promiseQueue) { url, error in
-                let path = error == nil ? url.path : nil
-                Task { @MainActor [weak self] in self?.promisedFileArrived(dropID: dropID, path: path) }
+            receiver.receivePromisedFiles(atDestination: folder, options: [:], operationQueue: Self.promiseQueue) { [weak self] url, error in
+                let path: String?
+                if error != nil {
+                    path = nil
+                } else if let homeFolder {
+                    path = url.deletingLastPathComponent().resolvingSymlinksInPath().path == homeFolder.path
+                        ? homeFolder.appendingPathComponent(url.lastPathComponent).path : nil
+                } else {
+                    path = url.path
+                }
+                Task { @MainActor [weak self] in
+                    if isHome, self?.inlineObjectState.homePromiseDeadlines[dropID] == nil {
+                        // A provider can finish writing after we have retired the drop.
+                        try? FileManager.default.removeItem(at: folder)
+                        return
+                    }
+                    self?.promisedFileArrived(dropID: dropID, path: path)
+                }
             }
         }
+        return true
     }
 
     private static let promiseQueue: OperationQueue = {
@@ -348,13 +413,44 @@ extension EditorNSView {
         }
         inlineObjectState.pendingPromises[dropID] = nil
         guard !pending.paths.isEmpty else {
+            cancelHomePromise(pending.target, dropID: dropID)
+            retireHomePromise(dropID: dropID)
             try? FileManager.default.removeItem(at: pending.folder)
             promisedFilesMissing()
             return
         }
         inlineObjectState.promiseFolders[dropID] = pending.folder
         if pending.acceptable { inlineObjectState.acceptableDrops.insert(dropID) }
-        encoder.send(.dropFiles(dropID: dropID, target: pending.target, paths: pending.paths))
+        let result = encoder.send(.dropFiles(dropID: dropID, target: pending.target, paths: pending.paths))
+        if !result.wasAccepted, retireHomePromise(dropID: dropID) {
+            cancelHomePromise(pending.target, dropID: dropID)
+            announce("Not attached: the editor could not accept the dropped file")
+        }
+    }
+
+    private func sendHomePromise(_ action: String, offer: UInt64, dropID: UInt32) -> Bool {
+        encoder.send(.surfaceActionPayload(
+            surface: .singleton(.emptyState), offer: Wire.SurfaceID.singletonOffer, actionID: action,
+            rowID: UInt64(dropID), auxID: offer, payload: ""
+        )).wasAccepted
+    }
+
+    private func cancelHomePromise(_ target: DropFilesTarget, dropID: UInt32) {
+        if case .homeComposer(let offer) = target {
+            _ = sendHomePromise("composer_image_cancel", offer: offer, dropID: dropID)
+        }
+    }
+
+    @discardableResult
+    private func retireHomePromise(dropID: UInt32) -> Bool {
+        guard let deadline = inlineObjectState.homePromiseDeadlines.removeValue(forKey: dropID) else { return false }
+        deadline.cancel()
+        let folder = inlineObjectState.pendingPromises.removeValue(forKey: dropID)?.folder
+            ?? inlineObjectState.promiseFolders.removeValue(forKey: dropID)
+        if let folder {
+            try? FileManager.default.removeItem(at: folder)
+        }
+        return true
     }
 
     /// No promised file arrived (the screenshot went away before the drop resolved), so there is nothing to send:
@@ -378,7 +474,8 @@ extension EditorNSView {
             dispatcher.guiState.conversationDropState.flashRefusal()
         }
         // A promised file the BEAM opened in an editor pane is that buffer's file now, so its folder stays.
-        if let folder = inlineObjectState.promiseFolders.removeValue(forKey: result.dropID), result.outcome != .opened {
+        if !retireHomePromise(dropID: result.dropID),
+           let folder = inlineObjectState.promiseFolders.removeValue(forKey: result.dropID), result.outcome != .opened {
             try? FileManager.default.removeItem(at: folder)
         }
         guard !result.announcement.isEmpty else { return }
@@ -674,6 +771,9 @@ extension EditorNSView {
         setInlineObjectHover(nil)
         inlineObjectState.press = nil
         inlineObjectState.acceptableDrops.removeAll()
+        for dropID in Array(inlineObjectState.homePromiseDeadlines.keys) {
+            retireHomePromise(dropID: dropID)
+        }
         inlineObjectState.pendingPromises.removeAll()
         endDragFeedback()
         dispatcher.guiState.conversationDropState.showMoveCaret(nil)

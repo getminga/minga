@@ -28,6 +28,7 @@ defmodule MingaEditor.State do
   alias MingaEditor.State.Feedback
   alias MingaEditor.State.Frontend, as: FrontendState
   alias MingaEditor.State.Interaction
+  alias MingaEditor.State.Launchpad
   alias MingaEditor.State.LSP, as: LSPState
   alias MingaEditor.State.Operation
   alias MingaEditor.State.OperationFeedback
@@ -1803,7 +1804,8 @@ defmodule MingaEditor.State do
 
     %{state | shell_runtime: runtime, workspace: workspace}
     |> prune_buffer_identities()
-    |> MingaEditor.State.Launchpad.refresh_readiness()
+    |> Launchpad.recover_home_image_prompt()
+    |> Launchpad.refresh_readiness()
   end
 
   @doc "Marks the home's recent projects that have unsaved text waiting, when the home shows (startup recovery)."
@@ -1835,17 +1837,14 @@ defmodule MingaEditor.State do
         runtime = install_tab_bar(state.shell_runtime, tab_bar)
         workspace = SessionState.enter_home(state.workspace, home_opts(state))
 
-        MingaEditor.State.Launchpad.refresh_readiness(%{
-          state
-          | shell_runtime: runtime,
-            workspace: workspace
-        })
+        %{state | shell_runtime: runtime, workspace: workspace}
+        |> Launchpad.recover_home_image_prompt()
+        |> Launchpad.refresh_readiness()
 
       _no_active_tab ->
-        MingaEditor.State.Launchpad.refresh_readiness(%{
-          state
-          | workspace: SessionState.enter_home(state.workspace, home_opts(state))
-        })
+        %{state | workspace: SessionState.enter_home(state.workspace, home_opts(state))}
+        |> Launchpad.recover_home_image_prompt()
+        |> Launchpad.refresh_readiness()
     end
   end
 

@@ -59,13 +59,28 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
         reach: "i",
         start: [place: :outside, home_fixture: :outside],
         recognize: fn model ->
-          cua_home?(model, :outside) and action_chord(model, "Switch project") != ""
+          cua_home?(model, :outside) and action_chord(model, "Switch project") != "" and
+            model.ui.empty_state.composer_images == []
         end,
         click_reach: [{:gui_action, {:surface_action, 192, 1, "composer_focus", 1}}],
         checks: [
           Check.new("Vim i focuses the composer", fn model ->
             assert model.ui.empty_state.composer_focused?
             assert model.ui.empty_state.composer_focus_hint == ""
+            model
+          end)
+        ]
+      ),
+      Entry.built("start.empty.composer_image",
+        reach: "iExplain SPC this SPC screenshot",
+        start: [place: :outside, home_fixture: :outside, home_composer_image: true],
+        recognize: fn model ->
+          cua_home?(model, :outside) and model.ui.empty_state.composer_images != []
+        end,
+        click_reach: [{:gui_action, {:surface_action, 192, 1, "composer_focus", 1}}],
+        checks: [
+          Check.new("Home shows one unsent screenshot", fn model ->
+            assert [{_id, "Screenshot.png"}] = model.ui.empty_state.composer_images
             model
           end)
         ]

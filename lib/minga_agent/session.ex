@@ -20092,6 +20092,13 @@ defmodule MingaAgent.Session do
     |> Map.replace(:reason, :redacted)
   end
 
+  def format_status(%{message: {:composer_send, _, parts, _}} = status) when is_list(parts) do
+    status
+    |> redact_status_state()
+    |> Map.replace(:message, :composer_send)
+    |> Map.replace(:reason, :redacted)
+  end
+
   def format_status(status) do
     status = redact_status_state(status)
 
@@ -20130,8 +20137,12 @@ defmodule MingaAgent.Session do
   end
 
   @spec redact_status_state(map()) :: map()
-  defp redact_status_state(status),
-    do: status |> Map.replace(:state, :redacted) |> Map.replace(:log, :redacted)
+  defp redact_status_state(status) do
+    status
+    |> Map.replace(:state, :redacted)
+    |> Map.replace(:log, :redacted)
+    |> Map.replace(:queue, :redacted)
+  end
 
   @impl GenServer
   @spec terminate(term(), state()) :: :ok

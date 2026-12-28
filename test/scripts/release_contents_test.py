@@ -27,7 +27,7 @@ ERTS = OTP["erts_version"]
 BEAM = f"erts-{ERTS}/bin/beam.smp"
 NATIVE_HELPERS = (
     "minga-mcp", "minga-parser", "minga-hook-runner", "minga-shell-output-reader",
-    "minga-lsp-guard", "minga-run", "minga-atomic-save",
+    "minga-lsp-guard", "minga-run", "minga-atomic-save", "minga-read-file",
 )
 
 

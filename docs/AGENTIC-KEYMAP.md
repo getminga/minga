@@ -741,6 +741,8 @@ A prompt is a one-line question at the bottom of the window, such as a new name 
 
 The usual line-editing keys work in prompts and in the picker's query line: `⌃A` and `⌃E` go to the start and end of the line, `⌃H` deletes a character, `⌃W` deletes the word before the cursor and `⌃U` deletes everything before it. `⌃K` deletes everything after the cursor in a prompt that has no list.
 
+On macOS you can also drop a floating screenshot thumbnail or an image file onto the Home prompt before starting a chat. The image appears inside the draft. Click its Remove button to leave it out, or send the prompt to include it in the first message.
+
 ### The agent composer
 
 The composer is where you write to the agent. `SPC a v` opens the conversation with the composer focused; from the conversation, focus it with `i`, `a` or `↩`. It is a small Vim buffer: you start in Insert mode, and `esc` takes you to Normal mode, where motions, operators and Visual mode edit your draft.

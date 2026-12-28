@@ -453,6 +453,9 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
             if actionID == "composer_focus", rowID > 1 {
                 return .invalidPayload("Home composer_focus requires row id 0 or 1")
             }
+            if actionID == "composer_remove_image", rowID == 0 {
+                return .invalidPayload("Removing a Home image requires its row ID")
+            }
             if ["composer_submit", "composer_insert_newline", "pick_model", "review"].contains(actionID), rowID != 0 {
                 return .invalidPayload("Known Home unit surface actions must carry row id 0")
             }

@@ -307,6 +307,8 @@ extension OutboundAction {
             return message
         case .dropFiles(let dropID, .agentTranscript, let paths):
             return .guiAction(GUI_ACTION_DROP_FILES, kind: 1, u32s: [0, 0, dropID], list: paths.map { Data($0.utf8) })
+        case .dropFiles(let dropID, .homeComposer(let offer), let paths):
+            return .guiAction(GUI_ACTION_DROP_FILES, kind: 2, u32s: [0, 0, dropID], u64s: [offer], list: paths.map { Data($0.utf8) })
         case .inlineObjectAction(let objectID, .move(let position)):
             var message = position.positionMessage(opcode: OP_GUI_ACTION)
             message.action = GUI_ACTION_INLINE_OBJECT_ACTION

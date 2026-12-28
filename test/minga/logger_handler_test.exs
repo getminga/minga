@@ -33,6 +33,22 @@ defmodule Minga.LoggerHandlerTest do
     end
   end
 
+  test "keeps crash diagnostics but does not log raw process and neighbour mailboxes" do
+    tag = "logger-filter-#{System.unique_integer([:positive])}"
+    queued = {:file_to_attach, tag <> "-private"}
+
+    :logger.log(:error, %{
+      label: {:proc_lib, :crash},
+      report: [
+        [pid: self(), messages: [queued], error_info: tag],
+        [neighbour: [messages: [queued]]]
+      ]
+    })
+
+    assert_messages_buffer_contains(tag)
+    refute Buffer.content(Minga.Log.messages_buffer()) =~ tag <> "-private"
+  end
+
   describe "log/2 routing to the shared *Messages* buffer" do
     test "appends entries to Minga.Log.messages_buffer/0" do
       tag = "logger-handler-shared-#{System.unique_integer([:positive])}"

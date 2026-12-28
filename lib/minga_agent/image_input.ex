@@ -8,6 +8,8 @@ defmodule MingaAgent.ImageInput do
   """
 
   @max_bytes 5 * 1024 * 1024
+  # The native reader exits independently after three seconds.
+  @read_timeout_ms 3_250
 
   @media_types %{
     ".png" => "image/png",
@@ -67,17 +69,24 @@ defmodule MingaAgent.ImageInput do
   The extension must be supported, the file must be a regular file of at most 5 MB, and its first bytes must match an image format. The media type comes from the bytes, so a JPEG saved as `.png` is still sent as a JPEG.
   """
   @spec read(String.t()) :: {:ok, image()} | {:error, refusal()}
-  def read(path) when is_binary(path) do
+  def read(path) when is_binary(path), do: read_image(path, &read_local_bytes/1)
+
+  @doc "Captures a dropped image through a bounded, isolated native reader."
+  @spec capture_snapshot(String.t()) :: {:ok, image()} | {:error, refusal()}
+  def capture_snapshot(path) when is_binary(path), do: read_image(path, &read_bytes/1)
+
+  @spec read_image(String.t(), (String.t() -> {:ok, binary()} | {:error, refusal()})) ::
+          {:ok, image()} | {:error, refusal()}
+  defp read_image(path, reader) do
     with :ok <- supported(path),
-         {:ok, size} <- regular_size(path),
-         {:ok, bytes} <- read_bytes(path),
+         {:ok, bytes} <- reader.(path),
          {:ok, media_type} <- sniffed(bytes) do
       {:ok,
        %{
          path: path,
          bytes: bytes,
          media_type: media_type,
-         byte_size: size,
+         byte_size: byte_size(bytes),
          sha256: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
        }}
     end
@@ -142,24 +151,93 @@ defmodule MingaAgent.ImageInput do
   @spec supported(String.t()) :: :ok | {:error, :unsupported}
   defp supported(path), do: if(image_path?(path), do: :ok, else: {:error, :unsupported})
 
-  @spec regular_size(String.t()) :: {:ok, non_neg_integer()} | {:error, refusal()}
-  defp regular_size(path) do
-    case File.stat(path) do
-      {:ok, %{type: :regular, size: size}} when size > @max_bytes -> {:error, {:too_large, size}}
-      {:ok, %{type: :regular, size: size}} -> {:ok, size}
+  @spec read_local_bytes(String.t()) :: {:ok, binary()} | {:error, refusal()}
+  defp read_local_bytes(path) do
+    with {:ok, %{type: :regular, size: size}} when size <= @max_bytes <- File.stat(path),
+         {:ok, bytes} when byte_size(bytes) <= @max_bytes <- File.read(path) do
+      {:ok, bytes}
+    else
+      {:ok, %{type: :regular, size: size}} -> {:error, {:too_large, size}}
       {:ok, %{type: type}} -> {:error, {:unreadable, "not a regular file (#{type})"}}
+      {:ok, bytes} -> {:error, {:too_large, byte_size(bytes)}}
       {:error, :enoent} -> {:error, :not_found}
-      {:error, reason} -> {:error, {:unreadable, :file.format_error(reason) |> to_string()}}
+      {:error, reason} -> {:error, {:unreadable, reason |> :file.format_error() |> to_string()}}
     end
   end
 
   @spec read_bytes(String.t()) :: {:ok, binary()} | {:error, refusal()}
   defp read_bytes(path) do
-    case File.read(path) do
-      {:ok, bytes} when byte_size(bytes) > @max_bytes -> {:error, {:too_large, byte_size(bytes)}}
-      {:ok, bytes} -> {:ok, bytes}
-      {:error, :enoent} -> {:error, :not_found}
-      {:error, reason} -> {:error, {:unreadable, :file.format_error(reason) |> to_string()}}
+    with {:ok, port} <- open_reader() do
+      try do
+        with :ok <- request_bytes(port, path), do: receive_bytes(port)
+      after
+        close_reader(port)
+      end
+    end
+  end
+
+  @spec open_reader() :: {:ok, port()} | {:error, refusal()}
+  defp open_reader do
+    reader = Path.join(:code.priv_dir(:minga), "minga-read-file")
+    {:ok, Port.open({:spawn_executable, reader}, [:binary, :exit_status, packet: 4])}
+  rescue
+    ErlangError -> {:error, {:unreadable, "the file reader is unavailable"}}
+  end
+
+  @spec request_bytes(port(), String.t()) :: :ok | {:error, refusal()}
+  defp request_bytes(port, path) do
+    if Port.command(port, [<<@max_bytes::32>>, path], [:nosuspend]),
+      do: :ok,
+      else: {:error, {:unreadable, "the file reader is busy"}}
+  rescue
+    ArgumentError -> {:error, {:unreadable, "the file reader closed"}}
+  end
+
+  @spec close_reader(port()) :: :ok
+  defp close_reader(port) do
+    try do
+      Port.close(port)
+    rescue
+      ArgumentError -> :ok
+    end
+
+    drain_reader(port)
+  end
+
+  @spec drain_reader(port()) :: :ok
+  defp drain_reader(port) do
+    receive do
+      {^port, _message} -> drain_reader(port)
+    after
+      0 -> :ok
+    end
+  end
+
+  @spec receive_bytes(port()) :: {:ok, binary()} | {:error, refusal()}
+  defp receive_bytes(port) do
+    receive do
+      {^port, {:data, <<?R, bytes::binary>>}} ->
+        {:ok, bytes}
+
+      {^port, {:data, <<?L, size::64>>}} ->
+        {:error, {:too_large, size}}
+
+      {^port, {:data, <<?T, type::binary>>}} ->
+        {:error, {:unreadable, "not a regular file (#{type})"}}
+
+      {^port, {:data, <<?N>>}} ->
+        {:error, :not_found}
+
+      {^port, {:data, <<?C>>}} ->
+        {:error, {:unreadable, "the file changed while it was being read"}}
+
+      {^port, {:data, <<?E, error::binary>>}} ->
+        {:error, {:unreadable, error}}
+
+      {^port, {:exit_status, _status}} ->
+        {:error, {:unreadable, "the file reader closed"}}
+    after
+      @read_timeout_ms -> {:error, {:unreadable, "the file read timed out"}}
     end
   end
 

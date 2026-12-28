@@ -1002,12 +1002,13 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
             },
             _ => return None,
         }),
-        // drop_files: u32s[2] drop id; kind 0 a text position (the text position) or 1 the transcript; list paths.
+        // drop_files: u32s[2] drop id; kind 0 a text position, 1 the transcript, 2 the Home offer (u64s[0]); list paths.
         op::GUI_ACTION_DROP_FILES => GuiAction::DropFiles {
             drop_id: s.u32s[2],
             target: match s.kind {
                 0 => DropTarget::Text(s.text_position()),
                 1 => DropTarget::Transcript,
+                2 if s.u64s[0] != 0 => DropTarget::Home(s.u64s[0]),
                 _ => return None,
             },
             paths: s.list(),
@@ -1319,6 +1320,49 @@ mod tests {
             ..OutboundSlots::default()
         };
         assert!(build(&zeroed).is_none());
+    }
+
+    #[test]
+    fn a_promised_home_drop_addresses_the_same_offer_at_reservation_and_resolution() {
+        let drop_id = 23;
+        let offer = 0x1_0000_0001;
+        let action = b"composer_image_promise";
+        let reservation = OutboundSlots {
+            opcode: op::GUI_ACTION,
+            action: op::GUI_ACTION_SURFACE_ACTION_PAYLOAD,
+            u8s: [SURFACE_EMPTY_STATE, 0, 0, 0],
+            u64s: [SINGLETON_OFFER, u64::from(drop_id), offer, 0],
+            bytes: [action, &[], &[]],
+            ..OutboundSlots::default()
+        };
+        let mut expected = vec![
+            op::GUI_ACTION,
+            op::GUI_ACTION_SURFACE_ACTION_PAYLOAD,
+            SURFACE_EMPTY_STATE,
+        ];
+        expected.extend_from_slice(&SINGLETON_OFFER.to_be_bytes());
+        expected.push(u8::try_from(action.len()).unwrap());
+        expected.extend_from_slice(action);
+        expected.extend_from_slice(&u64::from(drop_id).to_be_bytes());
+        expected.extend_from_slice(&offer.to_be_bytes());
+        expected.extend_from_slice(&[0, 0]);
+        assert_eq!(encoded(&reservation), expected);
+
+        let resolution = OutboundSlots {
+            opcode: op::GUI_ACTION,
+            action: op::GUI_ACTION_DROP_FILES,
+            kind: 2,
+            u32s: [0, 0, drop_id, 0, 0, 0],
+            u64s: [offer, 0, 0, 0],
+            list: vec![b"/shot.png"],
+            ..OutboundSlots::default()
+        };
+        let mut expected = vec![op::GUI_ACTION, op::GUI_ACTION_DROP_FILES];
+        expected.extend_from_slice(&drop_id.to_be_bytes());
+        expected.push(2);
+        expected.extend_from_slice(&offer.to_be_bytes());
+        expected.extend_from_slice(b"\x00\x01\x00\x09/shot.png");
+        assert_eq!(encoded(&resolution), expected);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use std::ffi::{CStr, CString};
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::ptr;
 
 /// Standard input file descriptor.
@@ -141,6 +141,19 @@ pub fn open_path(path: &CStr, flags: libc::c_int, mode: libc::mode_t) -> io::Res
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
+/// Opens one filename relative to `directory` without following symlinks or blocking on special files.
+#[allow(unsafe_code)]
+pub fn open_drop_file(directory: BorrowedFd<'_>, name: &CStr) -> io::Result<OwnedFd> {
+    let flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOFOLLOW;
+    // SAFETY: `directory` remains open for the call, `name` is NUL-terminated, and no creation mode is needed.
+    let fd = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `openat` succeeded and returned a newly owned file descriptor.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
 /// Duplicates `old` onto `new` via `dup2`.
 #[allow(unsafe_code)]
 pub fn dup2(old: RawFd, new: RawFd) -> io::Result<()> {
@@ -260,6 +273,16 @@ pub fn reset_signal_mask() -> io::Result<()> {
             return Err(io::Error::last_os_error());
         }
     }
+    Ok(())
+}
+
+/// Arms a one-shot SIGALRM with default termination for a standalone helper.
+#[allow(unsafe_code)]
+pub fn arm_process_deadline(seconds: u32) -> io::Result<()> {
+    set_signal_default(libc::SIGALRM)?;
+    reset_signal_mask()?;
+    // SAFETY: the standalone process owns its alarm and uses the default signal disposition.
+    unsafe { libc::alarm(seconds) };
     Ok(())
 }
 

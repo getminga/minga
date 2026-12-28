@@ -5,6 +5,7 @@ defmodule MingaEditor.State.Conversation do
   alias MingaAgent.WorkingFolder
   alias MingaEditor.Agent.UIState
   alias MingaEditor.State.Conversation.RemoteSession
+  alias MingaEditor.State.Launchpad
 
   @type id :: String.t()
   @type t :: %__MODULE__{
@@ -17,7 +18,7 @@ defmodule MingaEditor.State.Conversation do
           ui: UIState.t(),
           provider_id: String.t() | nil,
           initial_model_selection: MingaAgent.ModelSelection.t() | nil,
-          pending_home_draft: String.t() | nil,
+          pending_home_draft: Launchpad.composer_submission() | nil,
           pending_home_draft_session: pid() | nil,
           restored_home_draft_error: String.t() | nil,
           project_root: String.t() | nil,
@@ -88,12 +89,21 @@ defmodule MingaEditor.State.Conversation do
     do: %{conversation | initial_model_selection: selection}
 
   @doc "Tracks or clears an unsent Home draft waiting on the originating Session's initial provider outcome."
-  @spec set_pending_home_draft(t(), String.t() | nil) :: t()
+  @spec set_pending_home_draft(t(), Launchpad.composer_submission() | nil) :: t()
   def set_pending_home_draft(%__MODULE__{} = conversation, nil),
     do: %{conversation | pending_home_draft: nil, pending_home_draft_session: nil}
 
-  def set_pending_home_draft(%__MODULE__{session: session} = conversation, draft)
-      when is_binary(draft),
+  def set_pending_home_draft(%__MODULE__{session: session} = conversation, draft),
+    do: %{
+      conversation
+      | pending_home_draft: draft,
+        pending_home_draft_session: session,
+        restored_home_draft_error: nil
+    }
+
+  @spec set_pending_home_draft(t(), Launchpad.composer_submission(), pid()) :: t()
+  def set_pending_home_draft(%__MODULE__{} = conversation, draft, session)
+      when is_pid(session),
       do: %{
         conversation
         | pending_home_draft: draft,
@@ -101,15 +111,10 @@ defmodule MingaEditor.State.Conversation do
           restored_home_draft_error: nil
       }
 
-  @spec set_pending_home_draft(t(), String.t(), pid()) :: t()
-  def set_pending_home_draft(%__MODULE__{} = conversation, draft, session)
-      when is_binary(draft) and is_pid(session),
-      do: %{
-        conversation
-        | pending_home_draft: draft,
-          pending_home_draft_session: session,
-          restored_home_draft_error: nil
-      }
+  @doc "Keeps an unsent image prompt on its conversation until Home can accept it again."
+  @spec retain_home_image_draft(t(), Launchpad.image_prompt()) :: t()
+  def retain_home_image_draft(%__MODULE__{} = conversation, draft),
+    do: %{conversation | pending_home_draft: draft, pending_home_draft_session: nil}
 
   @doc "Records the error reason associated with a restored pending Home draft."
   @spec set_restored_home_draft_error(t(), String.t()) :: t()

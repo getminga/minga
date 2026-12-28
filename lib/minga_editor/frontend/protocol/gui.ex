@@ -242,8 +242,8 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
           utf16_offset: non_neg_integer()
         }
 
-  @typedoc "Where files were dropped: a text position in a pane (the composer is window 65534), or the agent transcript."
-  @type drop_target :: {:text, text_position()} | :transcript
+  @typedoc "Where files were dropped: a text position, the agent transcript, or the Home composer's current offer."
+  @type drop_target :: {:text, text_position()} | :transcript | {:home, non_neg_integer()}
 
   @typedoc "What to do with an inline object a frontend drew, such as a composer image marker."
   @type inline_object_action :: :open | :remove | :menu | {:move, text_position()}
@@ -1643,6 +1643,10 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   end
 
   defp decode_drop_target(1, rest), do: {:ok, :transcript, rest}
+
+  defp decode_drop_target(2, <<offer::64, rest::binary>>) when offer > 0,
+    do: {:ok, {:home, offer}, rest}
+
   defp decode_drop_target(_kind, _rest), do: :error
 
   @spec decode_text_position(binary()) :: {:ok, text_position(), binary()} | :error
@@ -1724,6 +1728,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
 
   @spec valid_singleton_surface_action?(192 | 193 | 194, binary(), non_neg_integer()) :: boolean()
   defp valid_singleton_surface_action?(192, "composer_focus", row_id), do: row_id in 0..1
+  defp valid_singleton_surface_action?(192, "composer_remove_image", row_id), do: row_id > 0
 
   defp valid_singleton_surface_action?(192, action_id, row_id)
        when action_id in @home_unit_actions,
@@ -1758,6 +1763,10 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
 
   defp valid_surface_action_payload?(192, "composer_change", row_id, aux_id, _payload),
     do: row_id == 0 and aux_id in 0..0xFFFF_FFFF
+
+  defp valid_surface_action_payload?(192, action, drop_id, offer, payload)
+       when action in ["composer_image_promise", "composer_image_cancel"],
+       do: drop_id in 1..0xFFFF_FFFF and offer > 0 and payload == ""
 
   defp valid_surface_action_payload?(192, "act_menu", row_id, aux_id, payload),
     do: row_id == 0 and aux_id == 0 and byte_size(payload) > 0

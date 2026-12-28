@@ -206,6 +206,8 @@ public enum HomeMetrics {
     /// 24pt: circular Send button diameter and composer target badge height.
     public static let sendButtonSize: CGFloat = 24
     public static let targetBadgeHeight: CGFloat = 24
+    /// Keeps an individual filename chip compact, leaving room for its remove button.
+    public static let composerAttachmentNameWidth: CGFloat = 180
     /// 28pt: quick-action button height and Project Home `Review` header button height.
     public static let actionHeight: CGFloat = 28
     public static let actionPaddingH: CGFloat = Spacing.md + Spacing.hairline

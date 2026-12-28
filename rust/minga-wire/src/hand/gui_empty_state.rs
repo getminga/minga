@@ -58,6 +58,10 @@ pub struct EmptyStateHome {
     pub composer_generation: u32,
     /// Last acknowledged client composer edit sequence for `composer_generation` (v132, optional trailing).
     pub composer_acknowledged_edit_seq: u32,
+    /// Offer for file drops onto the Home composer. Zero when not offered.
+    pub composer_image_offer: u64,
+    /// Captured Home image IDs and display filenames, in drop order.
+    pub composer_images: Vec<(u64, Vec<u8>)>,
     /// "Scratch" or project/folder name (v3).
     pub composer_target_label: Vec<u8>,
     /// Whether the composer targets Scratch (nonzero = true, v3).
@@ -421,6 +425,10 @@ fn decode_home_v3(cursor: &mut Cursor<'_>) -> Result<EmptyStateHome, ErrorKind> 
             Ok(v) => v,
             Err(e) => return Err(e),
         };
+    let (composer_image_offer, composer_images) = match decode_home_image_section(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
     Ok(EmptyStateHome {
         version: 3,
         place: header.0,
@@ -442,6 +450,8 @@ fn decode_home_v3(cursor: &mut Cursor<'_>) -> Result<EmptyStateHome, ErrorKind> 
         composer_text: composer.1,
         composer_generation,
         composer_acknowledged_edit_seq,
+        composer_image_offer,
+        composer_images,
         composer_target_label: composer.2,
         composer_is_scratch: composer.3,
         composer_placeholder: composer.4,
@@ -483,6 +493,31 @@ fn decode_home_v3_reconciliation(cursor: &mut Cursor<'_>) -> Result<(u32, u32), 
         Err(e) => return Err(e),
     };
     Ok((generation, acknowledged))
+}
+
+type HomeImageSection = (u64, Vec<(u64, Vec<u8>)>);
+
+fn decode_home_image_section(cursor: &mut Cursor<'_>) -> Result<HomeImageSection, ErrorKind> {
+    if cursor.remaining() == 0 {
+        return Ok((0, Vec::new()));
+    }
+    let offer = cursor.read_u64()?;
+    let count = usize::from(cursor.read_u8()?);
+    // Each entry needs an ID and a string length.
+    if count > cursor.remaining() / 9 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut images = Vec::with_capacity(count);
+    for _ in 0..count {
+        images.push(read_home_image(cursor)?);
+    }
+    Ok((offer, images))
+}
+
+fn read_home_image(cursor: &mut Cursor<'_>) -> Result<(u64, Vec<u8>), ErrorKind> {
+    let id = cursor.read_u64()?;
+    let name = cursor.read_string8()?;
+    Ok((id, name))
 }
 
 #[allow(clippy::type_complexity)]

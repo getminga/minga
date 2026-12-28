@@ -131,6 +131,7 @@ defmodule MingaEditor.Agent.SessionEventWorkflow do
            message
          ) do
       {:restored, reason, restored} -> NoticeWorkflow.publish(restored, reason)
+      {:retained, _reason, retained} -> retained
       :unchanged -> state
     end
   end

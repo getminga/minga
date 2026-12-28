@@ -16,6 +16,7 @@ public struct EmptyStateView: View {
         case openActMenu(id: String)
         case focusComposer(Bool)
         case changeComposer(String)
+        case removeComposerImage(UInt64)
         case submitComposer
         case insertComposerNewline
         case pickModel
@@ -370,7 +371,15 @@ public struct EmptyStateView: View {
         VStack(alignment: .leading, spacing: Spacing.sm) {
             VStack(alignment: .leading, spacing: 0) {
                 composerTextZone
+                if !state.composerImages.isEmpty {
+                    composerAttachments
+                }
                 composerControlBar
+            }
+            .background {
+                HomeComposerDropRegion(state: state)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
             .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: HomeMetrics.cardRadius))
             .overlay(
@@ -391,6 +400,48 @@ public struct EmptyStateView: View {
             }
         }
         .id("home.composerSection")
+    }
+
+    private var composerAttachments: some View {
+        HomeWrapFlowLayout(horizontalSpacing: Spacing.sm, verticalSpacing: Spacing.sm) {
+            ForEach(state.composerImages) { image in
+                HStack(spacing: Spacing.sm) {
+                    Image(systemName: "photo")
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                        .accessibilityHidden(true)
+                    ViewThatFits(in: .horizontal) {
+                        Text(image.name).fixedSize()
+                        Text(image.name).truncationMode(.middle)
+                    }
+                    .lineLimit(1)
+                    .frame(maxWidth: HomeMetrics.composerAttachmentNameWidth, alignment: .leading)
+                    .foregroundStyle(theme.roleColor(.text))
+                    Button {
+                        sendAction?(.removeComposerImage(image.id))
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(Typography.font(.caption, weight: .semibold))
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                            .frame(width: HomeMetrics.sendButtonSize, height: HomeMetrics.sendButtonSize)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .pointingHandCursor(isEnabled: true)
+                    .accessibilityLabel("Remove \(image.name)")
+                    .help("Remove \(image.name)")
+                }
+                .font(Typography.font(.body))
+                .padding(.leading, Spacing.sm)
+                .background(theme.roleColor(.surface), in: RoundedRectangle(cornerRadius: Radius.md))
+                .overlay {
+                    RoundedRectangle(cornerRadius: Radius.md)
+                        .strokeBorder(theme.roleColor(.border), lineWidth: Spacing.pixel)
+                        .allowsHitTesting(false)
+                }
+                .anatomyPart("home.composerAttachment", text: image.name, font: .body)
+            }
+        }
+        .padding(.horizontal, HomeMetrics.composerControlsPaddingH)
     }
 
     private var composerBorderColor: Color {
@@ -635,28 +686,28 @@ public struct EmptyStateView: View {
     }
 
     private var composerSendButton: some View {
-        let hasText = !state.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let canSend = !state.composerImages.isEmpty || !state.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
         return Button {
-            if hasText {
+            if canSend {
                 sendAction?(.submitComposer)
             }
         } label: {
             Image(systemName: "arrow.up")
                 .font(Typography.font(.body, weight: .bold))
-                .foregroundStyle(hasText ? theme.roleColor(.surfaceBar) : theme.roleColor(.textMuted))
+                .foregroundStyle(canSend ? theme.roleColor(.surfaceBar) : theme.roleColor(.textMuted))
                 .frame(width: HomeMetrics.sendButtonSize, height: HomeMetrics.sendButtonSize)
                 .background(
-                    hasText
+                    canSend
                         ? theme.roleColor(.focus)
                         : theme.roleColor(.text).opacity(HomeMetrics.disabledSendWashOpacity),
                     in: Circle()
                 )
         }
         .buttonStyle(.plain)
-        .disabled(!hasText)
-        .pointingHandCursor(isEnabled: hasText)
-        .help(hasText ? "Send prompt (↩)" : "Type a prompt to send")
+        .disabled(!canSend)
+        .pointingHandCursor(isEnabled: canSend)
+        .help(canSend ? "Send prompt (↩)" : "Type a prompt to send")
         .anatomyPart("home.composerSend")
     }
 
@@ -1406,6 +1457,25 @@ public struct EmptyStateView: View {
             .accessibilityAction(named: "Show actions") {
                 sendAction?(.openActMenu(id: item.itemId))
             }
+    }
+}
+
+/// Publishes the clipped native bounds without registering a second AppKit drag destination.
+private struct HomeComposerDropRegion: NSViewRepresentable {
+    let state: EmptyStateState
+
+    func makeNSView(context: Context) -> NSView {
+        let view = RegionView()
+        state.registerComposerDropView(view)
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        state.registerComposerDropView(view)
+    }
+
+    private final class RegionView: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }
 

@@ -21,6 +21,7 @@ defmodule Minga.Test.ScriptedProvider do
   @type state :: %{
           subscriber: pid() | nil,
           owner: pid(),
+          observe_requests?: boolean(),
           scripts: [[script_step()]],
           current_script: [script_step()],
           active_request: Request.t() | nil,
@@ -124,6 +125,7 @@ defmodule Minga.Test.ScriptedProvider do
      %{
        subscriber: subscriber,
        owner: Keyword.fetch!(opts, :owner),
+       observe_requests?: Keyword.get(opts, :observe_requests?, false),
        scripts: Keyword.get(opts, :scripts, [Keyword.get(opts, :script, [])]),
        current_script: [],
        active_request: nil,
@@ -139,6 +141,7 @@ defmodule Minga.Test.ScriptedProvider do
   def handle_cast({:send_prompt, request}, state) do
     text = ProviderRequest.text(request)
     send(state.owner, {:scripted_provider_prompt, self(), text})
+    if state.observe_requests?, do: send(state.owner, {:scripted_provider_request, request})
     {script, scripts} = next_script(state.scripts)
 
     state = %{

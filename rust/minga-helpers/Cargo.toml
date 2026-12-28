@@ -26,6 +26,10 @@ path = "src/bin/minga_lsp_guard.rs"
 name = "minga-atomic-save"
 path = "src/bin/minga_atomic_save.rs"
 
+[[bin]]
+name = "minga-read-file"
+path = "src/bin/minga_read_file.rs"
+
 [dependencies]
 libc = "=0.2.191"
 sha2 = "=0.10.9"

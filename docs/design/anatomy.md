@@ -421,6 +421,7 @@ Every colour maps strictly to shipping [themes.md](themes.md) roles: canvas uses
 | Leading focus and attention bar | `HomeMetrics.leadingBarWidth` | `3 pt` flush leading bar (`focus` when selected, `needs_you` on attention rows) | `▌` in column 0 |
 | Composer padding | `HomeMetrics.composerPadding*` | `14 pt` top, `16 pt` right, `6 pt` bottom, `16 pt` left; `24 pt` circular Send button | bordered prompt |
 | Composer auto-grow | `HomeMetrics.composerMinLines` / `composerMaxLines` | `2` to `6` lines (`~58 pt` to `~142 pt`), then scrolls inside itself | `2` to `6` rows |
+| Composer image attachment | `Radius.md`, `Spacing.sm`, `Typography.body` | Removable filename chip between the writing area and controls, with a photo icon, a `24 pt` remove button, and middle truncation for long names. Chips wrap within the composer. | not shown |
 | Composer target badge | `Radius.sm` | `24 pt` tall (`4 pt` radius), dashed `border` for `Scratch`, subtle `focus` for projects | `[Scratch]` / `[project]` |
 | Quick action strip | `HomeMetrics.actionHeight` | `28 pt` tall `Radius.md` (`6 pt`) buttons wrapping cleanly at `840 pt` pane width | inline key hints |
 | `New project` dialog | `HomeMetrics.dialogMaxWidth` / `dialogHeaderHeight` | Window-level `MingaEditor.State.ModalOverlay`, `560 pt` max width, `40 pt` `surface_bar` header, `12 pt` radius, `16 pt` body padding, `28 pt` compact primary button | centered popup |

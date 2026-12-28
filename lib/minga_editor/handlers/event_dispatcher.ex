@@ -641,7 +641,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
          pending_home_draft: draft,
          pending_home_draft_session: ^session_pid
        }}
-      when is_binary(draft) and draft != "" ->
+      when draft not in [nil, ""] ->
         state
         |> Conversations.update(id, &Conversation.set_status(&1, :error))
         |> MingaEditor.Commands.AgentSession.restore_pending_home_draft_with_error(

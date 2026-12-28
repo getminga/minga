@@ -35,6 +35,7 @@ defmodule Minga.LoggerHandler do
 
   @handler_id :minga_messages
   @file_handler_id :minga_file
+  @mailbox_filter_id :minga_private_mailboxes
   @log_file "minga.log"
   @buffer_table :minga_log_buffer
   @max_buffered 50
@@ -71,6 +72,9 @@ defmodule Minga.LoggerHandler do
   """
   @spec install_messages_handler() :: :ok
   def install_messages_handler do
+    _ =
+      :logger.add_primary_filter(@mailbox_filter_id, {&__MODULE__.redact_crash_mailboxes/2, nil})
+
     unless handler_installed?(@handler_id) do
       :logger.add_handler(@handler_id, __MODULE__, %{level: :all})
     end
@@ -125,6 +129,7 @@ defmodule Minga.LoggerHandler do
   def uninstall do
     :logger.remove_handler(@handler_id)
     :logger.remove_handler(@file_handler_id)
+    :logger.remove_primary_filter(@mailbox_filter_id)
     StderrRedirect.restore()
 
     # Re-add the stock console handler
@@ -167,6 +172,23 @@ defmodule Minga.LoggerHandler do
   end
 
   # ── :logger handler callbacks (OTP 21+) ────────────────────────────────────
+
+  @doc false
+  @spec redact_crash_mailboxes(:logger.log_event(), nil) :: :logger.log_event() | :ignore
+  def redact_crash_mailboxes(
+        %{msg: {:report, %{label: {:proc_lib, :crash}, report: [process, neighbors]} = report}} =
+          event,
+        nil
+      ) do
+    # proc_lib includes raw queued messages independently of GenServer.format_status/1.
+    neighbors =
+      for {:neighbour, fields} <- neighbors, do: {:neighbour, Keyword.delete(fields, :messages)}
+
+    report = %{report | report: [Keyword.delete(process, :messages), neighbors]}
+    %{event | msg: {:report, report}}
+  end
+
+  def redact_crash_mailboxes(_event, nil), do: :ignore
 
   @spec adding_handler(:logger.handler_config()) :: {:ok, :logger.handler_config()}
   def adding_handler(config), do: {:ok, config}

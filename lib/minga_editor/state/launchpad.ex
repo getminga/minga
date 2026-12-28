@@ -17,6 +17,7 @@ defmodule MingaEditor.State.Launchpad do
   alias MingaAgent.Credentials
   alias MingaAgent.Credentials.Snapshot, as: CredentialSnapshot
   alias MingaAgent.InferenceRoute.Status, as: InferenceRouteStatus
+  alias MingaAgent.ImageInput
   alias MingaAgent.InferenceRouteRegistry
   alias MingaAgent.ModelCandidate
   alias MingaAgent.ModelDiscovery
@@ -26,12 +27,26 @@ defmodule MingaEditor.State.Launchpad do
   alias MingaAgent.ProviderRegistry
   alias MingaAgent.Providers.Native
   alias MingaEditor.Agent.ModelChoices
-  alias MingaEditor.State.Conversation
+  alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.State.Feedback
 
   @max_rows EmptyState.max_primary_rows()
   @max_composer_bytes EmptyState.max_composer_bytes()
   @max_recent_chats EmptyState.max_recent_chats()
+  @max_composer_images 4
+
+  @typedoc "A captured Home image with a stable ID for removal."
+  @type composer_image :: {pos_integer(), ImageInput.image()}
+
+  @typedoc "A Home prompt with captured images keeps its source project for recovery."
+  @type image_prompt :: %{
+          text: String.t(),
+          images: [composer_image(), ...],
+          root: String.t() | nil
+        }
+
+  @typedoc "The first prompt from Home, either text alone or text with captured images."
+  @type composer_submission :: String.t() | image_prompt()
 
   @typedoc "Where the home was opened: a marked project, a plain folder used as the root, or no root at all."
   @type place :: :project | :folder | :outside
@@ -142,6 +157,10 @@ defmodule MingaEditor.State.Launchpad do
           focused_id: String.t() | nil,
           composer_focused?: boolean(),
           composer_text: String.t(),
+          composer_images: [composer_image()],
+          composer_image_offer: non_neg_integer(),
+          composer_image_reading?: boolean(),
+          composer_image_promise: non_neg_integer() | nil,
           composer_generation: non_neg_integer(),
           composer_acknowledged_edit_seq: non_neg_integer(),
           pending_submit?: boolean(),
@@ -173,6 +192,10 @@ defmodule MingaEditor.State.Launchpad do
             focused_id: nil,
             composer_focused?: false,
             composer_text: "",
+            composer_images: [],
+            composer_image_offer: 0,
+            composer_image_reading?: false,
+            composer_image_promise: nil,
             composer_generation: 0,
             composer_acknowledged_edit_seq: 0,
             pending_submit?: false,
@@ -283,6 +306,7 @@ defmodule MingaEditor.State.Launchpad do
       project_git_roots: project_git_roots,
       composer_focused?: composer_focused?,
       composer_text: Keyword.get(opts, :composer_text, "") |> clamp_composer_text(),
+      composer_image_offer: System.unique_integer([:positive, :monotonic]),
       snapshot_ref: snapshot_ref,
       git_status_available?: Keyword.get(opts, :git_status_available?, false),
       overrides: overrides
@@ -305,12 +329,17 @@ defmodule MingaEditor.State.Launchpad do
 
   @doc "Builds a replacement home, bumping `composer_generation` and resetting `composer_acknowledged_edit_seq` when replacing an active home so visible frontends adopt the new draft."
   @spec replace(t() | nil, keyword()) :: t()
-  def replace(%__MODULE__{composer_generation: prev}, opts) do
-    %{
-      new(opts)
-      | composer_generation: next_composer_generation(prev),
-        composer_acknowledged_edit_seq: 0
-    }
+  def replace(%__MODULE__{} = previous, opts) do
+    home = new(opts)
+    home = %{home | composer_generation: next_composer_generation(previous.composer_generation)}
+
+    case previous do
+      %__MODULE__{root: root, composer_images: [_ | _] = images} when root == home.root ->
+        %{home | composer_text: previous.composer_text, composer_images: images}
+
+      _other ->
+        home
+    end
   end
 
   def replace(nil, opts), do: new(opts)
@@ -516,10 +545,187 @@ defmodule MingaEditor.State.Launchpad do
     bump_composer_generation(%{home | composer_text: next, pending_submit?: false})
   end
 
-  @doc "Clears the prompt composer draft text and bumps `composer_generation`."
+  @doc "Clears the submitted Home draft, including images, and retires its drop offer."
   @spec clear_composer(t()) :: t()
-  def clear_composer(%__MODULE__{} = home),
-    do: bump_composer_generation(%{home | composer_text: "", pending_submit?: false})
+  def clear_composer(%__MODULE__{} = home) do
+    bump_composer_generation(%{
+      home
+      | composer_text: "",
+        composer_images: [],
+        composer_image_offer: System.unique_integer([:positive, :monotonic]),
+        composer_image_reading?: false,
+        composer_image_promise: nil,
+        pending_submit?: false
+    })
+  end
+
+  @doc "Returns display names and IDs, never paths or image bytes."
+  @spec composer_image_labels(t() | nil) :: [{pos_integer(), String.t()}]
+  def composer_image_labels(%__MODULE__{composer_images: images}),
+    do: for({id, image} <- images, do: {id, Path.basename(image.path)})
+
+  def composer_image_labels(nil), do: []
+
+  @doc "Projects Home for rendering without sending its captured image bytes to the renderer."
+  @spec render_snapshot(t() | nil) :: t() | nil
+  def render_snapshot(%__MODULE__{composer_images: [_ | _]} = home),
+    do: %{home | composer_images: []}
+
+  def render_snapshot(home), do: home
+
+  @doc "Returns the first prompt to send, including captured images when present."
+  @spec composer_submission(t()) :: composer_submission()
+  def composer_submission(%__MODULE__{composer_text: text, composer_images: []}), do: text
+
+  def composer_submission(%__MODULE__{composer_text: text, composer_images: images, root: root}),
+    do: %{text: text, images: images, root: root}
+
+  @doc "Reserves Home for an accepted file promise before the sender starts writing the screenshot."
+  @spec reserve_composer_image(t(), non_neg_integer(), non_neg_integer()) ::
+          {:ok, t()} | {:error, String.t()}
+  def reserve_composer_image(home, offer, drop_id) do
+    with {:ok, reserved} <- begin_composer_image_drop(home, offer, 1, drop_id) do
+      {:ok, %{reserved | composer_image_promise: drop_id, composer_image_reading?: false}}
+    end
+  end
+
+  @doc "Retires a canceled or expired promise and the offer it used."
+  @spec cancel_composer_image(t(), non_neg_integer(), non_neg_integer()) :: t()
+  def cancel_composer_image(
+        %__MODULE__{composer_image_offer: offer, composer_image_promise: drop_id} = home,
+        offer,
+        drop_id
+      ) do
+    %{
+      home
+      | composer_image_offer: System.unique_integer([:positive, :monotonic]),
+        composer_image_promise: nil
+    }
+  end
+
+  def cancel_composer_image(home, _offer, _drop_id), do: home
+
+  @doc "Reserves the current Home draft for a bounded file read and cancels a deferred Send."
+  @spec begin_composer_image_drop(t(), non_neg_integer(), pos_integer(), non_neg_integer()) ::
+          {:ok, t()} | {:error, String.t()}
+  def begin_composer_image_drop(
+        %__MODULE__{composer_image_offer: offer} = home,
+        offer,
+        count,
+        drop_id
+      ) do
+    cond do
+      home.composer_image_reading? or home.composer_image_promise not in [nil, drop_id] ->
+        {:error, "Wait for the previous image drop to finish."}
+
+      count + length(home.composer_images) > @max_composer_images ->
+        {:error, "Home can attach up to #{@max_composer_images} images."}
+
+      true ->
+        {:ok,
+         %{
+           home
+           | composer_image_promise: nil,
+             composer_image_reading?: true,
+             pending_submit?: false
+         }}
+    end
+  end
+
+  def begin_composer_image_drop(%__MODULE__{}, _offer, _count, _drop_id),
+    do: {:error, "The Home draft changed. Drop the files again."}
+
+  @doc "Settles a read only into the Home draft that accepted it."
+  @spec finish_composer_image_drop(t(), non_neg_integer(), [ImageInput.image()]) ::
+          {:ok, t()} | {:refused, t()} | :stale
+  def finish_composer_image_drop(
+        %__MODULE__{composer_image_offer: offer, composer_image_reading?: true} = home,
+        offer,
+        images
+      ) do
+    home = %{home | composer_image_reading?: false}
+
+    if length(home.composer_images) + length(images) <= @max_composer_images do
+      captures = Enum.map(images, &{System.unique_integer([:positive, :monotonic]), &1})
+      {:ok, %{home | composer_images: home.composer_images ++ captures}}
+    else
+      {:refused, home}
+    end
+  end
+
+  def finish_composer_image_drop(%__MODULE__{}, _offer, _images), do: :stale
+
+  @doc "Removes the exact Home image represented by the action."
+  @spec remove_composer_image(t(), non_neg_integer()) :: t()
+  def remove_composer_image(%__MODULE__{} = home, id) do
+    case List.keytake(home.composer_images, id, 0) do
+      {_image, rest} -> %{home | composer_images: rest, pending_submit?: false}
+      nil -> home
+    end
+  end
+
+  @doc "Puts an unsent image prompt back on Home only when it will not replace a newer draft or drop."
+  @spec restore_image_prompt(t(), image_prompt()) :: t()
+  def restore_image_prompt(
+        %__MODULE__{
+          composer_text: text,
+          composer_images: [],
+          composer_image_promise: nil,
+          composer_image_reading?: false
+        } = home,
+        %{text: draft, images: images, root: root}
+      )
+      when root == home.root and text in ["", draft] do
+    bump_composer_generation(%{
+      home
+      | composer_text: draft,
+        composer_images: images,
+        composer_image_offer: System.unique_integer([:positive, :monotonic]),
+        pending_submit?: false
+    })
+  end
+
+  def restore_image_prompt(%__MODULE__{} = home, _draft), do: home
+
+  @doc "Recovers one unsent image prompt when its original Home is reopened with an empty draft."
+  @spec recover_home_image_prompt(MingaEditor.State.t()) :: MingaEditor.State.t()
+  def recover_home_image_prompt(
+        %{
+          workspace: %{
+            launchpad:
+              %__MODULE__{
+                composer_text: "",
+                composer_images: [],
+                composer_image_promise: nil,
+                composer_image_reading?: false,
+                root: root
+              } = home
+          }
+        } = state
+      ) do
+    Enum.find_value(state.conversations, state, fn
+      {id,
+       %Conversation{
+         pending_home_draft: %{root: ^root, images: [_ | _]} = draft,
+         pending_home_draft_session: nil
+       }} ->
+        state = Conversations.update(state, id, &Conversation.set_pending_home_draft(&1, nil))
+
+        %{
+          state
+          | workspace:
+              MingaEditor.Session.State.set_launchpad(
+                state.workspace,
+                restore_image_prompt(home, draft)
+              )
+        }
+
+      _ ->
+        nil
+    end)
+  end
+
+  def recover_home_image_prompt(state), do: state
 
   @doc "Marks the preserved Home draft as waiting for shared discovery to settle before sending."
   @spec mark_pending_submit(t()) :: t()

@@ -115,6 +115,8 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
         home.composer_text,
         home.composer_generation,
         home.composer_acknowledged_edit_seq,
+        home.composer_image_offer,
+        Map.get(frame, :home_composer_images, []),
         home.recents,
         home.projects,
         home.recent_visits,
@@ -190,6 +192,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
       provider_status: frame_provider_status(ctx, default_status),
       model_label: Map.get(ctx.intent.frame, :home_model_label, ""),
       thinking_label: Map.get(ctx.intent.frame, :home_thinking_label, ""),
+      composer_images: Map.get(ctx.intent.frame, :home_composer_images, []),
       review_count: Map.get(ctx.intent.frame, :home_review_count, 0),
       pinned_paths: Map.get(ctx.intent.frame, :home_pinned_paths, MapSet.new()),
       edited_paths: Map.get(ctx.intent.frame, :home_edited_paths, MapSet.new()),
@@ -266,6 +269,8 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
       note: truncate_utf8(note, @max_detail_bytes),
       composer_focused?: home.composer_focused?,
       composer_text: "",
+      composer_image_offer: home.composer_image_offer,
+      composer_images: composer_image_labels(facts.composer_images),
       composer_generation: home.composer_generation,
       composer_acknowledged_edit_seq: home.composer_acknowledged_edit_seq,
       composer_target_label: composer_target_label,
@@ -398,6 +403,10 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
 
   defp composer_placeholder(_place, home_title, _status),
     do: "Ask Minga about #{home_title}, plan a refactor, or fix a bug…"
+
+  @spec composer_image_labels([{pos_integer(), String.t()}]) :: [{pos_integer(), String.t()}]
+  defp composer_image_labels(images),
+    do: for({id, name} <- images, do: {id, truncate_utf8(name, @max_string8_bytes)})
 
   @spec provider_summary(FrameIntent.home_facts(), Launchpad.t()) ::
           {EmptyState.provider_status(), String.t(), String.t(), String.t()}

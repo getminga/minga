@@ -1,5 +1,7 @@
 defmodule MingaAgent.ImageInputTest do
-  use ExUnit.Case, async: true
+  # Snapshot tests run the actual standalone file reader.
+  use ExUnit.Case, async: false
+  @moduletag timeout: 10_000
 
   alias MingaAgent.ImageInput
 
@@ -44,6 +46,48 @@ defmodule MingaAgent.ImageInputTest do
       File.write!(path, @png <> :binary.copy(<<0>>, ImageInput.max_bytes()))
       size = ImageInput.max_bytes() + byte_size(@png)
       assert ImageInput.read(path) == {:error, {:too_large, size}}
+    end
+
+    test "accepts exactly the 5 MB limit", %{dir: dir} do
+      path = Path.join(dir, "limit.png")
+      size = ImageInput.max_bytes()
+      File.write!(path, [@png, :binary.copy(<<0>>, size - byte_size(@png))])
+
+      assert {:ok, %{byte_size: ^size}} = ImageInput.capture_snapshot(path)
+    end
+
+    test "refuses a directory with an image extension", %{dir: dir} do
+      path = Path.join(dir, "folder.png")
+      File.mkdir!(path)
+
+      assert {:error, {:unreadable, "not a regular file (directory)"}} =
+               ImageInput.capture_snapshot(path)
+    end
+
+    test "captures dropped files without following symbolic links", %{dir: dir} do
+      image = Path.join(dir, "image.png")
+      link = Path.join(dir, "linked.png")
+      File.write!(image, @png)
+      File.ln_s!(image, link)
+
+      assert {:error, {:unreadable, "not a regular file (symbolic link)"}} =
+               ImageInput.capture_snapshot(link)
+
+      assert {:ok, %{bytes: @png}} = ImageInput.capture_snapshot(image)
+    end
+
+    test "opens the drop directory itself, not a linked directory", %{dir: dir} do
+      capture = Path.join(dir, "capture")
+      File.mkdir!(capture)
+      File.write!(Path.join(capture, "image.png"), @png)
+
+      link = Path.join(dir, "linked")
+      File.ln_s!(capture, link)
+
+      assert {:error, {:unreadable, _reason}} =
+               ImageInput.capture_snapshot(Path.join(link, "image.png"))
+
+      assert {:ok, %{bytes: @png}} = ImageInput.capture_snapshot(Path.join(capture, "image.png"))
     end
 
     test "reports a missing file", %{dir: dir} do
