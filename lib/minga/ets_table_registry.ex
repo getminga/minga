@@ -2,10 +2,7 @@ defmodule Minga.EtsTableRegistry do
   @moduledoc """
   Lock-free PID-to-ETS table registry backed by an Elixir `Registry`.
 
-  Allows read-mostly ETS services (`Minga.Config.Options`, `Minga.Keymap.Active`,
-  and `Minga.Diagnostics`) to resolve a server PID to its backing ETS table(s)
-  without sending a `GenServer.call/2`. Registered entries are automatically
-  removed by `Registry` when the owning process exits or is killed.
+  Allows read-mostly ETS services (`Minga.Config.Options`, `Minga.Keymap.Active`, and `Minga.Diagnostics`) to resolve a server PID to its backing ETS table(s) without sending a `GenServer.call/2`. Registered entries are automatically removed by `Registry` when the owning process exits or is killed.
   """
 
   @registry __MODULE__
