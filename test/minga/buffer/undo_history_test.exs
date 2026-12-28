@@ -302,7 +302,7 @@ defmodule Minga.Buffer.UndoHistoryTest do
 
       world =
         Enum.reduce(1..1100, world, fn n, world ->
-          edit(world, :agent, byte_size(text(world)), 0, "x", at: @t0 + n)
+          append(world, :agent, "x", @t0 + n)
         end)
 
       provenance = UndoHistory.provenance(world.history)
@@ -333,7 +333,7 @@ defmodule Minga.Buffer.UndoHistoryTest do
 
       world =
         Enum.reduce(1..1000, world, fn n, world ->
-          edit(world, :agent, byte_size(text(world)), 0, "x", at: @t0 + n)
+          append(world, :agent, "x", @t0 + n)
         end)
 
       assert text(world) == "baz\n" <> String.duplicate("x", 1000)
@@ -349,7 +349,7 @@ defmodule Minga.Buffer.UndoHistoryTest do
 
       world =
         Enum.reduce(1..1000, world, fn n, world ->
-          edit(world, :agent, byte_size(text(world)), 0, "x", at: @t0 + n)
+          append(world, :agent, "x", @t0 + n)
         end)
 
       assert step(world, :redo) == :empty
@@ -365,7 +365,7 @@ defmodule Minga.Buffer.UndoHistoryTest do
 
       world =
         Enum.reduce(1..1000, world, fn _, world ->
-          edit(world, :agent, byte_size(text(world)), 0, "!")
+          append(world, :agent, "!", @t0)
         end)
 
       assert step(world, :undo) == :empty
@@ -421,7 +421,7 @@ defmodule Minga.Buffer.UndoHistoryTest do
 
       world =
         Enum.reduce(1..1100, world, fn n, world ->
-          edit(world, :user, byte_size(text(world)), 0, "x", at: @t0 + n * @window)
+          append(world, :user, "x", @t0 + n * @window)
         end)
 
       assert UndoHistory.undo_count(world.history) == 1000
@@ -879,7 +879,7 @@ defmodule Minga.Buffer.UndoHistoryTest do
 
       world =
         Enum.reduce(1..1000, world, fn n, world ->
-          edit(world, :agent, byte_size(text(world)), 0, "x", at: @t0 + n)
+          append(world, :agent, "x", @t0 + n)
         end)
 
       assert {:ok, _restore, _history, _summary} =
@@ -1499,7 +1499,7 @@ defmodule Minga.Buffer.UndoHistoryTest do
 
       append_steps = fn world, offsets ->
         Enum.reduce(offsets, world, fn offset, world ->
-          edit(world, {:minga, "task-1", "independent-#{offset}"}, offset, 0, "!")
+          append(world, {:minga, "task-1", "independent-#{offset}"}, "!", @t0)
         end)
       end
 
@@ -2181,18 +2181,16 @@ defmodule Minga.Buffer.UndoHistoryTest do
       assert Provenance.run_count(provenance) <= 3 * length(lines) + 1
     end
 
-    # R3: with step groups that resume only uninterrupted and merges that never skip a group, every dependency points
-    # from an older group to a newer one, after every edit, undo, redo, revert and compaction slice.
-    property "the dependency graph stays acyclic after every operation" do
+    # Cycles among Minga's steps can revert together. A cycle that holds visible user text would deadlock undo.
+    property "editing and compacting never strands visible user text in a dependency cycle" do
       check all(
               commands <- StreamData.list_of(command(), max_length: 40),
               budget <- StreamData.integer(4..20),
               max_runs: runs(300)
             ) do
+        # The shadow checks for a held component after each edit, restore, and compaction slice.
         Enum.reduce(commands, world("abc\ndef\n", run_budget: budget), fn command, world ->
-          world = command |> run(world) |> compact_fully(3)
-          assert UnitModel.acyclic?(world.history)
-          world
+          command |> run(world) |> compact_fully(3)
         end)
       end
     end
@@ -2638,22 +2636,42 @@ defmodule Minga.Buffer.UndoHistoryTest do
   end
 
   defp edit(world, source, start, removed_bytes, inserted, opts \\ []) do
-    at = Keyword.get(opts, :at, @t0)
     removed = binary_part(Document.content(world.doc), start, removed_bytes)
     patch = UndoPatch.replacement(start, removed, inserted, Document.cursor(world.doc))
 
+    history =
+      record(world, patch, source, Keyword.get(opts, :at, @t0), Keyword.get(opts, :force, false))
+
+    {:ok, doc} = Document.splice_byte_range(world.doc, start, removed_bytes, inserted, {0, 0})
+    shadow(%{world | history: history, doc: doc, version: world.version + 1})
+  end
+
+  # Eviction fixtures append to nonempty documents with the cursor at the start.
+  # Record each edit without rebuilding the document.
+  defp append(world, source, inserted, at) do
+    patch =
+      UndoPatch.replacement(
+        Document.content_byte_size(world.doc),
+        "",
+        inserted,
+        Document.cursor(world.doc)
+      )
+
+    history = record(world, patch, source, at, false)
+    doc = Document.append_text(world.doc, inserted)
+    shadow(%{world | history: history, doc: doc, version: world.version + 1})
+  end
+
+  defp record(world, patch, source, at, force?) do
     # As the buffer process does, the recording sees the document from before the edit.
     before = UndoHistory.before_change(world.history, world.doc)
 
     history =
-      if Keyword.get(opts, :force, false),
+      if force?,
         do: UndoHistory.record_edit_force(before, world.version, patch, source, at),
         else: UndoHistory.record_edit(before, world.version, patch, source, at)
 
-    history = UndoHistory.before_change(history, nil)
-
-    {:ok, doc} = Document.splice_byte_range(world.doc, start, removed_bytes, inserted, {0, 0})
-    shadow(%{world | history: history, doc: doc, version: world.version + 1})
+    UndoHistory.before_change(history, nil)
   end
 
   defp step(world, :undo),
@@ -3100,7 +3118,6 @@ defmodule Minga.Buffer.UndoHistoryTest do
     world = drain(world, 400)
     %{task_ticks: ticks} = world.history
     assert ticks == %{}
-    assert UnitModel.acyclic?(world.history)
     {:done, undo_all(world)}
   end
 
@@ -3158,7 +3175,6 @@ defmodule Minga.Buffer.UndoHistoryTest do
         assert text(after_world) == expected_text
 
         assert your_text(world) |> subsequence?(your_text(after_world))
-        assert UnitModel.acyclic?(history)
 
         {:ok, after_world, summary.held}
 

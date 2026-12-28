@@ -1102,18 +1102,6 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
     assert File.read!(target(context)) == "normalized"
   end
 
-  defp await_live_tool_results(session, tool_name) do
-    assert_receive {:agent_event, ^session, {:tool_ended, %Event.ToolEnd{name: ^tool_name}}}
-    results = transport_tool_results()
-    await_live_turn(session)
-    results
-  end
-
-  defp transport_tool_results do
-    assert_receive {:transport_request, 2, messages, _options}
-    Enum.filter(messages, &(&1.role == :tool))
-  end
-
   defp assert_refused(context, session) do
     assert saved_tool_result(context, session).metadata.is_error == true
     assert Session.editor_snapshot(session).error == nil

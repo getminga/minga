@@ -68,24 +68,34 @@ defmodule Minga.Test.ProvenanceModel do
   @doc "Replaces `removed_bytes` live bytes at `start` with `inserted`, written by `group`."
   @spec edit(t(), pos_integer() | :untracked, non_neg_integer(), non_neg_integer(), binary()) ::
           t()
+  def edit(model, group, start, 0, inserted) do
+    {group_id, author} = writer(model, group)
+    new_entries = for <<byte <- inserted>>, do: entry(byte, author, group_id, nil)
+    %{model | entries: insert_at_live_offset(model.entries, model, start, new_entries)}
+  end
+
   def edit(model, group, start, removed_bytes, inserted) do
     live = live_indexes(model)
-    insert_at = Enum.at(live, start, length(model.entries))
-
-    {group_id, author} =
-      case group do
-        :untracked -> {nil, :unattributed}
-        id -> {id, Map.fetch!(model.groups, id).author}
-      end
-
-    {model, made_by} =
-      if removed_bytes > 0,
-        do: delete(model, group, live, start, removed_bytes, inserted),
-        else: {model, nil}
+    insert_at = Enum.at(live, start)
+    {group_id, author} = writer(model, group)
+    {model, made_by} = delete(model, group, live, start, removed_bytes, inserted)
 
     new_entries = for <<byte <- inserted>>, do: entry(byte, author, group_id, made_by)
     {before, rest} = Enum.split(model.entries, insert_at)
     %{model | entries: before ++ new_entries ++ rest}
+  end
+
+  defp writer(_model, :untracked), do: {nil, :unattributed}
+  defp writer(model, id), do: {id, Map.fetch!(model.groups, id).author}
+
+  defp insert_at_live_offset([], _model, _offset, new_entries), do: new_entries
+
+  defp insert_at_live_offset([entry | rest] = entries, model, offset, new_entries) do
+    case live?(model, entry) do
+      true when offset == 0 -> new_entries ++ entries
+      true -> [entry | insert_at_live_offset(rest, model, offset - 1, new_entries)]
+      false -> [entry | insert_at_live_offset(rest, model, offset, new_entries)]
+    end
   end
 
   defp entry(byte, author, group, made_by) do
@@ -409,7 +419,9 @@ defmodule Minga.Test.ProvenanceModel do
 
   @doc "Returns the live text."
   @spec text(t()) :: binary()
-  def text(model), do: model |> live_entries() |> bytes()
+  def text(model) do
+    for entry <- model.entries, live?(model, entry), into: <<>>, do: <<entry.byte>>
+  end
 
   @doc "Returns the author of every live byte, in order."
   @spec authors(t()) :: [Provenance.author()]
