@@ -627,7 +627,6 @@ defmodule Minga.Remote.Script do
   def start_after_upgrade_script("linux") do
     """
     set -eu
-    systemctl --user daemon-reload
     systemctl --user restart minga-headless.service
     """
   end

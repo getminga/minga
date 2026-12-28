@@ -223,6 +223,40 @@ defmodule Minga.Remote.ScriptTest do
     end
   end
 
+  describe "start_after_upgrade_script/1" do
+    @tag :tmp_dir
+    test "restarts the loaded Linux unit without daemon-reload so pending drop-ins cannot bypass the probe",
+         %{tmp_dir: dir} do
+      script = Script.start_after_upgrade_script("linux")
+      refute script =~ "daemon-reload"
+      assert script =~ "systemctl --user restart minga-headless.service"
+
+      bin_dir = Path.join(dir, "bin")
+      log_file = Path.join(dir, "systemctl.log")
+      File.mkdir_p!(bin_dir)
+      fake_systemctl = Path.join(bin_dir, "systemctl")
+
+      File.write!(fake_systemctl, """
+      #!/bin/sh
+      printf '%s\\n' "$*" >> #{inspect(log_file)}
+      if [ "$2" = "daemon-reload" ]; then
+        exit 99
+      fi
+      exit 0
+      """)
+
+      File.chmod!(fake_systemctl, 0o755)
+
+      {_, 0} =
+        System.cmd("sh", ["-c", script],
+          env: [{"PATH", "#{bin_dir}:#{System.get_env("PATH")}"}],
+          stderr_to_stdout: true
+        )
+
+      assert File.read!(log_file) == "--user restart minga-headless.service\n"
+    end
+  end
+
   describe "format_inet_dist_interface/1" do
     test "formats IPv4 and IPv6 private addresses" do
       assert {:ok, "{100,64,0,12}"} = Script.format_inet_dist_interface("100.64.0.12")
