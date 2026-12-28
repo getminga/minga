@@ -3842,4 +3842,92 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
     assert deleted.shell_runtime.state.notice.message == "Could not delete conversation."
   end
+
+  @tag :tmp_dir
+  test "remote conversations omit Delete… and are rejected before local stop or delete",
+       %{tmp_dir: dir} do
+    alias MingaEditor.UI.Prompt.AgentSessionDeleteConfirm
+    alias MingaEditor.State.{Conversation, Conversations}
+
+    now = System.os_time(:millisecond)
+    id = "remote-delete-1"
+
+    remote_pid =
+      spawn_link(fn ->
+        receive do
+          :stop -> :ok
+        end
+      end)
+
+    conv =
+      id
+      |> Conversation.new(MingaEditor.Agent.UIState.new())
+      |> Conversation.attach(remote_pid)
+      |> Map.put(:remote_session, %{connection_status: :connected, host: "remote.example"})
+
+    base = sidebar_state()
+
+    state =
+      %{base | conversations: Map.put(base.conversations, id, conv)}
+      |> put_fake_entry(remote_pid, %Entry{
+        pid: remote_pid,
+        seq: 1,
+        task_id: id,
+        title: "Remote session",
+        host: "remote.example",
+        started_at: now - 10_000,
+        changed_at: now - 1_000,
+        status: :idle
+      })
+      |> SessionsSidebarWorkflow.open(now: now, config_dir: dir)
+
+    # Act Menu omits Delete… for remote conversations.
+    menu_state =
+      SessionsSidebarWorkflow.open_act_menu(state, "session:#{id}",
+        now: now,
+        config_dir: dir
+      )
+
+    %TraditionalState{act_menu: menu} = Runtime.state(menu_state.shell_runtime)
+    refute Enum.any?(menu.rows, fn {row, _action} -> row.label == "Delete…" end)
+
+    # Shared session action entries omit Delete… when remote? is true.
+    refute {"Delete…", :delete} in SessionsSidebarWorkflow.session_action_entries(%{
+             remote?: true
+           })
+
+    # Invoking delete directly publishes a notice without opening the confirm prompt.
+    attempted =
+      SessionsSidebarWorkflow.run_act_menu_action(
+        state,
+        "session:#{id}",
+        %{session_id: id, title: "Remote session", pid: remote_pid},
+        :delete,
+        now: now,
+        config_dir: dir
+      )
+
+    assert Runtime.state(attempted.shell_runtime).modal == :none
+
+    assert attempted.shell_runtime.state.notice.message ==
+             "Remote conversations cannot be deleted from this editor."
+
+    # Direct confirmation dispatch also rejects remote conversations before any stop or delete.
+    rejected =
+      AgentSessionDeleteConfirm.on_submit("y", state, %{
+        session_id: id,
+        title: "Remote session",
+        pid: remote_pid,
+        config_dir: dir
+      })
+
+    assert rejected.shell_runtime.state.notice.message ==
+             "Remote conversations cannot be deleted from this editor."
+
+    assert {:ok, _} = Conversations.fetch(rejected, id)
+    assert Map.has_key?(rejected.agent_connection.tasks.entries, remote_pid)
+    assert Process.alive?(remote_pid)
+
+    send(remote_pid, :stop)
+  end
 end
