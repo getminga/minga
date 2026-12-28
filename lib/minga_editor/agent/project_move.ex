@@ -9295,20 +9295,21 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec live_registered_buffers_in(WorkingFolder.t(), review_context()) :: [pid()]
   defp live_registered_buffers_in(source, context) do
-    registry = Map.get(context, :live_buffer_registry, Minga.Buffer.Registry)
+    case source_canon_prefixes(source) do
+      [] ->
+        []
 
-    with [_ | _] = canon_prefixes <- source_canon_prefixes(source) do
-      known_pids = MapSet.new(context.buffers)
+      canon_prefixes ->
+        registry = Map.get(context, :live_buffer_registry, Minga.Buffer.Registry)
+        known_pids = MapSet.new(context.buffers)
 
-      for {path, buf_pid} <- live_buffer_entries(registry),
-          is_binary(path),
-          is_pid(buf_pid),
-          not MapSet.member?(known_pids, buf_pid),
-          Process.alive?(buf_pid),
-          path_in_prefixes?(path, canon_prefixes),
-          do: buf_pid
-    else
-      _none -> []
+        for {path, buf_pid} <- live_buffer_entries(registry),
+            is_binary(path),
+            is_pid(buf_pid),
+            not MapSet.member?(known_pids, buf_pid),
+            Process.alive?(buf_pid),
+            path_in_prefixes?(path, canon_prefixes),
+            do: buf_pid
     end
   end
 
