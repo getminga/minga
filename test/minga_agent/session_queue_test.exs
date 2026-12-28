@@ -2,8 +2,10 @@ defmodule MingaAgent.SessionQueueTest do
   use Minga.Test.SessionCase, async: true
 
   alias MingaAgent.DraftSnapshot
+  alias MingaAgent.Session.Continuation
   alias MingaAgent.Session.TurnExecution
   alias MingaAgent.SessionStore
+  alias MingaAgent.TurnUsage
   alias Minga.Test.SessionSlowMockProvider
   alias ReqLLM.Message.ContentPart
 
@@ -469,23 +471,14 @@ defmodule MingaAgent.SessionQueueTest do
     end
 
     test "a removed message is not sent when the turn ends, and goes back where it is placed", %{
-      tmp_dir: dir
+      tmp_dir: dir,
+      shared_session_artifacts: runtime
     } do
-      session =
-        start_test_session(
-          provider: SessionSlowMockProvider,
-          persist?: true,
-          session_store_dir: dir
-        )
+      {session, id} = restore_queue(dir, runtime, ["keep", "removed", "also keep"])
 
       Session.subscribe(session)
       assert :ok = Session.send_prompt(session, "First")
-      assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
-
-      for text <- ["keep", "removed", "also keep"],
-          do: assert({:queued, :follow_up} = Session.queue_follow_up(session, text))
-
-      id = Session.session_id(session)
+      assert_receive {:agent_event, ^session, {:text_delta, "First"}}
       assert {:ok, 0} = Session.change_queued_input(session, id, {2, 1}, :remove)
       assert Session.get_queued_messages(session) == {[], ["keep", "also keep"]}
 
@@ -502,10 +495,10 @@ defmodule MingaAgent.SessionQueueTest do
                Session.place_queued_input(session, id, {2, 1}, {:removed, :end})
 
       SessionSlowMockProvider.proceed(Session.get_provider(session))
-      assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
+      assert_receive {:agent_event, ^session, {:text_delta, "keep\n\nalso keep"}}
 
       assert {:ok, %{continuation: %{active_request: %{messages: admitted}}}} =
-               SessionStore.load(id, dir)
+               SessionStore.load(id, dir, artifact_runtime: runtime)
 
       assert [%ReqLLM.Message{role: :user, content: [part]} | _] = Enum.reverse(admitted)
       assert part == ContentPart.text("keep\n\nalso keep")
@@ -820,23 +813,13 @@ defmodule MingaAgent.SessionQueueTest do
       assert {oldest.identity, oldest.preview} == {{1, 1}, "one"}
     end
 
-    test "removing a ninth input reports the permanently lost removal" do
-      dir = Minga.Test.TempDir.create!()
-
-      session =
-        start_test_session(
-          provider: SessionSlowMockProvider,
-          persist?: true,
-          session_store_dir: dir
-        )
-
-      Session.subscribe(session)
-      assert :ok = Session.send_prompt(session, "First")
-      assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
-      id = Session.session_id(session)
+    test "removing a ninth input reports the permanently lost removal", %{
+      tmp_dir: dir,
+      shared_session_artifacts: runtime
+    } do
+      {session, id} = restore_queue(dir, runtime, Enum.map(1..9, &"Message #{&1}"))
 
       for index <- 1..9 do
-        assert {:queued, :follow_up} = Session.queue_follow_up(session, "Message #{index}")
         expired = if index == 9, do: 1, else: 0
         assert {:ok, ^expired} = Session.change_queued_input(session, id, {index, 1}, :remove)
       end
@@ -1010,5 +993,46 @@ defmodule MingaAgent.SessionQueueTest do
     end
   end
 
-  # ── Stable message IDs ───────────────────────────────────────────────────
+  @spec restore_queue(Path.t(), MingaAgent.ArtifactStores.Runtime.t(), [String.t()]) ::
+          {pid(), String.t()}
+  defp restore_queue(dir, runtime, messages) do
+    model = "test-model"
+
+    session =
+      start_test_session(
+        provider: SessionSlowMockProvider,
+        model_name: model,
+        persist?: true,
+        session_store_dir: dir,
+        artifact_runtime: runtime,
+        start_job_owner?: false
+      )
+
+    id = Session.session_id(session)
+    {:ok, active} = TurnExecution.begin_turn(TurnExecution.new())
+
+    queued =
+      Enum.reduce(messages, active, fn text, execution ->
+        {:queued, next} = TurnExecution.admit_prompt(execution, :follow_up, text)
+        next
+      end)
+
+    assert :ok =
+             SessionStore.save(
+               %{
+                 id: id,
+                 timestamp: "2026-01-01T00:00:00Z",
+                 model_name: model,
+                 messages: [],
+                 usage: TurnUsage.new(),
+                 continuation: Continuation.new(),
+                 pending_inputs: TurnExecution.pending_inputs(queued)
+               },
+               dir,
+               artifact_runtime: runtime
+             )
+
+    assert :ok = Session.load_session(session, id)
+    {session, id}
+  end
 end

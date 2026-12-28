@@ -852,7 +852,6 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
   test "pending_submit? clears on blur or model picker and never auto-sends underneath an open modal",
        ctx do
-    test_pid = self()
     {_credentials_path, terminate_shared} = setup_clean_shared_discovery()
     on_exit(terminate_shared)
 
@@ -887,16 +886,11 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     editor =
       open_home(ctx,
         events_registry: Minga.Events.default_registry(),
-        agent_provider_module: MingaAgent.Providers.Native,
-        agent_provider_opts: [
-          config: %MingaAgent.Config{tool_approval: :none},
-          max_retries: 0,
-          llm_client: fn model, _messages, _opts ->
-            send(test_pid, {:unexpected_auto_send, model.id})
-            stream_text_reply("Unexpected")
-          end
-        ]
+        agent_session_manager: self()
       )
+
+    editor_pid = editor.editor
+    observer = HandledObserver.observe(editor_pid)
 
     try do
       send(
@@ -945,9 +939,14 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       :sys.resume(discovery_pid)
     end
 
-    Minga.Events.subscribe(:agent_shared_model_discovery_changed)
     :ok = MingaAgent.ModelDiscovery.register(self(), nil, [])
     assert {:ok, _candidates, _notice, _token} = MingaAgent.ModelDiscovery.await_shared()
+
+    assert_receive {:handled, ^editor_pid,
+                    {:minga_event, :agent_shared_model_discovery_changed, %{}},
+                    %{workspace: %{launchpad: %{readiness_cache: %{discovery_loading?: false}}}}}
+
+    HandledObserver.unobserve(editor_pid, observer)
 
     # Even if pending_submit? is set while a modal is open, resume_pending_submit does not fire.
     modal_state =
@@ -961,7 +960,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     assert modal_state.conversations == %{}
     assert modal_state.workspace.launchpad.composer_text == "Draft cancelled by picker"
     assert editor_state(editor).conversations == %{}
-    refute_receive {:unexpected_auto_send, _}
+    refute_received {:"$gen_call", _from, {:start_session, _opts}}
   end
 
   @tag :state_only
@@ -3619,10 +3618,14 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
         %{id: "new-model", name: "New Model"}
       ])
 
-    release_home_start(request)
+    assert {:ok, _session_id, session} = release_home_start(request)
 
+    # The manager returns a Session before provider startup finishes. The visible
+    # startup refusal fences that work; there must be no provider to receive the draft.
     assert_home_start_refused(editor, draft, "old-model was removed from External Race Catalog")
-    refute_receive {:scripted_provider_prompt, _, _}, 100
+    assert :error = Session.status(session)
+    assert Session.get_provider(session) == nil
+    refute_received {:scripted_provider_prompt, _, _}
   end
 
   test "contributed route model removed after selection drops Home readiness, retains draft on Submit, and opens picker",
@@ -4443,9 +4446,14 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     start_supervised!({Minga.Events, name: events})
     start_supervised!({MingaAgent.InferenceRouteRegistry, name: registry, events: events})
 
+    model_id = "stream-model"
+
+    {:ok, script} =
+      MingaAgent.Test.FixtureInferenceRoute.script(model_id, [{:error, :unexpected_stream}])
+
     original_model =
       MingaAgent.Test.FixtureInferenceRoute.model(
-        id: "stream-model",
+        id: model_id,
         display_name: "Stream Boundary Model",
         context_window: 128_000,
         reasoning_levels: ["off"]
@@ -4453,7 +4461,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     changed_model =
       MingaAgent.Test.FixtureInferenceRoute.model(
-        id: "stream-model",
+        id: model_id,
         display_name: "Stream Boundary Model",
         context_window: 16_000,
         reasoning_levels: ["off"]
@@ -4576,7 +4584,9 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
         agent_error =~ "declaration changed"
     end)
 
-    refute_receive {:fixture_route_request, _, _}, 100
+    # Read from the same Agent that reports requests, so any request it processed before Native's refusal is visible.
+    :ok = Agent.get(script, fn _ -> :ok end)
+    refute_received {:fixture_route_request, ^model_id, _}
   end
 
   test "stream-boundary contributed validation rejects a same-declaration :unknown route replacement during prompt preparation",
@@ -4595,7 +4605,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       end
 
       @impl true
-      def stream(_req), do: {:error, :unexpected_stream}
+      defdelegate stream(request), to: MingaAgent.Test.FixtureInferenceRoute
 
       @impl true
       def classify_error(_err), do: {:provider_error, "unused"}
@@ -4606,9 +4616,14 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     start_supervised!({Minga.Events, name: events})
     start_supervised!({MingaAgent.InferenceRouteRegistry, name: registry, events: events})
 
+    model_id = "stream-unknown-model"
+
+    {:ok, script} =
+      MingaAgent.Test.FixtureInferenceRoute.script(model_id, [{:error, :unexpected_stream}])
+
     original_model =
       MingaAgent.Test.FixtureInferenceRoute.model(
-        id: "stream-unknown-model",
+        id: model_id,
         display_name: "Stream Unknown Model",
         context_window: 128_000,
         reasoning_levels: ["off"]
@@ -4724,7 +4739,8 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
         agent_error =~ "has not confirmed its account yet"
     end)
 
-    refute_receive {:fixture_route_request, _, _}, 100
+    :ok = Agent.get(script, fn _ -> :ok end)
+    refute_received {:fixture_route_request, ^model_id, _}
   end
 
   test "cold Home with agent_catalog_preload: false and stored Native credentials triggers discovery on demand from selector and Send",
@@ -4930,6 +4946,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     assert {:reply, reply} = :gen_server.wait_response(request, Call.timeout())
 
     GenServer.reply(from, reply)
+    reply
   end
 
   defp assert_home_start_refused(editor, draft, reason) do

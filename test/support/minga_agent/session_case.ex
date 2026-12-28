@@ -4,24 +4,45 @@ defmodule Minga.Test.SessionCase do
   use ExUnit.CaseTemplate
 
   alias Minga.Test.Call
+  alias Minga.Test.TempDir
   alias MingaAgent.ArtifactRuntimeCase
+  alias MingaAgent.EventLog
+  alias MingaAgent.Test.NullEventLogBackend
 
   @provider_startup_timeout 30_000
   @artifact_runtime_key {__MODULE__, :artifact_runtime}
+  @journal_key {__MODULE__, :journal}
 
   setup_all context do
     # Native stream fixtures and cost calculation use the real catalog before tool events arrive.
     # Load it before tests start their event deadlines.
     if LLMDB.epoch() == 0, do: assert([_ | _] = LLMDB.models())
 
+    # Keep the real admission queue without routing unrelated tests through the application's SQLite writer.
+    journal =
+      start_supervised!(
+        {EventLog,
+         name: nil,
+         db_dir: TempDir.create!(),
+         health_check: :none,
+         retention_sweep?: false,
+         store_backend: NullEventLogBackend},
+        id: {__MODULE__, :default_journal}
+      )
+
+    fixtures = %{session_case_journal: journal}
+
     if context[:share_session_artifacts] do
-      %{shared_session_artifacts: ArtifactRuntimeCase.start_temporary_artifact_runtime()}
+      runtime = ArtifactRuntimeCase.start_temporary_artifact_runtime()
+      Map.put(fixtures, :shared_session_artifacts, runtime)
     else
-      :ok
+      fixtures
     end
   end
 
-  setup context do
+  setup %{session_case_journal: journal} = context do
+    Process.put(@journal_key, journal)
+
     if runtime = context[:shared_session_artifacts],
       do: Process.put(@artifact_runtime_key, runtime)
 
@@ -75,6 +96,13 @@ defmodule Minga.Test.SessionCase do
       opts
       |> Keyword.put_new(:persist?, false)
       |> Keyword.put_new(:recover_interrupted_work?, false)
+
+    # A caller that verifies journal persistence supplies its own real writer.
+    opts =
+      case Process.get(@journal_key) do
+        nil -> opts
+        journal -> Keyword.put_new(opts, :event_log_server, journal)
+      end
 
     # A session keeps images and tool output in an artifact store; the application-wide one admits a fixed number of records.
     opts =

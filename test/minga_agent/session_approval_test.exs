@@ -1,8 +1,7 @@
 defmodule MingaAgent.SessionApprovalTest do
   use Minga.Test.SessionCase, async: true
 
-  # Allow aggregate durable-call completion time; this test asserts trust, not latency.
-  @durable_workflow_timeout 30_000
+  alias MingaAgent.Test.ModelSelectionFixture
   alias MingaAgent.ToolApproval.Public
   alias MingaAgent.ToolApproval.Target
 
@@ -483,27 +482,10 @@ defmodule MingaAgent.SessionApprovalTest do
       test_pid = self()
       File.write!(Path.join(dir, "test.txt"), "file contents")
       call_count = :counters.new(1, [:atomics])
-      oauth_path = Path.join(dir, "credentials/oauth.json")
-
-      assert :ok =
-               MingaAgent.OAuth.write_oauth_file(
-                 %{
-                   access: "fixture-access",
-                   refresh: "fixture-refresh",
-                   account_id: "fixture-account",
-                   expires: System.system_time(:millisecond) + 3_600_000
-                 },
-                 oauth_path
-               )
-
-      credential_opts = [
-        config_dir: Path.join(dir, "credentials"),
-        env: %{},
-        oauth_path: oauth_path
-      ]
+      credential_opts = ModelSelectionFixture.oauth_fixture_opts(dir)
 
       resolver_opts =
-        MingaAgent.Test.ModelSelectionFixture.resolver_opts(model_id: "gpt-6.1-sol")
+        ModelSelectionFixture.resolver_opts(model_id: "gpt-6.1-sol")
         |> Keyword.delete(:credential_snapshot)
 
       events = :"queued_turn_approval_#{System.unique_integer([:positive])}"
@@ -514,30 +496,6 @@ defmodule MingaAgent.SessionApprovalTest do
 
       assert {:ok, :all} = Minga.Config.Options.set(options, :agent_tool_approval, :all)
 
-      # Effect admission must not wait behind unrelated sessions' durable journal writes.
-      event_log =
-        start_supervised!(
-          {MingaAgent.EventLog,
-           name: nil,
-           db_dir: Path.join(dir, "events"),
-           retention_sweep?: false,
-           health_check: :none}
-        )
-
-      # Durable checkpoints must not queue behind unrelated sessions' artifact quota work.
-      artifact_suffix = System.unique_integer([:positive])
-
-      artifact_opts = [
-        name: nil,
-        root: Path.join(dir, "artifacts"),
-        quota: Module.concat(__MODULE__, "QueuedTurnArtifactQuota#{artifact_suffix}"),
-        registry: Module.concat(__MODULE__, "QueuedTurnArtifactRegistry#{artifact_suffix}"),
-        store_supervisor: Module.concat(__MODULE__, "QueuedTurnArtifactStores#{artifact_suffix}")
-      ]
-
-      start_supervised!({MingaAgent.ArtifactSupervisor, artifact_opts})
-      {:ok, artifact_runtime} = MingaAgent.ArtifactSupervisor.runtime(artifact_opts)
-
       client = fn _model, messages, opts ->
         with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, opts) do
           count = :counters.get(call_count, 1)
@@ -546,6 +504,15 @@ defmodule MingaAgent.SessionApprovalTest do
           chunks =
             case count do
               0 ->
+                send(test_pid, {:first_turn_request, self()})
+
+                receive do
+                  :finish_first_turn -> :ok
+                after
+                  Application.fetch_env!(:ex_unit, :assert_receive_timeout) ->
+                    raise "the test did not release the first provider request"
+                end
+
                 [
                   ReqLLM.StreamChunk.tool_call("read_file", %{"path" => "test.txt"}, %{
                     id: "tc_1",
@@ -561,6 +528,9 @@ defmodule MingaAgent.SessionApprovalTest do
                 ]
 
               2 ->
+                prompt = messages |> Enum.reverse() |> Enum.find(&(&1.role == :user))
+                send(test_pid, {:queued_turn_request, prompt})
+
                 [
                   ReqLLM.StreamChunk.tool_call("read_file", %{"path" => "test.txt"}, %{
                     id: "tc_2",
@@ -576,20 +546,7 @@ defmodule MingaAgent.SessionApprovalTest do
                 ]
             end
 
-          # Observe consumption in Native, not construction of the mocked StreamResponse.
-          stream =
-            Stream.transform(
-              chunks,
-              fn -> count end,
-              fn chunk, call -> {[chunk], call} end,
-              fn call ->
-                send(test_pid, {:queued_response_stream_exhausted, call})
-                {[], call}
-              end,
-              fn _call -> :ok end
-            )
-
-          build_stream_response(stream)
+          build_stream_response(chunks)
         end
       end
 
@@ -598,11 +555,8 @@ defmodule MingaAgent.SessionApprovalTest do
       session =
         start_test_session(
           provider: Native,
-          persist?: true,
-          session_store_dir: Path.join(dir, "sessions"),
+          start_job_owner?: false,
           options_server: options,
-          event_log_server: event_log,
-          artifact_runtime: artifact_runtime,
           credentials_snapshot_fn: fn -> MingaAgent.Credentials.snapshot(credential_opts) end,
           provider_opts: [
             model: "openai:gpt-6.1-sol",
@@ -619,54 +573,44 @@ defmodule MingaAgent.SessionApprovalTest do
 
       assert :ok = Session.set_tool_trust(session, "read_file", :turn)
       assert :ok = Session.send_prompt(session, "Read test.txt")
+      assert_receive {:first_turn_request, worker}
+      assert %{active_request_id: first_request} = Session.metadata(session)
+      assert is_binary(first_request)
       assert {:queued, :follow_up} = Session.queue_follow_up(session, "next turn")
+      send(worker, :finish_first_turn)
 
-      receive do
-        {:agent_event, ^session, {:tool_auto_approved, "tc_1", "read_file", :turn}} ->
-          :ok
+      assert_receive {:agent_event, ^session, {:tool_auto_approved, "tc_1", "read_file", :turn}}
+      assert_receive {:agent_event, ^session, :turn_completed}
 
-        {:agent_event, ^session, {:error, message}} ->
-          flunk("first turn failed before its trusted tool: #{message}")
-      after
-        @durable_workflow_timeout ->
-          flunk("first turn did not auto-approve read_file through turn trust")
-      end
+      assert_receive {:queued_turn_request,
+                      %ReqLLM.Message{content: [%ReqLLM.Message.ContentPart{text: "next turn"}]}}
 
-      await_queued_turn_boundary(session, 1, "first turn")
+      assert_receive {:agent_event, ^session,
+                      {:approval_pending,
+                       %Public{
+                         target: %Target{tool_call_id: "tc_2", request_id: next_request} = target,
+                         name: "read_file",
+                         args: %{"path" => "test.txt"}
+                       }}}
 
       refute_received {:agent_event, ^session, {:tool_auto_approved, "tc_2", "read_file", _scope}}
-
-      target =
-        receive do
-          {:agent_event, ^session,
-           {:approval_pending,
-            %Public{target: %Target{tool_call_id: "tc_2"} = target, name: "read_file"}}} ->
-            target
-
-          {:agent_event, ^session, {:tool_auto_approved, "tc_2", "read_file", scope}} ->
-            flunk("queued turn reused #{inspect(scope)} trust instead of requesting approval")
-
-          {:agent_event, ^session, {:error, message}} ->
-            flunk("queued turn failed before approval: #{message}")
-        after
-          @durable_workflow_timeout -> flunk("queued turn did not request approval for tc_2")
-        end
-
+      refute next_request == first_request
+      assert %{active_request_id: ^next_request} = Session.metadata(session)
       assert Session.list_tool_trust(session) == %{}
 
       assert :ok = Session.respond_to_approval(session, target, :approve)
-
-      await_queued_turn_boundary(session, 3, "approved follow-up")
-
+      assert_receive {:agent_event, ^session, :turn_completed}
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
       assert Session.status(session) == :idle
 
       results =
-        for {:tool_call, %{name: "read_file", status: :complete, result: result}} <-
+        for {:tool_call, %{id: id, name: "read_file", status: :complete, result: result}} <-
               Session.messages(session),
-            do: result
+            do: {id, result}
 
-      assert length(results) == 2
-      assert Enum.all?(results, &String.contains?(&1, "file contents"))
+      assert [{"tc_1", first}, {"tc_2", second}] = results
+      assert first =~ "file contents"
+      assert second =~ "file contents"
     end
 
     test "turn trust clears on errors" do
@@ -915,45 +859,5 @@ defmodule MingaAgent.SessionApprovalTest do
     Process.exit(Session.get_provider(session), :kill)
     assert_receive {:agent_event, ^session, {:status_changed, :error}}
     :ok
-  end
-
-  @spec await_queued_turn_boundary(GenServer.server(), non_neg_integer(), String.t()) ::
-          non_neg_integer()
-  defp await_queued_turn_boundary(session, response_call, phase) do
-    receive do
-      {:queued_response_stream_exhausted, ^response_call} ->
-        :ok
-
-      {:agent_event, ^session, {:tool_auto_approved, "tc_2", "read_file", scope}} ->
-        flunk("#{phase}: queued turn unexpectedly reused #{inspect(scope)} trust")
-
-      {:agent_event, ^session, {:error, message}} ->
-        flunk("#{phase} failed before its response stream was exhausted: #{message}")
-
-      {:agent_event, ^session, {:status_changed, :error}} ->
-        flunk("#{phase} entered error before its response stream was exhausted")
-    after
-      @durable_workflow_timeout -> flunk("#{phase} response stream was not exhausted")
-    end
-
-    receive do
-      {:agent_event, ^session, {:resumable_boundary, revision}} ->
-        revision
-
-      {:agent_event, ^session, {:tool_auto_approved, "tc_2", "read_file", scope}} ->
-        flunk("#{phase}: queued turn unexpectedly reused #{inspect(scope)} trust")
-
-      {:agent_event, ^session, {:error, message}} ->
-        flunk("#{phase} failed before durable completion: #{message}")
-
-      {:agent_event, ^session, {:status_changed, :error}} ->
-        flunk("#{phase} entered error before durable completion")
-    after
-      @durable_workflow_timeout ->
-        flunk(
-          "#{phase} did not publish a durable boundary; mailbox: " <>
-            inspect(Process.info(self(), :messages), limit: :infinity)
-        )
-    end
   end
 end
