@@ -24,6 +24,7 @@ defmodule MingaEditor.PickerUITest do
   alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.State.ModalOverlay.Picker, as: PickerPayload
   alias MingaEditor.State.Picker, as: PickerState
+  alias MingaEditor.State.Picker.ActivationOffer
   alias MingaEditor.State.Tab
   alias MingaEditor.State.TabBar
   alias MingaEditor.State.Windows
@@ -830,6 +831,42 @@ defmodule MingaEditor.PickerUITest do
   end
 
   describe "semantic picker activation" do
+    test "original activation IDs follow retained items through repeated refreshes" do
+      first = %Item{id: {:reference, "Minga.API.content/0"}, label: "Minga.API.content/0"}
+      second = %Item{id: {:reference, "Minga.API.content/1"}, label: "Minga.API.content/1"}
+
+      state =
+        TestHelpers.base_state(content: "initial")
+        |> picker_state_for_source(NoBulkActionsSource, [first, second])
+
+      {:picker, %{picker_ui: %{activation_offer: offer}}} = state.shell_runtime.state.modal
+
+      assert [{first_id, 0, ^first}, {second_id, 1, ^second}] =
+               ActivationOffer.offered_items(offer)
+
+      updated_second = %{second | description: "Updated Help description"}
+
+      refreshes = [{[updated_second, first], 1, 0}, {[first, updated_second], 0, 1}]
+
+      Enum.reduce(refreshes, state, fn {items, first_index, second_index}, state ->
+        refreshed =
+          state
+          |> PickerUI.update_picker(&PickerState.put_context(&1, %{items: items}))
+          |> PickerUI.refresh_items()
+
+        {:picker, %{picker_ui: %{activation_offer: updated}}} =
+          refreshed.shell_runtime.state.modal
+
+        assert {:ok, ^first_index, ^first} =
+                 ActivationOffer.resolve_item(updated, offer.generation, first_id)
+
+        assert {:ok, ^second_index, ^updated_second} =
+                 ActivationOffer.resolve_item(updated, offer.generation, second_id)
+
+        refreshed
+      end)
+    end
+
     test "command palette dispatch executes the exact nonselected command" do
       first = %Item{id: :new_tab, label: "New tab"}
       second = %Item{id: :split_vertical, label: "Split window vertically"}

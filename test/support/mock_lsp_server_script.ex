@@ -256,6 +256,15 @@ defmodule Minga.Test.MockLSPServer.Script do
     System.halt(17)
   end
 
+  defp handle_message(%{
+         "method" => "mock/recentEvents",
+         "id" => id,
+         "params" => %{"limit" => limit}
+       }) do
+    events = Process.get(:transcript, []) |> Enum.take(limit) |> Enum.reverse()
+    send_response(id, events)
+  end
+
   defp handle_message(%{"method" => "mock/transcript", "id" => id} = request) do
     documents = Process.get(:documents, %{})
     events = Process.get(:transcript, [])
