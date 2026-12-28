@@ -101,7 +101,7 @@ defmodule MingaEditor.UI.Picker.FileSourceProjectSwitchTest do
 
     {:picker, preview_payload} = picker_modal(preview_item)
 
-    preview_model =
+    preview_ctx =
       {:picker,
        %{
          preview_payload
@@ -112,9 +112,10 @@ defmodule MingaEditor.UI.Picker.FileSourceProjectSwitchTest do
              )
        }}
       |> build_preview_context(rerooted_state)
-      |> PickerBuilder.build()
 
-    assert %PickerModel{preview_lines: [[{"A:preview.txt", 0xCCCCCC, false}]]} = preview_model
+    preview_model = PickerBuilder.build(preview_ctx)
+    fg = preview_ctx.intent.frame.theme.editor.fg
+    assert %PickerModel{preview_lines: [[{"A:preview.txt", ^fg, false}]]} = preview_model
 
     for legacy_id <- ["preview.txt", Path.join(project_b, "preview.txt")] do
       legacy_preview_model =

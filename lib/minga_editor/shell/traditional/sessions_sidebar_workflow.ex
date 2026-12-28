@@ -186,18 +186,18 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     sidebar = state(editor)
 
     if sidebar.visible? and sidebar.catalog_version != {epoch, rev} do
-      {ver, idx} = current_snapshot_index(editor, opts)
+      {ver, bucket, idx} = current_snapshot_index(editor, opts)
       {offered_rows, offered_approvals} = offer_snapshot_from_index(idx)
 
       editor
-      |> update(&SessionsSidebar.publish_offer(&1, offered_rows, offered_approvals, ver))
+      |> update(&SessionsSidebar.publish_offer(&1, offered_rows, offered_approvals, ver, bucket))
       |> sync_registry_only()
     else
       editor
     end
   end
 
-  @doc "Rebinds the visible Sessions sidebar if ETS `SessionCatalog.version/1` moved past its pinned `catalog_version`."
+  @doc "Rebinds the visible Sessions sidebar if ETS `SessionCatalog.version/1` moved past its pinned `catalog_version` or the minute bucket rolled over."
   @spec rebind_if_catalog_stale(EditorState.t(), keyword()) :: EditorState.t()
   def rebind_if_catalog_stale(%EditorState{} = editor, opts \\ []) do
     sidebar = state(editor)
@@ -205,13 +205,18 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     if sidebar.visible? do
       dir = Keyword.get(opts, :config_dir)
       current_ver = SessionCatalog.version(dir)
+      current_bucket = offer_minute_bucket(editor, opts)
+      catalog_stale? = current_ver != nil and current_ver != sidebar.catalog_version
+      bucket_stale? = current_bucket != sidebar.offer_minute_bucket
 
-      if current_ver != nil and current_ver != sidebar.catalog_version do
-        {ver, idx} = current_snapshot_index(editor, opts)
+      if catalog_stale? or bucket_stale? do
+        {ver, bucket, idx} = current_snapshot_index(editor, opts)
         {offered_rows, offered_approvals} = offer_snapshot_from_index(idx)
 
         editor
-        |> update(&SessionsSidebar.publish_offer(&1, offered_rows, offered_approvals, ver))
+        |> update(
+          &SessionsSidebar.publish_offer(&1, offered_rows, offered_approvals, ver, bucket)
+        )
         |> sync_registry_only()
       else
         editor
@@ -232,11 +237,14 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       sidebar = state(editor)
 
       if sidebar.visible? do
-        {ver, idx} = current_snapshot_index(editor, opts)
+        {ver, bucket, idx} = current_snapshot_index(editor, opts)
         {offered_rows, offered_approvals} = offer_snapshot_from_index(idx)
 
         next =
-          update(editor, &SessionsSidebar.publish_offer(&1, offered_rows, offered_approvals, ver))
+          update(
+            editor,
+            &SessionsSidebar.publish_offer(&1, offered_rows, offered_approvals, ver, bucket)
+          )
 
         sync_registry_only(next)
       else
@@ -250,7 +258,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   def open(%EditorState{} = editor, opts \\ []) do
     editor = leave_text_entry(editor)
     current = state(editor)
-    now = Keyword.get_lazy(opts, :now, fn -> TaskWorkflow.task_time(editor) end)
+    bucket = offer_minute_bucket(editor, opts)
+    now = bucket * 60_000
 
     {catalog_version, saved} =
       if Keyword.has_key?(opts, :saved_sessions) do
@@ -286,7 +295,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
       sidebar
       |> SessionsSidebar.open(open_opts)
-      |> record_offer_from_index(idx, catalog_version)
+      |> record_offer_from_index(idx, catalog_version, bucket)
     end)
     |> sync_registry_only()
     |> Layout.invalidate()
@@ -1431,11 +1440,11 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   @spec refresh_after_conversation_change(EditorState.t(), keyword()) :: EditorState.t()
   def refresh_after_conversation_change(%EditorState{} = editor, opts \\ []) do
     if state(editor).visible? do
-      {ver, idx} = current_snapshot_index(editor, opts)
+      {ver, bucket, idx} = current_snapshot_index(editor, opts)
       {offered_rows, offered_approvals} = offer_snapshot_from_index(idx)
 
       editor
-      |> update(&SessionsSidebar.publish_offer(&1, offered_rows, offered_approvals, ver))
+      |> update(&SessionsSidebar.publish_offer(&1, offered_rows, offered_approvals, ver, bucket))
       |> sync_registry_only()
     else
       sync_registry_only(editor)
@@ -1568,16 +1577,24 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     end
   end
 
+  @spec offer_minute_bucket(EditorState.t(), keyword()) :: non_neg_integer()
+  defp offer_minute_bucket(editor, opts) do
+    now = Keyword.get_lazy(opts, :now, fn -> TaskWorkflow.task_time(editor) end)
+    max(div(now, 60_000), 0)
+  end
+
   @spec current_index(EditorState.t(), keyword()) :: SessionsSidebarBuilder.index()
   defp current_index(editor, opts) do
-    {_ver, idx} = current_snapshot_index(editor, opts)
+    {_ver, _bucket, idx} = current_snapshot_index(editor, opts)
     idx
   end
 
   @spec current_snapshot_index(EditorState.t(), keyword()) ::
-          {SessionCatalog.version() | nil | :unchanged, SessionsSidebarBuilder.index()}
+          {SessionCatalog.version() | nil | :unchanged, non_neg_integer(),
+           SessionsSidebarBuilder.index()}
   defp current_snapshot_index(editor, opts) do
-    now = Keyword.get_lazy(opts, :now, fn -> TaskWorkflow.task_time(editor) end)
+    bucket = offer_minute_bucket(editor, opts)
+    now = bucket * 60_000
 
     {ver, saved} =
       if Keyword.has_key?(opts, :saved_sessions) do
@@ -1586,7 +1603,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
         SessionCatalog.snapshot(Keyword.get(opts, :config_dir))
       end
 
-    {ver, SessionsSidebarBuilder.index(editor, state(editor), now, saved)}
+    {ver, bucket, SessionsSidebarBuilder.index(editor, state(editor), now, saved)}
   end
 
   @spec resolved_selected_key(SessionsSidebar.t(), SessionsSidebarBuilder.index()) ::
@@ -1623,8 +1640,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp sync_registry(%EditorState{} = editor, opts) do
     editor =
       if state(editor).visible? do
-        {ver, idx} = current_snapshot_index(editor, opts)
-        update(editor, &record_offer_from_index(&1, idx, ver))
+        {ver, bucket, idx} = current_snapshot_index(editor, opts)
+        update(editor, &record_offer_from_index(&1, idx, ver, bucket))
       else
         editor
       end
@@ -1691,11 +1708,19 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   @spec record_offer_from_index(
           SessionsSidebar.t(),
           SessionsSidebarBuilder.index(),
-          SessionCatalog.version() | nil | :unchanged
+          SessionCatalog.version() | nil | :unchanged,
+          non_neg_integer() | nil | :unchanged
         ) :: SessionsSidebar.t()
-  defp record_offer_from_index(%SessionsSidebar{} = sidebar, idx, catalog_version) do
+  defp record_offer_from_index(%SessionsSidebar{} = sidebar, idx, catalog_version, bucket) do
     {offered_rows, offered_approvals} = offer_snapshot_from_index(idx)
-    SessionsSidebar.record_offer(sidebar, offered_rows, offered_approvals, catalog_version)
+
+    SessionsSidebar.record_offer(
+      sidebar,
+      offered_rows,
+      offered_approvals,
+      catalog_version,
+      bucket
+    )
   end
 
   @spec offer_snapshot_from_index(SessionsSidebarBuilder.index()) ::

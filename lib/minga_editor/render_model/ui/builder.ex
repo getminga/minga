@@ -221,28 +221,109 @@ defmodule MingaEditor.RenderModel.UI.Builder do
           {[Minga.RenderModel.UI.StructuredList.t()], SurfaceCache.t()}
   defp build_structured_lists_cached(%Context{} = ctx, cache) do
     base = ctx.intent.frame.structured_lists || []
+    sessions_instance_id = SessionsSidebarBuilder.instance_id()
     {sessions_list, cache} = build_cached_sessions_sidebar(ctx, cache)
     sidebar_table = MingaEditor.Extension.Sidebar.table_for(ctx)
     active_left = MingaEditor.Extension.Sidebar.active_left(sidebar_table)
 
-    observatory =
-      if StructuredListBuilder.observatory_displayed?(sidebar_table) do
-        focused? = match?(%MingaEditor.Extension.Sidebar.Entry{focused?: true}, active_left)
+    {observatory, cache} = build_cached_observatory(ctx, cache, sidebar_table, active_left)
+    {edit_timeline, cache} = build_cached_edit_timeline(ctx, cache)
 
-        StructuredListBuilder.build_observatory(
-          ctx.intent.frame.shell_state,
-          focused?,
-          sidebar_table
-        )
-      else
-        Minga.RenderModel.UI.StructuredList.hidden(:observatory, :sidebar)
-      end
-
-    edit_timeline = StructuredListBuilder.build_edit_timeline(ctx)
-    extension_sidebars = StructuredListBuilder.build_extension_sidebars(ctx)
+    {extension_sidebars, cache} =
+      build_cached_extension_sidebars(cache, active_left, sessions_instance_id)
 
     lists = base ++ sessions_list ++ [observatory, edit_timeline | extension_sidebars]
     {lists, cache}
+  end
+
+  @spec build_cached_observatory(
+          Context.t(),
+          SurfaceCache.t(),
+          MingaEditor.Extension.Sidebar.table() | nil,
+          MingaEditor.Extension.Sidebar.entry() | nil
+        ) :: {Minga.RenderModel.UI.StructuredList.t(), SurfaceCache.t()}
+  defp build_cached_observatory(ctx, cache, sidebar_table, active_left) do
+    if StructuredListBuilder.observatory_displayed?(sidebar_table) do
+      focused? = match?(%MingaEditor.Extension.Sidebar.Entry{focused?: true}, active_left)
+      shell_state = ctx.intent.frame.shell_state
+      dep_key = StructuredListBuilder.observatory_dep_key(shell_state, focused?, sidebar_table)
+
+      with key when key != :hidden <- dep_key,
+           {:ok, model} <- SurfaceCache.fetch(cache, :observatory, key) do
+        {model, cache}
+      else
+        :hidden ->
+          {Minga.RenderModel.UI.StructuredList.hidden(:observatory, :sidebar),
+           SurfaceCache.evict(cache, :observatory)}
+
+        :miss ->
+          model =
+            StructuredListBuilder.build_observatory(shell_state, focused?, sidebar_table)
+            |> Map.put(:dep_key, dep_key)
+
+          {model, SurfaceCache.put(cache, :observatory, dep_key, model)}
+      end
+    else
+      {Minga.RenderModel.UI.StructuredList.hidden(:observatory, :sidebar),
+       SurfaceCache.evict(cache, :observatory)}
+    end
+  end
+
+  @spec build_cached_edit_timeline(Context.t(), SurfaceCache.t()) ::
+          {Minga.RenderModel.UI.StructuredList.t(), SurfaceCache.t()}
+  defp build_cached_edit_timeline(ctx, cache) do
+    dep_key = StructuredListBuilder.edit_timeline_dep_key(ctx)
+
+    with key when key != :hidden <- dep_key,
+         {:ok, model} <- SurfaceCache.fetch(cache, :edit_timeline, key) do
+      {model, cache}
+    else
+      :hidden ->
+        {Minga.RenderModel.UI.StructuredList.hidden(:edit_timeline, :strip),
+         SurfaceCache.evict(cache, :edit_timeline)}
+
+      :miss ->
+        model = ctx |> StructuredListBuilder.build_edit_timeline() |> Map.put(:dep_key, dep_key)
+        {model, SurfaceCache.put(cache, :edit_timeline, dep_key, model)}
+    end
+  end
+
+  @spec build_cached_extension_sidebars(
+          SurfaceCache.t(),
+          MingaEditor.Extension.Sidebar.entry() | nil,
+          non_neg_integer()
+        ) :: {[Minga.RenderModel.UI.StructuredList.t()], SurfaceCache.t()}
+  defp build_cached_extension_sidebars(cache, active_left, sessions_instance_id) do
+    case active_left do
+      %MingaEditor.Extension.Sidebar.Entry{id: id} = active
+      when id not in ["file_tree", "git_status", "observatory", "sessions"] ->
+        instance_id = Minga.RenderModel.UI.StructuredList.extension_sidebar_instance_id(id)
+        cache_key = {:extension_sidebar, instance_id}
+        dep_key = StructuredListBuilder.extension_sidebar_dep_key(active)
+        cache = evict_inactive_extension_sidebars(cache, [sessions_instance_id, instance_id])
+
+        case SurfaceCache.fetch(cache, cache_key, dep_key) do
+          {:ok, model} ->
+            {[model], cache}
+
+          :miss ->
+            model =
+              active
+              |> StructuredListBuilder.build_extension_sidebar()
+              |> Map.put(:dep_key, dep_key)
+
+            {[model], SurfaceCache.put(cache, cache_key, dep_key, model)}
+        end
+
+      _other ->
+        {[], evict_inactive_extension_sidebars(cache, [sessions_instance_id])}
+    end
+  end
+
+  @spec evict_inactive_extension_sidebars(SurfaceCache.t(), [non_neg_integer()]) ::
+          SurfaceCache.t()
+  defp evict_inactive_extension_sidebars(cache, keep_instance_ids) do
+    SurfaceCache.evict_absent_tagged(cache, :extension_sidebar, MapSet.new(keep_instance_ids))
   end
 
   @spec build_cached_sessions_sidebar(Context.t(), SurfaceCache.t()) ::

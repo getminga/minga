@@ -808,4 +808,145 @@ defmodule MingaEditor.Renderer.Category2RevisionGatingTest do
       assert EmptyStateBuilder.dep_key(ctx_for.(%{lp0 | waiting: MapSet.new(["/proj"])})) != k0
     end
   end
+
+  describe "PR #6405 review blocker regression tests" do
+    test "SessionsSidebar rendered row ID matches active offer even when now is not minute-aligned, and rollover publishes new offer" do
+      base_now = 86_415_000
+      recent_at = 86_400_000
+      old_at = 0
+
+      saved = [
+        %{
+          id: "recent",
+          title: "Recent",
+          project_path: "/p",
+          last_message_at: recent_at,
+          turn_count: 1
+        },
+        %{id: "old", title: "Old", project_path: "/p", last_message_at: old_at, turn_count: 1}
+      ]
+
+      state = TestHelpers.base_state(port_manager: nil)
+      state = SessionsSidebarWorkflow.open(state, saved_sessions: saved, now: base_now)
+      %TraditionalState{} = shell = state.shell_runtime.state
+      sidebar = TraditionalState.sessions_sidebar(shell)
+      assert sidebar.offer_minute_bucket == div(base_now, 60_000)
+
+      input = Input.from_editor_state(state)
+      slice = input.intent.frame.sessions_sidebar_slice
+      assert slice.minute_bucket == sidebar.offer_minute_bucket
+
+      rendered = SessionsSidebarBuilder.build_from_slice(slice, saved_sessions: saved)
+      old_row = Enum.find(rendered.rows, &(&1.title == "Old"))
+      assert old_row != nil
+      assert Map.fetch!(sidebar.offered_rows, old_row.id) == "session:old"
+
+      # Crossing into the next minute updates offer_minute_bucket and keeps rendered IDs aligned with the offer.
+      next_now = base_now + 60_000
+
+      rebound =
+        SessionsSidebarWorkflow.rebind_if_catalog_stale(state,
+          saved_sessions: saved,
+          now: next_now
+        )
+
+      %TraditionalState{} = rebound_shell = rebound.shell_runtime.state
+      rebound_sidebar = TraditionalState.sessions_sidebar(rebound_shell)
+      assert rebound_sidebar.offer_minute_bucket == div(next_now, 60_000)
+    end
+
+    @tag :tmp_dir
+    test "FileSource opened from a conversation still schedules async GUI disk preview", %{
+      tmp_dir: dir
+    } do
+      file = Path.join(dir, "hello.txt")
+      File.write!(file, "preview body")
+      {:ok, root} = Minga.Project.Root.directory(dir)
+      {:ok, candidate} = MingaEditor.UI.Picker.ProjectFileCandidate.new(root, "hello.txt")
+
+      item = %MingaEditor.UI.Picker.Item{
+        id: candidate,
+        label: "hello.txt",
+        meta: %{conversation_origin: :active_chat}
+      }
+
+      picker = %MingaEditor.UI.Picker{
+        title: "Find file",
+        items: [item],
+        filtered: [item],
+        selected: 0
+      }
+
+      ps = %MingaEditor.State.Picker{
+        picker: picker,
+        source: MingaEditor.UI.Picker.FileSource,
+        load_status: :ready
+      }
+
+      task_sup = start_supervised!(Task.Supervisor)
+      scheduler = start_supervised!({MingaEditor.EffectScheduler, task_supervisor: task_sup})
+      :ok = MingaEditor.EffectScheduler.attach(scheduler, self())
+      state = TestHelpers.base_state(port_manager: nil)
+      state = %{state | effect_scheduler: scheduler}
+      %TraditionalState{} = shell = state.shell_runtime.state
+
+      shell =
+        TraditionalState.open_modal(
+          shell,
+          {:picker, %MingaEditor.State.ModalOverlay.Picker{picker_ui: ps}},
+          nil
+        )
+
+      state = %{state | shell_runtime: %{state.shell_runtime | state: shell}}
+
+      updated = MingaEditor.PickerUI.handle_key(state, ?j, 2)
+      %TraditionalState{modal: {:picker, payload}} = updated.shell_runtime.state
+      assert match?({:pending, _ref, ^candidate}, payload.picker_ui.file_preview)
+    end
+
+    test "UI.Builder.build_ui_cached/3 reuses memoized Observatory, EditTimeline, and extension sidebars across unchanged edits" do
+      state = TestHelpers.base_state(port_manager: nil)
+      %TraditionalState{} = shell = state.shell_runtime.state
+
+      snap = %Minga.SystemObserver.ProcessSnapshot{
+        memory: 4096,
+        message_queue_len: 0,
+        reductions: 100
+      }
+
+      tree = %Minga.SystemObserver.TreeNode{
+        pid: self(),
+        snapshot: snap,
+        children: [],
+        depth: 0
+      }
+
+      obs_data = %MingaEditor.Observatory.Data{
+        visible: true,
+        tree: tree,
+        samples: [],
+        offer_id: 7
+      }
+
+      obs = %MingaEditor.Shell.Traditional.Observatory{visible: true, data: obs_data, offer_id: 7}
+      shell = %{shell | sidebars: %{shell.sidebars | observatory: obs}}
+      state = %{state | shell_runtime: %{state.shell_runtime | state: shell}}
+
+      input = Input.from_editor_state(state)
+      ctx1 = MingaEditor.Frontend.Emit.Context.from_input(input)
+      {ui1, cache1} = MingaEditor.RenderModel.UI.Builder.build_ui_cached(ctx1, nil, nil)
+
+      obs1 = Enum.find(ui1.structured_lists, &(&1.surface_id == :observatory))
+      assert obs1 != nil
+      assert obs1.dep_key != nil
+      assert obs1.rows != []
+
+      ctx2 = %{ctx1 | surface_cache: cache1}
+      {ui2, cache2} = MingaEditor.RenderModel.UI.Builder.build_ui_cached(ctx2, nil, nil)
+      obs2 = Enum.find(ui2.structured_lists, &(&1.surface_id == :observatory))
+
+      assert cache2 == cache1
+      assert obs1 === obs2
+    end
+  end
 end

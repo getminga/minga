@@ -19,6 +19,7 @@ defmodule MingaEditor.State.SessionsSidebar do
           offer: non_neg_integer(),
           offer_seq: non_neg_integer(),
           catalog_version: MingaAgent.SessionCatalog.version() | nil,
+          offer_minute_bucket: non_neg_integer() | nil,
           scope: scope(),
           project_scope: project_scope(),
           filter_open?: boolean(),
@@ -49,6 +50,7 @@ defmodule MingaEditor.State.SessionsSidebar do
             offer: 0,
             offer_seq: 0,
             catalog_version: nil,
+            offer_minute_bucket: nil,
             scope: :all,
             project_scope: :current,
             filter_open?: false,
@@ -400,46 +402,81 @@ defmodule MingaEditor.State.SessionsSidebar do
     {%{state | row_ids: row_ids, next_row_id: next_id}, row_ids}
   end
 
-  @doc "Records the exact row-key, approval-target, and optional `catalog_version` snapshot bound to the current offer."
+  @doc "Records the exact row-key, approval-target, optional `catalog_version`, and optional `offer_minute_bucket` snapshot bound to the current offer."
   @spec record_offer(
           t(),
           %{pos_integer() => String.t()},
           %{pos_integer() => {pid(), MingaAgent.ToolApproval.Target.t(), non_neg_integer()}},
-          MingaAgent.SessionCatalog.version() | nil | :unchanged
+          MingaAgent.SessionCatalog.version() | nil | :unchanged,
+          non_neg_integer() | nil | :unchanged
         ) :: t()
-  def record_offer(state, offered_rows, offered_approvals, catalog_version \\ :unchanged)
+  def record_offer(
+        state,
+        offered_rows,
+        offered_approvals,
+        catalog_version \\ :unchanged,
+        offer_minute_bucket \\ :unchanged
+      )
 
-  def record_offer(%__MODULE__{} = state, offered_rows, offered_approvals, :unchanged)
-      when is_map(offered_rows) and is_map(offered_approvals) do
-    %{state | offered_rows: offered_rows, offered_approvals: offered_approvals}
-  end
-
-  def record_offer(%__MODULE__{} = state, offered_rows, offered_approvals, catalog_version)
-      when is_map(offered_rows) and is_map(offered_approvals) do
-    %{
-      state
-      | offered_rows: offered_rows,
-        offered_approvals: offered_approvals,
-        catalog_version: catalog_version
-    }
-  end
-
-  @doc "Updates the offered row/approval snapshot (and optional `catalog_version`) and bumps the monotonic offer when rows or approvals change."
-  @spec publish_offer(
-          t(),
-          %{pos_integer() => String.t()},
-          %{pos_integer() => {pid(), MingaAgent.ToolApproval.Target.t(), non_neg_integer()}},
-          MingaAgent.SessionCatalog.version() | nil | :unchanged
-        ) :: t()
-  def publish_offer(state, offered_rows, offered_approvals, catalog_version \\ :unchanged)
-
-  def publish_offer(%__MODULE__{} = state, offered_rows, offered_approvals, catalog_version)
+  def record_offer(
+        %__MODULE__{} = state,
+        offered_rows,
+        offered_approvals,
+        catalog_version,
+        offer_minute_bucket
+      )
       when is_map(offered_rows) and is_map(offered_approvals) do
     next_version =
       if catalog_version == :unchanged, do: state.catalog_version, else: catalog_version
 
+    next_bucket =
+      if offer_minute_bucket == :unchanged,
+        do: state.offer_minute_bucket,
+        else: offer_minute_bucket
+
+    %{
+      state
+      | offered_rows: offered_rows,
+        offered_approvals: offered_approvals,
+        catalog_version: next_version,
+        offer_minute_bucket: next_bucket
+    }
+  end
+
+  @doc "Updates the offered row/approval snapshot (and optional `catalog_version` and `offer_minute_bucket`) and bumps the monotonic offer when rows or approvals change."
+  @spec publish_offer(
+          t(),
+          %{pos_integer() => String.t()},
+          %{pos_integer() => {pid(), MingaAgent.ToolApproval.Target.t(), non_neg_integer()}},
+          MingaAgent.SessionCatalog.version() | nil | :unchanged,
+          non_neg_integer() | nil | :unchanged
+        ) :: t()
+  def publish_offer(
+        state,
+        offered_rows,
+        offered_approvals,
+        catalog_version \\ :unchanged,
+        offer_minute_bucket \\ :unchanged
+      )
+
+  def publish_offer(
+        %__MODULE__{} = state,
+        offered_rows,
+        offered_approvals,
+        catalog_version,
+        offer_minute_bucket
+      )
+      when is_map(offered_rows) and is_map(offered_approvals) do
+    next_version =
+      if catalog_version == :unchanged, do: state.catalog_version, else: catalog_version
+
+    next_bucket =
+      if offer_minute_bucket == :unchanged,
+        do: state.offer_minute_bucket,
+        else: offer_minute_bucket
+
     if state.offered_rows == offered_rows and state.offered_approvals == offered_approvals do
-      %{state | catalog_version: next_version}
+      %{state | catalog_version: next_version, offer_minute_bucket: next_bucket}
     else
       {offer, offer_seq} = bump_if_visible(state)
 
@@ -449,7 +486,8 @@ defmodule MingaEditor.State.SessionsSidebar do
           offer_seq: offer_seq,
           offered_rows: offered_rows,
           offered_approvals: offered_approvals,
-          catalog_version: next_version
+          catalog_version: next_version,
+          offer_minute_bucket: next_bucket
       }
     end
   end

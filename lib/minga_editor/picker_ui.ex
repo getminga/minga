@@ -2820,44 +2820,52 @@ defmodule MingaEditor.PickerUI do
                modal:
                  {:picker,
                   %{
-                    picker_ui:
-                      %{
-                        picker: picker,
-                        source: source,
-                        callback_source: callback_source
-                      } = ps
+                    picker_ui: %{
+                      picker: picker,
+                      source: source,
+                      callback_source: callback_source
+                    }
                   }}
              }
            }
          } = state
        ) do
     # Next-step rows are actions, so moving onto one never runs it.
-    cond do
-      Picker.Source.live_preview?(source, callback_source) and
-          not Picker.offering_next_steps?(picker) ->
-        case Picker.selected_item(picker) do
-          nil ->
+    if Picker.offering_next_steps?(picker) do
+      state
+    else
+      selected = Picker.selected_item(picker)
+
+      state =
+        if Picker.Source.live_preview?(source, callback_source) and selected != nil do
+          state = %{
             state
+            | buffer_lifecycle: BufferLifecycle.expect_buffer(state.buffer_lifecycle, :preview)
+          }
 
-          item ->
-            state = %{
-              state
-              | buffer_lifecycle: BufferLifecycle.expect_buffer(state.buffer_lifecycle, :preview)
-            }
-
-            Source.on_select(source, item, state, callback_source)
+          Source.on_select(source, selected, state, callback_source)
+        else
+          state
         end
 
-      source != nil and Picker.Source.gui_preview?(source, callback_source) and
-          not Picker.offering_next_steps?(picker) ->
-        maybe_request_file_preview(state, ps, Picker.selected_item(picker))
-
-      true ->
+      if source != nil and Picker.Source.gui_preview?(source, callback_source) do
+        maybe_request_gui_preview(state, selected)
+      else
         state
+      end
     end
   end
 
   defp maybe_preview_selection(state), do: state
+
+  @spec maybe_request_gui_preview(state(), Item.t() | nil) :: state()
+  defp maybe_request_gui_preview(
+         %{shell_runtime: %{state: %{modal: {:picker, %PickerPayload{picker_ui: ps}}}}} = state,
+         selected
+       ),
+       do: maybe_request_file_preview(state, ps, selected)
+
+  defp maybe_request_gui_preview(state, _selected), do: state
 
   @spec maybe_request_file_preview(state(), PickerState.t(), Item.t() | nil) :: state()
   defp maybe_request_file_preview(state, %PickerState{file_preview: nil}, nil), do: state

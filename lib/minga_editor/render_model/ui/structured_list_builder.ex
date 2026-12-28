@@ -965,6 +965,21 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     end
   end
 
+  @doc "Returns a compact dependency key for the BEAM Observatory structured list, or `:hidden`."
+  @spec observatory_dep_key(term(), boolean(), Sidebar.table() | nil) :: term()
+  def observatory_dep_key(%TraditionalState{} = shell_state, focused?, sidebar_table) do
+    obs = TraditionalState.observatory(shell_state)
+
+    if ObservatoryState.visible?(obs) do
+      {:observatory, focused?, observatory_offer(obs, sidebar_table), obs.data,
+       obs.collapsed_pids, obs.selected_pid, obs.inspection, obs.phase}
+    else
+      :hidden
+    end
+  end
+
+  def observatory_dep_key(_shell_state, _focused?, _sidebar_table), do: :hidden
+
   @doc "Builds the BEAM Observatory structured list (`surface_id = :observatory`, `placement = :sidebar`)."
   @spec build_observatory(term(), boolean(), Sidebar.table() | nil) :: StructuredList.t()
   def build_observatory(shell_state, focused?, sidebar_table \\ nil)
@@ -1151,6 +1166,24 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
 
   def edit_timeline_visible?(_windows, _timeline), do: false
 
+  @doc "Returns a compact dependency key for the Edit Timeline structured list, or `:hidden`."
+  @spec edit_timeline_dep_key(Context.t()) :: term()
+  def edit_timeline_dep_key(%Context{windows: windows, workspace: workspace}) do
+    timeline = fetch_edit_timeline(workspace)
+
+    if edit_timeline_visible?(windows, timeline) do
+      selected_path =
+        case workspace.review_source do
+          {_id, _buffer, path, _offer, _index, _total} when is_binary(path) -> path
+          _ -> nil
+        end
+
+      {:edit_timeline, timeline.generation, selected_path, timeline.entries}
+    else
+      :hidden
+    end
+  end
+
   @doc "Builds the Edit Timeline structured list (`surface_id = :edit_timeline`, `placement = :strip`)."
   @spec build_edit_timeline(Context.t()) :: StructuredList.t()
   def build_edit_timeline(%Context{windows: windows, workspace: workspace} = ctx) do
@@ -1244,6 +1277,17 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
 
     {Enum.reverse(rows), current_id}
   end
+
+  @doc "Returns a compact dependency key for an extension sidebar entry."
+  @spec extension_sidebar_dep_key(Sidebar.entry()) :: term()
+  def extension_sidebar_dep_key(%Sidebar.Entry{} = entry) do
+    {:extension_sidebar, entry.id, entry.offer, entry.focused?, entry.display_name,
+     entry.description, entry.badge_count, entry.snapshot}
+  end
+
+  @doc "Projects a single active extension sidebar entry into a `StructuredList`."
+  @spec build_extension_sidebar(Sidebar.entry()) :: StructuredList.t()
+  def build_extension_sidebar(%Sidebar.Entry{} = entry), do: project_extension_sidebar(entry)
 
   @doc "Builds structured list models for the active extension sidebar chosen by `Sidebar.active_left/1`."
   @spec build_extension_sidebars(Context.t()) :: [StructuredList.t()]

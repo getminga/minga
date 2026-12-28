@@ -485,7 +485,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
         conversations: state.conversations,
         tasks_sig: tasks_sig,
         conversations_sig: conversations_sig,
-        minute_bucket: minute_bucket,
+        minute_bucket: sidebar.offer_minute_bucket || minute_bucket,
         catalog_version: sidebar.catalog_version
       }
     else
