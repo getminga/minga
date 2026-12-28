@@ -71,6 +71,14 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
     %{state | agent_connection: AgentConnection.connect_ingest(state.agent_connection, ingest)}
   end
 
+  # Use the nonblocking policy only when a private Session is known not to reply.
+  # Subsequent switches still use the normal arrival budget.
+  defp without_arrival_wait(state, activate) do
+    budget = state.agent_connection.arrival_budget_ms
+    state = activate.(put_in(state.agent_connection.arrival_budget_ms, 0))
+    put_in(state.agent_connection.arrival_budget_ms, budget)
+  end
+
   defp arrive(state, _slot, session) do
     state = switch_conversation(state, session)
 
@@ -268,7 +276,7 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
 
       arrived =
         try do
-          switch_conversation(state, 2)
+          without_arrival_wait(state, &switch_conversation(&1, 2))
         after
           :ok = :sys.resume(b)
         end
@@ -328,7 +336,7 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
       waiting =
         try do
           state
-          |> MingaEditor.Agent.ConversationWorkflow.rejoin_focused()
+          |> without_arrival_wait(&MingaEditor.Agent.ConversationWorkflow.rejoin_focused/1)
           |> MingaEditor.Agent.SubagentPeekWorkflow.resume_in_workspace()
         after
           :ok = :sys.resume(incoming)
@@ -683,7 +691,7 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
       away =
         try do
           state
-          |> switch_conversation(b)
+          |> without_arrival_wait(&switch_conversation(&1, b))
           |> handle({:agent_event, b, {:error, "provider unavailable"}})
           |> arrive(1, a)
         after
@@ -713,8 +721,18 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
         |> then(&put_in(&1.workspace.windows, windows))
         |> connect_arrivals([b])
         |> Conversations.open(Conversation.attach(Conversation.new(id, UIState.new()), b))
-        |> Conversations.open_in_split(id)
 
+      :ok = :sys.suspend(b)
+
+      waiting =
+        try do
+          without_arrival_wait(state, &Conversations.open_in_split(&1, id))
+        after
+          :ok = :sys.resume(b)
+        end
+
+      assert_receive {_, %{status: :idle}} = snapshot_reply
+      state = handle(waiting, snapshot_reply)
       assert_receive {:capture_requested, ^b, token}
       target = Session.ConnectionTarget.new(b, id, nil, make_ref())
       operation = make_ref()
