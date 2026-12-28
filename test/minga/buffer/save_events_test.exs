@@ -61,7 +61,8 @@ defmodule Minga.Buffer.SaveEventsTest do
 
     assert BufferProcess.content(buffer) == "line  \n"
     assert File.read!(path) == "line  \n"
-    refute_receive {:minga_event, :buffer_saved, %Events.BufferEvent{buffer: ^buffer}}
+    # The buffer publishes saved events before replying to the save call.
+    refute_received {:minga_event, :buffer_saved, %Events.BufferEvent{buffer: ^buffer}}
   end
 
   @tag :tmp_dir
@@ -76,7 +77,7 @@ defmodule Minga.Buffer.SaveEventsTest do
     assert {:error, :stale} = BufferProcess.save_if_version(buffer, version)
     assert File.read!(path) == "original"
     assert BufferProcess.dirty?(buffer)
-    refute_receive {:minga_event, :buffer_saved, %Events.BufferEvent{buffer: ^buffer}}
+    refute_received {:minga_event, :buffer_saved, %Events.BufferEvent{buffer: ^buffer}}
   end
 
   @tag :tmp_dir
@@ -118,7 +119,7 @@ defmodule Minga.Buffer.SaveEventsTest do
 
     refute File.exists?(target)
     assert BufferProcess.dirty?(buffer)
-    refute_receive {:minga_event, :buffer_saved, %Events.BufferEvent{buffer: ^buffer}}
+    refute_received {:minga_event, :buffer_saved, %Events.BufferEvent{buffer: ^buffer}}
   end
 
   @tag :tmp_dir
@@ -132,7 +133,7 @@ defmodule Minga.Buffer.SaveEventsTest do
 
     failed = start_scratch(%{ctx | suffix: ctx.suffix + 1})
     assert {:error, :no_file_path} = BufferProcess.save(failed)
-    refute_receive {:minga_event, :buffer_saved, %Events.BufferEvent{buffer: ^failed}}
+    refute_received {:minga_event, :buffer_saved, %Events.BufferEvent{buffer: ^failed}}
   end
 
   defp start_buffer(path, ctx) do

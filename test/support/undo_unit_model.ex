@@ -152,9 +152,19 @@ defmodule Minga.Test.UndoUnitModel do
     end)
   end
 
-  defp class_edges(history, edges) do
-    class = fn group -> history |> UndoHistory.merge_class(group) |> Enum.max() end
-    for {from, to} <- edges, a = class.(from), b = class.(to), a != b, uniq: true, do: {a, b}
+  defp class_edges(%{merges: merges}, edges) do
+    # Unmerged groups are their own representatives. Look up a merged group once, not once per edge it touches.
+    representatives =
+      Map.new(merges, fn {group, _partners} ->
+        {group, merges |> UndoHistory.merge_class(group) |> Enum.max()}
+      end)
+
+    for {from, to} <- edges,
+        a = Map.get(representatives, from, from),
+        b = Map.get(representatives, to, to),
+        a != b,
+        uniq: true,
+        do: {a, b}
   end
 
   # Strongly connected components by Kosaraju's algorithm, each a set of nodes.

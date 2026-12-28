@@ -2,7 +2,7 @@ defmodule Minga.Test.ProjectMoveFixture do
   @moduledoc "Private project, buffer, and Session fixtures shared by the move and event-routing tests."
 
   import ExUnit.Assertions
-  import ExUnit.Callbacks, only: [start_supervised!: 2]
+  import ExUnit.Callbacks, only: [on_exit: 1, start_supervised!: 2]
 
   alias Minga.Project
   alias Minga.Test.SessionMockProvider
@@ -162,6 +162,15 @@ defmodule Minga.Test.ProjectMoveFixture do
   def await_editor_move_event(state) do
     assert_receive {:project_move_event, _event} = msg
     dispatch_editor_event(state, msg)
+  end
+
+  @spec stop_blocked_peer_on_exit(pid(), pid()) :: :ok
+  def stop_blocked_peer_on_exit(peer, worker) do
+    on_exit(fn ->
+      ref = Process.monitor(worker)
+      send(peer, :stop)
+      assert_receive {:DOWN, ^ref, :process, ^worker, _reason}
+    end)
   end
 
   @spec run_before_commit((-> term()) | nil) :: term()

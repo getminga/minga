@@ -39,6 +39,9 @@ defmodule Minga.Test.ProjectMoveSessionGate do
 
           {:DOWN, ^mon, :process, ^caller_pid, _reason} ->
             blocking_session_loop(owner, folder, false)
+
+          :stop ->
+            :ok
         end
 
       {:"$gen_call", from, :working_folder} when mode == :nil_once ->
@@ -119,6 +122,9 @@ defmodule Minga.Test.ProjectMoveSessionGate do
     receive do
       {:DOWN, ^mon, :process, ^caller_pid, _reason} ->
         blocking_session_loop(owner, next_folder, next_mode)
+
+      :stop ->
+        :ok
     end
   end
 

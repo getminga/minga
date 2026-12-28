@@ -179,6 +179,11 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
     peer
   end
 
+  defp background_chat(dir) do
+    id = "background-chat"
+    {attach_session(routing_state(dir), id, start_move_peer({:scratch, dir})), id}
+  end
+
   defp prepared_confirmation(dir, buffer \\ nil) do
     id = "retained-confirm-#{System.unique_integer([:positive])}"
     source_dir = Path.join(dir, id)
@@ -653,15 +658,11 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         dir_a: dir_a
       } =
         setup_two_scratch_conversations(dir,
-          protocol_peers: [:b],
+          protocol_peers: [:a, :b],
           files_a: [{"proto.ex", "defmodule Proto do end"}]
         )
 
-      new_session_a =
-        start_move_session(
-          session_id: id_a,
-          provider_opts: [working_folder: scratch_a, project_root: dir_a]
-        )
+      new_session_a = start_move_peer(scratch_a)
 
       third_session_a =
         start_move_session(
@@ -1691,7 +1692,8 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         )
         |> await_editor_move_event()
 
-      assert_receive {:change_working_folder_blocked, _worker_c, _}
+      assert_receive {:change_working_folder_blocked, worker_c, _}
+      stop_blocked_peer_on_exit(blocking_c, worker_c)
 
       replacement_c =
         start_move_session(
@@ -1849,7 +1851,8 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         )
         |> await_editor_move_event()
 
-      assert_receive {:change_working_folder_blocked, _worker_u, _}
+      assert_receive {:change_working_folder_blocked, worker_u, _}
+      stop_blocked_peer_on_exit(old_u, worker_u)
 
       after_unrelated_restart =
         in_flight_u
@@ -1872,10 +1875,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
 
     test "reconciles preparing moves on restart, rejects stale preparation replies, and survives double restarts before recovery finishes",
          %{tmp_dir: dir} do
-      %{
-        state: base_state,
-        id_b: id_b
-      } = setup_two_scratch_conversations(dir, protocol_peers: [:b])
+      {base_state, id_b} = background_chat(dir)
 
       outside_base =
         Path.join(
@@ -1994,11 +1994,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
       assert {prep_ref_p, ^old_prompt_pid, ^target_prompt, :prompt} =
                preparing_prompt.agent_connection.preparing_project_moves[id_p]
 
-      new_prompt_pid =
-        start_move_session(
-          session_id: id_p,
-          provider_opts: [working_folder: scratch_p, project_root: dir_p]
-        )
+      new_prompt_pid = start_move_peer(scratch_p)
 
       restarted_prompt =
         preparing_prompt
@@ -2068,19 +2064,11 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         )
         |> await_editor_move_event()
 
-      assert_receive {:change_working_folder_blocked, _worker_d, _}
+      assert_receive {:change_working_folder_blocked, worker_d, _}
+      stop_blocked_peer_on_exit(pid_1, worker_d)
 
-      pid_2 =
-        start_move_session(
-          session_id: id_d,
-          provider_opts: [working_folder: scratch_d, project_root: dir_d]
-        )
-
-      pid_3 =
-        start_move_session(
-          session_id: id_d,
-          provider_opts: [working_folder: scratch_d, project_root: dir_d]
-        )
+      pid_2 = start_move_peer(scratch_d)
+      pid_3 = start_move_peer(scratch_d)
 
       after_first_restart =
         in_flight_d
@@ -2117,10 +2105,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
 
     test "observes scratch file transfer outcomes and failures across session restart in both event orders",
          %{tmp_dir: dir} do
-      %{
-        state: base_state,
-        id_b: id_b
-      } = setup_two_scratch_conversations(dir, protocol_peers: [:b])
+      {base_state, id_b} = background_chat(dir)
 
       outside_base =
         Path.join(
@@ -2174,11 +2159,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
 
       assert_receive {:change_working_folder_blocked, _worker_a1, {:project, ^canon_a1}}
 
-      new_a1 =
-        start_move_session(
-          session_id: id_a1,
-          provider_opts: [working_folder: {:project, canon_a1}, project_root: canon_a1]
-        )
+      new_a1 = start_move_peer({:project, canon_a1})
 
       restarted_a1 =
         in_flight_a1
@@ -2243,11 +2224,7 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
 
       assert_receive {:change_working_folder_blocked, worker_a2, _}
 
-      new_a2 =
-        start_move_session(
-          session_id: id_a2,
-          provider_opts: [working_folder: {:project, canon_a2}, project_root: canon_a2]
-        )
+      new_a2 = start_move_peer({:project, canon_a2})
 
       restarted_a2 =
         in_flight_a2
@@ -3940,7 +3917,8 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         |> await_editor_move_event()
 
       {ref_2, _epoch_2} = Map.fetch!(in_flight_2.agent_connection.project_move_requests, id_1)
-      assert_receive {:change_working_folder_blocked, _w2, {:project, ^canon_b1}}
+      assert_receive {:change_working_folder_blocked, w2, {:project, ^canon_b1}}
+      stop_blocked_peer_on_exit(mid_1, w2)
       new_1 = spawn(fn -> blocking_session_loop(parent, {:project, canon_b1}, false) end)
       on_exit(fn -> send(new_1, :stop) end)
 
@@ -4084,7 +4062,8 @@ defmodule MingaEditor.Agent.ProjectMoveEventRoutingTest do
         |> await_editor_move_event()
 
       {ref_4, _epoch_4} = Map.fetch!(in_flight_4.agent_connection.project_move_requests, id_2)
-      assert_receive {:change_working_folder_blocked, _w4, {:project, ^canon_b2}}
+      assert_receive {:change_working_folder_blocked, w4, {:project, ^canon_b2}}
+      stop_blocked_peer_on_exit(mid_2, w4)
 
       new_2 = spawn(fn -> blocking_session_loop(parent, {:project, canon_b2}, :nil_always) end)
       on_exit(fn -> send(new_2, :stop) end)
