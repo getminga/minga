@@ -24,6 +24,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
     session =
       Registry.drive("edit.modeline.essential",
         rendering: :disabled,
+        fixture_files: [],
         width: 80,
         height: 24,
         parser_manager: nil
@@ -95,6 +96,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
     session =
       Registry.drive("edit.modeline.essential",
         rendering: :enabled,
+        fixture_files: [],
         width: 150,
         height: 38,
         parser_manager: nil
@@ -120,7 +122,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
       assert after_resize.ui.status_bar.data.selection == before.ui.status_bar.data.selection
 
       for id <- [:needs_you, :filename, :change, :minga, :errors, :problem] do
-        fact = Enum.find(Model.modeline_segments(before), &(&1.id == id))
+        assert %{id: ^id} = fact = Enum.find(Model.modeline_segments(before), &(&1.id == id))
         assert fact == Enum.find(Model.modeline_segments(after_resize), &(&1.id == id))
       end
 
@@ -145,6 +147,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
     session =
       Registry.drive("edit.working",
         rendering: :enabled,
+        fixture_files: [Session.default_file()],
         width: 120,
         height: 40,
         parser_manager: nil
