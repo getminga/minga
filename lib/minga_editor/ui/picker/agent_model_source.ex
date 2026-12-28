@@ -1091,10 +1091,11 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
     endpoint = endpoint_label(route.execution.base_url, route.execution.path)
     credential = ModelSelection.credential_id(selection.credential)
     route_name = choice.provider
+    limit = active_usage_limit(candidate.usage_limit, now)
 
     description =
       [
-        usage_limit_detail(candidate.usage_limit, now),
+        usage_limit_detail(limit, now),
         metered_cost(policy),
         format_context(policy.limits.context),
         catalog_thinking(selection, choice),
@@ -1108,7 +1109,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
       label: route.display_name,
       description: description,
       annotation: if(candidate.favorite, do: "★ favorite", else: nil),
-      status: catalog_status(candidate.usage_limit),
+      status: catalog_status(limit),
       group: route_name,
       search_text:
         "#{route_name} #{route.model_provider} #{route.model_id} #{route.execution.wire_protocol} #{endpoint} #{credential}",
@@ -1121,6 +1122,13 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
     do: Encoding.utf8_prefix_bytes(description, 512)
 
   defp contributed_detail(_route_id, description), do: description
+
+  # Cached candidates can outlive a limit's reset time.
+  @spec active_usage_limit(UsageLimit.t() | nil, DateTime.t()) :: UsageLimit.t() | nil
+  defp active_usage_limit(nil, _now), do: nil
+
+  defp active_usage_limit(%UsageLimit{} = limit, now),
+    do: if(UsageLimit.in_force?(limit, now), do: limit)
 
   # An observed usage limit uses the same badge as a contributed route's refusing plan window; the row stays selectable.
   @spec catalog_status(UsageLimit.t() | nil) :: Status.t() | nil
@@ -1196,13 +1204,8 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
        do: {AgentConnectionSource.availability_status(status), [remedy]}
 
   defp route_presentation(%{availability: :unknown} = status, policy, now) do
-    detail =
-      case plan_state(status, policy, now) do
-        {_state, window} -> window_reset_label(window, now)
-        _unreported -> ""
-      end
-
-    {nil, ["Not checked", detail]}
+    plan = plan_state(status, policy, now)
+    {plan_badge(plan), ["Not checked", plan_detail(plan, now)]}
   end
 
   @spec plan_badge(plan_state()) :: Status.t() | nil

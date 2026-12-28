@@ -273,6 +273,25 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
       assert row.description =~ ~r/\Aplan limit ·/
     end
 
+    test "an expired limit on a cached candidate does not badge the current model" do
+      [_api, codex] = connected_candidates()
+
+      limit = %UsageLimit{
+        service: "ChatGPT",
+        plan: "pro",
+        window_minutes: 10_080,
+        resets_at: ~U[2020-01-01 00:00:00Z]
+      }
+
+      cached = ModelCandidate.limited_by(%{codex | current: true}, limit)
+      session = start_supervised!({ModelPickerSession, [cached]})
+
+      assert [row] = model_items(context(connection(session), 1))
+      assert row.active
+      assert row.status == nil
+      refute row.description =~ "limit"
+    end
+
     @tag :tmp_dir
     test "fresh cached reads and picker publications use committed limits while rebuilding is held",
          %{tmp_dir: dir} do
@@ -871,28 +890,32 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
                Minga.Command.Registry.lookup(Minga.Command.Registry, :agent_pick_model)
     end
 
-    test "an unchecked route says so in its description without a badge", ctx do
-      rows = route_items(ctx.registry)
-      assert rows["Setup Fixture"].status == nil
-      assert rows["Setup Fixture"].description =~ "Not checked"
-      refute rows["Setup Fixture"].description =~ "limit"
-
+    test "an unchecked route still badges known plan warnings and limit refusals until they clear",
+         ctx do
+      reporter = ctx.reporters[ctx.setup_id]
       resets_at = DateTime.add(DateTime.utc_now(), 3_600)
+      week = %{kind: "seven_day", utilization: 0.31, resets_at: nil, status: :allowed}
+      busy = %{kind: "five_hour", utilization: 0.82, resets_at: resets_at, status: :warning}
 
-      :ok =
-        InferenceRouteRegistry.report_usage(ctx.registry, ctx.reporters[ctx.setup_id], [
-          %{kind: "five_hour", utilization: 0.82, resets_at: resets_at, status: :warning},
-          %{kind: "seven_day", utilization: 0.31, resets_at: nil, status: :allowed}
-        ])
+      for {windows, badge} <- [
+            {[], nil},
+            {[busy, week], ItemStatus.new(:warn, "Near limit · 82%")},
+            {[%{busy | status: :rejected}, week], ItemStatus.new(:error, "Limit reached")},
+            {[], nil}
+          ] do
+        :ok = InferenceRouteRegistry.report_usage(ctx.registry, reporter, windows)
+        row = route_items(ctx.registry)["Setup Fixture"]
+        assert row.status == badge
+        assert row.description =~ "Not checked"
+        refute row.description =~ "7d"
 
-      row = route_items(ctx.registry)["Setup Fixture"]
-      assert row.status == nil
-      # A reset after midnight local time carries a weekday ("Sun 12:32 AM").
-      assert row.description =~
-               ~r/^Not checked · 5h limit resets (\w{3} )?\d{1,2}:\d{2} (AM|PM) · /
-
-      refute row.description =~ "7d"
-      refute row.description =~ "%"
+        if badge do
+          assert row.description =~
+                   ~r/^Not checked · 5h limit resets (\w{3} )?\d{1,2}:\d{2} (AM|PM) · /
+        else
+          refute row.description =~ "limit"
+        end
+      end
     end
 
     test "only near or reached plan limits get a badge", ctx do
