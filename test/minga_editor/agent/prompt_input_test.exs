@@ -1,6 +1,8 @@
 defmodule MingaEditor.Agent.PromptInputTest do
   use ExUnit.Case, async: true
 
+  import Mox, only: [stub: 3]
+
   alias Minga.Buffer
   alias Minga.Events
   alias Minga.Events.LogMessageEvent
@@ -9,6 +11,7 @@ defmodule MingaEditor.Agent.PromptInputTest do
   alias Minga.Frontend.Adapter.GUI.WindowEncoder
   alias Minga.Project.FileTree, as: ProjectFileTree
   alias Minga.Protocol.Opcodes
+  alias Minga.Test.ClipboardFixture
   alias Minga.Test.HeadlessPort
   alias Minga.Test.PickerProjectFixture
   alias MingaAgent.ArtifactRuntimeCase
@@ -20,6 +23,7 @@ defmodule MingaEditor.Agent.PromptInputTest do
   alias MingaAgent.Test.NullEventLogBackend
   alias MingaAgent.Tool.Output.Reference
   alias MingaEditor.Agent.DraftSave
+  alias MingaEditor.Agent.DraftWorkflow
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.PromptInput
   alias MingaEditor.Agent.UIState
@@ -306,12 +310,86 @@ defmodule MingaEditor.Agent.PromptInputTest do
     assert_receive {:composer_images_read, %{owner: ^owner, drop: %{id: ^id}}, result} = reply
     assert Enum.map(result, fn {path, {:ok, _image}} -> path end) == expected_images
     assert {:noreply, state} = MingaEditor.handle_info(reply, state)
+    {finish_image_attach(state, session, owner, 1), port}
+  end
 
+  @tag :tmp_dir
+  test "a Normal-mode paste inserts ordered image markers after the character under the cursor",
+       %{tmp_dir: dir} do
+    {state, _regular} = prompt_state("abcd", rendering: :disabled)
+    owner = state.last_conversation
+    {state, session} = attach_draft_session(state, owner, dir)
+    state = panel_keys(state, [27, ?0, ?l])
+    assert Minga.Editing.mode(state) == :normal
+    assert composer_cursor(state) == {0, 1}
+
+    first = Path.join(dir, "first.png")
+    second = Path.join(dir, "second.png")
+    File.write!(first, @png)
+    File.write!(second, @png)
+
+    attached =
+      state
+      |> paste_image_paths("#{first}\n#{second}")
+      |> finish_image_attach(session, owner, 1)
+
+    images = attached.workspace.agent_ui.panel.draft_images
+    [one, two] = DraftImages.live_ids(images, composer_text(attached))
+    assert {:ok, %{number: 1, name: ^first}} = DraftImages.fetch(images, one)
+    assert {:ok, %{number: 2, name: ^second}} = DraftImages.fetch(images, two)
+
+    assert composer_text(attached) ==
+             "ab" <> DraftImages.marker(one) <> DraftImages.marker(two) <> " cd"
+
+    assert Minga.Editing.mode(attached) == :normal
+    assert composer_text(panel_keys(attached, ~c"u")) == "abcd"
+  end
+
+  @tag :tmp_dir
+  test "an image pasted during draft save attaches after the matching save result", %{
+    tmp_dir: dir
+  } do
+    state = image_input_state(nil)
+    owner = state.last_conversation
+    {state, session} = attach_draft_session(state, owner, dir)
+
+    state = panel_keys(state, ~c"see ")
+    buffer = state.workspace.agent_ui.panel.prompt_buffer
+    state = DraftWorkflow.edited(state, buffer)
+    assert %DraftSave{timer: token} = state.workspace.agent_ui.draft_save
+    assert is_reference(token)
+    saving = DraftWorkflow.due(state, owner, token)
+    assert %DraftSave{request: {:saving, ref, 0, _, _}} = saving.workspace.agent_ui.draft_save
+    assert_receive {:composer_draft_result, ^session, ^owner, {^owner, ^ref}, {:ok, 1}} = saved
+
+    image = Path.join(dir, "late.png")
+    File.write!(image, @png)
+    waiting = paste_image_paths(saving, image)
+
+    assert composer_text(waiting) == "see "
+    assert [_held] = waiting.workspace.agent_ui.panel.held_image_attaches
+    refute (NoticeWorkflow.message(waiting) || "") =~ "Not attached"
+
+    assert {:noreply, ready} = MingaEditor.handle_info(saved, waiting)
+    assert_receive {:composer_images_read, %{text: ^image}, _result} = retry
+    assert {:noreply, attaching} = MingaEditor.handle_info(retry, ready)
+    attached = finish_image_attach(attaching, session, owner, 2)
+
+    assert attached.workspace.agent_ui.panel.held_image_attaches == []
+
+    assert DraftImages.labelled(
+             attached.workspace.agent_ui.panel.draft_images,
+             composer_text(attached)
+           ) ==
+             "see [Image 1] "
+  end
+
+  defp finish_image_attach(state, session, owner, revision) do
     assert_receive {:composer_draft_result, ^session, ^owner, {^owner, _ref},
-                    {:ok, 1, {:images, _}}} = ack
+                    {:ok, ^revision, {:images, _}}} = ack
 
     assert {:noreply, attached} = MingaEditor.handle_info(ack, state)
-    {attached, port}
+    attached
   end
 
   defp attach_draft_session(state, owner, dir) do
@@ -450,7 +528,12 @@ defmodule MingaEditor.Agent.PromptInputTest do
 
   describe "editing an attached image marker" do
     setup tags do
+      clipboard = ClipboardFixture.start!()
+      stub(Minga.Clipboard.Mock, :write, fn _text -> :ok end)
+      stub(Minga.Clipboard.Mock, :read, fn -> nil end)
+
       {state, regular} = prompt_state("", rendering: :disabled)
+      state = %{state | interaction: %{state.interaction | clipboard_server: clipboard}}
       ui = state.workspace.agent_ui
 
       assert {:ok, :none} =
@@ -516,13 +599,40 @@ defmodule MingaEditor.Agent.PromptInputTest do
       assert NoticeWorkflow.message(state) =~ "Image 1 is already in this message"
     end
 
-    test "deleting a marker and putting it elsewhere moves the image", %{
+    test "Visual delete writes the label to the clipboard and put restores the same image", %{
       state: state,
-      marker: marker
+      marker: marker,
+      id: id
     } do
-      state = panel_keys(state, ~c"0llx0P")
-      assert composer_text(state) == marker <> "ab "
-      refute (NoticeWorkflow.message(state) || "") =~ "already in this message"
+      contents = start_supervised!({Agent, fn -> nil end})
+      test_pid = self()
+
+      stub(Minga.Clipboard.Mock, :write, fn text ->
+        Agent.update(contents, fn _ -> text end)
+        send(test_pid, {:clipboard_written, text})
+        :ok
+      end)
+
+      stub(Minga.Clipboard.Mock, :read, fn -> Agent.get(contents, & &1) end)
+
+      assert {:ok, :unnamedplus} =
+               Minga.Buffer.Process.set_option(
+                 state.workspace.agent_ui.panel.prompt_buffer,
+                 :clipboard,
+                 :unnamedplus
+               )
+
+      cut = panel_keys(state, ~c"0llvd")
+      assert_receive {:clipboard_written, "[Image 1]"}
+      assert composer_text(cut) == "ab "
+
+      put = panel_keys(cut, ~c"0P")
+      assert composer_text(put) == marker <> "ab "
+
+      assert [^id] =
+               DraftImages.live_ids(put.workspace.agent_ui.panel.draft_images, composer_text(put))
+
+      refute (NoticeWorkflow.message(put) || "") =~ "already in this message"
     end
 
     test "image actions remove an attached marker in one edit and leave unknown markers alone", %{
