@@ -195,13 +195,14 @@ graph TD
 
 ### Foundation tier
 
-Stateless registries and configuration that everything else depends on. These rarely fail. `Config.ModelineSegments` owns the ETS table for user and extension-provided modeline segment renderers, so config reloads can replace those renderers without coupling extensions to the editor renderer. `Keymap.Scope.Registry` is the sole writer of keymap scope registrations; extensions and config reloads register scopes through it, while key resolution reads its published `:persistent_term` snapshot without a call.
+Stateless registries and configuration that everything else depends on. These rarely fail. `EtsTableRegistry` is a unique Elixir `Registry` started before `Config.Options` (and before `Keymap.Active` and `Diagnostics`) so read-mostly ETS services register their backing table refs under their owning PID for lock-free lookups with automatic cleanup on exit or crash. `Config.ModelineSegments` owns the ETS table for user and extension-provided modeline segment renderers, so config reloads can replace those renderers without coupling extensions to the editor renderer. `Keymap.Scope.Registry` is the sole writer of keymap scope registrations; extensions and config reloads register scopes through it, while key resolution reads its published `:persistent_term` snapshot without a call.
 
 ```mermaid
 graph TD
     FOUND["Foundation.Supervisor<br/><i>rest_for_one</i>"]
     FOUND --> LANG["Language.Registry"]
     FOUND --> EVENTS["Events"]
+    FOUND --> ETSREG["EtsTableRegistry<br/><i>lock-free PID-to-ETS lookup</i>"]
     FOUND --> OPTS["Config.Options"]
     FOUND --> SCOPES["Keymap.Scope.Registry"]
     FOUND --> KEYMAP["Keymap.Active"]
