@@ -2497,6 +2497,26 @@ defmodule MingaAgent.SessionStore do
     end
   end
 
+  @doc "Durably unlinks only a transcript record without dropping its retained artifact record."
+  @spec remove_transcript(String.t(), String.t() | nil, keyword()) :: :ok | {:error, term()}
+  def remove_transcript(session_id, config_dir \\ nil, opts \\ [])
+      when is_binary(session_id) and is_list(opts) do
+    path = session_record_path(session_id, config_dir)
+
+    with :ok <- validate_artifact_opts(opts) do
+      with_record_workflow(path, fn -> remove_session_record(path, synchronous_mode(opts)) end)
+    end
+  end
+
+  @doc "Drops a session's retained artifact record through the existing artifact cleanup path."
+  @spec delete_artifacts(String.t(), keyword()) :: :ok | {:error, term()}
+  def delete_artifacts(session_id, opts \\ [])
+      when is_binary(session_id) and is_list(opts) do
+    with :ok <- validate_artifact_opts(opts) do
+      delete_artifact_record(session_id, opts)
+    end
+  end
+
   @spec delete_record(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
   defp delete_record(path, id, opts) do
     with :ok <- remove_session_record(path, synchronous_mode(opts)) do

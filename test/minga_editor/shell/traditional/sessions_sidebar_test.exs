@@ -511,7 +511,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert list2.banner.action_id == "switch_project"
     assert list2.banner.action_label == "Switch to dfiles"
 
-    # Act Menu uses :neutral role (no coloured outer left edge) and hides unsupported Delete….
+    # Act Menu uses :neutral role (no coloured outer left edge) and includes destructive Delete….
     state =
       SessionsSidebarWorkflow.open_act_menu(state, "session:dfiles-1",
         now: now,
@@ -522,7 +522,15 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert menu.role == :neutral
     assert Enum.any?(menu.rows, fn {row, _action} -> row.label == "Rename" end)
     assert Enum.any?(menu.rows, fn {row, _action} -> row.label == "Archive" end)
-    refute Enum.any?(menu.rows, fn {row, _action} -> row.label == "Delete…" end)
+
+    delete_row =
+      Enum.find_value(menu.rows, fn {row, action} ->
+        if row.label == "Delete…", do: {row, action}
+      end)
+
+    assert {row, {:sessions_sidebar, :delete}} = delete_row
+    assert row.destructive? == true
+    assert row.detail == "Removes saved transcript"
   end
 
   @tag :state_only
@@ -3561,5 +3569,430 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     end
 
     send(live_pid, :stop)
+  end
+
+  @tag :tmp_dir
+  test "deleting a saved session asks for confirmation, supports cancel, and removes transcript on yes",
+       %{tmp_dir: dir} do
+    alias MingaEditor.UI.Prompt.AgentSessionDeleteConfirm
+    alias MingaAgent.SessionStore
+
+    now = System.os_time(:millisecond)
+    id = "saved-delete-1"
+
+    assert :ok =
+             SessionStore.save(
+               %{
+                 id: id,
+                 timestamp: "2026-11-01T12:00:00Z",
+                 model_name: "test-model",
+                 messages: [{:user, "Delete me"}],
+                 title: "Delete me",
+                 usage: MingaAgent.TurnUsage.new(),
+                 continuation: MingaAgent.Session.Continuation.new()
+               },
+               dir
+             )
+
+    assert SessionStore.list(dir) |> Enum.any?(&(&1.id == id))
+
+    # Shared picker action entries keep Delete… scoped to the Sessions sidebar.
+    refute {"Delete…", :delete} in SessionsSidebarWorkflow.session_action_entries(%{})
+
+    state =
+      sidebar_state()
+      |> SessionsSidebarWorkflow.open(now: now, config_dir: dir)
+
+    prompted =
+      SessionsSidebarWorkflow.run_act_menu_action(
+        state,
+        "session:#{id}",
+        %{session_id: id, title: "Delete me"},
+        :delete,
+        now: now,
+        config_dir: dir
+      )
+
+    assert %TraditionalState{
+             modal:
+               {:prompt,
+                %{
+                  prompt_ui: %{
+                    handler: AgentSessionDeleteConfirm,
+                    label: label,
+                    context: delete_ctx
+                  }
+                }}
+           } = Runtime.state(prompted.shell_runtime)
+
+    assert label =~ "Delete me"
+    assert label =~ "cannot be undone"
+    assert %{session_id: ^id, title: "Delete me", config_dir: ^dir} = delete_ctx
+
+    # Answering "n" leaves the transcript and sidebar row intact.
+    kept = AgentSessionDeleteConfirm.on_submit("n", prompted, delete_ctx)
+    assert SessionStore.list(dir) |> Enum.any?(&(&1.id == id))
+    list_after_n = SessionsSidebarBuilder.build_for_editor(kept, true, now: now, config_dir: dir)
+    assert Enum.any?(list_after_n.rows, &(&1.title == "Delete me"))
+
+    # Canceling leaves the transcript intact.
+    _canceled = AgentSessionDeleteConfirm.on_cancel(prompted)
+    assert SessionStore.list(dir) |> Enum.any?(&(&1.id == id))
+
+    # Confirming "y" removes the transcript from disk and from the sidebar immediately.
+    deleted = AgentSessionDeleteConfirm.on_submit("y", prompted, delete_ctx)
+    refute SessionStore.list(dir) |> Enum.any?(&(&1.id == id))
+
+    list_after_y =
+      SessionsSidebarBuilder.build_for_editor(deleted, true, now: now, config_dir: dir)
+
+    refute Enum.any?(list_after_y.rows, &(&1.title == "Delete me"))
+    assert deleted.shell_runtime.state.notice.message == "Deleted conversation."
+  end
+
+  @tag :tmp_dir
+  test "deleting an archived session works from the Archived scope", %{tmp_dir: dir} do
+    alias MingaEditor.UI.Prompt.AgentSessionDeleteConfirm
+    alias MingaAgent.SessionStore
+
+    now = System.os_time(:millisecond)
+    id = "saved-delete-archived-1"
+
+    assert :ok =
+             SessionStore.save(
+               %{
+                 id: id,
+                 timestamp: "2026-11-01T12:00:00Z",
+                 model_name: "test-model",
+                 messages: [{:user, "Archived delete"}],
+                 title: "Archived delete",
+                 usage: MingaAgent.TurnUsage.new(),
+                 continuation: MingaAgent.Session.Continuation.new()
+               },
+               dir
+             )
+
+    assert :ok = SessionStore.set_archived(id, true, dir, [])
+
+    state =
+      sidebar_state()
+      |> SessionsSidebarWorkflow.open(now: now, config_dir: dir)
+
+    archived_view =
+      SessionsSidebarWorkflow.handle_surface_action(
+        state,
+        SessionsSidebarWorkflow.state(state).offer,
+        "scope_archived",
+        0,
+        now: now,
+        config_dir: dir
+      )
+
+    list_before =
+      SessionsSidebarBuilder.build_for_editor(archived_view, true, now: now, config_dir: dir)
+
+    assert Enum.any?(list_before.rows, &(&1.title == "Archived delete"))
+
+    prompted =
+      SessionsSidebarWorkflow.run_act_menu_action(
+        archived_view,
+        "session:#{id}",
+        %{session_id: id, title: "Archived delete", archived?: true},
+        :delete,
+        now: now,
+        config_dir: dir
+      )
+
+    %TraditionalState{modal: {:prompt, %{prompt_ui: %{context: delete_ctx}}}} =
+      Runtime.state(prompted.shell_runtime)
+
+    deleted = AgentSessionDeleteConfirm.on_submit("yes", prompted, delete_ctx)
+    refute SessionStore.list(dir) |> Enum.any?(&(&1.id == id))
+
+    list_after =
+      SessionsSidebarBuilder.build_for_editor(deleted, true, now: now, config_dir: dir)
+
+    refute Enum.any?(list_after.rows, &(&1.title == "Archived delete"))
+  end
+
+  @tag :tmp_dir
+  test "deleting a live open conversation detaches it cleanly and forgets its task entry",
+       %{tmp_dir: dir} do
+    alias MingaEditor.UI.Prompt.AgentSessionDeleteConfirm
+    alias MingaAgent.SessionStore
+    alias MingaEditor.State.{Conversation, Conversations}
+
+    now = System.os_time(:millisecond)
+    id = "live-delete-1"
+
+    assert :ok =
+             SessionStore.save(
+               %{
+                 id: id,
+                 timestamp: "2026-11-01T12:00:00Z",
+                 model_name: "test-model",
+                 messages: [{:user, "Live delete me"}],
+                 title: "Live delete me",
+                 usage: MingaAgent.TurnUsage.new(),
+                 continuation: MingaAgent.Session.Continuation.new()
+               },
+               dir
+             )
+
+    live_pid =
+      spawn_link(fn ->
+        receive do
+          :stop -> :ok
+        end
+      end)
+
+    conv =
+      id
+      |> Conversation.new(MingaEditor.Agent.UIState.new())
+      |> Conversation.attach(live_pid)
+
+    base = sidebar_state()
+
+    state =
+      %{base | conversations: Map.put(base.conversations, id, conv)}
+      |> put_fake_entry(live_pid, %Entry{
+        pid: live_pid,
+        seq: 1,
+        task_id: id,
+        title: "Live delete me",
+        started_at: now - 10_000,
+        changed_at: now - 1_000,
+        status: :idle
+      })
+      |> SessionsSidebarWorkflow.open(now: now, config_dir: dir)
+
+    prompted =
+      SessionsSidebarWorkflow.run_act_menu_action(
+        state,
+        "session:#{id}",
+        %{session_id: id, title: "Live delete me", pid: live_pid},
+        :delete,
+        now: now,
+        config_dir: dir
+      )
+
+    %TraditionalState{modal: {:prompt, %{prompt_ui: %{context: delete_ctx}}}} =
+      Runtime.state(prompted.shell_runtime)
+
+    deleted = AgentSessionDeleteConfirm.on_submit("y", prompted, delete_ctx)
+
+    refute SessionStore.list(dir) |> Enum.any?(&(&1.id == id))
+    assert Conversations.fetch(deleted, id) == :error
+    assert Map.get(deleted.agent_connection.tasks.entries, live_pid) == nil
+
+    list_after =
+      SessionsSidebarBuilder.build_for_editor(deleted, true, now: now, config_dir: dir)
+
+    refute Enum.any?(list_after.rows, &(&1.title == "Live delete me"))
+
+    send(live_pid, :stop)
+  end
+
+  @tag :tmp_dir
+  test "when disk deletion fails, the row remains visible and an error notice is shown",
+       %{tmp_dir: dir} do
+    alias MingaEditor.UI.Prompt.AgentSessionDeleteConfirm
+    alias MingaAgent.SessionStore
+
+    now = System.os_time(:millisecond)
+    id = "fail-delete-1"
+
+    assert :ok =
+             SessionStore.save(
+               %{
+                 id: id,
+                 timestamp: "2026-11-01T12:00:00Z",
+                 model_name: "test-model",
+                 messages: [{:user, "Cannot delete"}],
+                 title: "Cannot delete",
+                 usage: MingaAgent.TurnUsage.new(),
+                 continuation: MingaAgent.Session.Continuation.new()
+               },
+               dir
+             )
+
+    # Replace the transcript file with a non-empty directory so File.rm fails with :eisdir/:eperm.
+    path = Path.join([dir, "sessions", "#{id}.bin"])
+
+    if File.exists?(path) do
+      File.rm!(path)
+      File.mkdir_p!(Path.join(path, "child"))
+    else
+      # Fallback: find actual file created by SessionStore.save.
+      [record_path] = Path.wildcard(Path.join([dir, "**", "*#{id}*"]))
+      File.rm!(record_path)
+      File.mkdir_p!(Path.join(record_path, "child"))
+    end
+
+    state =
+      sidebar_state()
+      |> SessionsSidebarWorkflow.open(now: now, config_dir: dir)
+
+    deleted =
+      AgentSessionDeleteConfirm.on_submit("y", state, %{
+        session_id: id,
+        title: "Cannot delete",
+        pid: nil,
+        config_dir: dir
+      })
+
+    assert deleted.shell_runtime.state.notice.message == "Could not delete conversation."
+  end
+
+  @tag :tmp_dir
+  test "a live conversation with a persistent ConnectionTarget stays alive and visible when deletion fails",
+       %{tmp_dir: dir} do
+    alias MingaEditor.UI.Prompt.AgentSessionDeleteConfirm
+
+    now = System.os_time(:millisecond)
+
+    failing_pid =
+      spawn_link(fn ->
+        receive do
+          {:"$gen_call", from, {:delete_conversation, _target}} ->
+            GenServer.reply(from, {:error, :eacces})
+
+            receive do
+              :stop -> :ok
+            end
+        end
+      end)
+
+    failing_id = "live-fail-delete-1"
+    target = MingaAgent.Session.ConnectionTarget.new(failing_pid, failing_id, nil, make_ref())
+
+    conv =
+      failing_id
+      |> MingaEditor.State.Conversation.new(MingaEditor.Agent.UIState.new())
+      |> MingaEditor.State.Conversation.attach(failing_pid)
+
+    conv =
+      put_in(conv.ui.connection, %{
+        target: target,
+        persistent_drafts?: true
+      })
+
+    base = sidebar_state()
+
+    live_state =
+      %{base | conversations: Map.put(base.conversations, failing_id, conv)}
+      |> put_fake_entry(failing_pid, %Entry{
+        pid: failing_pid,
+        seq: 1,
+        task_id: failing_id,
+        title: "Live fail delete",
+        started_at: now - 10_000,
+        changed_at: now - 1_000,
+        status: :idle
+      })
+      |> SessionsSidebarWorkflow.open(now: now, config_dir: dir)
+
+    live_failed =
+      AgentSessionDeleteConfirm.on_submit("y", live_state, %{
+        session_id: failing_id,
+        title: "Live fail delete",
+        pid: failing_pid,
+        config_dir: dir
+      })
+
+    assert live_failed.shell_runtime.state.notice.message == "Could not delete conversation."
+    assert Process.alive?(failing_pid)
+    assert {:ok, _} = MingaEditor.State.Conversations.fetch(live_failed, failing_id)
+    assert Map.has_key?(live_failed.agent_connection.tasks.entries, failing_pid)
+
+    send(failing_pid, :stop)
+  end
+
+  @tag :tmp_dir
+  test "remote conversations omit Delete… and are rejected before local stop or delete",
+       %{tmp_dir: dir} do
+    alias MingaEditor.UI.Prompt.AgentSessionDeleteConfirm
+    alias MingaEditor.State.{Conversation, Conversations}
+
+    now = System.os_time(:millisecond)
+    id = "remote-delete-1"
+
+    remote_pid =
+      spawn_link(fn ->
+        receive do
+          :stop -> :ok
+        end
+      end)
+
+    conv =
+      id
+      |> Conversation.new(MingaEditor.Agent.UIState.new())
+      |> Conversation.attach(remote_pid)
+      |> Map.put(:remote_session, %{connection_status: :connected, host: "remote.example"})
+
+    base = sidebar_state()
+
+    state =
+      %{base | conversations: Map.put(base.conversations, id, conv)}
+      |> put_fake_entry(remote_pid, %Entry{
+        pid: remote_pid,
+        seq: 1,
+        task_id: id,
+        title: "Remote session",
+        host: "remote.example",
+        started_at: now - 10_000,
+        changed_at: now - 1_000,
+        status: :idle
+      })
+      |> SessionsSidebarWorkflow.open(now: now, config_dir: dir)
+
+    # Act Menu omits Delete… for remote conversations.
+    menu_state =
+      SessionsSidebarWorkflow.open_act_menu(state, "session:#{id}",
+        now: now,
+        config_dir: dir
+      )
+
+    %TraditionalState{act_menu: menu} = Runtime.state(menu_state.shell_runtime)
+    refute Enum.any?(menu.rows, fn {row, _action} -> row.label == "Delete…" end)
+
+    # Shared session action entries omit Delete… when remote? is true.
+    refute {"Delete…", :delete} in SessionsSidebarWorkflow.session_action_entries(%{
+             remote?: true
+           })
+
+    # Invoking delete directly publishes a notice without opening the confirm prompt.
+    attempted =
+      SessionsSidebarWorkflow.run_act_menu_action(
+        state,
+        "session:#{id}",
+        %{session_id: id, title: "Remote session", pid: remote_pid},
+        :delete,
+        now: now,
+        config_dir: dir
+      )
+
+    assert Runtime.state(attempted.shell_runtime).modal == :none
+
+    assert attempted.shell_runtime.state.notice.message ==
+             "Remote conversations cannot be deleted from this editor."
+
+    # Direct confirmation dispatch also rejects remote conversations before any stop or delete.
+    rejected =
+      AgentSessionDeleteConfirm.on_submit("y", state, %{
+        session_id: id,
+        title: "Remote session",
+        pid: remote_pid,
+        config_dir: dir
+      })
+
+    assert rejected.shell_runtime.state.notice.message ==
+             "Remote conversations cannot be deleted from this editor."
+
+    assert {:ok, _} = Conversations.fetch(rejected, id)
+    assert Map.has_key?(rejected.agent_connection.tasks.entries, remote_pid)
+    assert Process.alive?(remote_pid)
+
+    send(remote_pid, :stop)
   end
 end
