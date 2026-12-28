@@ -20,6 +20,7 @@ defmodule MingaEditor.Quickfix do
            Minga.Buffer.Process.review_target()}
           | {:captured_file, observation()}
           | {:picker_file, FilesystemCandidate.t() | ProjectFileCandidate.t()}
+          | {:live_buffer, MingaEditor.Window.id(), pid(), TextSnapshot.identity()}
           | :file
   @type entry :: {Path.t(), Document.position(), destination()}
   @typedoc "One location to publish and the text found there."
@@ -30,6 +31,7 @@ defmodule MingaEditor.Quickfix do
   @type source ::
           {:task_review, String.t(), non_neg_integer(), ConnectionTarget.t()}
           | {:result_list, pid()}
+          | {:command_findings, atom()}
           | :captured
           | :search
           | :diagnostics

@@ -26,7 +26,7 @@ defmodule Minga.Help.Search do
            {integer(), integer(), integer(), integer(), integer(), integer(), integer(),
             integer(), String.t()}
 
-  @unsupported "Config commands cannot publish navigable results yet."
+  @unsupported "Config command findings can point to locations in the one buffer the command read."
 
   @doc """
   Finds an exact supported operation or the best supported matches up to the requested limit.
@@ -62,8 +62,11 @@ defmodule Minga.Help.Search do
       terms == [] or qualified_name?(text) ->
         :not_found
 
-      context != :extension and requests_publication?(words) ->
-        publication_result(context, words)
+      context == :config and requests_cross_file_publication?(words) ->
+        {:unsupported, @unsupported}
+
+      context == :either and publication_request?(words) and not editor_query?(words) ->
+        :not_found
 
       true ->
         query = %{
@@ -150,27 +153,27 @@ defmodule Minga.Help.Search do
     words |> Enum.chunk_every(length(phrase), 1, :discard) |> Enum.member?(phrase)
   end
 
-  @spec requests_publication?([String.t()]) :: boolean()
-  defp requests_publication?(words) do
-    result_words? = Enum.any?(words, &(&1 in ~w(finding findings list locations result results)))
-    publication? = Enum.any?(words, &(&1 in ~w(publish publishes publishing navigable jumpable)))
-    visit_each? = "each" in words and Enum.any?(words, &(&1 in ~w(jump go navigate visit)))
+  @spec requests_cross_file_publication?([String.t()]) :: boolean()
+  defp requests_cross_file_publication?(words) do
+    multiple_files? =
+      Enum.any?(
+        [["across", "files"], ["multiple", "files"], ["other", "files"]],
+        &mentions_phrase?(words, &1)
+      )
 
-    quickfix? =
-      "quickfix" in words and
-        Enum.any?(words, &(&1 in ~w(add fill populate publish put send write)))
-
-    quickfix? or (result_words? and (publication? or visit_each?))
+    multiple_files? and publication_request?(words)
   end
 
-  @spec publication_result(context(), [String.t()]) :: {:unsupported, String.t()} | :not_found
-  defp publication_result(context, words) do
-    if context == :config or Enum.any?(words, &(&1 in ~w(minga editor command quickfix))) do
-      {:unsupported, @unsupported}
-    else
-      :not_found
-    end
+  @spec publication_request?([String.t()]) :: boolean()
+  defp publication_request?(words) do
+    results? = Enum.any?(words, &(&1 in ~w(finding findings list locations result results)))
+    publish? = Enum.any?(words, &(&1 in ~w(publish publishes publishing navigable jumpable)))
+    "quickfix" in words or (results? and publish?)
   end
+
+  @spec editor_query?([String.t()]) :: boolean()
+  defp editor_query?(words),
+    do: Enum.any?(words, &(&1 in ~w(minga editor command commands quickfix buffer unsaved)))
 
   @spec fragments([String.t()]) :: [String.t()]
   defp fragments(words) do

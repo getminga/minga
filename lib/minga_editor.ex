@@ -31,6 +31,7 @@ defmodule MingaEditor do
 
   alias Minga.Diagnostics.Decorations, as: DiagDecorations
   alias MingaEditor.Commands
+  alias MingaEditor.CommandFindingsWorkflow
   alias MingaEditor.CompletionHandling
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.Effect.Request
@@ -2428,6 +2429,20 @@ defmodule MingaEditor do
         %{session: %{mcp_server: %{pid: pid, monitor: ref}}} = state
       ) do
     {:noreply, state |> EditorState.clear_mcp_server() |> schedule_render(16)}
+  end
+
+  def handle_info({ref, {:command_findings, id, result}}, state) when is_reference(ref) do
+    next = CommandFindingsWorkflow.complete(state, ref, id, result)
+
+    {:noreply,
+     if(next == state, do: state, else: next |> observe_input_focus() |> schedule_render(16))}
+  end
+
+  def handle_info(
+        {:DOWN, ref, :process, _pid, reason},
+        %{interaction: %{command_findings: %{task: %Task{ref: ref}}}} = state
+      ) do
+    {:noreply, state |> CommandFindingsWorkflow.worker_down(ref, reason) |> schedule_render(16)}
   end
 
   # Process died. Check buffer monitors and git remote tasks.

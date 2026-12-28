@@ -21,6 +21,7 @@ defmodule Minga.API do
   """
 
   alias Minga.Buffer
+  alias Minga.Config.CommandFindings
   alias Minga.Config.CommandInput
 
   @typedoc "Editor GenServer reference."
@@ -82,6 +83,46 @@ defmodule Minga.API do
 
   def content(input), do: CommandInput.content(input)
 
+  @doc ~S"""
+  Returns findings from a custom config command for the exact buffer revision it read.
+
+  Read `Minga.API.content(input)` and return `Minga.API.findings(input, title, rows)` as the callback's final value. Minga publishes the named Quickfix list when the captured revision is still current. The input includes unsaved edits, and the check leaves the file on disk as it was.
+
+  Each row has `line` (zero-based), `column` (a zero-based UTF-8 byte offset at a caret boundary) and `message` (single-line text). Quickfix displays one-based line numbers and preserves row order and duplicates. An empty list reports zero findings and clears the current results. Returning `{:error, reason}` or invalid rows leaves the prior list in place.
+
+  Add this example to `config.exs`, reload your configuration, and run `:unfinished_comments` on an open buffer. Use Return or click a Quickfix row to visit it. `]q` and `[q` step through the same locations.
+
+  ## Find unfinished comments
+
+  ```elixir
+  use Minga.Config
+
+  command :unfinished_comments, "Find unfinished comments", fn input ->
+    with {:ok, text} <- Minga.API.content(input) do
+      rows =
+        for {line, index} <- Enum.with_index(String.split(text, "\n")),
+            [{column, _}] <- Regex.scan(~r/\bTODO\b/u, line, return: :index) do
+          %{line: index, column: column, message: "TODO"}
+        end
+
+      Minga.API.findings(input, "Unfinished comments", rows)
+    end
+  end
+  ```
+  """
+  @doc minga_help: :command,
+       minga_examples: [unfinished_comments: "Find unfinished comments"],
+       minga_search: [
+         "return findings from a config command",
+         "publish jumpable Quickfix results from a config command",
+         "populate Quickfix with locations in unsaved text",
+         "list findings and jump to each match in an unsaved buffer"
+       ],
+       minga_search_shorthand: ["quickfix findings", "command findings"]
+  @spec findings(CommandInput.t(), String.t(), [CommandFindings.row()]) ::
+          CommandFindings.t() | {:error, :wrong_input}
+  def findings(input, title, rows), do: CommandFindings.new(input, title, rows)
+
   @doc """
   Returns the live cursor position as `{line, col}`. Both coordinates are zero-based, and the column is a UTF-8 byte offset.
 
@@ -101,7 +142,7 @@ defmodule Minga.API do
   Moves the live cursor to a zero-based line and UTF-8 byte column.
 
   This changes the cursor in the current buffer.
-  Publishing a list of results tied to a captured text revision requires a different operation.
+  Use `Minga.API.findings/3` to return a list of locations in a command's captured text.
 
   ## Examples
 

@@ -895,6 +895,8 @@ exits = [
   { key = "0 V j j $", click = "triple-click and drag down three source lines", to = "edit.visual.line" },
   { key = "/", click = "mode pill › Search › Search in buffer", to = "search.buffer" },
   { key = "SPC s p", click = "mode pill › Search › Search project (macOS: also the menu bar)", to = "search.project" },
+  { key = ":unfinished_comments", click = "command palette › Find unfinished comments", to = "search.command_findings", note = "with the config command from Help" },
+  { key = ":unfinished_comments (when the check fails)", click = "command palette › Find unfinished comments (when the check fails)", to = "search.command_findings.failed" },
   { key = "SPC s r", click = "mode pill › Search › Search and replace (macOS: also the menu bar)", to = "search.replace" },
   { key = "SPC s t", click = "mode pill › Search › TODOs (macOS: also the menu bar)", to = "search.todos" },
   { key = "SPC s i", click = "mode pill › Search › Document symbols (macOS: also the menu bar)", to = "search.symbols.document" },
@@ -1320,7 +1322,68 @@ exits = [
   { key = "q", click = "close", to = "edit.plain" },
   { key = "esc", click = "click outside", to = "edit.plain" },
 ]
-notes = "Filled by :Minga review or project search. Items from :Minga review carry the twist mark. Enter or row click already visits the typed local target inside Minga and keeps the drawer open, independent of OSC 8."
+notes = "Filled by :Minga review or a picker. Items from :Minga review carry the twist mark. Enter or row click visits the typed local target inside Minga and keeps the drawer open."
+
+[[scenario]]
+id = "search.command_findings"
+journey = "search"
+title = "Findings in an unsaved buffer"
+surfaces = ["drawer:quickfix"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch4_search_command_findings.dc.html", tui = "Batch4_search_command_findings.dc.html" }
+transient = true
+list = true
+empty_state = "search.command_findings.empty"
+exits = [
+  { key = "↩", click = "row", to = "edit.plain", note = "visit the checked revision; keep the drawer open" },
+  { key = "↩ after editing the checked buffer", click = "obsolete row", to = "search.command_findings.obsolete" },
+  { key = "q", click = "close", to = "edit.plain" },
+]
+notes = "The header names the check, buffer and revision. The two matches were on lines 3 and 6 on disk. One unsaved line shifts them to 4 and 7. Each row shows the location and the author’s message."
+
+[[scenario]]
+id = "search.command_findings.obsolete"
+journey = "search"
+title = "A finding belongs to an obsolete revision"
+surfaces = ["drawer:quickfix", "modeline"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch4_search_command_findings.dc.html", tui = "Batch4_search_command_findings.dc.html" }
+exits = [
+  { key = "q", click = "close", to = "edit.plain" },
+]
+notes = "Trying to visit a previous revision leaves the caret in place. The notice says the finding is obsolete, and the drawer still names the revision that produced it."
+
+[[scenario]]
+id = "search.command_findings.empty"
+journey = "search"
+title = "The check found zero results"
+surfaces = ["modeline"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch4_search_command_findings.dc.html", tui = "Batch4_search_command_findings.dc.html" }
+exits = [
+  { key = "esc", click = "editor", to = "edit.plain" },
+]
+notes = "A successful empty check clears the previous list. The notice names the check, its zero count, and the buffer revision."
+
+[[scenario]]
+id = "search.command_findings.failed"
+journey = "search"
+title = "A check failed and earlier findings remain"
+surfaces = ["drawer:quickfix", "modeline"]
+states = []
+frontends = ["macos", "tui"]
+status = "designed"
+boards = { macos = "Batch4_search_command_findings.dc.html", tui = "Batch4_search_command_findings.dc.html" }
+exits = [
+  { key = "esc", click = "editor", to = "edit.plain" },
+]
+notes = "The notice shows the failure reason. Earlier rows keep their original title and revision in Quickfix."
 
 [[scenario]]
 id = "search.replace"

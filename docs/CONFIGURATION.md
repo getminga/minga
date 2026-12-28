@@ -991,6 +991,14 @@ Commands run inside a supervised Task. If your command raises an exception, the 
 
 The `Minga.API` module provides a user-friendly interface for common operations inside commands: `content/0`, `insert/1`, `cursor/0`, `move_to/2`, `save/0`, `message/1`, and more.
 
+### Return locations in Quickfix
+
+A command can read `Minga.API.content(input)`, scan that captured text and return `Minga.API.findings(input, title, rows)`. In installed Help, open **Minga.API.findings/3** for a copyable command that finds unfinished comments. You can also search for `Quickfix findings` in Apropos (`SPC h a`). Add the example to `config.exs`, reload your configuration, and run `:unfinished_comments` on the file you want to check.
+
+Each row gives a zero-based line, a zero-based UTF-8 byte column at an editor caret boundary, and a single-line message. Quickfix displays one-based line numbers, the name of the check, the buffer and the revision it read. Press Return or click a row to visit it, or use `]q` and `[q` to step through the list.
+
+The check includes unsaved changes. If the buffer changes or closes, Quickfix refuses to visit the old locations and explains why. A successful empty scan clears the list and reports zero findings. A returned `{:error, reason}` or invalid result leaves the preceding list visible under its original name and revision.
+
 ## Lifecycle hooks
 
 `on/2` registers functions that fire on editor events:

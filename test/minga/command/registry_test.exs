@@ -14,6 +14,26 @@ defmodule Minga.Command.RegistryTest do
   end
 
   describe "built-in commands" do
+    test "each insertion gets a fresh identity without changing execution lookup", %{registry: r} do
+      {:ok, builtin, builtin_id} = Registry.lookup_registered(r, :save)
+      assert Registry.lookup(r, :save) == {:ok, builtin}
+      assert :ok = Registry.reset(r)
+      assert {:ok, ^builtin, new_builtin_id} = Registry.lookup_registered(r, :save)
+      assert new_builtin_id != builtin_id
+
+      assert :ok = Registry.register(r, :registration_test, "Test", &Function.identity/1)
+      assert {:ok, command, first} = Registry.lookup_registered(r, :registration_test)
+      assert :ok = Registry.register_command(r, command)
+      assert {:ok, ^command, second} = Registry.lookup_registered(r, :registration_test)
+      assert first != second
+
+      assert {:error, _collision} = Registry.register_command(r, {:extension, :example}, command)
+      assert {:ok, ^command, ^second} = Registry.lookup_registered(r, :registration_test)
+
+      assert :ok = Registry.unregister_source(r, :config)
+      assert :error = Registry.lookup_registered(r, :registration_test)
+    end
+
     test "all built-in commands are registered on start", %{registry: r} do
       names = r |> Registry.all() |> Enum.map(& &1.name) |> Enum.sort()
 

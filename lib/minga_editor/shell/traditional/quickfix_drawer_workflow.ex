@@ -2,7 +2,7 @@ defmodule MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow do
   @moduledoc """
   Shows the editor's shared quickfix list in the `*quickfix*` bottom drawer and applies the drawer's keys and clicks.
 
-  The drawer never owns the list. Producers publish through `show/2`, which installs the list and opens the drawer; visits go through `MingaEditor.QuickfixWorkflow`, the same path `]q` / `[q` take, so the list keeps working after the drawer closes. A row is addressed by the list identity the frontend was shown and its index, so a click on a list that was replaced since does nothing.
+  The drawer reads the editor's installed list. Visits go through `MingaEditor.QuickfixWorkflow`, the same path `]q` / `[q` take, so the list keeps working after the drawer closes. A row is addressed by its list identity and index, so a click on a replaced list does nothing.
   """
 
   alias Minga.Buffer
@@ -33,12 +33,25 @@ defmodule MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow do
   An empty list closes the drawer if it is showing and says the list is empty, so the drawer never shows a list with no rows.
   """
   @spec show(EditorState.t(), Quickfix.t()) :: EditorState.t()
-  def show(%EditorState{} = state, %Quickfix{} = list) do
-    state = EditorState.put_quickfix(state, list)
+  def show(%EditorState{} = state, %Quickfix{} = list),
+    do: state |> EditorState.put_quickfix(list) |> reveal()
 
-    case Quickfix.size(list) do
+  @doc "Shows the already installed list and deliberately takes keyboard focus."
+  @spec reveal(EditorState.t()) :: EditorState.t()
+  def reveal(%EditorState{} = state) do
+    case Quickfix.size(state.interaction.quickfix) do
       0 -> state |> close() |> NoticeWorkflow.publish("The quickfix list is empty")
       _rows -> update(state, &TraditionalState.open_quickfix_drawer/1)
+    end
+  end
+
+  @doc "Removes an empty drawer while preserving keyboard focus outside it."
+  @spec close_empty(EditorState.t()) :: EditorState.t()
+  def close_empty(%EditorState{} = state) do
+    if current(state) != nil and not focused?(state) do
+      state |> close() |> update(&TraditionalState.blur_drawer/1)
+    else
+      close(state)
     end
   end
 
@@ -117,15 +130,16 @@ defmodule MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow do
     with :none <- FocusOwner.exclusive_modal(state),
          drawer when drawer != nil <- current(state),
          index when is_integer(index) <- resolve_act_index(drawer, list, target),
-         {path, {line, _col}, _target} = entry <- Enum.at(Quickfix.entries(list), index) do
+         {path, {line, _col}, _target} = entry <- Enum.at(Quickfix.entries(list), index),
+         :ok <- QuickfixWorkflow.check_action(state, entry) do
       title = "#{Path.basename(path)}:#{line + 1}"
       lead = [{"This item", "↩", "Open", "↩", "", false, {:quickfix_drawer, :open}}]
 
-      rows = [
-        {"This item", "s", "Open in split", "", "", false, {:quickfix_drawer, :open_in_split}},
-        {"This item", "a", "Ask Minga about this", "", "", false, {:quickfix_drawer, :ask}},
-        {"This item", "l", "Copy file:line", "", "", false, {:quickfix_drawer, :copy_location}}
-      ]
+      rows =
+        [
+          {"This item", "s", "Open in split", "", "", false, {:quickfix_drawer, :open_in_split}},
+          {"This item", "a", "Ask Minga about this", "", "", false, {:quickfix_drawer, :ask}}
+        ] ++ copy_action(entry)
 
       menu =
         ActMenu.new(
@@ -139,9 +153,16 @@ defmodule MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow do
 
       ActMenuWorkflow.replace(state, menu)
     else
+      {:error, unvisited} -> unvisited
       _empty_or_stale -> state
     end
   end
+
+  @spec copy_action(Quickfix.entry()) :: [tuple()]
+  defp copy_action({_name, _position, {:live_buffer, _, _, {nil, _, _}}}), do: []
+
+  defp copy_action(_entry),
+    do: [{"This item", "l", "Copy file:line", "", "", false, {:quickfix_drawer, :copy_location}}]
 
   @doc "Returns true when the Quickfix drawer still shows the exact offered list entry."
   @spec act_source_current?(
@@ -167,6 +188,20 @@ defmodule MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow do
         ) :: EditorState.t()
   def run_act_menu_action(%EditorState{} = state, list_id, index, _entry, :open),
     do: visit(state, list_id, index)
+
+  def run_act_menu_action(
+        %EditorState{} = state,
+        list_id,
+        index,
+        {_path, _position, {:live_buffer, _, _, _}},
+        :open_in_split
+      ) do
+    case QuickfixWorkflow.jump(state, list_id, index) do
+      {:ok, visited} -> Source.split_vertical_focused(visited)
+      {:error, unvisited} -> unvisited
+      :stale -> state
+    end
+  end
 
   def run_act_menu_action(%EditorState{} = state, list_id, index, _entry, :open_in_split) do
     split_state = Source.split_vertical_focused(state)
@@ -199,12 +234,19 @@ defmodule MingaEditor.Shell.Traditional.QuickfixDrawerWorkflow do
 
   def run_act_menu_action(
         %EditorState{} = state,
-        _list_id,
-        _index,
-        {path, {line, _col}, _target},
+        list_id,
+        index,
+        {path, {line, _col}, _target} = entry,
         :copy_location
       ) do
-    LocationSource.copy_location(state, path, line + 1)
+    if act_source_current?(state, list_id, index, entry) do
+      case QuickfixWorkflow.check_action(state, entry) do
+        :ok -> LocationSource.copy_location(state, path, line + 1)
+        {:error, unvisited} -> unvisited
+      end
+    else
+      state
+    end
   end
 
   @doc "The start of a two-key drawer binding (`]q`) the drawer is waiting to finish, or nil."

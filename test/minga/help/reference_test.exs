@@ -24,6 +24,17 @@ defmodule Minga.Help.ReferenceTest do
     assert "buffer content" in content["search_shorthand"]
     assert :not_found = Reference.lookup(ref, "buffer content")
 
+    assert {:ok, %{"kind" => "function", "context" => "command"} = findings} =
+             Reference.lookup(ref, "Minga.API.findings/3")
+
+    assert findings["prerequisite"] in [nil, ""]
+    assert example = findings["examples"]["unfinished_comments"]
+    assert example =~ "use Minga.Config"
+    assert example =~ "command :unfinished_comments"
+    assert example =~ "Minga.API.content(input)"
+    assert example =~ "Minga.API.findings(input,"
+    refute example =~ "MingaEditor"
+
     ids = Enum.map(Reference.entries(ref), & &1["id"])
     assert ids == Enum.sort(ids)
 

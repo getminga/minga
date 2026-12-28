@@ -426,6 +426,9 @@ defmodule MingaEditor.MCP.ServerTest do
 
       for query <- [
             "Minga.Config.command/3",
+            "Minga.API.findings/3",
+            "Minga.API.findings/3#example",
+            "Publish jumpable Quickfix results from my config command",
             "How can I read the current unsaved buffer?",
             "Minga.Buffer.content/1"
           ] do
