@@ -14782,7 +14782,7 @@ defmodule MingaAgent.Session do
           reference: metadata[:reference],
           start_byte: start_byte,
           end_byte: end_byte,
-          available?: true
+          available?: Map.get(metadata, :available?, true) == true
         }
 
       _legacy ->

@@ -365,7 +365,7 @@ defmodule MingaAgent.SessionStore do
          path,
          session_id,
          record,
-         %{presentation: {revision, draft}, artifacts: {generation, _refs}},
+         %{presentation: {revision, draft}, artifacts: {generation, _refs}} = facts,
          expected,
          submission_id,
          opts
@@ -391,6 +391,8 @@ defmodule MingaAgent.SessionStore do
         }
 
         with {:ok, editable} <- editable_presentation_record(record, session_id),
+             {:ok, editable} <-
+               normalize_missing_conversation_images(session_id, editable, facts, opts),
              candidate = Map.put(editable, "presentation", data),
              refs = conversation_references(record_conversation(candidate)),
              {:ok, encoded} <- encode_record(candidate, session_id, {next, draft}, refs),
@@ -1067,7 +1069,7 @@ defmodule MingaAgent.SessionStore do
   defp save_presentation_revision(
          path,
          id,
-         {record, %{presentation: {expected, old_draft}, artifacts: {generation, _refs}}},
+         {record, %{presentation: {expected, old_draft}, artifacts: {generation, _refs}} = facts},
          expected,
          {encoded_draft, draft},
          opts,
@@ -1076,6 +1078,7 @@ defmodule MingaAgent.SessionStore do
     revision = expected + 1
 
     with {:ok, record} <- editable_presentation_record(record, id),
+         {:ok, record} <- normalize_missing_conversation_images(id, record, facts, opts),
          encoded_presentation = presentation_revision(record, revision, encoded_draft),
          record = Map.put(record, "presentation", encoded_presentation),
          refs = conversation_references(record_conversation(record)),
@@ -1159,6 +1162,119 @@ defmodule MingaAgent.SessionStore do
     do: {:error, :invalid_draft_snapshot}
 
   defp decode_presentation(_record), do: {:ok, {0, nil}}
+
+  @spec normalize_missing_conversation_images(
+          String.t(),
+          map(),
+          writable_record_facts(),
+          keyword()
+        ) :: {:ok, map()} | {:error, term()}
+  defp normalize_missing_conversation_images(
+         id,
+         %{"conversation" => conv} = record,
+         %{conversation: session},
+         opts
+       )
+       when is_map(conv) and is_map(session) do
+    image_refs = session_user_image_references(session)
+
+    if image_refs == [] do
+      {:ok, record}
+    else
+      with {:ok, store} <- artifact_store_for_reconciliation(id, image_refs, opts),
+           {:ok, missing_tokens} <-
+             collect_missing_image_tokens(store, Enum.uniq_by(image_refs, & &1.token)) do
+        {:ok, put_normalized_conversation(record, conv, session, missing_tokens)}
+      end
+    end
+  catch
+    :exit, reason -> {:error, {:artifact_store_unavailable, reason}}
+  end
+
+  defp normalize_missing_conversation_images(_id, record, _facts, _opts), do: {:ok, record}
+
+  @spec put_normalized_conversation(map(), map(), session_data(), MapSet.t(String.t())) :: map()
+  defp put_normalized_conversation(record, conv, session, missing_tokens) do
+    if MapSet.size(missing_tokens) == 0 do
+      record
+    else
+      updated_conv =
+        conv
+        |> normalize_conv_messages(missing_tokens)
+        |> normalize_conv_pending_inputs(session, missing_tokens)
+        |> refresh_conv_artifact_generation()
+
+      Map.put(record, "conversation", updated_conv)
+    end
+  end
+
+  @spec normalize_conv_messages(map(), MapSet.t(String.t())) :: map()
+  defp normalize_conv_messages(conv, missing_tokens) do
+    messages = Enum.map(Map.get(conv, "messages", []), &normalize_raw_message(&1, missing_tokens))
+
+    branches =
+      Enum.map(Map.get(conv, "branches", []), fn
+        %{"messages" => branch_msgs} = branch when is_list(branch_msgs) ->
+          Map.put(
+            branch,
+            "messages",
+            Enum.map(branch_msgs, &normalize_raw_message(&1, missing_tokens))
+          )
+
+        branch ->
+          branch
+      end)
+
+    conv
+    |> Map.put("messages", messages)
+    |> Map.put("branches", branches)
+  end
+
+  @spec normalize_raw_message(term(), MapSet.t(String.t())) :: term()
+  defp normalize_raw_message(
+         %{"type" => "user", "attachments" => atts} = message,
+         missing_tokens
+       )
+       when is_list(atts) do
+    Map.put(message, "attachments", Enum.map(atts, &normalize_raw_attachment(&1, missing_tokens)))
+  end
+
+  defp normalize_raw_message(message, _missing_tokens), do: message
+
+  @spec normalize_raw_attachment(term(), MapSet.t(String.t())) :: term()
+  defp normalize_raw_attachment(
+         %{"reference" => %{"token" => token}} = attachment,
+         missing_tokens
+       ) do
+    if MapSet.member?(missing_tokens, token) do
+      attachment |> Map.delete("reference") |> Map.put("available", false)
+    else
+      attachment
+    end
+  end
+
+  defp normalize_raw_attachment(attachment, _missing_tokens), do: attachment
+
+  @spec normalize_conv_pending_inputs(map(), session_data(), MapSet.t(String.t())) :: map()
+  defp normalize_conv_pending_inputs(conv, %{pending_inputs: _} = session, missing_tokens) do
+    if Map.has_key?(conv, "pending_inputs") do
+      %{pending_inputs: updated} = maybe_mark_pending_inputs_missing(session, missing_tokens)
+      Map.put(conv, "pending_inputs", ContinuationCodec.encode_pending_inputs(updated))
+    else
+      conv
+    end
+  end
+
+  defp normalize_conv_pending_inputs(conv, _session, _missing_tokens), do: conv
+
+  @spec refresh_conv_artifact_generation(map()) :: map()
+  defp refresh_conv_artifact_generation(conv) do
+    if Map.has_key?(conv, "artifact_generation") do
+      Map.put(conv, "artifact_generation", snapshot_generation(conversation_references(conv)))
+    else
+      conv
+    end
+  end
 
   @spec reconcile_presentation_record(String.t(), writable_record_facts(), keyword()) ::
           :ok | {:error, term()}

@@ -1008,6 +1008,78 @@ defmodule MingaAgent.SessionQueueTest do
       # The entry stays in the queue, available to recall or remove.
       assert Session.get_queued_messages(session) == {[], [image_parts]}
     end
+
+    test "sending a restored queued image preserves available?: false on the transcript attachment",
+         %{tmp_dir: dir} do
+      suffix = System.unique_integer([:positive])
+      events = Module.concat(__MODULE__, "ImgAvailEvents#{suffix}")
+      registry = Module.concat(__MODULE__, "ImgAvailRegistry#{suffix}")
+      start_supervised!({Registry, name: events, keys: :duplicate})
+      start_supervised!({MingaAgent.ProviderRegistry, name: registry, events: events})
+
+      {:ok, img_reporter} =
+        MingaAgent.ProviderRegistry.register_with_reporter(registry,
+          id: "vision_ext",
+          source: :config,
+          module: SessionSlowMockProvider,
+          display_name: "Vision Ext",
+          capabilities: [:streaming, :images]
+        )
+
+      :ok = MingaAgent.ProviderRegistry.report_status(registry, img_reporter, {:ready, "ok"})
+
+      session =
+        start_test_session(
+          provider: SessionSlowMockProvider,
+          provider_id: "vision_ext",
+          provider_registry: registry,
+          events_registry: events,
+          persist?: true,
+          session_store_dir: dir
+        )
+
+      Session.subscribe(session)
+      id = Session.session_id(session)
+      assert :ok = Session.send_prompt(session, "Start on vision")
+      assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
+
+      sha = String.duplicate("e", 64)
+
+      image_parts = [
+        ContentPart.text("Compare [Image 1]"),
+        ContentPart.image(<<137, 80, 78, 71>>, "image/png", %{
+          label: "[Image 1]",
+          filename: "restored.png",
+          media_type: "image/png",
+          byte_size: 4,
+          sha256: sha,
+          reference: nil,
+          available?: false
+        })
+      ]
+
+      assert {:queued, :follow_up} = Session.queue_follow_up(session, image_parts)
+      assert :ok = Session.send_queued_input_now(session, id, {1, 1})
+      assert_receive {:agent_event, ^session, {:status_changed, :thinking}}
+
+      user_msg =
+        session
+        |> Session.messages()
+        |> Enum.find(fn
+          {:user, "Compare [Image 1]", _atts, :sent_now} -> true
+          {:user, "Compare [Image 1]", _atts} -> true
+          _other -> false
+        end)
+
+      assert user_msg != nil
+      atts = elem(user_msg, 2)
+      assert [att] = atts
+      assert att.label == "[Image 1]"
+      assert att.filename == "restored.png"
+      assert att.sha256 == sha
+      assert att.reference == nil
+      assert att.available? == false
+    end
   end
 
   # ── Stable message IDs ───────────────────────────────────────────────────

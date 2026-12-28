@@ -339,5 +339,28 @@ defmodule MingaAgent.SessionStoreImageAttachmentsTest do
     assert [queued_img] = summary.images
     assert queued_img.available? == false
     assert queued_img.label == "[Image 1]"
+
+    # Editing and saving the draft at the returned revision succeeds and reopens cleanly.
+    edited = %{draft | text: "edited draft", cursor: {0, 12}}
+
+    assert {:ok, 2} =
+             SessionStore.save_presentation(id, 1, edited, tmp_dir,
+               artifact_runtime: empty_runtime
+             )
+
+    assert {:ok, 2, ^edited} =
+             SessionStore.read_presentation(id, tmp_dir, artifact_runtime: empty_runtime)
+
+    assert {:ok, reloaded} = SessionStore.load(id, tmp_dir, artifact_runtime: empty_runtime)
+    assert [{:user, "[Image 1]", [reloaded_sent]}] = reloaded.messages
+    assert reloaded_sent.available? == false
+    assert reloaded_sent[:reference] == nil
+
+    assert {2, [], [{1, 1, [_t, reloaded_img], [], "queued [Image 1]"}], []} =
+             reloaded.pending_inputs
+
+    assert reloaded_img.data == "queued-inline-bytes"
+    assert reloaded_img.metadata.available? == false
+    assert reloaded_img.metadata.reference == nil
   end
 end
