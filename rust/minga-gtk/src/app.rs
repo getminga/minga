@@ -784,7 +784,11 @@ impl Shell {
                 | Effect::PresentationOperation(_)
                 | Effect::FileDialog(_)
                 | Effect::FileLocation(_)
-                | Effect::DropResult(_) => {}
+                | Effect::DropResult(_)
+                | Effect::AssetPut(_)
+                | Effect::AssetRelease(_)
+                | Effect::InlineObjectAssets(_)
+                | Effect::InlineObjectPreview(_) => {}
             }
         }
     }

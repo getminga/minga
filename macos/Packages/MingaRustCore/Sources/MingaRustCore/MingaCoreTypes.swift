@@ -541,6 +541,27 @@ public enum MingaCoreEffect: Sendable, Equatable {
     case fileLocation(kind: UInt8, path: String, openable: Bool)
     /// `gui_drop_result`: the BEAM's answer to a `drop_files` action. `outcome` is the wire byte; the announcement reads with U+FFFD where it was not UTF-8.
     case dropResult(dropID: UInt32, outcome: UInt8, announcement: String)
+    case assetPut(sha256: String, totalBytes: UInt32, offset: UInt32, mediaType: String, data: Data)
+    case assetRelease(sha256: String)
+    case inlineObjectAssets(windowID: UInt16, entries: [MingaInlineObjectAsset])
+    case inlineObjectPreview(windowID: UInt16, objectID: UInt32)
+}
+
+/// Content-addressed image metadata bound to one inline object inside a window (#5298, #5299).
+public struct MingaInlineObjectAsset: Equatable, Sendable {
+    public let objectID: UInt32
+    public let sha256: String
+    public let mediaType: String
+    public let byteSize: UInt32
+    public let filename: String
+
+    public init(objectID: UInt32, sha256: String, mediaType: String, byteSize: UInt32, filename: String) {
+        self.objectID = objectID
+        self.sha256 = sha256
+        self.mediaType = mediaType
+        self.byteSize = byteSize
+        self.filename = filename
+    }
 }
 
 /// What the end of the core's life means for a pending application quit.

@@ -117,6 +117,8 @@ targets:
         type: file
       - path: Sources/Views/Shared/GUIFrameCorrelation.swift
         type: file
+      - path: Sources/Views/Shared/AssetThumbnailCache.swift
+        type: file
       - path: Sources/Views/Shared/GUIState.swift
         type: file
       - path: Sources/Views/Shared/FocusOwnerState.swift
@@ -195,6 +197,7 @@ targets:
           - "Views/Shared/FrontendViewAction.swift"
           - "Views/Shared/GUIFramePresentationMetrics.swift"
           - "Views/Shared/GUIFrameCorrelation.swift"
+          - "Views/Shared/AssetThumbnailCache.swift"
           - "Views/Shared/GUIState.swift"
           - "Views/Shared/FocusOwnerState.swift"
           - "Views/Shared/LocalPresentationStore.swift"

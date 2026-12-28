@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Composer image thumbnails and preview popover (#5298)</title>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+/* Catppuccin Frappé roles, matching Composer_Image.dc.html. */
+.board{
+  --crust:#232634; --mantle:#292C3C; --base:#303446; --surface0:#414559; --surface1:#51576D; --surface2:#626880;
+  --text:#C6D0F5; --subtext0:#A5ADCE; --overlay2:#949CBB; --overlay1:#838BA7; --overlay0:#737994;
+  --mauve:#CA9EE6; --blue:#8CAAEE; --yellow:#E5C890; --green:#A6D189; --red:#E78284; --rosewater:#F2D5CF;
+  --capsule:#4E5369; --capsule-hover:#60667E; --capsule-fg:#C6D0F5; --icon:#949CBB;
+  --cursor:#F2D5CF; --cursor-fg:#303446;
+  width:1440px; box-sizing:border-box; padding:36px 40px 48px; background:var(--crust); color:var(--text);
+  font-family:-apple-system,'SF Pro Text',system-ui,sans-serif; font-size:13px; line-height:19px; border-radius:12px; overflow:hidden;
+}
+.board h1{margin:0;font-size:15px;font-weight:600}
+.board h2{margin:30px 0 4px;font-size:13px;font-weight:600;color:var(--text)}
+.board .lede{color:var(--subtext0);max-width:1180px;margin:6px 0 0}
+.board .note{color:var(--overlay1);font-size:12px;margin:2px 0 12px;max-width:1180px}
+.board code{font-family:Menlo,'SF Mono',ui-monospace,monospace;font-size:12px;color:var(--text)}
+.grid{display:grid;grid-template-columns:repeat(2,671px);gap:22px 18px;align-items:start}
+.cell .cap-line{color:var(--overlay1);font-size:12px;line-height:17px;margin-top:7px}
+.cell .cap-line b{color:var(--text);font-weight:600}
+.comp{background:var(--base);border:1px solid var(--surface0);border-radius:8px;overflow:visible;position:relative}
+.comp .hd{height:22px;display:flex;align-items:center;padding:0 10px;color:var(--overlay1);font-size:11px;border-bottom:1px solid var(--surface0);gap:8px;border-radius:8px 8px 0 0}
+.comp .hd .mode{color:var(--crust);background:var(--green);border-radius:4px;padding:0 5px;font-weight:600;font-size:10px;line-height:15px}
+.comp .hd .mode.n{background:var(--blue)}
+.comp .body{padding:8px 10px;font-family:Menlo,'SF Mono',ui-monospace,monospace;font-size:13px;line-height:16px;color:var(--text);position:relative}
+.ln{height:16px;white-space:pre;position:relative}
+.comp .ft{height:24px;display:flex;align-items:center;justify-content:space-between;padding:0 10px;border-top:1px solid var(--surface0);color:var(--overlay1);font-size:11px;border-radius:0 0 8px 8px}
+.comp .ft .send{color:var(--crust);background:var(--blue);border-radius:6px;padding:0 8px;line-height:17px;font-weight:600}
+.comp .ft kbd{font-family:inherit;color:var(--text)}
+.bar{display:inline-block;width:2px;height:14px;background:var(--cursor);vertical-align:-2px;margin-left:1px}
+.cp{display:inline-block;position:relative;height:16px;vertical-align:top;width:11ch}
+.cp .pl{position:absolute;left:0;right:0;top:1px;height:14px;border-radius:7px;background:var(--capsule);display:flex;align-items:center;color:var(--capsule-fg);line-height:14px}
+.cp.hover .pl{background:var(--capsule-hover)}
+.cp.cur .pl{background:var(--cursor);color:var(--cursor-fg)}
+.cp .ic{width:2ch;margin-left:1ch;flex:none;display:flex;align-items:center;justify-content:center}
+.th{width:12px;height:12px;border-radius:4px;display:block}
+.img1{background:linear-gradient(135deg,#8CAAEE 0%,#414559 55%,#E5C890 100%)}
+.img2{background:linear-gradient(135deg,#A6D189 0%,#303446 60%,#CA9EE6 100%)}
+.rm{width:12px;height:12px;border-radius:6px;display:block;background:no-repeat center/8px 8px url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'%3E%3Cpath d='M1 1l6 6M7 1L1 7' stroke='%23C6D0F5' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E")}
+.pop{position:relative;width:320px;box-sizing:border-box;background:var(--mantle);border:1px solid var(--surface0);border-radius:8px;padding:8px 12px;font-family:-apple-system,'SF Pro Text',system-ui,sans-serif}
+.pop.focused{border-color:var(--blue)}
+.pop .pv{width:296px;height:166px;border-radius:4px;margin-bottom:6px}
+.pop .nm{font-size:12px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pop .mt{font-size:10px;color:var(--overlay1);margin-top:2px}
+.pop .ac{display:flex;gap:8px;margin-top:6px;font-size:11px;font-weight:500;color:var(--text)}
+.pop .ac kbd{font-family:Menlo,'SF Mono',ui-monospace,monospace;font-size:10px;color:var(--overlay1)}
+.pop-stage{min-height:290px;display:flex;flex-direction:column;justify-content:flex-end;gap:4px}
+.picker{background:var(--mantle);border:1px solid var(--surface0);border-radius:8px;overflow:hidden;font-family:-apple-system,'SF Pro Text',system-ui,sans-serif}
+.picker .phd{padding:8px 12px;border-bottom:1px solid var(--surface0);font-size:12px;font-weight:600;color:var(--text);display:flex;justify-content:space-between}
+.picker .phd span{color:var(--overlay1);font-weight:400;font-size:11px}
+.picker .row{padding:6px 12px;display:flex;justify-content:space-between;align-items:center;font-size:12px}
+.picker .row.sel{background:var(--surface0)}
+.picker .row .desc{color:var(--overlay1);font-size:11px}
+.picker .ft{padding:6px 12px;border-top:1px solid var(--surface0);font-size:11px;color:var(--overlay1)}
+.tune{width:100%;border-collapse:collapse;margin-top:8px;font-size:12px}
+.tune th,.tune td{border-bottom:1px solid var(--surface0);padding:6px 8px;text-align:left;vertical-align:top}
+.tune th{color:var(--overlay1);font-weight:500}
+</style>
+</helmet>
+<div class="board">
+  <h1>Composer image thumbnails and preview popover <span style="color:var(--overlay1);font-weight:400">· #5298 · macOS</span></h1>
+  <p class="lede">Each image marker replaces its icon with a centre-cropped square thumbnail without changing the capsule's width. Bytes stream in memory over <code>asset_put</code> (256 KiB chunks) and decode off the main thread with ImageIO.</p>
+
+  <h2>1. Inline thumbnails and hover popover</h2>
+  <p class="note">Resting the pointer on a capsule for 400 ms opens the preview above the row; leaving closes it after 150 ms unless the pointer enters the popover. Hover still turns the icon slot into × to remove the image, and clicking opens the stored copy in Preview.</p>
+  <div class="grid">
+    <div class="cell">
+      <div class="comp">
+        <div class="hd"><span class="mode">INSERT</span>Composer</div>
+        <div class="body">
+          <div class="ln">The modeline in <span class="cp"><span class="pl"><span class="ic"><span class="th img1"></span></span><span class="lb">Image 1</span></span></span> overlaps the tab bar.</div>
+          <div class="ln">Compare with <span class="cp"><span class="pl"><span class="ic"><span class="th img2"></span></span><span class="lb">Image 2</span></span></span> after the fix <span class="bar"></span></div>
+        </div>
+        <div class="ft"><span><kbd>↩</kbd> send</span><span class="send">Send</span></div>
+      </div>
+      <div class="cap-line"><b>minga.composer.image.thumbnail.</b> Square 12 px thumbnail (<code>Radius.sm</code>), EXIF orientation applied, GIF frame 0. Until decoded, the slot shows the SF Symbol <code>photo</code> icon at the same width.</div>
+    </div>
+
+    <div class="cell">
+      <div class="pop-stage">
+        <div class="pop" style="margin-left:90px">
+          <div class="pv img1"></div>
+          <div class="nm">Screenshot 2026-12-07 at 09.40.44.png</div>
+          <div class="mt">2880 × 1620 · PNG · 412 KB</div>
+          <div class="ac"><span>Open <kbd>↩</kbd></span><span>Remove <kbd>x</kbd></span></div>
+        </div>
+        <div class="comp">
+          <div class="hd"><span class="mode">INSERT</span>Composer</div>
+          <div class="body">
+            <div class="ln">The modeline in <span class="cp hover"><span class="pl"><span class="ic"><span class="rm"></span></span><span class="lb">Image 1</span></span></span> overlaps the tab bar.</div>
+            <div class="ln">Compare with <span class="cp"><span class="pl"><span class="ic"><span class="th img2"></span></span><span class="lb">Image 2</span></span></span> after the fix</div>
+          </div>
+          <div class="ft"><span><kbd>↩</kbd> send</span><span class="send">Send</span></div>
+        </div>
+      </div>
+      <div class="cap-line"><b>minga.composer.image.preview.hover.</b> Opens above the marker row (<code>Spacing.xs</code> gap, <code>Radius.lg</code>, border without shadow). Preview fits in 320 × 240 pt and is never upscaled.</div>
+    </div>
+  </div>
+
+  <h2>2. Keyboard preview (<code>K</code>) and draft attachments list (<code>SPC a x l</code>)</h2>
+  <p class="note">In Normal mode on a marker, <code>K</code> opens the same popover with focus (<code>focus</code> border): <code>↩</code> opens, <code>x</code> removes, and <code>Esc</code> or any other key dismisses. <code>g.</code> opens the act menu with Open image and Remove image.</p>
+  <div class="grid">
+    <div class="cell">
+      <div class="pop-stage">
+        <div class="pop focused" style="margin-left:90px">
+          <div class="pv img1"></div>
+          <div class="nm">Screenshot 2026-12-07 at 09.40.44.png</div>
+          <div class="mt">2880 × 1620 · PNG · 412 KB</div>
+          <div class="ac"><span>Open <kbd>↩</kbd></span><span>Remove <kbd>x</kbd></span></div>
+        </div>
+        <div class="comp">
+          <div class="hd"><span class="mode n">NORMAL</span>Composer</div>
+          <div class="body">
+            <div class="ln">The modeline in <span class="cp cur"><span class="pl"><span class="ic"><span class="th img1"></span></span><span class="lb">Image 1</span></span></span> overlaps the tab bar.</div>
+            <div class="ln">Compare with <span class="cp"><span class="pl"><span class="ic"><span class="th img2"></span></span><span class="lb">Image 2</span></span></span> after the fix</div>
+          </div>
+          <div class="ft"><span><kbd>K</kbd> preview · <kbd>g.</kbd> actions</span><span class="send">Send</span></div>
+        </div>
+      </div>
+      <div class="cap-line"><b>minga.composer.image.preview.keyboard.</b> Triggered over <code>gui_inline_object_preview</code> (<code>0xC2</code>). Focus ring uses the <code>focus</code> role. VoiceOver reads the marker's pixel size and reaches Open and Remove.</div>
+    </div>
+
+    <div class="cell">
+      <div class="picker">
+        <div class="phd">Draft attachments <span>SPC a x l</span></div>
+        <div class="row sel"><span>Image 1 · Screenshot 2026-12-07 at 09.40.44.png</span><span class="desc">PNG · 412 KB</span></div>
+        <div class="row"><span>Image 2 · after.png</span><span class="desc">PNG · 286 KB</span></div>
+        <div class="row"><span>Attach project file…</span><span class="desc"></span></div>
+        <div class="ft">Add a project file or choose a snapshot or image.</div>
+      </div>
+      <div class="cap-line"><b>minga.composer.image.attachments_list.</b> Lists live composer images in number order alongside saved text snapshots, with Open image and Remove image actions.</div>
+    </div>
+  </div>
+
+  <h2>Ownership</h2>
+  <table class="tune">
+    <tr><th>Layer</th><th>Owner</th></tr>
+    <tr><td>Protocol &amp; pacing</td><td><code>asset_put</code> (<code>0xBF</code>), <code>asset_release</code> (<code>0xC0</code>), <code>gui_inline_object_assets</code> (<code>0xC1</code>), <code>gui_inline_object_preview</code> (<code>0xC2</code>); <code>MingaEditor.Frontend.AssetChannel</code> &amp; <code>Manager</code> (256 KiB chunks, 1 per tick)</td></tr>
+    <tr><td>Thumbnail decode &amp; cache</td><td><code>AssetThumbnailCache</code> / <code>AssetImageDecoder</code> (ImageIO off main thread, in-memory only, EXIF orientation, GIF frame 0, never upscaled)</td></tr>
+    <tr><td>Popover &amp; accessibility</td><td><code>ImagePreviewPopover</code>, <code>EditorNSView+InlineObjects</code> (400 ms hover, 150 ms grace, <code>Reduce Motion</code> skips animation, VoiceOver pixel size)</td></tr>
+    <tr><td>Keyboard &amp; list</td><td><code>Minga.Keymap.Scope.Agent</code> (<code>K</code> → <code>:hover</code>), <code>InlineObjects.at_cursor/1</code>, <code>ActMenuWorkflow</code> (<code>g.</code>), <code>AgentDraftAttachmentSource</code> (<code>SPC a x l</code>)</td></tr>
+  </table>
+</div>
+</x-dc>
+</body>
+</html>

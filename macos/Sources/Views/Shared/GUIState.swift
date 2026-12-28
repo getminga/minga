@@ -243,6 +243,9 @@ public final class GUIState {
     /// Frontend-local drag feedback over the agent conversation; the editor view writes it during a drag.
     public let conversationDropState = ConversationDropState()
 
+    /// Content-addressed in-memory image thumbnail cache for composer, transcript, and queue capsules (#5298, #5299).
+    public let assetThumbnailCache = AssetThumbnailCache()
+
     /// Independent Agent Help state (0xAB).
     public let agentHelpState = AgentHelpState()
 

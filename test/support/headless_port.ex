@@ -103,7 +103,8 @@ defmodule Minga.Test.HeadlessPort do
       recovery_generation: 0,
       production_outcome: :unknown,
       packets: nil,
-      record_only: false
+      record_only: false,
+      sent_assets: MapSet.new()
     ]
 
     @type t :: %__MODULE__{
@@ -129,7 +130,8 @@ defmodule Minga.Test.HeadlessPort do
             production_outcome:
               :unknown | :accepted | :recovery_required | :stale_discarded | :rejected,
             packets: [binary()] | nil,
-            record_only: boolean()
+            record_only: boolean(),
+            sent_assets: MapSet.t(String.t())
           }
   end
 
@@ -488,7 +490,8 @@ defmodule Minga.Test.HeadlessPort do
          minibuffer: nil,
          file_tree: nil,
          agent_chat: nil,
-         frame_count: 0
+         frame_count: 0,
+         sent_assets: MapSet.new()
      }}
   end
 
@@ -518,8 +521,9 @@ defmodule Minga.Test.HeadlessPort do
     {:reply, :accepted, apply_commands(state, commands)}
   end
 
-  def handle_call({:sync_inline_object_assets, cmd, _images, _session}, _from, state) do
+  def handle_call({:sync_inline_object_assets, cmd, images, session}, _from, state) do
     next_state = if is_binary(cmd), do: apply_commands(state, [cmd]), else: state
+    next_state = maybe_record_session_assets(next_state, images, session)
     {:reply, :accepted, next_state}
   end
 
@@ -536,6 +540,59 @@ defmodule Minga.Test.HeadlessPort do
 
   def handle_cast({:sync_session_assets, _images, _session}, state),
     do: {:noreply, state}
+
+  @spec maybe_record_session_assets(State.t(), [map()], pid() | nil) :: State.t()
+  defp maybe_record_session_assets(%State{packets: packets} = state, images, session)
+       when packets != nil and is_pid(session) and images != [] do
+    Enum.reduce(images, state, fn image, acc -> record_one_session_asset(acc, image, session) end)
+  end
+
+  defp maybe_record_session_assets(state, _images, _session), do: state
+
+  @spec record_one_session_asset(State.t(), map(), pid()) :: State.t()
+  defp record_one_session_asset(
+         state,
+         %{sha256: sha, media_type: media_type, reference: ref},
+         session
+       ) do
+    if MapSet.member?(state.sent_assets, sha) do
+      state
+    else
+      case read_session_asset_bytes(session, ref) do
+        {:ok, bytes} ->
+          commands =
+            MingaEditor.Frontend.AssetChannel.chunk_asset(sha, media_type, bytes)
+            |> Enum.map(fn chunk ->
+              Minga.Frontend.Adapter.GUI.AssetEncoder.encode_asset_put(
+                chunk.sha256,
+                chunk.total_bytes,
+                chunk.offset,
+                chunk.media_type,
+                chunk.data
+              )
+            end)
+
+          state
+          |> apply_commands(commands)
+          |> Map.update!(:sent_assets, &MapSet.put(&1, sha))
+
+        :error ->
+          state
+      end
+    end
+  end
+
+  @spec read_session_asset_bytes(pid(), term()) :: {:ok, binary()} | :error
+  defp read_session_asset_bytes(session, ref) do
+    with {:ok, store} <- MingaAgent.Session.artifact_store(session),
+         {:ok, bytes} <- MingaAgent.DraftAttachment.read_bytes(store, ref) do
+      {:ok, bytes}
+    else
+      _error -> :error
+    end
+  catch
+    :exit, _reason -> :error
+  end
 
   @spec apply_commands(State.t(), [binary()]) :: State.t()
   defp apply_commands(%State{record_only: true} = state, commands) do
