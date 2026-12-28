@@ -664,6 +664,8 @@ The envelope is `opcode(1) + payload_length(4, big-endian) + payload`, with fiel
 
 **Actions.** Simple controls emit `surface_action` (`0x89`). For resizable surfaces (`flags & 0x10`, such as Output `surface_id == 2`), dragging or adjusting the drawer divider emits `surface_action` (`0x89`) with `action_id = "resize"` and `row_id` equal to the clamped integer height percentage (`10..60`; values outside `10..60` are malformed). Controls carrying an auxiliary identifier or UTF-8 payload (such as Output `set_query`/`scroll_away`/`observe_viewport`, Git `commit`/`amend`, and custom extension sidebars) emit `surface_action_payload` (`0x8A`). There is no Go TUI placement because the Go TUI was removed in #5639.
 
+<a id="snapshot-drawers"></a>
+
 #### Snapshot drawers
 
 `surface_id = 8` names the ordinary snapshot drawer slot, not the individual feature it displays. A drawer uses `instance_id = 0` and `placement = 0` (`drawer`). This wire ID is not a `gui_surface_layout` surface ID or a `gui_focus_owner` ID; those are separate vocabularies for placement and keyboard focus. The Swift mapping for #6446 is `case snapshotDrawer = 8` in the handwritten `Wire.StructuredListSurface`. The v142 reservation does not change what production sends or what the native views draw until #6446.
