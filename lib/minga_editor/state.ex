@@ -1304,6 +1304,20 @@ defmodule MingaEditor.State do
     %{state | agent_connection: connection}
   end
 
+  @doc "Stores pre-validated `file:line` output references on a task still bound to `session` and `task_id`."
+  @spec put_task_output_refs(
+          t(),
+          pid(),
+          String.t() | nil,
+          MingaEditor.Agent.Tasks.Entry.output_refs()
+        ) :: t()
+  def put_task_output_refs(%__MODULE__{} = state, session, task_id, refs) do
+    connection =
+      AgentConnection.put_task_output_refs(state.agent_connection, session, task_id, refs)
+
+    %{state | agent_connection: connection}
+  end
+
   @doc "Follows a session as a task. Options as `MingaEditor.Agent.Tasks.follow/4`."
   @spec follow_agent_task(t(), pid(), integer(), keyword()) :: t()
   def follow_agent_task(%__MODULE__{} = state, session, now, opts) do

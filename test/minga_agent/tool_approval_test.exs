@@ -993,6 +993,19 @@ defmodule MingaAgent.ToolApprovalTest do
       end
     end
 
+    test "builds an IO-free target preview for move_to_project transcript cards" do
+      valid = ToolApproval.build_transcript_preview("move_to_project", %{"path" => "/tmp/demo"})
+      assert valid.kind == :target
+      assert valid.summary == "/tmp/demo"
+      assert valid.lines == ["target: /tmp/demo"]
+      assert valid.move_status == nil
+
+      invalid = ToolApproval.build_transcript_preview("move_to_project", %{"path" => 123})
+      assert invalid.kind == :target
+      assert invalid.summary == "123"
+      assert invalid.lines == ["target: 123"]
+    end
+
     test "builds target preview for git_stage tools" do
       preview = ToolApproval.build_preview("git_stage", %{"paths" => ["lib/a.ex", "mix.exs"]})
 

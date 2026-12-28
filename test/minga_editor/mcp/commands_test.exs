@@ -10,7 +10,6 @@ defmodule MingaEditor.MCP.CommandsTest do
   alias MingaEditor.State.Search
   alias MingaEditor.UI.Picker.AgentConnectionSource
   alias MingaEditor.UI.Picker.AgentModelSource
-  alias MingaEditor.UI.Picker.AgentSessionSource
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
   alias MingaEditor.UI.Picker.ThinkingLevelSource
@@ -55,12 +54,11 @@ defmodule MingaEditor.MCP.CommandsTest do
       assert "thinking" in allowed
     end
 
-    test "picker_accept is limited to the model, thinking level and agent switcher pickers" do
+    test "picker_accept is limited to the model and thinking level pickers" do
       assert Enum.sort(Commands.accept_pickers()) ==
                Enum.sort([
                  MingaEditor.UI.Picker.AgentModelSource,
-                 MingaEditor.UI.Picker.ThinkingLevelSource,
-                 MingaEditor.UI.Picker.AgentSessionSource
+                 MingaEditor.UI.Picker.ThinkingLevelSource
                ])
     end
   end
@@ -176,21 +174,7 @@ defmodule MingaEditor.MCP.CommandsTest do
       end
     end
 
-    test "the agent switcher allows switching and paging, not archiving or importing" do
-      live = %Item{id: {"c1", {:live, self()}}, label: "Live"}
-      saved = %Item{id: {"c2", {:disk, :origin}}, label: "Saved"}
-      page = %Item{id: {:archive_navigation, :context}, label: "Archived"}
-      archive = %Item{id: {:archive_session, :displayed, true}, label: "Archive"}
-      import = %Item{id: {:source, {:legacy_import, {"c1", self()}}}, label: "Import"}
-      remote = %Item{id: {"r1", {:remote, "host", "s", self(), "token"}}, label: "Remote"}
-
-      for item <- [live, saved, page],
-          do: assert(:ok = Commands.allowed_choice(AgentSessionSource, item))
-
-      for item <- [archive, import, remote] do
-        assert {:error, :choice_not_allowed} = Commands.allowed_choice(AgentSessionSource, item)
-      end
-
+    test "thinking level choices are allowed" do
       assert :ok = Commands.allowed_choice(ThinkingLevelSource, %Item{id: "high", label: "High"})
     end
   end
@@ -212,6 +196,127 @@ defmodule MingaEditor.MCP.CommandsTest do
 
       {:ok, command} = Commands.validate("picker_accept", %{"index" => 1})
       assert Commands.describe(command) == "picker_accept 1"
+    end
+  end
+
+  describe "Sessions sidebar routing for picker_accept and picker_close" do
+    @tag :tmp_dir
+    test "accepts eligible live and saved sessions by label and index, refuses legacy and remote rows, and closes on picker_close",
+         %{tmp_dir: dir} do
+      live_pid = spawn(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> if Process.alive?(live_pid), do: Process.exit(live_pid, :kill) end)
+
+      now = System.os_time(:millisecond)
+
+      MingaAgent.SessionStore.save(
+        %{
+          id: "saved-mcp",
+          timestamp: "2026-12-27T10:00:00Z",
+          last_message_at: "2026-12-27T10:00:00Z",
+          title: "Saved MCP chat",
+          custom_title: "Saved MCP chat",
+          model_name: "claude-sonnet-4-6",
+          provider_name: "native",
+          messages: [{:user, "hello saved"}],
+          continuation: MingaAgent.Session.Continuation.new(),
+          usage: MingaAgent.TurnUsage.new()
+        },
+        dir
+      )
+
+      sessions_dir = MingaAgent.SessionStore.sessions_dir(dir)
+      File.mkdir_p!(sessions_dir)
+
+      File.write!(
+        Path.join(sessions_dir, "legacy-mcp.json"),
+        JSON.encode!(%{
+          "id" => "legacy-mcp",
+          "timestamp" => "2026-12-27T09:00:00Z",
+          "last_message_at" => "2026-12-27T09:00:00Z",
+          "title" => "Legacy MCP chat",
+          "custom_title" => "Legacy MCP chat",
+          "model_name" => "test-model",
+          "provider_name" => "native",
+          "messages" => [%{"type" => "user", "text" => "legacy prompt"}],
+          "usage" => %{}
+        })
+      )
+
+      remote = [
+        %{
+          server_name: "prod-box",
+          session_id: "rem-mcp",
+          pid: live_pid,
+          token: "tok-mcp",
+          details: {:available, %{title: "Remote MCP chat", status: :idle}}
+        }
+      ]
+
+      live_conv =
+        MingaEditor.State.Conversation.new("live-mcp", MingaEditor.Agent.UIState.new(nil))
+        |> MingaEditor.State.Conversation.attach(live_pid)
+
+      base =
+        MingaEditor.RenderPipeline.TestHelpers.base_state(content: "code\n")
+        |> MingaEditor.State.Conversations.open(live_conv)
+        |> MingaEditor.State.Conversations.remember("live-mcp")
+
+      opened =
+        MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.open(base,
+          config_dir: dir,
+          remote_sessions: remote,
+          now: now
+        )
+
+      {:ok, cmd_label} = Commands.validate("picker_accept", %{"label" => "Session"})
+      assert {:ok, accepted} = Commands.run(opened, cmd_label)
+      refute MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.focused?(accepted)
+      assert MingaEditor.State.Conversations.focused_id(accepted) == "live-mcp"
+
+      refocused =
+        MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.open(accepted,
+          config_dir: dir,
+          remote_sessions: remote,
+          now: now
+        )
+
+      {:ok, cmd_saved} = Commands.validate("picker_accept", %{"label" => "Saved MCP chat"})
+      assert {:ok, accepted_saved} = Commands.run(refocused, cmd_saved)
+      refute MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.focused?(accepted_saved)
+
+      screen = MingaEditor.Control.Screen.read(refocused)
+
+      sessions_popup =
+        Enum.find(screen["popups"], &(&1["kind"] == "sessions_sidebar"))
+
+      assert sessions_popup != nil
+      assert sessions_popup["title"] == "Sessions"
+
+      saved_entry =
+        Enum.find(sessions_popup["entries"], &(&1["label"] == "Saved MCP chat"))
+
+      assert %{"index" => saved_index} = saved_entry
+
+      {:ok, cmd_saved_idx} = Commands.validate("picker_accept", %{"index" => saved_index})
+      assert {:ok, by_saved_index} = Commands.run(refocused, cmd_saved_idx)
+      refute MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.focused?(by_saved_index)
+
+      {:ok, cmd_idx} = Commands.validate("picker_accept", %{"index" => 0})
+      assert {:ok, by_index} = Commands.run(refocused, cmd_idx)
+      refute MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.focused?(by_index)
+
+      {:ok, cmd_missing} = Commands.validate("picker_accept", %{"label" => "No such chat"})
+      assert {:error, :choice_not_found} = Commands.run(refocused, cmd_missing)
+
+      {:ok, cmd_legacy} = Commands.validate("picker_accept", %{"label" => "Legacy MCP chat"})
+      assert {:error, :choice_not_allowed} = Commands.run(refocused, cmd_legacy)
+
+      {:ok, cmd_remote} = Commands.validate("picker_accept", %{"label" => "Remote MCP chat"})
+      assert {:error, :choice_not_allowed} = Commands.run(refocused, cmd_remote)
+
+      {:ok, cmd_close} = Commands.validate("picker_close", %{})
+      assert {:ok, closed} = Commands.run(refocused, cmd_close)
+      refute MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.state(closed).visible?
     end
   end
 

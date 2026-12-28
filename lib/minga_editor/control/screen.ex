@@ -24,7 +24,9 @@ defmodule MingaEditor.Control.Screen do
   alias MingaEditor.RenderPipeline
   alias MingaEditor.RenderPipeline.Content
   alias MingaEditor.RenderPipeline.Input
+  alias MingaEditor.Shell.Traditional.{ActMenuWorkflow, SessionsSidebarWorkflow}
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.Conversations
   alias MingaEditor.State.Picker
   alias MingaEditor.State.Picker.ActivationOffer
   alias MingaEditor.UI.Picker.Item
@@ -148,6 +150,17 @@ defmodule MingaEditor.Control.Screen do
     }
   end
 
+  defp picker_popup(_picker, entries) when is_list(entries) do
+    %{
+      "kind" => "sessions_sidebar",
+      "title" => "Sessions",
+      "query" => "",
+      "total" => length(entries),
+      "entries" => Enum.take(entries, @max_entries),
+      "truncated" => length(entries) > @max_entries
+    }
+  end
+
   defp picker_popup(_picker, _entries), do: nil
 
   @spec composer_completion_popup(AgentChat.t() | nil) :: map() | nil
@@ -245,7 +258,7 @@ defmodule MingaEditor.Control.Screen do
   defp which_key_popup(_which_key), do: nil
 
   @doc """
-  Returns the open picker's offered choices in activation order, or nil when no picker is open.
+  Returns the open picker's offered choices (or the focused Sessions sidebar's session rows) in activation order, or nil when neither is open.
 
   Each entry's `index` is its position in this list, the same position `MingaEditor.MCP.Commands` resolves when it activates a choice.
   """
@@ -266,7 +279,26 @@ defmodule MingaEditor.Control.Screen do
         end)
 
       _other ->
-        nil
+        sessions_sidebar_entries(state)
+    end
+  end
+
+  @spec sessions_sidebar_entries(EditorState.t()) :: [map()] | nil
+  defp sessions_sidebar_entries(%EditorState{} = state) do
+    if SessionsSidebarWorkflow.focused?(state) and is_nil(ActMenuWorkflow.current(state)) do
+      active_id = Conversations.focused_id(state) || state.last_conversation
+
+      state
+      |> SessionsSidebarWorkflow.selectable_sessions()
+      |> Enum.with_index()
+      |> Enum.map(fn {entry, position} ->
+        %{
+          "index" => position,
+          "label" => bounded(entry.title, @max_label_bytes),
+          "detail" => bounded(entry.subtitle, @max_label_bytes),
+          "active" => entry.session_id == active_id
+        }
+      end)
     end
   end
 

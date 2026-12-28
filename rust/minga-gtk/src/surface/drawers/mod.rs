@@ -1714,6 +1714,45 @@ impl StructuredListDrawer {
             });
             query_entry.add_controller(focus_ctrl);
         }
+        {
+            let actions_send = Rc::clone(&actions);
+            let key_ctrl = gtk::EventControllerKey::new();
+            key_ctrl.set_propagation_phase(gtk::PropagationPhase::Capture);
+            key_ctrl.connect_key_pressed(move |_, keyval, _, state| {
+                let has_ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+                let has_other_mod =
+                    state.intersects(gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK);
+                if has_other_mod {
+                    return glib::Propagation::Proceed;
+                }
+                let action = if !has_ctrl && !state.contains(gdk::ModifierType::SHIFT_MASK) {
+                    match keyval {
+                        gdk::Key::Down => Some(b"select_next".as_slice()),
+                        gdk::Key::Up => Some(b"select_prev".as_slice()),
+                        _ => None,
+                    }
+                } else if has_ctrl {
+                    match keyval {
+                        gdk::Key::j | gdk::Key::J | gdk::Key::n | gdk::Key::N => {
+                            Some(b"select_next".as_slice())
+                        }
+                        gdk::Key::k | gdk::Key::K | gdk::Key::p | gdk::Key::P => {
+                            Some(b"select_prev".as_slice())
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if let Some(action_id) = action {
+                    actions_send.send_for_offer(actions_send.offer.get(), action_id.to_vec(), 0);
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            });
+            query_entry.add_controller(key_ctrl);
+        }
         let query_clear = gtk::Button::builder()
             .label("×")
             .focus_on_click(false)

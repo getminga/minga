@@ -55,6 +55,9 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   @typedoc "The last \"needs you\" alert posted for the task, by its opaque identity."
   @type alert :: {:posted, <<_::128>>} | {:withdrawn, <<_::128>>}
 
+  @typedoc "Cached validated local `file:line` references keyed by the output evidence identity."
+  @type output_refs :: {term(), %{non_neg_integer() => [tuple()]}}
+
   @type t :: %__MODULE__{
           pid: pid(),
           task_id: String.t() | nil,
@@ -79,6 +82,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
           outputs: [output()],
           output_commands: %{term() => String.t()},
           output_omitted?: boolean(),
+          output_refs: output_refs() | nil,
           alert: alert() | nil,
           started_at: integer(),
           changed_at: integer(),
@@ -117,6 +121,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     outputs: [],
     output_commands: %{},
     output_omitted?: false,
+    output_refs: nil,
     alert: nil,
     spawn: nil,
     child_activity: %{},
@@ -254,6 +259,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
           output_commands: %{},
           outputs: [],
           output_omitted?: false,
+          output_refs: nil,
           failure: nil,
           jobs: []
       }
@@ -291,11 +297,14 @@ defmodule MingaEditor.Agent.Tasks.Entry do
         %PublicApproval{} -> apply_event(entry, {:approval_pending, approval}, now)
       end
 
+    failure = Map.get(snapshot, :error)
+
     %{
       entry
       | question: question,
         activity: Activity.set_todos(entry.activity, todos),
-        failure: Map.get(snapshot, :error),
+        failure: failure,
+        output_refs: if(failure == entry.failure, do: entry.output_refs, else: nil),
         stop_target: Map.get(snapshot, :stop_target),
         child_activity: Map.merge(entry.child_activity, Map.get(snapshot, :child_activity, %{}))
     }
@@ -344,7 +353,12 @@ defmodule MingaEditor.Agent.Tasks.Entry do
         activity: Activity.finish_tool(entry.activity, ended.tool_call_id),
         outputs: outputs,
         output_commands: commands,
-        output_omitted?: omitted?
+        output_omitted?: omitted?,
+        output_refs:
+          if(outputs == entry.outputs and omitted? == entry.output_omitted?,
+            do: entry.output_refs,
+            else: nil
+          )
     }
   end
 
@@ -387,7 +401,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
        do: %{entry | question: nil}
 
   defp apply_event(entry, {:error, message}, _now) when is_binary(message),
-    do: %{entry | status: :error, failure: message, waiting: nil}
+    do: %{entry | status: :error, failure: message, output_refs: nil, waiting: nil}
 
   defp apply_event(entry, {:model_limit_reached, message}, _now) when is_binary(message),
     do: %{entry | waiting: {:limit, message}}
@@ -467,6 +481,13 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   @doc "What the task's tools reported, oldest first, for the output view."
   @spec outputs(t()) :: [output()]
   def outputs(%__MODULE__{outputs: outputs}), do: Enum.reverse(outputs)
+
+  @doc "Stores validated local `file:line` references keyed by the output evidence identity."
+  @spec put_output_refs(t(), output_refs() | nil) :: t()
+  def put_output_refs(%__MODULE__{} = entry, nil), do: %{entry | output_refs: nil}
+
+  def put_output_refs(%__MODULE__{} = entry, {key, refs_by_line}) when is_map(refs_by_line),
+    do: %{entry | output_refs: {key, refs_by_line}}
 
   @doc "Clears the approval this task is waiting on when `target` names it."
   @spec resolve_approval(t(), MingaAgent.ToolApproval.Target.t()) :: t()
@@ -561,6 +582,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
         continue_target: nil,
         worked?: true,
         failure: nil,
+        output_refs: if(is_nil(entry.failure), do: entry.output_refs, else: nil),
         waiting: nil,
         activity: Activity.apply_status(entry.activity, status)
     }
@@ -571,6 +593,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
       entry
       | status: status,
         failure: nil,
+        output_refs: if(is_nil(entry.failure), do: entry.output_refs, else: nil),
         activity: Activity.apply_status(entry.activity, status)
     }
   end

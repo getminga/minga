@@ -578,9 +578,9 @@ defmodule MingaEditor.ProjectHomeTest do
   end
 
   defp assert_session_picker(state) do
-    assert {:picker,
-            %{picker_ui: %{source: MingaEditor.UI.Picker.AgentSessionSource, load_status: :ready}}} =
-             state.shell_runtime.state.modal
+    sidebar = MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.state(state)
+    assert sidebar.visible?
+    assert sidebar.focused?
   end
 
   @tag :no_project_fixture
@@ -3245,7 +3245,7 @@ defmodule MingaEditor.ProjectHomeTest do
       same_labels = Enum.map(same_rows, & &1.label)
       assert same_model.title == "Fix parser bug"
       assert hd(same_model.lead).label == "Open session"
-      assert "Open in split" in same_labels
+      refute "Open in split" in same_labels
       assert "Review changes" in same_labels
       assert "Rename" in same_labels
       assert "Archive" in same_labels
@@ -3281,7 +3281,7 @@ defmodule MingaEditor.ProjectHomeTest do
       cross_labels = Enum.map(cross_rows, & &1.label)
       assert hd(cross_model.lead).label == "Peek read-only"
       assert "Switch to #{Path.basename(other_root)}" in cross_labels
-      assert "Open in split" in cross_labels
+      refute "Open in split" in cross_labels
       assert "Rename" in cross_labels
       assert "Archive" in cross_labels
       refute "Review changes" in cross_labels

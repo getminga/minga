@@ -21,6 +21,11 @@
           "cols": 147,
           "rows": 45
         },
+        "sessions_sidebar+agent_chat": {
+          "cols": 147,
+          "rows": 45,
+          "prompt": {"cols": 66, "rows": 8}
+        },
         "agent_chat": {
           "cols": 183,
           "rows": 45,

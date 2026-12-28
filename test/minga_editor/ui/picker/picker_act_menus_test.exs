@@ -17,7 +17,6 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
   alias MingaEditor.UI.Picker.AgentChangesSource
   alias MingaEditor.UI.Picker.AgentDraftAttachmentSource
   alias MingaEditor.UI.Picker.AgentRetainedOutputSource
-  alias MingaEditor.UI.Picker.AgentSessionSource
   alias MingaEditor.UI.Picker.BufferAllSource
   alias MingaEditor.UI.Picker.BufferSource
   alias MingaEditor.UI.Picker.CodeActionSource
@@ -573,40 +572,30 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
              ]
     end
 
-    test "AgentSessionSource shares Sessions Sidebar actions, omits cross-project Review, and routes background live Rename/Archive to live origin" do
-      local_session = %Item{
-        id: {"s1", {:disk, nil}},
-        label: "Fix auth",
-        meta: %{
-          session_action: %{
-            session_id: "s1",
-            title: "Fix auth",
-            project: "minga",
-            project_path: "/code/minga",
-            cross_project?: false,
-            archived?: false,
-            unreviewed?: true
-          }
-        }
+    test "SessionsSidebarWorkflow shares session actions, omits cross-project Review, and routes background live Rename to live origin" do
+      local_session = %{
+        session_id: "s1",
+        title: "Fix auth",
+        project: "minga",
+        project_path: "/code/minga",
+        cross_project?: false,
+        archived?: false,
+        unreviewed?: true
       }
 
-      cross_session = %Item{
-        id: {"s2", {:disk, nil}},
-        label: "Update dotfiles",
-        meta: %{
-          session_action: %{
-            session_id: "s2",
-            title: "Update dotfiles",
-            project: "dfiles",
-            project_path: "/code/dfiles",
-            cross_project?: true,
-            archived?: true,
-            unreviewed?: true
-          }
-        }
+      cross_session = %{
+        session_id: "s2",
+        title: "Update dotfiles",
+        project: "dfiles",
+        project_path: "/code/dfiles",
+        cross_project?: true,
+        archived?: true,
+        unreviewed?: true
       }
 
-      assert AgentSessionSource.actions(local_session) == [
+      assert MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.session_action_entries(
+               local_session
+             ) == [
                {"Open session", :open},
                {"Review changes", :review},
                {"Rename", :rename},
@@ -614,7 +603,9 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
              ]
 
       # Cross-project sessions omit Review changes since reviewing requires switching projects first.
-      assert AgentSessionSource.actions(cross_session) == [
+      assert MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.session_action_entries(
+               cross_session
+             ) == [
                {"Peek read-only", :peek},
                {"Switch to dfiles", :switch_project},
                {"Rename", :rename},
@@ -640,24 +631,23 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
 
       state = %{base | conversations: %{"bg-live-1" => bg_conv}}
 
-      bg_item = %Item{
-        id: {"bg-live-1", {:live, bg_pid}},
-        label: "Background session",
-        meta: %{
-          session_action: %{
-            session_id: "bg-live-1",
-            pid: bg_pid,
-            title: "Background session",
-            project: "minga",
-            project_path: "/code/minga",
-            cross_project?: false,
-            archived?: false,
-            unreviewed?: false
-          }
-        }
+      bg_meta = %{
+        session_id: "bg-live-1",
+        pid: bg_pid,
+        title: "Background session",
+        project: "minga",
+        project_path: "/code/minga",
+        cross_project?: false,
+        archived?: false,
+        unreviewed?: false
       }
 
-      renamed = AgentSessionSource.on_action(:rename, bg_item, state)
+      renamed =
+        MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.run_session_action(
+          state,
+          bg_meta,
+          :rename
+        )
 
       assert {:prompt,
               %{
@@ -890,218 +880,6 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
       {with_menu, model, row}
     end
 
-    test "AgentSessionSource Archive and Restore keep the Sessions picker open and refresh" do
-      dir = Minga.Test.TempDir.create!()
-      on_exit(fn -> File.rm_rf!(dir) end)
-
-      :ok =
-        MingaAgent.SessionStore.save(
-          %{
-            id: "archive-me",
-            timestamp: "2026-11-01T14:30:00Z",
-            title: "Archive me",
-            model_name: "test-model",
-            messages: [{:user, "Hello"}],
-            usage: MingaAgent.TurnUsage.new(),
-            continuation: MingaAgent.Session.Continuation.new()
-          },
-          dir
-        )
-
-      opened = AgentSessionSource.open(TestHelpers.base_state(), %{session_store_dir: dir})
-      {with_menu, model, archive_row} = open_act_menu_row(opened, "Archive")
-      assert archive_row.key == "b"
-
-      after_archive = ActMenuWorkflow.click(with_menu, model.id, archive_row.id)
-      assert ActMenuWorkflow.current(after_archive) == nil
-
-      assert {:picker, %{picker_ui: %{source: AgentSessionSource, picker: recent_picker}}} =
-               after_archive.shell_runtime.state.modal
-
-      refute Enum.any?(recent_picker.items, fn
-               %Item{id: {"archive-me", _}} -> true
-               _ -> false
-             end)
-
-      assert Enum.any?(recent_picker.items, fn
-               %Item{id: {:archive_navigation, %{archive_view: true}}} -> true
-               _ -> false
-             end)
-
-      # Open the archive view and restore it; the picker stays open and drops it from archived items.
-      archived_view =
-        after_archive
-        |> PickerUI.close()
-        |> AgentSessionSource.open(%{session_store_dir: dir, archive_view: true})
-
-      {:picker, %{picker_ui: %{picker: initial_archived}}} =
-        archived_view.shell_runtime.state.modal
-
-      archived_idx =
-        Enum.find_index(initial_archived.items, fn
-          %Item{id: {"archive-me", _}} -> true
-          _ -> false
-        end)
-
-      assert is_integer(archived_idx)
-
-      archived_moved =
-        Enum.reduce(1..archived_idx, archived_view, fn _, acc ->
-          PickerUI.handle_key(acc, ?j, @ctrl)
-        end)
-
-      {archived_menu, archived_model, restore_row} =
-        open_act_menu_row(archived_moved, "Restore")
-
-      assert restore_row.key == "b"
-
-      after_restore = ActMenuWorkflow.click(archived_menu, archived_model.id, restore_row.id)
-      assert ActMenuWorkflow.current(after_restore) == nil
-
-      assert {:picker, %{picker_ui: %{source: AgentSessionSource, picker: restored_picker}}} =
-               after_restore.shell_runtime.state.modal
-
-      refute Enum.any?(restored_picker.items, fn
-               %Item{id: {"archive-me", _}} -> true
-               _ -> false
-             end)
-    end
-
-    test "AgentSessionSource live session Archive stays open and refreshes on receive_result" do
-      dir = Minga.Test.TempDir.create!()
-      on_exit(fn -> File.rm_rf!(dir) end)
-
-      test_pid = self()
-
-      bg_pid =
-        spawn(fn ->
-          loop = fn self_fn, archived? ->
-            receive do
-              {:"$gen_call", from, :metadata} ->
-                GenServer.reply(from, %{
-                  id: "live-arch-1",
-                  title: "Live session",
-                  first_prompt: "hi",
-                  status: :idle,
-                  archived?: archived?,
-                  provider_name: "test",
-                  model_name: "test-model",
-                  turn_count: 1,
-                  message_count: 1,
-                  cost: 0.0,
-                  last_message_at: DateTime.utc_now()
-                })
-
-                self_fn.(self_fn, archived?)
-
-              {:"$gen_call", from, {:set_archived, _target, next_archived?}} ->
-                GenServer.reply(from, :ok)
-                send(test_pid, {:stub_archived, next_archived?})
-                self_fn.(self_fn, next_archived?)
-
-              {:"$gen_call", from, _other} ->
-                GenServer.reply(from, :ok)
-                self_fn.(self_fn, archived?)
-            end
-          end
-
-          loop.(loop, false)
-        end)
-
-      on_exit(fn -> Process.exit(bg_pid, :kill) end)
-
-      target = MingaAgent.Session.ConnectionTarget.new(bg_pid, "live-arch-1", nil, make_ref())
-
-      bg_conv = %MingaEditor.State.Conversation{
-        id: "live-arch-1",
-        session: bg_pid,
-        ui: %MingaEditor.Agent.UIState{
-          connection: %{target: target, persistent_drafts?: true}
-        }
-      }
-
-      bg_item = %Item{
-        id: {"live-arch-1", {:live, bg_pid}},
-        label: "Live session",
-        meta: %{
-          session_action: %{
-            session_id: "live-arch-1",
-            pid: bg_pid,
-            title: "Live session",
-            project: "minga",
-            project_path: "/code/minga",
-            cross_project?: false,
-            archived?: false,
-            unreviewed?: false,
-            session_store_dir: dir
-          }
-        }
-      }
-
-      base = %{
-        TestHelpers.base_state(rendering: :disabled)
-        | conversations: %{"live-arch-1" => bg_conv}
-      }
-
-      picker_state =
-        %PickerState{
-          picker: Picker.new([bg_item], title: AgentSessionSource.title()),
-          source: AgentSessionSource,
-          context: %{session_store_dir: dir}
-        }
-        |> PickerState.begin_query_session()
-
-      opened = ModalWorkflow.open(base, {:picker, PickerPayload.new(picker_state)})
-      {with_menu, model, archive_row} = open_act_menu_row(opened, "Archive")
-
-      after_archive = ActMenuWorkflow.click(with_menu, model.id, archive_row.id)
-      assert ActMenuWorkflow.current(after_archive) == nil
-
-      assert {:picker, %{picker_ui: %{source: AgentSessionSource}}} =
-               after_archive.shell_runtime.state.modal
-
-      # When the async metadata write finishes, receive_result refreshes the open Sessions picker.
-      :ok =
-        MingaAgent.SessionStore.save(
-          %{
-            id: "disk-after-live",
-            timestamp: "2026-11-01T14:30:00Z",
-            title: "Disk after live",
-            model_name: "test-model",
-            messages: [{:user, "Hello"}],
-            usage: MingaAgent.TurnUsage.new(),
-            continuation: MingaAgent.Session.Continuation.new()
-          },
-          dir
-        )
-
-      assert_receive {:stub_archived, true}
-
-      refreshed =
-        MingaEditor.Agent.SessionOrganization.receive_result(
-          after_archive,
-          %{target: target},
-          {:archive, true},
-          :ok
-        )
-
-      assert {:picker, %{picker_ui: %{source: AgentSessionSource, picker: updated_picker}}} =
-               refreshed.shell_runtime.state.modal
-
-      assert Enum.any?(updated_picker.items, fn
-               %Item{id: {"live-arch-1", {:live, ^bg_pid}}, label: "[Archived] Live session"} ->
-                 true
-
-               _ ->
-                 false
-             end)
-
-      assert Enum.any?(updated_picker.items, fn
-               %Item{id: {"disk-after-live", _}} -> true
-               _ -> false
-             end)
-    end
-
     test "BufferSource Kill keeps the picker open, updates preview, and closes cleanly when killing the last buffer" do
       {:ok, extra_buf} = Minga.Buffer.start_link(content: "extra buffer")
       base = TestHelpers.base_state(content: "keep buffer")
@@ -1308,9 +1086,6 @@ defmodule MingaEditor.UI.Picker.PickerActMenusTest do
       item = %Item{id: :x, label: "x"}
 
       for {source, action} <- [
-            {AgentSessionSource, :open},
-            {AgentSessionSource, :open_split},
-            {AgentSessionSource, :rename},
             {BufferSource, :switch},
             {BufferSource, :open_split},
             {BufferAllSource, :switch},

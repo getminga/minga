@@ -10,7 +10,7 @@ defmodule MingaEditor.MCP.Commands do
 
     * Sending, steering and queueing need the composer focused, as their keys do.
     * Sending, steering or queueing composer text that is a slash command runs it, so the slash command must be on `allowed_slash_commands/0`. `/trust`, `/exec`, `/auth`, `/login`, `/memory`, `/export`, `/budget`, `/skill:` and every extension command are refused, and the composer keeps its text. The composer has no `!` shell form; such text is an ordinary prompt.
-    * `picker_accept` activates a choice only in the pickers these commands open (model, thinking level and the agent switcher), and only a choice that selects (`allowed_choice/2`): the model picker's connection, sign-out, key, authorization, setup, retry and route-check rows are refused, as are archiving and importing in the agent switcher. A command palette or any other picker the user left open is refused.
+    * `picker_accept` activates a choice only in the pickers these commands open (model and thinking level), and only a choice that selects (`allowed_choice/2`): the model picker's connection, sign-out, key, authorization, setup, retry and route-check rows are refused. A command palette or any other picker the user left open is refused.
     * A prompt the agent receives follows the user's own tool approval settings, exactly as a prompt typed by hand does. Nothing here answers an approval card.
   """
 
@@ -22,6 +22,7 @@ defmodule MingaEditor.MCP.Commands do
   alias MingaEditor.Control
   alias MingaEditor.KeyDispatch
   alias MingaEditor.PickerUI
+  alias MingaEditor.Shell.Traditional.{ActMenuWorkflow, SessionsSidebarWorkflow}
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Picker
   alias MingaEditor.State.Picker.ActivationOffer
@@ -36,8 +37,7 @@ defmodule MingaEditor.MCP.Commands do
 
   @accept_pickers [
     MingaEditor.UI.Picker.AgentModelSource,
-    MingaEditor.UI.Picker.ThinkingLevelSource,
-    MingaEditor.UI.Picker.AgentSessionSource
+    MingaEditor.UI.Picker.ThinkingLevelSource
   ]
 
   @thinking_levels %{
@@ -64,7 +64,8 @@ defmodule MingaEditor.MCP.Commands do
     "agent_new" => {:agent_new_session, "Start a new agent conversation (SPC a n)."},
     "agent_next" => {:agent_next_conversation, "Show the next agent conversation."},
     "agent_previous" => {:agent_prev_conversation, "Show the previous agent conversation."},
-    "agent_switcher" => {:agent_session_switcher, "Open the agent switcher picker (agent view)."},
+    "agent_switcher" =>
+      {:agent_session_switcher, "Open the Sessions sidebar in quick-switch mode (agent view)."},
     "agent_focus_composer" => {:agent_focus_input, "Focus the composer (agent view)."},
     "agent_pick_model" => {:agent_pick_model, "Open the model picker."},
     "agent_pick_thinking" => {:agent_pick_thinking, "Open the thinking level picker."},
@@ -341,8 +342,13 @@ defmodule MingaEditor.MCP.Commands do
 
   def run(state, %{name: "picker_close"}) do
     case Control.current_picker(state) do
-      {:ok, _picker} -> {:ok, PickerUI.cancel(state)}
-      {:error, :picker_not_open} -> {:error, :not_available}
+      {:ok, _picker} ->
+        {:ok, PickerUI.cancel(state)}
+
+      {:error, :picker_not_open} ->
+        if sessions_sidebar_accepting?(state),
+          do: {:ok, SessionsSidebarWorkflow.close(state)},
+          else: {:error, :not_available}
     end
   end
 
@@ -399,15 +405,61 @@ defmodule MingaEditor.MCP.Commands do
   @spec accept_picker_choice(EditorState.t(), map()) ::
           {:ok, EditorState.t()} | {:error, refusal()}
   defp accept_picker_choice(state, args) do
-    with {:ok, source, offer} <- accepting_offer(state),
-         {:ok, activation_id, item} <- find_choice(ActivationOffer.offered_items(offer), args),
-         :ok <- allowed_choice(source, item) do
-      {:ok,
-       MingaEditor.Handlers.GuiActionHandler.dispatch(
-         state,
-         {:picker_item_activate, offer.generation, activation_id}
-       )}
+    case Control.current_picker(state) do
+      {:error, :picker_not_open} ->
+        if sessions_sidebar_accepting?(state),
+          do: accept_sidebar_choice(state, args),
+          else: {:error, :not_available}
+
+      _open ->
+        with {:ok, source, offer} <- accepting_offer(state),
+             {:ok, activation_id, item} <- find_choice(ActivationOffer.offered_items(offer), args),
+             :ok <- allowed_choice(source, item) do
+          {:ok,
+           MingaEditor.Handlers.GuiActionHandler.dispatch(
+             state,
+             {:picker_item_activate, offer.generation, activation_id}
+           )}
+        end
     end
+  end
+
+  @spec sessions_sidebar_accepting?(EditorState.t()) :: boolean()
+  defp sessions_sidebar_accepting?(state) do
+    SessionsSidebarWorkflow.focused?(state) and is_nil(ActMenuWorkflow.current(state))
+  end
+
+  @spec accept_sidebar_choice(EditorState.t(), map()) ::
+          {:ok, EditorState.t()} | {:error, refusal()}
+  defp accept_sidebar_choice(state, args) do
+    candidates = SessionsSidebarWorkflow.selectable_sessions(state)
+
+    with {:ok, entry} <- find_sidebar_choice(candidates, args),
+         :ok <- allowed_sidebar_choice(entry) do
+      {:ok, SessionsSidebarWorkflow.commit_entry(state, entry)}
+    end
+  end
+
+  @spec find_sidebar_choice([map()], map()) :: {:ok, map()} | {:error, :choice_not_found}
+  defp find_sidebar_choice(candidates, %{index: index}) when is_integer(index) do
+    case Enum.at(candidates, index) do
+      %{} = entry -> {:ok, entry}
+      nil -> {:error, :choice_not_found}
+    end
+  end
+
+  defp find_sidebar_choice(candidates, %{label: label}) when is_binary(label) do
+    case Enum.find(candidates, &(&1.title == label)) do
+      %{} = entry -> {:ok, entry}
+      nil -> {:error, :choice_not_found}
+    end
+  end
+
+  @spec allowed_sidebar_choice(map()) :: :ok | {:error, :choice_not_allowed}
+  defp allowed_sidebar_choice(entry) do
+    if Map.get(entry, :legacy_import?, false) or Map.get(entry, :remote_unattached?, false),
+      do: {:error, :choice_not_allowed},
+      else: :ok
   end
 
   # Only the pickers this list opens accept a choice, and only while their item list is the surface in front.
@@ -448,7 +500,7 @@ defmodule MingaEditor.MCP.Commands do
   @doc """
   Returns `:ok` when a picker choice selects something rather than acting on an account or a list.
 
-  The model picker also offers connection rows (connect a provider, sign out, remove a key, open an authorization link, resume or cancel a setup, retry, check a route); only rows that pick a model or a provider's model are allowed. The agent switcher allows switching to a conversation and paging its archive, not archiving or importing. Every thinking level is a plain choice.
+  The model picker also offers connection rows (connect a provider, sign out, remove a key, open an authorization link, resume or cancel a setup, retry, check a route); only rows that pick a model or a provider's model are allowed. Every thinking level is a plain choice.
   """
   @spec allowed_choice(module(), Item.t()) :: :ok | {:error, :choice_not_allowed}
   def allowed_choice(source, item) do
@@ -462,9 +514,6 @@ defmodule MingaEditor.MCP.Commands do
   defp choice_allowed?(MingaEditor.UI.Picker.ThinkingLevelSource, %Item{id: level}),
     do: is_binary(level)
 
-  defp choice_allowed?(MingaEditor.UI.Picker.AgentSessionSource, %Item{id: id}),
-    do: session_switch?(id)
-
   defp choice_allowed?(_source, _item), do: false
 
   @spec model_intent?(term()) :: boolean()
@@ -476,10 +525,4 @@ defmodule MingaEditor.MCP.Commands do
        do: true
 
   defp model_intent?(_intent), do: false
-
-  @spec session_switch?(term()) :: boolean()
-  defp session_switch?({:archive_navigation, _context}), do: true
-  defp session_switch?({_id, {:live, session}}) when is_pid(session), do: true
-  defp session_switch?({_id, {kind, _origin}}) when kind in [:disk, :draft_only], do: true
-  defp session_switch?(_id), do: false
 end
