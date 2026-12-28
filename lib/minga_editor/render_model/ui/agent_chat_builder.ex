@@ -1159,6 +1159,15 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   end
 
   @spec tool_call_summary(ToolCall.t()) :: String.t()
+  defp tool_call_summary(%ToolCall{name: "task", args: %{"tasks" => [%{"agent" => "scout"}]}}),
+    do: "Scout"
+
+  defp tool_call_summary(%ToolCall{name: "task", args: %{"tasks" => [%{"agent" => "reviewer"}]}}),
+    do: "Reviewer"
+
+  defp tool_call_summary(%ToolCall{name: "task", args: %{"tasks" => [_, _ | _]}}), do: ""
+  defp tool_call_summary(%ToolCall{name: "task"}), do: "Subagent"
+
   defp tool_call_summary(%ToolCall{name: name, args: args}),
     do: ToolArgSummary.summarize(name, args)
 end

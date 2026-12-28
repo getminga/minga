@@ -768,12 +768,13 @@ impl SubagentPeekSurface {
                 })
                 .build();
             btn.set_cursor_from_name(Some("pointer"));
-            btn.set_tooltip_text(Some(sib_title.as_ref()));
+            let state = sib_state.token().word;
             let acc = if is_current {
-                format!("{sib_title}, selected")
+                format!("{sib_title}, {state}, selected")
             } else {
-                sib_title.to_string()
+                format!("{sib_title}, {state}")
             };
+            btn.set_tooltip_text(Some(&acc));
             btn.update_property(&[gtk::accessible::Property::Label(&acc)]);
             let sink = self.sink.clone();
             let window_id = pane.window_id;

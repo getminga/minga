@@ -309,15 +309,17 @@ An empty Diagnostics drawer only says "No problems reported." after the current 
 
 ## Subagent peek
 
-When a task fans out into subagents, each subagent can be inspected without leaving the parent agent view. Each `task` call draws one Started line in the parent transcript ("Started 4 subagents"). `SPC a i`, or `↩` on that line, opens the first subagent the call started as a split on the right; in the agents drawer, `i` on a subagent's row opens the same split and `↩` opens the subagent's own full agent view:
+Each `task` call gets one activity row in the parent transcript. A single child shows its role, a short assignment, and its state word with the state mark. A call that starts several children shows the number of children and their progress. The assignment yields before the role and state in a narrow transcript. Click the row or use `Tab` then `↩` to inspect the call's first child in a split on the right. `SPC a i` opens the latest call. In the agents drawer, `i` on a subagent's row opens the same split and `↩` opens the subagent's own full agent view.
 
-- **Header**: breadcrumb (parent task › subagent), its state and time ("Done · worked 3m"), and a sibling strip of glyphs ("◐ ◐ ● ◐  3 of 4"). The visible `]]` Next and `[[` Prev hints explain how to step through siblings in place; each glyph is clickable. `q` Close returns to the parent conversation.
-- **Brief**: what the parent asked, folded by default. Its header teaches `za` and can be clicked to fold or unfold it.
-- **So far**: live activity as sentences with state glyphs.
-- **Result**: its final answer, which the parent also receives, once its request ends.
+- **Header**: the parent breadcrumb, the selected assignment, and a separate state and elapsed line so the state stays readable at narrow widths. When there are siblings, the strip shows their state marks and position, such as `1 of 4`. Click a mark or use the previous and next controls (`[[` and `]]`) to inspect siblings in place. `q` Close returns to the parent conversation.
+- **Brief**: what the parent asked, folded by default. Click Brief or press `za` to reveal the assignment and the original instructions.
+- **So far**: live activity and follow-up messages. The initial instructions stay folded with Brief so they do not push the work out of view on macOS.
+- **Result**: the answer in its own reading area, which the parent also receives once the child reports back.
 - **Composer**: a distinct "Message this subagent" action teaches `i` and opens the exact child's draft. Return sends only from inside the child composer; Escape returns to inspection without losing the draft.
 
-The parent transcript reports progress as tool-step lines ("1 of 4 reports in"). There is no permanent third column of siblings; the full list is the agents drawer's tree, one key away.
+A batch reports progress such as `Working · 1 of 4 reports in` and names failed or stopped children in its counts. There is no permanent third column of siblings; open the agents drawer to see the full tree.
+
+On macOS the raised header, Brief, Result, activity heading, and composer share the 16 pt pane rail. The title can wrap to two lines, while the state word and sibling position keep their own space. When a result is available, it sits immediately below Brief so you see it before reading through activity. The result uses a neutral border; color belongs to the state mark, not the report card.
 
 ## Extensions
 

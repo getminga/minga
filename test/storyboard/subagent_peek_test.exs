@@ -9,7 +9,7 @@ defmodule Minga.Storyboard.SubagentPeekTest do
   alias Minga.Test.Storyboard.SubagentPeekProvider
 
   @tag :storyboard
-  test "the displayed Started row opens the same child as stepping through its batch" do
+  test "a scout and batch each open their own child beside the parent" do
     entry = Registry.fetch!("minga.subagent.peek")
     keyboard = Registry.drive(entry)
     model = Session.model(keyboard)
@@ -34,6 +34,21 @@ defmodule Minga.Storyboard.SubagentPeekTest do
     pointer = Session.start(entry.start)
     parent = Session.window_id(pointer)
     assert Registry.classify(Session.model(pointer)) == "minga.conversation"
+
+    scout =
+      Session.click(
+        pointer,
+        {:subagent_started, "Review the remote-host indicator at a narrow chat width."}
+      )
+
+    assert %{
+             title: "Review the remote-host indicator at a narrow chat width.",
+             state: :working,
+             siblings: [_]
+           } =
+             Session.model(scout).ui.subagent_peek.pane
+
+    pointer = Session.press(scout, "q")
     pointer = Enum.reduce(entry.click_reach, pointer, &Session.click(&2, &1))
     peek = Session.model(pointer).ui.subagent_peek.pane
     assert peek.title == "Editorial and Jargon Roaster"
@@ -71,7 +86,7 @@ defmodule Minga.Storyboard.SubagentPeekTest do
     assert Session.model(session).ui.agent_chat.prompt == "parent draft"
     session = Session.press(session, "esc")
 
-    session = Session.click(session, {:subagent_started, "Started 4 subagents"})
+    session = Session.click(session, {:subagent_started, "4 subagents"})
 
     %{window_id: window, token: first, siblings: [_, {second, _, _} | _]} =
       Session.model(session).ui.subagent_peek.pane

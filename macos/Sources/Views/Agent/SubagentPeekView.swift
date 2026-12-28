@@ -70,6 +70,89 @@ public final class SubagentPeekState {
     }
 }
 
+struct SubagentActivityRow: View {
+    let role: String
+    let summary: String
+    let report: String
+    let selected: Bool
+    let activate: (() -> Void)?
+    @Environment(\.themeColors) private var theme
+    @State private var hovered = false
+
+    var body: some View {
+        let separator = report.range(of: " · ")
+        let word = separator.map { String(report[..<$0.lowerBound]) } ?? report
+        let progress = separator.map { String(report[$0.upperBound...]) } ?? ""
+        let state = SpineState.allCases.first { $0.word == word }
+        let label = [role, summary, report].filter { !$0.isEmpty }.joined(separator: ", ")
+        let shape = RoundedRectangle(cornerRadius: Radius.md)
+
+        Button { activate?() } label: {
+            HStack(spacing: Spacing.sm) {
+                if !role.isEmpty {
+                    Text(role)
+                        .font(Typography.font(.small, weight: .semibold))
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                        .fixedSize()
+                        .anatomyPart("subagentActivity.role", text: role, font: .small)
+                }
+                Text(summary)
+                    .font(Typography.font(.body, weight: .medium))
+                    .foregroundStyle(theme.agentTextFg)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .anatomyPart("subagentActivity.summary", text: summary, font: .body)
+                if !progress.isEmpty {
+                    ViewThatFits(in: .horizontal) {
+                        Text(progress)
+                            .font(Typography.font(.small))
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                            .fixedSize()
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                }
+                HStack(spacing: Spacing.xs) {
+                    if let state {
+                        StateMark(state: state)
+                            .frame(width: AgentToolCallCard.markSize, height: AgentToolCallCard.markSize)
+                    }
+                    Text(word)
+                        .font(Typography.font(.small, weight: .semibold))
+                        .foregroundStyle(theme.agentTextFg)
+                        .anatomyPart("subagentActivity.state", text: word, font: .small)
+                }
+                .fixedSize()
+                Image(systemName: "chevron.right")
+                    .font(Typography.font(.symbol, weight: .semibold))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, Spacing.sm)
+            .frame(minHeight: ConversationMetrics.toolStepMinHeight)
+            .background {
+                if selected {
+                    shape.fill(theme.roleColor(.focus).opacity(ConversationMetrics.focusWashOpacity))
+                    shape.strokeBorder(theme.roleColor(.focus).opacity(ConversationMetrics.focusBorderOpacity), lineWidth: Spacing.pixel)
+                } else if hovered {
+                    shape.fill(theme.roleColor(.surfaceRaised))
+                }
+            }
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .disabled(activate == nil)
+        .focusable()
+        .onKeyPress(.return) { activate?(); return .handled }
+        .onHover { hovered = $0 }
+        .pointingHandCursor()
+        .help("Inspect: \(label) (↩)")
+        .accessibilityLabel(label)
+        .accessibilityHint("Opens the subagent peek")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .anatomyPart("subagentActivity.row")
+    }
+}
+
 struct SubagentPeekView: View {
     let pane: Wire.SubagentPeek.Pane
     let transcript: AgentChatState
@@ -91,148 +174,46 @@ struct SubagentPeekView: View {
     private var inspecting: Bool { pane.focused && !pane.editing }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.sm) {
-            VStack(alignment: .leading, spacing: Spacing.sm) {
-                HStack(alignment: .top, spacing: Spacing.sm) {
-                    VStack(alignment: .leading, spacing: Spacing.xs) {
-                        Text(pane.parent + " ›")
-                            .font(Typography.font(.body))
-                            .foregroundStyle(theme.agentMutedFg)
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text(pane.title)
-                            .font(Typography.font(.emphasis, weight: .semibold))
-                            .lineLimit(3)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityAddTraits(.isHeader)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .help("\(pane.parent) › \(pane.title)")
-                    Button { send(.close) } label: {
-                        if inspecting {
-                            HStack(spacing: Spacing.md) {
-                                Text("Close")
-                                    .font(Typography.font(.body, weight: .medium))
-                                Text("q")
-                                    .font(Typography.font(.small, weight: .semibold, design: .monospaced))
-                                    .foregroundStyle(theme.accent)
-                            }
-                            .padding(.horizontal, ConversationMetrics.pillPaddingH)
-                            .frame(minHeight: ConversationMetrics.pillHeight)
-                            .background(RoundedRectangle(cornerRadius: Radius.md).fill(theme.agentTextFg.opacity(0.08)))
-                            .contentShape(RoundedRectangle(cornerRadius: Radius.md))
-                            .fixedSize()
-                        } else {
-                            Image(systemName: "xmark")
-                                .font(Typography.font(.body, weight: .medium))
-                                .foregroundStyle(theme.agentMutedFg)
-                                .frame(width: ConversationMetrics.pillHeight, height: ConversationMetrics.pillHeight)
-                                .background(Circle().fill(theme.agentTextFg.opacity(0.08)))
-                                .contentShape(Circle())
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Close subagent peek")
-                }
-                HStack(spacing: Spacing.sm) {
-                    if let state = SpineState(wire: pane.state) {
-                        StateMark(state: state)
-                            .frame(width: ConversationMetrics.paneLabelMarkSize, height: ConversationMetrics.paneLabelMarkSize)
-                        Text("\(state.word) · \(pane.elapsed)")
-                            .font(Typography.font(.body))
-                            .foregroundStyle(theme.agentMutedFg)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    if inspecting {
-                        Spacer(minLength: 0)
-                        HStack(spacing: Spacing.md) {
-                            keyHint("]]", label: "Next")
-                            keyHint("[[", label: "Prev")
-                        }
-                        .fixedSize()
-                    }
-                }
-                HStack(spacing: Spacing.sm) {
-                    ScrollView(.horizontal) {
-                        HStack(spacing: Spacing.xs) {
-                            ForEach(pane.siblings) { sibling in
-                                Button { send(.sibling, target: sibling.token) } label: {
-                                    StateMark(state: SpineState(wire: sibling.state) ?? .working)
-                                        .frame(width: ConversationMetrics.paneLabelMarkSize, height: ConversationMetrics.paneLabelMarkSize)
-                                        .frame(width: ConversationMetrics.pillHeight, height: ConversationMetrics.pillHeight)
-                                        .background(RoundedRectangle(cornerRadius: Radius.md).fill(theme.agentCodeBg.opacity(pane.token == sibling.token ? 1 : 0)))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: Radius.md)
-                                                .strokeBorder(pane.token == sibling.token ? theme.roleColor(.focus).opacity(0.5) : Color.clear, lineWidth: Spacing.pixel)
-                                        )
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .help(sibling.title)
-                                .accessibilityLabel(sibling.title)
-                                .accessibilityAddTraits(pane.token == sibling.token ? .isSelected : [])
-                            }
-                        }
-                        .modernOverlayScrollbars()
-                    }
-                    Text("\(pane.index) of \(pane.siblings.count)")
-                        .font(Typography.font(.body))
-                        .foregroundStyle(theme.agentMutedFg)
-                        .fixedSize()
-                }
-                Divider()
-                Button { send(.brief) } label: {
-                    HStack(spacing: Spacing.sm) {
-                        Image(systemName: pane.briefOpen ? "chevron.down" : "chevron.right")
-                            .font(Typography.font(.small, weight: .semibold))
-                            .foregroundStyle(theme.agentMutedFg)
-                        Text("Brief").font(Typography.font(.emphasis, weight: .semibold))
-                        if inspecting {
-                            Text("za")
-                                .font(Typography.font(.body, weight: .medium, design: .monospaced))
-                                .foregroundStyle(theme.accent)
-                        }
-                    }
-                    .frame(minHeight: ConversationMetrics.pillHeight)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Brief")
-                .help(inspecting ? "Toggle brief (za)" : "Toggle brief")
-                if pane.briefOpen { detail(pane.brief) }
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            Rectangle()
+                .fill(theme.roleColor(.border))
+                .frame(height: Spacing.pixel)
 
+            VStack(alignment: .leading, spacing: Spacing.md) {
+                brief
+                if pane.hasResult { result }
                 Button { send(.inspect) } label: {
                     Text("So far")
                         .font(Typography.font(.emphasis, weight: .semibold))
-                        .frame(minHeight: ConversationMetrics.pillHeight)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(.isHeader)
+                .anatomyPart("subagentPeek.activityHeading")
             }
+            .padding(.top, Spacing.lg)
             .padding(.horizontal, Spacing.xl)
 
-            AgentConversationList(state: transcript, sendAction: nil, followStreamingRevisions: true)
-                .id(pane.token)
-                .layoutPriority(1)
-
-            VStack(alignment: .leading, spacing: Spacing.sm) {
-                if pane.hasResult {
-                    Divider()
-                    Text("Result")
-                        .font(Typography.font(.emphasis, weight: .semibold))
-                        .accessibilityAddTraits(.isHeader)
-                    detail(pane.result, scrollAttachment: resultScrollAttachment)
-                        .id(pane.token)
-                        .padding(Spacing.md)
-                        .background(RoundedRectangle(cornerRadius: Radius.md).fill(theme.roleColor(.done).opacity(0.12)))
-                }
-                composer
+            if transcript.messages.isEmpty {
+                Text("No activity recorded yet.")
+                    .font(Typography.font(.body))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .padding(.horizontal, Spacing.xl)
+                    .padding(.top, Spacing.sm)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else {
+                AgentConversationList(state: transcript, sendAction: nil, followStreamingRevisions: true, foldKickoffPrompt: !pane.briefOpen)
+                    .id(pane.token)
+                    .layoutPriority(1)
             }
-            .padding(.horizontal, Spacing.xl)
+
+            composer
+                .anatomyPart("subagentPeek.composer")
+                .padding(.horizontal, Spacing.xl)
+                .padding(.vertical, Spacing.lg)
         }
-        .padding(.vertical, Spacing.lg)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .foregroundStyle(theme.agentTextFg)
         .background(theme.agentPanelBg)
@@ -240,15 +221,183 @@ struct SubagentPeekView: View {
         .accessibilityIdentifier("subagent-peek")
     }
 
-    private func keyHint(_ key: String, label: String) -> some View {
-        HStack(spacing: Spacing.xs) {
-            Text(key)
-                .font(Typography.font(.body, weight: .semibold, design: .monospaced))
-                .foregroundStyle(theme.accent)
-            Text(label)
-                .font(Typography.font(.body))
-                .foregroundStyle(theme.agentMutedFg)
+    private var header: some View {
+        VStack(alignment: .leading, spacing: Spacing.sm) {
+            HStack(spacing: Spacing.sm) {
+                Text(pane.parent + " ›")
+                    .font(Typography.font(.body))
+                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .help(pane.parent)
+                Button { send(.close) } label: {
+                    HStack(spacing: Spacing.sm) {
+                        if inspecting {
+                            Text("Close").font(Typography.font(.body, weight: .medium))
+                            shortcut("q")
+                        } else {
+                            Image(systemName: "xmark").font(Typography.font(.small, weight: .semibold))
+                        }
+                    }
+                    .padding(.horizontal, Spacing.md)
+                    .frame(minHeight: ConversationMetrics.pillHeight)
+                    .background(RoundedRectangle(cornerRadius: Radius.md).fill(theme.agentTextFg.opacity(0.08)))
+                    .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+                    .fixedSize()
+                }
+                .buttonStyle(.plain)
+                .pointingHandCursor()
+                .help(inspecting ? "Close subagent peek (q)" : "Close subagent peek")
+                .accessibilityLabel("Close subagent peek")
+            }
+            Text(pane.title)
+                .font(Typography.font(.title, weight: .semibold))
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+                .help(pane.title)
+                .anatomyPart("subagentPeek.title", text: pane.title, font: .title)
+
+            HStack(spacing: Spacing.sm) {
+                if let state = SpineState(wire: pane.state) {
+                    StateMark(state: state)
+                        .frame(width: AgentToolCallCard.markSize, height: AgentToolCallCard.markSize)
+                        .accessibilityHidden(true)
+                    Text(state.word)
+                        .font(Typography.font(.body, weight: .semibold))
+                        .fixedSize()
+                        .anatomyPart("subagentPeek.state", text: state.word, font: .body)
+                }
+                if !pane.elapsed.isEmpty {
+                    Text("· \(pane.elapsed)")
+                        .font(Typography.font(.body))
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                        .lineLimit(1)
+                        .help(pane.elapsed)
+                }
+            }
+            .accessibilityElement(children: .combine)
+
+            if pane.siblings.count > 1 { siblings }
         }
+        .padding(.horizontal, Spacing.xl)
+        .padding(.vertical, Spacing.md)
+        .background(theme.roleColor(.surfaceRaised))
+        .anatomyPart("subagentPeek.header")
+    }
+
+    private var siblings: some View {
+        HStack(spacing: Spacing.sm) {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal) {
+                    HStack(spacing: Spacing.xs) {
+                        ForEach(pane.siblings) { sibling in
+                            let state = SpineState(wire: sibling.state) ?? .working
+                            let selected = pane.token == sibling.token
+                            Button { send(.sibling, target: sibling.token) } label: {
+                                StateMark(state: state)
+                                    .frame(width: AgentToolCallCard.markSize, height: AgentToolCallCard.markSize)
+                                    .frame(width: ConversationMetrics.pillHeight, height: ConversationMetrics.pillHeight)
+                                    .background(RoundedRectangle(cornerRadius: Radius.md).fill(selected ? theme.roleColor(.focus).opacity(ConversationMetrics.focusWashOpacity) : Color.clear))
+                                    .overlay(RoundedRectangle(cornerRadius: Radius.md).strokeBorder(selected ? theme.roleColor(.focus) : Color.clear, lineWidth: Spacing.pixel))
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .pointingHandCursor()
+                            .help("\(sibling.title) · \(state.word)")
+                            .accessibilityLabel("\(sibling.title), \(state.word)")
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                            .id(sibling.token)
+                        }
+                    }
+                }
+                .modernOverlayScrollbars()
+                .onChange(of: pane.token, initial: true) { _, token in
+                    proxy.scrollTo(token, anchor: .center)
+                }
+            }
+            Text("\(pane.index) of \(pane.siblings.count)")
+                .font(Typography.font(.small, design: .monospaced))
+                .foregroundStyle(theme.roleColor(.textMuted))
+                .fixedSize()
+                .anatomyPart("subagentPeek.position")
+            if inspecting {
+                let position = Int(pane.index)
+                siblingButton(at: position - 2, label: "Previous subagent", icon: "chevron.left", key: "[[")
+                siblingButton(at: position, label: "Next subagent", icon: "chevron.right", key: "]]")
+            }
+        }
+    }
+
+    private func siblingButton(at index: Int, label: String, icon: String, key: String) -> some View {
+        let enabled = pane.siblings.indices.contains(index)
+        return Button {
+            if enabled { send(.sibling, target: pane.siblings[index].token) }
+        } label: {
+            HStack(spacing: Spacing.xs) {
+                Image(systemName: icon).font(Typography.font(.symbol, weight: .semibold))
+                shortcut(key)
+            }
+            .padding(.horizontal, Spacing.xs)
+            .frame(minHeight: ConversationMetrics.pillHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .disabled(!enabled)
+        .pointingHandCursor(isEnabled: enabled)
+        .help("\(label) (\(key))")
+        .accessibilityLabel(label)
+    }
+
+    private var brief: some View {
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            Button { send(.brief) } label: {
+                HStack(spacing: Spacing.sm) {
+                    Image(systemName: pane.briefOpen ? "chevron.down" : "chevron.right")
+                        .font(Typography.font(.symbol, weight: .semibold))
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                    Text("Brief")
+                        .font(Typography.font(.emphasis, weight: .semibold))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if inspecting { shortcut("za") }
+                }
+                .padding(.horizontal, Spacing.md)
+                .frame(minHeight: ConversationMetrics.pillHeight)
+                .background(theme.roleColor(.surfaceRaised), in: RoundedRectangle(cornerRadius: Radius.md))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .pointingHandCursor()
+            .accessibilityLabel("Brief")
+            .accessibilityValue(pane.briefOpen ? "Expanded" : "Collapsed")
+            .help(inspecting ? "Toggle brief (za)" : "Toggle brief")
+            .anatomyPart("subagentPeek.brief")
+            if pane.briefOpen {
+                detail(pane.brief).padding(.horizontal, Spacing.md)
+            }
+        }
+    }
+
+    private var result: some View {
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            Text("Result")
+                .font(Typography.font(.emphasis, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+            detail(pane.result, scrollAttachment: resultScrollAttachment)
+                .id(pane.token)
+                .padding(Spacing.md)
+                .background(theme.roleColor(.surfaceRaised), in: RoundedRectangle(cornerRadius: Radius.lg))
+                .overlay(RoundedRectangle(cornerRadius: Radius.lg).strokeBorder(theme.roleColor(.border), lineWidth: Spacing.pixel).allowsHitTesting(false))
+        }
+        .anatomyPart("subagentPeek.result")
+    }
+
+    private func shortcut(_ key: String) -> some View {
+        Text(key)
+            .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+            .foregroundStyle(theme.roleColor(.focus))
+            .accessibilityHidden(true)
     }
 
     private func detail(_ text: String, scrollAttachment: AgentHelpScrollAttachment? = nil) -> some View {
@@ -266,22 +415,22 @@ struct SubagentPeekView: View {
                 Button {
                     send(.compose, row: pane.cursorRow, column: pane.cursorColumn)
                 } label: {
-                    HStack(spacing: Spacing.xs) {
-                        if inspecting {
-                            Text("i")
-                                .font(Typography.font(.body, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(theme.accent)
-                        }
-                        ViewThatFits(in: .horizontal) {
-                            Text("Message this subagent").fixedSize()
-                            Text("Message child").fixedSize()
-                        }
+                    HStack(spacing: Spacing.sm) {
+                        Image(systemName: "text.bubble")
+                            .font(Typography.font(.body))
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                            .accessibilityHidden(true)
+                        Text("Message this subagent")
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if inspecting { shortcut("i").fixedSize() }
                     }
                     .font(Typography.font(.emphasis, weight: .medium))
                     .frame(maxWidth: .infinity, minHeight: ConversationMetrics.pillHeight, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .pointingHandCursor()
                 .accessibilityLabel("Message this subagent")
                 .help(inspecting ? "Message this subagent (i)" : "Message this subagent")
             }
@@ -332,10 +481,11 @@ struct SubagentPeekView: View {
                 }
             }
         }
-        .padding(Spacing.md)
+        .padding(.horizontal, Spacing.lg)
+        .padding(.vertical, Spacing.sm)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: Radius.lg).fill(theme.agentCodeBg))
-        .overlay(RoundedRectangle(cornerRadius: Radius.lg).strokeBorder(pane.editing ? theme.roleColor(.focus) : theme.agentCodeBorder, lineWidth: 1))
+        .background(theme.roleColor(.surface), in: RoundedRectangle(cornerRadius: Radius.xl))
+        .overlay(RoundedRectangle(cornerRadius: Radius.xl).strokeBorder(pane.editing ? theme.roleColor(.focus) : theme.roleColor(.border), lineWidth: Spacing.pixel).allowsHitTesting(false))
     }
 
     private func draftLine(_ value: Substring, row: Int) -> some View {

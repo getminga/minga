@@ -9,7 +9,7 @@
 //! - Agent Help Sheet (`GuiAgentHelp`): binding groups, monospaced keys, scrollable body, close
 //!   action (`agent_dismiss_help`), Orca labels, and `:backdrop` dimming.
 //! - Subagent Peek (`GuiSubagentPeek` + `SubagentPeekTranscript`): split positioning via
-//!   `peek_rect`, parent `Started` step progress + click (`Started`), sibling strip + counter,
+//!   `peek_rect`, parent subagent activity progress + click (`Started`), sibling strip + counter,
 //!   `StateMark` paused under Reduce Motion, `Brief`, embedded `TranscriptView`, `Result`, draft
 //!   composer + `Compose`/`Submit`/`InsertText`/`Close`/`Inspect`, Orca labels, and `:backdrop`.
 //! - All 3 bundled themes (`catppuccin_frappe`, `catppuccin_latte`, `astrodark`).
@@ -310,14 +310,14 @@ fn parent_transcript_cmd(with_started_step: bool) -> Command {
             id: 42,
             body: MessageBody::ToolCall(ToolCall {
                 header: ToolCallHeader {
-                    status: ToolStatus::Running,
+                    status: ToolStatus::Complete,
                     error: false,
                     collapsed: true,
-                    duration_ms: 0,
+                    duration_ms: 30,
                     name: b"task".to_vec(),
-                    summary: b"4 subagents".to_vec(),
-                    state: 2,
-                    step: b"Started 4 subagents".to_vec(),
+                    summary: Vec::new(),
+                    state: 6,
+                    step: b"Delegated 4 subagents".to_vec(),
                 },
                 result: Vec::new(),
                 footer: ToolCallFooter {
@@ -631,7 +631,7 @@ fn peek_cmd(spec: PeekSpec<'_>) -> Command {
             entry_id: 42,
             token: b"roaster-3".to_vec(),
             label: b"4 subagents".to_vec(),
-            report: b"1 of 4 reports in".to_vec(),
+            report: "Working · 1 of 4 reports in".as_bytes().to_vec(),
         }],
         panes: vec![SubagentPeekPane {
             window_id: 2,
@@ -1268,7 +1268,7 @@ fn child() {
                     entry_id: 42,
                     token: b"roaster-3".to_vec(),
                     label: b"4 subagents".to_vec(),
-                    report: b"1 of 4 reports in".to_vec(),
+                    report: "Working · 1 of 4 reports in".as_bytes().to_vec(),
                 }],
                 panes: Vec::new(),
             }),
@@ -1283,7 +1283,18 @@ fn child() {
     let started_btn = find_descendant::<gtk::Button>(&chat_widget, |b| {
         has_css_class(b, "minga-agent-started-btn")
     })
-    .expect("parent transcript renders Started step button");
+    .expect("parent transcript renders subagent activity button");
+    assert!(
+        find_descendant::<gtk::Label>(started_btn.upcast_ref(), |label| label.text() == "Working")
+            .is_some(),
+        "the child batch is Working even though the launch tool is Done"
+    );
+    assert!(
+        find_descendant::<gtk::Label>(started_btn.upcast_ref(), |label| label.text()
+            == "1 of 4 reports in")
+        .is_some(),
+        "the batch reports progress beside its state"
+    );
     started_btn.emit_clicked();
     assert_eq!(
         take_non_fit_actions(&sent),
@@ -1381,7 +1392,7 @@ fn child() {
     ));
     assert_eq!(
         sib_buttons[2].tooltip_text().as_deref(),
-        Some("Editorial and Jargon Roaster")
+        Some("Editorial and Jargon Roaster, Done, selected")
     );
     sib_buttons[0].emit_clicked();
 

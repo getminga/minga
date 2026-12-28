@@ -1,6 +1,7 @@
 defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
   @moduledoc "Captures task-tree facts at the Editor boundary and places the two panes at render time."
 
+  alias Minga.Design.Tokens
   alias Minga.RenderModel.UI.SubagentPeek
   alias MingaEditor.Agent.SubagentPeekComposer, as: Composer
   alias MingaEditor.Agent.SubagentPeekSession, as: ChildSession
@@ -125,13 +126,13 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
            window_id: id,
            token: Subagent.action_token(identity),
            parent: Entry.title(entry),
-           title: selected.title,
+           title: SubagentPeek.task_summary(selected.brief),
            state: selected.state,
            elapsed: format_elapsed(selected, mixed_hosts?, now),
            siblings:
              Enum.map(siblings, fn sibling ->
                token = Subagent.action_token({entry.task_id, sibling.id})
-               {token, sibling.title, sibling.state}
+               {token, SubagentPeek.task_summary(sibling.brief), sibling.state}
              end),
            index: index + 1,
            brief: selected.brief,
@@ -156,24 +157,42 @@ defmodule MingaEditor.RenderModel.UI.SubagentPeekBuilder do
 
   defp child_source(_reader, _identity), do: {nil, false}
 
-  # One step per `task` call, on the transcript row the call drew; it opens the call's first child.
+  # One step per `task` call. The activity row opens that call's first child.
   @spec steps(String.t(), [Subagent.t()]) :: [SubagentPeek.step()]
   defp steps(task, subagents) do
     for [%Subagent{entry_id: id} = first | _] = siblings <- Subagent.calls(subagents),
         is_integer(id),
-        do: {id, Subagent.action_token({task, first.id}), started(siblings), report(siblings)}
+        do: {id, Subagent.action_token({task, first.id}), step_label(siblings), report(siblings)}
   end
 
-  @spec started([Subagent.t(), ...]) :: String.t()
-  defp started([%Subagent{title: title}]), do: "Started #{title}"
-  defp started(siblings), do: "Started #{length(siblings)} subagents"
+  @spec step_label([Subagent.t(), ...]) :: String.t()
+  defp step_label([%Subagent{brief: brief}]), do: SubagentPeek.task_summary(brief)
+  defp step_label(siblings), do: "#{length(siblings)} subagents"
 
   @spec report([Subagent.t(), ...]) :: String.t()
+  defp report([%Subagent{state: state}]), do: Tokens.state_word(state)
+
   defp report(siblings) do
-    case Subagent.reports(siblings) do
-      {0, _started} -> ""
-      {received, started} -> "#{received} of #{started} reports in"
-    end
+    counts = Enum.frequencies_by(siblings, & &1.state)
+    working = Map.get(counts, :working, 0)
+    failed = Map.get(counts, :failed, 0)
+    stopped = Map.get(counts, :stopped, 0)
+    done = Map.get(counts, :done, 0)
+
+    state =
+      cond do
+        working > 0 -> :working
+        failed > 0 -> :failed
+        stopped > 0 -> :stopped
+        true -> :done
+      end
+
+    details =
+      ["#{done} of #{length(siblings)} reports in"] ++
+        if(failed > 0, do: ["#{failed} failed"], else: []) ++
+        if(stopped > 0, do: ["#{stopped} stopped"], else: [])
+
+    Enum.join([Tokens.state_word(state) | details], " · ")
   end
 
   @spec format_elapsed(Subagent.t(), boolean(), integer()) :: String.t()

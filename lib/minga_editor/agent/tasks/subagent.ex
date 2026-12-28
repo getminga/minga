@@ -11,9 +11,6 @@ defmodule MingaEditor.Agent.Tasks.Subagent do
   @typedoc "The state a child shows in the peek."
   @type state :: :working | :done | :failed | :stopped
 
-  @typedoc "How many of a call's children have reported back, of how many it started."
-  @type reports :: {received :: non_neg_integer(), started :: pos_integer()}
-
   @typedoc "A child by its parent task's id and the id the parent knows it by, which `task_message` takes."
   @type identity :: {parent_task :: String.t(), child_id :: String.t()}
 
@@ -69,10 +66,6 @@ defmodule MingaEditor.Agent.Tasks.Subagent do
     |> Enum.uniq()
     |> Enum.map(fn key -> Enum.filter(subagents, &(group(&1) == key)) end)
   end
-
-  @doc "How many of these siblings have reported back, of how many their call started."
-  @spec reports([t(), ...]) :: reports()
-  def reports(siblings), do: {Enum.count(siblings, &(&1.state == :done)), length(siblings)}
 
   @doc "Returns the opaque frontend activation token for the exact child."
   @spec action_token(identity()) :: String.t()

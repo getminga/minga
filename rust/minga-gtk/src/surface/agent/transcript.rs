@@ -1542,7 +1542,7 @@ impl TranscriptView {
         }
     }
 
-    /// Updates `Started` step offers from the active `GuiSubagentPeek`.
+    /// Updates subagent activity offers from the active `GuiSubagentPeek`.
     pub fn set_peek_steps(&self, peek: Option<&GuiSubagentPeek>) {
         let next = peek
             .filter(|p| !p.steps.is_empty())
@@ -2955,7 +2955,7 @@ impl TranscriptView {
             }
             DisplayItem::Single { msg, .. } => {
                 if let Some((window_id, step)) = &snap.peek_step {
-                    build_started_step_row(*window_id, step, msg, snap.actions_enabled, &self.sink)
+                    build_subagent_step_row(*window_id, step, msg, snap.actions_enabled, &self.sink)
                 } else {
                     self.build_message_widget(msg, snap.actions_enabled)
                 }
@@ -3492,17 +3492,25 @@ fn build_arrow_down_icon() -> gtk::DrawingArea {
     area
 }
 
-fn build_started_step_row(
+fn build_subagent_step_row(
     window_id: u16,
     step: &SubagentPeekStep,
     msg: &TranscriptMessage,
     actions_enabled: bool,
     sink: &IntentSink,
 ) -> gtk::Widget {
-    let wire_state = extract_tool_parts(&msg.body).map_or(0, |parts| parts.header.state);
-    let spine = SpineState::from_wire(wire_state).unwrap_or(SpineState::Working);
+    let role = extract_tool_parts(&msg.body)
+        .filter(|parts| parts.header.name == b"task")
+        .map(|parts| checked_text(&parts.header.summary))
+        .unwrap_or_default();
     let label_text = checked_text(&step.label);
     let report_text = checked_text(&step.report);
+    let (word, progress) = report_text
+        .split_once(" · ")
+        .unwrap_or((report_text.as_ref(), ""));
+    let spine = SpineState::ALL
+        .iter()
+        .find(|state| state.token().word == word);
 
     let row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -3516,32 +3524,60 @@ fn build_started_step_row(
         .spacing(metrics::spacing::SM as i32)
         .valign(gtk::Align::Center)
         .build();
-    btn_content.append(&build_state_mark(spine, MARK_SIZE_PX));
-    let lbl = gtk::Label::builder()
-        .label(label_text.as_ref())
-        .xalign(0.0)
-        .single_line_mode(true)
-        .ellipsize(gtk::pango::EllipsizeMode::Middle)
-        .css_classes(["minga-text-body"])
-        .build();
-    btn_content.append(&lbl);
+    if !role.is_empty() {
+        btn_content.append(
+            &gtk::Label::builder()
+                .label(role.as_ref())
+                .css_classes(["minga-text-small", "minga-muted"])
+                .build(),
+        );
+    }
+    btn_content.append(
+        &gtk::Label::builder()
+            .label(label_text.as_ref())
+            .xalign(0.0)
+            .hexpand(true)
+            .single_line_mode(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["minga-text-body"])
+            .build(),
+    );
+    if !progress.is_empty() {
+        btn_content.append(
+            &gtk::Label::builder()
+                .label(progress)
+                .single_line_mode(true)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .css_classes(["minga-text-small", "minga-muted"])
+                .build(),
+        );
+    }
+    if let Some(&spine) = spine {
+        btn_content.append(&build_state_mark(spine, MARK_SIZE_PX));
+    }
+    btn_content.append(
+        &gtk::Label::builder()
+            .label(word)
+            .css_classes(["minga-text-small"])
+            .build(),
+    );
+    btn_content.append(&gtk::Image::from_icon_name("go-next-symbolic"));
 
     let btn = gtk::Button::builder()
         .child(&btn_content)
+        .hexpand(true)
         .focus_on_click(false)
         .can_focus(false)
         .sensitive(actions_enabled)
         .css_classes(["minga-agent-started-btn"])
         .build();
     btn.set_cursor_from_name(Some("pointer"));
-    if !label_text.is_empty() {
-        btn.set_tooltip_text(Some(label_text.as_ref()));
-    }
-    let accessible = if report_text.is_empty() {
-        format!("{}: {label_text}", spine.token().word)
-    } else {
-        format!("{}: {label_text}, {report_text}", spine.token().word)
-    };
+    let accessible = [role.as_ref(), label_text.as_ref(), report_text.as_ref()]
+        .into_iter()
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ");
+    btn.set_tooltip_text(Some(&format!("Inspect: {accessible}")));
     btn.update_property(&[gtk::accessible::Property::Label(&accessible)]);
     let target = step.token.clone();
     let sink_click = sink.clone();
@@ -3552,20 +3588,6 @@ fn build_started_step_row(
         }));
     });
     row.append(&btn);
-
-    let spacer = gtk::Box::builder().hexpand(true).build();
-    row.append(&spacer);
-
-    if !report_text.is_empty() {
-        let report_lbl = gtk::Label::builder()
-            .label(report_text.as_ref())
-            .single_line_mode(true)
-            .valign(gtk::Align::Center)
-            .css_classes(["minga-text-small", "minga-muted"])
-            .build();
-        row.append(&report_lbl);
-    }
-
     row.upcast()
 }
 

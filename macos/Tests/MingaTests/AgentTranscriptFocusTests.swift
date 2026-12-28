@@ -26,6 +26,22 @@ struct AgentTranscriptFocusTests {
         ]
     }
 
+    @Test("Folding the subagent brief hides only the kickoff prompt, not later messages")
+    @MainActor func foldedSubagentBriefKeepsFollowUps() {
+        let messages = AgentTranscriptMessages(entries: Self.sampleMessages() + [
+            .user(id: 5, text: "Check one more file"),
+            .assistant(id: 6, text: "No problems found."),
+        ])
+
+        let folded = AgentTranscriptSegmentation.build(messages, peekState: nil, showWorkingTail: false, foldKickoffPrompt: true)
+        let expanded = AgentTranscriptSegmentation.build(messages, peekState: nil, showWorkingTail: false)
+
+        #expect(!folded.segments.contains { $0.id == .message(1) })
+        #expect(expanded.segments.contains { $0.id == .message(1) })
+        #expect(folded.segments.contains { $0.id == .message(5) })
+        #expect(folded.segments.contains { $0.id == .message(6) })
+    }
+
     @Test("First observed railToggleGen establishes baseline without toggling, and increments toggle once")
     @MainActor func railToggleBaselineAndIncrement() {
         let state = AgentChatState(visible: true, model: "test-model")

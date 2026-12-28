@@ -490,10 +490,9 @@ defmodule MingaEditor.Agent.TasksTest do
                {"child-3", 7, nil}
              ]
 
-      assert [[%{id: "child-1"}], [%{id: "child-2"}, %{id: "child-3"}] = siblings] =
+      assert [[%{id: "child-1"}], [%{id: "child-2"}, %{id: "child-3"}]] =
                Subagent.calls(subagents)
 
-      assert Subagent.reports(siblings) == {1, 2}
       assert Enum.map(Subagent.siblings(subagents, "child-3"), & &1.id) == ["child-2", "child-3"]
 
       task = entry(tasks, parent).task_id

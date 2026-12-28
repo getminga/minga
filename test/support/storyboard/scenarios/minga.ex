@@ -1509,7 +1509,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       Entry.built("minga.subagent.peek",
         start: [conversation: @peek_conversation],
         reach: "esc esc SPC a i",
-        click_reach: [{:subagent_started, "Started 4 subagents"}],
+        click_reach: [{:subagent_started, "4 subagents"}],
         recognize: &Model.open?(&1, :subagent_peek),
         checks: [
           Check.new("the report stays beside its parent with the brief folded", fn model ->
@@ -1533,7 +1533,13 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
             refute peek.pane.brief_open?
             assert Model.open?(model, :agent_chat)
-            assert Enum.any?(peek.steps, &match?({_, _, _, "1 of 4 reports in"}, &1))
+
+            assert [
+                     {_, _, "Review the remote-host indicator at a narrow chat width.",
+                      "Working"},
+                     {_, _, "4 subagents", "Working · 1 of 4 reports in"}
+                   ] = peek.steps
+
             model
           end)
         ]

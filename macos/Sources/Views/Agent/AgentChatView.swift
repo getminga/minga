@@ -426,6 +426,7 @@ struct AgentConversationList: View {
     let sendAction: ViewActionHandler<AgentChatView.Action>?
     var peekState: SubagentPeekState? = nil
     var followStreamingRevisions = false
+    var foldKickoffPrompt = false
 
     private struct RailChoiceUpdate: Equatable {
         let transcriptRevision: UInt64
@@ -495,7 +496,8 @@ struct AgentConversationList: View {
         let segmentation = AgentTranscriptSegmentation.build(
             messages,
             peekState: peekState,
-            showWorkingTail: showWorkingTail
+            showWorkingTail: showWorkingTail,
+            foldKickoffPrompt: foldKickoffPrompt && !state.transcriptTruncated
         )
         let focusedTarget = AgentTranscriptSegmentation.FocusedTranscriptTarget(
             entryID: state.focusedEntryID,
@@ -533,10 +535,9 @@ struct AgentConversationList: View {
             }
             .coordinateSpace(name: "transcriptScroll")
             .scrollPosition($position)
-            // Open at the newest message, and sit a conversation shorter
-            // than the pane directly above the composer.
+            // Open at the newest message. Short child activity reads from its heading, not the composer.
             .defaultScrollAnchor(.bottom)
-            .defaultScrollAnchor(.bottom, for: .alignment)
+            .defaultScrollAnchor(followStreamingRevisions ? .top : .bottom, for: .alignment)
             .onChange(of: RailChoiceUpdate(
                 transcriptRevision: state.transcriptRevision,
                 showWorkingTail: showWorkingTail,
@@ -1103,45 +1104,27 @@ struct AgentConversationList: View {
         segment: AgentTranscriptSegment
     ) -> some View {
         if let peekState, let step = peekState.stepsByEntryID[msg.id] {
-            startedStep(step, state: peekState, window: peekState.metadata.parentWindowID, message: msg)
+            subagentStep(step, state: peekState, window: peekState.metadata.parentWindowID, message: msg)
         } else {
             standardMessageView(msg, index: index, focusedTarget: focusedTarget, segment: segment)
         }
     }
 
-    private func startedStep(_ step: Wire.SubagentPeek.Step, state: SubagentPeekState, window: UInt16, message: ChatMessageEntry) -> some View {
-        let wireState = switch message {
-        case .toolCall(_, _, _, _, _, _, _, _, _, _, _, _, _, let tool), .styledToolCall(_, _, _, _, _, _, _, _, _, _, _, _, _, let tool):
-            tool.state
-        default: UInt8(0)
+    private func subagentStep(_ step: Wire.SubagentPeek.Step, state: SubagentPeekState, window: UInt16, message: ChatMessageEntry) -> some View {
+        let role = switch message {
+        case .toolCall(_, "task", let summary, _, _, _, _, _, _, _, _, _, _, _),
+             .styledToolCall(_, "task", let summary, _, _, _, _, _, _, _, _, _, _, _):
+            summary
+        default: ""
         }
-        let activate = {
-            sendAction?(.subagentPeek(.started, windowID: window, displayed: "", target: step.token, row: 0, column: 0))
-        }
-        return HStack(spacing: Spacing.sm) {
-            Button { activate() } label: {
-                HStack(spacing: Spacing.sm) {
-                    StateMark(state: SpineState(wire: wireState) ?? .working)
-                        .frame(width: AgentToolCallCard.markSize, height: AgentToolCallCard.markSize)
-                    Text(step.label)
-                        .font(Typography.font(.body))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                .padding(Spacing.xs)
-                .background(RoundedRectangle(cornerRadius: Radius.sm).fill(theme.agentCodeBg.opacity(state.selectedStep == step.token ? 1 : 0)))
+        return SubagentActivityRow(
+            role: role, summary: step.label, report: step.report, selected: state.selectedStep == step.token,
+            activate: sendAction.map { send in
+                { send(.subagentPeek(.started, windowID: window, displayed: "", target: step.token, row: 0, column: 0)) }
             }
-            .buttonStyle(.plain)
-            .disabled(sendAction == nil)
-            .focusable()
-            .onKeyPress(.return) { activate(); return .handled }
-            .onScrollVisibilityChange(threshold: 0.75) { state.setVisible(step.token, $0) }
-            .onDisappear { state.setVisible(step.token, false) }
-            if !step.report.isEmpty {
-                Text(step.report).font(Typography.font(.small)).foregroundStyle(theme.agentMutedFg).fixedSize()
-            }
-            Spacer(minLength: 0)
-        }
+        )
+        .onScrollVisibilityChange(threshold: 0.75) { state.setVisible(step.token, $0) }
+        .onDisappear { state.setVisible(step.token, false) }
     }
 
     @ViewBuilder
@@ -2372,6 +2355,7 @@ enum AgentTranscriptSegmentation {
         _ messages: AgentTranscriptMessages,
         peekState: SubagentPeekState?,
         showWorkingTail: Bool,
+        foldKickoffPrompt: Bool = false,
         calendar: Calendar = .current
     ) -> Result {
         var raw: [RawSegment] = []
@@ -2430,8 +2414,15 @@ enum AgentTranscriptSegmentation {
         }
 
         var offset = 0
+        var hideFirstPrompt = foldKickoffPrompt
         var rows = messages.makeIterator()
         while let (msg, presentation) = rows.nextWithPresentation() {
+            if hideFirstPrompt, case .user = msg {
+                // The first child prompt is setup already represented by Brief. Follow-ups stay in the activity list.
+                hideFirstPrompt = false
+                offset += 1
+                continue
+            }
             lastMessage = msg
             if case .user(let id, let text) = msg {
                 activeUserID = id

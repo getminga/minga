@@ -390,7 +390,7 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
     ctx = opened |> Input.from_editor_state() |> Layout.put() |> Context.from_input()
     model = SubagentPeekBuilder.build(ctx)
 
-    assert [{1, token, "Started identical brief", "1 of 1 reports in"}] = model.steps
+    assert [{1, token, "identical brief", "Done"}] = model.steps
     assert model.pane.token == token
     assert model.pane.result == "the original report"
     refute model.pane.brief_open?
@@ -402,6 +402,35 @@ defmodule MingaEditor.Agent.SubagentPeekWorkflowTest do
     assert child_col >= parent_col + parent_width
     assert AgentChatBuilder.build(ctx).visible?
     refute AgentChatBuilder.build(ctx).input_focused
+  end
+
+  test "activity reports the child outcome while a mixed batch remains working" do
+    keys = ["failed:one", "stopped:one", "batch:failed", "batch:working"]
+    state = with_conversation(keys)
+
+    state =
+      Enum.reduce(
+        [{"failed:one", :failed}, {"stopped:one", :stopped}, {"batch:failed", :failed}],
+        state,
+        fn {key, outcome}, acc ->
+          %Subagent{pid: child} = Tasks.subagent(acc.agent_connection.tasks, {"parent", key})
+
+          event =
+            if outcome == :stopped, do: {:status_changed, :stopped}, else: {:error, "No report"}
+
+          acc
+          |> State.observe_agent_task_event(child, {:status_changed, :thinking}, 1)
+          |> State.observe_agent_task_event(child, event, 2)
+        end
+      )
+
+    assert {%{
+              steps: [
+                {1, _, "identical brief", "Failed"},
+                {2, _, "identical brief", "Stopped"},
+                {3, _, "2 subagents", "Working · 0 of 2 reports in · 1 failed"}
+              ]
+            }, nil} = SubagentPeekBuilder.capture(state)
   end
 
   test "a delayed sibling click cannot retarget a peek that no longer shows its source" do
