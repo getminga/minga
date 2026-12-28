@@ -1,22 +1,26 @@
 defmodule MingaEditor.Commands.AgentCommandsTest do
   @moduledoc """
-  Characterization tests for Commands.Agent.
+  Characterization tests for agent commands against Editor state and the Session protocol.
 
-  Tests pure `state -> state` functions for agent-related commands.
-  Agent state now lives on EditorState (agent panel, session, status).
-
-  Functions that require a live Agent.Session (submit_prompt, abort_agent,
-  clear_chat_display, etc.) are tested via EditorCase integration tests
-  in a separate file.
+  A real Session is used where the test needs the provider's response, turn state, or ordered events.
   """
 
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
+  alias Minga.Config.Options
+  alias Minga.Events
   alias Minga.Test.Call
+  alias Minga.Test.SessionCase
+  alias Minga.Test.StubProvider
+  alias Minga.Test.TempDir
+  alias MingaAgent.ArtifactRuntimeCase
   alias MingaAgent.Config, as: AgentConfig
+  alias MingaAgent.Credentials.Snapshot, as: CredentialSnapshot
+  alias MingaAgent.EventLog
   alias MingaAgent.Session
   alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget}
   alias MingaAgent.Test.ModelSelectionFixture
+  alias MingaAgent.Test.NullEventLogBackend
   alias Minga.Editing.Scroll
   alias MingaEditor.Agent.CatalogStartup
   alias MingaEditor.Agent.DraftWorkflow
@@ -56,9 +60,31 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
   alias Minga.Test.SessionSlowMockProvider
   alias Minga.Test.StubServer
 
+  @events Module.concat(__MODULE__, "Events")
+
   setup_all do
     _providers = LLMDB.providers()
+    start_supervised!({Events, name: @events})
     :ok
+  end
+
+  defmodule StartForwarder do
+    @moduledoc false
+
+    use GenServer
+
+    @spec start_link({pid(), keyword()}) :: GenServer.on_start()
+    def start_link(args), do: GenServer.start_link(__MODULE__, args)
+
+    @impl GenServer
+    def init(args), do: {:ok, args}
+
+    @impl GenServer
+    def handle_call({:start_session, opts}, _from, {manager, fixture_opts} = state) do
+      # The editor supplies the launch context; the fixture only replaces Session dependencies.
+      reply = Call.call(manager, {:start_session, Keyword.merge(opts, fixture_opts)})
+      {:reply, reply, state}
+    end
   end
 
   defmodule RestartStubSession do
@@ -99,9 +125,13 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
   end
 
   defp base_state(opts \\ []) do
-    {:ok, buf} = BufferProcess.start_link(content: Keyword.get(opts, :content, "hello\nworld"))
+    buf =
+      opts
+      |> Keyword.take([:file_path, :swap_dir])
+      |> Keyword.put(:content, Keyword.get(opts, :content, "hello\nworld"))
+      |> start_buffer()
 
-    {:ok, prompt_buf} = BufferProcess.start_link(content: "")
+    prompt_buf = start_buffer()
 
     default_session =
       if Keyword.has_key?(opts, :session) do
@@ -137,7 +167,10 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
       # Keys in these tests go through the input handlers, which ask the sidebar table who has focus.
       # The table is this state's own, so a sidebar another test opened cannot take them (#4271).
       extension_surfaces:
-        MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: private_sidebar_registry()),
+        MingaEditor.State.ExtensionSurfaces.new(
+          events_registry: @events,
+          sidebar_registry: private_sidebar_registry()
+        ),
       shell_runtime:
         Runtime.new(
           Runtime.default_entry(),
@@ -155,6 +188,74 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
         do: ScopedInputHelpers.mount_conversation(state, default_session, id),
         else: state
     end)
+  end
+
+  defp start_buffer(opts \\ []) do
+    start_supervised!({BufferProcess, Keyword.put(opts, :events_registry, @events)},
+      id: make_ref()
+    )
+  end
+
+  defp private_options, do: start_supervised!({Options, name: nil, events_registry: @events})
+
+  defp private_session_opts(dir) do
+    options = private_options()
+    runtime = ArtifactRuntimeCase.start_artifact_runtime(Path.join(dir, "artifacts"))
+
+    journal =
+      start_supervised!(
+        {EventLog,
+         name: nil,
+         db_dir: Path.join(dir, "journal"),
+         retention_sweep?: false,
+         health_check: :none,
+         store_backend: NullEventLogBackend}
+      )
+
+    [
+      artifact_runtime: runtime,
+      event_log_server: journal,
+      events_registry: @events,
+      options_server: options,
+      idle_gc_timeout_ms: Options.get(options, :agent_session_idle_timeout_ms),
+      credentials_snapshot_fn: fn -> CredentialSnapshot.new(%{}, nil) end,
+      session_store_dir: Path.join(dir, "records"),
+      persist?: false,
+      hooks_enabled?: false,
+      session_start_hook_enabled?: false,
+      recover_interrupted_work?: false,
+      start_job_owner?: false
+    ]
+  end
+
+  defp with_private_session_manager(state, dir) do
+    {runtime, opts} = dir |> private_session_opts() |> Keyword.pop(:artifact_runtime)
+    manager = ArtifactRuntimeCase.start_session_manager(artifact_runtime: runtime)
+    forwarder = start_supervised!({StartForwarder, {manager, opts}})
+    state = with_start_requests(state, forwarder)
+
+    %{
+      state
+      | interaction: %{state.interaction | options_server: Keyword.fetch!(opts, :options_server)}
+    }
+  end
+
+  defp with_start_requests(state, manager \\ self()) do
+    connection =
+      AgentConnection.new(StubProvider, [], AgentConnection.default_arrival_budget_ms(), manager)
+
+    %{state | agent_connection: connection}
+  end
+
+  defp assert_start_request(id, hooks? \\ false) do
+    subscriber = self()
+    assert_receive {:"$gen_call", from, {:start_session, opts}}
+    assert opts[:session_id] == id
+    assert opts[:session_start_hook_enabled?] == hooks?
+    assert opts[:recover_interrupted_work?] == false
+    assert [{^subscriber, [questions?: true]}] = opts[:subscribers]
+    assert is_reference(opts[:start_token])
+    {from, opts}
   end
 
   defp private_sidebar_registry do
@@ -175,8 +276,8 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
     %{state | shell_runtime: Runtime.install_traditional_state(state.shell_runtime, shell_state)}
   end
 
-  defp source_workspace_state do
-    state = base_state(session: nil)
+  defp source_workspace_state(opts \\ []) do
+    state = base_state(Keyword.put(opts, :session, nil))
     source_ref = FileRef.from_buffer(state.workspace.buffers.active)
 
     file_tab =
@@ -189,6 +290,12 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
       |> TabBar.new()
 
     install_tab_bar(state, tab_bar)
+  end
+
+  defp file_source_workspace(dir) do
+    path = Path.join(dir, "source.txt")
+    File.write!(path, "hello\nworld")
+    {source_workspace_state(file_path: path, swap_dir: Path.join(dir, "swap")), path}
   end
 
   defmodule PromptRejectingProvider do
@@ -249,6 +356,11 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
       {:reply, MingaAgent.Test.ModelSelectionFixture.selection(), state}
     end
 
+    def handle_call({:start_session, _opts} = request, from, {owner, _queue_target} = state) do
+      send(owner, {:"$gen_call", from, request})
+      {:noreply, state}
+    end
+
     def handle_call(
           {:composer_send, :prompt, content, authored},
           _from,
@@ -258,6 +370,14 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
       send(owner, {:readiness_session_authored, authored})
       {:reply, {:sent, queue_target}, state}
     end
+
+    @impl GenServer
+    def handle_cast({:accept_start, from, id}, state) do
+      GenServer.reply(from, {:ok, id, self()})
+      {:noreply, state}
+    end
+
+    def handle_cast({:add_system_message, _text, _level}, state), do: {:noreply, state}
   end
 
   defp project_prompt_connection(state, owner, readiness, phase, error \\ nil) do
@@ -701,19 +821,21 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
     end
 
     test "preserves the prompt when an attached session rejects locally" do
+      session_opts = private_session_opts(TempDir.create!())
+
       for {error, expected_message} <- [
             {:provider_not_ready, "Agent provider still starting"},
             {:credentials_not_configured, "No provider credentials are configured"},
             {:credentials_pending, "Checking hosted provider credentials"}
           ] do
-        {:ok, session} =
-          Session.start_link(
-            provider: PromptRejectingProvider,
-            provider_opts: [send_prompt_result: {:error, error}, model: "anthropic:test"],
-            persist?: false
+        session =
+          SessionCase.start_test_session(
+            [
+              provider: PromptRejectingProvider,
+              provider_opts: [send_prompt_result: {:error, error}, model: "anthropic:test"]
+            ] ++ session_opts
           )
 
-        on_exit(fn -> Process.exit(session, :kill) end)
         %{connection: connection} = Session.editor_snapshot(session)
 
         state =
@@ -1001,23 +1123,25 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
     end
   end
 
-  describe "a stop never waits on the Session (#4296)" do
-    defmodule StoppableSession do
-      use GenServer
+  defmodule StoppableSession do
+    use GenServer
 
-      @spec start(term()) :: GenServer.on_start()
-      def start(answer), do: GenServer.start(__MODULE__, answer)
+    @spec start_link({pid(), term()}) :: GenServer.on_start()
+    def start_link(args), do: GenServer.start_link(__MODULE__, args)
 
-      @impl GenServer
-      def init(answer), do: {:ok, answer}
+    @impl GenServer
+    def init(args), do: {:ok, args}
 
-      @impl GenServer
-      def handle_call({:stop_turn, _target}, _from, answer), do: {:reply, answer, answer}
+    @impl GenServer
+    def handle_call({:stop_turn, target}, _from, {owner, answer} = state) do
+      send(owner, {:stop_requested, self(), target})
+      {:reply, answer, state}
     end
+  end
 
+  describe "a stop never waits on the Session (#4296)" do
     defp stoppable(answer) do
-      {:ok, session} = StoppableSession.start(answer)
-      on_exit(fn -> Process.exit(session, :kill) end)
+      session = start_supervised!({StoppableSession, {self(), answer}}, restart: :temporary)
       target = {"record", "request"}
 
       state = base_state(session: session)
@@ -1464,10 +1588,10 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
   describe "scope_ctrl_c/1" do
     test "stops a live turn, keeps queued messages queued and leaves Insert mode" do
       session =
-        start_supervised!(
-          {Session,
-           provider: SessionSlowMockProvider, provider_opts: [test_pid: self()], persist?: false}
-        )
+        TempDir.create!()
+        |> private_session_opts()
+        |> Keyword.merge(provider: SessionSlowMockProvider, provider_opts: [test_pid: self()])
+        |> SessionCase.start_test_session()
 
       assert :ok = Session.subscribe(session)
       assert :ok = Session.send_prompt(session, "active turn")
@@ -1502,17 +1626,10 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
     test "stops a turn the runtime status does not report as working" do
       # A turn in plan mode reports :plan, a starting turn :idle, and a turn that
       # reported an error and kept running :error. The composer hints Stop for all three.
-      for status <- [:plan, :idle, :error] do
-        session =
-          start_supervised!(
-            {Session,
-             provider: SessionSlowMockProvider, provider_opts: [test_pid: self()], persist?: false},
-            id: {:ctrl_c_session, status}
-          )
+      session = start_supervised!({StoppableSession, {self(), :ok}})
 
-        assert :ok = Session.subscribe(session)
-        assert :ok = Session.send_prompt(session, "active turn")
-        assert_receive {:agent_event, ^session, {:stop_target_changed, {_, _}} = stop_event}
+      for status <- [:plan, :idle, :error] do
+        target = {"record", Atom.to_string(status)}
 
         state =
           base_state(session: session)
@@ -1524,13 +1641,12 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
               )
             )
           end)
-          |> MingaEditor.Agent.Events.dispatch(session, stop_event)
+          |> MingaEditor.Agent.Events.dispatch(session, {:stop_target_changed, target})
           |> enter_insert()
 
-        new_state = AgentCommands.scope_ctrl_c(state)
+        new_state = state |> AgentCommands.scope_ctrl_c() |> Minga.Test.TurnRequestDriver.settle()
 
-        assert_receive :provider_abort_called
-        assert {status, Session.status(session)} == {status, :stopped}
+        assert_received {:stop_requested, ^session, ^target}
         assert Minga.Editing.mode(new_state) == :normal
       end
     end
@@ -1804,23 +1920,33 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
   # ── new_agent_session ────────────────────────────────────────────────────
 
   describe "new_agent_session/1" do
-    test "resets agent state for a fresh session" do
-      state = source_workspace_state() |> with_agent_ingest()
-      # Set some agent state
+    test "a fresh session replaces the focused conversation, leaving its draft behind" do
+      dir = TempDir.create!()
+      {source, path} = file_source_workspace(dir)
+      {state, _window, previous} = source |> with_start_requests() |> with_starting_conversation()
+
       state =
-        MingaEditor.Shell.Traditional.Workflow.install_agent_state(
-          state,
-          (fn a -> %{a | error: "old error"} end).(
-            MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
-          )
-        )
+        state
+        |> AgentCommands.input_paste("old draft")
+        |> Workflow.install_agent_error("old error")
 
-      new_state = state |> AgentCommands.new_agent_session() |> AgentSessionStart.settle()
+      new_state = AgentCommands.new_agent_session(state)
+      id = Conversations.focused_id(new_state)
+      refute id == previous
+      {_from, opts} = assert_start_request(id, true)
+      assert opts[:provider_opts][:working_folder] == {:folder, Path.dirname(path)}
 
-      refute Conversations.focused_id(new_state) == Conversations.focused_id(state)
+      assert composer(new_state) == ""
+      assert new_state.workspace.agent_ui.panel.input_focused
+      assert {:ok, %Conversation{ui: previous_ui}} = Conversations.fetch(new_state, previous)
+      assert MingaEditor.Agent.PromptBuffer.prompt_text(previous_ui) == "old draft"
 
       refute MingaEditor.Shell.Traditional.State.agent(new_state.shell_runtime.state).error ==
                "old error"
+
+      returned = AgentCommands.return_to_editor(new_state)
+      assert returned.workspace.windows.active == source.workspace.windows.active
+      assert BufferProcess.file_path(returned.workspace.buffers.active) == path
     end
 
     test "input resumes in the exact draft and a late history result cannot replace another conversation" do
@@ -1836,7 +1962,7 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
             ui =
               UIState.new()
               |> UIState.toggle()
-              |> MingaEditor.Agent.PromptBuffer.ensure()
+              |> UIState.attach_prompt_buffer(start_buffer())
               |> MingaEditor.Agent.PromptBuffer.set_prompt_text(text)
 
             Conversations.open(state, Conversation.new(id, ui) |> Conversation.attach(session))
@@ -1887,7 +2013,15 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
     end
 
     test "a deferred start finishes in its exact conversation without taking source focus" do
-      state = source_workspace_state() |> with_catalog_scheduler() |> with_agent_ingest()
+      dir = TempDir.create!()
+      {source, path} = file_source_workspace(dir)
+
+      state =
+        source
+        |> with_private_session_manager(dir)
+        |> with_catalog_scheduler()
+        |> with_agent_ingest()
+
       source_id = state.workspace.windows.active
       {pending, _window, conversation} = with_starting_conversation(state)
 
@@ -1918,6 +2052,7 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
       # The tab shows a plain sentence; the raw reason stays in the log.
       assert log =~ "Model catalog load failed: {:catalog_probe, :disk_full}"
       assert failed.workspace.windows.active == source_id
+      assert BufferProcess.file_path(failed.workspace.buffers.active) == path
 
       failed = Conversations.open_in_split(failed, conversation)
 
@@ -1937,23 +2072,36 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
 
       started = AgentSessionStart.settle(started)
       assert started.workspace.windows.active == source_id
-      returned = Conversations.open_in_split(started, conversation)
-      session = Conversations.session(returned)
+      assert BufferProcess.file_path(started.workspace.buffers.active) == path
+      assert {:ok, %Conversation{session: session}} = Conversations.fetch(started, conversation)
       assert is_pid(session)
-      on_exit(fn -> MingaAgent.SessionManager.stop_session_by_pid(session) end)
 
       assert_receive {:agent_event, ^session, {:connection_changed, %{provider_phase: :running}}} =
                        connection
 
-      {:noreply, returned} = MingaEditor.handle_info(connection, returned)
+      {:noreply, ready} = MingaEditor.handle_info(connection, started)
+      assert ready.workspace.windows.active == source_id
+      assert BufferProcess.file_path(ready.workspace.buffers.active) == path
+
+      returned = Conversations.open_in_split(ready, conversation)
+      assert Conversations.focused_id(returned) == conversation
 
       assert %{visible?: true, lifecycle: :conversation, prompt: "draft before leaving"} =
                Minga.Test.AgentWorkflowDriver.chat_model(returned)
+
+      refute Enum.any?(Session.messages(session), &(elem(&1, 0) == :user))
     end
 
     defp with_starting_conversation(state) do
       id = "session-test-#{System.unique_integer([:positive])}"
-      entry = Conversation.new(id, UIState.new() |> UIState.toggle())
+
+      ui =
+        state.interaction.options_server
+        |> UIState.new()
+        |> UIState.toggle()
+        |> UIState.attach_prompt_buffer(start_buffer())
+
+      entry = Conversation.new(id, ui)
       state = state |> Conversations.open(entry) |> Conversations.open_in_split(id)
       {state, state.workspace.windows.active, id}
     end
@@ -1961,8 +2109,8 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
     test "a deferred Agent start ignores catalog progress and replaced starts until the load settles" do
       {pending, _window, conversation} =
         source_workspace_state()
+        |> with_start_requests()
         |> with_catalog_scheduler()
-        |> with_agent_ingest()
         |> with_starting_conversation()
 
       pending =
@@ -1990,29 +2138,31 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
           next
         end)
 
-      assert %{lifecycle: lifecycle, prompt: "keep me"} =
+      assert %{lifecycle: :starting, prompt: "keep me"} =
                Minga.Test.AgentWorkflowDriver.chat_model(still_starting)
 
-      refute match?({:failed, _}, lifecycle)
+      refute_received {:"$gen_call", _, {:start_session, _}}
 
       {started, ^outcome} = CatalogStartup.apply(still_starting, outcome)
       EffectScheduler.finalize(scheduler, outcome)
-      started = AgentSessionStart.settle(started)
-      session = Conversations.session(started)
-      assert is_pid(session)
-      on_exit(fn -> MingaAgent.SessionManager.stop_session_by_pid(session) end)
+      assert_start_request(conversation)
 
-      assert %{lifecycle: started_lifecycle, prompt: "keep me"} =
+      {^started, %Outcome{value: {:stale, :agent_origin_changed}}} =
+        CatalogStartup.apply(started, outcome)
+
+      refute_received {:"$gen_call", _, {:start_session, _}}
+
+      assert %{lifecycle: :starting, prompt: "keep me"} =
                Minga.Test.AgentWorkflowDriver.chat_model(started)
-
-      refute match?({:failed, _}, started_lifecycle)
     end
 
     test "Retry runs a failed start again in the same split and keeps the draft" do
+      session = start_supervised!({ReadinessSession, self()})
+
       {pending, window, conversation} =
         source_workspace_state()
+        |> with_start_requests(session)
         |> with_catalog_scheduler()
-        |> with_agent_ingest()
         |> with_starting_conversation()
 
       pending =
@@ -2045,13 +2195,25 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
       assert MingaEditor.Agent.PromptBuffer.prompt_text(retried.workspace.agent_ui) ==
                "draft to keep"
 
-      started = AgentSessionStart.settle(retried)
-      session = Conversations.session(started)
-      assert is_pid(session)
-      on_exit(fn -> MingaAgent.SessionManager.stop_session_by_pid(session) end)
+      assert_retry_keeps_draft(retried, conversation, session)
+    end
 
-      assert MingaEditor.Agent.PromptBuffer.prompt_text(started.workspace.agent_ui) ==
-               "draft to keep"
+    defp attach_started_session(state, from, id, session) do
+      # Use a real request peer where attachment matters: a request to self has no reply alias.
+      GenServer.cast(session, {:accept_start, from, id})
+      AgentSessionStart.settle(state, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
+    end
+
+    defp assert_retry_keeps_draft(retried, conversation, session) do
+      {from, _opts} = assert_start_request(conversation)
+      started = attach_started_session(retried, from, conversation, session)
+
+      assert Conversations.focused_id(started) == conversation
+      assert Conversations.session(started) == session
+      assert composer(started) == "draft to keep"
+      assert started.agent_connection.turn_requests == %{}
+      Call.state(session)
+      refute_received {:readiness_session_prompt, _prompt}
     end
 
     # A visible panel routes a focused composer's keys through the Agent panel
@@ -2097,10 +2259,11 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
     end
 
     test "Enter in the composer's Insert retries a failed start and keeps the draft" do
-      {state, _window, _conversation} =
+      session = start_supervised!({ReadinessSession, self()})
+
+      {state, window, conversation} =
         source_workspace_state()
-        |> with_catalog_scheduler()
-        |> with_agent_ingest()
+        |> with_start_requests(session)
         |> with_starting_conversation()
 
       failure = StartFailure.timed_out(StartRequest.new(false, false, nil))
@@ -2113,25 +2276,15 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
         flunk(retry_diagnosis(composer, retried, visible?: true))
       end
 
-      started = AgentSessionStart.settle(retried)
-
-      if session = Conversations.session(started) do
-        MingaAgent.SessionManager.stop_session_by_pid(session)
-      end
-
-      assert MingaEditor.Agent.PromptBuffer.prompt_text(started.workspace.agent_ui) ==
-               "draft to keep"
+      assert retried.workspace.windows.active == window
+      assert_retry_keeps_draft(retried, conversation, session)
     end
 
     test "with :chat_enter_sends off, Enter in the composer's Insert adds a newline and does not retry a failed start" do
       {state, _window, _conversation} = with_starting_conversation(source_workspace_state())
 
-      options =
-        start_supervised!(
-          Supervisor.child_spec({Minga.Config.Options, name: nil}, id: make_ref())
-        )
-
-      Minga.Config.Options.set(options, :chat_enter_sends, false)
+      options = private_options()
+      Options.set(options, :chat_enter_sends, false)
       state = %{state | interaction: %{state.interaction | options_server: options}}
       failure = StartFailure.timed_out(StartRequest.new(false, false, nil))
       composer = failed_composer(state, failure, "draft to keep")
@@ -2144,10 +2297,11 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
     end
 
     test "Enter in the composer's Normal mode retries a failed start and keeps the draft" do
-      {state, window, _conversation} =
+      session = start_supervised!({ReadinessSession, self()})
+
+      {state, window, conversation} =
         source_workspace_state()
-        |> with_catalog_scheduler()
-        |> with_agent_ingest()
+        |> with_start_requests(session)
         |> with_starting_conversation()
 
       for visible? <- [true, false] do
@@ -2174,15 +2328,7 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
         assert MingaEditor.Agent.PromptBuffer.prompt_text(retried.workspace.agent_ui) ==
                  "draft to keep"
 
-        started = AgentSessionStart.settle(retried)
-
-        if session = Conversations.session(started) do
-          MingaAgent.SessionManager.stop_session_by_pid(session)
-        end
-
-        # The draft is not sent after the retry; it waits for the next Enter.
-        assert MingaEditor.Agent.PromptBuffer.prompt_text(started.workspace.agent_ui) ==
-                 "draft to keep"
+        assert_retry_keeps_draft(retried, conversation, session)
       end
     end
 
@@ -2244,19 +2390,36 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
       end
     end
 
-    test "a conversation admitted in the background prepares a usable draft before first focus" do
-      state = source_workspace_state() |> with_agent_ingest()
+    test "a conversation admitted in the background accepts a draft on first focus" do
+      session = start_supervised!({ReadinessSession, self()})
+      {state, path} = file_source_workspace(TempDir.create!())
+      state = with_start_requests(state, session)
       source = state.workspace.windows.active
 
-      started =
-        AgentSession.start_conversation(state, background: true) |> AgentSessionStart.settle()
+      pending = AgentSession.start_conversation(state, background: true)
+      [id] = Map.keys(pending.conversations)
+      {from, opts} = assert_start_request(id, true)
+      assert opts[:provider_opts][:working_folder] == {:folder, Path.dirname(path)}
+      started = attach_started_session(pending, from, id, session)
 
       assert started.workspace.windows.active == source
-
-      [id] = Map.keys(started.conversations)
-      assert {:ok, %Conversation{ui: ui}} = Conversations.fetch(started, id)
+      assert BufferProcess.file_path(started.workspace.buffers.active) == path
+      assert {:ok, %Conversation{session: ^session, ui: ui}} = Conversations.fetch(started, id)
       assert MingaEditor.Agent.PromptBuffer.prompt_text(ui) == ""
       refute ui.panel.input_focused
+
+      prompt = start_buffer()
+
+      started =
+        Conversations.update(started, id, fn entry ->
+          Conversation.set_ui(entry, UIState.attach_prompt_buffer(ui, prompt))
+        end)
+
+      focused =
+        started |> Conversations.open_in_split(id) |> AgentCommands.input_paste("first draft")
+
+      assert Conversations.focused_id(focused) == id
+      assert Minga.Buffer.content(prompt) == "first draft"
     end
   end
 
