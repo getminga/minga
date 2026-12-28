@@ -1194,6 +1194,7 @@ defmodule MingaAgent.SessionStoreTest do
 
     operations = [
       &ToolCall.complete(&1, "bytes", output),
+      &ToolCall.error(&1, "bytes", output),
       &ToolCall.error(&1, "partial [truncated]", incomplete),
       &ToolCall.deny(&1, "bytes", output),
       &ToolCall.cancel(&1, "bytes", output),
@@ -1215,7 +1216,7 @@ defmodule MingaAgent.SessionStoreTest do
     data = %{
       sample_data("outcomes-v6")
       | messages: messages,
-        message_ids: [1, 2, 3, 4, 5, 6],
+        message_ids: [1, 2, 3, 4, 5, 6, 7],
         pinned_ids: MapSet.new([3])
     }
 

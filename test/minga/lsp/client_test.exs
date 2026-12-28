@@ -10,6 +10,7 @@ defmodule Minga.LSP.ClientTest do
   alias Minga.Buffer.TextSnapshot
   alias Minga.Diagnostics
   alias Minga.LSP.Client
+  alias Minga.LSP.SyncServer
   alias Minga.Test.Call
   alias Minga.Test.MockLSPServer
 
@@ -461,7 +462,7 @@ defmodule Minga.LSP.ClientTest do
       on_exit(fn ->
         Client.did_close(client, uri)
         Client.did_close(client, secondary_uri)
-        Client.status(client)
+        _state = Call.state(client)
       end)
 
       old = BufferProcess.text_snapshot(secondary)
@@ -691,8 +692,9 @@ defmodule Minga.LSP.ClientTest do
     test "strict shutdown exits cleanly and publishes stopped without a crash event", %{
       diag_server: diag_server
     } do
-      root_path = Minga.Test.TempDir.create!()
-      uri = "file://#{root_path}"
+      root_path = Path.join(Minga.Test.TempDir.create!(), "LSP root %")
+      File.mkdir!(root_path)
+      uri = SyncServer.path_to_uri(root_path)
       marker = Path.join(root_path, "exited")
 
       client =
@@ -774,6 +776,10 @@ defmodule Minga.LSP.ClientTest do
     } do
       parent = self()
 
+      # Start the surviving request first so an abandoned request timing out cannot satisfy the test.
+      completed_ref = Client.request(client, "mock/stall", %{})
+      %{"id" => completed_id} = latest_stalled_request(client)
+
       {caller, monitor} =
         spawn_monitor(fn ->
           owner = Process.monitor(parent)
@@ -787,8 +793,6 @@ defmodule Minga.LSP.ClientTest do
         end)
 
       assert_receive {:stalled_wire_request, ^caller, abandoned_id}
-      completed_ref = Client.request(client, "mock/stall", %{})
-      %{"id" => completed_id} = latest_stalled_request(client)
       assert completed_id != abandoned_id
 
       Process.exit(caller, :kill)
@@ -801,8 +805,8 @@ defmodule Minga.LSP.ClientTest do
       assert_receive {:lsp_response, ^completed_ref, {:ok, "finished"}}
 
       assert recent_events(client, 3) == [
-               %{"method" => "mock/stall", "id" => abandoned_id},
                %{"method" => "mock/stall", "id" => completed_id},
+               %{"method" => "mock/stall", "id" => abandoned_id},
                %{"method" => "$/cancelRequest", "id" => abandoned_id}
              ]
     end
@@ -873,7 +877,7 @@ defmodule Minga.LSP.ClientTest do
 
       _ ->
         {name, root} = Client.server_key(client)
-        uri = "file://#{root}"
+        uri = SyncServer.path_to_uri(root)
 
         assert_receive {:minga_event, :lsp_status_changed,
                         %Minga.Events.LspStatusEvent{name: ^name, uri: ^uri, status: :ready}}
