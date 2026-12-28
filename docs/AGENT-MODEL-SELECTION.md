@@ -65,7 +65,11 @@ An explicit configuration or a restored session keeps the exact Apple route. Min
 
 The on-device model has a 4,096-token context, which a large `AGENTS.md` can fill on its own. Minga counts the fixed prefix (instructions and tool schemas) with Apple's tokenizer when you select the route and before each prompt. Project instruction files, active skills, and the append prompt are sent only when they leave room for the conversation. When Minga leaves one out, the transcript says so; it never drops them silently. If the base instructions and tools alone cannot fit, `/model` refuses the route and shows Apple's counts.
 
-When a prompt does not fit, Minga does not trim history. The refusal says whether the fixed prefix or the retained history and input are too large, with the token counts. Only the history case is helped by shortening the prompt or starting a new conversation. Tool results sent to Apple are limited to 2 KB. A longer file read ends with a truncation marker, and the model can read further with `read_file` offset and limit. A longer Help answer offers section IDs so the model can request a complete section such as `Minga.Config.command/3#example`.
+When a prompt does not fit, Minga does not trim history. The refusal says whether the fixed prefix or the retained history and input are too large, with the token counts. Only the history case is helped by shortening the prompt or starting a new conversation. Tool results sent to Apple are limited to 2 KB. A longer file read ends with a truncation marker, and the model can read further with `read_file` offset and limit. A longer Help answer offers section IDs so the model can request a complete section. The following query returns the command example.
+
+```text
+Minga.Config.command/3#example
+```
 
 Set a hosted provider and catalog model:
 
