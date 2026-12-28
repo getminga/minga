@@ -59,6 +59,13 @@ public struct StructuredListView: View {
 
     private func drawerBody(_ list: Wire.StructuredList) -> some View {
         let isInstallLog = list.surface == .installOutput && list.flags.contains(.contiguousIDs)
+        let accessibilityLabel: String = if isInstallLog {
+            "\(list.title) install output"
+        } else if list.surface == .quickfix && !list.subtitle.isEmpty {
+            "\(list.title), \(list.subtitle)"
+        } else {
+            list.title
+        }
         let allowsHits = !list.flags.contains(.requiresFocusForHitTesting) || list.focused
         let isResizable = list.flags.contains(.resizable) && (10...60).contains(list.heightPercent)
         let targetHeight = isResizable
@@ -128,7 +135,7 @@ public struct StructuredListView: View {
         .accessibilityElement(children: .contain)
         .allowsHitTesting(allowsHits)
         .modifier(OptionalTextSelectionDisabled(disabled: isInstallLog))
-        .accessibilityLabel(isInstallLog ? "\(list.title) install output" : list.title)
+        .accessibilityLabel(accessibilityLabel)
         .modifier(OptionalAccessibilityIdentifier(id: list.surface == .output ? "output-drawer" : nil))
     }
 
@@ -1875,7 +1882,8 @@ public struct StructuredListView: View {
     }
 
     private func header(_ list: Wire.StructuredList) -> some View {
-        let hasTruncatingTitle = list.flags.contains(.showCurrentArrow) || !list.statusLabel.isEmpty
+        let showsQuickfixDetails = list.surface == .quickfix && !list.subtitle.isEmpty
+        let hasTruncatingTitle = !showsQuickfixDetails && (list.flags.contains(.showCurrentArrow) || !list.statusLabel.isEmpty)
         return HStack(spacing: ListDrawerMetrics.headerGap) {
             if hasTruncatingTitle {
                 Text(list.title)
@@ -1890,6 +1898,14 @@ public struct StructuredListView: View {
                     .foregroundStyle(theme.editorFg)
                     .anatomyPart("drawer.title", text: list.title, font: .emphasis)
                     .fixedSize()
+            }
+            if showsQuickfixDetails {
+                Text(list.subtitle)
+                    .font(Typography.font(.body))
+                    .foregroundStyle(theme.chromeSecondaryFg)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .anatomyPart("drawer.subtitle", text: list.subtitle, font: .body)
             }
             if !list.statusLabel.isEmpty {
                 let mark = statusMark(list.status)
@@ -2142,6 +2158,8 @@ public struct StructuredListView: View {
 
     private func listRow(_ row: Wire.StructuredListRow, list: Wire.StructuredList, metaWidth: CGFloat, actionsWidth: CGFloat = 0) -> some View {
         let isExtensions = list.surface == .installOutput && !list.flags.contains(.contiguousIDs)
+        let isQuickfix = list.surface == .quickfix
+        let titleStep: Typography.Step = isQuickfix ? .emphasis : .body
         let showCurrentArrow = list.flags.contains(.showCurrentArrow)
         let isCurrent = showCurrentArrow && row.id == list.currentID
         let isSelected = (!list.flags.contains(.selectionOnlyWhenFocused) || list.focused) && row.id == list.selectedID
@@ -2190,11 +2208,12 @@ public struct StructuredListView: View {
                     HStack(alignment: .center, spacing: Spacing.lg) {
                         leadingMark(row: row, showCurrentArrow: showCurrentArrow, isCurrent: isCurrent, isExtensions: false, color: color)
                         Text(row.title)
-                            .font(Typography.font(.body, weight: .medium))
+                            .font(Typography.font(titleStep, weight: .medium))
+                            .underline(isQuickfix)
                             .foregroundStyle(row.flags.contains(.titleAccent) ? theme.roleColor(.focus) : theme.roleColor(.text))
                             .lineLimit(1)
                             .truncationMode(row.flags.contains(.titleTruncateHead) ? .head : .tail)
-                            .anatomyPart("listRow.title", text: row.title, font: .body)
+                            .anatomyPart("listRow.title", text: row.title, font: titleStep)
                         if !row.subtitle.isEmpty {
                             Text(row.subtitle)
                                 .font(Typography.font(.body))
@@ -2263,7 +2282,11 @@ public struct StructuredListView: View {
         .frame(minHeight: isExtensions ? 28 : ListDrawerMetrics.rowHeight)
         .background {
             ZStack {
-                Rectangle().fill(row.flags.contains(.tinted) ? color.opacity(ListDrawerFill.tint) : Color.clear)
+                if row.flags.contains(.tinted) {
+                    Rectangle().fill(color.opacity(ListDrawerFill.tint))
+                } else if isQuickfix {
+                    Rectangle().fill(theme.editorFg.opacity(ListDrawerFill.row))
+                }
                 if isSelected {
                     Rectangle().fill(theme.roleColor(.focus).opacity(0.12))
                 }

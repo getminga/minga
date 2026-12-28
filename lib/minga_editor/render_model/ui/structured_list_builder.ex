@@ -123,7 +123,8 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
       flags: Bitwise.bor(@flag_selection_only_when_focused, @flag_show_current_arrow),
       selected_id: row_id(QuickfixDrawer.selected(drawer, list)) || 0,
       current_id: row_id(list.current) || 0,
-      title: quickfix_title(list),
+      title: "Quickfix",
+      subtitle: quickfix_subtitle(list),
       hints: @quickfix_hints,
       empty: nil,
       rows: {:quickfix, Quickfix.labels(list)}
@@ -928,11 +929,11 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     %EmptyList{title: title, why: why, actions: actions, selected: selected}
   end
 
-  @spec quickfix_title(Quickfix.t()) :: String.t()
-  defp quickfix_title(%Quickfix{origin: ""} = list), do: "Quickfix #{Quickfix.size(list)}"
+  @spec quickfix_subtitle(Quickfix.t()) :: String.t()
+  defp quickfix_subtitle(%Quickfix{origin: ""} = list), do: Integer.to_string(Quickfix.size(list))
 
-  defp quickfix_title(%Quickfix{origin: origin} = list),
-    do: "Quickfix #{Quickfix.size(list)} · from #{origin}"
+  defp quickfix_subtitle(%Quickfix{origin: origin} = list),
+    do: "#{Quickfix.size(list)} · from #{origin}"
 
   @doc "Builds the effective offer token for BEAM Observatory, combining state offer and registry winner offer."
   @spec observatory_offer(ObservatoryState.t() | nil, Sidebar.table() | nil) :: non_neg_integer()
