@@ -47,6 +47,40 @@ defmodule Minga.Git.Tracker do
   end
 
   @doc """
+  Returns a consistent `{{epoch, rev}, entries}` snapshot of tracked `{buffer_pid, git_pid}` mappings sorted by buffer PID, or `nil` if unavailable.
+  """
+  @spec snapshot(atom()) :: {version(), [{pid(), pid()}]} | nil
+  def snapshot(registry_table \\ @registry_table) do
+    read_consistent_snapshot(registry_table, 8)
+  rescue
+    ArgumentError -> nil
+  end
+
+  @spec read_consistent_snapshot(atom(), non_neg_integer()) ::
+          {version(), [{pid(), pid()}]} | nil
+  defp read_consistent_snapshot(_registry_table, 0), do: nil
+
+  defp read_consistent_snapshot(registry_table, attempts_left) do
+    case version(registry_table) do
+      nil ->
+        nil
+
+      v1 ->
+        entries =
+          registry_table
+          |> :ets.tab2list()
+          |> Enum.filter(fn {k, v} -> is_pid(k) and is_pid(v) end)
+          |> Enum.sort_by(&elem(&1, 0))
+
+        case version(registry_table) do
+          ^v1 -> {v1, entries}
+          nil -> nil
+          _changed -> read_consistent_snapshot(registry_table, attempts_left - 1)
+        end
+    end
+  end
+
+  @doc """
   Looks up the git buffer pid for a buffer pid.
 
   Returns the git buffer pid or `nil` if the buffer has no git tracking.

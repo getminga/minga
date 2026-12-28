@@ -104,6 +104,13 @@ defmodule Minga.Tool.Manager do
   @typedoc "Monotonic store version carrying a fresh non-zero 64-bit random epoch and revision."
   @type version :: {pos_integer(), pos_integer()}
 
+  @typedoc "Lock-free snapshot entry for an installed tool."
+  @type tool_entry :: %{
+          name: atom(),
+          installation: Installation.t(),
+          available_update: {String.t(), String.t()} | nil
+        }
+
   defmodule State do
     @moduledoc false
 
@@ -171,6 +178,46 @@ defmodule Minga.Tool.Manager do
     :ets.lookup_element(table, :version, 2, nil)
   rescue
     ArgumentError -> nil
+  end
+
+  @doc """
+  Returns a consistent `{{epoch, rev}, entries}` snapshot of installed tools and valid cached updates sorted by tool name, or `nil` if unavailable.
+  """
+  @spec snapshot(table()) :: {version(), [tool_entry()]} | nil
+  def snapshot(table \\ @table) do
+    read_consistent_snapshot(table, 8)
+  rescue
+    ArgumentError -> nil
+  end
+
+  @spec read_consistent_snapshot(table(), non_neg_integer()) ::
+          {version(), [tool_entry()]} | nil
+  defp read_consistent_snapshot(_table, 0), do: nil
+
+  defp read_consistent_snapshot(table, attempts_left) do
+    case version(table) do
+      nil ->
+        nil
+
+      v1 ->
+        entries =
+          table
+          |> all_installed()
+          |> Enum.map(fn %Installation{name: name} = inst ->
+            %{
+              name: name,
+              installation: inst,
+              available_update: available_update(name, table)
+            }
+          end)
+          |> Enum.sort_by(& &1.name)
+
+        case version(table) do
+          ^v1 -> {v1, entries}
+          nil -> nil
+          _changed -> read_consistent_snapshot(table, attempts_left - 1)
+        end
+    end
   end
 
   @doc "Returns true if a tool is installed."

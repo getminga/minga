@@ -117,6 +117,27 @@ defmodule Minga.Session.ReviewIndex do
     end
   end
 
+  @doc """
+  Returns the atomic `{{epoch, rev}, files}` snapshot of the project review index, read from a single ETS row.
+
+  Returns `nil` when no index runs for `root`.
+  """
+  @spec snapshot(String.t(), [option()]) :: {version(), [String.t()]} | nil
+  def snapshot(root, opts \\ []) when is_binary(root) do
+    case lookup_path(root, opts) do
+      {_pid, table} ->
+        case :ets.lookup(table, :snapshot) do
+          [{:snapshot, version, files, _count}] -> {version, files}
+          [] -> nil
+        end
+
+      nil ->
+        nil
+    end
+  rescue
+    ArgumentError -> nil
+  end
+
   @doc "True when any review index is registered."
   @spec any_running?(atom()) :: boolean()
   def any_running?(registry \\ @registry) when is_atom(registry) do

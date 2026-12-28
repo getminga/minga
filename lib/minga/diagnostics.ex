@@ -75,6 +75,7 @@ defmodule Minga.Diagnostics do
           published: :ets.table(),
           lines: :ets.table(),
           version_table: :ets.table(),
+          events_registry: Minga.Events.registry(),
           epoch: pos_integer(),
           rev: pos_integer(),
           monitors: %{pid() => {reference(), source()}}
@@ -91,7 +92,8 @@ defmodule Minga.Diagnostics do
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
     name = Keyword.get(opts, :name, __MODULE__)
-    GenServer.start_link(__MODULE__, name, name: name)
+    events_registry = Keyword.get(opts, :events_registry, Minga.Events.default_registry())
+    GenServer.start_link(__MODULE__, {name, events_registry}, name: name)
   end
 
   # ── Client API: Producers (writes go through GenServer for event broadcasts) ──
@@ -379,6 +381,42 @@ defmodule Minga.Diagnostics do
   end
 
   @doc """
+  Returns a consistent `{version(), [{uri(), [Diagnostic.t()]}]}` snapshot for all URIs under `uri_prefix` (or all URIs when `nil`), read lock-free from ETS with bounded retry and a single GenServer fallback under heavy concurrent writes.
+
+  Returns `nil` when the store is unavailable.
+  """
+  @spec snapshot_prefix(GenServer.server(), uri() | nil) ::
+          {version(), [{uri(), [Diagnostic.t()]}]} | nil
+  def snapshot_prefix(server \\ __MODULE__, uri_prefix \\ nil)
+      when is_binary(uri_prefix) or is_nil(uri_prefix) do
+    read_consistent_snapshot_prefix(server, uri_prefix, 8)
+  catch
+    :exit, _reason -> nil
+  end
+
+  @spec read_consistent_snapshot_prefix(GenServer.server(), uri() | nil, non_neg_integer()) ::
+          {version(), [{uri(), [Diagnostic.t()]}]} | nil
+  defp read_consistent_snapshot_prefix(server, uri_prefix, 0) do
+    GenServer.call(server, {:snapshot_prefix, uri_prefix})
+  end
+
+  defp read_consistent_snapshot_prefix(server, uri_prefix, attempts_left) do
+    case version(server) do
+      nil ->
+        nil
+
+      v1 ->
+        rows = all_for_uri_prefix(server, uri_prefix)
+
+        case version(server) do
+          ^v1 -> {v1, rows}
+          nil -> nil
+          _changed -> read_consistent_snapshot_prefix(server, uri_prefix, attempts_left - 1)
+        end
+    end
+  end
+
+  @doc """
   Returns all committed `{uri, diagnostics}` pairs whose URI falls under `uri_prefix` (or all URIs when `uri_prefix` is `nil`), read lock-free from ETS.
   """
   @spec all_for_uri_prefix(GenServer.server(), uri() | nil) :: [{uri(), [Diagnostic.t()]}]
@@ -456,8 +494,8 @@ defmodule Minga.Diagnostics do
   # ── Server Callbacks ───────────────────────────────────────────────────────
 
   @impl GenServer
-  @spec init(atom() | pid()) :: {:ok, state()}
-  def init(name) do
+  @spec init({atom() | pid(), Minga.Events.registry()}) :: {:ok, state()}
+  def init({name, events_registry}) do
     tname = table_name(name)
     # All tables are protected: this process is their only writer.
     table = :ets.new(tname, [:set, :protected, :named_table, read_concurrency: true])
@@ -490,6 +528,7 @@ defmodule Minga.Diagnostics do
        published: published,
        lines: lines,
        version_table: version_table,
+       events_registry: events_registry,
        epoch: epoch,
        rev: 1,
        monitors: %{}
@@ -501,7 +540,7 @@ defmodule Minga.Diagnostics do
     state = monitor_source(state, source)
     store_published_diagnostics(state, source, uri, diagnostics)
     state = commit_uri(state, uri)
-    broadcast_diagnostics_updated(uri, source)
+    broadcast_diagnostics_updated(state.events_registry, uri, source)
     {:reply, :ok, state}
   end
 
@@ -509,12 +548,21 @@ defmodule Minga.Diagnostics do
     :ets.delete(state.table, {source, uri})
     update_uri_index(state.uri_index, uri, source, :remove)
     state = commit_uri(state, uri)
-    broadcast_diagnostics_updated(uri, source)
+    broadcast_diagnostics_updated(state.events_registry, uri, source)
     {:reply, :ok, state}
   end
 
   def handle_call(:table_name, _from, state) do
     {:reply, state.table, state}
+  end
+
+  def handle_call({:snapshot_prefix, uri_prefix}, _from, state) do
+    rows =
+      state.published
+      |> collect_matching_prefix(uri_prefix)
+      |> Enum.sort_by(&elem(&1, 0))
+
+    {:reply, {{state.epoch, state.rev}, rows}, state}
   end
 
   def handle_call({:clear_source, source}, _from, state) do
@@ -565,7 +613,7 @@ defmodule Minga.Diagnostics do
         commit_uri(acc, uri)
       end)
 
-    Enum.each(affected_uris, &broadcast_diagnostics_updated(&1, source))
+    Enum.each(affected_uris, &broadcast_diagnostics_updated(state.events_registry, &1, source))
     state
   end
 
@@ -799,15 +847,15 @@ defmodule Minga.Diagnostics do
     :ok
   end
 
-  @spec broadcast_diagnostics_updated(uri(), source()) :: :ok
-  defp broadcast_diagnostics_updated(uri, {name, _pid}),
-    do: broadcast_diagnostics_updated(uri, name)
+  @spec broadcast_diagnostics_updated(Minga.Events.registry(), uri(), source()) :: :ok
+  defp broadcast_diagnostics_updated(events_registry, uri, {name, _pid}),
+    do: broadcast_diagnostics_updated(events_registry, uri, name)
 
-  defp broadcast_diagnostics_updated(uri, source) do
+  defp broadcast_diagnostics_updated(events_registry, uri, source) do
     Minga.Events.broadcast(
       :diagnostics_updated,
       %Minga.Events.DiagnosticsUpdatedEvent{uri: uri, source: source},
-      Minga.Events.default_registry()
+      events_registry
     )
   end
 
