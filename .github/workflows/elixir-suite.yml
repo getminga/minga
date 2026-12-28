@@ -31,8 +31,8 @@ jobs:
         with:
           version-file: .tool-versions
           version-type: strict
-      - name: Identify the highlight cache platform
-        if: inputs.lane == 'highlight'
+      - name: Identify the highlight and Lean cache platform
+        if: inputs.lane == 'highlight' || inputs.lane == 'isolated'
         id: linux-deps-platform
         run: |
           . /etc/os-release
