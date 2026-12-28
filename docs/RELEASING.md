@@ -155,7 +155,7 @@ unzip -j candidate-payload.zip "$PAYLOAD_NAME" "$PAYLOAD_NAME.build.json" -d can
 printf '%s  candidate-payload/%s\n' "$PAYLOAD_SHA" "$PAYLOAD_NAME" | shasum -a 256 -c -
 ```
 
-The local-only `scripts/release_candidate.py` also supports the workflow's `checksums`, `create` and `verify` operations. Pass the `.tool-versions` file from the independently verified source revision via `--source-tool-versions`, along with independently acquired context/API metadata and the original raw `<artifactID>.zip` downloads. Re-zipping extracted files does not reproduce the transport identity.
+The local-only `scripts/release_candidate.py` also supports the workflow's `checksums`, `create` and `verify` operations. Pass the `.tool-versions` file from the independently verified source revision via `--source-tool-versions`, along with independently acquired context/API metadata and the original raw `<artifactID>.zip` downloads. For a rolling build backed by a qualifying CI run, or a manual candidate built with OTP 29.2.1 or later, also pass `scripts/release_erts_sources.json` from that same source revision via `--source-runtime-pins`. Re-zipping extracted files does not reproduce the transport identity.
 
 ## Separate package checks from release qualification
 

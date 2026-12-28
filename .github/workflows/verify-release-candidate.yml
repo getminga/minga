@@ -142,7 +142,8 @@ jobs:
           with Path("source.tool-versions").open("wb") as output:
               subprocess.run(["gh", "api", "-H", "Accept: application/vnd.github.raw+json",
                               f"{root}/contents/.tool-versions?ref={source}"], stdout=output, check=True)
-          if "coverage" in context:
+          pins = release_candidate.read_toolchains(Path("source.tool-versions"))
+          if release_candidate.requires_source_runtime(context, pins["otp"]):
               with Path("source.runtime-pins.json").open("wb") as output:
                   subprocess.run(["gh", "api", "-H", "Accept: application/vnd.github.raw+json",
                                   f"{root}/contents/scripts/release_erts_sources.json?ref={source}"], stdout=output, check=True)

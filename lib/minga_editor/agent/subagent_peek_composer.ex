@@ -6,6 +6,7 @@ defmodule MingaEditor.Agent.SubagentPeekComposer do
   """
 
   alias Minga.Buffer.Document
+  alias Minga.Buffer.Lines
   alias MingaAgent.Session
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Agent.Tasks.Subagent
@@ -19,7 +20,7 @@ defmodule MingaEditor.Agent.SubagentPeekComposer do
           | :backspace
           | :delete
           | {:move_to, Document.position()}
-          | {:move, :left | :right | :up | :down}
+          | {:move, :left | :right | :up | :down | :line_start | :line_end}
   @typep draft :: %{
            text: Document.t(),
            submission: {reference(), String.t()} | nil,
@@ -159,6 +160,13 @@ defmodule MingaEditor.Agent.SubagentPeekComposer do
   defp edit_document(document, :backspace), do: Document.delete_before(document)
   defp edit_document(document, :delete), do: Document.delete_at(document)
   defp edit_document(document, {:move_to, position}), do: Document.move_to(document, position)
+
+  defp edit_document(%Document{cursor_line: line} = document, {:move, :line_start}),
+    do: Document.move_to(document, {line, 0})
+
+  defp edit_document(%Document{cursor_line: line} = document, {:move, :line_end}),
+    do: Document.move_to(document, {line, Lines.content_length(document, line)})
+
   defp edit_document(document, {:move, direction}), do: Document.move(document, direction)
 
   @spec send_draft(State.t(), Subagent.identity(), draft()) :: State.t()

@@ -1165,7 +1165,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
                dir
              )
 
-    state = editor_state(ctx)
+    # This test acquires sessions directly below, so its state must not also submit restores to the live editor.
+    state = %{editor_state(ctx) | effect_scheduler: nil}
     ft = %{state.workspace.file_tree | project_root: current_project}
     state = %{state | workspace: %{state.workspace | file_tree: ft}}
 
