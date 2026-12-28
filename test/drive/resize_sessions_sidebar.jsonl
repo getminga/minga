@@ -1,0 +1,39 @@
+# #6333: one press crosses both limits and reverses while the divider is held.
+# The 8 pt hit target straddles the divider, so its left edge is 4 pt left of the expected sidebar width.
+{"action":"launch","copy":{"mix.exs":"test/drive/fixtures/mix.exs.fixture"},"files":{"divider.txt":"Adjacent editor pane for the Sessions divider regression\n"},"open":"divider.txt","config":["set :lsp_auto_start, false"],"width":1200,"height":700}
+{"action":"key","keys":"<Space>al"}
+{"action":"capture","name":"sidebar_open","expect":[{"that":"accessibilityElement","value":{"label":"Sidebar resize handle","frame.0":284}}]}
+{"action":"capture","name":"before"}
+{"action":"dragStart","x":288,"y":250}
+{"action":"dragMove","x":310,"y":250}
+{"action":"capture","name":"right_1","expect":[{"that":"accessibilityElement","value":{"label":"Sidebar resize handle","frame.0":306}},{"that":"grid.cols","op":"<","value":"$before.grid.cols"}]}
+{"action":"dragMove","x":355,"y":250}
+{"action":"capture","name":"right_2","expect":[{"that":"accessibilityElement","value":{"label":"Sidebar resize handle","frame.0":351}},{"that":"grid.cols","op":"<","value":"$right_1.grid.cols"}]}
+{"action":"dragMove","x":325,"y":250}
+{"action":"capture","name":"reversed_left","expect":[{"that":"accessibilityElement","value":{"label":"Sidebar resize handle","frame.0":321}},{"that":"grid.cols","op":">","value":"$right_2.grid.cols"}]}
+{"action":"dragMove","x":150,"y":250}
+{"action":"capture","name":"below_min","expect":[{"that":"accessibilityElement","value":{"label":"Sidebar resize handle","frame.0":176}},{"that":"grid.cols","op":">","value":"$reversed_left.grid.cols"}]}
+{"action":"dragMove","x":160,"y":250}
+{"action":"capture","name":"still_below_min","expect":[{"that":"accessibilityElement","value":{"label":"Sidebar resize handle","frame.0":176}},{"that":"grid.cols","value":"$below_min.grid.cols"}]}
+{"action":"dragMove","x":208,"y":250}
+{"action":"capture","name":"back_from_min","expect":[{"that":"accessibilityElement","value":{"label":"Sidebar resize handle","frame.0":204}},{"that":"grid.cols","op":"<","value":"$below_min.grid.cols"}]}
+{"action":"dragMove","x":490,"y":250}
+{"action":"capture","name":"above_max","expect":[{"that":"accessibilityElement","value":{"label":"Sidebar resize handle","frame.0":428}},{"that":"grid.cols","op":"<","value":"$back_from_min.grid.cols"}]}
+{"action":"dragMove","x":465,"y":250}
+{"action":"capture","name":"still_above_max","expect":[{"that":"accessibilityElement","value":{"label":"Sidebar resize handle","frame.0":428}},{"that":"grid.cols","value":"$above_max.grid.cols"}]}
+{"action":"dragMove","x":405,"y":250}
+{"action":"capture","name":"back_from_max","expect":[{"that":"accessibilityElement","value":{"label":"Sidebar resize handle","frame.0":401}},{"that":"grid.cols","op":">","value":"$above_max.grid.cols"}]}
+{"action":"dragMove","x":375,"y":250}
+{"action":"capture","name":"held_final","expect":[{"that":"accessibilityElement","value":{"label":"Sidebar resize handle","frame.0":371}},{"that":"grid.cols","op":">","value":"$back_from_max.grid.cols"}]}
+{"action":"dragEnd"}
+{"action":"capture","name":"released","expect":[{"that":"accessibilityElement","value":{"label":"Sidebar resize handle","frame.0":371}},{"that":"grid.cols","value":"$held_final.grid.cols"}]}
+# At 640 pt the sidebar yields to the editor's 280 pt minimum. Grab the presented edge, not its saved width.
+{"action":"resize","width":640,"height":700}
+{"action":"capture","name":"narrow_before","expect":[{"that":"accessibilityElement","value":{"label":"Sidebar resize handle","frame.0":356}}]}
+{"action":"dragStart","x":360,"y":250}
+{"action":"dragMove","x":405,"y":250}
+{"action":"capture","name":"narrow_at_limit","expect":[{"that":"accessibilityElement","value":{"label":"Sidebar resize handle","frame.0":356}},{"that":"grid.cols","value":"$narrow_before.grid.cols"}]}
+{"action":"dragMove","x":320,"y":250}
+{"action":"capture","name":"narrow_back_in_range","expect":[{"that":"accessibilityElement","value":{"label":"Sidebar resize handle","frame.0":316}},{"that":"grid.cols","op":">","value":"$narrow_at_limit.grid.cols"}]}
+{"action":"dragEnd"}
+{"action":"capture","name":"narrow_released","expect":[{"that":"accessibilityElement","value":{"label":"Sidebar resize handle","frame.0":316}},{"that":"grid.cols","value":"$narrow_back_in_range.grid.cols"}]}

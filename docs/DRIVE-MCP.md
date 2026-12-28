@@ -233,6 +233,10 @@ While a native alert or sheet is open, pointer actions cannot reach windows bene
 
 `drag` sends a real press, mouse-dragged events and a release, so Minga's own hit testing decides what the press grabs. `test/drive/drag_split_divider.jsonl` drags `editor/divider:vertical` by `{"dx": -200}` to narrow the left pane, then to a point to widen it. Both ends resolve before the first event; the whole drag goes to the window the press lands in, as AppKit sends it.
 
+To check a frame before releasing the left button, use `dragStart`, one or more `dragMove` actions, and `dragEnd` through `act` (or as lines in a script). For example, [`resize_sessions_sidebar.jsonl`](../test/drive/resize_sessions_sidebar.jsonl) captures the divider as it reverses direction while held. Start and move take `target`, `x` and `y`, or `row` and `col`; end releases at the last point. Use the whole `drag` for native AppKit controls that wait for release inside their own event loop.
+
+For a script testing local layout, add `expect` to a `capture` action with a list of the usual assertion fields (`that`, `op`, and `value`). The runner keeps the capture once the assertions remain true for 150 ms and fails if they do not settle within 10 seconds. This lets the script wait for the layout evidence it needs, such as the sidebar handle's accessibility frame and `grid.cols`, the editor grid the view reports after the resize.
+
 Names come from the window's accessibility tree and the anatomy parts the chrome tags (`macos/Sources/Driver/DriverTargets.swift`). A view becomes a well-named target by having an accessibility label, and an accessibility identifier when the label alone doesn't say what it is: the file tree row's identifier carries its path. Go TUI instances are not drivable yet.
 
 ## Output

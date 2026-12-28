@@ -154,7 +154,8 @@ public struct SidebarContainer: View {
             }
             .contentShape(Rectangle())
             .gesture(
-                DragGesture(minimumDistance: 1)
+                // The handle moves as the sidebar resizes, so measure the pointer in a fixed space.
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { value in
                         if !isDraggingResize {
                             isDraggingResize = true
