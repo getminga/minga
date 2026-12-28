@@ -15,8 +15,10 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
   alias Minga.Config.Options
   alias Minga.Distribution.Events.NodeDisconnectedEvent
   alias Minga.Test.Call
+  alias Minga.Test.FakeTaskSession
   alias Minga.Test.HeadlessPort
   alias Minga.Test.StubServer
+  alias MingaAgent.DraftAttachment
   alias MingaAgent.Session
   alias MingaAgent.Subagent.Handle
   alias MingaAgent.ToolApproval.{Preview, Public, Target}
@@ -25,6 +27,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.Remote.SessionClient
   alias MingaEditor.Shell.Traditional
+  alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
   alias MingaEditor.State.Conversations
   alias MingaEditor.State.InlineAsk
 
@@ -234,7 +237,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     assert editor_state(ctx).conversations == %{}
   end
 
-  test "New task shows each admitted snapshot as a chip and Start sends only the ones still shown",
+  test "New task shows its snapshot chips and saves only the remaining snapshot if Start cannot send",
        %{tmp_dir: dir} do
     ctx = open_editor(dir)
     send_keys_sync(ctx, "iUNSAVED<Esc>0vllllll<SPC>atExplain@")
@@ -259,16 +262,30 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
 
     {:prompt, %{prompt_ui: removed}} = editor_state(ctx).shell_runtime.state.modal
     assert removed.text == "Explain"
-    assert [{^selection, selection_snapshot}] = removed.context.offers
+    assert [{^selection, {:selection, source, label, "UNSAVED"}}] = removed.context.offers
 
     assert MingaEditor.MinibufferData.from_state(editor_state(ctx)).context ==
              ~s(@journey.txt selection "UNSAVED")
 
     submit_new_task(ctx)
-    await_conversation(ctx, title: "Explain")
-    # Start hands the session exactly the snapshots the chips showed, not the removed one.
-    assert [%{work: {:attached_task, "Explain", _, [^selection_snapshot]}}] =
-             Map.values(editor_state(ctx).agent_connection.session_follow_ups)
+
+    # This stub has no selected attachment-capable model, so Start returns the saved draft to the composer.
+    assert %{title: "Explain", prompt: "Explain"} =
+             await_conversation(ctx, title: "Explain", prompt: "Explain")
+
+    state = editor_state(ctx)
+    record = Conversations.focused_id(state)
+    session = Conversations.session(state)
+    read = make_ref()
+    assert :ok = Session.request_composer_draft(session, record, read, :read)
+
+    assert_receive {:composer_draft_result, ^session, ^record, ^read,
+                    {:ok, _revision, %{text: "Explain", attachments: [attachment]}}}
+
+    assert {:selection, ^source, ^label, _, _} = attachment
+
+    assert {:ok, ^attachment, "UNSAVED"} =
+             Session.read_draft_attachment(session, record, DraftAttachment.identity(attachment))
   end
 
   test "New Task chooser, file and diagnostic destinations keep captured bytes out of renderer and crash status",
@@ -619,9 +636,21 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
   test "selecting a background sub-agent opens its conversation", %{tmp_dir: dir} do
     ctx = open_editor(dir)
     handle = announce_background_session(ctx)
+    FakeTaskSession.start(ctx.editor, "Review another task", :needs_you)
     refute match?(%{visible?: true}, agent_chat(ctx))
 
-    send_keys_sync(ctx, "<SPC>al<CR>")
+    child_key = "session:#{handle.session_id}"
+    sidebar = ctx |> send_keys_sync("<SPC>al") |> SessionsSidebarWorkflow.state()
+    assert is_binary(sidebar.selected_key)
+    refute sidebar.selected_key == child_key
+
+    # Sessions initially selects the task needing attention, not necessarily the child.
+    sidebar = ctx |> send_keys_sync("/#{handle.task}<CR>") |> SessionsSidebarWorkflow.state()
+
+    assert [^child_key] =
+             Enum.filter(Map.values(sidebar.offered_rows), &String.starts_with?(&1, "session:"))
+
+    send_keys_sync(ctx, "<CR>")
     assert Conversations.focused_id(editor_state(ctx)) == handle.session_id
 
     assert %{visible?: true, lifecycle: :conversation, prompt: ""} =
