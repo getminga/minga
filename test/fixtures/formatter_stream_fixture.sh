@@ -9,9 +9,11 @@ trap 'rm -f "$input_path"' EXIT HUP INT TERM
 cat > "$input_path"
 
 if [ "$outcome" = barrier-success ]; then
-  exec 9>"$3"
+  # This mode runs under Bash. Closing the test's socket also releases the child on failure.
+  exec 9<>"/dev/tcp/127.0.0.1/$3" || exit 1
   printf 'ready\n' >&9
-  cat "$4" >/dev/null
+  IFS= read -r release <&9 || exit 0
+  [ "$release" = release ] || exit 1
 fi
 
 write_stdout() {

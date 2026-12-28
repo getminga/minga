@@ -7,7 +7,6 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
   alias Minga.Buffer
   alias Minga.Config.Options
   alias Minga.Editing.Formatter.Failure, as: FormatterFailure
-  alias Minga.Test.{FifoGate, ProcessTreeSignal, TempDir}
   alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.Commands.Formatting
   alias MingaEditor.Effect.Outcome
@@ -190,16 +189,17 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
   end
 
   test "real format-on-save rejects formatter output captured before a file reload" do
-    dir = TempDir.create!()
-    signal = ProcessTreeSignal.open!(dir)
-    gate = FifoGate.open!(dir)
+    {:ok, listener} =
+      :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, packet: :line, active: false])
+
+    {:ok, port} = :inet.port(listener)
 
     {state, scheduler, path} =
       format_on_save_state(
         "original\n",
         "stdout-first",
         "barrier-success",
-        [signal.path, gate.path]
+        [Integer.to_string(port)]
       )
 
     buffer = state.workspace.buffers.active
@@ -207,7 +207,8 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
     assert requested_version == 0
     state = BufferManagement.execute(state, :save)
 
-    signal = ProcessTreeSignal.await_line(signal, "ready")
+    assert {:ok, socket} = :gen_tcp.accept(listener, wait_timeout())
+    assert {:ok, "ready\n"} = :gen_tcp.recv(socket, 0, wait_timeout())
 
     File.write!(path, "reloaded\n")
     assert :ok = Buffer.reload(buffer)
@@ -215,10 +216,10 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
     assert Buffer.content(buffer) == "reloaded\n"
     refute Buffer.dirty?(buffer)
 
-    :ok = FifoGate.release(gate)
+    :ok = :gen_tcp.send(socket, "release\n")
 
     assert_receive {:effect_result, ^scheduler, %Outcome{value: {:completed, result}} = outcome}
-    assert ProcessTreeSignal.await_closed(signal) == ""
+    assert {:error, :closed} = :gen_tcp.recv(socket, 0, wait_timeout())
 
     assert result.content == "formatted:original\n"
     {:noreply, state} = MingaEditor.handle_info({:effect_result, scheduler, outcome}, state)
@@ -425,10 +426,12 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
 
   @spec fixture_command(String.t(), String.t(), [String.t()]) :: String.t()
   defp fixture_command(order, outcome, fixture_args) do
-    "/bin/sh " <>
-      Enum.map_join([@shell_fixture, order, outcome | fixture_args], " ", &shell_escape/1)
+    shell = if outcome == "barrier-success", do: "/bin/bash ", else: "/bin/sh "
+    shell <> Enum.map_join([@shell_fixture, order, outcome | fixture_args], " ", &shell_escape/1)
   end
 
   @spec shell_escape(String.t()) :: String.t()
   defp shell_escape(value), do: "'" <> String.replace(value, "'", "'\\''") <> "'"
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end
