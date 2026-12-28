@@ -274,7 +274,8 @@ defmodule Minga.Storyboard.RegistryTest do
       assert Registry.classify(model) == "search.quickfix"
       drawer = Enum.find(model.ui.structured_lists, &(&1.surface_id == :quickfix))
       assert drawer.focused?
-      assert drawer.title =~ "Quickfix 1"
+      assert drawer.title == "Quickfix"
+      assert drawer.subtitle =~ "1 · from "
       assert [%{title: label}] = Minga.RenderModel.UI.StructuredList.rows(drawer)
       assert label == "lib/ledger/search/project_search.ex:244"
     end)

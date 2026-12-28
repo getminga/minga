@@ -109,7 +109,7 @@ struct TasksDrawerPresentationTests {
         let drawer = Wire.StructuredList(
             surface: .quickfix, offer: 7, focused: true, flags: [.selectionOnlyWhenFocused, .showCurrentArrow],
             selectedID: 1, currentID: 1,
-            title: "Quickfix 2 · from :Minga review",
+            title: "Quickfix", subtitle: "2 · from :Minga review",
             hints: [
                 .init(key: "↩", label: "jump"),
                 .init(key: "]q [q", label: "next / prev"),
@@ -135,7 +135,10 @@ struct TasksDrawerPresentationTests {
         let header = try #require(parts.first { $0.name == "drawer.header" })
         #expect(abs(header.frame.height - ListDrawerMetrics.headerHeight) < 1)
         let titlePart = try #require(parts.first { $0.name == "drawer.title" })
-        #expect(titlePart.text == "Quickfix 2 · from :Minga review")
+        #expect(titlePart.text == "Quickfix")
+        let subtitlePart = try #require(parts.first { $0.name == "drawer.subtitle" })
+        #expect(subtitlePart.text == "2 · from :Minga review")
+        #expect(subtitlePart.frame.minX > titlePart.frame.maxX)
         #expect(abs(titlePart.frame.minX - ListDrawerMetrics.sideInset) < 1)
         let rowFrames = parts.filter { $0.name == "listRow" }
         #expect(rowFrames.count == 2)

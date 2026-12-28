@@ -120,7 +120,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Search do
             fn model ->
               drawer = Enum.find(model.ui.structured_lists, &(&1.surface_id == :quickfix))
               assert drawer.focused?
-              assert drawer.title =~ ~r/^Quickfix 2 · from /
+              assert drawer.title == "Quickfix"
+              assert drawer.subtitle =~ ~r/^2 · from /
               assert drawer.selected_id == 1
 
               assert drawer
@@ -158,8 +159,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Search do
             fn model ->
               drawer = findings_drawer(model)
 
-              assert drawer.title =~
-                       ~r/^Quickfix 2 · from Unfinished comments · review\.ex · revision [1-9]\d*$/
+              assert drawer.title == "Quickfix"
+
+              assert drawer.subtitle =~
+                       ~r/^2 · from Unfinished comments · review\.ex · revision [1-9]\d*$/
 
               assert drawer.selected_id == 1
 
@@ -225,8 +228,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Search do
           Check.new(
             "the error keeps the title and revision of the last successful check",
             fn model ->
-              assert findings_drawer(model).title =~
-                       ~r/^Quickfix 2 · from Unfinished comments · review\.ex · revision [1-9]\d*$/
+              assert findings_drawer(model).title == "Quickfix"
+
+              assert findings_drawer(model).subtitle =~
+                       ~r/^2 · from Unfinished comments · review\.ex · revision [1-9]\d*$/
 
               assert_focus(model, :editor)
 
@@ -278,7 +283,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Search do
   @spec findings_drawer(Model.t()) :: Minga.RenderModel.UI.StructuredList.t() | nil
   defp findings_drawer(model) do
     Enum.find(model.ui.structured_lists, fn drawer ->
-      drawer.surface_id == :quickfix and drawer.title =~ "Unfinished comments"
+      drawer.surface_id == :quickfix and drawer.subtitle =~ "Unfinished comments"
     end)
   end
 

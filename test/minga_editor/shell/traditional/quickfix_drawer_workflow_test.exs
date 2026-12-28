@@ -48,7 +48,8 @@ defmodule MingaEditor.Shell.Traditional.QuickfixDrawerWorkflowTest do
 
     drawer = quickfix_list(ctx.shown)
     assert drawer.offer == ctx.list.id
-    assert drawer.title == "Quickfix 3 · from Search project: two"
+    assert drawer.title == "Quickfix"
+    assert drawer.subtitle == "3 · from Search project: two"
 
     assert drawer
            |> Minga.RenderModel.UI.StructuredList.rows()
