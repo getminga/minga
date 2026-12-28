@@ -10,7 +10,7 @@ defmodule MingaAgent.RemoteAPI.DiagnosticsSubscriber do
   alias Minga.Diagnostics
   alias Minga.Diagnostics.Diagnostic
   alias Minga.Events
-  alias Minga.Events.DiagnosticsUpdatedEvent
+  alias Minga.Events.{DiagnosticsStartedEvent, DiagnosticsUpdatedEvent}
   alias MingaAgent.RemoteAPI.StoreSubscriber
 
   @typedoc "Opaque handle returned by `start/2` and accepted by `MingaAgent.RemoteAPI.ack_diagnostics/3`, `resync_diagnostics/1`, and `unsubscribe_diagnostics/1`."
@@ -61,13 +61,15 @@ defmodule MingaAgent.RemoteAPI.DiagnosticsSubscriber do
   @impl StoreSubscriber
   @spec subscribe_events(adapter_state()) :: :ok
   def subscribe_events(state) do
-    Events.subscribe(:diagnostics_updated, state.events_registry)
+    :ok = Events.subscribe(:diagnostics_updated, state.events_registry)
+    Events.subscribe(:diagnostics_started, state.events_registry)
   end
 
   @impl StoreSubscriber
   @spec unsubscribe_events(adapter_state()) :: :ok
   def unsubscribe_events(state) do
-    Events.unsubscribe(:diagnostics_updated, state.events_registry)
+    :ok = Events.unsubscribe(:diagnostics_updated, state.events_registry)
+    Events.unsubscribe(:diagnostics_started, state.events_registry)
   end
 
   @impl StoreSubscriber
@@ -87,6 +89,13 @@ defmodule MingaAgent.RemoteAPI.DiagnosticsSubscriber do
 
   @impl StoreSubscriber
   @spec extract_dirty_keys(term(), adapter_state()) :: StoreSubscriber.dirty_event()
+  def extract_dirty_keys(
+        {:minga_event, :diagnostics_started, %DiagnosticsStartedEvent{version: version}},
+        _state
+      ) do
+    {:resync, :epoch_changed, version}
+  end
+
   def extract_dirty_keys(
         {:minga_event, :diagnostics_updated, %DiagnosticsUpdatedEvent{uri: uri}},
         state
@@ -109,9 +118,12 @@ defmodule MingaAgent.RemoteAPI.DiagnosticsSubscriber do
   def diff_or_delta(baseline, %MapSet{} = dirty_uris, state) do
     sorted_uris = Enum.sort(dirty_uris)
 
-    case Diagnostics.dirty_snapshot(state.server, sorted_uris) do
+    case Diagnostics.dirty_snapshot(state.server, sorted_uris, baseline.rev, state.uri_prefix) do
       nil ->
         :unavailable
+
+      :resync ->
+        {:resync, :revision_gap, safe_version(state.server)}
 
       {{epoch, rev}, _rows} when epoch != baseline.epoch ->
         {:resync, :epoch_changed, {epoch, rev}}

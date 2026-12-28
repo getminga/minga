@@ -262,6 +262,9 @@ defmodule Minga.Session.ReviewIndex do
           swap_opts: Keyword.get(opts, :swap_opts, [])
         }
 
+        # Wake connected subscribers immediately on restart even when the project has zero unreviewed files.
+        announce(state, 0)
+
         # Subscribed first, so a save during the rebuild is read again after it. The rebuild reads every record, so it
         # runs after `init/1` returns and the caller that opened a project never waits on it.
         {:ok, state, {:continue, :rebuild}}

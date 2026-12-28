@@ -97,9 +97,13 @@ defmodule MingaAgent.RemoteAPI.ReviewIndexSubscriberTest do
     write_review(ctx.swap_dir, file, true)
     {:ok, _pid} = ReviewIndex.ensure_started(ctx.project, ctx.opts)
 
-    assert_receive {:remote_review_index_snapshot, ^ref, {epoch, rev, [^file]}}
-    assert epoch > 0 and rev >= 2
-    assert :ok = RemoteAPI.ack_review_index(sub, epoch, rev)
+    # First wakeup comes from ReviewIndex.init/1 with {epoch, 1, []}; rebuild follows with [file].
+    assert_receive {:remote_review_index_snapshot, ^ref, {epoch, 1, []}}
+    assert epoch > 0
+    assert :ok = RemoteAPI.ack_review_index(sub, epoch, 1)
+
+    assert_receive {:remote_review_index_delta, ^ref, {^epoch, 2, [^file], []}}
+    assert :ok = RemoteAPI.ack_review_index(sub, epoch, 2)
   end
 
   test "streams added and removed deltas, enforces credit gating, and coalesces changes", ctx do
@@ -195,8 +199,31 @@ defmodule MingaAgent.RemoteAPI.ReviewIndexSubscriberTest do
 
     {:ok, restarted} = ReviewIndex.ensure_started(ctx.project, ctx.opts)
     _ = Call.state(restarted)
-    assert_receive {:remote_review_index_snapshot, ^ref, {epoch2, _rev, ^files}}
+    assert_receive {:remote_review_index_snapshot, ^ref, {epoch2, _rev, _initial}}
     assert epoch2 != epoch1
+
+    # Also verify an idle restart with zero unreviewed files still pushes a fresh epoch.
+    empty_project = Minga.Test.TempDir.create!()
+    {:ok, empty_index} = ReviewIndex.ensure_started(empty_project, ctx.opts)
+    _ = Call.state(empty_index)
+
+    assert {:ok, %{ref: empty_ref} = empty_sub, {empty_epoch1, 1, []}} =
+             RemoteAPI.subscribe_review_index(self(),
+               root: empty_project,
+               events_registry: ctx.events,
+               review_index_opts: ctx.opts
+             )
+
+    on_exit(fn -> RemoteAPI.unsubscribe_review_index(empty_sub) end)
+
+    empty_mon = Process.monitor(empty_index)
+    :ok = DynamicSupervisor.terminate_child(ctx.supervisor, empty_index)
+    assert_receive {:DOWN, ^empty_mon, :process, ^empty_index, _}
+    wait_until_unregistered(ctx.registry, Path.expand(empty_project))
+
+    {:ok, _empty_restarted} = ReviewIndex.ensure_started(empty_project, ctx.opts)
+    assert_receive {:remote_review_index_snapshot, ^empty_ref, {empty_epoch2, 1, []}}
+    assert empty_epoch2 != empty_epoch1
 
     # Subscriber crash cleans up event subscription.
     {client, client_ref} =

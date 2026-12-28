@@ -2,23 +2,15 @@ defmodule MingaAgent.RemoteAPI.ToolManagerSubscriber do
   @moduledoc """
   Per-subscriber credit-gated relay that keeps a remote client synchronized with `Minga.Tool.Manager`.
 
-  Implemented as a `MingaAgent.RemoteAPI.StoreSubscriber` adapter backed by `Minga.Tool.Manager.snapshot/1` and the `Minga.Tool.Manager` lifecycle event topics.
+  Implemented as a `MingaAgent.RemoteAPI.StoreSubscriber` adapter backed by `Minga.Tool.Manager.snapshot/1` and `:tool_manager_changed` events.
   """
 
   @behaviour MingaAgent.RemoteAPI.StoreSubscriber
 
   alias Minga.Events
+  alias Minga.Events.ToolManagerChangedEvent
   alias Minga.Tool.Manager
   alias MingaAgent.RemoteAPI.StoreSubscriber
-
-  @topics [
-    :tool_install_started,
-    :tool_install_progress,
-    :tool_install_complete,
-    :tool_install_failed,
-    :tool_uninstall_complete,
-    :tool_update_check_complete
-  ]
 
   @typedoc "Opaque handle returned by `start/2` and accepted by `MingaAgent.RemoteAPI.ack_tool_manager/3`, `resync_tool_manager/1`, and `unsubscribe_tool_manager/1`."
   @type subscription :: StoreSubscriber.subscription()
@@ -57,15 +49,13 @@ defmodule MingaAgent.RemoteAPI.ToolManagerSubscriber do
   @impl StoreSubscriber
   @spec subscribe_events(adapter_state()) :: :ok
   def subscribe_events(state) do
-    Enum.each(@topics, &Events.subscribe(&1, state.events_registry))
-    :ok
+    Events.subscribe(:tool_manager_changed, state.events_registry)
   end
 
   @impl StoreSubscriber
   @spec unsubscribe_events(adapter_state()) :: :ok
   def unsubscribe_events(state) do
-    Enum.each(@topics, &Events.unsubscribe(&1, state.events_registry))
-    :ok
+    Events.unsubscribe(:tool_manager_changed, state.events_registry)
   end
 
   @impl StoreSubscriber
@@ -83,8 +73,11 @@ defmodule MingaAgent.RemoteAPI.ToolManagerSubscriber do
 
   @impl StoreSubscriber
   @spec extract_dirty_keys(term(), adapter_state()) :: StoreSubscriber.dirty_event()
-  def extract_dirty_keys({:minga_event, topic, _payload}, state) when topic in @topics do
-    {:check_snapshot, Manager.version(state.table)}
+  def extract_dirty_keys(
+        {:minga_event, :tool_manager_changed, %ToolManagerChangedEvent{version: version}},
+        _state
+      ) do
+    {:versioned, version}
   end
 
   def extract_dirty_keys(_event, _state), do: :ignore

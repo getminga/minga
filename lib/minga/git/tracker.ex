@@ -169,6 +169,12 @@ defmodule Minga.Git.Tracker do
     Events.subscribe(:git_head_changed, events_registry)
     Events.subscribe(:home_git_watched, events_registry)
 
+    Events.broadcast(
+      :git_tracker_changed,
+      %Events.GitTrackerChangedEvent{version: {epoch, 1}},
+      events_registry
+    )
+
     {:ok,
      %{
        bindings: %{},

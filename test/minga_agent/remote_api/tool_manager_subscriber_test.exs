@@ -1,10 +1,12 @@
 defmodule MingaAgent.RemoteAPI.ToolManagerSubscriberTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias Minga.Events
+  alias Minga.Events.ToolManagerChangedEvent
   alias Minga.Test.Call
   alias Minga.Test.HandledObserver
   alias Minga.Tool.Installation
+  alias Minga.Tool.Installer.Stub
   alias Minga.Tool.Manager
   alias MingaAgent.RemoteAPI
 
@@ -14,6 +16,9 @@ defmodule MingaAgent.RemoteAPI.ToolManagerSubscriberTest do
     table = :"tool_sub_table_#{id}"
     name = :"tool_sub_manager_#{id}"
     tools_dir = Minga.Test.TempDir.create!()
+
+    Stub.reset()
+    on_exit(fn -> Stub.reset() end)
 
     start_supervised!({Events, name: events}, id: {:events, id})
 
@@ -57,7 +62,7 @@ defmodule MingaAgent.RemoteAPI.ToolManagerSubscriberTest do
     RemoteAPI.subscribe_tool_manager(self(), opts)
   end
 
-  test "returns nil when unavailable and pushes snapshot once manager publishes" do
+  test "returns nil when unavailable and pushes snapshot once manager starts" do
     id = System.unique_integer([:positive])
     events = :"tool_delayed_events_#{id}"
     table = :"tool_delayed_table_#{id}"
@@ -76,28 +81,34 @@ defmodule MingaAgent.RemoteAPI.ToolManagerSubscriberTest do
       id: {:delayed_mgr, id}
     )
 
-    Events.broadcast(:tool_install_complete, %{name: :pyright, version: "1.0.0"}, events)
-
     assert_receive {:remote_tool_manager_snapshot, ^ref,
-                    {epoch, 1, [%{name: :pyright, installation: %{version: "1.0.0"}}]}}
+                    {epoch, 1,
+                     [
+                       %{
+                         name: :pyright,
+                         status: :installed,
+                         installation: %{version: "1.0.0"}
+                       }
+                     ]}}
 
     assert epoch > 0
     assert :ok = RemoteAPI.ack_tool_manager(sub, epoch, 1)
   end
 
-  test "handles initial snapshot, stale ack resync, fresh-epoch restart resync, and crash cleanup",
+  test "handles initial snapshot, stale ack resync, idle restart fresh-epoch resync, and crash cleanup",
        ctx do
     write_receipt(ctx.tools_dir, :pyright, "1.0.0")
     assert :ok = Supervisor.terminate_child(ctx.sup, Manager)
     assert {:ok, _pid} = Supervisor.restart_child(ctx.sup, Manager)
 
     assert {:ok, %{ref: ref} = sub,
-            {epoch1, 1, [%{name: :pyright, installation: %{version: "1.0.0"}}]}} =
+            {epoch1, 1,
+             [%{name: :pyright, status: :installed, installation: %{version: "1.0.0"}}]}} =
              subscribe(ctx)
 
     on_exit(fn -> RemoteAPI.unsubscribe_tool_manager(sub) end)
 
-    # Progress event without an installation change sends zero deltas.
+    # Unrelated progress events without a :tool_manager_changed wakeup send zero deltas.
     Events.broadcast(
       :tool_install_progress,
       %{name: :pyright, stage: :downloading, message: "50%"},
@@ -113,18 +124,16 @@ defmodule MingaAgent.RemoteAPI.ToolManagerSubscriberTest do
     assert_receive {:remote_tool_manager_snapshot, ^ref, {^epoch1, 1, [%{name: :pyright}]}}
     assert :ok = RemoteAPI.ack_tool_manager(sub, epoch1, 1)
 
-    # Restart with a new tool receipt produces a fresh epoch and triggers snapshot resync.
+    # Restart with a new tool receipt pushes a fresh epoch immediately with no follow-up event.
     write_receipt(ctx.tools_dir, :gopls, "0.18.0")
     assert :ok = Supervisor.terminate_child(ctx.sup, Manager)
     assert {:ok, _pid} = Supervisor.restart_child(ctx.sup, Manager)
 
-    Events.broadcast(:tool_install_complete, %{name: :gopls, version: "0.18.0"}, ctx.events)
-
-    assert_receive {:remote_tool_manager_snapshot, ^ref, {epoch2, _rev, entries}}
+    assert_receive {:remote_tool_manager_snapshot, ^ref, {epoch2, 1, entries}}
     assert epoch2 != epoch1
     assert Enum.map(entries, & &1.name) == [:gopls, :pyright]
 
-    # Subscriber crash cleans up all 6 event topic subscriptions.
+    # Subscriber crash cleans up the :tool_manager_changed subscription.
     RemoteAPI.unsubscribe_tool_manager(sub)
     mon1 = Process.monitor(sub.pid)
     assert_receive {:DOWN, ^mon1, :process, _, :normal}
@@ -146,17 +155,44 @@ defmodule MingaAgent.RemoteAPI.ToolManagerSubscriberTest do
     send(client, :stop)
     assert_receive {:DOWN, ^client_ref, :process, ^client, :normal}
     assert_receive {:DOWN, ^mon2, :process, _, :normal}
+    assert Registry.lookup(ctx.events, :tool_manager_changed) == []
+  end
 
-    for topic <- [
-          :tool_install_started,
-          :tool_install_progress,
-          :tool_install_complete,
-          :tool_install_failed,
-          :tool_uninstall_complete,
-          :tool_update_check_complete
-        ] do
-      assert Registry.lookup(ctx.events, topic) == []
-    end
+  test "streams first install failure transitions (:installing then :failed with reason)", ctx do
+    Stub.set_install_result({:error, "simulated failure"})
+
+    assert {:ok, %{ref: ref} = sub, {epoch, 1, []}} = subscribe(ctx)
+    on_exit(fn -> RemoteAPI.unsubscribe_tool_manager(sub) end)
+
+    assert :ok = Manager.install(:gopls, ctx.name)
+
+    assert_receive {:remote_tool_manager_delta, ^ref,
+                    {^epoch, rev_installing,
+                     [
+                       %{
+                         name: :gopls,
+                         status: :installing,
+                         installation: nil,
+                         error_reason: nil
+                       }
+                     ], []}}
+
+    assert rev_installing > 1
+    assert :ok = RemoteAPI.ack_tool_manager(sub, epoch, rev_installing)
+
+    assert_receive {:remote_tool_manager_delta, ^ref,
+                    {^epoch, rev_failed,
+                     [
+                       %{
+                         name: :gopls,
+                         status: :failed,
+                         installation: nil,
+                         error_reason: "simulated failure"
+                       }
+                     ], []}}
+
+    assert rev_failed > rev_installing
+    assert :ok = RemoteAPI.ack_tool_manager(sub, epoch, rev_failed)
   end
 
   test "returns error for invalid ack and mismatched subscription ref", ctx do
@@ -181,7 +217,6 @@ defmodule MingaAgent.RemoteAPI.ToolManagerSubscriberTest do
     write_receipt(ctx.tools_dir, :gopls, "0.18.0")
     assert :ok = Supervisor.terminate_child(ctx.sup, Manager)
     assert {:ok, _pid} = Supervisor.restart_child(ctx.sup, Manager)
-    Events.broadcast(:tool_install_complete, %{name: :gopls, version: "0.18.0"}, ctx.events)
 
     assert_receive {:remote_tool_manager_snapshot, ^ref, {epoch2, 1, entries1}}
     assert epoch2 != epoch1
@@ -192,15 +227,11 @@ defmodule MingaAgent.RemoteAPI.ToolManagerSubscriberTest do
     write_receipt(ctx.tools_dir, :rust_analyzer, "2026.1.0")
     assert :ok = Supervisor.terminate_child(ctx.sup, Manager)
     assert {:ok, _pid} = Supervisor.restart_child(ctx.sup, Manager)
+    {epoch3, 1} = Manager.version(ctx.table)
 
-    Events.broadcast(
-      :tool_install_complete,
-      %{name: :rust_analyzer, version: "2026.1.0"},
-      ctx.events
-    )
-
-    assert_receive {:handled, _, {:minga_event, :tool_install_complete, %{name: :rust_analyzer}},
-                    _}
+    assert_receive {:handled, _,
+                    {:minga_event, :tool_manager_changed,
+                     %ToolManagerChangedEvent{version: {^epoch3, 1}}}, _}
 
     HandledObserver.unobserve(sub.pid, hook)
 
@@ -208,7 +239,7 @@ defmodule MingaAgent.RemoteAPI.ToolManagerSubscriberTest do
     refute_received {:remote_tool_manager_delta, _, _}
 
     assert :ok = RemoteAPI.ack_tool_manager(sub, epoch2, 1)
-    assert_receive {:remote_tool_manager_snapshot, ^ref, {epoch3, 1, entries2}}
+    assert_receive {:remote_tool_manager_snapshot, ^ref, {^epoch3, 1, entries2}}
     assert epoch3 != epoch2
     assert Enum.map(entries2, & &1.name) == [:gopls, :pyright, :rust_analyzer]
   end
@@ -234,7 +265,16 @@ defmodule MingaAgent.RemoteAPI.ToolManagerSubscriberTest do
 
     epoch = 42
     t1 = inst.(:pyright, "1.0.0")
-    entry = fn i -> %{name: i.name, installation: i, available_update: nil} end
+
+    entry = fn i ->
+      %{
+        name: i.name,
+        status: :installed,
+        installation: i,
+        available_update: nil,
+        error_reason: nil
+      }
+    end
 
     put_snapshot = fn rev, items ->
       sorted = Enum.sort_by(items, & &1.name)
@@ -255,15 +295,19 @@ defmodule MingaAgent.RemoteAPI.ToolManagerSubscriberTest do
     # First mutation uses single credit slot.
     t2 = inst.(:gopls, "0.18.0")
     put_snapshot.(2, [entry.(t1), entry.(t2)])
-    Events.broadcast(:tool_install_complete, %{name: :gopls, version: "0.18.0"}, events)
+    Events.broadcast(:tool_manager_changed, %ToolManagerChangedEvent{version: {epoch, 2}}, events)
     assert_receive {:remote_tool_manager_delta, ^ref, {^epoch, 2, [%{name: :gopls}], []}}
 
     # While rev 2 is unacked, add :ruff and remove :pyright; both coalesce into one delta.
     hook = HandledObserver.observe(sub.pid)
     t3 = inst.(:ruff, "0.9.0")
     put_snapshot.(3, [entry.(t2), entry.(t3)])
-    Events.broadcast(:tool_install_complete, %{name: :ruff, version: "0.9.0"}, events)
-    assert_receive {:handled, _, {:minga_event, :tool_install_complete, %{name: :ruff}}, _}
+    Events.broadcast(:tool_manager_changed, %ToolManagerChangedEvent{version: {epoch, 3}}, events)
+
+    assert_receive {:handled, _,
+                    {:minga_event, :tool_manager_changed,
+                     %ToolManagerChangedEvent{version: {^epoch, 3}}}, _}
+
     HandledObserver.unobserve(sub.pid, hook)
 
     refute_received {:remote_tool_manager_delta, _, _}
@@ -281,7 +325,7 @@ defmodule MingaAgent.RemoteAPI.ToolManagerSubscriberTest do
       entry.(inst.(:elixir_ls, "0.24.0"))
     ])
 
-    Events.broadcast(:tool_install_complete, %{name: :elixir_ls, version: "0.24.0"}, events)
+    Events.broadcast(:tool_manager_changed, %ToolManagerChangedEvent{version: {epoch, 4}}, events)
 
     assert_receive {:remote_tool_manager_snapshot, ^ref, {^epoch, 4, entries}}
     assert Enum.map(entries, & &1.name) == [:clangd, :elixir_ls, :gopls, :ruff, :rust_analyzer]

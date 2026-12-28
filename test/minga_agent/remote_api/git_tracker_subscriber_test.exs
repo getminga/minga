@@ -61,6 +61,11 @@ defmodule MingaAgent.RemoteAPI.GitTrackerSubscriberTest do
       id: {:delayed_tracker, id}
     )
 
+    # Wait past the initial startup broadcast triggered by Tracker.init/1.
+    assert_receive {:remote_git_tracker_snapshot, ^ref, {epoch, 1, []}}
+    assert epoch > 0
+    assert :ok = RemoteAPI.ack_git_tracker(sub, epoch, 1)
+
     b1 = fake_pid()
     g1 = fake_pid()
 
@@ -71,9 +76,8 @@ defmodule MingaAgent.RemoteAPI.GitTrackerSubscriberTest do
 
     true = GenServer.call(name, {:put_mapping, b1, g1})
 
-    assert_receive {:remote_git_tracker_snapshot, ^ref, {epoch, rev, [{^b1, ^g1}]}}
-    assert epoch > 0 and rev >= 2
-    assert :ok = RemoteAPI.ack_git_tracker(sub, epoch, rev)
+    assert_receive {:remote_git_tracker_delta, ^ref, {^epoch, 2, [{^b1, ^g1}], []}}
+    assert :ok = RemoteAPI.ack_git_tracker(sub, epoch, 2)
   end
 
   test "streams put/remove deltas, enforces credit gating, and coalesces updates", ctx do
@@ -167,13 +171,13 @@ defmodule MingaAgent.RemoteAPI.GitTrackerSubscriberTest do
     assert entries == Enum.sort([{b1, g1}, {b2, g1} | Enum.map(extras, &{&1, g1})])
     assert :ok = RemoteAPI.ack_git_tracker(sub, epoch1, rev3)
 
-    # Restart yields fresh epoch and triggers snapshot resync.
+    # Restart yields fresh empty snapshot immediately with no subsequent mutation.
     assert :ok = Supervisor.terminate_child(ctx.sup, Tracker)
     assert {:ok, _pid} = Supervisor.restart_child(ctx.sup, Tracker)
-    true = GenServer.call(ctx.name, {:put_mapping, b1, g1})
 
-    assert_receive {:remote_git_tracker_snapshot, ^ref, {epoch2, _rev, [{^b1, ^g1}]}}
+    assert_receive {:remote_git_tracker_snapshot, ^ref, {epoch2, 1, []}}
     assert epoch2 != epoch1
+    assert :ok = RemoteAPI.ack_git_tracker(sub, epoch2, 1)
 
     # Unsubscribe and crash cleanup empty the Events registry.
     RemoteAPI.unsubscribe_git_tracker(sub)

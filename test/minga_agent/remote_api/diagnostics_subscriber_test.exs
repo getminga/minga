@@ -52,14 +52,17 @@ defmodule MingaAgent.RemoteAPI.DiagnosticsSubscriberTest do
       id: {:delayed_diag, id}
     )
 
+    assert_receive {:remote_diagnostics_snapshot, ^ref, {epoch, 1, []}}
+    assert epoch > 0
+    assert :ok = RemoteAPI.ack_diagnostics(sub, epoch, 1)
+
     d = make_diag("boot")
     :ok = Diagnostics.publish(server, :checker, "file:///proj/a.ex", [d])
 
-    assert_receive {:remote_diagnostics_snapshot, ^ref,
-                    {epoch, rev, [{"file:///proj/a.ex", [^d]}]}}
+    assert_receive {:remote_diagnostics_delta, ^ref,
+                    {^epoch, 2, [{"file:///proj/a.ex", [^d]}], []}}
 
-    assert epoch > 0 and rev >= 2
-    assert :ok = RemoteAPI.ack_diagnostics(sub, epoch, rev)
+    assert :ok = RemoteAPI.ack_diagnostics(sub, epoch, 2)
   end
 
   test "streams deltas, filters uri_prefix, enforces credit gating, and coalesces rapid URI updates",
@@ -169,13 +172,13 @@ defmodule MingaAgent.RemoteAPI.DiagnosticsSubscriberTest do
 
     assert :ok = RemoteAPI.ack_diagnostics(sub, epoch1, rev3)
 
-    # Restart yields fresh epoch and triggers snapshot resync on next event.
+    # Restart yields fresh epoch and triggers snapshot resync immediately with no follow-up mutation.
     assert :ok = Supervisor.terminate_child(sup, Diagnostics)
     assert {:ok, _pid} = Supervisor.restart_child(sup, Diagnostics)
-    :ok = Diagnostics.publish(server, :checker, u1, [d1])
 
-    assert_receive {:remote_diagnostics_snapshot, ^ref, {epoch2, _rev, [{^u1, [^d1]}]}}
+    assert_receive {:remote_diagnostics_snapshot, ^ref, {epoch2, 1, []}}
     assert epoch2 != epoch1
+    assert :ok = RemoteAPI.ack_diagnostics(sub, epoch2, 1)
 
     # Unsubscribe and crash cleanup leave zero subscriptions in Events registry.
     RemoteAPI.unsubscribe_diagnostics(sub)
@@ -254,8 +257,52 @@ defmodule MingaAgent.RemoteAPI.DiagnosticsSubscriberTest do
       id: {:diag_restarted, System.unique_integer([:positive])}
     )
 
+    assert_receive {:remote_diagnostics_snapshot, ^ref, {epoch2, 1, []}}
+    assert epoch2 != epoch
+    assert :ok = RemoteAPI.ack_diagnostics(sub, epoch2, 1)
+
     :ok = Diagnostics.publish(temp_server, :checker, u1, [d1])
-    assert_receive {:remote_diagnostics_snapshot, ^ref, {epoch2, _rev2, [{^u1, [^d1]}]}}
-    assert epoch2 != temp_epoch
+    assert_receive {:remote_diagnostics_delta, ^ref, {^epoch2, 2, [{^u1, [^d1]}], []}}
+  end
+
+  test "clear_source across multiple URIs never emits two distinct deltas with the same revision",
+       ctx do
+    u1 = "file:///proj/a.ex"
+    u2 = "file:///proj/b.ex"
+    d1 = make_diag("d1")
+    d2 = make_diag("d2")
+
+    :ok = Diagnostics.publish(ctx.server, :checker, u1, [d1])
+    :ok = Diagnostics.publish(ctx.server, :checker, u2, [d2])
+
+    assert {:ok, %{ref: ref} = sub, {epoch, rev1, [{^u1, [^d1]}, {^u2, [^d2]}]}} =
+             RemoteAPI.subscribe_diagnostics(self(),
+               server: ctx.server,
+               events_registry: ctx.events
+             )
+
+    on_exit(fn -> RemoteAPI.unsubscribe_diagnostics(sub) end)
+
+    :ok = Diagnostics.clear_source(ctx.server, :checker)
+
+    # First frame accounts for all changes through its revision (either full snapshot or coalesced delta).
+    rev2 =
+      receive do
+        {:remote_diagnostics_snapshot, ^ref, {^epoch, rev, []}} ->
+          rev
+
+        {:remote_diagnostics_delta, ^ref, {^epoch, rev, [], [^u1, ^u2]}} ->
+          rev
+      after
+        2_000 -> flunk("expected clear_source snapshot or coalesced delta")
+      end
+
+    assert rev2 > rev1
+    assert :ok = RemoteAPI.ack_diagnostics(sub, epoch, rev2)
+
+    # Drain relay mailbox; no second delta may arrive at the same revision.
+    Call.state(sub.pid)
+    refute_received {:remote_diagnostics_delta, ^ref, {^epoch, ^rev2, _, _}}
+    refute_received {:remote_diagnostics_snapshot, ^ref, {^epoch, ^rev2, _}}
   end
 end
