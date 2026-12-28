@@ -509,6 +509,8 @@ defmodule Minga.Config do
   `Minga.API.content(input)` returns `{:ok, text}` or `{:error, :no_buffer}`.
   A `do` block also works for commands that don't need a captured input.
 
+  Use `Minga.API.message/1` to show text from a command. Config commands cannot publish selectable locations tied to the captured buffer revision yet.
+
   The callback runs in a supervised task. Exceptions appear in `*Messages*`.
 
   ## Count nonblank lines

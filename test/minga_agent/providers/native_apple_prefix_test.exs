@@ -1,5 +1,5 @@
 defmodule MingaAgent.Providers.NativeApplePrefixTest do
-  use ExUnit.Case, async: true
+  use MingaAgent.Test.PrefixSessionCase, async: true
 
   alias Minga.Test.Call
   alias MingaAgent.Config, as: AgentConfig
@@ -7,9 +7,13 @@ defmodule MingaAgent.Providers.NativeApplePrefixTest do
   alias MingaAgent.ModelResolver
   alias MingaAgent.Providers.Native
   alias MingaAgent.Session.Prefix
+  alias MingaAgent.Test.AppleHelpFixture
   alias MingaAgent.Test.ModelSelectionFixture
 
   @moduletag :tmp_dir
+  @moduletag :share_null_journal
+  @moduletag :share_artifact_runtime
+  @moduletag :share_builtin_tool_registry
 
   @rules "PROJECT RULE 3911"
 
@@ -146,7 +150,7 @@ defmodule MingaAgent.Providers.NativeApplePrefixTest do
         # One count covers every candidate, with the compact tool set and reserve a dispatch sends.
         assert_received {:counted, tools, 512, parts, candidates}
         refute_received {:counted, _tools, _reserve, _parts, _candidates}
-        assert Enum.sort(tools) == ~w(edit_file find grep read_file write_file)
+        assert Enum.sort(tools) == ~w(edit_file find grep minga_help read_file write_file)
 
         if text,
           do: assert({parts, candidates} == {3, [[0, 1], [0, 1, 2]]}),
@@ -155,6 +159,23 @@ defmodule MingaAgent.Providers.NativeApplePrefixTest do
         refute_received {:counted, _tools, _reserve, _parts, _candidates}
       end
     end
+  end
+
+  @tag share_builtin_tool_registry: false
+  test "Apple sends its six declarations and complete Help example with the full project instructions",
+       context do
+    measure = fn _messages, _tools, _reserve ->
+      {:ok, %{instructions: 1_000, transcript: 1_500, context: 4_096}}
+    end
+
+    {five, nil} = AppleHelpFixture.capture(context, counter(self()), measure, false)
+    {six, follow_up} = AppleHelpFixture.capture(context, counter(self()), measure, true)
+
+    assert five.instructions == six.instructions
+    assert follow_up.instructions =~ AppleHelpFixture.project_rules()
+
+    refute_received {:agent_event, _session,
+                     {:warning, "Apple Intelligence (On Device) is not sending" <> _}}
   end
 
   test "an Apple prefix that cannot fit its reserve refuses with Apple's counts", %{tmp_dir: dir} do

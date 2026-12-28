@@ -6,11 +6,16 @@ All notable changes to `minga_sdk` are documented here. The SDK is versioned sep
 
 | minga_sdk | Minga |
 |-----------|-------|
+| 0.2.2 | First rolling Minga build after [#6415](https://github.com/getminga/minga/pull/6415), which adds session-scoped access to installed Help for registered providers |
 | 0.2.1 | First rolling Minga build after [#5357](https://github.com/getminga/minga/pull/5357), which adds provider model lists and conversation forking |
 | 0.2.0 | First rolling Minga build after [#5353](https://github.com/getminga/minga/pull/5353), which adds extension agent providers |
 | 0.1.2 | First rolling Minga build after [#3819](https://github.com/getminga/minga/pull/3819), which adds the source-owned picker, prompt, and Git workflow APIs |
 | 0.1.1 | Minga builds with the extension notice API and optional extension support (#3764) |
 | 0.1.0 | `main` from getminga/minga#3756 (model routes with setup rows and plan usage) onward; the first rolling build after that merge and later |
+
+## 0.2.2
+
+- Registered agent providers can offer installed Minga Help through their own transport. Use `MingaAgent.Provider.Help.list_for_session/2` with the startup `:subscriber` and private `:help_binding` to list the permitted lookup. Call `MingaAgent.Provider.Help.call_for_session/5` from a transport worker with the active Minga request ID. Minga applies the conversation's tool and approval policy.
 
 ## 0.2.1
 

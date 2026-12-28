@@ -68,7 +68,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     :ok
   end
 
-  setup do
+  setup context do
     name = :"minga_server_e2e_#{System.unique_integer([:positive])}@127.0.0.1"
     {:ok, peer} = start_peer_node(name)
     on_exit(fn -> stop_peer_node(peer) end)
@@ -81,10 +81,19 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
 
     # Load the app, copy this VM's :minga config onto the peer, and point its
     # config dir at a temp location, all before starting the application.
-    :erpc.call(peer.node, Application, :load, [:minga])
+    case context[:help_build] do
+      nil ->
+        :ok = :erpc.call(peer.node, Application, :load, [:minga])
 
-    :ok =
-      :erpc.call(peer.node, Application, :put_all_env, [[minga: Application.get_all_env(:minga)]])
+      build ->
+        {:ok, spec} = :application.get_all_key(:minga)
+        spec = Keyword.put(spec, :vsn, String.to_charlist(build))
+        :ok = :erpc.call(peer.node, :application, :load, [{:application, :minga, spec}])
+    end
+
+    env = Application.get_all_env(:minga)
+    env = if context[:help_build], do: Keyword.put(env, :git_module, Minga.Git.System), else: env
+    :ok = :erpc.call(peer.node, Application, :put_all_env, [[minga: env]])
 
     :erpc.call(peer.node, System, :put_env, [
       [{"XDG_CONFIG_HOME", config_home}, {"XDG_DATA_HOME", Path.join(config_home, "data")}]
@@ -102,6 +111,82 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     {:ok, _started} = :erpc.call(peer.node, Application, :ensure_all_started, [:minga])
 
     %{server: peer.node}
+  end
+
+  @tag help_build: "0.1.0-worker-fixture"
+  test "a remote reviewer gets the executing worker's installed Help on its first request", %{
+    server: server,
+    help_build: build
+  } do
+    root = Minga.Test.TempDir.create!()
+    opts = MingaAgent.Test.HelpTransportFixture.session_options(self(), root)
+    tool_allowlist = MingaAgent.Subagent.AgentType.tool_allowlist(:reviewer)
+
+    opts =
+      Keyword.update!(opts, :provider_opts, &Keyword.put(&1, :tool_allowlist, tool_allowlist))
+
+    assert {:ok, info} =
+             :erpc.call(server, RemoteAPI, :start_remote_subagent, [
+               [
+                 repo_root: root,
+                 worktree?: false,
+                 child_id: "remote-help",
+                 task: "Learn a supported command",
+                 session_opts: opts
+               ]
+             ])
+
+    assert {:ok, _attachment} =
+             :erpc.call(server, RemoteAPI, :attach, [
+               info.session_id,
+               info.token,
+               self(),
+               [role: :driver]
+             ])
+
+    assert :ok =
+             :erpc.call(server, RemoteAPI, :send_prompt, [
+               info.session_id,
+               info.token,
+               self(),
+               "Learn a supported command"
+             ])
+
+    assert_receive {:child_help_schema, ^server, names}
+    assert Enum.count(names, &(&1 == "minga_help")) == 1
+    refute "write_file" in names
+    assert_receive {:child_help_answer, ^server, text}
+    assert text =~ "Remote worker, build #{build}. Current availability is unverified."
+    assert text =~ "```elixir\nuse Minga.Config"
+    refute text =~ Atom.to_string(server)
+    refute text =~ root
+  end
+
+  @tag help_build: "0.1.0-worker-fixture"
+  test "a regular remote conversation identifies the worker before and after reattaching", %{
+    server: server,
+    help_build: build
+  } do
+    root = Minga.Test.TempDir.create!()
+    opts = MingaAgent.Test.HelpTransportFixture.session_options(self(), root)
+
+    assert {:ok, %{session_id: id, token: token, pid: remote_session}} =
+             :erpc.call(server, RemoteAPI, :start_session, [opts])
+
+    for prompt <- ["Learn a supported command", "Look up the command again"] do
+      assert {:ok, %{role: :driver}} =
+               :erpc.call(server, RemoteAPI, :attach, [id, token, self(), [role: :driver]])
+
+      assert :ok = :erpc.call(server, RemoteAPI, :send_prompt, [id, token, self(), prompt])
+      assert_receive {:child_help_schema, ^server, names}
+      assert Enum.count(names, &(&1 == "minga_help")) == 1
+      assert_receive {:child_help_answer, ^server, text}
+      assert text =~ "Remote worker, build #{build}. Current availability is unverified."
+      refute text =~ Atom.to_string(server)
+      refute text =~ root
+      assert_receive {:agent_event, ^remote_session, :turn_completed}
+      assert :ok = :erpc.call(server, RemoteAPI, :detach, [id, token, self()])
+    end
   end
 
   test "headless server runs an agent session with no GUI attached (AC1)", %{server: server} do

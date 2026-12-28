@@ -634,7 +634,7 @@ defmodule MingaAgent.WorkingFolderTest do
   describe "runs_without_folder?/1" do
     test "only Minga's own tools known to stay away from the user's files run without a folder" do
       for name <-
-            ~w(ask_user todo_read todo_write describe_runtime describe_tools memory_read fetch_url) do
+            ~w(ask_user todo_read todo_write minga_help describe_runtime describe_tools memory_read fetch_url) do
         assert WorkingFolder.runs_without_folder?(%{name: name, source: :builtin})
         assert WorkingFolder.runs_without_folder?(%{name: name, source: {:bundle, :memory_tools}})
       end
@@ -648,7 +648,7 @@ defmodule MingaAgent.WorkingFolderTest do
     end
 
     test "everything else is refused: MCP bridges, config and extension tools, even under a listed name" do
-      for name <- ~w(list_mcp_tools call_mcp_tool my_config_tool ask_user fetch_url) do
+      for name <- ~w(list_mcp_tools call_mcp_tool my_config_tool ask_user fetch_url minga_help) do
         refute WorkingFolder.runs_without_folder?(%{name: name, source: :config})
         refute WorkingFolder.runs_without_folder?(%{name: name, source: {:extension, :anything}})
       end

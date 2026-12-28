@@ -128,7 +128,7 @@ impl Drop for FakeBeamServer {
     }
 }
 
-fn tools_for_mode(mode: &str) -> Vec<ToolDefinition> {
+fn tools_for_mode(mode: &str, instance_id: &str) -> Vec<ToolDefinition> {
     let mut tools = vec![
         ToolDefinition {
             name: "get_context".to_string(),
@@ -156,6 +156,13 @@ fn tools_for_mode(mode: &str) -> Vec<ToolDefinition> {
             input_schema: json!({"type":"object"}),
         },
     ];
+    if instance_id.starts_with("help-build-") {
+        tools.push(ToolDefinition {
+            name: "minga_help".to_string(),
+            description: "installed Help fixture".to_string(),
+            input_schema: json!({"type":"object"}),
+        });
+    }
     if mode == "sessions" {
         for (name, desc) in [
             ("start_session", "start"),
@@ -229,7 +236,7 @@ fn serve_beam_conn(
         "mode": mode,
         "platform": "headless",
         "workspace_root": workspace_root,
-        "tools": tools_for_mode(mode),
+        "tools": tools_for_mode(mode, instance_id),
     }))
     .unwrap();
     if write_frame(&mut stream, &hello_ok).is_err() {
@@ -254,7 +261,7 @@ fn serve_beam_conn(
             }
             Some("list_tools") => {
                 let resp = serde_json::to_vec(&json!({
-                    "version": 1, "id": req_id, "type": "tools_list", "ok": true, "tools": tools_for_mode(mode)
+                    "version": 1, "id": req_id, "type": "tools_list", "ok": true, "tools": tools_for_mode(mode, instance_id)
                 }))
                 .unwrap();
                 let _ = write_frame(&mut stream, &resp);
@@ -271,6 +278,15 @@ fn serve_beam_conn(
                     .unwrap();
                     let _ = write_frame(&mut stream, &resp);
                     return;
+                }
+                if tool_name == "minga_help" && !instance_id.starts_with("help-build-") {
+                    let resp = serde_json::to_vec(&json!({
+                        "version": 1, "id": req_id, "type": "tool_result", "ok": false,
+                        "tool": tool_name, "code": "unknown_tool", "message": "unknown tool"
+                    }))
+                    .unwrap();
+                    let _ = write_frame(&mut stream, &resp);
+                    continue;
                 }
                 if tool_name == "read_buffer"
                     && args.get("path").and_then(Value::as_str) == Some("missing.ex")
@@ -739,6 +755,106 @@ fn test_mcp_stdio_lifecycle_unattached_and_attached() {
     assert_eq!(r9["result"]["isError"], true);
     let err9 = decode_text_payload(&r9["result"]);
     assert_eq!(err9["code"], "not_found");
+}
+
+#[test]
+fn test_installed_help_follows_only_the_explicitly_selected_instance() {
+    let base = TempDir::new("mmcp-help");
+    let runtime = base.path().join("rt");
+    let _old = FakeBeamServer::start(&runtime, "older-host", "read_only", None);
+    let _a = FakeBeamServer::start(&runtime, "help-build-a", "read_only", None);
+    let b = FakeBeamServer::start(&runtime, "help-build-b", "sessions", None);
+
+    let server = Server::new(
+        Options {
+            select: SelectOptions {
+                runtime_dir: runtime.to_string_lossy().into_owned(),
+                working_dir: base.path().to_string_lossy().into_owned(),
+                ..SelectOptions::default()
+            },
+            strict: false,
+        },
+        sys::current_euid(),
+    );
+    server.init().unwrap();
+
+    let call = |id, name, args| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": args}});
+    let select = |id, instance| call(id, "select_instance", json!({"core_instance_id": instance}));
+    let help = |id| call(id, "minga_help", json!({"query": "Minga.Config.command/3"}));
+    let list = |id| json!({"jsonrpc": "2.0", "id": id, "method": "tools/list"});
+
+    let requests = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+               "params": {"protocolVersion": "2025-11-25"}}),
+        help(2),
+        select(3, "older-host"),
+        list(4),
+        help(5),
+        select(6, "help-build-a"),
+        list(7),
+        help(8),
+        select(9, "help-build-b"),
+        help(10),
+    ];
+    let mut output = Vec::new();
+    let input = requests
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    server.serve(Cursor::new(input), &mut output).unwrap();
+    let responses: Vec<Value> = String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+
+    assert_eq!(
+        decode_text_payload(&responses[1]["result"])["code"],
+        "instance_not_selected"
+    );
+    assert_eq!(
+        decode_text_payload(&responses[4]["result"])["code"],
+        "unknown_tool"
+    );
+    let tool_count = |index: usize| {
+        responses[index]["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|tool| tool["name"] == "minga_help")
+            .count()
+    };
+    assert_eq!(tool_count(3), 0);
+    assert_eq!(tool_count(6), 1);
+    assert_eq!(
+        responses[7]["result"]["structuredContent"]["instance"],
+        "help-build-a"
+    );
+    assert_eq!(
+        responses[9]["result"]["structuredContent"]["instance"],
+        "help-build-b"
+    );
+
+    b.stop_after_one.store(true, Ordering::SeqCst);
+    let input = format!("{}\n{}\n", help(11), help(12));
+    let mut output = Vec::new();
+    server.serve(Cursor::new(input), &mut output).unwrap();
+    let response: Vec<Value> = String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        decode_text_payload(&response[0]["result"])["code"],
+        "server_stopped"
+    );
+    assert_eq!(
+        decode_text_payload(&response[1]["result"])["code"],
+        "instance_not_selected"
+    );
+    server.close();
 }
 
 #[test]

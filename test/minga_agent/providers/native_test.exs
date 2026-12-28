@@ -784,6 +784,41 @@ defmodule MingaAgent.Providers.NativeTest do
       assert {:ok, %{is_streaming: false}} = Native.get_state(pid)
     end
 
+    test "a text-only route with an empty retained list sends no Help schema or hint", %{
+      tmp_dir: dir
+    } do
+      selection =
+        ModelSelectionFixture.selection(
+          display_name: "Text Only",
+          capabilities: %{tools: :unknown, images: false, streaming: true}
+        )
+
+      owner = self()
+
+      client = fn model, messages, options ->
+        send(owner, {:text_only_request, messages, options})
+        :ok = Minga.Test.SessionCase.admit_mock_request!(messages, options)
+
+        MingaAgent.Test.PrefixSessionCase.stream_response(model, [
+          ReqLLM.StreamChunk.text("finished"),
+          ReqLLM.StreamChunk.meta(%{finish_reason: :stop})
+        ])
+      end
+
+      {:ok, pid} =
+        start_scheduling_provider(
+          tmp_dir: dir,
+          model_selection: selection,
+          llm_client: client,
+          tool_allowlist: []
+        )
+
+      assert :ok = send_prompt(pid, "Write a short reply")
+      assert_receive {:text_only_request, [instructions | _], options}
+      assert Keyword.get(options, :tools, []) == []
+      refute Enum.map_join(instructions.content, "", & &1.text) =~ "minga_help"
+    end
+
     test "rejects image history when the exact route does not support images", %{tmp_dir: dir} do
       selection =
         ModelSelectionFixture.selection(

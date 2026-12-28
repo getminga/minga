@@ -12,10 +12,11 @@ defmodule MingaAgent.ProviderRegistry do
 
   defmodule Entry do
     @moduledoc "Runtime registry entry for one provider."
-    @enforce_keys [:spec, :enabled?]
+    @enforce_keys [:spec, :enabled?, :registration]
     defstruct [
       :spec,
       :enabled?,
+      :registration,
       status: %Status{availability: :unknown},
       models: [],
       models_reported?: false
@@ -24,6 +25,7 @@ defmodule MingaAgent.ProviderRegistry do
     @type t :: %__MODULE__{
             spec: Spec.t(),
             enabled?: boolean(),
+            registration: reference(),
             status: Status.t(),
             models: [MingaAgent.ProviderRegistry.model_entry()],
             models_reported?: boolean()
@@ -254,7 +256,13 @@ defmodule MingaAgent.ProviderRegistry do
     case can_register?(state.entries, spec) do
       :ok ->
         reporter = Reporter.issue(spec.id)
-        entry = %Entry{spec: spec, enabled?: true, status: Status.unknown()}
+
+        entry = %Entry{
+          spec: spec,
+          enabled?: true,
+          registration: make_ref(),
+          status: Status.unknown()
+        }
 
         next = %{
           state

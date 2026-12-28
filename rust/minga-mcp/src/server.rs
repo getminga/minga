@@ -26,6 +26,7 @@ const DEFAULT_MCP_PROTOCOL: &str = "2025-11-25";
 const SUPPORTED_MCP_PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 const KNOWN_MINGA_TOOLS: &[&str] = &[
+    "minga_help",
     "get_context",
     "read_buffer",
     "list_diagnostics",

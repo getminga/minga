@@ -19,7 +19,10 @@ defmodule MingaAgent.Subagent.AgentType do
   # Tools that start or control children. A child never gets them, so it cannot spawn children.
   @spawn_tools ~w(task task_wait task_inspect task_message task_stop)
 
-  @scout_tools ~w(read_file list_directory find grep fetch_output memory_read fetch_url definition references hover document_symbols workspace_symbols diagnostics)
+  @scout_tools [
+    Minga.Help.Lookup.name()
+    | ~w(read_file list_directory find grep fetch_output memory_read fetch_url definition references hover document_symbols workspace_symbols diagnostics)
+  ]
   @reviewer_tools @scout_tools ++ ~w(git_status git_diff git_log)
 
   @doc "Returns the bundled type names, default first."
