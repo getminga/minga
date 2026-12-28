@@ -962,7 +962,7 @@ defmodule MingaAgent.SessionManagerTest do
     }
 
     assert {:error, :not_found} = SessionManager.get_session(manager, session_id)
-    assert HandledObserver.await(manager, &(not Map.has_key?(&1.sessions, session_id)))
+    assert :ok = SessionManager.await_stopped(manager, session_id, Call.timeout())
 
     refute_received {:minga_event, :agent_session_restarted,
                      %SessionRestartedEvent{session_id: ^session_id}}

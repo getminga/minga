@@ -199,7 +199,7 @@ defmodule MingaEditor.CompletionDocumentSyncTest do
       assert_receive {:trace, ^editor, :receive,
                       {:lsp_response, ^ref, {:error, {:client_exited, :killed}}}}
 
-      assert editor_state(ctx).shell_runtime.state.modal == :none
+      assert ModalWorkflow.completion_generation(editor_state(ctx)) == 0
     after
       :ok = :sys.resume(SyncServer, Call.timeout())
       Process.demonitor(monitor, [:flush])
@@ -216,7 +216,7 @@ defmodule MingaEditor.CompletionDocumentSyncTest do
     send_keys_sync(ctx, "A.")
     editor = ctx.editor
     assert_receive {:trace, ^editor, :receive, {:lsp_response, _ref, {:error, :unknown_document}}}
-    assert editor_state(ctx).shell_runtime.state.modal == :none
+    assert ModalWorkflow.completion_generation(editor_state(ctx)) == 0
 
     assert [%{"method" => "textDocument/didOpen"}, %{"method" => "textDocument/didClose"}] =
              transcript(client, uri)
