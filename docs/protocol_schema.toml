@@ -181,7 +181,8 @@ version = "2.0.0"
 # protocol_version 137 (#6277) adds gui_picker_row_layout, gui_picker_label_style, and optional section 0x0B (picker_presentation) on gui_picker (0x77) so picker sources declare row column layout, label font style, and filter placeholder over the wire instead of frontends branching on title strings.
 # protocol_version 138 retires the unused git_status (6) value from structured_list_surface following #6057 and #6276.
 # protocol_version 139 (#5298) adds asset_put (0xBF, len32), asset_release (0xC0, len16), gui_inline_object_assets (0xC1, len16), and gui_inline_object_preview (0xC2, len16) for paced image asset transfer, release, binding inline objects to their stored image metadata, and keyboard-focused image preview popovers.
-protocol_version = 139
+# protocol_version 140 (#5299) adds gui_message_images (0xC3, len32) carrying inline image attachment spans and availability for sent transcript messages (surface 0) and queued messages (surface 1), and reserves singleton surface_id 195 on surface_action_payload (0x8A) for opening a sent or queued image by sha256.
+protocol_version = 140
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1376,6 +1377,16 @@ direction = "beam_to_frontend"
 consumers = ["swift", "rust"]
 skip = { go = "The Go TUI was removed in #5639; gui_inline_object_preview is a native GUI popover trigger" }
 framing = "len16"
+
+# Replace-per-surface image attachment spans and availability for sent transcript messages (surface 0) and queued messages (surface 1) (#5299).
+[[opcodes]]
+category = "gui_semantic"
+name = "gui_message_images"
+value = 0xC3
+direction = "beam_to_frontend"
+consumers = ["swift", "rust"]
+skip = { go = "The Go TUI was removed in #5639; gui_message_images is a native GUI image capsule payload" }
+framing = "len32"
 
 # Sub-opcodes inside gui_action (0x07).
 [[gui_actions]]
@@ -5053,6 +5064,33 @@ opcode = "gui_inline_object_preview"
 fields = [
   { name = "window_id", type = "u16" },
   { name = "object_id", type = "u32" },
+]
+
+[[structures]]
+name = "message_image"
+fields = [
+  { name = "start_byte", type = "u32" },
+  { name = "end_byte", type = "u32" },
+  { name = "label", type = "string16" },
+  { name = "filename", type = "string16" },
+  { name = "media_type", type = "string16" },
+  { name = "byte_size", type = "u32" },
+  { name = "sha256", type = "string16" },
+  { name = "available", type = "u8" },
+]
+
+[[structures]]
+name = "message_image_entry"
+fields = [
+  { name = "message_id", type = "u64" },
+  { name = "images", type = "counted_array", count_type = "u8", element = "message_image" },
+]
+
+[[command_fields]]
+opcode = "gui_message_images"
+fields = [
+  { name = "surface", type = "u8" },
+  { name = "entries", type = "counted_array", count_type = "u32", element = "message_image_entry" },
 ]
 
 [[command_fields]]

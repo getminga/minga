@@ -110,6 +110,7 @@ fn hand_golden(command: &Command) -> Option<GoldenValue> {
         Command::AssetRelease(m) => Some(golden::golden_asset_release(m)),
         Command::GuiInlineObjectAssets(m) => Some(golden::golden_gui_inline_object_assets(m)),
         Command::GuiInlineObjectPreview(m) => Some(golden::golden_gui_inline_object_preview(m)),
+        Command::GuiMessageImages(m) => Some(golden::golden_gui_message_images(m)),
     }
 }
 

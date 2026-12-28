@@ -286,7 +286,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
              {offer :: non_neg_integer(), target_visible? :: boolean()}}
           | {:surface_action, 0..5 | 7 | 128 | 129 | 130 | 131 | 192 | 193 | 194, pos_integer(),
              binary(), non_neg_integer()}
-          | {:surface_action_payload, 0..5 | 7 | 128..131 | 192 | 193 | 194, pos_integer(),
+          | {:surface_action_payload, 0..5 | 7 | 128..131 | 192 | 193 | 194 | 195, pos_integer(),
              binary(), non_neg_integer(), non_neg_integer(), binary()}
           | {:task_review_action, non_neg_integer(), pos_integer(), non_neg_integer(),
              {:press, non_neg_integer(), non_neg_integer()}
@@ -1046,7 +1046,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
         <<surface_id::8, offer::64, action_len::8, action_id::binary-size(action_len), row_id::64,
           aux_id::64, payload_len::16, payload::binary-size(payload_len)>>
       )
-      when surface_id in [192, 193, 194] and offer == 1 and action_len > 0 do
+      when surface_id in [192, 193, 194, 195] and offer == 1 and action_len > 0 do
     if valid_surface_action_payload?(surface_id, action_id, row_id, aux_id, payload) do
       {:ok, {:surface_action_payload, surface_id, offer, action_id, row_id, aux_id, payload}}
     else
@@ -1778,6 +1778,12 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
               "set_available_fonts"
             ],
        do: row_id == 0 and aux_id == 0
+
+  defp valid_surface_action_payload?(195, "open_image", _row_id, aux_id, payload),
+    do: aux_id in [0, 1] and Regex.match?(~r/\A[0-9a-f]{64}\z/, payload)
+
+  defp valid_surface_action_payload?(195, _action_id, _row_id, _aux_id, _payload),
+    do: false
 
   defp valid_surface_action_payload?(_surface_id, _action_id, _row_id, _aux_id, _payload),
     do: true

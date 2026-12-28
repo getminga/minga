@@ -106,6 +106,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       lifecycle_headline: "Agent unavailable",
       prompt_visible_rows: 0,
       resident_messages: messages,
+      message_images: extract_message_images(messages),
       resident_truncated?: truncated?,
       resident_version: resident_version,
       transcript_epoch: epoch
@@ -193,10 +194,57 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       input_focused: composer_focused?(ctx, panel),
       composer_hints: composer_hints(ctx, panel, stop_target != nil, continue_target != nil),
       resident_messages: resident_messages,
+      message_images: extract_message_images(resident_messages),
       resident_truncated?: resident_truncated?,
       resident_version: resident_version,
       transcript_epoch: transcript_epoch
     }
+  end
+
+  @spec extract_message_images([AgentChat.message()]) ::
+          [{pos_integer(), [AgentChat.message_image()]}]
+  defp extract_message_images(messages) do
+    for message <- messages,
+        {id, body} <- [unwrap_message(message)],
+        is_integer(id) and id > 0,
+        images = user_message_images(body),
+        images != [],
+        do: {id, images}
+  end
+
+  @spec unwrap_message(AgentChat.message()) :: {non_neg_integer(), AgentChat.message_body()}
+  defp unwrap_message({id, body, _presentation}) when is_integer(id), do: {id, body}
+  defp unwrap_message({id, body}) when is_integer(id), do: {id, body}
+  defp unwrap_message(body), do: {0, body}
+
+  @spec user_message_images(AgentChat.message_body()) :: [AgentChat.message_image()]
+  defp user_message_images({:user, _text, attachments}) when is_list(attachments),
+    do: to_render_images(attachments)
+
+  defp user_message_images({:user, _text, attachments, :sent_now}) when is_list(attachments),
+    do: to_render_images(attachments)
+
+  defp user_message_images(_body), do: []
+
+  @spec to_render_images([map()]) :: [AgentChat.message_image()]
+  defp to_render_images(attachments) do
+    for att <- attachments,
+        is_map(att),
+        is_binary(att[:label]),
+        is_binary(att[:media_type]) do
+      available? = Map.get(att, :available?, true) == true
+
+      %{
+        start_byte: Map.get(att, :start_byte, 0),
+        end_byte: Map.get(att, :end_byte, 0),
+        label: att.label,
+        filename: Path.basename(Map.get(att, :filename, "image")),
+        media_type: att.media_type,
+        byte_size: Map.get(att, :byte_size, Map.get(att, :size_kb, 0) * 1024),
+        sha256: if(available?, do: Map.get(att, :sha256, ""), else: ""),
+        available?: available?
+      }
+    end
   end
 
   @spec session_start(AgentChat.pane_label(), term(), pid() | nil) :: non_neg_integer() | nil

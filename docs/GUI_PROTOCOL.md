@@ -84,6 +84,7 @@ The BEAM-side encoder must use a documented length-prefixed envelope for all new
 | 0xC0 | asset_release | Releases a content-addressed binary asset from frontend caches when no live row references its `sha256` (`len16`, #5298). |
 | 0xC1 | gui_inline_object_assets | Binds inline objects in one `window_id` to their `sha256`, `media_type`, `byte_size`, and `filename` metadata (`len16`, #5298, #5299). |
 | 0xC2 | gui_inline_object_preview | Opens (`object_id > 0`, with keyboard focus) or dismisses (`object_id == 0`) an inline object preview popover (`len16`, #5298). |
+| 0xC3 | gui_message_images | Replaces inline image attachment spans and stored-copy availability for sent transcript messages (`surface = 0`) or queued messages (`surface = 1`) (`len32`, #5299). Outbound `open_image` uses `surface_action_payload` (`0x8A`) on singleton `surface_id = 195`, `offer = 1`, `row_id = message_id`, `aux_id = surface`, `payload = sha256`. |
 
 ### 0xA3 — gui_extension_runtime
 

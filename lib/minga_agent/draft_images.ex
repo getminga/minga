@@ -260,7 +260,12 @@ defmodule MingaAgent.DraftImages do
         [
           ContentPart.image(data, image.media_type, %{
             label: label(image),
-            filename: Path.basename(image.name)
+            filename: Path.basename(image.name),
+            number: image.number,
+            reference: image.reference,
+            sha256: image.sha256,
+            media_type: image.media_type,
+            byte_size: image.byte_size
           })
         ]
     end)

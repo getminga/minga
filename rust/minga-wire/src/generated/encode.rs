@@ -538,6 +538,22 @@ fn write_array_u32_hidden_row_range(out: &mut Vec<u8>, items: &[HiddenRowRange])
     Ok(())
 }
 
+fn write_array_u32_message_image_entry(out: &mut Vec<u8>, items: &[MessageImageEntry]) -> Result<(), TooLarge> {
+    match write_count_u32(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_message_image_entry(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn write_array_u32_picker_key(out: &mut Vec<u8>, items: &[PickerKey]) -> Result<(), TooLarge> {
     match write_count_u32(out, items.len()) {
         Ok(()) => {}
@@ -786,6 +802,22 @@ fn write_array_u8_key_hint(out: &mut Vec<u8>, items: &[KeyHint]) -> Result<(), T
     let mut index = 0;
     while index < items.len() {
         match encode_key_hint(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn write_array_u8_message_image(out: &mut Vec<u8>, items: &[MessageImage]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_message_image(&items[index], out) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
@@ -3242,6 +3274,41 @@ pub fn encode_inline_object_asset(value: &InlineObjectAsset, out: &mut Vec<u8>) 
     Ok(())
 }
 
+/// Encodes one `MessageImage`.
+pub fn encode_message_image(value: &MessageImage, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u32(out, value.start_byte);
+    write_u32(out, value.end_byte);
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.filename) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.media_type) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    write_u32(out, value.byte_size);
+    match write_string16(out, &value.sha256) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.available);
+    Ok(())
+}
+
+/// Encodes one `MessageImageEntry`.
+pub fn encode_message_image_entry(value: &MessageImageEntry, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u64(out, value.message_id);
+    match write_array_u8_message_image(out, &value.images) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
 /// Encodes one `GuiWindowContentHeader`.
 pub fn encode_gui_window_content_header(value: &GuiWindowContentHeader, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     write_u16(out, value.window_id);
@@ -4675,6 +4742,16 @@ pub fn encode_gui_inline_object_assets(value: &GuiInlineObjectAssets, out: &mut 
 pub fn encode_gui_inline_object_preview(value: &GuiInlineObjectPreview, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     write_u16(out, value.window_id);
     write_u32(out, value.object_id);
+    Ok(())
+}
+
+/// Encodes one `GuiMessageImages`.
+pub fn encode_gui_message_images(value: &GuiMessageImages, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.surface);
+    match write_array_u32_message_image_entry(out, &value.entries) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
     Ok(())
 }
 

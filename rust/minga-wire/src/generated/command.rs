@@ -155,6 +155,8 @@ pub enum Command {
     GuiInlineObjectAssets(messages::GuiInlineObjectAssets),
     /// `gui_inline_object_preview` (0xC2).
     GuiInlineObjectPreview(messages::GuiInlineObjectPreview),
+    /// `gui_message_images` (0xC3).
+    GuiMessageImages(messages::GuiMessageImages),
 }
 
 impl Command {
@@ -233,6 +235,7 @@ impl Command {
             Command::AssetRelease(_) => opcodes::ASSET_RELEASE,
             Command::GuiInlineObjectAssets(_) => opcodes::GUI_INLINE_OBJECT_ASSETS,
             Command::GuiInlineObjectPreview(_) => opcodes::GUI_INLINE_OBJECT_PREVIEW,
+            Command::GuiMessageImages(_) => opcodes::GUI_MESSAGE_IMAGES,
         }
     }
 
@@ -311,6 +314,7 @@ impl Command {
             Command::AssetRelease(_) => "asset_release",
             Command::GuiInlineObjectAssets(_) => "gui_inline_object_assets",
             Command::GuiInlineObjectPreview(_) => "gui_inline_object_preview",
+            Command::GuiMessageImages(_) => "gui_message_images",
         }
     }
 }
@@ -341,6 +345,7 @@ macro_rules! schema_text_bytes {
             $crate::Command::AssetPut(value) => value.sha256.len().saturating_add(value.media_type.len()).saturating_add(value.data.len()),
             $crate::Command::AssetRelease(value) => value.sha256.len(),
             $crate::Command::GuiInlineObjectAssets(value) => value.entries.iter().map(|entry| entry.sha256.len().saturating_add(entry.media_type.len()).saturating_add(entry.filename.len())).fold(0usize, usize::saturating_add),
+            $crate::Command::GuiMessageImages(value) => value.entries.iter().map(|entry| entry.images.iter().map(|entry| entry.label.len().saturating_add(entry.filename.len()).saturating_add(entry.media_type.len()).saturating_add(entry.sha256.len())).fold(0usize, usize::saturating_add)).fold(0usize, usize::saturating_add),
             _ => 0,
         }
     };
@@ -451,6 +456,7 @@ pub fn decode_command(packet: &[u8], offset: usize) -> Result<(Command, usize), 
         opcodes::ASSET_RELEASE => decode_asset_release_command(packet, offset, opcode),
         opcodes::GUI_INLINE_OBJECT_ASSETS => decode_gui_inline_object_assets_command(packet, offset, opcode),
         opcodes::GUI_INLINE_OBJECT_PREVIEW => decode_gui_inline_object_preview_command(packet, offset, opcode),
+        opcodes::GUI_MESSAGE_IMAGES => decode_gui_message_images_command(packet, offset, opcode),
         _ => Err(fail(opcode, offset, ErrorKind::UnknownOpcode)),
     }
 }
@@ -1563,6 +1569,22 @@ fn decode_gui_inline_object_preview_command(packet: &[u8], offset: usize, opcode
     }
 }
 
+/// Decodes the `gui_message_images` command whose opcode byte is at `offset` in `packet`.
+fn decode_gui_message_images_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Len32) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 5,
+    };
+    match decode::decode_gui_message_images(&mut body) {
+        Ok(message) => finish(Command::GuiMessageImages(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
 /// The offset where the command that starts at `offset` in `packet` ends. A custom-framed opcode is sized by its decoder or, until that lands, by its hand-written `size`.
 pub fn command_end(packet: &[u8], offset: usize) -> Result<usize, DecodeError> {
     let mut head = Cursor {
@@ -1966,6 +1988,17 @@ pub fn encode_command(command: &Command, out: &mut Vec<u8>) -> Result<(), Encode
                 return Err(too_large(opcode, out.len()));
             }
             if crate::codec::patch_len16(out, start + 1).is_err() {
+                return Err(too_large(opcode, out.len()));
+            }
+            Ok(())
+        }
+        Command::GuiMessageImages(message) => {
+            out.push(opcode);
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            if encode::encode_gui_message_images(message, out).is_err() {
+                return Err(too_large(opcode, out.len()));
+            }
+            if crate::codec::patch_len32(out, start + 1).is_err() {
                 return Err(too_large(opcode, out.len()));
             }
             Ok(())

@@ -122,6 +122,54 @@ defmodule MingaEditor.Agent.InlineObjectsTest do
     assert Enum.any?(menu.rows, fn {row, _action} -> row.label == "Remove image" end)
   end
 
+  test "surface_action_payload on surface 195 decodes valid open_image and rejects invalid sha256" do
+    op = Opcodes.gui_action_surface_action_payload()
+    action = "open_image"
+    sha = String.duplicate("a", 64)
+
+    valid =
+      <<195::8, 1::64, byte_size(action)::8, action::binary, 42::64, 0::64, byte_size(sha)::16,
+        sha::binary>>
+
+    assert {:ok, {:surface_action_payload, 195, 1, "open_image", 42, 0, ^sha}} =
+             MingaEditor.Frontend.Protocol.GUI.decode_gui_action(op, valid)
+
+    bad_sha =
+      <<195::8, 1::64, byte_size(action)::8, action::binary, 42::64, 0::64, 3::16, "bad">>
+
+    assert :error = MingaEditor.Frontend.Protocol.GUI.decode_gui_action(op, bad_sha)
+  end
+
+  test "open_message_image reports unavailable stored copy without crashing" do
+    sha = String.duplicate("c", 64)
+
+    att = %{
+      filename: "gone.png",
+      size_kb: 4,
+      label: "[Image 1]",
+      sha256: sha,
+      media_type: "image/png",
+      byte_size: 4096,
+      reference: nil,
+      start_byte: 0,
+      end_byte: 9,
+      available?: false
+    }
+
+    {state, _buffer} = state_with_marker(frontend: :gui)
+
+    projection =
+      Minga.Test.TranscriptFixture.projection([{:user, "[Image 1]", [att]}],
+        message_ids: [{10, nil}]
+      )
+
+    state = put_in(state.workspace.agent_ui.panel.transcript, projection)
+    updated = InlineObjects.open_message_image(state, 0, 10, sha)
+
+    assert updated.shell_runtime.state.notice.message ==
+             "Can't open Image 1: its stored copy is no longer available"
+  end
+
   defmodule ManagerSpy do
     use GenServer
 

@@ -53,15 +53,48 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilder do
          stopped,
          working
        ) do
+    pending = Enum.with_index(contents.pending, &row(&1, &2 + 1, send_now?(&1, working)))
+    removed = Enum.with_index(contents.removed, &row(&1, &2 + 1, false))
+
     %{
       model
       | summary: summary(length(contents.pending), stopped),
         removed_note: removed_note(contents.removed),
         selected_id: selected,
         hints: row_hints(model.focused?, queue, working),
-        pending: Enum.with_index(contents.pending, &row(&1, &2 + 1, send_now?(&1, working))),
-        removed: Enum.with_index(contents.removed, &row(&1, &2 + 1, false))
+        pending: pending,
+        removed: removed,
+        message_images:
+          extract_queue_images(contents.pending, pending) ++
+            extract_queue_images(contents.removed, removed)
     }
+  end
+
+  @spec extract_queue_images([QueuedInputSummary.t()], [Queue.row()]) ::
+          [{pos_integer(), [Minga.RenderModel.UI.AgentChat.message_image()]}]
+  defp extract_queue_images(entries, rows) do
+    for {%QueuedInputSummary{identity: {id, _rev}, images: [_ | _] = images}, %{preview: text}} <-
+          Enum.zip(entries, rows) do
+      located = QueuedInputSummary.locate_image_spans(images, text)
+
+      render_images =
+        Enum.map(located, fn img ->
+          available? = Map.get(img, :available?, true) == true
+
+          %{
+            start_byte: img.start_byte,
+            end_byte: img.end_byte,
+            label: img.label,
+            filename: Path.basename(img.filename),
+            media_type: img.media_type,
+            byte_size: img.byte_size,
+            sha256: if(available?, do: img.sha256, else: ""),
+            available?: available?
+          }
+        end)
+
+      {id, render_images}
+    end
   end
 
   @spec stopped?(Context.t()) :: boolean()

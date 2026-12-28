@@ -1878,6 +1878,34 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
+  @spec encode_message_image(map()) :: iodata()
+  def encode_message_image(model), do: encode_message_image(model, :message_image, [])
+
+  @spec encode_message_image(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_message_image(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:start_byte | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :start_byte)),
+      (fn value -> validate_uint!(command, [:end_byte | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :end_byte)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :label)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:filename | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :filename)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:media_type | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :media_type)),
+      (fn value -> validate_uint!(command, [:byte_size | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :byte_size)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:sha256 | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :sha256)),
+      (fn value -> validate_uint!(command, [:available | path], value, 255); <<value::8>> end).(Map.fetch!(model, :available)),
+    ]
+  end
+
+  @spec encode_message_image_entry(map()) :: iodata()
+  def encode_message_image_entry(model), do: encode_message_image_entry(model, :message_image_entry, [])
+
+  @spec encode_message_image_entry(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_message_image_entry(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:message_id | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :message_id)),
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:images | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_message_image(value, command, [index | [:images | path]]) end)] end).(Map.fetch!(model, :images)),
+    ]
+  end
+
   @spec encode_gui_window_content_header(map()) :: iodata()
   def encode_gui_window_content_header(model), do: encode_gui_window_content_header(model, :gui_window_content, [:header])
 
@@ -3412,6 +3440,17 @@ defmodule Minga.Protocol.Encode do
     [
       (fn value -> validate_uint!(command, [:window_id | path], value, 65535); <<value::16>> end).(Map.fetch!(model, :window_id)),
       (fn value -> validate_uint!(command, [:object_id | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :object_id)),
+    ]
+  end
+
+  @spec encode_gui_message_images(map()) :: iodata()
+  def encode_gui_message_images(model), do: encode_gui_message_images(model, :gui_message_images, [])
+
+  @spec encode_gui_message_images(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_message_images(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:surface | path], value, 255); <<value::8>> end).(Map.fetch!(model, :surface)),
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:entries | path], count, 4294967295); [<<count::32>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_message_image_entry(value, command, [index | [:entries | path]]) end)] end).(Map.fetch!(model, :entries)),
     ]
   end
 

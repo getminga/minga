@@ -5,7 +5,7 @@
 use crate::framing::Framing;
 
 /// The exact wire-contract version the frontend sends in `ready`. The BEAM admits only an exact match.
-pub const PROTOCOL_VERSION: u16 = 139;
+pub const PROTOCOL_VERSION: u16 = 140;
 
 /// `key_press`, frontend_to_beam.
 pub const KEY_PRESS: u8 = 0x01;
@@ -277,6 +277,8 @@ pub const ASSET_RELEASE: u8 = 0xC0;
 pub const GUI_INLINE_OBJECT_ASSETS: u8 = 0xC1;
 /// `gui_inline_object_preview`, beam_to_frontend.
 pub const GUI_INLINE_OBJECT_PREVIEW: u8 = 0xC2;
+/// `gui_message_images`, beam_to_frontend.
+pub const GUI_MESSAGE_IMAGES: u8 = 0xC3;
 
 /// The `toggle_panel` GUI action.
 pub const GUI_ACTION_TOGGLE_PANEL: u8 = 0x07;
@@ -450,7 +452,7 @@ pub const GUI_ACTION_ONBOARDING_RETRY_FAILED: u8 = 0xAF;
 pub const GUI_ACTION_ONBOARDING_OPEN_HOME: u8 = 0xB0;
 
 /// Every `beam_to_frontend` opcode, in numeric order. `minga-wire` consumes each one: `Command` has a variant for every entry.
-pub const BEAM_TO_FRONTEND: [u8; 72] = [
+pub const BEAM_TO_FRONTEND: [u8; 73] = [
     BEGIN_FRAME,
     COMMIT_FRAME,
     RENDERER_SHUTDOWN,
@@ -523,6 +525,7 @@ pub const BEAM_TO_FRONTEND: [u8; 72] = [
     ASSET_RELEASE,
     GUI_INLINE_OBJECT_ASSETS,
     GUI_INLINE_OBJECT_PREVIEW,
+    GUI_MESSAGE_IMAGES,
 ];
 
 /// The `beam_to_frontend` opcodes whose decoder is hand-written, in a module under `crate::hand`. The rest are decoded by generated code.
@@ -650,6 +653,7 @@ pub fn beam_to_frontend_name(opcode: u8) -> Option<&'static str> {
         ASSET_RELEASE => Some("asset_release"),
         GUI_INLINE_OBJECT_ASSETS => Some("gui_inline_object_assets"),
         GUI_INLINE_OBJECT_PREVIEW => Some("gui_inline_object_preview"),
+        GUI_MESSAGE_IMAGES => Some("gui_message_images"),
         _ => None,
     }
 }
@@ -729,6 +733,7 @@ pub fn framing_of(opcode: u8) -> Option<Framing> {
         ASSET_RELEASE => Some(Framing::Len16),
         GUI_INLINE_OBJECT_ASSETS => Some(Framing::Len16),
         GUI_INLINE_OBJECT_PREVIEW => Some(Framing::Len16),
+        GUI_MESSAGE_IMAGES => Some(Framing::Len32),
         _ => None,
     }
 }

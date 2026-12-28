@@ -82,7 +82,14 @@ defmodule MingaAgent.Session.ContinuationCodec do
                     :codex_responses_exact_prefix_v1,
                     :minga_origin,
                     :job_notice,
-                    :job_ids
+                    :job_ids,
+                    :label,
+                    :filename,
+                    :number,
+                    :reference,
+                    :sha256,
+                    :media_type,
+                    :byte_size
                   ],
                   &{Atom.to_string(&1), &1}
                 )
@@ -125,13 +132,66 @@ defmodule MingaAgent.Session.ContinuationCodec do
   def pending_input_references(%{"steering" => steering, "follow_up" => follow_up})
       when is_list(steering) and is_list(follow_up) do
     for queue <- [steering, follow_up],
-        [_id, _revision, _content, attachments | _source] <- queue,
-        {:ok, decoded} <- [DraftSnapshot.decode_attachments(attachments)],
-        {_, _, _, _, {:snapshot, %Reference{} = reference}} <- decoded,
+        [_id, _revision, content, attachments | _source] <- queue,
+        reference <-
+          attachment_references(attachments) ++ content_image_references(content),
         do: reference
   end
 
   def pending_input_references(_invalid), do: []
+
+  @spec attachment_references(term()) :: [Reference.t()]
+  defp attachment_references(attachments) do
+    case DraftSnapshot.decode_attachments(attachments) do
+      {:ok, decoded} ->
+        for {_, _, _, _, {:snapshot, %Reference{} = reference}} <- decoded, do: reference
+
+      _invalid ->
+        []
+    end
+  end
+
+  @spec content_image_references(term()) :: [Reference.t()]
+  defp content_image_references(parts) when is_list(parts) do
+    for %{"$" => "content_part", "metadata" => %{"$" => "map", "value" => entries}} <- parts,
+        [%{"$" => "atom", "value" => "reference"}, encoded_ref] <- entries,
+        {:ok, %Reference{} = reference} <- [decode_reference_term(encoded_ref)],
+        do: reference
+  end
+
+  defp content_image_references(_content), do: []
+
+  @spec encode_reference_term(Reference.t()) :: map()
+  defp encode_reference_term(%Reference{} = reference) do
+    %{
+      "$" => "reference",
+      "token" => reference.token,
+      "media_type" => reference.media_type,
+      "bytes" => reference.bytes,
+      "items" => reference.items,
+      "sha256" => reference.sha256
+    }
+  end
+
+  @spec decode_reference_term(term()) :: {:ok, Reference.t()} | {:error, term()}
+  defp decode_reference_term(%{
+         "$" => "reference",
+         "token" => token,
+         "media_type" => media_type,
+         "bytes" => bytes,
+         "items" => items,
+         "sha256" => sha256
+       }) do
+    Reference.new(
+      token: token,
+      media_type: media_type,
+      bytes: bytes,
+      items: items,
+      sha256: sha256
+    )
+  end
+
+  defp decode_reference_term(_other), do: {:error, :invalid_continuation_reference}
 
   @spec encode_queue_input(TurnExecution.queued_input()) :: list()
   defp encode_queue_input({id, revision, content, attachments, nil}),
@@ -821,6 +881,8 @@ defmodule MingaAgent.Session.ContinuationCodec do
   defp encode_term(value) when is_tuple(value),
     do: %{"$" => "tuple", "value" => value |> Tuple.to_list() |> Enum.map(&encode_term/1)}
 
+  defp encode_term(%Reference{} = reference), do: encode_reference_term(reference)
+
   defp encode_term(value) when is_map(value) do
     entries = Enum.map(value, fn {key, item} -> [encode_term(key), encode_term(item)] end)
     %{"$" => "map", "value" => entries}
@@ -930,6 +992,8 @@ defmodule MingaAgent.Session.ContinuationCodec do
   defp decode_term(%{"$" => "tuple", "value" => values}) when is_list(values) do
     with {:ok, items} <- decode_list(values, &decode_term/1), do: {:ok, List.to_tuple(items)}
   end
+
+  defp decode_term(%{"$" => "reference"} = value), do: decode_reference_term(value)
 
   defp decode_term(%{"$" => "map", "value" => entries}) when is_list(entries) do
     Enum.reduce_while(entries, {:ok, %{}}, fn
