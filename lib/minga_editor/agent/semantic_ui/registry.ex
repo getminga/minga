@@ -41,7 +41,7 @@ defmodule MingaEditor.Agent.SemanticUI.Registry do
           optional(:actions) => [Action.t() | map() | keyword()]
         }
 
-  @type state :: table()
+  @typep state :: %{table: table(), notify: atom() | pid()}
 
   @doc "Starts the semantic UI registry."
   @spec start_link(keyword()) :: GenServer.on_start()
@@ -235,7 +235,7 @@ defmodule MingaEditor.Agent.SemanticUI.Registry do
     table = Keyword.get(opts, :name, @table)
     notify = Keyword.get(opts, :notify, if(table == @table, do: @default_notify, else: false))
     create_owned_table(table)
-    :persistent_term.put({__MODULE__, table, :notify}, notify)
+    state = %{table: table, notify: notify}
 
     if table == @table do
       Minga.Events.subscribe(:extension_agent_contributions_started)
@@ -245,32 +245,32 @@ defmodule MingaEditor.Agent.SemanticUI.Registry do
       end)
 
       seed_bundled_sources(table)
-      seed_from_running_extensions(table)
+      seed_from_running_extensions(state)
     end
 
-    {:ok, table}
+    {:ok, state}
   end
 
   @impl true
   @spec handle_call(term(), GenServer.from(), state()) :: {:reply, term(), state()}
-  def handle_call({:register, source, attrs}, _from, table) do
-    {:reply, do_register(table, source, attrs), table}
+  def handle_call({:register, source, attrs}, _from, state) do
+    {:reply, do_register(state, source, attrs), state}
   end
 
-  def handle_call({:register_many, source, entries}, _from, table) do
-    {:reply, do_register_many(table, source, entries), table}
+  def handle_call({:register_many, source, entries}, _from, state) do
+    {:reply, do_register_many(state, source, entries), state}
   end
 
-  def handle_call({:publish, source, id, payload, actions}, _from, table) do
-    {:reply, update_owned(table, source, id, &Entry.publish(&1, payload, actions)), table}
+  def handle_call({:publish, source, id, payload, actions}, _from, state) do
+    {:reply, update_owned(state, source, id, &Entry.publish(&1, payload, actions)), state}
   end
 
-  def handle_call({:unregister, source, id}, _from, table) do
-    {:reply, do_unregister(table, source, id), table}
+  def handle_call({:unregister, source, id}, _from, state) do
+    {:reply, do_unregister(state, source, id), state}
   end
 
-  def handle_call({:unregister_source, source}, _from, table) do
-    {:reply, do_unregister_source(table, source), table}
+  def handle_call({:unregister_source, source}, _from, state) do
+    {:reply, do_unregister_source(state, source), state}
   end
 
   @impl true
@@ -278,26 +278,26 @@ defmodule MingaEditor.Agent.SemanticUI.Registry do
   def handle_info(
         {:minga_event, :extension_agent_contributions_started,
          %{source: source, manifest: %Manifest{} = manifest}},
-        table
+        state
       ) do
-    register_manifest_entries(table, source, manifest.agent_ui_metadata)
-    {:noreply, table}
+    register_manifest_entries(state, source, manifest.agent_ui_metadata)
+    {:noreply, state}
   end
 
-  def handle_info(_msg, table), do: {:noreply, table}
+  def handle_info(_msg, state), do: {:noreply, state}
 
   # Bundled status notes stay available for explicit registration and action-dispatch
   # tests, but are no longer seeded into every live conversation transcript.
   @spec seed_bundled_sources(table()) :: :ok
   defp seed_bundled_sources(_table), do: :ok
 
-  @spec seed_from_running_extensions(table()) :: :ok
-  defp seed_from_running_extensions(table) do
+  @spec seed_from_running_extensions(state()) :: :ok
+  defp seed_from_running_extensions(%{table: table} = state) do
     if Process.whereis(Minga.Extension.Registry) do
       Minga.Extension.Registry.all()
       |> Enum.filter(fn {_name, entry} -> entry.status == :running and entry.manifest != nil end)
       |> Enum.each(fn {name, entry} ->
-        register_manifest_entries(table, {:extension, name}, entry.manifest.agent_ui_metadata)
+        register_manifest_entries(state, {:extension, name}, entry.manifest.agent_ui_metadata)
       end)
     end
 
@@ -317,17 +317,17 @@ defmodule MingaEditor.Agent.SemanticUI.Registry do
     )
   end
 
-  @spec register_manifest_entries(table(), source(), [term()]) :: :ok
-  defp register_manifest_entries(_table, _source, []), do: :ok
+  @spec register_manifest_entries(state(), source(), [term()]) :: :ok
+  defp register_manifest_entries(_state, _source, []), do: :ok
 
-  defp register_manifest_entries(table, source, entries) when is_list(entries) do
-    case do_register_many(table, source, entries) do
+  defp register_manifest_entries(state, source, entries) when is_list(entries) do
+    case do_register_many(state, source, entries) do
       :ok -> :ok
       {:error, reason} -> log_manifest_entry_error(source, reason)
     end
   end
 
-  defp register_manifest_entries(_table, source, _entries),
+  defp register_manifest_entries(_state, source, _entries),
     do: log_manifest_entry_error(source, :invalid_agent_ui_metadata)
 
   @spec log_manifest_entry_error(source(), term()) :: :ok
@@ -338,38 +338,38 @@ defmodule MingaEditor.Agent.SemanticUI.Registry do
     )
   end
 
-  @spec do_register(table(), source(), register_attrs() | Entry.t() | keyword()) ::
+  @spec do_register(state(), source(), register_attrs() | Entry.t() | keyword()) ::
           :ok | {:error, term()}
-  defp do_register(table, source, attrs) do
+  defp do_register(%{table: table} = state, source, attrs) do
     with {:ok, entry} <- Entry.new(source, attrs),
          :ok <- reject_foreign_duplicate(table, source, entry.id) do
       :ets.insert(table, {entry.id, entry})
-      notify_changed(table)
+      notify_changed(state)
       :ok
     end
   end
 
-  @spec do_register_many(table(), source(), [register_attrs() | Entry.t() | keyword()]) ::
+  @spec do_register_many(state(), source(), [register_attrs() | Entry.t() | keyword()]) ::
           :ok | {:error, term()}
-  defp do_register_many(table, source, attrs_list) do
+  defp do_register_many(state, source, attrs_list) do
     case normalize_entries(source, attrs_list, []) do
-      {:ok, entries} -> insert_many(table, source, entries)
+      {:ok, entries} -> insert_many(state, source, entries)
       {:error, reason} -> {:error, reason}
     end
   end
 
-  @spec do_unregister(table(), source(), String.t()) :: :ok | {:error, term()}
-  defp do_unregister(table, source, id) do
+  @spec do_unregister(state(), source(), String.t()) :: :ok | {:error, term()}
+  defp do_unregister(%{table: table} = state, source, id) do
     case lookup(table, id) do
       nil -> :ok
-      %{source: ^source} -> delete_entry(table, id)
+      %{source: ^source} -> delete_entry(state, id)
       %{source: other} -> {:error, {:owned_by, other}}
     end
   end
 
-  @spec do_unregister_source(table(), source()) :: :ok
-  defp do_unregister_source(table, source) do
-    if remove_source_entries(table, source), do: notify_changed(table)
+  @spec do_unregister_source(state(), source()) :: :ok
+  defp do_unregister_source(%{table: table} = state, source) do
+    if remove_source_entries(table, source), do: notify_changed(state)
     :ok
   end
 
@@ -384,11 +384,11 @@ defmodule MingaEditor.Agent.SemanticUI.Registry do
     end
   end
 
-  @spec insert_many(table(), source(), [Entry.t()]) :: :ok | {:error, term()}
-  defp insert_many(table, source, entries) do
+  @spec insert_many(state(), source(), [Entry.t()]) :: :ok | {:error, term()}
+  defp insert_many(%{table: table} = state, source, entries) do
     with :ok <- reject_batch_duplicate_ids(entries) do
       case foreign_duplicate(table, source, entries) do
-        nil -> replace_source_entries(table, source, entries)
+        nil -> replace_source_entries(state, source, entries)
         {id, other} -> {:error, {:duplicate_agent_ui_id, id, other}}
       end
     end
@@ -406,11 +406,11 @@ defmodule MingaEditor.Agent.SemanticUI.Registry do
     end
   end
 
-  @spec replace_source_entries(table(), source(), [Entry.t()]) :: :ok
-  defp replace_source_entries(table, source, entries) do
+  @spec replace_source_entries(state(), source(), [Entry.t()]) :: :ok
+  defp replace_source_entries(%{table: table} = state, source, entries) do
     remove_source_entries(table, source)
     Enum.each(entries, &:ets.insert(table, {&1.id, &1}))
-    notify_changed(table)
+    notify_changed(state)
     :ok
   end
 
@@ -434,10 +434,10 @@ defmodule MingaEditor.Agent.SemanticUI.Registry do
     end
   end
 
-  @spec update_owned(table(), source(), String.t(), (Entry.t() ->
+  @spec update_owned(state(), source(), String.t(), (Entry.t() ->
                                                        {:ok, Entry.t()} | {:error, term()})) ::
           :ok | {:error, term()}
-  defp update_owned(table, source, id, fun) do
+  defp update_owned(%{table: table} = state, source, id, fun) do
     case lookup(table, id) do
       nil ->
         {:error, :not_found}
@@ -446,7 +446,7 @@ defmodule MingaEditor.Agent.SemanticUI.Registry do
         case fun.(entry) do
           {:ok, updated} ->
             :ets.insert(table, {id, updated})
-            notify_changed(table)
+            notify_changed(state)
             :ok
 
           {:error, reason} ->
@@ -553,10 +553,10 @@ defmodule MingaEditor.Agent.SemanticUI.Registry do
   @spec stable_message_id(Entry.t()) :: pos_integer()
   defp stable_message_id(%Entry{id: id}), do: :erlang.phash2({__MODULE__, id}, 0xFFFF_FFFE) + 1
 
-  @spec delete_entry(table(), String.t()) :: :ok
-  defp delete_entry(table, id) do
+  @spec delete_entry(state(), String.t()) :: :ok
+  defp delete_entry(%{table: table} = state, id) do
     :ets.delete(table, id)
-    notify_changed(table)
+    notify_changed(state)
     :ok
   end
 
@@ -592,9 +592,9 @@ defmodule MingaEditor.Agent.SemanticUI.Registry do
   @spec sort_entries([Entry.t()]) :: [Entry.t()]
   defp sort_entries(entries), do: Enum.sort_by(entries, &{&1.priority, &1.id})
 
-  @spec notify_changed(table()) :: :ok
-  defp notify_changed(table) do
-    case table_notify_target(table) do
+  @spec notify_changed(state()) :: :ok
+  defp notify_changed(%{table: table, notify: notify}) do
+    case notify do
       false ->
         :ok
 
@@ -609,14 +609,6 @@ defmodule MingaEditor.Agent.SemanticUI.Registry do
       name when is_atom(name) ->
         if Process.whereis(name), do: GenServer.cast(name, :render)
         :ok
-    end
-  end
-
-  @spec table_notify_target(table()) :: false | pid() | atom()
-  defp table_notify_target(table) do
-    case :persistent_term.get({__MODULE__, table, :notify}, :missing) do
-      :missing -> @default_notify
-      notify -> notify
     end
   end
 
