@@ -60,8 +60,8 @@ pub struct EmptyStateHome {
     pub composer_acknowledged_edit_seq: u32,
     /// Offer for file drops onto the Home composer. Zero when not offered.
     pub composer_image_offer: u64,
-    /// Captured Home image IDs and display filenames, in drop order.
-    pub composer_images: Vec<(u64, Vec<u8>)>,
+    /// Captured Home images in drop order.
+    pub composer_images: Vec<HomeComposerImage>,
     /// "Scratch" or project/folder name (v3).
     pub composer_target_label: Vec<u8>,
     /// Whether the composer targets Scratch (nonzero = true, v3).
@@ -79,6 +79,13 @@ pub struct EmptyStateHome {
     /// "Installing N extensions…" or "Installing…" (v3).
     pub installing_label: Vec<u8>,
     pub sections: Vec<EmptyStateSection>,
+}
+
+/// One captured image in the Home composer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HomeComposerImage {
+    pub id: u64,
+    pub name: Vec<u8>,
 }
 
 /// One section of the home.
@@ -495,7 +502,7 @@ fn decode_home_v3_reconciliation(cursor: &mut Cursor<'_>) -> Result<(u32, u32), 
     Ok((generation, acknowledged))
 }
 
-type HomeImageSection = (u64, Vec<(u64, Vec<u8>)>);
+type HomeImageSection = (u64, Vec<HomeComposerImage>);
 
 fn decode_home_image_section(cursor: &mut Cursor<'_>) -> Result<HomeImageSection, ErrorKind> {
     if cursor.remaining() == 0 {
@@ -514,10 +521,10 @@ fn decode_home_image_section(cursor: &mut Cursor<'_>) -> Result<HomeImageSection
     Ok((offer, images))
 }
 
-fn read_home_image(cursor: &mut Cursor<'_>) -> Result<(u64, Vec<u8>), ErrorKind> {
+fn read_home_image(cursor: &mut Cursor<'_>) -> Result<HomeComposerImage, ErrorKind> {
     let id = cursor.read_u64()?;
     let name = cursor.read_string8()?;
-    Ok((id, name))
+    Ok(HomeComposerImage { id, name })
 }
 
 #[allow(clippy::type_complexity)]

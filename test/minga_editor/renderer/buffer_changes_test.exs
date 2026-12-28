@@ -260,6 +260,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
                :git_clean_tree,
                :gui_config_state,
                :highlighting,
+               :home_composer_images,
                :home_edited_paths,
                :home_file_errors,
                :home_git_status_available?,

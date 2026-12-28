@@ -873,7 +873,7 @@ jobs:
         run: |
           tar -cf "$RUNNER_TEMP/elixir-test-build.tar" \
             deps _build/test/lib \
-            priv/minga-{mcp,parser,hook-runner,shell-output-reader,lsp-guard,run,atomic-save}
+            priv/minga-{mcp,parser,hook-runner,shell-output-reader,lsp-guard,run,atomic-save,read-file}
       - uses: actions/upload-artifact@v4
         with:
           name: elixir-test-build

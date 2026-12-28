@@ -438,10 +438,10 @@ pub unsafe extern "C" fn minga_chrome_snapshot_home_image(
     // SAFETY: forwarded from the caller.
     unsafe {
         read_into(snapshot, out, |c| {
-            let (id, name) = home(c)?.composer_images.get(index)?;
+            let image = home(c)?.composer_images.get(index)?;
             Some(MingaHomeImage {
-                id: *id,
-                name: bytes(name),
+                id: image.id,
+                name: bytes(&image.name),
             })
         })
     }
