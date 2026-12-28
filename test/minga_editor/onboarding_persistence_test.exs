@@ -4353,7 +4353,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
     writer = start_supervised!({Writer, name: nil, path: gui_file})
 
     st =
-      open_setup(persistence_state(),
+      OnboardingCommands.open(persistence_state(),
         origin: :first_run,
         config_path: cfg_file,
         gui_settings_path: gui_file,

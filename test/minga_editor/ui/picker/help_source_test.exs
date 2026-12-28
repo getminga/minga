@@ -3,8 +3,8 @@ defmodule MingaEditor.UI.Picker.HelpSourceTest do
   # The code-server test starts an isolated BEAM with its own application registry.
   use ExUnit.Case, async: false
 
+  alias Minga.Help.Reference
   alias MingaEditor.UI.Picker
-  alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.HelpSource
 
   defmodule UndocumentedHelpSample do
@@ -55,17 +55,17 @@ defmodule MingaEditor.UI.Picker.HelpSourceTest do
     end
 
     test "offers each supported arity once and distinguishes supported macros from general exports" do
-      context = %Context{
-        buffers: nil,
-        editing: nil,
-        search: nil,
-        viewport: nil,
-        picker_ui: %{},
-        capabilities: %{},
-        theme: nil
-      }
+      assert {:ok, reference} = Reference.load()
 
-      items = HelpSource.candidates(context)
+      exports = [
+        {Minga.Config, [bind: 4, bind: 5, register_command: 3]},
+        {Minga.API, [content: 0, content: 1, message: 1, cursor: 0]},
+        {MingaEditor.PickerUI, [open: 2]}
+      ]
+
+      items =
+        exports |> HelpSource.candidates_from_exports() |> HelpSource.include_reference(reference)
+
       picker = Picker.new(items)
 
       for {id, kind} <- [

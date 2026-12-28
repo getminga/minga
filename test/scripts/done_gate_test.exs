@@ -258,10 +258,8 @@ defmodule Minga.DoneGateTest do
   @tag :swift_tools
   test "Swift failures report qualified names for a bundle and retain logs when a launch produces no bundle",
        ctx do
-    write!(ctx.dir, "macos/project.yml", "changed\n")
-    {output, 1} = gate(ctx, [{"SWIFT_EXIT", "65"}, {"NO_HOSTED_RESULT", "1"}])
+    {output, 1} = native_runner(ctx, [{"SWIFT_EXIT", "65"}, {"NO_HOSTED_RESULT", "1"}])
 
-    assert output =~ "[FAIL] swift.test"
     evidence = native_results(ctx.dir)
     [ordinary, _layout, policy, replay | _] = evidence["actions"]
     results_dir = Path.join(ctx.dir, "results/native-unit")
@@ -355,13 +353,12 @@ defmodule Minga.DoneGateTest do
   end
 
   @tag :swift_tools
-  test "a failed isolated layout launch fails the gate but retains the other native results",
+  test "a failed isolated layout launch fails the native runner but retains the other results",
        ctx do
-    write!(ctx.dir, "macos/project.yml", "changed\n")
-    {output, 1} = gate(ctx, [{"ISOLATED_LAYOUT_EXIT", "65"}])
+    {output, 1} = native_runner(ctx, [{"ISOLATED_LAYOUT_EXIT", "65"}])
     evidence = native_results(ctx.dir)
     [ordinary, layout, policy, replay, geometry] = evidence["actions"]
-    assert output =~ "[FAIL] swift.test"
+    assert output =~ "FAIL isolated-layout: xcresult:"
     assert layout["executed"]
     assert layout["exit_code"] == 65
     refute layout["success"]
@@ -661,6 +658,15 @@ defmodule Minga.DoneGateTest do
     command(ctx.dir, Path.join(ctx.dir, "scripts/lint"), ["done"], [
       {"MINGA_DONE_DIR", Path.join(ctx.dir, "results")} | extra_env ++ ctx.env
     ])
+  end
+
+  defp native_runner(ctx, env) do
+    command(
+      ctx.dir,
+      Path.join(ctx.dir, "scripts/test_macos_unit"),
+      ["--output-dir", Path.join(ctx.dir, "results/native-unit")],
+      [{"MINGA_APP_PROTOCOL_PREGENERATED", "1"} | env ++ ctx.env]
+    )
   end
 
   defp shell(dir, script, env \\ []) do

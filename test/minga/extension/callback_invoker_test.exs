@@ -63,7 +63,7 @@ defmodule Minga.Extension.CallbackInvokerTest do
                admission
              )
 
-    refute_receive {:extension_callback_entered, :rejected}
+    refute_received {:extension_callback_entered, :rejected}
     assert CodeLease.active_leases(server: admission, source: source) == []
   end
 

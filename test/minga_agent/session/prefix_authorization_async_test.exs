@@ -265,7 +265,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
              Options.set(context.options_name, :agent_tool_permissions, %{"prefix_write" => :ask})
 
     session =
-      start_session(context,
+      start_live_session(context,
         tool_calls: [
           {"prefix_write", %{"path" => "effect.txt"}, "first-call"},
           {"prefix_write", %{"path" => "effect.txt"}, "prefix-call"}
@@ -278,6 +278,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
                     {:approval_pending,
                      %Public{target: %Target{tool_call_id: "first-call"} = first_target}}}
 
+    refute File.exists?(target(context))
     assert :ok = Session.respond_to_approval(session, first_target, :approve)
 
     assert_receive {:agent_event, ^session,
@@ -286,13 +287,19 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
 
     assert second_target.session_id == first_target.session_id
     assert second_target.request_id == first_target.request_id
+    assert File.read!(target(context)) == "written\n"
 
     assert {:error, :approval_not_found} =
              Session.respond_to_approval(session, first_target, :approve_session)
 
     assert Session.list_tool_trust(session) == %{}
     assert :ok = Session.respond_to_approval(session, second_target, :approve)
-    await_done(session)
+
+    assert [
+             %{tool_call_id: "first-call", metadata: %{is_error: false}},
+             %{tool_call_id: "prefix-call", metadata: %{is_error: false}}
+           ] = await_live_tool_results(session, "prefix_write")
+
     assert File.read!(target(context)) == "written\nwritten\n"
   end
 

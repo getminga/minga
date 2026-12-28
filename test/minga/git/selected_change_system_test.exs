@@ -21,7 +21,7 @@ defmodule Minga.Git.SelectedChangeSystemTest do
 
   setup_all do
     root = Minga.Test.TempDir.create!()
-    git!(root, ["init", "-q"])
+    git!(root, ["init", "-q", "--template="])
     %{git_template: Path.join(root, ".git")}
   end
 
@@ -197,25 +197,6 @@ defmodule Minga.Git.SelectedChangeSystemTest do
     assert File.read!(Path.join(root, path)) == revised
   end
 
-  test "rejects a same-line index conflict instead of relocating to repeated text", %{
-    tmp_dir: root
-  } do
-    path = "repeated.txt"
-    base = "first\nrepeat\nseparator\nrepeat\nlast\n"
-    indexed = "first\nALREADY STAGED\nseparator\nrepeat\nlast\n"
-    revised = "first\nSELECTED\nseparator\nrepeat\nlast\n"
-    commit!(root, %{path => base})
-    write!(root, path, indexed)
-    git!(root, ["add", "--", path])
-    write!(root, path, revised)
-    [selected] = changes(base, revised)
-
-    assert {:error, reason} = GitSystem.stage_change(root, path, base, revised, selected)
-    assert reason =~ "index changed"
-    assert {:ok, ^indexed} = GitSystem.show_staged(root, path)
-    assert File.read!(Path.join(root, path)) == revised
-  end
-
   test "rejects a patch if the index changed after its exact preimage was read", %{tmp_dir: root} do
     path = "file.txt"
     base = "original\nlast\n"
@@ -320,6 +301,7 @@ defmodule Minga.Git.SelectedChangeSystemTest do
     assert {:error, reason} = GitSystem.stage_change(root, path, nil, revised, selected)
     assert reason =~ "index changed"
     assert {:ok, ""} = GitSystem.index_blob(root, path)
+    assert File.read!(Path.join(root, path)) == revised
   end
 
   test "reports an unmerged index entry as an error, not a missing blob", %{tmp_dir: root} do

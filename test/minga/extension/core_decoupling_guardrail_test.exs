@@ -47,10 +47,15 @@ defmodule Minga.Extension.CoreDecouplingGuardrailTest do
         {previous, last}
       end
 
-    # The names above contain only ASCII identifier characters. Quoted names can supply
-    # those bytes through hex, Unicode, or identity escapes, or join them with a line continuation.
+    # Quoted names can spell ASCII identifiers through hex, Unicode, identity escapes, or line continuations.
+    # A short control escape like \n cannot supply an identifier byte.
     identifier_bytes = Enum.concat([?a..?z, ?A..?Z, ?0..?9, [?_]])
-    escapes = Enum.map(identifier_bytes, &<<?\\, &1>>)
+
+    escapes =
+      for byte <- identifier_bytes,
+          escape = <<?\\, byte>>,
+          byte in [?x, ?u] or Macro.unescape_string(escape) == <<byte>>,
+          do: escape
 
     direct =
       :binary.compile_pattern([

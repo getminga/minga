@@ -24,14 +24,16 @@ defmodule MingaEditor.Agent.ProjectMoveRestartRecoveryTest do
 
   @move_coordinator __MODULE__.Claims
   @journal __MODULE__.Journal
+  @live_buffers __MODULE__.LiveBuffers
 
   setup_all do
     start_supervised!({MoveCoordinator, name: @move_coordinator})
     start_move_journal!(@journal)
+    start_supervised!({Registry, keys: :unique, name: @live_buffers})
     :ok
   end
 
-  defp recovery_state(dir), do: portable_state(dir, @move_coordinator)
+  defp recovery_state(dir), do: portable_state(dir, @move_coordinator, @live_buffers)
 
   defp start_move_session(opts),
     do: start_session(Keyword.put_new(opts, :event_log_server, @journal))

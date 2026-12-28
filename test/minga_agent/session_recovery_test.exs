@@ -1,6 +1,5 @@
 defmodule MingaAgent.SessionRecoveryTest do
-  # Registers source-owned providers in the global ProviderRegistry for lease checks, so these tests run alone.
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   alias Minga.Extension.CodeLease
   alias Minga.Test.Call
@@ -817,23 +816,27 @@ defmodule MingaAgent.SessionRecoveryTest do
     test "linked startup notifications are handled once when #{notification_order}", %{} do
       order = unquote(notification_order)
       source = {:extension, linked_startup_source(order)}
-      provider_id = "linked-startup-#{order}-#{System.unique_integer([:positive])}"
+      provider_id = "linked-startup-#{order}"
+
+      registry =
+        Module.concat(__MODULE__, "ProviderRegistry#{System.unique_integer([:positive])}")
+
+      start_supervised!({ProviderRegistry, name: registry, events: nil})
 
       assert :ok =
-               ProviderRegistry.register(
+               ProviderRegistry.register(registry,
                  id: provider_id,
                  source: source,
                  module: CrashableProvider,
                  display_name: "Crashable Recovery Provider"
                )
 
-      on_exit(fn -> ProviderRegistry.unregister_source(source) end)
-
       {:ok, session} =
         Session.start_link(
           provider: CrashableProvider,
           provider_id: provider_id,
           provider_source: source,
+          provider_registry: registry,
           provider_opts: [test_pid: self()],
           provider_restart_backoff_base_ms: 30_000,
           provider_restart_backoff_max_ms: 30_000

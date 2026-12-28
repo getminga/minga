@@ -3786,25 +3786,22 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
         ]
       )
 
-    send(editor.editor, {:minga_input, {:gui_action, {:surface_action, 192, 1, "pick_model", 0}}})
-    await_picker_fetch(editor)
-    {:picker, %{picker_ui: pui}} = editor_state(editor).shell_runtime.state.modal
+    {:ok, selection} =
+      MingaAgent.ModelResolver.resolve("route_race:model-a",
+        backend_spec: MingaAgent.ProviderPacks.Native.spec(),
+        credential_snapshot: MingaAgent.Credentials.Snapshot.new(%{}, nil),
+        inference_routes: registry,
+        models: [],
+        providers: []
+      )
 
-    {idx_a, _id, _item} =
-      Enum.find(pui.activation_offer.items, fn {_idx, _id, item} ->
-        item.label == "Model A"
-      end)
-
-    send(
-      editor.editor,
-      {:minga_input,
-       {:gui_action, {:picker_item_activate, pui.activation_offer.generation, idx_a}}}
-    )
-
+    Call.replace_state(editor.editor, &HomeCommands.select_model(&1, selection))
     assert Launchpad.send_ready?(editor_state(editor))
 
-    start = hold_home_start(editor, "Contributed startup race draft")
-    assert is_binary(Conversations.focused_id(editor_state(editor)))
+    draft = "Contributed startup race draft"
+    start = hold_home_start(editor, draft)
+    conversation_id = Conversations.focused_id(editor_state(editor))
+    assert is_binary(conversation_id)
 
     {:ok, reporter_2} =
       MingaAgent.InferenceRouteRegistry.register(
@@ -3821,16 +3818,16 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     :ok =
       MingaAgent.InferenceRouteRegistry.report_status(registry, reporter_2, {:ready, "acct"})
 
-    release_home_start(start)
+    assert {:ok, _session_id, session} = release_home_start(start)
 
     wait_until(editor, fn st ->
-      MingaEditor.Agent.PromptBuffer.prompt_text(st.workspace.agent_ui) ==
-        "Contributed startup race draft" and
+      Conversations.focused_id(st) == conversation_id and
+        PromptBuffer.prompt_text(st.workspace.agent_ui) == draft and
         is_binary(st.shell_runtime.state.notice.message) and
         st.shell_runtime.state.notice.message =~ "Model A was removed"
     end)
 
-    refute_received {:fixture_route_request, _, _}
+    assert Session.get_provider(session) == nil
   end
 
   test "removing base-high while retaining base with thinking level high drops Home readiness and refuses startup",
