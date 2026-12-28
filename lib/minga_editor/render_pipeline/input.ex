@@ -7,7 +7,6 @@ defmodule MingaEditor.RenderPipeline.Input do
 
   alias Minga.Buffer
   alias Minga.Buffer.RenderSnapshot
-  alias MingaEditor.Extension.Sidebar
   alias MingaEditor.FocusTree
   alias MingaEditor.Layout
   alias MingaEditor.RenderPipeline.Intent
@@ -347,7 +346,6 @@ defmodule MingaEditor.RenderPipeline.Input do
       status_bar_fingerprint(input),
       input.workspace.editing.mode,
       input.workspace.editing.mode_state,
-      Enum.map(Sidebar.all(frame.sidebar_registry), &Sidebar.chrome_key/1),
       file_tree_chrome_key(input.workspace.file_tree),
       frame.terminal_viewport.rows,
       frame.terminal_viewport.cols,

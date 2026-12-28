@@ -465,13 +465,53 @@ defmodule Minga.Frontend.Adapter.GUI.StatusBarEncoderTest do
                assert_raise(EncodingError, fn -> StatusBarEncoder.encode(model, Caches.new()) end)
     end
 
-    test "always returns a command" do
-      model = %StatusBar{content_kind: :buffer, data: status_data()}
+    test "every wire section participates in unchanged detection, including equal-text offers" do
+      model = complete_status()
+      {command, caches} = StatusBarEncoder.encode(model, Caches.new())
+      prior = decode_sections(command)
+      assert {nil, ^caches} = StatusBarEncoder.encode(model, caches)
 
-      {cmd1, caches} = StatusBarEncoder.encode(model, Caches.new())
-      {cmd2, _caches} = StatusBarEncoder.encode(model, caches)
+      changes = [
+        {0x01, put_in(model.data.mode, :insert)},
+        {0x02, put_in(model.data.cursor.col, 4)},
+        {0x03, put_in(model.data.diagnostics.counts, {2, 0, 0, 0})},
+        {0x04, put_in(model.data.language.parser_status, :restarting)},
+        {0x05, put_in(model.data.git.diff_summary, {2, 2, 3})},
+        {0x06, put_in(model.data.file.icon_color, 0x11C4FD)},
+        {0x07, put_in(model.data.message, "saved")},
+        {0x08, put_in(model.data.recording, {true, "b"})},
+        {0x09, put_in(model.data.agent.active_tool_name, "diff")},
+        {0x0A, put_in(model.data.indent.size, 4)},
+        {0x0B, put_in(model.data.modeline_segments.left, [segment("new-task")])},
+        {0x0C, put_in(model.data.selection.size, 6)},
+        {0x0E, put_in(model.data.pending_keys, "dk")},
+        {0x0F, put_in(model.operation.id, 12)},
+        {0x10, put_in(model.review.generation, 43)},
+        {0x11, put_in(model.review.conflict_index, 2)},
+        {0x12, put_in(model.review.keep_mine_key, "Ctrl+B")},
+        {0x13, put_in(model.data.message_actions, [notice_action("new-action")])},
+        {0x14, put_in(model.data.needs_you_count, 3)}
+      ]
 
-      assert cmd1 == cmd2
+      assert Enum.sort(Map.keys(prior)) == Enum.map(changes, &elem(&1, 0))
+
+      for {section, updated} <- changes do
+        {command, next} = StatusBarEncoder.encode(updated, caches)
+        replacement = decode_sections(command)
+        refute replacement[section] == prior[section], "unchanged section #{section}"
+        assert Map.delete(replacement, section) == Map.delete(prior, section)
+        assert {nil, ^next} = StatusBarEncoder.encode(updated, next)
+      end
+    end
+
+    test "a full replacement clears optional sections that disappear" do
+      model = complete_status()
+      {_, caches} = StatusBarEncoder.encode(model, Caches.new())
+      bare = %StatusBar{content_kind: :buffer, data: status_data()}
+      {command, next} = StatusBarEncoder.encode(bare, caches)
+
+      assert Enum.sort(Map.keys(decode_sections(command))) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12]
+      assert {nil, ^next} = StatusBarEncoder.encode(bare, next)
     end
 
     test "Review carries complete Unicode source offers and disappears when no longer selected" do
@@ -524,6 +564,48 @@ defmodule Minga.Frontend.Adapter.GUI.StatusBarEncoderTest do
       refute Map.has_key?(decode_sections(read_only), 0x12)
     end
   end
+
+  defp complete_status do
+    %StatusBar{
+      content_kind: :buffer,
+      data: %{
+        status_data()
+        | modeline_segments: %{left: [segment("old-task")], right: []},
+          pending_keys: "dj",
+          message_actions: [notice_action("old-action")],
+          needs_you_count: 2
+      },
+      operation: %Operation{
+        id: 11,
+        kind: :git_commit,
+        status: :running,
+        message: "Working",
+        cancelable?: true
+      },
+      review: %Review{
+        path: "README.md",
+        freshness: :current,
+        generation: 42,
+        item_id: "unchanged-item",
+        conflict_index: 1,
+        keep_mine_key: "Ctrl+A",
+        use_agent_key: "Ctrl+Enter"
+      }
+    }
+  end
+
+  defp segment(task) do
+    %Segment{
+      id: :minga,
+      text: "Working",
+      fg: 1,
+      bg: 2,
+      target: {:toggle_agent_conversation, task}
+    }
+  end
+
+  defp notice_action(id),
+    do: %Minga.RenderModel.UI.EmptyList.Action{id: id, key: "SPC a ?", label: "ask Minga"}
 
   @spec operation_payload(Operation.t()) :: binary()
   defp operation_payload(operation) do

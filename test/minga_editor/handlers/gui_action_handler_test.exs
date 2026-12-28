@@ -23,10 +23,8 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
   alias MingaEditor.FileTree.Feature, as: FileTreeFeature
   alias MingaEditor.Sidebar.BuiltinSurfaces
   alias MingaEditor.Frontend.Capabilities
-  alias MingaEditor.Frontend.Emit.Context
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
-  alias MingaEditor.RenderModel.UI.SidebarsBuilder
   alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.Test.SidebarActionProbe
   alias MingaEditor.Shell.Runtime
@@ -666,9 +664,6 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     assert SidebarWorkflow.active_id(opened) == "file_tree"
     assert %{visible?: true, focused?: true} = Sidebar.get(table, "file_tree")
 
-    assert %{active_id: "file_tree", sidebars: [%{visible?: true, focused?: true}]} =
-             SidebarsBuilder.build(Context.from_editor_state(opened))
-
     focused =
       Sidebar.dispatch_action(
         table,
@@ -693,9 +688,6 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     refute FileTreeState.focused?(hidden_state)
     assert SidebarWorkflow.active_id(hidden) == nil
     assert %{visible?: false, focused?: false} = Sidebar.get(table, "file_tree")
-
-    assert %{active_id: "", sidebars: [%{visible?: false, focused?: false}]} =
-             SidebarsBuilder.build(Context.from_editor_state(hidden))
   end
 
   @tag :tmp_dir
