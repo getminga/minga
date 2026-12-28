@@ -31,6 +31,7 @@ defmodule MingaEditor.PickerUITest do
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.UI.Picker
   alias MingaEditor.UI.Picker.FileSource
+  alias MingaEditor.UI.Picker.HelpSource
   alias MingaEditor.UI.Picker.Item
   alias MingaEditor.UI.Picker.Source
   alias MingaEditor.VimState
@@ -865,6 +866,45 @@ defmodule MingaEditor.PickerUITest do
 
         refreshed
       end)
+    end
+
+    test "clicking either Help arity opens the same read-only reference page" do
+      items =
+        for id <- ["Minga.Config.command/3", "Minga.API.content/0", "Minga.API.content/1"] do
+          %Item{id: {:reference, id}, label: id}
+        end
+
+      state =
+        TestHelpers.base_state(content: "initial")
+        |> picker_state_for_source(HelpSource, items)
+
+      assert {:picker, %{picker_ui: %{picker: %{selected: 0}, activation_offer: offer}}} =
+               state.shell_runtime.state.modal
+
+      assert [
+               {_, 0, %Item{id: {:reference, "Minga.Config.command/3"}}},
+               {first, 1, %Item{id: {:reference, "Minga.API.content/0"}}},
+               {second, 2, %Item{id: {:reference, "Minga.API.content/1"}}}
+             ] = ActivationOffer.offered_items(offer)
+
+      assert first != second
+
+      pages =
+        for id <- [first, second] do
+          selected =
+            GuiActionHandler.dispatch(state, {:picker_item_activate, offer.generation, id})
+
+          assert selected.shell_runtime.state.modal == :none
+          assert %Buffers{active: help, help: help} = selected.workspace.buffers
+          on_exit(fn -> DynamicSupervisor.terminate_child(Minga.Buffer.Supervisor, help) end)
+          assert Minga.Buffer.read_only?(help)
+          Minga.Buffer.content(help)
+        end
+
+      assert [page, page] = pages
+      assert page =~ "# Minga.API.content/1"
+      assert page =~ "{:ok, text}"
+      assert page =~ "{:error, :no_buffer}"
     end
 
     test "command palette dispatch executes the exact nonselected command" do
