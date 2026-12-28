@@ -221,9 +221,14 @@ defmodule Minga.Test.Storyboard.Session do
 
     {conversation_opts, conversation_children} =
       cond do
-        opts[:new_task?] -> new_task_editor_opts()
-        opts[:native_models?] -> native_models_editor_opts()
-        true -> conversation_editor_opts(Keyword.get(opts, :conversation), root)
+        opts[:new_task?] ->
+          new_task_editor_opts()
+
+        opts[:native_models?] ->
+          native_models_editor_opts(Keyword.get(opts, :unavailable_model?, false))
+
+        true ->
+          conversation_editor_opts(Keyword.get(opts, :conversation), root)
       end
 
     editor_opts =
@@ -857,8 +862,8 @@ defmodule Minga.Test.Storyboard.Session do
   @spec held_native_editor_opts() :: {keyword(), [term()]}
   defp held_native_editor_opts, do: new_task_editor_opts()
 
-  @spec native_models_editor_opts() :: {keyword(), [term()]}
-  defp native_models_editor_opts do
+  @spec native_models_editor_opts(boolean()) :: {keyword(), [term()]}
+  defp native_models_editor_opts(unavailable_model? \\ false) do
     suffix = System.unique_integer([:positive])
     registry_id = make_ref()
     registry = :"storyboard_model_routes_#{suffix}"
@@ -866,6 +871,8 @@ defmodule Minga.Test.Storyboard.Session do
     ExUnit.Callbacks.start_supervised!(
       Supervisor.child_spec({MingaAgent.InferenceRouteRegistry, name: registry}, id: registry_id)
     )
+
+    if unavailable_model?, do: register_unavailable_model(registry)
 
     {opts, children} =
       native_fixture(
@@ -894,6 +901,27 @@ defmodule Minga.Test.Storyboard.Session do
       )
 
     {opts, [registry_id | children]}
+  end
+
+  @spec register_unavailable_model(atom()) :: :ok
+  defp register_unavailable_model(registry) do
+    alias MingaAgent.InferenceRouteRegistry
+    alias MingaAgent.Test.FixtureInferenceRoute
+
+    {:ok, _reporter} =
+      InferenceRouteRegistry.register(
+        registry,
+        [
+          source: {:extension, :storyboard},
+          id: "offline",
+          display_name: "Offline Route",
+          module: FixtureInferenceRoute
+        ],
+        config: [models: [FixtureInferenceRoute.model(display_name: "Offline Model")]]
+      )
+
+    [_entry] = InferenceRouteRegistry.refresh_availability(registry)
+    :ok
   end
 
   @spec storyboard_native_models() :: [map()]

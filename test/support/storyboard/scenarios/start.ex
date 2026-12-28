@@ -137,6 +137,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
           place: :outside,
           no_projects: true,
           native_models?: true,
+          unavailable_model?: true,
+          options: [agent_model: "anthropic:claude-sonnet-4-5"],
           home_overrides: [provider_status: :connected]
         ],
         recognize: fn model ->
@@ -146,14 +148,23 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
         click_reach: [{:gui_action, {:surface_action, 192, 1, "pick_model", 0}}],
         checks: [
           Check.new(
-            "Home model picker opens over ready Home state and lists grouped models",
+            "Home model picker marks the current model and badges only the unavailable route",
             fn model ->
               home = model.ui.empty_state
               assert home.provider_status == :connected
               assert home.installing_label == ""
               assert model.picker_title == "Models and connections"
-              assert Enum.any?(model.ui.picker.items, &(&1.label == "Claude Sonnet 4.5"))
-              assert Enum.any?(model.ui.picker.items, &(&1.label == "GPT-4o"))
+              rows = Map.new(model.ui.picker.items, &{&1.label, &1})
+
+              assert %{group: "Anthropic API", flags: 0x08, status: "", status_tone: :none} =
+                       rows["Claude Sonnet 4.5"]
+
+              assert %{group: "OpenAI API", status: "", status_tone: :none} = rows["GPT-4o"]
+
+              assert %{group: "Offline Route", status: "Unavailable", status_tone: :error} =
+                       rows["Offline Model"]
+
+              assert rows["Offline Model"].description =~ "Not signed in."
               assert_focus(model, :picker)
             end
           )

@@ -95,7 +95,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
              AgentModelSource.async_fetch(context(no_model, 1))
   end
 
-  test "an API route row shows a ready chip and leads with its route, price, and context" do
+  test "a current API model keeps its mark without a badge and shows its price and context" do
     selection =
       ModelSelectionFixture.selection(
         model_provider: "openai",
@@ -116,7 +116,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
     assert item.id == ModelSelection.id(selection)
     assert item.active
     assert item.annotation == "★ favorite"
-    assert item.status == ItemStatus.new(:ready, "Ready")
+    assert item.status == nil
 
     # The route is the row's group, so the description starts with the price. Only a capability the
     # model lacks is named; supported and unknown ones are not.
@@ -184,7 +184,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
     assert {:ok, opened} = land_fetch(opened, scheduler)
     assert [apple] = Enum.filter(picker_ui(opened).picker.items, &model_choice?/1)
     assert apple.label == "Apple Intelligence (On Device)"
-    assert apple.status == ItemStatus.new(:ready, "Ready")
+    assert apple.status == nil
     assert apple.group == "On device"
 
     assert apple.description ==
@@ -257,7 +257,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
       ctx = context(connection(session), 1)
       [api_row, codex_row | _connections] = AgentModelSource.candidates(ctx)
 
-      assert api_row.status == ItemStatus.new(:ready, "Ready")
+      assert api_row.status == nil
       assert codex_row.status == ItemStatus.new(:error, "Limit reached")
       assert codex_row.description =~ ~r/\A7d limit resets \w{3} \d{1,2}:\d{2} (AM|PM)/
 
@@ -271,6 +271,25 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
       [row | _connections] = AgentModelSource.candidates(context(connection(session), 1))
       assert row.status == ItemStatus.new(:error, "Limit reached")
       assert row.description =~ ~r/\Aplan limit ·/
+    end
+
+    test "an expired limit on a cached candidate does not badge the current model" do
+      [_api, codex] = connected_candidates()
+
+      limit = %UsageLimit{
+        service: "ChatGPT",
+        plan: "pro",
+        window_minutes: 10_080,
+        resets_at: ~U[2020-01-01 00:00:00Z]
+      }
+
+      cached = ModelCandidate.limited_by(%{codex | current: true}, limit)
+      session = start_supervised!({ModelPickerSession, [cached]})
+
+      assert [row] = model_items(context(connection(session), 1))
+      assert row.active
+      assert row.status == nil
+      refute row.description =~ "limit"
     end
 
     @tag :tmp_dir
@@ -313,7 +332,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
                InferenceRouteRegistry.usage_limit_observed(registry, codex.selection, limit)
              end, limit, ItemStatus.new(:error, "Limit reached")},
             {fn -> InferenceRouteRegistry.usage_limit_lifted(registry, codex.selection) end, nil,
-             ItemStatus.new(:ready, "Ready")}
+             nil}
           ] do
         assert {:ok, before, nil, old_token} = ModelDiscovery.await(session, nil, opts)
         assert ModelDiscovery.current?(session, old_token)
@@ -524,7 +543,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
       %{registry: registry}
     end
 
-    test "rows show route readiness as a chip and the remedy, thinking, and capabilities as detail",
+    test "only the unavailable route has a badge, and its description keeps the remedy",
          %{
            registry: registry
          } do
@@ -544,7 +563,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
       offline = Enum.find(items, &(&1.group == "Offline Route"))
 
       assert ready.label == "Fixture Model"
-      assert ready.status == ItemStatus.new(:checking, "Checking…")
+      assert ready.status == nil
 
       assert ready.description ==
                "fixture@example.com · checking plan usage · 200k ctx · thinking off · tools, images, streaming"
@@ -871,30 +890,35 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
                Minga.Command.Registry.lookup(Minga.Command.Registry, :agent_pick_model)
     end
 
-    test "an unchecked route says so in its chip and keeps its plan reset as detail", ctx do
-      rows = route_items(ctx.registry)
-      assert rows["Setup Fixture"].status == ItemStatus.new(:neutral, "Not checked")
-      refute rows["Setup Fixture"].description =~ "limit"
-
+    test "an unchecked route still badges known plan warnings and limit refusals until they clear",
+         ctx do
+      reporter = ctx.reporters[ctx.setup_id]
       resets_at = DateTime.add(DateTime.utc_now(), 3_600)
+      week = %{kind: "seven_day", utilization: 0.31, resets_at: nil, status: :allowed}
+      busy = %{kind: "five_hour", utilization: 0.82, resets_at: resets_at, status: :warning}
 
-      :ok =
-        InferenceRouteRegistry.report_usage(ctx.registry, ctx.reporters[ctx.setup_id], [
-          %{kind: "five_hour", utilization: 0.82, resets_at: resets_at, status: :warning},
-          %{kind: "seven_day", utilization: 0.31, resets_at: nil, status: :allowed}
-        ])
+      for {windows, badge} <- [
+            {[], nil},
+            {[busy, week], ItemStatus.new(:warn, "Near limit · 82%")},
+            {[%{busy | status: :rejected}, week], ItemStatus.new(:error, "Limit reached")},
+            {[], nil}
+          ] do
+        :ok = InferenceRouteRegistry.report_usage(ctx.registry, reporter, windows)
+        row = route_items(ctx.registry)["Setup Fixture"]
+        assert row.status == badge
+        assert row.description =~ "Not checked"
+        refute row.description =~ "7d"
 
-      row = route_items(ctx.registry)["Setup Fixture"]
-      assert row.status == ItemStatus.new(:neutral, "Not checked")
-      # A reset after midnight local time carries a weekday ("Sun 12:32 AM").
-      assert row.description =~
-               ~r/^5h limit resets (\w{3} )?\d{1,2}:\d{2} (AM|PM) · /
-
-      refute row.description =~ "7d"
-      refute row.description =~ "%"
+        if badge do
+          assert row.description =~
+                   ~r/^Not checked · 5h limit resets (\w{3} )?\d{1,2}:\d{2} (AM|PM) · /
+        else
+          refute row.description =~ "limit"
+        end
+      end
     end
 
-    test "model row chips show readiness and the busiest plan window by tone", ctx do
+    test "only near or reached plan limits get a badge", ctx do
       reporter = ctx.reporters[ctx.setup_id]
 
       {:ok, _reporter} =
@@ -918,11 +942,11 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
       end
 
       rows = route_items(ctx.registry)
-      assert rows["Setup Fixture"].status == ItemStatus.new(:checking, "Checking…")
+      assert rows["Setup Fixture"].status == nil
 
       assert rows["Setup Fixture"].description =~ ~r/^Claude Max · checking plan usage · 200k ctx/
 
-      assert rows["Metered Fixture"].status == ItemStatus.new(:ready, "Ready")
+      assert rows["Metered Fixture"].status == nil
       refute rows["Metered Fixture"].description =~ "plan usage"
       assert rows["Offline Setup"].status == ItemStatus.new(:error, "Unavailable")
 
@@ -930,20 +954,25 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
                ~r/^#{Regex.escape(FixtureInferenceRoute.remedy())} · 200k ctx/
 
       cases = [
-        {[window.(0.45, :allowed)], ItemStatus.new(:ready, "Ready · 45%")},
-        {[window.(0.79, :allowed)], ItemStatus.new(:ready, "Ready · 79%")},
-        {[window.(0.82, :warning)], ItemStatus.new(:warn, "Ready · 82%")},
-        {[window.(1.0, :warning)], ItemStatus.new(:error, "Limit reached")},
-        {[window.(0.6, :rejected)], ItemStatus.new(:error, "Limit reached")},
-        {[], ItemStatus.new(:ready, "Ready")}
+        {[window.(0.45, :allowed)], nil, "45% used"},
+        {[window.(0.79, :allowed)], nil, "79% used"},
+        {[window.(0.82, :warning)], ItemStatus.new(:warn, "Near limit · 82%"), nil},
+        {[window.(1.0, :warning)], ItemStatus.new(:error, "Limit reached"), nil},
+        {[window.(0.6, :rejected)], ItemStatus.new(:error, "Limit reached"), nil},
+        {[], nil, nil}
       ]
 
-      for {windows, chip} <- cases do
+      for {windows, badge, usage_detail} <- cases do
         :ok = InferenceRouteRegistry.report_usage(ctx.registry, reporter, windows)
         row = route_items(ctx.registry)["Setup Fixture"]
-        assert row.status == chip, "#{inspect(windows)} gave #{inspect(row.status)}"
-        # The chip is the only usage signal; the description keeps the account and the reset time.
-        refute row.description =~ "%"
+        assert row.status == badge, "#{inspect(windows)} gave #{inspect(row.status)}"
+
+        if usage_detail do
+          assert row.description =~ usage_detail
+        else
+          refute row.description =~ "%"
+        end
+
         refute row.description =~ "Ready"
         refute row.description =~ "subscription"
         assert row.description =~ ~r/^Claude Max/
@@ -965,15 +994,15 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
       week = %{kind: "seven_day", utilization: 0.31, resets_at: later, status: :allowed}
 
       cases = [
-        {[expired.(1.0, :rejected)], ItemStatus.new(:ready, "Ready")},
-        {[expired.(1.0, :warning)], ItemStatus.new(:ready, "Ready")},
-        {[expired.(1.0, :rejected), week], ItemStatus.new(:ready, "Ready · 31%")}
+        [expired.(1.0, :rejected)],
+        [expired.(1.0, :warning)],
+        [expired.(1.0, :rejected), week]
       ]
 
-      for {windows, chip} <- cases do
+      for windows <- cases do
         :ok = InferenceRouteRegistry.report_usage(ctx.registry, reporter, windows)
         row = route_items(ctx.registry)["Setup Fixture"]
-        assert row.status == chip, "#{inspect(windows)} gave #{inspect(row.status)}"
+        assert row.status == nil
         # The passed reset is never shown; a window still in force keeps its own reset.
         refute row.description =~ "5h"
         assert match?([_, _], windows) == (row.description =~ ~r/7d limit resets \w{3} /)
@@ -1004,16 +1033,15 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
       rows = route_items(ctx.registry)
 
       # Usage follows readiness; the metered and the unavailable routes have no plan to wait for.
-      assert rows["Setup Fixture"].status == ItemStatus.new(:checking, "Checking…")
+      assert rows["Setup Fixture"].status == nil
       assert rows["Setup Fixture"].description =~ ~r/^me · checking plan usage/
-      assert rows["Offline Setup"].status.tone != :checking
-      assert rows["Metered Fixture"].status.tone != :checking
+      refute rows["Offline Setup"].description =~ "checking plan usage"
       refute rows["Metered Fixture"].description =~ "checking"
 
       :ok = InferenceRouteRegistry.report_usage(ctx.registry, ctx.reporters[ctx.setup_id], [])
 
       rows = route_items(ctx.registry)
-      assert rows["Setup Fixture"].status == ItemStatus.new(:ready, "Ready")
+      assert rows["Setup Fixture"].status == nil
       refute rows["Setup Fixture"].description =~ "checking"
       refute rows["Setup Fixture"].description =~ "limit"
     end
@@ -1033,7 +1061,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
       setup_id = ctx.setup_id
       assert_receive {:fixture_availability_checked, ^setup_id, _worker}
       refute_received {:fixture_availability_checked, ^setup_id, _other_worker}
-      assert row_item(state, "Setup Fixture").status == ItemStatus.new(:checking, "Checking…")
+      assert row_item(state, "Setup Fixture").description =~ "checking plan usage"
 
       state =
         PickerUI.update_picker(state, fn ps ->
@@ -1063,8 +1091,9 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
       assert {:ok, state} = land_fetch(state, scheduler)
       refute_received {:fixture_availability_checked, _id, _caller}
 
-      assert row_item(state, "Setup Fixture").status == ItemStatus.new(:ready, "Ready · 45%")
-      assert row_item(state, "Setup Fixture").description =~ "fixture@example.com · 5h limit ·"
+      row = row_item(state, "Setup Fixture")
+      assert row.status == nil
+      assert row.description =~ "fixture@example.com · 5h limit · 45% used ·"
 
       assert picker_ui(state).picker.query == "fixture model"
       assert Picker.selected_id(picker_ui(state).picker) == selected
