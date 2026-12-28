@@ -67,10 +67,13 @@ defmodule MingaEditor.State.Picker do
         }
 
   @typedoc "Async disk preview state for built-in file-backed picker items."
+  @type file_preview_id :: String.t() | MingaEditor.UI.Picker.ProjectFileCandidate.t()
+
   @type file_preview ::
           nil
-          | {:pending, reference(), String.t()}
-          | {:resolved, String.t(), MingaEditor.Extension.Picker.Source.styled_lines() | nil}
+          | {:pending, reference(), file_preview_id()}
+          | {:resolved, file_preview_id(),
+             MingaEditor.Extension.Picker.Source.styled_lines() | nil}
 
   @type t :: %__MODULE__{
           picker: MingaEditor.UI.Picker.t() | nil,
@@ -673,8 +676,8 @@ defmodule MingaEditor.State.Picker do
       end
 
     {ps.source, ps.load_status, ps.query_generation, ps.acknowledged_query_edit_seq,
-     ps.activation_offer.generation, ps.activation_offer.list_revision, picker_key, preview_key,
-     ext_preview_key}
+     ps.activation_offer.generation, ps.activation_offer.list_revision,
+     ps.activation_offer.content_revision, picker_key, preview_key, ext_preview_key}
   end
 
   @doc "Records a user-visible failure for the current asynchronous fetch."

@@ -1625,6 +1625,9 @@ defmodule Minga.Buffer do
   @doc "Human-readable display name (file basename or buffer name)."
   @spec display_name(t()) :: String.t()
   defdelegate display_name(server), to: BufferProcess
+
+  @doc "Returns the fields `MingaEditor.StatusBar.Data` reads from a buffer in one GenServer round-trip."
+  @spec status_bar_snapshot(t()) :: map()
   defdelegate status_bar_snapshot(server), to: BufferProcess
 
   @doc "Whether the buffer has unsaved changes."

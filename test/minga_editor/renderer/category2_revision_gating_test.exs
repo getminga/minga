@@ -508,5 +508,304 @@ defmodule MingaEditor.Renderer.Category2RevisionGatingTest do
       assert facts.edited_paths == MapSet.new()
       assert facts.git_status_available? == false
     end
+
+    test "BufferLifecycle clears dirty state on undo-to-clean event and updates on file path rebind" do
+      pid = self()
+      state = TestHelpers.base_state(port_manager: nil)
+
+      local_file = fn path ->
+        expanded = Path.expand(path)
+
+        %{
+          key: expanded,
+          path: expanded,
+          visit: expanded,
+          basename: Path.basename(expanded),
+          root_paths: nil
+        }
+      end
+
+      lc =
+        state.buffer_lifecycle
+        |> BufferLifecycle.record_file_identity(pid, {:local, local_file.("/project/a.ex")})
+
+      state = %{state | buffer_lifecycle: lc}
+
+      dirty_event = %Minga.Events.BufferChangedEvent{
+        buffer: pid,
+        source: :user,
+        sequence: 1,
+        dirty?: true
+      }
+
+      {state, _effects} =
+        MingaEditor.Handlers.FileEventHandler.handle(
+          state,
+          {:minga_event, :buffer_changed, dirty_event}
+        )
+
+      assert BufferLifecycle.dirty_paths_rev(state.buffer_lifecycle) == 1
+
+      assert MapSet.member?(
+               BufferLifecycle.dirty_paths(state.buffer_lifecycle),
+               Path.expand("/project/a.ex")
+             )
+
+      # Rebinding the dirty buffer's local path replaces the old path and bumps dirty_paths_rev.
+      rebound =
+        BufferLifecycle.record_file_identity(
+          state.buffer_lifecycle,
+          pid,
+          {:local, local_file.("/project/b.ex")}
+        )
+
+      assert BufferLifecycle.dirty_paths_rev(rebound) == 2
+      refute MapSet.member?(BufferLifecycle.dirty_paths(rebound), Path.expand("/project/a.ex"))
+      assert MapSet.member?(BufferLifecycle.dirty_paths(rebound), Path.expand("/project/b.ex"))
+      state = %{state | buffer_lifecycle: rebound}
+
+      # Undoing back to clean clears dirty state and bumps dirty_paths_rev.
+      clean_event = %Minga.Events.BufferChangedEvent{
+        buffer: pid,
+        source: :user,
+        sequence: 2,
+        dirty?: false
+      }
+
+      {state, _effects} =
+        MingaEditor.Handlers.FileEventHandler.handle(
+          state,
+          {:minga_event, :buffer_changed, clean_event}
+        )
+
+      assert BufferLifecycle.dirty_paths_rev(state.buffer_lifecycle) == 3
+      assert BufferLifecycle.dirty_paths(state.buffer_lifecycle) == MapSet.new()
+    end
+  end
+
+  describe "blocker regression tests for dep_key completeness" do
+    test "FileTreeBuilder.dep_key/1 and FileTreeState.chrome_key/1 change on rename, equal-size expand/collapse, and same-count replace" do
+      alias Minga.Project.FileTree, as: ProjectTree
+      alias MingaEditor.RenderModel.UI.FileTreeBuilder
+      alias MingaEditor.State.FileTree, as: FileTreeState
+
+      entry = fn name, dir? ->
+        %{path: "/proj/#{name}", name: name, dir?: dir?, depth: 0, last_child?: false, guides: []}
+      end
+
+      ctx_for = fn ft ->
+        state = TestHelpers.base_state(port_manager: nil)
+        ws = %{state.workspace | file_tree: ft}
+        input = Input.from_editor_state(%{state | workspace: ws})
+        MingaEditor.Frontend.Emit.Context.from_input(input)
+      end
+
+      base_tree =
+        ProjectTree.new("/proj")
+        |> ProjectTree.put_entries([entry.("a", true), entry.("b.ex", false)])
+        |> Map.put(:expanded, MapSet.new(["/proj", "/proj/a"]))
+
+      ft0 = FileTreeState.open(%FileTreeState{}, base_tree, nil)
+      dk0 = FileTreeBuilder.dep_key(ctx_for.(ft0))
+      ck0 = FileTreeState.chrome_key(ft0)
+      {cmd0, caches0} = FileTreeEncoder.encode(FileTreeBuilder.build(ctx_for.(ft0)), Caches.new())
+      assert is_binary(cmd0)
+
+      # Rename with identical entry count and expanded size.
+      renamed_tree =
+        ProjectTree.put_entries(base_tree, [entry.("a", true), entry.("c.ex", false)])
+
+      ft1 = FileTreeState.replace_tree(ft0, renamed_tree)
+      dk1 = FileTreeBuilder.dep_key(ctx_for.(ft1))
+      ck1 = FileTreeState.chrome_key(ft1)
+      assert FileTreeState.content_revision(ft1) > FileTreeState.content_revision(ft0)
+      assert dk1 != dk0
+      assert ck1 != ck0
+      {cmd1, _caches1} = FileTreeEncoder.encode(FileTreeBuilder.build(ctx_for.(ft1)), caches0)
+      assert is_binary(cmd1)
+
+      # Equal-size expand + collapse swap.
+      swapped_expanded = %{renamed_tree | expanded: MapSet.new(["/proj", "/proj/other"])}
+      ft2 = FileTreeState.replace_tree(ft1, swapped_expanded)
+      assert FileTreeState.content_revision(ft2) > FileTreeState.content_revision(ft1)
+      assert FileTreeBuilder.dep_key(ctx_for.(ft2)) != dk1
+      assert FileTreeState.chrome_key(ft2) != ck1
+
+      # Same-count create + delete (replacing both entries).
+      replaced_entries =
+        ProjectTree.put_entries(swapped_expanded, [entry.("x", true), entry.("y.ex", false)])
+
+      ft3 = FileTreeState.replace_tree(ft2, replaced_entries)
+      assert FileTreeState.content_revision(ft3) > FileTreeState.content_revision(ft2)
+      assert FileTreeBuilder.dep_key(ctx_for.(ft3)) != FileTreeBuilder.dep_key(ctx_for.(ft2))
+      assert FileTreeState.chrome_key(ft3) != FileTreeState.chrome_key(ft2)
+    end
+
+    test "PickerBuilder.dep_key/1 invalidates on buffer preview version/highlight revision, theme.editor.fg, empty text, and in-place item updates" do
+      alias MingaEditor.RenderModel.UI.PickerBuilder
+      alias MingaEditor.State.Picker, as: PickerState
+      alias MingaEditor.State.Picker.ActivationOffer
+      alias MingaEditor.UI.Picker, as: UIPicker
+      alias MingaEditor.UI.Picker.Empty
+      alias MingaEditor.UI.Picker.Item
+
+      item_a = %Item{id: 0, label: "foo.ex", annotation: "1 line"}
+      item_a_updated = %Item{id: 0, label: "foo.ex", annotation: "2 lines"}
+
+      picker0 = %UIPicker{title: "Buffers", items: [item_a], filtered: [item_a], selected: 0}
+      offer0 = ActivationOffer.refresh(%ActivationOffer{generation: 1}, picker0, 1)
+      ps0 = %PickerState{picker: picker0, activation_offer: offer0}
+
+      make_ctx = fn ps, opts ->
+        state = TestHelpers.base_state(port_manager: nil)
+        shell = state.shell_runtime.state
+
+        shell =
+          TraditionalState.open_modal(
+            shell,
+            {:picker, %MingaEditor.State.ModalOverlay.Picker{picker_ui: ps}},
+            nil
+          )
+
+        state = %{state | shell_runtime: %{state.shell_runtime | state: shell}}
+        buf_pid = Keyword.get(opts, :buf_pid, self())
+        ws = %{state.workspace | buffers: %{state.workspace.buffers | list: [buf_pid]}}
+        state = %{state | workspace: ws}
+
+        state =
+          case Keyword.get(opts, :hl_rev) do
+            nil ->
+              state
+
+            rev ->
+              revs = Map.put(state.parser.highlighting.revisions, buf_pid, rev)
+              hl = %{state.parser.highlighting | revisions: revs}
+              %{state | parser: %{state.parser | highlighting: hl}}
+          end
+
+        input = Input.from_editor_state(state)
+
+        input =
+          case Keyword.get(opts, :editor_fg) do
+            nil ->
+              input
+
+            fg ->
+              frame = %{
+                input.intent.frame
+                | theme: %{
+                    input.intent.frame.theme
+                    | editor: %{input.intent.frame.theme.editor | fg: fg}
+                  }
+              }
+
+              %{input | intent: %{input.intent | frame: frame}}
+          end
+
+        input =
+          case Keyword.get(opts, :buf_ver) do
+            nil -> input
+            ver -> %{input | intent: %{input.intent | buffer_versions: %{buf_pid => ver}}}
+          end
+
+        MingaEditor.Frontend.Emit.Context.from_input(input)
+      end
+
+      ctx0 = make_ctx.(ps0, buf_ver: 1, hl_rev: 1)
+      dk0 = PickerBuilder.dep_key(ctx0)
+
+      # Buffer preview version change.
+      assert PickerBuilder.dep_key(make_ctx.(ps0, buf_ver: 2, hl_rev: 1)) != dk0
+      # Highlight revision change.
+      assert PickerBuilder.dep_key(make_ctx.(ps0, buf_ver: 1, hl_rev: 2)) != dk0
+      # Theme editor.fg change.
+      assert PickerBuilder.dep_key(make_ctx.(ps0, buf_ver: 1, hl_rev: 1, editor_fg: 0x112233)) !=
+               dk0
+
+      # In-place item metadata change keeps offer identity while invalidating dep_key and chrome_key.
+      picker1 = %{picker0 | items: [item_a_updated], filtered: [item_a_updated]}
+      offer1 = ActivationOffer.refresh(offer0, picker1, 1)
+      assert offer1.generation == offer0.generation
+      assert offer1.list_revision == offer0.list_revision
+      assert offer1.content_revision == offer0.content_revision + 1
+      ps1 = %{ps0 | picker: picker1, activation_offer: offer1}
+      assert PickerBuilder.dep_key(make_ctx.(ps1, buf_ver: 1, hl_rev: 1)) != dk0
+      assert PickerState.chrome_key(ps1) != PickerState.chrome_key(ps0)
+
+      # Empty-state text change while picker.empty stays non-nil.
+      e0 = %Empty{glyph: "?", title: "No matches", why: "reason A", rows: []}
+      e1 = %Empty{glyph: "?", title: "No matches", why: "reason B", rows: []}
+      ps_e0 = %{ps0 | picker: %{picker0 | empty: e0}}
+      ps_e1 = %{ps0 | picker: %{picker0 | empty: e1}}
+
+      assert PickerBuilder.dep_key(make_ctx.(ps_e0, [])) !=
+               PickerBuilder.dep_key(make_ctx.(ps_e1, []))
+    end
+
+    test "TasksDrawerBuilder.slice_dep_key/2 invalidates when conversation_scopes changes" do
+      alias MingaEditor.RenderModel.UI.TasksDrawerBuilder
+
+      base_slice = %{
+        tasks: %MingaEditor.Agent.Tasks{},
+        drawers: %MingaEditor.Shell.Traditional.Drawers{},
+        focused?: true,
+        covered_title: nil,
+        width: 80,
+        retryable_starts: MapSet.new(),
+        ticking?: false,
+        conversation_scopes: %{}
+      }
+
+      k0 = TasksDrawerBuilder.slice_dep_key(base_slice, 10)
+
+      scoped = %{
+        base_slice
+        | conversation_scopes: %{"t1" => {"t1", self(), nil, "/proj"}}
+      }
+
+      k1 = TasksDrawerBuilder.slice_dep_key(scoped, 10)
+      assert k1 != k0
+
+      rescoped = %{
+        base_slice
+        | conversation_scopes: %{"t1" => {"t1", self(), nil, "/other"}}
+      }
+
+      assert TasksDrawerBuilder.slice_dep_key(rescoped, 10) != k1
+    end
+
+    test "EmptyStateBuilder.dep_key/1 invalidates on recent_visits, project_visits, canonical_projects, and waiting" do
+      alias MingaEditor.RenderModel.UI.EmptyStateBuilder
+      alias MingaEditor.State.Launchpad
+
+      ctx_for = fn lp ->
+        state = TestHelpers.base_state(port_manager: nil)
+        active_id = state.workspace.windows.active
+        active_win = %{state.workspace.windows.map[active_id] | content: {:empty, :semantic}}
+
+        wins = %{
+          state.workspace.windows
+          | map: Map.put(state.workspace.windows.map, active_id, active_win)
+        }
+
+        ws = %{state.workspace | launchpad: lp, windows: wins}
+        input = Input.from_editor_state(%{state | workspace: ws})
+        MingaEditor.Frontend.Emit.Context.from_input(input)
+      end
+
+      lp0 = %Launchpad{root: "/proj", place: :project}
+      k0 = EmptyStateBuilder.dep_key(ctx_for.(lp0))
+
+      assert EmptyStateBuilder.dep_key(ctx_for.(%{lp0 | recent_visits: %{"/proj/a.ex" => 100}})) !=
+               k0
+
+      assert EmptyStateBuilder.dep_key(ctx_for.(%{lp0 | project_visits: %{"/proj" => 200}})) != k0
+
+      assert EmptyStateBuilder.dep_key(
+               ctx_for.(%{lp0 | canonical_projects: %{"/proj" => "/real/proj"}})
+             ) != k0
+
+      assert EmptyStateBuilder.dep_key(ctx_for.(%{lp0 | waiting: MapSet.new(["/proj"])})) != k0
+    end
   end
 end

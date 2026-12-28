@@ -95,8 +95,7 @@ defmodule MingaEditor.RenderModel.UI.FileTreeBuilder do
           file_tree.admitted_git_status_version,
           editing_key,
           ctx.intent.frame.theme.name,
-          length(tree.entries),
-          MapSet.size(tree.expanded)
+          FileTreeState.content_revision(file_tree)
         }
 
         selection = {gen, selected_id, focused?}

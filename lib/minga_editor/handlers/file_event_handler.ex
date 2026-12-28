@@ -386,7 +386,17 @@ defmodule MingaEditor.Handlers.FileEventHandler do
   @spec handle_buffer_changed(EditorState.t(), Minga.Events.BufferChangedEvent.t()) ::
           {EditorState.t(), [file_effect()]}
   defp handle_buffer_changed(state, %Minga.Events.BufferChangedEvent{buffer: buffer} = event) do
-    state = mark_buffer_dirty_from_identity(state, buffer)
+    state =
+      if event.dirty? == false do
+        %{
+          state
+          | buffer_lifecycle:
+              MingaEditor.State.BufferLifecycle.mark_clean(state.buffer_lifecycle, buffer)
+        }
+      else
+        mark_buffer_dirty_from_identity(state, buffer)
+      end
+
     state = GuiSearchWorkflow.buffer_changed(state, event)
     state = MingaEditor.Agent.DraftWorkflow.edited(state, buffer)
 

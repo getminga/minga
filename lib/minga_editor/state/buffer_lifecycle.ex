@@ -186,10 +186,21 @@ defmodule MingaEditor.State.BufferLifecycle do
   def list_virtual_buffers(%__MODULE__{virtual_buffers: vb}, source),
     do: VirtualBuffers.list_for_source(vb, source)
 
-  @doc "Records the identity prepared by the buffer registration workflow."
+  @doc "Records the identity prepared by the buffer registration workflow, keeping dirty path tracking aligned on path rebinds."
   @spec record_file_identity(t(), pid(), FileIdentities.source() | nil) :: t()
-  def record_file_identity(%__MODULE__{} = lifecycle, pid, source),
-    do: %{lifecycle | file_identities: FileIdentities.put(lifecycle.file_identities, pid, source)}
+  def record_file_identity(%__MODULE__{} = lifecycle, pid, source) do
+    identities = FileIdentities.put(lifecycle.file_identities, pid, source)
+    updated = %{lifecycle | file_identities: identities}
+
+    if Map.has_key?(updated.dirty_by_pid, pid) do
+      case FileIdentities.local_paths(identities, pid) do
+        [path | _] -> mark_dirty(updated, pid, path)
+        [] -> mark_clean(updated, pid)
+      end
+    else
+      updated
+    end
+  end
 
   @doc "Maximum number of closed or stepped-aside cursor locations retained in memory."
   @spec max_recent_cursors() :: pos_integer()

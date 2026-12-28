@@ -108,7 +108,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
           width: width,
           retryable_starts: retryable_starts,
           ticking?: ticking?
-        },
+        } = slice,
         second_bucket
       ) do
     {
@@ -118,6 +118,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
       width,
       retryable_starts,
       if(ticking?, do: second_bucket, else: nil),
+      Map.get(slice, :conversation_scopes),
       drawers,
       tasks
     }

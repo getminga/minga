@@ -81,6 +81,7 @@ defmodule MingaEditor.State.FileTree do
           git_status_version: non_neg_integer(),
           admitted_git_status_version: non_neg_integer() | nil,
           presentation_generation: non_neg_integer(),
+          content_revision: non_neg_integer(),
           empty_selected: non_neg_integer()
         }
 
@@ -101,6 +102,7 @@ defmodule MingaEditor.State.FileTree do
             git_status_version: 0,
             admitted_git_status_version: nil,
             presentation_generation: 0,
+            content_revision: 0,
             empty_selected: 0
 
   @doc "The next step an empty folder has preselected."
@@ -244,7 +246,8 @@ defmodule MingaEditor.State.FileTree do
         watchers: watchers,
         git_watch_ref: make_ref(),
         admitted_git_status_version: nil,
-        presentation_generation: presentation_generation
+        presentation_generation: presentation_generation,
+        content_revision: next_content_revision(ft, tree)
     }
   end
 
@@ -264,7 +267,8 @@ defmodule MingaEditor.State.FileTree do
       | content: content,
         interaction: :browse,
         refresh: Refresh.prepare_scan(ft.refresh, opts),
-        filter_request: nil
+        filter_request: nil,
+        content_revision: next_content_revision(ft, tree)
     }
   end
 
@@ -277,14 +281,24 @@ defmodule MingaEditor.State.FileTree do
   @spec replace_layout(t(), FileTree.t()) :: {:unchanged | :retargeted, t()}
   def replace_layout(%__MODULE__{} = ft, %FileTree{} = tree) do
     content = content_for_tree(tree)
+    content_revision = next_content_revision(ft, tree)
 
     case tree(ft) do
       %FileTree{expanded: expanded} when expanded == tree.expanded ->
-        {:unchanged, %{ft | content: content, tree_width: tree.width}}
+        {:unchanged,
+         %{ft | content: content, tree_width: tree.width, content_revision: content_revision}}
 
       _changed ->
         watchers = Watchers.retarget(ft.watchers, current_tree_roots(ft), tree)
-        {:retargeted, %{ft | content: content, tree_width: tree.width, watchers: watchers}}
+
+        {:retargeted,
+         %{
+           ft
+           | content: content,
+             tree_width: tree.width,
+             watchers: watchers,
+             content_revision: content_revision
+         }}
     end
   end
 
@@ -311,7 +325,8 @@ defmodule MingaEditor.State.FileTree do
         filter_request: nil,
         watchers: watchers,
         git_watch_ref: git_watch_ref_for_root(ft, tree.root),
-        presentation_generation: presentation_generation
+        presentation_generation: presentation_generation,
+        content_revision: next_content_revision(ft, tree)
     }
   end
 
@@ -960,7 +975,14 @@ defmodule MingaEditor.State.FileTree do
         if Path.expand(tree.root) == Path.expand(root) and tree.filter == filter do
           tree = FileTree.put_entries(tree, entries)
           watchers = Watchers.retarget(ft.watchers, [tree.root], tree)
-          {:accepted, %{ft | content: content_for_tree(tree), watchers: watchers}}
+
+          {:accepted,
+           %{
+             ft
+             | content: content_for_tree(tree),
+               watchers: watchers,
+               content_revision: next_content_revision(ft, tree)
+           }}
         else
           {:stale, ft}
         end
@@ -990,7 +1012,14 @@ defmodule MingaEditor.State.FileTree do
 
           content = cache_result_content(tree, snapshot)
           watchers = Watchers.retarget(ft.watchers, [tree.root], tree)
-          {:accepted, %{ft | content: content, watchers: watchers}}
+
+          {:accepted,
+           %{
+             ft
+             | content: content,
+               watchers: watchers,
+               content_revision: next_content_revision(ft, tree)
+           }}
         else
           {:stale, ft}
         end
@@ -1069,7 +1098,12 @@ defmodule MingaEditor.State.FileTree do
         :closed -> content_for_tree(tree)
       end
 
-    %{ft | content: content, tree_width: tree.width}
+    %{
+      ft
+      | content: content,
+        tree_width: tree.width,
+        content_revision: next_content_revision(ft, tree)
+    }
   end
 
   @spec classify_tree(FileTree.t()) :: status()
@@ -1116,21 +1150,35 @@ defmodule MingaEditor.State.FileTree do
 
   defp git_watch_ref_for_root(%__MODULE__{}, _root), do: make_ref()
 
+  @doc "Returns the monotonic revision counter bumped whenever tree entries, expansion, or git status change."
+  @spec content_revision(t()) :: non_neg_integer()
+  def content_revision(%__MODULE__{content_revision: rev}), do: rev
+
+  @spec next_content_revision(t(), FileTree.t()) :: non_neg_integer()
+  defp next_content_revision(%__MODULE__{content_revision: rev} = ft, %FileTree{} = next_tree) do
+    case tree(ft) do
+      %FileTree{
+        root: root,
+        entries: entries,
+        expanded: expanded,
+        git_status: git_status
+      }
+      when root === next_tree.root and entries === next_tree.entries and
+             expanded === next_tree.expanded and git_status === next_tree.git_status ->
+        rev
+
+      _changed ->
+        rev + 1
+    end
+  end
+
   @doc "Returns a compact revision key for `FileTree` chrome and dedup comparisons without hashing row lists."
   @spec chrome_key(t()) :: tuple()
   def chrome_key(%__MODULE__{} = ft) do
     tree_key =
       case tree(ft) do
-        %FileTree{
-          root: root,
-          width: width,
-          cursor: cursor,
-          entries: entries,
-          expanded: expanded,
-          git_status: git_status
-        } ->
-          {root, width, cursor, is_list(entries) && length(entries), MapSet.size(expanded),
-           map_size(git_status)}
+        %FileTree{root: root, width: width, cursor: cursor} ->
+          {root, width, cursor, ft.content_revision}
 
         nil ->
           nil
@@ -1146,7 +1194,8 @@ defmodule MingaEditor.State.FileTree do
       end
 
     {status(ft), ft.project_root, ft.visibility, interaction_key, ft.presentation_generation,
-     ft.git_status_version, ft.admitted_git_status_version, ft.empty_selected, tree_key}
+     ft.content_revision, ft.git_status_version, ft.admitted_git_status_version,
+     ft.empty_selected, tree_key}
   end
 
   @spec format_error_reason(term()) :: String.t()

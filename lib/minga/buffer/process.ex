@@ -8948,6 +8948,7 @@ defmodule Minga.Buffer.Process do
          source: source,
          version: BufState.version(state),
          sequence: sequence,
+         dirty?: BufState.dirty?(state),
          old_last_text_line: old_last,
          new_last_text_line: new_last
        }}

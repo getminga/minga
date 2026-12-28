@@ -422,6 +422,11 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
         Enum.any?(tasks.entries, fn {_pid, e} -> e.status in [:working, :waiting] end) or
           map_size(tasks.starting) > 0
 
+      conversation_scopes =
+        Map.new(state.conversations, fn {id, conv} ->
+          {id, {conv.id, conv.session, conv.remote_session, conv.project_root}}
+        end)
+
       %{
         tasks: tasks,
         drawers: drawers,
@@ -429,6 +434,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
         focused?: focused?,
         covered_title: ShellState.tasks_cover_title(shell),
         conversations: state.conversations,
+        conversation_scopes: conversation_scopes,
         width: MingaEditor.Agent.TaskOutput.width(state.frontend),
         retryable_starts: MingaEditor.Agent.SessionFollowUp.retryable_attached_tasks(state),
         ticking?: ticking?

@@ -387,18 +387,22 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
       rows = ["é\r" | List.duplicate("middle", 48)] ++ [""]
       path = temp_file!(Enum.join([rows, ["not previewed"]] |> List.flatten(), "\n"))
 
-      model = path |> file_picker_modal() |> build_context() |> PickerBuilder.build()
+      ctx = path |> file_picker_modal() |> build_context()
+      fg = ctx.intent.frame.theme.editor.fg
+      model = PickerBuilder.build(ctx)
 
       assert model.has_preview?
-      assert model.preview_lines == Enum.map(rows, &[{&1, 0xCCCCCC, false}])
+      assert model.preview_lines == Enum.map(rows, &[{&1, fg, false}])
     end
 
     test "disk preview preserves the empty line after a final newline and in an empty file" do
       for {content, rows} <- [{"", [""]}, {"x\n", ["x", ""]}] do
         path = temp_file!(content)
-        model = path |> file_picker_modal() |> build_context() |> PickerBuilder.build()
+        ctx = path |> file_picker_modal() |> build_context()
+        fg = ctx.intent.frame.theme.editor.fg
+        model = PickerBuilder.build(ctx)
 
-        assert model.preview_lines == Enum.map(rows, &[{&1, 0xCCCCCC, false}])
+        assert model.preview_lines == Enum.map(rows, &[{&1, fg, false}])
       end
     end
 
@@ -424,12 +428,14 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
           parser: Parser.accept_highlighting(state.parser, highlighting)
       }
 
-      model = path |> file_picker_modal() |> build_context(state) |> PickerBuilder.build()
+      ctx = path |> file_picker_modal() |> build_context(state)
+      fg = ctx.intent.frame.theme.editor.fg
+      model = PickerBuilder.build(ctx)
 
       assert model.preview_lines ==
                Enum.map(Enum.take(lines, 50), fn
                  "x" -> [{"x", 0x123456, true}]
-                 text -> [{text, 0xCCCCCC, false}]
+                 text -> [{text, fg, false}]
                end)
     end
 
@@ -467,17 +473,21 @@ defmodule MingaEditor.RenderModel.UI.PickerBuilderTest do
                PickerUIState.put_file_preview(payload.picker_ui, {:resolved, candidate, lines})
          }}
 
-      model = PickerBuilder.build(build_context(modal))
+      ctx = build_context(modal)
+      fg = ctx.intent.frame.theme.editor.fg
+      model = PickerBuilder.build(ctx)
 
-      assert model.preview_lines == [[{"captured root", 0xCCCCCC, false}]]
+      assert model.preview_lines == [[{"captured root", fg, false}]]
     end
 
     test "NUL or invalid UTF-8 after the 50th row still yields the binary placeholder" do
       for binary_tail <- [<<0>>, <<255>>] do
         path = temp_file!(String.duplicate("text\n", 50) <> binary_tail)
-        model = path |> file_picker_modal() |> build_context() |> PickerBuilder.build()
+        ctx = path |> file_picker_modal() |> build_context()
+        fg = ctx.intent.frame.theme.editor.fg
+        model = PickerBuilder.build(ctx)
 
-        assert model.preview_lines == [[{"Binary file preview unavailable", 0xCCCCCC, true}]]
+        assert model.preview_lines == [[{"Binary file preview unavailable", fg, true}]]
       end
     end
   end
