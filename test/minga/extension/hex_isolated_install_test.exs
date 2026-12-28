@@ -8,6 +8,7 @@ defmodule Minga.Extension.HexIsolatedInstallTest do
   alias Minga.Extension.Entry
   alias Minga.Extension.HexIsolatedInstall
   alias Minga.Extension.Instance.Source
+  alias Minga.Test.HexInstallReport
 
   @moduletag timeout: 300_000
 
@@ -87,15 +88,23 @@ defmodule Minga.Extension.HexIsolatedInstallTest do
     assert List.to_string(:code.which(module)) =~ first
   end
 
-  test "refuses a dependency that would shadow a host module and adds no code path",
-       %{root: root, install_dir: install_dir} do
+  test "refuses a reported build that would shadow a host module and adds no code path", %{
+    root: root,
+    install_dir: install_dir
+  } do
     app = :"hex_iso_shadow_#{System.unique_integer([:positive])}"
-    package = write_package(root, app, "defmodule Minga.UserPaths do\nend\n")
+    deps = [{app, ">= 0.0.0", hex: Atom.to_string(app)}]
+    project_dir = HexIsolatedInstall.project_dir(install_dir, deps)
+    ebin = Path.join([project_dir, "_build", "dev", "lib", Atom.to_string(app), "ebin"])
+    File.mkdir_p!(ebin)
+    File.write!(Path.join(ebin, "Elixir.Minga.UserPaths.beam"), "")
     host_beam = :code.which(Minga.UserPaths)
 
     assert {:error, message} =
-             HexIsolatedInstall.install([{app, ">= 0.0.0", path: package}], [app],
-               install_dir: install_dir
+             HexIsolatedInstall.install(deps, [app],
+               install_dir: install_dir,
+               executable:
+                 HexInstallReport.executable(root, %{"status" => "ok", "ebin_paths" => [ebin]})
              )
 
     assert message =~ "would shadow host module Elixir.Minga.UserPaths"

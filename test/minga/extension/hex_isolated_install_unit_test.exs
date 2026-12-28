@@ -2,6 +2,7 @@ defmodule Minga.Extension.HexIsolatedInstallUnitTest do
   use ExUnit.Case, async: true
 
   alias Minga.Extension.HexIsolatedInstall
+  alias Minga.Test.HexInstallReport
 
   @moduletag :tmp_dir
 
@@ -138,18 +139,26 @@ defmodule Minga.Extension.HexIsolatedInstallUnitTest do
       assert String.to_charlist(ebin) in :code.get_path()
     end
 
-    test "a cached build admission refuses is not loaded and is no longer installed", %{
+    test "one conflicting path rejects the whole cached build and invalidates its record", %{
       install_dir: dir
     } do
       app = :"hex_cache_refused_#{System.unique_integer([:positive])}"
+      sibling = :"hex_cache_sibling_#{System.unique_integer([:positive])}"
       {deps, ebin, admitted} = cached_build(dir, app, ["Elixir.Minga.UserPaths.beam"])
-      record(admitted, [ebin])
+
+      sibling_ebin =
+        Path.join([Path.dirname(Path.dirname(ebin)), Atom.to_string(sibling), "ebin"])
+
+      File.mkdir_p!(sibling_ebin)
+      record(admitted, [sibling_ebin, ebin])
       host_beam = :code.which(Minga.UserPaths)
 
       assert {:error, message} = HexIsolatedInstall.admit_cached(deps, [app], install_dir: dir)
       assert message =~ "would shadow host module Elixir.Minga.UserPaths"
       assert :code.which(Minga.UserPaths) == host_beam
-      refute String.to_charlist(ebin) in :code.get_path()
+      paths = :code.get_path()
+      refute String.to_charlist(sibling_ebin) in paths
+      refute String.to_charlist(ebin) in paths
       refute HexIsolatedInstall.installed?(deps, [app], install_dir: dir)
     end
 
@@ -183,7 +192,8 @@ defmodule Minga.Extension.HexIsolatedInstallUnitTest do
                  install_dir: dir,
                  force: true,
                  stage_only: true,
-                 executable: fake_installer(root, %{"status" => "ok", "ebin_paths" => [ebin]})
+                 executable:
+                   HexInstallReport.executable(root, %{"status" => "ok", "ebin_paths" => [ebin]})
                )
 
       # Staging leaves this VM alone.
@@ -206,7 +216,10 @@ defmodule Minga.Extension.HexIsolatedInstallUnitTest do
                  force: true,
                  stage_only: true,
                  executable:
-                   fake_installer(root, %{"status" => "error", "message" => "no matching version"})
+                   HexInstallReport.executable(root, %{
+                     "status" => "error",
+                     "message" => "no matching version"
+                   })
                )
 
       # A forced build wipes the previous build before it runs, so the previous record is gone too.
@@ -224,7 +237,8 @@ defmodule Minga.Extension.HexIsolatedInstallUnitTest do
                HexIsolatedInstall.install(deps, [app],
                  install_dir: dir,
                  stage_only: true,
-                 executable: fake_installer(root, %{"status" => "ok", "ebin_paths" => [ebin]})
+                 executable:
+                   HexInstallReport.executable(root, %{"status" => "ok", "ebin_paths" => [ebin]})
                )
 
       assert {:error, message} = HexIsolatedInstall.admit_cached(deps, [app], install_dir: dir)
@@ -232,21 +246,6 @@ defmodule Minga.Extension.HexIsolatedInstallUnitTest do
       assert :code.which(Minga.UserPaths) == host_beam
       refute HexIsolatedInstall.installed?(deps, [app], install_dir: dir)
     end
-  end
-
-  # An `erl` that stands in for the installer child: it writes `report` where the request asks for it and exits.
-  defp fake_installer(root, report) do
-    path = Path.join(root, "fake-erl-#{System.unique_integer([:positive])}")
-
-    File.write!(path, """
-    #!/bin/sh
-    for request do :; done
-    report_path=$(sed -n 's/.*"report_path":"\\([^"]*\\)".*/\\1/p' "$request")
-    printf '%s' '#{JSON.encode!(report)}' > "$report_path"
-    """)
-
-    File.chmod!(path, 0o700)
-    path
   end
 
   defp create_ebin(install_dir, app, beam_files) do
