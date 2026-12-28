@@ -50,6 +50,7 @@ defmodule MingaAgent.RemoteAPI.CatalogSubscriber do
            ref: reference(),
            config_dir: String.t() | nil,
            dir: String.t(),
+           events_registry: Events.registry(),
            catalog_opts: keyword(),
            max_dirty_ids: pos_integer(),
            initial_delivered?: boolean(),
@@ -138,6 +139,7 @@ defmodule MingaAgent.RemoteAPI.CatalogSubscriber do
        ref: sub_ref,
        config_dir: config_dir,
        dir: dir,
+       events_registry: events_registry,
        catalog_opts: catalog_opts,
        max_dirty_ids: max_dirty_ids,
        initial_delivered?: false,
@@ -200,6 +202,13 @@ defmodule MingaAgent.RemoteAPI.CatalogSubscriber do
   end
 
   def handle_info(_msg, state), do: {:noreply, state}
+
+  @impl GenServer
+  @spec terminate(term(), state()) :: :ok
+  def terminate(_reason, state) do
+    Events.unsubscribe(:session_catalog_changed, state.events_registry)
+    :ok
+  end
 
   # ── Internal ───────────────────────────────────────────────────────────────
 

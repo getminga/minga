@@ -582,24 +582,15 @@ defmodule MingaAgent.RemoteAPITest do
 
     on_exit(fn -> SessionStore.delete(session_id, dir) end)
 
-    assert {:ok, %{ref: ref} = sub, _initial} =
+    assert {:ok, %{ref: ref} = sub, {epoch, 0, []}} =
              RemoteAPI.subscribe_catalog(self(), config_dir: dir)
 
     on_exit(fn -> RemoteAPI.unsubscribe_catalog(sub) end)
 
-    # Save emits a snapshot (first publish for dir) or upsert delta.
     assert :ok = SessionStore.save(data, dir)
-
-    {epoch, rev1} =
-      receive do
-        {:remote_catalog_snapshot, ^ref, {e, r, entries}} ->
-          assert Enum.any?(entries, &(&1.id == session_id and &1.title == "Hello"))
-          {e, r}
-
-        {:remote_catalog_delta, ^ref, {e, r, upserts, []}} ->
-          assert Enum.any?(upserts, &(&1.id == session_id and &1.title == "Hello"))
-          {e, r}
-      end
+    assert_receive {:remote_catalog_delta, ^ref, {^epoch, rev1, [saved], []}}
+    assert saved.id == session_id
+    assert saved.title == "Hello"
 
     assert :ok = RemoteAPI.ack_catalog(sub, epoch, rev1)
 
