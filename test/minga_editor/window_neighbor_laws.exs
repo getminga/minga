@@ -10,7 +10,7 @@ defmodule MingaEditor.WindowNeighborLaws do
   # These are closed, concrete geometry laws over the exact production tree
   # layout and neighbor selection. They are not a universal proof over all
   # binary split trees or of the editor input/focus workflow.
-  laws "a directional move cannot skip an intermediate split" do
+  laws "directional neighbors cannot skip panes and require positive overlap" do
     law(no_skip_left(), expects: skip_left() === {{:ok, 3}, {:ok, 1}, :error}, proof: ~LEAN"rfl")
 
     law(no_skip_up(), expects: skip_up() === {{:ok, 3}, {:ok, 1}, :error}, proof: ~LEAN"rfl")
@@ -19,9 +19,7 @@ defmodule MingaEditor.WindowNeighborLaws do
       expects: touching_moves() === {{:ok, 4}, {:ok, 3}, {:ok, 3}},
       proof: ~LEAN"rfl"
     )
-  end
 
-  laws "only positive overlap is eligible, and reverse moves require a unique edge" do
     law(no_diagonal(), expects: diagonal() === {{:ok, 2}, {:ok, 1}, :error}, proof: ~LEAN"rfl")
 
     law(many_to_one(),
