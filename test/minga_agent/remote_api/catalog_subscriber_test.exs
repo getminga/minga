@@ -3,6 +3,7 @@ defmodule MingaAgent.RemoteAPI.CatalogSubscriberTest do
 
   alias Minga.Events
   alias Minga.Test.Call
+  alias Minga.Test.HandledObserver
   alias MingaAgent.RemoteAPI
   alias MingaAgent.SessionCatalog
   alias MingaAgent.SessionCatalog.ChangedEvent
@@ -89,6 +90,20 @@ defmodule MingaAgent.RemoteAPI.CatalogSubscriberTest do
     :ok = SessionCatalog.notify_file_deleted(path, cat.opts)
   end
 
+  defp await_catalog_event(%{pid: pid}, config_dir, epoch, revision) do
+    dir = SessionCatalog.normalize_dir(config_dir)
+
+    assert_receive {:handled, ^pid,
+                    {:minga_event, :session_catalog_changed,
+                     %ChangedEvent{dir: ^dir, epoch: ^epoch, revision: ^revision}}, _state}
+  end
+
+  defp unsubscribe_and_wait(%{pid: pid} = subscription) do
+    monitor = Process.monitor(pid)
+    :ok = RemoteAPI.unsubscribe_catalog(subscription)
+    assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+  end
+
   describe "initial snapshot and validation" do
     test "returns the initial {epoch, rev, entries} snapshot on subscribe", %{
       dir: dir,
@@ -105,8 +120,8 @@ defmodule MingaAgent.RemoteAPI.CatalogSubscriberTest do
 
       assert {^epoch, ^rev} = SessionCatalog.version(dir, cat.opts)
       assert entries == [s2, s1]
-      refute_receive {:remote_catalog_snapshot, _, _}, 50
-      refute_receive {:remote_catalog_delta, _, _}, 50
+      refute_received {:remote_catalog_snapshot, _, _}
+      refute_received {:remote_catalog_delta, _, _}
     end
 
     test "returns nil while catalog is unavailable and pushes snapshot once catalog publishes", %{
@@ -227,6 +242,8 @@ defmodule MingaAgent.RemoteAPI.CatalogSubscriberTest do
       assert_receive {:remote_catalog_delta, ^ref, {^epoch, 3, [^s1_v1], []}}
 
       # Perform 20 rapid mutations across s1, s3, and s2 while rev 3 is still unacked.
+      hook = HandledObserver.observe(sub.pid)
+
       for i <- 2..19 do
         notify_upsert(sessions_dir, cat, %{s1 | title: "v#{i}"})
       end
@@ -235,11 +252,12 @@ defmodule MingaAgent.RemoteAPI.CatalogSubscriberTest do
       notify_upsert(sessions_dir, cat, s3)
       notify_delete(path2, cat)
 
-      Call.state(sub.pid)
+      await_catalog_event(sub, dir, epoch, 23)
+      HandledObserver.unobserve(sub.pid, hook)
 
       # Strictly at most one delta in flight: nothing else has arrived before ack.
-      refute_receive {:remote_catalog_delta, _, _}, 50
-      refute_receive {:remote_catalog_snapshot, _, _}, 50
+      refute_received {:remote_catalog_delta, _, _}
+      refute_received {:remote_catalog_snapshot, _, _}
 
       assert :ok = RemoteAPI.ack_catalog(sub, epoch, 3)
 
@@ -247,8 +265,8 @@ defmodule MingaAgent.RemoteAPI.CatalogSubscriberTest do
       assert_receive {:remote_catalog_delta, ^ref, {^epoch, 23, upserts, ["s2"]}}
       assert upserts == [s3, s1_final]
 
-      refute_receive {:remote_catalog_delta, _, _}, 50
-      refute_receive {:remote_catalog_snapshot, _, _}, 50
+      refute_received {:remote_catalog_delta, _, _}
+      refute_received {:remote_catalog_snapshot, _, _}
     end
 
     test "sends no follow-up delta when in-flight mutations cancel back to baseline", %{
@@ -266,14 +284,17 @@ defmodule MingaAgent.RemoteAPI.CatalogSubscriberTest do
       notify_upsert(sessions_dir, cat, s1_v1)
       assert_receive {:remote_catalog_delta, ^ref, {^epoch, 2, [^s1_v1], []}}
 
-      # Mutate to v2 then revert back to v1 while rev 2 is in flight.
+      # Let the relay observe v2 before reverting to v1 while rev 2 is in flight.
+      hook = HandledObserver.observe(sub.pid)
       notify_upsert(sessions_dir, cat, %{s1 | title: "v2"})
+      await_catalog_event(sub, dir, epoch, 3)
       notify_upsert(sessions_dir, cat, s1_v1)
-      Call.state(sub.pid)
+      await_catalog_event(sub, dir, epoch, 4)
+      HandledObserver.unobserve(sub.pid, hook)
 
       assert :ok = RemoteAPI.ack_catalog(sub, epoch, 2)
-      refute_receive {:remote_catalog_delta, _, _}, 50
-      refute_receive {:remote_catalog_snapshot, _, _}, 50
+      refute_received {:remote_catalog_delta, _, _}
+      refute_received {:remote_catalog_snapshot, _, _}
     end
   end
 
@@ -362,15 +383,18 @@ defmodule MingaAgent.RemoteAPI.CatalogSubscriberTest do
       notify_upsert(sessions_dir, cat, s1_v1)
       assert_receive {:remote_catalog_delta, ^ref, {^epoch1, 2, [^s1_v1], []}}
 
+      hook = HandledObserver.observe(sub.pid)
       assert :ok = Supervisor.terminate_child(sup, SessionCatalog)
       assert {:ok, _pid} = Supervisor.restart_child(sup, SessionCatalog)
       notify_upsert(sessions_dir, cat, s2)
-      Call.state(sub.pid)
+      {epoch2, 1} = SessionCatalog.version(dir, cat.opts)
+      await_catalog_event(sub, dir, epoch2, 1)
+      HandledObserver.unobserve(sub.pid, hook)
 
-      refute_receive {:remote_catalog_snapshot, _, _}, 50
+      refute_received {:remote_catalog_snapshot, _, _}
 
       assert :ok = RemoteAPI.ack_catalog(sub, epoch1, 2)
-      assert_receive {:remote_catalog_snapshot, ^ref, {epoch2, _rev, entries}}
+      assert_receive {:remote_catalog_snapshot, ^ref, {^epoch2, _rev, entries}}
       assert epoch2 != epoch1
       assert Enum.map(entries, & &1.id) |> Enum.sort() == ["s1", "s2"]
     end
@@ -409,13 +433,16 @@ defmodule MingaAgent.RemoteAPI.CatalogSubscriberTest do
       notify_upsert(sessions_dir, cat, s0_v1)
       assert_receive {:remote_catalog_delta, ^ref, {^epoch, 2, [^s0_v1], []}}
 
+      hook = HandledObserver.observe(sub.pid)
+
       for i <- 1..4 do
         notify_upsert(sessions_dir, cat, meta("overflow-#{i}"))
       end
 
-      Call.state(sub.pid)
-      refute_receive {:remote_catalog_delta, _, _}, 50
-      refute_receive {:remote_catalog_snapshot, _, _}, 50
+      await_catalog_event(sub, dir, epoch, 6)
+      HandledObserver.unobserve(sub.pid, hook)
+      refute_received {:remote_catalog_delta, _, _}
+      refute_received {:remote_catalog_snapshot, _, _}
 
       assert :ok = RemoteAPI.ack_catalog(sub, epoch, 2)
       assert_receive {:remote_catalog_snapshot, ^ref, {^epoch, 6, entries}}
@@ -428,7 +455,7 @@ defmodule MingaAgent.RemoteAPI.CatalogSubscriberTest do
                "s0"
              ]
 
-      refute_receive {:remote_catalog_delta, _, _}, 50
+      refute_received {:remote_catalog_delta, _, _}
     end
 
     test "reconnect with stale cursor returns a fresh snapshot and resync_catalog clears stalled gate",
@@ -438,7 +465,7 @@ defmodule MingaAgent.RemoteAPI.CatalogSubscriberTest do
       notify_upsert(sessions_dir, cat, s1)
 
       assert {:ok, sub1, {epoch, 1, [^s1]}} = subscribe(dir, cat)
-      RemoteAPI.unsubscribe_catalog(sub1)
+      unsubscribe_and_wait(sub1)
 
       s1_v2 = %{s1 | title: "v2"}
       notify_upsert(sessions_dir, cat, s1_v2)
@@ -447,7 +474,7 @@ defmodule MingaAgent.RemoteAPI.CatalogSubscriberTest do
       assert {:ok, sub2, {^epoch, 2, [^s1_v2]}} =
                subscribe(dir, cat, last_epoch: max(1, epoch - 1), last_rev: 0)
 
-      RemoteAPI.unsubscribe_catalog(sub2)
+      unsubscribe_and_wait(sub2)
 
       assert {:ok, %{ref: ref} = sub3, {^epoch, 2, [^s1_v2]}} =
                subscribe(dir, cat, last_epoch: epoch, last_rev: 1)
@@ -459,10 +486,12 @@ defmodule MingaAgent.RemoteAPI.CatalogSubscriberTest do
       notify_upsert(sessions_dir, cat, s1_v3)
       assert_receive {:remote_catalog_delta, ^ref, {^epoch, 3, [^s1_v3], []}}
 
+      hook = HandledObserver.observe(sub3.pid)
       s1_v4 = %{s1 | title: "v4"}
       notify_upsert(sessions_dir, cat, s1_v4)
-      Call.state(sub3.pid)
-      refute_receive {:remote_catalog_delta, _, _}, 50
+      await_catalog_event(sub3, dir, epoch, 4)
+      HandledObserver.unobserve(sub3.pid, hook)
+      refute_received {:remote_catalog_delta, _, _}
 
       assert {:ok, {^epoch, 4, [^s1_v4]}} = RemoteAPI.resync_catalog(sub3)
 
@@ -484,7 +513,7 @@ defmodule MingaAgent.RemoteAPI.CatalogSubscriberTest do
       on_exit(fn -> RemoteAPI.unsubscribe_catalog(sub) end)
 
       assert :ok = RemoteAPI.ack_catalog(sub, epoch, 1)
-      refute_receive {:remote_catalog_snapshot, _, _}, 50
+      refute_received {:remote_catalog_snapshot, _, _}
 
       assert :ok = RemoteAPI.ack_catalog(sub, epoch, 0)
       assert_receive {:remote_catalog_snapshot, ^ref, {^epoch, 1, [^s1]}}
@@ -508,6 +537,7 @@ defmodule MingaAgent.RemoteAPI.CatalogSubscriberTest do
       on_exit(fn -> RemoteAPI.unsubscribe_catalog(sub) end)
 
       # A draft-only file whose recovery entry changes leaves sessions untouched.
+      hook = HandledObserver.observe(sub.pid)
       draft_path = touch_file(sessions_dir, "draft-only")
 
       :ok =
@@ -524,12 +554,13 @@ defmodule MingaAgent.RemoteAPI.CatalogSubscriberTest do
           cat.opts
         )
 
-      # Changes in a different sessions directory are ignored.
+      # The event for the other directory follows both draft events from the same catalog.
       notify_upsert(other_sessions_dir, cat, meta("other"))
 
-      Call.state(sub.pid)
-      refute_receive {:remote_catalog_delta, _, _}, 50
-      refute_receive {:remote_catalog_snapshot, _, _}, 50
+      await_catalog_event(sub, other_dir, epoch, 1)
+      HandledObserver.unobserve(sub.pid, hook)
+      refute_received {:remote_catalog_delta, _, _}
+      refute_received {:remote_catalog_snapshot, _, _}
 
       # A subsequent real session change in the watched dir flows without a false revision gap.
       s1_renamed = %{s1 | custom_title: "Renamed after draft"}
@@ -589,8 +620,10 @@ defmodule MingaAgent.RemoteAPI.CatalogSubscriberTest do
       on_exit(fn -> RemoteAPI.unsubscribe_catalog(sub) end)
       assert is_integer(epoch) and epoch > 0
 
-      refute_receive {:remote_catalog_snapshot, _, _}, 50
-      refute_receive {:remote_catalog_delta, _, _}, 50
+      # The cold reconciliation publication was queued on the relay before its subscribe reply.
+      Call.state(sub.pid)
+      refute_received {:remote_catalog_snapshot, _, _}
+      refute_received {:remote_catalog_delta, _, _}
 
       cat_name = :"catalog_resync_cold_#{System.unique_integer([:positive])}"
       events = :"catalog_resync_cold_events_#{System.unique_integer([:positive])}"
