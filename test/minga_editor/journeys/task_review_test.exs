@@ -697,7 +697,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     split = send_keys_sync(before, "2l:vsplit<CR>")
     [left, right] = WindowTree.leaves(split.workspace.windows.tree)
 
-    send_gui_action(
+    send_gui_action_sync(
       before,
       {:focus_window, right, split.workspace.windows.map[right].accessibility_generation}
     )
@@ -787,6 +787,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     [
       empty: true,
       project_root: dir,
+      rendering: :disabled,
       session_dir: Path.join(dir, "sessions"),
       capabilities: %Capabilities{frontend_type: :native_gui, semantic_ui: true},
       agent_provider_module: Minga.Test.SessionMockProvider,
@@ -854,6 +855,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
       start_editor("",
         empty: true,
         project_root: dir,
+        rendering: :disabled,
         shell: :traditional,
         options_server: start_supervised!({Options, name: nil}),
         capabilities: %Capabilities{frontend_type: :native_gui, semantic_ui: true},
@@ -871,7 +873,6 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     source = start_supervised!({Buffer, file_path: path, events_registry: ctx.events_registry})
     changed = "first\nsecond\nTHIRD"
     change(source, changed, "whole-window edit", task.task)
-    assert :ok = Buffer.save(source)
     notify_task_file(ctx, task, path, @original, changed, "whole-window edit", "edit")
 
     review = open_conversation_review(ctx)

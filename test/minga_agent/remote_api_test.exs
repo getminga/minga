@@ -420,32 +420,44 @@ defmodule MingaAgent.RemoteAPITest do
     assert result.metadata == metadata
   end
 
-  test "listing preserves a timed-out registration without a second metadata query", %{
-    tmp_dir: dir
-  } do
+  test "listing preserves an unavailable registration without a second metadata query" do
     assert {:ok, %SessionInfo{session_id: session_id, pid: pid, token: token}} =
-             RemoteAPI.start_session(provider: Minga.Test.StubProvider, session_store_dir: dir)
+             RemoteAPI.start_session(provider: Minga.Test.StubProvider, persist?: false)
 
     on_exit(fn -> SessionManager.stop_session(session_id) end)
 
-    %{metadata_listing_timeout: default_timeout} = Call.state(SessionManager)
-    :ok = :sys.suspend(pid)
+    owner = self()
+    probe = make_ref()
+
+    hook = fn
+      acc, {:in, {:"$gen_call", _from, :metadata}}, _name ->
+        send(owner, {:metadata_read, probe})
+        acc
+
+      acc, _event, _name ->
+        acc
+    end
+
+    :ok = :sys.install(pid, {probe, hook, nil}, Call.timeout())
 
     try do
-      Call.replace_state(SessionManager, &%{&1 | metadata_listing_timeout: 250})
+      # The live Session's metadata conflicts with the Manager's registration.
+      Call.replace_state(pid, &%{&1 | session_id: "different-id"})
 
       assert %SessionInfo{
                session_id: ^session_id,
                pid: ^pid,
                token: ^token,
-               details: {:unavailable, :timeout},
+               details: {:unavailable, :invalid_details},
                metadata: nil
              } = Enum.find(RemoteAPI.list_sessions(), &(&1.session_id == session_id))
 
+      assert_receive {:metadata_read, ^probe}
+      refute_received {:metadata_read, ^probe}
       assert {:ok, ^pid} = SessionManager.get_session(session_id)
     after
-      Call.replace_state(SessionManager, &%{&1 | metadata_listing_timeout: default_timeout})
-      :ok = :sys.resume(pid)
+      Call.replace_state(pid, &%{&1 | session_id: session_id})
+      :ok = :sys.remove(pid, probe, Call.timeout())
     end
 
     assert %SessionInfo{

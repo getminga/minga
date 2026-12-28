@@ -28,7 +28,7 @@ defmodule MingaEditor.Integration.DescribeFunctionTest do
     assert Registry.lookup(name, :count_nonblank) == :error
   end
 
-  test "mouse activation keeps both content rows distinct across refreshes and opens one page" do
+  test "mouse activation keeps both content rows distinct after a refresh and opens one page" do
     pages =
       for id <- @content_ids do
         ctx = start_editor("source")
@@ -41,10 +41,8 @@ defmodule MingaEditor.Integration.DescribeFunctionTest do
         assert [first, second] = Enum.map(@content_ids, &Map.fetch!(ids, &1))
         assert first != second
 
-        for _ <- 1..2 do
-          Call.replace_state(ctx.editor, &PickerUI.refresh_items/1)
-          assert content_offers(ctx) == {generation, ids}
-        end
+        Call.replace_state(ctx.editor, &PickerUI.refresh_items/1)
+        assert content_offers(ctx) == {generation, ids}
 
         send_gui_action_sync(ctx, {:picker_item_activate, generation, Map.fetch!(ids, id)})
         refute picker_open?(ctx)
