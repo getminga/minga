@@ -3688,6 +3688,9 @@ defmodule MingaAgent.Session do
       :ok ->
         {:stop, :normal, :ok, cancel_save_timer(state)}
 
+      {:unlinked, _artifact_error} ->
+        {:stop, {:shutdown, :conversation_deleted}, :ok, cancel_save_timer(state)}
+
       {:error, _reason} = error ->
         {:reply, error, state}
     end
@@ -17867,15 +17870,23 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec delete_saved_conversation(state(), ConnectionTarget.t()) :: :ok | {:error, term()}
+  @spec delete_saved_conversation(state(), ConnectionTarget.t()) ::
+          :ok | {:unlinked, term()} | {:error, term()}
   defp delete_saved_conversation(state, target) do
+    artifact_opts = artifact_store_opts(state)
+
     with :ok <- validate_connection_target(state, target),
-         :ok <- validate_composer_record(state, state.session_id) do
-      SessionStore.delete(
-        state.session_id,
-        state.session_store_dir,
-        artifact_store_opts(state)
-      )
+         :ok <- validate_composer_record(state, state.session_id),
+         :ok <-
+           SessionStore.remove_transcript(
+             state.session_id,
+             state.session_store_dir,
+             artifact_opts
+           ) do
+      case SessionStore.delete_artifacts(state.session_id, artifact_opts) do
+        :ok -> :ok
+        {:error, reason} -> {:unlinked, reason}
+      end
     end
   end
 
@@ -19581,6 +19592,10 @@ defmodule MingaAgent.Session do
         :ok
 
       :shutdown ->
+        :ok
+
+      {:shutdown, :conversation_deleted} ->
+        _ = SessionStore.delete_artifacts(state.session_id, artifact_store_opts(state))
         :ok
 
       {:shutdown, _} ->
