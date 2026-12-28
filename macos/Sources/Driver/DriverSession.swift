@@ -18,6 +18,7 @@ package final class DriverSession {
         case capture(String)
         case target(DriverTargetError)
         case pointerBehindModal(DriverWindowKind)
+        case invalidDrag(String)
 
         var description: String {
             switch self {
@@ -28,6 +29,7 @@ package final class DriverSession {
             case .capture(let detail): detail
             case .target(let error): error.description
             case .pointerBehindModal(let kind): "the open \(kind.rawValue) blocks pointer input to this position"
+            case .invalidDrag(let detail): detail
             }
         }
     }
@@ -39,6 +41,8 @@ package final class DriverSession {
     private let clock = ContinuousClock()
     /// Tracking areas the last `hover` entered, so the next one can send their owners `mouseExited`.
     private var hoveredAreas: [NSTrackingArea] = []
+    /// The press owns its window until release, even if a later point would hit another window.
+    private var heldDrag: (window: NSWindow, point: CGPoint, nextEvent: Int)?
     private weak var listedNativePanel: NSSavePanel?
     private weak var listedNativeWindow: NSWindow?
     private weak var nativeNewFolderPanel: NSSavePanel?
@@ -119,6 +123,9 @@ package final class DriverSession {
             }
             return aim.reply.merging(["events": wheels.count]) { $1 }
         case .click(var click):
+            guard click.button != .left || heldDrag == nil else {
+                throw Failure.invalidDrag("end the held drag before clicking the left button")
+            }
             let aim = try aim(click.at, in: try requireWindow())
             if let point = aim.point { click.at = point }
             try sendClick(click)
@@ -129,7 +136,10 @@ package final class DriverSession {
             try sendHover(at: location, in: window, modifiers: modifiers)
             return aim.reply
         case .drag(let drag):
+            guard heldDrag == nil else { throw Failure.invalidDrag("end the held drag before starting another") }
             return try await sendDrag(drag)
+        case .dragPhase(let phase):
+            return try sendDragPhase(phase)
         case .activate(let target):
             let control = try listedControl(target)
             let panel = listedNativePanel
@@ -462,6 +472,40 @@ package final class DriverSession {
         reply["end"] = [Double(to.x), Double(to.y)]
         reply["events"] = events.count
         return reply
+    }
+
+    /// Delivers one event per action, with no nested tracking loop, so captures can run while the button is down.
+    private func sendDragPhase(_ phase: DriverDragPhase) throws -> [String: Any] {
+        let editorWindow = try requireWindow()
+        let window: NSWindow
+        let point: CGPoint
+        let eventNumber: Int
+        let type: NSEvent.EventType
+        switch phase {
+        case .start(let at):
+            guard heldDrag == nil else { throw Failure.invalidDrag("end the held drag before starting another") }
+            let aim = try aim(at, in: editorWindow)
+            let hit = try route(aim.point)
+            guard try !prepareHit(at: hit.location, in: hit.window) else {
+                throw Failure.invalidDrag("this view tracks its own press; use drag to queue the whole gesture")
+            }
+            (window, point, eventNumber, type) = (hit.window, hit.point, 0, .leftMouseDown)
+        case .move(let at):
+            guard let heldDrag else { throw Failure.invalidDrag("start a drag before moving") }
+            let aim = try aim(at, in: editorWindow)
+            (window, point, eventNumber, type) = (heldDrag.window, try editorPoint(aim.point), heldDrag.nextEvent, .leftMouseDragged)
+        case .end:
+            guard let heldDrag else { throw Failure.invalidDrag("no drag to end") }
+            (window, point, eventNumber, type) = (heldDrag.window, heldDrag.point, heldDrag.nextEvent, .leftMouseUp)
+        }
+        let location = DriverWindows.location(point, in: window, editor: editorWindow)
+        guard let event = NSEvent.mouseEvent(
+            with: type, location: location, modifierFlags: [], timestamp: uptime, windowNumber: window.windowNumber,
+            context: nil, eventNumber: eventNumber, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1
+        ) else { throw Failure.eventUnavailable("drag") }
+        heldDrag = type == .leftMouseUp ? nil : (window, point, eventNumber + 1)
+        window.sendEvent(event)
+        return ["point": [Double(point.x), Double(point.y)]]
     }
 
     private static var firstMouseClasses: Set<ObjectIdentifier> = []
