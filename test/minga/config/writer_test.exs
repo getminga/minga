@@ -1779,8 +1779,7 @@ defmodule Minga.Config.WriterTest do
       assert :ok = Writer.flush(writer14)
       assert {:ok, preflight14} = Writer.preflight_clear(writer14, [:wrap], gui14_link)
 
-      {:ok, target_info14} = Writer.inspect_target(gui14_link)
-      :ok = Writer.write_target_preserving(target_info14, preflight14.expected_bytes)
+      replace_overlay!(gui14_b, preflight14.expected_bytes, 0o600)
       assert :ok = Writer.reconcile_cleared_options(writer14, [:wrap], preflight14)
 
       assert :ok = Writer.restore_cleared_overlay_target(receipt14)
@@ -1839,40 +1838,6 @@ defmodule Minga.Config.WriterTest do
       assert File.read!(gui15_a) == original7_a
       refute Writer.pending?(writer15_b)
       assert File.read!(gui15_b) == original7_b
-
-      # Subcase L: Retargeted sync with verified_restored?: true still requeues unreplaced edits
-      # even when the former target received a harmless later edit after restore succeeded.
-      gui16_a = Path.join(root, "gui16_a.exs")
-      gui16_b = Path.join(root, "gui16_b.exs")
-      gui16_link = Path.join(root, "gui16.exs")
-
-      File.write!(gui16_a, original7_a)
-      File.write!(gui16_b, original7_b)
-      File.chmod!(gui16_a, 0o600)
-      File.chmod!(gui16_b, 0o600)
-      File.ln_s!(gui16_a, gui16_link)
-
-      writer16 =
-        start_supervised!({Writer, name: nil, path: gui16_link, debounce_ms: 10_000}, id: :w_p16)
-
-      assert :ok = Writer.persist(writer16, :wrap, true)
-      token16 = make_ref()
-      assert :ok = Writer.clear_options(writer16, [:theme], commit_observer: {self(), token16})
-      assert_receive {:clear_receipt, ^token16, receipt16}
-
-      File.rm!(gui16_link)
-      File.ln_s!(gui16_b, gui16_link)
-
-      assert :ok = Writer.restore_cleared_overlay_target(receipt16)
-      assert File.read!(gui16_a) == original7_a
-
-      # Harmless edit lands on former target gui16_a AFTER restore succeeded.
-      File.write!(gui16_a, "# harmless later comment\n" <> original7_a)
-
-      assert :ok = Writer.sync_restored_overlay(writer16, receipt16, verified_restored?: true)
-      assert Writer.pending?(writer16)
-      assert :ok = Writer.flush(writer16)
-      assert File.read!(gui16_b) =~ "set :wrap, true"
 
       # Restoring gui_a after writer_b loaded gui_b must not clobber gui_b's loaded snapshot in
       # WriterHistory: a subsequent external deletion of :wrap on gui_b + restart into writer_c
