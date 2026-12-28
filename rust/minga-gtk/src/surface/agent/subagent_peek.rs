@@ -2,7 +2,7 @@
 //!
 //! Renders an active child subagent alongside the parent conversation at `pane.peek_rect`, reusing `TranscriptView`, `build_state_mark`, and `build_chevron`.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -325,16 +325,13 @@ impl SubagentPeekSurface {
         let header_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(metrics::spacing::SM as i32)
-            .margin_start(side_rail)
-            .margin_end(side_rail)
             .hexpand(true)
+            .css_classes(["minga-subagent-header"])
             .build();
         body_box.append(&header_box);
 
         let top_sep = gtk::Separator::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .margin_start(side_rail)
-            .margin_end(side_rail)
             .build();
         body_box.append(&top_sep);
 
@@ -347,25 +344,22 @@ impl SubagentPeekSurface {
             .build();
         body_box.append(&brief_box);
 
-        let so_far_chevron_slot = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .valign(gtk::Align::Center)
+        let result_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::SM as i32)
+            .margin_start(side_rail)
+            .margin_end(side_rail)
+            .hexpand(true)
+            .visible(false)
             .build();
-        so_far_chevron_slot.append(&build_chevron(false));
+        body_box.append(&result_box);
         let so_far_lbl = gtk::Label::builder()
             .label("So far")
             .xalign(0.0)
             .css_classes(["minga-text-emphasis", "minga-semibold"])
             .build();
-        let so_far_content = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::spacing::SM as i32)
-            .valign(gtk::Align::Center)
-            .build();
-        so_far_content.append(&so_far_chevron_slot);
-        so_far_content.append(&so_far_lbl);
         let so_far_btn = gtk::Button::builder()
-            .child(&so_far_content)
+            .child(&so_far_lbl)
             .halign(gtk::Align::Start)
             .margin_start(side_rail)
             .margin_end(side_rail)
@@ -379,30 +373,7 @@ impl SubagentPeekSurface {
 
         let transcript = TranscriptView::new(sink.clone());
         transcript.set_compact(true);
-        let transcript_widget = transcript.widget();
-        {
-            let so_far_open = Rc::new(Cell::new(true));
-            let slot = so_far_chevron_slot.clone();
-            let widget = transcript_widget.clone();
-            so_far_btn.connect_clicked(move |_| {
-                let next = !so_far_open.get();
-                so_far_open.set(next);
-                clear_box(&slot);
-                slot.append(&build_chevron(!next));
-                widget.set_visible(next);
-            });
-        }
-        body_box.append(&transcript_widget);
-
-        let result_box = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(metrics::spacing::SM as i32)
-            .margin_start(side_rail)
-            .margin_end(side_rail)
-            .hexpand(true)
-            .visible(false)
-            .build();
-        body_box.append(&result_box);
+        body_box.append(&transcript.widget());
 
         let composer_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -497,9 +468,7 @@ impl SubagentPeekSurface {
 
     fn connect_so_far(&self) {
         let sink = self.sink.clone();
-        let last_pane = &self.last_pane;
         let state = Rc::clone(&self.draft_state);
-        let _ = last_pane;
         self.so_far_btn.connect_clicked(move |_| {
             let st = state.borrow();
             if st.window_id == 0 || st.token.is_empty() {
@@ -602,6 +571,7 @@ impl SubagentPeekSurface {
         if token_changed {
             *self.last_token.borrow_mut() = pane.token.clone();
             self.transcript.clear();
+            self.transcript.set_kickoff_prompt(&pane.brief);
         }
 
         let pane_changed = self.last_pane.borrow().as_ref() != Some(pane);
@@ -650,16 +620,12 @@ impl SubagentPeekSurface {
             .spacing(metrics::spacing::SM as i32)
             .hexpand(true)
             .build();
-        let title_col = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(metrics::spacing::XS as i32)
-            .hexpand(true)
-            .build();
         let parent_lbl = gtk::Label::builder()
             .label(format!("{parent_text} \u{203a}"))
             .xalign(0.0)
-            .wrap(true)
-            .wrap_mode(pango::WrapMode::WordChar)
+            .hexpand(true)
+            .single_line_mode(true)
+            .ellipsize(pango::EllipsizeMode::End)
             .css_classes(["minga-text-body", "minga-muted"])
             .build();
         let title_lbl = gtk::Label::builder()
@@ -667,13 +633,14 @@ impl SubagentPeekSurface {
             .xalign(0.0)
             .wrap(true)
             .wrap_mode(pango::WrapMode::WordChar)
+            .lines(2)
+            .ellipsize(pango::EllipsizeMode::End)
             .accessible_role(gtk::AccessibleRole::Heading)
-            .css_classes(["minga-text-emphasis", "minga-semibold"])
+            .css_classes(["minga-text-title", "minga-semibold"])
             .build();
-        title_col.append(&parent_lbl);
-        title_col.append(&title_lbl);
-        title_col.set_tooltip_text(Some(&format!("{parent_text} \u{203a} {title_text}")));
-        top_row.append(&title_col);
+        parent_lbl.set_tooltip_text(Some(parent_text.as_ref()));
+        title_lbl.set_tooltip_text(Some(title_text.as_ref()));
+        top_row.append(&parent_lbl);
 
         let close_btn = gtk::Button::builder()
             .focus_on_click(false)
@@ -709,8 +676,9 @@ impl SubagentPeekSurface {
         }
         top_row.append(&close_btn);
         self.header_box.append(&top_row);
+        self.header_box.append(&title_lbl);
 
-        // Status + elapsed + ]] Next / [[ Prev
+        // State and elapsed are separate so a long remote host cannot hide the outcome.
         let status_row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(metrics::spacing::SM as i32)
@@ -720,27 +688,55 @@ impl SubagentPeekSurface {
             status_row.append(&build_state_mark(state, MARK_SIZE_PX));
             let elapsed = checked_text(&pane.elapsed);
             let status_lbl = gtk::Label::builder()
-                .label(format!("{} \u{00b7} {elapsed}", state.token().word))
+                .label(state.token().word)
                 .single_line_mode(true)
-                .css_classes(["minga-text-body", "minga-muted"])
+                .css_classes(["minga-text-body", "minga-semibold"])
                 .build();
             status_row.append(&status_lbl);
-        }
-        if inspecting {
-            let spacer = gtk::Box::builder().hexpand(true).build();
-            status_row.append(&spacer);
-            let nav_box = gtk::Box::builder()
-                .orientation(gtk::Orientation::Horizontal)
-                .spacing(metrics::spacing::LG as i32)
-                .build();
-            for (key, label) in [("]]", "Next"), ("[[", "Prev")] {
-                nav_box.append(&build_hint_pair(key, label));
+            if !elapsed.is_empty() {
+                let elapsed_lbl = gtk::Label::builder()
+                    .label(format!("\u{00b7} {elapsed}"))
+                    .single_line_mode(true)
+                    .ellipsize(pango::EllipsizeMode::End)
+                    .css_classes(["minga-text-body", "minga-muted"])
+                    .build();
+                elapsed_lbl.set_tooltip_text(Some(elapsed.as_ref()));
+                status_row.append(&elapsed_lbl);
             }
-            status_row.append(&nav_box);
         }
         self.header_box.append(&status_row);
 
         // Sibling strip
+        if pane.siblings.len() > 1 {
+            self.header_box.append(&self.sibling_row(pane, inspecting));
+        }
+
+        // Brief
+        self.rebuild_brief(pane, flags);
+
+        // Result
+        clear_box(&self.result_box);
+        if flags.has_result {
+            let res_heading = gtk::Label::builder()
+                .label("Result")
+                .xalign(0.0)
+                .accessible_role(gtk::AccessibleRole::Heading)
+                .css_classes(["minga-text-emphasis", "minga-semibold"])
+                .build();
+            self.result_box.append(&res_heading);
+            let card = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .hexpand(true)
+                .css_classes(["minga-subagent-result-card"])
+                .build();
+            card.append(&build_detail_scroller(&checked_text(&pane.result), true));
+            self.result_box.append(&card);
+        }
+        self.result_box.set_visible(flags.has_result);
+        self.rebuild_composer(pane, flags);
+    }
+
+    fn sibling_row(&self, pane: &SubagentPeekPane, inspecting: bool) -> gtk::Box {
         let sibling_row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(metrics::spacing::SM as i32)
@@ -768,12 +764,13 @@ impl SubagentPeekSurface {
                 })
                 .build();
             btn.set_cursor_from_name(Some("pointer"));
-            btn.set_tooltip_text(Some(sib_title.as_ref()));
+            let state = sib_state.token().word;
             let acc = if is_current {
-                format!("{sib_title}, selected")
+                format!("{sib_title}, {state}, selected")
             } else {
-                sib_title.to_string()
+                format!("{sib_title}, {state}")
             };
+            btn.set_tooltip_text(Some(&acc));
             btn.update_property(&[gtk::accessible::Property::Label(&acc)]);
             let sink = self.sink.clone();
             let window_id = pane.window_id;
@@ -804,9 +801,44 @@ impl SubagentPeekSurface {
             .css_classes(["minga-text-body", "minga-muted"])
             .build();
         sibling_row.append(&count_lbl);
-        self.header_box.append(&sibling_row);
+        let index = usize::from(pane.index);
+        if inspecting {
+            for (target, glyph, key, label) in [
+                (index.checked_sub(2), "\u{2039}", "[[", "Previous subagent"),
+                (Some(index), "\u{203a}", "]]", "Next subagent"),
+            ] {
+                let target = target.and_then(|index| pane.siblings.get(index));
+                let btn = gtk::Button::builder()
+                    .child(&build_hint_pair(glyph, key))
+                    .focus_on_click(false)
+                    .can_focus(false)
+                    .sensitive(target.is_some())
+                    .css_classes(["minga-subagent-section-btn"])
+                    .build();
+                btn.set_tooltip_text(Some(&format!("{label} ({key})")));
+                btn.update_property(&[gtk::accessible::Property::Label(label)]);
+                if let Some(target) = target {
+                    let sink = self.sink.clone();
+                    let window_id = pane.window_id;
+                    let displayed = pane.token.clone();
+                    let target = target.token.clone();
+                    btn.set_cursor_from_name(Some("pointer"));
+                    btn.connect_clicked(move |_| {
+                        sink.action(GuiAction::SubagentPeekAction(SubagentPeekAction::Sibling {
+                            window_id,
+                            displayed: displayed.clone(),
+                            target: target.clone(),
+                        }));
+                    });
+                }
+                sibling_row.append(&btn);
+            }
+        }
+        sibling_row
+    }
 
-        // Brief
+    fn rebuild_brief(&self, pane: &SubagentPeekPane, flags: PaneFlags) {
+        let inspecting = flags.inspecting();
         clear_box(&self.brief_box);
         let brief_content = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -816,6 +848,8 @@ impl SubagentPeekSurface {
         brief_content.append(&build_chevron(!flags.brief_open));
         let brief_lbl = gtk::Label::builder()
             .label("Brief")
+            .xalign(0.0)
+            .hexpand(true)
             .single_line_mode(true)
             .css_classes(["minga-text-emphasis", "minga-semibold"])
             .build();
@@ -835,13 +869,14 @@ impl SubagentPeekSurface {
         }
         let brief_btn = gtk::Button::builder()
             .child(&brief_content)
-            .halign(gtk::Align::Start)
+            .hexpand(true)
             .focus_on_click(false)
             .can_focus(false)
-            .css_classes(["minga-subagent-section-btn"])
+            .css_classes(["minga-subagent-section-btn", "minga-subagent-brief-btn"])
             .build();
         brief_btn.set_cursor_from_name(Some("pointer"));
         brief_btn.update_property(&[gtk::accessible::Property::Label("Brief")]);
+        brief_btn.update_state(&[gtk::accessible::State::Expanded(Some(flags.brief_open))]);
         brief_btn.set_tooltip_text(Some(if inspecting {
             "Toggle brief (za)"
         } else {
@@ -863,33 +898,6 @@ impl SubagentPeekSurface {
             let brief_scroller = build_detail_scroller(&checked_text(&pane.brief), false);
             self.brief_box.append(&brief_scroller);
         }
-
-        // Result
-        clear_box(&self.result_box);
-        if flags.has_result {
-            self.result_box
-                .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-            let res_heading = gtk::Label::builder()
-                .label("Result")
-                .xalign(0.0)
-                .accessible_role(gtk::AccessibleRole::Heading)
-                .css_classes(["minga-text-emphasis", "minga-semibold"])
-                .build();
-            self.result_box.append(&res_heading);
-            let card = gtk::Box::builder()
-                .orientation(gtk::Orientation::Vertical)
-                .hexpand(true)
-                .css_classes(["minga-subagent-result-card"])
-                .build();
-            card.append(&build_detail_scroller(&checked_text(&pane.result), true));
-            self.result_box.append(&card);
-            self.result_box.set_visible(true);
-        } else {
-            self.result_box.set_visible(false);
-        }
-
-        // Composer
-        self.rebuild_composer(pane, flags);
     }
 
     fn rebuild_composer(&self, pane: &SubagentPeekPane, flags: PaneFlags) {

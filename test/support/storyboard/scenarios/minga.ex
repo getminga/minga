@@ -724,22 +724,27 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       ),
       Entry.built("minga.session_resume",
         start: [
-          tasks: @settled_tasks,
           conversation: [
             prompt: "Audit Storyboard spacing on narrow splits",
             open?: false,
             turn: :completed
           ]
         ],
-        reach: "SPC a a",
-        recognize: &match?(%Model{picker_title: "Sessions"}, &1),
+        reach: "SPC a a o",
+        recognize: &sessions_sidebar_previewing?/1,
         checks: [
           Check.new(
-            "the quick switcher is titled Sessions and lists the conversation",
+            "the Sessions sidebar opens beside a live read-only chat preview",
             fn model ->
-              assert model.picker_title == "Sessions"
-              assert model.ui.picker != nil
-              assert Enum.any?(model.ui.picker.items, &(&1.label =~ "Audit Storyboard spacing"))
+              sidebar = Model.sessions_sidebar(model)
+              assert sidebar != nil
+              assert sidebar.focused?
+              assert sidebar.surface_id == :extension_sidebar
+              assert sidebar.placement == :sidebar
+              assert model.ui.agent_chat != nil
+              assert model.ui.agent_chat.visible?
+              assert model.ui.agent_chat.lifecycle == :conversation
+              assert Enum.any?(sidebar.rows, &(&1.title =~ "Audit Storyboard spacing"))
               model
             end
           )
@@ -1509,7 +1514,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       Entry.built("minga.subagent.peek",
         start: [conversation: @peek_conversation],
         reach: "esc esc SPC a i",
-        click_reach: [{:subagent_started, "Started 4 subagents"}],
+        click_reach: [{:subagent_started, "4 subagents"}],
         recognize: &Model.open?(&1, :subagent_peek),
         checks: [
           Check.new("the report stays beside its parent with the brief folded", fn model ->
@@ -1533,7 +1538,13 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
 
             refute peek.pane.brief_open?
             assert Model.open?(model, :agent_chat)
-            assert Enum.any?(peek.steps, &match?({_, _, _, "1 of 4 reports in"}, &1))
+
+            assert [
+                     {_, _, "Review the remote-host indicator at a narrow chat width.",
+                      "Working"},
+                     {_, _, "4 subagents", "Working · 1 of 4 reports in"}
+                   ] = peek.steps
+
             model
           end)
         ]
@@ -1654,12 +1665,23 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   defp sessions_sidebar_list?(%Model{} = model) do
     case Model.sessions_sidebar(model) do
       %{offer: offer, focused?: true} when offer > 0 ->
-        not sessions_sidebar_needs_you?(model) and not sessions_sidebar_all_projects?(model)
+        not sessions_sidebar_previewing?(model) and
+          not sessions_sidebar_needs_you?(model) and
+          not sessions_sidebar_all_projects?(model)
 
       _ ->
         false
     end
   end
+
+  defp sessions_sidebar_previewing?(%Model{ui: %{agent_chat: %{visible?: true}}} = model) do
+    case Model.sessions_sidebar(model) do
+      %{offer: offer, focused?: true} when offer > 0 -> true
+      _ -> false
+    end
+  end
+
+  defp sessions_sidebar_previewing?(%Model{}), do: false
 
   defp sessions_sidebar_needs_you?(%Model{} = model) do
     case Model.sessions_sidebar(model) do

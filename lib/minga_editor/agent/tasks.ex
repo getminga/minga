@@ -87,20 +87,6 @@ defmodule MingaEditor.Agent.Tasks do
   A session the editor subscribes to says so first (`{:credentials_status, _}` and `{:connection_changed, _}` are sent to every new subscriber), and that starts following it. Any other event from a session not followed is ignored, so a late event from a session that already stopped, or from a dismissed inline session, cannot bring a task back.
   """
   @spec observe(t(), pid(), term(), integer()) :: t()
-  # A parent reports its child's final answer; the child's own entry shows it.
-  def observe(
-        %__MODULE__{} = tasks,
-        parent,
-        {:child_agent_settled, session_id, _outcome, text},
-        _now
-      )
-      when is_pid(parent) and is_binary(session_id) and is_binary(text) do
-    case child_entry(tasks, parent, session_id) do
-      %Entry{} = child -> put(tasks, Entry.settle_child(child, text))
-      nil -> tasks
-    end
-  end
-
   def observe(%__MODULE__{entries: entries} = tasks, pid, event, now) when is_pid(pid) do
     case Map.fetch(entries, pid) do
       {:ok, entry} -> observe_bound(tasks, entry, Entry.observe(entry, event, now))
@@ -483,14 +469,6 @@ defmodule MingaEditor.Agent.Tasks do
       nil ->
         nil
     end
-  end
-
-  @spec child_entry(t(), pid(), String.t()) :: Entry.t() | nil
-  defp child_entry(%__MODULE__{entries: entries}, parent, session_id) do
-    Enum.find_value(entries, fn
-      {_pid, %Entry{parent: ^parent, spawn: %{session_id: ^session_id}} = child} -> child
-      _other -> nil
-    end)
   end
 
   @spec put(t(), Entry.t()) :: t()

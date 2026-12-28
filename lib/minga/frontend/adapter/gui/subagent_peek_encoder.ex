@@ -1,5 +1,5 @@
 defmodule Minga.Frontend.Adapter.GUI.SubagentPeekEncoder do
-  @moduledoc "Encodes the peek controls and parent Started/report labels separately from transcript rows."
+  @moduledoc "Encodes the peek controls and parent subagent activity separately from transcript rows."
 
   import Bitwise
 

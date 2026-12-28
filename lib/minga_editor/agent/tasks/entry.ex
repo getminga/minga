@@ -42,14 +42,14 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   @typedoc "The design-token state a task shows, or nil for a task that has not started work."
   @type state :: :needs_you | :working | :waiting | :failed | :done | :stopped
 
-  @typedoc "How a parent's `task` call started this child agent (`MingaAgent.Subagent.Handle`), and the final answer of its latest request."
+  @typedoc "How a parent's `task` call started this child agent (`MingaAgent.Subagent.Handle`)."
   @type spawn :: %{
           optional(:parent_task) => String.t() | nil,
+          optional(:kickoff) => String.t() | nil,
           child_id: String.t() | nil,
           call: MingaAgent.Tool.Invocation.key() | nil,
           session_id: String.t(),
-          brief: String.t(),
-          result: String.t() | nil
+          brief: String.t()
         }
 
   @typedoc "The last \"needs you\" alert posted for the task, by its opaque identity."
@@ -84,6 +84,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
           changed_at: integer(),
           last_message_at: integer() | nil,
           spawn: spawn() | nil,
+          child_activity: MingaAgent.Session.Children.activity(),
           task_calls: %{MingaAgent.Tool.Invocation.key() => pos_integer()}
         }
 
@@ -118,6 +119,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     output_omitted?: false,
     alert: nil,
     spawn: nil,
+    child_activity: %{},
     task_calls: %{}
   ]
 
@@ -182,13 +184,6 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   def put_spawn(%__MODULE__{} = entry, %{session_id: id, brief: brief} = spawn)
       when is_binary(id) and is_binary(brief),
       do: %{entry | spawn: spawn}
-
-  @doc "Records the final answer of the child's latest request, as its parent's session reported it."
-  @spec settle_child(t(), String.t()) :: t()
-  def settle_child(%__MODULE__{spawn: %{} = spawn} = entry, result) when is_binary(result),
-    do: %{entry | spawn: %{spawn | result: result}}
-
-  def settle_child(%__MODULE__{} = entry, _result), do: entry
 
   @doc "Records the model a background subagent runs on, so its row can name it."
   @spec put_model(t(), String.t()) :: t()
@@ -255,12 +250,16 @@ defmodule MingaEditor.Agent.Tasks.Entry do
           last_message_at: nil,
           continue_target: nil,
           task_calls: %{},
+          child_activity: %{},
           output_commands: %{},
           outputs: [],
           output_omitted?: false,
           failure: nil,
           jobs: []
       }
+
+  def observe(%__MODULE__{task_id: id} = entry, {:child_activity, id, activity}, _now),
+    do: %{entry | child_activity: Map.merge(entry.child_activity, activity)}
 
   def observe(%__MODULE__{} = entry, event, now) do
     case apply_event(entry, event, now) do
@@ -297,7 +296,8 @@ defmodule MingaEditor.Agent.Tasks.Entry do
       | question: question,
         activity: Activity.set_todos(entry.activity, todos),
         failure: Map.get(snapshot, :error),
-        stop_target: Map.get(snapshot, :stop_target)
+        stop_target: Map.get(snapshot, :stop_target),
+        child_activity: Map.merge(entry.child_activity, Map.get(snapshot, :child_activity, %{}))
     }
   end
 

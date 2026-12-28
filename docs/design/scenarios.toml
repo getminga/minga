@@ -1977,7 +1977,7 @@ exits = [
   { key = "esc esc SPC m h", click = "mode pill › Agent › Retained messages (macOS: also the menu bar)", to = "minga.retained_history" },
   { key = "⌘. or SPC a s", click = "Stop", to = "minga.conversation.stopped" },
   { key = "esc esc SPC a r", click = "2 files changed · review", to = "minga.review.buffer" },
-  { key = "Tab then ↩ on a Started line", click = "Started line", to = "minga.subagent.peek" },
+  { key = "Tab then ↩ on a subagent activity row", click = "Subagent activity row", to = "minga.subagent.peek" },
   { key = "esc esc SPC a i (with subagents)", click = "", to = "minga.subagent.peek", note = "The peek fixture seeds a real fan-out and exercises this path; this conversation fixture has no children." },
   { key = "esc esc SPC a v", click = "close split", to = "edit.working" },
   { key = "q (Normal mode, outside the composer)", click = "", to = "edit.working" },
@@ -2459,7 +2459,7 @@ exits = [
   { key = "↩ in the child composer", click = "Send", to = "minga.subagent.peek" },
   { key = "q", click = "close", to = "minga.conversation" },
 ]
-notes = "The parent conversation draws one Started row per task call, with how many of its subagents have reported; the row opens the first subagent that call started, and ]] and [[ step through that call's subagents. The inspection shows the full selected child name across rows when needed, its state and sibling count, readable Result, ]] Next, [[ Prev, za Brief, a framed i Message this subagent action and q Close, including compact splits. The Brief keeps the exact title recoverable. Page Up and Page Down or the wheel scroll an overflowing Result. Return sends only inside the child composer. The adjacent parent's retained-output action remains clickable without teaching its shortcut while the child owns the keyboard. Each conversation uses its own committed split bounds without covering the other pane. The modeline describes the parent conversation, not a source caret."
+notes = "One scout and a batch of four share the parent transcript with an ordinary file read. The scout row names its assignment instead of its setup prompt. The batch row shows how many have reported and opens the first child. Narrow chat and inspection panes keep role, state, sibling position, and Close visible. The peek separates Brief, So far, Result, and Message this subagent. Page Up and Page Down or the wheel can scroll an overflowing Result. Return sends only in the child composer. The modeline describes the parent conversation, not a source caret."
 
 [[scenario]]
 id = "minga.hosts.list"
@@ -2744,17 +2744,18 @@ exits = [
 id = "minga.session_resume"
 journey = "minga"
 title = "SPC a a / SPC ': switch sessions"
-surfaces = ["picker"]
+surfaces = ["sessions_sidebar"]
 states = []
-frontends = ["macos", "tui"]
+frontends = ["macos"]
 status = "designed"
-boards = { macos = "Chrome_Sessions_Sidebar.dc.html", tui = "Chrome_Sessions_Sidebar.dc.html" }
+boards = { macos = "Chrome_Sessions_Sidebar.dc.html" }
 transient = true
 list = true
 empty_state = "minga.sessions_sidebar"
 exits = [
-  { key = "↩", click = "row", to = "edit.plain" },
-  { key = "esc", click = "click outside", to = "edit.plain" },
+  { key = "j/k", click = "", to = "minga.session_resume", keyboard_only = "clicking a row opens that session" },
+  { key = "↩", click = "row", to = "minga.conversation" },
+  { key = "esc", click = "header close", to = "edit.plain" },
 ]
 
 [[scenario]]

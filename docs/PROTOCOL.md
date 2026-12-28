@@ -1176,6 +1176,8 @@ Version 132 (#6131, #6132) appends `generation(u32)` and `acknowledged_edit_seq(
 
 Version 131 (#6139) appends `font_selection_seq` (`u32`) to `gui_onboarding` (`0xBE`) and lets `surface_action_payload` (`0x8A`) on singleton surface `194` (`"set_font_family"`) carry the correlation sequence in `aux_id` (`0..0xFFFF_FFFF`, echoed back in `gui_onboarding.font_selection_seq`).
 
+Version 141 (#6348) updates the subagent activity contract on `gui_subagent_peek` (`0xAF`): the report leads with the delegated request's state, an empty token marks a row with no attachable child, and a single `task` transcript tool summary names the role rather than setup text. The wire fields and action opcodes are unchanged.
+
 Version 139 (#5298) adds `asset_put` (`0xBF`, `len32`), `asset_release` (`0xC0`, `len16`), `gui_inline_object_assets` (`0xC1`, `len16`), and `gui_inline_object_preview` (`0xC2`, `len16`) for paced in-memory transfer of content-addressed image assets, releasing unreferenced assets, binding inline objects in a window to their image metadata, and opening or dismissing a keyboard-focused image preview popover.
 
 Version 140 (#5299) adds `gui_message_images` (`0xC3`, `len32`) carrying inline image attachment spans, metadata, and stored-copy availability for sent transcript messages (`surface = 0`) and queued messages (`surface = 1`), and reserves singleton `surface_id = 195` on `surface_action_payload` (`0x8A`) for `open_image`.

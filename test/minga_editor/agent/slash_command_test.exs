@@ -862,18 +862,20 @@ defmodule MingaEditor.Agent.SlashCommandTest do
       session = start_session(dir)
       {:ok, state} = SlashCommand.execute(mock_state(session: session), "/resume", dir)
 
-      assert {:picker, %{picker_ui: picker_ui}} = state.shell_runtime.state.modal
-      assert picker_ui.source == MingaEditor.UI.Picker.AgentSessionSource
-      assert picker_ui.context.persisted_only == true
+      sidebar = MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.state(state)
+      assert sidebar.visible?
+      assert sidebar.focused?
+      assert sidebar.config_dir == dir
     end
 
-    test "/sessions opens the same agent session picker", %{tmp_dir: dir} do
+    test "/sessions opens the same Sessions sidebar", %{tmp_dir: dir} do
       session = start_session(dir)
       id = Session.session_id(session)
       {:ok, state} = SlashCommand.execute(mock_state(session: session, id: id), "/sessions")
 
-      assert {:picker, %{picker_ui: picker_ui}} = state.shell_runtime.state.modal
-      assert picker_ui.source == MingaEditor.UI.Picker.AgentSessionSource
+      sidebar = MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.state(state)
+      assert sidebar.visible?
+      assert sidebar.focused?
     end
 
     test "/auth publishes hosted credential status synchronously", %{tmp_dir: dir} do

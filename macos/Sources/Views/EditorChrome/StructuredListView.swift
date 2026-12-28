@@ -862,9 +862,6 @@ public struct StructuredListView: View {
                 if isSelected {
                     return theme.roleColor(.focus).opacity(0.72)
                 }
-                if isTinted {
-                    return statusColor.opacity(0.28)
-                }
                 return Color.clear
             }()
             let edgeColor: Color? = {
@@ -1424,6 +1421,31 @@ public struct StructuredListView: View {
                 .onSubmit {
                     emit(actionID: "finish_filter", rowID: 0, from: list)
                 }
+                .onKeyPress { press in
+                    let mods = press.modifiers
+                    if mods.isEmpty {
+                        if press.key == .downArrow {
+                            emit(actionID: "select_next", rowID: 0, from: list)
+                            return .handled
+                        }
+                        if press.key == .upArrow {
+                            emit(actionID: "select_prev", rowID: 0, from: list)
+                            return .handled
+                        }
+                    } else if mods == .control {
+                        if press.key == KeyEquivalent("j") || press.key == KeyEquivalent("n") ||
+                            press.characters == "j" || press.characters == "n" {
+                            emit(actionID: "select_next", rowID: 0, from: list)
+                            return .handled
+                        }
+                        if press.key == KeyEquivalent("k") || press.key == KeyEquivalent("p") ||
+                            press.characters == "k" || press.characters == "p" {
+                            emit(actionID: "select_prev", rowID: 0, from: list)
+                            return .handled
+                        }
+                    }
+                    return .ignored
+                }
                 .onExitCommand {
                     pendingQueryDraft = nil
                     lastSentQueryOffer = 0
@@ -1452,8 +1474,8 @@ public struct StructuredListView: View {
         .padding(.vertical, Spacing.xs)
         .background(theme.agentCodeBg, in: RoundedRectangle(cornerRadius: Radius.md))
         .overlay {
-            if isFocused(rowID: 0, actionID: "set_query") {
-                RoundedRectangle(cornerRadius: Radius.md).stroke(theme.accent, lineWidth: 1)
+            if (list.focused && queryControl.flags.contains(.active)) || isFocused(rowID: 0, actionID: "set_query") {
+                RoundedRectangle(cornerRadius: Radius.md).stroke(theme.roleColor(.focus), lineWidth: 1)
             }
         }
         .onDisappear {

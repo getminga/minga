@@ -44,6 +44,63 @@ struct AgentWorkspaceNarrowLayoutTests {
         #expect(minimumWidth(StructuredListView(state: gui.editTimelineListState, sendAction: nil, availableHeight: 24)) <= pane)
     }
 
+    @Test("A narrow subagent row reserves full-width role and state before the assignment",
+          arguments: ["Working", "Done", "Failed", "Stopped"])
+    func subagentActivityKeepsRoleAndState(report: String) throws {
+        let assignment = "Review the remote-host indicator at a narrow chat width and compare it with the other surfaces."
+        let row = SubagentActivityRow(role: "Scout", summary: assignment, report: report, selected: false, activate: {})
+        let recorder = AnatomyPartRecorder()
+        let host = NSHostingView(rootView: row
+            .environment(\.themeColors, PreviewFixtures.theme())
+            .environment(\.anatomyPartRecorder, recorder))
+        let width: CGFloat = 195
+        host.frame = CGRect(x: 0, y: 0, width: width, height: 36)
+        host.layoutSubtreeIfNeeded()
+
+        let role = try #require(recorder.frames.first { $0.name == "subagentActivity.role" })
+        let summary = try #require(recorder.frames.first { $0.name == "subagentActivity.summary" })
+        let state = try #require(recorder.frames.first { $0.name == "subagentActivity.state" })
+        let font = NSFont.systemFont(ofSize: Typography.Step.small.rawValue, weight: .semibold)
+        #expect(role.frame.width >= (("Scout" as NSString).size(withAttributes: [.font: font]).width - 1))
+        #expect(state.frame.width >= ((report as NSString).size(withAttributes: [.font: font]).width - 1))
+        #expect(role.frame.maxX < summary.frame.minX)
+        #expect(summary.frame.width < ((assignment as NSString).size(withAttributes: [.font: font]).width))
+        #expect(state.frame.maxX <= width)
+    }
+
+    @Test("Mixed outcomes remain fully visible in the narrow activity row")
+    func mixedSubagentOutcomesFitNarrowRow() throws {
+        let exceptions = "1 failed · 1 stopped"
+        let row = SubagentActivityRow(role: "", summary: "4 subagents", report: "Working · 1 of 4 reports in · \(exceptions)", selected: false, activate: {})
+        let recorder = AnatomyPartRecorder()
+        let host = NSHostingView(rootView: row
+            .environment(\.themeColors, PreviewFixtures.theme())
+            .environment(\.anatomyPartRecorder, recorder))
+        let width: CGFloat = 195
+        host.frame = CGRect(x: 0, y: 0, width: width, height: 54)
+        host.layoutSubtreeIfNeeded()
+
+        let state = try #require(recorder.frames.first { $0.name == "subagentActivity.state" })
+        let outcomes = try #require(recorder.frames.first { $0.name == "subagentActivity.exceptions" })
+        let font = NSFont.systemFont(ofSize: Typography.Step.small.rawValue)
+        #expect(outcomes.frame.width >= (exceptions as NSString).size(withAttributes: [.font: font]).width - 1)
+        #expect(outcomes.frame.maxX <= width)
+        #expect(state.frame.maxX <= width)
+        #expect(outcomes.frame.minY >= state.frame.maxY)
+    }
+
+    @Test("Legacy report counts do not masquerade as a state")
+    func legacySubagentReportDoesNotInventState() throws {
+        let row = SubagentActivityRow(role: "", summary: "Started 4 subagents", report: "1 of 4 reports in", selected: false, activate: {})
+        let recorder = AnatomyPartRecorder()
+        let host = NSHostingView(rootView: row.environment(\.anatomyPartRecorder, recorder))
+        host.frame = CGRect(x: 0, y: 0, width: 330, height: 44)
+        host.layoutSubtreeIfNeeded()
+
+        #expect(!recorder.frames.contains { $0.name == "subagentActivity.state" })
+        #expect(try row.inspect().find(text: "1 of 4 reports in").string() == "1 of 4 reports in")
+    }
+
     @Test("Conversation uses the native viewport edge and leaves one device pixel for the split",
           arguments: [(CGFloat(1), CGFloat(182.5)), (2, 182)])
     func conversationAtViewportEdge(scale: CGFloat, left: CGFloat) {

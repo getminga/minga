@@ -1007,6 +1007,7 @@ defmodule MingaAgent.SessionManager do
             parent_session_id: parent_session_id(new_state, parent_session_pid),
             parent_pid: parent_session_pid,
             task: task,
+            kickoff: Keyword.get(opts, :kickoff),
             model: Keyword.get(opts, :model),
             call: Keyword.get(opts, :call),
             child_id: Keyword.get(opts, :child_id),

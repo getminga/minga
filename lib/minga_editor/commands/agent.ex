@@ -2317,10 +2317,10 @@ defmodule MingaEditor.Commands.Agent do
 
   # ── Session ────────────────────────────────────────────────────────────────
 
-  @doc "Opens the session switcher picker."
+  @doc "Opens the Sessions sidebar."
   @spec scope_session_switcher(state()) :: state()
   def scope_session_switcher(state) do
-    MingaEditor.UI.Picker.AgentSessionSource.open(state)
+    MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.open(state)
   end
 
   # ── Help ───────────────────────────────────────────────────────────────────
@@ -2872,7 +2872,7 @@ defmodule MingaEditor.Commands.Agent do
         name: :agent_session_history,
         description: "Sessions",
         requires_buffer: false,
-        execute: &MingaEditor.UI.Picker.AgentSessionSource.open/1
+        execute: &MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.open/1
       }
     ]
 

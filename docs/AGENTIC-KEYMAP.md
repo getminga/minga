@@ -141,7 +141,7 @@ Press `SPC o s` or click the mode pill and choose **Open → Sidebars**. Type a 
 
 | Keys | Action |
 |------|--------|
-| `SPC a a` / `SPC '` | Switch between live, saved, and archived agents |
+| `SPC a a` / `SPC '` | Open and focus the left [Sessions sidebar](#in-the-sessions-sidebar) |
 | `SPC a l` | Open the left [Sessions sidebar](#in-the-sessions-sidebar), or close it when it has the keyboard |
 | `SPC a v` | Open the [agent split](#in-the-agent-split) beside your file, or close the focused agent view. With no file in front, such as on the project home, the agent view fills the window, and closing it returns to the home. From a source jump, reopen the same agent and its unsent draft |
 | `SPC a i` | Inspect the subagents of the agent's latest `task` call beside it |
@@ -169,7 +169,7 @@ Hover over the pending source to see its available file keys. Inspect the modeli
 
 **In a subagent peek**
 
-Each `task` call in the parent conversation draws one **Started** row ("Started 4 subagents"); click it to inspect the first subagent that call started. From the parent transcript, `Tab` cycles through visible Started rows and `↩` opens the selected one. In the peek, click a sibling glyph, the Brief header, Message this subagent or Close to use the same actions as the keys below. Return sends only while editing the child draft.
+Each `task` call draws an activity row in the parent conversation. The row names the assignment or batch and shows its state. Click it to inspect the first subagent from that call, or press `Tab` to select a visible row and `↩` to open it. In the peek, click a sibling mark, Brief, Message this subagent, or Close to use the same actions as the keys below. Return sends only while editing the child draft.
 
 | Keys | Action |
 |------|--------|

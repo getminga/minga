@@ -2,7 +2,7 @@ defmodule MingaEditor.Agent.SessionFollowUp do
   @moduledoc """
   Work the Editor sent to an Agent session and has not seen answered.
 
-  After a session binds, the Editor can submit its first task or seed an answered Inline Ask. The Sessions picker can also request an explicit import. These operations send requests without blocking input and monitor the exact Session until it answers.
+  After a session binds, the Editor can submit its first task or seed an answered Inline Ask. The Sessions sidebar can also request an explicit import. These operations send requests without blocking input and monitor the exact Session until it answers.
   """
 
   alias MingaAgent.Session
@@ -11,10 +11,10 @@ defmodule MingaEditor.Agent.SessionFollowUp do
   alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Commands.InlineAsk
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.{Conversation, Conversations}
-  alias MingaEditor.UI.Picker.AgentSessionSource
 
   @timeout_ms 15_000
   @pending_connect_key :pending_connects
@@ -581,7 +581,7 @@ defmodule MingaEditor.Agent.SessionFollowUp do
 
   @spec exited(EditorState.t(), t()) :: EditorState.t()
   defp exited(state, %__MODULE__{work: {:import, _source_id}}),
-    do: AgentSessionSource.imported(state, {:error, :stale_session})
+    do: SessionsSidebarWorkflow.imported(state, {:error, :stale_session})
 
   defp exited(state, %__MODULE__{work: {:task_prompt, _goal, _id, handle, _launch}}),
     do:
@@ -622,7 +622,7 @@ defmodule MingaEditor.Agent.SessionFollowUp do
   end
 
   defp answered(state, %__MODULE__{work: {:import, _source_id}}, {:error, _} = error),
-    do: AgentSessionSource.imported(state, error)
+    do: SessionsSidebarWorkflow.imported(state, error)
 
   defp answered(state, %__MODULE__{work: {:home_prompt, _draft}}, :ok), do: state
 

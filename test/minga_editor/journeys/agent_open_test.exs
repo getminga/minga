@@ -613,21 +613,21 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
              await_conversation(ctx, prompt: "second draft")
 
     send_gui_action(ctx, {:execute_command, "agent_session_switcher"})
-    offer = modal_picker!(ctx).picker_ui.activation_offer
+    state = editor_state(ctx)
+    assert MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.focused?(state)
 
-    {id, _, _} =
-      Enum.find(offer.items, fn {_id, _index, item} ->
-        match?({^record, {:live, ^session}}, item.id)
-      end)
+    sidebar =
+      MingaEditor.RenderModel.UI.SessionsSidebarBuilder.build_for_editor(state, true)
 
-    send_gui_action(ctx, %MingaEditor.Target{
-      surface: :picker,
-      intent: :activate_item,
-      generation: offer.generation,
-      item_id: <<id::32>>
-    })
+    row = Enum.find(sidebar.rows, &(&1.title == "Alpha goal"))
+    assert row != nil
 
-    refute picker_open?(ctx)
+    send_gui_action(ctx, {:surface_action, 7, sidebar.offer, "visit", row.id})
+    send_keys_sync(ctx, "<CR>")
+
+    refute MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.focused?(editor_state(ctx))
+    assert Conversations.focused_id(editor_state(ctx)) == record
+    assert Conversations.session(editor_state(ctx)) == session
 
     assert %{visible?: true, lifecycle: :conversation, prompt: "arrival draft"} =
              await_conversation(ctx, prompt: "arrival draft")

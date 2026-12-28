@@ -182,7 +182,8 @@ version = "2.0.0"
 # protocol_version 138 retires the unused git_status (6) value from structured_list_surface following #6057 and #6276.
 # protocol_version 139 (#5298) adds asset_put (0xBF, len32), asset_release (0xC0, len16), gui_inline_object_assets (0xC1, len16), and gui_inline_object_preview (0xC2, len16) for paced image asset transfer, release, binding inline objects to their stored image metadata, and keyboard-focused image preview popovers.
 # protocol_version 140 (#5299) adds gui_message_images (0xC3, len32) carrying inline image attachment spans and availability for sent transcript messages (surface 0) and queued messages (surface 1), and reserves singleton surface_id 195 on surface_action_payload (0x8A) for opening a sent or queued image by sha256.
-protocol_version = 140
+# protocol_version 141 (#6348) gives gui_subagent_peek a state-led activity report and non-inspectable empty tokens, and gives a single task tool summary the delegated role.
+protocol_version = 141
 description = "Minga port protocol opcode registry"
 
 # Directions:

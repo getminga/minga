@@ -95,6 +95,28 @@ defmodule MingaEditor.Agent.EventRoutingTest do
     assert TraditionalState.agent(updated.shell_runtime.state).pending_approval == approval
   end
 
+  test "a child failing while the active parent is idle schedules a fresh transcript frame" do
+    session = fake_session_pid()
+    state = tool_event_state(session)
+
+    activity = %{
+      "agent-1" => %{
+        call: {"request", "checkpoint", "task"},
+        task: "Audit the diff",
+        status: {:ended, :failed},
+        result: "No valid review"
+      }
+    }
+
+    assert {:noreply, _updated} =
+             MingaEditor.handle_info(
+               {:agent_event, session, {:child_activity, "A", activity}},
+               state
+             )
+
+    assert_receive {:debounced_render, _identity}
+  end
+
   describe "Agent.Events.dispatch/3 model selection" do
     test "installs an accepted exact selection in the foreground panel" do
       selection =

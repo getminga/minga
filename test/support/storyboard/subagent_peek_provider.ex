@@ -13,6 +13,7 @@ defmodule Minga.Test.Storyboard.SubagentPeekProvider do
   ]
   @sources ["index.html", "guide.html", "compare.html"]
   @brief "Review the site as a skeptical reader. Find unclear jargon and comparisons without evidence."
+  @scout_task "You are a scout. Read only and report your findings.\n\n## Task\n\nReview the remote-host indicator at a narrow chat width."
   @report "Lead with what the editor does for the reader. Replace unsupported comparisons with measured startup numbers."
 
   @spec task_clock(integer(), non_neg_integer()) :: MingaEditor.State.AgentConnection.task_clock()
@@ -58,7 +59,7 @@ defmodule Minga.Test.Storyboard.SubagentPeekProvider do
             do: for(%{type: :text, text: text} <- user.content, into: "", do: text),
             else: ""
 
-        last = List.last(messages).role
+        last = List.last(messages)
 
         cond do
           String.starts_with?(prompt, "Review the marketing site") ->
@@ -68,9 +69,9 @@ defmodule Minga.Test.Storyboard.SubagentPeekProvider do
             stream(model, [StreamChunk.text("Noted.")], :stop)
 
           briefed?(prompt, hd(@subagents)) ->
-            respond_as_reviewer(model, last)
+            respond_as_reviewer(model, last.role)
 
-          Enum.any?(tl(@subagents), &briefed?(prompt, &1)) ->
+          briefed?(prompt, @scout_task) or Enum.any?(tl(@subagents), &briefed?(prompt, &1)) ->
             hold_next_report()
 
           true ->
@@ -86,19 +87,33 @@ defmodule Minga.Test.Storyboard.SubagentPeekProvider do
   @spec briefed?(String.t(), String.t()) :: boolean()
   defp briefed?(prompt, title), do: String.contains?(prompt, "## Task\n\n" <> title)
 
-  @spec respond_as_parent(LLMDB.Model.t(), atom()) :: {:ok, ReqLLM.StreamResponse.t()}
-  defp respond_as_parent(model, :user) do
+  @spec respond_as_parent(LLMDB.Model.t(), ReqLLM.Message.t()) ::
+          {:ok, ReqLLM.StreamResponse.t()} | {:error, term()}
+  defp respond_as_parent(model, %{role: :user}) do
+    opening = StreamChunk.text("I will check facts, fairness and jargon.")
+
+    call =
+      StreamChunk.tool_call(
+        "task",
+        %{"context" => @brief, "tasks" => [%{"task" => @scout_task, "agent" => "scout"}]},
+        %{id: "scout-host"}
+      )
+
+    stream(model, [opening, call], :tool_use)
+  end
+
+  defp respond_as_parent(model, %{role: :tool, tool_call_id: "scout-host"}) do
+    read = StreamChunk.tool_call("read_file", %{"path" => "index.html"}, %{id: "parent-read"})
+    stream(model, [read], :tool_use)
+  end
+
+  defp respond_as_parent(model, %{role: :tool, tool_call_id: "parent-read"}) do
     tasks = for title <- @subagents, do: %{"task" => title}
 
     call =
       StreamChunk.tool_call("task", %{"context" => @brief, "tasks" => tasks}, %{id: "site-review"})
 
-    opening =
-      StreamChunk.text(
-        "I will check facts, fairness, jargon and what a skeptical reader needs to see."
-      )
-
-    stream(model, [opening, call], :tool_use)
+    stream(model, [call], :tool_use)
   end
 
   # The parent keeps working while its children run, so the scenario's turn stays the seeded working one.

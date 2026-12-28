@@ -85,7 +85,7 @@ struct GUIObservationGuardrailTests {
         "Sources/Extensions/FrontendExtensionRuntime.swift: @ObservationIgnored private var decoders: [String: Decoder] = [:]": "decoder registry storage, not rendered state",
         "Sources/Extensions/FrontendExtensionRuntime.swift: @ObservationIgnored private var viewBuilders: [String: ViewBuilder] = [:]": "view-builder registry storage, not rendered state",
         "Sources/Views/Agent/AgentHelpState.swift: @ObservationIgnored let scrollAttachment = AgentHelpScrollAttachment()": "discardable mounted scroll attachment, not rendered state",
-        "Sources/Views/Agent/SubagentPeekView.swift: @ObservationIgnored private var visibleSteps: Set<String> = []": "mounted-row identity for keyboard navigation, not rendered state",
+        "Sources/Views/Agent/SubagentPeekView.swift: @ObservationIgnored private var visibleEntries: Set<UInt32> = []": "mounted transcript entry identity for keyboard navigation, not rendered state",
         "Sources/Views/EditorChrome/StructuredListState.swift: @ObservationIgnored let viewport = ListDrawerViewport()": "discardable native reading position; committed list fields remain observed",
         "Sources/Views/EditorChrome/OnboardingView.swift: @ObservationIgnored private let handlerID = UUID()": "modal key handler registration identity, not rendered state",
         "Sources/Views/EditorChrome/OnboardingView.swift: @ObservationIgnored private var state: OnboardingState?": "snapshot reference for key routing, not rendered state",

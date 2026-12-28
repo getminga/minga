@@ -157,6 +157,27 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     transcript_focus =
       build_transcript_focus(ctx, agent_ui, panel, session, pending_question_model)
 
+    preview? = ephemeral_preview?(ctx, conversation)
+    wire_lifecycle = if preview?, do: :conversation, else: presentation
+    wire_headline = if preview?, do: "", else: lifecycle_headline(lifecycle)
+
+    wire_note =
+      if preview?,
+        do: "",
+        else: draft_note(lifecycle, visible_rows, ctx.intent.frame.editing_model)
+
+    wire_status = if preview?, do: :idle, else: status
+
+    wire_pill =
+      if preview?,
+        do: preview_pill_label(ctx, conversation),
+        else: model_pill(model_name(agent_ui, status), agent_ui, panel)
+
+    wire_hints =
+      if preview?,
+        do: [{"↩", "Open session"}, {"q", "Close"}],
+        else: composer_hints(ctx, panel, stop_target != nil, continue_target != nil)
+
     %AgentChat{
       visible?: true,
       title: ctx.intent.frame.conversation_title,
@@ -165,12 +186,12 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       session_started_at_unix_ms: session_start(pane_label, agent_ui.connection, session),
       reply_review_key: reply_review_key(ctx, session),
       context_usage: context_usage(panel),
-      lifecycle: presentation,
-      lifecycle_headline: lifecycle_headline(lifecycle),
-      draft_note: draft_note(lifecycle, visible_rows, ctx.intent.frame.editing_model),
-      status: status,
+      lifecycle: wire_lifecycle,
+      lifecycle_headline: wire_headline,
+      draft_note: wire_note,
+      status: wire_status,
       model_name: model_name(agent_ui, status),
-      model_pill: model_pill(model_name(agent_ui, status), agent_ui, panel),
+      model_pill: wire_pill,
       thinking_level: panel.thinking_level,
       thinking_options:
         Enum.map(panel.thinking_options, &{&1, ThinkingLevelSource.display_name(&1)}),
@@ -192,7 +213,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       queue_target: queue_target(shell_agent.queue_target, agent_ui.draft_save, session),
       prompt_completion: build_prompt_completion(panel),
       input_focused: composer_focused?(ctx, panel),
-      composer_hints: composer_hints(ctx, panel, stop_target != nil, continue_target != nil),
+      composer_hints: wire_hints,
       resident_messages: resident_messages,
       message_images: extract_message_images(resident_messages),
       resident_truncated?: resident_truncated?,
@@ -246,6 +267,44 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       }
     end
   end
+
+  @spec ephemeral_preview?(Context.t(), {:chat, String.t() | nil} | nil) :: boolean()
+  defp ephemeral_preview?(
+         %Context{
+           workspace: %{agent_ui: %{chat_lifecycle: :unavailable}},
+           intent: %{frame: %{shell_state: shell_state}}
+         },
+         {:chat, id}
+       )
+       when is_binary(id) do
+    sidebar = TraditionalState.sessions_sidebar(shell_state)
+    MapSet.member?(sidebar.ephemeral_peeks, id)
+  end
+
+  defp ephemeral_preview?(_ctx, _conversation), do: false
+
+  @spec preview_pill_label(Context.t(), {:chat, String.t() | nil} | nil) :: String.t()
+  defp preview_pill_label(
+         %Context{intent: %{frame: %{shell_state: shell_state}}},
+         {:chat, id}
+       )
+       when is_binary(id) do
+    sidebar = TraditionalState.sessions_sidebar(shell_state)
+
+    cond do
+      String.starts_with?(id, "remote-peek:") ->
+        "Remote · ↩ to attach"
+
+      sidebar.peeking_session_id == id and is_binary(sidebar.peeking_project) and
+          sidebar.peeking_project != "" ->
+        "Read-only · #{sidebar.peeking_project}"
+
+      true ->
+        "Preview · ↩ to open"
+    end
+  end
+
+  defp preview_pill_label(_ctx, _conversation), do: "Preview · ↩ to open"
 
   @spec session_start(AgentChat.pane_label(), term(), pid() | nil) :: non_neg_integer() | nil
   defp session_start(label, %{target: %{session: session}, created_at: %DateTime{} = at}, session)
@@ -1159,6 +1218,15 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   end
 
   @spec tool_call_summary(ToolCall.t()) :: String.t()
+  defp tool_call_summary(%ToolCall{name: "task", args: %{"tasks" => [%{"agent" => "scout"}]}}),
+    do: "Scout"
+
+  defp tool_call_summary(%ToolCall{name: "task", args: %{"tasks" => [%{"agent" => "reviewer"}]}}),
+    do: "Reviewer"
+
+  defp tool_call_summary(%ToolCall{name: "task", args: %{"tasks" => [_, _ | _]}}), do: ""
+  defp tool_call_summary(%ToolCall{name: "task"}), do: "Subagent"
+
   defp tool_call_summary(%ToolCall{name: name, args: args}),
     do: ToolArgSummary.summarize(name, args)
 end
