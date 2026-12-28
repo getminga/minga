@@ -272,13 +272,13 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
         AgentLifecycle.apply_session_snapshot(state, a, %{pending_approval: pa, error: "A only"})
 
       observe_sync()
-      :ok = :sys.suspend(b)
+      :ok = :sys.suspend(b, Call.timeout())
 
       arrived =
         try do
           without_arrival_wait(state, &switch_conversation(&1, 2))
         after
-          :ok = :sys.resume(b)
+          :ok = :sys.resume(b, Call.timeout())
         end
 
       assert_receive {:switch_calls, :unavailable, 1}
@@ -331,7 +331,7 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
       windows = Windows.new(tree, 3, 4, Map.merge(source.map, %{2 => parent, 3 => peek}))
       state = put_in(state.workspace.windows, windows) |> connect_arrivals([incoming])
 
-      :ok = :sys.suspend(incoming)
+      :ok = :sys.suspend(incoming, Call.timeout())
 
       waiting =
         try do
@@ -339,7 +339,7 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
           |> without_arrival_wait(&MingaEditor.Agent.ConversationWorkflow.rejoin_focused/1)
           |> MingaEditor.Agent.SubagentPeekWorkflow.resume_in_workspace()
         after
-          :ok = :sys.resume(incoming)
+          :ok = :sys.resume(incoming, Call.timeout())
         end
 
       assert {:ok, %{content: {:subagent_peek, {2, ^identity}}}} =
@@ -686,7 +686,7 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
       ui = MingaEditor.Agent.PromptBuffer.set_prompt_text(state.workspace.agent_ui, "draft B")
       state = MingaEditor.Shell.Traditional.Workflow.install_agent_ui(state, ui)
       state = arrive(state, 1, a)
-      assert :ok = :sys.suspend(b)
+      assert :ok = :sys.suspend(b, Call.timeout())
 
       away =
         try do
@@ -695,7 +695,7 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
           |> handle({:agent_event, b, {:error, "provider unavailable"}})
           |> arrive(1, a)
         after
-          assert :ok = :sys.resume(b)
+          assert :ok = :sys.resume(b, Call.timeout())
         end
 
       assert_receive {:volatile_queue_recalled, ^b, _, _, ["next turn"]} = recall
@@ -722,13 +722,13 @@ defmodule MingaEditor.Agent.ConcurrentSessionsTest do
         |> connect_arrivals([b])
         |> Conversations.open(Conversation.attach(Conversation.new(id, UIState.new()), b))
 
-      :ok = :sys.suspend(b)
+      :ok = :sys.suspend(b, Call.timeout())
 
       waiting =
         try do
           without_arrival_wait(state, &Conversations.open_in_split(&1, id))
         after
-          :ok = :sys.resume(b)
+          :ok = :sys.resume(b, Call.timeout())
         end
 
       assert_receive {_, %{status: :idle}} = snapshot_reply

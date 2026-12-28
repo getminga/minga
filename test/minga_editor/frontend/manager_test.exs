@@ -14,6 +14,8 @@ defmodule MingaEditor.Frontend.ManagerTest do
   alias MingaEditor.Frontend.Protocol.GUI, as: ProtocolGUI
   alias MingaEditor.Frontend.TerminalOverrides
 
+  @moduletag timeout: 60_000
+
   defp unique_name, do: :"port_mgr_#{:erlang.unique_integer([:positive])}"
 
   describe "startup" do
@@ -1674,14 +1676,23 @@ defmodule MingaEditor.Frontend.ManagerTest do
         )
 
       assert_receive {:script_port, port}
-      manager_ref = Process.monitor(manager)
+
+      # The fixture carries only the shutdown and permit frames. Let the test observe the real Port exit status.
+      Call.replace_state(manager, fn state ->
+        Process.flag(:sensitive, false)
+        state
+      end)
+
+      assert 1 = :erlang.trace(manager, true, [:receive, :procs])
       stopping = Task.async(fn -> GenServer.stop(manager, :normal, guard_ms) end)
 
-      ProcessTreeSignal.await_line(signal, "restoring")
-      refute_receive {:DOWN, ^manager_ref, :process, ^manager, _reason}, 20
+      signal = ProcessTreeSignal.await_line(signal, "restoring")
+      refute_receive {:trace, ^manager, :exit, _reason}, 20
       assert Port.command(port, "G")
+      assert_receive {:trace, ^manager, :receive, {^port, {:exit_status, 0}}}
+      assert_receive {:trace, ^manager, :exit, :normal}
       assert :ok = Task.await(stopping, guard_ms)
-      assert_receive {:DOWN, ^manager_ref, :process, ^manager, :normal}
+      assert ProcessTreeSignal.await_closed(signal) == ""
 
       assert File.read(marker) == {:ok, "restored\n"}
     end
